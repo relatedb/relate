@@ -30,6 +30,7 @@ mod vars;
 pub use vars::{
     all_vars_satisfy, correlated_reads, exists_outer_vars, expr_row_vars, expr_vars,
     label_expr_vars, map_projection_shorthand_names, path_pattern_vars, references_any,
+    single_var_of,
 };
 
 impl Expr {

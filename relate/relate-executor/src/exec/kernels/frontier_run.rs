@@ -60,7 +60,7 @@ use super::frontier_match::{
 use super::frontier_tables::{Endpoint, FrontierTables};
 use super::memo::Memoized;
 use super::nfa;
-use super::program::{Admission, NodePred};
+use super::program::NodePred;
 use super::rearival::RuleBuffers;
 
 /// [`try_frontier_rows`]' verdict: the served rows, or the decline — with
@@ -549,7 +549,7 @@ fn for_each_admitted_endpoint_until<'r>(
     rows: &'r [Row],
     mut f: impl FnMut(ExecCtx<'_>, &'r Row, NodeId, NodeId) -> Result<bool>,
 ) -> Result<RunLoop> {
-    let pred = Memoized(Admission::of(&run.contract.target));
+    let pred = Memoized(&run.contract.target);
     let mut admitted = None;
     // The consumer's boundary pair is a fact of the clause's contract,
     // not of a seed: read once here, never re-derived in the hot loop.

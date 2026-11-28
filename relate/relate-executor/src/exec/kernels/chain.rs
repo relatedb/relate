@@ -38,7 +38,7 @@ use super::super::chunk::{Chunk, Column};
 use super::super::WalkTallies;
 use super::matcher::{Chain, Hop, MAX_CHAIN_HOPS};
 use super::memo::Memoized;
-use super::program::{Admission, NodePred};
+use super::program::NodePred;
 use super::{KernelMode, KernelOutput};
 
 /// One stage's columnar frontier: structure-of-arrays over the partial
@@ -173,13 +173,7 @@ pub(super) fn count(
 ) -> Result<u64> {
     let stage = walk_prefix(ctx, landed, &starts)?;
     let mut tally = Tally(0);
-    expand_hop(
-        ctx,
-        &stage,
-        tallied,
-        Memoized(Admission::of(&tallied.target)),
-        &mut tally,
-    )?;
+    expand_hop(ctx, &stage, tallied, Memoized(&tallied.target), &mut tally)?;
     Ok(tally.0)
 }
 
@@ -238,13 +232,7 @@ fn hop_stage<'s>(
     cap: Option<usize>,
 ) -> Result<Stage<'s>> {
     let mut next = prev.successor(cap);
-    expand_hop(
-        ctx,
-        prev,
-        hop,
-        Memoized(Admission::of(&hop.target)),
-        &mut next,
-    )?;
+    expand_hop(ctx, prev, hop, Memoized(&hop.target), &mut next)?;
     Ok(next)
 }
 

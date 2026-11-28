@@ -65,17 +65,18 @@
 use std::cmp::Ordering;
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{var_prop_named, BinaryOp, Expr, MatchMode, NodePattern, PathPattern, UnaryOp};
+use relate_ir::{
+    is_pred_op, var_prop_named, BinaryOp, Expr, MatchMode, NodePattern, PathPattern, UnaryOp,
+};
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
-use crate::eval::{binary_pure, eval};
+use crate::eval::{binary_pure, bound_is_row_invariant, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::node_candidates;
 use crate::row::Row;
 
-use super::agg_fold::is_pred_op;
 use super::candidates::node_ok;
 use super::chunk::{Chunk, Column, ColumnZone, CHUNK_ROWS};
 use super::pushdown::flatten_and_owned;
@@ -318,9 +319,9 @@ fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Opt
             }
             // The bound is row-invariant — no variables, no
             // nondeterministic call, no scope-bearing variant — the one
-            // canonical proof (kernels/program.rs), so the filter
+            // canonical proof ([`crate::eval::bound_is_row_invariant`]), so the filter
             // evaluates it once per chunk instead of per row.
-            if !super::kernels::program::bound_is_row_invariant(right) {
+            if !bound_is_row_invariant(right) {
                 return None;
             }
             Some(BatchPred::Cmp {

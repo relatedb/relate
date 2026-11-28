@@ -58,7 +58,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use relate_core::{temporal, NodeId, Result, Value};
-use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern};
+use relate_ir::{is_pred_op, BinaryOp, Expr, NodePattern, PathPattern};
 use relate_names::SmallName;
 use relate_planner::Bound;
 
@@ -66,7 +66,6 @@ use crate::eval::{binary_pure, expr_vars};
 use crate::overlay::{ExecGraph, ScanNode};
 use crate::row::Row;
 
-use super::agg_fold::is_pred_op;
 use super::pattern_policies::node_occurrence_counts;
 use super::pushdown::Residual;
 

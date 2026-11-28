@@ -223,6 +223,26 @@ pub fn expr_vars(expr: &Expr, out: &mut HashSet<String>) {
     });
 }
 
+/// The sole variable referenced by `expr`, or `None` when `expr` references
+/// zero variables or two or more distinct variables. Short-circuits on the
+/// second distinct variable without allocating a set.
+pub fn single_var_of(expr: &Expr) -> Option<SmallName> {
+    let mut found: Option<SmallName> = None;
+    let single = each_read(expr, &mut Vec::new(), &mut |name| match &found {
+        None => {
+            found = Some(SmallName::from_name(name));
+            true
+        }
+        Some(existing) if existing == name => true,
+        Some(_) => false,
+    });
+    if single {
+        found
+    } else {
+        None
+    }
+}
+
 /// Collect the variable names an expression reads from the **current row**
 /// — [`expr_vars`] with every nested scope's reads left out: a subquery
 /// expression's body (`EXISTS` / `COUNT` / `COLLECT`), a pattern predicate

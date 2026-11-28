@@ -13,8 +13,7 @@ use std::collections::HashSet;
 use relate_ir::{Expr, LabelExpr, NodePattern, PatternElement};
 use relate_names::SmallName;
 
-use super::super::program::bound_is_row_invariant;
-use crate::eval::expr_vars;
+use crate::eval::{bound_is_row_invariant, expr_vars};
 
 /// One transition's group predicate (class F): the quantified group's
 /// `WHERE` against the variable-to-state map the body's positions

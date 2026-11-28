@@ -46,7 +46,7 @@ use super::count_fold_tail;
 use super::matcher::Hop;
 use super::memo::{Memo, MemoPolicy, MemoTable, Memoized};
 use super::node_map::NodeMap;
-use super::program::{Admission, NodePred};
+use super::program::{NodePred, NodeTarget};
 
 /// The tally memo's table: a middle node to its completion count.
 #[derive(Default)]
@@ -127,8 +127,8 @@ struct MiddleTallies<'a, 'g> {
     ctx: ExecCtx<'g>,
     second: &'a Hop<'a>,
     types2: crate::store::RelTypes,
-    end_pred: Memoized<Admission<'a>>,
-    end_prepared: Option<<Memoized<Admission<'a>> as NodePred>::Prepared>,
+    end_pred: Memoized<&'a NodeTarget<'a>>,
+    end_prepared: Option<<Memoized<&'a NodeTarget<'a>> as NodePred>::Prepared>,
     tallies: WalkTallies,
 }
 
@@ -189,13 +189,13 @@ fn tally(ctx: ExecCtx<'_>, first: &Hop<'_>, second: &Hop<'_>, starts: &[NodeId])
     let mut retained: RetainedTotal =
         graph.retain_bytes(byte_count(std::mem::size_of_val(starts)))?;
     let types1 = graph.rel_types_of(first.rel);
-    let mid_pred = Memoized(Admission::of(&first.target));
+    let mid_pred = Memoized(&first.target);
     let mut mid_prepared = None;
     let mut run = MiddleTallies {
         ctx,
         second,
         types2: graph.rel_types_of(second.rel),
-        end_pred: Memoized(Admission::of(&second.target)),
+        end_pred: Memoized(&second.target),
         end_prepared: None,
         tallies: WalkTallies::default(),
     };

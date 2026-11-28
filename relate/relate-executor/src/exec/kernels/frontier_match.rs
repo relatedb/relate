@@ -68,9 +68,8 @@ use crate::row::Row;
 use super::super::match_cap::return_with_suffix;
 use super::super::pattern_policies::{gpm_group_vocabulary, inlined_all_reduces};
 use super::frontier_cost::frontier_engages;
-use super::matcher::compile_node;
 use super::nfa::{self, FrontierNfa, Pool};
-use super::program::{decode_conjunct, NodeTarget, Prog};
+use super::program::{compile_node, NodeTarget};
 
 /// The answer shapes the frontier serves (ADR-0478 Decision 2): the
 /// consumers whose answers are functions of the (node, state) pair, not
@@ -330,7 +329,7 @@ pub(crate) fn compile_frontier<'a>(
     // one per variable (the property-map fold's own bound).
     // Text render: the compiled boundary programs are keyed by the
     // variable's String spelling (sorted iteration stays text order).
-    let mut progs: BTreeMap<String, Prog> = BTreeMap::new();
+    let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
     let mut consumer = consumer;
     for conjunct in conjuncts {
         if is_boundary_pair_neq(conjunct, start_node, target_node) {
@@ -342,24 +341,20 @@ pub(crate) fn compile_frontier<'a>(
             *pair = BoundaryPair::Distinct;
             continue;
         }
-        let Some((var, prog)) = decode_conjunct(conjunct) else {
+        let Some(var) = relate_ir::single_var_of(conjunct) else {
             return Err(FrontierDecline::Conjunct);
         };
-        let Some(name) = boundary_vars(start_node, target_node)
+        if !boundary_vars(start_node, target_node)
             .into_iter()
             .flatten()
-            .find(|name| *name == var.as_str())
-        else {
-            return Err(FrontierDecline::Conjunct);
-        };
-        if progs.insert(name.to_string(), prog).is_some() {
-            // Two predicates on one boundary variable: the closed
-            // vocabulary's one-program bound.
+            .any(|name| var.with_str(|s| s == name))
+        {
             return Err(FrontierDecline::Conjunct);
         }
+        grouped.entry(var).or_default().push(conjunct);
     }
-    let start = boundary_target(start_node, &progs).ok_or(FrontierDecline::Conjunct)?;
-    let target = boundary_target(target_node, &progs).ok_or(FrontierDecline::Conjunct)?;
+    let start = compile_node(start_node, &grouped).ok_or(FrontierDecline::Conjunct)?;
+    let target = compile_node(target_node, &grouped).ok_or(FrontierDecline::Conjunct)?;
     // The diagnostic switch (ADR-0519), resolved once here for the two
     // facts it decides: the NFA compiler's rung (the forced rung compiles
     // the gap classes) and the cost gate below.
@@ -593,29 +588,6 @@ pub(crate) fn names_boundary_only(
             .flatten()
             .any(|var| var == name.as_str())
     })
-}
-
-/// One boundary node's compiled admission: the canonical fold of the
-/// pattern's property map and its decoded conjunct (the chain/hub-star
-/// matcher's own `compile_node`), over the boundary facts that fold
-/// covers. An inline element predicate (`WHERE` on the node itself) and
-/// a dynamic label expression decline here — `compile_node` reads
-/// neither, so riding one would silently drop the check (the NFA
-/// compiler's own rule for interior nodes, `plain_node`; the walker
-/// keeps the shape, answers identical).
-fn boundary_target<'a>(
-    node: &'a NodePattern,
-    progs: &BTreeMap<String, Prog>,
-) -> Option<NodeTarget<'a>> {
-    if node.where_clause.is_some() || !node.has_static_labels() {
-        return None;
-    }
-    compile_node(
-        node,
-        node.variable
-            .as_ref()
-            .and_then(|var| progs.get(&var.to_string()).cloned()),
-    )
 }
 
 /// The top-level element names are unique: every node element's variable

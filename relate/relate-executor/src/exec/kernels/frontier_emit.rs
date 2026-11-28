@@ -103,7 +103,7 @@ use super::frontier::{run_with_halt, FrontierRun, RunOutcome, WalkBudget};
 use super::frontier_match::FrontierContract;
 use super::frontier_tables::{Arm, Arrival, Chain, Endpoint, FrontierTables, Parents, Step};
 use super::nfa::Pool;
-use super::program::{Admission, AdmissionPrepared, NodePred};
+use super::program::{AdmissionPrepared, NodePred};
 use super::rearival::{RearivalRule, RuleBuffers, Verdict};
 
 /// The capped emission's paired answer (ADR-0516): the accepted rows
@@ -305,11 +305,11 @@ impl<'a> Emission<'a> {
     /// One level boundary: decide every undecided endpoint through the
     /// target's admission and its own chain, in arrival order, while
     /// the cap has room. Whether the cap is full — the runner's halt
-    /// verdict. The admission is the wrapper predicate the kernels share
-    /// (Admission's own NodePred impl, `program.rs`), every check a
+    /// verdict. The admission is the target predicate the kernels share
+    /// (`&NodeTarget`'s [`NodePred`] impl, `program.rs`), every check a
     /// statically dispatched call.
     fn on_level(&mut self, parents: &Parents<'_>, endpoints: &[Endpoint]) -> Result<bool> {
-        let pred = Admission::of(&self.contract.target);
+        let pred = &self.contract.target;
         let mut prepared: Option<AdmissionPrepared<'_>> = None;
         while self.cursor < endpoints.len() && !self.full() {
             let endpoint = endpoints[self.cursor];

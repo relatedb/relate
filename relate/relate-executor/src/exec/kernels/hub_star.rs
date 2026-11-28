@@ -49,7 +49,7 @@ use crate::store::RelTypes;
 use super::super::chunk::{Chunk, Column};
 use super::super::WalkTallies;
 use super::matcher::{Hop, HubStar};
-use super::program::{Admission, NodePred};
+use super::program::NodePred;
 use super::{KernelMode, KernelOutput};
 
 /// The most rels one side binding can carry (the matcher's 2-hop bound).
@@ -224,15 +224,7 @@ fn expand_hop_at(
             len: index,
         });
     };
-    step_hop(
-        walk,
-        index,
-        from,
-        rels,
-        nodes,
-        on_row,
-        Admission::of(&hop.target),
-    )
+    step_hop(walk, index, from, rels, nodes, on_row, &hop.target)
 }
 
 /// The stream-stop signal through a neighbor loop — the Err-as-break

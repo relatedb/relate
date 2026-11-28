@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use relate_ir::{
-    classify_aggregate, AggregateKind, BinaryOp, Expr, PathPattern, Projection, UnaryOp,
+    classify_aggregate, is_pred_op, AggregateKind, BinaryOp, Expr, PathPattern, Projection, UnaryOp,
 };
 use relate_names::{NamedToken, SmallName};
 
@@ -229,30 +229,6 @@ fn node_slot(expr: &Expr, occ: &[Occ], patterns: &[PathPattern]) -> Option<usize
         return None;
     };
     slot_of(occ, patterns, name)
-}
-
-/// The comparison-operator vocabulary every predicate consumer shares —
-/// the folds push down (`path_conjunct` below), the batch filter
-/// (ADR-0468's scan-filter chain, `batch.rs`), the kernels program
-/// (`kernels/program.rs`), and the scan-predicate specialization
-/// (`predicate_spec.rs`, whose compiled gates evaluate the same
-/// operators through the shared `binary`) — one table, every consumer,
-/// never a second list at any site.
-pub(in crate::exec) fn is_pred_op(op: BinaryOp) -> bool {
-    matches!(
-        op,
-        BinaryOp::Eq
-            | BinaryOp::Neq
-            | BinaryOp::Lt
-            | BinaryOp::Gt
-            | BinaryOp::Lte
-            | BinaryOp::Gte
-            | BinaryOp::In
-            | BinaryOp::StartsWith
-            | BinaryOp::EndsWith
-            | BinaryOp::Contains
-            | BinaryOp::Regex
-    )
 }
 
 fn path_conjunct(

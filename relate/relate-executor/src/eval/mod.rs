@@ -24,6 +24,7 @@ use crate::row::{row_bound, Row};
 
 mod aggregate;
 mod arithmetic;
+pub(crate) mod bytecode;
 mod collection;
 mod comprehension;
 mod expr;
@@ -58,15 +59,15 @@ pub(crate) use membership_index::member_of;
 // The expression walkers live in `relate-ir` next to `Expr::children`
 // so planner and executor share one traversal.
 pub(crate) use relate_ir::{
-    all_vars_satisfy, expr_vars, is_agg_expr, key_of, label_expr_vars, orient, var_key_side,
-    var_prop,
+    all_vars_satisfy, expr_vars, flip_cmp, is_agg_expr, key_of, label_expr_vars, orient,
+    var_key_side, var_prop,
 };
 
 pub(crate) use expr::{
     binary, binary_pure, cmp_bool, eval_case_with, in_op, in_rhs, is_membership_scalar,
-    ordering_operator, OrderingSide,
+    ordering_operator, unary, OrderingSide,
 };
-use expr::{eval_case, prop, reject_deleted_access, slice, subscript, unary};
+use expr::{eval_case, prop, reject_deleted_access, slice, subscript};
 /// Whether every variable `expr` reads is in `allowed`.
 pub(crate) fn expr_within(expr: &Expr, allowed: &HashSet<String>) -> bool {
     all_vars_satisfy(expr, |name| allowed.contains(name))
@@ -77,6 +78,14 @@ pub(crate) fn expr_within(expr: &Expr, allowed: &HashSet<String>) -> bool {
 /// ([`is_row_unstable_node`] is the node classifier).
 pub(crate) fn row_stable(expr: &Expr) -> bool {
     !expr.any(&mut is_row_unstable_node)
+}
+
+/// Whether `bound` may evaluate once per clause instead of per row: no
+/// variables at all (so no row can change it) and [`row_stable`] (no
+/// nondeterministic call or scope-bearing form) — defined as [`bound_ready`]
+/// against an empty [`Row`].
+pub(crate) fn bound_is_row_invariant(bound: &Expr) -> bool {
+    bound_ready(bound, &Row::new())
 }
 
 /// Whether `expr` may evaluate on `row` as a seek recognizer's bound

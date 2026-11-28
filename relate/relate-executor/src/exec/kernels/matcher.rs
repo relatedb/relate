@@ -26,27 +26,27 @@
 //!
 //! Structural proofs shared by both families ([`plain_pattern`]): no GPM
 //! features, no named path, no var-length or quantified hop, static type
-//! lists, no property maps, and a static label conjunction per node.
+//! lists, and a static label conjunction per node.
 //! Variable proofs: no repeated rel variable (the walker's pre-bound
 //! reconciliation semantics), no node variable repetition beyond the
 //! hub/terminal sharing the hub-star family is defined by. Predicate
-//! proofs: every flattened `WHERE` conjunct decodes into the closed
-//! vocabulary (`program`) onto exactly one pattern node variable, at most
-//! one per variable.
+//! proofs: every flattened `WHERE` conjunct references one pattern node
+//! variable and compiles into `program` (`Prog::Cmp`, `Prog::Null`, or
+//! `Prog::Bytecode`, ADR-0720).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use relate_ir::{
-    pattern_prop_key, Direction, Expr, MatchMode, NodePattern, PathPattern, PatternElement,
-    RelPattern,
+    pattern_node_anchor_variables, single_var_of, Direction, Expr, MatchMode, NodePattern,
+    PathPattern, PatternElement, RelPattern,
 };
 use relate_names::SmallName;
 use relate_planner::seed_on_rel_start;
 
 use crate::row::Row;
 
-use super::program::{bound_is_row_invariant, decode_conjunct, NodeTarget, Prog};
+use super::program::{compile_node, NodeTarget};
 
 /// The most hops a chain kernel unrolls (ADR-0473's bounded set — a longer
 /// chain keeps the recursive walker, whose trail machinery is the right
@@ -333,93 +333,32 @@ fn fixed_copies(rel: &RelPattern) -> Option<u32> {
     (k != 0 && rel.max_hops == Some(k) && rel.variable.is_none() && rel_plain(rel)).then_some(k)
 }
 
-/// The pattern's compiled node programs: every conjunct decodes onto one
-/// of the patterns' node variables, at most one program per variable. The
-/// map is keyed by variable name; an anonymous node has no entry and no
-/// program beyond its labels.
-fn node_programs(patterns: &[PathPattern], conjuncts: &[Expr]) -> Option<BTreeMap<String, Prog>> {
+/// Group every `WHERE` conjunct by the single pattern node variable it
+/// references (ADR-0720). A conjunct naming zero variables, multiple
+/// variables, or a variable outside the patterns' node variables declines
+/// (`None`), keeping the per-row walker.
+fn node_exprs<'c>(
+    patterns: &[PathPattern],
+    conjuncts: &'c [Expr],
+) -> Option<BTreeMap<SmallName, Vec<&'c Expr>>> {
     let node_vars = node_var_set(patterns);
-    let mut progs = BTreeMap::new();
+    let mut grouped: BTreeMap<SmallName, Vec<&'c Expr>> = BTreeMap::new();
     for conjunct in conjuncts {
-        let (var, prog) = decode_conjunct(conjunct)?;
-        // A conjunct naming anything but one of these patterns' node
-        // variables (an outer variable, a rel variable, an unbound name)
-        // keeps the per-row path: its evaluation semantics are the
-        // residual's, not a compiled program's.
-        // The map's keys borrow the patterns (they outlive the compile),
-        // so the membership check takes the decoded name and the insert
-        // takes the pattern's own spelling of it.
-        // Text render: the compiled program table is keyed by the
-        // variable's String spelling (sorted iteration stays text order).
-        let name = node_vars.get(var.as_str())?.to_string();
-        if progs.contains_key(&name) {
-            // Two predicates on one variable: outside the closed
-            // vocabulary (ADR-0473's one-program bound).
+        let var = single_var_of(conjunct)?;
+        if !node_vars.contains(&var) {
             return None;
         }
-        progs.insert(name, prog);
+        grouped.entry(var).or_default().push(conjunct);
     }
-    Some(progs)
+    Some(grouped)
 }
 
 /// The set of node variable names across `patterns`.
-fn node_var_set(patterns: &[PathPattern]) -> HashSet<String> {
-    let mut vars = HashSet::new();
-    for path in patterns {
-        for node in &path.nodes {
-            if let Some(var) = node.variable.as_ref() {
-                vars.insert(var.to_string());
-            }
-        }
-    }
-    vars
-}
-
-/// One node's compiled admission: the pattern's property map folded into
-/// the vocabulary — a single row-invariant entry is exactly an equality
-/// program (the planner folds `WHERE var.key = value` into this shape),
-/// an empty map is nothing, and anything richer (two entries, a
-/// row-dependent value) declines — plus the node's own `WHERE` conjunct
-/// program, when the fold left one (the non-foldable predicates). Two
-/// programs on one variable is outside the closed vocabulary's
-/// one-predicate bound, so it declines.
-///
-/// `pub(crate)`: the frontier matcher arm (exec/kernels/frontier_match.rs)
-/// folds the boundary nodes' admission through this same compile — one
-/// canonical spelling of the closed vocabulary's node fold for both
-/// kernels.
-pub(crate) fn compile_node(
-    pattern: &NodePattern,
-    conjunct: Option<Prog>,
-) -> Option<NodeTarget<'_>> {
-    let map_prog = match &pattern.properties {
-        None => None,
-        Some(Expr::Map(entries)) => match entries.as_slice() {
-            [] => None,
-            [(key, value)] => {
-                if !bound_is_row_invariant(value) {
-                    return None;
-                }
-                Some(Prog::Cmp {
-                    key: pattern_prop_key(&pattern.prop_keys, key),
-                    op: relate_ir::BinaryOp::Eq,
-                    bound: value.clone(),
-                })
-            }
-            // A two-entry map is two predicates on one variable.
-            _ => return None,
-        },
-        // A property map is always the lowered `Map` form; anything else
-        // is a shape the walker's `map_from_expr` serves and this layer
-        // does not re-derive.
-        Some(_) => return None,
-    };
-    let prog = match (map_prog, conjunct) {
-        (None, None) => Prog::Bare,
-        (Some(prog), None) | (None, Some(prog)) => prog,
-        (Some(_), Some(_)) => return None,
-    };
-    Some(NodeTarget { pattern, prog })
+fn node_var_set(patterns: &[PathPattern]) -> HashSet<SmallName> {
+    patterns
+        .iter()
+        .flat_map(pattern_node_anchor_variables)
+        .collect()
 }
 
 /// No rel variable repeats — within a pattern (the walker's pre-bound
@@ -433,7 +372,7 @@ fn rel_vars_unique(patterns: &[PathPattern]) -> bool {
     for path in patterns {
         for rel in &path.rels {
             if let Some(var) = rel.variable.as_ref() {
-                if !seen.insert(var) || var.with_str(|text| node_vars.contains(text)) {
+                if !seen.insert(var) || node_vars.contains(var) {
                     return false;
                 }
             }
@@ -462,17 +401,8 @@ fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Option<Chain<
     if !rel_vars_unique(std::slice::from_ref(path)) {
         return None;
     }
-    let progs = node_programs(std::slice::from_ref(path), conjuncts)?;
-    let target = |index: usize| {
-        compile_node(
-            &path.nodes[index],
-            path.nodes[index]
-                .variable
-                .as_ref()
-                .and_then(|var| progs.get(&var.to_string()).cloned()),
-        )
-    };
-    let start = target(0)?;
+    let grouped = node_exprs(std::slice::from_ref(path), conjuncts)?;
+    let start = compile_node(&path.nodes[0], &grouped)?;
     let hops = path
         .rels
         .iter()
@@ -483,7 +413,7 @@ fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Option<Chain<
                 // The chain walks the pattern as written, from the
                 // planner-oriented selective end.
                 traverse: rel.direction,
-                target: target(j + 1)?,
+                target: compile_node(&path.nodes[j + 1], &grouped)?,
                 seed: &path.nodes[j],
                 seed_on_start: seed_on_rel_start(rel, false),
             })
@@ -587,16 +517,8 @@ fn compile_hub_star<'a>(patterns: &'a [PathPattern], conjuncts: &[Expr]) -> Opti
         _ => return None,
     };
     let shared_terminal = shared.len() == 2;
-    let progs = node_programs(patterns, conjuncts)?;
-    let node_target = |pi: usize, ni: usize| {
-        compile_node(
-            &patterns[pi].nodes[ni],
-            patterns[pi].nodes[ni]
-                .variable
-                .as_ref()
-                .and_then(|var| progs.get(&var.to_string()).cloned()),
-        )
-    };
+    let grouped = node_exprs(patterns, conjuncts)?;
+    let node_target = |pi: usize, ni: usize| compile_node(&patterns[pi].nodes[ni], &grouped);
     // The hub's own WHERE conjunct (and its folded map — one program per
     // variable, whichever the planner left) attaches to BOTH slots: the
     // same predicate checked twice on the same node, idempotent, the

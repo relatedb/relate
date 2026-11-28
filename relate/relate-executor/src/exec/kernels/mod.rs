@@ -202,7 +202,7 @@ use super::record_walk_start;
 
 use frontier_match::{boundary, boundary_vars};
 use matcher::Contract;
-use program::{Admission, NodePred, NodeTarget};
+use program::{NodePred, NodeTarget};
 
 /// The one projection item when the suffix is exactly `RETURN count(*)`
 /// / `RETURN count(<boundary var>)` — non-DISTINCT, one item, no
@@ -511,7 +511,7 @@ fn scan_admit(
     target: &NodeTarget<'_>,
     candidates: Vec<NodeId>,
 ) -> Result<Vec<NodeId>> {
-    admit_each(ctx, Admission::of(target), candidates)
+    admit_each(ctx, target, candidates)
 }
 
 /// The monomorphic admission loop over a candidate list — the scan

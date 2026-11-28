@@ -11,8 +11,8 @@
 //! by the input key and by state fixed for the stage: one snapshot (a read
 //! clause never sees its own writes), the statement's parameters, and a
 //! bound proven row-invariant and deterministic by the decoder
-//! ([`super::program::bound_is_row_invariant`]). Every
-//! [`Admission`](super::program::Admission) program meets it by
+//! ([`crate::eval::bound_is_row_invariant`]). Every
+//! [`NodeTarget`](super::program::NodeTarget) program meets it by
 //! construction. A check that reads the row (a bound-variable comparison,
 //! LABS-1433's boundary pair), a nondeterministic call, or a write clause's
 //! own-write view does **not**, and must never be wrapped. An error is

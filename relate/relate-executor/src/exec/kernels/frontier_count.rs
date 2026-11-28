@@ -53,7 +53,7 @@ use super::frontier_run::{seeds, single_quantified};
 use super::frontier_tables::arms;
 use super::memo::Memoized;
 use super::nfa::FrontierNfa;
-use super::program::{Admission, NodePred};
+use super::program::NodePred;
 
 /// The fold entry, tried first among the `MATCH` folds: `clauses` starts
 /// at the `MATCH` and its `RETURN` follows. `Ok(None)` keeps every other
@@ -123,7 +123,7 @@ pub(crate) fn try_fold_walk_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             &contract,
             entering,
             &residual,
-            Memoized(Admission::of(&contract.target)),
+            Memoized(&contract.target),
         )
     };
     let Some(total) = walks? else {

@@ -593,6 +593,27 @@ pub enum BinaryOp {
     Regex,
 }
 
+/// The comparison-operator vocabulary every predicate consumer shares —
+/// aggregate folds, the batch scan-filter chain, the contracted kernel
+/// programs, the scan-predicate specialization, and the flat node-predicate
+/// bytecode evaluator — one table, every consumer, never a second list.
+pub fn is_pred_op(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Eq
+            | BinaryOp::Neq
+            | BinaryOp::Lt
+            | BinaryOp::Gt
+            | BinaryOp::Lte
+            | BinaryOp::Gte
+            | BinaryOp::In
+            | BinaryOp::StartsWith
+            | BinaryOp::EndsWith
+            | BinaryOp::Contains
+            | BinaryOp::Regex
+    )
+}
+
 impl Projection {
     /// Column name of this projection item.
     ///
