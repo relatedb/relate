@@ -2,22 +2,26 @@
 //! resolved once, picks the searches; each (start, end) partition binds
 //! its selected trails the way the GPM walker does.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
+use crate::eval::predicate_holds;
 use crate::exec::candidates::node_ok;
 use crate::exec::gpm::{gpm_bind_node, unbounded_dfs_cap};
+use crate::hash_seed::IdMap;
 use crate::pattern_walk::{bind_path_names, bind_rel_stub_list, memoized_path_rung};
 use crate::row::{Row, RowRung};
 use crate::shortest::{path_from_trail, Search};
+use crate::ExecGraph;
 
 use super::super::sink::MatchedSink;
 use super::anchor::Anchor;
 use super::filters::{PathFilter, RouteFilters};
-use super::guard::{Keep, Shape};
+use super::guard::{Keep, QppInner, Shape};
 use super::k_select;
 use super::trail_walk;
 use super::RouteCaches;
@@ -100,6 +104,9 @@ impl<'a> Route<'a> {
         // arguments that must happen to agree.
         let halt = sink.halt_cell();
         let filters = RouteFilters::split(path, &shape, sink.residual());
+        if shape.qpp_inner.is_some() && filters.path.is_some() {
+            return None;
+        }
         // A count selector under an inline predicate would have to pick its
         // `k` among the trails that satisfy it; the length-class walk does
         // not carry the predicate, so enumeration answers that shape.
@@ -109,6 +116,7 @@ impl<'a> Route<'a> {
             (None, true) => PartitionArm::Filtered,
             (None, false) => PartitionArm::Plain,
         };
+        let interior = shape.qpp_inner.map(|inner| interior_predicate(ctx, inner));
         let rel = shape.rel;
         let search = Search {
             graph: ctx.graph,
@@ -121,6 +129,7 @@ impl<'a> Route<'a> {
             all: shape.selection.all(),
             skip: None,
             scratch: Default::default(),
+            interior,
         };
         let route = Self {
             ctx,
@@ -375,6 +384,14 @@ impl<'a> Route<'a> {
         }
     }
 
+    fn qpp_endpoints_admitted(&self, head_at: NodeId, tail_at: NodeId) -> Result<bool> {
+        let Some(inner) = self.shape.qpp_inner else {
+            return Ok(true);
+        };
+        Ok(qpp_node_ok(self.ctx, head_at, inner.head)?
+            && qpp_node_ok(self.ctx, tail_at, inner.tail)?)
+    }
+
     /// The unselected partition: every trail the search holds between the
     /// pair, the zero-length path or the closed trails when `s = e`.
     fn plain_partition(
@@ -385,24 +402,15 @@ impl<'a> Route<'a> {
         out: &mut MatchedSink<'_, '_>,
         trails: Option<impl FnOnce(NodeId, NodeId) -> Result<Vec<Vec<RelId>>>>,
     ) -> Result<()> {
-        // The constructed trails of a partition that resolves to one node:
-        // the zero-length path at a zero bound, else the shortest closed
-        // trail(s) — the search's pair trails never answer s = e.
-        let constructed = || {
-            if self.search.min == 0 {
-                Ok(vec![Vec::new()])
-            } else {
-                self.search.closed(s)
-            }
-        };
-        // The pair's ids decide, once: a pair that resolves to one node
-        // constructs its own trails — the statically-known self-pairs (no
-        // source at all) and a product or swept fan pair the ids collapsed
-        // — and a real pair consults the search's trails, which only a
-        // sourced partition can. A sourceless real pair is a bug, not a
-        // fallback: its trails would be fabricated.
+        if s == e && self.search.min == 0 {
+            self.offer_trail(s, e, &[], srow, out)?;
+            return Ok(());
+        }
+        if !self.qpp_endpoints_admitted(s, e)? {
+            return Ok(());
+        }
         let trails = if s == e {
-            constructed()?
+            self.search.closed(s)?
         } else {
             match trails {
                 Some(trails) => trails(s, e)?,
@@ -479,6 +487,9 @@ impl<'a> Route<'a> {
             // classic walker's `bind_trail` read the same
             row.insert(name.to_string(), bind_rel_stub_list(graph, trail));
         }
+        if let Some(inner) = self.shape.qpp_inner {
+            bind_qpp_inner(&mut row, graph, inner, s, trail);
+        }
         if !gpm_bind_node(graph, self.shape.end, e, &mut row) {
             return None;
         }
@@ -533,4 +544,70 @@ impl<'a> Route<'a> {
     pub(super) fn emitted(&self) -> usize {
         self.emitted.get()
     }
+}
+
+/// Build the interior-node admission predicate for a 1-hop QPP with inner node
+/// patterns.
+fn interior_predicate<'a>(
+    ctx: ExecCtx<'a>,
+    inner: QppInner<'a>,
+) -> Rc<dyn Fn(NodeId) -> Result<bool> + 'a> {
+    let cache: RefCell<IdMap<NodeId, bool>> = RefCell::new(IdMap::default());
+    Rc::new(move |id: NodeId| {
+        if let Some(&ok) = cache.borrow().get(&id) {
+            return Ok(ok);
+        }
+        let ok = qpp_node_ok(ctx, id, inner.head)? && qpp_node_ok(ctx, id, inner.tail)?;
+        cache.borrow_mut().insert(id, ok);
+        Ok(ok)
+    })
+}
+
+/// Bind group-variable lists for a 1-hop QPP's inner head and tail nodes along
+/// `trail`.
+fn bind_qpp_inner(
+    row: &mut Row,
+    graph: &ExecGraph<'_>,
+    inner: QppInner<'_>,
+    s: NodeId,
+    trail: &[RelId],
+) {
+    if inner.head.variable.is_none() && inner.tail.variable.is_none() {
+        return;
+    }
+    let path = path_from_trail(graph, s, trail);
+    let node_vals: Vec<Value> = path
+        .nodes
+        .into_iter()
+        .map(|n| Value::Node(n.into()))
+        .collect();
+    let k = trail.len();
+    let heads = &node_vals[..k];
+    let tails = &node_vals[1..];
+    for (var, slice) in [
+        (inner.head.variable.as_ref(), heads),
+        (inner.tail.variable.as_ref(), tails),
+    ] {
+        if let Some(var) = var {
+            row.insert(var.to_string(), Value::List(slice.to_vec().into()));
+        }
+    }
+}
+
+/// Evaluate a self-contained 1-hop QPP inner node pattern (labels, property
+/// map, and optional inline `WHERE` referencing only `np.variable`) against
+/// `id`.
+fn qpp_node_ok(ctx: ExecCtx<'_>, id: NodeId, np: &NodePattern) -> Result<bool> {
+    let empty = Row::new();
+    if !node_ok(ctx.graph, id, np, &empty, ctx.params)? {
+        return Ok(false);
+    }
+    let Some(where_expr) = &np.where_clause else {
+        return Ok(true);
+    };
+    let mut probe = empty;
+    if !gpm_bind_node(ctx.graph, np, id, &mut probe) {
+        return Ok(false);
+    }
+    predicate_holds(ctx.graph, &probe, where_expr, ctx.params)
 }

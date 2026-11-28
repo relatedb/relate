@@ -60,6 +60,8 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
     }
     let back = s.reversed();
     let t1 = back.hops(end)?;
+    let s1 = filter_interior(s, s1)?;
+    let t1 = filter_interior(s, t1)?;
     let t1_at: IdMap<NodeId, RelId> = t1.iter().copied().collect();
     let two = s1.iter().find_map(|&(mid, r1)| {
         let &r2 = t1_at.get(&mid)?;
@@ -101,6 +103,21 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
     Ok(hit)
 }
 
+/// Retain only 1-hop neighbors admitted as interior nodes (no-op when `s.interior`
+/// is `None`).
+fn filter_interior(s: &Search<'_, '_>, hops: Vec<(NodeId, RelId)>) -> Result<Vec<(NodeId, RelId)>> {
+    if !s.filters_interior() {
+        return Ok(hops);
+    }
+    let mut kept = Vec::with_capacity(hops.len());
+    for (node, rid) in hops {
+        if s.admits_interior(node)? {
+            kept.push((node, rid));
+        }
+    }
+    Ok(kept)
+}
+
 /// Depth and tree parent of each node one side reached; the origin has no
 /// parent. Keys are dense engine ids — the dense-id hasher rule
 /// (ADR-0355, LABS-337); SipHash on these probes was the profiled BFS
@@ -133,6 +150,19 @@ impl<'a, 'g> Side<'a, 'g> {
     /// Depth of the layer to expand next.
     fn depth(&self) -> Option<u32> {
         self.q.front().map(|&(_, d)| d)
+    }
+
+    /// Total edge degree of the nodes in the next layer to expand.
+    fn layer_edges(&self) -> usize {
+        let Some(layer) = self.depth() else {
+            return 0;
+        };
+        self.search.frontier_edges(
+            self.q
+                .iter()
+                .take_while(|&&(_, d)| d == layer)
+                .map(|&(node, _)| node),
+        )
     }
 }
 
@@ -176,7 +206,7 @@ fn bidir(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<Re
             break;
         }
         let best = meet.as_ref().map(Vec::len);
-        if front.q.len() <= back.q.len() {
+        if (front.layer_edges(), front.q.len()) <= (back.layer_edges(), back.q.len()) {
             // Front expanded: its tree holds the start half of the trail.
             if let Some(m) = expand_layer(&mut front, &back, best)? {
                 meet = Some(meet_trail(
@@ -278,8 +308,10 @@ fn expand_layer(
                 }
             }
             if let Entry::Vacant(v) = tree.entry(next) {
-                v.insert((layer + 1, Some((cur, rid))));
-                q.push_back((next, layer + 1));
+                if search.admits_interior(next)? {
+                    v.insert((layer + 1, Some((cur, rid))));
+                    q.push_back((next, layer + 1));
+                }
             }
             Ok(())
         })?;

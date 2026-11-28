@@ -23,6 +23,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use relate_core::{Error, NodeId, Path, RelId, Result};
 use relate_ir::{Direction, NodePattern, PathPattern, RelPattern};
@@ -145,9 +146,35 @@ pub(crate) struct Search<'a, 'g> {
     /// The batched hop reader's reusable buffers, held for the search's
     /// life instead of allocated per node entered.
     pub scratch: RefCell<HopBuf>,
+    /// Optional admission predicate for interior nodes (used by 1-hop
+    /// quantified path patterns carrying inner node labels or predicates).
+    /// `None` admits every interior node without overhead.
+    pub interior: Option<Rc<dyn Fn(NodeId) -> Result<bool> + 'a>>,
 }
 
 impl Search<'_, '_> {
+    /// Whether this search filters interior nodes through an admission predicate.
+    pub(super) fn filters_interior(&self) -> bool {
+        self.interior.is_some()
+    }
+
+    /// Whether `node` may appear as an interior node on a searched path.
+    pub(super) fn admits_interior(&self, node: NodeId) -> Result<bool> {
+        match &self.interior {
+            None => Ok(true),
+            Some(pred) => pred(node),
+        }
+    }
+
+    /// Total outgoing adjacency length along `self.dir` and `self.types` for
+    /// all nodes in `nodes` — the O(1)-per-node edge-count heuristic used by
+    /// bidirectional searches to expand the cheaper frontier side first.
+    pub(super) fn frontier_edges(&self, nodes: impl IntoIterator<Item = NodeId>) -> usize {
+        nodes
+            .into_iter()
+            .map(|node| self.graph.base().typed_adj_len(node, self.dir, &self.types))
+            .sum()
+    }
     /// The same search along the reversed direction.
     pub(crate) fn reversed(&self) -> Self {
         Self {

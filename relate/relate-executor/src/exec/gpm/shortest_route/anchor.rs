@@ -310,6 +310,9 @@ impl Route<'_> {
         // candidate.
         if start.variable.is_some() && start.variable == end.variable && self.bound(start).is_none()
         {
+            if self.shape.qpp_inner.is_some() {
+                return Ok(None);
+            }
             return Ok(Some(Anchor::Loop {
                 starts: self.start_candidates()?,
             }));
@@ -366,6 +369,9 @@ impl Route<'_> {
                 far.scan_side(end),
             )?,
         };
+        if self.shape.qpp_inner.is_some() && !matches!(anchor, Anchor::Pair { .. }) {
+            return Ok(None);
+        }
         Ok(Some(anchor))
     }
 
