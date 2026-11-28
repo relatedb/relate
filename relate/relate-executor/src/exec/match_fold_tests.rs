@@ -7,6 +7,7 @@
 
 use relate_core::Value;
 
+use crate::graph::Graph;
 use crate::pattern_engine::PatternEngine;
 
 use super::test_support::{
@@ -450,9 +451,8 @@ fn parked_fold_pairs_are_charged_against_the_expression_limit() {
     );
 }
 
-#[test]
-fn single_node_boolean_bytecode_predicate_in_path_fold() {
-    let g = crate::graph::Graph::default();
+fn person_graph() -> Graph {
+    let g = Graph::default();
     super::test_support::exec_autocommit(
         &g,
         "CREATE (a:Person {name: 'Alice'}),
@@ -466,32 +466,60 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
                (a)-[:KNOWS]->(b4)",
     )
     .unwrap();
-    for (cypher, expected) in [
+    g
+}
+
+#[test]
+fn single_node_boolean_bytecode_predicate_in_path_fold() {
+    let g = person_graph();
+    for (matched, rest, expected) in [
         // OR
         (
-            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5 RETURN count(b) AS c",
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5",
+            "RETURN count(b) AS c",
             3,
         ),
         // NOT
         (
-            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE NOT (b.age <= 20) RETURN count(b) AS c",
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE NOT (b.age <= 20)",
+            "RETURN count(b) AS c",
             2,
         ),
         // Mirrored comparison
         (
-            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE 20 < b.age RETURN count(b) AS c",
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE 20 < b.age",
+            "RETURN count(b) AS c",
             2,
         ),
         // Two-property comparison
         (
-            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.score > b.min_score RETURN count(b) AS c",
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.score > b.min_score",
+            "RETURN count(b) AS c",
             2,
         ),
     ] {
-        let fold_result = exec_cypher(&g, cypher);
-        let held = cypher.replace("RETURN", "WITH * RETURN");
-        let held_result = exec_cypher(&g, &held);
-        assert_eq!(fold_result.rows, held_result.rows, "parity for {cypher}");
-        assert_eq!(fold_result.rows, vec![vec![Value::Int(expected)]], "count for {cypher}");
+        let (written, held) = written_and_held(matched, rest);
+        assert_agrees_with_held(person_graph, "folded", &written, &held);
+        let records = profiled(&g, &written);
+        assert_eq!(
+            records.len(),
+            1,
+            "path fold must consume the aggregating RETURN into clause 0 for {written}"
+        );
+        let head = record_for(&records, 0);
+        assert_eq!(
+            head.rows, 1,
+            "path fold emits the single aggregated group row directly for {written}"
+        );
+        assert_eq!(
+            head.kernel, None,
+            "path fold runs try_match_folds, not the walker"
+        );
+        let got = exec_cypher(&g, &written);
+        assert_eq!(
+            got.rows,
+            vec![vec![Value::Int(expected)]],
+            "count for {written}"
+        );
     }
 }

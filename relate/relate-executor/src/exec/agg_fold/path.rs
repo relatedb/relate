@@ -77,30 +77,21 @@ struct FoldCaches {
     keys: IdMap<NodeId, CachedKey>,
 }
 
-struct FoldEnv<'a> {
+struct FoldEnv<'a, 'b> {
     graph: &'a ExecGraph<'a>,
     row: &'a Row,
     params: &'a BTreeMap<String, Value>,
     plan: &'a PathPlan,
-    caches: &'a mut FoldCaches,
-    /// The accumulator the fold lands bindings into rides the env the way
-    /// `caches` does, so the recursive `fold_steps` frames forward only
-    /// the walk state, never this. The seat template stays with the plan
-    /// (`plan.seats`) — the one canonical holder.
-    accum: &'a mut Accum,
-    /// ADR-0463 (LABS-781): the group table's retaining-total guard —
-    /// every new group's landing (map entry, key, retained key-half
-    /// values) grows it, enforced at the per-value cap while the groups
-    /// land, the same protocol the match-then-aggregate group map
-    /// follows. Rides the env the way `groups` does.
-    group_retained: &'a mut RetainedTotal,
+    caches: &'b mut FoldCaches,
+    accum: &'b mut Accum,
+    group_retained: &'b mut RetainedTotal,
     /// The row-scoped predicate verdicts: `PathPred::Cmp`'s other operand
     /// evaluates against this row, so a verdict is valid only within it.
     /// The env is constructed fresh per row, so the map starts empty.
     preds: IdMap<(usize, NodeId), bool>,
     /// Bytecode programs prepared lazily on first candidate evaluation
-    /// (ADR-0720), one slot per predicate in the plan.
-    bytecode: Vec<Vec<Option<PreparedBytecode<'a>>>>,
+    /// (ADR-0720), one slot per predicate in the plan, warmed across rows.
+    bytecode: &'b mut [Vec<Option<PreparedBytecode<'a>>>],
     /// The fold's walk tallies (LABS-805): the neighbor walks
     /// `collect_neighbors` counts accumulate here across every row and
     /// flush on drop at the fold's end — never a thread-local access
@@ -124,7 +115,7 @@ struct HopWalk<'a> {
     skip_rel: Option<RelId>,
 }
 
-fn slot_preds_hold(env: &mut FoldEnv<'_>, slot: usize, id: NodeId) -> Result<bool> {
+fn slot_preds_hold(env: &mut FoldEnv<'_, '_>, slot: usize, id: NodeId) -> Result<bool> {
     if let Some(&ok) = env.preds.get(&(slot, id)) {
         return Ok(ok);
     }
@@ -168,7 +159,7 @@ fn slot_preds_hold(env: &mut FoldEnv<'_>, slot: usize, id: NodeId) -> Result<boo
 }
 
 fn accept_slot(
-    env: &mut FoldEnv<'_>,
+    env: &mut FoldEnv<'_, '_>,
     node: &NodePattern,
     slot: usize,
     binding: NodeBinding<'_>,
@@ -195,7 +186,7 @@ fn accept_slot(
 /// from the hop step (LABS-801) — one name→id crossing per step, never
 /// per origin.
 fn collect_neighbors(
-    env: &FoldEnv<'_>,
+    env: &FoldEnv<'_, '_>,
     origin: NodeId,
     rel: &RelPattern,
     types: &RelTypes,
@@ -242,7 +233,7 @@ fn resolve_bound<'a>(over: Option<NodeId>, node: &'a NodePattern, row: &Row) -> 
     }
 }
 
-fn expand_hop(env: &mut FoldEnv<'_>, walk: &HopWalk<'_>) -> Result<Vec<HopEnd>> {
+fn expand_hop(env: &mut FoldEnv<'_, '_>, walk: &HopWalk<'_>) -> Result<Vec<HopEnd>> {
     let start_node = &walk.path.nodes[walk.rel_idx];
     let end_node = &walk.path.nodes[walk.rel_idx + 1];
     let rel = &walk.path.rels[walk.rel_idx];
@@ -387,7 +378,7 @@ impl HopOrientation<'_> {
 /// endpoints share a slot (one repeated variable) admits only the
 /// anchor's self-loop.
 fn walk_hop(
-    env: &mut FoldEnv<'_>,
+    env: &mut FoldEnv<'_, '_>,
     rel: HopRel<'_>,
     anchors: impl IntoIterator<Item = NodeId>,
     orientation: HopOrientation<'_>,
@@ -585,7 +576,7 @@ fn offer_aggs(
 /// slot ids, read the shape's bound slots, then absorb the binding into
 /// the groups — one match over the key plan yields the CachedKey, and
 /// the group insert-or-find, offer, and note tail runs exactly once.
-fn absorb(env: &mut FoldEnv<'_>, bindings: &[Option<NodeId>]) -> Result<()> {
+fn absorb(env: &mut FoldEnv<'_, '_>, bindings: &[Option<NodeId>]) -> Result<()> {
     let groups = match &mut *env.accum {
         Accum::NodeCounted { slot, counts } => {
             absorb_node_counted(
@@ -753,7 +744,7 @@ fn project_path_row(
 /// binding is absorbed. The groups ride the env, so the
 /// recursion forwards only the walk state.
 fn fold_steps(
-    env: &mut FoldEnv<'_>,
+    env: &mut FoldEnv<'_, '_>,
     patterns: &[PathPattern],
     step_idx: usize,
     skip_rel: Option<RelId>,
@@ -853,15 +844,17 @@ pub(crate) fn try_fold_path_aggs(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetur
         .iter()
         .map(|step| graph.rel_types_of(&patterns[step.pattern].rels[step.rel]))
         .collect();
+    // ADR-0720: bytecode programs prepare row-invariant constants lazily on
+    // first use and stay warm across all input rows of this fold.
+    let mut bytecode: Vec<Vec<Option<PreparedBytecode<'_>>>> = plan
+        .conjuncts
+        .iter()
+        .map(|c| (0..c.preds.len()).map(|_| None).collect())
+        .collect();
     for row in rows {
         // The env is per-row: the row-scoped `preds` map starts empty by
         // construction, while the graph-scoped `caches` maps stay warm
         // across rows.
-        let bytecode = plan
-            .conjuncts
-            .iter()
-            .map(|c| (0..c.preds.len()).map(|_| None).collect())
-            .collect();
         let mut env = FoldEnv {
             graph,
             row,
@@ -871,7 +864,7 @@ pub(crate) fn try_fold_path_aggs(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetur
             accum: &mut accum,
             group_retained: &mut group_retained,
             preds: IdMap::default(),
-            bytecode,
+            bytecode: &mut bytecode,
             tallies: &tallies,
             step_types: &step_types,
         };

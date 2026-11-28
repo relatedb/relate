@@ -4,8 +4,8 @@
 //!
 //! The engagement gate ([`compile`]) is deliberately conservative: a
 //! single unpatterned node over the one unbound seed row, a static label
-//! conjunction, and `WHERE` conjuncts that each read one property of the
-//! scan variable against a row-invariant, deterministic bound. Anything
+//! conjunction, and `WHERE` conjuncts over the scan variable (single-property
+//! null/comparison fast paths or single-node boolean bytecode, ADR-0720). Anything
 //! it cannot prove it declines, and the dispatcher runs today's per-row
 //! `match_clause` unchanged — same plan, same rows, so the openCypher TCK
 //! is the net either way.
@@ -278,11 +278,13 @@ fn compile<'a>(
     Some(plan)
 }
 
-/// Compile one conjunct, appending any new scratch key to `keys`. `None`
-/// declines the whole clause: the per-row path evaluates shapes this
-/// vocabulary does not cover (functions over the row, `OR`, `NOT`,
-/// comparisons of two properties, …), and declining keeps those answers
-/// byte-identical.
+/// Compile one conjunct, appending any new scratch key to `keys`.
+///
+/// Single-property `Null` and row-invariant `Cmp` compile to their fast-path
+/// variants. All other single-node boolean predicates (`OR`, `NOT`, mirrored
+/// comparisons, two-property comparisons) compile to [`BatchPred::Bytecode`]
+/// (ADR-0720). `None` declines the whole clause when bytecode compilation
+/// declines (e.g. functions over the row, cross-variable predicates).
 fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Option<BatchPred> {
     /// The chunk slot a predicate's key reads: an already-seen key keeps
     /// its column, a new one claims the next scratch slot.
