@@ -57,7 +57,11 @@ the check verb's stages are in `docs/api/extensions/spec.md`.
 Fastest path: `relate extension init my-ext` writes a complete package
 (`./my-ext/` — manifest, executable, README), then `extension install my-ext
 --from ./my-ext` and `relate run my-ext -d ./store` run it as it is.
-Edit only `walk()`; the glue around it is generated. The author loop
+Edit only `walk()`; the glue around it is generated. Remote: `relate extension
+install so-to-graph-py --from <github blob URL of extension.python.json>` (unsigned,
+`third-party`; the executable is fetched beside the manifest; refused over an
+existing `local` install of the same name).
+ The author loop
 (`init → edit → check → install --from → run`), the language tiers and the
 transport contract are `docs/api/extensions/authoring.md`; the trust tiers
 and what the install prints are `docs/api/extensions/install.md`.

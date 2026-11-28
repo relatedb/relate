@@ -29,6 +29,22 @@ protocol and collision checks, and a failed install leaves no residue — the
 package is staged in a sibling directory, verified, and only then renamed
 into place.
 
+## Example: install from a URL
+
+```text
+$ relate extension install so-to-graph-py --from \
+    https://github.com/relatedb/relate/blob/main/docs/api/extensions/examples/extension.python.json
+installed third-party extension so-to-graph-py 0.1.0 from https://github.com/relatedb/relate/blob/main/docs/api/extensions/examples/extension.python.json
+$ relate extension list
+so-to-graph-py 0.1.0 third-party https://github.com/relatedb/relate/blob/main/docs/api/extensions/examples/extension.python.json
+```
+
+The pasted `blob` page is rewritten to its raw-content URL; the manifest
+and the executable beside it are fetched, and the package lands under the
+`third-party` tier. A name already installed from a directory (`local`) is
+refused until removed. The install needs the network, so no CI job runs this
+example; the URL rewrite and manifest-URL rules are unit-tested.
+
 ## What the install prints
 
 ```text
