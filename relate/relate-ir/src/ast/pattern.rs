@@ -111,22 +111,62 @@ impl PathPattern {
         self.path_names().next().is_some()
     }
 
+    /// Whether `nodes`/`rels` and `elements` are in 1-to-1 alternating
+    /// correspondence (no quantified elements, no path mode, selector, or
+    /// path-level `WHERE`). True for plain patterns and for fixed-length
+    /// patterns whose only GPM feature is inline node/relationship `WHERE`
+    /// predicates — allowing `WHERE` folding and orientation reversal while
+    /// keeping `nodes`/`rels` and `elements` in sync.
+    pub fn has_compact_alternating_elements(&self) -> bool {
+        let f = self.classify_features();
+        !f.path_level_gpm && f.compact_alternating
+    }
+
     /// Whether this path must be matched by the GPM engine rather than the
     /// compact node/rel walker: either the compact `nodes`/`rels`
     /// representation was cleared at lowering (non-alternating or quantified
     /// element sequence), or GPM-only features are present (path mode, path
     /// selector, path-level or element-level predicates).
     pub fn needs_gpm(&self) -> bool {
-        self.nodes.is_empty()
+        let f = self.classify_features();
+        f.path_level_gpm || !f.compact_alternating || f.inline_where
+    }
+
+    fn classify_features(&self) -> PatternFeatures {
+        let path_level_gpm = self.nodes.is_empty()
             || self.mode.is_some()
             || self.selector.is_some()
-            || self.where_clause.is_some()
-            || self.elements.iter().any(|element| match element {
-                PatternElement::Node(node) => node.where_clause.is_some(),
-                PatternElement::Relationship(rel) => rel.where_clause.is_some() || rel.quantified,
-                PatternElement::Quantified(_) => true,
-            })
+            || self.where_clause.is_some();
+        let compact_alternating = self.elements.is_empty()
+            || (self.elements.len() == self.nodes.len() + self.rels.len()
+                && self
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .all(|(i, element)| match element {
+                        PatternElement::Node(_) => i % 2 == 0,
+                        PatternElement::Relationship(rel) => i % 2 == 1 && !rel.quantified,
+                        PatternElement::Quantified(_) => false,
+                    }));
+        let inline_where = self.elements.iter().any(|element| match element {
+            PatternElement::Node(node) => node.where_clause.is_some(),
+            PatternElement::Relationship(rel) => rel.where_clause.is_some(),
+            PatternElement::Quantified(_) => false,
+        }) || self.nodes.iter().any(|n| n.where_clause.is_some())
+            || self.rels.iter().any(|r| r.where_clause.is_some());
+        PatternFeatures {
+            path_level_gpm,
+            compact_alternating,
+            inline_where,
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PatternFeatures {
+    path_level_gpm: bool,
+    compact_alternating: bool,
+    inline_where: bool,
 }
 
 /// Collect the relationship variables of a pattern element list, recursing

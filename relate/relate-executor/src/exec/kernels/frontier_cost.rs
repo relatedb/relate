@@ -27,8 +27,12 @@
 //! only at its rel-count cap). Statistics that cannot price the hops (no
 //! histogram) keep the DFS.
 
+use relate_core::{NodeId, Value};
 use relate_ir::{Direction, Expr, NodePattern, PatternElement, RelPattern};
 use relate_planner::{endpoint_estimate, seed_rows, DegreeMoments, PatternStats};
+
+use crate::graph::Graph;
+use crate::row::Row;
 
 /// The DFS's measured cost per enumerated trail, in nanoseconds.
 const WALKER_NS_PER_TRAIL: f64 = 1490.0;
@@ -42,6 +46,11 @@ const FRONTIER_NS_PER_PROBE: f64 = 65.0;
 /// degree tail chained per hop), so the estimate engages rather than
 /// underestimates it.
 pub(super) const MAX_ESTIMATE_HOPS: usize = 1024;
+
+/// Maximum seed count for which the cost gate probes actual O(1) adjacency
+/// lengths on the resolved seeds instead of relying on the label's global
+/// mean degree (which underestimates hub seeds by orders of magnitude).
+const ACTUAL_SEED_DEGREE_CAP: usize = 16;
 
 /// What the DFS would enumerate and what the frontier would pay for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,8 +78,9 @@ impl CostEstimate {
 /// unlabeled target's estimate is the ladder's rank sentinel, an ordering
 /// fact no path count can reach).
 pub(super) fn frontier_engages(
+    graph: &Graph,
+    rows: &[Row],
     stats: &dyn PatternStats,
-    population: u128,
     conjuncts: &[Expr],
     start: &NodePattern,
     target: &NodePattern,
@@ -80,18 +90,106 @@ pub(super) fn frontier_engages(
         // The expansion passed the estimate's hop ceiling.
         return true;
     };
+    let population =
+        u128::try_from(graph.next_node_id()).expect("node ids are allocator-issued upward from 0");
     let unbound = |_: &str| false;
     let seeds = seed_rows(endpoint_estimate(start, &unbound, conjuncts.iter(), stats));
     let endpoints =
         seed_rows(endpoint_estimate(target, &unbound, conjuncts.iter(), stats)).min(population);
-    estimate(stats, population, seeds, endpoints, start, &hops)
+    let first_hop = probe_actual_first_hop_edges(graph, rows, start, &hops, seeds)
+        .or_else(|| first_hop_level(stats, population, seeds, start, &hops));
+    let Some(first_hop) = first_hop else {
+        return false;
+    };
+    estimate_from_level(stats, first_hop.seeds, endpoints, &hops, first_hop.trails)
         .is_some_and(CostEstimate::frontier_wins)
+}
+
+struct FirstHop {
+    seeds: u128,
+    trails: f64,
+}
+
+/// Probe the exact seed count and first-hop edge count for a small set of
+/// resolved seeds (either pre-bound in `rows` or resolved via an indexed
+/// literal equality on `start.properties`). Returns `None` if seeds are not
+/// cheaply resolvable or exceed [`ACTUAL_SEED_DEGREE_CAP`], letting the caller
+/// fall back to the label's global mean degree.
+fn probe_actual_first_hop_edges(
+    graph: &Graph,
+    rows: &[Row],
+    start: &NodePattern,
+    hops: &Expansion<'_>,
+    estimated_seeds: u128,
+) -> Option<FirstHop> {
+    let &first_idx = hops.sequence.first()?;
+    let first = hops.distinct[first_idx];
+    let start_bound = start
+        .variable
+        .as_ref()
+        .is_some_and(|var| rows.first().and_then(|r| r.get_name(var)).is_some());
+    let seed_ids: Vec<NodeId> = if start_bound {
+        if rows.len() > ACTUAL_SEED_DEGREE_CAP {
+            return None;
+        }
+        let var = start.variable.as_ref()?;
+        rows.iter()
+            .filter_map(|row| match row.get_name(var) {
+                Some(Value::Node(n)) => Some(n.id),
+                _ => None,
+            })
+            .collect()
+    } else if rows.len() == 1 && estimated_seeds <= ACTUAL_SEED_DEGREE_CAP as u128 {
+        probe_indexed_literal_seeds(graph, start)?
+    } else {
+        return None;
+    };
+    if seed_ids.is_empty() {
+        return None;
+    }
+    let rel_types = graph.rel_types_of(first, |name, token| {
+        token.id_or_else(|| graph.rel_type_id(name))
+    });
+    let total_edges: usize = seed_ids
+        .iter()
+        .map(|&id| graph.typed_adj_len(id, first.direction, &rel_types))
+        .sum();
+    Some(FirstHop {
+        seeds: seed_ids.len() as u128,
+        trails: total_edges as f64,
+    })
+}
+
+fn probe_indexed_literal_seeds(graph: &Graph, start: &NodePattern) -> Option<Vec<NodeId>> {
+    let Expr::Map(pairs) = start.properties.as_ref()? else {
+        return None;
+    };
+    if start.labels.is_empty() {
+        return None;
+    }
+    let labels: Vec<String> = start.label_names().map(|n| n.to_string()).collect();
+    let ts = graph.commit_ts();
+    let empty_params = std::collections::BTreeMap::new();
+    for (key, expr) in pairs {
+        let Some(val) = expr.seek_value(&empty_params).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        if let Some(ids) =
+            graph.lookup_equality_upto(&labels, key, &[val], ts, ACTUAL_SEED_DEGREE_CAP + 1)
+        {
+            if ids.len() <= ACTUAL_SEED_DEGREE_CAP {
+                return Some(ids);
+            }
+        }
+    }
+    None
 }
 
 /// The cost estimate of `hops` (every quantifier expanded to its maximum
 /// count) from `seeds` start rows, `None` when the statistics keep no
 /// degree histogram, or (for an incoming or undirected first hop) no pair
 /// counts, to price them with.
+#[cfg(test)]
 pub(super) fn estimate(
     stats: &dyn PatternStats,
     population: u128,
@@ -100,8 +198,19 @@ pub(super) fn estimate(
     start: &NodePattern,
     hops: &Expansion<'_>,
 ) -> Option<CostEstimate> {
-    let (&first, rest) = hops.sequence.split_first()?;
-    let first = hops.distinct[first];
+    let first_hop = first_hop_level(stats, population, seeds, start, hops)?;
+    estimate_from_level(stats, first_hop.seeds, endpoints, hops, first_hop.trails)
+}
+
+fn first_hop_level(
+    stats: &dyn PatternStats,
+    population: u128,
+    seeds: u128,
+    start: &NodePattern,
+    hops: &Expansion<'_>,
+) -> Option<FirstHop> {
+    let (&first_idx, _) = hops.sequence.split_first()?;
+    let first = hops.distinct[first_idx];
     let start_population = start
         .labels
         .iter()
@@ -109,8 +218,21 @@ pub(super) fn estimate(
         .min()
         .map_or(population, u128::from);
     let first_degrees = first_hop_degree_sum(stats, start, first)?;
+    let trails = seeds as f64 * mean_degree(first_degrees, start_population);
+    Some(FirstHop { seeds, trails })
+}
+
+fn estimate_from_level(
+    stats: &dyn PatternStats,
+    seeds: u128,
+    endpoints: u128,
+    hops: &Expansion<'_>,
+    level: f64,
+) -> Option<CostEstimate> {
+    let (&first, rest) = hops.sequence.split_first()?;
+    let first = hops.distinct[first];
     let seeds = seeds as f64;
-    let mut level = seeds * mean_degree(first_degrees, start_population);
+    let mut level = level;
     let mut trails = level;
     // A quantifier repeats the same rels up to 1024 times, and each
     // degree-moments consult scans the histograms: price each distinct
@@ -132,9 +254,21 @@ pub(super) fn estimate(
         trails += level;
     }
     let adjacency = stats.degree_moments(&[], &first.types)?.sum as f64 * sides(first);
+    let max_pairs = seeds * endpoints as f64;
+    let pairs = if max_pairs <= 0.0 || trails <= 0.0 {
+        0.0
+    } else {
+        // Balls-into-bins occupancy: expected distinct (seed, endpoint) pairs
+        // when `trails` arrivals land across `max_pairs` possible pairs.
+        // Matches `trails` when trails << max_pairs (trees/forests) and
+        // captures collision saturation as trails approaches max_pairs.
+        let ratio = trails / max_pairs;
+        let floor = 1.0_f64.min(trails).min(max_pairs);
+        (max_pairs * -(-ratio).exp_m1()).max(floor).min(trails)
+    };
     Some(CostEstimate {
         trails,
-        pairs: trails.min(seeds * endpoints as f64),
+        pairs,
         probes: trails.min(seeds * adjacency),
     })
 }

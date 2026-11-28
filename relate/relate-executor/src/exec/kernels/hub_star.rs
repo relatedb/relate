@@ -55,6 +55,10 @@ use super::{KernelMode, KernelOutput};
 /// The most rels one side binding can carry (the matcher's 2-hop bound).
 const MAX_SIDE_HOPS: usize = 2;
 
+/// Threshold above which a wide side A in a shared-terminal star is sorted
+/// in place by terminal id, replacing linear scans with binary search slices.
+pub(crate) const SHARED_TERMINAL_SORT_THRESHOLD: usize = 32;
+
 /// One side's binding for one hub: the rels taken and the nodes arrived
 /// at, hub → terminal order — the walker's per-pattern bindings, in the
 /// side's walk order.
@@ -137,12 +141,13 @@ pub(super) fn run(
             // circuits the same way — side B never expands for this hub.
             continue;
         }
+        let candidates = SideACandidates::new(&mut side_a, star.shared_terminal);
         expand_side(ctx, &star.sides[1], &side_types[1], hub, &tallies, |b| {
             // The pairing rule, per B row: a side B row combines with the
             // side A rows whose terminal it lands on (every row, for the
             // open star) and whose rels it does not reuse — the cross-side
             // relationship-uniqueness rule, per pair.
-            for a in &side_a {
+            for a in candidates.matching(b.terminal()) {
                 // The pairing loop is the run's quadratic phase; sample the
                 // token per pair so a cancelled statement stops here, not
                 // after the whole hub has paired.
@@ -161,6 +166,38 @@ pub(super) fn run(
         })?;
     }
     Ok(sink.finish())
+}
+
+/// Side-A candidate rows for combination with side B. When both sides must
+/// meet at a shared terminal and side A is wide, candidates are sorted in place
+/// by terminal id so each side-B arrival binary-searches only its matching
+/// slice instead of linearly scanning all of side A.
+struct SideACandidates<'a> {
+    rows: &'a [SideRow],
+    sorted: bool,
+}
+
+impl<'a> SideACandidates<'a> {
+    fn new(side_a: &'a mut Vec<SideRow>, shared_terminal: bool) -> Self {
+        let sorted = shared_terminal && side_a.len() > SHARED_TERMINAL_SORT_THRESHOLD;
+        if sorted {
+            side_a.sort_unstable_by_key(SideRow::terminal);
+        }
+        Self {
+            rows: side_a.as_slice(),
+            sorted,
+        }
+    }
+
+    fn matching(&self, terminal: NodeId) -> &[SideRow] {
+        if self.sorted {
+            let lo = self.rows.partition_point(|a| a.terminal() < terminal);
+            let hi = lo + self.rows[lo..].partition_point(|a| a.terminal() == terminal);
+            &self.rows[lo..hi]
+        } else {
+            self.rows
+        }
+    }
 }
 
 /// One side's walk-invariant state (LABS-805 round 2): the exec context,

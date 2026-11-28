@@ -179,6 +179,8 @@ mod memo_wiring_tests;
 // entry is the public path.
 pub(crate) use chain_count::try_fold_chain_count;
 pub(crate) use chain_tally::try_fold_two_hop_tally;
+#[cfg(test)]
+pub(crate) use hub_star::SHARED_TERMINAL_SORT_THRESHOLD;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{
