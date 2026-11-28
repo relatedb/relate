@@ -9,6 +9,7 @@ use relate_ir::{Direction, NodePattern, PathPattern, Projection, RelPattern};
 use relate_names::NamedToken;
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::PreparedBytecode;
 
 use crate::eval::{binary, eval};
 use crate::group_key::GroupKey;
@@ -97,6 +98,9 @@ struct FoldEnv<'a> {
     /// evaluates against this row, so a verdict is valid only within it.
     /// The env is constructed fresh per row, so the map starts empty.
     preds: IdMap<(usize, NodeId), bool>,
+    /// Bytecode programs prepared lazily on first candidate evaluation
+    /// (ADR-0720), one slot per predicate in the plan.
+    bytecode: Vec<Vec<Option<PreparedBytecode<'a>>>>,
     /// The fold's walk tallies (LABS-805): the neighbor walks
     /// `collect_neighbors` counts accumulate here across every row and
     /// flush on drop at the fold's end — never a thread-local access
@@ -120,43 +124,46 @@ struct HopWalk<'a> {
     skip_rel: Option<RelId>,
 }
 
-fn path_pred_holds(
-    graph: &ExecGraph<'_>,
-    row: &Row,
-    params: &BTreeMap<String, Value>,
-    pred: &PathPred,
-    id: NodeId,
-) -> Result<bool> {
-    match pred {
-        PathPred::Null { key, is_null } => {
-            let value = graph.node_prop_resolved(id, key).unwrap_or(Value::Null);
-            Ok(value.is_null() == *is_null)
-        }
-        PathPred::Cmp { key, op, other } => {
-            let prop = graph.node_prop_resolved(id, key).unwrap_or(Value::Null);
-            let other = eval(graph, row, other, params)?;
-            Ok(binary(graph, *op, prop, other)?.truthy() == Some(true))
-        }
-        PathPred::Bytecode(code) => {
-            let ctx = ExecCtx::new(graph, params);
-            let mut prepared = code.prepare(ctx)?;
-            prepared.admits(ctx, id)
-        }
-    }
-}
-
 fn slot_preds_hold(env: &mut FoldEnv<'_>, slot: usize, id: NodeId) -> Result<bool> {
     if let Some(&ok) = env.preds.get(&(slot, id)) {
         return Ok(ok);
     }
+    let FoldEnv {
+        graph,
+        row,
+        params,
+        plan,
+        bytecode,
+        preds,
+        ..
+    } = env;
+    let ctx = ExecCtx::new(graph, params);
     let mut ok = true;
-    for pred in &env.plan.conjuncts[slot].preds {
-        if !path_pred_holds(env.graph, env.row, env.params, pred, id)? {
+    for (pred_idx, pred) in plan.conjuncts[slot].preds.iter().enumerate() {
+        let holds = match pred {
+            PathPred::Null { key, is_null } => {
+                let value = graph.node_prop_resolved(id, key).unwrap_or(Value::Null);
+                value.is_null() == *is_null
+            }
+            PathPred::Cmp { key, op, other } => {
+                let prop = graph.node_prop_resolved(id, key).unwrap_or(Value::Null);
+                let other = eval(graph, row, other, params)?;
+                binary(graph, *op, prop, other)?.truthy() == Some(true)
+            }
+            PathPred::Bytecode(code) => {
+                if bytecode[slot][pred_idx].is_none() {
+                    bytecode[slot][pred_idx] = Some(code.prepare(ctx)?);
+                }
+                let prepared = bytecode[slot][pred_idx].as_mut().expect("just prepared");
+                prepared.admits(ctx, id)?
+            }
+        };
+        if !holds {
             ok = false;
             break;
         }
     }
-    env.preds.insert((slot, id), ok);
+    preds.insert((slot, id), ok);
     Ok(ok)
 }
 
@@ -850,6 +857,11 @@ pub(crate) fn try_fold_path_aggs(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetur
         // The env is per-row: the row-scoped `preds` map starts empty by
         // construction, while the graph-scoped `caches` maps stay warm
         // across rows.
+        let bytecode = plan
+            .conjuncts
+            .iter()
+            .map(|c| (0..c.preds.len()).map(|_| None).collect())
+            .collect();
         let mut env = FoldEnv {
             graph,
             row,
@@ -859,6 +871,7 @@ pub(crate) fn try_fold_path_aggs(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetur
             accum: &mut accum,
             group_retained: &mut group_retained,
             preds: IdMap::default(),
+            bytecode,
             tallies: &tallies,
             step_types: &step_types,
         };

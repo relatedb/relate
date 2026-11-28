@@ -456,20 +456,42 @@ fn single_node_boolean_bytecode_predicate_in_path_fold() {
     super::test_support::exec_autocommit(
         &g,
         "CREATE (a:Person {name: 'Alice'}),
-               (b1:Person {name: 'Bob', age: 25, score: 2}),
-               (b2:Person {name: 'Charlie', age: 15, score: 3}),
-               (b3:Person {name: 'Dave', age: 30, score: 10}),
-               (b4:Person {name: 'Eve', age: 18, score: 8}),
+               (b1:Person {name: 'Bob', age: 25, score: 2, min_score: 5}),
+               (b2:Person {name: 'Charlie', age: 15, score: 3, min_score: 1}),
+               (b3:Person {name: 'Dave', age: 30, score: 10, min_score: 8}),
+               (b4:Person {name: 'Eve', age: 18, score: 8, min_score: 12}),
                (a)-[:KNOWS]->(b1),
                (a)-[:KNOWS]->(b2),
                (a)-[:KNOWS]->(b3),
                (a)-[:KNOWS]->(b4)",
     )
     .unwrap();
-    let cypher = "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5 RETURN count(b) AS c";
-    let fold_result = exec_cypher(&g, cypher);
-    let held = "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5 WITH * RETURN count(b) AS c";
-    let held_result = exec_cypher(&g, held);
-    assert_eq!(fold_result.rows, held_result.rows);
-    assert_eq!(fold_result.rows, vec![vec![Value::Int(3)]]);
+    for (cypher, expected) in [
+        // OR
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5 RETURN count(b) AS c",
+            3,
+        ),
+        // NOT
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE NOT (b.age <= 20) RETURN count(b) AS c",
+            2,
+        ),
+        // Mirrored comparison
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE 20 < b.age RETURN count(b) AS c",
+            2,
+        ),
+        // Two-property comparison
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.score > b.min_score RETURN count(b) AS c",
+            2,
+        ),
+    ] {
+        let fold_result = exec_cypher(&g, cypher);
+        let held = cypher.replace("RETURN", "WITH * RETURN");
+        let held_result = exec_cypher(&g, &held);
+        assert_eq!(fold_result.rows, held_result.rows, "parity for {cypher}");
+        assert_eq!(fold_result.rows, vec![vec![Value::Int(expected)]], "count for {cypher}");
+    }
 }

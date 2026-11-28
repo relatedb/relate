@@ -10,7 +10,7 @@ use super::frontier_cost::{
     MAX_ESTIMATE_HOPS,
 };
 use crate::exec::test_support::{
-    build, exec_autocommit, exec_cypher, frontier_decline_of, named_node, one_hop_rel, profiled,
+    build, exec_autocommit, frontier_decline_of, named_node, one_hop_rel, profiled,
     profiled_params, quantified, served, try_exec_cypher_params,
 };
 use crate::frontier_decline::{FrontierDecline, FrontierDeclineReason};
@@ -279,10 +279,7 @@ fn co_change(commits: usize, files: usize, reach: usize) -> Graph {
 
 /// Run `cypher` under `engine`, leaving the graph on the default routing.
 fn rows_under(g: &mut Graph, engine: PatternEngine, cypher: &str) -> Vec<Vec<Value>> {
-    g.configure_pattern_engine(engine);
-    let rows = exec_cypher(g, cypher).rows;
-    g.configure_pattern_engine(PatternEngine::Auto);
-    rows
+    rows_under_params(g, engine, cypher, &std::collections::BTreeMap::new())
 }
 
 /// Run `cypher` with `params` under `engine`, leaving the graph on default routing.
@@ -442,17 +439,12 @@ fn the_auto_gate_prices_a_sink_label_from_its_in_degree() {
     }
 }
 
-/// A hub seed in a large sparse-mean graph: the global label mean degree is
-/// low (so mean-degree pricing would decline), but probing the hub seed's
-/// actual O(1) adjacency length plus occupancy-based pair saturation engages
-/// the frontier automatically — and every routing agrees on the answer.
-#[test]
-fn hub_seed_engages_frontier_via_actual_degree_and_occupancy() {
-    let mut g = Graph::default();
-    // Create 1 hub + 30 spokes + 200 isolated background nodes (pulling the
-    // label mean degree down to ~2). Connect the hub to all 30 spokes and
-    // connect spokes into a dense clique-like ring so 2-hop trails explode
-    // while distinct endpoints stay <= 31.
+/// A hub seed in a large sparse-mean graph: 1 hub + 30 spokes + 200 isolated
+/// background nodes (pulling the label mean degree down to ~2). Connect the
+/// hub to all 30 spokes and connect spokes into a dense clique-like ring so
+/// 2-hop trails explode while distinct endpoints stay <= 31.
+fn hub_graph() -> Graph {
+    let g = Graph::default();
     let mut create = String::from("CREATE (h:User {id: 1})");
     for i in 0..30 {
         create.push_str(&format!(", (s{i}:User {{id: {}}})", 10 + i));
@@ -469,7 +461,16 @@ fn hub_seed_engages_frontier_via_actual_degree_and_occupancy() {
     }
     exec_autocommit(&g, &create).unwrap();
     exec_autocommit(&g, "CREATE INDEX user_id FOR (u:User) ON (u.id)").unwrap();
+    g
+}
 
+/// A hub seed in a large sparse-mean graph: the global label mean degree is
+/// low (so mean-degree pricing would decline), but probing the hub seed's
+/// actual O(1) adjacency length plus occupancy-based pair saturation engages
+/// the frontier automatically — and every routing agrees on the answer.
+#[test]
+fn hub_seed_engages_frontier_via_actual_degree_and_occupancy() {
+    let mut g = hub_graph();
     let cypher = "MATCH (u:User {id: 1})-[:KNOWS*1..2]-(f:User) RETURN count(DISTINCT f) AS c";
     assert_eq!(
         served(&profiled(&g, cypher)).kernel,
@@ -483,24 +484,7 @@ fn hub_seed_engages_frontier_via_actual_degree_and_occupancy() {
 
 #[test]
 fn parameterized_hub_seed_engages_frontier_via_actual_degree() {
-    let mut g = Graph::default();
-    let mut create = String::from("CREATE (h:User {id: 1})");
-    for i in 0..30 {
-        create.push_str(&format!(", (s{i}:User {{id: {}}})", 10 + i));
-        create.push_str(&format!(", (h)-[:KNOWS]->(s{i})"));
-    }
-    for i in 0..30 {
-        for step in 1..=10 {
-            let j = (i + step) % 30;
-            create.push_str(&format!(", (s{i})-[:KNOWS]->(s{j})"));
-        }
-    }
-    for i in 0..200 {
-        create.push_str(&format!(", (:User {{id: {}}})", 1000 + i));
-    }
-    exec_autocommit(&g, &create).unwrap();
-    exec_autocommit(&g, "CREATE INDEX user_id FOR (u:User) ON (u.id)").unwrap();
-
+    let mut g = hub_graph();
     let cypher = "MATCH (u:User {id: $id})-[:KNOWS*1..2]-(f:User) RETURN count(DISTINCT f) AS c";
     let mut params = std::collections::BTreeMap::new();
     params.insert("id".to_string(), Value::Int(1));

@@ -406,12 +406,13 @@ fn single_node_boolean_bytecode_predicate_engages_and_matches_walker() {
     let g = Builder::new().done();
     exec_autocommit(
         &g,
-        "CREATE (:Person {age: 25, score: 2}),
-               (:Person {age: 15, score: 3}),
-               (:Person {age: 30, score: 10}),
-               (:Person {age: 18, score: 8})",
+        "CREATE (:Person {age: 25, score: 2, min_score: 5}),
+               (:Person {age: 15, score: 3, min_score: 1}),
+               (:Person {age: 30, score: 10, min_score: 8}),
+               (:Person {age: 18, score: 8, min_score: 12})",
     )
     .unwrap();
+    // OR
     let res = differential(
         &g,
         "MATCH (n:Person) WHERE n.age > 20 OR n.score < 5 RETURN n LIMIT 10",
@@ -427,4 +428,31 @@ fn single_node_boolean_bytecode_predicate_engages_and_matches_walker() {
     )
     .unwrap();
     assert_eq!(counted.rows, vec![vec![Value::Int(3)]]);
+
+    // NOT (...)
+    let not_res = differential(
+        &g,
+        "MATCH (n:Person) WHERE NOT (n.age <= 20) RETURN count(n)",
+        true,
+    )
+    .unwrap();
+    assert_eq!(not_res.rows, vec![vec![Value::Int(2)]]);
+
+    // Mirrored comparison (bound < prop)
+    let mirrored = differential(
+        &g,
+        "MATCH (n:Person) WHERE 20 < n.age RETURN count(n)",
+        true,
+    )
+    .unwrap();
+    assert_eq!(mirrored.rows, vec![vec![Value::Int(2)]]);
+
+    // Two-property comparison (n.score > n.min_score)
+    let two_prop = differential(
+        &g,
+        "MATCH (n:Person) WHERE n.score > n.min_score RETURN count(n)",
+        true,
+    )
+    .unwrap();
+    assert_eq!(two_prop.rows, vec![vec![Value::Int(2)]]);
 }

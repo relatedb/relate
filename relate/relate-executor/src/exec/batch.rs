@@ -296,50 +296,39 @@ fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Opt
             }
         }
     }
-    let fast_path = match expr {
-        Expr::Unary { op, expr } => {
-            let is_null = match op {
-                UnaryOp::IsNull => true,
-                UnaryOp::IsNotNull => false,
-                _ => return None,
-            };
-            let (v, key) = var_prop_named(expr)?;
-            if v != var {
-                return None;
+    match expr {
+        Expr::Unary {
+            op: op @ (UnaryOp::IsNull | UnaryOp::IsNotNull),
+            expr: inner,
+        } => {
+            if let Some((v, key)) = var_prop_named(inner) {
+                if v == var {
+                    return Some(BatchPred::Null {
+                        slot: slot_of(key, keys),
+                        is_null: *op == UnaryOp::IsNull,
+                    });
+                }
             }
-            Some(BatchPred::Null {
-                slot: slot_of(key, keys),
-                is_null,
-            })
         }
         Expr::Binary { op, left, right } if is_pred_op(*op) => {
-            // The property must be the scan variable's, on the left: a
-            // mirrored comparison declines (conservative, like the fold's
-            // operand-asymmetric declines).
-            let (v, key) = var_prop_named(left)?;
-            if v != var {
-                return None;
+            if let Some((v, key)) = var_prop_named(left) {
+                if v == var && bound_is_row_invariant(right) {
+                    return Some(BatchPred::Cmp {
+                        slot: slot_of(key, keys),
+                        op: *op,
+                        bound: (**right).clone(),
+                    });
+                }
             }
-            // The bound is row-invariant — no variables, no
-            // nondeterministic call, no scope-bearing variant — the one
-            // canonical proof ([`crate::eval::bound_is_row_invariant`]), so the filter
-            // evaluates it once per chunk instead of per row.
-            if !bound_is_row_invariant(right) {
-                return None;
-            }
-            Some(BatchPred::Cmp {
-                slot: slot_of(key, keys),
-                op: *op,
-                bound: (**right).clone(),
-            })
         }
-        _ => None,
-    };
-    if fast_path.is_some() {
-        return fast_path;
+        _ => {}
     }
-    NodeBytecode::compile_entries_and_exprs(Some(var), std::iter::empty(), std::iter::once(expr))
-        .map(BatchPred::Bytecode)
+    NodeBytecode::compile_entries_and_exprs(
+        Some(var),
+        std::iter::empty(),
+        std::slice::from_ref(expr),
+    )
+    .map(BatchPred::Bytecode)
 }
 
 /// The scan operator: one chunk over a batch of admitted candidates —
@@ -407,14 +396,7 @@ fn filter_chunk(
                 survivors = apply_cmp(chunk.column(*slot), *op, &bound_value, survivors)?;
             }
             BatchPred::Bytecode(code) => {
-                let mut prepared = code.prepare(ctx)?;
-                let mut kept = Vec::with_capacity(survivors.len());
-                for idx in survivors {
-                    if prepared.admits(ctx, batch[idx])? {
-                        kept.push(idx);
-                    }
-                }
-                survivors = kept;
+                survivors = apply_bytecode(ctx, code, batch, survivors)?;
             }
         }
     }
@@ -513,6 +495,23 @@ fn apply_null(column: &Column, is_null: bool, survivors: Vec<usize>) -> Vec<usiz
         .into_iter()
         .filter(|&row| column.is_null(row) == is_null)
         .collect()
+}
+
+/// One general bytecode predicate's pass over the survivor set (ADR-0720).
+fn apply_bytecode(
+    ctx: ExecCtx<'_>,
+    code: &NodeBytecode,
+    batch: &[NodeId],
+    survivors: Vec<usize>,
+) -> Result<Vec<usize>> {
+    let mut prepared = code.prepare(ctx)?;
+    let mut kept = Vec::with_capacity(survivors.len());
+    for idx in survivors {
+        if prepared.admits(ctx, batch[idx])? {
+            kept.push(idx);
+        }
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]
