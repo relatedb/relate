@@ -97,10 +97,12 @@ pub const BATCHED: &str = "Batched";
 /// replaced with the correct empty survivor set — emitted only when
 /// nonzero (a count's presence-only shape), with the metric set.
 pub const ZONE_SKIPS: &str = "ZoneSkips";
-/// Bound-both-ends ExpandInto probe attempts. Emitted only when nonzero.
+/// Bound-both-ends ExpandInto probe attempts. Emitted with the ExpandInto
+/// group only when nonzero.
 pub const EXPAND_INTO_PROBES: &str = "ExpandIntoProbes";
 /// ExpandInto probes that scanned from the smaller-degree destination side.
-/// Emitted only when nonzero.
+/// Emitted as part of the ExpandInto group whenever `ExpandIntoProbes > 0`
+/// (including when 0).
 pub const EXPAND_INTO_REVERSED: &str = "ExpandIntoReversed";
 /// The ExpandInto group keys, in canonical wire order (probes, reversed).
 pub const EXPAND_INTO_GROUP_KEYS: [&str; 2] = [EXPAND_INTO_PROBES, EXPAND_INTO_REVERSED];

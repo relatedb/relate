@@ -384,6 +384,11 @@ pub(super) fn match_backward(
     match crate::pattern_walk::binding(&path.nodes[idx - 1], &row) {
         crate::pattern_walk::Binding::Mismatch => return Ok(()),
         crate::pattern_walk::Binding::Bound(target) => {
+            let np = &path.nodes[idx - 1];
+            let gate = pm.spec.gate_spec(np, &row);
+            if !predicate_spec::candidate_ok(graph, gate, target)? {
+                return Ok(());
+            }
             return super::expand_into::expand_into_hop(
                 pm,
                 idx - 1,
@@ -455,6 +460,11 @@ fn backward_candidate(
     else {
         return Ok(());
     };
+    let np = &path.nodes[idx - 1];
+    let gate = pm.spec.gate_spec(np, row);
+    if !predicate_spec::candidate_ok(graph, gate, prev)? {
+        return Ok(());
+    }
     let rel_idx = idx - 1;
     let rel_rung = &pm.ladder.rel[rel_idx];
     let mut row2 = row.clone();
@@ -492,9 +502,6 @@ fn backward_continue(
     } = *pm;
     let np = &path.nodes[idx - 1];
     let gate = pm.spec.gate_spec(np, &row2);
-    if !predicate_spec::candidate_ok(graph, gate, prev)? {
-        return Ok(());
-    }
     #[cfg(test)]
     PIVOT_BACKWARD_HOPS.with(|count| count.set(count.get() + 1));
     let rel_idx = idx - 1;
