@@ -167,6 +167,14 @@ No behavior without tests.
   history and a pointer
 - The engine's TCK extension corpus and the CIP-derived eval suite live in
   the harness (ADR-0520); no in-repo allowlist, skip list, or pass claim
+- **Plan-shape assertions in `PROFILE` tests.** Every query-engine
+  optimization or operator capability ships `PROFILE` plan-shape assertions
+  (alongside differential correctness tests) proving that both the base
+  query and syntactic perturbations (inline `WHERE` vs clause `WHERE`,
+  `OR`/`NOT`/mirrored/2-property predicates, `$param` vs literal, reversed
+  direction, 1-hop QPP interior filter) land on the same operator /
+  `NodeBytecode` / `ExpandInto` plan and do not silently `Decline` to the
+  walker
 - Every public API example runs in CI
 
 ### Final gates (CI, `.github/workflows/ci.yml`)
@@ -336,6 +344,20 @@ rate.
   executed (e.g. `extensions/relate-dungeon/reference/`, LABS-884)
 - **Don't re-split a fact.** A centralized fact (alias table, constant) is
   consulted at every use site, never re-derived at one
+- **Generalize before specializing (no new executor fast-path rungs).**
+  Never add a new bespoke executor fast-path rung unless its ADR explicitly
+  answers: (a) why existing composable physical operators (`Scan`,
+  `Filter`/`NodeBytecode`, `Expand`, `ExpandInto`, `HashJoin`,
+  `SemiMasker`, `Aggregate`) cannot express the query class, and (b) which
+  existing bespoke rung(s) it subsumes or deletes. Never add a new
+  predicate/expression compiler — every operator consumes `NodeBytecode`
+  (ADR-0720) or the general evaluator, never a new `PropCmp`/`BatchPred`
+  subset. Adding a specialized kernel requires either retiring an existing
+  rung or demonstrating ≥10× speedup on a *class* of queries that
+  composable operators cannot express; as each general operator lands,
+  schedule a follow-up deletion PR for the bespoke rungs it supersedes
+  (driving pattern dispatch rungs down toward 3–4: general morsel pipeline,
+  frontier NFA for regular/QPP, shortest-path engine)
 - **Dedup refactors preserve semantics** (kill/reap on deadline, error
   text); doc comments stay attached to their item; `use` blocks ordered
 
@@ -402,6 +424,13 @@ Process, not code shape:
   `agent-dx`. Bug = its Area + `correctness`; speed = + `perf`. Missing
   label or project = invisible to night-shift queries and dashboards.
   `issue update --labels` REPLACES the label set (no add-label form)
+- **Frame performance tickets by capability/operator, never by benchmark
+  query ID.** Do not file tickets as "Optimize LDBC Q7" or "Make Pokec Q4
+  < 50ms" — frame them around the missing operator or planner capability
+  (e.g., "Support CSR adjacency intersection (`ExpandInto`) for
+  bound-both-ends hops (unblocks Pokec c07, LDBC Q7, cyclic joins)") with
+  acceptance criteria requiring both the target query and 3–4 syntactic
+  perturbations to stay on the same operator
 - **review-tasks issues: always file with status `Agent Backlog`** — the
   work-picking queries and backlog sweeps read that state; anything else
   is invisible to pickers until manually re-stated. `In Progress`/`Done`
@@ -639,7 +668,11 @@ profiler. Loop: [`docs/testing/query-latency.md`](docs/testing/query-latency.md)
 — `cargo run --release -p relate-query-latency -- run --qids N
 --min-time 5` for p50, `make query-latency-profile QID=N` for the
 profile, one hypothesis per change, and the full SF0.1 suite (+ SF1 when
-the effect grows with size) before the PR.
+the effect grows with size) before the PR. Always check syntactic
+perturbations and cliff ratios (inline `WHERE` vs clause `WHERE`,
+`OR`/`NOT`/mirrored/2-property predicates, `$param` vs literal, reversed
+direction) alongside headline p50 latency so an optimization never trades
+a 2× headline win for a 500× syntactic cliff.
 
 ## Cypher dialect
 

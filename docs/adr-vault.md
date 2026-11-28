@@ -77,6 +77,17 @@ again, format and content alike.
   one decision per file; cite others as `[ADR-NNNN](./NNNN-slug.md)` links
 - Template order: **Context**, **Decision**, **Alternatives considered**
   (each ends with rejection reason), **Consequences**
+- **Executor / fast-path gate:** any ADR proposing a new executor operator
+  or fast-path rung must explicitly answer in **Decision** /
+  **Alternatives considered**: (a) why existing composable physical
+  operators (`Scan`, `Filter`/`NodeBytecode`, `Expand`, `ExpandInto`,
+  `HashJoin`, `SemiMasker`, `Aggregate`) cannot express the query class;
+  (b) which existing bespoke rung(s) it subsumes or retires (or the ≥10×
+  class-wide speedup justifying a new rung); (c) confirmation that it
+  consumes `NodeBytecode` ([ADR-0720](./adr/0720-flat-bytecode-node-predicate-evaluator.md))
+  or the general evaluator rather than introducing a new predicate subset;
+  and (d) the perturbation / cliff invariants tested alongside the target
+  query
 
 ### Areas and tags
 
