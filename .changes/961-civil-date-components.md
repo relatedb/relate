@@ -1,0 +1,2 @@
+### Fixed
+- Component accessors (`.year`, `.month`, `.day`, `.week`, `.weekYear`, `.ordinalDay`, `.dayOfWeek`, the clock parts, `.offset`, `.timezone`, …) now read far-year values (±999999999) instead of failing with "no such component". `.epochSeconds`/`.epochMillis` on a far-year datetime read exactly while the millisecond count fits a 64-bit integer, and otherwise fail with a typed out-of-range error, as the reference engine does.

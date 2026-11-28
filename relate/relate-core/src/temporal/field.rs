@@ -14,17 +14,32 @@ use super::exact;
 pub(super) const MONTHS_PER_YEAR: i128 = 12;
 pub(super) const MONTHS_PER_QUARTER: i128 = 3;
 
-/// The first month of `quarter` (1-4) — the one derivation of the
-/// quarter→month relation from [`MONTHS_PER_QUARTER`], shared by the
-/// quarter date form's parser and any consumer naming a quarter's start.
+/// The constant's u32 view, cast once like the f64 sites above; every
+/// quarter relation below reads it.
+const MPQ: u32 = MONTHS_PER_QUARTER as u32;
+
+/// The first month of the 1-based `quarter` — the one arithmetic of the
+/// quarter→month relation, no range gate.
+fn quarter_start(quarter: u32) -> u32 {
+    (quarter - 1) * MPQ + 1
+}
+
+/// The first month of `quarter` (1-4), `None` outside it — the quarter date
+/// form's parser and any consumer naming a quarter's start.
 pub(super) fn first_month_of_quarter(quarter: u32) -> Option<u32> {
-    if !(1..=4).contains(&quarter) {
-        return None;
-    }
-    // The constant's u32 view, cast once like the f64 sites above; the
-    // range gate above is the function's only `None`.
-    const MPQ: u32 = MONTHS_PER_QUARTER as u32;
-    Some((quarter - 1) * MPQ + 1)
+    (1..=4).contains(&quarter).then(|| quarter_start(quarter))
+}
+
+/// The quarter (1-4) a month (1-12) falls in — the inverse of
+/// [`first_month_of_quarter`].
+pub(super) fn quarter_of_month(month: u32) -> u32 {
+    (month - 1) / MPQ + 1
+}
+
+/// The first month of the quarter a month (1-12) falls in — total over every
+/// valid month, unlike [`first_month_of_quarter`], which names a quarter.
+pub(super) fn quarter_start_month(month: u32) -> u32 {
+    quarter_start(quarter_of_month(month))
 }
 
 pub(super) const DAYS_PER_WEEK: i128 = 7;
