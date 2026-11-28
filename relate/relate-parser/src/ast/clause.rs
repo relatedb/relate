@@ -135,7 +135,8 @@ pub struct ScanHint {
 /// or the text-typed `USING TEXT INDEX` form. The kinds share one
 /// fulfillability policy — the front end validates the variable, label
 /// and WHERE predicate for every kind, exactly as it does for the plain
-/// hint — and differ only in the spelling rendered back to the user.
+/// hint — and differ in the spelling rendered back to the user and in one
+/// capability, [`IndexHintKind::serves_is_not_null`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexHintKind {
     Index,
@@ -154,6 +155,18 @@ impl IndexHintKind {
             IndexHintKind::Index => "INDEX",
             IndexHintKind::RangeIndex => "RANGE INDEX",
             IndexHintKind::TextIndex => "TEXT INDEX",
+        }
+    }
+
+    /// Whether an index of this kind serves an `IS NOT NULL` predicate on
+    /// the hinted property: a plain or RANGE index does, a TEXT index does
+    /// not (live Neo4j 2026.10.1: a `TEXT INDEX` hint with only `IS NOT
+    /// NULL` is 42N77/42N76). The front end's hint fulfillability rule
+    /// reads it here, the one home of the per-kind capability.
+    pub fn serves_is_not_null(&self) -> bool {
+        match self {
+            IndexHintKind::Index | IndexHintKind::RangeIndex => true,
+            IndexHintKind::TextIndex => false,
         }
     }
 }

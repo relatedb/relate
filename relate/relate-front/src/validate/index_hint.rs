@@ -5,20 +5,23 @@
 //! the MATCH's graph pattern binds `<var>` as a *node* carrying `<Label>`
 //! (in the pattern or a label predicate) and the WHERE clause contains a
 //! compatible predicate on `<var>.<prop>` — an equality/range comparison,
-//! an `IN`, or a string predicate. `id(v)`/`elementId(v)` as the compared
-//! value is not a constant an index can serve, and `IS NULL`/`<>` are not
-//! index predicates either. Every rule here is live-verified against
+//! an `IN`, a string predicate, or `IS NOT NULL` (served from a RANGE
+//! index, so not under a `TEXT INDEX` hint). `id(v)`/`elementId(v)` as the
+//! compared value is not a constant an index can serve, and `IS NULL`,
+//! `NOT v.p IS NULL` and `<>` are not index predicates either (all
+//! live-verified, 2026.10.1). Every rule here is live-verified against
 //! neo4j:2026.09-enterprise; Relate's planner is not cost-based, so the
 //! hint steers nothing — only the compile-time rejection is reproduced.
 //!
 //! The typed spellings — `USING RANGE INDEX <var>:<Label>(<prop>)`
 //! (`relate_parser::IndexHintKind::RangeIndex`) and `USING TEXT INDEX
 //! <var>:<Label>(<prop>)` (`relate_parser::IndexHintKind::TextIndex`) —
-//! pass through this same battery unchanged: RANGE was verified against
-//! Neo4j 2026.10.1 accepted-with-an-equality-predicate and TEXT with a
-//! CONTAINS predicate, so no kind-specific predicate narrowing is
-//! invented here — the kinds differ only in the spelling the 42N76 text
-//! renders.
+//! pass through this same battery: RANGE was verified against Neo4j
+//! 2026.10.1 accepted-with-an-equality-predicate and TEXT with a CONTAINS
+//! predicate. The one kind-specific rule is `IS NOT NULL`
+//! (`IndexHintKind::serves_is_not_null`): plain and RANGE hints are served
+//! by it, a TEXT hint is not. Otherwise the kinds differ only in the
+//! spelling the 42N76 text renders.
 //!
 //! Label and property identity is exact (labels are case-sensitive
 //! everywhere else in the engine; only function names are matched
@@ -222,6 +225,10 @@ fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
             }
             Expr::In(in_expr) => target(&in_expr.expr),
             Expr::StringMatch(m) => target(&m.left),
+            // A RANGE index serves `IS NOT NULL` (live 2026.10.1); a TEXT
+            // index hint does not, and `IS NULL` / `NOT x IS NULL` stay
+            // unfulfillable under every kind.
+            Expr::IsNull(n) => n.negated && hint.kind.serves_is_not_null() && target(&n.expr),
             _ => false,
         },
         crate::ast::tree::SubqueryDescent::Opaque,
@@ -258,6 +265,12 @@ mod tests {
             "MATCH (n:Person) USING INDEX n:Person(id) WHERE n.id = elementId(n) RETURN n",
             // No compatible predicate at all.
             "MATCH (n:Person) USING INDEX n:Person(age) RETURN n",
+            // `IS NULL` is not index-servable; live rejects the `NOT … IS NULL`
+            // spelling too (the same meaning as `IS NOT NULL`, still 42N76).
+            "MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NULL RETURN n",
+            "MATCH (n:User) USING INDEX n:User(email) WHERE NOT n.email IS NULL RETURN n",
+            // A TEXT index hint is not served by `IS NOT NULL` (live).
+            "MATCH (n:User) USING TEXT INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
             // A disjunctive label predicate asserts no single label.
             "MATCH (n) USING INDEX n:A(p) WHERE n:A|B AND n.p = 1 RETURN n",
         ] {
@@ -272,8 +285,9 @@ mod tests {
     /// The fulfillable shapes stay accepted: label on the pattern or
     /// asserted by a conjunction in WHERE, and an equality/range/IN/string
     /// predicate on the hinted property. The RANGE INDEX and TEXT INDEX
-    /// hints pass through the same battery — the kinds differ only in
-    /// the spelling the rejection renders.
+    /// hints pass through the same battery; `IS NOT NULL` is the one
+    /// predicate the kinds disagree on (plain and RANGE serve it, TEXT
+    /// does not — pinned in the rejected table).
     #[test]
     fn fulfillable_index_hints_are_accepted() {
         for query in [
@@ -282,6 +296,10 @@ mod tests {
             "MATCH (n:Person) USING INDEX n:Person(name) WHERE n.name STARTS WITH 'J' RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(name) WHERE n.name IN ['a', 'b'] RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(age) WHERE n.age > 30 RETURN n",
+            // `IS NOT NULL` is served from a RANGE index.
+            "MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
+            "OPTIONAL MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
+            "MATCH (n:User) USING RANGE INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
             // A conjunctive label expression asserts both labels.
             "MATCH (n:A&B) USING INDEX n:A(p) WHERE n.p = 1 RETURN n",
             // The range-typed spelling: the LABS-1600 repro's shape.
