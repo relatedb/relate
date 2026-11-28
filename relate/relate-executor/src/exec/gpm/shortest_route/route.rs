@@ -9,9 +9,11 @@ use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::{NodeBytecode, PreparedBytecode};
 use crate::eval::predicate_holds;
 use crate::exec::candidates::node_ok;
 use crate::exec::gpm::{gpm_bind_node, unbounded_dfs_cap};
+use crate::exec::kernels::program::InternedLabels;
 use crate::hash_seed::IdMap;
 use crate::pattern_walk::{bind_path_names, bind_rel_stub_list, memoized_path_rung};
 use crate::row::{Row, RowRung};
@@ -21,8 +23,10 @@ use crate::ExecGraph;
 use super::super::sink::MatchedSink;
 use super::anchor::Anchor;
 use super::filters::{PathFilter, RouteFilters};
-use super::guard::{Keep, QppInner, Shape};
+use super::guard::{InnerNode, InnerPlan, Keep, QppInner, Shape};
 use super::k_select;
+#[cfg(test)]
+use super::note_qpp_plan;
 use super::trail_walk;
 use super::RouteCaches;
 
@@ -81,6 +85,9 @@ pub(super) struct Route<'a> {
     /// start's reach set and the filtered endpoint sides, one carrier the
     /// route reads both through.
     pub(super) caches: &'a RouteCaches,
+    /// Prepared boundary node filters for 1-hop QPPs, shared between the BFS
+    /// interior predicate and endpoint admission checks.
+    qpp_filters: Option<Rc<QppFilters<'a>>>,
 }
 
 impl<'a> Route<'a> {
@@ -116,7 +123,22 @@ impl<'a> Route<'a> {
             (None, true) => PartitionArm::Filtered,
             (None, false) => PartitionArm::Plain,
         };
-        let interior = shape.qpp_inner.map(|inner| interior_predicate(ctx, inner));
+        let qpp_filters = shape
+            .qpp_inner
+            .as_ref()
+            .map(|inner| Rc::new(QppFilters::prepare(ctx, inner)));
+        let interior = qpp_filters.as_ref().map(|filters| {
+            let filters = Rc::clone(filters);
+            let cache: RefCell<IdMap<NodeId, bool>> = RefCell::new(IdMap::default());
+            Rc::new(move |id: NodeId| {
+                if let Some(&ok) = cache.borrow().get(&id) {
+                    return Ok(ok);
+                }
+                let ok = filters.head.admits(ctx, id, row)? && filters.tail.admits(ctx, id, row)?;
+                cache.borrow_mut().insert(id, ok);
+                Ok(ok)
+            }) as Rc<dyn Fn(NodeId) -> Result<bool> + 'a>
+        });
         let rel = shape.rel;
         let search = Search {
             graph: ctx.graph,
@@ -141,6 +163,7 @@ impl<'a> Route<'a> {
             arm,
             halt,
             caches,
+            qpp_filters,
             unbounded_cap: OnceCell::new(),
             path_rung: Cell::new(None),
             emitted: Cell::new(0),
@@ -385,11 +408,11 @@ impl<'a> Route<'a> {
     }
 
     fn qpp_endpoints_admitted(&self, head_at: NodeId, tail_at: NodeId) -> Result<bool> {
-        let Some(inner) = self.shape.qpp_inner else {
+        let Some(filters) = self.qpp_filters.as_ref() else {
             return Ok(true);
         };
-        Ok(qpp_node_ok(self.ctx, head_at, inner.head)?
-            && qpp_node_ok(self.ctx, tail_at, inner.tail)?)
+        Ok(filters.head.admits(self.ctx, head_at, self.row)?
+            && filters.tail.admits(self.ctx, tail_at, self.row)?)
     }
 
     /// The unselected partition: every trail the search holds between the
@@ -487,7 +510,7 @@ impl<'a> Route<'a> {
             // classic walker's `bind_trail` read the same
             row.insert(name.to_string(), bind_rel_stub_list(graph, trail));
         }
-        if let Some(inner) = self.shape.qpp_inner {
+        if let Some(inner) = &self.shape.qpp_inner {
             bind_qpp_inner(&mut row, graph, inner, s, trail);
         }
         if !gpm_bind_node(graph, self.shape.end, e, &mut row) {
@@ -546,21 +569,84 @@ impl<'a> Route<'a> {
     }
 }
 
-/// Build the interior-node admission predicate for a 1-hop QPP with inner node
-/// patterns.
-fn interior_predicate<'a>(
-    ctx: ExecCtx<'a>,
-    inner: QppInner<'a>,
-) -> Rc<dyn Fn(NodeId) -> Result<bool> + 'a> {
-    let cache: RefCell<IdMap<NodeId, bool>> = RefCell::new(IdMap::default());
-    Rc::new(move |id: NodeId| {
-        if let Some(&ok) = cache.borrow().get(&id) {
-            return Ok(ok);
+/// Lazy bytecode state: unparsed constants until the first candidate
+/// actually reaches this node's property evaluation, matching walker error
+/// semantics when zero interior nodes are visited.
+struct LazyBytecode {
+    code: NodeBytecode,
+    prep: Option<PreparedBytecode<'static>>,
+}
+
+impl LazyBytecode {
+    fn new(code: NodeBytecode) -> Self {
+        Self { code, prep: None }
+    }
+
+    fn admits(&mut self, ctx: ExecCtx<'_>, id: NodeId) -> Result<bool> {
+        let prep = match &mut self.prep {
+            Some(prep) => prep,
+            slot @ None => {
+                *slot = Some(self.code.clone().prepare_owned(ctx)?);
+                slot.as_mut().expect("assigned above")
+            }
+        };
+        prep.admits(ctx, id)
+    }
+}
+
+enum InnerNodeFilter<'a> {
+    Fast {
+        labels: InternedLabels<'a>,
+        bytecode: Option<Box<RefCell<LazyBytecode>>>,
+    },
+    Fallback(&'a NodePattern),
+}
+
+impl<'a> InnerNodeFilter<'a> {
+    fn prepare(ctx: ExecCtx<'a>, node: &InnerNode<'a>) -> Self {
+        #[cfg(test)]
+        note_qpp_plan(node.plan.kind());
+        match &node.plan {
+            InnerPlan::LabelsOnly => Self::Fast {
+                labels: InternedLabels::resolve(ctx, node.pattern),
+                bytecode: None,
+            },
+            InnerPlan::Bytecode(code) => Self::Fast {
+                labels: InternedLabels::resolve(ctx, node.pattern),
+                bytecode: Some(Box::new(RefCell::new(LazyBytecode::new(code.clone())))),
+            },
+            InnerPlan::Fallback => Self::Fallback(node.pattern),
         }
-        let ok = qpp_node_ok(ctx, id, inner.head)? && qpp_node_ok(ctx, id, inner.tail)?;
-        cache.borrow_mut().insert(id, ok);
-        Ok(ok)
-    })
+    }
+
+    fn admits(&self, ctx: ExecCtx<'_>, id: NodeId, row: &Row) -> Result<bool> {
+        match self {
+            Self::Fast { labels, bytecode } => {
+                if !labels.admits(ctx.graph, id) {
+                    return Ok(false);
+                }
+                match bytecode {
+                    Some(cell) => cell.borrow_mut().admits(ctx, id),
+                    None => Ok(true),
+                }
+            }
+            Self::Fallback(np) => qpp_node_ok(ctx, id, np, row),
+        }
+    }
+}
+
+/// Prepared boundary node filters for both endpoints of a 1-hop QPP unit.
+struct QppFilters<'a> {
+    head: InnerNodeFilter<'a>,
+    tail: InnerNodeFilter<'a>,
+}
+
+impl<'a> QppFilters<'a> {
+    fn prepare(ctx: ExecCtx<'a>, inner: &QppInner<'a>) -> Self {
+        let head = InnerNodeFilter::prepare(ctx, &inner.head);
+        let tail = InnerNodeFilter::prepare(ctx, &inner.tail);
+        Self { head, tail }
+    }
 }
 
 /// Bind group-variable lists for a 1-hop QPP's inner head and tail nodes along
@@ -568,11 +654,11 @@ fn interior_predicate<'a>(
 fn bind_qpp_inner(
     row: &mut Row,
     graph: &ExecGraph<'_>,
-    inner: QppInner<'_>,
+    inner: &QppInner<'_>,
     s: NodeId,
     trail: &[RelId],
 ) {
-    if inner.head.variable.is_none() && inner.tail.variable.is_none() {
+    if inner.head.pattern.variable.is_none() && inner.tail.pattern.variable.is_none() {
         return;
     }
     let path = path_from_trail(graph, s, trail);
@@ -585,8 +671,8 @@ fn bind_qpp_inner(
     let heads = &node_vals[..k];
     let tails = &node_vals[1..];
     for (var, slice) in [
-        (inner.head.variable.as_ref(), heads),
-        (inner.tail.variable.as_ref(), tails),
+        (inner.head.pattern.variable.as_ref(), heads),
+        (inner.tail.pattern.variable.as_ref(), tails),
     ] {
         if let Some(var) = var {
             row.insert(var.to_string(), Value::List(slice.to_vec().into()));
@@ -594,18 +680,16 @@ fn bind_qpp_inner(
     }
 }
 
-/// Evaluate a self-contained 1-hop QPP inner node pattern (labels, property
-/// map, and optional inline `WHERE` referencing only `np.variable`) against
-/// `id`.
-fn qpp_node_ok(ctx: ExecCtx<'_>, id: NodeId, np: &NodePattern) -> Result<bool> {
-    let empty = Row::new();
-    if !node_ok(ctx.graph, id, np, &empty, ctx.params)? {
+/// Evaluate a 1-hop QPP inner node pattern (labels, property map, and optional
+/// inline `WHERE`) against `id` using general tree evaluation.
+fn qpp_node_ok(ctx: ExecCtx<'_>, id: NodeId, np: &NodePattern, row: &Row) -> Result<bool> {
+    if !node_ok(ctx.graph, id, np, row, ctx.params)? {
         return Ok(false);
     }
     let Some(where_expr) = &np.where_clause else {
         return Ok(true);
     };
-    let mut probe = empty;
+    let mut probe = row.clone();
     if !gpm_bind_node(ctx.graph, np, id, &mut probe) {
         return Ok(false);
     }

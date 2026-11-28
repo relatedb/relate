@@ -10,6 +10,8 @@
 //! allocation). Every binary and unary operation delegates to the canonical
 //! `eval::binary_pure` and `eval::unary` implementations.
 
+use std::borrow::Cow;
+
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
@@ -53,7 +55,7 @@ pub(crate) struct NodeBytecode {
 /// bytecode program, holding once-evaluated row-invariant constants plus a
 /// reusable evaluation stack.
 pub(crate) struct PreparedBytecode<'a> {
-    code: &'a NodeBytecode,
+    code: Cow<'a, NodeBytecode>,
     consts: Vec<Value>,
     stack: Vec<Value>,
 }
@@ -107,17 +109,32 @@ impl NodeBytecode {
         (count > 0).then_some(code)
     }
 
-    /// Lazily evaluate all row-invariant constant operands once per stage.
-    pub(crate) fn prepare(&self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'_>> {
+    fn prepare_parts(&self, ctx: ExecCtx<'_>) -> Result<(Vec<Value>, Vec<Value>)> {
         let empty = Row::new();
         let mut consts = Vec::with_capacity(self.consts.len());
         for expr in &self.consts {
             consts.push(eval(ctx.graph, &empty, expr, ctx.params)?);
         }
+        Ok((consts, Vec::with_capacity(8)))
+    }
+
+    /// Lazily evaluate all row-invariant constant operands once per stage.
+    pub(crate) fn prepare(&self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'_>> {
+        let (consts, stack) = self.prepare_parts(ctx)?;
         Ok(PreparedBytecode {
-            code: self,
+            code: Cow::Borrowed(self),
             consts,
-            stack: Vec::with_capacity(8),
+            stack,
+        })
+    }
+
+    /// Prepare a stage-owned [`PreparedBytecode`] directly from an owned [`NodeBytecode`].
+    pub(crate) fn prepare_owned(self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'static>> {
+        let (consts, stack) = self.prepare_parts(ctx)?;
+        Ok(PreparedBytecode {
+            code: Cow::Owned(self),
+            consts,
+            stack,
         })
     }
 

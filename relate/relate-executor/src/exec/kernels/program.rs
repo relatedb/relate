@@ -102,7 +102,7 @@ impl InternedLabels<'_> {
     /// Read the ids the planner resolved onto `pattern` (ADR-0541); an
     /// unresolved plan falls back to the interner lookup, a label the plan
     /// saw as never interned has no id.
-    fn resolve<'a>(ctx: ExecCtx<'_>, pattern: &'a NodePattern) -> InternedLabels<'a> {
+    pub(crate) fn resolve<'a>(ctx: ExecCtx<'_>, pattern: &'a NodePattern) -> InternedLabels<'a> {
         InternedLabels {
             labels: &pattern.labels,
             ids: pattern
@@ -121,7 +121,7 @@ impl InternedLabels<'_> {
     /// label arms for an unbound variable: every pattern label present
     /// (`None` for an invisible node fails exactly like an absent label),
     /// and a pattern with no labels at all checking bare visibility.
-    fn admits(&self, graph: &ExecGraph<'_>, node: NodeId) -> bool {
+    pub(crate) fn admits(&self, graph: &ExecGraph<'_>, node: NodeId) -> bool {
         if self.labels.is_empty() {
             return graph.node_exists(node);
         }

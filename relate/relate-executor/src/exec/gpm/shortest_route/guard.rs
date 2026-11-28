@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::Value;
 use relate_ir::{
-    all_vars_satisfy, label_expr_vars, MatchMode, NodePattern, PathMode, PathPattern, PathSelector,
-    PatternElement, QuantifiedPathPattern, RelPattern,
+    label_expr_vars, pattern_prop_key, Expr, MatchMode, NodePattern, PathMode, PathPattern,
+    PathSelector, PatternElement, QuantifiedPathPattern, RelPattern,
 };
+use relate_names::NamedToken;
 
-use crate::eval::expr_vars;
+use crate::eval::{bound_is_row_invariant, bytecode::NodeBytecode, expr_vars};
 use crate::row::{row_bound, Row};
 use crate::shortest::followable;
 
@@ -107,13 +108,59 @@ impl Selection {
     }
 }
 
-/// Inner boundary node patterns of a 1-hop quantified path pattern
-/// `((head)-[rel]-(tail)){m,n}` carrying labels, property maps, inline
-/// `WHERE`, or group variables.
-#[derive(Clone, Copy)]
+/// How one inner boundary node of a 1-hop QPP evaluates its predicates.
+#[derive(Clone, Debug)]
+pub(super) enum InnerPlan {
+    /// Bare node or static labels only — no property map or inline `WHERE`.
+    LabelsOnly,
+    /// Property entries and/or inline `WHERE` compiled to flat bytecode (ADR-0720).
+    Bytecode(NodeBytecode),
+    /// Predicates outside the bytecode vocabulary (e.g. outer row variable
+    /// references) or dynamic label expression; evaluated via general tree eval.
+    Fallback,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InnerPlanKind {
+    LabelsOnly,
+    Bytecode,
+    Fallback,
+}
+
+#[cfg(test)]
+impl InnerPlan {
+    pub(crate) fn kind(&self) -> InnerPlanKind {
+        match self {
+            Self::LabelsOnly => InnerPlanKind::LabelsOnly,
+            Self::Bytecode(_) => InnerPlanKind::Bytecode,
+            Self::Fallback => InnerPlanKind::Fallback,
+        }
+    }
+}
+
+/// An inner boundary node pattern paired with its compiled evaluation plan.
+#[derive(Clone)]
+pub(super) struct InnerNode<'p> {
+    pub(super) pattern: &'p NodePattern,
+    pub(super) plan: InnerPlan,
+}
+
+impl<'p> InnerNode<'p> {
+    fn new(pattern: &'p NodePattern) -> Self {
+        Self {
+            plan: compile_inner_node_plan(pattern),
+            pattern,
+        }
+    }
+}
+
+/// Inner boundary node patterns and compiled plans of a 1-hop quantified path
+/// pattern `((head)-[rel]-(tail)){m,n}`.
+#[derive(Clone)]
 pub(super) struct QppInner<'p> {
-    pub head: &'p NodePattern,
-    pub tail: &'p NodePattern,
+    pub(super) head: InnerNode<'p>,
+    pub(super) tail: InnerNode<'p>,
 }
 
 /// The three elements of a routed pattern and its selector kind.
@@ -346,31 +393,66 @@ fn qpp_hop<'p>(
     {
         return None;
     }
+    let head = InnerNode::new(head);
+    let tail = InnerNode::new(tail);
     Some((rel, QppInner { head, tail }))
 }
 
-/// Whether an inner node pattern's expressions (properties, inline WHERE,
-/// and label expression) read only its own variable.
-fn reads_only_own(np: &NodePattern) -> bool {
-    let only_self = |name: &str| np.variable.as_ref().is_some_and(|v| v == name);
-    if let Some(props) = &np.properties {
-        if !all_vars_satisfy(props, only_self) {
-            return false;
+/// Compile a 1-hop QPP inner node pattern into its [`InnerPlan`].
+fn compile_inner_node_plan(np: &NodePattern) -> InnerPlan {
+    if !np.has_static_labels() {
+        return InnerPlan::Fallback;
+    }
+    let has_predicates = np.where_clause.is_some()
+        || match &np.properties {
+            Some(Expr::Map(m)) => !m.is_empty(),
+            Some(_) => true,
+            None => false,
+        };
+    if !has_predicates {
+        return InnerPlan::LabelsOnly;
+    }
+    let map_entries: Vec<(NamedToken, &Expr)> = match &np.properties {
+        None => Vec::new(),
+        Some(Expr::Map(entries)) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                if !bound_is_row_invariant(value) {
+                    return InnerPlan::Fallback;
+                }
+                out.push((pattern_prop_key(&np.prop_keys, key), value));
+            }
+            out
         }
+        Some(_) => return InnerPlan::Fallback,
+    };
+    match NodeBytecode::compile_entries_and_exprs(
+        np.variable.as_ref(),
+        map_entries,
+        np.where_clause.as_ref(),
+    ) {
+        Some(code) => InnerPlan::Bytecode(code),
+        None => InnerPlan::Fallback,
+    }
+}
+
+/// Whether an inner node pattern's expressions (properties, inline WHERE,
+/// and label expression) read only its own variable or variables already bound in `row`.
+fn reads_only_own_or_bound(np: &NodePattern, row: &Row) -> bool {
+    let mut vars = HashSet::new();
+    if let Some(props) = &np.properties {
+        expr_vars(props, &mut vars);
     }
     if let Some(w) = &np.where_clause {
-        if !all_vars_satisfy(w, only_self) {
-            return false;
-        }
+        expr_vars(w, &mut vars);
     }
     if let Some(le) = &np.label_expr {
-        let mut vars = HashSet::new();
         label_expr_vars(le, &mut vars);
-        if !vars.iter().all(|v| only_self(v)) {
-            return false;
-        }
     }
-    true
+    let bound = row_bound(row);
+    vars.iter().all(|name| {
+        np.variable.as_ref().is_some_and(|v| v == name.as_str()) || bound(name.as_str())
+    })
 }
 
 /// Whether `head` and `tail` of a 1-hop QPP are self-contained single-node
@@ -396,7 +478,7 @@ fn qpp_inner_compatible(
             || v.with_str(row_bound(row))
     };
     for np in [head, tail] {
-        if np.variable.as_ref().is_some_and(collides) || !reads_only_own(np) {
+        if np.variable.as_ref().is_some_and(collides) || !reads_only_own_or_bound(np, row) {
             return false;
         }
     }
