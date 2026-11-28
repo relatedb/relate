@@ -793,7 +793,7 @@ fn profile_reports_expand_into_probes_and_reversed() {
         )
         .unwrap();
     let tree = plan(&result);
-    let target = common::find_node(tree, "Expand(All)").expect("the expand operator");
+    let target = common::find_node(tree, "Expand").expect("the expand operator");
     let wire = target.to_value();
     let Value::Map(map) = wire else {
         panic!("wire is a map");
