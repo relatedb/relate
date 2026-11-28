@@ -77,16 +77,29 @@ class Staging(unittest.TestCase):
         )
 
     def test_the_staged_inventory_is_exactly_the_checksum_set_and_the_binary(self) -> None:
-        # By name, not by count: the signed checksum set, its signature, and
-        # the binary — and nothing else staged under $staging.
-        staged = re.findall(r"Join-Path \$staging (\S+)", TEXT)
+        # By name, not by count, over the whole template: the signed checksum
+        # set, its signature and the binary are downloaded into the work
+        # directory; allowed_signers is the one file written there, never
+        # downloaded.
+        staged = re.findall(r"Join-Path \$WorkDir (\S+)", TEXT)
         self.assertEqual(
-            sorted(staged), sorted(["'SHA256SUMS'", "'SHA256SUMS.sig'", "$RelateAsset"])
+            sorted(staged),
+            sorted(["'SHA256SUMS'", "'SHA256SUMS.sig'", "$RelateAsset", "'allowed_signers'"]),
         )
         self.assertNotIn("assets.json", TEXT)
 
     def test_no_predictable_download_path(self) -> None:
         self.assertNotRegex(TEXT, r"relate-assets-|relate-\$version")
+
+    def test_the_binary_download_carries_the_signed_checksum(self) -> None:
+        # Chocolatey moderation requires every Get-ChocolateyWebFile to pass
+        # -Checksum; the binary's comes from the authenticated set.
+        self.assertIn("-Checksum $expected -ChecksumType 'sha256'", TEXT)
+        self.assertEqual(TEXT.count("Get-ChocolateyWebFile -PackageName"), 1)
+        self.assertLess(
+            position("Get-RelateSumsEntry -Sums $sums"),
+            position("Get-ChocolateyWebFile -PackageName"),
+        )
 
     def test_staging_directory_is_removed_after_the_move(self) -> None:
         self.assertIn("Remove-Item -LiteralPath $staging", TEXT)
@@ -122,7 +135,7 @@ class SignedChecksumSet(unittest.TestCase):
         )
 
     def test_the_signed_version_header_is_bound_before_the_entry_is_read(self) -> None:
-        binding = position("Assert-RelateManifestVersion -Sums $sums -Tag $tag")
+        binding = position("Assert-RelateManifestVersion -Sums $sums -Tag $Tag")
         self.assertLess(binding, position("Get-RelateSumsEntry -Sums $sums"))
         self.assertLess(binding, position("Move-Item"))
 

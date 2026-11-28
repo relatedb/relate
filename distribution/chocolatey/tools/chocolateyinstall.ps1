@@ -248,9 +248,48 @@ function Assert-RelateAuthenticodeSignature {
     }
 }
 
+# Download the release's binary into $WorkDir and return its path only once
+# it has passed the whole fail-closed chain: the SSHSIG-verified checksum
+# set, the signed version binding, the entry hash and the Authenticode pin.
+# The caller moves it into place; a refusal throws and nothing is returned.
+function Get-RelateChocolateyVerifiedBinary {
+    param([string] $Keygen, [string] $WorkDir, [string] $Tag)
+    $ReleaseUrl = "$RelateReleaseUrl/$Tag"
+    # The signed checksum set (ADR-0115) is the one publication gate: its
+    # signature is verified against the pinned key before it is read, so
+    # the expected binary hash is authenticated, not whatever the network
+    # served, and a published set with no entry for the binary refuses.
+    $sumsPath = Join-Path $WorkDir 'SHA256SUMS'
+    $sigPath = Join-Path $WorkDir 'SHA256SUMS.sig'
+    # These two cannot carry a -Checksum (the set is the source of every
+    # checksum); the pinned-key signature check below authenticates them.
+    Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $sumsPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/SHA256SUMS.sig" -OutFile $sigPath
+    Assert-RelateManifestSignature -Keygen $Keygen -WorkDir $WorkDir -SigPath $sigPath -SumsPath $sumsPath -Tag $Tag
+    $sums = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($sumsPath))
+    Assert-RelateManifestVersion -Sums $sums -Tag $Tag
+    $expected = Get-RelateSumsEntry -Sums $sums -Asset $RelateAsset -Tag $Tag
+
+    # Download inside the staging directory, not into the package
+    # directory: the binary only lands there once it has matched the
+    # authenticated set and its signature.
+    $downloadPath = Join-Path $WorkDir $RelateAsset
+    # -Checksum is the signed-set entry, so Chocolatey itself refuses a
+    # mismatching download; the explicit compare below stays as the
+    # authored refusal.
+    Get-ChocolateyWebFile -PackageName 'relate' -FileFullPath $downloadPath -Url "$ReleaseUrl/$RelateAsset" `
+        -Checksum $expected -ChecksumType 'sha256' | Out-Null
+    $actual = Get-RelateFileSha256 -Path $downloadPath
+    if ($actual -ine $expected) {
+        Stop-RelateChocolateyInstall ("checksum verification failed for $RelateAsset " +
+            "(signed SHA256SUMS $expected, downloaded $actual); installing nothing")
+    }
+    Assert-RelateAuthenticodeSignature -Path $downloadPath
+    return $downloadPath
+}
+
 function Install-RelateChocolatey {
     $tag = Get-RelateReleaseTag $env:ChocolateyPackageVersion
-    $releaseUrl = "$RelateReleaseUrl/$tag"
     $exePath = Join-Path $RelateToolsDir 'relate.exe'
 
     $keygen = Resolve-RelateSshKeygen
@@ -263,31 +302,7 @@ function Install-RelateChocolatey {
     $staging = Join-Path $env:TEMP ('relate-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $staging | Out-Null
     try {
-        # The signed checksum set (ADR-0115) is the one publication gate: its
-        # signature is verified against the pinned key before it is read, so
-        # the expected binary hash is authenticated, not whatever the network
-        # served, and a published set with no entry for the binary refuses.
-        $sumsPath = Join-Path $staging 'SHA256SUMS'
-        $sigPath = Join-Path $staging 'SHA256SUMS.sig'
-        Get-ChocolateyWebFile -PackageName 'relate-sums' -FileFullPath $sumsPath -Url "$releaseUrl/SHA256SUMS"
-        Get-ChocolateyWebFile -PackageName 'relate-sums-sig' -FileFullPath $sigPath -Url "$releaseUrl/SHA256SUMS.sig"
-        Assert-RelateManifestSignature -Keygen $keygen -WorkDir $staging -SigPath $sigPath -SumsPath $sumsPath -Tag $tag
-        $sums = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($sumsPath))
-        Assert-RelateManifestVersion -Sums $sums -Tag $tag
-        $expected = Get-RelateSumsEntry -Sums $sums -Asset $RelateAsset -Tag $tag
-
-        # Download inside the staging directory, not into the package
-        # directory: the binary only lands there once it has matched the
-        # authenticated set and its signature.
-        $downloadPath = Join-Path $staging $RelateAsset
-        Get-ChocolateyWebFile -PackageName 'relate' -FileFullPath $downloadPath -Url "$releaseUrl/$RelateAsset"
-        $actual = Get-RelateFileSha256 -Path $downloadPath
-        if ($actual -ine $expected) {
-            Stop-RelateChocolateyInstall ("checksum verification failed for $RelateAsset " +
-                "(signed SHA256SUMS $expected, downloaded $actual); installing nothing")
-        }
-        Assert-RelateAuthenticodeSignature -Path $downloadPath
-
+        $downloadPath = Get-RelateChocolateyVerifiedBinary -Keygen $keygen -WorkDir $staging -Tag $tag
         Move-Item -LiteralPath $downloadPath -Destination $exePath -Force
     } finally {
         Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
