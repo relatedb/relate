@@ -8,6 +8,8 @@ use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{Direction, NodePattern, PathPattern, Projection, RelPattern};
 use relate_names::NamedToken;
 
+use crate::ctx::ExecCtx;
+
 use crate::eval::{binary, eval};
 use crate::group_key::GroupKey;
 use crate::hash_seed::{seeded_map, FxBuildHasher, IdMap, SeededMap};
@@ -134,6 +136,11 @@ fn path_pred_holds(
             let prop = graph.node_prop_resolved(id, key).unwrap_or(Value::Null);
             let other = eval(graph, row, other, params)?;
             Ok(binary(graph, *op, prop, other)?.truthy() == Some(true))
+        }
+        PathPred::Bytecode(code) => {
+            let ctx = ExecCtx::new(graph, params);
+            let mut prepared = code.prepare(ctx)?;
+            prepared.admits(ctx, id)
         }
     }
 }

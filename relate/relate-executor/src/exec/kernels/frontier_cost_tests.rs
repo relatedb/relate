@@ -1,5 +1,6 @@
 //! Unit tests for the frontier cost gate's estimate and break-even.
 
+use relate_core::Value;
 use relate_ir::{Direction, NodePattern, PatternElement, RelPattern};
 use relate_names::NamedToken;
 use relate_planner::{ContainsCount, DegreeMoments, PatternStats};
@@ -10,7 +11,7 @@ use super::frontier_cost::{
 };
 use crate::exec::test_support::{
     build, exec_autocommit, exec_cypher, frontier_decline_of, named_node, one_hop_rel, profiled,
-    quantified, served,
+    profiled_params, quantified, served, try_exec_cypher_params,
 };
 use crate::frontier_decline::{FrontierDecline, FrontierDeclineReason};
 use crate::graph::Graph;
@@ -277,9 +278,22 @@ fn co_change(commits: usize, files: usize, reach: usize) -> Graph {
 }
 
 /// Run `cypher` under `engine`, leaving the graph on the default routing.
-fn rows_under(g: &mut Graph, engine: PatternEngine, cypher: &str) -> Vec<Vec<crate::exec::Value>> {
+fn rows_under(g: &mut Graph, engine: PatternEngine, cypher: &str) -> Vec<Vec<Value>> {
     g.configure_pattern_engine(engine);
     let rows = exec_cypher(g, cypher).rows;
+    g.configure_pattern_engine(PatternEngine::Auto);
+    rows
+}
+
+/// Run `cypher` with `params` under `engine`, leaving the graph on default routing.
+fn rows_under_params(
+    g: &mut Graph,
+    engine: PatternEngine,
+    cypher: &str,
+    params: &std::collections::BTreeMap<String, Value>,
+) -> Vec<Vec<Value>> {
+    g.configure_pattern_engine(engine);
+    let rows = try_exec_cypher_params(g, cypher, params).unwrap().rows;
     g.configure_pattern_engine(PatternEngine::Auto);
     rows
 }
@@ -465,4 +479,44 @@ fn hub_seed_engages_frontier_via_actual_degree_and_occupancy() {
     let walk = rows_under(&mut g, PatternEngine::Walk, cypher);
     assert_eq!(rows_under(&mut g, PatternEngine::Auto, cypher), walk);
     assert_eq!(rows_under(&mut g, PatternEngine::Nfa, cypher), walk);
+}
+
+#[test]
+fn parameterized_hub_seed_engages_frontier_via_actual_degree() {
+    let mut g = Graph::default();
+    let mut create = String::from("CREATE (h:User {id: 1})");
+    for i in 0..30 {
+        create.push_str(&format!(", (s{i}:User {{id: {}}})", 10 + i));
+        create.push_str(&format!(", (h)-[:KNOWS]->(s{i})"));
+    }
+    for i in 0..30 {
+        for step in 1..=10 {
+            let j = (i + step) % 30;
+            create.push_str(&format!(", (s{i})-[:KNOWS]->(s{j})"));
+        }
+    }
+    for i in 0..200 {
+        create.push_str(&format!(", (:User {{id: {}}})", 1000 + i));
+    }
+    exec_autocommit(&g, &create).unwrap();
+    exec_autocommit(&g, "CREATE INDEX user_id FOR (u:User) ON (u.id)").unwrap();
+
+    let cypher = "MATCH (u:User {id: $id})-[:KNOWS*1..2]-(f:User) RETURN count(DISTINCT f) AS c";
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("id".to_string(), Value::Int(1));
+
+    assert_eq!(
+        served(&profiled_params(&g, cypher, &params)).kernel,
+        Some(KernelRung::FrontierNfa),
+        "parameterized hub seed must engage FrontierNfa under Auto"
+    );
+    let walk = rows_under_params(&mut g, PatternEngine::Walk, cypher, &params);
+    assert_eq!(
+        rows_under_params(&mut g, PatternEngine::Auto, cypher, &params),
+        walk
+    );
+    assert_eq!(
+        rows_under_params(&mut g, PatternEngine::Nfa, cypher, &params),
+        walk
+    );
 }

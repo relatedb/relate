@@ -9,6 +9,7 @@ use relate_ir::{
 };
 use relate_names::{NamedToken, SmallName};
 
+use crate::eval::bytecode::NodeBytecode;
 use crate::eval::{expr_vars, is_agg_expr, orient};
 
 use super::super::pushdown::flatten_and_owned;
@@ -54,6 +55,7 @@ pub(super) enum PathPred {
         key: NamedToken,
         is_null: bool,
     },
+    Bytecode(NodeBytecode),
 }
 
 /// The one count-seat vocabulary (ADR-0485): `count(*)` is the `Star`
@@ -237,7 +239,7 @@ fn path_conjunct(
     occ: &[Occ],
     patterns: &[PathPattern],
 ) -> Option<(usize, PathPred)> {
-    match expr {
+    let fast_path = match expr {
         Expr::Unary { op, expr } => {
             let is_null = match op {
                 UnaryOp::IsNull => true,
@@ -267,7 +269,18 @@ fn path_conjunct(
             ))
         }
         _ => None,
+    };
+    if fast_path.is_some() {
+        return fast_path;
     }
+    let var = relate_ir::single_var_of(expr)?;
+    let slot = slot_of(occ, patterns, &var)?;
+    let code = NodeBytecode::compile_entries_and_exprs(
+        Some(&var),
+        std::iter::empty(),
+        std::iter::once(expr),
+    )?;
+    Some((slot, PathPred::Bytecode(code)))
 }
 
 fn path_item(expr: &Expr, occ: &[Occ], patterns: &[PathPattern]) -> Option<PathItem> {

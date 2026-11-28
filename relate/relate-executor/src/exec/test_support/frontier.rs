@@ -291,6 +291,7 @@ pub(crate) fn decide<R>(
         std::slice::from_ref(row),
         consumer,
         &stats,
+        &params,
     ))
 }
 

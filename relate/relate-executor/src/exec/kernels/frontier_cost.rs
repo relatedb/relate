@@ -27,6 +27,8 @@
 //! only at its rel-count cap). Statistics that cannot price the hops (no
 //! histogram) keep the DFS.
 
+use std::collections::BTreeMap;
+
 use relate_core::{NodeId, Value};
 use relate_ir::{Direction, Expr, NodePattern, PatternElement, RelPattern};
 use relate_planner::{endpoint_estimate, seed_rows, DegreeMoments, PatternStats};
@@ -77,6 +79,7 @@ impl CostEstimate {
 /// the store's node-id span, the ceiling on any endpoint count (an
 /// unlabeled target's estimate is the ladder's rank sentinel, an ordering
 /// fact no path count can reach).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn frontier_engages(
     graph: &Graph,
     rows: &[Row],
@@ -85,6 +88,7 @@ pub(super) fn frontier_engages(
     start: &NodePattern,
     target: &NodePattern,
     elements: &[PatternElement],
+    params: &BTreeMap<String, Value>,
 ) -> bool {
     let Some(hops) = expand_max_hops(elements) else {
         // The expansion passed the estimate's hop ceiling.
@@ -96,7 +100,7 @@ pub(super) fn frontier_engages(
     let seeds = seed_rows(endpoint_estimate(start, &unbound, conjuncts.iter(), stats));
     let endpoints =
         seed_rows(endpoint_estimate(target, &unbound, conjuncts.iter(), stats)).min(population);
-    let first_hop = probe_actual_first_hop_edges(graph, rows, start, &hops, seeds)
+    let first_hop = probe_actual_first_hop_edges(graph, rows, start, &hops, seeds, params)
         .or_else(|| first_hop_level(stats, population, seeds, start, &hops));
     let Some(first_hop) = first_hop else {
         return false;
@@ -121,6 +125,7 @@ fn probe_actual_first_hop_edges(
     start: &NodePattern,
     hops: &Expansion<'_>,
     estimated_seeds: u128,
+    params: &BTreeMap<String, Value>,
 ) -> Option<FirstHop> {
     let &first_idx = hops.sequence.first()?;
     let first = hops.distinct[first_idx];
@@ -140,7 +145,7 @@ fn probe_actual_first_hop_edges(
             })
             .collect()
     } else if rows.len() == 1 && estimated_seeds <= ACTUAL_SEED_DEGREE_CAP as u128 {
-        probe_indexed_literal_seeds(graph, start)?
+        probe_indexed_literal_seeds(graph, start, params)?
     } else {
         return None;
     };
@@ -160,7 +165,11 @@ fn probe_actual_first_hop_edges(
     })
 }
 
-fn probe_indexed_literal_seeds(graph: &Graph, start: &NodePattern) -> Option<Vec<NodeId>> {
+fn probe_indexed_literal_seeds(
+    graph: &Graph,
+    start: &NodePattern,
+    params: &BTreeMap<String, Value>,
+) -> Option<Vec<NodeId>> {
     let Expr::Map(pairs) = start.properties.as_ref()? else {
         return None;
     };
@@ -169,9 +178,8 @@ fn probe_indexed_literal_seeds(graph: &Graph, start: &NodePattern) -> Option<Vec
     }
     let labels: Vec<String> = start.label_names().map(|n| n.to_string()).collect();
     let ts = graph.commit_ts();
-    let empty_params = std::collections::BTreeMap::new();
     for (key, expr) in pairs {
-        let Some(val) = expr.seek_value(&empty_params).filter(|v| !v.is_null()) else {
+        let Some(val) = expr.seek_value(params).filter(|v| !v.is_null()) else {
             continue;
         };
         if let Some(ids) =

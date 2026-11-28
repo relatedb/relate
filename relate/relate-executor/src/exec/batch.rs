@@ -71,6 +71,7 @@ use relate_ir::{
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::NodeBytecode;
 use crate::eval::{binary_pure, bound_is_row_invariant, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
@@ -163,7 +164,7 @@ pub(crate) fn try_scan_filter_batch(
         #[cfg(test)]
         batch_scanned(batch.len());
         let chunk = scan_chunk(graph, &plan, &batch);
-        let survivors = filter_chunk(ctx, &plan, &chunk)?;
+        let survivors = filter_chunk(ctx, &plan, &chunk, &batch)?;
         let kept = chunk.retain_rows(&survivors);
         let bound = kept.select_columns(&[VAR_SLOT]);
         out.extend(bound.to_rows());
@@ -225,6 +226,8 @@ enum BatchPred {
     /// `<var>.<key> IS [NOT] NULL` — answered from the column's null
     /// bitmap alone; no value is decoded and nothing can error.
     Null { slot: usize, is_null: bool },
+    /// General single-node predicate program compiled to bytecode (ADR-0720).
+    Bytecode(NodeBytecode),
 }
 
 /// The engagement gate. Every condition is a proof, not a heuristic: the
@@ -293,7 +296,7 @@ fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Opt
             }
         }
     }
-    match expr {
+    let fast_path = match expr {
         Expr::Unary { op, expr } => {
             let is_null = match op {
                 UnaryOp::IsNull => true,
@@ -331,7 +334,12 @@ fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Opt
             })
         }
         _ => None,
+    };
+    if fast_path.is_some() {
+        return fast_path;
     }
+    NodeBytecode::compile_entries_and_exprs(Some(var), std::iter::empty(), std::iter::once(expr))
+        .map(BatchPred::Bytecode)
 }
 
 /// The scan operator: one chunk over a batch of admitted candidates —
@@ -366,7 +374,12 @@ fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> 
 /// vector in row order. Each conjunct walks its column once — the zone
 /// check first (LABS-645), then the rows; a row the conjunct drops is
 /// gone before the next conjunct runs.
-fn filter_chunk(ctx: ExecCtx<'_>, plan: &BatchPlan<'_>, chunk: &Chunk) -> Result<Vec<usize>> {
+fn filter_chunk(
+    ctx: ExecCtx<'_>,
+    plan: &BatchPlan<'_>,
+    chunk: &Chunk,
+    batch: &[NodeId],
+) -> Result<Vec<usize>> {
     let ExecCtx { graph, params, .. } = ctx;
     // The bound evaluates against a row with no bindings — it is
     // variable-free by the gate, so the row it cannot read is inert; this
@@ -392,6 +405,16 @@ fn filter_chunk(ctx: ExecCtx<'_>, plan: &BatchPlan<'_>, chunk: &Chunk) -> Result
                     continue;
                 }
                 survivors = apply_cmp(chunk.column(*slot), *op, &bound_value, survivors)?;
+            }
+            BatchPred::Bytecode(code) => {
+                let mut prepared = code.prepare(ctx)?;
+                let mut kept = Vec::with_capacity(survivors.len());
+                for idx in survivors {
+                    if prepared.admits(ctx, batch[idx])? {
+                        kept.push(idx);
+                    }
+                }
+                survivors = kept;
             }
         }
     }

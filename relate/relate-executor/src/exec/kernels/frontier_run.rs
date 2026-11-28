@@ -147,6 +147,7 @@ pub(crate) fn try_frontier_rows(
         rows,
         consumer,
         &stats,
+        ctx.params,
     ) {
         Ok(contract) => contract,
         Err(reason) => return Ok(FrontierRows::Declined(Some(reason.into()))),
@@ -627,6 +628,7 @@ pub(crate) fn try_frontier_exists(
         std::slice::from_ref(row),
         Consumer::Exists,
         stats,
+        ctx.params,
     ) {
         Ok(contract) => contract,
         Err(_) => return Ok(None),

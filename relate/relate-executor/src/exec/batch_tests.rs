@@ -236,12 +236,6 @@ fn the_gate_declines_every_unsupported_shape() {
         "OPTIONAL MATCH (c:Comment) WHERE c.length > 1000 RETURN count(c.id)",
         // A pattern property map stays with node_ok's map check.
         "MATCH (c:Comment {length: 2000}) RETURN count(c.id)",
-        // OR / NOT keep the per-row tree walk.
-        "MATCH (c:Comment) WHERE c.length > 1000 OR c.archived IS NULL RETURN count(c.id)",
-        "MATCH (c:Comment) WHERE NOT c.length > 1000 RETURN count(c.id)",
-        // Two properties of the row compared: the bound is not
-        // row-invariant.
-        "MATCH (c:Comment) WHERE c.length > c.archived RETURN count(c.id)",
         // A function over the row.
         "MATCH (c:Comment) WHERE size(c.id) > 3 RETURN count(c.id)",
         // Bindings carried into the clause: not the unbound seed row.
@@ -253,8 +247,6 @@ fn the_gate_declines_every_unsupported_shape() {
         "MATCH (c:Comment), (r:Root) WHERE c.length > 1000 RETURN count(c.id)",
         // A named path.
         "MATCH p = (c:Comment) WHERE c.length > 1000 RETURN count(p)",
-        // A mirrored comparison keeps the per-row spelling.
-        "MATCH (c:Comment) WHERE 1000 < c.length RETURN count(c.id)",
     ] {
         differential(&g, cypher, false).unwrap();
     }
@@ -407,4 +399,32 @@ fn fallback_columns_never_skip() {
     .unwrap();
     assert_eq!(past.rows, vec![vec![Value::Int(0)]]);
     assert_eq!(take_zone_skips(), 0, "no bounds, no skip");
+}
+
+#[test]
+fn single_node_boolean_bytecode_predicate_engages_and_matches_walker() {
+    let g = Builder::new().done();
+    exec_autocommit(
+        &g,
+        "CREATE (:Person {age: 25, score: 2}),
+               (:Person {age: 15, score: 3}),
+               (:Person {age: 30, score: 10}),
+               (:Person {age: 18, score: 8})",
+    )
+    .unwrap();
+    let res = differential(
+        &g,
+        "MATCH (n:Person) WHERE n.age > 20 OR n.score < 5 RETURN n LIMIT 10",
+        true,
+    )
+    .unwrap();
+    assert_eq!(res.rows.len(), 3);
+
+    let counted = differential(
+        &g,
+        "MATCH (n:Person) WHERE n.age > 20 OR n.score < 5 RETURN count(n)",
+        true,
+    )
+    .unwrap();
+    assert_eq!(counted.rows, vec![vec![Value::Int(3)]]);
 }

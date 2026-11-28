@@ -449,3 +449,27 @@ fn parked_fold_pairs_are_charged_against_the_expression_limit() {
         "{err}"
     );
 }
+
+#[test]
+fn single_node_boolean_bytecode_predicate_in_path_fold() {
+    let g = crate::graph::Graph::default();
+    super::test_support::exec_autocommit(
+        &g,
+        "CREATE (a:Person {name: 'Alice'}),
+               (b1:Person {name: 'Bob', age: 25, score: 2}),
+               (b2:Person {name: 'Charlie', age: 15, score: 3}),
+               (b3:Person {name: 'Dave', age: 30, score: 10}),
+               (b4:Person {name: 'Eve', age: 18, score: 8}),
+               (a)-[:KNOWS]->(b1),
+               (a)-[:KNOWS]->(b2),
+               (a)-[:KNOWS]->(b3),
+               (a)-[:KNOWS]->(b4)",
+    )
+    .unwrap();
+    let cypher = "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5 RETURN count(b) AS c";
+    let fold_result = exec_cypher(&g, cypher);
+    let held = "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE b.age > 20 OR b.score < 5 WITH * RETURN count(b) AS c";
+    let held_result = exec_cypher(&g, held);
+    assert_eq!(fold_result.rows, held_result.rows);
+    assert_eq!(fold_result.rows, vec![vec![Value::Int(3)]]);
+}

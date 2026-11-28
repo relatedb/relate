@@ -236,6 +236,7 @@ pub(crate) fn frontier_row_gate(
 /// [`frontier_row_gate`]'s, run over `rows` here rather than by the
 /// caller: the row gate is the compile's premise, so no entry can build
 /// a contract for a row it never proved.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_frontier<'a>(
     graph: &Graph,
     patterns: &'a [PathPattern],
@@ -244,6 +245,7 @@ pub(crate) fn compile_frontier<'a>(
     rows: &[Row],
     consumer: Consumer,
     stats: &dyn PatternStats,
+    params: &BTreeMap<String, Value>,
 ) -> Result<FrontierContract<'a>, FrontierDecline> {
     // One pattern: the frontier is a single-pattern, single-quantifier
     // family (each UNION arm is its own clause).
@@ -394,6 +396,7 @@ pub(crate) fn compile_frontier<'a>(
             start_node,
             target_node,
             &pattern.elements,
+            params,
         )
     {
         return Err(FrontierDecline::Cost);

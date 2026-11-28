@@ -96,6 +96,7 @@ pub(crate) fn try_fold_walk_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         std::slice::from_ref(entering),
         Consumer::WalkCount,
         &stats,
+        params,
     ) else {
         return Ok(None);
     };

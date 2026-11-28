@@ -155,8 +155,18 @@ fn run_cypher_with(g: &Graph, cypher: &str, sink: Option<&dyn PlanMetricsSink>) 
 /// emits — the one PROFILE harness the exec tests read (the frontier
 /// rider's engagement pins, the store-read arm's save/restore pin).
 pub(crate) fn profiled(g: &Graph, cypher: &str) -> Vec<ClauseMetricsRecord> {
+    profiled_params(g, cypher, &BTreeMap::new())
+}
+
+/// Run `cypher` PROFILEd with statement parameters.
+pub(crate) fn profiled_params(
+    g: &Graph,
+    cypher: &str,
+    params: &BTreeMap<String, Value>,
+) -> Vec<ClauseMetricsRecord> {
     let recorder = super::ClauseRecords(RefCell::new(Vec::new()));
-    run_cypher_with(g, cypher, Some(&recorder));
+    let planned = plan(parse_and_lower(cypher).unwrap(), &mut |_| false).unwrap();
+    run_planned(g, &planned, cypher, params, Some(&recorder)).unwrap();
     recorder.0.take()
 }
 

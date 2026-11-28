@@ -333,6 +333,7 @@ fn bounded_walk_mode_engages_with_walk_semantics() {
             &[],
             Consumer::Capped { want: 5 },
             &stats,
+            &params,
         );
         assert_eq!(decision.err(), Some(FrontierDecline::Mode));
     }
@@ -404,6 +405,7 @@ fn declines_a_nested_quantified_spine() {
             &[],
             Consumer::Exists,
             &stats,
+            &params,
         );
         assert_eq!(decision.err(), Some(FrontierDecline::NestedSpine));
     }
@@ -678,6 +680,7 @@ fn declines_an_inner_node_rel_name_collision() {
         &[],
         Consumer::Exists,
         &stats,
+        &params,
     );
     assert_eq!(decision.err(), Some(FrontierDecline::PinnedBinding));
 }
