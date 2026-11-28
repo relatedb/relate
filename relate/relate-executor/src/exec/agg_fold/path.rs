@@ -77,13 +77,26 @@ struct FoldCaches {
     keys: IdMap<NodeId, CachedKey>,
 }
 
+/// Execution environment for one input row's path-aggregate fold, carrying
+/// three scopes: row-bound `'a` reads (`graph`, `row`, `params`, `plan`,
+/// `tallies`, `step_types`), per-row owned `preds`, and fold-scoped `'b mut`
+/// state (`caches`, `accum`, `group_retained`, `bytecode`).
 struct FoldEnv<'a, 'b> {
     graph: &'a ExecGraph<'a>,
     row: &'a Row,
     params: &'a BTreeMap<String, Value>,
     plan: &'a PathPlan,
     caches: &'b mut FoldCaches,
+    /// The accumulator the fold lands bindings into rides the env the way
+    /// `caches` does, so the recursive `fold_steps` frames forward only
+    /// the walk state, never this. The seat template stays with the plan
+    /// (`plan.seats`) — the one canonical holder.
     accum: &'b mut Accum,
+    /// ADR-0463 (LABS-781): the group table's retaining-total guard —
+    /// every new group's landing (map entry, key, retained key-half
+    /// values) grows it, enforced at the per-value cap while the groups
+    /// land, the same protocol the match-then-aggregate group map
+    /// follows. Rides the env the way `groups` does.
     group_retained: &'b mut RetainedTotal,
     /// The row-scoped predicate verdicts: `PathPred::Cmp`'s other operand
     /// evaluates against this row, so a verdict is valid only within it.
