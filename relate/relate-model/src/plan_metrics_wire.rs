@@ -122,10 +122,17 @@ pub struct PlanMetricsWire {
     /// integers together only when one did (the `frontier` presence
     /// rule's).
     pub intx: PlanInTxWire,
-    /// Bound-both-ends ExpandInto probe attempts.
-    pub expand_into_probes: i64,
-    /// ExpandInto probes that scanned from the smaller-degree destination side.
-    pub expand_into_reversed: i64,
+    /// Bound-both-ends ExpandInto probe facts, `Default` = no ExpandInto probe
+    /// was executed on this operator.
+    pub expand_into: PlanExpandIntoWire,
+}
+
+/// The bound-both-ends ExpandInto probe counters a PROFILE node reports:
+/// the probe attempts and the probes that scanned the smaller-degree destination side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanExpandIntoWire {
+    pub probes: u64,
+    pub reversed: u64,
 }
 
 /// The frontier family's run counters a PROFILE node reports (ADR-0478):

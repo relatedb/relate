@@ -142,10 +142,10 @@ impl WalkTallies {
     fn flush(&self) {
         count_hop_expands(self.hops.replace(0));
         count_neighbor_walks(self.walks.replace(0));
-        count_expand_into(
-            self.expand_into_probes.replace(0),
-            self.expand_into_reversed.replace(0),
-        );
+        count_expand_into(crate::metrics::ExpandIntoCounters {
+            probes: self.expand_into_probes.replace(0),
+            reversed: self.expand_into_reversed.replace(0),
+        });
     }
 }
 
@@ -283,13 +283,12 @@ thread_local! {
     };
 }
 
-/// Count ExpandInto probes and reversed probes, batched.
-pub(crate) fn count_expand_into(probes: u64, reversed: u64) {
-    if STORE_PROFILING.with(Cell::get) && (probes > 0 || reversed > 0) {
+/// Add one completed ExpandInto run's counters.
+pub(crate) fn count_expand_into(run: crate::metrics::ExpandIntoCounters) {
+    if STORE_PROFILING.with(Cell::get) && run.probes > 0 {
         EXPAND_INTO.with(|c| {
             let mut current = c.get();
-            current.probes += probes;
-            current.reversed += reversed;
+            current += run;
             c.set(current);
         });
     }

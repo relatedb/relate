@@ -224,20 +224,13 @@ fn put_intx(args: &mut BTreeMap<String, Value>, intx: &relate_executor::InTxBatc
     }
 }
 
-/// Bound-both-ends ExpandInto probe metrics — emitted only when nonzero.
+/// Bound-both-ends ExpandInto probe metrics — emitted as a group only when nonzero.
 fn put_expand_into(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
     if metrics.expand_into.probes > 0 {
-        put_metric(
+        put_group_values(
             args,
-            plan_keys::EXPAND_INTO_PROBES,
-            u128::from(metrics.expand_into.probes),
-        );
-    }
-    if metrics.expand_into.reversed > 0 {
-        put_metric(
-            args,
-            plan_keys::EXPAND_INTO_REVERSED,
-            u128::from(metrics.expand_into.reversed),
+            plan_keys::EXPAND_INTO_GROUP_KEYS,
+            [metrics.expand_into.probes, metrics.expand_into.reversed],
         );
     }
 }

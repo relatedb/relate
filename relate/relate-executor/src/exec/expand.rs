@@ -532,7 +532,7 @@ fn expand_rel(
             );
         }
     }
-    if !rp.var_length && min_h == 1 && max_h == 1 {
+    if !rp.var_length {
         match crate::pattern_walk::binding(&path.nodes[rel_idx + 1], &row) {
             crate::pattern_walk::Binding::Mismatch => return Ok(()),
             crate::pattern_walk::Binding::Bound(target) => {

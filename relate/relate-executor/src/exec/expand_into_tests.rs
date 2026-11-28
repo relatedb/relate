@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
-use super::test_support::{build, exec_cypher, profiled, try_exec_cypher_params};
+use super::test_support::{build, exec_cypher, profiled, profiled_params};
 use crate::graph::Graph;
 
 #[test]
@@ -320,94 +320,62 @@ fn skewed_hub_leaf_graph() -> Graph {
     g
 }
 
-#[test]
-fn profile_expand_into_hub_leaf_smaller_degree_probe_and_db_hits() {
-    let g = skewed_hub_leaf_graph();
-
-    // 1. Base query: MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) RETURN h.id, l.id
-    // from = h (degree 200), target = l (degree 2).
-    // to_deg (2) < from_deg (200) -> smaller-degree side (reversed) chosen!
-    let records = profiled(
-        &g,
-        "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) RETURN h.id, l.id",
-    );
+fn assert_expand_into_plan(
+    records: &[crate::metrics::ClauseMetricsRecord],
+    expected_reversed: bool,
+) {
     let rec = records
         .iter()
         .find(|r| r.expand_into.probes > 0)
         .expect("clause with expand_into probes");
     assert!(rec.expand_into.probes > 0, "ExpandIntoProbes > 0");
-    assert!(rec.expand_into.reversed > 0, "ExpandIntoReversed > 0");
-    // DbHits for this clause must be O(leaf degree) <= 5, NOT O(hub degree) >= 200
+    if expected_reversed {
+        assert!(rec.expand_into.reversed > 0, "ExpandIntoReversed > 0");
+    } else {
+        assert_eq!(rec.expand_into.reversed, 0, "ExpandIntoReversed == 0");
+    }
     assert!(
         rec.reads.total() <= 5,
         "DbHits must be O(leaf degree), got {}",
         rec.reads.total()
     );
+}
 
-    // 2. Perturbation 1: Inline WHERE
-    let records = profiled(
-        &g,
-        "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) WHERE h.id = 0 RETURN h.id, l.id",
-    );
-    let rec = records
-        .iter()
-        .find(|r| r.expand_into.probes > 0)
-        .expect("clause with expand_into probes");
-    assert!(rec.expand_into.probes > 0);
-    assert!(rec.expand_into.reversed > 0);
-    assert!(
-        rec.reads.total() <= 5,
-        "DbHits must be O(leaf degree), got {}",
-        rec.reads.total()
-    );
+#[test]
+fn profile_expand_into_hub_leaf_smaller_degree_probe_and_db_hits() {
+    let g = skewed_hub_leaf_graph();
 
-    // 3. Perturbation 2: OR/NOT predicate
-    let records = profiled(
-        &g,
-        "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) WHERE NOT (h.id = 99 OR l.id = 99) RETURN h.id, l.id",
-    );
-    let rec = records
-        .iter()
-        .find(|r| r.expand_into.probes > 0)
-        .expect("clause with expand_into probes");
-    assert!(rec.expand_into.probes > 0);
-    assert!(rec.expand_into.reversed > 0);
-    assert!(
-        rec.reads.total() <= 5,
-        "DbHits must be O(leaf degree), got {}",
-        rec.reads.total()
-    );
+    let cases = [
+        (
+            "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) RETURN h.id, l.id",
+            true,
+        ),
+        (
+            "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) WHERE h.id = 0 RETURN h.id, l.id",
+            true,
+        ),
+        (
+            "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) WHERE NOT (h.id = 99 OR l.id = 99) RETURN h.id, l.id",
+            true,
+        ),
+        (
+            "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (l)<-[:CONNECTED]-(h) RETURN h.id, l.id",
+            false,
+        ),
+    ];
+    for (query, expected_reversed) in cases {
+        let records = profiled(&g, query);
+        assert_expand_into_plan(&records, expected_reversed);
+    }
 
-    // 4. Perturbation 3: Parameters
     let params = BTreeMap::from([
         ("hid".to_string(), Value::Int(0)),
         ("lid".to_string(), Value::Int(1)),
     ]);
-    let query_res = try_exec_cypher_params(
+    let param_records = profiled_params(
         &g,
         "MATCH (h:Hub), (l:Leaf) WHERE h.id = $hid AND l.id = $lid MATCH (h)-[:CONNECTED]->(l) RETURN h.id, l.id",
         &params,
-    )
-    .unwrap();
-    assert_eq!(query_res.rows, vec![vec![Value::Int(0), Value::Int(1)]]);
-
-    // 5. Perturbation 4: Reversed direction in query (l)<-[:CONNECTED]-(h)
-    // from = l (degree 2, Incoming), target = h (degree 200, Outgoing).
-    // from_deg (2) <= to_deg (200) -> scans from = l directly (not reversed).
-    // DbHits is still O(leaf degree) = 2, NOT O(hub degree) = 200!
-    let records = profiled(
-        &g,
-        "MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (l)<-[:CONNECTED]-(h) RETURN h.id, l.id",
     );
-    let rec = records
-        .iter()
-        .find(|r| r.expand_into.probes > 0)
-        .expect("clause with expand_into probes");
-    assert!(rec.expand_into.probes > 0);
-    assert_eq!(rec.expand_into.reversed, 0, "already starting from leaf");
-    assert!(
-        rec.reads.total() <= 5,
-        "DbHits must be O(leaf degree), got {}",
-        rec.reads.total()
-    );
+    assert_expand_into_plan(&param_records, true);
 }

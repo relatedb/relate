@@ -780,22 +780,6 @@ fn profile_reports_expression_allocation_bytes_beside_memory_bytes() {
 /// PROFILE wire node when nonzero, and omitted when zero.
 #[test]
 fn profile_reports_expand_into_probes_and_reversed() {
-    fn find_expand_into(node: &relate::PlanNode) -> Option<&relate::PlanNode> {
-        if node
-            .metrics
-            .as_ref()
-            .is_some_and(|m| m.expand_into.probes > 0)
-        {
-            return Some(node);
-        }
-        for child in &node.children {
-            if let Some(found) = find_expand_into(child) {
-                return Some(found);
-            }
-        }
-        None
-    }
-
     let mut conn = connection();
     conn.query("CREATE (h:Hub {id: 0})-[:CONNECTED]->(l:Leaf {id: 1}), (l)-[:OTHER]->(:Dummy)")
         .unwrap();
@@ -809,7 +793,7 @@ fn profile_reports_expand_into_probes_and_reversed() {
         )
         .unwrap();
     let tree = plan(&result);
-    let target = find_expand_into(tree).expect("found node with ExpandInto probes");
+    let target = common::find_node(tree, "Expand(All)").expect("the expand operator");
     let wire = target.to_value();
     let Value::Map(map) = wire else {
         panic!("wire is a map");

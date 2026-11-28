@@ -61,15 +61,7 @@ pub(super) fn expand_into_hop(
         graph.cancel_tick()?;
 
         // Fast O(1) endpoint check before property evaluation or Row/UsedRels cloning.
-        let Some((start, end)) = graph.rel_ends(rid) else {
-            return Ok(false);
-        };
-        let connected = match dir {
-            Direction::Outgoing => start == from && end == target,
-            Direction::Incoming => start == target && end == from,
-            Direction::Both => (start == from && end == target) || (start == target && end == from),
-        };
-        if !connected {
+        if graph.hop(from, rid, dir) != Some(target) {
             return Ok(false);
         }
 
@@ -108,8 +100,7 @@ pub(super) fn expand_into_hop(
             return Ok(false);
         }
 
-        let halted = descend(row2, used2)?;
-        Ok(halted)
+        descend(row2, used2)
     })?;
 
     Ok(())

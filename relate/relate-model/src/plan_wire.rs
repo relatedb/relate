@@ -11,8 +11,8 @@ use super::plan_args::{
 };
 use super::plan_keys;
 use super::plan_metrics_wire::{
-    KernelRungWire, PlanFrontierWire, PlanInTxWire, PlanMetricsWire, PlanPhasesWire,
-    PlanProfiledFacts, PlanReadsWire, PlanStartWire,
+    KernelRungWire, PlanExpandIntoWire, PlanFrontierWire, PlanInTxWire, PlanMetricsWire,
+    PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanStartWire,
 };
 use super::plan_warning::PlanWarning;
 use crate::CypherValue;
@@ -333,25 +333,20 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             plan_keys::ZONE_SKIPS
         ),
     };
-    let expand_into_probes =
-        match (has_metrics, optional_int(args, plan_keys::EXPAND_INTO_PROBES)) {
-            (_, None) => 0,
-            (true, Some(probes)) => probes,
-            (has_metrics, other) => panic!(
-                "plan wire {} is a non-negative integer, only on a PROFILE node, got metrics={has_metrics} value={other:?}",
-                plan_keys::EXPAND_INTO_PROBES
+    let expand_into = {
+        let ints = metric_group_ints(args, plan_keys::EXPAND_INTO_GROUP_KEYS);
+        match (has_metrics, ints) {
+            (_, None) => PlanExpandIntoWire::default(),
+            (true, Some([probes, reversed])) => PlanExpandIntoWire {
+                probes: probes as u64,
+                reversed: reversed as u64,
+            },
+            (has_metrics, ints) => panic!(
+                "plan wire {}..{} are non-negative integers emitted together, only on a PROFILE node, got metrics={has_metrics} ints={ints:?}",
+                plan_keys::EXPAND_INTO_PROBES,
+                plan_keys::EXPAND_INTO_REVERSED
             ),
-        };
-    let expand_into_reversed = match (
-        has_metrics,
-        optional_int(args, plan_keys::EXPAND_INTO_REVERSED),
-    ) {
-        (_, None) => 0,
-        (true, Some(reversed)) => reversed,
-        (has_metrics, other) => panic!(
-            "plan wire {} is a non-negative integer, only on a PROFILE node, got metrics={has_metrics} value={other:?}",
-            plan_keys::EXPAND_INTO_REVERSED
-        ),
+        }
     };
     // The frontier family's run counters (ADR-0478) with the NFA rung's
     // own facts: the producer emits the ten integers and the budget
@@ -471,8 +466,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             frontier_decline,
             memo,
             intx,
-            expand_into_probes,
-            expand_into_reversed,
+            expand_into,
         },
     );
     let children = match node.get(plan_keys::CHILDREN) {

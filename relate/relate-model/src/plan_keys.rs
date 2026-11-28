@@ -102,6 +102,8 @@ pub const EXPAND_INTO_PROBES: &str = "ExpandIntoProbes";
 /// ExpandInto probes that scanned from the smaller-degree destination side.
 /// Emitted only when nonzero.
 pub const EXPAND_INTO_REVERSED: &str = "ExpandIntoReversed";
+/// The ExpandInto group keys, in canonical wire order (probes, reversed).
+pub const EXPAND_INTO_GROUP_KEYS: [&str; 2] = [EXPAND_INTO_PROBES, EXPAND_INTO_REVERSED];
 /// The frontier family's run counters (ADR-0478): the BFS's edge
 /// visits, completed levels, and accepted endpoints — emitted only
 /// when the family ran the clause (`levels > 0`), the three together
