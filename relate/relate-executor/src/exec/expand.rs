@@ -532,6 +532,27 @@ fn expand_rel(
             );
         }
     }
+    if !rp.var_length && min_h == 1 && max_h == 1 {
+        match crate::pattern_walk::binding(&path.nodes[rel_idx + 1], &row) {
+            crate::pattern_walk::Binding::Mismatch => return Ok(()),
+            crate::pattern_walk::Binding::Bound(target) => {
+                return super::expand_into::expand_into_hop(
+                    pm,
+                    rel_idx,
+                    from,
+                    target,
+                    rp.direction,
+                    row,
+                    used,
+                    &mut |row2, used2| {
+                        match_node(pm, rel_idx + 1, row2, used2, Some(target), sink)?;
+                        Ok(sink.halted())
+                    },
+                );
+            }
+            crate::pattern_walk::Binding::Unbound(_) | crate::pattern_walk::Binding::Anonymous => {}
+        }
+    }
     walk(
         pm,
         rel_idx,

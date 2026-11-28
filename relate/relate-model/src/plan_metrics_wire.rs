@@ -122,6 +122,10 @@ pub struct PlanMetricsWire {
     /// integers together only when one did (the `frontier` presence
     /// rule's).
     pub intx: PlanInTxWire,
+    /// Bound-both-ends ExpandInto probe attempts.
+    pub expand_into_probes: i64,
+    /// ExpandInto probes that scanned from the smaller-degree destination side.
+    pub expand_into_reversed: i64,
 }
 
 /// The frontier family's run counters a PROFILE node reports (ADR-0478):

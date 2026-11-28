@@ -198,6 +198,18 @@ delta_counters! {
 
 delta_counters! {
     merge
+    /// The ExpandInto walk counters of one clause (probes and reversed probes).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct ExpandIntoCounters: u64 {
+        /// Bound-both-ends ExpandInto probe attempts.
+        probes,
+        /// ExpandInto probes that scanned the reversed direction (to_deg < from_deg).
+        reversed,
+    }
+}
+
+delta_counters! {
+    merge
     /// The expression-memo counters of one operator or statement (ADR-0654,
     /// ADR-0640): the per-memo facts summed over the memos the unit ran,
     /// read once when each memo finishes — a memo's increments are the
@@ -678,6 +690,8 @@ pub struct ClauseMetricsRecord {
     /// constructor; the arm's shared cell stamps its accumulated facts
     /// onto the record at the one site that reports for the arm.
     pub intx: InTxBatches,
+    /// Bound-both-ends ExpandInto probes and reversed probes.
+    pub expand_into: ExpandIntoCounters,
 }
 
 /// Per-clause PROFILE metrics sink (ADR-0344 phase 2): the dispatch loop

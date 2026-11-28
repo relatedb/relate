@@ -58,6 +58,9 @@ pub(crate) mod ddl_options;
 pub(crate) mod dispatch;
 pub(crate) mod exists_probe;
 pub(crate) mod expand;
+pub(crate) mod expand_into;
+#[cfg(test)]
+mod expand_into_tests;
 mod expr_safety;
 pub(crate) mod far_probe;
 pub(crate) mod feed;

@@ -333,6 +333,26 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             plan_keys::ZONE_SKIPS
         ),
     };
+    let expand_into_probes =
+        match (has_metrics, optional_int(args, plan_keys::EXPAND_INTO_PROBES)) {
+            (_, None) => 0,
+            (true, Some(probes)) => probes,
+            (has_metrics, other) => panic!(
+                "plan wire {} is a non-negative integer, only on a PROFILE node, got metrics={has_metrics} value={other:?}",
+                plan_keys::EXPAND_INTO_PROBES
+            ),
+        };
+    let expand_into_reversed = match (
+        has_metrics,
+        optional_int(args, plan_keys::EXPAND_INTO_REVERSED),
+    ) {
+        (_, None) => 0,
+        (true, Some(reversed)) => reversed,
+        (has_metrics, other) => panic!(
+            "plan wire {} is a non-negative integer, only on a PROFILE node, got metrics={has_metrics} value={other:?}",
+            plan_keys::EXPAND_INTO_REVERSED
+        ),
+    };
     // The frontier family's run counters (ADR-0478) with the NFA rung's
     // own facts: the producer emits the ten integers and the budget
     // fraction together, only when the family ran the clause, and only
@@ -451,6 +471,8 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             frontier_decline,
             memo,
             intx,
+            expand_into_probes,
+            expand_into_reversed,
         },
     );
     let children = match node.get(plan_keys::CHILDREN) {

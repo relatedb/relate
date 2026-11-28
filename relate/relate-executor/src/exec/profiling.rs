@@ -91,6 +91,8 @@ pub(crate) fn count_neighbor_walks(count: u64) {
 pub(crate) struct WalkTallies {
     hops: Cell<u64>,
     walks: Cell<u64>,
+    expand_into_probes: Cell<u64>,
+    expand_into_reversed: Cell<u64>,
 }
 
 impl WalkTallies {
@@ -120,6 +122,17 @@ impl WalkTallies {
         self.walks.set(self.walks.get() + 1);
     }
 
+    /// Tally one bound-both-ends ExpandInto probe, noting whether it was
+    /// reversed (scanned from the destination node because to_deg < from_deg).
+    pub(crate) fn expand_into(&self, reversed: bool) {
+        self.expand_into_probes
+            .set(self.expand_into_probes.get() + 1);
+        if reversed {
+            self.expand_into_reversed
+                .set(self.expand_into_reversed.get() + 1);
+        }
+    }
+
     /// Flush the run's totals into the thread-local counters, draining
     /// the cells: any number of flushes partition the run's total
     /// instead of multiplying it, so the flush's timing is the owner's
@@ -129,6 +142,10 @@ impl WalkTallies {
     fn flush(&self) {
         count_hop_expands(self.hops.replace(0));
         count_neighbor_walks(self.walks.replace(0));
+        count_expand_into(
+            self.expand_into_probes.replace(0),
+            self.expand_into_reversed.replace(0),
+        );
     }
 }
 
@@ -254,6 +271,33 @@ pub(crate) fn record_memos(read: impl FnOnce() -> crate::metrics::MemoCounters) 
 /// [`zone_skips`] is.
 pub(crate) fn memo_counters() -> crate::metrics::MemoCounters {
     MEMO.with(Cell::get)
+}
+
+thread_local! {
+    /// Bound-both-ends ExpandInto probes and reversed probes.
+    static EXPAND_INTO: Cell<crate::metrics::ExpandIntoCounters> = const {
+        Cell::new(crate::metrics::ExpandIntoCounters {
+            probes: 0,
+            reversed: 0,
+        })
+    };
+}
+
+/// Count ExpandInto probes and reversed probes, batched.
+pub(crate) fn count_expand_into(probes: u64, reversed: u64) {
+    if STORE_PROFILING.with(Cell::get) && (probes > 0 || reversed > 0) {
+        EXPAND_INTO.with(|c| {
+            let mut current = c.get();
+            current.probes += probes;
+            current.reversed += reversed;
+            c.set(current);
+        });
+    }
+}
+
+/// The ExpandInto counters right now.
+pub(crate) fn expand_into_counters() -> crate::metrics::ExpandIntoCounters {
+    EXPAND_INTO.with(Cell::get)
 }
 
 thread_local! {
@@ -464,9 +508,10 @@ macro_rules! profile_family {
 }
 
 profile_family! {
-    /// The seven-metric PROFILE snapshot — LABS-369's read kinds,
+    /// The eight-metric PROFILE snapshot — LABS-369's read kinds,
     /// LABS-448's phase times, LABS-645's zone skips, ADR-0478's frontier
-    /// counters, ADR-0654's memo counters, ADR-0463's expression meter, and the clock — the one
+    /// counters, ADR-0654's memo counters, ADR-0463's expression meter,
+    /// bound-both-ends ExpandInto counters, and the clock — the one
     /// snapshot family the clause tick (`profile_tick.rs`) and the
     /// streamed stage windows (`profile_chain.rs`) both take.
     DeltaSnapshot / StageDelta {
@@ -476,6 +521,7 @@ profile_family! {
         frontier: crate::metrics::FrontierCounters,
         memo: crate::metrics::MemoCounters,
         expression_built: ExpressionBytes,
+        expand_into: crate::metrics::ExpandIntoCounters,
     }
 }
 
@@ -490,6 +536,7 @@ impl DeltaSnapshot {
             frontier: frontier_counters(),
             memo: memo_counters(),
             expression_built: ExpressionBytes::now(graph),
+            expand_into: expand_into_counters(),
         }
     }
 }

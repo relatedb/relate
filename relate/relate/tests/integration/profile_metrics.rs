@@ -775,3 +775,60 @@ fn profile_reports_expression_allocation_bytes_beside_memory_bytes() {
         "{args:?}"
     );
 }
+
+/// Bound-both-ends ExpandInto probes and reversed probes are emitted on the
+/// PROFILE wire node when nonzero, and omitted when zero.
+#[test]
+fn profile_reports_expand_into_probes_and_reversed() {
+    fn find_expand_into(node: &relate::PlanNode) -> Option<&relate::PlanNode> {
+        if node
+            .metrics
+            .as_ref()
+            .is_some_and(|m| m.expand_into.probes > 0)
+        {
+            return Some(node);
+        }
+        for child in &node.children {
+            if let Some(found) = find_expand_into(child) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    let mut conn = connection();
+    conn.query("CREATE (h:Hub {id: 0})-[:CONNECTED]->(l:Leaf {id: 1}), (l)-[:OTHER]->(:Dummy)")
+        .unwrap();
+    conn.query(
+        "MATCH (h:Hub {id: 0}) UNWIND range(2, 50) AS i CREATE (h)-[:CONNECTED]->(:Dummy {id: i})",
+    )
+    .unwrap();
+    let result = conn
+        .query(
+            "PROFILE MATCH (h:Hub), (l:Leaf) WHERE h.id = 0 AND l.id = 1 MATCH (h)-[:CONNECTED]->(l) RETURN h.id, l.id",
+        )
+        .unwrap();
+    let tree = plan(&result);
+    let target = find_expand_into(tree).expect("found node with ExpandInto probes");
+    let wire = target.to_value();
+    let Value::Map(map) = wire else {
+        panic!("wire is a map");
+    };
+    let Value::Map(args) = map.get(plan_keys::ARGS).expect("args map") else {
+        panic!("args is a map");
+    };
+    let Value::Int(probes) = args
+        .get(plan_keys::EXPAND_INTO_PROBES)
+        .expect("ExpandIntoProbes")
+    else {
+        panic!("ExpandIntoProbes is integer");
+    };
+    assert!(*probes > 0);
+    let Value::Int(reversed) = args
+        .get(plan_keys::EXPAND_INTO_REVERSED)
+        .expect("ExpandIntoReversed")
+    else {
+        panic!("ExpandIntoReversed is integer");
+    };
+    assert!(*reversed > 0);
+}

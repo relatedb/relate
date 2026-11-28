@@ -381,6 +381,25 @@ pub(super) fn match_backward(
     if !admit_far_node_at(pm, idx - 1, idx - 1, back, from) {
         return Ok(());
     }
+    match crate::pattern_walk::binding(&path.nodes[idx - 1], &row) {
+        crate::pattern_walk::Binding::Mismatch => return Ok(()),
+        crate::pattern_walk::Binding::Bound(target) => {
+            return super::expand_into::expand_into_hop(
+                pm,
+                idx - 1,
+                from,
+                target,
+                back,
+                row,
+                used,
+                &mut |row2, used2| {
+                    backward_continue(pm, idx, pivot, target, row2, used2, sink)?;
+                    Ok(sink.halted())
+                },
+            );
+        }
+        crate::pattern_walk::Binding::Unbound(_) | crate::pattern_walk::Binding::Anonymous => {}
+    }
     graph.try_for_each_neighbor_resolved(from, back, &pm.rel_filters[idx - 1].types, |rid| {
         backward_candidate(pm, idx, pivot, rp, back, from, &row, &used, rid, sink)
     })
@@ -411,7 +430,6 @@ fn backward_candidate(
         graph,
         path,
         params,
-        residual,
         ..
     } = *pm;
     graph.cancel_tick()?;
@@ -437,33 +455,9 @@ fn backward_candidate(
     else {
         return Ok(());
     };
-    // The scan-predicate gate over the reached node, before any of the
-    // binding work below (predicate_spec.rs). The pre-clone `row` is the
-    // right one: the node's variable is unbound in it. What a gated
-    // candidate's one store read settles is `admit`'s policy
-    // (predicate_spec.rs), stated once there.
-    let np = &path.nodes[idx - 1];
-    let gate = pm.spec.gate_spec(np, row);
-    if !predicate_spec::candidate_ok(graph, gate, prev)? {
-        return Ok(());
-    }
-    #[cfg(test)]
-    PIVOT_BACKWARD_HOPS.with(|count| count.set(count.get() + 1));
     let rel_idx = idx - 1;
-    // The two binds' rungs — the schemas after rel j's and node j's
-    // backward binds (the rel's stamp lands before `node_ok` reads the
-    // row, preserving the bind/check order both walk directions share).
     let rel_rung = &pm.ladder.rel[rel_idx];
-    let node_rung = &pm.ladder.node[rel_idx];
     let mut row2 = row.clone();
-    // The one commit step (reconcile → bind → consume, stamping the
-    // walk's precomputed rel rung) — the same spelling the forward
-    // walk's `walk` and both engines' exact-trail walks read; the
-    // used-set clone is hoisted above the commit (commit_trail consumes
-    // into it in place), so a candidate the reconciliation rejects pays
-    // one clone it does not use. The original (unflipped) rel pattern
-    // carries the variable, `bind_trail`'s policy for both walk
-    // directions.
     let mut used2 = used.clone();
     if !commit_trail(
         &mut row2,
@@ -477,14 +471,34 @@ fn backward_candidate(
     ) {
         return Ok(());
     }
-    // `node_ok` runs BEFORE the node's own binding, matching
-    // `match_node`'s order — a self-referencing property map
-    // (`(a {p: a.q})`) must evaluate identically in both walk
-    // directions, and binding first would let the backward walk see
-    // the candidate's own value where the forward walk sees unbound.
-    // The admission's second half (predicate_spec.rs): a gated
-    // candidate's one store read already covered `node_ok`'s checks,
-    // so the pattern's own check runs only ungated.
+    backward_continue(pm, idx, pivot, prev, row2, used2, sink)
+}
+
+fn backward_continue(
+    pm: &PathMatch<'_, '_>,
+    idx: usize,
+    pivot: usize,
+    prev: NodeId,
+    mut row2: Row,
+    used2: UsedRels,
+    sink: &mut dyn BindingSink,
+) -> Result<()> {
+    let PathMatch {
+        graph,
+        path,
+        params,
+        residual,
+        ..
+    } = *pm;
+    let np = &path.nodes[idx - 1];
+    let gate = pm.spec.gate_spec(np, &row2);
+    if !predicate_spec::candidate_ok(graph, gate, prev)? {
+        return Ok(());
+    }
+    #[cfg(test)]
+    PIVOT_BACKWARD_HOPS.with(|count| count.set(count.get() + 1));
+    let rel_idx = idx - 1;
+    let node_rung = &pm.ladder.node[rel_idx];
     if !predicate_spec::admit(graph, gate, prev, np, &row2, params)? {
         return Ok(());
     }
@@ -499,14 +513,10 @@ fn backward_candidate(
     ) {
         return Ok(());
     }
-    // The gate-settled conjuncts skip the re-run (predicate_spec.rs): the
-    // gate evaluated them under the candidate's own read.
     if !residual_ok_skipping(graph, &row2, params, residual, pm.spec.settled_conjuncts())? {
         return Ok(());
     }
     if rel_idx == 0 {
-        // Prefix complete: the suffix forward walk from the pivot finishes
-        // the path (`bind_named_path` fires at its end as today).
         match_node(pm, pivot, row2, used2, None, sink)
     } else {
         match_backward(pm, rel_idx, pivot, prev, row2, used2, sink)

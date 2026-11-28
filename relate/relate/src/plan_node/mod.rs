@@ -333,6 +333,8 @@ pub struct ClauseMetrics {
     /// the `CallSubquery` operator the batched call's record reports at.
     /// Re-exported by this crate beside the other metric types.
     pub intx: relate_executor::InTxBatches,
+    /// Bound-both-ends ExpandInto probe counters.
+    pub expand_into: relate_executor::ExpandIntoCounters,
 }
 
 /// The one record→metric conversion: destructured, so a new
@@ -358,6 +360,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             frontier_decline,
             memo,
             intx,
+            expand_into,
         } = record;
         ClauseMetrics {
             rows,
@@ -376,6 +379,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             memo,
             memo_kinds: Default::default(),
             intx,
+            expand_into,
         }
     }
 }
