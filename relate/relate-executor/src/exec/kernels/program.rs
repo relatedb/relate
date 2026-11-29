@@ -121,6 +121,7 @@ impl InternedLabels<'_> {
     /// label arms for an unbound variable: every pattern label present
     /// (`None` for an invisible node fails exactly like an absent label),
     /// and a pattern with no labels at all checking bare visibility.
+    #[inline]
     pub(crate) fn admits(&self, graph: &ExecGraph<'_>, node: NodeId) -> bool {
         if self.labels.is_empty() {
             return graph.node_exists(node);

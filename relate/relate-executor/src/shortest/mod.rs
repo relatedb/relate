@@ -166,14 +166,12 @@ impl Search<'_, '_> {
         }
     }
 
-    /// Total outgoing adjacency length along `self.dir` and `self.types` for
-    /// all nodes in `nodes` — the O(1)-per-node edge-count heuristic used by
-    /// bidirectional searches to expand the cheaper frontier side first.
-    pub(super) fn frontier_edges(&self, nodes: impl IntoIterator<Item = NodeId>) -> usize {
-        nodes
-            .into_iter()
-            .map(|node| self.graph.base().typed_adj_len(node, self.dir, &self.types))
-            .sum()
+    /// Degree of `node` along this search's direction and types — the
+    /// O(1) edge-count heuristic used by bidirectional searches to expand
+    /// the cheaper frontier side first.
+    #[inline]
+    pub(crate) fn node_degree(&self, node: NodeId) -> usize {
+        self.graph.base().typed_adj_len(node, self.dir, &self.types)
     }
     /// The same search along the reversed direction.
     pub(crate) fn reversed(&self) -> Self {

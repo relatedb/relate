@@ -60,11 +60,12 @@ impl Layer<'_> {
 struct Grown {
     dag: Dag,
     frontier: Vec<NodeId>,
+    frontier_edges: usize,
     depth: u32,
 }
 
 impl Grown {
-    fn new(origin: NodeId) -> Self {
+    fn new(origin: NodeId, origin_degree: usize) -> Self {
         Self {
             // Dense engine-id keys: the dense-id hasher rule (ADR-0355,
             // LABS-337), `hash_seed::IdMap`.
@@ -74,6 +75,7 @@ impl Grown {
                 more: IdMap::default(),
             },
             frontier: vec![origin],
+            frontier_edges: origin_degree,
             depth: 0,
         }
     }
@@ -163,7 +165,7 @@ impl Search<'_, '_> {
         mut stop: impl FnMut(NodeId, u32) -> Result<bool>,
         mut on_layer: impl FnMut(Layer<'_>) -> Result<bool>,
     ) -> Result<Dag> {
-        let mut grown = Grown::new(origin);
+        let mut grown = Grown::new(origin, self.node_degree(origin));
         let mut stopped = stop(origin, 0)?;
         let mut halted = on_layer(Layer {
             dag: &grown.dag,
@@ -200,6 +202,7 @@ impl Search<'_, '_> {
         let origin = grown.dag.origin;
         let next_depth = grown.depth + 1;
         let mut next = Vec::new();
+        let mut next_edges: usize = 0;
         let mut stopped = false;
         for &cur in &grown.frontier {
             self.each_hop(cur, |n, rid| {
@@ -213,6 +216,7 @@ impl Search<'_, '_> {
                         }
                         v.insert((next_depth, (cur, rid)));
                         next.push(n);
+                        next_edges = next_edges.saturating_add(self.node_degree(n));
                         stopped |= stop(n, next_depth)?;
                     }
                     Entry::Occupied(o) if self.all && o.get().0 == next_depth => {
@@ -227,6 +231,7 @@ impl Search<'_, '_> {
             }
         }
         grown.frontier = next;
+        grown.frontier_edges = next_edges;
         grown.depth = next_depth;
         Ok(stopped)
     }
@@ -265,8 +270,8 @@ impl Search<'_, '_> {
             ));
         }
         let back = self.reversed();
-        let mut from_start = Grown::new(start);
-        let mut from_end = Grown::new(end);
+        let mut from_start = Grown::new(start, self.node_degree(start));
+        let mut from_end = Grown::new(end, back.node_degree(end));
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
                 return Ok(Vec::new());
@@ -278,11 +283,11 @@ impl Search<'_, '_> {
             }
             // Cheaper frontier edge-degree sum first, then node count, then depth.
             let start_first = (
-                self.frontier_edges(from_start.frontier.iter().copied()),
+                from_start.frontier_edges,
                 from_start.frontier.len(),
                 from_start.depth,
             ) <= (
-                back.frontier_edges(from_end.frontier.iter().copied()),
+                from_end.frontier_edges,
                 from_end.frontier.len(),
                 from_end.depth,
             );

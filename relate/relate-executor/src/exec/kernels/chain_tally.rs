@@ -46,7 +46,7 @@ use super::count_fold_tail;
 use super::matcher::Hop;
 use super::memo::{Memo, MemoPolicy, MemoTable, Memoized};
 use super::node_map::NodeMap;
-use super::program::{NodePred, NodeTarget};
+use super::program::{InternedLabels, NodePred, NodeTarget, Prog};
 
 /// The tally memo's table: a middle node to its completion count.
 #[derive(Default)]
@@ -121,14 +121,27 @@ fn same_directed(first: &Hop<'_>, second: &Hop<'_>) -> bool {
     first.traverse == second.traverse && !matches!(first.traverse, Direction::Both)
 }
 
+/// The second hop's prepared property predicate.
+struct EndPred<'a> {
+    pred: Memoized<&'a NodeTarget<'a>>,
+    prepared: Option<<Memoized<&'a NodeTarget<'a>> as NodePred>::Prepared>,
+}
+
+/// How the second hop's end node is admitted: directly against its
+/// interned label conjunction when there is no property predicate,
+/// or through the prepared predicate otherwise.
+enum EndAdmission<'a> {
+    Bare(InternedLabels<'a>),
+    Pred(Box<EndPred<'a>>),
+}
+
 /// The run's per-statement state: the second hop's admission with its
 /// lazily prepared form.
 struct MiddleTallies<'a, 'g> {
     ctx: ExecCtx<'g>,
     second: &'a Hop<'a>,
     types2: crate::store::RelTypes,
-    end_pred: Memoized<&'a NodeTarget<'a>>,
-    end_prepared: Option<<Memoized<&'a NodeTarget<'a>> as NodePred>::Prepared>,
+    end_admission: EndAdmission<'a>,
     tallies: WalkTallies,
 }
 
@@ -158,23 +171,44 @@ impl MiddleTallies<'_, '_> {
         counts: impl Fn(RelId) -> bool,
     ) -> Result<u128> {
         let graph: &ExecGraph<'_> = self.ctx.graph;
-        let (ctx, end_pred) = (self.ctx, self.end_pred);
-        let (end_prepared, tallies) = (&mut self.end_prepared, &self.tallies);
+        let ctx = self.ctx;
+        let tallies = &self.tallies;
         let mut admitted: u128 = 0;
-        graph.try_for_each_hop_resolved(
-            middle,
-            self.second.traverse,
-            &self.types2,
-            |rid, end| {
-                graph.cancel_tick()?;
-                if !counts(rid) || !end_pred.admits(end_prepared, ctx, end)? {
-                    return Ok::<(), Error>(());
-                }
-                tallies.walk();
-                admitted += 1;
-                Ok(())
-            },
-        )?;
+        match &mut self.end_admission {
+            EndAdmission::Bare(labels) => {
+                graph.try_for_each_hop_resolved(
+                    middle,
+                    self.second.traverse,
+                    &self.types2,
+                    |rid, end| {
+                        graph.cancel_tick()?;
+                        if !counts(rid) || !labels.admits(graph, end) {
+                            return Ok::<(), Error>(());
+                        }
+                        tallies.walk();
+                        admitted += 1;
+                        Ok(())
+                    },
+                )?;
+            }
+            EndAdmission::Pred(p) => {
+                let (pred, prepared) = (p.pred, &mut p.prepared);
+                graph.try_for_each_hop_resolved(
+                    middle,
+                    self.second.traverse,
+                    &self.types2,
+                    |rid, end| {
+                        graph.cancel_tick()?;
+                        if !counts(rid) || !pred.admits(prepared, ctx, end)? {
+                            return Ok::<(), Error>(());
+                        }
+                        tallies.walk();
+                        admitted += 1;
+                        Ok(())
+                    },
+                )?;
+            }
+        }
         Ok(admitted)
     }
 }
@@ -191,12 +225,19 @@ fn tally(ctx: ExecCtx<'_>, first: &Hop<'_>, second: &Hop<'_>, starts: &[NodeId])
     let types1 = graph.rel_types_of(first.rel);
     let mid_pred = Memoized(&first.target);
     let mut mid_prepared = None;
+    let end_admission = if matches!(second.target.prog, Prog::Bare) {
+        EndAdmission::Bare(InternedLabels::resolve(ctx, second.target.pattern))
+    } else {
+        EndAdmission::Pred(Box::new(EndPred {
+            pred: Memoized(&second.target),
+            prepared: None,
+        }))
+    };
     let mut run = MiddleTallies {
         ctx,
         second,
         types2: graph.rel_types_of(second.rel),
-        end_pred: Memoized(&second.target),
-        end_prepared: None,
+        end_admission,
         tallies: WalkTallies::default(),
     };
     let live = graph.memo_live();
