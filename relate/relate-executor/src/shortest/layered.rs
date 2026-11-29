@@ -65,7 +65,7 @@ struct Grown {
 }
 
 impl Grown {
-    fn new(origin: NodeId, origin_degree: usize) -> Self {
+    fn new(origin: NodeId, search: &Search<'_, '_>) -> Self {
         Self {
             // Dense engine-id keys: the dense-id hasher rule (ADR-0355,
             // LABS-337), `hash_seed::IdMap`.
@@ -75,7 +75,7 @@ impl Grown {
                 more: IdMap::default(),
             },
             frontier: vec![origin],
-            frontier_edges: origin_degree,
+            frontier_edges: search.node_degree(origin),
             depth: 0,
         }
     }
@@ -165,7 +165,7 @@ impl Search<'_, '_> {
         mut stop: impl FnMut(NodeId, u32) -> Result<bool>,
         mut on_layer: impl FnMut(Layer<'_>) -> Result<bool>,
     ) -> Result<Dag> {
-        let mut grown = Grown::new(origin, self.node_degree(origin));
+        let mut grown = Grown::new(origin, self);
         let mut stopped = stop(origin, 0)?;
         let mut halted = on_layer(Layer {
             dag: &grown.dag,
@@ -270,8 +270,8 @@ impl Search<'_, '_> {
             ));
         }
         let back = self.reversed();
-        let mut from_start = Grown::new(start, self.node_degree(start));
-        let mut from_end = Grown::new(end, back.node_degree(end));
+        let mut from_start = Grown::new(start, self);
+        let mut from_end = Grown::new(end, &back);
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
                 return Ok(Vec::new());

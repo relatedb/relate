@@ -145,6 +145,29 @@ struct MiddleTallies<'a, 'g> {
     tallies: WalkTallies,
 }
 
+/// Count second-hop arrivals of `middle` admitted by `admits` and `counts`.
+fn count_second_hops(
+    graph: &ExecGraph<'_>,
+    traverse: Direction,
+    types: &crate::store::RelTypes,
+    tallies: &WalkTallies,
+    middle: NodeId,
+    counts: &impl Fn(RelId) -> bool,
+    mut admits: impl FnMut(NodeId) -> Result<bool>,
+) -> Result<u128> {
+    let mut admitted: u128 = 0;
+    graph.try_for_each_hop_resolved(middle, traverse, types, |rid, end| {
+        graph.cancel_tick()?;
+        if !counts(rid) || !admits(end)? {
+            return Ok::<(), Error>(());
+        }
+        tallies.walk();
+        admitted += 1;
+        Ok(())
+    })?;
+    Ok(admitted)
+}
+
 impl MiddleTallies<'_, '_> {
     /// Count one admitted first-hop arrival in the walk counters. The fold
     /// reports walked rels only, never `hops` expansions — the PROFILE
@@ -170,46 +193,31 @@ impl MiddleTallies<'_, '_> {
         middle: NodeId,
         counts: impl Fn(RelId) -> bool,
     ) -> Result<u128> {
-        let graph: &ExecGraph<'_> = self.ctx.graph;
-        let ctx = self.ctx;
-        let tallies = &self.tallies;
-        let mut admitted: u128 = 0;
+        let (ctx, second, types2, tallies) = (self.ctx, self.second, &self.types2, &self.tallies);
+        let graph = ctx.graph;
         match &mut self.end_admission {
-            EndAdmission::Bare(labels) => {
-                graph.try_for_each_hop_resolved(
-                    middle,
-                    self.second.traverse,
-                    &self.types2,
-                    |rid, end| {
-                        graph.cancel_tick()?;
-                        if !counts(rid) || !labels.admits(graph, end) {
-                            return Ok::<(), Error>(());
-                        }
-                        tallies.walk();
-                        admitted += 1;
-                        Ok(())
-                    },
-                )?;
-            }
+            EndAdmission::Bare(labels) => count_second_hops(
+                graph,
+                second.traverse,
+                types2,
+                tallies,
+                middle,
+                &counts,
+                |end| Ok(labels.admits(graph, end)),
+            ),
             EndAdmission::Pred(p) => {
                 let (pred, prepared) = (p.pred, &mut p.prepared);
-                graph.try_for_each_hop_resolved(
+                count_second_hops(
+                    graph,
+                    second.traverse,
+                    types2,
+                    tallies,
                     middle,
-                    self.second.traverse,
-                    &self.types2,
-                    |rid, end| {
-                        graph.cancel_tick()?;
-                        if !counts(rid) || !pred.admits(prepared, ctx, end)? {
-                            return Ok::<(), Error>(());
-                        }
-                        tallies.walk();
-                        admitted += 1;
-                        Ok(())
-                    },
-                )?;
+                    &counts,
+                    |end| pred.admits(prepared, ctx, end),
+                )
             }
         }
-        Ok(admitted)
     }
 }
 
