@@ -24,12 +24,12 @@ use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment}
 
 /// A clause the count folds may take: a plain default-mode `MATCH` of one
 /// pattern entered with exactly one row, followed by a counted `RETURN`.
-pub(super) struct CountEntry<'a> {
+pub(crate) struct CountEntry<'a> {
     graph: &'a ExecGraph<'a>,
     params: &'a BTreeMap<String, Value>,
     entering: &'a Row,
     /// The `RETURN`'s one count item.
-    pub(super) item: &'a Projection,
+    pub(crate) item: &'a Projection,
     conjuncts: Vec<Expr>,
     /// The patterns with an exact `*k` spelling unrolled onto fixed hops;
     /// the unrolled pattern lives as long as the compile.
@@ -39,7 +39,7 @@ pub(super) struct CountEntry<'a> {
 impl<'a> CountEntry<'a> {
     /// The entry gates: `clauses` starts at the `MATCH`, its `RETURN`
     /// follows. `None` is a decline — the caller keeps the unchanged plan.
-    pub(super) fn open(ctx: &FoldCtx<'a>) -> Option<Self> {
+    pub(crate) fn open(ctx: &FoldCtx<'a>) -> Option<Self> {
         let Some(Clause::Match {
             optional: false,
             match_mode: MatchMode::DifferentRelationships,
@@ -80,7 +80,7 @@ impl<'a> CountEntry<'a> {
 
     /// The hops of the (unrolled) pattern: the cheap structural fact a fold
     /// checks before it pays for the contract compile.
-    pub(super) fn hop_count(&self) -> usize {
+    pub(crate) fn hop_count(&self) -> usize {
         // `open` proved exactly one pattern, and the chain spelling keeps it
         // exactly one.
         let [path] = &*self.compiled else {
@@ -92,7 +92,7 @@ impl<'a> CountEntry<'a> {
     /// The compiled chain contract. `None` is a decline by design: any other
     /// contract family (the hub-star) or a pattern that does not compile has
     /// its own entry, and the count folds take chains only.
-    pub(super) fn chain(&self) -> Option<Box<Chain<'_>>> {
+    pub(crate) fn chain(&self) -> Option<Box<Chain<'_>>> {
         match matcher::compile(
             &self.compiled,
             MatchMode::DifferentRelationships,
@@ -105,18 +105,18 @@ impl<'a> CountEntry<'a> {
     }
 
     /// The flattened `WHERE` conjuncts, for the cost gate's estimate.
-    pub(super) fn conjuncts(&self) -> &[Expr] {
+    pub(crate) fn conjuncts(&self) -> &[Expr] {
         &self.conjuncts
     }
 
     /// The planner's statistics over this clause's graph and parameters.
-    pub(super) fn stats(&self) -> GraphStats<'_> {
+    pub(crate) fn stats(&self) -> GraphStats<'_> {
         GraphStats::new(self.graph.base(), self.params)
     }
 
     /// Engage: count the engagement (tests), record the walk start and scan
     /// the admitted start candidates. Called once every gate has passed.
-    pub(super) fn scan(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, Vec<NodeId>)> {
+    pub(crate) fn scan(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, Vec<NodeId>)> {
         #[cfg(test)]
         super::kernel_engaged();
         let ctx = ExecCtx::new(self.graph, self.params);

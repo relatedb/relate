@@ -83,6 +83,7 @@ fn capped_answer(graph: &Graph, cypher: &str, seed: NodeId, pool: Pool, want: us
     let bare = |node| NodeTarget {
         pattern: node,
         prog: Prog::Bare,
+        bytecode: None,
     };
     let contract = FrontierContract {
         pattern,

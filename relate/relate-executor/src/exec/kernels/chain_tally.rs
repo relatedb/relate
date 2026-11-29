@@ -106,6 +106,9 @@ pub(crate) fn try_fold_two_hop_tally(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     let [first, second] = contract.hops.as_slice() else {
         return Ok(None);
     };
+    if first.expand_into.is_some() || second.expand_into.is_some() {
+        return Ok(None);
+    }
     if !same_directed(first, second) {
         return Ok(None);
     }

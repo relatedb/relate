@@ -162,10 +162,8 @@ mod ratio_guard_tests;
 
 #[cfg(test)]
 mod cancel_tests;
-mod chain;
-mod chain_count;
 mod chain_tally;
-mod count_entry;
+pub(crate) mod count_entry;
 mod hub_star;
 #[cfg(test)]
 mod memo_differential_tests;
@@ -174,10 +172,6 @@ mod memo_profile_tests;
 #[cfg(test)]
 mod memo_wiring_tests;
 
-// The chain count fold's entry, lifted the way the aggregate folds lift
-// theirs (`agg_fold`): the module stays private to the kernels, the one
-// entry is the public path.
-pub(crate) use chain_count::try_fold_chain_count;
 pub(crate) use chain_tally::try_fold_two_hop_tally;
 #[cfg(test)]
 pub(crate) use hub_star::SHARED_TERMINAL_SORT_THRESHOLD;
@@ -250,7 +244,11 @@ fn counted_return<'c>(clause: Option<&'c Clause>, pattern: &PathPattern) -> Opti
 /// The count folds' one-row answer tail: the `i64` conversion decline,
 /// the item's output name, and the single `(name → count)` cell spelled
 /// once for both the row and the result's data, so the two cannot drift.
-fn count_fold_tail(graph: &ExecGraph<'_>, count: u128, item: &Projection) -> Option<FoldedReturn> {
+pub(crate) fn count_fold_tail(
+    graph: &ExecGraph<'_>,
+    count: u128,
+    item: &Projection,
+) -> Option<FoldedReturn> {
     let Ok(count) = i64::try_from(count) else {
         return None;
     };
@@ -455,7 +453,7 @@ fn run(
             // the cost gate is what decided the plan).
             record_walk_start(WalkStart::seed_side_forward());
             let starts = scan_segment(ctx, &chain_contract.start, residual)?;
-            chain::run(ctx, chain_contract, starts, mode)
+            super::morsel_pipeline::try_morsel_match(ctx, chain_contract, starts, mode)
         }
         Contract::HubStar(star) => {
             // The walk-start fact: the hub's element index in pattern 0
@@ -549,7 +547,7 @@ const EXISTS_EARLY_EXIT_SLOP: u128 = 2;
 
 /// The chain's stage ceiling over the `priced` hops: a count-only run
 /// never lands the last stage, so it prices one hop fewer.
-fn chain_stages_fit(
+pub(crate) fn chain_stages_fit(
     stats: &GraphStats<'_>,
     conjuncts: &[Expr],
     chain: &matcher::Chain<'_>,

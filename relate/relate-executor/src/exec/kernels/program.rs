@@ -69,6 +69,7 @@ pub(crate) enum Prog {
 pub(crate) struct NodeTarget<'a> {
     pub(crate) pattern: &'a NodePattern,
     pub(crate) prog: Prog,
+    pub(crate) bytecode: Option<NodeBytecode>,
 }
 
 impl NodeTarget<'_> {
@@ -388,7 +389,17 @@ pub(crate) fn compile_node<'a>(
             conjuncts.iter().copied(),
         )?),
     };
-    Some(NodeTarget { pattern, prog })
+    let bytecode = match &prog {
+        Prog::Bare => None,
+        Prog::Bytecode(code) => Some(code.clone()),
+        Prog::Cmp { key, op, bound } => Some(NodeBytecode::from_cmp(key.clone(), *op, bound)?),
+        Prog::Null { key, is_null } => Some(NodeBytecode::from_null(key.clone(), *is_null)?),
+    };
+    Some(NodeTarget {
+        pattern,
+        prog,
+        bytecode,
+    })
 }
 
 /// Decode one flattened `WHERE` conjunct into the kernels' vocabulary:

@@ -509,8 +509,27 @@ pub(crate) struct Memoized<P>(pub(crate) P);
 /// The memoised predicate's per-run state: the wrapped predicate's own
 /// prepared form beside the memo.
 pub(crate) struct MemoState<T> {
-    inner: T,
-    memo: NodeMemo,
+    pub(crate) inner: T,
+    pub(crate) memo: NodeMemo,
+}
+
+impl<T> MemoState<T> {
+    pub(crate) fn new(inner: T, graph: &ExecGraph<'_>) -> Self {
+        let live = graph.memo_live();
+        Self {
+            inner,
+            memo: NodeMemo::new(MemoPolicy::moderate(&live), live),
+        }
+    }
+
+    pub(crate) fn answer(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        node: NodeId,
+        f: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        self.memo.answer(graph, node, f)
+    }
 }
 
 impl<T> Drop for MemoState<T> {

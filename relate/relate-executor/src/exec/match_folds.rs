@@ -38,7 +38,7 @@ const ANY_MODE_RUNGS: [Rung; 2] = [try_fold_boolean_count, try_fold_walk_count];
 const DEFAULT_SINGLE_HOP_RUNGS: [Rung; 4] = [
     super::kernels::try_fold_two_hop_tally,
     try_fold_path_aggs,
-    super::kernels::try_fold_chain_count,
+    super::morsel_pipeline::try_fold_morsel_count,
     try_fold_one_hop_aggs,
 ];
 

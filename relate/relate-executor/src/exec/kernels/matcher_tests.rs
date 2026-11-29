@@ -122,6 +122,13 @@ fn matched_plan_shapes() {
         "MATCH (a)-[:x]->(b)-[:y]->(c) WHERE b.k = 1 OR NOT b.j IS NULL RETURN a",
         "chain",
     );
+    // 1-hop, 5+ hops, and cyclic patterns match the composable morsel pipeline:
+    matched("MATCH (a)-[:x]->(b) RETURN a", "chain");
+    matched(
+        "MATCH (a)-[:x]->(b)-[:y]->(c)-[:z]->(d)-[:w]->(e)-[:v]->(f) RETURN a",
+        "chain",
+    );
+    matched("MATCH (a)-[:x]->(a)-[:y]->(c) RETURN a", "chain");
 }
 
 // Acceptance 1: the unmatched plan shapes — every structural proof's
@@ -130,10 +137,8 @@ fn matched_plan_shapes() {
 fn unmatched_plan_shapes() {
     // Scan segment only: the batch chain's family, not a traversal.
     declined("MATCH (c:Comment) WHERE c.k > 1 RETURN c");
-    // One hop: below the chain's 2-hop floor.
-    declined("MATCH (a)-[:x]->(b) RETURN a");
-    // Five hops: past the unroll bound.
-    declined("MATCH (a)-[:x]->(b)-[:y]->(c)-[:z]->(d)-[:w]->(e)-[:v]->(f) RETURN a");
+    // Var-length past the unroll bound MAX_UNROLL_HOPS (32) keeps the recursive walker / frontier.
+    declined("MATCH (a)-[:x*40]->(b) RETURN a");
     // Var-length and quantified hops keep the recursive walker.
     declined("MATCH (a)-[:x*2]->(b)-[:y]->(c) RETURN a");
     declined("MATCH (a)((n)-[:x]->(m)){1,2}(b) RETURN a");
@@ -141,9 +146,7 @@ fn unmatched_plan_shapes() {
     declined("MATCH p = (a)-[:x]->(b)-[:y]->(c) RETURN p");
     // A rel property map keeps `rel_edge_ok`.
     declined("MATCH (a)-[:x {k: 1}]->(b)-[:y]->(c) RETURN a");
-    // A repeated node variable is the walker's reconciliation.
-    declined("MATCH (a)-[:x]->(a)-[:y]->(c) RETURN a");
-    // A repeated rel variable likewise.
+    // A repeated rel variable keeps the walker's reconciliation.
     declined("MATCH (a)-[r:x]->(b)-[r:y]->(c) RETURN a");
     // A dynamic label expression keeps the walker's label evaluation.
     declined("MATCH (a:Person|Place)-[:x]->(b)-[:y]->(c) RETURN a");

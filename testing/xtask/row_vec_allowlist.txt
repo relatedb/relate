@@ -59,7 +59,6 @@ exec/dispatch.rs::run_nested_clauses # clause driver hands its driving table to 
 exec/dispatch.rs::run_nested_clauses_scoped # clause driver hands its driving table to the next clause; to be replaced by streaming
 exec/graph_type_schema.rs::alter_current_graph_type # bounded catalog/admin/procedure result, not graph-sized
 exec/graph_type_schema.rs::catalog_create_graph_type # bounded catalog/admin/procedure result, not graph-sized
-exec/kernels/chain.rs::emit_rows # clause arm materializes its output rows; to be replaced by streaming
 exec/kernels/frontier_run.rs::try_frontier_rows # rung result handed back to the ladder, bounded by the rung's own breaker; returns FrontierRows, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up
 exec/kernels/mod.rs::try_match_kernel # kernel rung result handed back to the ladder; to be replaced by streaming (ADR-0555 follow-up)
 exec/label_set_groups.rs::group_label_sets # emits one row per distinct group key, bounded by the label-set map and charged to the expression budget (ADR-0589)

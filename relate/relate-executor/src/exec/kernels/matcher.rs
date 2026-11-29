@@ -48,10 +48,9 @@ use crate::row::Row;
 
 use super::program::{compile_node, NodeTarget};
 
-/// The most hops a chain kernel unrolls (ADR-0473's bounded set — a longer
-/// chain keeps the recursive walker, whose trail machinery is the right
-/// tool past a handful of hops).
-pub(crate) const MAX_CHAIN_HOPS: usize = 4;
+/// The most hops an exact `*k` pattern may unroll before declining to the
+/// general walker or frontier NFA (guarding against OOM on massive `*1000000` hops).
+pub(crate) const MAX_UNROLL_HOPS: usize = 32;
 
 /// One matched family with everything its kernel runs on.
 pub(crate) enum Contract<'a> {
@@ -93,6 +92,9 @@ pub(crate) struct Hop<'a> {
     /// Whether the driving seed rides the rel's start side at this hop —
     /// the degree estimator's one derived fact (LABS-426's tail choice).
     pub(crate) seed_on_start: bool,
+    /// When Some(slot), the target node variable was already bound earlier in the
+    /// same pattern at `slot`, making this hop an ExpandInto rather than an Expand.
+    pub(crate) expand_into: Option<usize>,
 }
 
 impl Hop<'_> {
@@ -120,14 +122,12 @@ pub(crate) struct Chain<'a> {
 }
 
 impl Chain<'_> {
-    /// The final hop (tallied in count mode, halt-capped in rows mode)
-    /// and the hops before it. The compile's rel gate enforces
-    /// `2..=MAX_CHAIN_HOPS` hops, so the split states an invariant — the
-    /// one spelling both entry points share, never a reachable case.
+    /// The final hop and the hops before it. The compile enforces at least
+    /// 1 hop, so the split states an invariant.
     pub(crate) fn split_last_hop(&self) -> (&Hop<'_>, &[Hop<'_>]) {
         self.hops
             .split_last()
-            .expect("the compile enforces 2..=MAX_CHAIN_HOPS hops")
+            .expect("the compile enforces at least 1 hop")
     }
 }
 
@@ -281,7 +281,7 @@ pub(super) fn unroll_fixed(path: &PathPattern) -> Option<PathPattern> {
     let total = copies
         .iter()
         .fold(0usize, |sum, &c| sum.saturating_add(c as usize));
-    if !(2..=MAX_CHAIN_HOPS).contains(&total) {
+    if !(1..=MAX_UNROLL_HOPS).contains(&total) {
         return None;
     }
     let mut nodes = vec![path.nodes[0].clone()];
@@ -381,21 +381,31 @@ fn rel_vars_unique(patterns: &[PathPattern]) -> bool {
     true
 }
 
-/// The chain family: one pattern, 2..=4 fixed single hops, every node
-/// variable occurring once, every conjunct compiled.
+/// The chain family: one pattern, fixed single hops (k >= 1), every
+/// node variable occurring at most once per slot or repeating an earlier slot (cycles / ExpandInto),
+/// every conjunct compiled.
 fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Option<Chain<'a>> {
     plain_pattern(path)?;
-    if path.rels.len() < 2 || path.rels.len() > MAX_CHAIN_HOPS {
+    if path.rels.is_empty() || path.rels.len() > MAX_UNROLL_HOPS {
         return None;
     }
-    // Every node variable exactly once: a repetition inside the pattern is
-    // the walker's pre-bound reconciliation, not a chain.
-    let mut seen: HashSet<&SmallName> = HashSet::new();
-    for node in &path.nodes {
+    // Track node variable bindings: a variable repeating an earlier node
+    // is an ExpandInto hop targeting that earlier node slot.
+    let mut node_var_slots: BTreeMap<&SmallName, usize> = BTreeMap::new();
+    if let Some(var) = path.nodes[0].variable.as_ref() {
+        node_var_slots.insert(var, 0);
+    }
+    let mut expand_intos: Vec<Option<usize>> = Vec::with_capacity(path.rels.len());
+    for (j, node) in path.nodes[1..].iter().enumerate() {
         if let Some(var) = node.variable.as_ref() {
-            if !seen.insert(var) {
-                return None;
+            if let Some(&prev_slot) = node_var_slots.get(var) {
+                expand_intos.push(Some(prev_slot));
+            } else {
+                node_var_slots.insert(var, j + 1);
+                expand_intos.push(None);
             }
+        } else {
+            expand_intos.push(None);
         }
     }
     if !rel_vars_unique(std::slice::from_ref(path)) {
@@ -416,6 +426,7 @@ fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Option<Chain<
                 target: compile_node(&path.nodes[j + 1], &grouped)?,
                 seed: &path.nodes[j],
                 seed_on_start: seed_on_rel_start(rel, false),
+                expand_into: expand_intos[j],
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -557,6 +568,7 @@ fn compile_hub_star<'a>(patterns: &'a [PathPattern], conjuncts: &[Expr]) -> Opti
                 target: node_target(pi, arrival)?,
                 seed,
                 seed_on_start: seed_on_rel_start(rel, reversed),
+                expand_into: None,
             });
         }
     }

@@ -12,7 +12,7 @@
 
 use relate_core::Value;
 
-use super::super::kernels::matcher::MAX_CHAIN_HOPS;
+use super::super::kernels::matcher::MAX_UNROLL_HOPS;
 use super::{adversarial_graph, differential, ExpectedEngagement};
 
 /// One step spelling as the sweep states it, with the engagement its
@@ -150,7 +150,7 @@ fn chain_count_matches_the_walker_on_adversarial_shapes() {
     for head in LABELLED_HEADS {
         for tail in std::iter::once(BARE_TAIL).chain(LABELLED_TAILS) {
             for step in all_steps() {
-                for k in 2..=MAX_CHAIN_HOPS {
+                for k in 2..=MAX_UNROLL_HOPS.min(6) {
                     let starred_rows =
                         differential(&g, &starred(head, tail, step, k), step.star_engages).rows;
                     nonzero_answers += usize::from(
@@ -172,7 +172,7 @@ fn chain_count_matches_the_walker_on_adversarial_shapes() {
     // re-stated.
     for tail in LABELLED_TAILS {
         for step in all_steps() {
-            for k in 2..=MAX_CHAIN_HOPS {
+            for k in 2..=MAX_UNROLL_HOPS.min(6) {
                 let engages = step.engages(k, false);
                 differential(&g, &spelled(BARE_HEAD, tail, step, k), engages);
             }
@@ -184,7 +184,7 @@ fn chain_count_matches_the_walker_on_adversarial_shapes() {
     // The one exception is the two-hop tally fold, which carries no cost
     // gate (its memory is the distinct middle nodes, not the stages).
     for step in all_steps() {
-        for k in 2..=MAX_CHAIN_HOPS {
+        for k in 2..=MAX_UNROLL_HOPS.min(6) {
             let engages = step.engages(k, true);
             differential(&g, &starred(BARE_HEAD, BARE_TAIL, step, k), engages);
             differential(&g, &spelled(BARE_HEAD, BARE_TAIL, step, k), engages);
@@ -208,18 +208,26 @@ fn chain_count_engages_on_count_star() {
 fn chain_count_declines_what_it_cannot_prove() {
     let g = adversarial_graph();
     for q in [
-        // ranged, named and over-long spellings keep the walker
+        // ranged and named spellings keep the walker
         "MATCH (a:U {id:'a'})-[:F*2..3]->(b) RETURN count(b)",
         "MATCH (a:U {id:'a'})-[r:F*3]->(b) RETURN count(b)",
-        "MATCH (a:U {id:'a'})-[:F*5]->(b) RETURN count(b)",
         // a zero-length hop has no fixed-hop rendering: unrolling it
         // would drop its end node, so the spelling keeps the walker
         "MATCH (a:U {id:'a'})-[:F*0]->(b) RETURN count(b)",
         "MATCH (a:U {id:'a'})-[:F*0]->(m:U)-[:G]->()-[:H]->(b) RETURN count(b)",
-        // one fixed hop beside an over-long `*k` unrolls past the chain
-        // bound a lone `*k` does not
-        "MATCH (a:U {id:'a'})-[:F]->(b)-[:G*4]->(c) RETURN count(c)",
     ] {
         differential(&g, q, ExpectedEngagement::Declined);
+    }
+}
+
+#[test]
+fn chain_count_engages_five_and_six_hops() {
+    let g = adversarial_graph();
+    for q in [
+        "MATCH (a:U {id:'a'})-[:F*5]->(b) RETURN count(b)",
+        "MATCH (a:U {id:'a'})-[:F]->(b)-[:G*4]->(c) RETURN count(c)",
+        "MATCH (a:U {id:'a'})-[:F*6]->(b) RETURN count(b)",
+    ] {
+        differential(&g, q, ExpectedEngagement::Engaged);
     }
 }

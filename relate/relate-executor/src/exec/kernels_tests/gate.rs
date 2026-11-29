@@ -32,8 +32,8 @@ fn the_gate_declines_every_unsupported_shape() {
         "MATCH (a:Alpha)-[:R]->(b:Beta)-[:S]->(g:Gamma) RETURN a.k AS ak",
         // A DISTINCT follower takes the cap.
         "MATCH (a:Alpha)-[:R]->(b:Beta)-[:S]->(g:Gamma) RETURN DISTINCT a.k AS ak LIMIT 2",
-        // A one-hop pattern is below the chain's floor and not a pair.
-        "MATCH (a:Alpha)-[:R]->(b:Beta) RETURN a.k AS ak LIMIT 99",
+        // A pattern with hops exceeding MAX_UNROLL_HOPS keeps the recursive walker.
+        "MATCH (a:Alpha)-[:R*40]->(b:Beta) RETURN a.k AS ak LIMIT 99",
         // The counted expression reading a rel variable keeps the probe.
         "MATCH (h:Hub)-[r:A]->(t:Tag), (h)-[:B]->(u:Tag) \
          RETURN count(DISTINCT id(r)) > 0 AS has_pair",
@@ -44,6 +44,12 @@ fn the_gate_declines_every_unsupported_shape() {
     ] {
         differential(&g, cypher, ExpectedEngagement::Declined);
     }
+    // A one-hop pattern engages the composable morsel pipeline.
+    differential(
+        &g,
+        "MATCH (a:Alpha)-[:R]->(b:Beta) RETURN a.k AS ak LIMIT 99",
+        ExpectedEngagement::Engaged,
+    );
 }
 
 /// The cost gate's hub-star refusal: a hub population whose driven work

@@ -112,6 +112,34 @@ impl NodeBytecode {
         (count > 0).then_some(code)
     }
 
+    /// Compile a single comparison predicate into bytecode.
+    pub(crate) fn from_cmp(key: NamedToken, op: BinaryOp, bound: &Expr) -> Option<Self> {
+        let mut code = Self {
+            ops: Vec::new(),
+            keys: Vec::new(),
+            consts: Vec::new(),
+        };
+        code.emit_prop_cmp(key, op, bound)?;
+        Some(code)
+    }
+
+    /// Compile a single null-check predicate into bytecode.
+    pub(crate) fn from_null(key: NamedToken, is_null: bool) -> Option<Self> {
+        let mut code = Self {
+            ops: Vec::new(),
+            keys: Vec::new(),
+            consts: Vec::new(),
+        };
+        let k = code.intern_key(key)?;
+        code.push_op(Op::LoadProp(k))?;
+        code.push_op(Op::Unary(if is_null {
+            UnaryOp::IsNull
+        } else {
+            UnaryOp::IsNotNull
+        }))?;
+        Some(code)
+    }
+
     fn prepare_parts(&self, ctx: ExecCtx<'_>) -> Result<PreparedParts> {
         let empty = Row::new();
         let mut consts = Vec::with_capacity(self.consts.len());
