@@ -164,7 +164,6 @@ mod ratio_guard_tests;
 mod cancel_tests;
 mod chain_tally;
 pub(crate) mod count_entry;
-mod hub_star;
 #[cfg(test)]
 mod memo_differential_tests;
 #[cfg(test)]
@@ -173,19 +172,16 @@ mod memo_profile_tests;
 mod memo_wiring_tests;
 
 pub(crate) use chain_tally::try_fold_two_hop_tally;
-#[cfg(test)]
-pub(crate) use hub_star::SHARED_TERMINAL_SORT_THRESHOLD;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{
     classify_aggregate, AggregateKind, Clause, Expr, MatchMode, PathPattern, Projection,
 };
-use relate_planner::seed_on_rel_start;
 use relate_planner::{endpoint_estimate, seed_rows};
 
 use crate::ctx::ExecCtx;
 use crate::graph::Graph;
-use crate::metrics::{StartReason, WalkStart};
+use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_engine::PatternEngine;
 use crate::pattern_walk::node_candidates;
@@ -285,18 +281,6 @@ pub(crate) enum KernelMode<'a> {
     /// expression is non-null. `None` counts every complete binding (an
     /// `EXISTS { MATCH … }`).
     Exists { counted: Option<&'a Expr> },
-}
-
-impl KernelMode<'_> {
-    /// The rows mode's halt count — `None` for every other mode. The one
-    /// extraction both kernels read their halt from, so the fact is
-    /// spelled once beside the enum that owns it.
-    pub(crate) fn halt(&self) -> Option<usize> {
-        match self {
-            Self::Rows { want } => *want,
-            Self::Exists { .. } => None,
-        }
-    }
 }
 
 /// A kernel's answer.
@@ -446,42 +430,13 @@ fn run(
     residual: &Residual<'_>,
     mode: KernelMode<'_>,
 ) -> Result<KernelOutput> {
-    match contract {
-        Contract::Chain(chain_contract) => {
-            // The walk starts at the pattern's first element, forward —
-            // the recorded default (the kernel ignores the start ladder;
-            // the cost gate is what decided the plan).
-            record_walk_start(WalkStart::seed_side_forward());
-            let starts = scan_segment(ctx, &chain_contract.start, residual)?;
-            super::morsel_pipeline::try_morsel_match(ctx, chain_contract, starts, mode)
-        }
-        Contract::HubStar(star) => {
-            // The walk-start fact: the hub's element index in pattern 0
-            // (the last node when the hub sits at the far end), and
-            // whether the side walks run against the written direction.
-            record_walk_start(WalkStart {
-                element: if star.hub_at_start[0] {
-                    0
-                } else {
-                    star.sides[0].len()
-                },
-                backward: !star.hub_at_start[0],
-                reason: StartReason::IndexZero,
-            });
-            // The hub candidates: the funnel over pattern 0's hub pattern
-            // (its labels drive the index), then both patterns' hub
-            // admissions — the walker binds the hub once and reconciles,
-            // so both label conjunctions and the hub's one compiled
-            // conjunct apply.
-            let hubs = scan_segment(ctx, &star.hub[0], residual)?;
-            let hubs = if hubs.is_empty() {
-                hubs
-            } else {
-                scan_admit(ctx, &star.hub[1], hubs)?
-            };
-            hub_star::run(ctx, star, hubs, mode)
-        }
-    }
+    let Contract::Chain(chain_contract) = contract;
+    // The walk starts at the pattern's first element, forward —
+    // the recorded default (the kernel ignores the start ladder;
+    // the cost gate is what decided the plan).
+    record_walk_start(WalkStart::seed_side_forward());
+    let starts = scan_segment(ctx, &chain_contract.start, residual)?;
+    super::morsel_pipeline::try_morsel_match(ctx, chain_contract, starts, mode)
 }
 
 /// The scan segment: candidates from the one funnel — index seeks, the
@@ -539,14 +494,6 @@ fn admit_each<P: NodePred>(
 const MAX_ESTIMATED_STAGE_ROWS: u128 = 1 << 20;
 
 /// The existence-mode early-exit allowance: hub-driven existence stops at
-/// the first hub whose sides combine, so its work is bounded above by the
-/// full estimate and expected far below it — the slop is the factor the
-/// bounded-work comparison may be worse than the terminal-driven
-/// alternative while the early exit still makes it the right plan.
-const EXISTS_EARLY_EXIT_SLOP: u128 = 2;
-
-/// The chain's stage ceiling over the `priced` hops: a count-only run
-/// never lands the last stage, so it prices one hop fewer.
 pub(crate) fn chain_stages_fit(
     stats: &GraphStats<'_>,
     conjuncts: &[Expr],
@@ -597,65 +544,10 @@ fn engages(
     stats: &GraphStats<'_>,
     conjuncts: &[Expr],
     contract: &Contract<'_>,
-    exists: bool,
+    _exists: bool,
 ) -> bool {
-    let unbound = |_: &str| false;
-    match contract {
-        Contract::Chain(chain) => chain_stages_fit(stats, conjuncts, chain, &chain.hops),
-        Contract::HubStar(star) => {
-            // Hub-driven work: the hub candidates plus both sides walked
-            // hub → terminal.
-            let hub_rows = seed_rows(endpoint_estimate(
-                star.hub[0].pattern,
-                &unbound,
-                conjuncts.iter(),
-                stats,
-            ));
-            let mut hub_work = hub_rows;
-            for side in &star.sides {
-                let mut rows = hub_rows;
-                for hop in side {
-                    rows = hop.scaled_from_seed(rows, stats);
-                    hub_work = hub_work.saturating_add(rows);
-                }
-            }
-            // Terminal-driven work: each side enumerated from its
-            // terminal and walked terminal → hub — the alternative plan,
-            // and the per-row walker's lower bound.
-            let mut term_work = 0u128;
-            for (pi, side) in star.sides.iter().enumerate() {
-                let terminal = side
-                    .last()
-                    .expect("every side has at least one hop")
-                    .target
-                    .pattern;
-                let terminal_rows = seed_rows(endpoint_estimate(
-                    terminal,
-                    &unbound,
-                    conjuncts.iter(),
-                    stats,
-                ));
-                term_work = term_work.saturating_add(terminal_rows);
-                let mut rows = terminal_rows;
-                for hop in side.iter().rev() {
-                    // The terminal-side walk rides the rel's other side:
-                    // the hub-side flag flipped for a directed hop, and
-                    // no side at all for an undirected one.
-                    let on_start = seed_on_rel_start(hop.rel, star.hub_at_start[pi]);
-                    rows = relate_planner::apply_degree(
-                        rows,
-                        hop.target.pattern,
-                        hop.rel,
-                        on_start,
-                        stats,
-                    );
-                    term_work = term_work.saturating_add(rows);
-                }
-            }
-            let allowance = if exists { EXISTS_EARLY_EXIT_SLOP } else { 1 };
-            hub_work <= allowance.saturating_mul(term_work)
-        }
-    }
+    let Contract::Chain(chain) = contract;
+    chain_stages_fit(stats, conjuncts, chain, &chain.hops)
 }
 
 #[cfg(test)]

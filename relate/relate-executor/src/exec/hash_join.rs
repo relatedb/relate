@@ -44,8 +44,10 @@ const HASH_JOIN_GUESS_MARGIN: u64 = 2;
 
 #[cfg(test)]
 thread_local! {
-    static HASH_JOIN_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static HASH_JOIN_ENGAGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static HASH_JOIN_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static HASH_JOIN_ENGAGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static HASH_JOIN_MIN_ROWS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static HASH_JOIN_FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Test helper: run `f` with the hash join forced off, restoring flag afterwards.
@@ -58,6 +60,42 @@ pub(crate) fn with_hash_join_disabled<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 pub(crate) fn take_hash_join_engagements() -> u32 {
     HASH_JOIN_ENGAGED.with(|c| c.replace(0))
+}
+
+/// Test helper: run `f` with hash join forced to engage regardless of cost gate or row threshold.
+#[cfg(test)]
+pub(crate) fn with_hash_join_forced<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HASH_JOIN_FORCED.with(|c| c.set(false));
+        }
+    }
+    HASH_JOIN_FORCED.with(|c| c.set(true));
+    let _reset = Reset;
+    f()
+}
+
+/// Test helper: run `f` with a minimum side-A row threshold override.
+#[cfg(test)]
+pub(crate) fn with_min_side_rows<R>(min: usize, f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HASH_JOIN_MIN_ROWS.with(|c| c.set(None));
+        }
+    }
+    HASH_JOIN_MIN_ROWS.with(|c| c.set(Some(min)));
+    let _reset = Reset;
+    f()
+}
+
+pub(crate) fn min_side_rows() -> usize {
+    #[cfg(test)]
+    if let Some(min) = HASH_JOIN_MIN_ROWS.with(std::cell::Cell::get) {
+        return min;
+    }
+    HASH_JOIN_MIN_SIDE_ROWS
 }
 
 /// Backward compatibility alias for hub_join.
@@ -289,12 +327,17 @@ pub(super) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         return Ok(None);
     };
 
-    if a_rows.len() < HASH_JOIN_MIN_SIDE_ROWS {
+    #[cfg(test)]
+    let forced = HASH_JOIN_FORCED.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let forced = false;
+
+    if !forced && a_rows.len() < min_side_rows() {
         return Ok(None);
     }
 
     let primary_var = shared_vars[0];
-    if !hash_join_pays(ctx, patterns, primary_var, a_rows.len(), residual) {
+    if !forced && !hash_join_pays(ctx, patterns, primary_var, a_rows.len(), residual) {
         return Ok(None);
     }
 
@@ -313,11 +356,53 @@ pub(super) fn try_hash_join_with_reduce<'a: 'r, 'r>(
     let mut probe = FarProbe::prepare(ctx.graph, &patterns[1], row, ctx.params, residual);
     probe.install_semi_mask((*primary_var).clone(), Rc::clone(&semi_mask));
 
+    let seek = match rel_filters.first() {
+        Some(filter) => first_rel_seek(
+            ctx.graph,
+            &patterns[1],
+            &filter.types,
+            row,
+            ctx.params,
+            residual,
+        ),
+        None => RelSeek::Decline,
+    };
+
+    let (forced, rel_seek) = match seek {
+        RelSeek::Anchored(anchor, rid) => (Some(anchor), Some(rid)),
+        RelSeek::Forced(rid) => (None, Some(rid)),
+        RelSeek::Decline => (None, None),
+        RelSeek::Gone => {
+            count_hash_join(crate::metrics::HashJoinCounters {
+                build_rows: a_index.slots as u64,
+                probe_rows: 0,
+                semi_mask_rejected: semi_mask.rejected(),
+            });
+            return Ok(Some(RowStream::emitting(std::iter::empty())));
+        }
+    };
+
+    let (start_k, arm) = if forced.is_none() && rel_seek.is_none() {
+        match super::pivot::choose_start(
+            ctx.graph,
+            &patterns[1],
+            row,
+            ctx.params,
+            residual.conjuncts,
+            &RelSeek::Decline,
+        ) {
+            Some(crate::pattern_walk::Selection::Cheapest(k)) => (k, LadderArm::Cheapest(k)),
+            _ => (0, LadderArm::Cheapest(0)),
+        }
+    } else {
+        (0, LadderArm::Cheapest(0))
+    };
+
     let ladder = WalkLadder::new(
         &ctx.graph.seat_prefixes(),
         row,
         &patterns[1],
-        LadderArm::Cheapest(0),
+        arm,
         patterns[1].has_path_name(),
     );
     let entry_bound = crate::row::row_bound(row);
@@ -335,43 +420,18 @@ pub(super) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         .unwrap_or_default();
     let merge = merged_schema(&a_names, &b_names);
 
-    let seek = match rel_filters.first() {
-        Some(filter) => first_rel_seek(
-            ctx.graph,
-            &patterns[1],
-            &filter.types,
-            row,
-            ctx.params,
-            residual,
-        ),
-        None => RelSeek::Decline,
-    };
-    let (forced, rel_seek) = match &seek {
-        RelSeek::Anchored(anchor, rid) => (Some(*anchor), Some(*rid)),
-        RelSeek::Forced(rid) => (None, Some(*rid)),
-        RelSeek::Decline => (None, None),
-        RelSeek::Gone => {
-            count_hash_join(crate::metrics::HashJoinCounters {
-                build_rows: a_index.slots as u64,
-                probe_rows: 0,
-                semi_mask_rejected: semi_mask.rejected(),
-            });
-            return Ok(Some(RowStream::emitting(std::iter::empty())));
-        }
-    };
-
     let mut candidates = match forced {
         Some(anchor) => vec![anchor],
         None => node_candidates(
             ctx.graph,
-            &patterns[1].nodes[0],
+            &patterns[1].nodes[start_k],
             row,
             ctx.params,
             residual.conjuncts,
         )?,
     };
 
-    if patterns[1].nodes[0].variable.as_ref() == Some(primary_var) {
+    if patterns[1].nodes[start_k].variable.as_ref() == Some(primary_var) {
         candidates.retain(|&id| semi_mask.contains(id));
     }
 
@@ -403,6 +463,7 @@ pub(super) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         rel_filters,
         rel_seek,
         ladder,
+        start_k,
         spec,
         probe_rows: 0,
         finished: false,
@@ -474,6 +535,7 @@ struct HashFanOut<'a, 'r> {
     rel_filters: Vec<RelFilter>,
     rel_seek: Option<relate_core::RelId>,
     ladder: WalkLadder,
+    start_k: usize,
     spec: predicate_spec::WalkSpec,
     probe_rows: u64,
     finished: bool,
@@ -494,6 +556,10 @@ impl Iterator for HashFanOut<'_, '_> {
 
     fn next(&mut self) -> Option<Result<Row>> {
         loop {
+            if let Err(err) = self.ctx.graph.cancel_tick() {
+                self.finished = true;
+                return Some(Err(err));
+            }
             while let Some(front) = self.pending.front_mut() {
                 match front {
                     PendingProbe::Multiplicity { b_row, remaining } => {
@@ -613,14 +679,58 @@ impl HashFanOut<'_, '_> {
             probe_rows: &mut self.probe_rows,
         };
 
-        match_node(
-            &pm,
-            0,
-            self.base_row.clone(),
-            UsedRels::default(),
-            Some(cand),
-            &mut sink,
-        )
+        if self.start_k == 0 {
+            match_node(
+                &pm,
+                0,
+                self.base_row.clone(),
+                UsedRels::default(),
+                Some(cand),
+                &mut sink,
+            )
+        } else {
+            let k = self.start_k;
+            let np = &self.pattern.nodes[k];
+            let gate = self.spec.gate_spec(np, &self.base_row);
+            if !predicate_spec::candidate_ok(self.ctx.graph, gate, cand)? {
+                return Ok(());
+            }
+            if !predicate_spec::admit(
+                self.ctx.graph,
+                gate,
+                cand,
+                np,
+                &self.base_row,
+                self.ctx.params,
+            )? {
+                return Ok(());
+            }
+            let mut row2 = self.base_row.clone();
+            let node_rung = &self.ladder.node[k];
+            if !crate::pattern_walk::bind_pattern_node(
+                self.ctx.graph,
+                &mut row2,
+                np,
+                cand,
+                k,
+                self.pattern.has_path_name(),
+                node_rung,
+            ) {
+                return Ok(());
+            }
+            let ready = super::pushdown::ready_conjuncts(
+                self.residual,
+                &self.base_row,
+                np.variable.as_ref(),
+                self.spec.settled_conjuncts(),
+            );
+            if !super::pushdown::conjuncts_hold(self.ctx.graph, &row2, &ready, self.ctx.params)? {
+                return Ok(());
+            }
+            crate::ctx::phase_walk(|| {
+                super::pivot::match_backward(&pm, k, k, cand, row2, UsedRels::default(), &mut sink)
+            })
+        }
     }
 }
 
@@ -780,7 +890,7 @@ fn merged_schema(a_names: &[String], b_names: &[String]) -> HashMerge {
     }
 }
 
-fn row_join_key(row: &Row, vars: &[&SmallName]) -> JoinKey {
+pub(crate) fn row_join_key(row: &Row, vars: &[&SmallName]) -> JoinKey {
     if vars.len() == 1 {
         JoinKey::Single(row_node_id(row, vars[0]))
     } else {
@@ -788,99 +898,8 @@ fn row_join_key(row: &Row, vars: &[&SmallName]) -> JoinKey {
     }
 }
 
-fn row_node_id(row: &Row, var: &SmallName) -> NodeId {
+pub(crate) fn row_node_id(row: &Row, var: &SmallName) -> NodeId {
     crate::pattern_walk::classify(Some(var), row, crate::pattern_walk::node_id)
         .bound_id()
         .expect("a bound join variable always holds a node")
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use relate_core::tokens::{workspace_meter, LedgerGuard};
-    use relate_ir::Clause;
-
-    use crate::overlay::ExecGraph;
-    use crate::row::RowNames;
-
-    use super::super::batch_tail::BATCH_ROWS;
-    use super::super::test_support::{build, clauses_of};
-    use super::*;
-
-    const SIDE_A_ROWS: usize = 128;
-    const SIDE_B_ROWS: usize = 32;
-
-    fn pair_patterns() -> Vec<PathPattern> {
-        let clauses = clauses_of("MATCH (a:A)-[:RA]->(h:H), (b:B)-[:RB]->(h) RETURN count(*) AS c");
-        match clauses.into_iter().next() {
-            Some(Clause::Match { patterns, .. }) => patterns,
-            _ => panic!("the fixture opens with the comma-pair MATCH"),
-        }
-    }
-
-    fn measure(hubs: usize) -> (usize, u64) {
-        assert_eq!(SIDE_A_ROWS % hubs, 0);
-        let mut labels: Vec<&[&str]> = vec![&["H"][..]; hubs];
-        labels.resize(hubs + SIDE_B_ROWS, &["B"][..]);
-        let rels: Vec<(usize, usize, &str)> = (0..SIDE_B_ROWS)
-            .map(|b| (hubs + b, b % hubs, "RB"))
-            .collect();
-        let built = build(&labels, &rels);
-        let view = ExecGraph::read(&built.graph);
-        let params = BTreeMap::new();
-        let ctx = ExecCtx::new(&view, &params);
-        let patterns = pair_patterns();
-        let names = RowNames::new(&["h".to_string()]);
-        let a_rows: Matched = (0..SIDE_A_ROWS)
-            .map(|i| {
-                let hub = built.nodes[i % hubs];
-                (
-                    Row::from_names(&names, vec![view.node_value(hub)]),
-                    UsedSet::default(),
-                )
-            })
-            .collect();
-        let base = Row::new();
-        let residual = Residual::empty();
-        let mut ledger = crate::test_support::roomy_ledger();
-        let guard = LedgerGuard::install(&mut ledger);
-        let _ = take_hash_join_engagements();
-        let mut stream = try_hash_join(
-            ctx,
-            &patterns,
-            MatchMode::DifferentRelationships,
-            &base,
-            &a_rows,
-            &residual,
-        )
-        .expect("the join runs infallibly")
-        .expect("the join takes the pair");
-        assert_eq!(take_hash_join_engagements(), 1, "the join engaged");
-        assert!(!stream.is_held(), "the join hands back a produced stream");
-        assert!(stream.probe().is_empty(), "no merged row is in hand");
-        let mut rows = 0usize;
-        while let Some(batch) = stream.next_batch().expect("the join is infallible") {
-            let count = batch.into_iter().count();
-            assert!(count <= BATCH_ROWS, "a batch is bounded");
-            rows += count;
-        }
-        let (_, peak, _) = workspace_meter().expect("a ledger is installed");
-        drop(guard);
-        (rows, peak)
-    }
-
-    #[test]
-    fn the_join_streams_a_fan_out_independent_of_the_hub_index() {
-        let (four_hubs, at_four_hubs) = measure(4);
-        let (one_hub, at_one_hub) = measure(1);
-        assert_eq!(four_hubs, SIDE_A_ROWS * SIDE_B_ROWS / 4);
-        assert_eq!(one_hub, SIDE_A_ROWS * SIDE_B_ROWS);
-        assert!(at_four_hubs > 0, "the side-A index is charged");
-        assert!(
-            at_one_hub <= at_four_hubs,
-            "the fan-out per hub grew 4x ({four_hubs} -> {one_hub} rows) \
-             but the retained total rose: {at_one_hub} vs {at_four_hubs}"
-        );
-    }
 }

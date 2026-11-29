@@ -446,3 +446,87 @@ fn profile_limit_reports_hash_join_metrics() {
     let hj = hj_rec.unwrap().hash_join;
     assert_eq!(hj.build_rows, 160);
 }
+
+#[test]
+fn the_join_streams_a_fan_out_independent_of_the_hub_index() {
+    use crate::ctx::ExecCtx;
+    use crate::exec::batch_tail::BATCH_ROWS;
+    use crate::exec::hash_join::try_hash_join;
+    use crate::exec::pattern_policies::Matched;
+    use crate::exec::pushdown::Residual;
+    use crate::exec::test_support::{build, clauses_of};
+    use crate::overlay::ExecGraph;
+    use crate::row::{Row, RowNames};
+    use crate::UsedSet;
+    use relate_core::tokens::{workspace_meter, LedgerGuard};
+    use relate_ir::{Clause, MatchMode, PathPattern};
+
+    const SIDE_A_ROWS: usize = 128;
+    const SIDE_B_ROWS: usize = 32;
+
+    let measure = |hubs: usize| -> (usize, u64) {
+        assert_eq!(SIDE_A_ROWS % hubs, 0);
+        let mut labels: Vec<&[&str]> = vec![&["H"][..]; hubs];
+        labels.resize(hubs + SIDE_B_ROWS, &["B"][..]);
+        let rels: Vec<(usize, usize, &str)> = (0..SIDE_B_ROWS)
+            .map(|b| (hubs + b, b % hubs, "RB"))
+            .collect();
+        let built = build(&labels, &rels);
+        let view = ExecGraph::read(&built.graph);
+        let params = BTreeMap::new();
+        let ctx = ExecCtx::new(&view, &params);
+        let clauses = clauses_of("MATCH (a:A)-[:RA]->(h:H), (b:B)-[:RB]->(h) RETURN count(*) AS c");
+        let patterns: Vec<PathPattern> = match clauses.into_iter().next() {
+            Some(Clause::Match { patterns, .. }) => patterns,
+            _ => panic!("the fixture opens with the comma-pair MATCH"),
+        };
+        let names = RowNames::new(&["h".to_string()]);
+        let a_rows: Matched = (0..SIDE_A_ROWS)
+            .map(|i| {
+                let hub = built.nodes[i % hubs];
+                (
+                    Row::from_names(&names, vec![view.node_value(hub)]),
+                    UsedSet::default(),
+                )
+            })
+            .collect();
+        let base = Row::new();
+        let residual = Residual::empty();
+        let mut ledger = crate::test_support::roomy_ledger();
+        let guard = LedgerGuard::install(&mut ledger);
+        let _ = take_hash_join_engagements();
+        let mut stream = try_hash_join(
+            ctx,
+            &patterns,
+            MatchMode::DifferentRelationships,
+            &base,
+            &a_rows,
+            &residual,
+        )
+        .expect("the join runs infallibly")
+        .expect("the join takes the pair");
+        assert_eq!(take_hash_join_engagements(), 1, "the join engaged");
+        assert!(!stream.is_held(), "the join hands back a produced stream");
+        assert!(stream.probe().is_empty(), "no merged row is in hand");
+        let mut rows = 0usize;
+        while let Some(batch) = stream.next_batch().expect("the join is infallible") {
+            let count = batch.into_iter().count();
+            assert!(count <= BATCH_ROWS, "a batch is bounded");
+            rows += count;
+        }
+        let (_, peak, _) = workspace_meter().expect("a ledger is installed");
+        drop(guard);
+        (rows, peak)
+    };
+
+    let (four_hubs, at_four_hubs) = measure(4);
+    let (one_hub, at_one_hub) = measure(1);
+    assert_eq!(four_hubs, SIDE_A_ROWS * SIDE_B_ROWS / 4);
+    assert_eq!(one_hub, SIDE_A_ROWS * SIDE_B_ROWS);
+    assert!(at_four_hubs > 0, "the side-A index is charged");
+    assert!(
+        at_one_hub <= at_four_hubs,
+        "the fan-out per hub grew 4x ({four_hubs} -> {one_hub} rows) \
+         but the retained total rose: {at_one_hub} vs {at_four_hubs}"
+    );
+}

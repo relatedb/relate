@@ -318,7 +318,6 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
                         KernelRungWire::CHAIN
                     ),
                 },
-                KernelRungWire::HUB_STAR => payload_free(KernelRungWire::HubStar),
                 KernelRungWire::FRONTIER_NFA => payload_free(KernelRungWire::FrontierNfa),
                 KernelRungWire::WALKER => payload_free(KernelRungWire::Walker),
                 other => panic!(

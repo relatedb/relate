@@ -77,6 +77,8 @@ mod profile_tick;
 mod read;
 // Composable HashJoin and SemiMasker SIP (subsuming hub_join).
 pub(crate) mod hash_join;
+pub(crate) mod hash_join_cross;
+pub(crate) mod hash_join_varlen;
 pub(crate) mod semi_mask;
 // ADR-0473 (LABS-644): the contracted traversal kernels — structural
 // matcher, cost gate, chain and hub-star operators over the substrate.
@@ -810,7 +812,11 @@ mod graph_stats_key_tests;
 #[cfg(test)]
 mod graph_stats_tests;
 #[cfg(test)]
+mod hash_join_cross_tests;
+#[cfg(test)]
 mod hash_join_tests;
+#[cfg(test)]
+mod hash_join_varlen_tests;
 #[cfg(test)]
 mod hub_join_gate_tests;
 #[cfg(test)]

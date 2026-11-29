@@ -1,0 +1,466 @@
+//! Cross-clause composable HashJoin and SemiMask SIP operator across `MATCH ... WITH ... MATCH`.
+//!
+//! Subsumes nested-loop re-expansion across clause boundaries (`SNW q7`) by evaluating the
+//! second pattern once into `BuildTable::Multiplicity` or `BuildTable::Rows` with a dense
+//! `SemiMask` pushed into the scan/probe, and streaming rows through without buffering
+//! an unbounded `Vec<Row>` (ADR-0555).
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use relate_core::Result;
+use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
+use relate_names::SmallName;
+
+use crate::ctx::ExecCtx;
+use crate::exec::sink::SinkProjection;
+use crate::hash_seed::IdMap;
+use crate::overlay::ExecGraph;
+use crate::pattern_walk::{node_candidates, LadderArm, UsedRels, WalkLadder};
+use crate::row::{row_bound, Row};
+use crate::UsedSet;
+
+use super::expand::{match_node, PathMatch};
+use super::far_probe::FarProbe;
+use super::graph_stats::{element_estimate, GraphStats};
+use super::hash_join::{min_side_rows, row_join_key, row_node_id, JoinKey};
+use super::one_path::PathFilters;
+use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
+use super::predicate_spec;
+use super::profiling::count_hash_join;
+use super::pushdown::{flatten_and_owned, residual_ok, MatchCap, Residual};
+use super::rel_seek::{first_rel_seek, RelSeek};
+use super::rider::BindingSink;
+use super::semi_mask::SemiMask;
+use super::WalkTallies;
+
+/// Detect cross-clause hash-join applicability: `rows` binds one or more node variables
+/// in `patterns`, with no rel variable intersection and supported pattern shapes.
+fn cross_clause_applies<'p>(
+    patterns: &'p [PathPattern],
+    match_mode: MatchMode,
+    rows: &[Row],
+) -> Option<Vec<&'p SmallName>> {
+    if patterns.is_empty() || rows.is_empty() {
+        return None;
+    }
+    if match_mode == MatchMode::RepeatableElements {
+        return None;
+    }
+    for p in patterns {
+        if p.nodes.len() < 2
+            || p.rels.is_empty()
+            || p.rels.len() != p.nodes.len() - 1
+            || p.is_shortest_path_function
+            || p.needs_gpm()
+        {
+            return None;
+        }
+        for r in &p.rels {
+            if r.var_length || r.quantified {
+                return None;
+            }
+            if let Some(v) = &r.variable {
+                if rows[0].get_name(v).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let mut shared = Vec::new();
+    for p in patterns {
+        for n in &p.nodes {
+            if let Some(v) = &n.variable {
+                if rows[0].get_name(v).is_some() && !shared.contains(&v) {
+                    shared.push(v);
+                }
+            }
+        }
+    }
+    if shared.is_empty() {
+        return None;
+    }
+    shared.sort();
+    Some(shared)
+}
+
+fn per_row_expand_cost(pat: &PathPattern, stats: &GraphStats<'_>) -> u64 {
+    if pat.rels.is_empty() {
+        return 1;
+    }
+    let seed_is_start = relate_planner::seed_on_rel_start(&pat.rels[0], false);
+    let deg = relate_planner::apply_degree(1, &pat.nodes[1], &pat.rels[0], seed_is_start, stats);
+    deg.max(1) as u64
+}
+
+/// Cost gate: cross-clause hash join pays when pattern evaluation cost + row stream
+/// beats nested-loop expansion per row.
+fn cross_clause_hash_join_pays(
+    ctx: ExecCtx<'_>,
+    patterns: &[PathPattern],
+    row_count: usize,
+) -> bool {
+    let pat = &patterns[0];
+    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
+    let per_row = per_row_expand_cost(pat, &stats);
+    let nested_cost = per_row.saturating_mul(row_count as u64);
+    let unbound = |_: &str| false;
+    let ends = [0, pat.nodes.len().saturating_sub(1)];
+    let [first, second] =
+        ends.map(|end| element_estimate(&stats, pat, &unbound, std::iter::empty(), end));
+    let full = first.cheaper(second);
+    let hash_join_cost = full.rows.saturating_add(row_count as u64);
+    hash_join_cost <= nested_cost
+}
+
+/// Check if pattern-internal variables are unused downstream, allowing `BuildTable::Multiplicity`.
+fn is_multiplicity_downstream(
+    patterns: &[PathPattern],
+    shared_vars: &[&SmallName],
+    conjuncts: &[Expr],
+    projection: Option<&SinkProjection<'_>>,
+    reduce: Option<&MatchReduce<'_>>,
+) -> bool {
+    let mut internal = HashSet::new();
+    for p in patterns {
+        if p.has_path_name() {
+            return false;
+        }
+        for v in path_pattern_vars(p) {
+            if !shared_vars.contains(&v) {
+                internal.insert(v.to_string());
+            }
+        }
+    }
+    if internal.is_empty() {
+        return true;
+    }
+
+    let mut used = HashSet::new();
+    for c in conjuncts {
+        crate::eval::expr_vars(c, &mut used);
+    }
+    if let Some(proj) = projection {
+        super::pushdown::projection_needs(proj.fields(), &mut used);
+    }
+    if let Some(r) = reduce {
+        match &r.sink {
+            ReduceSink::Filter => return false,
+            ReduceSink::Fold(_) => return false,
+            ReduceSink::Project(proj) => {
+                if let Some(w) = r.where_clause {
+                    crate::eval::expr_vars(w, &mut used);
+                }
+                super::pushdown::projection_needs(proj.fields(), &mut used);
+            }
+        }
+    }
+    !used.iter().any(|v| internal.contains(v))
+}
+
+struct CrossBuildSink<'a> {
+    shared_vars: &'a [&'a SmallName],
+    multiplicity_only: bool,
+    counts: IdMap<JoinKey, u64>,
+    rows: IdMap<JoinKey, Vec<Row>>,
+    build_rows: u64,
+}
+
+impl BindingSink for CrossBuildSink<'_> {
+    fn offer(&mut self, _graph: &ExecGraph<'_>, row: Row, _used: &UsedRels) -> Result<()> {
+        self.build_rows += 1;
+        let key = row_join_key(&row, self.shared_vars);
+        if self.multiplicity_only {
+            *self.counts.entry(key).or_default() += 1;
+        } else {
+            self.rows.entry(key).or_default().push(row);
+        }
+        Ok(())
+    }
+
+    fn halted(&self) -> bool {
+        false
+    }
+
+    fn id_order_saturated(&self, _var: &SmallName) -> bool {
+        false
+    }
+}
+
+/// Attempt to engage cross-clause HashJoin across `MATCH ... WITH ... MATCH`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_cross_clause_hash_join(
+    ctx: ExecCtx<'_>,
+    rows: &[Row],
+    optional: bool,
+    match_mode: MatchMode,
+    patterns: &[PathPattern],
+    where_clause: Option<&Expr>,
+    mut cap: Option<&mut MatchCap<'_>>,
+    projection: Option<&SinkProjection<'_>>,
+    reduce: Option<&MatchReduce<'_>>,
+) -> Result<Option<Vec<Row>>> {
+    if optional {
+        return Ok(None);
+    }
+
+    #[cfg(test)]
+    if super::hash_join::HASH_JOIN_DISABLED.with(std::cell::Cell::get) {
+        return Ok(None);
+    }
+
+    let Some(shared_vars) = cross_clause_applies(patterns, match_mode, rows) else {
+        return Ok(None);
+    };
+
+    #[cfg(test)]
+    let forced = super::hash_join::HASH_JOIN_FORCED.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let forced = false;
+
+    if !forced && rows.len() < min_side_rows() {
+        return Ok(None);
+    }
+
+    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+    let primary_var = shared_vars[0];
+    if !forced && !cross_clause_hash_join_pays(ctx, patterns, rows.len()) {
+        return Ok(None);
+    }
+
+    let semi_mask = Rc::new(SemiMask::from_rows(
+        &rows
+            .iter()
+            .map(|r| (r.clone(), UsedSet::default()))
+            .collect::<Vec<_>>(),
+        |(r, _)| row_node_id(r, primary_var),
+    )?);
+
+    let empty_row = Row::new();
+    let scope = super::pushdown::match_scope(ctx.graph, &empty_row, patterns);
+    let residual = Residual {
+        conjuncts: &conjuncts,
+        scope: &scope,
+    };
+
+    let p = &patterns[0];
+    let filters = PathFilters::resolve(ctx.graph, p, match_mode);
+    let rel_filters = match filters {
+        PathFilters::Classic { rels, .. } => rels,
+        PathFilters::Gpm { .. } => return Ok(None),
+    };
+
+    let mut probe = FarProbe::prepare(ctx.graph, p, &empty_row, ctx.params, &residual);
+    probe.install_semi_mask((*primary_var).clone(), Rc::clone(&semi_mask));
+
+    let seek = match rel_filters.first() {
+        Some(filter) => first_rel_seek(
+            ctx.graph,
+            p,
+            &filter.types,
+            &empty_row,
+            ctx.params,
+            &residual,
+        ),
+        None => RelSeek::Decline,
+    };
+
+    let (forced_cand, rel_seek) = match seek {
+        RelSeek::Anchored(anchor, rid) => (Some(anchor), Some(rid)),
+        RelSeek::Forced(rid) => (None, Some(rid)),
+        RelSeek::Decline => (None, None),
+        RelSeek::Gone => {
+            count_hash_join(crate::metrics::HashJoinCounters {
+                build_rows: 0,
+                probe_rows: rows.len() as u64,
+                semi_mask_rejected: semi_mask.rejected(),
+            });
+            return Ok(Some(Vec::new()));
+        }
+    };
+
+    let (start_k, arm) = if forced_cand.is_none() && rel_seek.is_none() {
+        match super::pivot::choose_start(
+            ctx.graph,
+            p,
+            &empty_row,
+            ctx.params,
+            residual.conjuncts,
+            &RelSeek::Decline,
+        ) {
+            Some(crate::pattern_walk::Selection::Cheapest(k)) => (k, LadderArm::Cheapest(k)),
+            _ => (0, LadderArm::Cheapest(0)),
+        }
+    } else {
+        (0, LadderArm::Cheapest(0))
+    };
+
+    let ladder = WalkLadder::new(
+        &ctx.graph.seat_prefixes(),
+        &empty_row,
+        p,
+        arm,
+        p.has_path_name(),
+    );
+    let entry_bound = row_bound(&empty_row);
+    let spec = predicate_spec::WalkSpec::compile(
+        ctx.graph,
+        p,
+        ctx.params,
+        residual.conjuncts,
+        &entry_bound,
+    );
+
+    let mut candidates = match forced_cand {
+        Some(anchor) => vec![anchor],
+        None => node_candidates(
+            ctx.graph,
+            &p.nodes[start_k],
+            &empty_row,
+            ctx.params,
+            residual.conjuncts,
+        )?,
+    };
+
+    if p.nodes[start_k].variable.as_ref() == Some(primary_var) {
+        candidates.retain(|&id| semi_mask.contains(id));
+    }
+
+    #[cfg(test)]
+    super::hash_join::HASH_JOIN_ENGAGED.with(|c| c.set(c.get() + 1));
+
+    let multiplicity_only =
+        is_multiplicity_downstream(patterns, &shared_vars, &conjuncts, projection, reduce);
+
+    let mut build_sink = CrossBuildSink {
+        shared_vars: &shared_vars,
+        multiplicity_only,
+        counts: IdMap::default(),
+        rows: IdMap::default(),
+        build_rows: 0,
+    };
+
+    let tallies = WalkTallies::default();
+    let pm = PathMatch {
+        graph: ctx.graph,
+        path: p,
+        params: ctx.params,
+        residual: &residual,
+        probe: &probe,
+        rel_seek,
+        spec: &spec,
+        ladder: &ladder,
+        tallies: &tallies,
+        rel_filters: &rel_filters,
+    };
+
+    for cand in candidates {
+        ctx.graph.cancel_tick()?;
+        if start_k == 0 {
+            match_node(
+                &pm,
+                0,
+                empty_row.clone(),
+                UsedRels::default(),
+                Some(cand),
+                &mut build_sink,
+            )?;
+        } else {
+            let k = start_k;
+            let np = &p.nodes[k];
+            let gate = spec.gate_spec(np, &empty_row);
+            if !predicate_spec::candidate_ok(ctx.graph, gate, cand)? {
+                continue;
+            }
+            if !predicate_spec::admit(ctx.graph, gate, cand, np, &empty_row, ctx.params)? {
+                continue;
+            }
+            let mut row2 = empty_row.clone();
+            let node_rung = &ladder.node[k];
+            if !crate::pattern_walk::bind_pattern_node(
+                ctx.graph,
+                &mut row2,
+                np,
+                cand,
+                k,
+                p.has_path_name(),
+                node_rung,
+            ) {
+                continue;
+            }
+            let ready = super::pushdown::ready_conjuncts(
+                &residual,
+                &empty_row,
+                np.variable.as_ref(),
+                spec.settled_conjuncts(),
+            );
+            if !super::pushdown::conjuncts_hold(ctx.graph, &row2, &ready, ctx.params)? {
+                continue;
+            }
+            crate::ctx::phase_walk(|| {
+                super::pivot::match_backward(
+                    &pm,
+                    k,
+                    k,
+                    cand,
+                    row2,
+                    UsedRels::default(),
+                    &mut build_sink,
+                )
+            })?;
+        }
+    }
+
+    count_hash_join(crate::metrics::HashJoinCounters {
+        build_rows: build_sink.build_rows,
+        probe_rows: rows.len() as u64,
+        semi_mask_rejected: semi_mask.rejected(),
+    });
+
+    let tail = MatchTail::Finish { reduce };
+    let mut out = Vec::new();
+    let mut out_charge = ctx.graph.retain_bytes(0)?;
+
+    for row in rows {
+        ctx.graph.cancel_tick()?;
+        let key = row_join_key(row, &shared_vars);
+        if multiplicity_only {
+            if let Some(&count) = build_sink.counts.get(&key) {
+                for _ in 0..count {
+                    if let Some(finished) =
+                        tail.finish_row(ctx.graph, row.clone(), cap.as_deref_mut())?
+                    {
+                        out_charge.add_row(ctx.graph, finished.values())?;
+                        out.push(finished);
+                        if cap.as_ref().is_some_and(|c| c.full()) {
+                            return Ok(Some(out));
+                        }
+                    }
+                }
+            }
+        } else if let Some(matched_rows) = build_sink.rows.get(&key) {
+            for m in matched_rows {
+                let mut merged = row.clone();
+                for (k, v) in m.iter() {
+                    if !merged.contains_key(k) {
+                        merged.insert(k.to_string(), v.clone());
+                    }
+                }
+                if residual_ok(ctx.graph, &merged, ctx.params, &residual)? {
+                    if let Some(finished) =
+                        tail.finish_row(ctx.graph, merged, cap.as_deref_mut())?
+                    {
+                        out_charge.add_row(ctx.graph, finished.values())?;
+                        out.push(finished);
+                        if cap.as_ref().is_some_and(|c| c.full()) {
+                            return Ok(Some(out));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Some(out))
+}

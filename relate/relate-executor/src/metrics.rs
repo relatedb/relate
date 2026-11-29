@@ -394,8 +394,6 @@ impl StartReason {
 pub enum KernelRung {
     /// The unrolled fixed-k chain kernel, `hops` hops (ADR-0473).
     Chain { hops: usize },
-    /// The hub-star candidate-intersection kernel (ADR-0473).
-    HubStar,
     /// The frontier-NFA rung over the BFS (ADR-0478).
     FrontierNfa,
     /// The per-row walker — every gate's decline.
@@ -411,7 +409,6 @@ impl KernelRung {
     pub fn as_str(self) -> &'static str {
         match self {
             KernelRung::Chain { .. } => relate_model::wire::KernelRungWire::CHAIN,
-            KernelRung::HubStar => relate_model::wire::KernelRungWire::HUB_STAR,
             KernelRung::FrontierNfa => relate_model::wire::KernelRungWire::FRONTIER_NFA,
             KernelRung::Walker => relate_model::wire::KernelRungWire::WALKER,
         }

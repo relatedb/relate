@@ -58,20 +58,17 @@ pub(crate) enum Contract<'a> {
     /// per clause and matched once, never in a hot loop, and the compiled
     /// programs carry `String`s and `Expr`s that dwarf the enum's tags.
     Chain(Box<Chain<'a>>),
-    /// (b) The hub-star candidate intersection, boxed for the same reason.
-    HubStar(Box<HubStar<'a>>),
 }
 
 impl Contract<'_> {
     /// The rung this contract runs (LABS-1117): the chain with its hop
-    /// count, or the hub-star. The one derivation both the runtime
+    /// count. The one derivation both the runtime
     /// engagement record and the PROFILE fact read.
     pub(crate) fn rung(&self) -> crate::metrics::KernelRung {
         match self {
             Contract::Chain(chain) => crate::metrics::KernelRung::Chain {
                 hops: chain.hops.len(),
             },
-            Contract::HubStar(_) => crate::metrics::KernelRung::HubStar,
         }
     }
 }
@@ -131,30 +128,6 @@ impl Chain<'_> {
     }
 }
 
-/// The hub-star contract: two sides that meet at a shared hub.
-pub(crate) struct HubStar<'a> {
-    /// The hub node target of each side's pattern, pattern order. The
-    /// candidate funnel reads side 0's pattern (its labels drive the label
-    /// index); side 1's program re-checks — the walker binds the hub once
-    /// and reconciles, so both patterns' label conjunctions apply, and the
-    /// kernel spells that as two admissions. The hub variable's own
-    /// compiled conjunct (at most one) attaches to BOTH slots — the same
-    /// predicate checked twice on the same node, idempotent, exactly like
-    /// the labels.
-    pub(crate) hub: [NodeTarget<'a>; 2],
-    /// The two sides, pattern order, hops oriented hub → terminal.
-    pub(crate) sides: [Vec<Hop<'a>>; 2],
-    /// Whether each pattern's hub sits at its index 0 (`true`) or its
-    /// last index — the walk-start fact's backward flag, and the degree
-    /// estimator's orientation when a side is scaled from its terminal
-    /// instead of the hub.
-    pub(crate) hub_at_start: [bool; 2],
-    /// Both sides end at the same named variable — the per-hub
-    /// intersection key (a bounded cycle, q30's shape). `false` is the
-    /// open star (q19/q01/q26): the sides only both have to be non-empty.
-    pub(crate) shared_terminal: bool,
-}
-
 /// Recognize a contracted family over the planned patterns — the
 /// plan-time half of engagement (ADR-0473). `None` declines: the shape is
 /// not one of the families, the driving row carries bindings (a mid-statement
@@ -174,7 +147,6 @@ pub(crate) fn compile<'a>(
     }
     match patterns.len() {
         1 => compile_chain(&patterns[0], conjuncts).map(|c| Contract::Chain(Box::new(c))),
-        2 => compile_hub_star(patterns, conjuncts).map(|star| Contract::HubStar(Box::new(star))),
         _ => None,
     }
 }
@@ -431,160 +403,4 @@ pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Op
         })
         .collect::<Option<Vec<_>>>()?;
     Some(Chain { start, hops })
-}
-
-/// One occurrence of a node variable: which pattern, which node index.
-type Occurrence = (usize, usize);
-
-/// The hub-star family: exactly two patterns of 1..=2 fixed single hops,
-/// sharing exactly one hub variable at an end of both patterns, optionally
-/// a second shared variable at the opposite ends (the terminal — a bounded
-/// cycle), and no other sharing.
-///
-/// Which shared variable is the hub: pattern 0's start variable when it is
-/// shared (the q30 shape — the comment end), else the one shared variable.
-/// The opposite orientation (enumerating from the other shared end) stays
-/// with the walker, whose cheapest-start machinery may already prefer it.
-fn compile_hub_star<'a>(patterns: &'a [PathPattern], conjuncts: &[Expr]) -> Option<HubStar<'a>> {
-    for path in patterns {
-        plain_pattern(path)?;
-        // 1..=2 hops per side (ADR-0473's bounded side). The floor is a
-        // proof, not the ceiling's mirror: a one-node pattern (zero hops)
-        // passed the ceiling alone and left the family with a side that
-        // has no hops — a shape the per-hub side expansion cannot walk
-        // and the cost gate's terminal estimate cannot read (`side.last`
-        // on an empty side). It keeps the per-row walker, which handles
-        // the bare scan pattern exactly as it always has.
-        if !(2..=3).contains(&path.nodes.len()) {
-            return None;
-        }
-    }
-    if !rel_vars_unique(patterns) {
-        return None;
-    }
-    // Occurrence accounting over node variables, name-sorted for a
-    // deterministic walk: a variable may occur once (any position — a
-    // middle node of a 2-hop side), or exactly twice — once per pattern,
-    // both times at an end. The twice-occurring variables are the hub
-    // (exactly one, required) and optionally the terminal.
-    let mut occurrences: BTreeMap<String, Vec<Occurrence>> = BTreeMap::new();
-    for (pi, path) in patterns.iter().enumerate() {
-        for (ni, node) in path.nodes.iter().enumerate() {
-            if let Some(var) = node.variable.as_ref() {
-                occurrences
-                    .entry(var.to_string())
-                    .or_default()
-                    .push((pi, ni));
-            }
-        }
-    }
-    let mut shared: Vec<&str> = Vec::new();
-    for (var, occ) in &occurrences {
-        match occ.as_slice() {
-            [_] => {}
-            [(p0, _), (p1, _)] => {
-                if p0 == p1 {
-                    // Twice inside one pattern: a repeat, not a shared end.
-                    return None;
-                }
-                for &(pi, ni) in occ {
-                    let last = patterns[pi].nodes.len() - 1;
-                    // The hub must sit at an end for the per-hub side
-                    // expansion; a middle occurrence is not an end.
-                    if ni != 0 && ni != last {
-                        return None;
-                    }
-                }
-                shared.push(var.as_str());
-            }
-            // More than twice: not a shape the family defines.
-            _ => return None,
-        }
-    }
-    // Exactly one shared variable is required (the hub); a second (the
-    // terminal) must sit at the opposite end of the hub in both patterns.
-    let hub_var = match shared.as_slice() {
-        [] => return None, // no shared variable: not a hub-star
-        [only] => *only,
-        [a, b] => {
-            for pi in 0..2 {
-                let a_at = occurrence_index(patterns, pi, a);
-                let b_at = occurrence_index(patterns, pi, b);
-                let last = patterns[pi].nodes.len() - 1;
-                let a_end = a_at == 0 || a_at == last;
-                let b_end = b_at == 0 || b_at == last;
-                if !a_end || !b_end || (a_at == 0) == (b_at == 0) {
-                    return None;
-                }
-            }
-            // Pattern 0's start variable when shared (the q30 shape);
-            // otherwise the name-sorted first.
-            if occurrence_index(patterns, 0, b) == 0 {
-                *b
-            } else {
-                *a
-            }
-        }
-        _ => return None,
-    };
-    let shared_terminal = shared.len() == 2;
-    let grouped = node_exprs(patterns, conjuncts)?;
-    let node_target = |pi: usize, ni: usize| compile_node(&patterns[pi].nodes[ni], &grouped);
-    // The hub's own WHERE conjunct (and its folded map — one program per
-    // variable, whichever the planner left) attaches to BOTH slots: the
-    // same predicate checked twice on the same node, idempotent, the
-    // walker's bind-once-and-reconcile spelled as two admissions.
-    let hub = [
-        node_target(0, occurrence_index(patterns, 0, hub_var))?,
-        node_target(1, occurrence_index(patterns, 1, hub_var))?,
-    ];
-    let mut sides = [Vec::new(), Vec::new()];
-    let mut hub_at_start = [false; 2];
-    for pi in 0..2 {
-        let path = &patterns[pi];
-        let count = path.rels.len();
-        hub_at_start[pi] = occurrence_index(patterns, pi, hub_var) == 0;
-        for step in 0..count {
-            // Oriented hub → terminal: from the hub's end, hop by hop.
-            // A hub-at-start side walks the rels forward as written; a
-            // hub-at-last side walks them backward, flipped.
-            let (j, traverse, reversed) = if hub_at_start[pi] {
-                (step, path.rels[step].direction, false)
-            } else {
-                let j = count - 1 - step;
-                (j, path.rels[j].direction.flip(), true)
-            };
-            let rel = &path.rels[j];
-            // Walking forward leaves node `j` and arrives at `j + 1`;
-            // walking backward leaves `j + 1` and arrives at `j`.
-            let (seed, arrival) = if hub_at_start[pi] {
-                (&path.nodes[j], j + 1)
-            } else {
-                (&path.nodes[j + 1], j)
-            };
-            sides[pi].push(Hop {
-                rel,
-                traverse,
-                target: node_target(pi, arrival)?,
-                seed,
-                seed_on_start: seed_on_rel_start(rel, reversed),
-                expand_into: None,
-            });
-        }
-    }
-    Some(HubStar {
-        hub,
-        sides,
-        hub_at_start,
-        shared_terminal,
-    })
-}
-
-/// The node index of `var`'s occurrence in `patterns[pi]`.
-fn occurrence_index(patterns: &[PathPattern], pi: usize, var: &str) -> usize {
-    patterns[pi]
-        .nodes
-        .iter()
-        .position(|node| node.variable.as_ref().is_some_and(|v| v == var))
-        .unwrap_or_else(|| panic!("a shared variable occurs in every pattern: {var}"))
 }

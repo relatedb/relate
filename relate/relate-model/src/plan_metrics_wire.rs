@@ -18,8 +18,6 @@
 pub enum KernelRungWire {
     /// The unrolled fixed-k chain kernel, `hops` hops.
     Chain { hops: i64 },
-    /// The hub-star candidate-intersection kernel.
-    HubStar,
     /// The frontier-NFA rung over the BFS.
     FrontierNfa,
     /// The per-row walker — every gate's decline.
@@ -30,8 +28,6 @@ impl KernelRungWire {
     /// The chain rung's wire name — a name, never a variant value, so no
     /// hop count is fabricated to reach it.
     pub const CHAIN: &'static str = "chain";
-    /// The hub-star rung's wire name.
-    pub const HUB_STAR: &'static str = "hub-star";
     /// The frontier-NFA rung's wire name.
     pub const FRONTIER_NFA: &'static str = "frontier-nfa";
     /// The per-row walker's wire name.
@@ -39,19 +35,13 @@ impl KernelRungWire {
     /// Every rung name, in vocabulary order — the wire table's one
     /// spelling. `plan_keys::KERNEL_RUNGS` is this list; the executor's
     /// `KernelRung::as_str` reads the same constants.
-    pub const NAMES: [&'static str; 4] = [
-        Self::CHAIN,
-        Self::HUB_STAR,
-        Self::FRONTIER_NFA,
-        Self::WALKER,
-    ];
+    pub const NAMES: [&'static str; 3] = [Self::CHAIN, Self::FRONTIER_NFA, Self::WALKER];
 
     /// The rung's wire name (`const` so the table derives from this match
     /// instead of repeating it).
     pub const fn as_str(self) -> &'static str {
         match self {
             KernelRungWire::Chain { .. } => Self::CHAIN,
-            KernelRungWire::HubStar => Self::HUB_STAR,
             KernelRungWire::FrontierNfa => Self::FRONTIER_NFA,
             KernelRungWire::Walker => Self::WALKER,
         }
@@ -61,7 +51,7 @@ impl KernelRungWire {
     pub const fn hops(self) -> Option<i64> {
         match self {
             KernelRungWire::Chain { hops } => Some(hops),
-            KernelRungWire::HubStar | KernelRungWire::FrontierNfa | KernelRungWire::Walker => None,
+            KernelRungWire::FrontierNfa | KernelRungWire::Walker => None,
         }
     }
 }

@@ -1,0 +1,222 @@
+//! Junction-split HashJoin and SemiMask SIP tests over Var-Length / Frontier NFA legs (`SNW q3`/`q4`).
+
+use std::collections::BTreeMap;
+
+use relate_core::Value;
+
+use super::hash_join::{
+    take_hash_join_engagements, with_hash_join_disabled, with_hash_join_forced,
+};
+use super::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
+use crate::graph::Graph;
+
+fn build_varlen_geography_graph(persons: usize) -> Graph {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+
+    let us = g
+        .create_node(
+            vec!["Country".into()],
+            BTreeMap::from([("country".into(), Value::String("US".into()))]),
+        )
+        .unwrap();
+    let de = g
+        .create_node(
+            vec!["Country".into()],
+            BTreeMap::from([("country".into(), Value::String("DE".into()))]),
+        )
+        .unwrap();
+
+    let wa = g
+        .create_node(
+            vec!["State".into()],
+            BTreeMap::from([("name".into(), Value::String("WA".into()))]),
+        )
+        .unwrap();
+    let by = g
+        .create_node(
+            vec!["State".into()],
+            BTreeMap::from([("name".into(), Value::String("BY".into()))]),
+        )
+        .unwrap();
+
+    g.create_rel(wa, us, "STATE_IN".into(), BTreeMap::new())
+        .unwrap();
+    g.create_rel(by, de, "STATE_IN".into(), BTreeMap::new())
+        .unwrap();
+
+    let sea = g
+        .create_node(
+            vec!["City".into()],
+            BTreeMap::from([("name".into(), Value::String("Seattle".into()))]),
+        )
+        .unwrap();
+    let muc = g
+        .create_node(
+            vec!["City".into()],
+            BTreeMap::from([("name".into(), Value::String("Munich".into()))]),
+        )
+        .unwrap();
+
+    // Two parallel CITY_IN edges from Seattle to WA to test multiplicity.
+    g.create_rel(sea, wa, "CITY_IN".into(), BTreeMap::new())
+        .unwrap();
+    g.create_rel(sea, wa, "CITY_IN".into(), BTreeMap::new())
+        .unwrap();
+
+    g.create_rel(muc, by, "CITY_IN".into(), BTreeMap::new())
+        .unwrap();
+    g.create_rel(muc, de, "CITY_IN".into(), BTreeMap::new())
+        .unwrap();
+
+    for i in 0..persons {
+        let p_sea = g
+            .create_node(
+                vec!["Person".into()],
+                BTreeMap::from([
+                    ("age".into(), Value::Int(i as i64)),
+                    ("name".into(), Value::String(format!("sea_p_{i}").into())),
+                ]),
+            )
+            .unwrap();
+        g.create_rel(p_sea, sea, "LIVES_IN".into(), BTreeMap::new())
+            .unwrap();
+
+        let p_muc = g
+            .create_node(
+                vec!["Person".into()],
+                BTreeMap::from([
+                    ("age".into(), Value::Int(i as i64)),
+                    ("name".into(), Value::String(format!("muc_p_{i}").into())),
+                ]),
+            )
+            .unwrap();
+        g.create_rel(p_muc, muc, "LIVES_IN".into(), BTreeMap::new())
+            .unwrap();
+    }
+
+    g.commit_write();
+    g
+}
+
+#[test]
+fn junction_split_hash_join_parity() {
+    let g = build_varlen_geography_graph(80);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country) \
+                 WHERE co.country = 'US' \
+                 RETURN p.age AS age, c.name AS city, co.country AS country \
+                 ORDER BY age, city, country";
+
+    with_hash_join_forced(|| {
+        let _ = take_hash_join_engagements();
+        let joined = exec_cypher(&g, query);
+        assert!(
+            take_hash_join_engagements() >= 1,
+            "junction split hash join engaged"
+        );
+
+        let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+        assert!(same_rows(&joined, &nested), "junction split matches walker");
+        // Seattle has 2 parallel edges, so each person produces 2 paths
+        assert_eq!(joined.rows.len(), 160);
+    });
+}
+
+#[test]
+fn junction_split_multiplicity_mode() {
+    let g = build_varlen_geography_graph(80);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country) \
+                 WHERE co.country = 'US' \
+                 RETURN count(p) AS total";
+
+    with_hash_join_forced(|| {
+        let _ = take_hash_join_engagements();
+        let joined = exec_cypher(&g, query);
+        assert!(
+            take_hash_join_engagements() >= 1,
+            "junction split multiplicity mode engaged"
+        );
+
+        let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+        assert!(
+            same_rows(&joined, &nested),
+            "multiplicity mode matches nested loop"
+        );
+        assert_eq!(joined.rows, vec![vec![Value::Int(160)]]);
+    });
+}
+
+#[test]
+fn junction_split_with_limit_early_halt() {
+    let g = build_varlen_geography_graph(80);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country) \
+                 WHERE co.country = 'US' \
+                 RETURN p.age AS age LIMIT 15";
+
+    with_hash_join_forced(|| {
+        let _ = take_hash_join_engagements();
+        let joined = exec_cypher(&g, query);
+        assert!(
+            take_hash_join_engagements() >= 1,
+            "junction split with LIMIT engaged"
+        );
+
+        let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+        assert_eq!(joined.rows.len(), 15);
+        assert_eq!(joined.rows.len(), nested.rows.len());
+    });
+}
+
+#[test]
+fn junction_split_profile_metrics_and_perturbations() {
+    let g = build_varlen_geography_graph(80);
+
+    // 1. Base query
+    let base = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country) \
+                WHERE co.country = 'DE' \
+                RETURN count(p) AS total";
+
+    // 2. Inline WHERE vs clause WHERE
+    let inline = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country {country: 'DE'}) \
+                  RETURN count(p) AS total";
+
+    // 3. Predicate with OR/NOT
+    let or_not = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country) \
+                  WHERE co.country = 'DE' OR NOT co.country = 'US' \
+                  RETURN count(p) AS total";
+
+    for (desc, q) in [("base", base), ("inline", inline), ("or_not", or_not)] {
+        with_hash_join_forced(|| {
+            let _ = take_hash_join_engagements();
+            let records = profiled(&g, q);
+            assert!(
+                take_hash_join_engagements() >= 1,
+                "HashJoin engaged on perturbation: {desc}"
+            );
+            let hj_rec = records.iter().find(|r| r.hash_join.build_rows > 0);
+            assert!(
+                hj_rec.is_some(),
+                "PROFILE records contain hash_join metrics for {desc}"
+            );
+            let hj = hj_rec.unwrap().hash_join;
+            assert!(hj.build_rows > 0, "build_rows tracked for {desc}");
+            assert!(hj.probe_rows > 0, "probe_rows tracked for {desc}");
+        });
+    }
+
+    // 4. Parameter equivalence
+    let param_q = "MATCH (p:Person)-[:LIVES_IN]->(c:City)-[:CITY_IN|STATE_IN*1..2]->(co:Country) \
+                   WHERE co.country = $c \
+                   RETURN count(p) AS total";
+    let mut params = BTreeMap::new();
+    params.insert("c".into(), Value::String("DE".into()));
+
+    with_hash_join_forced(|| {
+        let res_lit = exec_cypher(&g, base);
+        let res_param = try_exec_cypher_params(&g, param_q, &params).unwrap();
+        assert!(
+            same_rows(&res_lit, &res_param),
+            "parameterized query matches literal"
+        );
+    });
+}

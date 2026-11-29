@@ -571,10 +571,7 @@ mod tests {
             | StartReason::IndexZero => (),
         };
         let _ = |rung: KernelRung| match rung {
-            KernelRung::Chain { .. }
-            | KernelRung::HubStar
-            | KernelRung::FrontierNfa
-            | KernelRung::Walker => (),
+            KernelRung::Chain { .. } | KernelRung::FrontierNfa | KernelRung::Walker => (),
         };
         let declines: Vec<&str> = FrontierRunDecline::ALL
             .iter()
@@ -594,7 +591,6 @@ mod tests {
         assert_eq!(starts, plan_keys::REASONS);
         let rungs: Vec<&str> = [
             KernelRung::Chain { hops: 3 },
-            KernelRung::HubStar,
             KernelRung::FrontierNfa,
             KernelRung::Walker,
         ]

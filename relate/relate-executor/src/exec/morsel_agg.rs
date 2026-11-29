@@ -392,6 +392,10 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     let (graph, rows, params) = (ctx.graph, ctx.rows, ctx.params);
     let (patterns, where_clause, suffix) = (ctx.patterns, ctx.where_clause, ctx.tail);
 
+    if rows.len() >= crate::exec::hash_join::min_side_rows() {
+        return Ok(None);
+    }
+
     let Some(output) = fold_return(suffix, params) else {
         return Ok(None);
     };

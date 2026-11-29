@@ -1,0 +1,155 @@
+//! Cross-clause HashJoin and SemiMask SIP tests across `MATCH ... WITH ... MATCH` (`SNW q7`).
+
+use std::collections::BTreeMap;
+
+use relate_core::Value;
+
+use super::hash_join::{take_hash_join_engagements, with_hash_join_disabled};
+use super::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
+use crate::graph::Graph;
+
+fn build_snw_q7_graph(persons: usize, interests_per_person: usize) -> Graph {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+
+    let city = g
+        .create_node(
+            vec!["City".into()],
+            BTreeMap::from([("name".into(), Value::String("Metropolis".into()))]),
+        )
+        .unwrap();
+
+    let mut interest_nodes = Vec::new();
+    for topic in ["graph", "databases", "rust", "distributed"] {
+        interest_nodes.push(
+            g.create_node(
+                vec!["Interest".into()],
+                BTreeMap::from([("topic".into(), Value::String(topic.into()))]),
+            )
+            .unwrap(),
+        );
+    }
+
+    for p in 0..persons {
+        let person = g
+            .create_node(
+                vec!["Person".into()],
+                BTreeMap::from([
+                    ("id".into(), Value::Int(p as i64)),
+                    ("name".into(), Value::String(format!("person_{p}").into())),
+                ]),
+            )
+            .unwrap();
+
+        g.create_rel(person, city, "LIVES_IN".into(), BTreeMap::new())
+            .unwrap();
+
+        for i in 0..interests_per_person {
+            let int_node = interest_nodes[i % interest_nodes.len()];
+            g.create_rel(person, int_node, "HAS_INTEREST".into(), BTreeMap::new())
+                .unwrap();
+        }
+    }
+
+    g.commit_write();
+    g
+}
+
+#[test]
+fn snw_q7_cross_clause_hash_join_multiplicity_parity() {
+    let g = build_snw_q7_graph(150, 4);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = 'graph' \
+                 RETURN count(p) AS c";
+
+    let _ = take_hash_join_engagements();
+    let joined = exec_cypher(&g, query);
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "cross-clause hash join engaged"
+    );
+
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert!(
+        same_rows(&joined, &nested),
+        "multiplicity mode matches nested loop"
+    );
+    assert_eq!(joined.rows, vec![vec![Value::Int(150)]]);
+}
+
+#[test]
+fn cross_clause_hash_join_rows_mode_when_internal_var_needed() {
+    let g = build_snw_q7_graph(140, 2);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 RETURN p.id AS pid, i.topic AS topic ORDER BY pid, topic LIMIT 50";
+
+    let _ = take_hash_join_engagements();
+    let joined = exec_cypher(&g, query);
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "cross-clause hash join engaged in rows mode"
+    );
+
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert!(same_rows(&joined, &nested), "rows mode matches nested loop");
+    assert_eq!(joined.rows.len(), 50);
+}
+
+#[test]
+fn cross_clause_hash_join_with_limit_and_early_halt() {
+    let g = build_snw_q7_graph(150, 3);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 RETURN p.id AS pid LIMIT 10";
+
+    let _ = take_hash_join_engagements();
+    let joined = exec_cypher(&g, query);
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "cross-clause hash join engaged with LIMIT"
+    );
+
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert_eq!(joined.rows.len(), 10);
+    assert_eq!(joined.rows.len(), nested.rows.len());
+}
+
+#[test]
+fn cross_clause_hash_join_profile_metrics() {
+    let g = build_snw_q7_graph(150, 4);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = 'rust' \
+                 RETURN count(p) AS c";
+
+    let _ = take_hash_join_engagements();
+    let records = profiled(&g, query);
+    assert!(take_hash_join_engagements() >= 1);
+
+    let hj_rec = records.iter().find(|r| r.hash_join.build_rows > 0);
+    assert!(
+        hj_rec.is_some(),
+        "PROFILE records contain cross-clause hash_join metrics"
+    );
+    let hj = hj_rec.unwrap().hash_join;
+    assert!(hj.build_rows > 0, "build_rows tracked: {}", hj.build_rows);
+    assert!(hj.probe_rows > 0, "probe_rows tracked: {}", hj.probe_rows);
+}
+
+#[test]
+fn cross_clause_hash_join_parameter_equivalence() {
+    let g = build_snw_q7_graph(150, 4);
+    let query_literal = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                         MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = 'graph' \
+                         RETURN count(p) AS c";
+    let query_param = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                       MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = $topic \
+                       RETURN count(p) AS c";
+
+    let mut params = BTreeMap::new();
+    params.insert("topic".into(), Value::String("graph".into()));
+
+    let res_lit = exec_cypher(&g, query_literal);
+    let res_param = try_exec_cypher_params(&g, query_param, &params).unwrap();
+    assert!(same_rows(&res_lit, &res_param));
+}

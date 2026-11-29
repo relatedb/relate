@@ -122,6 +122,7 @@ mod profile_warnings;
 mod projection_paren_transparency;
 mod property_index_numeric_equivalence;
 mod publish_race;
+mod qpp_memo_equivalence;
 mod read_only;
 mod recovery_fails_closed;
 mod rel8_2030_value_ordering;

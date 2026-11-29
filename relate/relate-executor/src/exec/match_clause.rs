@@ -109,9 +109,7 @@ impl MatchOperator {
     /// inheriting a silent default.
     pub(crate) fn hands_dispatch_a_finished_container(&self) -> bool {
         match self {
-            MatchOperator::BatchChain
-            | MatchOperator::Rung(KernelRung::Chain { .. })
-            | MatchOperator::Rung(KernelRung::HubStar) => true,
+            MatchOperator::BatchChain | MatchOperator::Rung(KernelRung::Chain { .. }) => true,
             // The self-charging rungs: their emission points charge
             // every row before it lands, so their containers arrive
             // already charged.
@@ -376,6 +374,34 @@ pub(crate) fn match_clause(
     // which the shortest-path route shares between rows (its reach cache).
     // The graph is read-only for the whole loop.
     let resolved = ResolvedPatterns::resolve(graph, patterns, match_mode);
+    if let Some(out) = super::hash_join_cross::try_cross_clause_hash_join(
+        ctx,
+        &rows,
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+        cap.as_deref_mut(),
+        projection,
+        reduce.as_ref(),
+    )? {
+        return Ok(out);
+    }
+
+    if let Some(out) = super::hash_join_varlen::try_junction_split_hash_join(
+        ctx,
+        &rows,
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+        cap.as_deref_mut(),
+        projection,
+        reduce.as_ref(),
+    )? {
+        return Ok(out);
+    }
+
     for row in rows {
         graph.cancel_tick()?;
         if cap.as_ref().is_some_and(|c| c.full()) {
