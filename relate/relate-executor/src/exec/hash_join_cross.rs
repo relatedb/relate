@@ -78,13 +78,27 @@ fn cross_clause_applies<'p>(
     let mut shared = Vec::new();
     for n in &p.nodes {
         if let Some(v) = &n.variable {
+            let any_bound = rows.iter().any(|r| r.get_name(v).is_some());
+            if !any_bound {
+                continue;
+            }
             let all_nodes = rows
                 .iter()
                 .all(|r| matches!(r.get_name(v), Some(relate_core::Value::Node(_))));
-            if all_nodes && !shared.contains(&v) {
+            if !all_nodes {
+                return None;
+            }
+            if !shared.contains(&v) {
                 shared.push(v);
             }
         }
+    }
+    if p.rels.iter().any(|r| {
+        r.variable
+            .as_ref()
+            .is_some_and(|v| rows.iter().any(|row| row.get_name(v).is_some()))
+    }) {
+        return None;
     }
     if shared.is_empty() {
         return None;
@@ -156,7 +170,10 @@ fn is_multiplicity_downstream(
 ) -> bool {
     let mut internal = HashSet::new();
     for p in patterns {
-        if p.has_path_name() {
+        if p.has_path_name()
+            || p.nodes.iter().any(|n| n.where_clause.is_some())
+            || p.rels.iter().any(|r| r.where_clause.is_some())
+        {
             return false;
         }
         for v in path_pattern_vars(p) {
