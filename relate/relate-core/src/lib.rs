@@ -50,8 +50,8 @@ pub use dynamic::{
 };
 pub use error::{
     expected_type_detail, invalid_argument_text, negative_page_bound_text,
-    uniqueness_violation_detail, ArgumentFault, ArithmeticFailure, CapacityKind, Error, Result,
-    NEGATIVE_PAGE_BOUND_DETAIL,
+    number_out_of_range_text, uniqueness_violation_detail, ArgumentFault, ArithmeticFailure,
+    CapacityKind, Error, Result, NEGATIVE_PAGE_BOUND_DETAIL,
 };
 pub use error_kinds::{
     duplicate_variable_detail, undefined_variable_detail, unknown_function_detail, ErrorKind,

@@ -838,6 +838,14 @@ pub fn invalid_argument_text(detail: impl Into<String>) -> String {
     format!("InvalidArgument: {}", detail.into())
 }
 
+/// A modifier's range sentence under the pinned `NumberOutOfRange` token —
+/// the sibling of [`invalid_argument_text`] for the sites whose plan-time
+/// rejection carries that token (the retry duration); the layer that fires
+/// decides only the class.
+pub fn number_out_of_range_text(detail: impl Into<String>) -> String {
+    kind_prefixed(ErrorKind::NumberOutOfRange, detail)
+}
+
 /// The one spelling of the wrong-type sentence the 22N01 argument errors
 /// and the SEARCH validators share. The expected set is the caller's own
 /// signature; the actual type name is the caller's vocabulary
