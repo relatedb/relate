@@ -618,23 +618,23 @@ impl Wal {
             offset: MAGIC.len() as u64,
             commit_ts: self.last_commit_ts,
         });
-        // A follower that has not yet applied the checkpoint reloads rather
-        // than retarget; the cursor's disappearance alone is the walk's to
-        // classify, and an empty inventory is likewise the walk's `Gap`.
+        // The handle's own policy: a follower that has not yet applied the
+        // checkpoint, and whose segment is gone, reloads from the snapshot
+        // instead of retargeting onto the WAL that remains. Every other
+        // verdict — including the cursor's segment being gone for a
+        // follower that has applied the checkpoint — is `follow_walk`'s.
         if !ids.contains(&cursor.seg_id) && self.lsn < checkpoint_lsn {
             return Ok(WalCatchUp::Gap);
         }
-        // The segment walk — which segments a follower reads, the
-        // torn-header tolerance, the shrink exemption — lives in `scan.rs`,
-        // the declared home of framing shared by recovery and follow; this
-        // handle owns the cursor state and the catch-up bookkeeping.
+        // The segment walk lives in `scan.rs`; this handle owns the cursor
+        // state and the catch-up bookkeeping.
         match follow_walk(&*self.inner.vfs, &self.inner.prefix, &ids, cursor)? {
             FollowOutcome::Records { records, next } => Ok(WalCatchUp::Records {
                 records,
                 cursor: next,
             }),
-            FollowOutcome::Idle { at } => {
-                self.commit_follow_cursor(at);
+            FollowOutcome::Idle { next } => {
+                self.commit_follow_cursor(next);
                 Ok(WalCatchUp::Idle)
             }
             FollowOutcome::Gap => Ok(WalCatchUp::Gap),
