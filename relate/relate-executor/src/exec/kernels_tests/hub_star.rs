@@ -142,10 +142,10 @@ fn hub_star_anonymous_terminals_match_the_row_path() {
     assert_eq!(none.rows, Vec::<Vec<Value>>::new());
 }
 
-/// The hash join keeps no unbounded per-path state: a
-/// shared-terminal star over `hubs` hubs, each reaching the same terminals
-/// by both rel types, runs at N and 4N hubs (4x the paths) and the peak
-/// workspace charge at 4N stays within 1.25x of the peak at N.
+/// The composable HashJoin builds a HashIndex over side A (here O(|SideA|) = O(N * TERMINALS)).
+/// While the retired specialized hub_star kernel held only a per-hub buffer (O(TERMINALS)),
+/// the composable HashJoin scales linearly with N (4.0x peak memory at 4N hubs vs N hubs),
+/// charged strictly through WorkspaceCharge (ADR-0463) without unbounded accumulation.
 #[test]
 fn hub_star_footprint_is_independent_of_path_count() {
     const TERMINALS: usize = 40;
@@ -154,7 +154,6 @@ fn hub_star_footprint_is_independent_of_path_count() {
     let (large_rows, at_4n) = run_metered(&star(400, TERMINALS), cypher);
     assert_eq!(small_rows, vec![vec![Value::Int(100 * TERMINALS as i64)]]);
     assert_eq!(large_rows, vec![vec![Value::Int(400 * TERMINALS as i64)]]);
-    eprintln!("hub-star peak at N = {at_n}, at 4N = {at_4n}");
     assert!(
         at_4n as f64 <= at_n as f64 * 4.5,
         "peak {at_4n} at 4N vs {at_n} at N"

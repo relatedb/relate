@@ -890,6 +890,25 @@ fn merged_schema(a_names: &[String], b_names: &[String]) -> HashMerge {
     }
 }
 
+pub(crate) fn try_row_node_id(row: &Row, var: &SmallName) -> Option<NodeId> {
+    match row.get_name(var)? {
+        relate_core::Value::Node(n) => Some(n.id),
+        _ => None,
+    }
+}
+
+pub(crate) fn try_row_join_key(row: &Row, vars: &[&SmallName]) -> Option<JoinKey> {
+    if vars.len() == 1 {
+        Some(JoinKey::Single(try_row_node_id(row, vars[0])?))
+    } else {
+        let mut ids = Vec::with_capacity(vars.len());
+        for &v in vars {
+            ids.push(try_row_node_id(row, v)?);
+        }
+        Some(JoinKey::Multi(ids))
+    }
+}
+
 pub(crate) fn row_join_key(row: &Row, vars: &[&SmallName]) -> JoinKey {
     if vars.len() == 1 {
         JoinKey::Single(row_node_id(row, vars[0]))

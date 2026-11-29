@@ -153,3 +153,20 @@ fn cross_clause_hash_join_parameter_equivalence() {
     let res_param = try_exec_cypher_params(&g, query_param, &params).unwrap();
     assert!(same_rows(&res_lit, &res_param));
 }
+
+#[test]
+fn cross_clause_non_node_variable_declines_without_panic() {
+    let g = build_snw_q7_graph(50, 2);
+    let query =
+        "UNWIND range(1, 30) AS p WITH p MATCH (p:Person)-[:LIVES_IN]->(s) RETURN count(s) AS c";
+    let res = exec_cypher(&g, query);
+    assert_eq!(res.rows, vec![vec![Value::Int(0)]]);
+}
+
+#[test]
+fn cross_clause_null_variable_declines_without_panic() {
+    let g = build_snw_q7_graph(50, 2);
+    let query = "UNWIND [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null] AS p WITH p MATCH (p:Person)-[:LIVES_IN]->(s) RETURN count(s) AS c";
+    let res = exec_cypher(&g, query);
+    assert_eq!(res.rows, vec![vec![Value::Int(0)]]);
+}

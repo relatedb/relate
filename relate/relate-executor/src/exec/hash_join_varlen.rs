@@ -13,6 +13,7 @@ use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
+use crate::exec::match_clause::MatchClauseInputs;
 use crate::exec::sink::SinkProjection;
 use crate::hash_seed::IdMap;
 use crate::row::Row;
@@ -24,18 +25,24 @@ use super::profiling::count_hash_join;
 use super::pushdown::{flatten_and_owned, MatchCap};
 use super::semi_mask::SemiMask;
 
+struct JunctionSplit<'a> {
+    index: usize,
+    fixed_on_left: bool,
+    junction_var: &'a SmallName,
+}
+
 /// Detect splittable pattern: single pattern with junction node `c` separating
 /// fixed-length hops and var-length/QPP hops.
-fn detect_junction_split(pattern: &PathPattern) -> Option<(usize, bool)> {
+fn detect_junction_split<'a>(pattern: &'a PathPattern) -> Option<JunctionSplit<'a>> {
     if pattern.nodes.len() < 3 || pattern.rels.len() < 2 || pattern.is_shortest_path_function {
         return None;
     }
 
     // Try finding junction node j where one side is purely fixed and the other has var-length.
     for j in 1..pattern.nodes.len() - 1 {
-        if pattern.nodes[j].variable.is_none() {
+        let Some(junction_var) = pattern.nodes[j].variable.as_ref() else {
             continue;
-        }
+        };
 
         let left_fixed = pattern.rels[0..j]
             .iter()
@@ -45,7 +52,11 @@ fn detect_junction_split(pattern: &PathPattern) -> Option<(usize, bool)> {
             .any(|r| r.var_length || r.quantified);
 
         if left_fixed && right_has_var {
-            return Some((j, true)); // Fixed on left, var-length on right
+            return Some(JunctionSplit {
+                index: j,
+                fixed_on_left: true,
+                junction_var,
+            });
         }
 
         let left_has_var = pattern.rels[0..j]
@@ -56,7 +67,11 @@ fn detect_junction_split(pattern: &PathPattern) -> Option<(usize, bool)> {
             .all(|r| !r.var_length && !r.quantified);
 
         if left_has_var && right_fixed {
-            return Some((j, false)); // Var-length on left, fixed on right
+            return Some(JunctionSplit {
+                index: j,
+                fixed_on_left: false,
+                junction_var,
+            });
         }
     }
 
@@ -141,18 +156,21 @@ fn is_multiplicity_downstream_varlen(
 }
 
 /// Attempt to engage junction-split HashJoin + SemiMask over var-length/NFA leg.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn try_junction_split_hash_join(
     ctx: ExecCtx<'_>,
     rows: &[Row],
-    optional: bool,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
+    clause: MatchClauseInputs<'_>,
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
 ) -> Result<Option<Vec<Row>>> {
+    let MatchClauseInputs {
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+    } = clause;
+
     if optional || patterns.len() != 1 || rows.is_empty() {
         return Ok(None);
     }
@@ -166,12 +184,13 @@ pub(crate) fn try_junction_split_hash_join(
     }
 
     let pattern = &patterns[0];
-    let Some((j, fixed_on_left)) = detect_junction_split(pattern) else {
-        eprintln!("DEBUG VARLEN: detect_junction_split None");
+    let Some(split) = detect_junction_split(pattern) else {
         return Ok(None);
     };
 
-    let junction_var = pattern.nodes[j].variable.as_ref().unwrap();
+    let j = split.index;
+    let fixed_on_left = split.fixed_on_left;
+    let junction_var = split.junction_var;
 
     let mut fixed_leg = pattern.clone();
     let mut var_leg = pattern.clone();
@@ -284,13 +303,23 @@ pub(crate) fn try_junction_split_hash_join(
 
     let mut counts: IdMap<NodeId, u64> = IdMap::default();
     let mut by_key: IdMap<NodeId, Vec<Row>> = IdMap::default();
+    let mut charge = ctx.graph.retain_bytes(0)?;
 
     for r in var_rows {
         let node_id = row_node_id(&r, junction_var);
         if multiplicity_only {
+            let existed = counts.contains_key(&node_id);
             *counts.entry(node_id).or_default() += 1;
+            if !existed {
+                charge.add_bytes(ctx.graph, crate::workspace::map_entries_bytes(1))?;
+            }
         } else {
+            charge.add_row(ctx.graph, r.values())?;
+            let existed = by_key.contains_key(&node_id);
             by_key.entry(node_id).or_default().push(r);
+            if !existed {
+                charge.add_bytes(ctx.graph, crate::workspace::map_entries_bytes(1))?;
+            }
         }
     }
 

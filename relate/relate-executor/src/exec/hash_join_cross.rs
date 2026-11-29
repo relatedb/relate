@@ -13,17 +13,17 @@ use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
+use crate::exec::match_clause::MatchClauseInputs;
 use crate::exec::sink::SinkProjection;
 use crate::hash_seed::IdMap;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{node_candidates, LadderArm, UsedRels, WalkLadder};
 use crate::row::{row_bound, Row};
-use crate::UsedSet;
 
 use super::expand::{match_node, PathMatch};
 use super::far_probe::FarProbe;
 use super::graph_stats::{element_estimate, GraphStats};
-use super::hash_join::{min_side_rows, row_join_key, row_node_id, JoinKey};
+use super::hash_join::{min_side_rows, try_row_join_key, try_row_node_id, JoinKey};
 use super::one_path::PathFilters;
 use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
 use super::predicate_spec;
@@ -72,7 +72,10 @@ fn cross_clause_applies<'p>(
     for p in patterns {
         for n in &p.nodes {
             if let Some(v) = &n.variable {
-                if rows[0].get_name(v).is_some() && !shared.contains(&v) {
+                let all_nodes = rows
+                    .iter()
+                    .all(|r| matches!(r.get_name(v), Some(relate_core::Value::Node(_))));
+                if all_nodes && !shared.contains(&v) {
                     shared.push(v);
                 }
             }
@@ -160,21 +163,36 @@ fn is_multiplicity_downstream(
 }
 
 struct CrossBuildSink<'a> {
+    graph: &'a ExecGraph<'a>,
     shared_vars: &'a [&'a SmallName],
     multiplicity_only: bool,
     counts: IdMap<JoinKey, u64>,
     rows: IdMap<JoinKey, Vec<Row>>,
     build_rows: u64,
+    charge: crate::overlay::RetainedTotal,
 }
 
 impl BindingSink for CrossBuildSink<'_> {
     fn offer(&mut self, _graph: &ExecGraph<'_>, row: Row, _used: &UsedRels) -> Result<()> {
+        let Some(key) = try_row_join_key(&row, self.shared_vars) else {
+            return Ok(());
+        };
         self.build_rows += 1;
-        let key = row_join_key(&row, self.shared_vars);
         if self.multiplicity_only {
+            let existed = self.counts.contains_key(&key);
             *self.counts.entry(key).or_default() += 1;
+            if !existed {
+                self.charge
+                    .add_bytes(self.graph, crate::workspace::map_entries_bytes(1))?;
+            }
         } else {
+            self.charge.add_row(self.graph, row.values())?;
+            let existed = self.rows.contains_key(&key);
             self.rows.entry(key).or_default().push(row);
+            if !existed {
+                self.charge
+                    .add_bytes(self.graph, crate::workspace::map_entries_bytes(1))?;
+            }
         }
         Ok(())
     }
@@ -189,18 +207,21 @@ impl BindingSink for CrossBuildSink<'_> {
 }
 
 /// Attempt to engage cross-clause HashJoin across `MATCH ... WITH ... MATCH`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn try_cross_clause_hash_join(
     ctx: ExecCtx<'_>,
     rows: &[Row],
-    optional: bool,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
+    clause: MatchClauseInputs<'_>,
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
 ) -> Result<Option<Vec<Row>>> {
+    let MatchClauseInputs {
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+    } = clause;
+
     if optional {
         return Ok(None);
     }
@@ -229,13 +250,9 @@ pub(crate) fn try_cross_clause_hash_join(
         return Ok(None);
     }
 
-    let semi_mask = Rc::new(SemiMask::from_rows(
-        &rows
-            .iter()
-            .map(|r| (r.clone(), UsedSet::default()))
-            .collect::<Vec<_>>(),
-        |(r, _)| row_node_id(r, primary_var),
-    )?);
+    let semi_mask = Rc::new(SemiMask::from_rows(rows, |r| {
+        try_row_node_id(r, primary_var).unwrap_or_default()
+    })?);
 
     let empty_row = Row::new();
     let scope = super::pushdown::match_scope(ctx.graph, &empty_row, patterns);
@@ -334,11 +351,13 @@ pub(crate) fn try_cross_clause_hash_join(
         is_multiplicity_downstream(patterns, &shared_vars, &conjuncts, projection, reduce);
 
     let mut build_sink = CrossBuildSink {
+        graph: ctx.graph,
         shared_vars: &shared_vars,
         multiplicity_only,
         counts: IdMap::default(),
         rows: IdMap::default(),
         build_rows: 0,
+        charge: ctx.graph.retain_bytes(0)?,
     };
 
     let tallies = WalkTallies::default();
@@ -424,7 +443,9 @@ pub(crate) fn try_cross_clause_hash_join(
 
     for row in rows {
         ctx.graph.cancel_tick()?;
-        let key = row_join_key(row, &shared_vars);
+        let Some(key) = try_row_join_key(row, &shared_vars) else {
+            continue;
+        };
         if multiplicity_only {
             if let Some(&count) = build_sink.counts.get(&key) {
                 for _ in 0..count {
