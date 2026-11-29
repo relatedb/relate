@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use relate_core::{CancelToken, Error, QueryClockGuard, Result, Value};
 use relate_ir::{Clause, LabelExpr};
 use relate_names::{SmallName, Token};
-use relate_planner::{clause_mutates_store, plan_any_clause, LogicalPlan};
+use relate_planner::{clause_mutates_store, clause_writes_store, plan_any_clause, LogicalPlan};
 
 use crate::metrics::{PlanMetricsSink, PlanMetricsSite};
 
@@ -166,9 +166,8 @@ pub(crate) fn read_path_rejection(c: &Clause) -> Option<&'static str> {
 ///   and cannot mutate the store.
 pub(crate) fn mutates_store(clause: &Clause) -> bool {
     match clause {
-        Clause::LoadCsv { .. } => false,
         Clause::Call { name, .. } => name.with_str(call_writes_store),
-        other => clause_mutates_store(other),
+        other => clause_writes_store(other),
     }
 }
 

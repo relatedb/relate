@@ -284,6 +284,19 @@ pub fn clause_mutates_store(clause: &relate_ir::Clause) -> bool {
     )
 }
 
+/// Whether `clause` mutates the store as the composition rules and the
+/// executor read it: the clause table's answer ([`clause_mutates_store`])
+/// minus `LOAD CSV`, which only reads a file — the table classes it `Write`
+/// for the conservative access fold (ADR-0332), but it never makes a part
+/// (or stage) a writing one. The ONE home of that "LOAD CSV is not a store
+/// mutation" fact, beside the table it refines; the 42I25 composition rule
+/// and the executor's per-clause write-attempt answer both read it.
+/// `CALL` stays `Read` here: the registry's writes flag is the caller's
+/// layer's fact.
+pub fn clause_writes_store(clause: &relate_ir::Clause) -> bool {
+    clause_mutates_store(clause) && !matches!(clause, relate_ir::Clause::LoadCsv { .. })
+}
+
 /// How one clause participates in the pipelined write batch's create-only
 /// gate ([`crate::plan::plan_is_create_only`], ADR-0642): beside
 /// [`clause_mutates_store`] and [`clause_projects_rows`], the table the gate

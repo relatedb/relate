@@ -58,6 +58,7 @@ mod validate;
 
 pub use crate::clause_kind::{
     clause_is_ddl_command, clause_keyword, clause_mutates_store, clause_projects_rows,
+    clause_writes_store,
 };
 pub use crate::expr_text::expr_text;
 pub use crate::inline::{hit_is_inline_safe, plan_is_bounded_work, plan_references_auto_parameter};

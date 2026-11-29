@@ -31,7 +31,7 @@ use relate_ir::{Clause, Query};
 /// store-mutation predicate it reads at every depth: the conservative
 /// clause table ([`crate::clause_mutates_store`], where `LOAD CSV` is a
 /// `Write` for the access fold, ADR-0332) or the composition rule's
-/// [`clause_writes_store`]. Nested `CALL { … }` / `WHEN` bodies descend
+/// [`crate::clause_kind::clause_writes_store`]. Nested bodies descend
 /// with the same predicate, so the two answers never disagree below the
 /// top level.
 fn clause_is_write_by(
@@ -39,26 +39,21 @@ fn clause_is_write_by(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     mutates: fn(&Clause) -> bool,
 ) -> bool {
-    let mut body_writes = |query: &Query| {
-        crate::query_any_clause(query, &mut |c| {
-            clause_is_write_by(c, is_write_procedure, mutates)
-        })
-    };
-    mutates(c)
-        || matches!(c, Clause::CallSubquery { query, .. } if body_writes(query))
-        || matches!(c, Clause::Conditional { branches, else_query }
-            if branches.iter().any(|(_, query)| body_writes(query))
-                || else_query.as_deref().is_some_and(&mut body_writes))
-        || matches!(c, Clause::Call { name, .. }
-            if name.with_str(|text| is_write_procedure(text)))
-}
-
-/// Whether `clause` mutates the store, as the 42I25 composition rule reads
-/// it: the clause table's answer minus `LOAD CSV`, which only reads a file
-/// (the table classes it `Write` for the conservative access fold,
-/// ADR-0332; REL8-1224).
-fn clause_writes_store(clause: &Clause) -> bool {
-    crate::clause_mutates_store(clause) && !matches!(clause, Clause::LoadCsv { .. })
+    let mut writes = false;
+    // The canonical clause-tree walk owns the nested-body descent
+    // (`CALL { … }`, `WHEN`/`ELSE`, `FOREACH`): the same predicate applies
+    // at every depth, so the two policies never disagree below the top level.
+    relate_ir::walk_clauses(
+        std::slice::from_ref(c),
+        &mut |clause| {
+            writes = writes
+                || mutates(clause)
+                || matches!(clause, Clause::Call { name, .. }
+                    if name.with_str(|text| is_write_procedure(text)));
+        },
+        &mut |_| {},
+    );
+    writes
 }
 
 pub(crate) fn query_contains_write(
@@ -81,13 +76,17 @@ pub(crate) fn query_contains_write(
 /// reading ([`crate::clause_kind::clause_is_in_transactions`], as cheap as
 /// the inline match it replaces), read before the classification so a
 /// batched clause pays no recursive body walk. A `LOAD CSV` (top level or
-/// inside a body) is not a write here ([`clause_writes_store`]).
+/// inside a body) is not a write here ([`crate::clause_kind::clause_writes_store`]).
 fn clause_is_unbatched_write(
     clause: &Clause,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> bool {
     !crate::clause_kind::clause_is_in_transactions(clause)
-        && clause_is_write_by(clause, is_write_procedure, clause_writes_store)
+        && clause_is_write_by(
+            clause,
+            is_write_procedure,
+            crate::clause_kind::clause_writes_store,
+        )
 }
 
 /// The 42I25 write history of one `NEXT` chain: whether a write outside
