@@ -142,6 +142,31 @@ pub fn clauses_not_allowed_on_system_database(clauses: &str) -> Error {
     ))
 }
 
+/// `SHOW CURRENT GRAPH TYPE` composed with another command on the `system`
+/// database: it describes one graph's type, which `system` has none of, so
+/// it runs there alone. Live corpus `CombineMultipleCommands` ("Should fail
+/// to show current graph type together with other commands on system
+/// database") pins GQLSTATUS 42001 in the syntax class; the typed kind
+/// carries the `NotAllowedOnSystemDatabase` composition token.
+pub fn graph_type_composed_on_system_database() -> Error {
+    Error::syntax(format!(
+        "{}: {}",
+        ErrorKind::InvalidClauseComposition.as_str(),
+        not_allowed_on_system_database_text(
+            "SHOW CURRENT GRAPH TYPE describes a graph and cannot be composed with \
+             other commands on the system database"
+        )
+    ))
+}
+
+/// The `NotAllowedOnSystemDatabase: {reason}` composition-family text — the
+/// one spelling of the token, shared by the front end's pre-plan rejection
+/// (`relate_front`'s schema-catalog rule, an `InvalidClauseComposition`
+/// `EngineError`) and the plan gate's [`graph_type_composed_on_system_database`].
+pub fn not_allowed_on_system_database_text(reason: &str) -> String {
+    format!("NotAllowedOnSystemDatabase: {reason}")
+}
+
 /// ADR-0116 §2, amended 2026-11-04: a `USE` clause targeting a non-system
 /// namespace on a statement headed by a database-administration command —
 /// CE's auto-routing rejection (GQLSTATUS 42N79,
@@ -475,6 +500,24 @@ mod tests {
         assert_ce_text(
             &clauses_not_allowed_on_system_database("WITH"),
             "SemanticError: The following clauses are not allowed on a system database: WITH.",
+        );
+    }
+
+    /// The graph-type composition rejection: a `Syntax` error (the class the
+    /// live corpus pins for 42001) carrying the typed composition kind and
+    /// the `NotAllowedOnSystemDatabase` token.
+    #[test]
+    fn graph_type_composed_on_system_database_is_a_syntax_error() {
+        let error = graph_type_composed_on_system_database();
+        assert!(
+            matches!(error, Error::Syntax(_)),
+            "expected Error::Syntax, got {error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("InvalidClauseComposition: NotAllowedOnSystemDatabase"),
+            "{error}"
         );
     }
 

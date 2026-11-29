@@ -239,9 +239,10 @@ pub(super) enum BooleanOperandCheck {
     /// ADR-0566's literal rule: a statically-known non-boolean, non-null
     /// literal, with the offending kind for the sentence.
     NonBooleanLiteral(LiteralValueKind),
-    /// ADR-0715's builtin rule: a direct builtin call whose
-    /// catalog-declared return type is a list.
-    ListReturningBuiltin,
+    /// ADR-0715's list rule: a direct builtin call whose
+    /// catalog-declared return type is a list, or a `COLLECT { … }`
+    /// subquery expression (a list by construction).
+    ListReturning,
     /// A preview-gated name (ADR-0497 §4): not this policy's call. The
     /// admission gate — later in the boundary's validation sequence —
     /// owns the name, answering UnknownFunction while its feature is
@@ -262,6 +263,17 @@ pub(super) fn list_returning_builtin_error() -> EngineError {
     )
 }
 
+/// Whether the expression is a list by its construction — a `COLLECT { }`
+/// subquery or a pattern comprehension — the one named grouping the
+/// boolean-position policy and the system-database graph-read policy
+/// (`validate::show::system_graph_read_phrase`) both read.
+pub(super) fn is_list_by_construction(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::CollectSubquery(_) | Expr::PatternComprehension(_)
+    )
+}
+
 /// The boolean-position policy, detection stated once: which rule (if
 /// either) the operand violates, in check order — the literal rule, then
 /// the builtin rule — with gated names explicitly deferred to the
@@ -274,7 +286,11 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
     if let Some(kind) = static_type_outside(operand, BOOLEAN_OPERAND_TYPES) {
         return BooleanOperandCheck::NonBooleanLiteral(kind);
     }
-    if let Expr::FunctionCall(call) = unparen(operand) {
+    let operand = unparen(operand);
+    if is_list_by_construction(operand) {
+        return BooleanOperandCheck::ListReturning;
+    }
+    if let Expr::FunctionCall(call) = operand {
         // One lowered spelling serves both name facts (the gated table
         // compares case-insensitively, the list table demands lower-case).
         let name = call.name.with_str(str::to_ascii_lowercase);
@@ -282,7 +298,7 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
             return BooleanOperandCheck::DeferredToAdmission;
         }
         if builtin_returns_list(&name) {
-            return BooleanOperandCheck::ListReturningBuiltin;
+            return BooleanOperandCheck::ListReturning;
         }
     }
     BooleanOperandCheck::Admitted

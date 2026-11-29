@@ -149,6 +149,15 @@ Cypher. CypherLite has one user database, so it holds at most one ontology.
      `Neo.ClientError.Statement.SyntaxError`; fixture case
      `use_neo4j_show_databases`).
 
+   Two further `system` composition rules (live corpus, 2026-11-29): a
+   procedure `CALL` composed with `SHOW INDEXES`/`SHOW CONSTRAINTS` in one
+   query part fails with the same `The following clauses are not allowed on
+   a system database: <command>.` text (42NA9), and `SHOW CURRENT GRAPH
+   TYPE` composed with any other command or `CALL` fails as the
+   `NotAllowedOnSystemDatabase` clause composition (42001, syntax class) —
+   it runs on `system` only alone or with its own trailing `RETURN`,
+   whether a `USE system` clause or the session routes the statement.
+
    `USE system` + administration command stays accepted — live CE rejects
    even `USE system ALTER DATABASE …` with 42N79, so that acceptance is a
    recorded divergence — and the non-head command positions live CE runs

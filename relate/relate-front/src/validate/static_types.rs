@@ -34,7 +34,7 @@ fn require_boolean_operand(operand: &Expr) -> Result<(), EngineError> {
             ErrorKind::InvalidArgumentType,
             format!("Type mismatch: expected Boolean but was {}", kind.name()),
         )),
-        BooleanOperandCheck::ListReturningBuiltin => Err(list_returning_builtin_error()),
+        BooleanOperandCheck::ListReturning => Err(list_returning_builtin_error()),
         // A gated name is the admission gate's to answer; this position
         // defers ([`BooleanOperandCheck::DeferredToAdmission`]).
         BooleanOperandCheck::DeferredToAdmission | BooleanOperandCheck::Admitted => Ok(()),
@@ -108,7 +108,7 @@ fn check_where_root(clause: &Clause) -> Result<(), EngineError> {
     if let Some(expr) = clause.predicate_where() {
         if matches!(
             boolean_operand_check(expr),
-            BooleanOperandCheck::ListReturningBuiltin
+            BooleanOperandCheck::ListReturning
         ) {
             return Err(list_returning_builtin_error());
         }
@@ -396,7 +396,7 @@ mod tests {
     /// parameter, a property read) keep the runtime conversion, and a
     /// projection position is never a boolean position.
     #[test]
-    fn a_list_returning_builtin_call_in_a_boolean_position_rejects() {
+    fn a_list_by_construction_or_builtin_call_in_a_boolean_position_rejects() {
         for query in [
             "WITH 1 AS x WHERE tail([1, 2, 3]) RETURN x",
             "MATCH (n) WHERE tail([1, 2, 3]) RETURN n",
@@ -408,9 +408,17 @@ mod tests {
             "WITH 1 AS x WHERE (tail([1, 2, 3])) RETURN x",
             "RETURN true AND (tail([1]))",
             "RETURN NOT (tail([1]))",
+            // A `COLLECT { … }` subquery is a list by construction: the
+            // same rule, in `WHERE`, `FILTER` and an operator operand.
+            "MATCH (n) WHERE COLLECT { MATCH (m) RETURN m } RETURN n",
+            "MATCH (n) FILTER COLLECT { MATCH (m) RETURN m } RETURN n",
+            "RETURN true AND COLLECT { MATCH (m) RETURN m }",
+            "RETURN NOT (COLLECT { MATCH (m) RETURN m })",
+            // A pattern comprehension is the same construction.
+            "MATCH (n) WHERE [(n)-->(m) | m] RETURN n",
         ] {
             let error = parse_and_check_static_ops(query)
-                .expect_err("a list-returning call in a boolean position must reject");
+                .expect_err("a list in a boolean position must reject");
             assert_eq!(error.kind(), ErrorKind::TypeError, "{query}: {error}");
             assert!(
                 error.to_string().contains("Cannot coerce LIST to BOOLEAN"),
@@ -432,6 +440,10 @@ mod tests {
             // A comparison against a list result is not a boolean
             // position for the call itself.
             "RETURN tail([1]) = [1]",
+            // A `COLLECT { … }` projection or comparison is no boolean
+            // position either.
+            "RETURN COLLECT { MATCH (m) RETURN m } AS l",
+            "MATCH (n) WHERE COLLECT { MATCH (m) RETURN m } = [] RETURN n",
             // A non-list builtin is unaffected.
             "WITH 1 AS x WHERE toString(1) RETURN x",
         ] {

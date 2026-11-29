@@ -377,7 +377,7 @@ fn check_all_reduce(r: &relate_parser::AllReduceExpr) -> Result<(), EngineError>
             ErrorKind::InvalidArgumentType,
             "allReduce() predicate must be boolean".to_string(),
         )),
-        BooleanOperandCheck::ListReturningBuiltin => Err(list_returning_builtin_error()),
+        BooleanOperandCheck::ListReturning => Err(list_returning_builtin_error()),
         BooleanOperandCheck::DeferredToAdmission | BooleanOperandCheck::Admitted => Ok(()),
     }
 }

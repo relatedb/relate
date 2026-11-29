@@ -618,6 +618,15 @@ pub fn is_catalog_clause(clause: &Clause) -> bool {
     catalog_info(clause).is_some()
 }
 
+/// Whether the clause is one of the two per-database graph-schema catalogs
+/// (`SHOW INDEXES`/`SHOW CONSTRAINTS`): the commands that belong to an
+/// individual graph database rather than the `system` database. The one
+/// home of that two-command classification — the front-end rule and the
+/// planner's IR adapter both read it.
+pub fn is_graph_schema_catalog(clause: &Clause) -> bool {
+    catalog_info(clause).is_some_and(|info| info.graph_schema_catalog)
+}
+
 /// The one `AS GRAPH`-sensitive column-table selection: the fixed
 /// `specification` column, or the `nodes`/`relationships` pair when the
 /// clause was written `AS GRAPH` (CIP-184/CIP-257).

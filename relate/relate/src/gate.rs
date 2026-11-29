@@ -15,8 +15,8 @@ use relate_executor::{is_ontology_store_op, is_ontology_write_procedure};
 use relate_ir::{Clause, Query};
 use relate_planner::{
     admin_command_heads_statement, composed_show_current_user, composed_show_databases,
-    composed_show_disallowed_clause, is_database_admin_command, is_write, plan_with_tokens,
-    query_type, unsupported_system_clause_names, LogicalPlan, QueryType,
+    composed_system_offence, is_database_admin_command, is_write, plan_with_tokens, query_type,
+    unsupported_system_clause_names, LogicalPlan, QueryType, SystemComposition,
 };
 
 use crate::connection::Connection;
@@ -468,14 +468,24 @@ impl Connection {
             return None;
         }
         match namespace {
-            // ADR-0116 §4: a `WITH` composing a SHOW command is rejected
-            // first, with CE's composability text — CE's front-end
-            // composability check precedes its plan-level clause whitelist,
-            // and live CE reports the combined `… WITH … MATCH …` shape
-            // with the composability text too. Every other offender keeps
-            // the 42N17 text.
-            Namespace::System => composed_show_disallowed_clause(logical)
-                .map(ce_messages::clauses_not_allowed_on_system_database)
+            // ADR-0116 §4, in order: a `WITH` composing a SHOW command is
+            // rejected first, with CE's composability text (42NA9) — CE's
+            // front-end composability check precedes its plan-level clause
+            // whitelist, and live CE reports the combined `… WITH … MATCH
+            // …` shape with the composability text too; then
+            // `SHOW CURRENT GRAPH TYPE` beside another command (its 42001
+            // `NotAllowedOnSystemDatabase` composition); then a `CALL` beside
+            // a schema catalog (42NA9 again). Only a part with none of these
+            // offences falls through to the 42N17 whitelist.
+            Namespace::System => composed_system_offence(logical)
+                .map(|offence| match offence {
+                    SystemComposition::ClausesNotAllowed(clause) => {
+                        ce_messages::clauses_not_allowed_on_system_database(clause)
+                    }
+                    SystemComposition::GraphTypeNotAlone => {
+                        ce_messages::graph_type_composed_on_system_database()
+                    }
+                })
                 .or_else(|| {
                     unsupported_system_clause_names(logical)
                         .map(|clauses| ce_messages::unsupported_system_clauses(&clauses))

@@ -69,6 +69,14 @@ A path pattern's own per-element `WHERE` is deliberately
 out of scope: it is a row-level predicate inside the pattern, evaluated
 like the dynamically-typed shapes, and no reference rejection pins it.
 
+A `COLLECT { … }` subquery expression is the same fact stated by
+syntax rather than by catalog: it is a list by construction, so the
+one boolean-position policy treats it as a list-returning operand and
+rejects it with the same `TypeError` sentence (`FILTER COLLECT { MATCH
+… RETURN p }` is the reference corpus's pinned spelling, 22N37). A
+`COUNT { … }`/`EXISTS { … }` subquery is not a list and keeps its own
+answers.
+
 Everything whose type is not knowable at compile time keeps the
 runtime conversion: parameters, property reads, and any name the table
 does not carry. A user-defined function's result would belong there

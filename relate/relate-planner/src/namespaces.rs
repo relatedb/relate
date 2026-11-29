@@ -305,9 +305,7 @@ fn collect_system_offenders(clauses: &[Clause], out: &mut Vec<&'static str>) {
     // `is_system_head`, so the two can never drift apart. `Use` is
     // deliberately absent — it is allowed on `system` but does not anchor
     // a tail.
-    let is_system_head =
-        |clause: &Clause| is_system_show(clause) || matches!(clause, Clause::Call { .. });
-    let has_show_or_call = clauses.iter().any(&is_system_head);
+    let has_show_or_call = clauses.iter().any(is_system_head);
     let is_tail = |clause: &Clause| SYSTEM_TAIL_KEYWORDS.contains(&ir_clause_keyword(clause));
     let allowed = |clause: &Clause| {
         is_system_head(clause)
@@ -352,7 +350,7 @@ fn catalog_allowed_on_system(command: &relate_parser::Clause) -> bool {
 /// The clauses a `system` query part treats as its SHOW head: every catalog
 /// command the namespace admits, plus `SHOW INDEXES` (its own IR variant).
 /// The one predicate both the §4 valid-head set (`collect_system_offenders`,
-/// which ORs in `Call`) and `composed_show_disallowed_clause`'s composition
+/// which ORs in `Call`) and `composed_system_offence`'s composition
 /// test read.
 fn is_system_show(clause: &Clause) -> bool {
     match clause {
@@ -360,6 +358,15 @@ fn is_system_show(clause: &Clause) -> bool {
         Clause::ShowIndexes => true,
         _ => false,
     }
+}
+
+/// The clauses that anchor a `system` query part: every SHOW head
+/// ([`is_system_show`]) plus a standalone procedure `CALL`. The one anchor
+/// predicate the §4 whitelist (`collect_system_offenders`) and the
+/// composition count ([`part_offence`]) both read, so the two can never
+/// drift apart.
+fn is_system_head(clause: &Clause) -> bool {
+    is_system_show(clause) || matches!(clause, Clause::Call { .. })
 }
 
 /// ADR-0116 §4: the clause kind CE forbids in a query part that composes a
@@ -375,8 +382,11 @@ fn is_system_show(clause: &Clause) -> bool {
 /// catalog command the `system` namespace admits (`SHOW PROCEDURES`,
 /// `SHOW FUNCTIONS`, `SHOW SETTINGS`, `SHOW CURRENT GRAPH TYPE`,
 /// `SHOW TRANSACTIONS`, …), not only the §2 administration commands.
-/// Returns the offending clause's keyword, or `None` when no part composes
-/// a SHOW with a `WITH`.
+/// `SHOW CURRENT GRAPH TYPE` beside another command, and a `CALL` beside a
+/// per-database schema catalog (`SHOW INDEXES`, `SHOW CONSTRAINTS`), are
+/// the further offenders ([`part_offence`] orders the rules). Returns the
+/// first offending part's [`SystemComposition`], or `None` when no part
+/// offends.
 ///
 /// The caller applies this only under `Namespace::System`; off-system
 /// namespaces compose `SHOW … WITH … RETURN` freely.
@@ -385,20 +395,91 @@ fn is_system_show(clause: &Clause) -> bool {
 /// SHOW's `YIELD` (the whitelist above rejects it); live CE words those
 /// with this family's text instead — same outcome, different message,
 /// recorded in ADR-0116 §4's Later references.
-pub fn composed_show_disallowed_clause(plan: &LogicalPlan) -> Option<&'static str> {
-    let mut offending = None;
-    crate::walk_plan_parts(plan, &mut |clauses| {
-        let composes_show = clauses.iter().any(is_system_show);
-        if !composes_show {
-            return;
+pub fn composed_system_offence(plan: &LogicalPlan) -> Option<SystemComposition> {
+    plan.parts().find_map(part_offence)
+}
+
+/// What a `system` query part is rejected for. The gate's ordering
+/// ([`part_offence`] orders the first three): a `WITH` around a SHOW takes
+/// the 42NA9 text, then `SHOW CURRENT GRAPH TYPE` beside another command
+/// takes its 42001 `NotAllowedOnSystemDatabase` text, then a `CALL` beside a
+/// schema catalog takes 42NA9 again, and only a part with none of these
+/// falls through to the 42N17 whitelist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemComposition {
+    /// CE's 42NA9 clauses-not-allowed rejection, naming the offending
+    /// clause's keyword.
+    ClausesNotAllowed(&'static str),
+    /// `SHOW CURRENT GRAPH TYPE` beside another command: the
+    /// `NotAllowedOnSystemDatabase` clause composition (42001, the syntax
+    /// class the live corpus pins).
+    GraphTypeNotAlone,
+}
+
+/// The offence one `system` query part is rejected for, by explicit rule
+/// priority (the first rule that finds an offender wins): a `WITH` around a
+/// SHOW; `SHOW CURRENT GRAPH TYPE` beside any other command or `CALL` (it
+/// describes one graph's type, which the `system` database has none of, so
+/// it runs there alone — live corpus `CombineMultipleCommands`, 42001); a
+/// `CALL` beside a per-database schema catalog (`SHOW INDEXES`/`SHOW
+/// CONSTRAINTS`: the `system` database has no graph to list, and CE's
+/// planner splits the call from the schema command with the same 42NA9
+/// family), the offender being the catalog command. A part that composes no
+/// SHOW has no offence. The SHOW-only schema-catalog composition is the
+/// front end's own rule and never reaches here.
+fn part_offence(clauses: &[Clause]) -> Option<SystemComposition> {
+    if !clauses.iter().any(is_system_show) {
+        return None;
+    }
+    let is_call = |clause: &Clause| matches!(clause, Clause::Call { .. });
+    let commands = clauses
+        .iter()
+        .filter(|clause| is_system_head(clause))
+        .count();
+    let clauses_not_allowed =
+        |clause: &Clause| SystemComposition::ClausesNotAllowed(ir_clause_keyword(clause));
+    clauses
+        .iter()
+        .find(|clause| matches!(clause, Clause::With { .. }))
+        .map(clauses_not_allowed)
+        .or_else(|| {
+            (commands > 1 && clauses.iter().any(is_show_current_graph_type))
+                .then_some(SystemComposition::GraphTypeNotAlone)
+        })
+        .or_else(|| {
+            clauses
+                .iter()
+                .any(is_call)
+                .then(|| clauses.iter().find(|clause| is_graph_schema_show(clause)))
+                .flatten()
+                .map(clauses_not_allowed)
+        })
+}
+
+/// Whether a clause is `SHOW CURRENT GRAPH TYPE` — the one graph-type
+/// spelling the live corpus pins as running alone on `system` (plain `SHOW
+/// GRAPH TYPE` takes no `YIELD`, so it cannot be composed at all).
+fn is_show_current_graph_type(clause: &Clause) -> bool {
+    matches!(
+        clause,
+        Clause::Catalog(command)
+            if matches!(command.as_ref(), relate_parser::Clause::ShowCurrentGraphType(_))
+    )
+}
+
+/// Whether a clause is one of the two per-database schema catalogs
+/// (`SHOW INDEXES`, `SHOW CONSTRAINTS`): the IR's own `ShowIndexes` arm plus
+/// the front end's one classification
+/// (`relate_front::show_columns::is_graph_schema_catalog`) for the
+/// passed-through parser clauses — the row answer is not re-listed here.
+fn is_graph_schema_show(clause: &Clause) -> bool {
+    match clause {
+        Clause::ShowIndexes => true,
+        Clause::Catalog(command) => {
+            relate_front::show_columns::is_graph_schema_catalog(command.as_ref())
         }
-        for clause in clauses {
-            if offending.is_none() && matches!(clause, Clause::With { .. }) {
-                offending = Some(ir_clause_keyword(clause));
-            }
-        }
-    });
-    offending
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -657,7 +738,7 @@ mod tests {
     /// (live CE rejects the `WITH … <command> …` spelling with the same
     /// text).
     #[test]
-    fn composed_show_disallowed_clause_flags_with_around_show_commands() {
+    fn composed_system_offence_flags_with_around_show_commands() {
         for cypher in [
             "SHOW DATABASES YIELD name AS d1 WITH 1 AS n RETURN n",
             "USE system SHOW DATABASES YIELD name AS d1 WITH 1 AS n RETURN n",
@@ -671,8 +752,8 @@ mod tests {
             "SHOW CURRENT GRAPH TYPE YIELD specification AS spec1 WITH 1 AS n RETURN n",
         ] {
             assert_eq!(
-                composed_show_disallowed_clause(&plan_of(cypher)),
-                Some("WITH"),
+                composed_system_offence(&plan_of(cypher)),
+                Some(SystemComposition::ClausesNotAllowed("WITH")),
                 "{cypher}"
             );
         }
@@ -681,11 +762,7 @@ mod tests {
             "CALL db.labels() YIELD label WITH 1 AS n RETURN n",
             "WITH 1 AS n RETURN n",
         ] {
-            assert_eq!(
-                composed_show_disallowed_clause(&plan_of(cypher)),
-                None,
-                "{cypher}"
-            );
+            assert_eq!(composed_system_offence(&plan_of(cypher)), None, "{cypher}");
         }
         // Administration commands without a `WITH` stay composable with
         // their CE tails (WHERE/RETURN live in or after the command).
@@ -696,10 +773,74 @@ mod tests {
             "ALTER DATABASE neo4j SET DEFAULT LANGUAGE CYPHER 25",
         ] {
             assert_eq!(
-                composed_show_disallowed_clause(&plan_of(cypher)),
+                composed_system_offence(&plan_of(cypher)),
                 None,
                 "{cypher}"
             );
+        }
+    }
+
+    /// A procedure call composed with a per-database schema catalog is the
+    /// `system` database's 42NA9 rejection, naming the catalog command; a
+    /// call composed with a catalog the `system` database owns, and a call
+    /// alone, stay composable.
+    #[test]
+    fn composed_system_offence_flags_a_call_beside_a_schema_catalog() {
+        for (cypher, keyword) in [
+            (
+                "CALL db.labels() YIELD label SHOW CONSTRAINTS YIELD name RETURN label, name",
+                "SHOW CONSTRAINTS",
+            ),
+            (
+                "SHOW INDEXES YIELD name AS i CALL db.labels() YIELD label RETURN i, label",
+                "SHOW INDEXES",
+            ),
+        ] {
+            assert_eq!(
+                composed_system_offence(&plan_of(cypher)),
+                Some(SystemComposition::ClausesNotAllowed(keyword)),
+                "{cypher}"
+            );
+        }
+        for cypher in [
+            "CALL db.labels() YIELD label SHOW PROCEDURES YIELD name RETURN label, name",
+            "CALL db.labels() YIELD label RETURN label",
+            "SHOW CONSTRAINTS YIELD name RETURN name",
+        ] {
+            assert_eq!(composed_system_offence(&plan_of(cypher)), None, "{cypher}");
+        }
+    }
+
+    /// `SHOW CURRENT GRAPH TYPE` runs on `system` only alone: beside another
+    /// command or a `CALL` it is the graph-type offence, while a `WITH`
+    /// around it keeps the `WITH` rule's priority.
+    #[test]
+    fn composed_system_offence_keeps_a_current_graph_type_alone() {
+        for cypher in [
+            "SHOW CURRENT GRAPH TYPE YIELD specification AS s \
+             SHOW PROCEDURES YIELD name RETURN *",
+            "SHOW FUNCTIONS YIELD name AS f \
+             SHOW CURRENT GRAPH TYPE YIELD specification AS s RETURN *",
+            "SHOW CURRENT GRAPH TYPE YIELD specification AS s \
+             CALL db.labels() YIELD label RETURN *",
+        ] {
+            assert_eq!(
+                composed_system_offence(&plan_of(cypher)),
+                Some(SystemComposition::GraphTypeNotAlone),
+                "{cypher}"
+            );
+        }
+        assert_eq!(
+            composed_system_offence(&plan_of(
+                "SHOW CURRENT GRAPH TYPE YIELD specification AS s WITH 1 AS n RETURN n"
+            )),
+            Some(SystemComposition::ClausesNotAllowed("WITH")),
+        );
+        for cypher in [
+            "SHOW CURRENT GRAPH TYPE",
+            "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification",
+        ] {
+            assert_eq!(composed_system_offence(&plan_of(cypher)), None, "{cypher}");
         }
     }
 

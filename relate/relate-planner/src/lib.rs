@@ -65,8 +65,8 @@ pub use crate::inline::{hit_is_inline_safe, plan_is_bounded_work, plan_reference
 pub use crate::names::{conditional_declared_columns, query_with_persistent_imports};
 pub use crate::namespaces::{
     admin_command_heads_statement, composed_show_current_user, composed_show_databases,
-    composed_show_disallowed_clause, is_database_admin_command, is_show_databases_with_next,
-    is_write, plan_calls_write_procedure, unsupported_system_clause_names,
+    composed_system_offence, is_database_admin_command, is_show_databases_with_next, is_write,
+    plan_calls_write_procedure, unsupported_system_clause_names, SystemComposition,
 };
 pub use crate::order::{
     apply_degree, apply_hop_bound, apply_path_degree, best_seek, endpoint_estimate,

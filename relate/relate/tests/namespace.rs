@@ -12,7 +12,10 @@ use relate::{Database, Namespace, Procedure, Value};
 
 mod common;
 
-use common::ce_errors::{NOT_QUERYABLE_SUFFIX, SYSTEM_CLAUSES_SUFFIX};
+use common::ce_errors::{
+    CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX, NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN,
+    NOT_QUERYABLE_SUFFIX, SYSTEM_CLAUSES_SUFFIX,
+};
 use common::err_text;
 use common::ontology::preview_ontology;
 use std::sync::Arc;
@@ -217,6 +220,57 @@ fn use_system_show_composition_rule_still_holds() {
         conn.query("USE system SHOW INDEXES YIELD name SHOW FUNCTIONS YIELD name RETURN name"),
     );
     assert!(err.contains("NotAllowedOnSystemDatabase"), "{err}");
+}
+
+#[test]
+fn system_session_rejects_a_call_beside_a_schema_catalog() {
+    let db = Database::open(":memory:").unwrap();
+    let mut conn = db.connect_namespace("system").unwrap();
+    // A procedure call composed with a per-database schema catalog (42NA9
+    // family), whichever clause comes first.
+    for query in [
+        "CALL db.labels() YIELD label SHOW CONSTRAINTS YIELD name RETURN label, name",
+        "SHOW INDEXES YIELD name CALL db.labels() YIELD label RETURN label, name",
+    ] {
+        let err = err_text(conn.query(query));
+        assert!(
+            err.contains(&format!("{CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX} SHOW")),
+            "{query}: {err}"
+        );
+    }
+    // A catalog the system database owns composes with a call.
+    conn.query("CALL db.labels() YIELD label SHOW PROCEDURES YIELD name RETURN label, name")
+        .unwrap();
+}
+
+#[test]
+fn system_rejects_a_composed_graph_type_on_both_routes() {
+    let db = Database::open(":memory:").unwrap();
+    // `SHOW CURRENT GRAPH TYPE` runs on `system` only alone — beside another
+    // command or a `CALL` it is the `NotAllowedOnSystemDatabase` composition
+    // rejection (a syntax-class 42001), whether the session or a `USE`
+    // clause routes the statement.
+    let mut system = db.connect_namespace("system").unwrap();
+    let mut neo4j = db.connect().unwrap();
+    for (route, conn, prefix) in [
+        ("session", &mut system, ""),
+        ("USE", &mut neo4j, "USE system "),
+    ] {
+        for body in [
+            "SHOW CURRENT GRAPH TYPE YIELD specification AS s \
+             SHOW PROCEDURES YIELD name RETURN *",
+            "SHOW FUNCTIONS YIELD name AS f \
+             SHOW CURRENT GRAPH TYPE YIELD specification AS s RETURN *",
+            "SHOW CURRENT GRAPH TYPE YIELD specification AS s \
+             CALL db.labels() YIELD label RETURN *",
+        ] {
+            let err = err_text(conn.query(&format!("{prefix}{body}")));
+            assert!(
+                err.contains(NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN),
+                "{route}: {body}: {err}"
+            );
+        }
+    }
 }
 
 #[test]
