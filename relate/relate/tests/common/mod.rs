@@ -712,6 +712,13 @@ pub fn scalar_one(connection: &mut relate::Connection, query: &str) -> relate::V
     rs.remove(0).remove(0)
 }
 
+/// The single-row integer `count(…)` of `query`, which must succeed.
+pub fn count(connection: &mut relate::Connection, query: &str) -> i64 {
+    scalar_one(connection, query)
+        .as_int()
+        .unwrap_or_else(|| panic!("{query}: expected an integer scalar"))
+}
+
 /// Every column of the exactly-one row (the all-columns twin of
 /// `scalar_one`) — the shared extractor the comparison and temporal test
 /// files had each copied (F-1-11, F-1-12 and F-1-50).
