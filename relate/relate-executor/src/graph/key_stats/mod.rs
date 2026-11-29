@@ -58,6 +58,9 @@ mod tests;
 
 use ledger::Ledger;
 
+/// The consult map: every published key's statistics.
+type Published = CoreMap<(u32, u32), Arc<KeyStats>>;
+
 /// The published statistics' byte budget (about 2,000 keys at the typical
 /// entry size). Outside the ADR-0042 logical charge, like the lazy pairs.
 pub(super) const BUDGET_BYTES: usize = 5 << 20;
@@ -132,7 +135,7 @@ struct LabelState {
 /// All key-statistics state, one bundle in [`super::index::Indexes`].
 #[derive(Debug, Default)]
 pub(super) struct KeyStatsState {
-    published: CoreMap<(u32, u32), Arc<KeyStats>>,
+    published: Published,
     labels: CoreMap<u32, LabelState>,
     /// Labels with any state: zero keeps the write-path hook to one load.
     active: AtomicUsize,
@@ -233,12 +236,10 @@ impl KeyStatsState {
     /// caller holds the label's state (lock order: labels, then the
     /// ledger, then published).
     fn evict_label(&self, label: u32) -> bool {
-        let mut ledger = self.ledger.lock().expect("ledger lock");
-        let released = ledger.release_label(label);
-        for key in &released {
-            self.published.remove(key);
-        }
-        !released.is_empty()
+        self.ledger
+            .lock()
+            .expect("ledger lock")
+            .evict_label(label, &self.published)
     }
 
     /// Whether any label waits for the pump: the one load the pump's fast
