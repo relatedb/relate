@@ -460,6 +460,14 @@ fn slice_of_collect_on_empty_group() {
     assert_eq!(run(&[], &expr), Value::List(vec![].into()));
 }
 
+#[test]
+fn a_runtime_value_literal_survives_an_empty_group() {
+    // ADR-0503: row-independent leaves resolve without a seed row, a folded
+    // run-time literal included.
+    let expr = Expr::RuntimeValue(Value::Int(7));
+    assert_eq!(run(&[], &expr), Value::Int(7));
+}
+
 // ADR-0198 ruling 2: an aggregate call inside a CASE arm belongs to the
 // enclosing aggregating projection.
 #[test]

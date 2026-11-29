@@ -281,6 +281,36 @@ pub(crate) fn named_call<'a>(expr: &'a Expr, name: &str, arity: usize) -> Option
     }
 }
 
+/// The row-independent leaves — the literals, folded run-time values and `$param` — evaluated
+/// without a row: the one mapping scalar [`eval`] and the aggregate
+/// evaluator share, so a new row-independent variant lands here once.
+/// `None` for every expression that needs a row.
+pub(crate) fn row_independent_leaf(
+    expr: &Expr,
+    params: &BTreeMap<String, Value>,
+) -> Option<Result<Value>> {
+    Some(match expr {
+        Expr::Null => Ok(Value::Null),
+        Expr::Bool(b) => Ok(Value::Bool(*b)),
+        Expr::Int(i) => Ok(Value::Int(*i)),
+        Expr::Float(f) => Ok(Value::Float(*f)),
+        Expr::String(s) => Ok(Value::String(s.as_str().into())),
+        // A folded run-time literal carries its value; it needs no row.
+        Expr::RuntimeValue(value) => Ok(value.clone()),
+        // ADR-0308: the facade rejects a planned statement whose parameter
+        // references are absent before dispatch, so this fires only for
+        // expressions the plan walk cannot see (catalog commands lower
+        // theirs at run time) — with the same typed error, never `null`.
+        // A parameter needs no row, so an empty aggregate group still
+        // resolves it (ADR-0503).
+        Expr::Parameter(n) => params
+            .get(n)
+            .cloned()
+            .ok_or_else(|| Error::parameters_missing([n.as_str()])),
+        _ => return None,
+    })
+}
+
 /// Evaluate a scalar expression against a row.
 pub fn eval(
     graph: &ExecGraph<'_>,
@@ -288,22 +318,25 @@ pub fn eval(
     expr: &Expr,
     params: &BTreeMap<String, Value>,
 ) -> Result<Value> {
+    // The row-independent leaves answer first, from their one mapping;
+    // the match below never evaluates them.
+    if let Some(leaf) = row_independent_leaf(expr, params) {
+        return leaf;
+    }
     let ctx = EvalCtx { graph, row, params };
     match expr {
-        Expr::RuntimeValue(value) => Ok(value.clone()),
-        Expr::Null => Ok(Value::Null),
-        Expr::Bool(b) => Ok(Value::Bool(*b)),
-        Expr::Int(i) => Ok(Value::Int(*i)),
-        Expr::Float(f) => Ok(Value::Float(*f)),
-        Expr::String(s) => Ok(Value::String(s.as_str().into())),
-        // ADR-0308: the facade rejects a planned statement whose parameter
-        // references are absent before dispatch, so this fires only for
-        // expressions the plan walk cannot see (catalog commands lower
-        // theirs at run time) — with the same typed error, never `null`.
-        Expr::Parameter(n) => params
-            .get(n)
-            .cloned()
-            .ok_or_else(|| Error::parameters_missing([n.as_str()])),
+        // Answered above; the arm exists only so this match stays
+        // exhaustive over `Expr` (a new variant must be routed here), and
+        // a leaf the mapping does not answer is a typed internal error.
+        Expr::Null
+        | Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::String(_)
+        | Expr::RuntimeValue(_)
+        | Expr::Parameter(_) => Err(Error::internal(
+            "a row-independent leaf reached the row evaluator unanswered",
+        )),
         // ADR-0335: the plan-time binding walks reject an undefined
         // variable before execution, so a row miss here is either a
         // planner/executor binding bug or an expression the plan walk
