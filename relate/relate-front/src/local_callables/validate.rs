@@ -186,8 +186,7 @@ fn check_union_arms_export_head_names(body: &Statement) -> Result<()> {
     // terminal RETURN (the FINISH shape) leaves the arm check nothing
     // to compare -- the emitting-RETURN gate and the call site's own
     // rules own that shape; an unnameable item is the 42N21 gate's
-    // rejection (it runs first, so the propagated `Err` is the
-    // defensive arm). chain_links always pushes the head first, so the
+    // rejection, propagated. chain_links always pushes the head first, so the
     // head's names are the body's own -- no identity Option layer.
     let head_names = match terminal_names(body)? {
         Some(names) => names,
@@ -196,10 +195,10 @@ fn check_union_arms_export_head_names(body: &Statement) -> Result<()> {
     for arm in &links[1..] {
         let arm_names = match terminal_names(arm) {
             Ok(Some(names)) => names,
-            // No terminal RETURN, or an unnameable item (the 42N21
-            // gate's rejection, spelled per fact): nothing to compare
-            // either way.
-            Ok(None) | Err(_) => continue,
+            // No terminal RETURN: nothing to compare.
+            Ok(None) => continue,
+            // An unnameable item is the 42N21 gate's rejection: surface it.
+            Err(error) => return Err(error),
         };
         if arm_names != head_names {
             // The engine-level twin's contract: the same semantic error
@@ -425,22 +424,18 @@ fn check_scalar_shape(body: &Statement, name: &SmallName) -> Result<()> {
     }
     let links = chain_links(body);
     // One reason per body shape: a UNION body's reason (every arm can
-    // emit its own row), or the single link's own rejection shape --
-    // `None` when the body satisfies the rule.
+    // emit its own row), or the single link's own rejection shape.
     let reason = if links.len() > 1 {
         // chain_links order: the head link first, then each UNION arm.
-        Some(union_body_reason(links[0], &links[1..]))
+        union_body_reason(links[0], &links[1..])
     } else if let LinkShape::NonScalar(shape) = link_shape(body) {
         // No UNION: the body itself is the one link, and its own shape
         // decides.
-        Some(shape.single_link_reason())
+        shape.single_link_reason()
     } else {
-        None
+        return Ok(());
     };
-    if let Some(reason) = reason {
-        return Err(Error::syntax(non_scalar_message(name, reason)));
-    }
-    Ok(())
+    Err(Error::syntax(non_scalar_message(name, reason)))
 }
 
 /// A UNION body's Because-sentence (CIP-231's multi-link rule): every

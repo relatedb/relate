@@ -190,34 +190,43 @@ fn lower_clauses(clauses: &[cl::Clause]) -> Result<Vec<mdb::Clause>> {
     let mut out = Vec::with_capacity(clauses.len());
     for c in clauses {
         if let cl::Clause::StandaloneOrderBy(page) = c {
-            for stage in &page.stages {
-                let (order, skip, limit) = match stage {
-                    cl::PageStage::OrderBy(items) => (lower_order(items)?, None, None),
-                    cl::PageStage::Skip(expr) => (Vec::new(), Some(lower_expr(expr)?), None),
-                    cl::PageStage::Limit(expr) => (Vec::new(), None, Some(lower_expr(expr)?)),
-                };
-                out.push(mdb::Clause::With {
-                    distinct: false,
-                    group_by: None,
-                    items: vec![mdb::Projection {
-                        expr: mdb::Expr::Star,
-                        alias: None,
-                        source_text: None,
-                    }],
-                    order,
-                    skip,
-                    limit,
-                    where_clause: None,
-                    // A page statement is not an importing WITH: the
-                    // origin keeps that distinction for the subquery rules.
-                    origin: mdb::WithOrigin::Page,
-                });
-            }
+            out.extend(lower_page(page)?);
             continue;
         }
         out.push(lower_clause(c)?);
     }
     Ok(out)
+}
+
+/// Expand a standalone page statement into one `WITH *` per stage (ORDER BY,
+/// SKIP/OFFSET, LIMIT), each stage in its written order.
+fn lower_page(page: &cl::StandaloneOrderByClause) -> Result<Vec<mdb::Clause>> {
+    page.stages
+        .iter()
+        .map(|stage| {
+            let (order, skip, limit) = match stage {
+                cl::PageStage::OrderBy(items) => (lower_order(items)?, None, None),
+                cl::PageStage::Skip(expr) => (Vec::new(), Some(lower_expr(expr)?), None),
+                cl::PageStage::Limit(expr) => (Vec::new(), None, Some(lower_expr(expr)?)),
+            };
+            Ok(mdb::Clause::With {
+                distinct: false,
+                group_by: None,
+                items: vec![mdb::Projection {
+                    expr: mdb::Expr::Star,
+                    alias: None,
+                    source_text: None,
+                }],
+                order,
+                skip,
+                limit,
+                where_clause: None,
+                // A page statement is not an importing WITH: the
+                // origin keeps that distinction for the subquery rules.
+                origin: mdb::WithOrigin::Page,
+            })
+        })
+        .collect()
 }
 
 /// Lower a `<group by clause>`: explicit keys replace the

@@ -610,14 +610,12 @@ fn check_set_items(
             super::pattern::check_no_pattern_in_value_position(val, "SET values")?;
             check_expr_vars_defined(val, scope)?;
         }
-        check_dynamic_label_expressions(&item.labels, scope)?;
-        if let Some(prop) = &item.property {
-            if let Expr::Variable(var_name) = &prop.expr {
-                check_name_defined(var_name, scope)?;
-            }
-        } else if let Some(var_name) = &item.variable {
-            check_name_defined(var_name, scope)?;
-        }
+        check_write_item(
+            &item.labels,
+            item.property.as_ref(),
+            item.variable.as_ref(),
+            scope,
+        )?;
     }
     Ok(())
 }
@@ -629,14 +627,32 @@ fn validate_remove_clause(
     scope: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     for item in &rc.items {
-        check_dynamic_label_expressions(&item.labels, scope)?;
-        if let Some(prop) = &item.property {
-            if let Expr::Variable(var_name) = &prop.expr {
-                check_name_defined(var_name, scope)?;
-            }
-        } else if let Some(var_name) = &item.variable {
+        check_write_item(
+            &item.labels,
+            item.property.as_ref(),
+            item.variable.as_ref(),
+            scope,
+        )?;
+    }
+    Ok(())
+}
+
+/// The write-item target rule SET and REMOVE share: the item's dynamic
+/// label expressions must be bound, and so must its target — a property
+/// access's variable root or a bare variable.
+fn check_write_item(
+    labels: &[relate_parser::LabelExpr],
+    property: Option<&relate_parser::PropertyAccess>,
+    variable: Option<&SmallName>,
+    scope: &IdentHashSet<SmallName>,
+) -> Result<(), EngineError> {
+    check_dynamic_label_expressions(labels, scope)?;
+    if let Some(prop) = property {
+        if let Expr::Variable(var_name) = &prop.expr {
             check_name_defined(var_name, scope)?;
         }
+    } else if let Some(var_name) = variable {
+        check_name_defined(var_name, scope)?;
     }
     Ok(())
 }
