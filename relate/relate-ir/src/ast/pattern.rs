@@ -9,7 +9,7 @@
 
 use relate_names::{NamedToken, SmallName};
 
-use super::Expr;
+use super::{Clause, Expr};
 
 /// The entry of `name` in a [`NamedToken`] list (a pattern's labels, types
 /// or `prop_keys`); a name the list does not spell reads by name
@@ -162,6 +162,73 @@ impl PathPattern {
     }
 }
 
+/// A one-node, relationship-free pattern whose node is the whole node
+/// population ([`PathPattern::whole_population_node`]). The path variable
+/// and the `USING SCAN` flag are facets the caller reads or refuses: the
+/// executor's counts ignore both, the planner's scan-order rewrite
+/// refuses both.
+#[derive(Debug, Clone, Copy)]
+pub struct WholePopulationNode<'a> {
+    pub variable: &'a SmallName,
+    /// The pattern's own path variable (`p = (n)`), if any.
+    pub path_variable: Option<&'a SmallName>,
+    /// `USING SCAN` on the node.
+    pub force_scan: bool,
+}
+
+impl PathPattern {
+    /// The whole-population node of a one-node, relationship-free pattern
+    /// the compact walker owns (no [`Self::needs_gpm`] feature) whose node
+    /// is named and [unconstrained](NodePattern::is_unconstrained). `None`
+    /// for an anonymous node and every other shape.
+    pub fn whole_population_node(&self) -> Option<WholePopulationNode<'_>> {
+        let ([node], true) = (&self.nodes[..], self.rels.is_empty()) else {
+            return None;
+        };
+        if self.needs_gpm() || !node.is_unconstrained() {
+            return None;
+        }
+        Some(WholePopulationNode {
+            variable: node.variable.as_ref()?,
+            path_variable: self.variable.as_ref(),
+            force_scan: node.force_scan,
+        })
+    }
+}
+
+/// A plain `MATCH` clause ([`Clause::plain_match`]): its patterns, and
+/// whether it carries `USING INDEX` / `USING JOIN` hints (a facet: the
+/// executor's recognizers ignore hints, the scan-order rewrite refuses them).
+#[derive(Debug, Clone, Copy)]
+pub struct PlainMatch<'a> {
+    pub patterns: &'a [PathPattern],
+    pub hinted: bool,
+}
+
+impl Clause {
+    /// The clause-level plain-`MATCH` gate: a non-optional `MATCH` in the
+    /// default relationship mode, no `WHERE`, no `SEARCH`. The pattern-level
+    /// gates stay with each caller.
+    pub fn plain_match(&self) -> Option<PlainMatch<'_>> {
+        let Clause::Match {
+            optional: false,
+            match_mode: MatchMode::DifferentRelationships,
+            patterns,
+            where_clause: None,
+            search: None,
+            using_index,
+            using_join,
+        } = self
+        else {
+            return None;
+        };
+        Some(PlainMatch {
+            patterns,
+            hinted: !using_index.is_empty() || !using_join.is_empty(),
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PatternFeatures {
     path_level_gpm: bool,
@@ -301,6 +368,14 @@ impl NodePattern {
     /// [`PathPattern::node_reuses_binding`].
     pub fn declares_shape(&self) -> bool {
         !self.labels.is_empty() || self.label_expr.is_some() || self.properties.is_some()
+    }
+
+    /// Whether the node constrains nothing the label/property half could
+    /// check: [`Self::declares_shape`] is false and there is no inline
+    /// `WHERE` — the whole node population. The one predicate behind the
+    /// executor's whole-count arm and [`PathPattern::whole_population_node`].
+    pub fn is_unconstrained(&self) -> bool {
+        !self.declares_shape() && self.where_clause.is_none()
     }
 
     /// Whether the label requirement is static: no label expression, or a

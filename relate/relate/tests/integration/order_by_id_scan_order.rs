@@ -55,11 +55,35 @@ fn shapes_outside_the_rewrite_keep_their_order() {
     );
     assert!(labeled.windows(2).all(|w| w[0] < w[1]), "{labeled:?}");
     // An alias named like the variable rebinds it: id(n) reads the alias.
-    let rebound = common::err_text(c.query("MATCH (n) RETURN n.k AS n ORDER BY id(n) LIMIT 3"));
-    assert!(
-        rebound.contains("id() needs a node or relationship"),
-        "{rebound}"
-    );
+    let rebound =
+        common::refused_literal(&mut c, "MATCH (n) RETURN n.k AS n ORDER BY id(n) LIMIT 3");
+    common::assert_error_class(&rebound, "TypeError", "the alias rebinds n");
+}
+
+/// The operator row that serves the statement's result under PROFILE: its
+/// details say `ordered` exactly when an ordered window is kept.
+fn profiled_window_is_ordered(c: &mut relate::Connection, query: &str) -> bool {
+    let result = c.query(&format!("PROFILE {query}")).unwrap();
+    common::plan(&result).details.contains("ordered")
+}
+
+/// The differential test cannot see the rewrite stop firing (the answers
+/// agree either way): the plan can. The rewritten shape carries no ordered
+/// window; the shapes the rewrite refuses keep theirs.
+#[test]
+fn the_rewrite_fires_only_for_the_shape_it_covers() {
+    let mut c = seeded();
+    assert!(!profiled_window_is_ordered(
+        &mut c,
+        "MATCH (n) RETURN id(n) AS i ORDER BY id(n) LIMIT 3"
+    ));
+    for refused in [
+        "MATCH (n) RETURN id(n) AS i ORDER BY id(n) DESC LIMIT 3",
+        "MATCH (n:M) RETURN id(n) AS i ORDER BY id(n) LIMIT 3",
+        "MATCH p = (n) RETURN id(n) AS i ORDER BY id(n) LIMIT 3",
+    ] {
+        assert!(profiled_window_is_ordered(&mut c, refused), "{refused}");
+    }
 }
 
 /// A `NEXT` stage can import a bound `n`, which turns its `MATCH (n)` from a
