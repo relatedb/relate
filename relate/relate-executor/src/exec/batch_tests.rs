@@ -473,9 +473,9 @@ fn batch_predicate_syntactic_perturbations_engage_identically() {
     let q_base = "MATCH (n:Person) WHERE n.age > 20 RETURN count(n)";
     let res_base = differential(&g, q_base, true).unwrap();
 
-    // Perturbation 1: inline WHERE (declines batch chain to walker, answers identically)
+    // Perturbation 1: inline WHERE (engages batch chain identically, answers identically)
     let q_inline = "MATCH (n:Person WHERE n.age > 20) RETURN count(n)";
-    let res_inline = differential(&g, q_inline, false).unwrap();
+    let res_inline = differential(&g, q_inline, true).unwrap();
     assert_eq!(res_base.rows, res_inline.rows);
 
     // Perturbation 2: Mirrored comparison

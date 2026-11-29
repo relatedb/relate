@@ -277,9 +277,16 @@ fn push_missing<T: PartialEq + Clone>(dst: &mut Vec<T>, src: &[T]) {
 }
 
 fn merge_nodes(n0: &NodePattern, n1: &NodePattern) -> Option<NodePattern> {
-    if n0.where_clause.is_some() || n1.where_clause.is_some() {
-        return None;
-    }
+    let where_clause = match (&n0.where_clause, &n1.where_clause) {
+        (None, None) => None,
+        (Some(w), None) => Some(w.clone()),
+        (None, Some(w)) => Some(w.clone()),
+        (Some(w0), Some(w1)) => Some(Expr::Binary {
+            op: relate_ir::BinaryOp::And,
+            left: Box::new(w0.clone()),
+            right: Box::new(w1.clone()),
+        }),
+    };
     let properties = match (&n0.properties, &n1.properties) {
         (None, None) => None,
         (Some(p), None) => Some(p.clone()),
@@ -303,7 +310,7 @@ fn merge_nodes(n0: &NodePattern, n1: &NodePattern) -> Option<NodePattern> {
         label_expr,
         properties,
         prop_keys,
-        where_clause: None,
+        where_clause,
         force_scan: n0.force_scan || n1.force_scan,
     })
 }

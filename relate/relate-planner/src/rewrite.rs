@@ -9,9 +9,10 @@ use crate::order::order_patterns;
 use crate::stats::PatternStats;
 
 pub fn rewrite_part(clauses: &mut [Clause], stats: &dyn PatternStats) {
+    let mut bound = HashSet::new();
+    hoist_match_inline_where(clauses, &bound);
     let introduced = push_match_where_down(clauses);
     let mut scope: Vec<String> = Vec::new();
-    let mut bound = HashSet::new();
     for (i, clause) in clauses.iter_mut().enumerate() {
         if let Clause::Match {
             patterns,
@@ -30,8 +31,83 @@ pub fn rewrite_part(clauses: &mut [Clause], stats: &dyn PatternStats) {
             // through `advance_scope` below).
             order_patterns(patterns, &bound, where_clause.as_ref(), stats);
         }
+        if let Clause::CallSubquery { query, .. } = clause {
+            for part in &mut query.parts {
+                rewrite_part(&mut part.clauses, stats);
+            }
+        }
         advance_scope(&mut scope, &mut bound, clause, &introduced[i]);
     }
+}
+
+/// Hoist inline `where_clause` from top-level non-quantified nodes with static labels
+/// into the enclosing MATCH clause's `where_clause`, provided the predicate does not
+/// reference any unbound peer variable in the same pattern.
+fn hoist_match_inline_where(clauses: &mut [Clause], bound: &HashSet<String>) {
+    for clause in clauses {
+        match clause {
+            Clause::Match {
+                patterns,
+                where_clause,
+                ..
+            } => {
+                let mut hoisted = Vec::new();
+                for p in patterns
+                    .iter_mut()
+                    .filter(|p| p.has_compact_alternating_elements())
+                {
+                    let peer_vars: Vec<SmallName> =
+                        relate_ir::path_pattern_vars(p).cloned().collect();
+                    let mut changed = false;
+                    for node in &mut p.nodes {
+                        if !node.labels.is_empty() && node.where_clause.is_some() {
+                            let w = node.where_clause.as_ref().unwrap();
+                            if is_self_contained(node.variable.as_ref(), w, &peer_vars, bound) {
+                                let w = node.where_clause.take().unwrap();
+                                flatten_into(w, &mut hoisted);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if changed {
+                        rebuild_elements(p);
+                    }
+                }
+                if !hoisted.is_empty() {
+                    let mut conjuncts = Vec::new();
+                    if let Some(e) = where_clause.take() {
+                        flatten_into(e, &mut conjuncts);
+                    }
+                    conjuncts.extend(hoisted);
+                    *where_clause = Expr::conjunction(conjuncts);
+                }
+            }
+            Clause::CallSubquery { query, .. } => {
+                for part in &mut query.parts {
+                    hoist_match_inline_where(&mut part.clauses, bound);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_self_contained(
+    node_var: Option<&SmallName>,
+    expr: &Expr,
+    peer_vars: &[SmallName],
+    bound: &HashSet<String>,
+) -> bool {
+    let mut vars = HashSet::new();
+    relate_ir::expr_vars(expr, &mut vars);
+    if let Some(self_var) = node_var {
+        self_var.with_str(|s| {
+            vars.remove(s);
+        });
+    }
+    !vars
+        .iter()
+        .any(|v| peer_vars.iter().any(|pv| pv == v.as_str()) && !bound.contains(v))
 }
 
 /// Move each MATCH-level `WHERE` conjunct to the earliest clause of its run

@@ -62,6 +62,7 @@ mod generator_batch_tail;
 mod having_filters_the_page;
 mod index_constraint_coexistence;
 mod inf_nan_keywords;
+mod inline_where_index_seek;
 mod integer_argument_error_classes;
 mod interleaved_replan_evidence;
 mod interleaved_replan_measure;
