@@ -257,8 +257,14 @@ impl SumAcc {
                 *self_used_float = *self_used_float || other_used_float;
                 let new_n = *self_n + other_n;
                 if new_n > 0 {
-                    *self_mean =
-                        *self_mean + (other_mean - *self_mean) * (other_n as f64 / new_n as f64);
+                    let total = new_n as f64;
+                    let diff = other_mean - *self_mean;
+                    if diff.is_finite() {
+                        *self_mean += diff * (other_n as f64 / total);
+                    } else {
+                        *self_mean = (*self_mean / total) * (*self_n as f64)
+                            + (other_mean / total) * (other_n as f64);
+                    }
                 }
                 *self_n = new_n;
                 Ok(())
