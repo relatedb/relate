@@ -9,10 +9,10 @@ use crate::order::order_patterns;
 use crate::stats::PatternStats;
 
 pub fn rewrite_part(clauses: &mut [Clause], stats: &dyn PatternStats) {
-    let mut bound = HashSet::new();
-    hoist_match_inline_where(clauses, &bound);
+    hoist_match_inline_where(clauses);
     let introduced = push_match_where_down(clauses);
     let mut scope: Vec<String> = Vec::new();
+    let mut bound = HashSet::new();
     for (i, clause) in clauses.iter_mut().enumerate() {
         if let Clause::Match {
             patterns,
@@ -42,8 +42,8 @@ pub fn rewrite_part(clauses: &mut [Clause], stats: &dyn PatternStats) {
 
 /// Hoist inline `where_clause` from top-level non-quantified nodes with static labels
 /// into the enclosing MATCH clause's `where_clause`, provided the predicate does not
-/// reference any unbound peer variable in the same pattern.
-fn hoist_match_inline_where(clauses: &mut [Clause], bound: &HashSet<String>) {
+/// reference any peer variable in the same pattern.
+fn hoist_match_inline_where(clauses: &mut [Clause]) {
     for clause in clauses {
         match clause {
             Clause::Match {
@@ -62,7 +62,7 @@ fn hoist_match_inline_where(clauses: &mut [Clause], bound: &HashSet<String>) {
                     for node in &mut p.nodes {
                         if !node.labels.is_empty() && node.where_clause.is_some() {
                             let w = node.where_clause.as_ref().unwrap();
-                            if is_self_contained(node.variable.as_ref(), w, &peer_vars, bound) {
+                            if is_self_contained(node.variable.as_ref(), w, &peer_vars) {
                                 let w = node.where_clause.take().unwrap();
                                 flatten_into(w, &mut hoisted);
                                 changed = true;
@@ -84,7 +84,7 @@ fn hoist_match_inline_where(clauses: &mut [Clause], bound: &HashSet<String>) {
             }
             Clause::CallSubquery { query, .. } => {
                 for part in &mut query.parts {
-                    hoist_match_inline_where(&mut part.clauses, bound);
+                    hoist_match_inline_where(&mut part.clauses);
                 }
             }
             _ => {}
@@ -92,12 +92,7 @@ fn hoist_match_inline_where(clauses: &mut [Clause], bound: &HashSet<String>) {
     }
 }
 
-fn is_self_contained(
-    node_var: Option<&SmallName>,
-    expr: &Expr,
-    peer_vars: &[SmallName],
-    bound: &HashSet<String>,
-) -> bool {
+fn is_self_contained(node_var: Option<&SmallName>, expr: &Expr, peer_vars: &[SmallName]) -> bool {
     let mut vars = HashSet::new();
     relate_ir::expr_vars(expr, &mut vars);
     if let Some(self_var) = node_var {
@@ -107,7 +102,7 @@ fn is_self_contained(
     }
     !vars
         .iter()
-        .any(|v| peer_vars.iter().any(|pv| pv == v.as_str()) && !bound.contains(v))
+        .any(|v| peer_vars.iter().any(|pv| pv == v.as_str()))
 }
 
 /// Move each MATCH-level `WHERE` conjunct to the earliest clause of its run

@@ -255,3 +255,38 @@ fn inline_where_referencing_two_variables_acts_as_cross_filter() {
 
     assert_eq!(res.rows, vec![vec![Value::Int(20), Value::Int(20)]]);
 }
+
+#[test]
+fn call_subquery_inline_where_matches_base_and_uses_index_seek() {
+    let mut conn = connection();
+    conn.query("CREATE RANGE INDEX FOR (tc:Tagclass) ON (tc.name)")
+        .unwrap();
+    conn.query("CREATE (:Tagclass {name: 'Athlete'}), (:Tagclass {name: 'Musician'})")
+        .unwrap();
+
+    let q_base = "PROFILE CALL { MATCH (n:Tagclass) WHERE n.name = 'Athlete' RETURN n } RETURN n.name AS name";
+    let q_inline = "PROFILE CALL { MATCH (n:Tagclass WHERE n.name = 'Athlete') RETURN n } RETURN n.name AS name";
+
+    let res_base = conn.query(q_base).unwrap();
+    let res_inline = conn.query(q_inline).unwrap();
+
+    assert_eq!(res_base.rows, res_inline.rows);
+    assert_eq!(res_inline.rows, vec![vec![Value::String("Athlete".into())]]);
+
+    let plan_base = plan(&res_base);
+    let plan_inline = plan(&res_inline);
+
+    assert_eq!(plan_base.operator, plan_inline.operator);
+    assert!(find_node(plan_base, "CallSubquery").is_some());
+    assert!(find_node(plan_inline, "CallSubquery").is_some());
+
+    let hits_base = tree_metric(plan_base, |m| m.db_hits);
+    let hits_inline = tree_metric(plan_inline, |m| m.db_hits);
+
+    // Exactly 1 db_hit (the indexed seek), not 2 (the full label scan).
+    assert_eq!(hits_base, 1);
+    assert_eq!(
+        hits_inline, hits_base,
+        "inline db_hits ({hits_inline}) must match base db_hits ({hits_base})"
+    );
+}
