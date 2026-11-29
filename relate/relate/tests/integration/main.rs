@@ -115,6 +115,7 @@ mod point_index;
 mod pokec_fixture;
 mod predicate_list_coercion;
 mod procedure_validation;
+mod profile_far_node_equality;
 mod profile_frontier_metrics;
 mod profile_kernel_rung;
 mod profile_metrics;
