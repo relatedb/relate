@@ -429,6 +429,9 @@ impl Database {
         // store-level `StoreServices` bundle as the CSV policy, so every
         // namespace and session of the store gates (and lists) alike.
         graph.configure_preview(preview);
+        // ADR-0729: the serving surface's bound address rides the same
+        // pre-share bundle, so every namespace's `SHOW DATABASES` reports it.
+        graph.configure_advertised_address(opts.advertised_address.clone());
         // ADR-0519: the diagnostic pattern-engine switch rides the same
         // pre-share store-level bundle, so every namespace and session of
         // the store routes alike and a follower keeps it across a reload.

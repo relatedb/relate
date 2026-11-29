@@ -1037,11 +1037,11 @@ placeholder; the engine tracks no creation time). This resolves
 [LABS-139](https://linear.app/neo4j/issue/LABS-139). SHOW DATABASES rows
 carry concrete values instead of nulls (ADR-0142), in both the `neo4j` and
 `system` namespaces (ADR-0116): `access` `'read-write'`, `address`
-`'localhost:7687'` (ADR-0142; Desktop builds the instance id `name@address`
-and rejects an empty address), `role` `'primary'`,
+the Bolt listener's bound `host:port` (ADR-0729; a store served over Bolt
+or HTTP advertises its listener, an embedded store reports null), `role` `'primary'`,
 `requestedStatus`/`currentStatus` `'online'`, `statusMessage` `''`, `writer`
 `true`, and `default`/`home` `true` for `neo4j` and `false` for `system`.
-These are fixed constants, not live status — Relate is a single-node
+The remaining values are fixed constants, not live status — Relate is a single-node
 embedded engine — and they exist so Neo4j Desktop's record codec accepts the
 rows and lets its embedded Browser connect.
 

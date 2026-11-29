@@ -403,6 +403,12 @@ pub struct OpenOptions {
     /// Maximum bytes read per CSV source. `None` defaults to 8 MiB; valid
     /// overrides are 1 through 64 MiB. Does not enable file access by itself.
     pub load_csv_max_bytes: Option<u64>,
+    /// The `host:port` a serving surface advertises for this store
+    /// (ADR-0729): the bound address of the Bolt or HTTP listener the
+    /// store is opened for, reported as the `address` column of `SHOW
+    /// DATABASES`. `None` — the default, and the embedded engine — reports
+    /// a null `address`. Installed once on the store-level bundle at open.
+    pub advertised_address: Option<String>,
     /// How many threads the open's load phase may use: the snapshot decode,
     /// the adjacency rebuild, and a follower's gap reload. `None` uses
     /// `RELATE_LOAD_THREADS`, then the machine's available parallelism.

@@ -25,7 +25,8 @@ use super::{DatabasesCatalog, Graph, Procedure};
 /// the catalog and the `CALL` gate read it back through [`Graph::preview`].
 ///
 /// The members split into two kinds. The procedure registry, CSV policy,
-/// preview set and pattern-engine switch (ADR-0519) are configuration the
+/// preview set, advertised serving address (ADR-0729) and pattern-engine
+/// switch (ADR-0519) are configuration the
 /// store owns and a follower keeps across
 /// a reload. The databases catalog is durable state: a checkpoint restores
 /// it into the loaded graph's fresh bundle, so the follow reload installs
@@ -46,6 +47,11 @@ pub(crate) struct StoreServices {
     /// The store's resolved preview set (ADR-0371, ADR-0378), installed at
     /// open and on follow reload; read by the catalog and the `CALL` gate.
     pub(crate) preview: PreviewFeatures,
+    /// The address a serving surface advertises for the store (ADR-0729):
+    /// the bound `host:port` of the Bolt or HTTP listener the store is
+    /// opened for. `None` — the embedded engine, which listens nowhere —
+    /// makes `SHOW DATABASES` report a null `address`.
+    pub(crate) advertised_address: Option<String>,
     /// The store-level databases catalog (ADR-0276; ADR-0116 §8
     /// invariants): the three fixed
     /// namespaces' settings. One table for the whole store — per-graph
@@ -82,6 +88,7 @@ impl Default for StoreServices {
             procedures: DashMap::default(),
             csv_policy: CsvPolicy::default(),
             preview: PreviewFeatures::default(),
+            advertised_address: None,
             databases: DatabasesCatalog::default(),
             expression_memory_limit: Some(crate::memory::EXPRESSION_BUDGET_BYTES),
             memo_budget_bytes: crate::memory::memo_budget_bytes(
@@ -163,11 +170,11 @@ impl Graph {
 
     /// Point this graph at the store-level service bundle of `other`
     /// (ADR-0116 §10), so every namespace of a store shares one procedure
-    /// registry, one LOAD CSV policy, one resolved preview set and one
-    /// databases catalog. Called when the store creates or swaps a
+    /// registry, one LOAD CSV policy, one resolved preview set, one advertised
+    /// address and one databases catalog. Called when the store creates or swaps a
     /// namespace slot, and by the follow reload (`follow::reload`). The
     /// bundle mixes configuration the store owns (procedure registry, CSV
-    /// policy, preview set) with durable state restored from a checkpoint
+    /// policy, preview set, advertised address) with durable state restored from a checkpoint
     /// (the databases catalog, ADR-0276), so a caller that loaded this graph
     /// from disk must first install its catalog into `other` with
     /// [`Graph::install_databases_from`]; a plain share replaces the loaded
@@ -211,6 +218,19 @@ impl Graph {
     #[doc(hidden)]
     pub fn configure_preview(&mut self, preview: PreviewFeatures) {
         self.services_mut().preview = preview;
+    }
+
+    /// Install the address a serving surface advertises (ADR-0729) on the
+    /// one bundle; same pre-share contract as [`Graph::configure_preview`].
+    #[doc(hidden)]
+    pub fn configure_advertised_address(&mut self, address: Option<String>) {
+        self.services_mut().advertised_address = address;
+    }
+
+    /// The store's advertised serving address (ADR-0729); `None` when the
+    /// store is embedded and no surface serves it.
+    pub(crate) fn advertised_address(&self) -> Option<&str> {
+        self.services.advertised_address.as_deref()
     }
 
     /// The store-level preview set (ADR-0371, ADR-0378) the `SHOW

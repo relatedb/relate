@@ -247,8 +247,9 @@ mod tests {
     }
 
     /// Pins the ADR-0142 Browser/Desktop-compat values *and* types
-    /// on every row: strings for access/address/role/requestedStatus/
-    /// currentStatus/statusMessage, booleans for writer/default/home.
+    /// on every row of an embedded store: strings for access/role/requestedStatus/
+    /// currentStatus/statusMessage, a null `address` (no surface serves the
+    /// store, ADR-0729), booleans for writer/default/home.
     /// `access` is the one namespace-dependent value (ADR-0116 §4:
     /// `system_ontologies` is read-only).
     fn assert_browser_compat_row(row: &Row, is_default: bool, expected_access: &str) {
@@ -257,10 +258,10 @@ mod tests {
             "access: {:?}",
             row.get("access")
         );
-        assert!(
-            matches!(row.get("address"), Some(Value::String(s)) if &**s == "localhost:7687"),
-            "address: {:?}",
-            row.get("address")
+        assert_eq!(
+            row.get("address"),
+            Some(&Value::Null),
+            "an embedded store advertises no address (ADR-0729)"
         );
         assert!(
             matches!(row.get("role"), Some(Value::String(s)) if &**s == "primary"),

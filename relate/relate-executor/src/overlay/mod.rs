@@ -171,6 +171,12 @@ impl<'a> ExecGraph<'a> {
         self.base.preview()
     }
 
+    /// The store's advertised serving address (ADR-0729), `None` when
+    /// embedded.
+    pub(crate) fn advertised_address(&self) -> Option<&str> {
+        self.base.advertised_address()
+    }
+
     /// Whether `name`'s index was created inside the current write
     /// scratch — an explicit transaction's or a write statement's own
     /// uncommitted `CREATE INDEX`. A SEARCH over such an index is the

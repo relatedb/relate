@@ -8,7 +8,7 @@ use relate_parser::{DatabaseFilter, SchemaName};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::super::catalog::catalog_row;
+use super::super::catalog::{catalog_row, optional_string_cell};
 
 /// Which fixed namespaces `SHOW DATABASES` may emit: every one, exactly
 /// one, or none (a null name parameter, or a name no fixed namespace
@@ -71,6 +71,7 @@ pub(crate) fn show_databases_rows(
         // filter finds nothing, exactly as for an unknown name. The
         // durable catalog entry is untouched: the opt-in is per-open, so
         // the row returns when the feature is enabled.
+        let address = optional_string_cell(graph.advertised_address());
         relate_core::Namespace::ALL
             .iter()
             .filter(|ns| wanted.admits(**ns))
@@ -86,10 +87,10 @@ pub(crate) fn show_databases_rows(
                 // always online/primary. `default`/`home` are true only for
                 // `neo4j` (ADR-0116). Column order matches relate-front's
                 // DEFAULT_DATABASE_COLUMNS so `YIELD *` exposes the Neo4j
-                // ordering. ADR-0142: `address` is the constant
-                // `localhost:7687` — Neo4j Desktop builds the instance id
-                // `name@address` and rejects an empty address; the value is
-                // a display placeholder correct for the default Bolt bind.
+                // ordering. ADR-0729 (superseding ADR-0142's constant):
+                // `address` is the bound address of the serving surface, or
+                // null for the embedded engine — Desktop and Browser reach
+                // a store only over Bolt/HTTP, where the address is set.
                 let is_neo4j = matches!(ns, relate_core::Namespace::Neo4j);
                 catalog_row([
                     ("name", Value::String(name.into())),
@@ -116,7 +117,7 @@ pub(crate) fn show_databases_rows(
                             .into(),
                         ),
                     ),
-                    ("address", Value::String("localhost:7687".into())),
+                    ("address", address.clone()),
                     ("role", Value::String("primary".into())),
                     ("writer", Value::Bool(true)),
                     ("requestedStatus", Value::String("online".into())),
