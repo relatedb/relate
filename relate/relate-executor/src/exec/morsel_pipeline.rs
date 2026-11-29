@@ -259,6 +259,19 @@ fn named_bindings(chain: &Chain<'_>) -> Vec<(String, Binding)> {
     named
 }
 
+/// Pipeline terminal sink trait for consuming chunks.
+pub(crate) trait MorselSink {
+    fn halted(&self) -> bool {
+        false
+    }
+
+    fn remaining_want(&self) -> Option<usize> {
+        None
+    }
+
+    fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()>;
+}
+
 /// Pipeline terminal sink mode.
 pub(crate) enum SinkMode {
     Count {
@@ -276,7 +289,7 @@ pub(crate) enum SinkMode {
     },
 }
 
-impl SinkMode {
+impl MorselSink for SinkMode {
     #[inline]
     fn halted(&self) -> bool {
         match self {
@@ -384,7 +397,7 @@ impl<'a> PipelineCore<'a> {
         ctx: ExecCtx<'a>,
         chunks: &mut [MorselChunk],
         j: usize,
-        sink: &mut SinkMode,
+        sink: &mut dyn MorselSink,
     ) -> Result<()> {
         if j == self.k {
             sink.consume(ctx, &chunks[0])?;
@@ -488,7 +501,7 @@ impl<'a> PipelineCore<'a> {
         ctx: ExecCtx<'a>,
         rest: &mut [MorselChunk],
         j: usize,
-        sink: &mut SinkMode,
+        sink: &mut dyn MorselSink,
     ) -> Result<()> {
         let count = rest[0].len();
         if count == 0 {
@@ -581,7 +594,7 @@ impl<'a> PipelineRunner<'a> {
         &mut self,
         starts: Vec<NodeId>,
         start_target: &'a NodeTarget<'a>,
-        sink: &mut SinkMode,
+        sink: &mut dyn MorselSink,
     ) -> Result<()> {
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
 

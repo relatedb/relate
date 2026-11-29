@@ -114,8 +114,7 @@ mod probe;
 
 pub(crate) use admit::{
     admit_hop, bound_node, pattern_match_props, pattern_node_ok, pattern_props, rel_edge_ok,
-    rel_props_ok, static_rel_type_ok, walk_exact_trail, walk_var_length, PatternMapRole, RelFilter,
-    RelHop,
+    static_rel_type_ok, walk_exact_trail, walk_var_length, PatternMapRole, RelFilter, RelHop,
 };
 pub(crate) use binds::{
     bind_node_stub, bind_path_names, bind_pattern_node, bind_reconstructed_path, bind_rel_stub,

@@ -242,7 +242,7 @@ fn plain_pattern(path: &PathPattern) -> Option<()> {
 /// kernel and the existence probe compile the written patterns, and the
 /// `*k` spelling reaches only this fold; the caller holds the returned
 /// value for the compile's lifetime.
-pub(super) fn chain_spelling(patterns: &[PathPattern]) -> Cow<'_, [PathPattern]> {
+pub(crate) fn chain_spelling(patterns: &[PathPattern]) -> Cow<'_, [PathPattern]> {
     let [only] = patterns else {
         return Cow::Borrowed(patterns);
     };
@@ -384,7 +384,7 @@ fn rel_vars_unique(patterns: &[PathPattern]) -> bool {
 /// The chain family: one pattern, fixed single hops (k >= 1), every
 /// node variable occurring at most once per slot or repeating an earlier slot (cycles / ExpandInto),
 /// every conjunct compiled.
-fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Option<Chain<'a>> {
+pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Option<Chain<'a>> {
     plain_pattern(path)?;
     if path.rels.is_empty() || path.rels.len() > MAX_UNROLL_HOPS {
         return None;

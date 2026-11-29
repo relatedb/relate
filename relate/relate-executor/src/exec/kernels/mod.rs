@@ -487,7 +487,7 @@ fn run(
 /// The scan segment: candidates from the one funnel — index seeks, the
 /// PROFILE node-read counter, and the seek-phase stamp all keep working —
 /// admitted by the target's monomorphic program.
-fn scan_segment(
+pub(crate) fn scan_segment(
     ctx: ExecCtx<'_>,
     target: &NodeTarget<'_>,
     residual: &Residual<'_>,

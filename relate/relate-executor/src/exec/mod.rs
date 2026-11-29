@@ -86,6 +86,8 @@ pub(crate) mod match_chain;
 pub(crate) mod match_clause;
 pub(crate) mod match_consumer;
 pub(crate) mod match_folds;
+pub(crate) mod morsel_agg;
+mod morsel_agg_types;
 pub(crate) mod morsel_pipeline;
 pub(crate) mod named_path;
 // The one engine fork (`match_one_path`) every per-path consumer routes
@@ -832,6 +834,8 @@ mod match_fold_tests;
 #[cfg(test)]
 mod match_memory_tests;
 #[cfg(test)]
+mod morsel_agg_tests;
+#[cfg(test)]
 mod morsel_pipeline_tests;
 #[cfg(test)]
 mod nested_eval_tests;
@@ -870,8 +874,6 @@ mod shortcut_common;
 mod shortest_expression_tests;
 #[cfg(test)]
 mod shortest_path_tests;
-#[cfg(test)]
-mod stream_agg_tests;
 #[cfg(test)]
 mod subquery_eval_tests;
 #[cfg(test)]

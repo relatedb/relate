@@ -1,6 +1,5 @@
 # Executor fns returning Vec<Row> / Result<Vec<Row>> (ADR-0555). Format: <file under relate/relate-executor/src>::<fn> # <reason>.
 # Remove a line when its fn is gone or streams; never add one without a reason.
-exec/agg_fold/one_hop.rs::finish # projection/filter stage materializes its rows; to be replaced by streaming
 exec/aggregate/group.rs::finish # emits one row per group, bounded by the group map the aggregation already holds and charges
 exec/aggregate/group.rs::aggregate_ex # the aggregate landing's group rows, bounded by the group map the aggregation already holds and charges
 exec/batch.rs::try_scan_filter_batch # batch rung result handed back to the ladder; to be replaced by streaming (ADR-0555 follow-up)

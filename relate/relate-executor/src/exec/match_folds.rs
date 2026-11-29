@@ -14,7 +14,7 @@ use relate_ir::{Clause, Expr, MatchMode, PathPattern};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::agg_fold::{try_fold_one_hop_aggs, try_fold_path_aggs, FoldedReturn};
+use super::agg_fold::FoldedReturn;
 use super::exists_probe::try_fold_boolean_count;
 use super::kernels::frontier_count::try_fold_walk_count;
 
@@ -30,16 +30,13 @@ const ANY_MODE_RUNGS: [Rung; 2] = [try_fold_boolean_count, try_fold_walk_count];
 
 /// The default-mode rungs, in order — the two-hop tally fold first (a
 /// structural gate on exactly two same-direction hops declines every other
-/// shape before any compile, ADR-0693), then the path fold (it compiles the
-/// full hop plan once and serves the widest coverage), the chain count and
-/// one-hop folds after, each serving exactly the queries the path fold
-/// declined. No coverage gate between the later rungs, so no query compiles
-/// the plan twice.
-const DEFAULT_SINGLE_HOP_RUNGS: [Rung; 4] = [
+/// shape before any compile, ADR-0693), then the composable morsel aggregate
+/// fold (evaluating grouped and ungrouped aggregates via morsel execution),
+/// and the chain count fold after.
+const DEFAULT_SINGLE_HOP_RUNGS: [Rung; 3] = [
     super::kernels::try_fold_two_hop_tally,
-    try_fold_path_aggs,
+    super::morsel_agg::try_fold_morsel_agg,
     super::morsel_pipeline::try_fold_morsel_count,
-    try_fold_one_hop_aggs,
 ];
 
 /// Everything every rung reads, split once: the clause at the head with
