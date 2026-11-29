@@ -27,6 +27,9 @@ pub use auto_parameter::{
 };
 pub use error::{ParseError, ParseResult};
 pub use normalize::{normalize_statement, NormalizeOutcome, Normalized, NormalizedValue};
-pub use parser::{parse, parse_graph_type_body, parse_with_options, selector_is_selective};
+pub use parser::{
+    literal_argument_mismatch, parse, parse_graph_type_body, parse_with_options,
+    selector_is_selective,
+};
 pub use token::{Token, TokenType};
 pub use type_normalize::*;

@@ -1,4 +1,4 @@
-//! The CIP-231 define-time validators: the per-definition rules
+//! The CIP-231 validators: the define-time per-definition rules
 //! decidable before any call site exists (the CIP's authored 42I77/42NAF/
 //! 42NAG/42NAM/42NAI/42NAH/42N21-shaped errors and the
 //! REFERENCE-OUTER-DEFINITION-SCOPE-NO default-expression rule). Each
@@ -13,6 +13,8 @@ use relate_parser::{
 };
 
 use relate_names::SmallName;
+
+use super::CallForm;
 
 use crate::ast::naming::item_variable;
 use crate::ast::tree::walker_error;
@@ -514,4 +516,27 @@ pub(crate) fn body_export_names(body: &Statement) -> Option<Vec<SmallName>> {
         }
     }
     None
+}
+
+/// The call-site rules a local procedure call is judged by before the
+/// resolver rewrites it into a subquery (ADR-0382): the composition rules
+/// of registered procedures (missing parentheses, a query concluding with
+/// `CALL … YIELD`, a standalone call's `YIELD … WHERE`), the
+/// standalone-only `YIELD *`, and the no-aggregate-argument rule (the
+/// arguments move into a `WITH` prelude in the rewrite, where an aggregate
+/// would be legal).
+pub(super) fn validate_local_call_sites(clauses: &[Clause], form: CallForm) -> Result<()> {
+    // The composition rules treat any single-clause body as the standalone
+    // call, exactly as for a registered procedure.
+    crate::validate::validate_call_composition(clauses, clauses.len() == 1)
+        .map_err(walker_error)?;
+    for clause in clauses {
+        let Clause::CallProcedure(call) = clause else {
+            continue;
+        };
+        crate::validate::reject_aggregate_call_args(&call.args).map_err(walker_error)?;
+        crate::validate::reject_in_query_yield_star(call, form == CallForm::InQuery)
+            .map_err(walker_error)?;
+    }
+    Ok(())
 }

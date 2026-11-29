@@ -53,7 +53,7 @@ use relate_parser::{
 use relate_names::SmallName;
 
 use super::validate::terminal_names;
-use super::Resolver;
+use super::{CallForm, Resolver};
 use crate::ast::tree::walker_error;
 
 /// The weight of a cloned local-callable body: one per visited
@@ -317,19 +317,12 @@ impl Resolver {
         // column must be nameable), for a UNION body on every arm.
         let mut inner = match body {
             LocalDefinitionBody::Expression(expr) => {
-                shell_statement(vec![Clause::Return(ReturnClause {
-                    group_by: None,
-                    distinct: false,
-                    items: vec![ReturnItem {
-                        expr: expr.clone(),
-                        alias: Some(value.clone()),
-                        all: false,
-                        source_text: None,
-                    }],
-                    order_by: Vec::new(),
-                    skip: None,
-                    limit: None,
-                })])
+                shell_statement(vec![Clause::Return(bare_return(vec![ReturnItem {
+                    expr: expr.clone(),
+                    alias: Some(value.clone()),
+                    all: false,
+                    source_text: None,
+                }]))])
             }
             LocalDefinitionBody::Query(query) => {
                 // The final RETURN item is aliased to the fresh value name
@@ -354,19 +347,12 @@ impl Resolver {
                 optional: false,
                 in_transactions: None,
             }),
-            Clause::Return(ReturnClause {
-                group_by: None,
-                distinct: false,
-                items: vec![ReturnItem {
-                    expr: Expr::Variable(value),
-                    alias: None,
-                    all: false,
-                    source_text: None,
-                }],
-                order_by: Vec::new(),
-                skip: None,
-                limit: None,
-            }),
+            Clause::Return(bare_return(vec![ReturnItem {
+                expr: Expr::Variable(value),
+                alias: None,
+                all: false,
+                source_text: None,
+            }])),
         ]);
         Ok(relate_parser::FunctionCallExpr {
             name: "head".into(),
@@ -395,18 +381,9 @@ impl Resolver {
         params: &[LocalParam],
         body: &LocalDefinitionBody,
         call: &mut CallProcedureClause,
-    ) -> Result<Option<CallSubqueryClause>> {
-        let args = if call.explicit_args {
-            std::mem::take(&mut call.args)
-        } else if params.is_empty() {
-            Vec::new()
-        } else {
-            // A named procedure call requires an explicit argument list
-            // (CIP-231 call-site grammar): an implicit-argument call site
-            // is not a local callable surface and falls through to the
-            // engine's own named-procedure handling.
-            return Ok(None);
-        };
+        form: CallForm,
+    ) -> Result<Rewritten> {
+        let args = call_arguments(name, params, call, form)?;
         let temps: Vec<SmallName> = params.iter().map(|_| self.next_internal_name()).collect();
         let bind = bind_params_clause(name, params, args, &temps)?;
         // The parser guarantees a procedure definition has a braced query
@@ -427,7 +404,7 @@ impl Resolver {
         let body_stmt = query.clone();
         let exports = super::validate::body_export_names(&body_stmt);
 
-        let mapping = yield_mapping(call, &body_stmt, exports.as_deref())?;
+        let mapping = yield_mapping(call, &body_stmt, exports.as_deref(), form)?;
 
         if call.where_expr.is_some() {
             // CIP-159's YIELD WHERE on a *local* procedure call is
@@ -466,7 +443,7 @@ impl Resolver {
                     .collect::<Vec<_>>(),
             )
         });
-        if let Some((ref item_map, _)) = map {
+        if let Some((item_map, _)) = &map {
             map_final_return_items(&mut inner, item_map)?;
         }
 
@@ -479,18 +456,17 @@ impl Resolver {
                 in_transactions: None,
             }),
         ];
-        if let Some((_, ref items)) = map {
-            clauses.push(Clause::Return(ReturnClause {
-                group_by: None,
-                distinct: false,
-                items: items.clone(),
-                order_by: Vec::new(),
-                skip: None,
-                limit: None,
-            }));
+        // A standalone call has no `RETURN` of its own to surface the
+        // columns, so the caller appends one after the rewritten clause.
+        let mut standalone_columns = None;
+        if let Some((_, items)) = map {
+            if form == CallForm::Standalone {
+                standalone_columns = Some(items.clone());
+            }
+            clauses.push(Clause::Return(bare_return(items)));
         }
 
-        Ok(Some(CallSubqueryClause {
+        let subquery = CallSubqueryClause {
             statement: shell_statement(clauses),
             // `CALL (*)` imports every outer variable the arguments
             // reference, so call-by-value needs no static free-variable
@@ -501,7 +477,73 @@ impl Resolver {
             // IN-TRANSACTION-NO); the combination is rejected on the
             // whole compilation unit before any rewrite runs.
             in_transactions: None,
-        }))
+        };
+        Ok(Rewritten {
+            subquery,
+            standalone_columns,
+        })
+    }
+}
+
+/// The argument list of a local procedure call, by call form: the written
+/// list when the call has parentheses; otherwise a procedure with
+/// parameters must be the standalone form (the parentheses are mandatory
+/// in a query, CIP-231 call-site grammar), and it takes each argument from the query parameter
+/// of the same name (the named-procedure implicit-argument rule). A
+/// defaulted parameter would need parameter-else-default, which the bind
+/// prelude cannot express (an absent `$name` is a missing-parameter error,
+/// not the default): the implicit form fails closed for it.
+fn call_arguments(
+    name: &SmallName,
+    params: &[LocalParam],
+    call: &mut CallProcedureClause,
+    form: CallForm,
+) -> Result<Vec<Expr>> {
+    if call.explicit_args {
+        return Ok(std::mem::take(&mut call.args));
+    }
+    // A parameterless procedure needs no arguments, so its bare `CALL p`
+    // stays callable in a subquery body exactly as a registered procedure's
+    // does (the composition rule judges the written shape).
+    if params.is_empty() {
+        return Ok(Vec::new());
+    }
+    if form != CallForm::Standalone {
+        return Err(Error::syntax(format!(
+            "InvalidArgumentPassingMode: the call of local procedure {name} is missing \
+             parentheses"
+        )));
+    }
+    if params.iter().any(|param| param.default.is_some()) {
+        return Err(Error::syntax(format!(
+            "Local procedure {name} has default parameters and cannot be called with \
+             implicit arguments: pass them in parentheses."
+        )));
+    }
+    Ok(params
+        .iter()
+        .map(|param| Expr::Parameter(param.name.to_string()))
+        .collect())
+}
+
+/// A rewritten local procedure call: the subquery that replaces the clause,
+/// and -- for the standalone form only -- the columns the statement must
+/// `RETURN` after it.
+pub(super) struct Rewritten {
+    pub(super) subquery: CallSubqueryClause,
+    pub(super) standalone_columns: Option<Vec<ReturnItem>>,
+}
+
+/// `RETURN <items>` with no modifiers: the plain projection the rewrite
+/// appends (the shell's re-exporting `RETURN`, a standalone call's result).
+pub(super) fn bare_return(items: Vec<ReturnItem>) -> ReturnClause {
+    ReturnClause {
+        group_by: None,
+        distinct: false,
+        items,
+        order_by: Vec::new(),
+        skip: None,
+        limit: None,
     }
 }
 
@@ -529,6 +571,17 @@ fn bind_params_clause(
             params.len(),
             args.len()
         )));
+    }
+    // A literal argument that contradicts the written parameter type is a
+    // compile-time error, as a contradicting literal default is at the
+    // definition (22NB1); a non-literal argument is not judged (ADR-0382:
+    // no static expression type checker).
+    for (param, arg) in params.iter().zip(&args) {
+        if let (Some(type_expr), Expr::Literal(lit)) = (&param.type_expr, arg) {
+            if let Some(message) = relate_parser::literal_argument_mismatch(lit, type_expr) {
+                return Err(Error::syntax(message));
+            }
+        }
     }
     while args.len() < params.len() {
         // The fill-in default: evaluated once per invocation, per the CIP
@@ -721,8 +774,16 @@ fn yield_mapping(
     call: &CallProcedureClause,
     body_stmt: &Statement,
     exports: Option<&[SmallName]>,
+    form: CallForm,
 ) -> Result<Option<YieldMapping>> {
-    match (call.yields.mode(), exports) {
+    // A standalone call without YIELD returns every column of the
+    // procedure, exactly as `YIELD *` does; in a query the columns must be
+    // named.
+    let mode = match call.yields.mode() {
+        YieldMode::Default if form == CallForm::Standalone && exports.is_some() => YieldMode::Star,
+        mode => mode,
+    };
+    match (mode, exports) {
         (YieldMode::Star, _) => {
             // The terminal export names through the one derivation
             // (terminal_names), whose two facts split: `Err` propagates

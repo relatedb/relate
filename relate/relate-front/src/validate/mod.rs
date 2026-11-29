@@ -102,6 +102,7 @@ pub use self::aggregation::{
     validate_aggregation_semantics, validate_clause_slots, validate_expression_slots,
     validate_order_by_aggregation,
 };
+pub(crate) use self::expressions::reject_aggregate_call_args;
 pub use self::expressions::validate_expression_constraints;
 pub(crate) use self::functions::validate_function_admission;
 pub use self::functions::{
@@ -113,6 +114,7 @@ pub use self::match_shape::validate_match_shape;
 pub(crate) use self::match_shape::validate_shortest_path_expr_shape;
 pub use self::page_bounds::validate_limit_skip;
 pub(crate) use self::safe_mode::validate_statement_shape;
+pub(crate) use self::scope::reject_in_query_yield_star;
 pub use self::scope::validate_variable_types;
 pub(crate) use self::search::validate_search_clauses;
 pub(crate) use self::self_reference::validate_create_self_reference_conservative;
@@ -454,7 +456,7 @@ pub(crate) fn validate_statement_tree_with_policy(
     // The CALL composition rules apply to a statement body and to every
     // CALL-subquery body (below), never to an expression subquery: a
     // `CALL … YIELD` may legitimately conclude an `EXISTS`/`COUNT` body.
-    validate_call_composition(&stmt.clauses)?;
+    validate_call_composition(&stmt.clauses, stmt.clauses.len() == 1)?;
     // LABS-709: constant dynamic property-key/label operands are rejected
     // here, before execution, so a bad constant cannot hide behind a
     // zero-row MATCH. The walk owns the operand positions and fires the
@@ -470,7 +472,10 @@ pub(crate) fn validate_statement_tree_with_policy(
         &mut |clause| match clause {
             Clause::CallSubquery(csq) => {
                 validate_subquery_body(&csq.statement, false)?;
-                validate_call_composition(&csq.statement.clauses)?;
+                validate_call_composition(
+                    &csq.statement.clauses,
+                    csq.statement.clauses.len() == 1,
+                )?;
                 // A scoped `CALL (…) { … }` body is never a canonical
                 // standalone SHOW/TERMINATE statement, so the composability
                 // rules apply (live 2026.10: `CALL () { SHOW SETTINGS }` is
@@ -593,18 +598,21 @@ fn validate_statement_node(stmt: StmtRef<'_>, policy: StatementPolicy) -> Result
 ///
 /// The separate 42N25 rule (a non-void in-query call must name its columns)
 /// needs the procedure registry and lives in the facade's `validate_calls`.
-fn validate_call_composition(clauses: &[Clause]) -> Result<(), EngineError> {
+pub(crate) fn validate_call_composition(
+    clauses: &[Clause],
+    standalone: bool,
+) -> Result<(), EngineError> {
     for clause in clauses {
         let Clause::CallProcedure(cp) = clause else {
             continue;
         };
-        if !cp.explicit_args && (clauses.len() > 1 || cp.where_expr.is_some()) {
+        if !cp.explicit_args && (!standalone || cp.where_expr.is_some()) {
             return Err(EngineError::semantic(
                 ErrorKind::UnexpectedSyntax,
                 "InvalidArgumentPassingMode: a procedure call is missing parentheses".to_string(),
             ));
         }
-        if clauses.len() == 1 && cp.where_expr.is_some() {
+        if standalone && cp.where_expr.is_some() {
             return Err(EngineError::semantic(
                 ErrorKind::InvalidClauseComposition,
                 "InvalidClauseComposition: a standalone call cannot carry a WHERE clause"
@@ -612,7 +620,7 @@ fn validate_call_composition(clauses: &[Clause]) -> Result<(), EngineError> {
             ));
         }
     }
-    if clauses.len() > 1 {
+    if !standalone {
         if let Some(last @ Clause::CallProcedure(cp)) = clauses.last() {
             if cp.yields.present() {
                 return Err(EngineError::semantic(
@@ -690,7 +698,7 @@ mod tests {
             "{err}"
         );
         let stmt = relate_parser::parse("MATCH (n) CALL db.labels() YIELD label").unwrap();
-        let err = validate_call_composition(&stmt.clauses).unwrap_err();
+        let err = validate_call_composition(&stmt.clauses, stmt.clauses.len() == 1).unwrap_err();
         assert!(
             err.to_string().contains("cannot conclude with CALL"),
             "{err}"

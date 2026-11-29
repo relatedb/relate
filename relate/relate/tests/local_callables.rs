@@ -184,11 +184,12 @@ fn union_arms_with_diverging_column_names_fail_with_a_typed_error() {
 }
 
 #[test]
-fn implicit_args_call_walls_pay_the_clone_budget() {
-    // Security round 11: each `CALL f` site (implicit args, a >=1-param
-    // procedure) deep-clones the callable body at the lookup; the charge
-    // runs at clone time (the lookup site), so a wall of fall-through
-    // call sites cannot accumulate un-budgeted clones.
+fn an_implicit_args_call_wall_is_rejected_before_any_clone() {
+    // Security round 11: a wall of `CALL p` sites (implicit args, a
+    // >=1-param procedure) must not accumulate un-budgeted body clones. The
+    // in-query implicit form is a call-site error (the parentheses are
+    // mandatory), judged on the written call before the lookup clones a
+    // body, so the wall is refused at its first site instead of expanding.
     let mut wall = String::from("DEFINE PROCEDURE p(x) :: (v INTEGER) { RETURN x AS v } ");
     for _ in 0..40_000 {
         wall.push_str("CALL p YIELD v WITH v AS keep ");
@@ -196,10 +197,7 @@ fn implicit_args_call_walls_pay_the_clone_budget() {
     wall.push_str("RETURN 1");
     let mut c = gated_connection();
     let err = c.query(&wall).unwrap_err().to_string();
-    assert!(
-        err.contains("expansion exceeds"),
-        "expected the expansion-budget error, got: {err}"
-    );
+    assert!(err.contains("missing parentheses"), "{err}");
 }
 
 #[test]
@@ -629,4 +627,175 @@ fn a_user_function_of_a_compat_procedure_name_does_not_shadow_the_procedure() {
         labels.iter().map(String::as_str).collect::<Vec<_>>(),
         vec!["Base", "UserFn"]
     );
+}
+
+/// The fixture's procedure: the cast of a film, two columns.
+const CITY_PROC: &str = "DEFINE PROCEDURE cities(name :: STRING, id :: INTEGER) :: (city :: STRING, code :: INTEGER) { \
+     UNWIND [{n: 'Stefan', i: 1, c: 'Berlin', k: 49}, {n: 'Stefan', i: 2, c: 'Munich', k: 49}, \
+             {n: 'Petra', i: 1, c: 'London', k: 44}] AS r \
+     WITH r WHERE r.n = name AND r.i = id \
+     RETURN r.c AS city, r.k AS code }";
+
+#[test]
+fn a_standalone_local_call_without_yield_returns_every_column() {
+    let mut c = gated_connection();
+    let r = c
+        .query(&format!("{CITY_PROC} CALL cities('Stefan', 1)"))
+        .unwrap();
+    assert_eq!(r.header.columns, ["city", "code"]);
+    assert_eq!(r.rows.len(), 1);
+    assert_eq!(r.rows[0][0], Value::String("Berlin".into()));
+    assert_eq!(r.rows[0][1], Value::Int(49));
+    // `YIELD *` on the standalone call is the same projection.
+    let star = c
+        .query(&format!("{CITY_PROC} CALL cities('Stefan', 1) YIELD *"))
+        .unwrap();
+    assert_eq!(star.rows, r.rows);
+}
+
+#[test]
+fn a_standalone_local_call_takes_implicit_arguments_from_parameters() {
+    use std::collections::BTreeMap;
+    let mut c = gated_connection();
+    let params = BTreeMap::from([
+        ("name".to_string(), Value::String("Stefan".into())),
+        ("id".to_string(), Value::Int(2)),
+    ]);
+    let r = c
+        .query_with_params(&format!("{CITY_PROC} CALL cities"), params)
+        .unwrap();
+    assert_eq!(r.rows.len(), 1);
+    assert_eq!(r.rows[0][0], Value::String("Munich".into()));
+}
+
+#[test]
+fn a_local_call_in_a_query_keeps_its_call_site_rules() {
+    let mut c = gated_connection();
+    for (query, needle) in [
+        // YIELD * is for the standalone call only.
+        (
+            format!("{CITY_PROC} CALL cities('Stefan', 1) YIELD * RETURN city"),
+            "YIELD * is not allowed",
+        ),
+        // A query cannot end with `CALL … YIELD` unless it is the whole query.
+        (
+            format!("{CITY_PROC} MATCH (n) CALL cities('Stefan', 1) YIELD city"),
+            "cannot conclude with CALL",
+        ),
+        // Parentheses are mandatory inside a query.
+        (
+            format!("{CITY_PROC} MATCH (n) CALL cities YIELD city RETURN city"),
+            "missing parentheses",
+        ),
+        // An aggregate cannot be a call argument.
+        (
+            format!("{CITY_PROC} MATCH (n) CALL cities('Stefan', count(n)) YIELD city RETURN city"),
+            "aggregation functions are not allowed",
+        ),
+    ] {
+        let err = c.query(&query).unwrap_err().to_string();
+        assert!(err.contains(needle), "{query}: {err}");
+    }
+    // The standalone form still rejects an aggregate argument.
+    let err = c
+        .query(&format!("{CITY_PROC} CALL cities('Stefan', min(1))"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("aggregation functions are not allowed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_lone_local_call_in_a_subquery_is_not_the_standalone_form() {
+    // Only the statement's own single clause is standalone: a `CALL` that is
+    // alone inside `CALL { … }` still needs YIELD to expose its columns.
+    let mut c = gated_connection();
+    let err = c
+        .query(&format!(
+            "{CITY_PROC} CALL {{ CALL cities('Stefan', 1) }} RETURN 1"
+        ))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("naming results implicitly"), "{err}");
+    // Neither is `YIELD *`, nor an implicit-argument call of a procedure with
+    // parameters, in that position.
+    for (query, needle) in [
+        (
+            format!("{CITY_PROC} CALL {{ CALL cities('Stefan', 1) YIELD * }} RETURN 1"),
+            "YIELD * is not allowed",
+        ),
+        (
+            format!("{CITY_PROC} CALL {{ CALL cities }} RETURN 1"),
+            "missing parentheses",
+        ),
+    ] {
+        let err = c.query(&query).unwrap_err().to_string();
+        assert!(err.contains(needle), "{query}: {err}");
+    }
+}
+
+#[test]
+fn an_implicit_standalone_call_of_a_defaulted_procedure_fails_closed() {
+    let mut c = gated_connection();
+    let err = c
+        .query("DEFINE PROCEDURE d(x :: INTEGER = 1) :: (v :: INTEGER) { RETURN x AS v } CALL d")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("default parameters"), "{err}");
+}
+
+#[test]
+fn a_bare_call_of_a_parameterless_local_procedure_works_in_a_subquery() {
+    let mut c = gated_connection();
+    let r = c
+        .query(
+            "DEFINE PROCEDURE one() :: (v :: INTEGER) { RETURN 1 AS v } \
+             CALL { CALL one YIELD v RETURN v } RETURN v",
+        )
+        .unwrap_err()
+        .to_string();
+    // `CALL one YIELD v` is not a standalone call: the YIELD form needs the
+    // parentheses, and the rewrite reports it as the composition rule does.
+    assert!(r.contains("missing parentheses"), "{r}");
+    let ok = c
+        .query(
+            "DEFINE PROCEDURE noop() { CREATE (:Marker) FINISH } \
+             CALL { CALL noop } RETURN 1 AS one",
+        )
+        .unwrap();
+    assert_eq!(ok.rows[0][0], Value::Int(1));
+}
+
+#[test]
+fn a_literal_argument_contradicting_the_declared_type_is_rejected() {
+    let mut c = gated_connection();
+    for call in ["CALL typed(true)", "CALL typed(true) YIELD v RETURN v"] {
+        let err = c
+            .query(&format!(
+                "DEFINE PROCEDURE typed(x :: INTEGER) :: (v :: INTEGER) {{ RETURN x AS v }} {call}"
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Type mismatch: expected to be INTEGER but was BOOLEAN"),
+            "{call}: {err}"
+        );
+    }
+    // NULL fits every (nullable) parameter type and an INTEGER widens to FLOAT.
+    c.query(
+        "DEFINE PROCEDURE typed(x :: INTEGER) :: (v :: INTEGER) { RETURN x AS v } CALL typed(null)",
+    )
+    .unwrap();
+    c.query("DEFINE PROCEDURE f(x :: FLOAT) :: (v :: FLOAT) { RETURN x AS v } CALL f(1)")
+        .unwrap();
+    // A matching literal, and a non-literal argument, still run.
+    let r = c
+        .query(
+            "DEFINE PROCEDURE typed(x :: INTEGER) :: (v :: INTEGER) { RETURN x AS v } \
+             WITH 3 AS n CALL typed(n) YIELD v RETURN v",
+        )
+        .unwrap();
+    assert_eq!(r.rows[0][0], Value::Int(3));
 }

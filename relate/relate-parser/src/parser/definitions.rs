@@ -179,11 +179,8 @@ impl<'a> Parser<'a> {
                     // shared statement/expression walkers; the literal
                     // type check below is local to the parse.
                     if let (Some(t), Expr::Literal(lit)) = (&type_expr, &expr) {
-                        if let Some(rendered) = literal_type_mismatch(lit, t) {
-                            return Err(self.error(format!(
-                                "Type mismatch: expected to be {rendered} but was {}",
-                                literal_kind_name(lit)
-                            )));
+                        if let Some(message) = literal_argument_mismatch(lit, t) {
+                            return Err(self.error(message));
                         }
                     }
                     Some(expr)
@@ -395,6 +392,31 @@ fn literal_type_mismatch(lit: &LiteralValue, t: &TypeExpr) -> Option<String> {
     } else {
         Some(render_type(t))
     }
+}
+
+/// The 22NB1-style mismatch text for a literal call argument against the
+/// written parameter type, or `None` when it matches (or the type is too
+/// rich to contradict a literal -- runtime checking stays the doc'd
+/// deferral, ADR-0382). The same literal-only rule the parse applies to a
+/// literal default, read at the call site.
+pub fn literal_argument_mismatch(lit: &LiteralValue, t: &TypeExpr) -> Option<String> {
+    // Parameter types are nullable (`NOT NULL` is a parse error in a
+    // signature), so a NULL argument fits every type; an INTEGER argument
+    // widens to FLOAT.
+    if matches!(lit, LiteralValue::Null) {
+        return None;
+    }
+    if matches!(lit, LiteralValue::Integer(_))
+        && literal_type_mismatch(&LiteralValue::Float(0.0), t).is_none()
+    {
+        return None;
+    }
+    literal_type_mismatch(lit, t).map(|rendered| {
+        format!(
+            "Type mismatch: expected to be {rendered} but was {}",
+            literal_kind_name(lit)
+        )
+    })
 }
 
 /// The literal's own kind name for the 22NB1-style mismatch text.

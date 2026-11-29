@@ -891,6 +891,7 @@ mod names;
 mod operators;
 mod patterns;
 
+pub use definitions::literal_argument_mismatch;
 pub use patterns::selector_is_selective;
 mod schema;
 mod search;

@@ -328,6 +328,21 @@ fn apply_merge(
     Ok(())
 }
 
+/// `YIELD *` is for a standalone `CALL` only; the one rejection the scope
+/// rule below and the local-callable call-site validation both raise.
+pub(crate) fn reject_in_query_yield_star(
+    cp: &CallProcedureClause,
+    in_query: bool,
+) -> Result<(), EngineError> {
+    if in_query && cp.yields.mode() == YieldMode::Star {
+        return Err(EngineError::semantic(
+            ErrorKind::UnexpectedSyntax,
+            "YIELD * is not allowed in in-query CALL".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// The CALL-procedure policy: `YIELD *` is standalone-only (`in_query`,
 /// resolved by the dispatcher that owns the clause list), and the yielded
 /// names (alias-resolved, decoded once) follow the one yield-binding policy.
@@ -336,12 +351,7 @@ fn apply_call_procedure(
     in_query: bool,
     bound_vars: &mut IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
-    if cp.yields.mode() == YieldMode::Star && in_query {
-        return Err(EngineError::semantic(
-            ErrorKind::UnexpectedSyntax,
-            "YIELD * is not allowed in in-query CALL".to_string(),
-        ));
-    }
+    reject_in_query_yield_star(cp, in_query)?;
 
     // The effective variable names (alias takes precedence) come
     // from the one YieldList model, decoded once.

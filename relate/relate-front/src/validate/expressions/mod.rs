@@ -470,21 +470,27 @@ fn validate_delete_clause(
     Ok(())
 }
 
+/// Aggregation functions are not allowed in procedure arguments. The one
+/// rejection both the clause rule below and the local-callable call-site
+/// validation (which judges the written call before its rewrite moves the
+/// arguments into a `WITH`) raise.
+pub(crate) fn reject_aggregate_call_args(args: &[Expr]) -> Result<(), EngineError> {
+    if args.iter().any(contains_aggregation) {
+        return Err(EngineError::semantic(
+            ErrorKind::InvalidAggregation,
+            "aggregation functions are not allowed in procedure call arguments".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// The CallProcedure clause's expression constraints: the body of the clause
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_callprocedure_clause(
     cp: &relate_parser::CallProcedureClause,
     scope: &mut IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
-    // Aggregation functions are not allowed in procedure arguments
-    for arg in &cp.args {
-        if contains_aggregation(arg) {
-            return Err(EngineError::semantic(
-                ErrorKind::InvalidAggregation,
-                "aggregation functions are not allowed in procedure call arguments".to_string(),
-            ));
-        }
-    }
+    reject_aggregate_call_args(&cp.args)?;
     // Add yielded variables to scope (the effective post-alias
     // name comes from the one YieldList model)
     for name in cp.yields.effective_names() {
