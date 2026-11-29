@@ -17,6 +17,8 @@ use crate::feedback_ask;
 use crate::feedback_cmd;
 use crate::flags;
 use crate::help;
+#[cfg(feature = "import")]
+use crate::import_cmd;
 #[cfg(feature = "info")]
 use crate::info_cmd;
 #[cfg(feature = "pull")]
@@ -177,6 +179,11 @@ pub(crate) fn run_lifecycle_command(
         #[cfg(feature = "push")]
         LifecycleCommand::Push { cmd } => {
             let exit_code = push_cmd::run(cmd);
+            finish_command(telemetry, name, None, exit_code);
+        }
+        #[cfg(feature = "import")]
+        LifecycleCommand::Import { cmd } => {
+            let exit_code = import_cmd::run(cmd);
             finish_command(telemetry, name, None, exit_code);
         }
         LifecycleCommand::Clone { cmd } => {

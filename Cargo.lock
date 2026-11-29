@@ -3140,6 +3140,7 @@ dependencies = [
  "relate-fs-to-graph",
  "relate-git-to-graph",
  "relate-http",
+ "relate-import",
  "relate-load",
  "relate-mcp",
  "relate-model",
@@ -3399,6 +3400,26 @@ dependencies = [
  "relate-wire",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "relate-import"
+version = "1.4.1"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "libc",
+ "parquet",
+ "relate",
+ "relate-catalog",
+ "relate-core",
+ "relate-engine-api",
+ "relate-executor",
+ "relate-storage",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "ureq",
 ]
 
 [[package]]

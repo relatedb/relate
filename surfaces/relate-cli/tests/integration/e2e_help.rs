@@ -185,6 +185,12 @@ fn test_each_compiled_in_command_has_its_own_help() {
             aliases: &[],
         },
         HelpCase {
+            word: "import",
+            synopsis: "Usage: relate import",
+            needles: &["--nodes", "--relationships", "--on-error", "--check"],
+            aliases: &[],
+        },
+        HelpCase {
             word: "push",
             synopsis: "Usage: relate push",
             needles: &[
@@ -676,6 +682,8 @@ fn test_usage_errors_are_scoped_to_their_command() {
     const TELEMETRY_HINT: &str = "Run 'relate telemetry --help' for more information.";
     const PULL: &str = "Usage: relate pull [--from FILE] --query Q [--param N=V] [--allow-plaintext] --database PATH";
     const PULL_HINT: &str = "Run 'relate pull --help' for more information.";
+    const IMPORT: &str = "Usage: relate import --database PATH --nodes TAG=FILE[,FILE...] [--nodes ...] [--relationships TYPE=FILE[,FILE...] ...] [--on-error fail|skip] [--null TEXT] [--check] [--json] [--pretty] [--max-rows N]";
+    const IMPORT_HINT: &str = "Run 'relate import --help' for more information.";
     const PUSH: &str = "Usage: relate push --to CREDS --database PATH [--query Q | --labels L1,L2 | --types T1,T2] [--batch-size N] [--nodes-update POLICY] [--rels-update POLICY] [--updated-at NAME[,NAME]] [--rel-mode MODE] [--merge-key LABEL:PROP[,PROP]] [--rel-key TYPE:PROP[,PROP]] [--unkeyed-labels ACTION] [--dry-run] [--json] [--allow-plaintext]";
     const PUSH_HINT: &str = "Run 'relate push --help' for more information.";
     const INFO: &str = "Usage: relate info --database PATH [--json]";
@@ -771,6 +779,12 @@ fn test_usage_errors_are_scoped_to_their_command() {
             ],
             usage: PULL,
             hint: PULL_HINT,
+        },
+        UsageCase {
+            compiled_in: cfg!(feature = "import"),
+            args: &["import", "--bogus", "--database", "./graph"],
+            usage: IMPORT,
+            hint: IMPORT_HINT,
         },
         UsageCase {
             compiled_in: cfg!(feature = "push"),

@@ -27,6 +27,8 @@ mod clone;
 #[cfg(feature = "extensions")]
 mod extension;
 mod feedback;
+#[cfg(feature = "import")]
+mod import;
 #[cfg(feature = "info")]
 mod info;
 mod options;
@@ -54,6 +56,8 @@ mod upgrade;
 pub(crate) enum HelpTopic {
     Query,
     Clone,
+    #[cfg(feature = "import")]
+    Import,
     #[cfg(feature = "info")]
     Info,
     #[cfg(feature = "pull")]
@@ -219,6 +223,32 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
             "relate pull --from .env --query 'MATCH (n)-[r]->(m) RETURN n, r, m LIMIT 100' --database ./graph",
         )],
         help: pull::pull_help,
+    },
+    #[cfg(feature = "import")]
+    CommandSpec {
+        topic: HelpTopic::Import,
+        word: "import",
+        aliases: &[],
+        usage: import::IMPORT_USAGE.into(),
+        blurb: "Build a new database from CSV or Parquet files",
+        riders: RiderPolicy::Refused,
+        flags: Cow::Borrowed(&[
+            "-d",
+            "--database",
+            "--nodes",
+            "--relationships",
+            "--on-error",
+            "--null",
+            "--check",
+            "--json",
+            "--pretty",
+            "--max-rows",
+        ]),
+        examples: &[(
+            "Import two node files and a relationship file into a new store",
+            "relate import --database ./graph --nodes City=City.csv --nodes Country=Country.csv --relationships isPartOf=City_isPartOf_Country.csv",
+        )],
+        help: import::import_help,
     },
     #[cfg(feature = "push")]
     CommandSpec {

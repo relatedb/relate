@@ -28,6 +28,7 @@ default-members = [
     "surfaces/relate-eggs",
     "surfaces/relate-feedback",
     "surfaces/relate-cli",
+    "surfaces/relate-import",
     "surfaces/relate-load",
     "surfaces/relate-ffi",
     "relate/relate-core",
@@ -90,6 +91,7 @@ relate-ontology = { path = "relate/relate-ontology", version = "1.4.1" }
 relate-storage = { path = "relate/relate-storage", default-features = false, version = "1.4.1" }
 relate-write-local = { path = "relate/relate-write-local", version = "1.4.1" }
 relate = { path = "relate/relate", default-features = false, version = "1.4.1" }
+relate-import = { path = "surfaces/relate-import", version = "1.4.1" }
 relate-load = { path = "surfaces/relate-load", version = "1.4.1" }
 relate-auth = { path = "surfaces/relate-auth", version = "1.4.1" }
 relate-bolt = { path = "surfaces/relate-bolt", version = "1.4.1" }

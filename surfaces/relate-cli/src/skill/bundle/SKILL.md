@@ -37,6 +37,7 @@ it:
 | Operations: storage forms, concurrency, ontology + schema discovery, import | [operations](references/operations.md) |
 | Safe operation: read-only use, limits, backups, destructive queries | [agent-safety](references/agent-safety.md) |
 | Pull from Neo4j / Aura into a local database | [pull](references/pull.md) |
+| Bulk-load CSV / Parquet files (local or http) into a new database | [import](references/import.md) |
 | Push a local database (or a scoped subgraph) into Neo4j / Aura | [push](references/push.md) |
 | Git history: coupling, ownership, churn, reviewers from a checkout | [run-git-to-graph](references/run-git-to-graph.md) |
 | Command-kind extensions: author, install, or run `relate run <name>` packages | [client-extensions](references/client-extensions.md) |

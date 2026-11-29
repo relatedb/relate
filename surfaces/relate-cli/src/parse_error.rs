@@ -129,13 +129,14 @@ pub(crate) fn flag_value<'a>(
 /// `serve` composes the same policy through its own `value_flag` arm
 /// (flag_value + set_once) rather than this helper, so it is not a
 /// consumer here. Gated with the grammars that call it: a bundle that
-/// compiles none of `pull`, `push`, `info` or `extensions` never parses
+/// compiles none of `pull`, `push`, `info`, `import` or `extensions` never parses
 /// a store flag.
 #[cfg(any(
     feature = "pull",
     feature = "push",
     feature = "info",
-    feature = "extensions"
+    feature = "extensions",
+    feature = "import"
 ))]
 pub(crate) fn database_flag<'a>(
     args: &mut impl Iterator<Item = &'a String>,
@@ -331,9 +332,14 @@ pub(crate) fn set_once<T>(
 /// The once-only policy for a repeated **valueless** flag (a boolean
 /// rider): refuse through [`once`] when `seen` is already set, else set
 /// it. Gated with the grammars that call it — `push`, `info`,
-/// `extensions`; a bundle that carries none of them never parses a
+/// `import`, `extensions`; a bundle that carries none of them never parses a
 /// valueless flag.
-#[cfg(any(feature = "push", feature = "info", feature = "extensions"))]
+#[cfg(any(
+    feature = "push",
+    feature = "info",
+    feature = "extensions",
+    feature = "import"
+))]
 pub(crate) fn flag_once(command: &str, flag: &str, seen: &mut bool) -> Result<(), ParseError> {
     once(command, flag, *seen)?;
     *seen = true;

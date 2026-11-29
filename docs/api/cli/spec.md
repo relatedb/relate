@@ -128,6 +128,7 @@ relate feedback [TEXT | enable | disable] [--category NAME] [--expected TEXT] [-
 relate agent-feedback [--category NAME] --expected TEXT --observed TEXT [--command PATH] [--error-code CODE] [--model MODEL] [--request-id UUID]
 relate pull [--from FILE] --query Q [--param N=V] [--allow-plaintext] --database PATH  # Q: statement, `;`-list, file, or `-`
 relate push --to CREDS --database PATH [--query Q | --labels L1,L2 | --types T1,T2] [--batch-size N] [--nodes-update POLICY] [--rels-update POLICY] [--updated-at NAME[,NAME]] [--rel-mode MODE] [--merge-key LABEL:PROP[,PROP]] [--rel-key TYPE:PROP[,PROP]] [--unkeyed-labels ACTION] [--dry-run] [--json] [--allow-plaintext]
+relate import --database PATH --nodes TAG=FILE[,FILE...] [--relationships TYPE=FILE[,FILE...]] [--on-error fail|skip] [--null TEXT] [--check] [--json] [--pretty] [--max-rows N]
 relate run <name> [flags]
 relate extension init <name> [--lang sh|py|ts|rust]
 relate extension install <name> [--github REPO@TAG|@SHA] [--url URL | --from DIR|URL] [--version V] [--force] [--re-approve | --approve SHA]
@@ -345,6 +346,7 @@ require a compiled-in capability: `--snapshot-format parquet` needs the
 | `repl` | rustyline line editor for the interactive shell (history, editing) | `rustyline` | Interactive mode reads plain stdin lines (same prompts, no cursor-key editing or history); `--help` omits the readline note |
 | `pull` | `relate pull` | `relate-load` | `pull` is a not-included command |
 | `push` | `relate push` (ADR-0401): pull's mirror — push a scoped subgraph of `--database` into a Neo4j/Aura remote over the same Query API v2 client | `relate-load` | `push` is a not-included command |
+| `import` | `relate import` (ADR-0724): build a new store from CSV or Parquet files in one streaming pass | `relate-import` (`ureq`, `parquet`) | `import` is a not-included command |
 | `skill` | `relate skill install\|remove\|list\|check` and the embedded skill bundle | none | `skill` is a not-included command |
 | `upgrade` | `relate upgrade` and its `update` alias | `ureq`, `sha2`, `ssh-key` | `upgrade` / `update` are not-included commands |
 | `telemetry` | `relate telemetry on\|off\|status` and all usage-metrics emission | none | `telemetry` is a not-included command; no events are recorded or sent, no first-run notice, no config/state files, no network |
@@ -1288,6 +1290,141 @@ query run still never fetches (ADR-0429 §7): the network is touched only
 by the explicit install verb. The manifest schema, the
 wire records and caps, the host execution lifecycle, and the verbs have
 their own surface documentation: [extensions](../extensions/spec.md).
+
+## `import` command
+
+`relate import --database PATH --nodes TAG=FILE[,FILE...] [--relationships TYPE=FILE[,FILE...]]`
+(ADR-0724) builds a **new** store from CSV or Parquet files in one streaming
+pass and exits. It is the fast path for loading a benchmark or
+performance-test dataset: rows stream into append-only spill files and the
+checkpoint codec writes the store directly, without a write transaction or
+WAL replay. The store opens with a clean checkpoint and an empty WAL, so it
+is immediately writable. The target must not exist: it is created
+exclusively, and a failed run removes what it created, so the command never
+leaves a half-written store.
+
+Input headers follow `neo4j-admin database import`:
+
+| Header cell | Meaning |
+| --- | --- |
+| `name:ID(Group)` | The node id column. `name` becomes a property; `Group` scopes id resolution (omit `(Group)` for the default group). Each named id property also gets a range index |
+| `:START_ID(Group)`, `:END_ID(Group)` | Relationship endpoints, resolved against the node files that declare `Group`. A group no node file declares fails the run once, before rows are rejected one by one |
+| `:LABEL` | Extra labels, `;`-separated, added to the `TAG` label |
+| `:TYPE` | Per-row relationship type; overrides `TYPE` |
+| `name:type` | A typed property: `string`, `int`, `float`, `boolean`, `date`, `localdatetime`, `datetime` (ISO-8601 text; `datetime` needs an offset or `Z`); append `[]` for an array whose elements are `;`-separated |
+| `:IGNORE` | The column is skipped |
+
+An untyped column takes its type from the first 1000 rows (`int`, else
+`float`, `boolean`, or `string`). The delimiter (`,` `|` tab `;`) is
+detected from the header line. A file with no header row is accepted when it
+has one column (a node file: the id) or two (a relationship file: start,
+end). A header-only first file heads the files after it, and a repeated
+header line in a later file is skipped; a later file whose header differs from
+the group's is a validation error (exit 6), not data.
+
+### Remote files
+
+An `http(s)` URL is read as one file. Object stores are reached through their
+`https` URLs: a public object (`https://BUCKET.s3.REGION.amazonaws.com/KEY`) or
+a **presigned URL** (for example from `aws s3 presign s3://BUCKET/KEY
+--expires-in 3600`), whose query string (`?X-Amz-Signature=...&...`) is part of
+the URL and kept as given; the format comes from the key's extension (the query
+is ignored for detection) or the `PAR1` magic. Quote the argument in the shell
+(`?`, `&`). Presigned links expire, so a long import needs one that outlives
+it. The URL scheme is case-insensitive (`HTTPS://` is https and keeps the
+plaintext-redirect refusal). A remote Parquet object is spooled whole to a
+temporary file, and a download larger than 64 GiB is refused (exit 6; download
+it and import the local file). A native `s3://` URL, a bucket listing or a glob over a remote prefix is
+not supported: list each object, or presign each.
+
+```bash
+relate import -d ./g \
+  --nodes 'Person=https://my-bucket.s3.eu-west-1.amazonaws.com/p.parquet?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=...'
+```
+
+### Parquet column mapping
+
+A Parquet file carries its own column types, which the import uses as they are
+(`int`, `float`, `boolean`, `string`; a Parquet date is a `date`, a timestamp with a
+time zone is a `datetime` (the UTC instant), one without is a `localdatetime`; a
+header type such as `created:string=CreationDate` reads it as ISO-8601 text; any
+other column type is an error that names the column). A file list tolerates
+spaces around its commas (`TAG={...}, a.parquet, b.parquet`). A column already named with header spellings
+(`id:ID(Person)`) is used as written. A file with plain column names (`Id`,
+`TagName`) is mapped with a **mapping**: the header cell to use, and the
+Parquet column it reads. Only mapped columns are imported, in mapping order. A
+type in the header cell overrides the file's type (`count:string` reads an int
+column as text). It works the same for node and relationship files, with the
+same header spellings (`:START_ID(Tag)=src`).
+
+A mapping is a **file** (neo4j-admin's name-mapping header: two rows, the header
+cells, then the Parquet column each reads) listed first in the group, or
+**inline**, braces before the files:
+
+```bash
+# inline: header=COLUMN entries separated by ';'
+relate import -d ./so --nodes 'Tag={tagId:ID(Tag)=Id; name=TagName; uses=Count},tags.parquet'
+# file: tags_map.csv holds two rows
+#   tagId:ID(Tag),name,uses:int
+#   Id,TagName,Count
+relate import -d ./so --nodes Tag=tags_map.csv,tags.parquet
+```
+
+- A bare entry (`uses:int`) reads the column named like its property.
+- Quote a name that holds spaces or `; , = }` with double quotes (`"the id"`,
+  `"a;b"`); write `""` for a literal quote. Quote the whole argument for the shell.
+- The mapping applies to every Parquet file of its group. A leading `.csv` file
+  followed only by `.parquet` files is read as a mapping file; combining a
+  file and an inline mapping, a mapping that names a column the file lacks, or
+  a mapping over a CSV data file is an error.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-d`, `--database PATH` | required | New directory or `.rl` bundle. An existing path exits 5 |
+| `--nodes TAG=FILE[,FILE...]` | | Node files for label `TAG` (`A:B` assigns two labels). Repeatable. `FILE` is a path (a `*` or `?` glob in the file name expands to its sorted matches) or an `http(s)` URL (never a glob; presigned S3 URLs work, `s3://` is not read, see [Remote files](#remote-files)). CSV streams from a URL; Parquet is spooled to a temporary file first. An optional leading `{...}` or `MAPPING.csv` maps plain Parquet columns ([Parquet column mapping](#parquet-column-mapping)) The format comes from the extension (`.parquet`) or the `PAR1` magic bytes. Omit `TAG=` when the file's header carries `:LABEL` |
+| `--relationships TYPE=FILE[,FILE...]` | | Relationship files for type `TYPE`. Same file forms. Repeatable |
+| `--on-error fail\|skip` | `fail` | `fail` stops at the first bad row (duplicate id, unresolved endpoint, unparsable value); `skip` records it in the report and continues |
+| `--null TEXT` | none | A CSV cell equal to `TEXT` (for example `null`) is a null: the property is omitted, and an `:int` column accepts it. An empty cell is always null. Parquet nulls are always nulls |
+| `--check` | off | Run the whole pass and print the report (counts and resolved schema) without creating a store |
+| `--json` | on when stdout is not a terminal | One JSON object on stdout |
+| `--pretty` | off | Indent the JSON |
+| `--max-rows N` | `100` under a detected agent harness with stdout not a terminal, otherwise every kept row (the report keeps at most 1000) | List at most `N` rejected rows (`0` lists every row the report kept, at most 1000); the report sets `truncated: true` when it cut the list. `RELATE_MAX_ROWS` sets the default ([Row cap](#row-cap)) |
+
+The JSON report has the fields `check`, `store`, `nodes`, `relationships`,
+`nodes_by_label`, `relationships_by_type`, `indexes`, `schema` (per group:
+`kind`, `tag`, `files`, `columns` with the header cell as written, such as
+`id:ID(Person)`, and its resolved `type`; the stored property is the name before the colon),
+`rejected` (`total`, `rows` with `file`/`line`/`reason`, `truncated`),
+`elapsed_ms` and `peak_rss_bytes`. An `https://` source refuses a redirect to
+plaintext. On a terminal without `--json` the
+command prints a one-line human summary. Progress, one JSON object per
+million rows, goes to stderr.
+
+Exit codes follow the shared envelope (ADR-0194):
+
+| Exit | `error.code` | `error.kind` | Cause |
+| --- | --- | --- | --- |
+| `2` | `usage_error` | `argument` | Bad flags or environment values, a path or glob that matches no file |
+| `5` | `conflict` | `conflict` | The target already exists |
+| `6` | `validation_error` | `argument` | Rejected input under `--on-error fail`, an undeclared id group, a malformed, unreadable or reordered file, or a non-success HTTP status (the message carries `file:line`) |
+| `1` | `fatal_error` | `io` | Read, write or network failure |
+
+In machine mode the failure envelope is the one JSON object on stdout; on a
+terminal the same text is a human line on stderr.
+
+Memory is bounded except for two declared breakers: the id map (one entry
+per node, used to resolve relationship endpoints) and the id list the
+checkpoint codec takes (8 bytes per row); property bytes live in the spill
+files, not in memory. Environment: `RELATE_MAX_ROWS` (the `--max-rows`
+default) and the agent-harness detection of [Agent mode](#agent-mode-adr-0407).
+
+```bash
+relate import -d ./store \
+  --nodes 'Person=people.csv' \
+  --relationships 'KNOWS=knows.csv'
+```
+
+See [the import example](examples/import.md).
 
 ## `push` command
 

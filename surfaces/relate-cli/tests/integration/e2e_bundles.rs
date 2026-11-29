@@ -21,6 +21,7 @@ const COMMAND_WORDS: &[&str] = &[
     "feedback",
     "agent-feedback",
     "pull",
+    "import",
     "push",
     "run",
     "info",
@@ -105,6 +106,7 @@ fn test_command_help_pages_follow_the_build() {
             "clone" => "--to-snapshot-format",
             "info" => "--json",
             "pull" => "--allow-plaintext",
+            "import" => "--relationships",
             "push" => "--rel-key",
             "skill" => "otherwise refuse it",
             "upgrade" => "--yes",
@@ -367,6 +369,15 @@ fn assert_not_included(args: &[&str], command: &str) {
         std::fs::read_dir(cwd.path()).unwrap().count(),
         0,
         "{args:?} must not create a database"
+    );
+}
+
+#[cfg(not(feature = "import"))]
+#[test]
+fn test_import_is_not_included_without_import_feature() {
+    assert_not_included(
+        &["import", "--nodes", "A=a.csv", "--database", "db"],
+        "import",
     );
 }
 

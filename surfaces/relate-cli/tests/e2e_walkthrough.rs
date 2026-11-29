@@ -473,6 +473,7 @@ fn the_top_level_help_differs_from_pre_feature_main_by_exactly_the_feature_rows(
     assert_eq!(
         added,
         vec![
+            "  import         Build a new database from CSV or Parquet files",
             "  feedback       File a GitHub issue about CLI friction, or manage the agent grant (enable, disable)",
             "  run            Run an installed extension action into a store the host owns",
             "  extension      Scaffold, install, check, list, or remove command extensions",
@@ -508,7 +509,7 @@ fn the_top_level_help_differs_from_pre_feature_main_by_exactly_the_feature_rows(
             "                       queryable (only the administration commands run",
             "                       from there)",
         ],
-        "the final build's help must gain exactly the feedback (ADR-0588), run, \
+        "the final build's help must gain exactly the import (ADR-0724), feedback (ADR-0588), run, \
          extension, --database target-axis (LABS-903, ADR-0500), --timings \
          (ADR-0581), markdown-codec snapshot-format, \
          markdown body-properties, durability-mode variable (ADR-0470), \

@@ -77,6 +77,8 @@ mod flags;
 // install's package rule each state their policy over it).
 mod github_url;
 mod help;
+#[cfg(feature = "import")]
+mod import_cmd;
 #[cfg(feature = "info")]
 mod info_cmd;
 mod params;

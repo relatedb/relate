@@ -29,7 +29,11 @@ use crate::{write_error, write_report};
 /// variant, so [`classify`] never returns it; the reserved codes (3, 4, 8)
 /// are documented but never produced here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ErrorClass {
+pub(crate) enum ErrorClass {
+    /// Exit 2: a usage error — produced by commands whose own failures are
+    /// typed (`import`), never by a query run.
+    #[cfg(feature = "import")]
+    Usage,
     /// Exit 1: store open/IO, capacity, query execution, internal failures.
     Fatal,
     /// Exit 5: a write-write conflict, or a store locked by another opener.
@@ -41,8 +45,10 @@ enum ErrorClass {
 }
 
 impl ErrorClass {
-    fn exit_code(self) -> i32 {
+    pub(crate) fn exit_code(self) -> i32 {
         match self {
+            #[cfg(feature = "import")]
+            Self::Usage => 2,
             Self::Fatal => 1,
             Self::Conflict => 5,
             Self::Validation => 6,
@@ -52,6 +58,8 @@ impl ErrorClass {
 
     fn code(self) -> &'static str {
         match self {
+            #[cfg(feature = "import")]
+            Self::Usage => USAGE_ERROR_CODE,
             Self::Fatal => "fatal_error",
             Self::Conflict => "conflict",
             Self::Validation => "validation_error",
@@ -127,7 +135,7 @@ pub(crate) const USAGE_ERROR_CODE: &str = "usage_error";
 /// can name the semantic family as the classification's own result instead
 /// of re-listing the engine variants that classify into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ErrorFamily {
+pub(crate) enum ErrorFamily {
     Syntax,
     Semantic,
     Argument,
@@ -429,6 +437,24 @@ fn envelope_map(
 fn envelope_json(e: &relate::Error, progress: Option<Progress>) -> String {
     let (_, error) = envelope_map(e, progress);
     envelope_line(error)
+}
+
+/// The failure envelope of a command that is not a query run (`import`,
+/// ADR-0724): its typed failure classes ride the one [`error_map`] builder,
+/// so the (code, exit_code) pair and every envelope field come from the same
+/// place as a query-run failure. `message` is sanitized like the stderr line.
+#[cfg(feature = "import")]
+pub(crate) fn command_envelope(
+    class: ErrorClass,
+    family: ErrorFamily,
+    message: &str,
+) -> serde_json::Value {
+    let classified = Classified {
+        class,
+        kind: family,
+        retryable: false,
+    };
+    serde_json::json!({ "error": error_map(&classified, sanitize_error_text(message), None) })
 }
 
 /// The `{"error": ...}` root wrap as one compact JSON line (ADR-0194) — the
