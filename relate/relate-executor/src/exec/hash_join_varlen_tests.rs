@@ -261,3 +261,30 @@ fn junction_split_overlapping_rel_types_different_relationships_parity() {
         );
     });
 }
+
+#[test]
+fn junction_split_shared_non_junction_variable_declines_to_walker() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let a = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("id".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let c = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("id".into(), Value::Int(2))]),
+        )
+        .unwrap();
+    g.create_rel(a, c, "R".into(), BTreeMap::new()).unwrap();
+    g.create_rel(c, a, "R".into(), BTreeMap::new()).unwrap();
+    g.commit_write();
+
+    let query = "MATCH (a:Node)-[:R]->(c:Node)-[:R*1..2]->(a) RETURN a.id AS aid ORDER BY aid";
+    let res = exec_cypher(&g, query);
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert!(same_rows(&res, &nested));
+    assert_eq!(res.rows, vec![vec![Value::Int(1)], vec![Value::Int(2)]]);
+}

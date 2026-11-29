@@ -16,20 +16,56 @@ use crate::ctx::ExecCtx;
 use crate::exec::match_clause::MatchClauseInputs;
 use crate::exec::sink::SinkProjection;
 use crate::hash_seed::IdMap;
+use crate::overlay::ExecGraph;
+use crate::pattern_walk::UsedRels;
 use crate::row::Row;
 use crate::UsedSet;
 
+use super::expand::match_resolved_path;
 use super::hash_join::{min_side_rows, row_node_id};
 use super::one_path::{match_one_path, PathFilters};
 use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
 use super::profiling::count_hash_join;
 use super::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
+use super::rider::BindingSink;
 use super::semi_mask::SemiMask;
 
 struct JunctionSplit<'a> {
     index: usize,
     fixed_on_left: bool,
     junction_var: &'a SmallName,
+}
+
+fn legs_share_non_junction_vars(pattern: &PathPattern, j: usize, junction_var: &SmallName) -> bool {
+    let mut left_vars = HashSet::new();
+    for n in &pattern.nodes[0..j] {
+        if let Some(v) = &n.variable {
+            left_vars.insert(v);
+        }
+    }
+    for r in &pattern.rels[0..j] {
+        if let Some(v) = &r.variable {
+            left_vars.insert(v);
+        }
+    }
+    if left_vars.contains(&junction_var) {
+        return true;
+    }
+    for n in &pattern.nodes[j + 1..] {
+        if let Some(v) = &n.variable {
+            if v == junction_var || left_vars.contains(v) {
+                return true;
+            }
+        }
+    }
+    for r in &pattern.rels[j..] {
+        if let Some(v) = &r.variable {
+            if v == junction_var || left_vars.contains(v) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Detect splittable pattern: single pattern with junction node `c` separating
@@ -53,6 +89,10 @@ fn detect_junction_split<'a>(pattern: &'a PathPattern) -> Option<JunctionSplit<'
         let Some(junction_var) = pattern.nodes[j].variable.as_ref() else {
             continue;
         };
+
+        if legs_share_non_junction_vars(pattern, j, junction_var) {
+            continue;
+        }
 
         let left_fixed = pattern.rels[0..j]
             .iter()
@@ -165,12 +205,78 @@ fn is_multiplicity_downstream_varlen(
     !used.iter().any(|v| internal.contains(v))
 }
 
+struct VarlenProbeSink<'a, 'c, 'cap, 'tail> {
+    junction_var: &'a SmallName,
+    semi_mask: &'a SemiMask,
+    disjoint_rels: bool,
+    multiplicity_only: bool,
+    counts: &'a IdMap<NodeId, u64>,
+    by_key: &'a IdMap<NodeId, Vec<(Row, UsedSet)>>,
+    tail: MatchTail<'tail>,
+    cap: Option<&'c mut MatchCap<'cap>>,
+    out: &'a mut Vec<Row>,
+    out_charge: &'a mut crate::overlay::RetainedTotal,
+}
+
+impl BindingSink for VarlenProbeSink<'_, '_, '_, '_> {
+    fn offer(&mut self, graph: &ExecGraph<'_>, fixed_row: Row, used: &UsedRels) -> Result<()> {
+        let c_id = row_node_id(&fixed_row, self.junction_var);
+        if !self.semi_mask.contains(c_id) {
+            return Ok(());
+        }
+
+        if self.multiplicity_only {
+            if let Some(&count) = self.counts.get(&c_id) {
+                for _ in 0..count {
+                    if let Some(finished) =
+                        self.tail
+                            .finish_row(graph, fixed_row.clone(), self.cap.as_deref_mut())?
+                    {
+                        self.out_charge.add_row(graph, finished.values())?;
+                        self.out.push(finished);
+                        if self.cap.as_ref().is_some_and(|c| c.full()) {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        } else if let Some(matching_var_rows) = self.by_key.get(&c_id) {
+            for (v_row, v_used) in matching_var_rows {
+                if !self.disjoint_rels && !used.is_disjoint(v_used) {
+                    continue;
+                }
+                let mut merged = fixed_row.clone();
+                for (k, v) in v_row.iter() {
+                    if !merged.contains_key(k) {
+                        merged.insert(k.to_string(), v.clone());
+                    }
+                }
+                if let Some(finished) =
+                    self.tail
+                        .finish_row(graph, merged, self.cap.as_deref_mut())?
+                {
+                    self.out_charge.add_row(graph, finished.values())?;
+                    self.out.push(finished);
+                    if self.cap.as_ref().is_some_and(|c| c.full()) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn halted(&self) -> bool {
+        self.cap.as_ref().is_some_and(|cap| cap.full())
+    }
+}
+
 /// Attempt to engage junction-split HashJoin + SemiMask over var-length/NFA leg.
 pub(crate) fn try_junction_split_hash_join(
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
-    mut cap: Option<&mut MatchCap<'_>>,
+    cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
 ) -> Result<Option<Vec<Row>>> {
@@ -363,8 +469,11 @@ pub(crate) fn try_junction_split_hash_join(
     };
     let semi_mask = Rc::new(SemiMask::from_rows(&ids, |id| **id)?);
 
-    // Stream fixed_leg with SemiMask filtering junction_var.
+    // Stream fixed_leg with SemiMask filtering junction_var directly into VarlenProbeSink.
     let fixed_filters = PathFilters::resolve(ctx.graph, &fixed_leg, match_mode);
+    let PathFilters::Classic { rels, plans } = &fixed_filters else {
+        return Ok(None);
+    };
     let fixed_patterns = [fixed_leg.clone()];
     let fixed_scope = match_scope(ctx.graph, &Row::new(), &fixed_patterns);
     let fixed_conjuncts_owned = fixed_where
@@ -375,67 +484,39 @@ pub(crate) fn try_junction_split_hash_join(
         conjuncts: &fixed_conjuncts_owned,
         scope: &fixed_scope,
     };
-    let mut fixed_rows = Vec::new();
-    for row in rows {
-        let matches = match_one_path(
-            ctx,
-            &fixed_leg,
-            &fixed_filters,
-            row.clone(),
-            UsedSet::default(),
-            match_mode,
-            &fixed_residual,
-            None,
-            MatchTail::Carry,
-        )?;
-        fixed_rows.extend(matches);
-    }
 
     let tail = MatchTail::Finish { reduce };
     let mut out = Vec::new();
     let mut out_charge = ctx.graph.retain_bytes(0)?;
 
-    for (fixed_row, fixed_used) in fixed_rows {
-        ctx.graph.cancel_tick()?;
-        let c_id = row_node_id(&fixed_row, junction_var);
-        if !semi_mask.contains(c_id) {
-            continue;
-        }
+    let mut sink = VarlenProbeSink {
+        junction_var,
+        semi_mask: &semi_mask,
+        disjoint_rels,
+        multiplicity_only,
+        counts: &counts,
+        by_key: &by_key,
+        tail,
+        cap,
+        out: &mut out,
+        out_charge: &mut out_charge,
+    };
 
-        if multiplicity_only {
-            if let Some(&count) = counts.get(&c_id) {
-                for _ in 0..count {
-                    if let Some(finished) =
-                        tail.finish_row(ctx.graph, fixed_row.clone(), cap.as_deref_mut())?
-                    {
-                        out_charge.add_row(ctx.graph, finished.values())?;
-                        out.push(finished);
-                        if cap.as_ref().is_some_and(|c| c.full()) {
-                            return Ok(Some(out));
-                        }
-                    }
-                }
-            }
-        } else if let Some(matching_var_rows) = by_key.get(&c_id) {
-            for (v_row, v_used) in matching_var_rows {
-                if !disjoint_rels && !fixed_used.is_disjoint(v_used) {
-                    continue;
-                }
-                let mut merged = fixed_row.clone();
-                for (k, v) in v_row.iter() {
-                    if !merged.contains_key(k) {
-                        merged.insert(k.to_string(), v.clone());
-                    }
-                }
-                if let Some(finished) = tail.finish_row(ctx.graph, merged, cap.as_deref_mut())? {
-                    out_charge.add_row(ctx.graph, finished.values())?;
-                    out.push(finished);
-                    if cap.as_ref().is_some_and(|c| c.full()) {
-                        return Ok(Some(out));
-                    }
-                }
-            }
+    for row in rows {
+        ctx.graph.cancel_tick()?;
+        if sink.halted() {
+            break;
         }
+        match_resolved_path(
+            ctx,
+            &fixed_leg,
+            rels,
+            plans,
+            &fixed_residual,
+            row.clone(),
+            UsedSet::default(),
+            &mut sink,
+        )?;
     }
 
     count_hash_join(crate::metrics::HashJoinCounters {

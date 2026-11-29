@@ -279,9 +279,10 @@ pub(crate) fn try_cross_clause_hash_join(
         return Ok(None);
     }
 
-    let semi_mask = Rc::new(SemiMask::from_rows(rows, |r| {
-        try_row_node_id(r, primary_var).unwrap_or_default()
-    })?);
+    let semi_mask = Rc::new(SemiMask::from_rows(
+        rows.iter().filter_map(|r| try_row_node_id(r, primary_var)),
+        |&id| id,
+    )?);
 
     let empty_row = Row::new();
     let scope = super::pushdown::match_scope(ctx.graph, &empty_row, patterns);

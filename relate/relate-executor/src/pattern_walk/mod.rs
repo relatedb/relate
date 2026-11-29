@@ -384,6 +384,11 @@ impl UsedRels {
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
     }
+
+    /// Whether none of the rels in this walk are present in `other`.
+    pub(crate) fn is_disjoint(&self, other: &UsedSet) -> bool {
+        !self.ids.iter().any(|r| other.contains(r))
+    }
 }
 
 /// Row plus the relationship IDs consumed so far along a path walk.
