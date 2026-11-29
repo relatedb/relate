@@ -33,19 +33,19 @@ We need an engine-agnostic batched and masked property-read interface that unloc
 ## Decision
 
 1. **Extend `PropStore` with four engine-agnostic batched and masked methods:**
-   - `point_batch(&self, ts: u64, ids: &[NodeId], kid: u32, out: &mut [Value])`:
-     Batched point read writing into a pre-sized caller slice. Default implementation loops `self.point`, while columnar stores populate `out` directly from row-indexed decoded column buffers with minimal locking.
+   - `point_batch(&self, ts: u64, ids: &[NodeId], kid: u32, out: &mut [Option<Value>])`:
+     Batched point read writing into a pre-sized caller slice. Default implementation loops `self.point`, while columnar stores populate `out` directly from row-indexed decoded column buffers with minimal locking. An entry of `None` signals a store miss and triggers transparent fallback to compact records for that node.
    - `filter_range(&self, ts: u64, ids: &[NodeId], kid: u32, op: BinaryOp, lit: &Value, mask: &mut [u64]) -> Option<()>`:
-     Vectorized comparison filter over active bits in `mask`. When eligible, columnar stores evaluate `Eq`, `Neq`, `Lt`, `Lte`, `Gt`, and `Gte` directly across decoded typed columns (int, float, string, bool), clearing non-matching bits in `mask`. Returns `None` on unsupported types, delta presence, or incomparable/NaN cases so execution falls back cleanly to exact Cypher three-valued logic.
-   - `folds_masked(&self, ids: &[NodeId], mask: &[u64], kid: u32, wants: &[PropFold]) -> Option<Vec<Value>>`:
-     Evaluates extremum and count aggregations over the subset of `ids` matching `mask`.
-   - `grouped_counts_masked(&self, ids: &[NodeId], mask: &[u64], kid: u32) -> Option<Vec<(Value, u64)>>`:
-     Computes grouped frequency counts `(value, count)` for distinct non-null values over the masked rows.
+     Vectorized comparison filter over active bits in `mask`. When eligible, columnar stores evaluate `Eq`, `Neq`, `Lt`, `Lte`, `Gt`, and `Gte` directly across decoded typed columns (int, float, string, bool), clearing non-matching bits in `mask`. Guarantees atomic `None` semantics: on unsupported types, delta presence, incomparable/NaN cases, or evaluation error, `mask` is left unmodified and execution falls back cleanly to exact Cypher three-valued logic.
+   - `folds_masked(&self, ts: u64, ids: &[NodeId], mask: &[u64], kid: u32, wants: &[PropFold]) -> Option<Vec<Value>>`:
+     Evaluates extremum and count aggregations over the subset of `ids` matching `mask` at snapshot `ts`.
+   - `grouped_counts_masked(&self, ts: u64, ids: &[NodeId], mask: &[u64], kid: u32) -> Option<Vec<(Value, u64)>>`:
+     Computes grouped frequency counts `(value, count)` for distinct non-null values over the masked rows at snapshot `ts`.
 
 2. **1024-Row Morsel Selection Bitmask (`SelectionMask`):**
-   - Introduce `SelectionMask` sized to `BATCH_ROWS = 1024`, backed by a fixed stack array of `[u64; 16]`.
+   - Introduce `SelectionMask` sized to `BATCH_ROWS = 1024`, backed by a fixed stack array of `[u64; MASK_WORDS]` (`MASK_WORDS = BATCH_ROWS / 64`).
    - Provides zero-allocation bitmask manipulation: `all_set`, `empty`, `is_set`, `set`, `clear`, `count_ones`, and hardware-accelerated `iter_set` (using `tzcnt` and `blsr` instructions).
-   - Aligns `CHUNK_ROWS` in `exec/chunk.rs` with `BATCH_ROWS` (1024), consistent with the 256–1024 morsel band in [ADR-0468](./0468-soa-batch-substrate.md).
+   - Keeps morsel execution cleanly bounded within the 256–1024 morsel band in [ADR-0468](./0468-soa-batch-substrate.md).
 
 3. **Batched `PreparedBytecode::eval_batch`:**
    - Evaluates a compiled `NodeBytecode` program across candidate `NodeId`s in a single pass.

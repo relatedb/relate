@@ -291,7 +291,7 @@ impl ExecGraph<'_> {
         &self,
         ids: &[NodeId],
         (name, token): &relate_names::NamedToken,
-        out: &mut [Value],
+        out: &mut [Option<Value>],
     ) {
         assert_eq!(
             ids.len(),
@@ -301,7 +301,7 @@ impl ExecGraph<'_> {
         name.with_str(|text| {
             if self.has_write_overlay() {
                 for (i, &id) in ids.iter().enumerate() {
-                    out[i] = self.node_prop(id, text).unwrap_or(Value::Null);
+                    out[i] = self.node_prop(id, text);
                 }
                 return;
             }
@@ -314,7 +314,7 @@ impl ExecGraph<'_> {
                     out,
                 );
             } else {
-                out.fill(Value::Null);
+                out.fill(None);
             }
         });
     }
@@ -365,6 +365,7 @@ impl ExecGraph<'_> {
             let kid = self.prop_key_id_resolved(text, *token)?;
             self.base.folds_masked_through(
                 self.resolved_store().map(|store| store.as_ref()),
+                self.snapshot_ts(),
                 ids,
                 mask,
                 kid,
@@ -389,6 +390,7 @@ impl ExecGraph<'_> {
             let kid = self.prop_key_id_resolved(text, *token)?;
             self.base.grouped_counts_masked_through(
                 self.resolved_store().map(|store| store.as_ref()),
+                self.snapshot_ts(),
                 ids,
                 mask,
                 kid,

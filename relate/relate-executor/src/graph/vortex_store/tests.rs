@@ -269,8 +269,8 @@ fn point_batch_matches_scalar_point_reads() {
     let kx = seeded.graph.interned_id("x").unwrap();
     let kn = seeded.graph.interned_id("name").unwrap();
 
-    let mut out_x = vec![Value::Null; seeded.ids.len()];
-    let mut out_name = vec![Value::Null; seeded.ids.len()];
+    let mut out_x = vec![None; seeded.ids.len()];
+    let mut out_name = vec![None; seeded.ids.len()];
 
     store.point_batch(ts, &seeded.ids, kx, &mut out_x);
     store.point_batch(ts, &seeded.ids, kn, &mut out_name);
@@ -278,19 +278,19 @@ fn point_batch_matches_scalar_point_reads() {
     for (i, &id) in seeded.ids.iter().enumerate() {
         assert_eq!(
             out_x[i],
-            store.point(ts, id, kx).unwrap_or(Value::Null),
+            store.point(ts, id, kx),
             "point_batch vs point for x on node {id}"
         );
         assert_eq!(
             out_name[i],
-            store.point(ts, id, kn).unwrap_or(Value::Null),
+            store.point(ts, id, kn),
             "point_batch vs point for name on node {id}"
         );
     }
 
-    // Nodes 3 and 5 (0-indexed) have missing name -> out_name[i] is Null
-    assert_eq!(out_name[3], Value::Null);
-    assert_eq!(out_name[5], Value::Null);
+    // Nodes 3 and 5 (0-indexed) have missing name -> out_name[i] is None
+    assert_eq!(out_name[3], None);
+    assert_eq!(out_name[5], None);
 
     // Test with delta overlay
     seeded.graph.begin_write().unwrap();
@@ -306,17 +306,20 @@ fn point_batch_matches_scalar_point_reads() {
     seeded.graph.commit_write();
 
     let new_ts = seeded.graph.commit_ts();
-    let mut out_x_new = vec![Value::Null; seeded.ids.len()];
-    let mut out_name_new = vec![Value::Null; seeded.ids.len()];
+    let mut out_x_new = vec![None; seeded.ids.len()];
+    let mut out_name_new = vec![None; seeded.ids.len()];
     store.point_batch(new_ts, &seeded.ids, kx, &mut out_x_new);
     store.point_batch(new_ts, &seeded.ids, kn, &mut out_name_new);
 
     // Node 0 updated
-    assert_eq!(out_x_new[0], Value::Int(99));
-    assert_eq!(out_name_new[0], Value::String(Arc::from("delta_updated")));
+    assert_eq!(out_x_new[0], Some(Value::Int(99)));
+    assert_eq!(
+        out_name_new[0],
+        Some(Value::String(Arc::from("delta_updated")))
+    );
     // Node 1 deleted
-    assert_eq!(out_x_new[1], Value::Null);
-    assert_eq!(out_name_new[1], Value::Null);
+    assert_eq!(out_x_new[1], None);
+    assert_eq!(out_name_new[1], None);
 }
 
 #[test]
@@ -397,18 +400,23 @@ fn filter_range_clears_non_matching_bits() {
 fn folds_masked_computes_exact_extrema_and_count() {
     let seeded = seed();
     let store = store_of(&seeded);
+    let ts = seeded.graph.commit_ts();
     let kx = seeded.graph.interned_id("x").unwrap();
 
     // Select ids 0 (x=1), 1 (x=2), 3 (x=3) -> mask bits 0, 1, 3 set
     let mask = [(1 << 0) | (1 << 1) | (1 << 3)];
     let wants = [PropFold::Count, PropFold::Min, PropFold::Max];
-    let folds = store.folds_masked(&seeded.ids, &mask, kx, &wants).unwrap();
+    let folds = store
+        .folds_masked(ts, &seeded.ids, &mask, kx, &wants)
+        .unwrap();
 
     assert_eq!(folds, vec![Value::Int(3), Value::Int(1), Value::Int(3)]);
 
     // Select only id 1 (x=2) and 2 (x=2)
     let mask2 = [(1 << 1) | (1 << 2)];
-    let folds2 = store.folds_masked(&seeded.ids, &mask2, kx, &wants).unwrap();
+    let folds2 = store
+        .folds_masked(ts, &seeded.ids, &mask2, kx, &wants)
+        .unwrap();
     assert_eq!(folds2, vec![Value::Int(2), Value::Int(2), Value::Int(2)]);
 }
 
@@ -416,11 +424,14 @@ fn folds_masked_computes_exact_extrema_and_count() {
 fn grouped_counts_masked_computes_exact_groups() {
     let seeded = seed();
     let store = store_of(&seeded);
+    let ts = seeded.graph.commit_ts();
     let kx = seeded.graph.interned_id("x").unwrap();
 
     // Select all ids: x=1 (2 times), x=2 (3 times), x=3 (1 time)
     let mask = [0b111111u64];
-    let mut groups = store.grouped_counts_masked(&seeded.ids, &mask, kx).unwrap();
+    let mut groups = store
+        .grouped_counts_masked(ts, &seeded.ids, &mask, kx)
+        .unwrap();
     groups.sort_by_key(|(val, _)| match val {
         Value::Int(i) => *i,
         _ => 0,
@@ -434,7 +445,7 @@ fn grouped_counts_masked_computes_exact_groups() {
     // Select subset: ids 0 (x=1) and 1 (x=2)
     let mask_sub = [(1 << 0) | (1 << 1)];
     let mut groups_sub = store
-        .grouped_counts_masked(&seeded.ids, &mask_sub, kx)
+        .grouped_counts_masked(ts, &seeded.ids, &mask_sub, kx)
         .unwrap();
     groups_sub.sort_by_key(|(val, _)| match val {
         Value::Int(i) => *i,

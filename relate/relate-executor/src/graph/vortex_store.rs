@@ -513,35 +513,30 @@ impl PropStore for VortexStore {
         self.value_at(kid, id as usize)
     }
 
-    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: u32, out: &mut [Value]) {
+    fn point_batch(&self, ts: u64, ids: &[NodeId], kid: u32, out: &mut [Option<Value>]) {
         assert_eq!(
             ids.len(),
             out.len(),
             "ids and out lengths must match for point_batch"
         );
         let Some(col) = self.column_values(kid) else {
-            out.fill(Value::Null);
+            out.fill(None);
             return;
         };
         if let Some(delta) = self.delta() {
             for (i, &id) in ids.iter().enumerate() {
                 if let Some(version) = Self::delta_version(&delta, id, ts) {
                     out[i] = if version.deleted {
-                        Value::Null
+                        None
                     } else {
-                        version
-                            .props
-                            .get(&kid)
-                            .cloned()
-                            .flatten()
-                            .unwrap_or(Value::Null)
+                        version.props.get(&kid).cloned().flatten()
                     };
                 } else {
                     let row = id as usize;
                     out[i] = if row < self.row_count {
-                        col.get(row).cloned().flatten().unwrap_or(Value::Null)
+                        col.get(row).cloned().flatten()
                     } else {
-                        Value::Null
+                        None
                     };
                 }
             }
@@ -549,9 +544,9 @@ impl PropStore for VortexStore {
             for (i, &id) in ids.iter().enumerate() {
                 let row = id as usize;
                 out[i] = if row < self.row_count {
-                    col.get(row).cloned().flatten().unwrap_or(Value::Null)
+                    col.get(row).cloned().flatten()
                 } else {
-                    Value::Null
+                    None
                 };
             }
         }
@@ -566,6 +561,9 @@ impl PropStore for VortexStore {
         lit: &Value,
         mask: &mut [u64],
     ) -> Option<()> {
+        if !relate_ir::is_pred_op(op) {
+            return None;
+        }
         if lit.is_null() {
             let full_words = ids.len() / 64;
             for item in mask.iter_mut().take(full_words) {
@@ -579,10 +577,14 @@ impl PropStore for VortexStore {
         }
         let col = self.column_values(kid)?;
         let delta = self.delta();
+
+        // Atomic None semantics: write into local copy, only commit to mask on success.
+        let mut working = mask.to_vec();
+
         for (i, &id) in ids.iter().enumerate() {
             let word_idx = i / 64;
             let bit = i % 64;
-            if word_idx >= mask.len() || (mask[word_idx] & (1u64 << bit)) == 0 {
+            if word_idx >= working.len() || (working[word_idx] & (1u64 << bit)) == 0 {
                 continue;
             }
             let val = if let Some(ref delta) = delta {
@@ -609,13 +611,17 @@ impl PropStore for VortexStore {
                 }
             };
             let matches = match val {
-                Some(v) => matches_cmp(op, v, lit)?,
+                Some(v) => {
+                    let result = crate::eval::binary_pure(op, v.clone(), lit.clone()).ok()?;
+                    crate::eval::predicate_value_holds(&result).ok()?
+                }
                 None => false,
             };
             if !matches {
-                mask[word_idx] &= !(1u64 << bit);
+                working[word_idx] &= !(1u64 << bit);
             }
         }
+        mask.copy_from_slice(&working);
         Some(())
     }
 
@@ -688,6 +694,7 @@ impl PropStore for VortexStore {
 
     fn folds_masked(
         &self,
+        _ts: u64,
         ids: &[NodeId],
         mask: &[u64],
         kid: u32,
@@ -704,6 +711,7 @@ impl PropStore for VortexStore {
 
     fn grouped_counts_masked(
         &self,
+        _ts: u64,
         ids: &[NodeId],
         mask: &[u64],
         kid: u32,
@@ -837,45 +845,6 @@ fn compute_grouped_counts<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<(V
         .into_iter()
         .map(|(_, (value, count))| (value, count))
         .collect()
-}
-
-fn matches_cmp(op: BinaryOp, val: &Value, lit: &Value) -> Option<bool> {
-    match (op, val, lit) {
-        (BinaryOp::Eq, Value::Int(a), Value::Int(b)) => Some(a == b),
-        (BinaryOp::Neq, Value::Int(a), Value::Int(b)) => Some(a != b),
-        (BinaryOp::Lt, Value::Int(a), Value::Int(b)) => Some(a < b),
-        (BinaryOp::Lte, Value::Int(a), Value::Int(b)) => Some(a <= b),
-        (BinaryOp::Gt, Value::Int(a), Value::Int(b)) => Some(a > b),
-        (BinaryOp::Gte, Value::Int(a), Value::Int(b)) => Some(a >= b),
-
-        (BinaryOp::Eq, Value::String(a), Value::String(b)) => Some(a == b),
-        (BinaryOp::Neq, Value::String(a), Value::String(b)) => Some(a != b),
-        (BinaryOp::Lt, Value::String(a), Value::String(b)) => Some(a < b),
-        (BinaryOp::Lte, Value::String(a), Value::String(b)) => Some(a <= b),
-        (BinaryOp::Gt, Value::String(a), Value::String(b)) => Some(a > b),
-        (BinaryOp::Gte, Value::String(a), Value::String(b)) => Some(a >= b),
-
-        (BinaryOp::Eq, Value::Bool(a), Value::Bool(b)) => Some(a == b),
-        (BinaryOp::Neq, Value::Bool(a), Value::Bool(b)) => Some(a != b),
-
-        (op, Value::Float(a), Value::Float(b)) => {
-            if a.is_nan() || b.is_nan() {
-                return None;
-            }
-            let ord = a.partial_cmp(b)?;
-            Some(match op {
-                BinaryOp::Eq => ord == std::cmp::Ordering::Equal,
-                BinaryOp::Neq => ord != std::cmp::Ordering::Equal,
-                BinaryOp::Lt => ord == std::cmp::Ordering::Less,
-                BinaryOp::Lte => ord != std::cmp::Ordering::Greater,
-                BinaryOp::Gt => ord == std::cmp::Ordering::Greater,
-                BinaryOp::Gte => ord != std::cmp::Ordering::Less,
-                _ => return None,
-            })
-        }
-
-        _ => None,
-    }
 }
 
 /// The wire name of one key's column (`k{kid}`) — the one file-schema
