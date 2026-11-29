@@ -217,6 +217,18 @@ pub(crate) fn ranked_candidates(
         .collect()
 }
 
+/// One property of an enumerated node, by a single-key read. `None` only
+/// for a genuinely absent key: a node the enumeration named that has
+/// vanished from the read snapshot is an invariant violation, as
+/// [`index_population`]'s record read treats it.
+pub(crate) fn enumerated_node_prop(graph: &ExecGraph<'_>, id: NodeId, key: &str) -> Option<Value> {
+    let value = graph.node_prop(id, key);
+    if value.is_none() {
+        expect_enumerated_candidate(graph.node_exists(id).then_some(()), id);
+    }
+    value
+}
+
 /// The node arm's enumeration alone — the exact per-label ids, sorted and
 /// deduplicated (the multi-label index is the union) — for a scan that
 /// reads one property per id instead of materializing every node's full
@@ -387,6 +399,24 @@ impl TopWindow {
     /// same either way.
     pub(crate) fn admits(&self, score: f64, id: i64) -> bool {
         self.admission_for(score, id).is_some()
+    }
+
+    /// The one gated collector: push `(score, id)` only when the window
+    /// would keep it AND `passes` (the filter gate, evaluated lazily — a
+    /// row that cannot place never reads its properties) accepts it.
+    /// Every windowed scan (matrix, node, relationship) offers its
+    /// candidates through this, so the pre-ranking filter semantics have
+    /// one spelling.
+    pub(crate) fn push_if_passes(
+        &mut self,
+        score: f64,
+        id: i64,
+        passes: impl FnOnce() -> Result<bool>,
+    ) -> Result<()> {
+        if self.admits(score, id) && passes()? {
+            self.push(score, id);
+        }
+        Ok(())
     }
 
     /// Enact the admission decision: append into room, or replace the

@@ -258,7 +258,7 @@ fn add_rel_bytes(
 /// [`Value::logical_bytes`].
 #[inline]
 pub fn str_logical_bytes(s: &str) -> u64 {
-    16 + s.len() as u64
+    payload_logical_bytes(s.len() as u64)
 }
 
 /// A byte payload's documented logical size (ADR-0042): the 16-byte header
@@ -266,7 +266,15 @@ pub fn str_logical_bytes(s: &str) -> u64 {
 /// [`str_logical_bytes`] and [`Value::logical_bytes`].
 #[inline]
 pub fn bytes_logical_bytes(payload: &[u8]) -> u64 {
-    16 + payload.len() as u64
+    payload_logical_bytes(payload.len() as u64)
+}
+
+/// A length-prefixed payload's documented logical size (ADR-0042): the
+/// 16-byte header plus `len` bytes — the one place the header lives, read
+/// by strings, byte payloads and a vector's packed buffer.
+#[inline]
+pub fn payload_logical_bytes(len: u64) -> u64 {
+    16 + len
 }
 
 impl Value {
@@ -345,7 +353,9 @@ impl Value {
             // footprint (`byte_len`, the one width table), so a FLOAT32
             // vector charges 4 bytes per coordinate, not the 8 the
             // `Vec<Value>` walk charged.
-            Value::Vector { coords, .. } => add_bytes(acc, 16 + coords.byte_len(), budget),
+            Value::Vector { coords, .. } => {
+                add_bytes(acc, payload_logical_bytes(coords.byte_len()), budget)
+            }
             Value::Map(m) => memo.open(depth, m, acc, budget, |memo, acc, next| {
                 add_bytes(acc, 16, budget)?;
                 add_property_bytes(m.iter(), acc, budget, next, memo)

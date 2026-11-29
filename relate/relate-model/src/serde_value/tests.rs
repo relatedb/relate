@@ -867,7 +867,22 @@ fn canonical_spatial_vector_and_escaped_map_json_shapes() {
         (-0.0f64).to_bits()
     );
 
-    // F1 (architecture review): an integer coordinate under a float kind is
+    let map = CypherValue::Map(IndexMap::from([
+        ("__type".into(), CypherValue::Str("point".into())),
+        ("nested".into(), geometry),
+    ]));
+    let encoded = cypher_value_to_json(&map).unwrap();
+    assert_eq!(encoded["__type"], "map");
+    assert_eq!(
+        encoded["value"]["nested"]["geometry_type"],
+        "GeometryCollection"
+    );
+    assert_eq!(try_json_to_cypher_value(&encoded).unwrap(), map);
+}
+
+#[test]
+fn vector_float_kind_integer_coordinates_survive_the_durable_form() {
+    // An integer coordinate under a float kind is
     // legal at full `i64` range and stays in the `Int` family, so the
     // durable form must carry it exactly — a width chosen by the kind (an
     // f32 buffer for FLOAT32) would corrupt it. Any compact encoding
@@ -881,16 +896,4 @@ fn canonical_spatial_vector_and_escaped_map_json_shapes() {
         assert_eq!(reencoded["values"][0].as_i64(), Some(exact));
         assert_eq!(try_json_to_cypher_value(&reencoded).unwrap(), decoded);
     }
-
-    let map = CypherValue::Map(IndexMap::from([
-        ("__type".into(), CypherValue::Str("point".into())),
-        ("nested".into(), geometry),
-    ]));
-    let encoded = cypher_value_to_json(&map).unwrap();
-    assert_eq!(encoded["__type"], "map");
-    assert_eq!(
-        encoded["value"]["nested"]["geometry_type"],
-        "GeometryCollection"
-    );
-    assert_eq!(try_json_to_cypher_value(&encoded).unwrap(), map);
 }
