@@ -209,10 +209,7 @@ fn value_window(
     // fetch it and in how the filter gate reads the row.
     let score_of =
         |value: Option<&Value>| -> Option<f64> { value_coords(value?)?.score(*metric, prepared) };
-    // The scan ranks from the top: a VECTOR source admits no SKIP (the
-    // front's 42N14), so its window is the LIMIT alone — the caller's
-    // growth loop pages the survivors (ADR-0678).
-    let mut top = TopWindow::new(0, limit);
+    let mut top = TopWindow::vector_window(limit);
     if detail.relationship {
         // Relationship carriers: the base has no per-type postings, so the
         // population is the sweep and each record's properties are in hand.
@@ -287,7 +284,7 @@ fn matrix_window(
     graph
         .base()
         .with_vector_matrix(label, property, graph.snapshot_ts(), dim, |matrix| {
-            let mut top = TopWindow::new(0, limit);
+            let mut top = TopWindow::vector_window(limit);
             for (id, row) in matrix.rows() {
                 let Some(score) = similarity_row(*metric, prepared, row) else {
                     continue;

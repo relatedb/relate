@@ -390,6 +390,14 @@ impl TopWindow {
         }
     }
 
+    /// The window of a VECTOR source's scan: the LIMIT alone. The scan
+    /// ranks from the top — a VECTOR source admits no SKIP (the front's
+    /// 42N14) — and the caller's growth loop pages the survivors
+    /// (ADR-0678). The one home of that policy.
+    pub(crate) fn vector_window(limit: usize) -> Self {
+        Self::new(0, limit)
+    }
+
     /// The admission decision for `(score, id)`: what the window would do
     /// with it — `None` drops it. The window has room, or the candidate
     /// beats the worst retained entry; equal `(score, id)` pairs never
