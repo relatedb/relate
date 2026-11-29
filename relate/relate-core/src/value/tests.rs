@@ -411,6 +411,14 @@ fn logical_bytes_cases() -> Vec<(Value, u64)> {
             ),
             16 + 16,
         ),
+        // The charge is the buffer's real footprint: 4 B per FLOAT32 coord.
+        (
+            Value::vector(
+                VectorCoordKind::Float32,
+                VectorCoords::from_f32(vec![1.0, 2.0]),
+            ),
+            16 + 8,
+        ),
     ]
 }
 

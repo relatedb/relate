@@ -341,10 +341,11 @@ impl Value {
             // The packed coordinates are not child Values (ADR-0706):
             // nothing descends and the charge is a pure function of the
             // buffer's length, so it goes straight to `add_bytes` — a memo
-            // entry could not change it. The figure keeps the
-            // per-coordinate 8 bytes the `Vec<Value>` walk charged, so
-            // admission semantics are unchanged.
-            Value::Vector { coords, .. } => add_bytes(acc, 16 + 8 * coords.len() as u64, budget),
+            // entry could not change it. The figure is the buffer's real
+            // footprint (`byte_len`, the one width table), so a FLOAT32
+            // vector charges 4 bytes per coordinate, not the 8 the
+            // `Vec<Value>` walk charged.
+            Value::Vector { coords, .. } => add_bytes(acc, 16 + coords.byte_len(), budget),
             Value::Map(m) => memo.open(depth, m, acc, budget, |memo, acc, next| {
                 add_bytes(acc, 16, budget)?;
                 add_property_bytes(m.iter(), acc, budget, next, memo)

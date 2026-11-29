@@ -14,8 +14,8 @@ use relate_model::EntityKind;
 
 use crate::ctx::ExecCtx;
 use crate::exec::candidates::{
-    expect_enumerated_candidate, index_population, ranked_candidates, resolve_search_index,
-    TopWindow,
+    expect_enumerated_candidate, index_population, node_population_ids, ranked_candidates,
+    resolve_search_index, TopWindow,
 };
 use crate::exec::ddl_options::index_config;
 use crate::exec::search_filters::{
@@ -225,11 +225,40 @@ fn value_window(
     // front's 42N14), so its window is the LIMIT alone — the caller's
     // growth loop pages the survivors (ADR-0678).
     let mut top = TopWindow::new(0, limit);
-    // The one fetch-gate-push sweep.
-    for (id, properties) in index_population(graph, detail) {
-        if let Some(score) = candidate_score(id, &properties)? {
-            top.push(score, id);
+    if detail.relationship {
+        // The one fetch-gate-push sweep over relationship carriers (the
+        // base has no per-type postings, so the population is the sweep).
+        for (id, properties) in index_population(graph, detail) {
+            if let Some(score) = candidate_score(id, &properties)? {
+                top.push(score, id);
+            }
         }
+        return Ok(top);
+    }
+    // Node indexes (ADR-0706 decision 3): one single-key property read per
+    // id, never the per-candidate full-map rebuild; a candidate's other
+    // properties are read only when a filter must see a row the window
+    // would keep — `matrix_window`'s pre-ranking semantics.
+    for id in node_population_ids(graph, detail) {
+        let Some(value) = graph.node_prop(id, property) else {
+            continue;
+        };
+        let Some(coords) = value_coords(&value) else {
+            continue;
+        };
+        let Some(score) = coords.score(*metric, prepared) else {
+            continue;
+        };
+        if !filters.is_empty() {
+            if !top.admits(score, id) {
+                continue;
+            }
+            let node = expect_enumerated_candidate(graph.node(id), id);
+            if !search_filter_passes(graph, id, &node.properties, filters)? {
+                continue;
+            }
+        }
+        top.push(score, id);
     }
     Ok(top)
 }

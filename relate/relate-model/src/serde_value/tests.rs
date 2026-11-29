@@ -867,6 +867,21 @@ fn canonical_spatial_vector_and_escaped_map_json_shapes() {
         (-0.0f64).to_bits()
     );
 
+    // F1 (architecture review): an integer coordinate under a float kind is
+    // legal at full `i64` range and stays in the `Int` family, so the
+    // durable form must carry it exactly — a width chosen by the kind (an
+    // f32 buffer for FLOAT32) would corrupt it. Any compact encoding
+    // selects its width by family, and this pin holds it to that.
+    for exact in [9_007_199_254_740_993_i64, i64::MAX, i64::MIN] {
+        let json = serde_json::json!({
+            "__type": "vector", "coord": "FLOAT32", "dim": 1, "values": [exact],
+        });
+        let decoded = try_json_to_cypher_value(&json).unwrap();
+        let reencoded = cypher_value_to_json(&decoded).unwrap();
+        assert_eq!(reencoded["values"][0].as_i64(), Some(exact));
+        assert_eq!(try_json_to_cypher_value(&reencoded).unwrap(), decoded);
+    }
+
     let map = CypherValue::Map(IndexMap::from([
         ("__type".into(), CypherValue::Str("point".into())),
         ("nested".into(), geometry),

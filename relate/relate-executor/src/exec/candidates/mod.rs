@@ -217,6 +217,21 @@ pub(crate) fn ranked_candidates(
         .collect()
 }
 
+/// The node arm's enumeration alone — the exact per-label ids, sorted and
+/// deduplicated (the multi-label index is the union) — for a scan that
+/// reads one property per id instead of materializing every node's full
+/// map ([`index_population`] is this plus the record reads).
+pub(crate) fn node_population_ids(graph: &ExecGraph<'_>, detail: &IndexDetailSpec) -> Vec<NodeId> {
+    let mut ids: Vec<NodeId> = detail
+        .labels
+        .iter()
+        .flat_map(|label| graph.live_node_ids_with_label(label))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// One FULLTEXT/VECTOR index's entity population: every live entity the
 /// index covers as `(id, properties)` — the population half of the shared
 /// scan contract (the vector and fulltext scans both read it). It carries
@@ -254,14 +269,8 @@ pub(crate) fn index_population(
             })
             .collect()
     } else {
-        let mut ids: Vec<NodeId> = detail
-            .labels
-            .iter()
-            .flat_map(|label| graph.live_node_ids_with_label(label))
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.into_iter()
+        node_population_ids(graph, detail)
+            .into_iter()
             .map(|id| {
                 let node = expect_enumerated_candidate(graph.node(id), id);
                 (id, Arc::clone(&node.properties))

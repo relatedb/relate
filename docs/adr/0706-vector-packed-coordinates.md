@@ -76,6 +76,12 @@ reader keeps its own.
    never the full `to_map` rebuild the graph module itself documents as
    the profile-hot path ([ADR-0033](./0033-label-only-node-views.md)'s
    avoidance pattern, applied to the vector scan).
+   The first packing change left the node arm of the `Value` scan on the
+   full-map path (`graph.node(id)` per candidate); the follow-up that
+   enumerates ids (`node_population_ids`) and reads the one property per
+   id made this decision true of the code. A `WITH` filter reads a row's
+   other properties only for a row the window would keep, as the matrix
+   scan does.
 
 4. **Scores stay bit-identical.** The kernels widen packed coordinates
    through the same `f64` read order, eight-lane accumulation and
@@ -93,7 +99,13 @@ reader keeps its own.
    structure-free scan — packed rows read in place, single-key property
    reads, the per-query population enumeration (label sweep + sort +
    dedup) as the one remaining per-query cost — is A/B'd against the
-   matrix on the #913 workload before the PR lands. Within the ADR-0245
+   matrix on the #913 workload before the PR lands. The A/B must force
+   the `Value` path (an unrelated uncommitted write makes the matrix
+   decline); without that it times the matrix. First measurement, after
+   the single-key read, on a loaded host (10,000 x 384 FLOAT32, nine other
+   properties): the `Value` scan fell from 12-25 ms to 2.4-8 ms against the
+   matrix path's ~4.5 ms, so the matrix is a deletion candidate pending a
+   quiet-host rerun. Within the ADR-0245
    bands, ADR-0705's f32 path is deleted in a follow-up; if the
    enumeration residual dominates at scale, the matrix stays and becomes
    cheaper: its rows hold shared `Arc<[f32]>` clones of the values
