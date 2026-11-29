@@ -186,8 +186,46 @@ struct ElementType {
     member_count: usize,
 }
 
+/// One member row of a flat list: the member's rendered type name and
+/// whether every member of the list is non-null.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct MemberRow {
+    name: String,
+    not_null: bool,
+}
+
+impl MemberRow {
+    fn new(name: impl Into<String>, not_null: bool) -> MemberRow {
+        MemberRow {
+            name: name.into(),
+            not_null,
+        }
+    }
+}
+
+/// A flat list's member rows — non-empty by construction (the only
+/// constructor refuses the empty set, which [`MemberShape::EmptySequence`]
+/// names), so a row set that exists always has a member.
+struct MemberRows(HashSet<MemberRow>);
+
+impl MemberRows {
+    /// `None` for the empty set.
+    fn new(rows: HashSet<MemberRow>) -> Option<MemberRows> {
+        (!rows.is_empty()).then_some(MemberRows(rows))
+    }
+
+    fn single(row: MemberRow) -> MemberRows {
+        MemberRows([row].into())
+    }
+}
+
 /// The member classification of one element, one variant per state the
-/// union merge distinguishes.
+/// union merge distinguishes. The three readers each read the variants
+/// positively, and each states its own policy for
+/// [`MemberShape::EmptySequence`]: [`ElementType::member_rows`] (no rows,
+/// so no subsumption either way), [`ElementType::flat`] (flat, so it
+/// sorts with the flat lists) and [`ElementType::is_empty_sequence`]
+/// (elided by the multi-element union).
 enum MemberShape {
     /// A nested list (a member that is itself a list or byte array
     /// renders an inner `LIST<`) or a non-list element: skips the
@@ -196,8 +234,62 @@ enum MemberShape {
     /// An empty sequence (empty bytes or an empty list): no members at
     /// all, elided by the multi-element union.
     EmptySequence,
-    /// A flat list's non-empty member rows: (member name, not-null).
-    Rows(HashSet<(String, bool)>),
+    /// A flat list's non-empty member rows.
+    Rows(MemberRows),
+}
+
+impl MemberShape {
+    /// The classification of one value, read once.
+    fn of(v: &Value) -> MemberShape {
+        match v {
+            Value::Bytes(b) if b.is_empty() => MemberShape::EmptySequence,
+            Value::Bytes(_) => MemberShape::Rows(MemberRows::single(MemberRow::new(
+                LiteralValueKind::Integer.name(),
+                true,
+            ))),
+            Value::List(items) => MemberShape::of_list(items),
+            _ => MemberShape::NotAList,
+        }
+    }
+
+    /// The classification of a list's items: empty is
+    /// [`MemberShape::EmptySequence`]; an all-null list keeps its null
+    /// member's NULL row; a nested list or byte-array member is
+    /// [`MemberShape::NotAList`].
+    fn of_list(items: &[Value]) -> MemberShape {
+        if items.is_empty() {
+            return MemberShape::EmptySequence;
+        }
+        // The non-null members, collected once: their count is the
+        // element's own not-null flag. A list of only nulls is an
+        // all-null list (whose one member is the null literal — its row
+        // renders NULL and survives the union: live 2026.10.1 types
+        // valueType([[null],[1]]) as
+        // LIST<LIST<NULL> NOT NULL | LIST<INTEGER NOT NULL>>).
+        let non_null: Vec<&Value> = items.iter().filter(|it| !it.is_null()).collect();
+        let not_null = non_null.len() == items.len();
+        if non_null.is_empty() {
+            return MemberShape::Rows(MemberRows::single(MemberRow::new(
+                LiteralValueKind::Null.name(),
+                false,
+            )));
+        }
+        // One walk builds the rows and answers the nested-list question:
+        // a list/byte-array member yields `None` and `collect`
+        // short-circuits on the first one.
+        non_null
+            .into_iter()
+            .map(|it| match it {
+                Value::List(_) | Value::Bytes(_) => None,
+                _ => Some(MemberRow::new(
+                    strip_outer_not_null(&value_type_name(it)),
+                    not_null,
+                )),
+            })
+            .collect::<Option<HashSet<_>>>()
+            .and_then(MemberRows::new)
+            .map_or(MemberShape::NotAList, MemberShape::Rows)
+    }
 }
 
 impl ElementType {
@@ -216,54 +308,11 @@ impl ElementType {
     /// One element's typed representation, classified once from the
     /// value in this pure constructor: the rendered name (the union's
     /// join applies the outer null-sibling strip, where the parent's
-    /// null fact lives) plus the member rows a flat list union
-    /// contributes to the subsumption merge. Empty bytes and an empty
-    /// list are [`MemberShape::EmptySequence`]; non-empty bytes are a
-    /// flat INTEGER list; an all-null list keeps its null member's NULL
-    /// row. A byte-array element's own suffix sits inside the brackets
-    /// and never strips (ADR-0327). [`MemberShape::NotAList`] — a
-    /// nested list (a member that is itself a list or byte array
-    /// renders an inner `LIST<`) or a non-list element — skips the
-    /// subsumption step.
+    /// null fact lives) plus the [`MemberShape`] a flat list union
+    /// contributes to the subsumption merge. A byte-array element's own
+    /// suffix sits inside the brackets and never strips (ADR-0327).
     fn of(v: &Value) -> ElementType {
-        let name = value_type_name(v);
-        let members = match v {
-            Value::Bytes(b) if b.is_empty() => MemberShape::EmptySequence,
-            Value::Bytes(_) => {
-                MemberShape::Rows([(LiteralValueKind::Integer.name().to_string(), true)].into())
-            }
-            Value::List(items) if items.is_empty() => MemberShape::EmptySequence,
-            Value::List(items) => {
-                // The non-null members, collected once: their count is
-                // the element's own not-null flag. A list of only nulls
-                // is an all-null list (whose one member is the null
-                // literal — its row renders NULL and survives the union:
-                // live 2026.10.1 types valueType([[null],[1]]) as
-                // LIST<LIST<NULL> NOT NULL | LIST<INTEGER NOT NULL>>).
-                let non_null: Vec<&Value> = items.iter().filter(|it| !it.is_null()).collect();
-                let not_null = non_null.len() == items.len();
-                if non_null.is_empty() {
-                    MemberShape::Rows([(LiteralValueKind::Null.name().to_string(), false)].into())
-                } else {
-                    // One walk builds the rows and answers the nested-list
-                    // question: a list/byte-array member yields `None` and
-                    // `collect` short-circuits on the first one.
-                    non_null
-                        .into_iter()
-                        .map(|it| match it {
-                            Value::List(_) | Value::Bytes(_) => None,
-                            _ => Some((
-                                strip_outer_not_null(&value_type_name(it)).to_string(),
-                                not_null,
-                            )),
-                        })
-                        .collect::<Option<HashSet<_>>>()
-                        .map_or(MemberShape::NotAList, MemberShape::Rows)
-                }
-            }
-            _ => MemberShape::NotAList,
-        };
-        ElementType::classified(name, members)
+        ElementType::classified(value_type_name(v), MemberShape::of(v))
     }
 
     /// The non-empty member rows a subsumption candidate carries —
@@ -271,7 +320,7 @@ impl ElementType {
     /// empty-sequence marker (which participates in neither side of the
     /// subsumption step; the union's elision owns it). The one read
     /// path for the member classification.
-    fn member_rows(&self) -> Option<&HashSet<(String, bool)>> {
+    fn member_rows(&self) -> Option<&MemberRows> {
         match &self.members {
             MemberShape::Rows(rows) => Some(rows),
             MemberShape::NotAList | MemberShape::EmptySequence => None,
@@ -283,7 +332,10 @@ impl ElementType {
     /// classified shape, so the sort key can never drift from the
     /// classifier and names stay render-only.
     fn flat(&self) -> bool {
-        !matches!(self.members, MemberShape::NotAList)
+        match self.members {
+            MemberShape::Rows(_) | MemberShape::EmptySequence => true,
+            MemberShape::NotAList => false,
+        }
     }
 
     /// The union's CIP-100 order, stated once as the element's own
@@ -330,12 +382,12 @@ impl ElementType {
 /// same list of non-null elements — live Neo4j 2026.10.1 types
 /// `[[1, null], [2]]` as `LIST<LIST<INTEGER> NOT NULL> NOT NULL` and
 /// `[[1, 2], [1.0, 1, null]]` as `LIST<LIST<INTEGER | FLOAT>> NOT NULL`.
-fn subsumes(wide: &HashSet<(String, bool)>, narrow: &HashSet<(String, bool)>) -> bool {
-    wide != narrow
-        && narrow.iter().all(|(name, narrow_not_null)| {
-            wide.iter().any(|(wide_name, wide_not_null)| {
-                wide_name == name && (!wide_not_null || *narrow_not_null)
-            })
+fn subsumes(wide: &MemberRows, narrow: &MemberRows) -> bool {
+    wide.0 != narrow.0
+        && narrow.0.iter().all(|n| {
+            wide.0
+                .iter()
+                .any(|w| w.name == n.name && (!w.not_null || n.not_null))
         })
 }
 
