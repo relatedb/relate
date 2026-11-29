@@ -33,13 +33,9 @@ use super::morsel_agg_types::{
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 
-const NODE_SLOT_BYTES: u64 = 40;
-const GROUP_SLOT_BYTES: u64 = 64;
-
 enum SinkStorage {
     Ungrouped {
         accs: Vec<AggAccum>,
-        matched_any: bool,
     },
     SingleNode {
         slot: usize,
@@ -60,7 +56,7 @@ struct AggregateSink<'a> {
     bound_nodes: Vec<Option<NodeId>>,
     scratch_keys: Vec<Vec<Option<Value>>>,
     scratch_aggs: Vec<Vec<Option<Value>>>,
-    charge: WorkspaceCharge,
+    _charge: WorkspaceCharge,
     group_retained: RetainedTotal,
 }
 
@@ -86,7 +82,6 @@ impl<'a> AggregateSink<'a> {
                 )?;
                 SinkStorage::Ungrouped {
                     accs: agg_specs.iter().map(AggAccum::new).collect(),
-                    matched_any: false,
                 }
             }
             [KeySpec::Node(slot)] => SinkStorage::SingleNode {
@@ -98,10 +93,12 @@ impl<'a> AggregateSink<'a> {
             },
         };
 
+        let mut buf_bytes: u64 = 0;
         let mut scratch_keys = Vec::with_capacity(key_specs.len());
         for key in &key_specs {
             if matches!(key, KeySpec::NodeProp(_, _)) {
                 scratch_keys.push(vec![None; BATCH_ROWS]);
+                buf_bytes += crate::workspace::value_buffer_bytes(BATCH_ROWS);
             } else {
                 scratch_keys.push(Vec::new());
             }
@@ -117,6 +114,7 @@ impl<'a> AggregateSink<'a> {
                 | AggSpec::MaxNodeProp { .. }
                 | AggSpec::CollectNodeProp { .. } => {
                     scratch_aggs.push(vec![None; BATCH_ROWS]);
+                    buf_bytes += crate::workspace::value_buffer_bytes(BATCH_ROWS);
                 }
                 _ => {
                     scratch_aggs.push(Vec::new());
@@ -124,11 +122,7 @@ impl<'a> AggregateSink<'a> {
             }
         }
 
-        let buf_bytes = (scratch_keys.iter().filter(|s| !s.is_empty()).count()
-            + scratch_aggs.iter().filter(|s| !s.is_empty()).count())
-            * BATCH_ROWS
-            * std::mem::size_of::<Option<Value>>();
-        let charge = WorkspaceCharge::retain(buf_bytes as u64)?;
+        let _charge = WorkspaceCharge::retain(buf_bytes)?;
 
         Ok(Self {
             graph,
@@ -140,7 +134,7 @@ impl<'a> AggregateSink<'a> {
             bound_nodes: vec![None; nslots],
             scratch_keys,
             scratch_aggs,
-            charge,
+            _charge,
             group_retained,
         })
     }
@@ -213,8 +207,7 @@ impl MorselSink for AggregateSink<'_> {
             note_path_binding();
 
             match &mut self.storage {
-                SinkStorage::Ungrouped { accs, matched_any } => {
-                    *matched_any = true;
+                SinkStorage::Ungrouped { accs } => {
                     feed_aggs(&feed_ctx, chunk, r, accs, &mut self.group_retained)?;
                 }
                 SinkStorage::SingleNode { slot, groups } => {
@@ -228,10 +221,6 @@ impl MorselSink for AggregateSink<'_> {
                             1,
                             SeatShape::of::<AggAccum>(self.agg_specs.len()),
                         )?;
-                        if groups.len() == groups.capacity() {
-                            let added = groups.capacity().max(4) as u64 * NODE_SLOT_BYTES;
-                            self.charge.resize(self.charge.bytes() + added)?;
-                        }
                     }
                     let accs = groups
                         .entry(node)
@@ -262,10 +251,6 @@ impl MorselSink for AggregateSink<'_> {
                             vals.len(),
                             SeatShape::of::<AggAccum>(self.agg_specs.len()),
                         )?;
-                        if groups.len() == groups.capacity() {
-                            let added = groups.capacity().max(4) as u64 * GROUP_SLOT_BYTES;
-                            self.charge.resize(self.charge.bytes() + added)?;
-                        }
                     }
                     let entry = match groups.entry(group_keys) {
                         Entry::Occupied(entry) => entry.into_mut(),
@@ -283,6 +268,14 @@ impl MorselSink for AggregateSink<'_> {
     }
 }
 
+fn push_missing<T: PartialEq + Clone>(dst: &mut Vec<T>, src: &[T]) {
+    for item in src {
+        if !dst.contains(item) {
+            dst.push(item.clone());
+        }
+    }
+}
+
 fn merge_nodes(n0: &NodePattern, n1: &NodePattern) -> Option<NodePattern> {
     if n0.where_clause.is_some() || n1.where_clause.is_some() {
         return None;
@@ -294,17 +287,9 @@ fn merge_nodes(n0: &NodePattern, n1: &NodePattern) -> Option<NodePattern> {
         (Some(_), Some(_)) => return None,
     };
     let mut labels = n0.labels.clone();
-    for l in &n1.labels {
-        if !labels.contains(l) {
-            labels.push(l.clone());
-        }
-    }
+    push_missing(&mut labels, &n1.labels);
     let mut prop_keys = n0.prop_keys.clone();
-    for k in &n1.prop_keys {
-        if !prop_keys.contains(k) {
-            prop_keys.push(k.clone());
-        }
-    }
+    push_missing(&mut prop_keys, &n1.prop_keys);
     let label_expr = match (&n0.label_expr, &n1.label_expr) {
         (None, None) => None,
         (Some(e), None) => Some(e.clone()),
@@ -559,16 +544,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     }
 
     let out: Vec<Row> = match sink.storage {
-        SinkStorage::Ungrouped { accs, matched_any } => {
-            if !matched_any {
-                sink.group_retained.add_group_landing(
-                    graph,
-                    0,
-                    &[],
-                    0,
-                    SeatShape::of::<AggAccum>(sink.agg_specs.len()),
-                )?;
-            }
+        SinkStorage::Ungrouped { accs } => {
             let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
             let vals = finished?;
             vec![project_ranked_row(output.items, &ranks, &[], |a| {

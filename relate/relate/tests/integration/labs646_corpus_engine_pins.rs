@@ -23,7 +23,7 @@ use crate::common;
 use common::{connection, rows};
 
 #[test]
-fn labs646_count_over_a_fixed_length_path_variable_is_undefined() {
+fn labs646_count_over_a_fixed_length_path_variable_matches_var_length() {
     let mut c = connection();
     common::run(
         &mut c,

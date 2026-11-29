@@ -230,17 +230,6 @@ pub(super) struct DistinctAcc {
     pub(super) set: DistinctSet,
 }
 
-impl Clone for DistinctAcc {
-    fn clone(&self) -> Self {
-        Self {
-            set: self
-                .set
-                .try_clone()
-                .unwrap_or_else(|_| self.set.clone_contents()),
-        }
-    }
-}
-
 pub(super) enum AggAccum {
     CountStar(i64),
     Count(i64),
