@@ -140,14 +140,18 @@ def db_hits_bands(base: dict, rep: dict) -> list[str]:
     return diags
 
 
-def verdict(baseline: dict, report: dict) -> tuple[str, list[str]]:
+def verdict(
+    baseline: dict,
+    report: dict,
+    warn_on_different_cpu: bool = False,
+) -> tuple[str, list[str]]:
     """The one public verdict layer: (status, diagnostics). Builds the
     keyed views, then runs the layers in order: the hard-failure layer
     (unconditional — a hard failure wins every status, answers are judged
     in every class), the store-read band (db_hits is deterministic, so it
     is class-independent and also unconditional), the class gate, and
     last the p50 and memory bands on a clean, matched pair. Status is
-    `ok`, `fail`, or `incompatible` (class mismatch: the p50 and memory
+    `ok`, `fail`, `warn`, or `incompatible` (class mismatch: the p50 and memory
     bands skipped, hard failures and the store-read band already
     judged)."""
     rep: dict[tuple, dict] = {}
@@ -167,13 +171,31 @@ def verdict(baseline: dict, report: dict) -> tuple[str, list[str]]:
     # (INCOMPATIBLE in Actions) but never softens a hard failure above.
     if _env.environment_mismatches(baseline.get("environment"), report.get("environment")):
         return "incompatible", []
-    diags = bands(base, rep)
+
+    cpu_match = _env.compare_cpu_models(baseline, report)
+    band_diags = bands(base, rep)
     env_rss = baseline.get("peak_rss_bytes")
     rss = report.get("peak_rss_bytes")
     if env_rss is not None and rss is not None and rss > RSS_RATIO * env_rss:
         diags.append(f"peak RSS {rss} > {RSS_RATIO}x {env_rss}")
+
+    if cpu_match.is_mismatch:
+        warn_msg = f"WARNING: {cpu_match.warning_message}"
+        if warn_on_different_cpu:
+            warnings = [warn_msg]
+            for d in band_diags:
+                warnings.append(f"WARNING: {d} (different CPUs; timing regression not failed)")
+            if diags:
+                return "fail", diags + warnings
+            return "warn", warnings
+        # Fail-closed default: prominent warning banner always printed, but timing regressions FAIL the gate
+        diags.insert(0, warn_msg)
+
+    diags.extend(band_diags)
     if diags:
         return "fail", diags
+    if cpu_match.is_mismatch:
+        return "warn", [f"WARNING: {cpu_match.warning_message}"]
     return "ok", []
 
 
@@ -181,9 +203,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--baseline", required=True, type=Path)
     ap.add_argument("--report", required=True, type=Path)
+    ap.add_argument(
+        "--warn-on-different-cpu",
+        action="store_true",
+        default=os.environ.get("QUERY_LATENCY_WARN_ON_DIFFERENT_CPU", "0") == "1",
+        help="demote cross-CPU latency p50 regressions to warnings instead of failing the gate",
+    )
     args = ap.parse_args()
 
-    status, diags = verdict(load(args.baseline), load(args.report))
+    status, diags = verdict(
+        load(args.baseline), load(args.report), warn_on_different_cpu=args.warn_on_different_cpu
+    )
     for d in diags:
         print(f"compare-query-latency: {d}", file=sys.stderr)
     if status == "fail":

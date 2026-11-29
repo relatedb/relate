@@ -33,6 +33,8 @@ pub struct Report {
     /// The process's peak RSS, or `null` when no sample was available
     /// (unsupported platform, or the platform query failed).
     pub peak_rss_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_model: Option<String>,
     pub queries: Vec<QueryOutcome>,
 }
 
@@ -164,6 +166,49 @@ pub fn git_state() -> Git {
     }
 }
 
+/// Normalize raw CPU model text by stripping and collapsing whitespace.
+pub fn normalize_cpu_model(raw: &str) -> Option<String> {
+    let trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Detect the host CPU model name, trimmed and whitespace-collapsed.
+pub fn detect_cpu_model() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/proc/cpuinfo") {
+            for line in content.lines() {
+                if line.starts_with("model name") {
+                    if let Some((_, model)) = line.split_once(':') {
+                        if let Some(norm) = normalize_cpu_model(model) {
+                            return Some(norm);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("sysctl")
+            .args(["-n", "machdep.cpu.brand_string"])
+            .output()
+        {
+            if output.status.success() {
+                let s = String::from_utf8_lossy(&output.stdout);
+                if let Some(norm) = normalize_cpu_model(&s) {
+                    return Some(norm);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +239,7 @@ mod tests {
                 open_seconds: 2.5,
             },
             peak_rss_bytes: None,
+            cpu_model: None,
             queries: vec![QueryOutcome {
                 qid: 7,
                 query_sha256: "x".into(),
@@ -241,5 +287,28 @@ mod tests {
             })
         );
         assert!(v["queries"][0].get("detail").is_none());
+        assert!(v.get("cpu_model").is_none());
+    }
+
+    #[test]
+    fn normalize_cpu_model_collapses_whitespace_and_rejects_empty() {
+        assert_eq!(normalize_cpu_model("   "), None);
+        assert_eq!(normalize_cpu_model(""), None);
+        assert_eq!(
+            normalize_cpu_model("  AMD   EPYC  7763 \n 64-Core   Processor  "),
+            Some("AMD EPYC 7763 64-Core Processor".into())
+        );
+    }
+
+    #[test]
+    fn json_report_includes_cpu_model_when_present() {
+        let mut rep = report(Status::Ok);
+        rep.cpu_model = Some("AMD EPYC 7763 64-Core Processor".into());
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("report.json");
+        rep.write_json(&p).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["cpu_model"], "AMD EPYC 7763 64-Core Processor");
     }
 }

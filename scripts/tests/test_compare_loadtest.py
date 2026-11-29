@@ -126,6 +126,59 @@ class CompareLoadtestTests(unittest.TestCase):
         self.assertEqual(logical.returncode, 1)
         self.assertIn("logical_bytes", logical.stderr)
 
+    def test_same_cpu_model_gating_preserved(self) -> None:
+        env_epyc = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        result = self.compare(
+            report(p99=1_000_000, env=env_epyc),
+            report(p99=1_300_000, env=env_epyc),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("p99", result.stderr)
+
+    def test_different_cpu_model_fails_closed_by_default(self) -> None:
+        base_env = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        result = self.compare(
+            report(p99=1_000_000, env=base_env),
+            report(p99=1_300_000, env=cur_env),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("different CPUs", result.stderr)
+        self.assertIn("p99", result.stderr)
+
+    def test_different_cpu_model_with_warn_on_different_cpu_demotes_to_warning(self) -> None:
+        base_env = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        result, _ = run_pair(
+            report(p99=1_000_000, env=base_env),
+            report(p99=1_300_000, env=cur_env),
+            flags=("--warn-on-different-cpu",),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("different CPUs", result.stderr)
+        self.assertIn("compare-loadtest: ok", result.stdout)
+
+    def test_different_cpu_model_correctness_breach_still_fails(self) -> None:
+        base_env = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        result, _ = run_pair(
+            report(p99=1_000_000, env=base_env),
+            report(p99=1_300_000, env=cur_env, errors=1),
+            flags=("--warn-on-different-cpu",),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("errors=1", result.stderr)
+
+    def test_legacy_baseline_missing_cpu_model_preserves_gating(self) -> None:
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        # ENV has no cpu_model, representing a legacy frozen baseline
+        result = self.compare(
+            report(p99=1_000_000, env=ENV),
+            report(p99=1_300_000, env=cur_env),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("p99", result.stderr)
+
 
 class RenderMarkdownTests(unittest.TestCase):
     """--render-only / --markdown-out render tables without touching the gate."""
@@ -363,6 +416,45 @@ class RenderMarkdownTests(unittest.TestCase):
         result, table = render(base, report(p99=1_000_000, usecases=base_ucs[:1]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("| b | — | 2.00 ms | — | — | fail (missing in PR) |", table)
+
+    def test_markdown_renders_cpu_model_and_hardware_mismatch_banner(self) -> None:
+        base_env = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        result, table = render(
+            report(p99=1_000_000, env=base_env),
+            report(p99=1_300_000, env=cur_env),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "| cpu_model | AMD EPYC 7763 64-Core Processor | AMD EPYC 9V74 80-Core Processor | — | mismatch |",
+            table,
+        )
+        self.assertIn(
+            "> **Warning (hardware mismatch):** different CPUs (AMD EPYC 7763 64-Core Processor vs AMD EPYC 9V74 80-Core Processor) — raw wall-clock/ops/s comparison is not comparable.",
+            table,
+        )
+        self.assertIn("fail (above limit; different CPU)", table)
+
+        # With --warn-on-different-cpu, failure is demoted to warning
+        res_warn, table_warn = render(
+            report(p99=1_000_000, env=base_env),
+            report(p99=1_300_000, env=cur_env),
+            flags=("--warn-on-different-cpu",),
+        )
+        self.assertEqual(res_warn.returncode, 0, res_warn.stderr)
+        self.assertIn("warn (above limit; different CPU)", table_warn)
+
+    def test_markdown_renders_legacy_baseline_unrecorded_cpu_model(self) -> None:
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        result, table = render(
+            report(p99=1_000_000, env=ENV),
+            report(p99=1_000_000, env=cur_env),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "| cpu_model | (unrecorded) | AMD EPYC 9V74 80-Core Processor | — | baseline cpu_model unrecorded |",
+            table,
+        )
 
 
 if __name__ == "__main__":

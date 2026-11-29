@@ -30,6 +30,7 @@ _spec.loader.exec_module(_verdict)
 # verdict it maps, and the per-kind policy the explainer projects from are
 # defined there, exactly once.
 BREACH = _verdict.BREACH
+CpuMatch = _verdict.CpuMatch
 EnvMismatch = _verdict.EnvMismatch
 MISSING = _verdict.MISSING
 NEW = _verdict.NEW
@@ -173,6 +174,21 @@ def _environment_row(base: dict, cur: dict, env_mismatches: list[EnvMismatch]) -
     )
 
 
+def _cpu_model_row(cpu_match: CpuMatch) -> Row:
+    """cpu_model row: baseline, PR, delta, and status."""
+    base_disp = _esc(cpu_match.base_cpu) if cpu_match.base_cpu else "(unrecorded)"
+    cur_disp = _esc(cpu_match.cur_cpu) if cpu_match.cur_cpu else "(unrecorded)"
+    if cpu_match.base_cpu and cpu_match.cur_cpu:
+        status = "mismatch" if cpu_match.is_mismatch else "match"
+    elif cpu_match.cur_cpu and not cpu_match.base_cpu:
+        status = "baseline cpu_model unrecorded"
+    elif cpu_match.base_cpu and not cpu_match.cur_cpu:
+        status = "PR unrecorded"
+    else:
+        status = "unrecorded"
+    return Row(["cpu_model", base_disp, cur_disp, "—", status])
+
+
 def _banded(
     mismatch: bool, applicable: bool, evaluated: tuple[str, str, bool]
 ) -> tuple[str, str, bool]:
@@ -192,10 +208,16 @@ def _generic_rows(
     th: Thresholds,
     env_mismatches: list[EnvMismatch],
     verdicts: list[UsecaseVerdict],
+    cpu_match: CpuMatch,
+    *,
+    warn_on_different_cpu: bool = False,
 ) -> list[Row]:
-    """Fraud/identity shape: environment, errors, ops/s, p99, logical bytes."""
+    """Fraud/identity shape: environment, cpu_model, errors, ops/s, p99, logical bytes."""
     mismatch = bool(env_mismatches)
-    rows = [_environment_row(base, cur, env_mismatches)]
+    rows = [
+        _environment_row(base, cur, env_mismatches),
+        _cpu_model_row(cpu_match),
+    ]
 
     b_err = sum(u.get("errors") or 0 for u in base.get("usecases") or [])
     c_err = sum(u.get("errors") or 0 for u in cur.get("usecases") or [])
@@ -216,15 +238,29 @@ def _generic_rows(
     b_tp = (base.get("throughput") or {}).get("ops_per_sec")
     c_tp = (cur.get("throughput") or {}).get("ops_per_sec")
     ops_failed = ops_breach(c_tp, b_tp, th)
-    ops_delta, ops_status, ops_failed = _banded(
-        mismatch,
-        bool(b_tp),
-        (
-            _delta(c_tp, b_tp, _fmt_ops),
-            f"fail (< {th.min_tp}× baseline)" if ops_failed else "ok",
-            ops_failed,
-        ),
-    )
+    if cpu_match.is_mismatch:
+        if ops_failed:
+            if warn_on_different_cpu:
+                ops_status = f"warn (< {th.min_tp}× baseline; different CPU)"
+                ops_failed = False
+            else:
+                ops_status = f"fail (< {th.min_tp}× baseline; different CPU)"
+                ops_failed = True
+        else:
+            ops_status = "ok"
+        ops_delta = _delta(c_tp, b_tp, _fmt_ops)
+        if mismatch:
+            ops_delta, ops_status, ops_failed = "—", SKIP, False
+    else:
+        ops_delta, ops_status, ops_failed = _banded(
+            mismatch,
+            bool(b_tp),
+            (
+                _delta(c_tp, b_tp, _fmt_ops),
+                f"fail (< {th.min_tp}× baseline)" if ops_failed else "ok",
+                ops_failed,
+            ),
+        )
     rows.append(
         Row(
             ["ops/s", _fmt_ops(b_tp), _fmt_ops(c_tp), ops_delta, ops_status],
@@ -243,15 +279,26 @@ def _generic_rows(
             else max(gated, key=lambda v: v.cur_p99 - v.base_p99)
         )
         p99_failed = worst.status == BREACH
-        p99_delta, p99_status, p99_failed = _banded(
-            mismatch,
-            True,  # a gated worst exists; the no-comparable case is the row below
-            (
-                _delta(worst.cur_p99, worst.base_p99, _fmt_ms),
-                "fail (above limit)" if p99_failed else "ok",
-                p99_failed,
-            ),
-        )
+        if cpu_match.is_mismatch and p99_failed:
+            if warn_on_different_cpu:
+                p99_status = "warn (above limit; different CPU)"
+                p99_failed = False
+            else:
+                p99_status = "fail (above limit; different CPU)"
+                p99_failed = True
+            p99_delta = _delta(worst.cur_p99, worst.base_p99, _fmt_ms)
+            if mismatch:
+                p99_delta, p99_status, p99_failed = "—", SKIP, False
+        else:
+            p99_delta, p99_status, p99_failed = _banded(
+                mismatch,
+                True,  # a gated worst exists; the no-comparable case is the row below
+                (
+                    _delta(worst.cur_p99, worst.base_p99, _fmt_ms),
+                    "fail (above limit)" if p99_failed else "ok",
+                    p99_failed,
+                ),
+            )
         rows.append(
             Row(
                 [
@@ -295,7 +342,12 @@ _P99_HEADER = ["Use case", "ops", "Baseline p99", "PR p99", "Δ", "Status"]
 
 
 def _p99_rows(
-    verdicts: list[UsecaseVerdict], th: Thresholds, env_mismatches: list[EnvMismatch]
+    verdicts: list[UsecaseVerdict],
+    th: Thresholds,
+    env_mismatches: list[EnvMismatch],
+    cpu_match: CpuMatch,
+    *,
+    warn_on_different_cpu: bool = False,
 ) -> list[Row]:
     """Per-use-case p99 rows: the status ladder maps verdicts, with an
     environment mismatch devaluing comparable rows to `skipped`."""
@@ -313,7 +365,13 @@ def _p99_rows(
         elif v.status == NOT_GATED:
             status, failed = f"not gated (ops < {th.min_ops_for_p99})", False
         elif v.status == BREACH:
-            status, failed = "fail (above limit)", True
+            if cpu_match.is_mismatch:
+                if warn_on_different_cpu:
+                    status, failed = "warn (above limit; different CPU)", False
+                else:
+                    status, failed = "fail (above limit; different CPU)", True
+            else:
+                status, failed = "fail (above limit)", True
         else:
             status, failed = "ok", False
         delta = (
@@ -350,11 +408,18 @@ def _p99_details(rows: list[Row]) -> list[str]:
 
 
 def _memory_rows(
-    base: dict, cur: dict, th: Thresholds, env_mismatches: list[EnvMismatch]
+    base: dict,
+    cur: dict,
+    th: Thresholds,
+    env_mismatches: list[EnvMismatch],
+    cpu_match: CpuMatch,
 ) -> list[Row]:
     """Memory-shape pair: exact logical bytes and banded RSS ratio per shape."""
     mismatch = bool(env_mismatches)
-    rows = [_environment_row(base, cur, env_mismatches)]
+    rows = [
+        _environment_row(base, cur, env_mismatches),
+        _cpu_model_row(cpu_match),
+    ]
     b_shapes, c_shapes = shape_map(base), shape_map(cur)
     order = list(b_shapes) + [k for k in c_shapes if k not in b_shapes]
     for key in order:
@@ -414,9 +479,17 @@ def _memory_rows(
     return rows
 
 
-def _checkpoint_rows(base: dict, cur: dict, env_mismatches: list[EnvMismatch]) -> list[Row]:
+def _checkpoint_rows(
+    base: dict,
+    cur: dict,
+    env_mismatches: list[EnvMismatch],
+    cpu_match: CpuMatch,
+) -> list[Row]:
     """Checkpoint pair: environment plus the top-level size fields (not gated)."""
-    rows = [_environment_row(base, cur, env_mismatches)]
+    rows = [
+        _environment_row(base, cur, env_mismatches),
+        _cpu_model_row(cpu_match),
+    ]
     for key in ("logical_used_bytes", "rss_bytes", "data_file_bytes"):
         b_v, c_v = base.get(key), cur.get(key)
         rows.append(
@@ -426,34 +499,54 @@ def _checkpoint_rows(base: dict, cur: dict, env_mismatches: list[EnvMismatch]) -
 
 
 def _generic_section(
-    base: dict, cur: dict, th: Thresholds, checks: PairChecks
+    base: dict,
+    cur: dict,
+    th: Thresholds,
+    checks: PairChecks,
+    *,
+    warn_on_different_cpu: bool = False,
+    **_kwargs,
 ) -> tuple[list[str], bool]:
     """The generic section: the comparison table plus the collapsed
     per-use-case p99 details; failing when either table has a failed row."""
     verdicts = usecase_verdicts(base, cur, th)
-    rows = _generic_rows(base, cur, th, checks.env_mismatches, verdicts)
-    detail_rows = _p99_rows(verdicts, th, checks.env_mismatches)
+    rows = _generic_rows(
+        base,
+        cur,
+        th,
+        checks.env_mismatches,
+        verdicts,
+        checks.cpu_match,
+        warn_on_different_cpu=warn_on_different_cpu,
+    )
+    detail_rows = _p99_rows(
+        verdicts,
+        th,
+        checks.env_mismatches,
+        checks.cpu_match,
+        warn_on_different_cpu=warn_on_different_cpu,
+    )
     lines = [*_table(rows), "", *_p99_details(detail_rows)]
     failing = any(row.failed for row in rows) or any(row.failed for row in detail_rows)
     return lines, failing
 
 
 def _memory_section(
-    base: dict, cur: dict, th: Thresholds, checks: PairChecks
+    base: dict, cur: dict, th: Thresholds, checks: PairChecks, **_kwargs
 ) -> tuple[list[str], bool]:
     """The memory-shape section: the shape table; logical bytes stay banded
     on a mismatch, the rss rows are devalued by theirs."""
-    rows = _memory_rows(base, cur, th, checks.env_mismatches)
+    rows = _memory_rows(base, cur, th, checks.env_mismatches, checks.cpu_match)
     return _table(rows), any(row.failed for row in rows)
 
 
 def _checkpoint_section(
-    base: dict, cur: dict, th: Thresholds, checks: PairChecks
+    base: dict, cur: dict, th: Thresholds, checks: PairChecks, **_kwargs
 ) -> tuple[list[str], bool]:
     """The checkpoint section: the size table. Size rows are informational
     only, so nothing fails; `th` is the uniform section shape — the
     checkpoint walk has no band."""
-    rows = _checkpoint_rows(base, cur, checks.env_mismatches)
+    rows = _checkpoint_rows(base, cur, checks.env_mismatches, checks.cpu_match)
     return _table(rows), any(row.failed for row in rows)
 
 
@@ -494,6 +587,7 @@ def render_markdown(
     cur_path: Path,
     th: Thresholds,
     report_kind: str | None = None,
+    warn_on_different_cpu: bool = False,
 ) -> Rendered:
     """One markdown comparison table for the pair plus its status token.
     The pair's kind selects its section builder from the module-level
@@ -517,8 +611,18 @@ def render_markdown(
         )
         lines.append(_mismatch_explainer(kind))
         lines.append("")
+    if checks.cpu_match.is_mismatch:
+        lines.append(
+            "> **Warning (hardware mismatch):** different CPUs "
+            f"({_esc(checks.cpu_match.base_cpu or 'unrecorded')} vs "
+            f"{_esc(checks.cpu_match.cur_cpu or 'unrecorded')}) — "
+            "raw wall-clock/ops/s comparison is not comparable."
+        )
+        lines.append("")
 
-    section, failing = _SECTION_BUILDERS[kind](base, cur, th, checks)
+    section, failing = _SECTION_BUILDERS[kind](
+        base, cur, th, checks, warn_on_different_cpu=warn_on_different_cpu
+    )
     lines += section
     return Rendered("\n".join(lines) + "\n", _status_token(failing, checks))
 

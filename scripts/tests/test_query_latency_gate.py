@@ -35,6 +35,16 @@ ENV = {
 # derived beside ENV so the mismatch's shape is one edit.
 LOCAL_ENV = dict(ENV, runner="local")
 
+CPU_MODEL_A = "AMD EPYC 7763 64-Core Processor"
+CPU_MODEL_B = "AMD EPYC 9V74 80-Core Processor"
+
+
+def cpu_report(queries, cpu_model=None, **kwargs):
+    rep = report(queries, **kwargs)
+    if cpu_model is not None:
+        rep["cpu_model"] = cpu_model
+    return rep
+
 
 def query(qid, profile, p50_ns, mean_ns=None, status="ok", detail=None, db_hits=1000):
     """One QueryOutcome in the suite report's shape (engine Stats)."""
@@ -259,6 +269,68 @@ class QueryLatencyCompareTests(unittest.TestCase):
         self.assertEqual(
             self.run_compare(self.base(), local, extra_env={"GITHUB_ACTIONS": "true"}).returncode, 1
         )
+
+    def test_same_cpu_model_latency_regression_fails(self):
+        base = dict(self.base(), cpu_model=CPU_MODEL_A)
+        rep = cpu_report(
+            [query(1, "upstream", 1_700_000), query(19, "upstream", 130_000_000)],
+            cpu_model=CPU_MODEL_A,
+        )
+        status, diags = ql_compare.verdict(base, rep)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("q1/upstream p50" in d for d in diags))
+        self.assertEqual(self.run_compare(base, rep).returncode, 1)
+
+    def test_different_cpu_model_fails_closed_by_default(self):
+        base = dict(self.base(), cpu_model=CPU_MODEL_A)
+        rep = cpu_report(
+            [query(1, "upstream", 1_700_000), query(19, "upstream", 130_000_000)],
+            cpu_model=CPU_MODEL_B,
+        )
+        # Default is fail-closed: prints prominent warning banner, but fails gate
+        status, diags = ql_compare.verdict(base, rep)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("WARNING: different CPUs" in d for d in diags))
+        self.assertTrue(any("q1/upstream p50" in d for d in diags))
+        self.assertEqual(self.run_compare(base, rep).returncode, 1)
+
+    def test_different_cpu_model_with_warn_on_different_cpu_demotes_to_warning(self):
+        base = dict(self.base(), cpu_model=CPU_MODEL_A)
+        rep = cpu_report(
+            [query(1, "upstream", 1_700_000), query(19, "upstream", 130_000_000)],
+            cpu_model=CPU_MODEL_B,
+        )
+        status, diags = ql_compare.verdict(base, rep, warn_on_different_cpu=True)
+        self.assertEqual(status, "warn")
+        self.assertTrue(any("WARNING: different CPUs" in d for d in diags))
+        self.assertTrue(any("different CPUs; timing regression not failed" in d for d in diags))
+        res = self.run_compare(
+            base, rep, extra_env={"QUERY_LATENCY_WARN_ON_DIFFERENT_CPU": "1"}
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("different CPUs", res.stderr)
+
+    def test_different_cpu_model_correctness_failure_still_fails(self):
+        base = dict(self.base(), cpu_model=CPU_MODEL_A)
+        rep = cpu_report(
+            [query(1, "upstream", 1_700_000, status="wrong", detail="answer differs")],
+            cpu_model=CPU_MODEL_B,
+        )
+        status, diags = ql_compare.verdict(base, rep, warn_on_different_cpu=True)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("q1/upstream not ok" in d for d in diags))
+        self.assertEqual(self.run_compare(base, rep).returncode, 1)
+
+    def test_legacy_baseline_missing_cpu_model_latency_regression_fails(self):
+        # self.base() has no cpu_model
+        rep = cpu_report(
+            [query(1, "upstream", 1_700_000), query(19, "upstream", 130_000_000)],
+            cpu_model=CPU_MODEL_B,
+        )
+        status, diags = ql_compare.verdict(self.base(), rep)
+        self.assertEqual(status, "fail")
+        self.assertTrue(any("q1/upstream p50" in d for d in diags))
+        self.assertEqual(self.run_compare(self.base(), rep).returncode, 1)
 
 
 if __name__ == "__main__":
