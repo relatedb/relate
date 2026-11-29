@@ -88,6 +88,17 @@ class Staging(unittest.TestCase):
         )
         self.assertNotIn("assets.json", TEXT)
 
+    def test_every_work_dir_use_is_a_declared_staging_form(self) -> None:
+        # The invariant behind the named set above: nothing is staged under
+        # the work directory by a spelling the inventory does not read. Every
+        # non-comment $WorkDir occurrence is its parameter declaration, the
+        # pass-through to a callee, or a Join-Path destination.
+        code = "\n".join(l for l in TEXT.splitlines() if not l.lstrip().startswith("#"))
+        stray = re.sub(
+            r"\[string\] \$WorkDir|-WorkDir \$WorkDir|Join-Path \$WorkDir", "", code
+        )
+        self.assertNotIn("$WorkDir", stray)
+
     def test_no_predictable_download_path(self) -> None:
         self.assertNotRegex(TEXT, r"relate-assets-|relate-\$version")
 
