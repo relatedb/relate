@@ -147,7 +147,12 @@ pub(crate) fn oriented_start(rp: &RelPattern, start: NodeId, end: NodeId) -> Opt
 /// enumeration-filtered (the LABS-161 rel seek, which can point at a
 /// since-deleted rel) spells its own miss handling — `SeekedRel::Gone`.
 pub(crate) fn expect_enumerated_candidate<T>(candidate: Option<T>, id: i64) -> T {
-    candidate.unwrap_or_else(|| panic!("enumerated candidate {id} vanished from the read snapshot"))
+    candidate.unwrap_or_else(|| vanished_enumerated_candidate(id))
+}
+
+/// The one spelling of the enumerated-candidate invariant's panic.
+fn vanished_enumerated_candidate(id: i64) -> ! {
+    panic!("enumerated candidate {id} vanished from the read snapshot")
 }
 
 /// The one SEARCH index resolution (stellar round 3, std-6): the schema
@@ -221,10 +226,9 @@ pub(crate) fn ranked_candidates(
 /// so it must exist in the read snapshot — the shared panic, without
 /// fetching the record.
 fn expect_enumerated_node(graph: &ExecGraph<'_>, id: NodeId) {
-    assert!(
-        graph.node_exists(id),
-        "enumerated candidate {id} vanished from the read snapshot"
-    );
+    if !graph.node_exists(id) {
+        vanished_enumerated_candidate(id);
+    }
 }
 
 /// One property of an enumerated node, by a single-key read. `None` only
@@ -343,16 +347,16 @@ impl PartialOrd for Ranked {
     }
 }
 
-/// What [`TopWindow`] does with a candidate: the admission decision
-/// (`None` drops it), so [`TopWindow::push`] enacts the decision instead
-/// of re-deriving it, and a scan can pre-gate per-candidate work on
-/// [`TopWindow::push_if_passes`] (ADR-0705's filter reads).
+/// What [`TopWindow`] does with a candidate, carrying the candidate it was
+/// decided for (`None` from `admission_for` drops it): the decision is
+/// enacted instead of re-derived, and [`TopWindow::push_if_passes`] pre-gates
+/// per-candidate work on it (ADR-0705's filter reads).
 enum Admission {
     /// Room in the window: append.
-    Append,
+    Append(Ranked),
     /// Window full and the candidate beats the worst retained entry:
     /// replace it.
-    Replace,
+    Replace(Ranked),
 }
 
 /// ADR-0256: the bounded top-k collector for the indexed scans — the one
@@ -394,13 +398,14 @@ impl TopWindow {
     /// of the decision: [`Self::push`] and [`Self::push_if_passes`] both
     /// enact it.
     fn admission_for(&self, score: f64, id: i64) -> Option<Admission> {
+        let candidate = Ranked { score, id };
         if self.worst_first.len() < self.window {
-            return Some(Admission::Append);
+            return Some(Admission::Append(candidate));
         }
         self.worst_first
             .peek()
-            .is_some_and(|worst| Ranked { score, id } > worst.0)
-            .then_some(Admission::Replace)
+            .is_some_and(|worst| candidate > worst.0)
+            .then_some(Admission::Replace(candidate))
     }
 
     /// The one gated collector: push `(score, id)` only when the window
@@ -421,26 +426,25 @@ impl TopWindow {
             return Ok(());
         };
         if passes()? {
-            self.enact(admission, Ranked { score, id });
+            self.enact(admission);
         }
         Ok(())
     }
 
-    /// Enact the admission decision: append into room, or replace the
-    /// worst of a full window. A window with no room and no worst entry
-    /// admits nothing (a zero window), which `admission_for` already
-    /// decided.
+    /// The ungated entry point: decide via `admission_for`, hand the
+    /// decision to `enact`.
     pub(crate) fn push(&mut self, score: f64, id: i64) {
         if let Some(admission) = self.admission_for(score, id) {
-            self.enact(admission, Ranked { score, id });
+            self.enact(admission);
         }
     }
 
-    /// Enact a decided admission for `candidate`.
-    fn enact(&mut self, admission: Admission, candidate: Ranked) {
+    /// Enact a decided admission: append into room, or replace the worst
+    /// of a full window.
+    fn enact(&mut self, admission: Admission) {
         match admission {
-            Admission::Append => self.worst_first.push(Reverse(candidate)),
-            Admission::Replace => {
+            Admission::Append(candidate) => self.worst_first.push(Reverse(candidate)),
+            Admission::Replace(candidate) => {
                 // A retained entry exists exactly when the window is full,
                 // which is why this arm is Replace.
                 *self
