@@ -300,6 +300,33 @@ pub(crate) fn expand_into_counters() -> crate::metrics::ExpandIntoCounters {
 }
 
 thread_local! {
+    /// Composable HashJoin build rows, probe rows, and semi-mask rejects.
+    static HASH_JOIN: Cell<crate::metrics::HashJoinCounters> = const {
+        Cell::new(crate::metrics::HashJoinCounters {
+            build_rows: 0,
+            probe_rows: 0,
+            semi_mask_rejected: 0,
+        })
+    };
+}
+
+/// Add one completed HashJoin run's counters.
+pub(crate) fn count_hash_join(run: crate::metrics::HashJoinCounters) {
+    if STORE_PROFILING.with(Cell::get) && run.build_rows > 0 {
+        HASH_JOIN.with(|c| {
+            let mut current = c.get();
+            current += run;
+            c.set(current);
+        });
+    }
+}
+
+/// The HashJoin counters right now.
+pub(crate) fn hash_join_counters() -> crate::metrics::HashJoinCounters {
+    HASH_JOIN.with(Cell::get)
+}
+
+thread_local! {
     /// The start the current clause's walk chose (LABS-369), recorded once
     /// per walk by the selection site and taken at the clause's metric
     /// tick. `None` until a walk records one.
@@ -521,6 +548,7 @@ profile_family! {
         memo: crate::metrics::MemoCounters,
         expression_built: ExpressionBytes,
         expand_into: crate::metrics::ExpandIntoCounters,
+        hash_join: crate::metrics::HashJoinCounters,
     }
 }
 
@@ -536,6 +564,7 @@ impl DeltaSnapshot {
             memo: memo_counters(),
             expression_built: ExpressionBytes::now(graph),
             expand_into: expand_into_counters(),
+            hash_join: hash_join_counters(),
         }
     }
 }

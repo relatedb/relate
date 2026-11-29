@@ -816,3 +816,56 @@ fn profile_reports_expand_into_probes_and_reversed() {
     };
     assert!(*reversed > 0);
 }
+
+/// Composable HashJoin and SemiMasker SIP metrics are emitted together on the PROFILE wire node.
+#[test]
+fn profile_reports_hash_join_build_probe_and_semi_mask_rejected() {
+    let mut conn = connection();
+    conn.query("UNWIND range(0, 199) AS i CREATE (h:H {id: i})")
+        .unwrap();
+    conn.query("MATCH (h:H) UNWIND range(0, 9) AS j CREATE (:A)-[:RA]->(h)")
+        .unwrap();
+    conn.query("MATCH (h:H) UNWIND range(0, 9) AS j CREATE (:B)-[:RB]->(h)")
+        .unwrap();
+    conn.query("UNWIND range(200, 399) AS i CREATE (h:H {id: i}) CREATE (:B)-[:RB]->(h)")
+        .unwrap();
+
+    let result = conn
+        .query(
+            "PROFILE MATCH (a:A)-[:RA]->(h:H), (b:B)-[:RB]->(h:H) \
+             RETURN h.id AS hid, a.id AS aid, b.id AS bid ORDER BY hid, aid, bid",
+        )
+        .unwrap();
+    let tree = plan(&result);
+    let target = common::find_node(tree, "Expand").expect("the expand operator");
+    let wire = target.to_value();
+    let Value::Map(map) = wire else {
+        panic!("wire is a map");
+    };
+    let Value::Map(args) = map.get(plan_keys::ARGS).expect("args map") else {
+        panic!("args is a map");
+    };
+    let Value::Int(build) = args
+        .get(plan_keys::HASH_JOIN_BUILD_ROWS)
+        .expect("HashJoinBuildRows")
+    else {
+        panic!("HashJoinBuildRows is integer");
+    };
+    assert!(*build >= 200);
+
+    let Value::Int(probe) = args
+        .get(plan_keys::HASH_JOIN_PROBE_ROWS)
+        .expect("HashJoinProbeRows")
+    else {
+        panic!("HashJoinProbeRows is integer");
+    };
+    assert!(*probe > 0);
+
+    let Value::Int(rejected) = args
+        .get(plan_keys::SEMI_MASK_REJECTED)
+        .expect("SemiMaskRejected")
+    else {
+        panic!("SemiMaskRejected is integer");
+    };
+    assert!(*rejected > 0);
+}

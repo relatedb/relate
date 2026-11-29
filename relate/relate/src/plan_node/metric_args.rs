@@ -110,6 +110,7 @@ pub(super) fn put_metrics(args: &mut BTreeMap<String, Value>, metrics: &ClauseMe
     put_memo(args, metrics);
     put_intx(args, &metrics.intx);
     put_expand_into(args, metrics);
+    put_hash_join(args, metrics);
 }
 
 /// LABS-369: the read-kind mix behind the one `DbHits` total — the
@@ -244,6 +245,21 @@ fn put_expand_into(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) 
             args,
             plan_keys::EXPAND_INTO_GROUP_KEYS,
             [metrics.expand_into.probes, metrics.expand_into.reversed],
+        );
+    }
+}
+
+/// Composable HashJoin and SemiMasker SIP metrics — emitted as a group only when build_rows > 0.
+fn put_hash_join(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
+    if metrics.hash_join.build_rows > 0 {
+        put_group_values(
+            args,
+            plan_keys::HASH_JOIN_GROUP_KEYS,
+            [
+                metrics.hash_join.build_rows,
+                metrics.hash_join.probe_rows,
+                metrics.hash_join.semi_mask_rejected,
+            ],
         );
     }
 }

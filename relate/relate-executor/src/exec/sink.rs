@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
-use relate_ir::{Clause, Projection};
+use relate_ir::Clause;
 
 use crate::eval::{eval, expr_within, is_agg_expr};
 use crate::overlay::ExecGraph;
@@ -28,7 +28,7 @@ use super::scope::{
 /// Eager `SKIP`/`LIMIT` (no `ORDER BY`, `DISTINCT`, or `WITH` filter) stays
 /// on the ordinary projection so a later row's error is not raised (CIP-27).
 pub(crate) struct SinkProjection<'a> {
-    items: &'a [Projection],
+    fields: ProjectionFields<'a>,
     /// The clause's `ORDER BY` keys, parked per row by
     /// [`finish_match_row`]. The sink declines an explicit `GROUP BY` and an
     /// aggregate item, so it only ever sees the implicit-grouping decision.
@@ -47,11 +47,13 @@ pub(crate) struct SinkProjection<'a> {
 }
 
 impl<'a> SinkProjection<'a> {
-    fn new(
-        graph: &ExecGraph<'_>,
-        items: &'a [Projection],
-        order_items: &'a [relate_ir::OrderItem],
-    ) -> Self {
+    pub(crate) fn fields(&self) -> &ProjectionFields<'a> {
+        &self.fields
+    }
+
+    fn new(graph: &ExecGraph<'_>, fields: ProjectionFields<'a>) -> Self {
+        let items = fields.items;
+        let order_items = fields.order;
         // The sink declines a `*` item and any repeated resolved name, so the
         // filtered name list aligns with `items` index for index and the
         // output schema opens with the items' columns in that order.
@@ -82,7 +84,7 @@ impl<'a> SinkProjection<'a> {
             _ => None,
         };
         Self {
-            items,
+            fields,
             order,
             names: RowNames::new(&names),
             keys_read_incoming,
@@ -103,6 +105,7 @@ impl<'a> SinkProjection<'a> {
     pub(crate) fn keys_before_projection(&self, graph: &ExecGraph<'_>, row: &Row) -> bool {
         self.keys_read_incoming
             && self
+                .fields
                 .items
                 .iter()
                 .all(|item| cannot_fail_on(&item.expr, row, graph))
@@ -139,7 +142,7 @@ impl<'a> SinkProjection<'a> {
         params: &BTreeMap<String, Value>,
     ) -> Result<Row> {
         let mut values = Vec::with_capacity(self.names.names().len());
-        for item in self.items {
+        for item in self.fields.items {
             values.push(eval(graph, row, &item.expr, params)?);
         }
         values.extend(keys);
@@ -149,7 +152,7 @@ impl<'a> SinkProjection<'a> {
     /// The projected items' columns: the output schema's leading
     /// `items.len()` names, in item order — the split [`Self::new`] builds.
     fn item_names(&self) -> &[String] {
-        &self.names.names()[..self.items.len()]
+        &self.names.names()[..self.fields.items.len()]
     }
 }
 
@@ -202,7 +205,7 @@ pub(crate) fn sinkable_projection<'c>(
     if pages_eagerly(&fields) {
         return None;
     }
-    Some(SinkProjection::new(graph, items, order))
+    Some(SinkProjection::new(graph, fields))
 }
 
 /// Evaluate `projection` against `row` and keep only those values, plus the
@@ -220,7 +223,7 @@ pub(crate) fn finish_match_row(
     // first push of a `Value` then allocates four slots. A one-column
     // expand kept the spare three, which the ledger does not charge.
     let mut values = Vec::with_capacity(projection.names.names().len());
-    for item in projection.items {
+    for item in projection.fields.items {
         values.push(eval(graph, row, &item.expr, params)?);
     }
     // `ORDER BY` keys read the projected row: the incoming bindings with

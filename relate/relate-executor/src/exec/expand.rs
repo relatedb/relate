@@ -365,6 +365,13 @@ pub(crate) fn match_node(
         if id_ordered_var.is_some_and(|var| sink.id_order_saturated(var)) {
             break;
         }
+        if np
+            .variable
+            .as_ref()
+            .is_some_and(|var| var.with_str(|text| probe.rejects(text, id)))
+        {
+            continue;
+        }
         if !predicate_spec::candidate_ok(graph, gate, id)? {
             continue;
         }

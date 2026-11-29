@@ -337,6 +337,8 @@ pub struct ClauseMetrics {
     pub intx: relate_executor::InTxBatches,
     /// Bound-both-ends ExpandInto probe counters.
     pub expand_into: relate_executor::ExpandIntoCounters,
+    /// Composable HashJoin and SemiMasker SIP counters.
+    pub hash_join: relate_executor::HashJoinCounters,
 }
 
 /// The one record→metric conversion: destructured, so a new
@@ -363,6 +365,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             memo,
             intx,
             expand_into,
+            hash_join,
         } = record;
         ClauseMetrics {
             rows,
@@ -382,6 +385,7 @@ impl From<relate_executor::ClauseMetricsRecord> for ClauseMetrics {
             memo_kinds: Default::default(),
             intx,
             expand_into,
+            hash_join,
         }
     }
 }

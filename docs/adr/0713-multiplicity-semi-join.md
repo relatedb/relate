@@ -4,7 +4,8 @@ area: engine
 claim: c4ffa678bfb782d2aa076b01468a63ce671bc972
 date: 2026-11-27
 name: 0713-multiplicity-semi-join
-status: proposed
+status: superseded
+status_note: by [ADR-0725](./0725-composable-hash-join-and-semimasker.md)
 tags:
   - executor
   - pattern-matching

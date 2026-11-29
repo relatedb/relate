@@ -23,7 +23,7 @@ use crate::UsedSet;
 
 use super::batch::try_scan_filter_batch;
 use super::expr_safety::is_bare_node_scan_of;
-use super::hub_join::hub_join_answer;
+use super::hash_join::hash_join_answer;
 use super::kernels;
 use super::kernels::frontier_run::FrontierRows;
 use super::one_path::{match_one_path, ResolvedPatterns};
@@ -505,12 +505,17 @@ pub(crate) fn match_paths(
         // construction. `base` is Some exactly when `hub_join` holds
         // (the guard above), the same fact the join's own first check
         // reads.
-        // The join runs uncapped (a cap rides the nested loop's per-row
-        // boundary instead) — the third fact of the boundary tuple.
-        if let (HUB_JOIN_BOUNDARY, Some(base), true) = (pi, base.as_ref(), cap.is_none()) {
-            if let Some(out) =
-                hub_join_answer(ctx, patterns, match_mode, base, &current, residual, reduce)?
-            {
+        if let (HUB_JOIN_BOUNDARY, Some(base)) = (pi, base.as_ref()) {
+            if let Some(out) = hash_join_answer(
+                ctx,
+                patterns,
+                match_mode,
+                base,
+                &current,
+                residual,
+                reduce,
+                cap.as_deref_mut(),
+            )? {
                 return Ok(out);
             }
         }

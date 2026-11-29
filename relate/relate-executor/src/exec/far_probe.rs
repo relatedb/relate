@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use relate_core::{NodeId, Value};
 use relate_ir::{NodePattern, PathPattern};
@@ -13,6 +14,7 @@ use crate::pattern_walk::PatternMapRole;
 use crate::row::Row;
 
 use super::pushdown::Residual;
+use super::semi_mask::SemiMask;
 use crate::pattern_walk::{leaf_seek, pattern_props, Seek, ServedIds};
 
 /// One far node's probe, from the cardinality decision through the built set.
@@ -44,6 +46,8 @@ pub(crate) struct FarProbe {
     /// until then: borrowing it on every neighbor regressed Q22 by about 18%
     /// when no set was installed. Written only from [`Self::materialize`].
     filtering: Cell<bool>,
+    /// Optional SemiMask SIP prefilter on a shared join variable.
+    semi_mask: Option<(SmallName, Rc<SemiMask>)>,
 }
 
 #[cfg(test)]
@@ -106,7 +110,13 @@ impl FarProbe {
         Self {
             nodes,
             filtering: Cell::new(false),
+            semi_mask: None,
         }
+    }
+
+    /// Install a SemiMask SIP filter on a shared join variable.
+    pub(crate) fn install_semi_mask(&mut self, var: SmallName, mask: Rc<SemiMask>) {
+        self.semi_mask = Some((var, mask));
     }
 
     /// A mandatory far node is index-proven empty, so the path matches nothing.
@@ -157,6 +167,11 @@ impl FarProbe {
     }
 
     pub(crate) fn rejects(&self, var: &str, id: NodeId) -> bool {
+        if let Some((mask_var, mask)) = &self.semi_mask {
+            if mask_var.with_str(|text| text == var) && !mask.contains(id) {
+                return true;
+            }
+        }
         if !self.filtering.get() {
             return false;
         }

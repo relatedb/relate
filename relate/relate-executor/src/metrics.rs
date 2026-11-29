@@ -210,6 +210,20 @@ delta_counters! {
 
 delta_counters! {
     merge
+    /// The HashJoin walk counters of one clause.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct HashJoinCounters: u64 {
+        /// Hash-join build table rows.
+        build_rows,
+        /// Hash-join probe stream rows examined.
+        probe_rows,
+        /// Candidates rejected by the semi-masker SIP bitset/set.
+        semi_mask_rejected,
+    }
+}
+
+delta_counters! {
+    merge
     /// The expression-memo counters of one operator or statement (ADR-0654,
     /// ADR-0640): the per-memo facts summed over the memos the unit ran,
     /// read once when each memo finishes — a memo's increments are the
@@ -692,6 +706,8 @@ pub struct ClauseMetricsRecord {
     pub intx: InTxBatches,
     /// Bound-both-ends ExpandInto probes and reversed probes.
     pub expand_into: ExpandIntoCounters,
+    /// Composable HashJoin and SemiMasker SIP facts.
+    pub hash_join: HashJoinCounters,
 }
 
 /// Per-clause PROFILE metrics sink (ADR-0344 phase 2): the dispatch loop

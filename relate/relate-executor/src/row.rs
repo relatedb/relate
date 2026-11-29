@@ -217,6 +217,11 @@ impl RowRung {
         }
         Self::from_names(&names)
     }
+
+    /// The column names of this rung in slot order.
+    pub(crate) fn names(&self) -> &[String] {
+        &self.0.names
+    }
 }
 
 /// Push one bind name onto a walk's accumulated schema names unless the

@@ -11,8 +11,8 @@ use super::plan_args::{
 };
 use super::plan_keys;
 use super::plan_metrics_wire::{
-    KernelRungWire, PlanExpandIntoWire, PlanFrontierWire, PlanInTxWire, PlanMetricsWire,
-    PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanStartWire,
+    KernelRungWire, PlanExpandIntoWire, PlanFrontierWire, PlanHashJoinWire, PlanInTxWire,
+    PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanStartWire,
 };
 use super::plan_warning::PlanWarning;
 use crate::CypherValue;
@@ -372,6 +372,22 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             ),
         }
     };
+    let hash_join = {
+        let ints = metric_group_ints(args, plan_keys::HASH_JOIN_GROUP_KEYS);
+        match (has_metrics, ints) {
+            (_, None) => PlanHashJoinWire::default(),
+            (true, Some([build, probe, rejected])) => PlanHashJoinWire {
+                build_rows: build as u64,
+                probe_rows: probe as u64,
+                semi_mask_rejected: rejected as u64,
+            },
+            (has_metrics, ints) => panic!(
+                "plan wire {}..{} are non-negative integers emitted together, only on a PROFILE node, got metrics={has_metrics} ints={ints:?}",
+                plan_keys::HASH_JOIN_BUILD_ROWS,
+                plan_keys::SEMI_MASK_REJECTED
+            ),
+        }
+    };
     // The frontier family's run counters (ADR-0478) with the NFA rung's
     // own facts: the producer emits the ten integers and the budget
     // fraction together, only when the family ran the clause, and only
@@ -491,6 +507,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
             memo,
             intx,
             expand_into,
+            hash_join,
         },
     );
     let children = match node.get(plan_keys::CHILDREN) {

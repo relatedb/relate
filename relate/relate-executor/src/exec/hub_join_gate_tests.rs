@@ -4,7 +4,7 @@
 //! cheaper plan, while a side A that covers most hubs keeps the join.
 
 use super::graph_stats::StartEstimate;
-use super::hub_join::{
+use super::hash_join::{
     is_guess, join_beats_nested, take_hub_join_engagements, with_hub_join_disabled,
 };
 use super::test_support::exec_cypher;

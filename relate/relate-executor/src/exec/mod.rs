@@ -75,11 +75,9 @@ mod plan_grade;
 mod profile_chain;
 mod profile_tick;
 mod read;
-// The LABS-348 hub join — the whole family (gate, join, row-shape
-// helpers, test hooks), invoked by the driver at its pattern-0→
-// pattern-1 boundary (`match_clause::match_paths`) over the caller's
-// own pattern-0 rows.
-pub(crate) mod hub_join;
+// Composable HashJoin and SemiMasker SIP (subsuming hub_join).
+pub(crate) mod hash_join;
+pub(crate) mod semi_mask;
 // ADR-0473 (LABS-644): the contracted traversal kernels — structural
 // matcher, cost gate, chain and hub-star operators over the substrate.
 pub(crate) mod kernels;
@@ -809,6 +807,8 @@ pub mod graph_stats;
 mod graph_stats_key_tests;
 #[cfg(test)]
 mod graph_stats_tests;
+#[cfg(test)]
+mod hash_join_tests;
 #[cfg(test)]
 mod hub_join_gate_tests;
 #[cfg(test)]

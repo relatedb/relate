@@ -110,6 +110,18 @@ pub const EXPAND_INTO_PROBES: &str = "ExpandIntoProbes";
 pub const EXPAND_INTO_REVERSED: &str = "ExpandIntoReversed";
 /// The ExpandInto group keys, in canonical wire order (probes, reversed).
 pub const EXPAND_INTO_GROUP_KEYS: [&str; 2] = [EXPAND_INTO_PROBES, EXPAND_INTO_REVERSED];
+/// Hash-join build table rows. Emitted with the HashJoin group only when nonzero.
+pub const HASH_JOIN_BUILD_ROWS: &str = "HashJoinBuildRows";
+/// Hash-join probe stream rows examined.
+pub const HASH_JOIN_PROBE_ROWS: &str = "HashJoinProbeRows";
+/// Candidates rejected by the semi-masker SIP bitset/set.
+pub const SEMI_MASK_REJECTED: &str = "SemiMaskRejected";
+/// The HashJoin group keys, in canonical wire order (build, probe, rejected).
+pub const HASH_JOIN_GROUP_KEYS: [&str; 3] = [
+    HASH_JOIN_BUILD_ROWS,
+    HASH_JOIN_PROBE_ROWS,
+    SEMI_MASK_REJECTED,
+];
 /// The frontier family's run counters (ADR-0478): the BFS's edge
 /// visits, completed levels, and accepted endpoints — emitted only
 /// when the family ran the clause (`levels > 0`), the three together

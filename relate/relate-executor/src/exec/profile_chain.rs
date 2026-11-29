@@ -75,6 +75,7 @@ pub(crate) fn clause_record(
         // the one reporting site that runs for that arm.
         intx: InTxBatches::default(),
         expand_into: own.expand_into,
+        hash_join: own.hash_join,
     }
 }
 

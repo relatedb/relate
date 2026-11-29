@@ -180,6 +180,18 @@ pub struct PlanMetricsWire {
     /// Bound-both-ends ExpandInto probe facts, `Default` = no ExpandInto probe
     /// was executed on this operator.
     pub expand_into: PlanExpandIntoWire,
+    /// Composable HashJoin and SemiMasker SIP facts, `Default` = no HashJoin
+    /// was executed on this operator.
+    pub hash_join: PlanHashJoinWire,
+}
+
+/// The composable HashJoin and SemiMasker SIP counters a PROFILE node reports:
+/// the build rows, probe rows examined, and semi-mask rejected candidates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanHashJoinWire {
+    pub build_rows: u64,
+    pub probe_rows: u64,
+    pub semi_mask_rejected: u64,
 }
 
 /// The bound-both-ends ExpandInto probe counters a PROFILE node reports:

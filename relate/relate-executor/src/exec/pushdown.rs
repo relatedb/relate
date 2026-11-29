@@ -174,7 +174,7 @@ pub(crate) fn flatten_and_owned(expr: &Expr) -> Vec<Expr> {
 /// evaluated *before* projection), its sort keys, its `SKIP`/`LIMIT`, and —
 /// for `WITH` — its `WHERE`. One helper for both clause arms, so a new
 /// projection field lands in one place.
-fn projection_needs(fields: &ProjectionFields<'_>, needed: &mut HashSet<String>) {
+pub(crate) fn projection_needs(fields: &ProjectionFields<'_>, needed: &mut HashSet<String>) {
     for i in fields.items {
         expr_vars(&i.expr, needed);
     }
