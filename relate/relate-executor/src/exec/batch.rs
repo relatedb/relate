@@ -71,7 +71,7 @@ use relate_ir::{
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::NodeBytecode;
+use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::eval::{binary_pure, bound_is_row_invariant, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
@@ -499,7 +499,7 @@ fn apply_null(column: &Column, is_null: bool, survivors: Vec<usize>) -> Vec<usiz
         .collect()
 }
 
-/// One general bytecode predicate's pass over the survivor set (ADR-0720).
+/// One general bytecode predicate's pass over the survivor set (ADR-0720, ADR-0726).
 fn apply_bytecode(
     ctx: ExecCtx<'_>,
     code: &NodeBytecode,
@@ -507,9 +507,14 @@ fn apply_bytecode(
     survivors: Vec<usize>,
 ) -> Result<Vec<usize>> {
     let mut prepared = code.prepare(ctx)?;
-    let mut kept = Vec::with_capacity(survivors.len());
+    let mut mask = SelectionMask::empty();
+    for &idx in &survivors {
+        mask.set(idx);
+    }
+    prepared.eval_batch(ctx, batch, &mut mask)?;
+    let mut kept = Vec::with_capacity(mask.count_ones(batch.len()));
     for idx in survivors {
-        if prepared.admits(ctx, batch[idx])? {
+        if mask.is_set(idx) {
             kept.push(idx);
         }
     }

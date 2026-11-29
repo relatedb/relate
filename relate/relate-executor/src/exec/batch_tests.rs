@@ -456,3 +456,55 @@ fn single_node_boolean_bytecode_predicate_engages_and_matches_walker() {
     .unwrap();
     assert_eq!(two_prop.rows, vec![vec![Value::Int(2)]]);
 }
+
+#[test]
+fn batch_predicate_syntactic_perturbations_engage_identically() {
+    let g = Builder::new().done();
+    exec_autocommit(
+        &g,
+        "CREATE (:Person {age: 25, score: 2, min_score: 5}),
+               (:Person {age: 15, score: 3, min_score: 1}),
+               (:Person {age: 30, score: 10, min_score: 8}),
+               (:Person {age: 18, score: 8, min_score: 12})",
+    )
+    .unwrap();
+
+    // Base query: clause WHERE
+    let q_base = "MATCH (n:Person) WHERE n.age > 20 RETURN count(n)";
+    let res_base = differential(&g, q_base, true).unwrap();
+
+    // Perturbation 1: inline WHERE (declines batch chain to walker, answers identically)
+    let q_inline = "MATCH (n:Person WHERE n.age > 20) RETURN count(n)";
+    let res_inline = differential(&g, q_inline, false).unwrap();
+    assert_eq!(res_base.rows, res_inline.rows);
+
+    // Perturbation 2: Mirrored comparison
+    let q_mirrored = "MATCH (n:Person) WHERE 20 < n.age RETURN count(n)";
+    let res_mirrored = differential(&g, q_mirrored, true).unwrap();
+    assert_eq!(res_base.rows, res_mirrored.rows);
+
+    // Perturbation 3: $param vs literal
+    let mut params = BTreeMap::new();
+    params.insert("target_age".into(), Value::Int(20));
+    let batched_p = try_exec_cypher_params(
+        &g,
+        "MATCH (n:Person) WHERE n.age > $target_age RETURN count(n)",
+        &params,
+    )
+    .unwrap();
+    assert_eq!(take_batch_engagements(), 1);
+    assert_eq!(res_base.rows, batched_p.rows);
+
+    // Perturbation 4: Multi-predicate boolean combinations (OR, NOT, 2-prop)
+    let q_or = "MATCH (n:Person) WHERE n.age > 20 OR n.score > 5 RETURN count(n)";
+    let res_or = differential(&g, q_or, true).unwrap();
+    assert_eq!(res_or.rows, vec![vec![Value::Int(3)]]);
+
+    let q_not = "MATCH (n:Person) WHERE NOT (n.age <= 20) RETURN count(n)";
+    let res_not = differential(&g, q_not, true).unwrap();
+    assert_eq!(res_not.rows, res_base.rows);
+
+    let q_2prop = "MATCH (n:Person) WHERE n.score > n.min_score RETURN count(n)";
+    let res_2prop = differential(&g, q_2prop, true).unwrap();
+    assert_eq!(res_2prop.rows, vec![vec![Value::Int(2)]]);
+}

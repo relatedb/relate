@@ -58,6 +58,7 @@ pub(crate) struct PreparedBytecode<'a> {
     code: Cow<'a, NodeBytecode>,
     consts: Vec<Value>,
     stack: Vec<Value>,
+    prop_buffers: Vec<Vec<Value>>,
 }
 
 enum Operand<'e> {
@@ -78,6 +79,8 @@ fn operand<'e>(var: &SmallName, expr: &'e Expr) -> Option<Operand<'e>> {
         None
     }
 }
+
+type PreparedParts = (Vec<Value>, Vec<Value>, Vec<Vec<Value>>);
 
 impl NodeBytecode {
     /// Compile a list of `(key, value)` property-map equality entries plus
@@ -109,32 +112,38 @@ impl NodeBytecode {
         (count > 0).then_some(code)
     }
 
-    fn prepare_parts(&self, ctx: ExecCtx<'_>) -> Result<(Vec<Value>, Vec<Value>)> {
+    fn prepare_parts(&self, ctx: ExecCtx<'_>) -> Result<PreparedParts> {
         let empty = Row::new();
         let mut consts = Vec::with_capacity(self.consts.len());
         for expr in &self.consts {
             consts.push(eval(ctx.graph, &empty, expr, ctx.params)?);
         }
-        Ok((consts, Vec::with_capacity(8)))
+        let mut prop_buffers = Vec::with_capacity(self.keys.len());
+        for _ in 0..self.keys.len() {
+            prop_buffers.push(Vec::new());
+        }
+        Ok((consts, Vec::with_capacity(8), prop_buffers))
     }
 
     /// Lazily evaluate all row-invariant constant operands once per stage.
     pub(crate) fn prepare(&self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'_>> {
-        let (consts, stack) = self.prepare_parts(ctx)?;
+        let (consts, stack, prop_buffers) = self.prepare_parts(ctx)?;
         Ok(PreparedBytecode {
             code: Cow::Borrowed(self),
             consts,
             stack,
+            prop_buffers,
         })
     }
 
     /// Prepare a stage-owned [`PreparedBytecode`] directly from an owned [`NodeBytecode`].
     pub(crate) fn prepare_owned(self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'static>> {
-        let (consts, stack) = self.prepare_parts(ctx)?;
+        let (consts, stack, prop_buffers) = self.prepare_parts(ctx)?;
         Ok(PreparedBytecode {
             code: Cow::Owned(self),
             consts,
             stack,
+            prop_buffers,
         })
     }
 
@@ -270,4 +279,222 @@ impl PreparedBytecode<'_> {
             .expect("compiled bytecode program must leave a result on the stack");
         predicate_value_holds(&top)
     }
+
+    /// Evaluate the compiled predicate across candidate `ids` using `mask` to track active rows.
+    ///
+    /// Bit `i` in `mask` corresponds to `ids[i]`. Only rows with their bit set are evaluated.
+    /// Any row that does not satisfy the predicate (or evaluates to null/false under Cypher 3VL)
+    /// has its bit cleared in `mask`.
+    ///
+    /// If eligible, simple single-property comparisons are fast-pathed via
+    /// `ctx.graph.node_filter_range` (`PropStore::filter_range`). Otherwise, referenced properties
+    /// are fetched in batch via `ctx.graph.node_prop_batch` into reusable scratch buffers, and the
+    /// bytecode is evaluated over surviving candidates.
+    pub(crate) fn eval_batch(
+        &mut self,
+        ctx: ExecCtx<'_>,
+        ids: &[NodeId],
+        mask: &mut SelectionMask,
+    ) -> Result<()> {
+        let active = mask.count_ones(ids.len());
+        if active == 0 || ids.is_empty() {
+            return Ok(());
+        }
+
+        // Fast path: single-property comparison via filter_range
+        if let [Op::LoadProp(k), Op::LoadConst(c), Op::Binary(bin_op)] = self.code.ops.as_slice() {
+            if is_pred_op(*bin_op) {
+                let key = &self.code.keys[*k as usize];
+                let lit = &self.consts[*c as usize];
+                if ctx
+                    .graph
+                    .node_filter_range(ids, key, *bin_op, lit, mask.as_mut_slice())
+                    .is_some()
+                {
+                    return Ok(());
+                }
+            }
+        }
+
+        // Batch load referenced properties
+        for (k_idx, key) in self.code.keys.iter().enumerate() {
+            let buf = &mut self.prop_buffers[k_idx];
+            buf.resize(ids.len(), Value::Null);
+            ctx.graph.node_prop_batch(ids, key, buf);
+        }
+
+        // Evaluate bytecode program per candidate row
+        let iter = mask.iter_set(ids.len());
+        let mut drop_indices = Vec::new();
+        for idx in iter {
+            let stack = &mut self.stack;
+            stack.clear();
+            for &op in &self.code.ops {
+                match op {
+                    Op::LoadProp(k_idx) => {
+                        stack.push(self.prop_buffers[k_idx as usize][idx].clone());
+                    }
+                    Op::LoadConst(c_idx) => {
+                        stack.push(self.consts[c_idx as usize].clone());
+                    }
+                    Op::Binary(bin_op) => {
+                        let rhs = stack.pop().expect("bytecode stack underflow (rhs)");
+                        let lhs = stack.pop().expect("bytecode stack underflow (lhs)");
+                        stack.push(binary_pure(bin_op, lhs, rhs)?);
+                    }
+                    Op::Unary(un_op) => {
+                        let v = stack.pop().expect("bytecode stack underflow (unary)");
+                        stack.push(unary(un_op, v)?);
+                    }
+                }
+            }
+            let top = stack
+                .pop()
+                .expect("compiled bytecode program must leave a result on the stack");
+            if !predicate_value_holds(&top)? {
+                drop_indices.push(idx);
+            }
+        }
+        for idx in drop_indices {
+            mask.clear(idx);
+        }
+        Ok(())
+    }
 }
+
+/// Maximum rows in a single batch morsel (ADR-0468 / morsel pipeline).
+pub(crate) const BATCH_ROWS: usize = 1024;
+
+/// Fixed-capacity selection bitmask for up to [`BATCH_ROWS`] rows.
+///
+/// Backed by a fixed stack array of `[u64; 16]`, paying zero heap allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SelectionMask {
+    words: [u64; 16],
+}
+
+impl SelectionMask {
+    /// Create a mask with all bits set up to `len` (where `len <= BATCH_ROWS`).
+    /// Bits at indices `>= len` are 0.
+    #[allow(dead_code)]
+    pub(crate) fn all_set(len: usize) -> Self {
+        assert!(
+            len <= BATCH_ROWS,
+            "len ({len}) exceeds BATCH_ROWS ({BATCH_ROWS})"
+        );
+        let mut words = [0u64; 16];
+        let full_words = len / 64;
+        for item in words.iter_mut().take(full_words) {
+            *item = u64::MAX;
+        }
+        let rem = len % 64;
+        if rem > 0 {
+            words[full_words] = (1u64 << rem) - 1;
+        }
+        Self { words }
+    }
+
+    /// Create an empty mask with no bits set.
+    pub(crate) fn empty() -> Self {
+        Self { words: [0u64; 16] }
+    }
+
+    /// Whether bit `i` is set.
+    #[inline]
+    pub(crate) fn is_set(&self, i: usize) -> bool {
+        if i >= BATCH_ROWS {
+            return false;
+        }
+        (self.words[i / 64] & (1u64 << (i % 64))) != 0
+    }
+
+    /// Set bit `i`.
+    #[inline]
+    pub(crate) fn set(&mut self, i: usize) {
+        if i < BATCH_ROWS {
+            self.words[i / 64] |= 1u64 << (i % 64);
+        }
+    }
+
+    /// Clear bit `i`.
+    #[inline]
+    pub(crate) fn clear(&mut self, i: usize) {
+        if i < BATCH_ROWS {
+            self.words[i / 64] &= !(1u64 << (i % 64));
+        }
+    }
+
+    /// As mutable slice of words for passing to store primitives.
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u64] {
+        &mut self.words
+    }
+
+    /// As slice of words.
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[u64] {
+        &self.words
+    }
+
+    /// Count set bits up to `len`.
+    pub(crate) fn count_ones(&self, len: usize) -> usize {
+        let bound = len.min(BATCH_ROWS);
+        let full_words = bound / 64;
+        let mut count = 0usize;
+        for item in self.words.iter().take(full_words) {
+            count += item.count_ones() as usize;
+        }
+        let rem = bound % 64;
+        if rem > 0 {
+            let rem_mask = (1u64 << rem) - 1;
+            count += (self.words[full_words] & rem_mask).count_ones() as usize;
+        }
+        count
+    }
+
+    /// Iterate indices of all set bits up to `len`.
+    pub(crate) fn iter_set(&self, len: usize) -> SelectionMaskIter {
+        let bound = len.min(BATCH_ROWS);
+        SelectionMaskIter {
+            mask: *self,
+            len: bound,
+            word_idx: 0,
+            current_word: if bound > 0 { self.words[0] } else { 0 },
+        }
+    }
+}
+
+/// Iterator over set bit indices in a [`SelectionMask`].
+pub(crate) struct SelectionMaskIter {
+    mask: SelectionMask,
+    len: usize,
+    word_idx: usize,
+    current_word: u64,
+}
+
+impl Iterator for SelectionMaskIter {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.current_word == 0 {
+            self.word_idx += 1;
+            if self.word_idx >= 16 || self.word_idx * 64 >= self.len {
+                return None;
+            }
+            self.current_word = self.mask.words[self.word_idx];
+        }
+        let bit = self.current_word.trailing_zeros() as usize;
+        let idx = self.word_idx * 64 + bit;
+        if idx >= self.len {
+            self.current_word = 0;
+            return None;
+        }
+        self.current_word &= self.current_word - 1;
+        Some(idx)
+    }
+}
+
+#[cfg(test)]
+mod tests;
