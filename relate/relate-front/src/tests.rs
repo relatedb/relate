@@ -86,15 +86,9 @@ fn declared_gate_sites_behave_as_named() {
             }
         }
     }
-    for kind in [
-        DetectorKind::HybridSearch,
-        DetectorKind::LocalCallables,
-        DetectorKind::Float16,
-        DetectorKind::PathConstruction,
-        DetectorKind::Chronological,
-    ] {
+    for kind in DetectorKind::ALL {
         assert!(
-            declared_kinds.contains(&kind),
+            declared_kinds.contains(kind),
             "no registry row declares the {kind:?} detector site"
         );
     }

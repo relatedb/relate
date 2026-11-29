@@ -56,16 +56,31 @@ pub enum ParseOption {
     PathConstruction,
 }
 
-/// The front's AST detector a detected feature is checked by, one variant per
-/// distinct detector. The front dispatches through one total `match`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DetectorKind {
+macro_rules! detector_kinds {
+    ($($variant:ident),* $(,)?) => {
+        /// The front's AST detector a detected feature is checked by, one
+        /// variant per distinct detector. The front dispatches through one
+        /// total `match`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum DetectorKind {
+            $($variant,)*
+        }
+
+        impl DetectorKind {
+            /// Every detector kind, declaration order: derived from the same
+            /// list as the enum, so a new kind joins it without a second edit.
+            pub const ALL: &'static [DetectorKind] = &[$(DetectorKind::$variant),*];
+        }
+    };
+}
+
+detector_kinds!(
     HybridSearch,
     LocalCallables,
     Float16,
     PathConstruction,
     Chronological,
-}
+);
 
 /// Where in the pipeline a preview feature's gate is checked, for the
 /// sites whose consumers a test can read. A feature gated where this
@@ -124,6 +139,16 @@ macro_rules! preview_feature_registry {
         /// registered feature — a 33rd row is a compile error, not a
         /// runtime wrap.
         const _: () = assert!([$(stringify!($variant)),*].len() <= 32);
+
+        // A row never declares no gate site: an empty list would conflate
+        // "gated where the vocabulary cannot name it" (`GatedElsewhere`)
+        // with "not gated".
+        $(
+            const _: () = assert!(
+                ![$(stringify!($site)),*].is_empty(),
+                concat!(stringify!($variant), " declares no gate site")
+            );
+        )*
 
         impl PreviewFeature {
             /// The feature's kebab-case `RELATE_PREVIEW` name. The
@@ -412,19 +437,6 @@ mod tests {
             assert_eq!(PreviewFeature::from_kebab_name(name), Some(*feature));
         }
         assert_eq!(PreviewFeature::from_kebab_name("nope"), None);
-    }
-
-    #[test]
-    fn every_row_declares_a_gate_site() {
-        // An empty row would conflate "gated where the vocabulary cannot
-        // name it" with "not gated"; the former is `GatedElsewhere`.
-        for feature in PREVIEW_FEATURES {
-            assert!(
-                !feature.gate_sites().is_empty(),
-                "{} declares no gate site",
-                feature.kebab_name()
-            );
-        }
     }
 
     #[test]
