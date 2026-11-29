@@ -179,30 +179,24 @@ fn round_half_up_at_six(mantissa: &str, exponent: i64) -> (String, i64) {
     let dot = digits.find('.').expect("the dot was just ensured");
     let frac_len = digits.len() - dot - 1;
     digits.push_str(&"0".repeat(7 - frac_len.min(7)));
-    let mut int_digit: u32 = digits[..dot]
+    // The integer digit and the six kept fraction digits are one seven-digit
+    // significand, so the half-up carry is one add and one boundary check.
+    let mut significand: u64 = format!("{}{}", &digits[..dot], &digits[dot + 1..dot + 7])
         .parse()
-        .expect("a LowerExp mantissa carries one integer digit");
-    let mut frac_kept: u32 = digits[dot + 1..dot + 7]
-        .parse()
-        .expect("seven padded fractional digits");
+        .expect("one integer digit and six fractional digits are a number");
     // Half-up: the discarded tail alone decides, never the kept digit's
     // parity (probed: 1.0078125 rounds to 1.007813).
     if digits.as_bytes()[dot + 7] >= b'5' {
-        frac_kept += 1;
+        significand += 1;
     }
+    // The one shape that leaves the single-digit range — 9.999999…5 —
+    // renormalizes to 1.000000 with the exponent bumped.
     let mut exponent_shift = 0i64;
-    if frac_kept == 1_000_000 {
-        // The fraction carried: 1.999999…5 becomes 2.000000, and the one
-        // shape that leaves the single-digit range — 9.999999…5 —
-        // renormalizes to 1.000000 with the exponent bumped.
-        frac_kept = 0;
-        int_digit += 1;
-        if int_digit == 10 {
-            int_digit = 1;
-            exponent_shift = 1;
-        }
+    if significand == 10_000_000 {
+        significand = 1_000_000;
+        exponent_shift = 1;
     }
-    let mantissa = format!("{int_digit}.{frac_kept:06}");
+    let mantissa = format!("{}.{:06}", significand / 1_000_000, significand % 1_000_000);
     (
         if negative {
             format!("-{mantissa}")
