@@ -108,7 +108,7 @@ use relate_parser::{
     GraphTypeNodeTypeSpec, GraphTypePropertyType,
 };
 
-use crate::model::{NodeType, OntologyDocument, RelationshipTarget, RelationshipType};
+use crate::model::{ElementKind, NodeType, OntologyDocument, RelationshipTarget, RelationshipType};
 use crate::OntologyError;
 
 use element::{Element, ElementDecorations};
@@ -222,7 +222,7 @@ pub fn to_graph_type_body(doc: &OntologyDocument) -> Result<GraphTypeMapping, On
         }
         let element = Element {
             key: entry.key.as_str(),
-            is_edge: false,
+            kind: ElementKind::Node,
             properties: &entry.properties,
             constraints: &entry.constraints,
         };
@@ -252,11 +252,7 @@ pub fn to_graph_type_body(doc: &OntologyDocument) -> Result<GraphTypeMapping, On
         // The target reference is built where the dropped decision was
         // made: a dropped element's constraints stay as definitions on
         // the label, aimed without implying a declared node type.
-        constraints.extend(element.constraint_specs(
-            &compiled.names,
-            &compiled.required,
-            label_ref(label, !dropped),
-        )?);
+        constraints.extend(element.constraint_specs(&compiled.names, label_ref(label, !dropped))?);
     }
 
     // The mapper's one reported shape: distinct, sorted.
@@ -344,7 +340,7 @@ fn compiled_payload(
 ) -> Result<PairPayload, OntologyError> {
     let element = Element {
         key: entry.key.as_str(),
-        is_edge: true,
+        kind: ElementKind::Relationship,
         properties: &entry.properties,
         constraints: &entry.constraints,
     };
@@ -355,11 +351,7 @@ fn compiled_payload(
     cardinality_skips(skipped, entry.key.as_str(), "to", &entry.to);
     Ok(PairPayload {
         properties: compiled.declarations,
-        constraints: element.constraint_specs(
-            &compiled.names,
-            &compiled.required,
-            label_ref(rel_type, true),
-        )?,
+        constraints: element.constraint_specs(&compiled.names, label_ref(rel_type, true))?,
     })
 }
 

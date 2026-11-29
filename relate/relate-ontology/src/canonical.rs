@@ -45,8 +45,8 @@ use indexmap::IndexMap;
 use crate::error::{render_issues, render_stored_issues, Issue, OntologyError};
 use crate::format::DocumentFormat;
 use crate::model::{
-    flagged_constraint, generated_constraint_name, Constraint, ConstraintType, NodeType,
-    OntologyDocument, Property, RelationshipType,
+    flag_derived_constraints, Constraint, ElementKind, NodeType, OntologyDocument, Property,
+    RelationshipType,
 };
 use crate::parse::{parse_json_value, parse_yaml_value};
 use crate::serialize::{to_json_string, to_yaml_string};
@@ -186,6 +186,14 @@ fn set_int(map: &mut IndexMap<String, Value>, key: &str, value: Option<i64>) {
 fn set_list(map: &mut IndexMap<String, Value>, key: &str, values: &[String]) {
     if !values.is_empty() {
         set(map, key, strings(values));
+    }
+}
+
+/// Insert the object at `key` when it carries entries — empty and absent
+/// are the same state.
+fn set_map(map: &mut IndexMap<String, Value>, key: &str, members: IndexMap<String, Value>) {
+    if !members.is_empty() {
+        set(map, key, Value::Object(members));
     }
 }
 
@@ -363,35 +371,6 @@ struct ElementBody<'a> {
     reference: Option<&'a str>,
 }
 
-/// The two element kinds a document carries — the one typed encoding of
-/// node-vs-relationship the shared element body reads, so the kind's
-/// word and its envelope key set cannot drift apart.
-#[derive(Debug, Clone, Copy)]
-enum ElementKind {
-    /// A node entry.
-    Node,
-    /// A relationship entry.
-    Relationship,
-}
-
-impl ElementKind {
-    /// The kind's word in element-level failures.
-    fn word(self) -> &'static str {
-        match self {
-            Self::Node => "node",
-            Self::Relationship => "relationship",
-        }
-    }
-
-    /// The kind's closed extensions envelope key set.
-    fn envelope_keys(self) -> &'static [&'static str] {
-        match self {
-            Self::Node => crate::validate::NODE_ENVELOPE_KEYS,
-            Self::Relationship => crate::validate::RELATIONSHIP_ENVELOPE_KEYS,
-        }
-    }
-}
-
 impl<'a> From<&'a NodeType> for ElementBody<'a> {
     fn from(entry: &'a NodeType) -> Self {
         Self {
@@ -430,21 +409,16 @@ fn graft_element_body(
     source: Option<&IndexMap<String, Value>>,
     entry: &ElementBody<'_>,
 ) -> Result<(), OntologyError> {
-    if !entry.properties.is_empty() {
-        let mut properties = IndexMap::new();
-        for property in entry.properties {
-            set(
-                &mut properties,
-                &property.id,
-                canonical_property(source, property),
-            );
-        }
-        set(out, "properties", Value::Object(properties));
+    let mut properties = IndexMap::new();
+    for property in entry.properties {
+        set(
+            &mut properties,
+            &property.id,
+            canonical_property(source, property),
+        );
     }
-    let constraints = canonical_constraints(source, entry)?;
-    if !constraints.is_empty() {
-        set(out, "constraints", Value::Object(constraints));
-    }
+    set_map(out, "properties", properties);
+    set_map(out, "constraints", canonical_constraints(source, entry)?);
     graft_element_extensions(out, source, entry.kind.envelope_keys());
     set_str(out, "description", entry.description);
     set_list(out, "aliases", entry.aliases);
@@ -522,37 +496,21 @@ fn canonical_constraints(
         );
     }
     for property in element.properties {
-        let name = property.resolved_name();
-        // The flag-derived entries: key/unique from the one naming-policy
-        // home (key wins over unique, ADR-0667) — the same home the
-        // converter's flag-derived definitions consult — then the
-        // existence flag, with the same name shape.
-        for (kind, generated) in [
-            flagged_constraint(name, element.key, property.key, property.unique),
-            (property.must_exist == Some(true)).then(|| {
-                (
-                    ConstraintType::Exists,
-                    generated_constraint_name(name, element.key, "exists"),
-                )
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for (kind, generated) in flag_derived_constraints(property, element.key) {
             // The one collision the form can see: a generated name
             // spelling an explicit entry's id. Explicit ids come from
             // the document's own map keys, which the parser collapses,
             // so only a synthesized key can introduce a second entry
             // under a live id.
             if out.contains_key(generated.as_str()) {
-                return Err(OntologyError::Mapping(format!(
-                    "Ontology {} '{}' declares an explicit constraint whose \
-                     id '{generated}' collides with the name a property's {} \
-                     flag generates.",
-                    element.kind.word(),
+                return Err(element.kind.mapping(
                     element.key,
-                    kind.as_str().to_lowercase()
-                )));
+                    format_args!(
+                        "declares an explicit constraint whose id '{generated}' \
+                         collides with the name a property's {} flag generates.",
+                        kind.as_str().to_lowercase()
+                    ),
+                ));
             }
             let mut entry = IndexMap::new();
             set(&mut entry, "type", Value::String(kind.as_str().to_owned()));

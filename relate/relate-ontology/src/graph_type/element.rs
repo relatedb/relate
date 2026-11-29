@@ -31,7 +31,8 @@ use relate_parser::{
 };
 
 use crate::model::{
-    flagged_constraint, Constraint, ConstraintType, Neo4jType, NodeType, Property, RelationshipType,
+    flag_derived_constraints, Constraint, ConstraintType, ElementKind, Neo4jType, NodeType,
+    Property, RelationshipType,
 };
 use crate::OntologyError;
 
@@ -197,17 +198,19 @@ impl ElementDecorations<'_> {
 /// The entry that owns the properties and constraints being compiled, for
 /// named [`OntologyError::Mapping`] diagnostics.
 ///
-/// `is_edge` is the one encoding of node-vs-relationship — the word the
-/// mapping errors name derives from it. The identifying label its
+/// `kind` is the one encoding of node-vs-relationship — the word the
+/// mapping errors name and the constraint definitions' is-edge fact
+/// derive from it. The identifying label its
 /// compiled artifacts target is not carried: the target reference
 /// every definition aims at is built where the element's
 /// body-membership was decided, at the call site.
 pub(super) struct Element<'a> {
     /// The entry's id in the document's map.
     pub(super) key: &'a str,
-    /// Whether the element compiles to an edge type spec — the one
-    /// is-edge fact its constraint definitions carry.
-    pub(super) is_edge: bool,
+    /// The element's kind — the one node-vs-relationship encoding: it
+    /// names the mapping errors and gives the constraint definitions
+    /// their is-edge fact.
+    pub(super) kind: ElementKind,
     /// The entry's properties, in document order.
     pub(super) properties: &'a [Property],
     /// The entry's constraint objects, in document order.
@@ -216,8 +219,7 @@ pub(super) struct Element<'a> {
 
 impl<'a> Element<'a> {
     fn mapping(&self, detail: impl std::fmt::Display) -> OntologyError {
-        let kind = if self.is_edge { "relationship" } else { "node" };
-        OntologyError::Mapping(format!("Ontology {kind} '{}' {detail}", self.key))
+        self.kind.mapping(self.key, detail)
     }
 
     /// The element's property ids mapped to their resolved names — the
@@ -309,7 +311,6 @@ impl<'a> Element<'a> {
         Ok(CompiledElement {
             declarations,
             names,
-            required,
         })
     }
 
@@ -513,42 +514,68 @@ impl<'a> Element<'a> {
     pub(super) fn constraint_specs(
         &self,
         names: &HashMap<&'a str, String>,
-        required: &HashSet<&str>,
         target: GraphTypeElementRef,
+    ) -> Result<Vec<GraphTypeConstraintSpec>, OntologyError> {
+        let mut out = self.flag_specs(&target)?;
+        out.extend(self.object_specs(names, &target)?);
+        Ok(out)
+    }
+
+    /// The definitions the properties' `key`/`unique` shorthand flags
+    /// compile to, in property order. A flagged property with an empty
+    /// resolved name is refused; an unflagged one is skipped. (A required
+    /// empty-named property is already refused by [`Element::compile`].)
+    fn flag_specs(
+        &self,
+        target: &GraphTypeElementRef,
     ) -> Result<Vec<GraphTypeConstraintSpec>, OntologyError> {
         let mut out = Vec::new();
         for property in self.properties {
             let name = property.resolved_name();
-            // The flag definitions come from the one naming-policy home
-            // (key wins over unique, ADR-0667) — the same home the
-            // canonical form's flag-derived entries consult. Bound once
-            // above the emptiness check: the guard refuses a flagged
-            // empty name off the same derivation the body consumes.
-            let flag = flagged_constraint(name, self.key, property.key, property.unique);
+            // The flag definitions come from the one derivation the
+            // canonical form's flag-derived entries read too (key wins
+            // over unique, ADR-0667); only key/unique carry a verb — an
+            // existence requirement compiles into the declaration's NOT
+            // NULL. Bound once above the emptiness check: the guard
+            // refuses a flagged empty name off the same derivation the
+            // body consumes.
+            let mut verb_carrying = flag_derived_constraints(property, self.key)
+                .into_iter()
+                .filter_map(|(kind, generated)| {
+                    kind.graph_type_verb().map(|verb| (verb, generated))
+                });
+            let flag = verb_carrying.next();
+            assert!(
+                verb_carrying.next().is_none(),
+                "key wins over unique: a property derives at most one verb-carrying constraint"
+            );
             if name.is_empty() {
                 if flag.is_some() {
                     return Err(self.empty_name("is asserted by a shorthand flag"));
                 }
-                if required.contains(property.id.as_str()) {
-                    return Err(self.empty_name("is asserted"));
-                }
                 continue;
             }
-            if let Some((kind, generated)) = flag {
+            if let Some((verb, generated)) = flag {
                 out.push(constraint_spec(
                     Some(generated),
-                    self.is_edge,
+                    self.kind.is_edge(),
                     vec![name.to_owned()],
-                    // A flag-derived constraint is key or unique — both
-                    // carry verbs; exists never reaches here (an
-                    // existence requirement compiles into the
-                    // declaration's NOT NULL).
-                    kind.graph_type_verb()
-                        .expect("a flag-derived constraint is key or unique, which carry verbs"),
+                    verb,
                     target.clone(),
                 ));
             }
         }
+        Ok(out)
+    }
+
+    /// The definitions the element's `KEY`/`UNIQUE` constraint objects
+    /// compile to, in document order.
+    fn object_specs(
+        &self,
+        names: &HashMap<&'a str, String>,
+        target: &GraphTypeElementRef,
+    ) -> Result<Vec<GraphTypeConstraintSpec>, OntologyError> {
+        let mut out = Vec::new();
         for object in self.constraints {
             if object.properties.is_empty() {
                 return Err(self.mapping(format!(
@@ -590,7 +617,7 @@ impl<'a> Element<'a> {
             resolved.sort();
             out.push(constraint_spec(
                 object.name.clone(),
-                self.is_edge,
+                self.kind.is_edge(),
                 resolved,
                 verb,
                 target.clone(),
@@ -653,6 +680,4 @@ pub(super) struct CompiledElement<'a> {
     pub(super) declarations: Vec<GraphTypePropertyType>,
     /// The element's property ids mapped to their resolved names.
     pub(super) names: HashMap<&'a str, String>,
-    /// The ids of the element's required properties.
-    pub(super) required: HashSet<&'a str>,
 }

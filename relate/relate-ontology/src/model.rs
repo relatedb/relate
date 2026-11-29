@@ -363,6 +363,75 @@ pub(crate) fn generated_constraint_name(name: &str, element_key: &str, kind: &st
     format!("{name}_{element_key}_{kind}")
 }
 
+/// The constraint entries one property's asserted flags derive, in the
+/// canonical order: `key`/`unique` from the one naming-policy home
+/// ([`flagged_constraint`], key wins over unique, ADR-0667), then the
+/// existence flag with the same `<name>_<element>_<kind>` shape. The
+/// converter's flag-derived definitions read the same derivation and
+/// keep the entries that carry a graph-type verb.
+pub(crate) fn flag_derived_constraints(
+    property: &Property,
+    element_key: &str,
+) -> Vec<(ConstraintType, String)> {
+    let name = property.resolved_name();
+    let mut derived = Vec::new();
+    derived.extend(flagged_constraint(
+        name,
+        element_key,
+        property.key,
+        property.unique,
+    ));
+    if property.must_exist == Some(true) {
+        derived.push((
+            ConstraintType::Exists,
+            generated_constraint_name(name, element_key, "exists"),
+        ));
+    }
+    derived
+}
+
+/// The two element kinds a document carries — the one typed encoding of
+/// node-vs-relationship the shared element body reads, so the kind's
+/// word and its envelope key set cannot drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElementKind {
+    /// A node entry.
+    Node,
+    /// A relationship entry.
+    Relationship,
+}
+
+impl ElementKind {
+    /// Whether the kind compiles to an edge type spec — the fact a
+    /// compiled constraint definition carries.
+    pub(crate) fn is_edge(self) -> bool {
+        matches!(self, Self::Relationship)
+    }
+
+    /// The kind's word in element-level failures.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Relationship => "relationship",
+        }
+    }
+
+    /// The one [`OntologyError::Mapping`] envelope for a failure about
+    /// the element `key` of this kind:
+    /// `Ontology <kind> '<key>' <detail>`.
+    pub(crate) fn mapping(self, key: &str, detail: impl std::fmt::Display) -> OntologyError {
+        OntologyError::Mapping(format!("Ontology {} '{key}' {detail}", self.word()))
+    }
+
+    /// The kind's closed extensions envelope key set.
+    pub(crate) fn envelope_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Node => crate::validate::NODE_ENVELOPE_KEYS,
+            Self::Relationship => crate::validate::RELATIONSHIP_ENVELOPE_KEYS,
+        }
+    }
+}
+
 /// A property `type` token from main's closed 39-token `Neo4jType` enum
 /// (ADR-0364 §2).
 ///
