@@ -891,10 +891,7 @@ fn merged_schema(a_names: &[String], b_names: &[String]) -> HashMerge {
 }
 
 pub(crate) fn try_row_node_id(row: &Row, var: &SmallName) -> Option<NodeId> {
-    match row.get_name(var)? {
-        relate_core::Value::Node(n) => Some(n.id),
-        _ => None,
-    }
+    crate::pattern_walk::classify(Some(var), row, crate::pattern_walk::node_id).bound_id()
 }
 
 pub(crate) fn try_row_join_key(row: &Row, vars: &[&SmallName]) -> Option<JoinKey> {
@@ -918,7 +915,5 @@ pub(crate) fn row_join_key(row: &Row, vars: &[&SmallName]) -> JoinKey {
 }
 
 pub(crate) fn row_node_id(row: &Row, var: &SmallName) -> NodeId {
-    crate::pattern_walk::classify(Some(var), row, crate::pattern_walk::node_id)
-        .bound_id()
-        .expect("a bound join variable always holds a node")
+    try_row_node_id(row, var).expect("a bound join variable always holds a node")
 }

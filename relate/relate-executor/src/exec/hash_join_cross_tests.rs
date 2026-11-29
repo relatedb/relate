@@ -170,3 +170,28 @@ fn cross_clause_null_variable_declines_without_panic() {
     let res = exec_cypher(&g, query);
     assert_eq!(res.rows, vec![vec![Value::Int(0)]]);
 }
+
+#[test]
+fn cross_clause_comma_joined_match_declines_to_walker_with_full_correctness() {
+    let g = build_snw_q7_graph(30, 2);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:LIVES_IN]->(c), (p)-[:HAS_INTEREST]->(i) \
+                 RETURN count(p) AS c";
+    let res = exec_cypher(&g, query);
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert!(same_rows(&res, &nested));
+    assert_eq!(res.rows, vec![vec![Value::Int(60)]]);
+}
+
+#[test]
+fn cross_clause_where_referencing_outer_variable_declines_to_walker() {
+    let g = build_snw_q7_graph(30, 2);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 WHERE i.topic = s.name \
+                 RETURN count(p) AS c";
+    let res = exec_cypher(&g, query);
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert!(same_rows(&res, &nested));
+    assert_eq!(res.rows, vec![vec![Value::Int(0)]]);
+}

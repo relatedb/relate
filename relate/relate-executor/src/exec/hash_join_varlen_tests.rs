@@ -220,3 +220,44 @@ fn junction_split_profile_metrics_and_perturbations() {
         );
     });
 }
+
+#[test]
+fn junction_split_overlapping_rel_types_different_relationships_parity() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let a = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("id".into(), Value::Int(1))]),
+        )
+        .unwrap();
+    let b = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("id".into(), Value::Int(2))]),
+        )
+        .unwrap();
+    let c = g
+        .create_node(
+            vec!["Node".into()],
+            BTreeMap::from([("id".into(), Value::Int(3))]),
+        )
+        .unwrap();
+    g.create_rel(a, b, "R".into(), BTreeMap::new()).unwrap();
+    g.create_rel(b, c, "R".into(), BTreeMap::new()).unwrap();
+    g.create_rel(c, a, "R".into(), BTreeMap::new()).unwrap();
+    g.commit_write();
+
+    let query = "UNWIND [1, 2, 3] AS id MATCH (n:Node {id: id}) WITH n \
+                 MATCH (n)-[:R]->(m:Node)-[:R*1..2]->(end:Node) \
+                 RETURN n.id AS nid, end.id AS end_id ORDER BY nid, end_id";
+
+    with_hash_join_forced(|| {
+        let joined = exec_cypher(&g, query);
+        let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+        assert!(
+            same_rows(&joined, &nested),
+            "rows mode with overlapping rels preserves relationship uniqueness"
+        );
+    });
+}

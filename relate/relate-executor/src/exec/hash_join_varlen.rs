@@ -17,12 +17,13 @@ use crate::exec::match_clause::MatchClauseInputs;
 use crate::exec::sink::SinkProjection;
 use crate::hash_seed::IdMap;
 use crate::row::Row;
+use crate::UsedSet;
 
 use super::hash_join::{min_side_rows, row_node_id};
-use super::match_clause::match_clause;
+use super::one_path::{match_one_path, PathFilters};
 use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
 use super::profiling::count_hash_join;
-use super::pushdown::{flatten_and_owned, MatchCap};
+use super::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
 use super::semi_mask::SemiMask;
 
 struct JunctionSplit<'a> {
@@ -34,7 +35,16 @@ struct JunctionSplit<'a> {
 /// Detect splittable pattern: single pattern with junction node `c` separating
 /// fixed-length hops and var-length/QPP hops.
 fn detect_junction_split<'a>(pattern: &'a PathPattern) -> Option<JunctionSplit<'a>> {
-    if pattern.nodes.len() < 3 || pattern.rels.len() < 2 || pattern.is_shortest_path_function {
+    if pattern.nodes.len() < 3
+        || pattern.rels.len() < 2
+        || pattern.is_shortest_path_function
+        || pattern.has_path_name()
+    {
+        return None;
+    }
+    if !pattern.elements.is_empty()
+        && pattern.elements.len() != pattern.nodes.len() + pattern.rels.len()
+    {
         return None;
     }
 
@@ -184,6 +194,13 @@ pub(crate) fn try_junction_split_hash_join(
     }
 
     let pattern = &patterns[0];
+    if let Some(w) = where_clause {
+        let pat_vars: HashSet<String> = path_pattern_vars(pattern).map(|v| v.to_string()).collect();
+        if !relate_ir::all_vars_satisfy(w, |v| pat_vars.contains(v)) {
+            return Ok(None);
+        }
+    }
+
     let Some(split) = detect_junction_split(pattern) else {
         return Ok(None);
     };
@@ -196,21 +213,27 @@ pub(crate) fn try_junction_split_hash_join(
     let mut var_leg = pattern.clone();
     fixed_leg.variable = None;
     fixed_leg.subpath_variable = None;
-    fixed_leg.elements.clear();
     var_leg.variable = None;
     var_leg.subpath_variable = None;
-    var_leg.elements.clear();
 
     if fixed_on_left {
         fixed_leg.nodes = pattern.nodes[0..=j].to_vec();
         fixed_leg.rels = pattern.rels[0..j].to_vec();
         var_leg.nodes = pattern.nodes[j..].to_vec();
         var_leg.rels = pattern.rels[j..].to_vec();
+        if !pattern.elements.is_empty() {
+            fixed_leg.elements.truncate(2 * j + 1);
+            var_leg.elements.drain(0..2 * j);
+        }
     } else {
         fixed_leg.nodes = pattern.nodes[j..].to_vec();
         fixed_leg.rels = pattern.rels[j..].to_vec();
         var_leg.nodes = pattern.nodes[0..=j].to_vec();
         var_leg.rels = pattern.rels[0..j].to_vec();
+        if !pattern.elements.is_empty() {
+            var_leg.elements.truncate(2 * j + 1);
+            fixed_leg.elements.drain(0..2 * j);
+        }
     }
 
     let fixed_vars: HashSet<String> = path_pattern_vars(&fixed_leg)
@@ -276,17 +299,27 @@ pub(crate) fn try_junction_split_hash_join(
         );
 
     // Evaluate var_leg once into BuildTable keyed on junction_var.
-    let var_patterns = vec![var_leg];
-    let var_rows = match_clause(
+    let var_filters = PathFilters::resolve(ctx.graph, &var_leg, match_mode);
+    let var_patterns = [var_leg.clone()];
+    let var_scope = match_scope(ctx.graph, &Row::new(), &var_patterns);
+    let var_conjuncts_owned = var_where
+        .as_ref()
+        .map(flatten_and_owned)
+        .unwrap_or_default();
+    let var_residual = Residual {
+        conjuncts: &var_conjuncts_owned,
+        scope: &var_scope,
+    };
+    let var_rows = match_one_path(
         ctx,
-        vec![Row::new()],
-        false,
+        &var_leg,
+        &var_filters,
+        Row::new(),
+        UsedSet::default(),
         match_mode,
-        &var_patterns,
-        var_where.as_ref(),
+        &var_residual,
         None,
-        None,
-        None,
+        MatchTail::Carry,
     )?;
 
     if var_rows.is_empty() {
@@ -302,10 +335,10 @@ pub(crate) fn try_junction_split_hash_join(
     super::hash_join::HASH_JOIN_ENGAGED.with(|c| c.set(c.get() + 1));
 
     let mut counts: IdMap<NodeId, u64> = IdMap::default();
-    let mut by_key: IdMap<NodeId, Vec<Row>> = IdMap::default();
+    let mut by_key: IdMap<NodeId, Vec<(Row, UsedSet)>> = IdMap::default();
     let mut charge = ctx.graph.retain_bytes(0)?;
 
-    for r in var_rows {
+    for (r, u) in var_rows {
         let node_id = row_node_id(&r, junction_var);
         if multiplicity_only {
             let existed = counts.contains_key(&node_id);
@@ -316,7 +349,7 @@ pub(crate) fn try_junction_split_hash_join(
         } else {
             charge.add_row(ctx.graph, r.values())?;
             let existed = by_key.contains_key(&node_id);
-            by_key.entry(node_id).or_default().push(r);
+            by_key.entry(node_id).or_default().push((r, u));
             if !existed {
                 charge.add_bytes(ctx.graph, crate::workspace::map_entries_bytes(1))?;
             }
@@ -331,24 +364,38 @@ pub(crate) fn try_junction_split_hash_join(
     let semi_mask = Rc::new(SemiMask::from_rows(&ids, |id| **id)?);
 
     // Stream fixed_leg with SemiMask filtering junction_var.
-    let fixed_patterns = vec![fixed_leg];
-    let fixed_rows = match_clause(
-        ctx,
-        rows.to_vec(),
-        false,
-        match_mode,
-        &fixed_patterns,
-        fixed_where.as_ref(),
-        None,
-        None,
-        None,
-    )?;
+    let fixed_filters = PathFilters::resolve(ctx.graph, &fixed_leg, match_mode);
+    let fixed_patterns = [fixed_leg.clone()];
+    let fixed_scope = match_scope(ctx.graph, &Row::new(), &fixed_patterns);
+    let fixed_conjuncts_owned = fixed_where
+        .as_ref()
+        .map(flatten_and_owned)
+        .unwrap_or_default();
+    let fixed_residual = Residual {
+        conjuncts: &fixed_conjuncts_owned,
+        scope: &fixed_scope,
+    };
+    let mut fixed_rows = Vec::new();
+    for row in rows {
+        let matches = match_one_path(
+            ctx,
+            &fixed_leg,
+            &fixed_filters,
+            row.clone(),
+            UsedSet::default(),
+            match_mode,
+            &fixed_residual,
+            None,
+            MatchTail::Carry,
+        )?;
+        fixed_rows.extend(matches);
+    }
 
     let tail = MatchTail::Finish { reduce };
     let mut out = Vec::new();
     let mut out_charge = ctx.graph.retain_bytes(0)?;
 
-    for fixed_row in fixed_rows {
+    for (fixed_row, fixed_used) in fixed_rows {
         ctx.graph.cancel_tick()?;
         let c_id = row_node_id(&fixed_row, junction_var);
         if !semi_mask.contains(c_id) {
@@ -370,7 +417,10 @@ pub(crate) fn try_junction_split_hash_join(
                 }
             }
         } else if let Some(matching_var_rows) = by_key.get(&c_id) {
-            for v_row in matching_var_rows {
+            for (v_row, v_used) in matching_var_rows {
+                if !disjoint_rels && !fixed_used.is_disjoint(v_used) {
+                    continue;
+                }
                 let mut merged = fixed_row.clone();
                 for (k, v) in v_row.iter() {
                     if !merged.contains_key(k) {

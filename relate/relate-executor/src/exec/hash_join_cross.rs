@@ -40,44 +40,49 @@ fn cross_clause_applies<'p>(
     patterns: &'p [PathPattern],
     match_mode: MatchMode,
     rows: &[Row],
+    where_clause: Option<&Expr>,
 ) -> Option<Vec<&'p SmallName>> {
-    if patterns.is_empty() || rows.is_empty() {
+    if patterns.len() != 1 || rows.is_empty() {
         return None;
     }
     if match_mode == MatchMode::RepeatableElements {
         return None;
     }
-    for p in patterns {
-        if p.nodes.len() < 2
-            || p.rels.is_empty()
-            || p.rels.len() != p.nodes.len() - 1
-            || p.is_shortest_path_function
-            || p.needs_gpm()
-        {
+    let p = &patterns[0];
+    if p.nodes.len() < 2
+        || p.rels.is_empty()
+        || p.rels.len() != p.nodes.len() - 1
+        || p.is_shortest_path_function
+        || p.needs_gpm()
+    {
+        return None;
+    }
+    for r in &p.rels {
+        if r.var_length || r.quantified {
             return None;
         }
-        for r in &p.rels {
-            if r.var_length || r.quantified {
+        if let Some(v) = &r.variable {
+            if rows[0].get_name(v).is_some() {
                 return None;
-            }
-            if let Some(v) = &r.variable {
-                if rows[0].get_name(v).is_some() {
-                    return None;
-                }
             }
         }
     }
 
+    if let Some(w) = where_clause {
+        let pat_vars: HashSet<String> = path_pattern_vars(p).map(|v| v.to_string()).collect();
+        if !relate_ir::all_vars_satisfy(w, |v| pat_vars.contains(v)) {
+            return None;
+        }
+    }
+
     let mut shared = Vec::new();
-    for p in patterns {
-        for n in &p.nodes {
-            if let Some(v) = &n.variable {
-                let all_nodes = rows
-                    .iter()
-                    .all(|r| matches!(r.get_name(v), Some(relate_core::Value::Node(_))));
-                if all_nodes && !shared.contains(&v) {
-                    shared.push(v);
-                }
+    for n in &p.nodes {
+        if let Some(v) = &n.variable {
+            let all_nodes = rows
+                .iter()
+                .all(|r| matches!(r.get_name(v), Some(relate_core::Value::Node(_))));
+            if all_nodes && !shared.contains(&v) {
+                shared.push(v);
             }
         }
     }
@@ -86,6 +91,30 @@ fn cross_clause_applies<'p>(
     }
     shared.sort();
     Some(shared)
+}
+
+pub(crate) fn cross_clause_hash_join_eligible_and_pays(
+    graph: &ExecGraph<'_>,
+    rows: &[Row],
+    patterns: &[PathPattern],
+    where_clause: Option<&Expr>,
+    params: &std::collections::BTreeMap<String, relate_core::Value>,
+) -> bool {
+    if rows.len() < min_side_rows() {
+        return false;
+    }
+    if cross_clause_applies(
+        patterns,
+        MatchMode::DifferentRelationships,
+        rows,
+        where_clause,
+    )
+    .is_none()
+    {
+        return false;
+    }
+    let exec_ctx = ExecCtx::new(graph, params);
+    cross_clause_hash_join_pays(exec_ctx, patterns, rows.len())
 }
 
 fn per_row_expand_cost(pat: &PathPattern, stats: &GraphStats<'_>) -> u64 {
@@ -231,7 +260,7 @@ pub(crate) fn try_cross_clause_hash_join(
         return Ok(None);
     }
 
-    let Some(shared_vars) = cross_clause_applies(patterns, match_mode, rows) else {
+    let Some(shared_vars) = cross_clause_applies(patterns, match_mode, rows, where_clause) else {
         return Ok(None);
     };
 

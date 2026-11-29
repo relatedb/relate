@@ -320,12 +320,7 @@ fn try_hash_join_ladder(
         return Ok(Some(out));
     }
     if let Some(out) = super::hash_join_varlen::try_junction_split_hash_join(
-        ctx,
-        rows,
-        clause,
-        cap,
-        projection,
-        reduce,
+        ctx, rows, clause, cap, projection, reduce,
     )? {
         return Ok(Some(out));
     }
