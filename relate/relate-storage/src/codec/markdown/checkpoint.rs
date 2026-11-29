@@ -206,13 +206,85 @@ fn plan_node_files(
 /// carries this suffix through the one helper, never a hand-spelled
 /// copy per message; the file-name spellings come from the ontology
 /// module's one table.
-fn key_property_remedy(label: &str) -> String {
+pub(super) fn key_property_remedy(label: &str) -> String {
     format!(
         "pin another property by declaring key: true on the :{label} node type \
          in the vault's committed ontology file ({} or {})",
         super::ontology::VAULT_ONTOLOGY_YAML,
         super::ontology::VAULT_ONTOLOGY_JSON
     )
+}
+
+/// One node's key choice: the primary label, the learned key property's
+/// name and string value, and the sanitized vault name derived from it.
+struct KeyChoice<'a> {
+    primary: &'a str,
+    key_name: String,
+    key_value: &'a str,
+    name: String,
+}
+
+/// The one constructor of the key-choice refusals (REL8-1997): `message`
+/// is the refusal's complete lead text (its own prefix included); the
+/// shared remedy suffix and separator are owned here, never per message.
+fn key_choice_refusal(message: String, label: &str, vault_prefixed: bool) -> Error {
+    let text = format!("{message}; {}", key_property_remedy(label));
+    if vault_prefixed {
+        md::vault_error(text)
+    } else {
+        Error::storage(text)
+    }
+}
+
+/// The node's key-choice pass: primary-label resolution, the key
+/// property lookup (missing vs non-string), and the name sanitization —
+/// the three refusals that fire on the choice of key property.
+fn key_choice<'a>(node: &'a Node, learned: &LearnedSchema) -> Result<KeyChoice<'a>> {
+    let primary = primary_label(node).ok_or_else(|| {
+        md::vault_error(format!(
+            "node {} has no label; the markdown vault requires at least one label per node",
+            node.id
+        ))
+    })?;
+    // The by-label inference pass keyed every labeled node, so the
+    // missing-key case is the authored error below, never a silent default.
+    let key_name = learned
+        .keys
+        .get(primary)
+        .expect("the by-label inference pass keyed every labeled node")
+        .clone();
+    let key_value = match node.properties.get(&key_name) {
+        Some(Value::String(value)) => value.as_ref(),
+        None => {
+            return Err(key_choice_refusal(
+                format!(
+                    "node {} of label {primary} has no '{key_name}' property; the markdown \
+                     vault requires a non-null unique '{key_name}' on :{primary}",
+                    node.id
+                ),
+                primary,
+                true,
+            ))
+        }
+        Some(_) => {
+            return Err(key_choice_refusal(
+                format!(
+                    "node {} of label {primary}: key property '{key_name}' must be a string",
+                    node.id
+                ),
+                primary,
+                true,
+            ))
+        }
+    };
+    let name = md::sanitize_name_path(key_value)
+        .map_err(|e| key_choice_refusal(format!("node {}: {e}", node.id), primary, false))?;
+    Ok(KeyChoice {
+        primary,
+        key_name,
+        key_value,
+        name,
+    })
 }
 
 /// One node's plan decision — the plan loop's per-node body as one
@@ -232,42 +304,12 @@ fn plan_node(
     planned_paths_folded: &mut BTreeSet<String>,
     bodies: &MarkdownBodyProperties,
 ) -> Result<(NodePlan, Option<String>)> {
-    let primary = primary_label(node).ok_or_else(|| {
-        md::vault_error(format!(
-            "node {} has no label; the markdown vault requires at least one label per node",
-            node.id
-        ))
-    })?;
-    // The by-label inference pass above keyed every labeled node,
-    // so the missing-key case is the authored error below, never a
-    // silent default.
-    let key_name = learned
-        .keys
-        .get(primary)
-        .expect("the by-label inference pass keyed every labeled node")
-        .clone();
-    let Value::String(key_value) = node.properties.get(&key_name).ok_or_else(|| {
-        md::vault_error(format!(
-            "node {} of label {primary} has no '{key_name}' property; the markdown \
-             vault requires a non-null unique '{key_name}' on :{primary}; {}",
-            node.id,
-            key_property_remedy(primary)
-        ))
-    })?
-    else {
-        return Err(md::vault_error(format!(
-            "node {} of label {primary}: key property '{key_name}' must be a string; {}",
-            node.id,
-            key_property_remedy(primary)
-        )));
-    };
-    let name = md::sanitize_name_path(key_value).map_err(|e| {
-        Error::storage(format!(
-            "node {}: {e}; {}",
-            node.id,
-            key_property_remedy(primary)
-        ))
-    })?;
+    let KeyChoice {
+        primary,
+        key_name,
+        key_value,
+        name,
+    } = key_choice(node, learned)?;
     // The engine never writes to the vault root (ADR-0406 §2): a
     // :Vault node round-trips only into the exact root path it
     // loaded from — decided by provenance (the walked root file),
