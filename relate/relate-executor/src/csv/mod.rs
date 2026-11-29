@@ -38,6 +38,17 @@ pub use remote::{CsvRemote, RemoteFailure};
 const CIP202_ARTISTS_URL: &str = "https://data.neo4j.com/bands/artists.csv";
 const CIP202_ARTISTS_CSV: &str = "1,ABBA,1992\n2,Roxette,1986\n3,Europe,1979\n";
 
+/// The hidden row column `LOAD CSV` stamps on every row it builds: the
+/// 1-based record number inside its source, the header record counting as
+/// line 1 under `WITH HEADERS`. `linenumber()` reads it back. A `__` name,
+/// so it is an internal key — never projected, never listed by `*`.
+pub(crate) const LINE_KEY: &str = "__load_csv_line";
+
+/// The hidden row column carrying the source the clause read, spelled as
+/// the query spelled it (never the resolved host path, ADR-0081).
+/// `file()` reads it back.
+pub(crate) const FILE_KEY: &str = "__load_csv_file";
+
 /// One memo per statement, shared across its nested clauses even when the
 /// execution view is reused for subsequent statements.
 pub(crate) struct CsvReader<'a> {

@@ -9,6 +9,12 @@ printf 'Ada\nLin\n' > "$csv_dir/people.csv"
 cargo run -p relate-cli -- --load-csv-dir "$csv_dir" :memory: \
   "LOAD CSV FROM 'people.csv' AS row RETURN row[0] AS name"
 
+# linenumber() and file() report where each row came from; the header record
+# is line 1, so the first data row is line 2.
+printf 'name\nAda\nLin\n' > "$csv_dir/headed.csv"
+cargo run -q -p relate-cli --bin relate -- --load-csv-dir "$csv_dir" -d :memory: \
+  "LOAD CSV WITH HEADERS FROM 'headed.csv' AS row RETURN row.name AS name, linenumber() AS line, file() AS file"
+
 # The default cap is 8 MiB (8,388,608 bytes); one byte beyond it is rejected.
 python3 - "$csv_dir/too_large.csv" <<'PY'
 import sys

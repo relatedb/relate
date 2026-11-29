@@ -2548,6 +2548,19 @@ is distinguishable from an empty one); extra fields past the header width
 are dropped, so the row map is keyed by exactly the header names. The header is always
 the file's first record; blank records after it produce no data rows.
 
+`linenumber()` and `file()` report the position of the row a `LOAD CSV`
+clause is building. `linenumber()` is the 1-based record number in the
+source: under `WITH HEADERS` the header record is line 1 and the first data
+row is line 2, without headers the first row is line 1, and a blank record
+counts as a line. `file()` is the source exactly as the query spelled it
+(for example `people.csv` or a `file:///…` URL), never the resolved host
+path. Both are `null` outside a `LOAD CSV`. They read the row the clause
+built, so a `WITH` that computes them in the same projection as the record
+(`WITH row, linenumber() AS line`) keeps the value, while a later clause
+that sees only a projected row (`WITH row RETURN linenumber()`) gets `null`:
+compute them where the record is bound. Neo4j reports the most recent
+`LOAD CSV` through session state instead, so that last case differs.
+
 For enabled `LOAD CSV`, relative paths resolve within the configured root;
 absolute paths require local `file:///` and must remain under it. Traversal,
 symlink escapes and special files fail as `LOAD CSV file unavailable`, with no

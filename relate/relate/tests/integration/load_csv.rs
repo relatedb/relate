@@ -456,3 +456,50 @@ fn a_local_root_and_a_remote_fetcher_work_side_by_side() {
     assert_eq!(remote_rows.len(), 1);
     assert_eq!(remote.urls().len(), 1);
 }
+
+#[test]
+fn linenumber_and_file_describe_the_row_the_clause_is_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("people.csv"), "name\nAda\nLin\n").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+    // WITH HEADERS: the header is line 1, the first data row is line 2.
+    let headed = conn
+        .query(
+            "LOAD CSV WITH HEADERS FROM 'people.csv' AS row \
+             RETURN row.name AS name, linenumber() AS line, file() AS file",
+        )
+        .unwrap();
+    let file = Value::String("people.csv".into());
+    assert_eq!(
+        headed.rows,
+        vec![
+            vec![Value::String("Ada".into()), Value::Int(2), file.clone()],
+            vec![Value::String("Lin".into()), Value::Int(3), file.clone()],
+        ]
+    );
+    // Without headers every record is data: the first row is line 1.
+    let plain = conn
+        .query("LOAD CSV FROM 'people.csv' AS row RETURN linenumber()")
+        .unwrap();
+    assert_eq!(
+        plain.rows,
+        vec![
+            vec![Value::Int(1)],
+            vec![Value::Int(2)],
+            vec![Value::Int(3)]
+        ]
+    );
+    // `file()` is the spelling the query used: no host directory leaks.
+    let url = local_file_url(&dir.path().join("people.csv"));
+    let by_url = conn
+        .query_with_params(
+            "LOAD CSV FROM $src AS row RETURN file() LIMIT 1",
+            BTreeMap::from([("src".into(), Value::String(url.clone().into()))]),
+        )
+        .unwrap();
+    assert_eq!(by_url.rows, vec![vec![Value::String(url.into())]]);
+    // Outside `LOAD CSV` both are null.
+    let outside = conn.query("RETURN linenumber(), file()").unwrap();
+    assert_eq!(outside.rows, vec![vec![Value::Null, Value::Null]]);
+}
