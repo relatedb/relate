@@ -268,10 +268,11 @@ fn test_agent_surface_sends_under_a_grant() {
     assert_eq!(lines[0]["request_id"], doc["request_id"], "{lines:?}");
 }
 
-/// `DO_NOT_TRACK` suppresses the agent's send before any POST, with a live
-/// grant recorded.
+/// `DO_NOT_TRACK` governs automatic telemetry only: a live grant still sends
+/// the explicit report, and the outcome says so in plain words on both
+/// streams.
 #[test]
-fn test_do_not_track_suppresses_the_agent_send() {
+fn test_do_not_track_does_not_gate_a_granted_feedback_send() {
     let home = tempdir();
     let mock = MockMixpanel::start();
     write_grant(home.path(), &mock.url());
@@ -281,16 +282,28 @@ fn test_do_not_track_suppresses_the_agent_send() {
             .with_feedback_endpoint(&mock.url())
             .with_envs(&[("DO_NOT_TRACK", "1")]),
     );
-    assert_eq!(status.code(), Some(0), "opted-out send: {stderr} {stdout}");
+    assert_eq!(status.code(), Some(0), "granted send: {stderr} {stdout}");
     let doc = outcome(&stdout);
-    assert_eq!(doc["outcome"], "skipped", "{doc}");
-    assert_eq!(doc["reason"], "do_not_track", "{doc}");
-    std::thread::sleep(QUIET_GRACE);
-    assert_eq!(mock.request_count(), 0, "DO_NOT_TRACK must send nothing");
+    assert_eq!(doc["outcome"], "sent", "{doc}");
     assert!(
-        receipts(home.path()).is_empty(),
-        "an opt-out skip writes no receipt"
+        doc["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Feedback sent"),
+        "{doc}"
     );
+    assert!(stderr.contains("Feedback sent"), "stderr: {stderr}");
+    assert_eq!(mock.request_count(), 1, "the report must reach the sink");
+}
+
+/// A refused send is never silent and never exits 0: no grant → exit 1 with
+/// a sentence naming what the person runs.
+#[test]
+fn test_an_ungranted_send_says_why_and_exits_nonzero() {
+    let home = tempdir();
+    let (status, stdout, stderr) = run_cli(agent(home.path(), &AGENT_ARGS));
+    assert_eq!(status.code(), Some(1), "{stderr} {stdout}");
+    assert!(stderr.contains("not_enabled"), "stderr: {stderr}");
 }
 
 /// A report the policy refuses never leaves the machine: exit 1 with the
@@ -403,8 +416,8 @@ fn test_usage_errors_exit_2() {
 
 /// The agent-mode error hint (ADR-0588 §3, revised): one line on the first
 /// failing diagnostic, prefilled with the failing run's own command and
-/// classified code (closed-set values), worded by the grant, and suppressed
-/// entirely by an opted-out telemetry ladder or a person's run.
+/// classified code (closed-set values), worded by the grant, never shown to
+/// a person's run, and independent of the telemetry ladder.
 #[test]
 fn test_agent_error_hint_is_prefilled_and_grant_aware() {
     let home = tempdir();
@@ -415,8 +428,8 @@ fn test_agent_error_hint_is_prefilled_and_grant_aware() {
     // No grant: the pointer names the person's enable and never tells the
     // agent to draft a report it cannot send (REL8-1735: the not_enabled
     // nudge, now pinned).
-    // The harness forces telemetry off by default; these runs keep the
-    // product's default ladder so the grant state is what varies.
+    // The harness forces telemetry off by default; these runs restore the
+    // product default, though the ladder no longer gates the hint.
     let (status, _, stderr) = run_cli(agent(home.path(), failing).with_default_telemetry());
     assert_eq!(status.code(), Some(6), "{stderr}");
     assert!(
@@ -448,14 +461,16 @@ fn test_agent_error_hint_is_prefilled_and_grant_aware() {
     // Once per process: the whole run's stderr carries exactly one hint.
     assert_eq!(stderr.matches("hint:").count(), 1, "{stderr}");
 
-    // An opted-out telemetry ladder: no hint at all — the channel does not
-    // exist for that run.
-    let opted = Opts::new(failing)
-        .in_home(home.path())
-        .with_envs(&[("RELATE_AGENT_MODE", "1"), ("DO_NOT_TRACK", "1")])
+    // An opted-out telemetry ladder does not hide the channel: the grant
+    // decides, so a granted run under `DO_NOT_TRACK` still gets the hint.
+    let opted = agent(home.path(), failing)
+        .with_envs(&[("DO_NOT_TRACK", "1")])
         .with_default_telemetry();
     let (_, _, stderr) = run_cli(opted);
-    assert!(!stderr.contains("hint:"), "{stderr}");
+    assert!(
+        stderr.contains("relate agent-feedback --category unclear_error"),
+        "{stderr}"
+    );
 
     // A person's run (the harness scrubs the ambient markers): never.
     let (_, _, stderr) = run_cli(human(home.path(), failing));

@@ -210,3 +210,10 @@ ADR's §4). Revised, still within this ADR's consent model:
   and a re-grant, never a code change.
 - Reports are free text: only the validated, redacted payload leaves the
   machine, and a locally rejected report records no payload in its receipt.
+
+## Later references
+
+- [ADR-0728](./0728-feedback-send-is-gated-by-its-grant-not-the-telemetry-ladder.md)
+  supersedes the statements here that the telemetry opt-out ladder
+  suppresses the agent send, the error hint and the state line: the grant
+  alone gates them. The ladder still suppresses the grant ask.

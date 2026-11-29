@@ -905,9 +905,9 @@ agent channel and `relate feedback disable` revokes it. To file an issue
 whose text is literally `enable` or `disable`, pass it with `--observed`. A
 bare `relate feedback` prints the standing state — `feedback enabled until
 <RFC3339> (<destination>)`, or `feedback disabled (<reason>)` where the
-reason is the deciding telemetry layer (`DO_NOT_TRACK`, `RELATE_TELEMETRY`,
-`config file`), `not enabled`, `declined`, or `authorization expired` — then
-the synopsis.
+reason is `not enabled`, `declined`, or `authorization expired` — then the
+synopsis. The telemetry ladder (`DO_NOT_TRACK`, `RELATE_TELEMETRY`, the
+config key) governs automatic usage metrics only and never appears here.
 
 `enable` needs a terminal: on a piped stdin it refuses (exit 1), because the
 grant is a person's act, not a script's. It resolves the destination the
@@ -936,8 +936,11 @@ refuses with `not_enabled` (exit 1) naming `relate feedback enable` (30 days
 per grant) and the install/upgrade ask. With a
 grant it sends through the pipeline and prints one compact JSON outcome
 document on stdout: `outcome` (`sent`, `skipped`, `rejected`, `failed`,
-`unknown`), `reason`, `request_id`, `report_id`, `elapsed_ms`, `violations`,
-`dropped_fields`, `payload` (only when sent), and `receipt_path`. Its flags:
+`unknown`), `reason`, `message` (one plain sentence: whether the report went
+out and the next step; also printed to stderr), `request_id`, `report_id`,
+`elapsed_ms`, `violations`, `dropped_fields`, `payload` (only when sent), and
+`receipt_path`. `sent` means the sink confirmed the event at ingest; it can
+take a few minutes to show in the maintainers' dashboard. Its flags:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -960,11 +963,11 @@ to this project's own docs or repository, by path (`relatedb.ai/<path>`,
 `github.com/relatedb/relate/<path>`), or to the Neo4j Cypher manual
 (`neo4j.com/docs/`). A bare host URL with no path (`relatedb.ai`,
 `github.com/relatedb/relate`) is refused. `DO_NOT_TRACK` and the telemetry
-opt-out ladder suppress the agent send before any POST (a local `skipped`
-outcome, exit 0). The report's sender-owned fields — `schema_version`,
+opt-out ladder do not gate the send: the person's grant alone does
+(ADR-0728). The report's sender-owned fields — `schema_version`,
 `surface`, `cli_version`, `os`, `os_arch`, `invoker` (`agent`, `script`, or
 `human`) and the agent harness label — are never taken from the flags. The
-agent surface exits **0** for `sent` and `skipped`, **1** for `rejected`,
+agent surface exits **0** for `sent` only, **1** for `skipped`, `rejected`,
 `failed`, `unknown`, and the `not_enabled` refusal, and **2** for a usage
 error (a missing required flag or an unknown flag). The person's surface
 exits **0** for a filed issue or a printed state, **1** when `enable`
@@ -992,8 +995,6 @@ stderr, exactly once per process, after the first failing diagnostic (a
 success or notice announcement never spends it). The line is prefilled and
 grant-aware (ADR-0588 §3, revised):
 
-- **telemetry opted out** (`DO_NOT_TRACK`, `RELATE_TELEMETRY`, or the config
-  file): no hint at all — the channel does not exist for that run;
 - **a live grant**: the report-first instruction — draft one sentence each
   for `--expected` and `--observed` (no secrets, hosts, paths, Cypher, or
   pasted output), show the person, send only after their approval — with the

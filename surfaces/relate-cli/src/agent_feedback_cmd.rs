@@ -1,6 +1,6 @@
 //! `relate agent-feedback` (ADR-0588 §3): the agent's channel. It takes the
 //! structured report flags, requires the person's live standing grant, never
-//! prompts, and sends one report through the crate's pipeline — opt-out,
+//! prompts, and sends one report through the crate's pipeline —
 //! authorization, validation and redaction, one POST, one local receipt.
 //!
 //! The surface exists only in agent mode: the mode gate is `main`'s, so the
@@ -12,10 +12,8 @@ use std::sync::Mutex;
 
 use chrono::Utc;
 use relate_feedback::authorization::{Authorization, FeedbackConsent, DEFAULT_AUTHORIZATION_DAYS};
-use relate_feedback::opt_out;
 use relate_feedback::report::{Category, Context, Input, Invoker};
 use relate_feedback::sender::FeedbackSender;
-use relate_feedback::state;
 use relate_feedback::submit::{self, Request};
 
 use crate::config_dir::env_var as env;
@@ -111,24 +109,23 @@ pub fn parse(args: &[String]) -> Result<Input, ParseError> {
 }
 
 /// Run the surface: refuse without a live grant, otherwise send through the
-/// pipeline and print its outcome document. Exit 0 for `sent` and `skipped`
-/// (a local decision), 1 otherwise; a missing or expired grant is the loud
-/// `not_enabled` refusal that names the person's `relate feedback enable`.
+/// pipeline and print its outcome document. Exit 0 only for `sent`, 1
+/// otherwise; a missing or expired grant is the loud refusal whose sentence
+/// is the crate's own `Reason::message` and names the person's
+/// `relate feedback enable`.
 pub fn run(input: &Input) -> i32 {
     crate::config_dir::with_config_dir(WORD, |dir| run_in(dir, input))
 }
 
 fn run_in(dir: &std::path::Path, input: &Input) -> i32 {
     let now = Utc::now();
-    if !matches!(
-        FeedbackConsent::load(dir).authorization(now),
-        Authorization::Authorized { .. }
-    ) {
+    if let Err(reason) = submit::grant_endpoint(FeedbackConsent::load(dir).authorization(now)) {
         crate::print_error(format!(
-            "Error: agent feedback is not enabled (not_enabled): the grant is a person's, \
-             made at a terminal with '{}' ({DEFAULT_AUTHORIZATION_DAYS} days \
-             per grant), or answered at the install/upgrade ask",
-            crate::feedback_cmd::enable_invocation()
+            "Error: {}: {} Run '{}' ({DEFAULT_AUTHORIZATION_DAYS} days per grant) or answer \
+             the install/upgrade ask.",
+            reason.as_str(),
+            reason.message(),
+            crate::feedback_cmd::enable_invocation(),
         ));
         return 1;
     }
@@ -139,8 +136,6 @@ fn run_in(dir: &std::path::Path, input: &Input) -> i32 {
             dir,
             input,
             context: &context,
-            env: &env,
-            config_telemetry: state::load_config_telemetry(dir),
             now,
         },
         &sender,
@@ -149,6 +144,9 @@ fn run_in(dir: &std::path::Path, input: &Input) -> i32 {
         "{}",
         serde_json::to_string(&doc).expect("an outcome document is plain JSON")
     );
+    // The same sentence as the document's `message`, on stderr, so a person
+    // or agent reading either stream learns whether the report went out.
+    eprintln!("{}", doc.reason.message());
     if doc.outcome().is_success() {
         0
     } else {
@@ -246,47 +244,30 @@ pub(crate) fn set_run_command(word: &'static str) {
         .expect("the run-command slot is never poisoned") = Some(word);
 }
 
-/// The grant state the hint varies on (ADR-0588 §3): an opted-out
-/// telemetry ladder emits nothing at all; a live grant gets the full
+/// The grant state the hint varies on (ADR-0588 §3; the telemetry ladder
+/// no longer gates it): a live grant gets the full
 /// report-first instruction with the prefilled command; anything else
 /// points at the person's `relate feedback enable` and never tells the
 /// agent to draft a report it cannot send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HintGrant {
-    /// The telemetry ladder is off (`DO_NOT_TRACK`, `RELATE_TELEMETRY`, or
-    /// the config file): no hint, not even once.
-    OptedOut,
     /// The person's live standing grant.
     Granted,
     /// No grant, an expired one, or a recorded decline.
     NotGranted,
 }
 
-/// The grant state the process's next hint would carry: the telemetry
-/// ladder first (an opted-out run shows nothing), then the consent record.
-/// The same closed decisions the submit pipeline reads — the ladder through
-/// `opt_out::resolve`, the grant through `FeedbackConsent::authorization`
-/// plus the recorded decline — so the hint's promise can never disagree
-/// with what `agent-feedback` would actually do.
+/// The grant state the process's next hint would carry, read from the
+/// consent record: the one grant verdict (`FeedbackConsent::authorization`),
+/// the same one `run_in` and the submit pipeline read.
 fn hint_grant() -> HintGrant {
     let dir = crate::config_dir::config_dir();
-    let ladder = opt_out::resolve(
-        &env,
-        dir.as_deref()
-            .map(state::load_config_telemetry)
-            .unwrap_or(state::ConfigTelemetry::Missing),
-    );
-    if !ladder.enabled() {
-        return HintGrant::OptedOut;
-    }
     let consent = dir
         .as_deref()
         .map(FeedbackConsent::load)
         .unwrap_or_default();
-    // The one canonical grant verdict: `FeedbackConsent::authorization`,
-    // exactly as `run_in` above and the crate's submit pipeline read it —
-    // so the hint's promise can never disagree with what `agent-feedback`
-    // would actually do.
+    // A declined record resolves to `Missing`, so `NotGranted` covers a
+    // decline too; the hint's promise cannot disagree with `agent-feedback`.
     if matches!(
         consent.authorization(Utc::now()),
         Authorization::Authorized { .. }
@@ -297,8 +278,8 @@ fn hint_grant() -> HintGrant {
     }
 }
 
-/// The once-per-run hint line, `None` when this run has had it, is a
-/// person's, or is opted out. The cheap gate and the latch come first — a
+/// The once-per-run hint line, `None` when this run has had it or is a
+/// person's. The cheap gate and the latch come first — a
 /// person's run and a spent latch pay no config reads — then the grant
 /// verdict and the run's command word. `error_code` is the report path's
 /// own fact, passed in.
@@ -307,13 +288,10 @@ fn error_hint(error_code: Option<&'static str>) -> Option<String> {
         return None;
     }
     let grant = hint_grant();
-    if grant == HintGrant::OptedOut {
-        return None;
-    }
     let command = *RUN_COMMAND
         .lock()
         .expect("the run-command slot is never poisoned");
-    hint_text(grant, command, error_code)
+    Some(hint_text(grant, command, error_code))
 }
 
 /// The pointer's one emission: gate, latch, line and write in this one
@@ -346,22 +324,19 @@ fn push_fact(line: &mut String, flag: &str, value: Option<&'static str>) {
 /// the hint — and the report-first, approval-gated wording: the agent
 /// drafts and shows the person, and sends only after a yes (ADR-0588 §3;
 /// the wording is about reporting, never about sending without the
-/// person's approval). The gate, the latch and the opted-out verdict are
-/// [`Self::error_hint`]'s; `HintGrant::OptedOut` never reaches here.
+/// person's approval). The gate and the latch are
+/// [`Self::error_hint`]'s.
 fn hint_text(
     grant: HintGrant,
     command: Option<&'static str>,
     error_code: Option<&'static str>,
-) -> Option<String> {
+) -> String {
     match grant {
-        // The gate resolves this before the renderer; a direct caller gets
-        // the handled no-hint answer, never a panic.
-        HintGrant::OptedOut => None,
-        HintGrant::NotGranted => Some(format!(
+        HintGrant::NotGranted => format!(
             "hint: agent feedback is not enabled — ask the person to run \
              '{}' before drafting a report",
             crate::feedback_cmd::enable_invocation()
-        )),
+        ),
         HintGrant::Granted => {
             // The rule sentence is the shared constant, the command word
             // the module's own, and the category the crate's typed
@@ -393,7 +368,7 @@ fn hint_text(
             );
             push_fact(&mut line, "--expected", Some("\"...\""));
             push_fact(&mut line, "--observed", Some("\"...\""));
-            Some(line)
+            line
         }
     }
 }
@@ -532,8 +507,7 @@ mod tests {
             HintGrant::Granted,
             Some("query"),
             Some(crate::errors::USAGE_ERROR_CODE),
-        )
-        .unwrap();
+        );
         assert!(
             line.contains(&format!(
                 "relate {WORD} --category unclear_error --command query --error-code {}",
@@ -547,7 +521,7 @@ mod tests {
         );
         // Closed sets: an unknown command word and an unknown code name are
         // dropped from the prefill, not echoed.
-        let line = hint_text(HintGrant::Granted, Some("feedback"), Some("nope")).unwrap();
+        let line = hint_text(HintGrant::Granted, Some("feedback"), Some("nope"));
         assert!(
             !line.contains("--command") && !line.contains("--error-code"),
             "unknown words never ride the hint: {line}"
@@ -560,7 +534,7 @@ mod tests {
     /// person's-run silence are pinned by `e2e_feedback`).
     #[test]
     fn a_missing_grant_nudges_the_persons_enable_and_never_a_draft() {
-        let line = hint_text(HintGrant::NotGranted, Some("query"), None).unwrap();
+        let line = hint_text(HintGrant::NotGranted, Some("query"), None);
         assert!(line.contains("relate feedback enable"), "{line}");
         assert!(
             !line.contains("agent-feedback --"),
