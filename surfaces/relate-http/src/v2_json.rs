@@ -5,6 +5,8 @@
 //! the clients' hydration codecs are the contract; this is the server's
 //! side of it.
 
+use serde::ser::SerializeSeq;
+use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value as Json};
 
 use relate::{Error, Namespace};
@@ -449,5 +451,52 @@ fn vector_coord_name(coord: &relate_model::VectorCoordKind) -> &'static str {
         K::BFloat16 => "BFLOAT16",
         K::Float32 => "FLOAT32",
         K::Float64 => "FLOAT64",
+    }
+}
+
+/// The `values` array: each row an array of its v2-encoded values.
+pub(crate) struct RowsView<'a> {
+    pub(crate) rows: &'a [Vec<relate::Value>],
+    pub(crate) form: Form,
+}
+
+impl Serialize for RowsView<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut rows = serializer.serialize_seq(Some(self.rows.len()))?;
+        for row in self.rows {
+            rows.serialize_element(&RowView {
+                row,
+                form: self.form,
+            })?;
+        }
+        rows.end()
+    }
+}
+
+/// One row as an array of its v2-encoded values — the element of the
+/// `values` array, and what the statement streamer writes per row.
+pub(crate) struct RowView<'a> {
+    row: &'a [relate::Value],
+    form: Form,
+}
+
+impl<'a> RowView<'a> {
+    pub(crate) fn new(row: &'a [relate::Value], form: Form) -> Self {
+        Self { row, form }
+    }
+}
+
+impl Serialize for RowView<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut values = serializer.serialize_seq(Some(self.row.len()))?;
+        for value in self.row {
+            // A value the wire cannot carry was refused before the writer
+            // started (`success_envelope`); reaching it here is a
+            // serialization failure, never a silent fallback.
+            let encoded = v2_value_json(&relate::value_to_cypher(value), self.form)
+                .map_err(serde::ser::Error::custom)?;
+            values.serialize_element(&encoded)?;
+        }
+        values.end()
     }
 }
