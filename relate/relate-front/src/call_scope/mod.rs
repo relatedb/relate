@@ -753,6 +753,29 @@ fn walk_union_chain(
     Ok(())
 }
 
+/// The naked `CALL { … }` arm of the top-level walk: recurse into the body
+/// (to catch a nested scope-clause CALL; a naked call adds no whole-row
+/// visibility restriction, the body still sees the outer row), then reject an
+/// *export* that collides with the outer scope, and return the exports for
+/// the caller to make visible to later clauses.
+///
+/// 3.3(f): a naked `CALL { ... }` whose terminal projection exports a name
+/// already bound in the outer scope collides when its row is joined back
+/// into the outer row -- a compile-time error, verbatim from live Neo4j
+/// Cypher 25: `WITH 5 AS x CALL { RETURN 1 AS x }` raises "Variable `x`
+/// already declared in outer scope" (SyntaxError / VariableAlreadyBound).
+/// Lenient exports by design: the strict walk above already reported any
+/// scope error of this body.
+fn walk_naked_call(
+    csq: &CallSubqueryClause,
+    scope: &IdentHashSet<SmallName>,
+) -> Result<IdentHashSet<SmallName>, EngineError> {
+    walk_union_chain(&csq.statement, scope.clone())?;
+    let exports = call_subquery_exports(csq, scope);
+    reject_export_collision(&exports, scope, true)?;
+    Ok(exports)
+}
+
 /// Walk one statement's own clauses (no `UNION` chain — [`walk_union_chain`]
 /// owns the cursor over the chain, so no statement is walked twice).
 fn walk_top_level(
@@ -766,39 +789,11 @@ fn walk_top_level(
             Clause::CallSubquery(csq) => {
                 check_call_return_items_aliased(&csq.statement)?;
                 reject_naked_call_shape(csq)?;
-                match &csq.scope {
-                    CallScope::None => {
-                        // Naked call: no new *whole-row visibility* restrictions
-                        // from this module (the body still sees the outer row),
-                        // but still recurse to catch a nested scope-clause CALL
-                        // inside its body.
-                        walk_union_chain(&csq.statement, scope.clone())?;
-                        // 3.3(f): a naked `CALL { ... }` whose terminal
-                        // projection *exports* a name already bound in the outer
-                        // scope collides when its row is joined back into the
-                        // outer row -- a compile-time error, verbatim from live
-                        // Neo4j Cypher 25: `WITH 5 AS x CALL { RETURN 1 AS x }`
-                        // raises "Variable `x` already declared in outer scope"
-                        // (SyntaxError / VariableAlreadyBound). Only the output
-                        // collision is rejected; whole-row visibility of the
-                        // outer scope inside the body is unchanged.
-                        // Lenient by design: the strict walk above already
-                        // reported any scope error of this body.
-                        let exports = call_subquery_exports(csq, &scope);
-                        if let Some(name) = smallest_collision(&exports, &scope) {
-                            return Err(name.with_str(duplicate_outer_variable));
-                        }
-                        // Also make its exported variables visible to
-                        // later clauses (e.g. a subsequent scope-clause
-                        // `CALL (x) { ... }` importing a name this naked
-                        // call produced), matching the scoped arm below.
-                        scope.extend(exports);
-                    }
-                    _ => {
-                        let exports = resolve_nested_call(csq, &scope, true)?;
-                        scope.extend(exports);
-                    }
-                }
+                let exports = match &csq.scope {
+                    CallScope::None => walk_naked_call(csq, &scope)?,
+                    _ => resolve_nested_call(csq, &scope, true)?,
+                };
+                scope.extend(exports);
             }
             // CIP-135: recurse into every branch/ELSE body (and their own
             // UNION chains) so a nested scope-clause `CALL (...) { ... }`
@@ -811,19 +806,12 @@ fn walk_top_level(
                     walk_union_chain(body, scope.clone())?;
                 }
             }
-            // A WITH replaces the scope (a projection), so it cannot ride
-            // the introduction-only fold: names it drops must stop being
-            // referenceable by a later clause (and importable by a later
-            // scope-clause CALL).
-            Clause::With(wc) => {
-                scope = projected_names(&wc.items, &scope);
-            }
-            // Every other clause's introduced names come from the one
-            // accumulation policy (`validate::clause_introduced_names`):
-            // MATCH/MERGE/CREATE patterns, UNWIND and LOAD CSV aliases,
-            // CALL … YIELD columns and the catalog commands' output
-            // columns — no second clause-by-clause vocabulary here.
-            other => scope.extend(clause_introduced_names(other)),
+            // Every other clause (WITH's projection included) rides the one
+            // scope-lifecycle fold [`advance_scope`]: introduced names come
+            // from the one accumulation policy
+            // (`validate::clause_introduced_names`), a WITH replaces the
+            // scope — no second clause-by-clause vocabulary here.
+            other => advance_scope(&mut scope, other),
         }
     }
     Ok(())
