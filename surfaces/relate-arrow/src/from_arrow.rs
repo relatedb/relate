@@ -26,7 +26,7 @@ use crate::geo_encoding::wkb_to_cypher_value;
 use crate::record_batch::{
     ENCODING_JSON, ENCODING_TAGGED, ENCODING_TYPED_JSON_V1, GEOARROW_EXTENSION_NAME,
     RELATE_ENCODING_KEY, RELATE_SRID_KEY, RELATE_VALUE_TYPE_KEY, VALUE_TYPE_NODE_V1,
-    VALUE_TYPE_RELATIONSHIP_V1, VALUE_TYPE_VECTOR_V1,
+    VALUE_TYPE_RELATIONSHIP_V1, VALUE_TYPE_VECTOR_V1, VALUE_TYPE_VECTOR_V1_KIND_PREFIX,
 };
 use crate::typed_json;
 
@@ -42,7 +42,8 @@ enum PreparedField {
     Timestamp(Option<TimestampZone>),
     TypedJson,
     Spatial(i32),
-    Vector,
+    /// The declared coordinate kind; `None` for the legacy unkinded marker.
+    Vector(Option<VectorCoordKind>),
     Node,
     Relationship,
     List(Box<Self>),
@@ -304,13 +305,14 @@ fn validate_field(field: &Field, array: &dyn Array) -> Result<PreparedField, Arr
         }
     }
     if let Some(value_type) = field.metadata().get(RELATE_VALUE_TYPE_KEY) {
-        let valid = matches!(
-            (value_type.as_str(), dt),
-            (
-                VALUE_TYPE_NODE_V1 | VALUE_TYPE_RELATIONSHIP_V1,
-                DataType::Struct(_)
-            ) | (VALUE_TYPE_VECTOR_V1, DataType::FixedSizeList(..))
-        );
+        let valid = match value_type.as_str() {
+            VALUE_TYPE_NODE_V1 | VALUE_TYPE_RELATIONSHIP_V1 => matches!(dt, DataType::Struct(_)),
+            v if is_vector_marker(v) => {
+                vector_marker_kind(v)?;
+                matches!(dt, DataType::FixedSizeList(..))
+            }
+            _ => false,
+        };
         if !valid {
             return Err(ArrowError::ParseError(format!(
                 "unknown or incompatible Arrow value type '{value_type}' for {dt:?}"
@@ -378,25 +380,12 @@ fn validate_field(field: &Field, array: &dyn Array) -> Result<PreparedField, Arr
             let vector = field
                 .metadata()
                 .get(RELATE_VALUE_TYPE_KEY)
-                .map(String::as_str)
-                == Some(VALUE_TYPE_VECTOR_V1);
-            if vector
-                && !matches!(
-                    item.data_type(),
-                    DataType::Int8
-                        | DataType::Int16
-                        | DataType::Int32
-                        | DataType::Int64
-                        | DataType::Float32
-                        | DataType::Float64
-                )
-            {
-                return Err(ArrowError::CastError(
-                    "unsupported vector coordinate type".into(),
-                ));
-            }
-            if vector {
-                PreparedField::Vector
+                .filter(|v| is_vector_marker(v))
+                .map(|v| vector_marker_kind(v))
+                .transpose()?;
+            if let Some(declared) = vector {
+                check_vector_child(declared, item.data_type())?;
+                PreparedField::Vector(declared)
             } else {
                 PreparedField::List(Box::new(child))
             }
@@ -579,9 +568,9 @@ fn array_value_to_cypher(
             let arr = downcast_array::<BinaryArray>(array)?;
             wkb_to_cypher_value(arr.value(idx), *srid)?
         }
-        (DataType::FixedSizeList(item, _), PreparedField::Vector) => {
+        (DataType::FixedSizeList(item, _), PreparedField::Vector(declared)) => {
             let arr = downcast_array::<FixedSizeListArray>(array)?;
-            fixed_size_list_to_vector(item.data_type(), &arr.value(idx))?
+            fixed_size_list_to_vector(*declared, item.data_type(), &arr.value(idx))?
         }
         (DataType::FixedSizeList(..), PreparedField::List(child)) => {
             let arr = downcast_array::<FixedSizeListArray>(array)?;
@@ -659,7 +648,67 @@ fn interval_to_cypher(iv: IntervalMonthDayNano) -> CypherValue {
     ))
 }
 
+/// Whether `value_type` is a vector marker (legacy or kinded).
+fn is_vector_marker(value_type: &str) -> bool {
+    value_type == VALUE_TYPE_VECTOR_V1 || value_type.starts_with(VALUE_TYPE_VECTOR_V1_KIND_PREFIX)
+}
+
+/// The coordinate kind a vector marker declares: `None` for the legacy
+/// unkinded `vector-v1`, an error for an unknown kind name.
+fn vector_marker_kind(value_type: &str) -> Result<Option<VectorCoordKind>, ArrowError> {
+    let Some(name) = value_type.strip_prefix(VALUE_TYPE_VECTOR_V1_KIND_PREFIX) else {
+        return Ok(None);
+    };
+    VectorCoordKind::from_canonical_name(name)
+        .map(Some)
+        .ok_or_else(|| {
+            ArrowError::ParseError(format!("unknown vector coordinate kind '{name}' in marker"))
+        })
+}
+
+/// Preflight of a vector child dtype: it must be a supported coordinate
+/// primitive, and when the marker declares a kind it must be that kind's
+/// physical dtype (FLOAT16/BFLOAT16/FLOAT32 -> `Float32`).
+fn check_vector_child(
+    declared: Option<VectorCoordKind>,
+    child: &DataType,
+) -> Result<(), ArrowError> {
+    if !matches!(
+        child,
+        DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::Float32
+            | DataType::Float64
+    ) {
+        return Err(ArrowError::CastError(
+            "unsupported vector coordinate type".into(),
+        ));
+    }
+    if let Some(kind) = declared {
+        let expected = match kind {
+            VectorCoordKind::Int8 => DataType::Int8,
+            VectorCoordKind::Int16 => DataType::Int16,
+            VectorCoordKind::Int32 => DataType::Int32,
+            VectorCoordKind::Int64 => DataType::Int64,
+            VectorCoordKind::Float16 | VectorCoordKind::BFloat16 | VectorCoordKind::Float32 => {
+                DataType::Float32
+            }
+            VectorCoordKind::Float64 => DataType::Float64,
+        };
+        if *child != expected {
+            return Err(ArrowError::CastError(format!(
+                "vector marker declares {} but the child dtype is {child:?}",
+                kind.canonical_name()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn fixed_size_list_to_vector(
+    declared: Option<VectorCoordKind>,
     child_dt: &DataType,
     child: &dyn Array,
 ) -> Result<CypherValue, ArrowError> {
@@ -703,6 +752,36 @@ fn fixed_size_list_to_vector(
         _ => {
             return Err(ArrowError::CastError(format!(
                 "unsupported vector child type {child_dt:?}"
+            )))
+        }
+    };
+    // Reconcile the declared kind with the one the child dtype implies: no
+    // declaration keeps the inferred kind (legacy marker), the same kind is
+    // trivially consistent, FLOAT16/BFLOAT16 refine a FLOAT32 child (each
+    // coordinate must be exact in the kind, the writer's rule), and any other
+    // pairing is a typed error.
+    let coord = match (declared, coord) {
+        (None, inferred) => inferred,
+        (Some(kind), inferred) if kind == inferred => kind,
+        (
+            Some(kind @ (VectorCoordKind::Float16 | VectorCoordKind::BFloat16)),
+            VectorCoordKind::Float32,
+        ) => {
+            let a = downcast_array::<arrow_array::Float32Array>(child)?;
+            if let Some(i) = (0..dim).find(|&i| !kind.is_exact(f64::from(a.value(i)))) {
+                return Err(ArrowError::ParseError(format!(
+                    "vector coordinate {} at {i} is not exact in {}",
+                    a.value(i),
+                    kind.canonical_name()
+                )));
+            }
+            kind
+        }
+        (Some(kind), inferred) => {
+            return Err(ArrowError::CastError(format!(
+                "vector marker declares {} but the child dtype implies {}",
+                kind.canonical_name(),
+                inferred.canonical_name()
             )))
         }
     };

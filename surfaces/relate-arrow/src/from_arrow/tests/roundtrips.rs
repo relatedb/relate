@@ -103,6 +103,108 @@ fn vector_roundtrips() {
 }
 
 #[test]
+fn every_vector_kind_roundtrips_with_its_declared_kind() {
+    let int = |k| CypherValue::vector(k, VectorCoords::from_int(vec![1, -2]));
+    let f32s = |k| CypherValue::vector(k, VectorCoords::from_f32(vec![0.5, -2.0]));
+    for v in [
+        int(VectorCoordKind::Int8),
+        int(VectorCoordKind::Int16),
+        int(VectorCoordKind::Int32),
+        int(VectorCoordKind::Int64),
+        f32s(VectorCoordKind::Float16),
+        f32s(VectorCoordKind::BFloat16),
+        f32s(VectorCoordKind::Float32),
+        CypherValue::vector(
+            VectorCoordKind::Float64,
+            VectorCoords::from_f64(vec![0.1, 2.0]),
+        ),
+    ] {
+        let (cols, rows) = one_col("x", vec![v.clone()]);
+        let batch = result_to_record_batch(&cols, &rows).unwrap();
+        let CypherValue::Vector { coord, .. } = &v else {
+            unreachable!()
+        };
+        assert_eq!(
+            batch
+                .schema()
+                .field(0)
+                .metadata()
+                .get(RELATE_VALUE_TYPE_KEY),
+            Some(&format!("vector-v1:{}", coord.canonical_name()))
+        );
+        let (_, out) = record_batch_to_rows(&batch).unwrap();
+        assert_eq!(out[0]["x"], v);
+    }
+}
+
+#[test]
+fn legacy_unkinded_vector_marker_still_infers_from_dtype() {
+    let (cols, rows) = one_col(
+        "x",
+        vec![CypherValue::vector(
+            VectorCoordKind::Float16,
+            VectorCoords::from_f32(vec![0.5]),
+        )],
+    );
+    let kinded = result_to_record_batch(&cols, &rows).unwrap();
+    let legacy = batch(
+        with_metadata(
+            kinded.schema().field(0),
+            RELATE_VALUE_TYPE_KEY,
+            VALUE_TYPE_VECTOR_V1,
+        ),
+        kinded.column(0).clone(),
+    );
+    let (_, out) = record_batch_to_rows(&legacy).unwrap();
+    assert_eq!(
+        out[0]["x"],
+        CypherValue::vector(VectorCoordKind::Float32, VectorCoords::from_f32(vec![0.5]))
+    );
+}
+
+#[test]
+fn vector_marker_kind_must_match_the_physical_dtype() {
+    let (cols, rows) = one_col(
+        "x",
+        vec![CypherValue::vector(
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(vec![0.5]),
+        )],
+    );
+    let source = result_to_record_batch(&cols, &rows).unwrap();
+    for marker in [
+        "vector-v1:INTEGER8",
+        "vector-v1:FLOAT",
+        "vector-v1:NOPE",
+        "vector-v1:",
+    ] {
+        let bad = batch(
+            with_metadata(source.schema().field(0), RELATE_VALUE_TYPE_KEY, marker),
+            source.column(0).clone(),
+        );
+        assert!(record_batch_to_rows(&bad).is_err(), "{marker}");
+    }
+    // A Float32 coordinate that FLOAT16 cannot hold exactly is rejected.
+    let (cols, rows) = one_col(
+        "x",
+        vec![CypherValue::vector(
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(vec![0.1]),
+        )],
+    );
+    let inexact = result_to_record_batch(&cols, &rows).unwrap();
+    let bad = batch(
+        with_metadata(
+            inexact.schema().field(0),
+            RELATE_VALUE_TYPE_KEY,
+            "vector-v1:FLOAT16",
+        ),
+        inexact.column(0).clone(),
+    );
+    assert!(record_batch_to_rows(&bad).is_err());
+}
+
+#[test]
 fn point_roundtrips_through_wkb() {
     let p = CypherValue::Point(PointValue::cartesian_2d(1.5, 2.5));
     let out = roundtrip(vec![p]);
@@ -280,4 +382,67 @@ fn string_batch_still_decodes() {
     let batch = result_to_string_batch(&cols, &[r]).unwrap();
     let (_c, rows) = record_batch_to_rows(&batch).unwrap();
     assert_eq!(rows[0].get("age"), Some(&CypherValue::Str("30".into())));
+}
+
+/// Every vector the model admits under FLOAT16/BFLOAT16 (floats, and the
+/// Int family a float kind may carry) is written and decodes back to the
+/// same value; the model's constructor invariant already refuses inexact
+/// coordinates, so the decoder's exactness check cannot reject writer output.
+#[test]
+fn writer_output_for_half_float_kinds_always_decodes() {
+    for kind in [VectorCoordKind::Float16, VectorCoordKind::BFloat16] {
+        // (coordinates, whether the writer must accept them)
+        let cases = [
+            (VectorCoords::from_f32(vec![0.5, -2.0]), true),
+            (VectorCoords::from_int(vec![3, -4]), true),
+            (VectorCoords::from_int(vec![100_000]), false),
+            (VectorCoords::from_int(vec![16_777_217]), false),
+        ];
+        for (coords, writable) in cases {
+            if coords.invariant_violation(kind).is_err() {
+                continue; // the model refuses to build this vector at all
+            }
+            let v = CypherValue::vector(kind, coords);
+            let (cols, rows) = one_col("x", vec![v.clone()]);
+            let written = result_to_record_batch(&cols, &rows);
+            assert_eq!(written.is_ok(), writable, "{kind:?} {v:?}");
+            if let Ok(batch) = written {
+                let (_, out) = record_batch_to_rows(&batch).unwrap();
+                assert_eq!(out[0]["x"], v, "{kind:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn int_family_coordinates_past_2_pow_53_are_refused_not_narrowed() {
+    for kind in [
+        VectorCoordKind::Float16,
+        VectorCoordKind::BFloat16,
+        VectorCoordKind::Float32,
+    ] {
+        let coords = VectorCoords::from_int(vec![(1i64 << 53) + 1]);
+        if coords.invariant_violation(kind).is_err() {
+            continue;
+        }
+        let (cols, rows) = one_col("x", vec![CypherValue::vector(kind, coords)]);
+        assert!(result_to_record_batch(&cols, &rows).is_err(), "{kind:?}");
+    }
+}
+
+#[test]
+fn inexact_int_family_coordinate_under_a_half_kind_is_refused_at_write() {
+    let big = CypherValue::vector(
+        VectorCoordKind::Float16,
+        VectorCoords::from_int(vec![100_000]),
+    );
+    let (cols, rows) = one_col("x", vec![big]);
+    assert!(result_to_record_batch(&cols, &rows).is_err());
+    let small = CypherValue::vector(
+        VectorCoordKind::Float16,
+        VectorCoords::from_int(vec![3, -4]),
+    );
+    let (cols, rows) = one_col("x", vec![small.clone()]);
+    let batch = result_to_record_batch(&cols, &rows).unwrap();
+    assert_eq!(record_batch_to_rows(&batch).unwrap().1[0]["x"], small);
 }

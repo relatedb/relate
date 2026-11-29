@@ -33,7 +33,7 @@ fn vector_maps_to_fixed_size_list() {
             .metadata()
             .get(RELATE_VALUE_TYPE_KEY)
             .map(String::as_str),
-        Some(VALUE_TYPE_VECTOR_V1)
+        Some("vector-v1:FLOAT32")
     );
     let child = arr.value(0);
     let floats = child.as_any().downcast_ref::<Float32Array>().unwrap();
@@ -202,7 +202,7 @@ fn all_eight_vector_kinds_preserve_values_nulls_and_chunked_schemas() {
                     .metadata()
                     .get(RELATE_VALUE_TYPE_KEY)
                     .map(String::as_str),
-                Some(VALUE_TYPE_VECTOR_V1)
+                Some(vector_value_type(kind).as_str())
             );
         }
         let arr = single
