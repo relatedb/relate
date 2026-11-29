@@ -82,11 +82,12 @@ assert_failed_empty() { # $1 = description; rest = the command that must print n
 	tap_desc="$1"
 	shift
 	tap_out=$("$@" 2>/dev/null)
-	tap_status=$?
+	tap_cmd_status=$?
 	# The house status spelling: the test succeeds when the output was
 	# empty AND the command failed — the one ok/not-ok fork stays in
-	# tap_check.
-	[ -z "$tap_out" ] && [ "$tap_status" -ne 0 ]; tap_check "$tap_desc" $?
+	# tap_check. The command's status is scratch, never tap_status (that
+	# is tap_run_capture's outcome channel).
+	[ -z "$tap_out" ] && [ "$tap_cmd_status" -ne 0 ]; tap_check "$tap_desc" $?
 }
 
 assert_same() { # $1 = description, $2.. = values that must all be non-empty and equal
@@ -96,26 +97,31 @@ assert_same() { # $1 = description, $2.. = values that must all be non-empty and
 		echo "assert_same: needs at least two values: $tap_desc" >&2
 		exit 2
 	}
-	tap_status=0
+	tap_same=0
 	tap_first=''
 	for tap_value in "$@"; do
-		[ -n "$tap_value" ] || tap_status=1
+		[ -n "$tap_value" ] || tap_same=1
 		if [ -z "$tap_first" ]; then
 			tap_first=$tap_value
 		elif [ "$tap_value" != "$tap_first" ]; then
-			tap_status=1
+			tap_same=1
 		fi
 	done
-	tap_check "$tap_desc" $tap_status
+	tap_check "$tap_desc" $tap_same
 }
 
 tap_sandbox() { # $1 = mktemp tag; sets $sandbox, cleans up on EXIT and signals
-	sandbox=$(mktemp -d "${TMPDIR:-/tmp}/${1}.XXXXXX")
+	# The suites run set -u, not set -e: a failed mktemp must stop here,
+	# not leave an empty sandbox for every later path to resolve against.
+	sandbox=$(mktemp -d "${TMPDIR:-/tmp}/${1}.XXXXXX") || {
+		echo "tap_sandbox: mktemp failed for $1" >&2
+		exit 1
+	}
 	# Canonical spelling once, here: TMPDIR may end in a slash, which
 	# leaves a double slash in the mktemp result; cd+pwd collapses it so
 	# every consumer — including a script under test that resolves its
 	# own location the same way — sees the same string.
-	sandbox=$(cd "$sandbox" && pwd)
+	sandbox=$(cd "$sandbox" && pwd) || exit 1
 	trap 'rm -rf "$sandbox"' EXIT
 	trap 'exit 1' HUP INT TERM
 }
