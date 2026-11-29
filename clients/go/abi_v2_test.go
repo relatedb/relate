@@ -159,12 +159,12 @@ func TestWalkerVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	iv, ok := res.Rows[0][0].(relate.Vector)
-	if !ok || iv.DType != "INTEGER" || !reflect.DeepEqual(iv.Ints, []int64{1, 2, 3}) || iv.Floats != nil {
+	iv, ok := res.Rows[0][0].(relate.IntVector)
+	if !ok || iv.DType != "INTEGER" || !reflect.DeepEqual(iv.Ints, []int64{1, 2, 3}) {
 		t.Fatalf("integer vector: got %#v", res.Rows[0][0])
 	}
-	fv, ok := res.Rows[0][1].(relate.Vector)
-	if !ok || fv.DType != "FLOAT32" || !reflect.DeepEqual(fv.Floats, []float64{0.5, 1.5}) || fv.Ints != nil {
+	fv, ok := res.Rows[0][1].(relate.FloatVector)
+	if !ok || fv.DType != "FLOAT32" || !reflect.DeepEqual(fv.Floats, []float64{0.5, 1.5}) {
 		t.Fatalf("float vector: got %#v", res.Rows[0][1])
 	}
 }

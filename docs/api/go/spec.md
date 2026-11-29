@@ -112,7 +112,7 @@ maps to one Go type:
 | `DATETIME` | `relate.DateTime{Year…Nanosecond, OffsetSeconds int64, Zone string}` |
 | `LOCAL_DATETIME` | `relate.LocalDateTime{Year…Nanosecond int64}` |
 | `DURATION` | `relate.Duration{Months, Days, Seconds, Nanos int64}` |
-| `VECTOR` | `relate.Vector{DType string, Ints []int64, Floats []float64}` (the slice for the other family is nil) |
+| `VECTOR` | `relate.IntVector{DType string, Ints []int64}` for the `INTEGER*` dtypes, `relate.FloatVector{DType string, Floats []float64}` for the `FLOAT*` ones |
 
 Temporals are components. The zoned kinds report their local wall clock; `Zone`
 is the IANA id, or `""` when the value carries only an offset. Byte arrays come
@@ -142,7 +142,7 @@ value maps to one value kind:
 | `map[string]T` (string keys) | `MAP`, keys sorted before binding |
 | `Date`, `LocalTime`, `Time`, `LocalDateTime`, `DateTime`, `Duration` | the matching temporal kind, from components — never ISO text |
 | `Point` | `POINT` (z crosses only when `Dimension` is 3) |
-| `Vector` | `VECTOR` — `Ints` through the integer putters, `Floats` through the floating ones |
+| `IntVector`, `FloatVector` | `VECTOR` — `IntVector` through the integer putter, `FloatVector` through the floating one |
 | struct (any other) | `MAP` of its exported fields, keyed by the `json` tag name; `json:"-"` is skipped and `omitempty` drops a zero value |
 
 The client's own scalar value types (the structs a result decodes into,
@@ -153,9 +153,10 @@ any depth (a list item, a map value, a struct field, behind a pointer). A
 the zone and resolves the offset at that wall clock, ignoring the
 `OffsetSeconds` the struct carried; an empty `Zone` binds offset-only. A
 `Time` binds offset-only — the kind keeps no zone id. A `Point` refuses a
-`Dimension` outside {2, 3}. A `Vector` binds from the slice its dtype's
-family names: `Ints` for the `INTEGER*` dtypes, `Floats` for the `FLOAT*`
-ones. Entities — `Node`, `Relationship`, `Path` — do not bind as
+`Dimension` outside {2, 3}. A vector's coordinate family is its Go type
+(`IntVector` or `FloatVector`), which picks the putter; a nil coordinate
+slice binds a zero-dimension vector, as the walker decodes one. A dtype
+of the other family is refused by the engine. Entities — `Node`, `Relationship`, `Path` — do not bind as
 parameters (no putter carries them, and a reflected struct MAP of their
 fields is a shape no query expects): pass `Node.Properties` /
 `Relationship.Properties`, or a path's elements, explicitly.
@@ -170,7 +171,6 @@ plain `error` (not `*Error`). The message names the parameter, prefixed
 | unsigned integer above `MaxInt64` | `unsigned value N exceeds the INT range` |
 | map whose key type is not a string (a nil map is null whatever its key type) | `map key type K is not a string` |
 | struct with no exported fields (`time.Time` among them) | `struct type T has no exported fields to bind` |
-| `Vector` carrying neither or both coordinate slices | `vector dtype D must carry exactly one coordinate slice, Ints or Floats` |
 | `Point` with a `Dimension` outside {2, 3} | `point dimension N is neither 2 nor 3` |
 | entity value (`Node`, `Relationship`, `Path`) | `entity type T does not bind as a parameter; pass its Properties (a Path: its elements) explicitly` |
 | a value nesting deeper than 100 levels (a cyclic value — a map holding itself, a self-referential struct pointer — reaches the same refusal) | `value nests deeper than 100 levels` |

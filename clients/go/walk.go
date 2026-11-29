@@ -308,17 +308,17 @@ func offsetOf(v C.relate_value) (int64, error) {
 	return int64(off), nil
 }
 
-// vectorOf reads a VECTOR. The dtype names are the engine's closed set of
+// vectorOf reads a VECTOR as an IntVector or a FloatVector. The dtype names are the engine's closed set of
 // eight canonical spellings; they are matched exactly, never by prefix.
-func vectorOf(v C.relate_value) (Vector, error) {
+func vectorOf(v C.relate_value) (any, error) {
 	dt := C.relate_value_vector_dtype(v)
 	if dt == nil {
-		return Vector{}, fmt.Errorf("ABI contract violated: walker returned no vector dtype")
+		return nil, fmt.Errorf("ABI contract violated: walker returned no vector dtype")
 	}
 	dtype := C.GoString(dt)
 	dim := int(C.relate_value_vector_dim(v))
 	if dim < 0 {
-		return Vector{}, fmt.Errorf("ABI contract violated: walker refused vector dimension")
+		return nil, fmt.Errorf("ABI contract violated: walker refused vector dimension")
 	}
 	switch dtype {
 	case "INTEGER8", "INTEGER16", "INTEGER32", "INTEGER":
@@ -326,22 +326,22 @@ func vectorOf(v C.relate_value) (Vector, error) {
 		for i := range ints {
 			var x C.int64_t
 			if err := refused(C.relate_value_vector_int(v, C.longlong(i), &x), "vector coordinate"); err != nil {
-				return Vector{}, err
+				return nil, err
 			}
 			ints[i] = int64(x)
 		}
-		return Vector{DType: dtype, Ints: ints}, nil
+		return IntVector{DType: dtype, Ints: ints}, nil
 	case "FLOAT16", "BFLOAT16", "FLOAT32", "FLOAT":
 		floats := make([]float64, dim)
 		for i := range floats {
 			var x C.double
 			if err := refused(C.relate_value_vector_float(v, C.longlong(i), &x), "vector coordinate"); err != nil {
-				return Vector{}, err
+				return nil, err
 			}
 			floats[i] = float64(x)
 		}
-		return Vector{DType: dtype, Floats: floats}, nil
+		return FloatVector{DType: dtype, Floats: floats}, nil
 	default:
-		return Vector{}, fmt.Errorf("unsupported vector dtype %q", dtype)
+		return nil, fmt.Errorf("unsupported vector dtype %q", dtype)
 	}
 }
