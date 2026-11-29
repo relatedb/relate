@@ -331,3 +331,282 @@ fn morsel_agg_comma_patterns_merges_labels_on_shared_node() {
     // Only h_both matches both labels, so exactly 1 path
     assert_eq!(res.rows, vec![vec![Value::Int(1)]]);
 }
+
+#[test]
+fn morsel_agg_snw_q1_differential() {
+    let b = Builder::new();
+    let p1 = b.prop_node(
+        "p1",
+        &["Person"],
+        &[
+            ("personID", Value::Int(101)),
+            ("name", Value::String("Alice".into())),
+        ],
+    );
+    let p2 = b.prop_node(
+        "p2",
+        &["Person"],
+        &[
+            ("personID", Value::Int(102)),
+            ("name", Value::String("Bob".into())),
+        ],
+    );
+    let p3 = b.prop_node(
+        "p3",
+        &["Person"],
+        &[
+            ("personID", Value::Int(103)),
+            ("name", Value::String("Charlie".into())),
+        ],
+    );
+    let _p4 = b.prop_node(
+        "p4",
+        &["Person"],
+        &[
+            ("personID", Value::Int(104)),
+            ("name", Value::String("Dave".into())),
+        ],
+    );
+
+    let f1 = b.node("f1", &["Person"]);
+    let f2 = b.node("f2", &["Person"]);
+    let f3 = b.node("f3", &["Person"]);
+    let f4 = b.node("f4", &["Person"]);
+
+    // p1 has 3 followers (f1, f2, f3)
+    b.rel(f1, p1, "FOLLOWS", &[]);
+    b.rel(f2, p1, "FOLLOWS", &[]);
+    b.rel(f3, p1, "FOLLOWS", &[]);
+
+    // p2 has 2 followers (f1, f4)
+    b.rel(f1, p2, "FOLLOWS", &[]);
+    b.rel(f4, p2, "FOLLOWS", &[]);
+
+    // p3 has 1 follower (f2)
+    b.rel(f2, p3, "FOLLOWS", &[]);
+
+    let g = b.done();
+
+    let _ = take_path_fold_bindings();
+    let query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                 RETURN p.personID, p.name, count(f) AS c \
+                 ORDER BY c DESC LIMIT 3";
+    let res = exec_cypher(&g, query);
+
+    assert!(take_path_fold_bindings() > 0, "morsel agg must be engaged");
+
+    let oracle_query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                        WITH f, p \
+                        RETURN p.personID, p.name, count(f) AS c \
+                        ORDER BY c DESC LIMIT 3";
+    let oracle = exec_cypher(&g, oracle_query);
+
+    assert_eq!(res.rows, oracle.rows);
+    assert_eq!(
+        res.rows,
+        vec![
+            vec![
+                Value::Int(101),
+                Value::String("Alice".into()),
+                Value::Int(3),
+            ],
+            vec![Value::Int(102), Value::String("Bob".into()), Value::Int(2),],
+            vec![
+                Value::Int(103),
+                Value::String("Charlie".into()),
+                Value::Int(1),
+            ],
+        ]
+    );
+}
+
+#[test]
+fn morsel_agg_colliding_property_tuples_merge() {
+    let b = Builder::new();
+    // Two distinct Person nodes sharing (personID=101, name="Alice")
+    let p1a = b.prop_node(
+        "p1a",
+        &["Person"],
+        &[
+            ("personID", Value::Int(101)),
+            ("name", Value::String("Alice".into())),
+            ("weight", Value::Int(10)),
+            ("score", Value::Float(2.5)),
+        ],
+    );
+    let p1b = b.prop_node(
+        "p1b",
+        &["Person"],
+        &[
+            ("personID", Value::Int(101)),
+            ("name", Value::String("Alice".into())),
+            ("weight", Value::Int(20)),
+            ("score", Value::Float(7.5)),
+        ],
+    );
+
+    // Two distinct Person nodes sharing (personID=Null, name=Null)
+    let p2a = b.prop_node(
+        "p2a",
+        &["Person"],
+        &[
+            ("personID", Value::Null),
+            ("name", Value::Null),
+            ("weight", Value::Int(5)),
+            ("score", Value::Float(1.0)),
+        ],
+    );
+    let p2b = b.prop_node(
+        "p2b",
+        &["Person"],
+        &[
+            ("personID", Value::Null),
+            ("name", Value::Null),
+            ("weight", Value::Null),
+            ("score", Value::Null),
+        ],
+    );
+
+    // Distinct Person node with unique properties
+    let p3 = b.prop_node(
+        "p3",
+        &["Person"],
+        &[
+            ("personID", Value::Int(103)),
+            ("name", Value::String("Bob".into())),
+            ("weight", Value::Int(100)),
+            ("score", Value::Float(50.0)),
+        ],
+    );
+
+    let f1 = b.node("f1", &["Person"]);
+    let f2 = b.node("f2", &["Person"]);
+    let f3 = b.node("f3", &["Person"]);
+    let f4 = b.node("f4", &["Person"]);
+
+    b.rel(f1, p1a, "FOLLOWS", &[]);
+    b.rel(f2, p1a, "FOLLOWS", &[]);
+    b.rel(f3, p1b, "FOLLOWS", &[]);
+
+    b.rel(f1, p2a, "FOLLOWS", &[]);
+    b.rel(f4, p2b, "FOLLOWS", &[]);
+
+    b.rel(f2, p3, "FOLLOWS", &[]);
+
+    let g = b.done();
+
+    let _ = take_path_fold_bindings();
+    let query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                 RETURN p.personID AS pid, p.name AS name, \
+                        count(*) AS c_star, \
+                        count(f) AS c_f, \
+                        sum(p.weight) AS sum_w, \
+                        avg(p.score) AS avg_s, \
+                        min(p.weight) AS min_w, \
+                        max(p.weight) AS max_w, \
+                        collect(p.weight) AS col_w \
+                 ORDER BY c_star DESC, pid, name";
+    let res = exec_cypher(&g, query);
+    assert!(take_path_fold_bindings() > 0, "morsel agg must be engaged");
+
+    let oracle_query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                        WITH f, p \
+                        RETURN p.personID AS pid, p.name AS name, \
+                               count(*) AS c_star, \
+                               count(f) AS c_f, \
+                               sum(p.weight) AS sum_w, \
+                               avg(p.score) AS avg_s, \
+                               min(p.weight) AS min_w, \
+                               max(p.weight) AS max_w, \
+                               collect(p.weight) AS col_w \
+                        ORDER BY c_star DESC, pid, name";
+    let oracle = exec_cypher(&g, oracle_query);
+
+    assert_eq!(res.rows, oracle.rows);
+}
+
+#[test]
+fn morsel_agg_distinct_with_node_prop_fallback_to_general() {
+    let b = Builder::new();
+    // Two distinct Person nodes sharing name="Shared"
+    let p1 = b.prop_node(
+        "p1",
+        &["Person"],
+        &[("name", Value::String("Shared".into()))],
+    );
+    let p2 = b.prop_node(
+        "p2",
+        &["Person"],
+        &[("name", Value::String("Shared".into()))],
+    );
+
+    let f1 = b.node("f1", &["Person"]);
+    let f2 = b.node("f2", &["Person"]);
+
+    // f1 follows BOTH p1 and p2!
+    b.rel(f1, p1, "FOLLOWS", &[]);
+    b.rel(f1, p2, "FOLLOWS", &[]);
+    // f2 follows p2
+    b.rel(f2, p2, "FOLLOWS", &[]);
+
+    let g = b.done();
+
+    // With DISTINCT f, the distinct set must span across both p1 and p2 (count = 2, f1 and f2)
+    let query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                 RETURN p.name, count(DISTINCT f) AS c";
+    let res = exec_cypher(&g, query);
+
+    let oracle_query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                        WITH f, p \
+                        RETURN p.name, count(DISTINCT f) AS c";
+    let oracle = exec_cypher(&g, oracle_query);
+
+    assert_eq!(res.rows, oracle.rows);
+    assert_eq!(
+        res.rows,
+        vec![vec![Value::String("Shared".into()), Value::Int(2)]]
+    );
+}
+
+#[test]
+fn morsel_agg_mixed_node_and_node_prop_keys() {
+    let b = Builder::new();
+    let p1 = b.prop_node(
+        "p1",
+        &["Person"],
+        &[("name", Value::String("SameName".into()))],
+    );
+    let p2 = b.prop_node(
+        "p2",
+        &["Person"],
+        &[("name", Value::String("SameName".into()))],
+    );
+
+    let f1 = b.node("f1", &["Person"]);
+    let f2 = b.node("f2", &["Person"]);
+    let f3 = b.node("f3", &["Person"]);
+
+    b.rel(f1, p1, "FOLLOWS", &[]);
+    b.rel(f2, p1, "FOLLOWS", &[]);
+    b.rel(f3, p2, "FOLLOWS", &[]);
+
+    let g = b.done();
+
+    let _ = take_path_fold_bindings();
+    let query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                 RETURN p, p.name, count(f) AS c \
+                 ORDER BY c DESC";
+    let res = exec_cypher(&g, query);
+    assert!(take_path_fold_bindings() > 0, "morsel agg must be engaged");
+
+    let oracle_query = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                        WITH f, p \
+                        RETURN p, p.name, count(f) AS c \
+                        ORDER BY c DESC";
+    let oracle = exec_cypher(&g, oracle_query);
+
+    assert_eq!(res.rows, oracle.rows);
+    assert_eq!(res.rows.len(), 2);
+    assert_eq!(res.rows[0][2], Value::Int(2));
+    assert_eq!(res.rows[1][2], Value::Int(1));
+}

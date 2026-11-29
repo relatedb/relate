@@ -123,6 +123,22 @@ pub(super) enum AggSpec {
     },
 }
 
+impl AggSpec {
+    pub(super) fn is_distinct(&self) -> bool {
+        match self {
+            Self::CountStar | Self::MinNodeProp { .. } | Self::MaxNodeProp { .. } => false,
+            Self::CountNode { distinct, .. }
+            | Self::CountNodeProp { distinct, .. }
+            | Self::CountRel { distinct, .. }
+            | Self::CountExpr { distinct, .. }
+            | Self::SumNodeProp { distinct, .. }
+            | Self::AvgNodeProp { distinct, .. }
+            | Self::CollectNode { distinct, .. }
+            | Self::CollectNodeProp { distinct, .. } => *distinct,
+        }
+    }
+}
+
 pub(super) fn classify_agg(chain: &Chain<'_>, expr: &Expr) -> Option<AggSpec> {
     match expr {
         Expr::CountStar => Some(AggSpec::CountStar),
@@ -420,6 +436,53 @@ impl AggAccum {
             Self::Collect(vals) => Value::checked_list(vals),
             Self::CollectDistinct(_, vals) => Value::checked_list(vals),
         }
+    }
+
+    pub(super) fn merge_from(
+        &mut self,
+        other: Self,
+        retained: &mut RetainedTotal,
+        graph: &ExecGraph<'_>,
+    ) -> Result<()> {
+        match (self, other) {
+            (Self::CountStar(a), Self::CountStar(b)) => {
+                *a += b;
+            }
+            (Self::Count(a), Self::Count(b)) => {
+                *a += b;
+            }
+            (Self::Sum { acc: a, .. }, Self::Sum { acc: b, .. }) => {
+                a.merge(b, "sum")?;
+            }
+            (Self::Avg { acc: a, .. }, Self::Avg { acc: b, .. }) => {
+                a.merge(b, "avg")?;
+            }
+            (Self::Min(a), Self::Min(Some(b_val))) => {
+                let was_empty = a.is_none();
+                extreme_offer(a, Extreme::Min, b_val, Value::order_by_cmp);
+                if was_empty {
+                    if let Some(v) = a.as_ref() {
+                        retained.add_owned(graph, v)?;
+                    }
+                }
+            }
+            (Self::Min(_), Self::Min(None)) => {}
+            (Self::Max(a), Self::Max(Some(b_val))) => {
+                let was_empty = a.is_none();
+                extreme_offer(a, Extreme::Max, b_val, Value::order_by_cmp);
+                if was_empty {
+                    if let Some(v) = a.as_ref() {
+                        retained.add_owned(graph, v)?;
+                    }
+                }
+            }
+            (Self::Max(_), Self::Max(None)) => {}
+            (Self::Collect(a), Self::Collect(b)) => {
+                a.extend(b);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

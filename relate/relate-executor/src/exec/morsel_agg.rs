@@ -39,11 +39,40 @@ enum SinkStorage {
     },
     SingleNode {
         slot: usize,
+        needs_post_merge: bool,
         groups: IdMap<NodeId, Vec<AggAccum>>,
+        node_order: Vec<NodeId>,
     },
     General {
         groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
     },
+}
+
+fn single_node_key_slot(key_specs: &[KeySpec], agg_specs: &[AggSpec]) -> Option<(usize, bool)> {
+    if key_specs.is_empty() {
+        return None;
+    }
+    let first_slot = match key_specs[0] {
+        KeySpec::Node(s) | KeySpec::NodeProp(s, _) => s,
+        KeySpec::Rel(_) => return None,
+    };
+    let mut has_node = false;
+    for key in key_specs {
+        match key {
+            KeySpec::Node(s) if *s == first_slot => {
+                has_node = true;
+            }
+            KeySpec::NodeProp(s, _) if *s == first_slot => {}
+            _ => return None,
+        }
+    }
+    if has_node {
+        Some((first_slot, false))
+    } else if agg_specs.iter().all(|agg| !agg.is_distinct()) {
+        Some((first_slot, true))
+    } else {
+        None
+    }
 }
 
 struct AggregateSink<'a> {
@@ -71,32 +100,36 @@ impl<'a> AggregateSink<'a> {
     ) -> Result<Self> {
         let mut group_retained = graph.retain_bytes(0)?;
 
-        let storage = match key_specs.as_slice() {
-            [] => {
-                group_retained.add_group_landing(
-                    graph,
-                    0,
-                    &[],
-                    0,
-                    SeatShape::of::<AggAccum>(agg_specs.len()),
-                )?;
-                SinkStorage::Ungrouped {
-                    accs: agg_specs.iter().map(AggAccum::new).collect(),
-                }
+        let storage = if key_specs.is_empty() {
+            group_retained.add_group_landing(
+                graph,
+                0,
+                &[],
+                0,
+                SeatShape::of::<AggAccum>(agg_specs.len()),
+            )?;
+            SinkStorage::Ungrouped {
+                accs: agg_specs.iter().map(AggAccum::new).collect(),
             }
-            [KeySpec::Node(slot)] => SinkStorage::SingleNode {
-                slot: *slot,
+        } else if let Some((slot, needs_post_merge)) = single_node_key_slot(&key_specs, &agg_specs)
+        {
+            SinkStorage::SingleNode {
+                slot,
+                needs_post_merge,
                 groups: IdMap::default(),
-            },
-            _ => SinkStorage::General {
+                node_order: Vec::new(),
+            }
+        } else {
+            SinkStorage::General {
                 groups: IndexMap::new(),
-            },
+            }
         };
 
+        let is_single_node = matches!(storage, SinkStorage::SingleNode { .. });
         let mut buf_bytes: u64 = 0;
         let mut scratch_keys = Vec::with_capacity(key_specs.len());
         for key in &key_specs {
-            if matches!(key, KeySpec::NodeProp(_, _)) {
+            if !is_single_node && matches!(key, KeySpec::NodeProp(_, _)) {
                 scratch_keys.push(vec![None; BATCH_ROWS]);
                 buf_bytes += crate::workspace::value_buffer_bytes(BATCH_ROWS);
             } else {
@@ -145,13 +178,15 @@ impl<'a> AggregateSink<'a> {
 
     fn fetch_batches(&mut self, chunk: &MorselChunk) {
         let chunk_len = chunk.len();
-        for (idx, key) in self.key_specs.iter().enumerate() {
-            if let KeySpec::NodeProp(slot, prop) = key {
-                self.graph.node_prop_batch(
-                    &chunk.nodes[*slot],
-                    prop,
-                    &mut self.scratch_keys[idx][0..chunk_len],
-                );
+        if !matches!(self.storage, SinkStorage::SingleNode { .. }) {
+            for (idx, key) in self.key_specs.iter().enumerate() {
+                if let KeySpec::NodeProp(slot, prop) = key {
+                    self.graph.node_prop_batch(
+                        &chunk.nodes[*slot],
+                        prop,
+                        &mut self.scratch_keys[idx][0..chunk_len],
+                    );
+                }
             }
         }
         for (idx, agg) in self.agg_specs.iter().enumerate() {
@@ -210,7 +245,12 @@ impl MorselSink for AggregateSink<'_> {
                 SinkStorage::Ungrouped { accs } => {
                     feed_aggs(&feed_ctx, chunk, r, accs, &mut self.group_retained)?;
                 }
-                SinkStorage::SingleNode { slot, groups } => {
+                SinkStorage::SingleNode {
+                    slot,
+                    groups,
+                    node_order,
+                    ..
+                } => {
                     let node = chunk.nodes[*slot][r];
                     if !groups.contains_key(&node) {
                         let key = [GroupKey::new(&Value::Int(node))];
@@ -221,6 +261,7 @@ impl MorselSink for AggregateSink<'_> {
                             1,
                             SeatShape::of::<AggAccum>(self.agg_specs.len()),
                         )?;
+                        node_order.push(node);
                     }
                     let accs = groups
                         .entry(node)
@@ -543,7 +584,15 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         runner.execute(starts, &chain.start, &mut sink)?;
     }
 
-    let out: Vec<Row> = match sink.storage {
+    let AggregateSink {
+        storage,
+        mut group_retained,
+        key_specs,
+        agg_specs,
+        ..
+    } = sink;
+
+    let out: Vec<Row> = match storage {
         SinkStorage::Ungrouped { accs } => {
             let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
             let vals = finished?;
@@ -551,16 +600,25 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                 vals[a].clone()
             })]
         }
-        SinkStorage::SingleNode { groups, .. } => {
-            let mut rows = Vec::with_capacity(groups.len());
-            for (node_id, accs) in groups {
-                let key_vals = vec![bind_node_stub(graph, node_id)];
-                let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-                let vals = finished?;
-                rows.push(project_ranked_row(output.items, &ranks, &key_vals, |a| {
-                    vals[a].clone()
-                }));
-            }
+        SinkStorage::SingleNode {
+            needs_post_merge,
+            groups,
+            node_order,
+            ..
+        } => {
+            let mut rows = Vec::new();
+            finish_single_node(
+                graph,
+                output.items,
+                &ranks,
+                &key_specs,
+                agg_specs.len(),
+                needs_post_merge,
+                groups,
+                node_order,
+                &mut group_retained,
+                &mut rows,
+            )?;
             rows
         }
         SinkStorage::General { groups } => {
@@ -577,4 +635,121 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     };
 
     Ok(Some(finish_folded_rows(graph, &output, out)?))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_single_node(
+    graph: &ExecGraph<'_>,
+    output_items: &[relate_ir::Projection],
+    ranks: &[Rank],
+    key_specs: &[KeySpec],
+    agg_specs_len: usize,
+    needs_post_merge: bool,
+    mut groups: IdMap<NodeId, Vec<AggAccum>>,
+    node_order: Vec<NodeId>,
+    retained: &mut RetainedTotal,
+    rows: &mut Vec<Row>,
+) -> Result<()> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+
+    let mut prop_bufs: Vec<Vec<Option<Value>>> = key_specs
+        .iter()
+        .map(|k| {
+            if matches!(k, KeySpec::NodeProp(_, _)) {
+                vec![None; BATCH_ROWS]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+
+    if !needs_post_merge {
+        rows.reserve(node_order.len());
+        for chunk_ids in node_order.chunks(BATCH_ROWS) {
+            let chunk_len = chunk_ids.len();
+            for (k_idx, key) in key_specs.iter().enumerate() {
+                if let KeySpec::NodeProp(_, prop) = key {
+                    graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len]);
+                }
+            }
+            for (i, node_id) in chunk_ids.iter().enumerate() {
+                let accs = groups.remove(node_id).unwrap();
+                let mut key_vals = Vec::with_capacity(key_specs.len());
+                for (k_idx, key) in key_specs.iter().enumerate() {
+                    let val = match key {
+                        KeySpec::Node(_) => bind_node_stub(graph, *node_id),
+                        KeySpec::NodeProp(_, _) => {
+                            prop_bufs[k_idx][i].take().unwrap_or(Value::Null)
+                        }
+                        KeySpec::Rel(_) => unreachable!("Rel key not allowed in SingleNode"),
+                    };
+                    key_vals.push(val);
+                }
+                let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
+                let vals = finished?;
+                rows.push(project_ranked_row(output_items, ranks, &key_vals, |a| {
+                    vals[a].clone()
+                }));
+            }
+        }
+        Ok(())
+    } else {
+        let mut merged: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)> =
+            IndexMap::with_capacity(node_order.len());
+        for chunk_ids in node_order.chunks(BATCH_ROWS) {
+            let chunk_len = chunk_ids.len();
+            for (k_idx, key) in key_specs.iter().enumerate() {
+                if let KeySpec::NodeProp(_, prop) = key {
+                    graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len]);
+                }
+            }
+            for (i, node_id) in chunk_ids.iter().enumerate() {
+                let accs = groups.remove(node_id).unwrap();
+                let mut key_vals = Vec::with_capacity(key_specs.len());
+                for (k_idx, key) in key_specs.iter().enumerate() {
+                    let val = match key {
+                        KeySpec::Node(_) => bind_node_stub(graph, *node_id),
+                        KeySpec::NodeProp(_, _) => {
+                            prop_bufs[k_idx][i].take().unwrap_or(Value::Null)
+                        }
+                        KeySpec::Rel(_) => unreachable!("Rel key not allowed in SingleNode"),
+                    };
+                    key_vals.push(val);
+                }
+                let group_keys: Vec<GroupKey> = key_vals.iter().map(GroupKey::new).collect();
+                if !merged.contains_key(&group_keys) {
+                    let map_slots = merged.len();
+                    retained.add_group_landing(
+                        graph,
+                        map_slots,
+                        &group_keys,
+                        key_vals.len(),
+                        SeatShape::of::<AggAccum>(agg_specs_len),
+                    )?;
+                }
+                match merged.entry(group_keys) {
+                    Entry::Occupied(mut entry) => {
+                        let (_, existing_accs) = entry.get_mut();
+                        for (a, b) in existing_accs.iter_mut().zip(accs) {
+                            a.merge_from(b, retained, graph)?;
+                        }
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert((key_vals, accs));
+                    }
+                }
+            }
+        }
+        rows.reserve(merged.len());
+        for (key_vals, accs) in merged.into_values() {
+            let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
+            let vals = finished?;
+            rows.push(project_ranked_row(output_items, ranks, &key_vals, |a| {
+                vals[a].clone()
+            }));
+        }
+        Ok(())
+    }
 }

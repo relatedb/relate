@@ -220,6 +220,67 @@ impl SumAcc {
             }
         }
     }
+
+    /// Merge another `SumAcc` accumulator into `self`.
+    pub(crate) fn merge(&mut self, other: Self, name: &str) -> Result<()> {
+        match (&mut self.state, other.state) {
+            (_, SumState::Empty) => Ok(()),
+            (state @ SumState::Empty, other_state) => {
+                *state = other_state;
+                Ok(())
+            }
+            (
+                SumState::Num {
+                    int: self_int,
+                    float: self_float,
+                    used_float: self_used_float,
+                    mean: self_mean,
+                    n: self_n,
+                },
+                SumState::Num {
+                    int: other_int,
+                    float: other_float,
+                    used_float: other_used_float,
+                    mean: other_mean,
+                    n: other_n,
+                },
+            ) => {
+                match self_int.checked_add(other_int) {
+                    Some(sum) => *self_int = sum,
+                    None => {
+                        *self_float += *self_int as f64 + other_int as f64;
+                        *self_used_float = true;
+                        *self_int = 0;
+                    }
+                }
+                *self_float += other_float;
+                *self_used_float = *self_used_float || other_used_float;
+                let new_n = *self_n + other_n;
+                if new_n > 0 {
+                    *self_mean =
+                        *self_mean + (other_mean - *self_mean) * (other_n as f64 / new_n as f64);
+                }
+                *self_n = new_n;
+                Ok(())
+            }
+            (
+                SumState::Dur {
+                    acc: self_acc,
+                    n: self_n,
+                },
+                SumState::Dur {
+                    acc: other_acc,
+                    n: other_n,
+                },
+            ) => {
+                *self_acc = temporal::add_duration(self_acc, &other_acc)?;
+                *self_n += other_n;
+                Ok(())
+            }
+            (SumState::Num { .. }, SumState::Dur { .. })
+            | (SumState::Dur { .. }, SumState::Num { .. }) => Err(Self::mix(name)),
+        }
+    }
 }
 
 /// Advance the overflow-safe running mean by one value. Equivalent to
