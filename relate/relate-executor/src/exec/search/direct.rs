@@ -5,14 +5,9 @@
 //! membership question ([`pre_bound_search_rows`]).
 
 use relate_core::{Result, Value};
-use relate_ir::{Expr, MatchMode, PathPattern, SearchClause};
-use relate_model::EntityKind;
 
-use super::growth::{top_k_complete, widen_extra};
-use super::{
-    attach_score, check_binding_kind, search_spec_candidates, spec_window, Growth, SearchEnv,
-    SearchWindow,
-};
+use super::growth::{grow_candidates, Round};
+use super::{attach_score, spec_window, RowSourceCtx, SearchEnv};
 use crate::exec::match_clause::match_clause;
 use crate::row::Row;
 
@@ -21,12 +16,10 @@ use crate::row::Row;
 fn match_candidate(
     env: &SearchEnv<'_>,
     input: &Row,
-    search: &SearchClause,
+    source: &RowSourceCtx<'_>,
     (candidate, score): (Value, f64),
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
 ) -> Result<Vec<Row>> {
+    let search = source.search;
     let mut seeded = input.clone();
     seeded.insert(search.binding_var.to_string(), candidate);
     attach_score(&mut seeded, search.score_var.as_ref(), Value::Float(score));
@@ -34,48 +27,13 @@ fn match_candidate(
         env.ctx,
         vec![seeded],
         false,
-        match_mode,
-        patterns,
-        where_clause,
+        source.clause.match_mode,
+        source.clause.patterns,
+        source.clause.where_clause,
         None,
         None,
         None,
     )
-}
-
-/// The fetch-and-widen skeleton both row sources share: fetch the ranked
-/// window, check the binding's kind, hand the round's *new* candidates (an
-/// earlier, narrower round is an identical prefix of the same ranking, so
-/// its candidates are skipped) to `take`, and widen until the top-K
-/// completion test holds for `needed` survivors. `take` returns the
-/// cumulative survivor count. The scans always grow — the binding is
-/// seeded per candidate, so a wider window can reach candidates the
-/// current one cannot — and termination is the index's (`may_widen`).
-fn grow_candidates(
-    env: &SearchEnv<'_>,
-    input: &Row,
-    search: &SearchClause,
-    binding_kind: Option<EntityKind>,
-    window: SearchWindow,
-    needed: usize,
-    mut take: impl FnMut(Vec<(Value, f64)>) -> Result<usize>,
-) -> Result<()> {
-    let mut extra = 0usize;
-    let mut processed = 0usize;
-    while let Some(mut fetched) =
-        search_spec_candidates(env, input, &search.spec, window, Growth::Widen(extra))?
-    {
-        check_binding_kind(binding_kind, fetched.kind)?;
-        let seen = fetched.candidates.len();
-        let fresh = fetched.candidates.split_off(processed.min(seen));
-        processed = seen;
-        let survivors = take(fresh)?;
-        if top_k_complete(fetched.may_widen, survivors, needed) {
-            break;
-        }
-        extra = widen_extra(extra, window.limit);
-    }
-    Ok(())
 }
 
 /// The un-deferred shape: the source specification reads none of this
@@ -98,12 +56,9 @@ fn grow_candidates(
 pub(super) fn direct_search_rows(
     env: &SearchEnv<'_>,
     input: &Row,
-    binding_kind: Option<EntityKind>,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
-    search: &SearchClause,
+    source: &RowSourceCtx<'_>,
 ) -> Result<Vec<Row>> {
+    let search = source.search;
     // The clause's window, stated once for this input row (the window
     // expressions never read a pattern binding — the front rejects that
     // — so one statement serves every growth round; see `spec_window`).
@@ -117,25 +72,11 @@ pub(super) fn direct_search_rows(
         env,
         input,
         search,
-        binding_kind,
+        source.binding_kind,
         window,
-        window.limit,
         |candidates| {
-            // A satisfied window completes before any candidate is
-            // processed (LIMIT 0 is the loudest case).
-            if window.satisfied(survivors) {
-                return Ok(survivors);
-            }
             for candidate in candidates {
-                let matched = match_candidate(
-                    env,
-                    input,
-                    search,
-                    candidate,
-                    match_mode,
-                    patterns,
-                    where_clause,
-                )?;
+                let matched = match_candidate(env, input, source, candidate)?;
                 if matched.is_empty() {
                     continue;
                 }
@@ -151,7 +92,11 @@ pub(super) fn direct_search_rows(
                     break;
                 }
             }
-            Ok(survivors)
+            Ok(if window.satisfied(survivors) {
+                Round::Done
+            } else {
+                Round::NeedMore
+            })
         },
     )?;
     Ok(out)
@@ -173,12 +118,9 @@ pub(super) fn direct_search_rows(
 pub(super) fn pre_bound_search_rows(
     env: &SearchEnv<'_>,
     input: &Row,
-    binding_kind: Option<EntityKind>,
-    match_mode: MatchMode,
-    patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
-    search: &SearchClause,
+    source: &RowSourceCtx<'_>,
 ) -> Result<Vec<Row>> {
+    let search = source.search;
     let bound = input
         .get_name(&search.binding_var)
         .expect("the pre-bound source is picked only for a row that binds the SEARCH variable");
@@ -189,28 +131,27 @@ pub(super) fn pre_bound_search_rows(
     if window.empty_for_one_entity() {
         return Ok(Vec::new());
     }
-    // The window of one: the pre-bound entity's single verdict satisfies it.
+    // The window of one: the pre-bound entity's single verdict completes it.
     let mut verdict = Vec::new();
-    grow_candidates(env, input, search, binding_kind, window, 1, |candidates| {
-        // An entity appears once in its own ranking (a wider window only
-        // appends lower-ranked entities), so its candidate is the row's
-        // one verdict: kept rows or none, never another round.
-        let Some(candidate) = candidates
-            .into_iter()
-            .find(|(candidate, _)| bound.eq_non_null(candidate))
-        else {
-            return Ok(0);
-        };
-        verdict = match_candidate(
-            env,
-            input,
-            search,
-            candidate,
-            match_mode,
-            patterns,
-            where_clause,
-        )?;
-        Ok(1)
-    })?;
+    grow_candidates(
+        env,
+        input,
+        search,
+        source.binding_kind,
+        window,
+        |candidates| {
+            // An entity appears once in its own ranking (a wider window only
+            // appends lower-ranked entities), so its candidate is the row's
+            // one verdict: kept rows or none, never another round.
+            let Some(candidate) = candidates
+                .into_iter()
+                .find(|(candidate, _)| bound.eq_non_null(candidate))
+            else {
+                return Ok(Round::NeedMore);
+            };
+            verdict = match_candidate(env, input, source, candidate)?;
+            Ok(Round::Done)
+        },
+    )?;
     Ok(verdict)
 }

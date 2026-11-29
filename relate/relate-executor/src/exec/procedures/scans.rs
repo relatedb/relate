@@ -277,9 +277,10 @@ pub(crate) fn vector_call_source<'a>(
         let limit = match eval(s.ctx.graph, input, &s.args[1], s.ctx.params)? {
             Value::Int(value) if (1..=i32::MAX as i64).contains(&value) => value as usize,
             _ => {
-                return Err(Error::invalid_argument_value(
-                    "numberOfNearestNeighbours must be a positive INTEGER",
-                ))
+                return Err(Error::invalid_argument_value(format!(
+                    "{} must be a positive INTEGER",
+                    signature.args[1].name
+                )))
             }
         };
         let query = eval(s.ctx.graph, input, &s.args[2], s.ctx.params)?;
