@@ -5,7 +5,8 @@
 //! names an expression uses — split from the `Expr` traversal core in
 //! the parent (the LABS-311 size gate).
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
 use relate_names::SmallName;
@@ -156,9 +157,9 @@ fn each_read(expr: &Expr, bound: &mut Vec<SmallName>, sink: &mut impl FnMut(&str
     // per-walker variant list.
     match expr.bearing() {
         Some(Bearing::Subquery(query)) => {
-            let mut names = HashSet::new();
+            let mut names = BTreeSet::new();
             exists_outer_vars(query, &mut names);
-            return feed(names, sink);
+            return names.iter().all(|name| name.with_str(&mut *sink));
         }
         Some(Bearing::Pattern(path)) => {
             let mut names = HashSet::new();
@@ -295,10 +296,15 @@ pub fn path_pattern_vars(path: &PathPattern) -> impl Iterator<Item = &SmallName>
 /// a pattern's names are values the expression needs from the surrounding
 /// row, `expr_vars`'s documented rule — a `CREATE`/`MERGE` target pattern
 /// included, whose WriteTarget payload the Read filter skips by design).
-pub fn exists_outer_vars(query: &Query, out: &mut HashSet<String>) {
-    // The pattern mentions land in their own sink so the two callbacks
-    // never share a borrow; the union happens once at the end.
-    let mut pattern_names = HashSet::new();
+///
+/// The sink is typed and ordered: a [`BTreeSet`] of [`SmallName`], so a
+/// caller reads names in the one deterministic (text) order and never
+/// re-parses a `String` back into a name.
+pub fn exists_outer_vars(query: &Query, out: &mut BTreeSet<SmallName>) {
+    // Both walk callbacks feed the one collection; the `RefCell` is what
+    // lets two closures share it (the borrows never overlap: each call
+    // inserts and returns).
+    let mentioned = RefCell::new(HashSet::new());
     walk_query_with_roles(
         query,
         &mut |clause| {
@@ -307,24 +313,30 @@ pub fn exists_outer_vars(query: &Query, out: &mut HashSet<String>) {
             // a read of the enclosing row the body may reach only through
             // the import (`COUNT { CALL (n) { RETURN 1 AS q } RETURN q }`
             // mentions `n` nowhere else, REL8-2028).
+            let mut names = mentioned.borrow_mut();
             for path in clause_patterns(clause) {
-                path_pattern_mentions(path, &mut pattern_names);
+                path_pattern_mentions(path, &mut names);
             }
             if let Clause::CallSubquery {
                 scope: CallScope::Vars(vars),
                 ..
             } = clause
             {
-                pattern_names.extend(vars.iter().map(SmallName::to_string));
+                names.extend(vars.iter().map(SmallName::to_string));
             }
         },
         &mut |expr, role| {
             if matches!(role, ExprRole::Read) {
-                expr_vars(expr, out);
+                expr_vars(expr, &mut mentioned.borrow_mut());
             }
         },
     );
-    out.extend(pattern_names);
+    out.extend(
+        mentioned
+            .into_inner()
+            .iter()
+            .map(|name| SmallName::from_name(name)),
+    );
 }
 
 /// The names a subquery body **correlates** on: every name it reads or
@@ -334,7 +346,7 @@ pub fn exists_outer_vars(query: &Query, out: &mut HashSet<String>) {
 /// reads without pre-binding what it binds for itself (an aggregating
 /// projection's seed; REL8-2023 issue 64).
 pub fn correlated_reads(query: &Query, out: &mut HashSet<String>) {
-    let mut reads = HashSet::new();
+    let mut reads = BTreeSet::new();
     exists_outer_vars(query, &mut reads);
     let mut bound = HashSet::new();
     walk_query_with_roles(
@@ -350,5 +362,10 @@ pub fn correlated_reads(query: &Query, out: &mut HashSet<String>) {
         },
         &mut |_, _| {},
     );
-    out.extend(reads.into_iter().filter(|name| !bound.contains(name)));
+    out.extend(
+        reads
+            .into_iter()
+            .map(|name| name.to_string())
+            .filter(|name| !bound.contains(name)),
+    );
 }
