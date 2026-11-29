@@ -2,6 +2,7 @@
 //! cycles and depth caps, UUID/bytes/tuple params, DB-API errors.
 
 use super::*;
+use crate::temporal_values::date_to_py;
 
 #[test]
 fn test_datetime_param_naive_is_localdatetime() {

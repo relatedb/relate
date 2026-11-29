@@ -5,7 +5,6 @@
 //! entity properties included — so it is never confused with a map that
 //! happens to carry `type`/`dim`/`values` keys.
 
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 use relate_model::value::VectorCoordKind;
@@ -186,18 +185,14 @@ impl Vector {
     /// Equal when the coordinate type and every coordinate are equal — the
     /// engine's vector equality.
     fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
-        match other.cast::<Vector>() {
-            Ok(o) => {
-                let o = o.get();
-                // The engine's one vector-equality rule (ADR-0706): the
-                // kind gate plus the numeric comparison over the payload
-                // key, so an `Int` payload equals its float spelling
-                // exactly as `=` does in Cypher — and `__hash__` reads
-                // the same key, so the two operators cannot disagree.
-                self.coord == o.coord && self.numeric_key() == o.numeric_key()
-            }
-            Err(_) => false,
-        }
+        // The engine's one vector-equality rule (ADR-0706): the kind gate
+        // plus the numeric comparison over the payload key, so an `Int`
+        // payload equals its float spelling exactly as `=` does in Cypher
+        // — and `__hash__` reads the same key, so the two operators cannot
+        // disagree.
+        other.cast::<Vector>().is_ok_and(|o| {
+            self.coord == o.get().coord && self.numeric_key() == o.get().numeric_key()
+        })
     }
 
     /// Consistent with `__eq__`: hashes the coordinate type and the same

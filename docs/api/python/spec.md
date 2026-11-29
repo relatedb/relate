@@ -62,6 +62,8 @@ Points are explicit-only: a plain dict with `srid`/`x`/`y` (or
 `longitude`/`latitude`) keys is an ordinary `MAP`, never silently
 reinterpreted as a point. Build a point with `relate.Point(srid, x, y)`
 (the shape returned points already have) or in Cypher via `point($coords)`.
+Points compare by SRID and coordinates, and `hash()` agrees with `==` (`-0.0`
+and `0.0` hash alike), so a `Point` works as a dict key or set member.
 
 Returned maps keep the engine's key order: the converter walks the engine's
 ordered map and inserts into the Python `dict` in that order (dicts are
@@ -345,7 +347,7 @@ in the driver): same recursion, but every graph value keeps its structure.
 
 `dict(node)` and `dict(relationship)` (also `**node`) give just the property
 dict, as in the Neo4j driver: a `Node` and a `Relationship` expose `keys()`,
-`items()` and `[]` over their properties.
+`items()`, `[]` and `in` over their properties.
 
 `Node.to_dict()`, `Relationship.to_dict()` and `Path.to_dict()` return the
 same shapes on their own. Properties always sit under `"properties"`, so a

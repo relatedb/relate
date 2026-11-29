@@ -7,15 +7,18 @@
 //! (CIP-246). This module does not convert `Value` itself.
 
 use crate::graph_values::{Node, Path, Point, Relationship};
-use crate::temporal_values::{Duration, Temporal, TemporalParts};
+use crate::temporal_values::{
+    date_to_py, datetime_to_py, localdatetime_to_py, stdlib_lossless, time_to_py, Duration,
+    Temporal, TemporalParts,
+};
 use crate::vector_values::Vector;
 use crate::walk::Walk;
-use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike};
+use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike};
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyModule, PyString, PyTuple,
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple,
 };
 use relate::{node_element_id, rel_element_id, Namespace};
 use relate_core::temporal::zone_region;
@@ -127,88 +130,6 @@ pub(super) fn rel_to_pyrel(
             "path element expected to be a relationship was not a relationship",
         )),
     }
-}
-
-/// Build a fixed-offset `datetime.timezone` (abi3-safe: goes through the Python
-/// `datetime` module rather than the datetime C API).
-pub(super) fn py_fixed_tz<'py>(
-    dtmod: &Bound<'py, PyModule>,
-    offset_secs: i32,
-) -> PyResult<Bound<'py, PyAny>> {
-    let td = dtmod.call_method1("timedelta", (0i32, offset_secs))?;
-    dtmod.call_method1("timezone", (td,))
-}
-
-pub(super) fn date_to_py(py: Python<'_>, d: &NaiveDate) -> PyResult<Py<PyAny>> {
-    let dtmod = py.import("datetime")?;
-    Ok(dtmod
-        .call_method1("date", (d.year(), d.month(), d.day()))?
-        .unbind())
-}
-
-pub(super) fn time_to_py(
-    py: Python<'_>,
-    t: &NaiveTime,
-    off: &Option<FixedOffset>,
-) -> PyResult<Py<PyAny>> {
-    let dtmod = py.import("datetime")?;
-    let micro = (t.nanosecond() / 1000).min(999_999);
-    let tzinfo: Py<PyAny> = match off {
-        Some(o) => py_fixed_tz(&dtmod, o.local_minus_utc())?.unbind(),
-        None => py.None(),
-    };
-    Ok(dtmod
-        .call_method1("time", (t.hour(), t.minute(), t.second(), micro, tzinfo))?
-        .unbind())
-}
-
-pub(super) fn datetime_to_py(py: Python<'_>, dt: &DateTime<FixedOffset>) -> PyResult<Py<PyAny>> {
-    let dtmod = py.import("datetime")?;
-    let tz = py_fixed_tz(&dtmod, dt.offset().local_minus_utc())?.unbind();
-    let micro = (dt.nanosecond() / 1000).min(999_999);
-    Ok(dtmod
-        .call_method1(
-            "datetime",
-            (
-                dt.year(),
-                dt.month(),
-                dt.day(),
-                dt.hour(),
-                dt.minute(),
-                dt.second(),
-                micro,
-                tz,
-            ),
-        )?
-        .unbind())
-}
-
-pub(super) fn localdatetime_to_py(
-    py: Python<'_>,
-    ndt: &chrono::NaiveDateTime,
-) -> PyResult<Py<PyAny>> {
-    let dtmod = py.import("datetime")?;
-    let micro = (ndt.nanosecond() / 1000).min(999_999);
-    Ok(dtmod
-        .call_method1(
-            "datetime",
-            (
-                ndt.year(),
-                ndt.month(),
-                ndt.day(),
-                ndt.hour(),
-                ndt.minute(),
-                ndt.second(),
-                micro,
-            ),
-        )?
-        .unbind())
-}
-
-/// Whether a stdlib temporal carries the value without loss on the
-/// sub-second axis: `datetime` and `time` hold whole microseconds.
-fn stdlib_lossless(nanos: u32) -> bool {
-    nanos.is_multiple_of(1_000)
 }
 
 /// The engine's canonical ISO-8601 text for a temporal value, plus the
