@@ -85,17 +85,13 @@ impl SnapshotContents {
         snapshot_ts: u64,
         ids: &[i64],
     ) -> Result<Vec<Node>> {
-        let mut nodes = Vec::new();
-        for id in ids {
-            let Some(n) = graph.node_at(*id, snapshot_ts) else {
-                return Err(Error::storage(format!(
-                    "node {id} enumerated at snapshot {snapshot_ts} is not readable"
-                )));
-            };
-            relate_core::validate_persisted_id(n.id, "node ID")?;
-            nodes.push(n);
-        }
-        Ok(nodes)
+        rows_in(
+            ids,
+            "node",
+            snapshot_ts,
+            |id| graph.node_at(id, snapshot_ts),
+            |n| relate_core::validate_persisted_id(n.id, "node ID"),
+        )
     }
 
     /// Relationships for `ids`, under [`nodes_in`](Self::nodes_in)'s contract.
@@ -104,20 +100,41 @@ impl SnapshotContents {
         snapshot_ts: u64,
         ids: &[i64],
     ) -> Result<Vec<Relationship>> {
-        let mut rels = Vec::new();
-        for id in ids {
-            let Some(r) = graph.rel_at(*id, snapshot_ts) else {
-                return Err(Error::storage(format!(
-                    "relationship {id} enumerated at snapshot {snapshot_ts} is not readable"
-                )));
-            };
-            relate_core::validate_persisted_id(r.id, "relationship ID")?;
-            relate_core::validate_persisted_id(r.start, "relationship start ID")?;
-            relate_core::validate_persisted_id(r.end, "relationship end ID")?;
-            rels.push(r);
-        }
-        Ok(rels)
+        rows_in(
+            ids,
+            "relationship",
+            snapshot_ts,
+            |id| graph.rel_at(id, snapshot_ts),
+            |r| {
+                relate_core::validate_persisted_id(r.id, "relationship ID")?;
+                relate_core::validate_persisted_id(r.start, "relationship start ID")?;
+                relate_core::validate_persisted_id(r.end, "relationship end ID")
+            },
+        )
     }
+}
+
+/// The rows `read` returns for `ids`, each validated: the one
+/// enumerate/refuse/validate loop behind `nodes_in` and `rels_in`. An id
+/// `read` cannot return is refused, naming the `what` it was.
+fn rows_in<T>(
+    ids: &[i64],
+    what: &str,
+    snapshot_ts: u64,
+    read: impl Fn(i64) -> Option<T>,
+    validate: impl Fn(&T) -> Result<()>,
+) -> Result<Vec<T>> {
+    let mut rows = Vec::new();
+    for id in ids {
+        let Some(row) = read(*id) else {
+            return Err(Error::storage(format!(
+                "{what} {id} enumerated at snapshot {snapshot_ts} is not readable"
+            )));
+        };
+        validate(&row)?;
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// The decoded rows of a snapshot — the read side of the contents split.
