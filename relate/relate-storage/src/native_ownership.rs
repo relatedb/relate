@@ -421,7 +421,7 @@ fn lease_with(
         write_shared_lease_role(&wal, held.wal_file().unwrap(), DirectoryRole::Wal)?;
     }
     held.writer = Some(take_writer_lease(&root, &wal)?);
-    Ok((root, wal, Arc::new(held.into_lease())))
+    Ok((root, wal, Arc::new(held.into_writer_lease())))
 }
 
 /// Files acquired on the way to a [`NativeLease`]. Drop unlocks anything
@@ -450,12 +450,29 @@ impl LeaseBuild {
         self.wal.as_ref()
     }
 
-    fn into_lease(mut self) -> NativeLease {
+    /// The ordinary open's lease: the writer lease was taken before
+    /// the build finished, so its absence is a broken invariant, not a
+    /// shared open.
+    fn into_writer_lease(mut self) -> NativeLease {
+        let writer = self
+            .writer
+            .take()
+            .expect("an ordinary open takes the writer lease before it is built");
         NativeLease::new(
             self.root.take().expect("root lease"),
             self.wal.take(),
-            self.writer.take(),
+            Some(writer),
         )
+    }
+
+    /// The shared (read-only) open's lease: it never takes the writer
+    /// lease, so the lease carries none by construction.
+    fn into_shared_lease(mut self) -> NativeLease {
+        assert!(
+            self.writer.is_none(),
+            "a shared open never takes the writer lease"
+        );
+        NativeLease::new(self.root.take().expect("root lease"), self.wal.take(), None)
     }
 }
 
@@ -509,7 +526,7 @@ pub(crate) fn lease_readonly(
         accept_readonly_marker(&wal, &wal_lock, DirectoryRole::Wal)?;
         held.wal = Some(wal_lock);
     }
-    Ok((root, wal, Arc::new(held.into_lease())))
+    Ok((root, wal, Arc::new(held.into_shared_lease())))
 }
 
 /// The exclusive writer lease, held independently of the shared identity
