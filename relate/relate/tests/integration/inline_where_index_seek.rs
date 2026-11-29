@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{connection, find_node, plan, tree_metric};
+use crate::common;
+
+use common::{connection, find_node, plan, tree_metric};
 use relate::Value;
 
 #[test]
