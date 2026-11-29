@@ -391,7 +391,10 @@ restriction applies to Arrow WKB's single-SRID field. See
 the [CI-run spatial doctest](../../../surfaces/relate-arrow/src/record_batch.rs)
 for the round-trip and rejected cases.
 
-Local `LOAD CSV` is a separate, default-denied file capability (ADR-0081).
+Local `LOAD CSV` is a separate, default-denied file capability (ADR-0081). Remote
+(`http`/`https`) sources are a second, independently default-denied capability the host
+supplies through `OpenOptions::load_csv_remote` (ADR-0723): the engine owns the hook and
+the error wording and takes no networking dependency.
 Pass `OpenOptions.load_csv_dir` for a pre-existing CSV directory or set
 `RELATE_LOAD_CSV_DIR`; the explicit option wins. `:memory:` and `.rl`
 databases can import files under that root without granting access to the

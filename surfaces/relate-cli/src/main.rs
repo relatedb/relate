@@ -21,6 +21,7 @@ mod clone_cmd;
 // registry's discovery (ADR-0429 §6) and the eggs' first-run banner marker
 // (ADR-0543). The feedback verbs compile in every bundle, so it does too.
 mod config_dir;
+mod csv_remote;
 mod dot_info;
 mod eggs;
 mod errors;
@@ -121,10 +122,9 @@ mod serve_args;
 #[cfg(feature = "serve")]
 mod serve_cmd;
 mod session;
-// The one capped HTTP GET every CLI-process fetch rides (`--fetch-params`
-// sources and the remote `--database` bundle, LABS-872): compiled when
-// either capability is.
-#[cfg(any(feature = "fetch-params", feature = "remote-database"))]
+// The one capped HTTP GET every CLI-process fetch rides: compiled with the
+// `http-fetch` capability, whose dependency set Cargo.toml states once.
+#[cfg(feature = "http-fetch")]
 mod url_fetch;
 // The one `StoreInfo` projection every info surface renders (ADR-0165);
 // ungated because `.info` compiles in every build.
@@ -208,6 +208,7 @@ fn main() {
         width,
         timeout,
         load_csv_dir,
+        load_csv_remote,
         namespace,
         load,
     } = flags;
@@ -360,6 +361,14 @@ fn main() {
     // runtime errors (exit 1).
     let params = resolve_or_exit(params::resolve(assignments), &mut telemetry, 1);
 
+    // The remote LOAD CSV opt-in (ADR-0723), resolved with the other knobs —
+    // after every no-side-effect exit, so `--load-csv-remote --help` prints
+    // help in any build — and before any store is opened: the CLI's fetcher
+    // when the flag is set and compiled in, an exit-1 refusal (ADR-0270)
+    // when it is set in a build without it.
+    let load_csv_remote =
+        resolve_or_exit(csv_remote::from_flag(load_csv_remote), &mut telemetry, 1);
+
     // LABS-903 (ADR-0500): the two-axis store grammar resolves into the
     // store to open — `--load`'s source against `--database`'s target —
     // by its own module, so `main` stays dispatch-only. The fetch is a
@@ -427,6 +436,7 @@ fn main() {
             load_csv_dir,
             load_csv_max_bytes: None,
             advertised_address: None,
+            load_csv_remote,
             // The load thread count resolves through RELATE_LOAD_THREADS
             // (the open preflight); the CLI carries no flag of its own.
             load_threads: None,

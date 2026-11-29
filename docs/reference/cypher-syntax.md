@@ -475,6 +475,9 @@ LOAD CSV FROM 'file.csv' AS row
 RETURN row;
 ```
 
+Sources are local files under the directory `--load-csv-dir` allows. With the
+CLI's `--load-csv-remote`, an `http://` or `https://` URL also works.
+
 ## Schema clauses
 
 ### CREATE INDEX

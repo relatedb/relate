@@ -349,6 +349,7 @@ require a compiled-in capability: `--snapshot-format parquet` needs the
 | `upgrade` | `relate upgrade` and its `update` alias | `ureq`, `sha2`, `ssh-key` | `upgrade` / `update` are not-included commands |
 | `telemetry` | `relate telemetry on\|off\|status` and all usage-metrics emission | none | `telemetry` is a not-included command; no events are recorded or sent, no first-run notice, no config/state files, no network |
 | `fetch-params` | the `--fetch-params NAME=SOURCE` fetch (http(s) URL or file, parse JSON, bind as the parameter `NAME`; ADR-0267) | `ureq` | The flag still parses in every build (ADR-0270); a `--fetch-params` value fails closed at resolution (exit 1) with `--fetch-params is not compiled into this build (enable the "fetch-params" feature)`; `--help` omits the flag |
+| `load-csv-remote` | the `--load-csv-remote` fetch for `LOAD CSV` (http(s) sources, ADR-0723) | `ureq` | The flag still parses in every build (ADR-0270); passing it exits 1 with `--load-csv-remote is not compiled into this build (enable the "load-csv-remote" feature)`; `--help` omits it |
 | `remote-database` | the remote `--load SOURCE` fetch (LABS-872): an `http(s)` URL naming a `.rl` bundle is downloaded to a scratch copy and loaded into `--database` (ADR-0500) | `ureq` | A URL source still parses in every build (ADR-0104) and every policy refusal still applies (safe mode, `--read-only=live`, unsupported URL shapes); the fetch fails closed (exit 1) with `<url>: the remote bundle fetch is not compiled into this build (enable the "remote-database" feature)`, and `--help` omits the URL lines |
 | `parquet` | Parquet snapshot codec (`relate/parquet`, ADR-0105) | `arrow`, `parquet` (through `relate`) | New directories and `.rl` bundles default to JSON; `--snapshot-format parquet`, `RELATE_SNAPSHOT_FORMAT=parquet`, or opening an existing Parquet store fails at open (exit 1) with `parquet snapshot codec is not compiled into this build (enable the "parquet" feature)`; `--help` lists `(json, markdown)` only |
 | `vortex-store` | EXPERIMENTAL, default off (ADR-0703): the `--vortex-store` flag (query and serve) and the `RELATE_PREVIEW=vortex-store` row attach the Vortex columnar property store (ADR-0665) at open | `vortex` (through `relate`) | No bundle enables it: `--vortex-store` is an unknown flag and `--help` omits it; `RELATE_PREVIEW=vortex-store` fails the open (exit 1) with `vortex property store is not compiled into this build (enable the "vortex-store" cargo feature)` |
@@ -364,8 +365,8 @@ require a compiled-in capability: `--snapshot-format parquet` needs the
 
 | Bundle | Features | Intended use |
 | --- | --- | --- |
-| `full` (**default**) | `repl`, `pull`, `push`, `skill`, `upgrade`, `telemetry`, `fetch-params`, `remote-database`, `parquet`, `extensions`, `extension-install`, `info`, `http`, `mcp`, `bolt`, `agent-context`, `eggs` | Release binary (GitHub releases, install script, Homebrew); developer workstations |
-| `agent` | `skill`, `pull`, `push`, `fetch-params`, `remote-database`, `info`, `agent-context`, `extensions`, `extension-install` | Sandbox/Docker images for AI agents: one-shot/stdin queries, JSON output, remote/file JSON sources via `--fetch-params`, a database loaded from a URL via `--load` (ADR-0500), the `run` extension mount, no self-update, no telemetry; JSON snapshots only; the extension channel and install verbs ride along (ADR-0431 §3: `full` and `agent` carry both) |
+| `full` (**default**) | `repl`, `pull`, `push`, `skill`, `upgrade`, `telemetry`, `fetch-params`, `load-csv-remote`, `remote-database`, `parquet`, `extensions`, `extension-install`, `info`, `http`, `mcp`, `bolt`, `agent-context`, `eggs` | Release binary (GitHub releases, install script, Homebrew); developer workstations |
+| `agent` | `skill`, `pull`, `push`, `fetch-params`, `load-csv-remote`, `remote-database`, `info`, `agent-context`, `extensions`, `extension-install` | Sandbox/Docker images for AI agents: one-shot/stdin queries, JSON output, remote/file JSON sources via `--fetch-params`, a database loaded from a URL via `--load` (ADR-0500), the `run` extension mount, no self-update, no telemetry; JSON snapshots only; the extension channel and install verbs ride along (ADR-0431 §3: `full` and `agent` carry both) |
 | `minimal` | *(none)* | Smallest query-only shell: one-shot, stdin, and plain interactive input; JSON snapshots only |
 | `serve` | `serve` | The bare compile gate (ADR-0232): `serve` with every surface flag an unknown flag — a usage error at run, the smallest serve-shaped build; the empty-`SURFACE_FLAGS` shape is a CI-tested lane (LABS-628) |
 
@@ -2445,6 +2446,7 @@ See the [executable help example](examples/help.md).
 | `--width N` | the terminal width, else an exported `COLUMNS` (both floored at 20), else the natural width | Wrap the human `table` output to N columns: the widest columns shrink and their cells wrap over several lines (LABS-399). `markdown` ignores it; a run with no terminal answer (a pipe, no `COLUMNS`) keeps the natural width. A bad value or a width under 20 exits 2 |
 | `--read-only[=FRESHNESS]` | off | Open an existing database without writing, checkpointing, or migrating (ADR-0136; the ADR-0480 spelling). A native directory can be open beside a writer. A `.rl` file opens only while no writer holds it. `:memory:` rejects writes and creates nothing. FRESHNESS is `snapshot` (the default: the frozen state at open) or `live` (tail a native-directory WAL and reload across a checkpoint gap, the former `--follow`, ADR-0137; refused for `.rl` and `:memory:`). The value is attached-form only (`--read-only live` is a usage error naming the attached spelling, never a swallowed path or query), and the flag is once-only |
 | `--load-csv-dir PATH` | denied (`RELATE_LOAD_CSV_DIR` fallback) | Allow local `LOAD CSV` only for regular files under this canonical directory; flag overrides env (ADR-0081). Per-file byte limit is 8 MiB (cannot be raised via CLI) |
+| `--load-csv-remote` | off (no environment fallback) | Allow `LOAD CSV` to read `http://` and `https://` URLs through the CLI's fetcher (ADR-0723). Redirects are followed up to 10 hops, and an `https` URL is pinned to `https` on every hop, so a redirect to plaintext is refused; one 60 s timeout covers the request. The per-source byte limit is the local file's (8 MiB). A URL carrying credentials is refused. Needs the `load-csv-remote` feature (`full`, `agent`): the flag parses in every build, and a build without it exits 1 with `--load-csv-remote is not compiled into this build (enable the "load-csv-remote" feature)`; `--help` lists it only when compiled in. Not accepted by `relate serve`. It enables no local file access, and `--load-csv-dir` enables no URL. See [Remote sources](#load-csv-remote-sources) |
 | `--namespace neo4j\|system\|system_ontologies` | `neo4j` | Session namespace for the run (ADR-0118): every statement without `USE` targets it, in one-shot, piped and interactive use. Names match case-insensitively; any other value exits 2 with the top-level usage line and the `--help` hint before the store opens ([Help and usage errors](#help-and-usage-errors)). `system_ontologies` is visible only under `RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in the store opens but the session connect fails with `Graph not found: system_ontologies` (exit 6) and `SHOW DATABASES` lists the two CE rows; with it the namespace is visible but not queryable (ADR-0242 — only the ADR-0116 §2 administration commands run from there, every other statement exits 6 with 42N17's not-queryable text). No short form, env var or dot-command; not accepted by `pull`, in either flag position (exit 2). `skill`/`upgrade`/`telemetry` never open a store, so a pre-verb `--namespace` is accepted and inert there. |
 | `--` | | Treat all following arguments as positional |
 | `-h, --help` / `--version` | | Usage / version. `--version` prints two lines — `Relate v<version>` then `License: Apache 2.0 (binary)` — in every mode but `json` (`--csv` and `--jsonl` included, ADR-0432); `--version --json` prints one compact JSON object on one line with the members `arch`, `license`, `name`, `os`, `version` — `arch` and `os` name the machine the binary runs on, `name` is `relate`, `version` is the release, and `license` is the one contract-bearing value, `Apache 2.0 (binary)`, by name only, never the license text (ADR-0193, ADR-0432); the concrete recordings stay in [`docs/reference/cli-flags.md`](../../reference/cli-flags.md) and [`examples/agents.md`](examples/agents.md). After a command word, `relate <command> --help` prints that command's help ([Help and usage errors](#help-and-usage-errors)) |
@@ -2552,6 +2554,30 @@ symlink escapes and special files fail as `LOAD CSV file unavailable`, with no
 path or OS error leaked. Files over 8,388,608 bytes fail with `LOAD CSV file
 exceeds byte limit`; repeated references to a file in one statement reuse
 the bounded source bytes. See the [executable CLI example](examples/load_csv.md).
+
+<a id="load-csv-remote-sources"></a>**Remote sources (`--load-csv-remote`,
+ADR-0723).** Without the flag, an `http://` or `https://` source fails with
+`LOAD CSV remote sources are not enabled` (every other scheme stays
+`LOAD CSV file unavailable`). With it, the CLI fetches the URL once per
+statement and reads the body like a local file: the same 8 MiB limit and the
+same `LOAD CSV file exceeds byte limit` error, UTF-8 text required. A
+fragment (`#…`) is dropped, the scheme and host are case-insensitive (spellings
+of one URL are one source), and a query string is kept, so presigned links
+work. Failures are generic and never name the URL or host: `LOAD CSV remote
+source returned HTTP <status>`, `… timed out`, `LOAD CSV remote redirect
+refused` (too many hops, or a hop that would downgrade an `https` URL to
+plaintext), `… unreachable`, `LOAD CSV remote URL must not carry credentials`
+and `LOAD CSV remote URL is not valid` (a space or control character; both
+refused before any request) and `… is not valid UTF-8 text`. No credentials
+or cookies are sent, and the fetch honours the process's proxy environment.
+The statement text is trusted like any typed path — there is no host
+allowlist and no per-statement request budget, so do not enable the flag for
+statements you did not write (an agent harness driving the CLI included): a
+URL can name an internal address, and a statement that iterates over many
+distinct URLs makes that many requests. The byte limit applies to the decoded
+body, so a compressed response cannot expand past it. `relate serve` never fetches on a client's behalf: it rejects the
+flag, and its engine carries no fetcher. The fixture URL
+`https://data.neo4j.com/bands/artists.csv` is still answered from memory.
 
 REPL prompt `cypher>` (continuation `   ...> `). On a TTY the prompt uses
 rustyline for GNU readline-style editing (arrow keys, Home/End, emacs

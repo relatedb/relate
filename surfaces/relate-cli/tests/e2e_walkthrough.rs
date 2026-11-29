@@ -498,6 +498,7 @@ fn the_top_level_help_differs_from_pre_feature_main_by_exactly_the_feature_rows(
             "                       is not supported. Nothing is kept: the memory target releases",
             "                       the copy after the load, a path target removes it after the",
             "                       clone",
+            "  --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the 8 MiB source limit)",
             "                       system_ontologies is visible only under",
             "                       RELATE_PREVIEW=ontology: without it the store",
             "                       opens but the session connect fails with",
@@ -512,6 +513,7 @@ fn the_top_level_help_differs_from_pre_feature_main_by_exactly_the_feature_rows(
          (ADR-0581), markdown-codec snapshot-format, \
          markdown body-properties, durability-mode variable (ADR-0470), \
          --load (LABS-903, ADR-0500; LABS-872's remote fetch folded into it), \
+         --load-csv-remote (ADR-0723), \
          and --namespace system_ontologies visibility (ADR-0593) rows"
     );
 }

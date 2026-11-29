@@ -108,9 +108,10 @@ pub use relate_error::{
     INTERNAL_MESSAGE,
 };
 pub use relate_executor::{
-    BatchFlow, ExpandIntoCounters, FrontierCounters, FrontierDecline, FrontierDeclineReason,
-    FrontierRunDecline, InTxBatches, KernelRung, MemoCounters, PatternEngine, PhaseTimes,
-    Procedure, PullKind, QueryStats, StartReason, StatementEffect, StoreReads, WalkStart,
+    BatchFlow, CsvRemote, ExpandIntoCounters, FrontierCounters, FrontierDecline,
+    FrontierDeclineReason, FrontierRunDecline, InTxBatches, KernelRung, MemoCounters,
+    PatternEngine, PhaseTimes, Procedure, PullKind, QueryStats, RemoteFailure, StartReason,
+    StatementEffect, StoreReads, WalkStart,
 };
 // Research-only (speed-of-light kernels), quarantined behind the
 // non-default `research` cargo feature (ADR-0476): this re-export and the
@@ -409,6 +410,14 @@ pub struct OpenOptions {
     /// DATABASES`. `None` — the default, and the embedded engine — reports
     /// a null `address`. Installed once on the store-level bundle at open.
     pub advertised_address: Option<String>,
+    /// The host's fetcher for http(s) `LOAD CSV` sources (ADR-0723). `None`
+    /// — the default — denies every http(s) source with a message saying
+    /// remote sources are not enabled; no environment variable supplies a
+    /// fetcher. The fetcher is read under the same
+    /// `load_csv_max_bytes` limit as a local file, and setting it enables
+    /// neither local files nor anything else: it is independent of
+    /// `load_csv_dir`.
+    pub load_csv_remote: Option<Arc<dyn CsvRemote>>,
     /// How many threads the open's load phase may use: the snapshot decode,
     /// the adjacency rebuild, and a follower's gap reload. `None` uses
     /// `RELATE_LOAD_THREADS`, then the machine's available parallelism.

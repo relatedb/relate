@@ -322,7 +322,9 @@ impl Database {
     }
 
     /// LOAD CSV root and byte limit from `opts`, with `RELATE_LOAD_CSV_DIR`
-    /// as the root fallback. Resolved before any filesystem open so a bad
+    /// as the root fallback, plus the host's remote fetcher when `opts`
+    /// carries one (no environment fallback: remote sources are an explicit
+    /// host act, ADR-0723). Resolved before any filesystem open so a bad
     /// policy does not create the database directory — the fail-before-lease
     /// contract the preflight below upholds.
     fn load_csv_policy(opts: &OpenOptions) -> Result<CsvPolicy> {
@@ -330,7 +332,11 @@ impl Database {
             .load_csv_dir
             .clone()
             .or_else(|| std::env::var_os("RELATE_LOAD_CSV_DIR").map(PathBuf::from));
-        CsvPolicy::new(root, opts.load_csv_max_bytes)
+        let policy = CsvPolicy::new(root, opts.load_csv_max_bytes)?;
+        Ok(match &opts.load_csv_remote {
+            Some(remote) => policy.with_remote(Arc::clone(remote)),
+            None => policy,
+        })
     }
 
     /// The one fail-before-lease preflight both public entry points run:

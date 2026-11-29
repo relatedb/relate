@@ -62,13 +62,13 @@ impl<'a> RemoteUri<'a> {
     /// Split `uri` when its scheme is `http`/`https` (ASCII-case-
     /// insensitive, like every URL scheme); `None` for every other value.
     fn parse(uri: &'a str) -> Option<Self> {
-        let (scheme, rest) = crate::plaintext::split_scheme(uri)?;
+        let (_, rest) = crate::plaintext::split_scheme(uri)?;
         if !crate::plaintext::is_http_scheme(uri) {
             return None;
         }
         Some(Self {
             uri,
-            https: scheme.eq_ignore_ascii_case("https"),
+            https: crate::plaintext::is_https(uri),
             rest,
         })
     }

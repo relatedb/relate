@@ -69,6 +69,13 @@ pub(crate) fn is_http_scheme(url: &str) -> bool {
     })
 }
 
+/// Whether `url`'s scheme is `https` (ASCII-case-insensitive) — the crate's
+/// one https test, the redirect-downgrade pin and the transport gates all read
+/// it, so `HTTPS://…` is never answered differently by two of them.
+pub(crate) fn is_https(url: &str) -> bool {
+    scheme(url).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+}
+
 /// A URL's path part and its trailing query/fragment: the split every
 /// last-path-segment rule makes before it looks at the segment (the
 /// remote store's `.rl` requirement and the extension install's
@@ -114,6 +121,27 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_is_matched_without_regard_to_case_and_nothing_else_is() {
+        for url in [
+            "https://example.org/a",
+            "HTTPS://example.org",
+            "Https://x/y",
+        ] {
+            assert!(is_https(url), "{url}");
+        }
+        for url in [
+            "http://example.org",
+            "httpsx://example.org",
+            "https:/example.org",
+            "ftp://example.org",
+            "example.org",
+            "",
+        ] {
+            assert!(!is_https(url), "{url:?}");
+        }
+    }
 
     #[test]
     fn authority_host_drops_userinfo_port_and_brackets() {

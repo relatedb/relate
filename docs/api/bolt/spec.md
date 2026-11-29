@@ -1436,9 +1436,11 @@ environment. Server-side LOAD CSV (`--load-csv-dir` and the env var) is
 and `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` (`0` or absent means unlimited) are the other
 database-open fallbacks. With the root configured, relative paths and local
 `file:///` paths must resolve to regular files within it; traversal, symlink
-escapes, other URLs and unavailable files return a generic Bolt FAILURE
+escapes, other schemes and unavailable files return a generic Bolt FAILURE
 `LOAD CSV file unavailable`, and a file over 8,388,608 bytes returns
-`LOAD CSV file exceeds byte limit`. No path or OS error is included.
+`LOAD CSV file exceeds byte limit`. An `http`/`https` source returns
+`LOAD CSV remote sources are not enabled`: the server never fetches on a
+client's behalf (ADR-0723). No path or OS error is included.
 Sources are memoized per statement.
 
 ## Compatibility

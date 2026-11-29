@@ -119,6 +119,10 @@ pub(crate) struct Flags {
     /// absent or `0` (no bound).
     pub timeout: Option<std::time::Duration>,
     pub load_csv_dir: Option<std::path::PathBuf>,
+    /// `--load-csv-remote` (ADR-0723): allow http(s) `LOAD CSV` sources
+    /// through the CLI's fetcher. Parses in every build (ADR-0270); a build
+    /// without the `load-csv-remote` feature fails closed when it is set.
+    pub load_csv_remote: bool,
     /// The `--read-only` sighting's open mode (ADR-0480): `None` is the
     /// no-flag `OpenMode::Writable` default, `Some(mode)` the witnessed
     /// freshness's mode — one fact, parked once-only through
@@ -168,6 +172,7 @@ impl Default for Flags {
             width: None,
             timeout: None,
             load_csv_dir: None,
+            load_csv_remote: false,
             access: None,
             namespace: None,
             load: None,
@@ -485,6 +490,11 @@ fn apply_session_flag(
             state.load_csv_dir = Some(std::path::PathBuf::from(take_value(
                 args, i, arg, scope, "a path",
             )));
+            true
+        }
+        // Every build parses it (ADR-0270): only the fetch is feature-gated.
+        "--load-csv-remote" => {
+            state.load_csv_remote = true;
             true
         }
         "--checkpoint-interval-secs" => {

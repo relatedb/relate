@@ -137,8 +137,7 @@ pub(crate) fn approved_transport(url: &str) -> bool {
     // The scheme test is the crate's one (ASCII-case-insensitive): the
     // classifier that accepted the value at the grammar boundary and this
     // gate must never answer `HTTPS://…` differently.
-    crate::plaintext::scheme(url).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
-        || plain_http_allowed(url)
+    crate::plaintext::is_https(url) || plain_http_allowed(url)
 }
 
 /// The module's one HTTP client: every request [`download_asset`] issues

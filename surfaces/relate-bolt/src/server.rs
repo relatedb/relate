@@ -72,6 +72,10 @@ impl Args {
             load_csv_dir: self.load_csv_dir.clone(),
             load_csv_max_bytes: None,
             advertised_address,
+            // A network surface never fetches on a client's behalf: remote
+            // LOAD CSV is a CLI-process opt-in (ADR-0723), and the server
+            // Args carries no flag for it.
+            load_csv_remote: None,
             load_threads: None,
             mode: if self.read_only {
                 relate::OpenMode::ReadOnly

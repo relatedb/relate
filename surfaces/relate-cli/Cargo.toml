@@ -68,8 +68,8 @@ relate-eggs = { workspace = true, optional = true }
 # `full` bundle is the default and matches the release binary.
 [features]
 default = ["full"]
-full = ["repl", "pull", "push", "skill", "upgrade", "telemetry", "fetch-params", "remote-database", "parquet", "info", "http", "mcp", "bolt", "agent-context", "extensions", "extension-install", "eggs"]
-agent = ["skill", "pull", "push", "fetch-params", "remote-database", "info", "agent-context", "extensions", "extension-install"]
+full = ["repl", "pull", "push", "skill", "upgrade", "telemetry", "fetch-params", "load-csv-remote", "remote-database", "parquet", "info", "http", "mcp", "bolt", "agent-context", "extensions", "extension-install", "eggs"]
+agent = ["skill", "pull", "push", "fetch-params", "load-csv-remote", "remote-database", "info", "agent-context", "extensions", "extension-install"]
 minimal = []
 # EXPERIMENTAL, default off (ADR-0703): the `--vortex-store` flag and the
 # open wiring it sets — forwards to the engine's vortex-store feature. A
@@ -102,6 +102,11 @@ staging = []
 # `ureq` for the GET, the wire kit for the bounded read.
 http-fetch = ["dep:ureq", "dep:relate-wire"]
 fetch-params = ["http-fetch"]
+# The remote `LOAD CSV` source (ADR-0723): `--load-csv-remote` hands the
+# engine this crate's capped, redirect-aware fetch (`url_fetch`, the
+# ADR-0267 posture). `full` + `agent`. The flag parses in every build; the
+# fetch fails closed without the feature (ADR-0270).
+load-csv-remote = ["http-fetch"]
 # The remote `--load` source (LABS-872, ADR-0496): fetch a remote `.rl`
 # bundle over http(s) — a CLI-process fetch like `--fetch-params` (ADR-0267
 # posture), staged as scratch and released by the load (LABS-903, ADR-0500).
@@ -167,6 +172,8 @@ libc = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
+# The remote LOAD CSV e2e serves a gzip body that expands past the byte cap.
+flate2 = { workspace = true }
 relate-test-support = { workspace = true, features = ["durability", "loopback"] }
 tempfile = { workspace = true }
 # The first-party importer children (ADR-0431 §11), as dev dependencies so

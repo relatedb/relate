@@ -297,6 +297,12 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         continuation: &[],
         flags: &["--load-csv-dir"],
     },
+    #[cfg(feature = "load-csv-remote")]
+    OptionEntry {
+        headline: "  --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the 8 MiB source limit)",
+        continuation: &[],
+        flags: &["--load-csv-remote"],
+    },
     OptionEntry {
         headline: "  --namespace NAME     Session namespace (neo4j|system|system_ontologies; default neo4j)",
         continuation: &[

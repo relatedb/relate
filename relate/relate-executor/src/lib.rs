@@ -95,7 +95,7 @@ mod vector_similarity;
 
 pub use catalog_meta::{DeprecatedBy, DeprecationForm};
 pub use consumer::{BatchFlow, RowConsumer, StreamSink, BATCH_ROWS};
-pub use csv::CsvPolicy;
+pub use csv::{CsvPolicy, CsvRemote, RemoteFailure};
 pub use ctx::BatchCommit;
 pub use effect::StatementEffect;
 pub use exec::bulk::{
