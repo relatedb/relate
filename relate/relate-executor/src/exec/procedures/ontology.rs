@@ -436,7 +436,7 @@ fn compose_ontology_source<'a, P>(
 where
     P: FnMut(&Row) -> Result<Produced> + 'a,
 {
-    let columns: Vec<&'static str> = signature.returns.iter().map(|ret| ret.name).collect();
+    let columns: Vec<&'static str> = signature.return_columns().collect();
     ComposeSource::new(
         &columns,
         yield_items,
