@@ -424,25 +424,31 @@ fn emit_sequence(items: &[serde_json::Value], indent: usize, out: &mut String) {
         out.push_str("- ");
         match nested(item) {
             Nested::Mapping(inner) => {
-                let mut block = String::new();
-                emit_mapping(inner.iter(), indent + 2, &mut block);
-                out.push_str(inline_after_marker(&block, indent + 2));
+                push_inline_block(out, |block| emit_mapping(inner.iter(), indent + 2, block));
             }
             Nested::Sequence(inner) => {
-                let mut block = String::new();
-                emit_sequence(inner, indent + 2, &mut block);
-                out.push_str(inline_after_marker(&block, indent + 2));
+                push_inline_block(out, |block| emit_sequence(inner, indent + 2, block));
             }
             Nested::Flow => write_scalar(out, &emit_scalar(item), indent + 2),
         }
     }
 }
 
+/// Emit a nested block with `emit` and place it after the `- ` marker
+/// already in `out` — the one render-then-inline step both nested arms
+/// of a sequence item share.
+fn push_inline_block(out: &mut String, emit: impl FnOnce(&mut String)) {
+    let mut block = String::new();
+    emit(&mut block);
+    out.push_str(inline_after_marker(&block));
+}
+
 /// Place a nested block's first line inline after the `- ` marker: the
-/// block was emitted fully padded at `indent`, so exactly the first
-/// line's pad is sliced away (every emitted line begins with it).
-fn inline_after_marker(block: &str, indent: usize) -> &str {
-    block[indent..].trim_start_matches(' ')
+/// block was emitted fully padded, so the first line's pad is the
+/// leading run of spaces (an emitted key or marker never begins with
+/// one).
+fn inline_after_marker(block: &str) -> &str {
+    block.trim_start_matches(' ')
 }
 
 /// Write one scalar's text, indenting a block scalar's continuation
