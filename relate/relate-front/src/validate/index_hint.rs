@@ -3,10 +3,13 @@
 //!
 //! A hint `USING INDEX <var>:<Label>(<prop>)` is fulfillable exactly when
 //! the MATCH's graph pattern binds `<var>` as a *node* carrying `<Label>`
-//! (in the pattern or a label predicate) and the WHERE clause contains a
-//! compatible predicate on `<var>.<prop>` — an equality/range comparison,
-//! an `IN`, a string predicate, or `IS NOT NULL` (served from a RANGE
-//! index, so not under a `TEXT INDEX` hint). `id(v)`/`elementId(v)` as the
+//! (in the pattern or a label predicate) or as a *relationship* of type
+//! `<Label>` (in the pattern's type expression), and the WHERE clause
+//! contains a compatible predicate on `<var>.<prop>` — an
+//! equality/range comparison, an `IN`, a string predicate, `IS NOT NULL`
+//! (served from a RANGE index, so not under a `TEXT INDEX` hint), or a
+//! `point.withinBBox(<var>.<prop>, …)` bounding box (the point seek, a
+//! plain `USING INDEX` hint only). `id(v)`/`elementId(v)` as the
 //! compared value is not a constant an index can serve, and `IS NULL`,
 //! `NOT v.p IS NULL` and `<>` are not index predicates either (all
 //! live-verified, 2026.10.1). Every rule here is live-verified against
@@ -18,10 +21,11 @@
 //! <var>:<Label>(<prop>)` (`relate_parser::IndexHintKind::TextIndex`) —
 //! pass through this same battery: RANGE was verified against Neo4j
 //! 2026.10.1 accepted-with-an-equality-predicate and TEXT with a CONTAINS
-//! predicate. The one kind-specific rule is `IS NOT NULL`
-//! (`IndexHintKind::serves_is_not_null`): plain and RANGE hints are served
-//! by it, a TEXT hint is not. Otherwise the kinds differ only in the
-//! spelling the 42N76 text renders.
+//! predicate. The kind-specific rules are `IS NOT NULL`
+//! (`IndexHintKind::serves_is_not_null`: plain and RANGE hints are served
+//! by it, a TEXT hint is not) and the point bounding box
+//! (`IndexHintKind::serves_point_seek`: the plain hint only). Otherwise the
+//! kinds differ only in the spelling the 42N76 text renders.
 //!
 //! Label and property identity is exact (labels are case-sensitive
 //! everywhere else in the engine; only function names are matched
@@ -48,21 +52,22 @@ fn reject_unfulfillable_index_hints(mc: &MatchClause) -> Result<(), EngineError>
     if mc.using_index.is_empty() {
         return Ok(());
     }
-    let pattern = pattern_bindings(&mc.pattern);
+    let pattern = PatternBindings::of(&mc.pattern);
     for hint in &mc.using_index {
         let Some(binding) = pattern.get(&hint.variable) else {
             return Err(hint.variable.with_str(EngineError::undefined_variable));
         };
-        let PatternBinding::Node { labels } = binding else {
-            // A relationship binding can never serve a node index.
-            return Err(unfulfillable_hint(hint));
+        // A node hint needs its label asserted by the pattern or a WHERE
+        // label predicate; a relationship hint (`USING INDEX r:REL(p)`)
+        // needs the type in the relationship pattern's type expression.
+        let labelled = match binding {
+            Binding::Node(labels) => {
+                labels.contains(&hint.label)
+                    || where_has_label(mc.where_expr.as_ref(), &hint.variable, &hint.label)
+            }
+            Binding::Relationship(types) => types.contains(&hint.label),
         };
-        let labelled = labels.contains(&hint.label)
-            || where_has_label(mc.where_expr.as_ref(), &hint.variable, &hint.label);
-        if !labelled {
-            return Err(unfulfillable_hint(hint));
-        }
-        if !where_has_index_predicate(mc.where_expr.as_ref(), hint) {
+        if !(labelled && where_has_index_predicate(mc.where_expr.as_ref(), hint)) {
             return Err(unfulfillable_hint(hint));
         }
     }
@@ -86,65 +91,73 @@ fn unfulfillable_hint(hint: &IndexHint) -> EngineError {
     )
 }
 
-/// How one pattern variable is bound.
-enum PatternBinding {
-    /// A node binding, with the labels its pattern asserts.
-    Node { labels: Vec<SmallName> },
-    /// A relationship binding.
-    Relationship,
+/// How one pattern variable is bound, with the labels or types its
+/// pattern asserts.
+enum Binding<'a> {
+    Node(&'a [SmallName]),
+    Relationship(&'a [SmallName]),
 }
 
-/// The graph pattern's variable bindings, keyed by name. A name bound as a
-/// node anywhere in the graph pattern is a node binding; only
-/// relationship-only names are relationships.
-fn pattern_bindings(
-    patterns: &[relate_parser::PatternPath],
-) -> IdentHashMap<SmallName, PatternBinding> {
-    let mut bindings = IdentHashMap::default();
-    for path in patterns {
-        for element in &path.elements {
-            bind_pattern_element(element, &mut bindings);
-        }
-    }
-    bindings
+/// The graph pattern's variable bindings: the labels asserted per node
+/// variable and the types asserted per relationship variable. A name bound
+/// as a node anywhere in the graph pattern is a node binding; only
+/// relationship-only names are relationships (the type-conflict rule
+/// reports the mixed case; the hint only needs the label set).
+#[derive(Default)]
+struct PatternBindings {
+    nodes: IdentHashMap<SmallName, Vec<SmallName>>,
+    relationships: IdentHashMap<SmallName, Vec<SmallName>>,
 }
 
-/// Bind one pattern element's variables, recursing into a quantified group
-/// (the one element walk both the flat and the nested view use).
-fn bind_pattern_element(
-    element: &PatternElement,
-    bindings: &mut IdentHashMap<SmallName, PatternBinding>,
-) {
-    match element {
-        PatternElement::Node(node) => {
-            let Some(name) = &node.variable else { return };
-            let binding = bindings
-                .entry(name.clone())
-                .or_insert_with(|| PatternBinding::Node { labels: Vec::new() });
-            // A node binding wins over a relationship binding of the same
-            // name elsewhere in the pattern (the type-conflict rule reports
-            // that case; the hint only needs the label set).
-            if matches!(binding, PatternBinding::Relationship) {
-                *binding = PatternBinding::Node { labels: Vec::new() };
+impl PatternBindings {
+    fn of(patterns: &[relate_parser::PatternPath]) -> Self {
+        let mut bindings = Self::default();
+        for path in patterns {
+            for element in &path.elements {
+                bindings.bind(element);
             }
-            if let PatternBinding::Node { labels } = binding {
-                if let Some(label_expr) = &node.label_expr {
-                    collect_asserted_labels(label_expr, labels);
+        }
+        bindings
+    }
+
+    /// Bind one pattern element's variables, recursing into a quantified
+    /// group (the one element walk both the flat and the nested view use).
+    fn bind(&mut self, element: &PatternElement) {
+        match element {
+            PatternElement::Node(node) => {
+                if let Some(name) = &node.variable {
+                    let labels = self.nodes.entry(name.clone()).or_default();
+                    if let Some(label_expr) = &node.label_expr {
+                        collect_asserted_labels(label_expr, labels);
+                    }
+                }
+            }
+            PatternElement::Relationship(rel) => {
+                if let Some(name) = &rel.variable {
+                    let types = self.relationships.entry(name.clone()).or_default();
+                    if let Some(type_expr) = &rel.type_expr {
+                        collect_asserted_labels(type_expr, types);
+                    }
+                }
+            }
+            PatternElement::Quantified(qpp) => {
+                for inner in &qpp.elements {
+                    self.bind(inner);
                 }
             }
         }
-        PatternElement::Relationship(rel) => {
-            if let Some(name) = &rel.variable {
-                bindings
-                    .entry(name.clone())
-                    .or_insert(PatternBinding::Relationship);
-            }
-        }
-        PatternElement::Quantified(qpp) => {
-            for inner in &qpp.elements {
-                bind_pattern_element(inner, bindings);
-            }
-        }
+    }
+
+    /// The binding of `name`; a node binding wins over a relationship one.
+    fn get(&self, name: &SmallName) -> Option<Binding<'_>> {
+        self.nodes
+            .get(name)
+            .map(|labels| Binding::Node(labels))
+            .or_else(|| {
+                self.relationships
+                    .get(name)
+                    .map(|types| Binding::Relationship(types))
+            })
     }
 }
 
@@ -229,6 +242,13 @@ fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
             // index hint does not, and `IS NULL` / `NOT x IS NULL` stay
             // unfulfillable under every kind.
             Expr::IsNull(n) => n.negated && hint.kind.serves_is_not_null() && target(&n.expr),
+            // A bounding-box predicate over the hinted property is the
+            // point index's seek; its corners may be any expression.
+            Expr::FunctionCall(fc) => {
+                hint.kind.serves_point_seek()
+                    && fc.name.with_str(str::to_ascii_lowercase) == "point.withinbbox"
+                    && fc.args.first().is_some_and(target)
+            }
             _ => false,
         },
         crate::ast::tree::SubqueryDescent::Opaque,
@@ -243,14 +263,21 @@ mod tests {
         crate::validate::parse_and_validate(query, validate_index_hints)
     }
 
-    /// 42N62/42N76: an index hint must name a pattern variable and be
-    /// fulfillable by the pattern's label and the WHERE predicate (all live
+    /// 42N62: an index hint must name a variable the pattern binds (live
     /// Neo4j 2026.09).
+    #[test]
+    fn an_undefined_hint_variable_is_42n62() {
+        let query =
+            "MATCH (n:Person)-->() USING INDEX m:Person(name) WHERE n.name = 'kabam' RETURN n";
+        let err = validate(query).unwrap_err();
+        assert!(err.contains("not defined"), "{query}: {err}");
+    }
+
+    /// 42N76: an index hint must be fulfillable by the pattern's label and
+    /// the WHERE predicate (all live Neo4j 2026.09).
     #[test]
     fn unfulfillable_index_hints_are_rejected() {
         for query in [
-            // Undefined hint variable.
-            "MATCH (n:Person)-->() USING INDEX m:Person(name) WHERE n.name = 'kabam' RETURN n",
             // The pattern's node carries no hinted label.
             "MATCH (n) USING INDEX n:Person(name) WHERE n.name = 'Johan' RETURN n",
             "MATCH (n) USING INDEX n:N(prop) WHERE n:B AND n.prop = 'hello' RETURN n",
@@ -263,6 +290,14 @@ mod tests {
             // `id()`/`elementId()` is not an index-usable value.
             "MATCH (n:Person) USING INDEX n:Person(id) WHERE n.id = id(n) RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(id) WHERE n.id = elementId(n) RETURN n",
+            // A RANGE or TEXT hint is not a point seek: a bounding box does
+            // not fulfil it (one row per kind).
+            "MATCH (p:Label) USING RANGE INDEX p:Label(prop) \
+             WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
+            "MATCH (p:Label) USING TEXT INDEX p:Label(prop) \
+             WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
+            // A relationship hint whose pattern carries another type.
+            "MATCH ()-[r:OTHER]->() USING INDEX r:REL(age) WHERE r.age > 1 RETURN r",
             // No compatible predicate at all.
             "MATCH (n:Person) USING INDEX n:Person(age) RETURN n",
             // `IS NULL` is not index-servable; live rejects the `NOT … IS NULL`
@@ -275,19 +310,17 @@ mod tests {
             "MATCH (n) USING INDEX n:A(p) WHERE n:A|B AND n.p = 1 RETURN n",
         ] {
             let err = validate(query).unwrap_err();
-            assert!(
-                err.contains("cannot be fulfilled") || err.contains("not defined"),
-                "{query}: {err}"
-            );
+            assert!(err.contains("cannot be fulfilled"), "{query}: {err}");
         }
     }
 
     /// The fulfillable shapes stay accepted: label on the pattern or
     /// asserted by a conjunction in WHERE, and an equality/range/IN/string
     /// predicate on the hinted property. The RANGE INDEX and TEXT INDEX
-    /// hints pass through the same battery; `IS NOT NULL` is the one
-    /// predicate the kinds disagree on (plain and RANGE serve it, TEXT
-    /// does not — pinned in the rejected table).
+    /// hints pass through the same battery; `IS NOT NULL` (plain and RANGE
+    /// serve it, TEXT does not) and the point bounding box (the plain hint
+    /// only) are the predicates the kinds disagree on — the refusals are
+    /// pinned in the rejected table.
     #[test]
     fn fulfillable_index_hints_are_accepted() {
         for query in [
@@ -300,6 +333,11 @@ mod tests {
             "MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
             "OPTIONAL MATCH (n:User) USING INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
             "MATCH (n:User) USING RANGE INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
+            // A relationship hint names the type of its relationship pattern.
+            "MATCH ()-[r:REL]->() USING INDEX r:REL(age) WHERE r.age > 1 RETURN r",
+            // A bounding box over the hinted point property, corners free.
+            "MATCH (p:Label) USING INDEX SEEK p:Label(prop) \
+             WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
             // A conjunctive label expression asserts both labels.
             "MATCH (n:A&B) USING INDEX n:A(p) WHERE n.p = 1 RETURN n",
             // The range-typed spelling: the LABS-1600 repro's shape.

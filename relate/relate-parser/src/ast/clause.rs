@@ -135,8 +135,9 @@ pub struct ScanHint {
 /// or the text-typed `USING TEXT INDEX` form. The kinds share one
 /// fulfillability policy — the front end validates the variable, label
 /// and WHERE predicate for every kind, exactly as it does for the plain
-/// hint — and differ in the spelling rendered back to the user and in one
-/// capability, [`IndexHintKind::serves_is_not_null`].
+/// hint — and differ in the spelling rendered back to the user and in two
+/// capabilities, [`IndexHintKind::serves_is_not_null`] and
+/// [`IndexHintKind::serves_point_seek`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexHintKind {
     Index,
@@ -167,6 +168,18 @@ impl IndexHintKind {
         match self {
             IndexHintKind::Index | IndexHintKind::RangeIndex => true,
             IndexHintKind::TextIndex => false,
+        }
+    }
+
+    /// Whether an index of this kind serves a `point.withinBBox` seek on
+    /// the hinted property: only the plain hint can name a point index; a
+    /// RANGE or TEXT hint names an index kind that holds no spatial
+    /// ordering. The front end's hint fulfillability rule reads it here,
+    /// beside its sibling capability.
+    pub fn serves_point_seek(&self) -> bool {
+        match self {
+            IndexHintKind::Index => true,
+            IndexHintKind::RangeIndex | IndexHintKind::TextIndex => false,
         }
     }
 }

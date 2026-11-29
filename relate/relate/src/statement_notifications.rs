@@ -307,7 +307,13 @@ impl Facts {
                 // The hint kinds have no scope boundary to accumulate
                 // across (each hint is its own clause's own fact), so
                 // they fire here against the statement's index snapshot.
-                hints::observe(&mut self.notifications, using_index, using_join, indexes);
+                hints::observe(
+                    &mut self.notifications,
+                    patterns,
+                    using_index,
+                    using_join,
+                    indexes,
+                );
                 if let Some(search) = search {
                     self.observe_search_filter_callsites(&search.spec);
                 }

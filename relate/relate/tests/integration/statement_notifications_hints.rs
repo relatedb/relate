@@ -341,3 +341,35 @@ fn an_index_hint_is_fulfilled_by_is_not_null() {
     assert!(err.to_string().contains("cannot be fulfilled"), "{err}");
     common::assert_error_class(&err, "SyntaxError", statement);
 }
+
+/// A hint on a relationship variable is served by a relationship index on
+/// its type, and by nothing else: a node index on a same-named label does
+/// not suppress `01N31`, and a relationship index does not serve a node
+/// hint.
+#[test]
+fn a_relationship_hint_is_served_by_a_relationship_index_only() {
+    let hinted = "EXPLAIN MATCH ()-[r:REL]->() USING INDEX r:REL(age) WHERE r.age > 1 RETURN r";
+    let node_hinted = "EXPLAIN MATCH (n:REL) USING INDEX n:REL(age) WHERE n.age > 1 RETURN n";
+    let fires = |conn: &mut relate::Connection, query: &str| {
+        let explained = conn.query(query).unwrap();
+        has_notification(&explained, NotificationKind::HintedIndexNotFound)
+    };
+
+    let mut conn = connection();
+    run(&mut conn, "CREATE INDEX FOR (n:REL) ON (n.age)");
+    assert!(
+        fires(&mut conn, hinted),
+        "a node index must not serve a relationship hint"
+    );
+
+    let mut conn = connection();
+    run(&mut conn, "CREATE INDEX FOR ()-[r:REL]-() ON (r.age)");
+    assert!(
+        !fires(&mut conn, hinted),
+        "a relationship index serves the relationship hint"
+    );
+    assert!(
+        fires(&mut conn, node_hinted),
+        "a relationship index must not serve a node hint"
+    );
+}
