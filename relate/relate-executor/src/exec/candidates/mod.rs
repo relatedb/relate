@@ -217,6 +217,16 @@ pub(crate) fn ranked_candidates(
         .collect()
 }
 
+/// The presence invariant of an enumerated node: the enumeration named it,
+/// so it must exist in the read snapshot — the shared panic, without
+/// fetching the record.
+fn expect_enumerated_node(graph: &ExecGraph<'_>, id: NodeId) {
+    assert!(
+        graph.node_exists(id),
+        "enumerated candidate {id} vanished from the read snapshot"
+    );
+}
+
 /// One property of an enumerated node, by a single-key read. `None` only
 /// for a genuinely absent key: a node the enumeration named that has
 /// vanished from the read snapshot is an invariant violation, as
@@ -224,7 +234,7 @@ pub(crate) fn ranked_candidates(
 pub(crate) fn enumerated_node_prop(graph: &ExecGraph<'_>, id: NodeId, key: &str) -> Option<Value> {
     let value = graph.node_prop(id, key);
     if value.is_none() {
-        expect_enumerated_candidate(graph.node_exists(id).then_some(()), id);
+        expect_enumerated_node(graph, id);
     }
     value
 }
@@ -336,7 +346,7 @@ impl PartialOrd for Ranked {
 /// What [`TopWindow`] does with a candidate: the admission decision
 /// (`None` drops it), so [`TopWindow::push`] enacts the decision instead
 /// of re-deriving it, and a scan can pre-gate per-candidate work on
-/// [`TopWindow::admits`] (ADR-0705's filter reads).
+/// [`TopWindow::push_if_passes`] (ADR-0705's filter reads).
 enum Admission {
     /// Room in the window: append.
     Append,
@@ -381,8 +391,8 @@ impl TopWindow {
     /// beats the worst retained entry; equal `(score, id)` pairs never
     /// displace each other, and ids are unique per candidate so an
     /// equal-ranked push is always the same candidate. The one spelling
-    /// of the decision: [`push`] enacts it, and a scan can pre-gate
-    /// per-candidate work on [`admits`] without re-deriving anything.
+    /// of the decision: [`Self::push`] and [`Self::push_if_passes`] both
+    /// enact it.
     fn admission_for(&self, score: f64, id: i64) -> Option<Admission> {
         if self.worst_first.len() < self.window {
             return Some(Admission::Append);
@@ -391,14 +401,6 @@ impl TopWindow {
             .peek()
             .is_some_and(|worst| Ranked { score, id } > worst.0)
             .then_some(Admission::Replace)
-    }
-
-    /// Whether the window would retain `(score, id)`: the pre-gate for a
-    /// scan that can skip per-candidate work (a filter's property reads,
-    /// ADR-0705) for a candidate that cannot place — the answer is the
-    /// same either way.
-    pub(crate) fn admits(&self, score: f64, id: i64) -> bool {
-        self.admission_for(score, id).is_some()
     }
 
     /// The one gated collector: push `(score, id)` only when the window
@@ -413,8 +415,13 @@ impl TopWindow {
         id: i64,
         passes: impl FnOnce() -> Result<bool>,
     ) -> Result<()> {
-        if self.admits(score, id) && passes()? {
-            self.push(score, id);
+        // The decision is made once and enacted once: the window is
+        // untouched between the two.
+        let Some(admission) = self.admission_for(score, id) else {
+            return Ok(());
+        };
+        if passes()? {
+            self.enact(admission, Ranked { score, id });
         }
         Ok(())
     }
@@ -424,10 +431,16 @@ impl TopWindow {
     /// admits nothing (a zero window), which `admission_for` already
     /// decided.
     pub(crate) fn push(&mut self, score: f64, id: i64) {
-        let candidate = Ranked { score, id };
-        match self.admission_for(score, id) {
-            Some(Admission::Append) => self.worst_first.push(Reverse(candidate)),
-            Some(Admission::Replace) => {
+        if let Some(admission) = self.admission_for(score, id) {
+            self.enact(admission, Ranked { score, id });
+        }
+    }
+
+    /// Enact a decided admission for `candidate`.
+    fn enact(&mut self, admission: Admission, candidate: Ranked) {
+        match admission {
+            Admission::Append => self.worst_first.push(Reverse(candidate)),
+            Admission::Replace => {
                 // A retained entry exists exactly when the window is full,
                 // which is why this arm is Replace.
                 *self
@@ -435,7 +448,6 @@ impl TopWindow {
                     .peek_mut()
                     .expect("a full window has a worst entry") = Reverse(candidate);
             }
-            None => {}
         }
     }
 

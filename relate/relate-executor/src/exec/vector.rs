@@ -184,14 +184,14 @@ pub(crate) fn scan_candidates(
     Ok(ranked_candidates(graph, kind, top.into_sorted_rows()))
 }
 
-/// The `Value` sweep (ADR-0256): the top-k window filled from the shared
-/// index population — every live entity the index covers, already gated
-/// by the population's own per-kind label/type policies — scored per
-/// candidate and filter-gated, [`matrix_window`]'s twin over `Value`
-/// coordinate lists. The unfiltered path never materializes a `Value`
-/// per scored candidate — only the ≤ limit survivors become entities in
-/// `scan_candidates`'s tail. Filtered (CIP-235 `WITH`) searches still
-/// evaluate properties per scored candidate and take the same flat path.
+/// The `Value` sweep (ADR-0256): the top-k window filled from the index's
+/// population — every live entity the index covers, already gated by the
+/// population's own per-kind label/type policies — scored per candidate and
+/// filter-gated, [`matrix_window`]'s twin over `Value` coordinate lists.
+/// Node indexes read one property per id (ADR-0706 decision 3) and only the
+/// ≤ limit survivors become entities in `scan_candidates`'s tail; a `WITH`
+/// filter reads a node's other properties only for a row the window would
+/// keep. Relationship indexes sweep the population's records.
 fn value_window(
     graph: &ExecGraph<'_>,
     scan: &VectorScan,

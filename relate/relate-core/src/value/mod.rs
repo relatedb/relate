@@ -273,7 +273,7 @@ pub fn bytes_logical_bytes(payload: &[u8]) -> u64 {
 /// 16-byte header plus `len` bytes — the one place the header lives, read
 /// by strings, byte payloads and a vector's packed buffer.
 #[inline]
-pub fn payload_logical_bytes(len: u64) -> u64 {
+pub(crate) fn payload_logical_bytes(len: u64) -> u64 {
     16 + len
 }
 
