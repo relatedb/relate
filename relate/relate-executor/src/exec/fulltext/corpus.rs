@@ -317,8 +317,10 @@ impl CorpusMemo {
         // meters by the one comparison — the new corpus against the
         // evicted refund.
         let corpus = Rc::new(Corpus::build(graph, detail, index));
-        let ceiling = state.ledger.live().table_ceiling() as u64;
-        if state.ledger.is_frozen() || state.ledger.charged() >= ceiling {
+        if !state
+            .ledger
+            .admits(state.ledger.charged(), state.ledger.table_ceiling())
+        {
             return corpus;
         }
         let bytes = corpus.heap_bytes() as u64;

@@ -49,7 +49,7 @@ use relate_core::{NodeId, Result};
 
 use crate::ctx::ExecCtx;
 use crate::metrics::MemoCounters;
-use crate::overlay::{memo_table_ceiling, ExecGraph, MemoLive};
+use crate::overlay::{ExecGraph, MemoLive};
 
 use super::program::NodePred;
 
@@ -84,14 +84,14 @@ impl MemoPolicy {
     /// under the default budget's table ceiling. Test-only: production
     /// sites take [`Self::moderate`] with the statement's configured budget.
     #[cfg(test)]
-    pub(crate) const MODERATE: Self = Self::moderate_with(memo_table_ceiling(
+    pub(crate) const MODERATE: Self = Self::moderate_with(crate::overlay::memo_table_ceiling(
         crate::memory::memo_budget_bytes(crate::memory::DEFAULT_MEMO_BUDGET_MIB),
     ));
 
     /// [`Self::MODERATE`] with the table ceiling derived from `live`'s
     /// configured budget (ADR-0657).
     pub(crate) fn moderate(live: &MemoLive) -> Self {
-        Self::moderate_with(memo_table_ceiling(live.budget()))
+        Self::moderate_with(live.table_ceiling())
     }
 
     /// The one spelling of the moderate shape, over a given ceiling.
@@ -162,12 +162,21 @@ impl MemoLedger {
         self.charged
     }
 
-    /// The shared live counter these books charge.
-    pub(crate) fn live(&self) -> &MemoLive {
-        &self.live
+    /// The per-table ceiling the shared live counter's budget derives.
+    pub(crate) fn table_ceiling(&self) -> usize {
+        self.live.table_ceiling()
     }
 
-    /// Whether a refusal has stopped the memo from growing.
+    /// The one retention admission rule: a memo keeps another answer only
+    /// while it is not frozen and its `footprint` (the table's bytes, or
+    /// the charged total) is under `ceiling`.
+    pub(crate) fn admits(&self, footprint: u64, ceiling: usize) -> bool {
+        !self.frozen && footprint < ceiling as u64
+    }
+
+    /// Whether a refusal has stopped the memo from growing. Test-only:
+    /// production sites ask [`Self::admits`].
+    #[cfg(test)]
     pub(crate) fn is_frozen(&self) -> bool {
         self.frozen
     }
@@ -271,7 +280,7 @@ enum Phase {
 pub(crate) struct Memo<T: MemoTable> {
     policy: MemoPolicy,
     /// The lifecycle phase: warming, active or disabled. Whether a refusal
-    /// froze the table is the ledger's fact ([`MemoLedger::is_frozen`]).
+    /// froze the table is the ledger's fact (`MemoLedger::admits`).
     phase: Phase,
     table: T,
     /// The two-meter books of the table's bytes and the freeze a refusal
@@ -369,11 +378,11 @@ impl<T: MemoTable> Memo<T> {
     /// the table's growth to the meter, and freeze on a refusal (the
     /// overshoot is at most one page).
     fn remember(&mut self, meter: &impl MemoMeter, key: T::Key, value: T::Value) {
-        if self.is_frozen() || self.table.heap_bytes() >= self.policy.max_bytes {
+        let before = self.table.heap_bytes();
+        if !self.ledger.admits(before as u64, self.policy.max_bytes) {
             self.stats.refused += 1;
             return;
         }
-        let before = self.table.heap_bytes();
         self.table.insert(key, value);
         self.stats.inserts += 1;
         // The ledger settles the net: growth charges both meters, an
@@ -413,6 +422,7 @@ impl<T: MemoTable> Memo<T> {
     }
 
     /// Whether the table has stopped growing.
+    #[cfg(test)]
     fn is_frozen(&self) -> bool {
         self.ledger.is_frozen()
     }

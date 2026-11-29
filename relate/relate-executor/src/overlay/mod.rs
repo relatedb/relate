@@ -18,10 +18,11 @@ mod spelled;
 
 pub(crate) use spelled::is_internal_column;
 
+#[cfg(test)]
+pub(crate) use budget::memo_table_ceiling;
 pub use budget::NESTED_EVAL_BUDGET;
 pub(crate) use budget::{
-    memo_table_ceiling, ExpressionBudgetCounter, MemoLive, NestedEvalCounter, RetainedTotal,
-    SeatShape,
+    ExpressionBudgetCounter, MemoLive, NestedEvalCounter, RetainedTotal, SeatShape,
 };
 pub(crate) use idlists::{intersect_ids, union_ids};
 use spelled::SpelledNames;
