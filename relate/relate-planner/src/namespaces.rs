@@ -197,14 +197,11 @@ fn composed_command(
     plan: &LogicalPlan,
     label: fn(&Clause) -> Option<&'static str>,
 ) -> Option<&'static str> {
-    let standalone = plan.single_part();
-    // The standalone part is the one walk: its command is judged by position
-    // and followers. Any other shape (a `UNION` arm or a `NEXT` stage) is
-    // composed the moment any part carries the command.
-    let mut parts = standalone
-        .into_iter()
-        .chain(plan.parts().filter(|_| standalone.is_none()));
-    parts.find_map(|part| {
+    // A standalone plan (one part, no `UNION`, no `NEXT`) judges its command
+    // by position and followers; any other shape is composed the moment any
+    // part carries the command.
+    let standalone = plan.single_part().is_some();
+    plan.parts().find_map(|part| {
         let mut clauses = part
             .iter()
             .skip_while(|clause| crate::clause_kind::clause_is_routing(clause));
@@ -212,7 +209,7 @@ fn composed_command(
             .by_ref()
             .enumerate()
             .find_map(|(index, clause)| label(clause).map(|label| (index, label)))?;
-        let composed = standalone.is_none()
+        let composed = !standalone
             || index != 0
             || clauses.any(|clause| !matches!(clause, Clause::Return { .. }));
         composed.then_some(label)
