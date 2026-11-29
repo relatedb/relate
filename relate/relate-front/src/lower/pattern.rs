@@ -279,6 +279,7 @@ pub(super) fn lower_rel(r: &cl::RelPattern) -> Result<mdb::RelPattern> {
         max_hops,
         where_clause: r.where_expr.as_ref().map(lower_expr).transpose()?,
         quantified: r.quantified,
+        legacy_type_separator: r.legacy_type_separator,
     })
 }
 

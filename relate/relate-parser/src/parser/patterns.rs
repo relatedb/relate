@@ -746,6 +746,7 @@ impl<'a> Parser<'a> {
             max_hops: None,
             where_expr: None,
             quantified: false,
+            legacy_type_separator: false,
         };
 
         let (left_arrow, right_head) = self.read_relationship_heads(&mut rel)?;

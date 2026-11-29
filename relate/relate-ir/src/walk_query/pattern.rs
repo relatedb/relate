@@ -7,6 +7,9 @@
 //! `relate_ir::{walk_pattern_payloads, PatternPayload}` remains the one
 //! public path.
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+
 use relate_names::SmallName;
 
 use crate::walk::each_label_expr_child;
@@ -184,6 +187,45 @@ pub fn pattern_anchor_variables(pattern: &PathPattern) -> Vec<SmallName> {
     variables
 }
 
+/// Whether the patterns form one join-connected whole: linking patterns
+/// that share a node variable, every pattern is reachable from the first.
+/// A variable reused within one pattern joins inside it and is not an
+/// anchor across patterns. One pattern disconnected from an otherwise
+/// connected group (`(a)-->(b), (b)-->(c), (x)-->(y)`) is a cartesian
+/// product even though other pairs share anchors. Fewer than two patterns
+/// are trivially one whole.
+pub fn patterns_share_an_anchor(patterns: &[PathPattern]) -> bool {
+    if patterns.len() < 2 {
+        return true;
+    }
+    // Union-find over pattern indices; the first pattern seen binding a
+    // variable is that variable's representative.
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..patterns.len()).collect();
+    let mut first_binder: HashMap<SmallName, usize> = HashMap::new();
+    for (index, pattern) in patterns.iter().enumerate() {
+        for variable in pattern_node_anchor_variables(pattern) {
+            match first_binder.entry(variable) {
+                Entry::Vacant(slot) => {
+                    slot.insert(index);
+                }
+                Entry::Occupied(slot) => {
+                    let (a, b) = (root(&mut parent, *slot.get()), root(&mut parent, index));
+                    parent[b] = a;
+                }
+            }
+        }
+    }
+    let first = root(&mut parent, 0);
+    (1..patterns.len()).all(|index| root(&mut parent, index) == first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +241,41 @@ mod tests {
             where_clause: None,
             force_scan: false,
         }
+    }
+
+    /// A lone-node path pattern bound to `variable`.
+    fn lone(variable: &str) -> PathPattern {
+        PathPattern {
+            variable: None,
+            subpath_variable: None,
+            nodes: vec![node(variable, "L")],
+            rels: Vec::new(),
+            elements: Vec::new(),
+            where_clause: None,
+            mode: None,
+            selector: None,
+            is_shortest_path_function: false,
+        }
+    }
+
+    #[test]
+    fn patterns_without_a_shared_anchor_do_not_join() {
+        assert!(patterns_share_an_anchor(&[]), "no patterns: trivially one");
+        assert!(patterns_share_an_anchor(&[lone("a")]), "one pattern");
+        assert!(!patterns_share_an_anchor(&[lone("a"), lone("b")]));
+        assert!(patterns_share_an_anchor(&[lone("a"), lone("a")]));
+        // A variable reused within one pattern only: not an anchor
+        // across patterns.
+        let mut within = lone("a");
+        within.nodes.push(node("a", "L"));
+        assert!(!patterns_share_an_anchor(&[within, lone("b")]));
+        // One pattern disconnected from an otherwise connected group is a
+        // cartesian product even though two other patterns share `a`.
+        assert!(!patterns_share_an_anchor(&[
+            lone("a"),
+            lone("a"),
+            lone("x")
+        ]));
     }
 
     /// The payload visitor owns the post-rewrite precedence: a non-GPM

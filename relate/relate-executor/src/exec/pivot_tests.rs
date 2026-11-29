@@ -453,6 +453,7 @@ mod gate {
             max_hops: Some(1),
             where_clause: None,
             quantified: false,
+            legacy_type_separator: false,
         }
     }
 

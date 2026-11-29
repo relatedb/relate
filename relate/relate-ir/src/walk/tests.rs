@@ -160,6 +160,7 @@ fn children_do_not_descend_into_patterns_or_subqueries() {
         max_hops: None,
         where_clause: None,
         quantified: false,
+        legacy_type_separator: false,
     };
     let path = PathPattern {
         variable: None,
@@ -269,6 +270,7 @@ fn needs_gpm_is_the_single_shared_predicate() {
         max_hops: None,
         where_clause: None,
         quantified: false,
+        legacy_type_separator: false,
     };
     let compact = PathPattern {
         variable: None,

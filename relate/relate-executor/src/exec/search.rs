@@ -471,6 +471,7 @@ mod tests {
             max_hops: None,
             where_clause: None,
             quantified: false,
+            legacy_type_separator: false,
         }
     }
 

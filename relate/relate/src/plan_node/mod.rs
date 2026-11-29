@@ -30,7 +30,6 @@ pub use fused::{FusedChild, FusedChildMetrics};
 pub use warning::PlanWarning;
 
 pub(crate) use notifications::{pattern_has_unbounded_expansion, tree_notifications};
-pub(crate) use warning::patterns_share_an_anchor;
 
 use std::collections::BTreeMap;
 

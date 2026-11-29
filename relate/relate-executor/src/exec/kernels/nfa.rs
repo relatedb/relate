@@ -488,6 +488,7 @@ fn var_length_quantified(rel: &RelPattern) -> QuantifiedPathPattern {
                 max_hops: Some(1),
                 where_clause: None,
                 quantified: rel.quantified,
+                legacy_type_separator: false,
             }),
             PatternElement::Node(NodePattern::anonymous()),
         ],

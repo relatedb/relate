@@ -532,6 +532,59 @@ fn relationship_quantifier_forces_exhaustive_shortest_path() {
     );
 }
 
+/// Over the relationship *variable* every quantifier kind forces the
+/// exhaustive evaluation (the pinned `ALL(r IN rs WHERE type(rs[0]) =
+/// type(r))` row reads the whole list), while `NONE`/`ALL` over the path's
+/// element list stay silent — the two policies are deliberate.
+#[test]
+fn every_quantifier_over_the_relationship_variable_forces_exhaustive() {
+    // The exhaustive match over the real variants is the coverage: a new
+    // `QuantifierKind` fails to compile here until its spelling is added.
+    let spelling = |kind: QuantifierKind| match kind {
+        QuantifierKind::All => "ALL",
+        QuantifierKind::Any => "ANY",
+        QuantifierKind::None => "NONE",
+        QuantifierKind::Single => "SINGLE",
+    };
+    for kind in [
+        QuantifierKind::All,
+        QuantifierKind::Any,
+        QuantifierKind::None,
+        QuantifierKind::Single,
+    ] {
+        let keyword = spelling(kind);
+        assert_eq!(
+            exhaustive_shortest_path_count(&format!(
+                "MATCH p = shortestPath((a)-[r*]-(b)) \
+                 WHERE {keyword}(x IN r WHERE type(r[0]) = type(x)) RETURN p"
+            )),
+            1,
+            "{kind:?}"
+        );
+    }
+}
+
+/// An `ANY`/`SINGLE` over `nodes(p)`/`relationships(p)` is an existential
+/// predicate on the path no graph algorithm answers (03N92); `NONE`/`ALL`
+/// push into the algorithm, so they stay silent.
+#[test]
+fn existential_path_element_predicate_forces_exhaustive_shortest_path() {
+    for (predicate, expected) in [
+        ("ANY(n IN nodes(p) WHERE n:X)", 1),
+        ("SINGLE(r IN relationships(p) WHERE r.w = 1)", 1),
+        ("NONE(n IN nodes(p) WHERE n:X)", 0),
+        ("ALL(n IN nodes(p) WHERE n:X)", 0),
+    ] {
+        assert_eq!(
+            exhaustive_shortest_path_count(&format!(
+                "MATCH p = shortestPath((a)-[*0..]-(b)) WHERE {predicate} RETURN p"
+            )),
+            expected,
+            "{predicate}"
+        );
+    }
+}
+
 /// A `CALL { … }` inside an `EXISTS`/`COUNT`/`COLLECT` expression body
 /// is checked against the names that body binds before it. Live Neo4j
 /// 2026.10.1 raises 03N60 for all three shapes (the `COLLECT`/`COUNT`

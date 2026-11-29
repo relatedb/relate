@@ -71,6 +71,7 @@ pub(super) fn rel(types: &[&str], min: u32, max: Option<u32>) -> RelPattern {
         max_hops: max,
         where_clause: None,
         quantified: false,
+        legacy_type_separator: false,
     }
 }
 

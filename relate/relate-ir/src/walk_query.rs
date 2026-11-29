@@ -27,7 +27,7 @@ pub use clause::clause_read_vars;
 use pattern::for_each_payload_field;
 pub use pattern::{
     any_pattern_payload, pattern_anchor_variables, pattern_node_anchor_variables,
-    walk_pattern_elements, walk_pattern_payloads, PatternPayload,
+    patterns_share_an_anchor, walk_pattern_elements, walk_pattern_payloads, PatternPayload,
 };
 
 /// The syntactic role an expression occupies for a consumer that must tell
@@ -570,6 +570,7 @@ mod tests {
                     max_hops: None,
                     where_clause: None,
                     quantified: false,
+                    legacy_type_separator: false,
                 }),
                 PatternElement::Quantified(QuantifiedPathPattern {
                     subpath_variable: None,
@@ -699,6 +700,7 @@ mod tests {
             max_hops: None,
             where_clause,
             quantified: false,
+            legacy_type_separator: false,
         };
         let node = |variable: Option<&str>,
                     label_expr: Option<LabelExpr>,

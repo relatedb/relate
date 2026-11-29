@@ -23,6 +23,6 @@ pub use walk::{
 };
 pub use walk_query::{
     any_pattern_payload, clause_read_vars, path_pattern_mentions, pattern_anchor_variables,
-    pattern_node_anchor_variables, walk_clauses, walk_clauses_with_roles, walk_pattern_elements,
-    walk_pattern_payloads, walk_query, ExprRole, PatternPayload,
+    pattern_node_anchor_variables, patterns_share_an_anchor, walk_clauses, walk_clauses_with_roles,
+    walk_pattern_elements, walk_pattern_payloads, walk_query, ExprRole, PatternPayload,
 };

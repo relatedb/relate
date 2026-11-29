@@ -1833,7 +1833,8 @@ The vocabulary is the one table in `relate_model::wire`
 `03C94`, LABS-1083), plus
 the statement-scoped `UnknownLabelWarning` (`01N50`),
 `UnknownRelationshipTypeWarning` (`01N51`), `UnknownPropertyKeyWarning`
-(`01N52`), `DeprecatedFunction`/`DeprecatedProcedure`
+(`01N52`),
+`DeprecatedFunction`/`DeprecatedProcedure`/`DeprecatedRelationshipTypeSeparator`
 (`FeatureDeprecationWarning`, `01N01`), `CallSubqueryWithoutScope`
 (`01N00`) and `ParameterMissing` (`01N60`). The three existing `PlanWarning`
 variants project to their rows by
@@ -1853,6 +1854,7 @@ The statement-scoped kinds have no operator to attach to, so they carry no
 | `UnknownPropertyKeyWarning` | `Neo.ClientNotification.Statement.UnknownPropertyKeyWarning` | `01N52` | A **read** property access or a **read** pattern property map names a key the store has never stored. | Check the spelling; the key exists after the first write that sets it. |
 | `DeprecatedFunction` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A function call resolves to a function catalog entry whose `deprecated_by` is `Some` (`id()` today). | The remedy renders the replacement identifier (`id(n)` → `elementId`); the catalog's display prose is never backticked. |
 | `DeprecatedProcedure` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A `CALL` resolves to a procedure registry signature whose `deprecated_by` is `Some` (e.g. `db.index.vector.queryNodes`). A registered procedure of the same name shadows the built-in, as it does for execution. | The remedy names the replacement for what it is: an identifier or a clause (`SEARCH`). |
+| `DeprecatedRelationshipTypeSeparator` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N01` | A `MATCH` relationship type list is written with the deprecated `\|:` separator (`[:R\|:T]`); one notification per occurrence, rendering the written and the replacement spelling. | Separate the relationship types with a single bar: `[:R|T]` instead of `[:R\|:T]`. |
 | `CallSubqueryWithoutScope` | `Neo.ClientNotification.Statement.FeatureDeprecationWarning` | `01N00` | A `CALL { … }` subquery lowers to `CallScope::None`. The scoped forms `CALL (n) { … }` and `CALL () { … }` do not fire. | Add the scope clause the body imports: `CALL (n) { … }`, or `CALL () { … }` when it imports nothing. |
 | `ParameterMissing` | `Neo.ClientNotification.Statement.ParameterMissing` | `01N60` | An `EXPLAIN`ed statement references a parameter the caller did not supply (`relate_planner::plan_missing_parameters` — the ADR-0308 predicate). The plain path refuses the statement instead (ADR-0308), and `PROFILE` refuses it too, so the notice is `EXPLAIN`-only. The predicate reads the IR expression walks, which treat the catalog/admin clause family as a leaf (`Clause::Catalog` — the over-approximation documented on `expr_vars`), so a parameter appearing only inside a `SHOW` or index-DDL clause is not seen here; the executor refuses that statement at run time instead. | Supply the parameter(s): without them the statement can only be planned, never run. |
 

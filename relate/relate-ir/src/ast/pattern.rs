@@ -441,6 +441,9 @@ pub struct RelPattern {
     pub max_hops: Option<u32>,
     pub where_clause: Option<Expr>,
     pub quantified: bool,
+    /// The type list was written with the deprecated `|:` separator
+    /// (`[:R|:T]`): the one fact the deprecation notification reads.
+    pub legacy_type_separator: bool,
 }
 
 impl RelPattern {
@@ -899,6 +902,7 @@ mod tests {
             max_hops: Some(1),
             where_clause: None,
             quantified: false,
+            legacy_type_separator: false,
         }
     }
 

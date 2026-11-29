@@ -77,6 +77,7 @@ pub(crate) fn one_hop_rel(types: &[&str]) -> RelPattern {
         max_hops: Some(1),
         where_clause: None,
         quantified: false,
+        legacy_type_separator: false,
     }
 }
 
