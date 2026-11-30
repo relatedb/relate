@@ -426,7 +426,7 @@ class RenderMarkdownTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            "| cpu_model | AMD EPYC 7763 64-Core Processor | AMD EPYC 9V74 80-Core Processor | — | mismatch |",
+            "| cpu_model | AMD EPYC 7763 64-Core Processor | AMD EPYC 9V74 80-Core Processor | — | — | mismatch |",
             table,
         )
         self.assertIn(
@@ -455,6 +455,59 @@ class RenderMarkdownTests(unittest.TestCase):
             "| cpu_model | (unrecorded) | AMD EPYC 9V74 80-Core Processor | — | baseline cpu_model unrecorded |",
             table,
         )
+
+    def test_same_cpu_renders_without_normalized_column(self) -> None:
+        env_epyc = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        result, table = render(
+            report(p99=1_000_000, env=env_epyc),
+            report(p99=1_000_000, env=env_epyc),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| Metric | Baseline | PR | Δ | Status |", table)
+        self.assertNotIn("CPU-norm Δ", table)
+        self.assertNotIn("Raw Δ", table)
+
+    def test_mismatched_cpu_renders_raw_and_cpu_norm_deltas(self) -> None:
+        base_env = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        # Baseline: 100 ops/s, 1.00 ms p99
+        # Current: 200 ops/s, 0.50 ms p99
+        # cpu_factor = 100 / 200 = 0.5
+        # Normalized p99 = 0.50 ms / 0.5 = 1.00 ms
+        # Raw delta for p99: -0.50 ms (-50.0%)
+        # CPU-norm delta for p99: +0.00 ms (+0.0%)
+        result, table = render(
+            report(p99=1_000_000, env=base_env, ops_per_sec=100.0),
+            report(p99=500_000, env=cur_env, ops_per_sec=200.0),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| Metric | Baseline | PR | Raw Δ | CPU-norm Δ | Status |", table)
+        self.assertIn("CPU-normalized deltas scaled by ops/s throughput factor", table)
+        self.assertIn("-0.50 ms (-50.0%)", table)
+        self.assertIn("+0.00 ms (+0.0%)", table)
+
+    def test_mismatched_cpu_zero_or_missing_ops_per_sec_handled_gracefully(self) -> None:
+        base_env = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+        cur_env = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+        # Current ops_per_sec is 0.0
+        result, table = render(
+            report(p99=1_000_000, env=base_env, ops_per_sec=100.0),
+            report(p99=1_000_000, env=cur_env, ops_per_sec=0.0),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| Metric | Baseline | PR | Raw Δ | CPU-norm Δ | Status |", table)
+        self.assertIn("normalization unavailable", table)
+
+        # Baseline ops_per_sec is None
+        base_rep = report(p99=1_000_000, env=base_env)
+        base_rep["throughput"]["ops_per_sec"] = None
+        result2, table2 = render(
+            base_rep,
+            report(p99=1_000_000, env=cur_env, ops_per_sec=100.0),
+        )
+        self.assertEqual(result2.returncode, 0, result2.stderr)
+        self.assertIn("| Metric | Baseline | PR | Raw Δ | CPU-norm Δ | Status |", table2)
+        self.assertIn("normalization unavailable", table2)
 
 
 if __name__ == "__main__":
