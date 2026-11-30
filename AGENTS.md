@@ -535,7 +535,15 @@ Process, not code shape:
   override: `STELLAR_MODEL_*` env vars (ADR-0302)
 - **Run local gates in parallel — 8-16 cores.** fmt + clippy + per-crate
   suites as concurrent background shells; per-invocation `--target-dir`
-  or sequential retry resolves cargo lock contention
+  or sequential retry resolves cargo lock contention. Hint for long,
+  large one-shot runs (the full gate matrix, workspace clippy plus
+  every bundle lane, a fresh `--target-dir`): `CARGO_INCREMENTAL=0`
+  keeps `target/debug/incremental` from growing by tens of GiB, and
+  those runs reuse nothing from it anyway. It does not suit an
+  edit-compile loop, where incremental is what keeps rebuilds of a big
+  crate fast. Toggling it rebuilds the workspace crates once, and
+  `target/debug/incremental` is always safe to delete when disk runs
+  low
 - **Squash to one commit before opening a PR; re-squash fix rounds into
   it** — one squashed commit rebases once, multi-commit PRs re-conflict
   commit-by-commit. Fix on an unpushed single commit = `git commit
