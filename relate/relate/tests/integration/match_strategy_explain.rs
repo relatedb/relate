@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::common::{connection, plan};
+use crate::common;
 use relate::{PlanNode, Value};
 
 fn collect_match_details<'a>(node: &'a PlanNode, out: &mut Vec<&'a str>) {
@@ -77,7 +77,7 @@ fn seed_shape_b(conn: &mut relate::Connection) {
 
 #[test]
 fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
-    let mut conn_a = connection();
+    let mut conn_a = common::connection();
     seed_shape_a(&mut conn_a);
 
     let clause_where =
@@ -92,7 +92,7 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
 
     for q in [clause_where, inline_where] {
         let res = conn_a.query(q).unwrap();
-        let details = match_details(plan(&res));
+        let details = match_details(common::plan(&res));
         assert!(
             details
                 .iter()
@@ -103,7 +103,7 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
 
     let params = BTreeMap::from([("topic".to_string(), Value::String("Rust".into()))]);
     let res_param = conn_a.query_with_params(param_where, params).unwrap();
-    let details_param = match_details(plan(&res_param));
+    let details_param = match_details(common::plan(&res_param));
     assert!(
         details_param
             .iter()
@@ -112,12 +112,12 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
     );
 
     // Flipped cardinalities (Shape B): tiny anchored Person + 500 unselective Interests.
-    let mut conn_b = connection();
+    let mut conn_b = common::connection();
     seed_shape_b(&mut conn_b);
     let q_b = "EXPLAIN MATCH (p:Person {name: 'Alice'})-[:KNOWS*1..2]->(f:Person)-[:HAS_INTEREST]->(i:Interest) \
                RETURN p, i";
     let res_b = conn_b.query(q_b).unwrap();
-    let details_b = match_details(plan(&res_b));
+    let details_b = match_details(common::plan(&res_b));
     assert!(
         details_b
             .iter()
@@ -128,14 +128,14 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
 
 #[test]
 fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
-    let mut conn_a = connection();
+    let mut conn_a = common::connection();
     seed_shape_a(&mut conn_a);
 
     let q_a = "EXPLAIN MATCH (p:Person) WITH p \
                MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.name = 'Rust' \
                RETURN count(p) AS c";
     let res_a = conn_a.query(q_a).unwrap();
-    let details_a = match_details(plan(&res_a));
+    let details_a = match_details(common::plan(&res_a));
     assert!(
         details_a
             .iter()
@@ -143,13 +143,13 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
         "expected HashJoinCrossClause in EXPLAIN details for Shape A, got {details_a:?}"
     );
 
-    let mut conn_b = connection();
+    let mut conn_b = common::connection();
     seed_shape_b(&mut conn_b);
     let q_b = "EXPLAIN MATCH (p:Person) WITH p LIMIT 2 \
                MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
                RETURN count(i) AS c";
     let res_b = conn_b.query(q_b).unwrap();
-    let details_b = match_details(plan(&res_b));
+    let details_b = match_details(common::plan(&res_b));
     assert!(
         details_b
             .iter()
