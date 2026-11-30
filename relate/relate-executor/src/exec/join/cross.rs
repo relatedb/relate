@@ -52,23 +52,6 @@ impl SearchEnd {
     }
 }
 
-/// Reverse a linear path pattern so its endpoints and relationship directions flip.
-fn reverse_path(path: &mut PathPattern) {
-    path.nodes.reverse();
-    path.rels.reverse();
-    for rel in &mut path.rels {
-        rel.direction = rel.direction.flip();
-    }
-    if path.elements.len() == path.nodes.len() + path.rels.len() {
-        path.elements.reverse();
-        for element in &mut path.elements {
-            if let relate_ir::PatternElement::Relationship(rel) = element {
-                rel.direction = rel.direction.flip();
-            }
-        }
-    }
-}
-
 /// Detect cross-clause hash-join applicability: `rows` binds one or more node variables
 /// in `patterns`, with no rel variable intersection and supported pattern shapes.
 fn cross_clause_applies<'p>(
@@ -193,7 +176,7 @@ fn evaluate_cross_clause_cost(
     let [est0, est1] =
         [0, last].map(|end| element_estimate(&stats, pat, &unbound, conjuncts.iter(), end));
 
-    let can_reverse = !pat.reversal_locked();
+    let can_reverse = relate_planner::can_reverse_path(pat, &unbound);
     let cheapest_end = if can_reverse && est1.rows < est0.rows {
         SearchEnd::End
     } else {
@@ -347,7 +330,7 @@ pub(crate) fn try_cross_clause_hash_join(
 
     let mut pat = patterns[0].clone();
     if search_end.should_reverse() {
-        reverse_path(&mut pat);
+        relate_planner::reverse_path(&mut pat);
     }
 
     let empty_row = Row::new();

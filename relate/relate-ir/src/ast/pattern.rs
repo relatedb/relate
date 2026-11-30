@@ -122,19 +122,6 @@ impl PathPattern {
         !f.path_level_gpm && f.compact_alternating
     }
 
-    /// True when reversing this pattern's element order would change semantics
-    /// (named path, named variable-length relationship, non-compact GPM shape,
-    /// or fewer than two nodes).
-    pub fn reversal_locked(&self) -> bool {
-        self.has_path_name()
-            || !self.has_compact_alternating_elements()
-            || self.nodes.len() < 2
-            || self
-                .rels
-                .iter()
-                .any(|rel| rel.var_length && rel.variable.is_some())
-    }
-
     /// Whether this path must be matched by the GPM engine rather than the
     /// compact node/rel walker: either the compact `nodes`/`rels`
     /// representation was cleared at lowering (non-alternating or quantified

@@ -251,23 +251,32 @@ fn rel_types_provably_disjoint(patterns: &[PathPattern]) -> bool {
     a_types.is_disjoint(&b_types)
 }
 
+/// Resolved downstream projection and optional reduce filter for a join's emitted rows.
+pub(super) struct DownstreamProjection<'a> {
+    projection: &'a super::sink::SinkProjection<'a>,
+    filter: Option<&'a relate_ir::Expr>,
+}
+
 /// Resolve the single downstream projection (and optional reduce filter) for a
 /// join's emitted rows. Returns `None` when the consumer needs full rows
 /// (no projection, or a `Filter`/`Fold` reduce sink).
 pub(super) fn downstream_projection<'a>(
     projection: Option<&'a super::sink::SinkProjection<'a>>,
     reduce: Option<&'a MatchReduce<'a>>,
-) -> Option<(
-    &'a super::sink::SinkProjection<'a>,
-    Option<&'a relate_ir::Expr>,
-)> {
+) -> Option<DownstreamProjection<'a>> {
     match (reduce, projection) {
         (Some(r), _) => match &r.sink {
-            super::pattern_policies::ReduceSink::Project(proj) => Some((proj, r.where_clause)),
+            super::pattern_policies::ReduceSink::Project(proj) => Some(DownstreamProjection {
+                projection: proj,
+                filter: r.where_clause,
+            }),
             super::pattern_policies::ReduceSink::Filter
             | super::pattern_policies::ReduceSink::Fold(_) => None,
         },
-        (None, Some(proj)) => Some((proj, None)),
+        (None, Some(proj)) => Some(DownstreamProjection {
+            projection: proj,
+            filter: None,
+        }),
         (None, None) => None,
     }
 }
@@ -276,12 +285,12 @@ pub(super) fn downstream_projection<'a>(
 pub(super) fn internal_vars_unused_downstream(
     internal: &HashSet<String>,
     conjuncts: &[relate_ir::Expr],
-    downstream: Option<(&super::sink::SinkProjection<'_>, Option<&relate_ir::Expr>)>,
+    downstream: Option<DownstreamProjection<'_>>,
 ) -> bool {
     if internal.is_empty() {
         return true;
     }
-    let Some((proj, reduce_where)) = downstream else {
+    let Some(downstream) = downstream else {
         return false;
     };
 
@@ -289,10 +298,10 @@ pub(super) fn internal_vars_unused_downstream(
     for c in conjuncts {
         crate::eval::expr_vars(c, &mut used);
     }
-    if let Some(w) = reduce_where {
+    if let Some(w) = downstream.filter {
         crate::eval::expr_vars(w, &mut used);
     }
-    super::pushdown::projection_needs(proj.fields(), &mut used);
+    super::pushdown::projection_needs(downstream.projection.fields(), &mut used);
     !used.iter().any(|v| internal.contains(v))
 }
 
