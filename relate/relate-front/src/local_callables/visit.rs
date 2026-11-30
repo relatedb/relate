@@ -4,47 +4,53 @@
 //! in `rewrite.rs`.
 
 use relate_core::Result;
-use relate_parser::{Clause, Expr, GraphTypeBody, LocalCallableKind, PageStage, ReturnItem};
+use relate_parser::{
+    CallProcedureClause, Clause, Expr, GraphTypeBody, LocalCallableKind, PageStage, ReturnItem,
+};
 
-use super::{validate, CallForm, Resolver};
+use super::{validate, Resolver};
+use crate::validate::CallSite;
 
 impl Resolver {
-    /// The mutable clause visitor: rewrites local procedure calls in
-    /// place, recurses into nested statement bodies (fresh frames), and
-    /// visits every expression slot of every other clause. Exhaustive over
-    /// [`Clause`] on purpose -- a later clause variant that can carry an
-    /// invocation fails compilation here instead of silently skipping it.
-    pub(super) fn visit_clauses(&mut self, clauses: &mut [Clause]) -> Result<()> {
-        // The CALL composition rules (missing parentheses, a query ending
-        // in `CALL … YIELD`, `YIELD *` beside other clauses) are judged on
-        // the written call site: once the rewrite below replaces a local
-        // procedure call with a subquery, the validators downstream see a
-        // `CALL { … }` and can no longer reject the shape. Registered
-        // procedures keep the validators' own pass.
+    /// The mutable clause visitor of a clause list at call site `site`:
+    /// rewrites local procedure calls in place, recurses into nested
+    /// statement bodies (fresh frames), and visits every expression slot of
+    /// every other clause, splicing in the clauses a rewritten call is
+    /// replaced by.
+    pub(super) fn visit_clauses(
+        &mut self,
+        clauses: &mut Vec<Clause>,
+        site: CallSite,
+    ) -> Result<()> {
+        // The call-site rules (missing parentheses, a query ending in
+        // `CALL … YIELD`, `YIELD *` in-query) are judged on the written
+        // call site: once the rewrite below replaces a local procedure call
+        // with a subquery, the validators downstream see a `CALL { … }` and
+        // can no longer reject the shape. Registered procedures keep the
+        // validators' own pass.
         if clauses.iter().any(|clause| {
             matches!(clause, Clause::CallProcedure(call)
                 if self.frame_callable(LocalCallableKind::Procedure, &call.procedure).is_some())
         }) {
-            validate::validate_local_call_sites(clauses, CallForm::InQuery)?;
+            validate::validate_local_call_sites(clauses, site)?;
         }
-        for clause in clauses {
-            self.visit_clause(clause)?;
+        for mut clause in std::mem::take(clauses) {
+            match self.visit_clause(&mut clause, site)? {
+                Some(replacement) => clauses.extend(replacement),
+                None => clauses.push(clause),
+            }
         }
         Ok(())
     }
 
-    /// Visits a `CALL proc(...)` clause and, when `proc` is a visible local
-    /// procedure, rewrites it in place to its subquery. Returns the columns
-    /// a standalone call must have surfaced by a `RETURN` the caller
-    /// appends; any other form (or a non-local procedure) returns `None`.
-    pub(super) fn rewrite_call_clause(
+    /// Visits a `CALL proc(...)` call's expression slots and, when `proc` is
+    /// a visible local procedure, returns the clauses that replace the call
+    /// (`rewrite_procedure_call`); a registered procedure returns `None`.
+    fn rewrite_call(
         &mut self,
-        clause: &mut Clause,
-        form: CallForm,
-    ) -> Result<Option<Vec<ReturnItem>>> {
-        let Clause::CallProcedure(call) = clause else {
-            return Ok(None);
-        };
+        call: &mut CallProcedureClause,
+        site: CallSite,
+    ) -> Result<Option<Vec<Clause>>> {
         for arg in &mut call.args {
             self.visit_expr(arg)?;
         }
@@ -56,19 +62,15 @@ impl Resolver {
         let Some(callable) = self.lookup(LocalCallableKind::Procedure, &call.procedure)? else {
             return Ok(None);
         };
-        let rewritten = self.rewrite_procedure_call(
-            &callable.name,
-            &callable.params,
-            &callable.body,
-            call,
-            form,
-        )?;
-        *clause = Clause::CallSubquery(rewritten.subquery);
-        Ok(rewritten.standalone_columns)
+        self.rewrite_procedure_call(&callable.name, &callable.params, &callable.body, call, site)
+            .map(Some)
     }
 
-    fn visit_clause(&mut self, clause: &mut Clause) -> Result<()> {
-        match clause {
+    /// Visits one clause at call site `site`: a local procedure call is
+    /// rewritten and its replacement clauses returned; every other clause
+    /// is visited in place (`None`).
+    fn visit_clause(&mut self, clause: &mut Clause, site: CallSite) -> Result<Option<Vec<Clause>>> {
+        let visited = match clause {
             Clause::Match(match_clause) => {
                 for path in &mut match_clause.pattern {
                     self.visit_pattern(path)?;
@@ -151,20 +153,16 @@ impl Resolver {
                 // A FOREACH body shares the enclosing scope: it is a bare
                 // clause list (it cannot carry a definition block), so the
                 // same frame -- just the clauses.
-                self.visit_clauses(&mut foreach.clauses)
+                self.visit_clauses(&mut foreach.clauses, CallSite::Body)
             }
             Clause::LoadCSV(load) => self.visit_expr(&mut load.source),
             Clause::CallSubquery(call) => {
                 if call.in_transactions.is_some() {
                     self.has_in_transactions = true;
                 }
-                self.resolve_statement(&mut call.statement)
+                self.resolve_statement(&mut call.statement, CallSite::Body)
             }
-            // `visit_clauses` routes every call clause through
-            // `rewrite_call_clause`, which knows its call form.
-            Clause::CallProcedure(_) => self
-                .rewrite_call_clause(clause, CallForm::InQuery)
-                .map(|_| ()),
+            Clause::CallProcedure(call) => return self.rewrite_call(call, site),
             Clause::ShowFunctions(show) => {
                 self.visit_show_tail(&mut show.where_expr, &mut show.stages)
             }
@@ -209,10 +207,10 @@ impl Resolver {
             Clause::Conditional(conditional) => {
                 for branch in &mut conditional.branches {
                     self.visit_expr(&mut branch.predicate)?;
-                    self.resolve_statement(&mut branch.body)?;
+                    self.resolve_statement(&mut branch.body, CallSite::Body)?;
                 }
                 if let Some(else_body) = &mut conditional.else_body {
-                    self.resolve_statement(else_body)?;
+                    self.resolve_statement(else_body, CallSite::Body)?;
                 }
                 Ok(())
             }
@@ -228,7 +226,8 @@ impl Resolver {
                 Ok(())
             }
             Clause::CreateGraphType(create) => self.visit_graph_type_body(&mut create.body),
-        }
+        };
+        visited.map(|()| None)
     }
 
     /// An optional expression slot (`WHERE` on a SHOW clause): the visit

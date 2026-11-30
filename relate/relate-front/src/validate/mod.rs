@@ -74,6 +74,7 @@ use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, SearchSpec, Statement};
 
 mod aggregation;
+mod call_sites;
 mod delete;
 mod dynamic;
 mod expressions;
@@ -102,6 +103,7 @@ pub use self::aggregation::{
     validate_aggregation_semantics, validate_clause_slots, validate_expression_slots,
     validate_order_by_aggregation,
 };
+pub(crate) use self::call_sites::{validate_call_sites, CallSite};
 pub(crate) use self::expressions::reject_aggregate_call_args;
 pub use self::expressions::validate_expression_constraints;
 pub(crate) use self::functions::validate_function_admission;
@@ -114,7 +116,6 @@ pub use self::match_shape::validate_match_shape;
 pub(crate) use self::match_shape::validate_shortest_path_expr_shape;
 pub use self::page_bounds::validate_limit_skip;
 pub(crate) use self::safe_mode::validate_statement_shape;
-pub(crate) use self::scope::reject_in_query_yield_star;
 pub use self::scope::validate_variable_types;
 pub(crate) use self::search::validate_search_clauses;
 pub(crate) use self::self_reference::validate_create_self_reference_conservative;
@@ -408,19 +409,47 @@ pub fn validate_statement_tree_with_limits(
     validate_statement_tree_with_policy(stmt, StatementPolicy::unsafened(max_traversal_depth))
 }
 
-/// The rules every subquery body owns, named once: 42I39's shortest-path
-/// mixing in every body, plus the UNION-shape rules COUNT alone carries.
+/// A statement body nested in a clause or an expression, by the rule set it
+/// takes.
+#[derive(Clone, Copy)]
+enum NestedBody {
+    CallSubquery,
+    ConditionalArm,
+    Exists,
+    Count,
+    Collect,
+}
+
+/// The rules every nested body owns, named once — the one decision of which
+/// apply where: 42I39's shortest-path mixing in every subquery body, the
+/// UNION-shape rules COUNT alone carries, and the call-site rules at the
+/// body's call site (a `CALL { … }` body or `WHEN`/`ELSE` arm at `Body`, an
+/// `EXISTS`/`COUNT`/`COLLECT` body at `Expression`). A `WHEN`/`ELSE` arm is
+/// a conditional's branch, not a subquery, so the subquery-body rules do
+/// not apply to it.
 ///
-/// The CALL clause arm and the expression-subquery arm both route through
-/// this, so the body rule set has one home. (A full fix would carry a
-/// subquery-body role on the statement walk and apply the rules in
-/// `validate_statement_node`; this narrower shape leaves the walk untouched
-/// while removing the four hand-listed rule invocations.)
-fn validate_subquery_body(body: &Statement, counts: bool) -> Result<(), EngineError> {
-    if counts {
-        validate_count_subquery_union_shapes(body)?;
-    }
-    validate_shortest_path_mixing(body)
+/// The CALL clause arm, the conditional arm and the expression-subquery arm
+/// all route through this. (A full fix would carry the body role on the
+/// statement walk and apply the rules in `validate_statement_node`; this
+/// narrower shape leaves the walk untouched while keeping one rule home.)
+fn validate_nested_body(body: &Statement, kind: NestedBody) -> Result<(), EngineError> {
+    let site = match kind {
+        NestedBody::ConditionalArm => CallSite::Body,
+        NestedBody::CallSubquery => {
+            validate_shortest_path_mixing(body)?;
+            CallSite::Body
+        }
+        NestedBody::Count => {
+            validate_count_subquery_union_shapes(body)?;
+            validate_shortest_path_mixing(body)?;
+            CallSite::Expression
+        }
+        NestedBody::Exists | NestedBody::Collect => {
+            validate_shortest_path_mixing(body)?;
+            CallSite::Expression
+        }
+    };
+    self::call_sites::validate_statement_call_sites(body, site)
 }
 
 /// Parse `query` and run one clause-battery checker over its top-level
@@ -453,10 +482,11 @@ pub(crate) fn validate_statement_tree_with_policy(
     policy: StatementPolicy,
 ) -> Result<(), EngineError> {
     validate_nesting_depth(stmt)?;
-    // The CALL composition rules apply to a statement body and to every
-    // CALL-subquery body (below), never to an expression subquery: a
-    // `CALL … YIELD` may legitimately conclude an `EXISTS`/`COUNT` body.
-    validate_call_composition(&stmt.clauses, stmt.clauses.len() == 1)?;
+    // The CALL call-site rules apply to the top-level statement's parts here,
+    // and to every nested body at its own site below: a `CALL { … }` body
+    // and a `WHEN`/`ELSE` arm at `Body`, an `EXISTS`/`COUNT`/`COLLECT` body
+    // at `Expression`.
+    self::call_sites::validate_statement_call_sites(stmt, CallSite::of_statement(stmt))?;
     // LABS-709: constant dynamic property-key/label operands are rejected
     // here, before execution, so a bad constant cannot hide behind a
     // zero-row MATCH. The walk owns the operand positions and fires the
@@ -471,11 +501,7 @@ pub(crate) fn validate_statement_tree_with_policy(
         // legal.
         &mut |clause| match clause {
             Clause::CallSubquery(csq) => {
-                validate_subquery_body(&csq.statement, false)?;
-                validate_call_composition(
-                    &csq.statement.clauses,
-                    csq.statement.clauses.len() == 1,
-                )?;
+                validate_nested_body(&csq.statement, NestedBody::CallSubquery)?;
                 // A scoped `CALL (…) { … }` body is never a canonical
                 // standalone SHOW/TERMINATE statement, so the composability
                 // rules apply (live 2026.10: `CALL () { SHOW SETTINGS }` is
@@ -490,6 +516,12 @@ pub(crate) fn validate_statement_tree_with_policy(
                     Ok(())
                 }
             }
+            Clause::Conditional(conditional) => conditional
+                .branches
+                .iter()
+                .map(|branch| &branch.body)
+                .chain(conditional.else_body.as_ref())
+                .try_for_each(|body| validate_nested_body(body, NestedBody::ConditionalArm)),
             _ => Ok(()),
         },
         &mut |expr| {
@@ -512,9 +544,11 @@ pub(crate) fn validate_statement_tree_with_policy(
             // kind carrying the UNION-shape rule (CIP-63 leaves EXISTS and
             // COLLECT unrestricted), and every body gets the mixing check.
             match expr {
-                Expr::CountSubquery(cs) => validate_subquery_body(&cs.statement, true),
-                Expr::ExistsSubquery(cs) => validate_subquery_body(&cs.statement, false),
-                Expr::CollectSubquery(cs) => validate_subquery_body(&cs.statement, false),
+                Expr::CountSubquery(cs) => validate_nested_body(&cs.statement, NestedBody::Count),
+                Expr::ExistsSubquery(cs) => validate_nested_body(&cs.statement, NestedBody::Exists),
+                Expr::CollectSubquery(cs) => {
+                    validate_nested_body(&cs.statement, NestedBody::Collect)
+                }
                 _ => Ok(()),
             }
         },
@@ -586,56 +620,6 @@ fn validate_statement_node(stmt: StmtRef<'_>, policy: StatementPolicy) -> Result
     Ok(())
 }
 
-/// The `CALL` composition rules the parser and the per-clause validators
-/// cannot decide alone (live 2026.10):
-///
-/// - parentheses are mandatory in a `CALL` that is not the standalone
-///   single-clause query (`MATCH (n) CALL db.labels` /
-///   `CALL db.labels YIELD … RETURN …` are 42001);
-/// - a standalone call cannot carry its `YIELD … WHERE` filter;
-/// - a query cannot conclude with `CALL … YIELD` unless the call is the
-///   whole query (42N71) — the missing-RETURN half of the procedure rules.
-///
-/// The separate 42N25 rule (a non-void in-query call must name its columns)
-/// needs the procedure registry and lives in the facade's `validate_calls`.
-pub(crate) fn validate_call_composition(
-    clauses: &[Clause],
-    standalone: bool,
-) -> Result<(), EngineError> {
-    for clause in clauses {
-        let Clause::CallProcedure(cp) = clause else {
-            continue;
-        };
-        if !cp.explicit_args && (!standalone || cp.where_expr.is_some()) {
-            return Err(EngineError::semantic(
-                ErrorKind::UnexpectedSyntax,
-                "InvalidArgumentPassingMode: a procedure call is missing parentheses".to_string(),
-            ));
-        }
-        if standalone && cp.where_expr.is_some() {
-            return Err(EngineError::semantic(
-                ErrorKind::InvalidClauseComposition,
-                "InvalidClauseComposition: a standalone call cannot carry a WHERE clause"
-                    .to_string(),
-            ));
-        }
-    }
-    if !standalone {
-        if let Some(last @ Clause::CallProcedure(cp)) = clauses.last() {
-            if cp.yields.present() {
-                return Err(EngineError::semantic(
-                    ErrorKind::IncompleteQuery,
-                    format!(
-                        "incomplete query: a query cannot conclude with {} together with YIELD",
-                        last.keyword()
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// 42N71 (incomplete query): a statement body consisting of nothing but
 /// `USE` clauses cannot stand as a query (`RETURN EXISTS { USE neo4j }`, a
 /// bare top-level `USE neo4j`). Neo4j's rule is that the query must conclude
@@ -688,19 +672,14 @@ mod tests {
     use relate_test_support::run_with_big_stack;
 
     #[test]
-    fn incomplete_query_rejections_name_the_concluding_clause() {
-        // Both 42N71 rejections derive the offending clause's keyword from
-        // the one parser table instead of hand-writing it.
+    fn the_use_only_rejection_names_the_concluding_clause() {
+        // The 42N71 rejection derives the offending clause's keyword from
+        // the one parser table instead of hand-writing it (the CALL half is
+        // pinned beside the call-site rules).
         let stmt = relate_parser::parse("USE neo4j").unwrap();
         let err = reject_use_only_statement(&stmt.clauses).unwrap_err();
         assert!(
             err.to_string().contains("cannot conclude with USE"),
-            "{err}"
-        );
-        let stmt = relate_parser::parse("MATCH (n) CALL db.labels() YIELD label").unwrap();
-        let err = validate_call_composition(&stmt.clauses, stmt.clauses.len() == 1).unwrap_err();
-        assert!(
-            err.to_string().contains("cannot conclude with CALL"),
             "{err}"
         );
     }

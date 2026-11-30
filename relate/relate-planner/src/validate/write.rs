@@ -160,4 +160,11 @@ impl ClausePosition<'_> {
             .iter()
             .all(crate::clause_kind::clause_is_routing)
     }
+
+    /// Whether this clause is its part's only substantive clause (routing
+    /// `USE`s do not count) — the part shape the IR `YIELD *` backstop
+    /// reads.
+    pub(crate) fn is_lone_substantive(&self) -> bool {
+        crate::clause_kind::query_clause_count(self.clauses) == 1
+    }
 }

@@ -37,8 +37,6 @@ mod rewrite;
 mod validate;
 mod visit;
 
-use rewrite::bare_return;
-
 /// The parsed body's emitted yield-column names, as the resolver's YIELD
 /// mapping reads them — the one derivation, re-exported for the
 /// compat-callables table's health test (ADR-0699), which pins each
@@ -53,8 +51,9 @@ use relate_core::{Error, Result};
 use relate_error::EngineError;
 
 use crate::ast::tree::walk_statement_tree;
+use crate::validate::CallSite;
 use relate_parser::{
-    Clause, FunctionCallExpr, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalParam,
+    FunctionCallExpr, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalParam,
     Statement,
 };
 
@@ -66,7 +65,7 @@ use relate_parser::{
 /// output-signature mismatches) are raised here, before lowering.
 pub(crate) fn resolve(stmt: &mut Statement) -> Result<()> {
     let mut resolver = Resolver::default();
-    resolver.resolve_block(stmt, true)?;
+    resolver.resolve_statement(stmt, CallSite::of_statement(stmt))?;
     if resolver.has_definitions && resolver.has_in_transactions {
         return Err(Error::syntax(
             "'CALL { ... } IN TRANSACTIONS' is not supported in combination with 'DEFINE'.",
@@ -132,49 +131,18 @@ pub(super) struct Resolver {
     expansions: u32,
 }
 
-/// How a `CALL` clause is positioned in its statement: the standalone form
-/// is the root statement's one and only clause (an omitted `YIELD` returns
-/// every column, `YIELD *` and implicit arguments are allowed); a lone call
-/// inside a subquery or a UNION arm is not standalone. The one fact the
-/// call-site validation and the rewrite both read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CallForm {
-    Standalone,
-    InQuery,
-}
-
 impl Resolver {
-    /// Resolves one statement block: registers its definitions (rewriting
-    /// each body first, in order), rewrites its clauses, then recurses
-    /// into its UNION arms and NEXT stages (each a fresh frame).
-    pub(super) fn resolve_statement(&mut self, stmt: &mut Statement) -> Result<()> {
-        self.resolve_block(stmt, false)
-    }
-
-    /// [`Resolver::resolve_statement`], knowing whether `stmt` is the
-    /// compilation unit's root statement (the only block whose lone `CALL`
-    /// is the standalone form).
-    fn resolve_block(&mut self, stmt: &mut Statement, is_root: bool) -> Result<()> {
+    /// Resolves one statement block at call site `site`: registers its
+    /// definitions (rewriting each body first, in order), rewrites its
+    /// clauses, then recurses into its UNION arms and NEXT stages (each a
+    /// fresh frame, at the same site).
+    pub(super) fn resolve_statement(&mut self, stmt: &mut Statement, site: CallSite) -> Result<()> {
         self.frames.push(Vec::new());
         let definitions = std::mem::take(&mut stmt.definitions);
         for definition in definitions {
             self.register_definition(definition)?;
         }
-        let form = if is_root && matches!(stmt.clauses.as_slice(), [Clause::CallProcedure(_)]) {
-            CallForm::Standalone
-        } else {
-            CallForm::InQuery
-        };
-        if form == CallForm::Standalone {
-            // The standalone call has no `RETURN` of its own to surface the
-            // columns of the subquery it was rewritten to: append one.
-            validate::validate_local_call_sites(&stmt.clauses, form)?;
-            if let Some(items) = self.rewrite_call_clause(&mut stmt.clauses[0], form)? {
-                stmt.clauses.push(Clause::Return(bare_return(items)));
-            }
-        } else {
-            self.visit_clauses(&mut stmt.clauses)?;
-        }
+        self.visit_clauses(&mut stmt.clauses, site)?;
         // A brace-wrapped statement's definitions do not escape its
         // braces: the UNION arms and NEXT stages chained *after* a
         // `{ DEFINE ... }` body are sibling blocks, not nested ones, so
@@ -186,10 +154,10 @@ impl Resolver {
             self.frames.pop();
         }
         if let Some(union) = &mut stmt.union {
-            self.resolve_statement(&mut union.statement)?;
+            self.resolve_statement(&mut union.statement, site)?;
         }
         if let Some(next) = &mut stmt.next {
-            self.resolve_statement(next)?;
+            self.resolve_statement(next, site)?;
         }
         if !escaped {
             self.frames.pop();
@@ -215,7 +183,7 @@ impl Resolver {
         self.bodies.push((definition.kind, definition.name.clone()));
         let result = match &mut body {
             LocalDefinitionBody::Expression(expr) => self.visit_expr(expr),
-            LocalDefinitionBody::Query(query) => self.resolve_statement(query),
+            LocalDefinitionBody::Query(query) => self.resolve_statement(query, CallSite::Body),
         };
         self.bodies.pop();
         result?;

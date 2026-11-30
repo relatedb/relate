@@ -50,8 +50,9 @@ use relate_parser::{
 use relate_names::SmallName;
 
 use super::validate::terminal_names;
-use super::{CallForm, Resolver};
+use super::Resolver;
 use crate::ast::tree::walker_error;
+use crate::validate::CallSite;
 
 /// The weight of a cloned local-callable body: one per visited
 /// statement, clause, and expression node (the whole-tree walker in
@@ -117,7 +118,9 @@ impl Resolver {
         expr.try_for_each_edge_mut(|edge| match edge {
             ExprEdgeMut::Expr(child) => self.visit_expr(child),
             ExprEdgeMut::Pattern(pattern) => self.visit_pattern(pattern),
-            ExprEdgeMut::Subquery(statement) => self.resolve_statement(statement),
+            ExprEdgeMut::Subquery(statement) => {
+                self.resolve_statement(statement, CallSite::Expression)
+            }
             ExprEdgeMut::Label(label) => self.visit_label_expr(label),
         })?;
         if let Expr::FunctionCall(call) = expr {
@@ -371,16 +374,18 @@ impl Resolver {
     /// the body's own emitting RETURN (renaming its items in place, so the
     /// mapped items keep referencing the body's own variables), and the
     /// mapped columns re-exported by a terminal RETURN (a nested terminal
-    /// CALL clause does not export inside a subquery).
+    /// CALL clause does not export inside a subquery). Returns the clauses
+    /// that replace the call: the subquery, and -- for the standalone call,
+    /// which has no `RETURN` of its own -- a `RETURN` surfacing its columns.
     pub(super) fn rewrite_procedure_call(
         &mut self,
         name: &SmallName,
         params: &[LocalParam],
         body: &LocalDefinitionBody,
         call: &mut CallProcedureClause,
-        form: CallForm,
-    ) -> Result<Rewritten> {
-        let args = call_arguments(name, params, call, form)?;
+        site: CallSite,
+    ) -> Result<Vec<Clause>> {
+        let args = call_arguments(name, params, call)?;
         let temps: Vec<SmallName> = params.iter().map(|_| self.next_internal_name()).collect();
         let bind = bind_params_clause(name, params, args, &temps)?;
         // The parser guarantees a procedure definition has a braced query
@@ -401,7 +406,7 @@ impl Resolver {
         let body_stmt = query.clone();
         let exports = super::validate::body_export_names(&body_stmt);
 
-        let mapping = yield_mapping(call, &body_stmt, exports.as_deref(), form)?;
+        let mapping = yield_mapping(call, &body_stmt, exports.as_deref(), site)?;
 
         // The isolating wrapper: the parameters rebound from the temp
         // names (on every UNION arm -- an arm without the rebind could not
@@ -443,8 +448,8 @@ impl Resolver {
             }),
         ];
         // A standalone call has no `RETURN` of its own to surface the
-        // columns, so the caller appends one after the rewritten clause.
-        let mut standalone_columns = None;
+        // columns, so its replacement carries one after the subquery.
+        let mut surfacing_return = None;
         if let Some((_, items)) = map {
             // `YIELD ... WHERE w`: the shell's scope is the outer row plus
             // the yielded columns (the `CALL (*)` import and the column-add
@@ -456,8 +461,8 @@ impl Resolver {
             if let Some(where_expr) = call.where_expr.take() {
                 clauses.push(with_star_where(where_expr));
             }
-            if form == CallForm::Standalone {
-                standalone_columns = Some(items.clone());
+            if site.is_standalone() {
+                surfacing_return = Some(Clause::Return(bare_return(items.clone())));
             }
             clauses.push(Clause::Return(bare_return(items)));
         }
@@ -474,10 +479,9 @@ impl Resolver {
             // whole compilation unit before any rewrite runs.
             in_transactions: None,
         };
-        Ok(Rewritten {
-            subquery,
-            standalone_columns,
-        })
+        Ok(std::iter::once(Clause::CallSubquery(subquery))
+            .chain(surfacing_return)
+            .collect())
     }
 }
 
@@ -493,23 +497,12 @@ fn call_arguments(
     name: &SmallName,
     params: &[LocalParam],
     call: &mut CallProcedureClause,
-    form: CallForm,
 ) -> Result<Vec<Expr>> {
     if call.explicit_args {
         return Ok(std::mem::take(&mut call.args));
     }
-    // A parameterless procedure needs no arguments, so its bare `CALL p`
-    // stays callable in a subquery body exactly as a registered procedure's
-    // does (the composition rule judges the written shape).
-    if params.is_empty() {
-        return Ok(Vec::new());
-    }
-    if form != CallForm::Standalone {
-        return Err(Error::syntax(format!(
-            "InvalidArgumentPassingMode: the call of local procedure {name} is missing \
-             parentheses"
-        )));
-    }
+    // A bare call reaches the rewrite only as the standalone form: the
+    // call-site rules (`validate_call_sites`) reject it anywhere else.
     if params.iter().any(|param| param.default.is_some()) {
         return Err(Error::syntax(format!(
             "Local procedure {name} has default parameters and cannot be called with \
@@ -520,14 +513,6 @@ fn call_arguments(
         .iter()
         .map(|param| Expr::Parameter(param.name.to_string()))
         .collect())
-}
-
-/// A rewritten local procedure call: the subquery that replaces the clause,
-/// and -- for the standalone form only -- the columns the statement must
-/// `RETURN` after it.
-pub(super) struct Rewritten {
-    pub(super) subquery: CallSubqueryClause,
-    pub(super) standalone_columns: Option<Vec<ReturnItem>>,
 }
 
 /// `WITH * WHERE <where_expr>`: the filter of a `YIELD ... WHERE`, applied
@@ -790,13 +775,13 @@ fn yield_mapping(
     call: &CallProcedureClause,
     body_stmt: &Statement,
     exports: Option<&[SmallName]>,
-    form: CallForm,
+    site: CallSite,
 ) -> Result<Option<YieldMapping>> {
     // A standalone call without YIELD returns every column of the
     // procedure, exactly as `YIELD *` does; in a query the columns must be
     // named.
     let mode = match call.yields.mode() {
-        YieldMode::Default if form == CallForm::Standalone && exports.is_some() => YieldMode::Star,
+        YieldMode::Default if site.is_standalone() && exports.is_some() => YieldMode::Star,
         mode => mode,
     };
     match (mode, exports) {

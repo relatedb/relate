@@ -169,7 +169,7 @@ pub(super) fn check_merge_clause(
 pub(super) fn check_call_clause(
     env: &mut Env,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    clauses: &[Clause],
+    position: ClausePosition<'_>,
     args: &CallArgs,
     yield_items: &YieldItems,
     where_clause: Option<&Expr>,
@@ -182,8 +182,11 @@ pub(super) fn check_call_clause(
             ));
         }
     }
+    // The IR backstop of the front end's call-site rule: it sees one part
+    // only, so it judges by the part's own substantive clauses — never
+    // stricter than the front end, which owns the whole-statement rule.
     let star = matches!(yield_items, YieldItems::Star);
-    if star && clauses.len() > 1 {
+    if star && !position.is_lone_substantive() {
         return Err(Error::syntax(
             "UnexpectedSyntax: YIELD * is not allowed in in-query CALL",
         ));

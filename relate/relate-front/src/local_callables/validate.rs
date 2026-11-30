@@ -14,11 +14,10 @@ use relate_parser::{
 
 use relate_names::SmallName;
 
-use super::CallForm;
-
 use crate::ast::naming::item_variable;
 use crate::ast::tree::walker_error;
 use crate::ast::tree::{walk_expr, walk_statement_tree};
+use crate::validate::CallSite;
 
 /// The body of a definition, validated: the CIP-231 authored define-time
 /// rules that are decidable before any call site exists. A procedure
@@ -525,18 +524,12 @@ pub(crate) fn body_export_names(body: &Statement) -> Option<Vec<SmallName>> {
 /// standalone-only `YIELD *`, and the no-aggregate-argument rule (the
 /// arguments move into a `WITH` prelude in the rewrite, where an aggregate
 /// would be legal).
-pub(super) fn validate_local_call_sites(clauses: &[Clause], form: CallForm) -> Result<()> {
-    // The composition rules treat any single-clause body as the standalone
-    // call, exactly as for a registered procedure.
-    crate::validate::validate_call_composition(clauses, clauses.len() == 1)
-        .map_err(walker_error)?;
+pub(super) fn validate_local_call_sites(clauses: &[Clause], site: CallSite) -> Result<()> {
+    crate::validate::validate_call_sites(clauses, site).map_err(walker_error)?;
     for clause in clauses {
-        let Clause::CallProcedure(call) = clause else {
-            continue;
-        };
-        crate::validate::reject_aggregate_call_args(&call.args).map_err(walker_error)?;
-        crate::validate::reject_in_query_yield_star(call, form == CallForm::InQuery)
-            .map_err(walker_error)?;
+        if let Clause::CallProcedure(call) = clause {
+            crate::validate::reject_aggregate_call_args(&call.args).map_err(walker_error)?;
+        }
     }
     Ok(())
 }

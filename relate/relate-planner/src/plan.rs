@@ -74,6 +74,17 @@ impl LogicalPlan {
             .then(|| self.parts.first().map(Vec::as_slice))
             .flatten()
     }
+
+    /// Whether the statement has the standalone call shape: the
+    /// [`single_part`](Self::single_part) whole-statement shape holding one
+    /// substantive clause (a leading `USE` routes and does not count:
+    /// `USE system CALL db.info()` is standalone). Any other part — a
+    /// `UNION` arm, a `NEXT` part, a longer clause list — is in-query. The
+    /// plan side's spelling of the front end's `CallSite::of_statement`.
+    pub fn is_standalone_call_shape(&self) -> bool {
+        self.single_part()
+            .is_some_and(|part| crate::clause_kind::query_clause_count(part) == 1)
+    }
 }
 
 /// The output column names of a planned statement (ADR-0319): the names the

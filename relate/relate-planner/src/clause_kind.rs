@@ -75,6 +75,15 @@ pub(crate) fn clause_is_routing(clause: &relate_ir::Clause) -> bool {
     matches!(clause, relate_ir::Clause::Use { .. })
 }
 
+/// A part's substantive clauses: every clause but routing
+/// ([`clause_is_routing`]). The one count the composition rules read —
+/// the DDL-standalone rule and the standalone call form alike.
+pub(crate) fn query_clause_count(part: &[relate_ir::Clause]) -> usize {
+    part.iter()
+        .filter(|clause| !clause_is_routing(clause))
+        .count()
+}
+
 /// The grammar-ending DDL family: the commands whose own grammar ends at
 /// its `OPTIONS`/EOF, so no continuation may follow them. Membership is
 /// decided here, explicitly — not through `clause_class`, which is the

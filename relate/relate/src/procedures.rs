@@ -51,27 +51,25 @@ pub(crate) fn validate_calls(
         }
     });
     if result.is_ok() {
-        validate_call_positions(graph, logical, &mut result);
+        result = validate_call_positions(graph, logical);
     }
     result
 }
 
-/// 42N25: a *non-void* procedure called from inside a query (a UNION arm
-/// with more than one clause, so the call cannot be the standalone
-/// `CALL proc()` form) must name its columns with `YIELD`. A void procedure
-/// (`db.awaitIndexes()`) is callable either way, which is why the process
-/// registry decides — never the call shape alone. Part-granular so the
-/// clause list's position is visible; nested `CALL { … }` bodies are not
-/// covered by the plan walk's part view.
-fn validate_call_positions(graph: &Graph, logical: &LogicalPlan, result: &mut Result<()>) {
+/// 42N25: a *non-void* procedure called from inside a query — anywhere but
+/// the standalone call shape (`LogicalPlan::is_standalone_call_shape`: a
+/// `UNION` arm or a `NEXT` part is in-query too) — must name its columns
+/// with `YIELD`. A void procedure (`db.awaitIndexes()`) is callable either
+/// way, which is why the process registry decides — never the call shape
+/// alone. Part-granular so the clause list's position is visible; nested
+/// `CALL { … }` bodies are not covered by the plan walk's part view.
+fn validate_call_positions(graph: &Graph, logical: &LogicalPlan) -> Result<()> {
+    if logical.is_standalone_call_shape() {
+        return Ok(());
+    }
+    let mut result = Ok(());
     relate_planner::walk_plan_parts(logical, &mut |part| {
-        // A leading `USE` is routing, not a query clause: `USE system CALL
-        // db.info()` is still the standalone-call form.
-        let query_clauses = part
-            .iter()
-            .filter(|clause| !matches!(clause, Clause::Use { .. }))
-            .count();
-        if result.is_err() || query_clauses < 2 {
+        if result.is_err() {
             return;
         }
         for clause in part {
@@ -91,7 +89,7 @@ fn validate_call_positions(graph: &Graph, logical: &LogicalPlan, result: &mut Re
                 let void =
                     name.with_str(|text| is_void_procedure(graph.procedure(text).as_ref(), text));
                 if !void {
-                    *result = Err(Error::syntax(
+                    result = Err(Error::syntax(
                         "MissingYield: 42N25 a procedure call inside a query must name its results with YIELD",
                     ));
                     return;
@@ -99,6 +97,7 @@ fn validate_call_positions(graph: &Graph, logical: &LogicalPlan, result: &mut Re
             }
         }
     });
+    result
 }
 
 /// One call's resolved contract: its declared parameters, how many of them
@@ -302,13 +301,29 @@ mod tests {
             "{error}"
         );
 
-        let error = validate_calls(
-            &graph,
-            &plan_of("RETURN 1 AS x NEXT CALL db.createLabel"),
-            &no_params,
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("MissingParameter"), "{error}");
+        // A NEXT part or a UNION arm is never the standalone call form: a
+        // lone non-void call there must name its columns (42N25).
+        for cypher in [
+            "RETURN 1 AS x NEXT CALL db.labels()",
+            "RETURN 1 AS x NEXT CALL db.labels() NEXT RETURN 1 AS y",
+            "CALL db.labels() NEXT RETURN 1 AS y",
+            "CALL db.labels() UNION CALL db.labels()",
+        ] {
+            let error = validate_calls(&graph, &plan_of(cypher), &no_params).unwrap_err();
+            assert!(
+                error.to_string().contains("MissingYield"),
+                "{cypher}: {error}"
+            );
+        }
+        // A void procedure is callable bare in a NEXT part, as anywhere, and
+        // a leading USE keeps the whole-statement call standalone.
+        for cypher in [
+            "RETURN 1 AS x NEXT CALL db.awaitIndexes()",
+            "USE neo4j CALL db.labels()",
+        ] {
+            validate_calls(&graph, &plan_of(cypher), &no_params)
+                .unwrap_or_else(|error| panic!("{cypher}: {error}"));
+        }
     }
 
     #[test]

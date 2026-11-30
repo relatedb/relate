@@ -137,10 +137,7 @@ pub(crate) fn validate_clauses_with_env(
     // 2026-11-08). `USE` is routing, not a continuation (ADR-0116: an
     // administration command runs from any namespace), so it never
     // counts against the command's standaloneness.
-    let substantive = clauses
-        .iter()
-        .filter(|c| !crate::clause_kind::clause_is_routing(c))
-        .count();
+    let substantive = crate::clause_kind::query_clause_count(clauses);
     if clauses
         .iter()
         .any(crate::clause_kind::clause_is_ddl_command)
@@ -191,7 +188,7 @@ pub(crate) fn validate_clauses_with_env(
             } => check_call_clause(
                 &mut env,
                 is_write_procedure,
-                clauses,
+                position,
                 args,
                 yield_items,
                 where_clause.as_ref(),
