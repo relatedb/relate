@@ -111,6 +111,7 @@ pub(super) fn put_metrics(args: &mut BTreeMap<String, Value>, metrics: &ClauseMe
     put_intx(args, &metrics.intx);
     put_expand_into(args, metrics);
     put_hash_join(args, metrics);
+    put_vector_scan(args, metrics);
 }
 
 /// LABS-369: the read-kind mix behind the one `DbHits` total — the
@@ -260,6 +261,19 @@ fn put_hash_join(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
                 metrics.hash_join.probe_rows,
                 metrics.hash_join.semi_mask_rejected,
             ],
+        );
+    }
+}
+
+/// Vector scans by serving path (ADR-0705) — emitted as a group only when a
+/// scan ran on the clause, so a zero count of one path still names the other.
+fn put_vector_scan(args: &mut BTreeMap<String, Value>, metrics: &ClauseMetrics) {
+    let scans = metrics.vector_scan;
+    if scans.ran() {
+        put_group_values(
+            args,
+            plan_keys::VECTOR_SCAN_GROUP_KEYS,
+            [scans.matrix, scans.value_scan],
         );
     }
 }

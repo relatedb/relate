@@ -128,8 +128,13 @@ on `Graph`'s `Indexes` beside the lazy postings
 - Relationship vector indexes, multi-label indexes, and readers with
   uncommitted writes keep today's scan unchanged.
 - A `test-hooks` seam (`take_vector_matrix_serves`) lets the facade's
-  differential test prove the matrix side ran; production builds carry no
-  counter.
+  differential test prove the matrix side ran.
+- PROFILE reports the serving path: each clause carries the count of its
+  vector scans the matrix served and the count the `Value` scan served
+  (`VectorScanMatrix` and `VectorScanValue`, emitted together on an
+  operator that ran a scan). The two paths return identical answers, so
+  the plan is the one product-visible place a decline shows — a harness
+  that switches the matrix off can assert it really declined.
 
 ## Verification
 

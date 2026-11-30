@@ -740,7 +740,10 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   traversal-rung entries on a `MATCH` operator (`PatternEngine`, the
   store's `RELATE_PATTERN_ENGINE` mode; and on a PROFILE tree the served
   clause's `KernelRung` — `chain` with `KernelHops`, `hub-star`,
-  `frontier-nfa`, or `walker`), and on the root the
+  `frontier-nfa`, or `walker`), the ADR-0705 vector-scan entries on an
+  operator that ran a vector similarity scan (`VectorScanMatrix` and
+  `VectorScanValue` together: the scans the packed matrix and the
+  `Value` sweep each served), and on the root the
   Neo4j-facing args (`version`, `planner*`, `runtime*`, `Memory`,
   `GlobalMemory`, `string-representation`). The metric fields above are
   projected from the same values, so both carry the metric (Neo4j's own

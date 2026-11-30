@@ -76,6 +76,7 @@ pub(crate) fn clause_record(
         intx: InTxBatches::default(),
         expand_into: own.expand_into,
         hash_join: own.hash_join,
+        vector_scan: own.vector_scan,
     }
 }
 

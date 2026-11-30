@@ -17,10 +17,12 @@ use crate::exec::candidates::{
     enumerated_node_prop, expect_enumerated_candidate, index_population, node_population_ids,
     ranked_candidates, resolve_search_index, TopWindow,
 };
+use crate::exec::count_vector_scan;
 use crate::exec::ddl_options::index_config;
 use crate::exec::search_filters::{
     prepare_search_filters, search_filter_passes, PreparedSearchFilter,
 };
+use crate::metrics::VectorScanCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 use crate::vector_config::{StorableMetric, StoredVectorConfig};
@@ -175,10 +177,25 @@ pub(crate) fn scan_candidates(
     let prepared = PreparedQuery::prepare(query);
     // ADR-0705: the packed matrix answers when it can serve this view
     // exactly; otherwise the `Value` sweep runs unchanged.
-    let top = match matrix_window(graph, scan, &prepared, limit, filters).transpose()? {
-        Some(top) => top,
-        None => value_window(graph, scan, &prepared, limit, filters)?,
+    // The serving path is recorded against the clause (PROFILE's vector-scan
+    // counters), so the matrix's decline is observable, not inferred.
+    let (top, served) = match matrix_window(graph, scan, &prepared, limit, filters).transpose()? {
+        Some(top) => (
+            top,
+            VectorScanCounters {
+                matrix: 1,
+                value_scan: 0,
+            },
+        ),
+        None => (
+            value_window(graph, scan, &prepared, limit, filters)?,
+            VectorScanCounters {
+                matrix: 0,
+                value_scan: 1,
+            },
+        ),
     };
+    count_vector_scan(served);
     // The survivors materialize through the one ranked composition
     // (exec::candidates), with the kind the caller passed.
     Ok(ranked_candidates(graph, kind, top.into_sorted_rows()))

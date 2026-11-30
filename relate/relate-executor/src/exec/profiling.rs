@@ -294,6 +294,33 @@ pub(crate) fn count_expand_into(run: crate::metrics::ExpandIntoCounters) {
     }
 }
 
+thread_local! {
+    /// Vector scans by the path that served them (ADR-0705).
+    static VECTOR_SCAN: Cell<crate::metrics::VectorScanCounters> = const {
+        Cell::new(crate::metrics::VectorScanCounters {
+            matrix: 0,
+            value_scan: 0,
+        })
+    };
+}
+
+/// Add one completed vector-scan delta (ADR-0705): the one-field counts the
+/// scan site passes, merged like the sibling counter groups.
+pub(crate) fn count_vector_scan(run: crate::metrics::VectorScanCounters) {
+    if STORE_PROFILING.with(Cell::get) && run.ran() {
+        VECTOR_SCAN.with(|c| {
+            let mut current = c.get();
+            current += run;
+            c.set(current);
+        });
+    }
+}
+
+/// The vector-scan counters right now, snapshotted at the clause tick.
+pub(crate) fn vector_scan_counters() -> crate::metrics::VectorScanCounters {
+    VECTOR_SCAN.with(Cell::get)
+}
+
 /// The ExpandInto counters right now.
 pub(crate) fn expand_into_counters() -> crate::metrics::ExpandIntoCounters {
     EXPAND_INTO.with(Cell::get)
@@ -534,10 +561,11 @@ macro_rules! profile_family {
 }
 
 profile_family! {
-    /// The eight-metric PROFILE snapshot — LABS-369's read kinds,
+    /// The PROFILE snapshot — LABS-369's read kinds,
     /// LABS-448's phase times, LABS-645's zone skips, ADR-0478's frontier
     /// counters, ADR-0654's memo counters, ADR-0463's expression meter,
-    /// bound-both-ends ExpandInto counters, and the clock — the one
+    /// bound-both-ends ExpandInto counters, the HashJoin counters, the
+    /// vector-scan path counts (ADR-0705), and the clock — the one
     /// snapshot family the clause tick (`profile_tick.rs`) and the
     /// streamed stage windows (`profile_chain.rs`) both take.
     DeltaSnapshot / StageDelta {
@@ -549,6 +577,7 @@ profile_family! {
         expression_built: ExpressionBytes,
         expand_into: crate::metrics::ExpandIntoCounters,
         hash_join: crate::metrics::HashJoinCounters,
+        vector_scan: crate::metrics::VectorScanCounters,
     }
 }
 
@@ -565,6 +594,7 @@ impl DeltaSnapshot {
             expression_built: ExpressionBytes::now(graph),
             expand_into: expand_into_counters(),
             hash_join: hash_join_counters(),
+            vector_scan: vector_scan_counters(),
         }
     }
 }

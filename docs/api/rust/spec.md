@@ -1617,7 +1617,13 @@ The plan representation is the `PlanNode` tree:
   `MATCH` the batch chain answered (`batched`); a `SEARCH` `MATCH` reports
   `Walker`; the `Details` cell marks
   it `[kernel …]` and the wire emits `KernelRung` (plus `KernelHops` for
-  the chain) with the metric set when present. `PlanNode::pattern_engine`
+  the chain) with the metric set when present. `vector_scan`
+  (`relate::VectorScanCounters`, ADR-0705; example: [PROFILE vector-scan path](examples/profile_vector_scan.md)) counts the vector
+  similarity scans the clause ran by serving path — `matrix` (the packed
+  matrix) and `value_scan` (the `Value` sweep it declines to); both zero
+  on every clause that ran no scan, and the wire emits `VectorScanMatrix`
+  and `VectorScanValue` together with the metric set when either is
+  nonzero. `PlanNode::pattern_engine`
   (`Option<relate_executor::PatternEngine>`, LABS-1117) carries the
   store's static `RELATE_PATTERN_ENGINE` mode on every `MATCH` operator,
   EXPLAIN included (the wire `PatternEngine` arg) — the runtime rungs

@@ -122,6 +122,14 @@ pub const HASH_JOIN_GROUP_KEYS: [&str; 3] = [
     HASH_JOIN_PROBE_ROWS,
     SEMI_MASK_REJECTED,
 ];
+/// Vector scans the packed matrix answered (ADR-0705). Emitted with the
+/// vector-scan group only when a scan ran on the clause.
+pub const VECTOR_SCAN_MATRIX: &str = "VectorScanMatrix";
+/// Vector scans the `Value` sweep answered (the matrix declined). Emitted
+/// with the group whenever a scan ran (including when 0).
+pub const VECTOR_SCAN_VALUE: &str = "VectorScanValue";
+/// The vector-scan group keys, in canonical wire order (matrix, value).
+pub const VECTOR_SCAN_GROUP_KEYS: [&str; 2] = [VECTOR_SCAN_MATRIX, VECTOR_SCAN_VALUE];
 /// The frontier family's run counters (ADR-0478): the BFS's edge
 /// visits, completed levels, and accepted endpoints — emitted only
 /// when the family ran the clause (`levels > 0`), the three together

@@ -755,7 +755,7 @@ pub use plan_fused::{FusedChildWire, PlanFusedMetricsWire};
 pub use plan_memo::{MemoKindWire, MemoKindsWire, PlanMemoWire};
 pub use plan_metrics_wire::{
     EstimateProvenance, KernelRungWire, PlanExpandIntoWire, PlanHashJoinWire, PlanInTxWire,
-    PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire,
+    PlanMetricsWire, PlanPhasesWire, PlanProfiledFacts, PlanReadsWire, PlanVectorScanWire,
 };
 pub use plan_wire::{
     metric_i64, metric_u64, plan_node_wire, plan_subtree_totals, profiled_facts, time_ns_ms,

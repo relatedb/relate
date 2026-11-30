@@ -167,7 +167,10 @@ when admission produced a receipt the same args also carry `PeakLogicalBytes`
 (ADR-0501); on a `MATCH` operator `PatternEngine` names the store's
 `RELATE_PATTERN_ENGINE` mode, and a PROFILE tree's served `MATCH` clause
 also carries `KernelRung` — `chain` (with `KernelHops`), `hub-star`,
-`frontier-nfa`, or `walker` — the ADR-0538 traversal-rung fact),
+`frontier-nfa`, or `walker` — the ADR-0538 traversal-rung fact; and on an
+operator that ran a vector similarity scan, `VectorScanMatrix` +
+`VectorScanValue` together — the scans the packed matrix and the `Value`
+sweep each served, ADR-0705),
 `identifiers` (list of strings, possibly empty), `children` (list of child
 dicts, absent when the operator has none), and `warnings` (list of warning
 names — `EstimationMiss`, `CartesianProduct`, `AllNodesScan`,

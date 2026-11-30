@@ -210,6 +210,30 @@ delta_counters! {
 
 delta_counters! {
     merge
+    /// The vector-similarity scans one clause ran, by the path that served
+    /// each (ADR-0705): the packed matrix, or the `Value` sweep it declined
+    /// to. A clause that searched once reports one nonzero count; a clause
+    /// that searched per input row can report both.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct VectorScanCounters: u64 {
+        /// Scans the packed matrix answered.
+        matrix,
+        /// Scans the `Value` sweep answered (the matrix declined or is off).
+        value_scan,
+    }
+}
+
+impl VectorScanCounters {
+    /// Whether any vector scan ran — the group's one presence rule: the
+    /// wire emits its keys only when it holds, and the thread-local merge
+    /// skips an empty delta by it.
+    pub fn ran(&self) -> bool {
+        self.matrix + self.value_scan > 0
+    }
+}
+
+delta_counters! {
+    merge
     /// The HashJoin walk counters of one clause.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct HashJoinCounters: u64 {
@@ -705,6 +729,8 @@ pub struct ClauseMetricsRecord {
     pub expand_into: ExpandIntoCounters,
     /// Composable HashJoin and SemiMasker SIP facts.
     pub hash_join: HashJoinCounters,
+    /// Vector scans by serving path (ADR-0705).
+    pub vector_scan: VectorScanCounters,
 }
 
 /// Per-clause PROFILE metrics sink (ADR-0344 phase 2): the dispatch loop

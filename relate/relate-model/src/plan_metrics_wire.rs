@@ -173,6 +173,9 @@ pub struct PlanMetricsWire {
     /// Composable HashJoin and SemiMasker SIP facts, `Default` = no HashJoin
     /// was executed on this operator.
     pub hash_join: PlanHashJoinWire,
+    /// Vector scans by serving path (ADR-0705), `Default` = no vector scan
+    /// ran on this operator.
+    pub vector_scan: PlanVectorScanWire,
 }
 
 /// The composable HashJoin and SemiMasker SIP counters a PROFILE node reports:
@@ -182,6 +185,14 @@ pub struct PlanHashJoinWire {
     pub build_rows: u64,
     pub probe_rows: u64,
     pub semi_mask_rejected: u64,
+}
+
+/// The vector scans a PROFILE node ran, by the path that served each: the
+/// packed matrix (ADR-0705) or the `Value` sweep it declined to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanVectorScanWire {
+    pub matrix: u64,
+    pub value_scan: u64,
 }
 
 /// The bound-both-ends ExpandInto probe counters a PROFILE node reports:

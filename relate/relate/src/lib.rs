@@ -111,7 +111,7 @@ pub use relate_executor::{
     BatchFlow, CsvRemote, ExpandIntoCounters, FrontierCounters, FrontierDecline,
     FrontierDeclineReason, FrontierRunDecline, InTxBatches, KernelRung, MemoCounters,
     PatternEngine, PhaseTimes, Procedure, PullKind, QueryStats, RemoteFailure, StartReason,
-    StatementEffect, StoreReads, WalkStart,
+    StatementEffect, StoreReads, VectorScanCounters, WalkStart,
 };
 // Research-only (speed-of-light kernels), quarantined behind the
 // non-default `research` cargo feature (ADR-0476): this re-export and the
