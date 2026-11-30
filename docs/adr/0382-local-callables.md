@@ -149,3 +149,13 @@ unknown-callable errors.
   `CYPHERLITE_PREVIEW` row, `docs/reference/cypher-syntax.md`, the
   agent-safety skill reference, and the AGENTS.md dialect note ship in
   the same change.
+
+## Later references
+
+`YIELD … WHERE` on a local procedure call is no longer deferred. The
+rewrite folds it in as `WITH * WHERE …` after the body call, inside the
+call shell: the shell's scope is the outer row plus the yielded columns,
+so the filter sees the names a written `WHERE` could. `OPTIONAL CALL`
+keeps the outer row when the filter removes every yielded row. The
+composition rules of registered procedures still apply (`YIELD *` and a
+`WHERE` on a standalone call stay errors).

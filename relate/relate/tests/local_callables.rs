@@ -769,6 +769,53 @@ fn a_bare_call_of_a_parameterless_local_procedure_works_in_a_subquery() {
 }
 
 #[test]
+fn yield_where_filters_the_yielded_rows_and_sees_the_outer_row() {
+    let mut c = gated_connection();
+    let def = "DEFINE PROCEDURE nums(lo :: INTEGER) :: (n :: INTEGER) { \
+               UNWIND range(1, 5) AS i WITH i WHERE i >= lo RETURN i AS n } ";
+    // The written WHERE sees the yielded (aliased) column.
+    let r = c
+        .query(&format!(
+            "{def}CALL nums(1) YIELD n AS m WHERE m > 3 RETURN m ORDER BY m"
+        ))
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(4)], vec![Value::Int(5)]]);
+    // ... and an outer variable bound before the call.
+    let r = c
+        .query(&format!(
+            "{def}UNWIND [2, 4] AS cap CALL nums(1) YIELD n WHERE n <= cap \
+             RETURN cap, count(n) AS c ORDER BY cap"
+        ))
+        .unwrap();
+    assert_eq!(
+        r.rows,
+        vec![
+            vec![Value::Int(2), Value::Int(2)],
+            vec![Value::Int(4), Value::Int(4)]
+        ]
+    );
+    // `YIELD *` is standalone-only and a standalone call cannot carry a
+    // WHERE (the composition rules of registered procedures), so neither
+    // spelling reaches the filter.
+    let err = c
+        .query(&format!("{def}CALL nums(1) YIELD * WHERE n = 2"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("standalone call cannot carry a WHERE"),
+        "{err}"
+    );
+    // OPTIONAL CALL keeps the outer row, null-extended, when the WHERE
+    // removes every yielded row.
+    let r = c
+        .query(&format!(
+            "{def}OPTIONAL CALL nums(1) YIELD n WHERE n > 9 RETURN n"
+        ))
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Null]]);
+}
+
+#[test]
 fn a_literal_argument_contradicting_the_declared_type_is_rejected() {
     let mut c = gated_connection();
     for call in ["CALL typed(true)", "CALL typed(true) YIELD v RETURN v"] {

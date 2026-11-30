@@ -24,7 +24,7 @@
 //!   => CALL (*) {
 //!        WITH a1 AS p1, ..., an AS pn
 //!        CALL (p1, ..., pn) { <body> }
-//!        WITH <body items> [WHERE w]    -- restates the emitting RETURN
+//!        [WITH * WHERE w]               -- the YIELD's WHERE
 //!        RETURN y, ...                  -- the yield mapping
 //!      }
 //! ```
@@ -35,13 +35,10 @@
 //! it). A function's query body returning zero rows yields
 //! `head(<empty list>) = null`, the CIP's scalar-subquery semantics.
 //!
-//! The `YIELD` `WHERE` referencing outer-row variables is supported for
-//! the common shapes: the mapping `WITH` restates the body's RETURN items
-//! and folds the `WHERE` in, and the engine's CALL-subquery column-add
-//! semantics keep every outer variable flowing around the rewritten
-//! clause. A `WHERE` whose outer-variable reference sits *inside* a
-//! correlated subquery of its own is deferred: the mapping
-//! `WITH`'s projection cannot forward a name it cannot see.
+//! `YIELD ... WHERE w` folds in as `WITH * WHERE w` after the body call:
+//! the shell's scope is the outer row plus the yielded columns, so `w` sees
+//! the same names the written `WHERE` could, and the final `RETURN` narrows
+//! to the mapped columns.
 
 use relate_core::{Error, Result};
 use relate_parser::{
@@ -406,17 +403,6 @@ impl Resolver {
 
         let mapping = yield_mapping(call, &body_stmt, exports.as_deref(), form)?;
 
-        if call.where_expr.is_some() {
-            // CIP-159's YIELD WHERE on a *local* procedure call is
-            // deferred: the faithful rewrite would have to fold
-            // a WHERE referencing both the mapped columns and the outer
-            // row into a scope the engine's subquery rebind rules cannot
-            // express.
-            return Err(Error::syntax(
-                "YIELD ... WHERE on a local procedure call is not supported yet",
-            ));
-        }
-
         // The isolating wrapper: the parameters rebound from the temp
         // names (on every UNION arm -- an arm without the rebind could not
         // see the parameters), the yield mapping applied to each arm's
@@ -460,6 +446,16 @@ impl Resolver {
         // columns, so the caller appends one after the rewritten clause.
         let mut standalone_columns = None;
         if let Some((_, items)) = map {
+            // `YIELD ... WHERE w`: the shell's scope is the outer row plus
+            // the yielded columns (the `CALL (*)` import and the column-add
+            // rule of the inner subquery), so `WITH * WHERE w` filters on
+            // exactly the names the written `WHERE` could see, before the
+            // re-exporting RETURN narrows to the mapped columns.
+            // The parser attaches a `WHERE` only to a written `YIELD`, so a
+            // call with no mapping (a body with no terminal RETURN) has none.
+            if let Some(where_expr) = call.where_expr.take() {
+                clauses.push(with_star_where(where_expr));
+            }
             if form == CallForm::Standalone {
                 standalone_columns = Some(items.clone());
             }
@@ -532,6 +528,26 @@ fn call_arguments(
 pub(super) struct Rewritten {
     pub(super) subquery: CallSubqueryClause,
     pub(super) standalone_columns: Option<Vec<ReturnItem>>,
+}
+
+/// `WITH * WHERE <where_expr>`: the filter of a `YIELD ... WHERE`, applied
+/// to the shell's scope (the outer row plus the yielded columns).
+fn with_star_where(where_expr: Expr) -> Clause {
+    Clause::With(WithClause {
+        group_by: None,
+        distinct: false,
+        items: vec![ReturnItem {
+            expr: Expr::Star,
+            alias: None,
+            all: true,
+            source_text: None,
+        }],
+        order_by: Vec::new(),
+        skip: None,
+        limit: None,
+        where_expr: Some(where_expr),
+        origin: WithOrigin::Explicit,
+    })
 }
 
 /// `RETURN <items>` with no modifiers: the plain projection the rewrite
