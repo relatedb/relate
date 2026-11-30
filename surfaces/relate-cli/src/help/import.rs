@@ -27,7 +27,8 @@ streaming pass and exits. The store opens with a clean WAL.
   --max-rows N            List at most N rejected rows (0 = all; agent runs default to 100)
 Headers follow neo4j-admin: id:ID(Group), :START_ID(Group), :END_ID(Group),
 :LABEL, :TYPE, name:type (string, int, float, boolean, date, localdatetime, datetime;
-append [] for an array, `;`-separated). Parquet dates and timestamps import as
+append [] for an array, `;`-separated; \"emb:vector{{coordinateType:float,dimensions:3}}\" for a vector: byte,
+short, int, long, float or double, 1-4096 dimensions, `;`-separated in CSV, a Parquet list is read directly). Parquet dates and timestamps import as
 temporal values; spaces around the commas of a file list are ignored. The delimiter and untyped column types are detected. A headerless
 one-column node file is the id; a headerless two-column relationship file is
 start,end. Each named id column also gets a range index.
@@ -65,6 +66,7 @@ mod tests {
             "--max-rows",
             "tags_map.csv,tags.parquet",
             "Presigned S3 URLs work",
+            "vector{coordinateType:float,dimensions:3}",
             "uses=Count",
         ] {
             assert!(help.contains(present), "{present:?} missing:\n{help}");

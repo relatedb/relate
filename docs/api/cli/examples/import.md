@@ -55,5 +55,19 @@ url=$(aws s3 presign s3://my-bucket/people.parquet --expires-in 3600)
 relate import -d ./g --nodes "Person=$url"
 ```
 
+Embeddings come in as `VECTOR` values: declare the type in the header (quote it, it holds a
+comma), with `;`-separated coordinates in CSV or a numeric list column in Parquet. The
+vector index is a separate statement:
+
+```bash
+cat > docs.csv <<'CSV'
+id:ID(Doc),title,"emb:vector{coordinateType:float,dimensions:3}"
+1,Intro,0.5;0.25;1.0
+2,Index,0.1;0.9;0.4
+CSV
+relate import -d ./docs --nodes Doc=docs.csv
+relate -d ./docs "CREATE VECTOR INDEX doc_emb FOR (d:Doc) ON (d.emb) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}"
+```
+
 A full graph from public Parquet, with the column mapping for every file, is in
 [the Stack Overflow example](stackoverflow.md).

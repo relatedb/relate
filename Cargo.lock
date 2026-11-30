@@ -3415,6 +3415,7 @@ dependencies = [
  "relate-core",
  "relate-engine-api",
  "relate-executor",
+ "relate-model",
  "relate-storage",
  "serde_json",
  "tempfile",

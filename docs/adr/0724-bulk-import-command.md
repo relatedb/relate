@@ -51,6 +51,19 @@ dominates the setup time of performance-test datasets.
      (`header=COLUMN` entries split on `;`, either side double-quoted).
      Only mapped columns are imported; a header type overrides the
      file's.
+   - Vector columns follow neo4j-admin's `vector` header type:
+     `"emb:vector{coordinateType:float,dimensions:768}"` with
+     `coordinateType` one of `byte`, `short`, `int`, `long`, `float`
+     (32-bit), `double` and `dimensions` within the engine's 1 to 4096
+     domain. A CSV cell holds the coordinates `;`-separated; a Parquet
+     list, large-list or fixed-size-list column of numbers is read
+     directly, and an undeclared list column is refused. The value is
+     built through the engine's coordinate rules (integers within the
+     width, floats rounded to the type's precision, non-finite refused),
+     so an imported vector is the value `vector()` would build. No
+     vector index is created: it stays a separate statement. Not
+     admitted yet: the reduced-float kinds (behind their preview gate)
+     and a flag for another coordinate delimiter.
 3. **Infer first, flag only the rest.** CSV delimiter, quote and array
    delimiter are sniffed from the header and a sample; untyped columns
    take a type from the sampled values. Kept flags: `-d/--database`,

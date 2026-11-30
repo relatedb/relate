@@ -1312,6 +1312,7 @@ Input headers follow `neo4j-admin database import`:
 | `:LABEL` | Extra labels, `;`-separated, added to the `TAG` label |
 | `:TYPE` | Per-row relationship type; overrides `TYPE` |
 | `name:type` | A typed property: `string`, `int`, `float`, `boolean`, `date`, `localdatetime`, `datetime` (ISO-8601 text; `datetime` needs an offset or `Z`); append `[]` for an array whose elements are `;`-separated |
+| `name:vector{coordinateType:T,dimensions:N}` | A fixed-size numeric vector (Neo4j's header spelling; quote the header cell, it holds a comma): `T` is `byte`, `short`, `int`, `long`, `float` (32-bit) or `double`, `N` is 1 to 4096. A CSV cell holds the coordinates `;`-separated (`0.5;0.25;1.0`); a Parquet list or fixed-size-list column of numbers is read directly. A wrong length, a non-number, a non-finite value or an integer outside the type's width is a rejected row; a float is rounded to the type's precision; an empty cell is an absent property. No vector index is created: run `CREATE VECTOR INDEX` afterwards |
 | `:IGNORE` | The column is skipped |
 
 An untyped column takes its type from the first 1000 rows (`int`, else
@@ -1348,6 +1349,7 @@ A Parquet file carries its own column types, which the import uses as they are
 (`int`, `float`, `boolean`, `string`; a Parquet date is a `date`, a timestamp with a
 time zone is a `datetime` (the UTC instant), one without is a `localdatetime`; a
 header type such as `created:string=CreationDate` reads it as ISO-8601 text; any
+an embedding column (a Parquet list of numbers) is declared with a `vector{...}` header and an undeclared list column is an error; any
 other column type is an error that names the column). A file list tolerates
 spaces around its commas (`TAG={...}, a.parquet, b.parquet`). A column already named with header spellings
 (`id:ID(Person)`) is used as written. A file with plain column names (`Id`,

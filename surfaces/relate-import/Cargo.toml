@@ -12,6 +12,7 @@ relate-catalog = { workspace = true }
 relate-core = { workspace = true }
 relate-engine-api = { workspace = true }
 relate-executor = { workspace = true }
+relate-model = { workspace = true }
 relate-storage = { workspace = true, features = ["parquet"] }
 arrow-array = { workspace = true }
 arrow-schema = { workspace = true }

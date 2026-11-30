@@ -438,7 +438,7 @@ impl Run<'_> {
                     .map(|c| {
                         (
                             display_name(c),
-                            c.ty.map_or("string", PropType::name).to_string(),
+                            c.ty.map_or_else(|| "string".to_string(), PropType::label),
                         )
                     })
                     .collect();

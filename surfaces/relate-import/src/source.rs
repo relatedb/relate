@@ -547,6 +547,20 @@ fn cell_at(array: &dyn Array, row: usize, column: &str, file: &str) -> Result<Ce
         Boolean => Cell::Bool(array.as_boolean().value(row)),
         Utf8 => Cell::Str(array.as_string::<i32>().value(row).to_string()),
         LargeUtf8 => Cell::Str(array.as_string::<i64>().value(row).to_string()),
+        List(_) | LargeList(_) | FixedSizeList(..) => {
+            let inner = match array.data_type() {
+                List(_) => array.as_list::<i32>().value(row),
+                LargeList(_) => array.as_list::<i64>().value(row),
+                _ => array.as_fixed_size_list().value(row),
+            };
+            let mut items = Vec::with_capacity(inner.len());
+            for i in 0..inner.len() {
+                items.push(cell_at(&*inner, i, column, file)?);
+            }
+            // a null element is not a coordinate: the cell stays a list of
+            // `Null`s and the vector coercion names it
+            Cell::List(items)
+        }
         Timestamp(unit, zone) => {
             use arrow_array::types::{
                 TimestampMicrosecondType as Us, TimestampMillisecondType as Ms,

@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex};
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::temporal::{datetime_from_epoch, Temporal};
-use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
+use relate_core::{
+    Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value, VectorCoordKind,
+};
 use relate_engine_api::{CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport};
 use relate_executor::Graph;
+use relate_model::VectorCoords;
 
 use crate::spill::{SpillReader, SpillWriter};
 
@@ -235,6 +238,20 @@ impl ImportGraph {
 const TAG_DATE: u8 = 5;
 const TAG_LOCAL_DATETIME: u8 = 6;
 const TAG_DATETIME: u8 = 7;
+/// A vector: kind index, dimension, then the packed coordinates.
+const TAG_VECTOR: u8 = 8;
+
+/// The kind byte of a spilled vector is its index here.
+const VECTOR_KINDS: [VectorCoordKind; 8] = [
+    VectorCoordKind::Int8,
+    VectorCoordKind::Int16,
+    VectorCoordKind::Int32,
+    VectorCoordKind::Int64,
+    VectorCoordKind::Float16,
+    VectorCoordKind::BFloat16,
+    VectorCoordKind::Float32,
+    VectorCoordKind::Float64,
+];
 
 fn encode(value: &Value, out: &mut Vec<u8>) {
     match value {
@@ -283,6 +300,26 @@ fn encode(value: &Value, out: &mut Vec<u8>) {
                 out.extend_from_slice(&offset.to_le_bytes());
             }
         }
+        Value::Vector { coord, coords } => {
+            out.push(TAG_VECTOR);
+            let kind = VECTOR_KINDS
+                .iter()
+                .position(|k| k == coord)
+                .expect("every coordinate kind is in the table");
+            out.push(kind as u8);
+            out.extend_from_slice(&(to_u32(coords.len())).to_le_bytes());
+            match coords {
+                VectorCoords::F32(v) => v
+                    .iter()
+                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
+                VectorCoords::F64(v) => v
+                    .iter()
+                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
+                VectorCoords::Int(v) => v
+                    .iter()
+                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
+            }
+        }
         // The importer produces only the kinds above (header.rs).
         other => unreachable!("the importer never builds {other:?}"),
     }
@@ -329,6 +366,26 @@ fn decode(c: &mut Cursor<'_>) -> Option<Value> {
                 items.push(decode(c)?);
             }
             Value::List(Arc::new(items))
+        }
+        TAG_VECTOR => {
+            let kind = *VECTOR_KINDS.get(usize::from(c.u8()?))?;
+            let n = c.u32()? as usize;
+            let coords = if kind.is_integer() {
+                VectorCoords::Int((0..n).map(|_| c.i64()).collect::<Option<Arc<[i64]>>>()?)
+            } else if kind.is_f32_family() {
+                VectorCoords::F32(
+                    (0..n)
+                        .map(|_| Some(f32::from_le_bytes(c.take(4)?.try_into().ok()?)))
+                        .collect::<Option<Arc<[f32]>>>()?,
+                )
+            } else {
+                VectorCoords::F64(
+                    (0..n)
+                        .map(|_| Some(f64::from_bits(c.i64()? as u64)))
+                        .collect::<Option<Arc<[f64]>>>()?,
+                )
+            };
+            Value::vector(kind, coords)
         }
         tag @ (TAG_DATE | TAG_LOCAL_DATETIME | TAG_DATETIME) => {
             let (secs, nanos) = (c.i64()?, c.u32()?);
