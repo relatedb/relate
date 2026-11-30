@@ -236,7 +236,7 @@ fn commit_where_assignment(
 /// bind already validated the query, so its error is an invariant here.
 /// The lazy scope is the pass's ordered running scope: the subquery arm
 /// seeds on it in declaration order.
-fn bindings_of(clause: &Clause, scope: &[String]) -> Vec<String> {
+pub(crate) fn bindings_of(clause: &Clause, scope: &[String]) -> Vec<String> {
     crate::names::clause_bindings(clause, || scope.to_vec()).expect("bind validated the query")
 }
 
@@ -245,7 +245,7 @@ fn bindings_of(clause: &Clause, scope: &[String]) -> Vec<String> {
 /// ordered list is the subquery seed's declaration order; the set is the
 /// membership index the placement tests read. `WITH` replaces both
 /// through the canonical projection fold.
-fn advance_scope(
+pub(crate) fn advance_scope(
     scope: &mut Vec<String>,
     bound: &mut HashSet<String>,
     clause: &Clause,

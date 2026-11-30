@@ -102,7 +102,7 @@ where
     // for a cap.
     let path = match &*rider {
         Rider::Probe(probe) => probe.pattern,
-        Rider::Cap(_) => path,
+        Rider::Cap(_) | Rider::Stream(_) => path,
     };
     let sink = MatchedSink::new(Some(rider), cap_halt, where_clause, tail, emitted);
     let halt = sink.halt_cell();

@@ -51,7 +51,7 @@ fn try_exec_lowered(
 /// reads with `None` and [`profiled`] with its recorder, so the scaffold
 /// (pin, schema, admission) is never re-spelled beside it. The caller
 /// plans: plain ([`plan`]) or token-resolved ([`plan_with_tokens`]).
-fn run_planned(
+pub(crate) fn run_planned(
     g: &Graph,
     p: &LogicalPlan,
     cypher: &str,

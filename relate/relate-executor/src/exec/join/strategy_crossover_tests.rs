@@ -13,20 +13,10 @@ use relate_planner::{plan_with_tokens, LogicalPlan, MatchStrategy};
 
 use super::{take_hash_join_engagements, with_hash_join_disabled};
 use crate::exec::graph_stats::GraphStats;
-use crate::exec::test_support::{exec_autocommit, same_rows};
-use crate::exec::{execute_read_at, ExecRequest, QueryResult, ReadAdmission};
+use crate::exec::test_support::{exec_autocommit, run_planned, same_rows, ClauseRecords};
+use crate::exec::QueryResult;
 use crate::graph::Graph;
-use crate::metrics::{ClauseMetricsRecord, PlanMetricsSink, StatementMemoRecord};
-
-struct Recorder(RefCell<Vec<ClauseMetricsRecord>>);
-
-impl PlanMetricsSink for Recorder {
-    fn record_clause(&self, record: ClauseMetricsRecord) {
-        self.0.borrow_mut().push(record);
-    }
-
-    fn record_statement_memos(&self, _record: StatementMemoRecord) {}
-}
+use crate::metrics::ClauseMetricsRecord;
 
 fn plan_with_graph_stats(g: &Graph, cypher: &str, params: &BTreeMap<String, Value>) -> LogicalPlan {
     let query = relate_front::parse_and_lower(cypher).expect("valid cypher");
@@ -40,20 +30,8 @@ fn exec_with_stats(
     params: &BTreeMap<String, Value>,
 ) -> (LogicalPlan, QueryResult, Vec<ClauseMetricsRecord>) {
     let plan = plan_with_graph_stats(g, cypher, params);
-    let recorder = Recorder(RefCell::new(Vec::new()));
-    let pin = g.pin_now().expect("pin");
-    let schema = g.schema_snapshot();
-    let mut request = ExecRequest::new(&plan, params, cypher);
-    request.plan_metrics = Some(&recorder);
-    let res = execute_read_at(&ReadAdmission {
-        graph: g,
-        snapshot_ts: pin.ts(),
-        schema: &schema,
-        request,
-        cancel: None,
-        ontology_document: None,
-    })
-    .expect("query succeeds");
+    let recorder = ClauseRecords(RefCell::new(Vec::new()));
+    let res = run_planned(g, &plan, cypher, params, Some(&recorder)).expect("query succeeds");
     (plan, res, recorder.0.take())
 }
 

@@ -14,7 +14,7 @@ use relate_names::SmallName;
 
 use crate::stats::PatternStats;
 
-use super::estimate::{endpoint_estimate, where_conjuncts_of, Basis};
+use super::estimate::{endpoint_estimate, where_conjuncts_of, Basis, Estimate};
 use super::junction::junction_split_pays;
 use super::{
     apply_degree, apply_hop_bound, can_reverse_path, direction_cost, seed_on_rel_start, seed_rows,
@@ -236,7 +236,8 @@ fn plan_part_strategies(
             out.insert((part_idx, clause_idx), strategy);
         }
         est_rows = advance_est_rows(clause, &bound, est_rows, stats);
-        advance_bound(&mut scope, &mut bound, clause);
+        let introduced = crate::rewrite::bindings_of(clause, &scope);
+        crate::rewrite::advance_scope(&mut scope, &mut bound, clause, &introduced);
     }
 }
 
@@ -274,8 +275,12 @@ fn select_match_strategy(
     let conjuncts = where_conjuncts_of(where_clause);
 
     // 1. Mixed fixed + varlen single pattern: cost-based JunctionSplit vs FrontierNfa.
+    // Align row-count eligibility with the executor's build-fixed (1 row) and
+    // build-varlen (>= HASH_JOIN_MIN_SIDE_ROWS) entry points so EXPLAIN never
+    // promises a junction split that 2..127 rows would decline at runtime.
     if patterns.len() == 1 && has_varlen {
-        if junction_split_pays(&patterns[0], &conjuncts, bound, stats) {
+        let rows_eligible = est_input_rows.is_none_or(|r| r == 1 || r >= HASH_JOIN_MIN_SIDE_ROWS);
+        if rows_eligible && junction_split_pays(&patterns[0], &conjuncts, bound, stats) {
             return MatchStrategy::HashJoinJunctionSplit;
         }
         return MatchStrategy::FrontierNfa;
@@ -529,44 +534,19 @@ fn estimate_pattern_rows(
     stats: &dyn PatternStats,
 ) -> Option<u128> {
     let first = pat.nodes.first()?;
+    let hops = pat
+        .nodes
+        .iter()
+        .zip(pat.rels.iter())
+        .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false)));
     let start_bound = first.variable.as_ref().is_some_and(|v| v.with_str(bound));
     if start_bound {
-        let mut rows = input_rows;
-        for (node, rel) in pat.nodes.iter().zip(pat.rels.iter()) {
-            let seed_is_start = seed_on_rel_start(rel, false);
-            rows = apply_degree(rows, node, rel, seed_is_start, stats);
-        }
-        return Some(rows);
+        return Some(walk_cost(Estimate::Measured(input_rows), hops, stats));
     }
     let est = endpoint_estimate(first, bound, conjuncts.iter().copied(), stats);
     if matches!(est.basis(), Basis::Rank) {
         return None;
     }
-    let walked = walk_cost(
-        est,
-        pat.nodes
-            .iter()
-            .zip(pat.rels.iter())
-            .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false))),
-        stats,
-    );
+    let walked = walk_cost(est, hops, stats);
     Some(input_rows.saturating_mul(walked))
-}
-
-fn advance_bound(scope: &mut Vec<String>, bound: &mut HashSet<String>, clause: &Clause) {
-    match clause {
-        Clause::With { items, .. } => {
-            *scope = crate::names::projected_scope(items, std::mem::take(scope));
-            *bound = scope.iter().cloned().collect();
-        }
-        _ => {
-            let introduced = crate::names::clause_bindings(clause, || scope.clone())
-                .expect("bind validated the query");
-            for name in introduced {
-                if bound.insert(name.clone()) {
-                    scope.push(name);
-                }
-            }
-        }
-    }
 }

@@ -168,50 +168,30 @@ pub(crate) fn run_match_operator_ladder(
         rows.retain(|row| !binds_a_null_in_any(patterns, row));
     }
 
-    // ADR-0737: when the planner selected `HashJoinJunctionSplit` or
-    // `HashJoinCrossClause` via cost comparison, try that operator first
-    // before FrontierNfa / batch chain / kernels. If a runtime-only
-    // precondition declines (e.g. a dynamic non-node value), fall through
-    // safely to the rest of the ladder.
-    if matches!(
-        planned_strategy,
-        Some(MatchStrategy::HashJoinJunctionSplit | MatchStrategy::HashJoinCrossClause)
-    ) {
-        let sink_filters =
-            super::match_cap::sink_filters_clause(projection, cap.as_ref(), where_clause);
-        let reduce = (sink_filters || fold.is_some()).then_some(MatchReduce {
-            sink: ReduceSink::select(projection, fold),
+    // ADR-0737: partition hash-join candidates once from the planner's strategy
+    // into pre-frontier (when cost-based selection chose a join ahead of
+    // FrontierNfa/kernels) and post-kernel fallback.
+    let (pre_joins, post_joins) = hash_join_schedule(planned_strategy);
+    if !pre_joins.is_empty() {
+        let reduce = build_match_reduce(
+            ctx.params,
             patterns,
             where_clause,
-            params: ctx.params,
-            single_input: rows.len() == 1,
-        });
-        let planned_hit = match planned_strategy {
-            Some(MatchStrategy::HashJoinJunctionSplit) => {
-                super::hash_join_varlen::try_junction_split_hash_join(
-                    ctx,
-                    &rows,
-                    clause,
-                    cap.as_mut(),
-                    projection,
-                    reduce.as_ref(),
-                    planned_strategy,
-                )?
-            }
-            Some(MatchStrategy::HashJoinCrossClause) => {
-                super::hash_join_cross::try_cross_clause_hash_join(
-                    ctx,
-                    &rows,
-                    clause,
-                    cap.as_mut(),
-                    projection,
-                    reduce.as_ref(),
-                    planned_strategy,
-                )?
-            }
-            _ => None,
-        };
-        if let Some(rows) = planned_hit {
+            rows.len(),
+            cap.as_ref(),
+            projection,
+            fold,
+        );
+        if let Some(rows) = try_hash_join_ladder(
+            pre_joins,
+            ctx,
+            &rows,
+            clause,
+            cap.as_mut(),
+            projection,
+            reduce.as_ref(),
+            planned_strategy,
+        )? {
             return Ok(LadderRun {
                 rows,
                 facts: LadderFacts {
@@ -312,16 +292,17 @@ pub(crate) fn run_match_operator_ladder(
             },
         });
     }
-    let sink_filters =
-        super::match_cap::sink_filters_clause(projection, cap.as_ref(), where_clause);
-    let reduce = (sink_filters || fold.is_some()).then_some(MatchReduce {
-        sink: ReduceSink::select(projection, fold),
+    let reduce = build_match_reduce(
+        ctx.params,
         patterns,
         where_clause,
-        params: ctx.params,
-        single_input: rows.len() == 1,
-    });
+        rows.len(),
+        cap.as_ref(),
+        projection,
+        fold,
+    );
     if let Some(rows) = try_hash_join_ladder(
+        post_joins,
         ctx,
         &rows,
         clause,
@@ -359,7 +340,50 @@ pub(crate) fn run_match_operator_ladder(
     })
 }
 
+#[derive(Clone, Copy)]
+enum HashJoinCandidate {
+    CrossClause,
+    JunctionSplit,
+}
+
+fn hash_join_schedule(
+    planned: Option<MatchStrategy>,
+) -> (&'static [HashJoinCandidate], &'static [HashJoinCandidate]) {
+    const CROSS: &[HashJoinCandidate] = &[HashJoinCandidate::CrossClause];
+    const JUNCTION: &[HashJoinCandidate] = &[HashJoinCandidate::JunctionSplit];
+    const BOTH: &[HashJoinCandidate] = &[
+        HashJoinCandidate::CrossClause,
+        HashJoinCandidate::JunctionSplit,
+    ];
+    match planned {
+        Some(MatchStrategy::HashJoinJunctionSplit) => (JUNCTION, CROSS),
+        Some(MatchStrategy::HashJoinCrossClause) => (CROSS, JUNCTION),
+        _ => (&[], BOTH),
+    }
+}
+
+fn build_match_reduce<'a>(
+    params: &'a std::collections::BTreeMap<String, relate_core::Value>,
+    patterns: &'a [PathPattern],
+    where_clause: Option<&'a Expr>,
+    input_rows: usize,
+    cap: Option<&MatchCap<'_>>,
+    projection: Option<&'a SinkProjection<'a>>,
+    fold: Option<&'a dyn RowFold>,
+) -> Option<MatchReduce<'a>> {
+    let sink_filters = super::match_cap::sink_filters_clause(projection, cap, where_clause);
+    (sink_filters || fold.is_some()).then_some(MatchReduce {
+        sink: ReduceSink::select(projection, fold),
+        patterns,
+        where_clause,
+        params,
+        single_input: input_rows == 1,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn try_hash_join_ladder(
+    candidates: &[HashJoinCandidate],
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
@@ -368,29 +392,30 @@ fn try_hash_join_ladder(
     reduce: Option<&MatchReduce<'_>>,
     planned_strategy: Option<MatchStrategy>,
 ) -> Result<Option<Vec<Row>>> {
-    if planned_strategy != Some(MatchStrategy::HashJoinCrossClause) {
-        if let Some(out) = super::hash_join_cross::try_cross_clause_hash_join(
-            ctx,
-            rows,
-            clause,
-            cap.as_deref_mut(),
-            projection,
-            reduce,
-            planned_strategy,
-        )? {
-            return Ok(Some(out));
-        }
-    }
-    if planned_strategy != Some(MatchStrategy::HashJoinJunctionSplit) {
-        if let Some(out) = super::hash_join_varlen::try_junction_split_hash_join(
-            ctx,
-            rows,
-            clause,
-            cap,
-            projection,
-            reduce,
-            planned_strategy,
-        )? {
+    for &candidate in candidates {
+        let hit = match candidate {
+            HashJoinCandidate::CrossClause => super::hash_join_cross::try_cross_clause_hash_join(
+                ctx,
+                rows,
+                clause,
+                cap.as_deref_mut(),
+                projection,
+                reduce,
+                planned_strategy,
+            )?,
+            HashJoinCandidate::JunctionSplit => {
+                super::hash_join_varlen::try_junction_split_hash_join(
+                    ctx,
+                    rows,
+                    clause,
+                    cap.as_deref_mut(),
+                    projection,
+                    reduce,
+                    planned_strategy,
+                )?
+            }
+        };
+        if let Some(out) = hit {
             return Ok(Some(out));
         }
     }
