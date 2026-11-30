@@ -269,6 +269,30 @@ impl VectorCoordKind {
         })
     }
 
+    /// The Query API's `coordinatesType` spelling (ADR-0181 item 6): the
+    /// six names the typed wire carries -- `INT8`, `INT16`, `INT32`,
+    /// `INT64`, `FLOAT32`, `FLOAT64`. Distinct from
+    /// [`VectorCoordKind::canonical_name`], which spells the engine's
+    /// type names (`INTEGER8`, `INTEGER`, `FLOAT`, ...): only `FLOAT32`
+    /// agrees in both vocabularies, and a canonical spelling on the wire
+    /// answers HTTP 400 (verified against 2026.10). `None` for the kinds
+    /// with no wire name (`FLOAT16`, `BFLOAT16`). The one home of the
+    /// forward mapping: every surface that writes the wire (push's
+    /// parameter envelopes, serve's typed responses) consults this, and
+    /// the decode side resolves the same names through
+    /// [`VectorCoordKind::from_alias`].
+    pub fn query_api_name(&self) -> Option<&'static str> {
+        match self {
+            VectorCoordKind::Int8 => Some("INT8"),
+            VectorCoordKind::Int16 => Some("INT16"),
+            VectorCoordKind::Int32 => Some("INT32"),
+            VectorCoordKind::Int64 => Some("INT64"),
+            VectorCoordKind::Float32 => Some("FLOAT32"),
+            VectorCoordKind::Float64 => Some("FLOAT64"),
+            VectorCoordKind::Float16 | VectorCoordKind::BFloat16 => None,
+        }
+    }
+
     /// Resolves the full CIP-200 alias vocabulary accepted by the `vector()`
     /// constructor's `coordinateType` keyword argument (case-sensitive,
     /// already-uppercased input expected): every alias in the "Type Name
@@ -1416,6 +1440,23 @@ mod tests {
         assert_eq!(VectorCoordKind::Int64.canonical_name(), "INTEGER");
         assert_eq!(VectorCoordKind::Float64.canonical_name(), "FLOAT");
         assert_eq!(VectorCoordKind::Float32.canonical_name(), "FLOAT32");
+
+        // The wire mapping is the exact inverse of from_alias over its six
+        // names, and the nameless kinds answer None (a push of one fails
+        // loudly; a serve response falls back to the canonical name).
+        for (kind, name) in [
+            (VectorCoordKind::Int8, "INT8"),
+            (VectorCoordKind::Int16, "INT16"),
+            (VectorCoordKind::Int32, "INT32"),
+            (VectorCoordKind::Int64, "INT64"),
+            (VectorCoordKind::Float32, "FLOAT32"),
+            (VectorCoordKind::Float64, "FLOAT64"),
+        ] {
+            assert_eq!(kind.query_api_name(), Some(name));
+            assert_eq!(VectorCoordKind::from_alias(name), Some(kind));
+        }
+        assert_eq!(VectorCoordKind::Float16.query_api_name(), None);
+        assert_eq!(VectorCoordKind::BFloat16.query_api_name(), None);
 
         // Coordinate-type ordering rank (CIP-200 "Ordering of the Vector
         // Type"): INTEGER8 < INTEGER16 < INTEGER32 < INTEGER64 < BFLOAT16

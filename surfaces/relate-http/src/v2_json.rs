@@ -439,19 +439,15 @@ pub(crate) fn refuse_entities_without_element_ids(
     Ok(())
 }
 
-/// The Neo4j `coordinatesType` vocabulary for a vector's coordinate kind.
+/// The Neo4j `coordinatesType` vocabulary for a vector's coordinate kind:
+/// the one shared mapping ([`VectorCoordKind::query_api_name`]). A kind
+/// with no Query API name (`FLOAT16`, `BFLOAT16` — relate-specific
+/// extensions) falls back to its canonical engine name, the spelling the
+/// pull decoder's alias vocabulary resolves.
 fn vector_coord_name(coord: &relate_model::VectorCoordKind) -> &'static str {
-    use relate_model::VectorCoordKind as K;
-    match coord {
-        K::Int8 => "INT8",
-        K::Int16 => "INT16",
-        K::Int32 => "INT32",
-        K::Int64 => "INT64",
-        K::Float16 => "FLOAT16",
-        K::BFloat16 => "BFLOAT16",
-        K::Float32 => "FLOAT32",
-        K::Float64 => "FLOAT64",
-    }
+    coord
+        .query_api_name()
+        .unwrap_or_else(|| coord.canonical_name())
 }
 
 /// The `values` array: each row an array of its v2-encoded values.

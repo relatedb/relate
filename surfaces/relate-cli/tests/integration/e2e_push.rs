@@ -339,6 +339,87 @@ fn test_push_skip_policy_skips_existing() {
     server.stop();
 }
 
+/// The typed parameter envelopes the write request carries for the kinds
+/// the real endpoint rejects when misspelled (REL8-2530/2531/2532): a
+/// `datetime()` (UTC zone), the VECTOR `coordinatesType` vocabulary, and
+/// the ±∞ FLOAT spellings each answered HTTP 400 on a real Query API
+/// (neo4j 2026.10) before the encoder spoke the server's dialect. The
+/// loopback server here accepts anything, so the exact envelopes are
+/// pinned on the captured request bodies — the pipeline-level check
+/// (seed → collect → encode → request) over the encoder's own unit table.
+#[test]
+fn test_push_writes_the_query_api_typed_envelopes() {
+    let home = tempdir();
+    let db = home.path().join("graph");
+    let statements = [
+        "CREATE CONSTRAINT t_id IF NOT EXISTS FOR (t:Typed) REQUIRE t.id IS UNIQUE",
+        "CREATE (:Typed {id: 't1', \
+             v: datetime(), \
+             vi8: vector([1, 2, 3], 3, INT8), \
+             vf: vector([1.0, 2.0], 2, FLOAT), \
+             inf: 1.0 / 0.0, \
+             dur: duration('P1Y2M3DT4H5M6.5S'), \
+             pt: point({x: 1.2, y: 3.4})})",
+        "MATCH (t:Typed) RETURN count(t) AS nodes",
+    ];
+    for statement in statements {
+        support::seed_database(home.path(), &db, &[], statement);
+    }
+    let (server, port) = spawn_capture_server("200 OK", EMPTY_BODY);
+    let env = write_env_file(home.path(), port);
+    let (status, _, stderr) = run_cli(Opts::new(&push_args(&env, &db, &[])).in_home(home.path()));
+    assert!(status.success(), "push failed: {stderr}");
+    let bodies = server.bodies();
+    let write = bodies
+        .iter()
+        .find(|b| b.contains("MERGE"))
+        .expect("a write request body");
+    let json: serde_json::Value = serde_json::from_str(write).expect("one JSON request body");
+    let row = &json["parameters"]["rows"]["_value"][0]["_value"];
+    assert_eq!(
+        row["key"],
+        serde_json::json!({"$type": "Map", "_value": {"id": {"$type": "String", "_value": "t1"}}}),
+        "the merge key travels as a typed Map"
+    );
+    let props = &row["props"]["_value"];
+    // datetime() resolves through UTC: an offset-only spelling under the
+    // OffsetDateTime tag, mirroring the server's own emission — a
+    // ZonedDateTime envelope with an offset-only _value answers 400.
+    assert_eq!(props["v"]["$type"], "OffsetDateTime", "{write}");
+    assert!(
+        props["v"]["_value"].as_str().unwrap().ends_with('Z'),
+        "{write}"
+    );
+    assert_eq!(
+        props["vi8"],
+        serde_json::json!({"$type": "Vector",
+            "_value": {"coordinatesType": "INT8", "coordinates": ["1", "2", "3"]}}),
+        "{write}"
+    );
+    assert_eq!(
+        props["vf"],
+        serde_json::json!({"$type": "Vector",
+            "_value": {"coordinatesType": "FLOAT64", "coordinates": ["1.0", "2.0"]}}),
+        "{write}"
+    );
+    assert_eq!(
+        props["inf"],
+        serde_json::json!({"$type": "Float", "_value": "Infinity"}),
+        "{write}"
+    );
+    assert_eq!(
+        props["dur"],
+        serde_json::json!({"$type": "Duration", "_value": "P1Y2M3DT4H5M6.5S"}),
+        "{write}"
+    );
+    assert_eq!(
+        props["pt"],
+        serde_json::json!({"$type": "Point", "_value": "SRID=7203;POINT (1.2 3.4)"}),
+        "{write}"
+    );
+    server.stop();
+}
+
 /// A pre-read failure fails closed with the remote's own error (ADR-0401
 /// §4): exit 1, nothing written.
 #[test]

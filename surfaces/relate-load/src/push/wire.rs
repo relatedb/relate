@@ -8,8 +8,10 @@
 use std::collections::BTreeMap;
 
 use relate::{Temporal, Value};
-use relate_core::PointValue;
+use relate_core::temporal::zone_region;
+use relate_core::{PointValue, VectorCoordKind};
 use relate_model::identifier::quote_identifier_always;
+use relate_model::value::float_text;
 use relate_model::Coord;
 use serde_json::Value as Json;
 
@@ -92,16 +94,18 @@ pub(crate) fn envelope_rows<'a>(batch: impl IntoIterator<Item = &'a Json>) -> Js
 }
 
 /// The VECTOR coordinates' scalar-decimal spelling (ADR-0181 item 6:
-/// every coordinate is a decimal string in the declared kind). A
-/// coordinate that is neither numeric fails loudly.
-fn decimal_string(v: &Value) -> Result<String, LoadError> {
-    match v {
-        Value::Int(i) => Ok(i.to_string()),
-        Value::Float(f) => Ok(float_string(*f)),
-        other => Err(LoadError::Push(format!(
-            "a VECTOR coordinate that is neither INTEGER nor FLOAT ({:?})",
-            value_kind(other)
-        ))),
+/// every coordinate is a decimal string in the declared kind) —
+/// [`Coord::text`], the one canonical rendering, with the one refusal
+/// ahead of it: the server answers a non-finite coordinate with 22NBG
+/// `Invalid vector coordinates` (verified against 2026.10), so it fails
+/// here, before the request, like every other unrepresentable value.
+fn decimal_string(c: &Coord) -> Result<String, LoadError> {
+    match c {
+        Coord::F(f) if !f.is_finite() => Err(LoadError::Push(
+            "a VECTOR coordinate that is not finite (the Query API rejects NaN and infinite coordinates)"
+                .to_string(),
+        )),
+        _ => Ok(c.text()),
     }
 }
 
@@ -116,7 +120,7 @@ pub(crate) fn encode_value(value: &Value) -> Result<Json, LoadError> {
         Value::Null => Ok(envelope(WireTag::Null, Json::Null)),
         Value::Bool(b) => Ok(envelope(WireTag::Boolean, Json::Bool(*b))),
         Value::Int(i) => Ok(envelope(WireTag::Integer, Json::String(i.to_string()))),
-        Value::Float(f) => Ok(envelope(WireTag::Float, Json::String(float_string(*f)))),
+        Value::Float(f) => Ok(envelope(WireTag::Float, Json::String(float_text(*f)))),
         Value::String(s) => Ok(envelope(WireTag::String, Json::String(s.to_string()))),
         Value::List(items) => {
             let encoded: Vec<Json> = items.iter().map(encode_value).collect::<Result<_, _>>()?;
@@ -131,21 +135,15 @@ pub(crate) fn encode_value(value: &Value) -> Result<Json, LoadError> {
         Value::Uuid(u) => Ok(envelope(WireTag::Uuid, Json::String(relate::uuid_hyphenated(*u)))),
         Value::Vector { coord, coords } => {
             // The packed read (ADR-0706): each coordinate's decimal
-            // string, exactly as the per-`Value` walk spelled it.
+            // string, through the one canonical `Coord::text` spelling.
             let coordinates: Vec<Json> = coords
                 .iter()
-                .map(|c| {
-                    decimal_string(&match c {
-                        Coord::I(n) => Value::Int(n),
-                        Coord::F(f) => Value::Float(f),
-                    })
-                    .map(Json::String)
-                })
+                .map(|c| decimal_string(&c).map(Json::String))
                 .collect::<Result<_, _>>()?;
             Ok(envelope(
                 WireTag::Vector,
                 serde_json::json!({
-                    "coordinatesType": coord.canonical_name(),
+                    "coordinatesType": query_api_coordinates_type(*coord)?,
                     "coordinates": coordinates,
                 }),
             ))
@@ -186,21 +184,55 @@ pub(crate) fn encode_props(props: &BTreeMap<String, Value>) -> Result<Json, Load
     encode_entries(props, "property").map(|object| envelope(WireTag::Map, Json::Object(object)))
 }
 
+/// The push-side `coordinatesType` spelling: the shared
+/// [`VectorCoordKind::query_api_name`] mapping (ADR-0181 item 6's six
+/// names — not the engine's canonical coordinate names, which the server
+/// answers with 400 `Type INTEGER is not supported.`; verified against
+/// 2026.10, only `FLOAT32` agrees in both vocabularies), with the
+/// push-specific refusal for the kinds with no wire name: a vector
+/// carrying them fails loudly here instead of 400ing on the server.
+fn query_api_coordinates_type(kind: VectorCoordKind) -> Result<&'static str, LoadError> {
+    kind.query_api_name().ok_or_else(|| {
+        LoadError::Push(format!(
+            "a VECTOR with {} coordinates (the Query API has no {} coordinatesType)",
+            kind.canonical_name(),
+            kind.canonical_name()
+        ))
+    })
+}
+
 /// The temporal tag for one engine temporal (the ADR-0181 table's inverse):
 /// a named-zone `DATETIME` is `ZonedDateTime`, a fixed-offset one
 /// `OffsetDateTime` — both decode back into the engine's one `datetime`
-/// kind.
+/// kind. The named/offset split is [`zone_region`], the one classification
+/// the renderer's bracket rule and Bolt's DateTime vs DateTimeZoneId
+/// struct choice already consult (ADR-0325): only an IANA region name
+/// renders — and therefore travels — bracketed. Every other zone spelling
+/// (`none`, `Z`/`UTC`, a numeric or prefixed fixed offset) renders
+/// offset-only and must travel as `OffsetDateTime`, mirroring the server's
+/// own emission — its typed response for `RETURN datetime()` (a UTC zone)
+/// is `OffsetDateTime …Z` (verified against 2026.10: `ZonedDateTime` with
+/// an offset-only `_value` answers HTTP 400).
 fn temporal_tag(t: &Temporal) -> WireTag {
     match t {
         Temporal::Date(_) | Temporal::CivilDate { .. } => WireTag::Date,
         Temporal::LocalTime(_) => WireTag::LocalTime,
         Temporal::Time { .. } => WireTag::Time,
         Temporal::LocalDateTime(_) | Temporal::CivilDateTime { .. } => WireTag::LocalDateTime,
-        Temporal::DateTime { zone: Some(_), .. } => WireTag::ZonedDateTime,
-        Temporal::DateTime { zone: None, .. } => WireTag::OffsetDateTime,
-        Temporal::CivilZoned(fields) if fields.zone.is_some() => WireTag::ZonedDateTime,
-        Temporal::CivilZoned(_) => WireTag::OffsetDateTime,
+        Temporal::DateTime { zone, .. } => zoned_tag(zone.as_deref()),
+        Temporal::CivilZoned(fields) => zoned_tag(fields.zone.as_deref()),
         Temporal::Duration { .. } => WireTag::Duration,
+    }
+}
+
+/// The wire tag of one zoned datetime's zone spelling: `ZonedDateTime`
+/// for a named IANA region (the payload that tag demands —
+/// `±HH:MM[Zone]` — is exactly what the renderer emits for one),
+/// `OffsetDateTime` for every other spelling (see [`temporal_tag`]).
+fn zoned_tag(zone: Option<&str>) -> WireTag {
+    match zone_region(zone) {
+        Some(_) => WireTag::ZonedDateTime,
+        None => WireTag::OffsetDateTime,
     }
 }
 
@@ -208,12 +240,6 @@ fn temporal_tag(t: &Temporal) -> WireTag {
 /// emitter beside the parser in [`relate_model::point`].
 fn point_ewkt(p: &PointValue) -> String {
     relate_model::point::ewkt(p)
-}
-
-/// A float's wire spelling: the decimal string the pull's decoder parses
-/// back. `str::parse::<f64>` accepts the non-finite spellings it prints.
-fn float_string(f: f64) -> String {
-    f.to_string()
 }
 
 /// The value-kind name error messages use (the ADR-0181 tag table's
@@ -270,6 +296,17 @@ mod tests {
         assert_eq!(decoded, value, "via {encoded}");
     }
 
+    fn temporal(kind: &str, iso: &str) -> relate::Temporal {
+        relate_core::temporal::parse_iso(kind, iso).unwrap()
+    }
+
+    fn vector(kind: relate_core::VectorCoordKind, values: &[Value]) -> Value {
+        Value::vector(
+            kind,
+            relate_core::pack_decoded_values(kind, values).unwrap(),
+        )
+    }
+
     /// Every encodable value round-trips through the pull decoder: push's
     /// parameter envelopes are the exact inverse of ADR-0181's tag table.
     #[test]
@@ -293,26 +330,27 @@ mod tests {
             ("time", "12:34:56+01:00"),
             ("localdatetime", "2024-05-06T12:34:56"),
             ("datetime", "2024-05-06T12:34:56+01:00"),
+            ("datetime", "2026-01-15T12:34:56[Europe/Berlin]"),
             ("duration", "P1Y2M3DT4H5M6.5S"),
         ] {
-            round_trips(Value::Temporal(
-                relate_core::temporal::parse_iso(iso.0, iso.1).unwrap(),
-            ));
+            round_trips(Value::Temporal(temporal(iso.0, iso.1)));
         }
         round_trips(Value::Point(PointValue::cartesian_2d(1.0, 2.5)));
         round_trips(Value::Point(PointValue::cartesian_3d(1.0, 2.5, -3.0)));
         round_trips(Value::Uuid(0x1234u128));
     }
 
-    /// The non-finite float spellings encode to the strings the pull
-    /// decoder's `str::parse::<f64>` accepts (NaN equality is not a usable
-    /// round-trip predicate, so the spellings are pinned directly).
+    /// The non-finite float spellings the Query API accepts — `NaN`,
+    /// `Infinity`, `-Infinity` (a bare Rust `inf`/`-inf` answers HTTP 400,
+    /// verified against 2026.10) — pinned directly because NaN equality is
+    /// not a usable round-trip predicate. `str::parse::<f64>` accepts all
+    /// three, so the pull decoder round-trips them unchanged.
     #[test]
-    fn nonfinite_floats_encode_to_parseable_spellings() {
+    fn nonfinite_floats_encode_to_the_query_api_spellings() {
         for (f, expected) in [
             (f64::NAN, "NaN"),
-            (f64::INFINITY, "inf"),
-            (f64::NEG_INFINITY, "-inf"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
         ] {
             let encoded = encode_value(&Value::Float(f)).unwrap();
             assert_eq!(encoded["_value"], Json::String(expected.to_string()));
@@ -326,45 +364,220 @@ mod tests {
         }
     }
 
-    /// A VECTOR encodes as the ADR-0181 item 6 object and decodes back with
-    /// the declared coordinate kind.
+    /// A VECTOR encodes as the ADR-0181 item 6 object — with the Query
+    /// API's closed `coordinatesType` vocabulary, one row per kind — and
+    /// decodes back with the declared coordinate kind. The encoder's
+    /// names are pinned against the canonical engine names deliberately:
+    /// `canonical_name()` spells `INTEGER8`/`INTEGER`/`FLOAT`, which the
+    /// server answers with 400 `Type INTEGER is not supported.` (verified
+    /// against 2026.10; only FLOAT32 agrees in both vocabularies).
     #[test]
-    fn vector_encodes_as_the_coordinates_object() {
-        let value = Value::vector(
-            relate_core::VectorCoordKind::Float64,
-            VectorCoords::from_f64(vec![0.5, -1.25]),
-        );
-        let encoded = encode_value(&value).unwrap();
-        assert_eq!(
-            encoded,
-            serde_json::json!({
-                "$type": "Vector",
-                "_value": {"coordinatesType": "FLOAT", "coordinates": ["0.5", "-1.25"]}
-            })
-        );
-        assert_eq!(crate::typed_value::decode_value(&encoded).unwrap(), value);
+    fn vector_coordinates_type_uses_the_query_api_vocabulary() {
+        for (kind, coords, wire_name, wire_coords) in [
+            (
+                relate_core::VectorCoordKind::Int8,
+                VectorCoords::from_int(vec![1, -5, 10]),
+                "INT8",
+                vec!["1", "-5", "10"],
+            ),
+            (
+                relate_core::VectorCoordKind::Int16,
+                VectorCoords::from_int(vec![1, 2]),
+                "INT16",
+                vec!["1", "2"],
+            ),
+            (
+                relate_core::VectorCoordKind::Int32,
+                VectorCoords::from_int(vec![1, 2]),
+                "INT32",
+                vec!["1", "2"],
+            ),
+            (
+                relate_core::VectorCoordKind::Int64,
+                VectorCoords::from_int(vec![1, 2, 3]),
+                "INT64",
+                vec!["1", "2", "3"],
+            ),
+            (
+                relate_core::VectorCoordKind::Float32,
+                VectorCoords::from_f32(vec![0.5, 1.5]),
+                "FLOAT32",
+                vec!["0.5", "1.5"],
+            ),
+            (
+                relate_core::VectorCoordKind::Float64,
+                VectorCoords::from_f64(vec![0.5, -1.25]),
+                "FLOAT64",
+                vec!["0.5", "-1.25"],
+            ),
+        ] {
+            let value = Value::vector(kind, coords);
+            let encoded = encode_value(&value).unwrap();
+            assert_eq!(
+                encoded,
+                serde_json::json!({
+                    "$type": "Vector",
+                    "_value": {"coordinatesType": wire_name, "coordinates": wire_coords}
+                }),
+                "{kind:?}"
+            );
+            assert_eq!(
+                crate::typed_value::decode_value(&encoded).unwrap(),
+                value,
+                "{kind:?}"
+            );
+        }
     }
 
-    /// A named-zone DATETIME encodes as `ZonedDateTime`, a fixed-offset one
-    /// as `OffsetDateTime` — the two tags that decode into the engine's
-    /// one `datetime` kind.
+    /// One golden envelope per encodable kind, in the exact dialect the
+    /// Query API's typed request media type accepts (every spelling below
+    /// verified against neo4j 2026.10: the same bodies answer 202, and
+    /// each pre-fix divergence answered 400). This is the push side of
+    /// ADR-0181's tag table: a new kind or spelling change must update
+    /// this table and the server dialect together.
     #[test]
-    fn datetime_tags_split_on_the_named_zone() {
-        let named = Value::Temporal(
-            relate_core::temporal::parse_iso("datetime", "2024-05-06T12:34:56+01:00").unwrap(),
-        );
-        // Build a named-zone one through the engine's own Display parser:
-        // parse a zoned spelling if the grammar allows it; otherwise pin the
-        // fixed-offset form.
-        match &named {
-            Value::Temporal(Temporal::DateTime { zone, .. }) => {
-                if zone.is_some() {
-                    assert_eq!(encode_value(&named).unwrap()["$type"], "ZonedDateTime");
-                } else {
-                    assert_eq!(encode_value(&named).unwrap()["$type"], "OffsetDateTime");
-                }
-            }
-            other => panic!("a datetime parses to DateTime, got {other:?}"),
+    fn every_kind_encodes_to_the_query_api_dialect() {
+        let mut map = BTreeMap::new();
+        map.insert("a".to_string(), Value::Bool(false));
+        map.insert("b".to_string(), Value::Float(1.5));
+        let table = [
+            (
+                Value::Null,
+                serde_json::json!({"$type": "Null", "_value": null}),
+            ),
+            (
+                Value::Bool(true),
+                serde_json::json!({"$type": "Boolean", "_value": true}),
+            ),
+            (
+                Value::Int(-42),
+                serde_json::json!({"$type": "Integer", "_value": "-42"}),
+            ),
+            (
+                Value::Float(3.5),
+                serde_json::json!({"$type": "Float", "_value": "3.5"}),
+            ),
+            (
+                Value::String("hello".into()),
+                serde_json::json!({"$type": "String", "_value": "hello"}),
+            ),
+            (
+                Value::List(vec![Value::Int(1), Value::String("x".into())].into()),
+                serde_json::json!({"$type": "List", "_value": [
+                    {"$type": "Integer", "_value": "1"},
+                    {"$type": "String", "_value": "x"}
+                ]}),
+            ),
+            (
+                Value::Map(map.into()),
+                serde_json::json!({"$type": "Map", "_value": {
+                    "a": {"$type": "Boolean", "_value": false},
+                    "b": {"$type": "Float", "_value": "1.5"}
+                }}),
+            ),
+            (
+                Value::Temporal(temporal("date", "2024-05-06")),
+                serde_json::json!({"$type": "Date", "_value": "2024-05-06"}),
+            ),
+            (
+                Value::Temporal(temporal("localtime", "12:34:56")),
+                serde_json::json!({"$type": "LocalTime", "_value": "12:34:56"}),
+            ),
+            (
+                Value::Temporal(temporal("time", "12:34:56+01:00")),
+                serde_json::json!({"$type": "Time", "_value": "12:34:56+01:00"}),
+            ),
+            (
+                Value::Temporal(temporal("localdatetime", "2024-05-06T12:34:56")),
+                serde_json::json!({"$type": "LocalDateTime", "_value": "2024-05-06T12:34:56"}),
+            ),
+            (
+                Value::Temporal(temporal("datetime", "2024-05-06T12:34:56+01:00")),
+                serde_json::json!({"$type": "OffsetDateTime", "_value": "2024-05-06T12:34:56+01:00"}),
+            ),
+            (
+                Value::Temporal(temporal("datetime", "2026-01-15T12:34:56[Europe/Berlin]")),
+                serde_json::json!({"$type": "ZonedDateTime", "_value": "2026-01-15T12:34:56+01:00[Europe/Berlin]"}),
+            ),
+            (
+                Value::Temporal(temporal("duration", "P1Y2M3DT4H5M6.5S")),
+                serde_json::json!({"$type": "Duration", "_value": "P1Y2M3DT4H5M6.5S"}),
+            ),
+            (
+                Value::Point(PointValue::cartesian_2d(1.2, 3.4)),
+                serde_json::json!({"$type": "Point", "_value": "SRID=7203;POINT (1.2 3.4)"}),
+            ),
+            (
+                Value::Point(PointValue::cartesian_3d(1.0, 2.0, -3.0)),
+                serde_json::json!({"$type": "Point", "_value": "SRID=9157;POINT Z (1.0 2.0 -3.0)"}),
+            ),
+            (
+                Value::Uuid(0x1234u128),
+                serde_json::json!({"$type": "UUID", "_value": "00000000-0000-0000-0000-000000001234"}),
+            ),
+            (
+                Value::vector(
+                    relate_core::VectorCoordKind::Int8,
+                    VectorCoords::from_int(vec![1, -5, 10]),
+                ),
+                serde_json::json!({"$type": "Vector", "_value":
+                    {"coordinatesType": "INT8", "coordinates": ["1", "-5", "10"]}}),
+            ),
+        ];
+        for (value, expected) in table {
+            // The expected envelope names the row (every golden row is
+            // distinct), so a failure message never needs the engine
+            // value's Debug — a Uuid formatted into a message reads as
+            // cleartext logging of an identifier to code scanning.
+            let encoded = encode_value(&value).unwrap_or_else(|e| panic!("{expected}: {e}"));
+            assert_eq!(encoded, expected, "wrong envelope for {expected}");
+        }
+    }
+
+    /// A zoned datetime whose zone is not an IANA region — `datetime()`
+    /// resolves through UTC, and so does any `[UTC]`/`Z` spelling —
+    /// travels as `OffsetDateTime` with the offset-only `_value` that tag
+    /// demands, mirroring the server's own emission (its typed response
+    /// for `RETURN datetime()` is `OffsetDateTime …Z`; a
+    /// `ZonedDateTime` envelope with an offset-only `_value` answers
+    /// HTTP 400 — verified against 2026.10, the REL8-2530 report). The
+    /// wire collapses the zone spelling to its offset, so these are
+    /// pinned as envelopes rather than round-trips.
+    #[test]
+    fn non_iana_zoned_datetimes_travel_as_offset_datetime() {
+        for iso in ["2026-01-15T12:34:56Z", "2026-01-15T12:34:56[UTC]"] {
+            let value = Value::Temporal(temporal("datetime", iso));
+            assert_eq!(
+                encode_value(&value).unwrap(),
+                serde_json::json!({"$type": "OffsetDateTime", "_value": "2026-01-15T12:34:56Z"}),
+                "{iso}"
+            );
+        }
+    }
+
+    /// The two half-precision vector kinds have no Query API
+    /// `coordinatesType`, and the server rejects a non-finite coordinate
+    /// outright (22NBG `Invalid vector coordinates`) — both fail loudly
+    /// here, never as a request.
+    #[test]
+    fn unrepresentable_vectors_fail_loudly() {
+        for kind in [
+            relate_core::VectorCoordKind::Float16,
+            relate_core::VectorCoordKind::BFloat16,
+        ] {
+            let value = vector(kind, &[Value::Float(0.5)]);
+            let err = encode_value(&value).unwrap_err().to_string();
+            assert!(err.contains(kind.canonical_name()), "{err}");
+            assert!(err.contains("coordinatesType"), "{err}");
+        }
+        // A non-finite coordinate is refused at the scalar seam too: the
+        // constructors already reject it (VectorCoords::from_f64 panics on
+        // `inf`), so this is fail-closed defense — a future constructor
+        // change can never let one reach the request the server answers
+        // 22NBG.
+        for f in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = decimal_string(&Coord::F(f)).unwrap_err().to_string();
+            assert!(err.contains("not finite"), "{err}");
         }
     }
 

@@ -1500,7 +1500,10 @@ relate push --to neo4j.env --database ./movies
 A byte-array property cannot be pushed (the engine's byte array is
 statement-scoped, ADR-0327) and fails with
 `push failed: property "blob": a byte array property …`; graph elements in
-property position fail the same way. There is no silent STRING fallback.
+property position fail the same way. A `VECTOR` property whose coordinate
+type the Query API's `coordinatesType` vocabulary does not carry
+(`FLOAT16`, `BFLOAT16`) and a non-finite vector coordinate fail the same
+way, before any request. There is no silent STRING fallback.
 
 A `--from` env file that is group- or world-readable (Unix mode `& 0o077 != 0`)
 triggers a non-fatal warning naming the file and suggesting `chmod 600`, but
