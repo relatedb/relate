@@ -475,9 +475,14 @@ foreign thread with the same typed error, and the deferred cleanup — the nativ
 then runs from that thread; no unraisable exception is
 emitted.
 
-The GIL is released around the engine call (`execute` / `execute_arrow`), so
-other Python threads make progress while a query runs; the constraint is
-affinity, not serialization. One connection per thread works for `:memory:`; a
+The GIL is released around the engine calls that move a whole store (GH
+#1017): the query call (`execute` / `execute_arrow`), the store open behind
+`connect()` / `reset()`, the checkpoint behind `flush()` / `close()`, and
+the in-memory-graph teardown at `close()` — so other Python threads make
+progress while any of them runs. Transaction control and the introspection
+calls still hold it (`commit()` fsyncs the WAL under the GIL); the
+constraint elsewhere is affinity, not serialization. One connection per
+thread works for `:memory:`; a
 second writable open of a file-backed store is refused by the writer lease
 (ADR-0136), so a shared file store means one owning connection per process (or
 a read-only handle beside a writer).
