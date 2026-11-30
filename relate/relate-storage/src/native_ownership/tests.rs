@@ -160,10 +160,10 @@ fn offline_adoption_recovers_pre_adr_snapshot_and_wal_without_lock_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("legacy");
     let wal_path = root.join("wal/00000001.log");
-    std::fs::create_dir_all(root.join("wal")).unwrap();
-    std::fs::write(root.join("manifest.json"), &manifest).unwrap();
-    std::fs::write(root.join("graph.json"), &snapshot).unwrap();
-    std::fs::write(&wal_path, &frames).unwrap();
+    // The one fixture materializer (ADR-0738's test kit): the byte
+    // reads above feed this test's own verification and stability
+    // asserts, the build itself is shared.
+    super::marker_adoption::tests::materialize_pre_adr0084_store(&root);
 
     for result in [
         parse_uri(root.to_str().unwrap()).map(|_| ()),

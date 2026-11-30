@@ -15,9 +15,10 @@ use super::{DirectoryRole, RootShape};
 
 /// The one spelling of the foreign-marker refusal — marker bytes that
 /// match neither the role's marker nor the empty (legacy) marker —
-/// shared by every admission site in this module; each keeps only its
-/// own policy layered on the verdict.
-fn wrong_role(marker: &Path) -> Error {
+/// shared by every admission site in this module and the marker
+/// adoption's foreign-legacy-bytes refusal (ADR-0738); each keeps only
+/// its own policy layered on the verdict.
+pub(crate) fn wrong_role(marker: &Path) -> Error {
     Error::storage(format!(
         "wrong or malformed lock role at {}",
         marker.display()

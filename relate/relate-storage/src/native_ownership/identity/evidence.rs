@@ -10,7 +10,7 @@ use crate::vfs::NativeVfs;
 use relate_core::file_identity::nofollow;
 use relate_core::{Error, Result};
 
-use super::super::LOCK_MARKER;
+use super::super::{LOCK_MARKER, LOCK_SPELLINGS};
 use super::is_same_dir;
 
 /// Whether an entry exists by lstat: `NotFound` means absent, every other
@@ -32,9 +32,16 @@ pub(crate) fn lstat_meta(path: &Path) -> Result<Option<std::fs::Metadata>> {
     }
 }
 
+/// A directory whose only entries are lock markers (either spelling,
+/// ADR-0738 — an un-adopted store's legacy marker names the same
+/// emptiness) counts as empty.
 pub(crate) fn empty_except_lock(path: &Path) -> Result<bool> {
     for entry in fs::read_dir(path)? {
-        if entry?.file_name() != LOCK_MARKER {
+        let name = entry?.file_name();
+        if !LOCK_SPELLINGS
+            .iter()
+            .any(|marker| name.as_encoded_bytes() == marker.as_bytes())
+        {
             return Ok(false);
         }
     }

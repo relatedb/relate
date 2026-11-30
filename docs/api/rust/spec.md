@@ -987,7 +987,7 @@ checks both a Map and an incompatible `Int`/`Str` column in CI.
 - `Type` — value type mismatch. The typed variants `ParameterMissing`, `DatabaseNotFound`, `Arithmetic(ArithmeticFailure)` and `Cancelled` are specified in [Typed error variants](errors.md) (ADR-0307, ADR-0308).
 - `Conflict` — optimistic write-write conflict at WAL append, or a commit-time uniqueness admission conflict when a slot would introduce a `unique`/`key` constrained tuple already held by another live entity (`Display` is `write-write conflict`). Retry in the client (ADR-0017); a retried uniqueness-admission statement sees the winner and reports the precise `ConstraintValidationFailed` violation (ADR-0439).
 - `Capacity { used, limit, kind }` — a growing write would exceed the live graph + index cap (ADR-0042; `kind: CapacityKind::Graph`, `Display` is the historical `capacity exceeded: used={used} limit={limit}`), or one expression-built value, or one result cell's expanded size (shared payloads counted per reference, ADR-0691), would exceed the per-allocation cap (ADR-0463; `kind: CapacityKind::Expression`, `Display` is the plain-language line naming the attempt, the safety intent, and `--expression-memory-limit`), or a write would cross the sealed adjacency tier's structural bounds (ADR-0599; `kind: CapacityKind::AdjacencyTypes` when one node would hold more than 65,535 distinct relationship types in a single direction — the span length's `u16` — and `kind: CapacityKind::SealedArena` when one direction's folded hop streams would cross the arena's 4 GiB offset bound, `used` being that arena's bytes plus the batch's growth, never the store's whole charge, so a delete is never refused for a bound it shrinks toward). The adjacency refusals are counted per group commit and fire with no size limit configured, before the redo is logged; `Display` names the bound and the one action. Shrinks and reads still succeed. The engine does not retry.
-- `Locked(String)` — nonblocking OS lock contention on a Native database root's `.cypherlite.lock` or `.cypherlite.writer`, its WAL directory's matching files (including an external `wal_dir`), or the `.rl` host file, whether the other independent opener is in this process or another. Writable opens share the identity marker and exclusively lock `.cypherlite.writer` (ADR-0136). Read-only opens take only the shared identity lock, or a shared lock on a `.rl` host whose writer still holds the exclusive lock. Reset still takes an exclusive lock on `.cypherlite.lock`. `Display` is `storage locked: {0}` (the contained path). `Database::open`/`open_with` fails before bundle initialization or WAL replay. Root is acquired before WAL; if they are the same directory, the lease is reused. Failed opens release acquired leases; stable Native `.cypherlite.lock` files remain on disk after close. A `Connection` keeps the shared database alive after its `Database` handle is dropped; `StoreTarget`/VFS handles, checkpoints, timer work, and final-drop persistence retain ownership too. The locks release after the last live owner and its final persistence complete, or on process exit/crash. `:memory:` does not lock. Permission failures, invalid paths, unsupported lock operations, corruption and unrelated I/O errors are `Io`/`Storage`, not `Locked` (ADR-0097). See the [runnable exclusive-open example](examples/storage_lock.md).
+- `Locked(String)` — nonblocking OS lock contention on a Native database root's `.relate.lock` or `.relate.writer`, its WAL directory's matching files (including an external `wal_dir`), or the `.rl` host file, whether the other independent opener is in this process or another. Writable opens share the identity marker and exclusively lock `.relate.writer` (ADR-0136). Read-only opens take only the shared identity lock, or a shared lock on a `.rl` host whose writer still holds the exclusive lock. Reset still takes an exclusive lock on `.relate.lock`. `Display` is `storage locked: {0}` (the contained path). `Database::open`/`open_with` fails before bundle initialization or WAL replay. Root is acquired before WAL; if they are the same directory, the lease is reused. Failed opens release acquired leases; stable Native `.relate.lock` files remain on disk after close. A `Connection` keeps the shared database alive after its `Database` handle is dropped; `StoreTarget`/VFS handles, checkpoints, timer work, and final-drop persistence retain ownership too. The locks release after the last live owner and its final persistence complete, or on process exit/crash. `:memory:` does not lock. The markers are `.relate.lock`/`.relate.writer` with `RELATE-LOCK-v1 root|wal` role bytes (ADR-0738); a writable open adopts a legacy store's `.cypherlite.*` markers in place first — one rename per file under the writer lease, a legacy-typed role retyped, both spellings present refused with the hand repair, a crash inside the window resumed at the next writable open, and a live pre-rename writer's lease failing the adoption with `Error::Locked` before anything is renamed. Read-only opens never adopt: legacy marker presence refuses closed naming the one writable open that adopts it. Permission failures, invalid paths, unsupported lock operations, corruption and unrelated I/O errors are `Io`/`Storage`, not `Locked` (ADR-0097). See the [runnable exclusive-open example](examples/storage_lock.md).
 - `Storage` — WAL / snapshot VFS (ADR-0072), including malformed tagged values,
   valid but unsupported stored Geometry (with entity ID and property path), or
   unsupported JSON snapshot `value_encoding` during `Database::open`; also
@@ -1010,9 +1010,9 @@ checks both a Map and an incompatible `Int`/`Str` column in CI.
   next open re-migrates (ADR-0127); also
   unrepresentable core temporals on JSON `Database::checkpoint`, with entity ID
   and full property path before serialization (ADR-0087). A Native database or
-  `.rl` bundle under an existing Native root's `.cypherlite.lock` is refused even after
+  `.rl` bundle under an existing Native root's `.relate.lock` is refused even after
   that root closes. An existing external WAL directory containing a nested
-  Native `.cypherlite.lock` or `.rl` bundle cannot be attached; reset refuses such
+  Native `.relate.lock` or `.rl` bundle cannot be attached; reset refuses such
   identities in either the root or disjoint WAL tree before staging or deleting
   anything (ADR-0097).
 - `Io` — local filesystem
@@ -1026,13 +1026,13 @@ Thread safety: `Database` is `Send + Sync`. Do not share a `Connection` across t
 
 New Native database directories (including WAL and shard directories) are
 created with Unix mode `0700` (also new parent components); new Native files
-(including `.cypherlite.lock`, WAL, snapshot, and temporary files) and `.rl` host files
+(including `.relate.lock`, WAL, snapshot, and temporary files) and `.rl` host files
 use `0600` even with a permissive umask. A more restrictive umask can remove
 permissions and make open fail. Existing paths retain their modes; opening does
 not chmod or migrate them. The bundle contains its virtual WAL, snapshots and
 catalog in **one host file**, without a `.rl.lock` or other sidecar. Relative,
 absolute, `file://`, symlink and bundle hard-link aliases resolve to the same
-ownership identity; a symlink in a Native `.cypherlite.lock` final component is refused.
+ownership identity; a symlink in a Native `.relate.lock` final component is refused.
 Windows inherits host ACLs rather than promising Unix modes (ADR-0097).
 Locks coordinate cooperating processes on supported local filesystems; they
 are not filesystem permissions or a guarantee on a network filesystem without
@@ -1066,10 +1066,14 @@ root opened with root == WAL. The root must have a typed root marker or a
 direct regular `manifest.json`/`graph.json`; the direct non-symlink WAL must
 contain a correctly named segment with a readable WAL magic (`MDBWAL01` or
 `MDBWAL02`) and no root-specific
-evidence. Existing `.cypherlite.lock` must be missing, empty or already correctly typed;
+evidence. Existing `.relate.lock` must be missing, empty or already correctly typed;
 other nested identities, a reset-incomplete marker, or wrong role return
 `Storage` without adopting. A live lease returns `Locked`. The helper
-preflights both trees before creating missing `.cypherlite.lock` files; with root then WAL
+first adopts a store still carrying the legacy `.cypherlite.*` marker
+spelling (ADR-0738) — per file, one rename under the writer lease with
+the typed roles retyped — so its own marker creation can never plant the
+adopted spelling beside a legacy one. It then
+preflights both trees before creating missing `.relate.lock` files; with root then WAL
 leases held it rechecks physical identities, roles and nested owners, writes
 the WAL then root roles in place, and syncs each role and its containing
 directory on Unix. No WAL, manifest or snapshot data is moved, deleted or
@@ -1086,14 +1090,19 @@ external file, and reset unlinks only the alias. Native reset scans the physical
 root subtree and any disjoint external WAL subtree without following directory
 symlinks or Windows reparse points; attaching an existing external WAL also
 scans it before creating its lock and again under its lease. These scans
-refuse pre-existing nested `.cypherlite.lock` markers or regular `.rl` bundles,
+refuse pre-existing nested `.relate.lock` markers or regular `.rl` bundles,
 including independently owned live databases (`Storage`, no tombstones or
 content changes). Files with bundle magic are also protected when reached via
 an external `.rl` alias to a differently named host file under the root; a
 `.rl` symlink within the root to an internal target is rejected. The root and
-its directly contained owned `wal/.cypherlite.lock` are excluded (a markerless parent
-does not presume it owns a `wal/.cypherlite.lock`). Only the disjoint WAL's own verified
-`.cypherlite.lock` is exempt in that tree, never a child's marker. Ancestor checks take
+its directly contained owned `wal/.relate.lock` are excluded (a markerless parent
+does not presume it owns a `wal/.relate.lock`). Only the disjoint WAL's own verified
+`.relate.lock` is exempt in that tree, never a child's marker. The scans match
+both marker spellings case-insensitively, and the ancestor checks probe both —
+a child or ancestor store not opened since the rename still carries its
+markers at the legacy spelling and must stay visible (ADR-0738). Native reset
+adopts a store still carrying the legacy marker spelling before it reads or
+creates any marker, for the same reason. Ancestor checks take
 O(path depth); first open of a markerless existing Native directory, external
 WAL attachment, and Native reset additionally scan O(entries) in the inspected
 trees. The WAL directory is also scanned on persistent Native open, before and

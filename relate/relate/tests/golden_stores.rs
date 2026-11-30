@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use relate::{Connection, Database, OpenOptions, Value};
 use relate_storage::{
-    is_bundle_path, read_to_vec, SnapshotCodecKind, Vfs, LOCK_MARKER, MAGIC, ROOT_ROLE, WAL_ROLE,
+    is_bundle_path, read_to_vec, SnapshotCodecKind, Vfs, LEGACY_LOCK_MARKER, LEGACY_ROOT_ROLE,
+    LEGACY_WAL_ROLE, LOCK_MARKER, MAGIC, ROOT_ROLE, WAL_ROLE,
 };
 use relate_test_support::vfs_walk::walk_vfs;
 
@@ -198,12 +199,17 @@ fn run_golden(store: &GoldenStore) {
     copy_fixture(&fixture, &working);
 
     // A bundle locks the host file itself; only a Native directory carries
-    // marker files.
+    // marker files. The frozen fixtures keep their historical bytes —
+    // the pre-rename marker spelling and role bytes (ADR-0738); the
+    // first writable open below adopts them, pinned after the open.
     if !is_bundle_path(&working) {
-        assert_eq!(std::fs::read(working.join(LOCK_MARKER)).unwrap(), ROOT_ROLE);
         assert_eq!(
-            std::fs::read(working.join("wal").join(LOCK_MARKER)).unwrap(),
-            WAL_ROLE
+            std::fs::read(working.join(LEGACY_LOCK_MARKER)).unwrap(),
+            LEGACY_ROOT_ROLE
+        );
+        assert_eq!(
+            std::fs::read(working.join("wal").join(LEGACY_LOCK_MARKER)).unwrap(),
+            LEGACY_WAL_ROLE
         );
         let mut tmp_files = Vec::new();
         collect_tmp_files(&working, &mut tmp_files);
@@ -255,6 +261,20 @@ fn run_golden(store: &GoldenStore) {
         let mut conn = db.connect().unwrap();
         assert_contents(&mut conn);
         db.checkpoint().unwrap();
+    }
+
+    // ADR-0738: the first writable open adopted the frozen fixtures'
+    // legacy markers — renamed in place, the typed roles retyped,
+    // nothing left at the legacy spelling. (Bundle fixtures carry no
+    // markers.)
+    if !is_bundle_path(&working) {
+        assert_eq!(std::fs::read(working.join(LOCK_MARKER)).unwrap(), ROOT_ROLE);
+        assert_eq!(
+            std::fs::read(working.join("wal").join(LOCK_MARKER)).unwrap(),
+            WAL_ROLE
+        );
+        assert!(!working.join(LEGACY_LOCK_MARKER).exists());
+        assert!(!working.join("wal").join(LEGACY_LOCK_MARKER).exists());
     }
 
     // LABS-132: re-checkpointing a golden store is byte-stable.

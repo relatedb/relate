@@ -120,10 +120,10 @@ timestamps at the same boundary with `Error::Storage`. A valid commit at
 the [compiled example](examples/id_exhaustion.md) exercises these paths.
 
 Independent writable opens, including another process or a root sharing an
-overridden WAL directory, take a shared lock on `.cypherlite.lock` and an
-exclusive `.cypherlite.writer` lease before recovery (ADR-0097, ADR-0136).
+overridden WAL directory, take a shared lock on `.relate.lock` and an
+exclusive `.relate.writer` lease before recovery (ADR-0097, ADR-0136).
 A read-only open takes only the shared identity locks, so it can share a
-native directory with the writer. Native uses a stable `.cypherlite.lock` in
+native directory with the writer. Native uses a stable `.relate.lock` in
 the database root and another in its WAL directory, including an external
 override; `.rl` locks its single host file without a sidecar, and a
 read-only bundle cannot share that file with a writer. Contention promptly

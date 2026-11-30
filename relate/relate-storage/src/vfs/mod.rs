@@ -312,7 +312,7 @@ pub trait Vfs: Send + Sync {
         }
     }
 
-    /// Move this opener's `.cypherlite.writer` lease out, once.
+    /// Move this opener's `.relate.writer` lease out, once.
     /// `None` for a read-only open, a non-native VFS, or a lease already taken.
     #[cfg(not(target_arch = "wasm32"))]
     fn take_writer_lease(&self) -> Option<crate::WriterLease> {
