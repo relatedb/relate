@@ -14,6 +14,8 @@ REFERENCES:
   - "[[adr/0256-vector-search-flat-scan-rewrite]]"
   - "[[adr/0424-vector-binary-companion]]"
   - "[[adr/0705-vector-search-packed-matrix]]"
+  - "[[adr/0735-vector-compact-durable-encoding]]"
+  - "[[adr/0736-vector-stored-precision]]"
 ---
 
 # 0706: Vector values carry their coordinates packed — one canonical constructor, the scan reads rows in place
@@ -92,8 +94,11 @@ reader keeps its own.
 5. **Durable forms unchanged this change.** WAL and checkpoint encodings
    keep today's elementwise shape; decoders rebuild through the canonical
    constructor. The project is pre-publish, so no migration is owed, and
-   a packed durable encoding (an open-time and disk-space win) stays a
-   separate follow-up decision.
+   a packed durable encoding (an open-time and disk-space win) is the
+   follow-up decision [ADR-0735](./0735-vector-compact-durable-encoding.md),
+   and half-width stored families are
+   [ADR-0736](./0736-vector-stored-precision.md); the in-memory form here
+   keeps `Float16`/`BFloat16` on `Arc<[f32]>` until they land.
 
 6. **ADR-0705's matrix fate is decided by measurement, not here.** A
    structure-free scan — packed rows read in place, single-key property
