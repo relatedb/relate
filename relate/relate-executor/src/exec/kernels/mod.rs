@@ -27,32 +27,14 @@ pub(crate) mod matcher;
 mod matcher_tests;
 pub(crate) mod program;
 
-// The frontier-NFA compiler (ADR-0478 Decision 1): `compile` is
-// production-read by the frontier matcher arm (`frontier_match`) as its
-// structural proof engine, and the tables it returns are production-read
-// by the BFS runner (`frontier`).
-pub(crate) mod nfa;
-#[cfg(test)]
-mod nfa_tests;
-
-// The frontier BFS core (ADR-0478 Decision 1): the level-synchronous
-// walk over the ExecGraph overlay that a compiled `FrontierNfa` drives,
-// run by the rider wiring (`frontier_run`) and the witness emission
-// (`frontier_emit`).
-pub(crate) mod frontier;
-#[cfg(test)]
-mod frontier_tests;
-
-// The frontier family's table vocabulary (ADR-0478 Decision 6's
-// allocation half): the sparse tables one run reads and writes (sized
-// by the pairs it touches, never the store's span), the run's
-// endpoint/arrival/chain records, and the allocation ceiling that bounds
-// them — split from the BFS runner (`frontier`) by the file-size rule;
-// the runner and every consumer (the emission, the re-arrival rule)
-// read these shapes.
-pub(crate) mod frontier_tables;
-#[cfg(test)]
-mod frontier_tables_tests;
+// The frontier NFA and BFS traversal engine (ADR-0478) moved to `exec/frontier/`.
+#[allow(unused_imports)]
+pub(crate) use crate::exec::frontier::frontier_run::try_frontier_rows;
+#[allow(unused_imports)]
+pub(crate) use crate::exec::frontier::{
+    frontier, frontier_cost, frontier_count, frontier_emit, frontier_match, frontier_run,
+    frontier_tables, nfa, rearival,
+};
 
 // The sparse node-keyed map under the frontier family's tables and the
 // re-arrival rule's buffers: open-addressed, generation-stamped (O(1)
@@ -63,84 +45,9 @@ pub(crate) mod node_map;
 // stage-local table and the `Memoized` predicate wrapper the chain kernel
 // puts in front of its admission.
 pub(crate) mod construct_memo;
-mod guard_memo;
+pub(crate) mod guard_memo;
 pub(crate) mod memo;
 pub(crate) mod value_hash;
-
-// The re-arrival rule (ADR-0478 §3): the frontier BFS's pool-exactness
-// seam — the default pool's trail-existence proofs at every accepting
-// arrival it cannot already prove a trail for, and the walk pool's
-// below-min candidates through the walk-length check. Reached through
-// `frontier` and `frontier_emit`; its bounded-search core is the rule's
-// own child module (`rearival::search`), never a sibling.
-pub(crate) mod rearival;
-#[cfg(test)]
-mod rearival_tests;
-
-// The frontier family's plan-time matcher arm (ADR-0478 §2): the
-// structural and answer-shape proofs plus the cost gate, compiled by the
-// rider wiring (`frontier_run`).
-pub(crate) mod frontier_cost;
-#[cfg(test)]
-mod frontier_cost_tests;
-pub(crate) mod frontier_match;
-#[cfg(test)]
-mod frontier_match_tests;
-
-// The witness reconstruction and capped emission (ADR-0478 Decision 1's
-// output-sensitive half): the parent+rel tables' reader, binding the row
-// shapes the DFS emits for the ≤ cap witnesses — the capped consumer's
-// emission, run by the rider wiring.
-pub(crate) mod frontier_emit;
-#[cfg(test)]
-mod frontier_emit_tests;
-
-// The frontier rung's per-push charge pins (LABS-1077): the emission
-// points' capped refusal while rows land, mirroring the dispatch layer's
-// aggregate-charge pins.
-#[cfg(test)]
-mod frontier_charge_tests;
-
-// The frontier family's rider wiring (ADR-0478 §2/§6): the executor
-// plug-in — the row rung on the MATCH operator ladder and the EXISTS arm
-// inside `try_exists_kernel`, the seeds, the PROFILE counters, the
-// budget-tick symmetry's engaged half.
-#[cfg(test)]
-mod frontier_rider_tests;
-pub(crate) mod frontier_run;
-
-// The walk-count arm: a non-DISTINCT `count` over a bounded WALK-pool
-// quantified pattern, answered from per-level (node, state)
-// multiplicities and a last-leg degree sum over the admitted arrivals — a MATCH fold,
-// tried first in `dispatch::try_match_folds`.
-pub(crate) mod frontier_count;
-#[cfg(test)]
-mod frontier_count_tests;
-
-// The statement-level A/B differential (ADR-0478 Decision 4's test
-// half, the differential-suite node): the same whole statements run
-// engaged and stood down over the rearival suite's generated
-// multigraphs, the fixture matrix, and hand-built cyclic edge cases —
-// answer-set equality for distinct-endpoint and EXISTS answers, per-row
-// validity for capped paths, identical rows for every decline.
-#[cfg(test)]
-mod frontier_differential_tests;
-
-// The boundary-pair comparison (`n <> p`) the distinct-endpoint consumer
-// admits (LABS-1433): the matcher's decisions and the differential
-// against the stood-down walker.
-#[cfg(test)]
-mod frontier_pair_tests;
-
-// The capped emission's unfilled-cap fall-through (REL8-2076 finding 29):
-// a `LIMIT` whose cap exceeds the reached (seed, endpoint) pairs declines
-// (`short-cap`) so the walker's cap rider emits `min(want, paths)` rows.
-#[cfg(test)]
-mod frontier_short_cap_tests;
-
-// The PROFILE record's plan-time decline reason (LABS-1437).
-#[cfg(test)]
-mod frontier_decline_tests;
 
 // The diagnostic engine switch's routing pins (ADR-0519): the forced
 // rung, the stood-down kernels, and the auto twin — the switch's own
@@ -201,7 +108,10 @@ use program::{NodePred, NodeTarget};
 /// grouping, ordering, or paging: the answer is the walk count. The
 /// RETURN-shape gate both count folds consult (the frontier walk count
 /// and the chain count), so it lives beside them in the shared parent.
-fn counted_return<'c>(clause: Option<&'c Clause>, pattern: &PathPattern) -> Option<&'c Projection> {
+pub(crate) fn counted_return<'c>(
+    clause: Option<&'c Clause>,
+    pattern: &PathPattern,
+) -> Option<&'c Projection> {
     let Some(Clause::Return {
         distinct: false,
         group_by: None,
@@ -461,7 +371,7 @@ pub(crate) fn scan_segment(
 }
 
 /// Admit a non-empty candidate list through one target's program.
-fn scan_admit(
+pub(crate) fn scan_admit(
     ctx: ExecCtx<'_>,
     target: &NodeTarget<'_>,
     candidates: Vec<NodeId>,
@@ -562,33 +472,12 @@ thread_local! {
     static KERNELS_DISABLED: Cell<bool> = const { Cell::new(false) };
     /// Test counter: how many clauses the kernels took since the last take.
     static KERNEL_ENGAGED: Cell<u32> = const { Cell::new(0) };
-    /// Test hook: stand the frontier family down (the GPM DFS), so a
-    /// differential test can run the very same statement both ways —
-    /// the frontier's decline path is the per-row DFS it replaces, and
-    /// the other kernels stay engaged (the family-scoped sibling of
-    /// `KERNELS_DISABLED`).
-    static FRONTIER_DISABLED: Cell<bool> = const { Cell::new(false) };
-    /// Test hook: shrink the frontier family's per-run
-    /// table-allocation ceiling, so a decline test pins the
-    /// ceiling's run-time fall-through on a small graph instead of
-    /// building a run whose tables cross the production constant.
-    static FRONTIER_TABLE_BUDGET_OVERRIDE: Cell<Option<u64>> = const { Cell::new(None) };
-    /// Test hook: shrink the capped emission's deferred-pass rule work
-    /// budget, so a cut test forces the pass's own exhaustion on a
-    /// small graph instead of draining the production constant.
-    static REARRIVAL_DEFERRED_BUDGET_OVERRIDE: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Whether the test hook forced the per-row path.
 #[cfg(test)]
 fn kernels_disabled() -> bool {
     KERNELS_DISABLED.with(Cell::get)
-}
-
-/// Whether the test hook stood the frontier family down.
-#[cfg(test)]
-fn frontier_disabled() -> bool {
-    FRONTIER_DISABLED.with(Cell::get)
 }
 
 /// Whether the chain/hub-star kernels stand down for clauses of this
@@ -603,59 +492,22 @@ pub(crate) fn kernels_stood_down(graph: &Graph) -> bool {
     graph.pattern_engine() == PatternEngine::Walk || hooked
 }
 
-/// Whether the frontier family stands down for clauses of this store:
-/// the diagnostic switch's `walk` value (ADR-0519) or, in test builds,
-/// either differential hook — the family-scoped sibling of
-/// [`kernels_stood_down`], derived from it (one spelling of the walk
-/// check) plus the frontier-scoped hook.
-pub(crate) fn frontier_stood_down(graph: &Graph) -> bool {
-    #[cfg(test)]
-    return kernels_stood_down(graph) || frontier_disabled();
-    #[cfg(not(test))]
-    kernels_stood_down(graph)
-}
-
-/// The test hook's ceiling, when set — the frontier family's
-/// table-allocation check reads it in place of the production constant
-/// (`frontier_tables::within_table_budget`).
+#[allow(unused_imports)]
+pub(crate) use crate::exec::frontier::frontier_stood_down;
 #[cfg(test)]
-fn frontier_table_budget_override() -> Option<u64> {
-    FRONTIER_TABLE_BUDGET_OVERRIDE.with(Cell::get)
-}
-
-/// Test helper: run `f` with the frontier family's table-allocation
-/// ceiling held at `bytes`, restoring the production constant
-/// afterwards — including on unwind, the shared guards' own spelling.
-#[cfg(test)]
-pub(crate) fn with_frontier_table_budget<R>(bytes: u64, f: impl FnOnce() -> R) -> R {
-    super::test_support::with_override(&FRONTIER_TABLE_BUDGET_OVERRIDE, bytes, f)
-}
-
-/// The test hook's deferred-pass re-arrival budget, when set — the
-/// capped emission's deferred pass sizes its own rule instance's work
-/// budget with it in place of the production constant
-/// (`frontier_emit::Emission::finish`'s `RearivalRule`), so a test can
-/// force the pass's cut without touching the runner's instance.
-#[cfg(test)]
-fn rearival_deferred_budget_override() -> Option<u64> {
-    REARRIVAL_DEFERRED_BUDGET_OVERRIDE.with(Cell::get)
-}
-
-/// Test helper: run `f` with the capped emission's deferred-pass
-/// re-arrival work budget held at `work`, restoring the production
-/// constant afterwards — including on unwind, the shared guards' own
-/// spelling.
-#[cfg(test)]
-pub(crate) fn with_rearival_deferred_budget<R>(work: u64, f: impl FnOnce() -> R) -> R {
-    super::test_support::with_override(&REARRIVAL_DEFERRED_BUDGET_OVERRIDE, work, f)
-}
+#[allow(unused_imports)]
+pub(crate) use crate::exec::frontier::{
+    frontier_disabled, frontier_rider_tests, frontier_table_budget_override,
+    rearival_deferred_budget_override, with_frontier_disabled, with_frontier_table_budget,
+    with_rearival_deferred_budget,
+};
 
 /// Count one engaged kernel — the differential suites' test-only counter.
 /// The production rung is the ladder's own return value (LABS-1117), so
 /// this counter never feeds PROFILE: a nested evaluation's engagement
 /// cannot be attributed to the enclosing clause.
 #[cfg(test)]
-fn kernel_engaged() {
+pub(crate) fn kernel_engaged() {
     KERNEL_ENGAGED.with(|c| c.set(c.get() + 1));
 }
 
@@ -666,16 +518,6 @@ fn kernel_engaged() {
 #[cfg(test)]
 pub(crate) fn with_kernels_disabled<R>(f: impl FnOnce() -> R) -> R {
     super::test_support::with_flag_disabled(&KERNELS_DISABLED, f)
-}
-
-/// Test helper: run `f` with the frontier family stood down (the GPM
-/// DFS), restoring the flag afterwards — including on unwind, the
-/// shared guard's own spelling. The differential suites (the rider
-/// tests here, the feature's corpus differential) A/B every
-/// frontier-eligible shape through it.
-#[cfg(test)]
-pub(crate) fn with_frontier_disabled<R>(f: impl FnOnce() -> R) -> R {
-    super::test_support::with_flag_disabled(&FRONTIER_DISABLED, f)
 }
 
 /// Test helper: drain the engagement counter (0 = the per-row path took

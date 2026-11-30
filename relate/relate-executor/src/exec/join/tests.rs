@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
-use super::hash_join::{take_hash_join_engagements, with_hash_join_disabled};
-use super::test_support::{exec_cypher, profiled, try_exec_cypher_params};
+use super::{take_hash_join_engagements, with_hash_join_disabled};
+use crate::exec::test_support::{exec_cypher, profiled, try_exec_cypher_params};
 use crate::graph::Graph;
 
 /// Build a multi-hop graph:

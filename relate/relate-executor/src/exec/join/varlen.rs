@@ -21,14 +21,14 @@ use crate::pattern_walk::UsedRels;
 use crate::row::Row;
 use crate::UsedSet;
 
-use super::expand::match_resolved_path;
-use super::hash_join::{min_side_rows, row_node_id};
-use super::one_path::{match_one_path, PathFilters};
-use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
-use super::profiling::count_hash_join;
-use super::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
-use super::rider::BindingSink;
 use super::semi_mask::SemiMask;
+use super::{min_side_rows, row_node_id};
+use crate::exec::expand::match_resolved_path;
+use crate::exec::one_path::{match_one_path, PathFilters};
+use crate::exec::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
+use crate::exec::profiling::count_hash_join;
+use crate::exec::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
+use crate::exec::rider::BindingSink;
 
 struct JunctionSplit<'a> {
     index: usize,
@@ -191,7 +191,7 @@ fn is_multiplicity_downstream_varlen(
         crate::eval::expr_vars(c, &mut used);
     }
     if let Some(proj) = projection {
-        super::pushdown::projection_needs(proj.fields(), &mut used);
+        crate::exec::pushdown::projection_needs(proj.fields(), &mut used);
     }
     if let Some(r) = reduce {
         match &r.sink {
@@ -201,7 +201,7 @@ fn is_multiplicity_downstream_varlen(
                 if let Some(w) = r.where_clause {
                     crate::eval::expr_vars(w, &mut used);
                 }
-                super::pushdown::projection_needs(proj.fields(), &mut used);
+                crate::exec::pushdown::projection_needs(proj.fields(), &mut used);
             }
         }
     }
@@ -298,7 +298,7 @@ pub(crate) fn try_junction_split_hash_join(
     }
 
     #[cfg(test)]
-    if super::hash_join::HASH_JOIN_DISABLED.with(std::cell::Cell::get) {
+    if super::HASH_JOIN_DISABLED.with(std::cell::Cell::get) {
         return Ok(None);
     }
 
@@ -373,7 +373,7 @@ pub(crate) fn try_junction_split_hash_join(
     }
 
     #[cfg(test)]
-    let forced = super::hash_join::HASH_JOIN_FORCED.with(std::cell::Cell::get);
+    let forced = super::HASH_JOIN_FORCED.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let forced = false;
 
@@ -447,7 +447,7 @@ pub(crate) fn try_junction_split_hash_join(
     }
 
     #[cfg(test)]
-    super::hash_join::HASH_JOIN_ENGAGED.with(|c| c.set(c.get() + 1));
+    super::HASH_JOIN_ENGAGED.with(|c| c.set(c.get() + 1));
 
     let mut counts: IdMap<NodeId, u64> = IdMap::default();
     let mut by_key: IdMap<NodeId, Vec<(Row, UsedSet)>> = IdMap::default();

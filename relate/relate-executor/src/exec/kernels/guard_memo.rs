@@ -11,15 +11,15 @@ use std::collections::BTreeMap;
 use relate_core::{NodeId, Result, Value};
 
 use super::memo::{MemoPolicy, NodeMemo};
-use super::nfa::FrontierNfa;
 use crate::exec::candidates::node_ok;
+use crate::exec::frontier::nfa::FrontierNfa;
 use crate::metrics::MemoCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 /// One run's guard memos, one per automaton state, behind interior
 /// mutability so the read-only guard bundles can answer through them.
-pub(super) struct StateMemos(RefCell<Vec<NodeMemo>>);
+pub(crate) struct StateMemos(RefCell<Vec<NodeMemo>>);
 
 impl Drop for StateMemos {
     /// Fold the run's memos into the PROFILE total (ADR-0654), summed over
@@ -40,7 +40,7 @@ impl Drop for StateMemos {
 impl StateMemos {
     /// Empty memos for an automaton of `states` states: no table is
     /// allocated until a state's memo is warm.
-    pub(super) fn new(graph: &ExecGraph<'_>, states: usize) -> Self {
+    pub(crate) fn new(graph: &ExecGraph<'_>, states: usize) -> Self {
         let live = graph.memo_live();
         Self(RefCell::new(
             (0..states)
@@ -56,7 +56,7 @@ impl StateMemos {
     /// empty row and `params`. A failing guard is a plain `false`; a guard
     /// whose evaluation errors is the error, never a rejection (the walker
     /// aborts on the same evaluation).
-    pub(super) fn state_admits(
+    pub(crate) fn state_admits(
         &self,
         graph: &ExecGraph<'_>,
         nfa: &FrontierNfa,

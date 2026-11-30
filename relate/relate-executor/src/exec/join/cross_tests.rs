@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
-use super::hash_join::{take_hash_join_engagements, with_hash_join_disabled};
-use super::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
+use super::{take_hash_join_engagements, with_hash_join_disabled};
+use crate::exec::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
 use crate::graph::Graph;
 
 fn build_snw_q7_graph(persons: usize, interests_per_person: usize) -> Graph {
@@ -219,4 +219,109 @@ fn cross_clause_where_referencing_outer_variable_declines_to_walker() {
     let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
     assert!(same_rows(&res, &nested));
     assert_eq!(res.rows, vec![vec![Value::Int(0)]]);
+}
+
+fn build_snw_q7_benchmark_graph(
+    persons: usize,
+    bound_persons: usize,
+    num_interests: usize,
+) -> Graph {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+
+    let target_city = g
+        .create_node(
+            vec!["City".into()],
+            BTreeMap::from([("name".into(), Value::String("Berlin".into()))]),
+        )
+        .unwrap();
+
+    let other_city = g
+        .create_node(
+            vec!["City".into()],
+            BTreeMap::from([("name".into(), Value::String("Munich".into()))]),
+        )
+        .unwrap();
+
+    let mut interest_nodes = Vec::new();
+    for i in 0..num_interests {
+        interest_nodes.push(
+            g.create_node(
+                vec!["Interest".into()],
+                BTreeMap::from([(
+                    "interest".into(),
+                    Value::String(format!("topic_{i}").into()),
+                )]),
+            )
+            .unwrap(),
+        );
+    }
+
+    for p in 0..persons {
+        let person = g
+            .create_node(
+                vec!["Person".into()],
+                BTreeMap::from([
+                    ("id".into(), Value::Int(p as i64)),
+                    ("name".into(), Value::String(format!("person_{p}").into())),
+                ]),
+            )
+            .unwrap();
+
+        let city = if p < bound_persons {
+            target_city
+        } else {
+            other_city
+        };
+        g.create_rel(person, city, "LIVES_IN".into(), BTreeMap::new())
+            .unwrap();
+
+        let int_node = interest_nodes[p % num_interests];
+        g.create_rel(person, int_node, "HAS_INTEREST".into(), BTreeMap::new())
+            .unwrap();
+    }
+
+    g.commit_write();
+    g
+}
+
+#[test]
+fn snw_q7_benchmark_scale_parity_and_db_hits() {
+    let g = build_snw_q7_benchmark_graph(2000, 200, 20);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s:City {name: 'Berlin'}) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE tolower(i.interest) = tolower($interest) \
+                 RETURN count(p) AS c, s.name AS city";
+
+    let mut params = BTreeMap::new();
+    params.insert("interest".into(), Value::String("TOPIC_0".into()));
+
+    let _ = take_hash_join_engagements();
+    let records = crate::exec::test_support::profiled_params(&g, query, &params);
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "cross-clause hash join must engage for SNW q7"
+    );
+
+    let total_db_hits: u64 = records.iter().map(|r| r.reads.total()).sum();
+
+    let nested_res =
+        with_hash_join_disabled(|| try_exec_cypher_params(&g, query, &params).unwrap());
+    let joined_res = try_exec_cypher_params(&g, query, &params).unwrap();
+
+    assert!(
+        same_rows(&joined_res, &nested_res),
+        "exact parity with nested loop"
+    );
+    assert_eq!(
+        joined_res.rows,
+        vec![vec![Value::Int(10), Value::String("Berlin".into())]]
+    );
+
+    // The second MATCH clause with hash-join reversed to i:Interest only scans 20 Interest nodes
+    // and expands incoming edges for the 1 matching interest, instead of scanning all 2,000 Person nodes.
+    // Total db_hits is dramatically smaller than scanning all 2,000 Person nodes.
+    assert!(
+        total_db_hits < 600,
+        "total db_hits ({total_db_hits}) must be dramatically smaller than scanning all 2,000 Person nodes"
+    );
 }

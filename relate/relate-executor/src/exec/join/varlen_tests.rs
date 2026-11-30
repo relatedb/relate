@@ -4,10 +4,8 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
-use super::hash_join::{
-    take_hash_join_engagements, with_hash_join_disabled, with_hash_join_forced,
-};
-use super::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
+use super::{take_hash_join_engagements, with_hash_join_disabled, with_hash_join_forced};
+use crate::exec::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
 use crate::graph::Graph;
 
 fn build_varlen_geography_graph(persons: usize) -> Graph {

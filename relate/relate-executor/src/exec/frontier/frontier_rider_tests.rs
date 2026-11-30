@@ -45,7 +45,7 @@ use crate::frontier_decline::FrontierRunDecline;
 /// enough (12 rels) that the stood-down DFS's full trail enumeration
 /// still finishes, so the differential can run the unbounded spelling
 /// both ways. `pub(super)`: the statement differential's ring pins.
-pub(super) fn ring_graph() -> Graph {
+pub(crate) fn ring_graph() -> Graph {
     let b = Builder::new();
     let n: Vec<_> = (0..6).map(|i| b.node(&format!("n{i}"), &["Geo"])).collect();
     for i in 0..6 {
