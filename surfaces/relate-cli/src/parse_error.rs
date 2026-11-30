@@ -151,6 +151,10 @@ pub(crate) fn database_flag<'a>(
 /// too.
 pub(crate) const ACCESS_FLAG: &str = "--read-only";
 
+/// The `--preview` value's description (ADR-0719) — the one spelling the
+/// query session's and `serve`'s missing-value messages both name.
+pub(crate) const PREVIEW_HINT: &str = "a comma-separated list of preview feature names";
+
 /// The freshness value of the one access flag (ADR-0480): `--read-only`
 /// opens a frozen snapshot (ADR-0136, the default), `--read-only=live`
 /// tails the WAL beside a writer (ADR-0137, the former `--follow`).

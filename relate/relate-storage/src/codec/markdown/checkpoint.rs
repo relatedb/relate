@@ -209,9 +209,11 @@ fn plan_node_files(
 pub(super) fn key_property_remedy(label: &str) -> String {
     format!(
         "pin another property by declaring key: true on the :{label} node type \
-         in the vault's committed ontology file ({} or {})",
+         in the vault's committed ontology file ({} or {} at the vault root, or \
+         the file {}'s markdown.ontology names)",
         super::ontology::VAULT_ONTOLOGY_YAML,
-        super::ontology::VAULT_ONTOLOGY_JSON
+        super::ontology::VAULT_ONTOLOGY_JSON,
+        relate_core::STORE_CONFIG_FILE
     )
 }
 

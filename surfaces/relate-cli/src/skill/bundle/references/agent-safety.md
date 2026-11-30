@@ -24,10 +24,16 @@ transaction. `--read-only` is the fence for that.
 ## Resource limits
 
 - `LIMIT` every exploratory return; use `SKIP`/`LIMIT` windows to page.
-- Preview Cypher features are opt-in only with
-  `RELATE_PREVIEW=<feature>[,...]` (ADR-0371): unset means the pinned
-  dialect floor, no preview syntax; an unknown feature name fails closed
-  naming the known features instead of being silently ignored. Live gates:
+- Preview Cypher features are opt-in only through the preview sources
+  (ADR-0371, ADR-0719): `RELATE_PREVIEW=<feature>[,...]`, the CLI's
+  `--preview NAME[,NAME]` flag / the embedder's `OpenOptions.preview`
+  (the same grammar), or the store-committed `relate.yaml` `preview:`
+  list — additive, resolved once at open. Unset and absent means the
+  pinned dialect floor, no preview syntax; an unknown feature name
+  fails closed naming the known features instead of being silently
+  ignored; `SHOW SETTINGS` reports the resolved rows
+  (`relate.preview.<name>`, enabled features only, each row's
+  description naming the sources that enabled it). Live gates:
   `hybrid-search` (CIP-278 `COMBINE`), `local-callables` (CIP-231
   `DEFINE PROCEDURE`/`DEFINE FUNCTION`), the CIP graph-type trio
   (`graph-type-opt-props`, `graph-type-default-values`,

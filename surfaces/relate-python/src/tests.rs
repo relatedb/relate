@@ -31,7 +31,13 @@ fn new_database_ns(path: &str, namespace: &str) -> Database {
 /// Fallible twin of [`new_database_ns`] for tests that assert on a failed
 /// connect.
 fn try_new_database_ns(path: &str, namespace: &str) -> PyResult<Database> {
-    with_py(|py| Database::new(py, path.to_string(), namespace.to_string(), false))
+    try_new_database_mode(path, namespace, false)
+}
+
+/// The crate's one test-open policy, with the mode: every test database
+/// is constructed here (no preview opt-in).
+fn try_new_database_mode(path: &str, namespace: &str, read_only: bool) -> PyResult<Database> {
+    with_py(|py| Database::new(py, path.to_string(), namespace.to_string(), read_only, None))
 }
 
 /// The `match cv { Variant(x) => x, other => panic!(…) }` extraction,

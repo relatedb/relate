@@ -16,7 +16,7 @@ wasm_bindgen_test_configure!(run_in_browser);
 
 #[wasm_bindgen_test]
 fn return_one_round_trip() {
-    let mut db = RelateDb::new(None).expect("open :memory:");
+    let mut db = RelateDb::new(None, None).expect("open :memory:");
     let raw = db.execute("RETURN 1 AS n", None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert_eq!(v["columns"], serde_json::json!(["n"]));
@@ -26,7 +26,7 @@ fn return_one_round_trip() {
 
 #[wasm_bindgen_test]
 fn read_only_rejects_writes() {
-    let mut db = RelateDb::new(Some(true)).expect("open :memory:");
+    let mut db = RelateDb::new(Some(true), None).expect("open :memory:");
     let raw = db.execute("RETURN 1 AS n", None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_null(), "{raw}");
@@ -40,7 +40,7 @@ fn read_only_rejects_writes() {
         "reset must refuse a read-only handle"
     );
 
-    let mut writable = RelateDb::new(None).expect("open :memory:");
+    let mut writable = RelateDb::new(None, None).expect("open :memory:");
     let raw = writable.execute("CREATE ()", None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_null(), "{raw}");
@@ -48,7 +48,7 @@ fn read_only_rejects_writes() {
 
 #[wasm_bindgen_test]
 fn syntax_error_is_wire_envelope_not_panic() {
-    let mut db = RelateDb::new(None).expect("open :memory:");
+    let mut db = RelateDb::new(None, None).expect("open :memory:");
     let raw = db.execute("NOT CYPHER", None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert!(v["error"].is_string(), "expected error envelope, got {raw}");
@@ -62,7 +62,7 @@ fn syntax_error_is_wire_envelope_not_panic() {
 
 #[wasm_bindgen_test]
 fn reset_discards_data() {
-    let mut db = RelateDb::new(None).expect("open :memory:");
+    let mut db = RelateDb::new(None, None).expect("open :memory:");
     db.execute("CREATE (:N)", None);
     db.reset().expect("reset opens a fresh :memory:");
     let raw = db.execute("MATCH (n) RETURN count(n) AS c", None);
@@ -72,7 +72,7 @@ fn reset_discards_data() {
 
 #[wasm_bindgen_test]
 fn execute_script_runs_each_statement() {
-    let mut db = RelateDb::new(None).expect("open :memory:");
+    let mut db = RelateDb::new(None, None).expect("open :memory:");
     let envelopes = db.execute_script(
         "CREATE (:N {s: 'a;b'}); // note ; here\nCREATE (:N);\n// trailing comment",
         None,
@@ -97,7 +97,7 @@ fn execute_script_runs_each_statement() {
 /// treated as a malformed envelope.
 #[wasm_bindgen_test]
 fn wire_envelope_carries_notifications() {
-    let mut db = RelateDb::new(None).expect("open :memory:");
+    let mut db = RelateDb::new(None, None).expect("open :memory:");
     let raw = db.execute("RETURN 1 AS n", None);
     let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
     assert_eq!(v["notifications"], serde_json::json!([]), "{raw}");
@@ -132,7 +132,7 @@ fn wire_envelope_carries_notifications() {
 
 #[wasm_bindgen_test]
 fn render_result_renders_a_recording() {
-    let mut db = RelateDb::new(None).expect("open :memory:");
+    let mut db = RelateDb::new(None, None).expect("open :memory:");
     let envelopes = db.execute_script("CREATE (:N); RETURN 1 AS n", None);
     let raw = relate_wasm::render_result(envelopes).expect("recording");
     let r: serde_json::Value = serde_json::from_str(&raw).expect("recording JSON");
@@ -154,7 +154,7 @@ fn js_error_message(err: JsError) -> String {
 
 #[wasm_bindgen_test]
 async fn opfs_open_on_the_page_requires_a_worker() {
-    let err = match RelateDb::open("opfs://page", None).await {
+    let err = match RelateDb::open("opfs://page", None, None).await {
         Ok(_) => panic!("page thread must not open OPFS"),
         Err(err) => err,
     };
@@ -164,7 +164,7 @@ async fn opfs_open_on_the_page_requires_a_worker() {
 
 #[wasm_bindgen_test]
 async fn opfs_open_rejects_a_bad_name_before_touching_storage() {
-    let err = match RelateDb::open("opfs://../x", None).await {
+    let err = match RelateDb::open("opfs://../x", None, None).await {
         Ok(_) => panic!("bad OPFS name must be rejected"),
         Err(err) => err,
     };

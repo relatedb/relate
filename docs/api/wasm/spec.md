@@ -115,14 +115,23 @@ const result = JSON.parse(wireJson);
 // result.error: string | null              // null on success
 ```
 
-`new RelateDb(readOnly?)` — opens `:memory:` and takes one
+`new RelateDb(readOnly?, preview?)` — opens `:memory:` and takes one
 `Connection`. `readOnly` true loads once and refuses writes (ADR-0136);
 omitting it, or passing false, stays writable, so `new RelateDb()` is
-unchanged. Throws a JS `Error` if the underlying open fails.
+unchanged. `preview` is the typed preview opt-in (ADR-0719) — a
+comma-separated feature-name list, the same grammar as the CLI's
+`--preview`; wasm has no process environment, so this parameter and the
+store's own `relate.yaml` are the only preview sources a page has,
+unioned once at the open. A bad name throws. The opt-in survives
+`reset()`. Throws a JS `Error` if the underlying open fails.
 
-`await RelateDb.open(uri, readOnly?)` — opens a durable OPFS database
+`await RelateDb.open(uri, readOnly?, preview?)` — opens a durable OPFS
+database
 (ADR-0145). `readOnly` true loads once and refuses writes; omit it to stay
-writable. `uri` is `opfs://<name>` with `<name>` one segment of 1–64
+writable. `preview` is the typed preview opt-in (ADR-0719), as the
+constructor's — a store opened from many pages resolves the same
+surface when its OPFS root carries a `relate.yaml` declaring it. `uri`
+is `opfs://<name>` with `<name>` one segment of 1–64
 characters from `[A-Za-z0-9_-]`. The call must run in a dedicated
 worker: on the page thread it throws an error that says OPFS needs a
 dedicated worker. The worker prepares a catalog file and 64 slot files

@@ -30,6 +30,7 @@ REFERENCES:
   - "[[adr/0554-dash-bearing-element-id-segment]]"
   - "[[adr/0590-administration-command-composition-boundary]]"
   - "[[adr/0593-system-ontologies-visibility-preview-gate]]"
+  - "[[adr/0719-store-committed-config-file]]"
 SUPERSEDES:
   - "[[adr/0046-cypherlite-parser-memorydb-runtime]]"
 ---
@@ -315,3 +316,10 @@ namespace is visible only under the `ontology` preview opt-in
 opt-in is off, and the name resolves as unknown (42N00) at every routing
 site. The three fixed namespaces, the durable catalog row of §8/§10 and
 the behavior with the opt-in set are unchanged.
+
+[ADR-0719](./0719-store-committed-config-file.md) adds `SHOW SETTINGS` to §2's database-administration
+commands — a read-only listing of the store's resolved settings (name,
+value, source), runnable from any namespace like the rest of the
+family, with gated feature names appearing only while enabled. No
+write or administration command is added: the command reports state,
+never mutates it.

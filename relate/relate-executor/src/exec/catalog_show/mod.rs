@@ -236,7 +236,10 @@ mod tests {
         // own) is pinned by the test below and the engine's preview-gate
         // suite.
         let mut graph = Graph::default();
-        graph.configure_preview(relate_core::PreviewFeatures::parse("ontology").unwrap());
+        graph.configure_preview(relate_core::PreviewSources {
+            env: relate_core::PreviewFeatures::parse("ontology").unwrap(),
+            ..relate_core::PreviewSources::default()
+        });
         crate::exec::test_support::show_catalog_rows(&graph, query)
     }
 

@@ -38,8 +38,32 @@ fn yaml_error(message: impl Into<String>) -> Error {
 ///
 /// Empty input is the empty mapping (a node file without frontmatter
 /// content). Fails closed on anything the restricted grammar above does
-/// not admit.
+/// not admit — a document of comments only included.
 pub fn parse_yaml_value(text: &str) -> Result<serde_json::Value> {
+    match parse_yaml_document(text)? {
+        YamlDocument::Value(value) => Ok(value),
+        YamlDocument::Blank => Ok(serde_json::Value::Object(Default::default())),
+        YamlDocument::CommentsOnly => Err(yaml_error("no YAML value in document")),
+    }
+}
+
+/// What one YAML document holds — the grammar's own answer, so a caller
+/// maps it once instead of re-inspecting the input text.
+#[derive(Debug, PartialEq)]
+pub enum YamlDocument {
+    /// A value — the document declares something.
+    Value(serde_json::Value),
+    /// Nothing at all: empty or whitespace.
+    Blank,
+    /// Comments and whitespace only, no value.
+    CommentsOnly,
+}
+
+/// Parse a single YAML document into [`YamlDocument`] — for a caller
+/// whose format gives "declares nothing" a meaning (the store config's
+/// clear spelling, ADR-0719). Fails closed on anything the restricted
+/// grammar does not admit.
+pub fn parse_yaml_document(text: &str) -> Result<YamlDocument> {
     let mut parser = Parser::new_from_str(text);
     let mut stack: Vec<Frame> = vec![Frame::Root];
     let mut documents = 0usize;
@@ -158,10 +182,10 @@ pub fn parse_yaml_value(text: &str) -> Result<serde_json::Value> {
             // restores the sorted order all consumers had before that
             // feature made the file's spelling survive the parse.
             value.sort_all_objects();
-            Ok(value)
+            Ok(YamlDocument::Value(value))
         }
-        None if text.trim().is_empty() => Ok(serde_json::Value::Object(Default::default())),
-        None => Err(yaml_error("no YAML value in document")),
+        None if text.trim().is_empty() => Ok(YamlDocument::Blank),
+        None => Ok(YamlDocument::CommentsOnly),
     }
 }
 

@@ -430,6 +430,11 @@ fn store_options(cmd: &ServeCmd) -> Result<relate::OpenOptions, i32> {
     // served surfaces share. `None` leaves the engine's own resolution
     // (`RELATE_SNAPSHOT_FORMAT`, then the build default).
     options.snapshot_codec = cmd.snapshot_format;
+    // ADR-0719: the typed preview opt-in — the validated `--preview`
+    // list onto the one open the served surfaces share, unioned there
+    // with the variable and the store's `relate.yaml` declaration. An
+    // absent flag is the empty set, which adds nothing to that union.
+    options.preview = cmd.preview;
     Ok(options)
 }
 

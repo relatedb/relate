@@ -98,6 +98,13 @@ impl Args {
             // the standalone Args carries no flag of its own, like the
             // product serve path's `--vortex-store` does.
             vortex_store: false,
+            // ADR-0719: the typed preview opt-in for a Bolt-served store
+            // is the environment row and the store's `relate.yaml` (the
+            // open's union) — the standalone Args carries no flag of its
+            // own, like the product serve path's `--preview` does. A
+            // host embedding this server opts in through
+            // `OpenOptions::preview` directly.
+            preview: relate::PreviewFeatures::none(),
             follow_gap: Default::default(),
         }
     }

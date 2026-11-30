@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use relate_core::PreviewFeatures;
+use relate_core::{PreviewFeatures, PreviewSources};
 
 use crate::csv::CsvPolicy;
 use crate::pattern_engine::PatternEngine;
@@ -44,9 +44,12 @@ pub(crate) struct StoreServices {
     /// LOAD CSV capability (ADR-0081). The policy is store-level
     /// (ADR-0116 §10), so it lives in the shared bundle.
     pub(crate) csv_policy: CsvPolicy,
-    /// The store's resolved preview set (ADR-0371, ADR-0378), installed at
-    /// open and on follow reload; read by the catalog and the `CALL` gate.
-    pub(crate) preview: PreviewFeatures,
+    /// The store's resolved preview sources (ADR-0371, ADR-0378,
+    /// ADR-0719), installed at open and carried on follow reload: the
+    /// three additive carriers, kept per-set so the provenance `SHOW
+    /// SETTINGS` reports stays answerable. The union every gate reads
+    /// derives in [`Graph::preview`], never stored beside its parts.
+    pub(crate) preview_sources: PreviewSources,
     /// The address a serving surface advertises for the store (ADR-0729):
     /// the bound `host:port` of the Bolt or HTTP listener the store is
     /// opened for. `None` — the embedded engine, which listens nowhere —
@@ -87,7 +90,7 @@ impl Default for StoreServices {
         Self {
             procedures: DashMap::default(),
             csv_policy: CsvPolicy::default(),
-            preview: PreviewFeatures::default(),
+            preview_sources: PreviewSources::default(),
             advertised_address: None,
             databases: DatabasesCatalog::default(),
             expression_memory_limit: Some(crate::memory::EXPRESSION_BUDGET_BYTES),
@@ -213,11 +216,13 @@ impl Graph {
         &self.services.csv_policy
     }
 
-    /// Install the store's resolved preview set (ADR-0371, ADR-0378) on the
-    /// one bundle; same pre-share contract as [`Graph::configure_load_csv`].
+    /// Install the store's resolved preview sources (ADR-0371,
+    /// ADR-0378, ADR-0719) on the one bundle; same pre-share contract
+    /// as [`Graph::configure_load_csv`]. The parts are the stored
+    /// fact; the union derives in [`Graph::preview`].
     #[doc(hidden)]
-    pub fn configure_preview(&mut self, preview: PreviewFeatures) {
-        self.services_mut().preview = preview;
+    pub fn configure_preview(&mut self, sources: PreviewSources) {
+        self.services_mut().preview_sources = sources;
     }
 
     /// Install the address a serving surface advertises (ADR-0729) on the
@@ -234,10 +239,18 @@ impl Graph {
     }
 
     /// The store-level preview set (ADR-0371, ADR-0378) the `SHOW
-    /// PROCEDURES` catalog and the `CALL` gate read.
+    /// PROCEDURES` catalog and the `CALL` gate read — the sources'
+    /// derived union.
     #[doc(hidden)]
     pub fn preview(&self) -> PreviewFeatures {
-        self.services.preview
+        self.services.preview_sources.union()
+    }
+
+    /// The store's resolved preview sources (ADR-0719 decision 6) —
+    /// the parts behind the derived union, for the provenance `SHOW
+    /// SETTINGS` reports.
+    pub(crate) fn preview_sources(&self) -> PreviewSources {
+        self.services.preview_sources
     }
 
     /// Install the store's resolved pattern-engine switch (ADR-0519) on

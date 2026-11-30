@@ -102,6 +102,12 @@ pub(crate) struct Flags {
     /// parses it exists only in `vortex-store` feature builds, so the
     /// flag is an unknown flag everywhere else.
     pub vortex_store: bool,
+    /// `--preview NAME[,NAME]` (ADR-0719): the typed preview opt-in —
+    /// the same grammar as `RELATE_PREVIEW`, resolved once at argv-parse
+    /// time with the flag named as the source; the open unions it with
+    /// the variable and the store's `relate.yaml` declaration. A repeat
+    /// accumulates; empty opts into nothing.
+    pub preview: relate::PreviewFeatures,
     /// `--max-rows`; `None` when absent (the default policy is resolved in
     /// `row_cap`, after help/version/lifecycle exits).
     pub max_rows: Option<usize>,
@@ -158,6 +164,7 @@ impl Default for Flags {
             assignments: IndexMap::new(),
             snapshot_format: None,
             markdown_body_properties: None,
+            preview: relate::PreviewFeatures::none(),
             wal_dir: None,
             checkpoint_interval_secs: None,
             durability_mode: None,
@@ -674,6 +681,17 @@ fn apply_session_flag(
             state.markdown_body_properties = Some(parse_value(arg, value, |v| {
                 relate::MarkdownBodyProperties::parse(v)
             }));
+            true
+        }
+        "--preview" => {
+            let value = take_value(args, i, arg, scope, crate::parse_error::PREVIEW_HINT);
+            // Resolved here, once, at argv-parse time, with the flag
+            // named as the source (ADR-0719) — a bad name is the usage
+            // error every other bad flag value is (exit 2), never a
+            // failed open. The flag is a set, additive like the other
+            // preview sources, so a repeat accumulates (`serve` agrees).
+            let named = parse_value(arg, value, |v| relate::PreviewFeatures::parse_named(arg, v));
+            state.preview = state.preview.union(named);
             true
         }
         // ADR-0239: `--format` is the documented alias of `--mode` (the

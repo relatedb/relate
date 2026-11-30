@@ -18,8 +18,8 @@ use crate::codec::markdown::EngineEntry;
 use crate::vfs::native::{native_entry_kind, NativeEntryKind};
 use crate::vfs::{NativeLease, NativeVfs};
 use identity::{
-    accept_readonly_marker, check_locked_role, direct_wal, empty_except_lock, is_same_dir,
-    markdown_root_shape, preflight_manual_wal, preflight_role, resolve_identity_path,
+    accept_readonly_marker, check_locked_role, direct_wal, is_same_dir, markdown_root_shape,
+    preflight_manual_wal, preflight_role, resolve_identity_path, root_holds_no_store_data,
     scan_nested_databases, write_locked_role, write_shared_lease_role, DirectoryRole, RoleCheck,
     RootShape, WalExemption,
 };
@@ -318,7 +318,7 @@ fn preflight_open_roles(root: &Path, wal: &Path) -> Result<PreflightedOpen> {
             "cannot stat store root {}: {err}",
             resolved_root.display()
         ))
-    })? || empty_except_lock(&resolved_root)?;
+    })? || root_holds_no_store_data(&resolved_root)?;
     let same = is_same_dir(&resolved_root, &resolved_wal)?;
     let root_shape = markdown_root_shape(&resolved_root, &resolved_wal);
     preflight_role(

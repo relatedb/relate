@@ -143,8 +143,11 @@ shared (acyclic) reference binds at each place it appears.
   the variable is process-global, so every `Database.open` in the process
   attaches the store. The native library must be a build with the
   `vortex-store` feature enabled (a default build fails the open closed
-  naming the feature); there is no per-open JS switch yet. Answers, the
-  dialect and the checkpoint format are unchanged.
+  naming the feature); the per-open alternative is the engine's typed
+  `OpenOptions.preview` opt-in (ADR-0719), which the wasm bindings
+  carry as the `preview` parameter and Python as the `preview=`
+  keyword. Answers, the dialect and the checkpoint format are
+  unchanged.
 
 Full contract: `docs/api/javascript/spec.md` (types, errors, lifecycle,
 namespaces).

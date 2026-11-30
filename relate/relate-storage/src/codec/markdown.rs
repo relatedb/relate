@@ -73,6 +73,7 @@ pub(crate) use manifest::probe_manifest_at;
 pub(crate) use manifest::refuse_reset;
 #[cfg(not(target_arch = "wasm32"))]
 use manifest::sidecar_at_either;
+pub(crate) use ontology::carry_committed_ontology;
 // The adoption family (`adoption_refusal`, the legacy spellings) rides
 // ungated: the caller-supplied-VFS adoption compiles on wasm32 and
 // speaks the same refusals the native adoption does.

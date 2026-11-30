@@ -35,6 +35,8 @@ Rows are :class:`Record` dicts with the Neo4j driver's conveniences:
 ``data()`` and ``to_df()`` (pandas via the optional ``[pandas]`` extra).
 """
 
+from typing import Optional
+
 from relate._native import (
     RelateNativeError,
     Database,
@@ -164,7 +166,10 @@ __all__ = [
 
 
 def connect(
-    database: str = ":memory:", namespace: str = "neo4j", read_only: bool = False
+    database: str = ":memory:",
+    namespace: str = "neo4j",
+    read_only: bool = False,
+    preview: Optional[str] = None,
 ) -> Connection:
     """Open a connection to a Relate database.
 
@@ -178,6 +183,11 @@ def connect(
         read_only: When true, load once and refuse writes and checkpoints
             (ADR-0136). A missing store is not created. Default false keeps
             the writable open.
+        preview: The typed preview opt-in (ADR-0719) — a comma-separated
+            feature-name list, the same grammar as ``RELATE_PREVIEW``,
+            unioned once at the open with the variable and the store's
+            ``relate.yaml`` ``preview:`` list. A bad name fails the open
+            with the engine's fail-closed error.
 
     Returns:
         A :class:`Connection`.
@@ -187,4 +197,6 @@ def connect(
             names anything other than a fixed namespace
             (``Graph not found: <name>``, ADR-0146).
     """
-    return Connection(database, namespace=namespace, read_only=read_only)
+    return Connection(
+        database, namespace=namespace, read_only=read_only, preview=preview
+    )

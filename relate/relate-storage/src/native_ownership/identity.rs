@@ -14,7 +14,7 @@ mod evidence;
 mod preflight;
 mod scan;
 
-pub(crate) use evidence::{direct_wal, empty_except_lock, lstat_exists, lstat_meta};
+pub(crate) use evidence::{direct_wal, lstat_exists, lstat_meta, root_holds_no_store_data};
 pub(crate) use preflight::{
     accept_readonly_marker, check_locked_role, preflight_manual_wal, preflight_role,
     sync_marker_parent, write_locked_role, write_shared_lease_role, wrong_role, RoleCheck,

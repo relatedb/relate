@@ -41,6 +41,51 @@ pub(super) const VAULT_ONTOLOGY_YAML: &str = "ontology.yaml";
 /// The ontology file's JSON spelling, at the vault root.
 pub(super) const VAULT_ONTOLOGY_JSON: &str = "ontology.json";
 
+/// One candidate source of the vault's committed ontology (ADR-0649
+/// decision 1, widened by ADR-0719 decision 2): a fixed root spelling
+/// found on disk, or the file the store config's locator declares —
+/// each carrying how it came to be a candidate, so a refusal names it
+/// without re-deriving that.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OntologySource<'a> {
+    Fixed(&'a str),
+    Declared(&'a str),
+}
+
+impl<'a> OntologySource<'a> {
+    /// The root-relative path the VFS opens.
+    fn path(self) -> &'a str {
+        match self {
+            Self::Fixed(path) | Self::Declared(path) => path,
+        }
+    }
+
+    /// How the ambiguous-source refusal names this candidate.
+    fn label(self) -> String {
+        match self {
+            Self::Fixed(path) => path.to_string(),
+            Self::Declared(path) => format!(
+                "{path} (declared by {}'s markdown.ontology)",
+                relate_core::STORE_CONFIG_FILE
+            ),
+        }
+    }
+}
+
+/// The ambiguous-source refusal (ADR-0649 decision 1, widened to the
+/// locator by ADR-0719 decision 2): more than one source for the one
+/// committed document — both fixed spellings, or a declared locator
+/// beside a fixed spelling naming a different file — refused naming
+/// every source before any is read.
+fn ambiguous_source_refusal(sources: &[OntologySource<'_>]) -> Error {
+    let named: Vec<String> = sources.iter().map(|source| source.label()).collect();
+    md::vault_error(format!(
+        "the vault's committed ontology has more than one source ({}); \
+         a vault's committed ontology is one document — keep one",
+        named.join(", ")
+    ))
+}
+
 /// The vault-committed ontology, extracted for the load: the
 /// learned-schema seed plus the committed schema the open tail
 /// applies.
@@ -64,48 +109,92 @@ pub(super) struct VaultOntology {
     committed: CommittedSchema,
 }
 
+/// The vault's committed ontology source — the one selection policy,
+/// shared by the load and the clone carry: the fixed spellings found on
+/// disk, then the declared locator, and one choice over them. None is no
+/// committed document, one is that file's root-relative path, more than
+/// one is the ambiguous source, refused before any is read. A declared
+/// locator's target must exist: the declaration replaced the fixed
+/// spellings, so nothing falls back to them — the refusal is the config
+/// file's own, through its one wrap.
+fn resolve_ontology_source(vfs: &dyn Vfs, locator: Option<&str>) -> Result<Option<String>> {
+    let mut sources: Vec<OntologySource<'_>> = Vec::new();
+    for spelling in [VAULT_ONTOLOGY_YAML, VAULT_ONTOLOGY_JSON] {
+        if vfs.exists(spelling)? {
+            sources.push(OntologySource::Fixed(spelling));
+        }
+    }
+    if let Some(declared) = locator {
+        if !vfs.exists(declared)? {
+            return Err(crate::store_config::file_error(format!(
+                "the markdown.ontology locator names '{declared}', which does not exist"
+            )));
+        }
+        // The locator arrives canonical, so a locator naming a fixed
+        // spelling is that one file — its declaration, not a second
+        // source.
+        sources.retain(|source| source.path() != declared);
+        sources.push(OntologySource::Declared(declared));
+    }
+    match sources.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some(only.path().to_string())),
+        _ => Err(ambiguous_source_refusal(&sources)),
+    }
+}
+
+/// The committed ontology file's bytes, through the ontology document
+/// class's own bounded read (ADR-0120 §3): the metadata proof (a
+/// past-bound file refused before any byte is fetched), the
+/// opened-handle proof, the exact read and the after-read re-proof all
+/// come from the one home. Every failure names the file.
+fn read_committed_bytes(vfs: &dyn Vfs, name: &str) -> Result<Vec<u8>> {
+    crate::snapshot::read_bounded_vfs_path(vfs, name, &crate::snapshot::ONTOLOGY_DOC)
+        .map_err(|e| file_error(name, e))
+}
+
+/// The markdown codec's carry row (ADR-0719): the committed ontology
+/// file the source root resolves — a fixed spelling or the file the
+/// carried `markdown.ontology` locator names — copied verbatim to the
+/// same path in the destination, so a carried locator names a file the
+/// clone holds. A locator naming a missing file refuses with the open's
+/// own refusal.
+pub(crate) fn carry_committed_ontology(
+    source: &dyn Vfs,
+    dest: &crate::StoreTarget,
+    config: &crate::store_config::StoreConfig,
+) -> Result<()> {
+    if let Some(path) = resolve_ontology_source(source, config.markdown_ontology())? {
+        let bytes = read_committed_bytes(source, &path)?;
+        crate::vfs::atomic_write(&*dest.vfs(), &path, &bytes)?;
+    }
+    Ok(())
+}
+
 /// Read the vault's committed ontology, `None` when the vault carries
-/// no such file. Fails closed on every shape that would make the file
-/// a schema the engine cannot hold: both spellings present (an
-/// ambiguous source), a document past the ontology document class's
-/// 16 MiB bound (ADR-0120 §3 — the file is untrusted input), a
-/// document that does not parse or validate against the pinned
+/// no such file. `locator` is the store config's `markdown.ontology`
+/// key
+/// (ADR-0719 decision 2): present, it replaces the fixed root
+/// spellings for this store. Fails closed on every shape that would
+/// make the file a schema the engine cannot hold: both spellings
+/// present (an ambiguous source), a locator beside an undeclared
+/// fixed spelling (the widened pair refusal), a declared locator
+/// whose target does not exist, a document past the ontology document
+/// class's 16 MiB bound (ADR-0120 §3 — the file is untrusted input),
+/// a document that does not parse or validate against the pinned
 /// Ontology Graph Spec (ADR-0487), or one whose graph type
 /// [ADR-0226](relate_ontology)'s converter cannot express — each
 /// refusal names the file.
-pub(super) fn read_vault_ontology(vfs: &dyn Vfs) -> Result<Option<VaultOntology>> {
-    // One mutually exclusive choice — which spelling the vault
-    // carries — over the one table of spellings: none carried is no
-    // committed document, one is that file, and both is the ambiguous
-    // source, refused before either is read.
-    let mut carried: Vec<&'static str> = Vec::new();
-    for spelling in [VAULT_ONTOLOGY_YAML, VAULT_ONTOLOGY_JSON] {
-        if vfs.exists(spelling)? {
-            carried.push(spelling);
-        }
-    }
-    let name = match carried.as_slice() {
-        [] => return Ok(None),
-        [only] => *only,
-        _ => {
-            return Err(md::vault_error(format!(
-                "the vault carries both {VAULT_ONTOLOGY_YAML} and {VAULT_ONTOLOGY_JSON}; \
-                 a vault's committed ontology is one document — keep one spelling"
-            )));
-        }
+pub(super) fn read_vault_ontology(
+    vfs: &dyn Vfs,
+    locator: Option<&str>,
+) -> Result<Option<VaultOntology>> {
+    let Some(name) = resolve_ontology_source(vfs, locator)? else {
+        return Ok(None);
     };
-    // The ontology document class's own bounded read (ADR-0120 §3):
-    // the metadata proof (a past-bound file refused before any byte
-    // is fetched), the opened-handle proof, the exact read and the
-    // after-read re-proof all come from the one home — the same chain
-    // the store's ontology objects read through, never a per-caller
-    // re-derivation of the proof sequence. The wrap keeps the file's
-    // name on the refusal: every failure names the file through
-    // file_error.
-    let bytes = crate::snapshot::read_bounded_vfs_path(vfs, name, &crate::snapshot::ONTOLOGY_DOC)
-        .map_err(|e| file_error(name, e))?;
+    let bytes = read_committed_bytes(vfs, &name)?;
     let document =
-        relate_ontology::parse_ontology_document(&bytes).map_err(|e| file_error(name, e))?;
+        relate_ontology::parse_ontology_document(&bytes).map_err(|e| file_error(&name, e))?;
 
     // The expressibility gate: the file claims to be the store's
     // schema, so the engine must be able to hold its graph type — the
@@ -113,10 +202,10 @@ pub(super) fn read_vault_ontology(vfs: &dyn Vfs) -> Result<Option<VaultOntology>
     // open rather than at first apply. A type-less relationship entry
     // fails here naming the file, so every surviving entry has a type.
     let body = relate_ontology::to_graph_type_body(&document)
-        .map_err(|e| file_error(name, e))?
+        .map_err(|e| file_error(&name, e))?
         .body;
     let graph_type = relate_engine_api::graph_type::GraphTypeSpec::from_body(&body)
-        .map_err(|e| file_error(name, e))?;
+        .map_err(|e| file_error(&name, e))?;
 
     // The vocabulary: every declared relationship type, by its Neo4j
     // type token. The expressibility gate above refused every type-less
@@ -137,10 +226,10 @@ pub(super) fn read_vault_ontology(vfs: &dyn Vfs) -> Result<Option<VaultOntology>
     // [`keys_of`] refuses both ambiguity shapes closed, naming the
     // file — a two-key node type, and two node types whose
     // identifying labels collide under the fold.
-    let keys = keys_of(&document, name)?;
+    let keys = keys_of(&document, &name)?;
 
-    let indexes = indexes_of(&document, name)?;
-    let canonical = document.to_json().map_err(|e| file_error(name, e))?;
+    let indexes = indexes_of(&document, &name)?;
+    let canonical = document.to_json().map_err(|e| file_error(&name, e))?;
 
     Ok(Some(VaultOntology {
         rel_types,

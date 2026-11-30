@@ -54,7 +54,7 @@ pub fn plan_calls_write_procedure(
 
 /// ADR-0116 §2: the database-administration `Catalog` vocabulary, matched
 /// once. [`is_database_admin_command`] asks whether a clause is one of the
-/// two commands; the `SHOW DATABASES` + `NEXT` rule
+/// commands; the `SHOW DATABASES` + `NEXT` rule
 /// ([`is_show_databases_with_next`]) and ADR-0590's composition rule
 /// ([`composed_show_databases`]) ask for a `SHOW DATABASES` spelling
 /// specifically.
@@ -62,6 +62,10 @@ pub fn plan_calls_write_procedure(
 enum DatabaseAdminCommand {
     ShowDatabases(ShowDatabasesSpelling),
     AlterDatabase,
+    /// `SHOW SETTINGS` (ADR-0719): the read-only settings report joins
+    /// the any-namespace family — it names store-level resolved state,
+    /// never a namespace's graph.
+    ShowSettings,
 }
 
 /// The `SHOW DATABASE[S]` spelling a clause is — the four CE refuses
@@ -95,7 +99,7 @@ impl ShowDatabasesSpelling {
 /// ADR-0116 §2: classify a parser `Catalog` command as one of the
 /// database-administration commands, or `None` for every other `Catalog`
 /// clause. Matched once here, lowered once per clause by
-/// [`admin_command_clause`] — every §2 classifier reads one of the two.
+/// [`admin_command_clause`] — every §2 classifier reads the one match.
 fn database_admin_command(command: &relate_parser::Clause) -> Option<DatabaseAdminCommand> {
     use relate_parser::Clause as C;
     match command {
@@ -106,6 +110,9 @@ fn database_admin_command(command: &relate_parser::Clause) -> Option<DatabaseAdm
             DatabaseFilter::Home => ShowDatabasesSpelling::Home,
         })),
         C::AlterDatabase(_) => Some(DatabaseAdminCommand::AlterDatabase),
+        // ADR-0719 decision 6: the settings report is administration —
+        // read-only, store-level, runnable from any namespace.
+        C::ShowSettings(_) => Some(DatabaseAdminCommand::ShowSettings),
         _ => None,
     }
 }
@@ -223,7 +230,7 @@ fn composed_command(
 fn show_databases_label(clause: &Clause) -> Option<&'static str> {
     match admin_command_clause(clause)? {
         DatabaseAdminCommand::ShowDatabases(spelling) => Some(spelling.label()),
-        DatabaseAdminCommand::AlterDatabase => None,
+        DatabaseAdminCommand::AlterDatabase | DatabaseAdminCommand::ShowSettings => None,
     }
 }
 

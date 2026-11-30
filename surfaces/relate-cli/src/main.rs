@@ -205,6 +205,7 @@ fn main() {
         max_traversal_depth,
         safe,
         vortex_store,
+        preview,
         max_rows,
         agent,
         width,
@@ -456,6 +457,10 @@ fn main() {
             // ADR-0703: the experimental store's opt-in (the flag exists
             // only in feature builds; `false` carries nothing).
             vortex_store,
+            // ADR-0719: the typed preview opt-in — the validated
+            // `--preview` list, unioned at the open with the variable
+            // and the store's `relate.yaml` declaration.
+            preview,
             follow_gap: Default::default(),
         },
         namespace,

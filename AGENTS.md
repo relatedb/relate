@@ -596,16 +596,19 @@ Process, not code shape:
   than any CI round. Run the stellar round through its one entry point,
   `.github/scripts/stellar-prep.sh local [--quick] [PR_NUMBER]` (no PR →
   round-1 against unpushed commits), plus the touched crates' test
-  suites **before every push**, not once per PR. **The full round
+  suites, **before the push that opens the PR**. **The full round
   (carried ledger + dependency expansion + sharded briefs) is
-  the mandatory pre-push gate, not optional** — it reviews approximately
+  the mandatory pre-PR gate, not optional** — it reviews approximately
   what CI's round will judge; fix what the passes find so CI's stellar
   round confirms instead of discovering. `--quick` (delta-only scope,
   one shard per pass) is a mid-work pre-filter, never a substitute: a
   clean quick round does NOT predict a clean CI round; a clean full
   round is the best local predictor of CI's verdict (still not
   identical — CI pins pass models via `STELLAR_MODEL_*` secrets; full
-  option table: stellar-review SKILL.md Step 0)
+  option table: stellar-review SKILL.md Step 0). **Once the PR is
+  open, skip local stellar rounds**: CI's round reviews every push, so
+  a fix round runs the touched crates' tests and the lint gates, pushes,
+  and answers CI's findings
 - **After pushing a draft, watch checks in ~10-minute loops**: read new
   review findings, fix in the same squashed commit, re-push, repeat
   until the fast gate is clean
@@ -685,9 +688,23 @@ a 2× headline win for a 500× syntactic cliff.
 ## Cypher dialect
 
 Preview Cypher features (accepted into CIP, not yet in the pinned dialect
-floor) gate behind `RELATE_PREVIEW` (ADR-0371): comma-separated kebab-case
-names, read once at `Database::open`; unset/empty disables all; unknown
-name = loud fail-closed open error; a gated feature invoked while disabled
+floor) gate behind the preview opt-in, resolved once at `Database::open`
+as the union of three additive sources (ADR-0371, ADR-0719):
+`RELATE_PREVIEW` (comma-separated kebab-case names; the machine's local
+extra), the store-committed `relate.yaml` `preview:` list (the store's
+client contract — any directory store, or in-band inside a `.rl` bundle:
+every publish/clone carries the file's exact bytes into the destination
+it creates, and a writable open imports a `relate.yaml` beside the
+bundle in-band and renames it `relate.loaded.yaml` (an empty one
+clears); the engine never edits the file, and an unknown key, name,
+or format version refuses the open naming the file), and the typed
+`OpenOptions.preview` field, carried as the CLI `--preview NAME[,NAME]`
+flag, the Python `preview=` kwarg and the wasm open parameter (the only
+source a wasm host has). Unset, empty, or
+absent disables all; unknown name = loud fail-closed open error; no
+runtime surface reads or writes the set afterwards (`SHOW SETTINGS`
+reports the resolved rows, each preview row's description naming the
+sources that enabled it); a gated feature invoked while disabled
 fails with the authored `preview feature '<name>' is not enabled: set
 RELATE_PREVIEW=<name>` error. The registry (`relate-core/src/preview.rs`)
 is the single feature-name table — a feature PR adds its row there and
@@ -734,7 +751,8 @@ newly failing is a red regression like any other, ADR-0661).
 Database administration (ADR-0116): every store has three fixed namespaces
 — `neo4j`, `system`, `system_ontologies`; `USE` routes the statement,
 unknown name fails (42N00). Supported commands = `SHOW DATABASE[S]`, `SHOW
-DEFAULT/HOME DATABASE`, `ALTER DATABASE … SET DEFAULT LANGUAGE` only —
+DEFAULT/HOME DATABASE`, `SHOW SETTINGS`, `ALTER DATABASE … SET DEFAULT
+LANGUAGE` only —
 everything else (`CREATE`/`DROP`/`ALTER DATABASE` otherwise,
 `START`/`STOP`, aliases, composite forms) fails 51N27. `system_ontologies`
 is visible only under the `ontology` opt-in (ADR-0593): without it the

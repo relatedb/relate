@@ -6,74 +6,44 @@
 //! included), its graph type becomes the current one, and the whole
 //! application is idempotent and drift-free across file edits — the
 //! schema text mirror's open-time verification never reads a
-//! committed change as drift.
-
-mod common;
+//! committed change as drift. Under ADR-0719's re-cut the document
+//! half installs only with the `ontology` feature enabled; the
+//! `relate.yaml`-driven cases (a config-declared surface, the locator)
+//! live with the config file's suite (`store_config`).
 
 use std::collections::BTreeMap;
 
-use common::ontology::preview_ontology;
+use crate::common;
+use common::store::opts as store_opts;
+use common::vault::{committed_vault, vault_note, ONTOLOGY};
 use common::{err_text, list, rows, scalar_one, string};
-use relate::{Database, OpenOptions, SnapshotCodecKind, Value};
+use relate::{Database, OpenOptions, PreviewFeatures, SnapshotCodecKind, Value};
 
-/// One node, one label directory — the minimal vault that carries a
-/// committed ontology.
-fn vault_with_ontology(dir: &std::path::Path) {
-    vault_note(dir, "Person", "Ada");
+/// The no-opt-in vault open: the shared test-store policy for the
+/// markdown codec — the shape ADR-0719's re-cut of ADR-0649 decision 5
+/// pins.
+fn plain_opts() -> OpenOptions {
+    store_opts(SnapshotCodecKind::Markdown)
 }
 
-/// The committed ontology: Person keyed by `title`, one RANGE index on
-/// it, one VECTOR index with options on `embedding`, and a `summary`
-/// property the file-edit test's extra index uses. `embedding` is
-/// `LIST<FLOAT>` — the vector index stores 3-float lists, and the
-/// declared property type binds (the derived constraint is enforced).
-const ONTOLOGY: &str = r#"schema: https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json
-id: vault-schema
-version: "1"
-nodes:
-  person:
-    label: Person
-    properties:
-      title: { type: STRING, key: true }
-      embedding: { type: LIST<FLOAT> }
-      summary: { type: STRING }
-    extensions:
-      indexes:
-        title_range:
-          type: RANGE
-          labels: [Person]
-          properties: [title]
-        embedding_vec:
-          type: VECTOR
-          labels: [Person]
-          properties: [embedding]
-          options:
-            type: VECTOR
-            vector.dimensions: 3
-relationships:
-  knows:
-    type: KNOWS
-    from: { node: person }
-    to: { node: person }
-"#;
-
+/// The file's opens carry the `ontology` opt-in through the typed field
+/// (ADR-0719) — never the process environment, so the file shares the
+/// integration binary's process with its siblings.
 fn opts() -> OpenOptions {
     OpenOptions {
-        snapshot_codec: Some(SnapshotCodecKind::Markdown),
-        ..OpenOptions::default()
+        preview: PreviewFeatures::parse_named("test", "ontology").unwrap(),
+        ..plain_opts()
     }
 }
 
 fn open(dir: &std::path::Path) -> Database {
-    Database::open_with(dir.to_str().unwrap(), opts()).unwrap()
+    common::env_seam::open(dir.to_str().unwrap(), opts())
 }
 
 #[test]
 fn the_committed_document_is_the_store_state_and_set_refuses() {
-    preview_ontology();
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
 
     let db = open(dir.path());
     // `db.ontology.get` serves the committed document: canonical YAML
@@ -135,8 +105,7 @@ fn the_committed_document_is_the_store_state_and_set_refuses() {
 #[test]
 fn the_committed_indexes_install_with_kinds_and_options() {
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
 
     let db = open(dir.path());
     let mut conn = db.connect().unwrap();
@@ -211,8 +180,7 @@ fn the_committed_indexes_install_with_kinds_and_options() {
 #[test]
 fn the_committed_graph_type_is_current() {
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
 
     let db = open(dir.path());
     let rows = db
@@ -239,8 +207,7 @@ fn the_declared_key_pin_installs_enforces_and_checkpoints() {
     // `drop(db)` runs its exit checkpoint on a background thread that
     // cannot surface the refusal, so this test checkpoints explicitly.
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
 
     let db = open(dir.path());
     let mut conn = db.connect().unwrap();
@@ -341,8 +308,7 @@ fn a_file_edit_never_reads_as_mirror_drift() {
     // between a checkpointed session and the next open, and prove
     // the vault still opens and the new index is live beside the old.
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
     let db = open(dir.path());
     // A write makes the exit checkpoint publish: the sidecar and the
     // schema mirror now carry the committed state as of this file.
@@ -387,8 +353,7 @@ fn a_file_edit_retargets_and_renames_held_indexes() {
     // one (new name, same pair) without the catalog's duplicate rules
     // failing the open. The file is the source and wins.
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
     let db = open(dir.path());
     db.connect()
         .unwrap()
@@ -436,8 +401,7 @@ fn a_ddl_created_row_retires_through_its_encoded_pair() {
     // comparison would never match it) and the two producers install
     // byte-identical rows.
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
     let db = open(dir.path());
     db.connect()
         .unwrap()
@@ -476,8 +440,7 @@ fn a_ddl_created_row_retires_through_its_encoded_pair() {
 #[test]
 fn a_read_only_open_serves_the_committed_schema() {
     let dir = tempfile::tempdir().unwrap();
-    vault_with_ontology(dir.path());
-    std::fs::write(dir.path().join("ontology.yaml"), ONTOLOGY).unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
     // A read-only open never creates a store: bootstrap once
     // (writable), then serve read-only.
     drop(open(dir.path()));
@@ -633,18 +596,6 @@ relationships:
     to: { node: source }
 "#;
 
-/// One note in its label directory — the vault fixture every ontology
-/// test in this file builds from, one spelling.
-fn vault_note(dir: &std::path::Path, label: &str, title: &str) {
-    let directory = dir.join(label);
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join(format!("{title}.md")),
-        format!("---\ntype: {label}\ntitle: {title}\n---\nbody"),
-    )
-    .unwrap();
-}
-
 /// One vault carrying the multi-pair fixture's four label directories,
 /// one file each.
 fn multi_pair_vault(dir: &std::path::Path) {
@@ -666,7 +617,6 @@ fn multi_pair_vault(dir: &std::path::Path) {
 /// exact repro (REL8-2042) is the second write.
 #[test]
 fn a_multi_pair_relationship_type_defines_no_graph_type() {
-    preview_ontology();
     let dir = tempfile::tempdir().unwrap();
     multi_pair_vault(dir.path());
     std::fs::write(dir.path().join("ontology.yaml"), MULTI_PAIR_ONTOLOGY).unwrap();
@@ -712,4 +662,91 @@ fn a_multi_pair_relationship_type_defines_no_graph_type() {
     );
     conn.query("MATCH (a:Todo {title: 't1'}), (b:Draft {title: 'd1'}) CREATE (a)-[:PART_OF]->(b)")
         .unwrap();
+}
+
+/// ADR-0719's re-cut of ADR-0649 decision 5: the ontology file's
+/// presence implies nothing. Without any preview source, the mapping
+/// half stands alone — the file's indexes install, its graph type is
+/// current — while the document state does not install (the facade
+/// answers none, `db.ontology.get` stays gated) and the set/drop
+/// refusal still keys off the file's presence, so the facade cannot
+/// swap a document in beside it. The next open with a source flips
+/// the document half on; the mapping half never notices.
+#[test]
+fn without_a_preview_source_the_mapping_stands_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
+
+    let db = common::env_seam::open(dir.path().to_str().unwrap(), plain_opts());
+    // No document state: the store holds nothing its dialect cannot name.
+    assert_eq!(db.ontology_document().unwrap(), None);
+    // The mapping half applied: the file's index installs and the
+    // graph type is current — the schema travels regardless.
+    let mut conn = db.connect().unwrap();
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "SHOW INDEXES YIELD name WHERE name = 'title_range' RETURN count(*)"
+        ),
+        Value::Int(1)
+    );
+    // The procedure surface stays gated with the authored error.
+    let gated = err_text(conn.query("CALL db.ontology.get() YIELD ontology RETURN ontology"));
+    assert!(
+        gated.contains("preview feature 'ontology' is not enabled"),
+        "the surface stays gated, got {gated}"
+    );
+    // The facade's set refuses beside the file — the source gate keys
+    // off the file's presence, opt-in or not.
+    let valid = concat!(
+        "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json\",",
+        "\"id\":\"other\",\"version\":\"1\"}"
+    );
+    let refused = db
+        .commit_ontology_set(valid.to_string())
+        .expect_err("the file is the schema's source, opt-in or not")
+        .to_string();
+    assert!(
+        refused.contains("committed ontology file"),
+        "the refusal names the source, got {refused}"
+    );
+
+    // The flip: the next open with a preview source installs the
+    // document half — the mapping half re-applies idempotently beside.
+    drop(conn);
+    drop(db);
+    let db = open(dir.path());
+    let document = db
+        .ontology_document()
+        .unwrap()
+        .expect("the file's document");
+    assert!(document.contains("vault-schema"), "{document}");
+}
+
+/// ADR-0719's re-cut survives a checkpoint: an opted-in open publishes
+/// the committed document into the vault's sidecar, and a later open with
+/// no preview source still installs no document state — the committed
+/// file is the document's one source, so its decided state (off) wins
+/// over the checkpointed copy, and the WAL keeps the no-document magic.
+#[test]
+fn a_checkpointed_document_does_not_outlive_the_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    committed_vault(dir.path(), "ontology.yaml");
+    let db = open(dir.path());
+    assert!(db.ontology_document().unwrap().is_some());
+    // A write makes the exit checkpoint publish the sidecar, document
+    // included.
+    db.connect()
+        .unwrap()
+        .execute("CREATE (:Person {title: 'Grace'})")
+        .unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = common::env_seam::open(dir.path().to_str().unwrap(), plain_opts());
+    assert_eq!(
+        db.ontology_document().unwrap(),
+        None,
+        "no preview source, no document state"
+    );
 }

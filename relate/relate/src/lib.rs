@@ -383,6 +383,16 @@ pub struct OpenOptions {
     /// the opt-in on any other build fails the open closed naming the
     /// feature, never silently ignored.
     pub vortex_store: bool,
+    /// The typed preview-feature opt-in (ADR-0719): an already-resolved
+    /// set — each surface parses its own spelling once, at its own
+    /// boundary, with [`PreviewFeatures::parse_named`] (the CLI's
+    /// `--preview`, the wasm and Python parameters), so a bad name
+    /// refuses where it was written. Unioned at open with the
+    /// `RELATE_PREVIEW` variable and the store-committed `relate.yaml`
+    /// `preview:` list — additive only, never a removal. The embedder's
+    /// choice, and the only source a wasm host has. The default,
+    /// [`PreviewFeatures::none`], opts into nothing.
+    pub preview: PreviewFeatures,
     /// Snapshot codec for an empty URI (ADR-0050). `None` uses
     /// `RELATE_SNAPSHOT_FORMAT` or the build's default,
     /// [`SnapshotCodecKind::default`] (Parquet with the `parquet` feature,

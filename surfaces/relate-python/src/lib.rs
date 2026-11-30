@@ -188,10 +188,17 @@ fn native_error(
 ///
 /// The optional second argument selects the session namespace (ADR-0117 §4):
 /// `"neo4j"` (default), `"system"` or `"system_ontologies"`, matched
-/// case-insensitively. `system_ontologies` is visible only under
-/// `RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in connecting to
-/// it fails with the ordinary `Graph not found` rejection, like an unknown
-/// name.
+/// case-insensitively. `system_ontologies` is visible only under the
+/// `ontology` preview opt-in (ADR-0593) — `RELATE_PREVIEW`, this class's
+/// `preview` keyword (ADR-0719), or the store's `relate.yaml`: without the
+/// opt-in connecting to it fails with the ordinary `Graph not found`
+/// rejection, like an unknown name.
+///
+/// The keyword-only `preview` argument is the typed preview opt-in
+/// (ADR-0719): a comma-separated feature-name list, the same grammar as
+/// `RELATE_PREVIEW`, unioned at the open with the variable and the store's
+/// `relate.yaml` declaration. A bad name fails the construction with the
+/// engine's own fail-closed error. The opt-in survives `reset()`.
 ///
 /// Thread-affine (DB-API `threadsafety = 1`): the opening thread is recorded
 /// and every engine access from any other thread raises a
@@ -203,6 +210,11 @@ fn native_error(
 struct Database {
     engine: Option<EngineHandles>,
     path: String,
+    /// The open request this instance was constructed with — the mode
+    /// and the typed preview opt-in (ADR-0719) — reused whole by
+    /// `reset()`, so a reset keeps what the caller asked for, never
+    /// silently narrows it.
+    options: OpenOptions,
     /// The thread that constructed this instance — the only thread allowed to
     /// touch the engine (GH #352 / LABS-700).
     owner: std::thread::ThreadId,
@@ -222,16 +234,17 @@ struct EngineHandles {
 }
 
 impl EngineHandles {
-    /// The one constructor for the handle pair: open the store in the given
-    /// mode, then connect the session namespace — `Database::new` (namespace
-    /// string) and `reset` (namespace already typed) both go through here,
-    /// so the open policy and the pair assembly have one home.
+    /// The one constructor for the handle pair: open the store with the
+    /// caller's open request (built once, in `Database::new`), then connect
+    /// the session namespace — `Database::new` (namespace string) and
+    /// `reset` (namespace already typed) both go through here, so the pair
+    /// assembly has one home.
     fn open(
         path: &str,
-        read_only: bool,
+        options: OpenOptions,
         connect: impl FnOnce(&RelateDatabase) -> Result<RelateConnection, RelateError>,
     ) -> Result<Self, RelateError> {
-        let db = RelateDatabase::open_with(path, OpenOptions::with_mode(open_mode(read_only)))?;
+        let db = RelateDatabase::open_with(path, options)?;
         let conn = connect(&db)?;
         Ok(EngineHandles {
             db,
@@ -430,13 +443,29 @@ impl Database {
 #[pymethods]
 impl Database {
     #[new]
-    #[pyo3(signature = (path = ":memory:".to_string(), namespace = "neo4j".to_string(), *, read_only = false))]
-    fn new(py: Python<'_>, path: String, namespace: String, read_only: bool) -> PyResult<Self> {
-        let engine = EngineHandles::open(&path, read_only, |db| db.connect_namespace(&namespace))
-            .map_err(|e| relate_err_to_py(py, &e))?;
+    #[pyo3(signature = (path = ":memory:".to_string(), namespace = "neo4j".to_string(), *, read_only = false, preview = None))]
+    fn new(
+        py: Python<'_>,
+        path: String,
+        namespace: String,
+        read_only: bool,
+        preview: Option<String>,
+    ) -> PyResult<Self> {
+        // The keyword resolves once, here at the Python boundary, with the
+        // one grammar (ADR-0719): a bad name raises before any open.
+        let options = OpenOptions {
+            preview: relate::PreviewFeatures::parse_optional("preview", preview.as_deref())
+                .map_err(|e| relate_err_to_py(py, &e))?,
+            ..OpenOptions::with_mode(open_mode(read_only))
+        };
+        let engine = EngineHandles::open(&path, options.clone(), |db| {
+            db.connect_namespace(&namespace)
+        })
+        .map_err(|e| relate_err_to_py(py, &e))?;
         Ok(Database {
             engine: Some(engine),
             path,
+            options,
             owner: std::thread::current().id(),
         })
     }
@@ -616,13 +645,16 @@ impl Database {
         // namespace; read it (typed, no string round trip) before reopening.
         // The handle accessors carry the affinity and closed checks.
         let namespace = self.lock_conn(py)?.namespace();
-        let read_only = self.engine(py)?.db.is_read_only();
         self.checkpoint(py)?;
         // Drop the old handles before reopening: a second writable open of the
         // same store is refused by the writer lease (ADR-0136).
         self.engine = None;
-        let engine = EngineHandles::open(&self.path, read_only, |db| db.connect_typed(namespace))
-            .map_err(|e| relate_err_to_py(py, &e))?;
+        // The construction-time open request rides the reopen: a reset
+        // keeps the mode and the dialect (ADR-0719) the caller asked for.
+        let engine = EngineHandles::open(&self.path, self.options.clone(), |db| {
+            db.connect_typed(namespace)
+        })
+        .map_err(|e| relate_err_to_py(py, &e))?;
         self.engine = Some(engine);
         Ok(())
     }

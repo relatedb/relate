@@ -110,7 +110,11 @@ class Connection:
     """
 
     def __init__(
-        self, database: str = ":memory:", namespace: str = "neo4j", read_only: bool = False
+        self,
+        database: str = ":memory:",
+        namespace: str = "neo4j",
+        read_only: bool = False,
+        preview: Optional[str] = None,
     ):
         self._database = database
         self._closed = False
@@ -118,8 +122,14 @@ class Connection:
         # Engine errors carry .kind/.tck_class (e.g. an unknown namespace
         # is DatabaseNotFound -> OperationalError). Whether a transaction is
         # open is the engine's own fact (``transaction_active()``) — the
-        # binding keeps no mirror of it.
-        self._db = _native(lambda: Database(database, namespace, read_only=read_only))
+        # binding keeps no mirror of it. ``preview`` is the typed opt-in
+        # (ADR-0719), riding the open's union with ``RELATE_PREVIEW`` and
+        # the store's ``relate.yaml``.
+        self._db = _native(
+            lambda: Database(
+                database, namespace, read_only=read_only, preview=preview
+            )
+        )
 
     # --- DB-API required attributes / methods ----------------------------
 

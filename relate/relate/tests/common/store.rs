@@ -143,3 +143,28 @@ pub fn ontology_set_frame(lsn: u64, commit_ts: u64, spec: &str) -> Vec<u8> {
     .to_string();
     wal_frame(payload.as_bytes())
 }
+
+/// Commit a store config file (ADR-0719) at `dir`'s root, under the one
+/// spelling the engine reads — every relate.yaml fixture writes through
+/// here.
+pub fn write_store_config(dir: &std::path::Path, config: &str) {
+    std::fs::write(dir.join(relate_core::STORE_CONFIG_FILE), config).unwrap();
+}
+
+/// The resolved `relate.preview.*` rows `SHOW SETTINGS` reports, sorted —
+/// the one reader of the store's resolved preview surface (ADR-0719).
+pub fn preview_rows(db: &relate::Database) -> Vec<String> {
+    let result = db
+        .connect()
+        .unwrap()
+        .query(
+            "SHOW SETTINGS YIELD name WHERE name STARTS WITH 'relate.preview.' \
+             RETURN name ORDER BY name",
+        )
+        .unwrap();
+    result
+        .rows
+        .iter()
+        .map(|row| row[0].as_string().expect("a name").to_string())
+        .collect()
+}

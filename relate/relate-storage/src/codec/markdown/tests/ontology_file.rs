@@ -217,8 +217,8 @@ fn both_ontology_spellings_refuse() {
     std::fs::write(dir.path().join("ontology.json"), "{\"schema\": \"https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json\", \"id\": \"x\", \"version\": \"1\"}").unwrap();
     let refused = open(dir.path()).unwrap_err().to_string();
     assert!(
-        refused.contains("both ontology.yaml and ontology.json"),
-        "the ambiguous pair refuses: {refused}"
+        refused.contains("more than one source (ontology.yaml, ontology.json)"),
+        "the ambiguous pair refuses naming both: {refused}"
     );
 }
 

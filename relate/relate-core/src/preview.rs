@@ -345,30 +345,62 @@ impl PreviewFeatures {
         Self(0)
     }
 
+    /// Parse one opt-in value — the single grammar every preview
+    /// source shares (ADR-0719): the `RELATE_PREVIEW` environment
+    /// variable, the store-committed `relate.yaml` `preview:` list,
+    /// and the typed `OpenOptions.preview` field all resolve through
+    /// here, each naming its own `source` in a failure. A
+    /// comma-separated list of kebab-case feature names, whitespace
+    /// tolerated around each name. An empty or blank value enables
+    /// nothing. An unknown name (including an empty list segment) is a
+    /// loud usage error naming the known names — fail-closed, never
+    /// silently ignored.
+    pub fn parse_named(source: &str, raw: &str) -> Result<Self, Error> {
+        if raw.trim().is_empty() {
+            return Ok(Self::none());
+        }
+        Self::from_names(source, raw.split(',').map(str::trim))
+    }
+
+    /// Resolve already-separated feature names — the per-name half of
+    /// the one grammar, for a source whose names arrive as a typed list
+    /// (the store-committed `relate.yaml` `preview:` sequence, ADR-0719)
+    /// rather than one comma string. Every name resolves against the
+    /// registry or the whole call fails naming `source` and the known
+    /// names; an empty name is an unknown name, never a silent skip. No
+    /// names enables nothing.
+    pub fn from_names<'a>(
+        source: &str,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, Error> {
+        names.into_iter().try_fold(Self::none(), |enabled, name| {
+            let feature = PreviewFeature::from_kebab_name(name).ok_or_else(|| {
+                Error::semantic(format!(
+                    "{}: invalid {source} value: unknown preview feature \
+                     '{name}' (known features: {})",
+                    TckErrorClass::SemanticError.as_str(),
+                    known_feature_names(),
+                ))
+            })?;
+            Ok(enabled.with_feature(feature))
+        })
+    }
+
+    /// An optional surface parameter — absent opts into nothing, present
+    /// parses with [`Self::parse_named`]. The one statement of the
+    /// "optional opt-in" rule the binding surfaces (the wasm and Python
+    /// parameters) share; each keeps only its own error mapping.
+    pub fn parse_optional(source: &str, raw: Option<&str>) -> Result<Self, Error> {
+        raw.map_or(Ok(Self::none()), |raw| Self::parse_named(source, raw))
+    }
+
     /// Parse one `RELATE_PREVIEW` value: a comma-separated list of
     /// kebab-case feature names, whitespace tolerated around each name.
     /// An empty or blank value enables nothing. An unknown name (including
     /// an empty list segment) is a loud usage error naming the known
     /// names — fail-closed, never silently ignored.
     pub fn parse(raw: &str) -> Result<Self, Error> {
-        if raw.trim().is_empty() {
-            return Ok(Self::none());
-        }
-        let mut enabled = Self(0);
-        for name in raw.split(',') {
-            let name = name.trim();
-            let feature = PreviewFeature::from_kebab_name(name).ok_or_else(|| {
-                Error::semantic(format!(
-                    "{}: invalid RELATE_PREVIEW value: unknown preview feature \
-                     '{name}' (known features: {})",
-                    TckErrorClass::SemanticError.as_str(),
-                    known_feature_names(),
-                ))
-            })?;
-            // A fieldless variant's discriminant is its registry index.
-            enabled.0 |= 1 << (feature as u32);
-        }
-        Ok(enabled)
+        Self::parse_named(PREVIEW_ENV_VAR, raw)
     }
 
     /// Whether `feature` is enabled for this store — the typed gate
@@ -385,6 +417,14 @@ impl PreviewFeatures {
         Self(self.0 | (1 << (feature as u32)))
     }
 
+    /// The union of two resolved sets (ADR-0719): every preview source
+    /// is additive — the environment variable, the store-committed
+    /// config and the typed open option stack through here, and none
+    /// removes. Order is irrelevant.
+    pub fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     /// The gate check: `Ok(())` when `feature` is enabled, otherwise the
     /// authored fail-closed error of [`preview_feature_disabled`].
     pub fn require(self, feature: PreviewFeature) -> Result<(), Error> {
@@ -393,6 +433,91 @@ impl PreviewFeatures {
         } else {
             Err(preview_feature_disabled(feature))
         }
+    }
+}
+
+/// The preview opt-in's environment variable (ADR-0371) — the one
+/// spelling of its name: the open reads it, and its parse failure cites
+/// it.
+pub const PREVIEW_ENV_VAR: &str = "RELATE_PREVIEW";
+
+/// The store-committed config file's one spelling (ADR-0719 decision 1:
+/// no JSON twin, no second name) — the store-committed preview carrier's
+/// name, here beside the variable's so every layer that names a carrier
+/// (the storage reader, the `SHOW SETTINGS` provenance) reads one fact.
+pub const STORE_CONFIG_FILE: &str = "relate.yaml";
+
+/// One of the preview opt-in's three additive carriers (ADR-0719
+/// decision 3) — the typed vocabulary of [`PreviewSources`]. It carries
+/// no display text: each layer that names a carrier (a parse failure, the
+/// `SHOW SETTINGS` provenance) spells it where that text belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewSource {
+    /// The `RELATE_PREVIEW` environment variable — the machine's local
+    /// extra, where an environment exists.
+    Env,
+    /// The store-committed `relate.yaml` `preview:` list — the store's
+    /// declared contract.
+    Config,
+    /// The typed `OpenOptions.preview` field — the embedder's choice,
+    /// each surface's own opt-in spelling (the CLI's `--preview`, the
+    /// wasm parameter, the Python keyword).
+    Option,
+}
+
+/// The preview opt-in's resolved sources (ADR-0719 decision 3): the
+/// three additive carriers, kept per-set so the resolved surface can
+/// report which source enabled each feature. The union is derived —
+/// never stored beside its parts — so the parts and the whole cannot
+/// drift: every gate reads [`Self::union`], and `SHOW SETTINGS`
+/// (ADR-0719 decision 6) reads [`Self::carriers`] for the provenance it
+/// reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PreviewSources {
+    /// [`PreviewSource::Env`]'s set.
+    pub env: PreviewFeatures,
+    /// [`PreviewSource::Config`]'s set.
+    pub config: PreviewFeatures,
+    /// [`PreviewSource::Option`]'s set.
+    pub option: PreviewFeatures,
+}
+
+impl PreviewSources {
+    /// Every carrier with its set, in the fixed order the provenance
+    /// reports them — the one table [`Self::union`] and
+    /// [`Self::carriers`] read. Built by an exhaustive destructure, so a
+    /// new carrier field is a compile error here, never a source silently
+    /// left out of the union.
+    fn parts(&self) -> [(PreviewSource, PreviewFeatures); 3] {
+        let Self {
+            env,
+            config,
+            option,
+        } = *self;
+        [
+            (PreviewSource::Env, env),
+            (PreviewSource::Config, config),
+            (PreviewSource::Option, option),
+        ]
+    }
+
+    /// The three sources' additive union (ADR-0719 decision 3) — the
+    /// resolved set every gate reads, derived here so it is never
+    /// stored beside the parts it comes from.
+    pub fn union(&self) -> PreviewFeatures {
+        self.parts()
+            .into_iter()
+            .fold(PreviewFeatures::none(), |set, (_, part)| set.union(part))
+    }
+
+    /// The carriers that enabled `feature`, in [`Self::parts`]' order —
+    /// the provenance `SHOW SETTINGS` reports. Empty exactly when the
+    /// union has the feature off.
+    pub fn carriers(&self, feature: PreviewFeature) -> impl Iterator<Item = PreviewSource> {
+        self.parts()
+            .into_iter()
+            .filter(move |(_, part)| part.enabled(feature))
+            .map(|(source, _)| source)
     }
 }
 
@@ -547,5 +672,70 @@ mod tests {
                 error
             );
         }
+    }
+
+    #[test]
+    fn the_sources_union_derives_additively_from_its_parts() {
+        // ADR-0719: the parts are the stored fact and the union
+        // derives — one feature per source stacks, and a part's
+        // removal narrows the derived union the same open would
+        // otherwise resolve.
+        let sources = PreviewSources {
+            env: PreviewFeatures::parse("hybrid-search").unwrap(),
+            config: PreviewFeatures::parse("ontology").unwrap(),
+            option: PreviewFeatures::parse("local-callables").unwrap(),
+        };
+        let union = sources.union();
+        for feature in [PreviewFeature::HybridSearch, PreviewFeature::Ontology] {
+            assert!(union.enabled(feature), "{}", feature.kebab_name());
+        }
+        // A feature no source carries is off, and an empty set of
+        // sources derives nothing.
+        assert!(!union.enabled(PreviewFeature::Float16CoordinateTypes));
+        assert_eq!(PreviewSources::default().union(), PreviewFeatures::none());
+        // The parts stay separable: each source reports only its own.
+        assert!(sources.env.enabled(PreviewFeature::HybridSearch));
+        assert!(!sources.env.enabled(PreviewFeature::Ontology));
+        assert!(sources.config.enabled(PreviewFeature::Ontology));
+    }
+
+    #[test]
+    fn the_carriers_report_every_enabling_source_in_order() {
+        // ADR-0719 decision 6: the provenance names exactly the enabling
+        // carriers, in order — and none for a feature no source carries.
+        let stacked = PreviewSources {
+            env: PreviewFeatures::parse("ontology").unwrap(),
+            option: PreviewFeatures::parse("ontology").unwrap(),
+            ..PreviewSources::default()
+        };
+        assert_eq!(
+            stacked
+                .carriers(PreviewFeature::Ontology)
+                .collect::<Vec<_>>(),
+            [PreviewSource::Env, PreviewSource::Option]
+        );
+        assert_eq!(stacked.carriers(PreviewFeature::HybridSearch).count(), 0);
+    }
+
+    #[test]
+    fn from_names_resolves_each_name_without_the_comma_grammar() {
+        // A list item is one name: a comma inside it is an unknown name,
+        // never two features (ADR-0719 — the config's typed list).
+        let error = PreviewFeatures::from_names("src", ["ontology,coll-zip"]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unknown preview feature 'ontology,coll-zip'"),
+            "{error}"
+        );
+        // An empty name is unknown, not skipped; no names enable nothing.
+        assert!(PreviewFeatures::from_names("src", [""]).is_err());
+        assert_eq!(
+            PreviewFeatures::from_names("src", []).unwrap(),
+            PreviewFeatures::none()
+        );
+        assert!(PreviewFeatures::from_names("src", ["ontology", "coll-zip"])
+            .unwrap()
+            .enabled(PreviewFeature::CollectionZip));
     }
 }

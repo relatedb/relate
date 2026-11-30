@@ -34,10 +34,7 @@ const BUNDLE_CODEC: SnapshotCodecKind = SnapshotCodecKind::Parquet;
 /// bundle keeps the post-resolution install: its store, not this
 /// decision, names the codec.
 fn ensure_bundle_pre_lease(config: Option<&crate::CodecOpenConfig>) -> Result<()> {
-    if let Some(config) = config {
-        config.ensure_pre_lease(Some(BUNDLE_CODEC))?;
-    }
-    Ok(())
+    codec::open_config::ensure_pre_lease(config, Some(BUNDLE_CODEC))
 }
 
 pub(crate) fn open_bundle_uri(
@@ -54,10 +51,16 @@ pub(crate) fn open_bundle_uri(
             "wal_dir is not supported for .rl single-file databases",
         ));
     }
-    let bundle = match mode {
+    // The `.rl` sidecar import (ADR-0719 decision 8) is the writable
+    // adopt-or-create open's alone: a read-only open leaves the sidecar
+    // for the next writable one, and a create-exclusive open is a
+    // publish whose own carry decides the destination's file. The
+    // sidecar validates BEFORE the open, so a refused one leaves no
+    // bundle the open would otherwise have created.
+    let (bundle, sidecar) = match mode {
         OpenMode::CreateExclusive => {
             ensure_bundle_pre_lease(config.as_ref())?;
-            BundleVfs::open_create_exclusive(path)?
+            (BundleVfs::open_create_exclusive(path)?, None)
         }
         // The same emptiness fact `open_or_create` initializes on: a
         // missing or zero-length host file is a create.
@@ -65,9 +68,10 @@ pub(crate) fn open_bundle_uri(
             if BundleVfs::open_would_initialize(path)? {
                 ensure_bundle_pre_lease(config.as_ref())?;
             }
-            BundleVfs::open_or_create(path)?
+            let sidecar = crate::store_config::BundleSidecar::read(path)?;
+            (BundleVfs::open_or_create(path)?, sidecar)
         }
-        OpenMode::ReadOnly => BundleVfs::open_read_only(path)?,
+        OpenMode::ReadOnly => (BundleVfs::open_read_only(path)?, None),
     };
     let vfs: Arc<dyn Vfs> = Arc::new(bundle);
     let mut target = on_vfs(vfs, BUNDLE_CODEC);
@@ -75,7 +79,13 @@ pub(crate) fn open_bundle_uri(
     // No native lease behind a bundle; the installer's own refusal
     // covers a mismatched configuration (a created-exclusive bundle is
     // removed by the publish path's cleanup).
-    install_config(target, config)
+    let target = install_config(target, config)?;
+    // Last, under the bundle's exclusive lock, before the load reads
+    // the config: the validated sidecar becomes the in-band copy.
+    if let Some(sidecar) = sidecar {
+        sidecar.apply(&*target.vfs)?;
+    }
+    Ok(target)
 }
 
 /// Rebase a caller-supplied WAL directory that spells the legacy engine
@@ -132,9 +142,7 @@ pub(crate) fn open_native_uri(
     // its role marker, so a refused open on a fresh path leaves nothing
     // behind (the fail-before-lease contract the CSV and memory-limit
     // knobs established).
-    if let Some(config) = &config {
-        config.ensure_pre_lease(hint.or(requested))?;
-    }
+    codec::open_config::ensure_pre_lease(config.as_ref(), hint.or(requested))?;
     // The last step before the lease (ADR-0623, ADR-0738): every check
     // that can still refuse this open has spoken — now the writable
     // pass adopts the root's legacy layout, markers first then the

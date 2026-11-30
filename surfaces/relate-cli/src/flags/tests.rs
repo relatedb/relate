@@ -473,3 +473,17 @@ fn snapshot_format_parses_codecs() {
     let flags = parse(&argv(&["--snapshot-format", "JSON"]));
     assert_eq!(flags.snapshot_format, Some(relate::SnapshotCodecKind::Json));
 }
+
+#[test]
+fn a_repeated_preview_flag_accumulates() {
+    // ADR-0719: the flag is a set, additive like the other preview
+    // sources — a repeat adds, whatever the argv order.
+    let expected = relate::PreviewFeatures::parse("ontology,coll-zip").unwrap();
+    for args in [
+        argv(&["--preview", "ontology", "--preview", "coll-zip", "RETURN 1"]),
+        argv(&["--preview", "coll-zip", "--preview", "ontology", "RETURN 1"]),
+        argv(&["--preview", "ontology,coll-zip", "RETURN 1"]),
+    ] {
+        assert_eq!(parse(&args).preview, expected, "{args:?}");
+    }
+}

@@ -106,7 +106,7 @@ pub use doc::{
 };
 pub use link::{parse_link, LinkTarget};
 pub use name::{compose, fold_case, sanitize_label, sanitize_name_path};
-pub use yaml::{parse_yaml_value, split_frontmatter};
+pub use yaml::{parse_yaml_document, parse_yaml_value, split_frontmatter, YamlDocument};
 
 /// The one body-property-list constructor the crate's test modules
 /// share (the body and doc suites both build lists from name slices).

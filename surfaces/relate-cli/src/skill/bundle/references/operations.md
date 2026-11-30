@@ -124,8 +124,14 @@ flag.
 ## Ontology as a query-steering source
 
 Before generating Cypher from a natural-language request, load the ontology
-first: `RELATE_PREVIEW=ontology relate query "CALL db.ontology.get()"
---database ./mydata`. The four `db.ontology.*` procedures are gated
+first: `relate query --preview ontology "CALL db.ontology.get()"
+--database ./mydata` (or `RELATE_PREVIEW=ontology` ahead of the run, or a
+`relate.yaml` with `preview: [ontology]` committed at the store's root —
+ADR-0719; the three sources are additive. For a `.rl` bundle, put that
+`relate.yaml` next to the `.rl` file: the next writable open stores it
+in the bundle and renames it `relate.loaded.yaml`; an empty one clears
+the bundle's contract). The four `db.ontology.*`
+procedures are gated
 (ADR-0378): without the `ontology` opt-in every call fails with
 `semantic error: SemanticError: preview feature 'ontology' is not enabled:
 set RELATE_PREVIEW=ontology`, and `SHOW PROCEDURES` does not list them.

@@ -22,6 +22,7 @@ pub mod fulltext;
 pub mod ontology;
 pub mod show_variants;
 pub mod store;
+pub mod vault;
 
 use std::collections::BTreeMap;
 

@@ -350,6 +350,38 @@ pub(crate) fn virt_parent(path: &str) -> Option<&str> {
     }
 }
 
+/// The one virtual-path segment policy: empty and `.` segments are
+/// skipped, a `..` segment or a backslash anywhere refuses. The native
+/// VFS resolves host paths through it, and the store config's
+/// `markdown.ontology` locator canonicalizes through it (ADR-0719), so a
+/// spelling the VFS would open as one file never compares as a second.
+pub(crate) fn virtual_segments(virt: &str) -> Result<Vec<&str>> {
+    let mut segments = Vec::new();
+    for part in virt.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains('\\') {
+            return Err(Error::storage(format!("invalid virtual path {virt}")));
+        }
+        segments.push(part);
+    }
+    Ok(segments)
+}
+
+/// [`virtual_segments`] for a path that must name a file under a root —
+/// the complete root-relative rule in one name: an absolute path, or a
+/// segment carrying `:` (a drive prefix such as `C:`, or an alternate
+/// data stream), which a host join would resolve outside the root,
+/// refuses too.
+pub(crate) fn root_relative_segments(path: &str) -> Result<Vec<&str>> {
+    let segments = virtual_segments(path)?;
+    if path.starts_with('/') || segments.iter().any(|segment| segment.contains(':')) {
+        return Err(Error::storage(format!("invalid root-relative path {path}")));
+    }
+    Ok(segments)
+}
+
 pub(crate) fn virt_join(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
         name.to_string()

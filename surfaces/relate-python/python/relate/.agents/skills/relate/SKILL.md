@@ -40,6 +40,13 @@ write's bookmark is `cursor.consume().bookmark`. Read-only access (multiple read
 per database, no writes or checkpoints):
 `relate.connect(path, read_only=True)` — the store must exist.
 
+Preview opt-in (keyword-only, ADR-0719): `relate.connect(path,
+preview="ontology")` / `relate.Database(path, preview="ontology")` —
+a comma-separated feature-name list, the same grammar as
+`RELATE_PREVIEW`, unioned once at the open with the variable and the
+store's `relate.yaml` `preview:` list; a bad name fails the
+construction; the opt-in survives `reset()`.
+
 ## Result handling
 
 Every row is a `Record` — a `dict` with read-only attribute access,

@@ -9,7 +9,8 @@ use relate_core::{Error, Result};
 
 use super::super::LOCK_MARKER;
 use super::evidence::{
-    empty_except_lock, lock_and_read_marker, root_evidence, root_specific_evidence, wal_evidence,
+    empty_except_lock, lock_and_read_marker, root_evidence, root_holds_no_store_data,
+    root_specific_evidence, wal_evidence,
 };
 use super::{DirectoryRole, RootShape};
 
@@ -153,7 +154,7 @@ fn preflight_role_with_lease(path: &Path, check: RoleCheck, locked: Option<&File
         // though it proves this directory contains WAL-format bytes.
         // A vault root adopts with content present: the content is the
         // vault, not a legacy store's residue (ADR-0406).
-        let adoptable = empty_except_lock(path)? || root_shape == RootShape::Vault;
+        let adoptable = root_holds_no_store_data(path)? || root_shape == RootShape::Vault;
         if has_evidence || (!reset && adoptable && !wal_evidence(path)?) {
             return Ok(false);
         }

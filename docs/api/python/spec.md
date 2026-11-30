@@ -13,7 +13,16 @@ conn.execute("RETURN 1 AS n")
 `relate::Database`. Pass `read_only=True` (`connect`, `Connection`, and
 `Database`) to load once and refuse writes and checkpoints (ADR-0136) — a
 missing store is an error; the default stays writable and creates a missing
-store at open. `close`,
+store at open. Pass `preview="name[,name]"` (`connect`, `Connection`, and
+`Database`; keyword-only) for the typed preview opt-in (ADR-0719) — the
+same grammar as `RELATE_PREVIEW`, unioned once at the open with the
+variable and the store-committed `relate.yaml` `preview:` list (for a
+`.rl` bundle, its in-band copy: a writable open imports a `relate.yaml`
+beside the bundle and renames it `relate.loaded.yaml`; `read_only=True`
+ignores it); a bad name fails the construction with the engine's
+fail-closed error, and the opt-in survives `reset()`. `SHOW SETTINGS` reports the resolved
+rows (`relate.preview.<name>`, enabled features only).
+`close`,
 `reset`, `flush`, and dropping a read-only handle skip checkpoint.
 Empty directories honor `RELATE_SNAPSHOT_FORMAT`.
 See the user book [Python Library](../../reference/python-library.md).

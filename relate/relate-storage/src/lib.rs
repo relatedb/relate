@@ -10,6 +10,7 @@ mod open;
 mod open_uri;
 mod schema_files;
 mod snapshot;
+mod store_config;
 mod version;
 mod vfs;
 mod wal;
@@ -59,12 +60,25 @@ pub use open::{
     open_store_notifying, open_store_readonly_with_ontology, open_store_with_report,
     open_writer_wal_notifying, OpenReport, OpenedStore, ReadonlyStore,
 };
+/// The preview-feature set type [`StoreConfig::preview`] returns —
+/// re-exported so the declaration's type is nameable where the config
+/// travels (ADR-0719).
+pub use relate_core::PreviewFeatures;
 pub use relate_core::{
     cypher_to_value, plan_value_to_cypher, value_to_cypher, MAX_PLAN_WIRE_DEPTH,
 };
 #[cfg(parquet_codec)]
 pub use snapshot::native::{window_width, DEFAULT_SHARD_TARGET_BYTES};
 pub use snapshot::{CommittedIndex, CommittedSchema, ShardPart};
+/// The publish/clone carry (ADR-0719): the store's committed files —
+/// the config file, and into a markdown destination the committed
+/// ontology file — written verbatim into a destination the engine is
+/// creating.
+#[doc(hidden)]
+pub use store_config::carry as carry_committed_files;
+pub use store_config::{
+    peek_directory_config, peek_vfs_config, StoreConfig, LOADED_STORE_CONFIG_FILE,
+};
 pub use vfs::{
     atomic_write, is_bundle_path, read_to_vec, MemoryVfs, Vfs, VfsEntryKind, VfsFile, VfsMeta,
     VfsOpen, BUNDLE_EXTENSION, LEGACY_BUNDLE_EXTENSION,
@@ -424,9 +438,7 @@ impl StoreTarget {
         // untouched. The requested codec is the gate's proof — it is
         // the codec this construction resolves, mirroring the native
         // leg's `ensure_pre_lease(hint.or(requested))`.
-        if let Some(config) = &config {
-            config.ensure_pre_lease(Some(codec))?;
-        }
+        codec::open_config::ensure_pre_lease(config.as_ref(), Some(codec))?;
         codec::markdown::prepare_legacy_engine_dir_vfs(&*vfs, mode)?;
         install_config(on_vfs(vfs, codec), config)
     }

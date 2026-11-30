@@ -647,6 +647,7 @@ fn record_expectation(
 
 pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     target: &StoreTarget,
+    ontology_locator: Option<&str>,
 ) -> Result<LoadedSnapshot<G>> {
     journal::recover(target)?;
     let sidecar = read_manifest(target)?;
@@ -679,8 +680,10 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // through version control. Read before the learned schema forms,
     // so its declarations seed the same fact the sidecar and the bare
     // link evidence feed; absent or unexpressible documents refused
-    // above never reach the load.
-    let vault_ontology = ontology::read_vault_ontology(&*target.vfs())?;
+    // above never reach the load. The locator is the store config's
+    // `markdown.ontology` key (ADR-0719 decision 2): present, it replaces the
+    // fixed root spellings for this store.
+    let vault_ontology = ontology::read_vault_ontology(&*target.vfs(), ontology_locator)?;
 
     let has_ontology = manifest.ontology.is_some();
     // A store without a sidecar was never written by an older engine, so
