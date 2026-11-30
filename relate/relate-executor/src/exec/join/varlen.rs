@@ -22,7 +22,7 @@ use crate::row::Row;
 use crate::UsedSet;
 
 use super::semi_mask::SemiMask;
-use super::{internal_vars_unused_downstream, min_side_rows, row_node_id, Downstream};
+use super::{downstream_projection, internal_vars_unused_downstream, min_side_rows, row_node_id};
 use crate::exec::expand::match_resolved_path;
 use crate::exec::one_path::{match_one_path, PathFilters};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
@@ -181,7 +181,7 @@ fn is_multiplicity_downstream_varlen(
     internal_vars_unused_downstream(
         &internal,
         conjuncts,
-        Downstream::from_clause(projection, reduce),
+        downstream_projection(projection, reduce),
     )
 }
 

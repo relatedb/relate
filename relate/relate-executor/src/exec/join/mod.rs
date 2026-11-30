@@ -251,23 +251,24 @@ fn rel_types_provably_disjoint(patterns: &[PathPattern]) -> bool {
     a_types.is_disjoint(&b_types)
 }
 
-/// Single downstream consumer of a join's emitted rows.
-pub(super) enum Downstream<'a> {
-    None,
-    Project(&'a super::sink::SinkProjection<'a>),
-    Reduce(&'a MatchReduce<'a>),
-}
-
-impl<'a> Downstream<'a> {
-    pub(super) fn from_clause(
-        projection: Option<&'a super::sink::SinkProjection<'a>>,
-        reduce: Option<&'a MatchReduce<'a>>,
-    ) -> Self {
-        match (reduce, projection) {
-            (Some(r), _) => Self::Reduce(r),
-            (None, Some(p)) => Self::Project(p),
-            (None, None) => Self::None,
-        }
+/// Resolve the single downstream projection (and optional reduce filter) for a
+/// join's emitted rows. Returns `None` when the consumer needs full rows
+/// (no projection, or a `Filter`/`Fold` reduce sink).
+pub(super) fn downstream_projection<'a>(
+    projection: Option<&'a super::sink::SinkProjection<'a>>,
+    reduce: Option<&'a MatchReduce<'a>>,
+) -> Option<(
+    &'a super::sink::SinkProjection<'a>,
+    Option<&'a relate_ir::Expr>,
+)> {
+    match (reduce, projection) {
+        (Some(r), _) => match &r.sink {
+            super::pattern_policies::ReduceSink::Project(proj) => Some((proj, r.where_clause)),
+            super::pattern_policies::ReduceSink::Filter
+            | super::pattern_policies::ReduceSink::Fold(_) => None,
+        },
+        (None, Some(proj)) => Some((proj, None)),
+        (None, None) => None,
     }
 }
 
@@ -275,32 +276,23 @@ impl<'a> Downstream<'a> {
 pub(super) fn internal_vars_unused_downstream(
     internal: &HashSet<String>,
     conjuncts: &[relate_ir::Expr],
-    downstream: Downstream<'_>,
+    downstream: Option<(&super::sink::SinkProjection<'_>, Option<&relate_ir::Expr>)>,
 ) -> bool {
     if internal.is_empty() {
         return true;
     }
+    let Some((proj, reduce_where)) = downstream else {
+        return false;
+    };
 
     let mut used = HashSet::new();
     for c in conjuncts {
         crate::eval::expr_vars(c, &mut used);
     }
-    match downstream {
-        Downstream::None => return false,
-        Downstream::Project(proj) => {
-            super::pushdown::projection_needs(proj.fields(), &mut used);
-        }
-        Downstream::Reduce(r) => match &r.sink {
-            super::pattern_policies::ReduceSink::Filter
-            | super::pattern_policies::ReduceSink::Fold(_) => return false,
-            super::pattern_policies::ReduceSink::Project(proj) => {
-                if let Some(w) = r.where_clause {
-                    crate::eval::expr_vars(w, &mut used);
-                }
-                super::pushdown::projection_needs(proj.fields(), &mut used);
-            }
-        },
+    if let Some(w) = reduce_where {
+        crate::eval::expr_vars(w, &mut used);
     }
+    super::pushdown::projection_needs(proj.fields(), &mut used);
     !used.iter().any(|v| internal.contains(v))
 }
 
@@ -321,7 +313,7 @@ fn is_multiplicity_only(
     internal_vars_unused_downstream(
         &non_join,
         residual.conjuncts,
-        Downstream::from_clause(None, reduce),
+        downstream_projection(None, reduce),
     )
 }
 

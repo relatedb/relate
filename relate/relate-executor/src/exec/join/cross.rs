@@ -36,7 +36,8 @@ use crate::exec::WalkTallies;
 use super::index::JoinKey;
 use super::semi_mask::SemiMask;
 use super::{
-    internal_vars_unused_downstream, min_side_rows, try_row_join_key, try_row_node_id, Downstream,
+    downstream_projection, internal_vars_unused_downstream, min_side_rows, try_row_join_key,
+    try_row_node_id,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -192,7 +193,7 @@ fn evaluate_cross_clause_cost(
     let [est0, est1] =
         [0, last].map(|end| element_estimate(&stats, pat, &unbound, conjuncts.iter(), end));
 
-    let can_reverse = !pat.has_path_name();
+    let can_reverse = !pat.reversal_locked();
     let cheapest_end = if can_reverse && est1.rows < est0.rows {
         SearchEnd::End
     } else {
@@ -245,7 +246,7 @@ fn is_multiplicity_downstream(
     internal_vars_unused_downstream(
         &internal,
         conjuncts,
-        Downstream::from_clause(projection, reduce),
+        downstream_projection(projection, reduce),
     )
 }
 

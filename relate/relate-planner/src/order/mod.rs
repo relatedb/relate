@@ -28,13 +28,7 @@ use estimate::{endpoint_bound, label_hits, RANK_BARE};
 /// for reversal (`reversal_safe` guards cross-variable inline predicates,
 /// and `reverse_path` flips both views).
 fn orientation_locked(path: &PathPattern) -> bool {
-    path.has_path_name()
-        || !path.has_compact_alternating_elements()
-        || path.nodes.len() < 2
-        || path
-            .rels
-            .iter()
-            .any(|rel| rel.var_length && rel.variable.is_some())
+    path.reversal_locked()
 }
 
 /// The reversal's evaluation-order gate — the planner-side twin of the

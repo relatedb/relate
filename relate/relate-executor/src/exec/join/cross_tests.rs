@@ -359,7 +359,12 @@ fn cross_clause_named_path_preserves_element_order() {
                  MATCH path = (p)-[:HAS_INTEREST]->(i:Interest {interest: 'topic_0'}) \
                  RETURN [n IN nodes(path) | labels(n)[0]] AS order";
 
+    let _ = take_hash_join_engagements();
     let joined_res = with_hash_join_forced(|| exec_cypher(&g, query));
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "forced cross-clause hash join must engage for named path"
+    );
     let nested_res = with_hash_join_disabled(|| exec_cypher(&g, query));
 
     assert!(!joined_res.rows.is_empty());
