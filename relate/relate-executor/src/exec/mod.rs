@@ -85,6 +85,9 @@ pub(crate) use join::varlen as hash_join_varlen;
 pub(crate) mod frontier;
 // ADR-0473 (LABS-644): the contracted traversal kernels — structural
 // matcher, cost gate, chain and hub-star operators over the substrate.
+pub(crate) mod degree_count;
+#[cfg(test)]
+mod degree_count_tests;
 pub(crate) mod kernels;
 pub(crate) mod match_cap;
 pub(crate) mod match_chain;

@@ -551,8 +551,19 @@ impl<'a> PipelineRunner<'a> {
     }
 
     pub(crate) fn new(ctx: ExecCtx<'a>, chain: &'a Chain<'a>) -> Result<Self> {
-        let k = chain.hops.len();
-        if k == 0 || k > crate::exec::kernels::matcher::MAX_UNROLL_HOPS {
+        Self::new_prefix(ctx, chain, chain.hops.len())
+    }
+
+    /// Construct a pipeline runner over the first `prefix_hops` hops of
+    /// `chain` (used when the terminal hop is answered in `O(1)` by degree
+    /// count, ADR-0739).
+    pub(crate) fn new_prefix(
+        ctx: ExecCtx<'a>,
+        chain: &'a Chain<'a>,
+        prefix_hops: usize,
+    ) -> Result<Self> {
+        let k = prefix_hops;
+        if k == 0 || k > chain.hops.len() || k > crate::exec::kernels::matcher::MAX_UNROLL_HOPS {
             return Err(relate_core::Error::semantic(
                 "morsel pipeline requires 1..=32 hops",
             ));
@@ -563,7 +574,7 @@ impl<'a> PipelineRunner<'a> {
         let charge = WorkspaceCharge::retain(total_buffer_bytes as u64)?;
 
         let mut hops = Vec::with_capacity(k);
-        for hop in &chain.hops {
+        for hop in &chain.hops[..k] {
             hops.push(PreparedHop {
                 types: ctx.graph.rel_types_of(hop.rel),
                 traverse: hop.traverse,
@@ -690,6 +701,38 @@ pub(crate) fn morsel_count(
     chain: &Chain<'_>,
     starts: Vec<NodeId>,
 ) -> Result<u64> {
+    // ADR-0739: short-circuit an unfiltered, label-homogeneous terminal hop in O(1).
+    if let Some(terminal) = crate::exec::degree_count::TerminalHopCount::prove(ctx, chain) {
+        let prefix_len = chain.hops.len() - 1;
+        let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
+        struct TerminalTallySink<'a> {
+            terminal: &'a crate::exec::degree_count::TerminalHopCount,
+            prefix_hops: &'a [crate::exec::kernels::matcher::Hop<'a>],
+            tallies: WalkTallies,
+            tally: u64,
+        }
+        impl MorselSink for TerminalTallySink<'_> {
+            fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+                for r in 0..chunk.len() {
+                    ctx.graph.cancel_tick()?;
+                    self.tally +=
+                        self.terminal
+                            .completions(ctx, chunk, r, self.prefix_hops, &self.tallies);
+                }
+                Ok(())
+            }
+        }
+        let mut sink = TerminalTallySink {
+            terminal: &terminal,
+            prefix_hops: &chain.hops[..prefix_len],
+            tallies: WalkTallies::default(),
+            tally: 0,
+        };
+        runner.execute(starts.clone(), &chain.start, &mut sink)?;
+        if terminal.is_still_valid(ctx.graph) {
+            return Ok(sink.tally);
+        }
+    }
     let mut runner = PipelineRunner::new(ctx, chain)?;
     let mut sink = SinkMode::Count { tally: 0 };
     runner.execute(starts, &chain.start, &mut sink)?;

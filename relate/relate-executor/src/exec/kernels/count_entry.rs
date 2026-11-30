@@ -128,4 +128,24 @@ impl<'a> CountEntry<'a> {
         let starts = scan_segment(ctx, &chain.start, &residual)?;
         Ok((ctx, starts))
     }
+
+    /// Attempt an `O(V)` 2-hop degree-product count around the middle node
+    /// when both outer endpoints are unfiltered and label-homogeneous
+    /// (ADR-0739).
+    pub(crate) fn try_two_hop_degree_count(&self, chain: &Chain<'_>) -> Result<Option<u128>> {
+        let ctx = ExecCtx::new(self.graph, self.params);
+        let residual = Residual {
+            conjuncts: &self.conjuncts,
+            scope: &match_scope(self.graph, self.entering, &self.compiled),
+        };
+        let Some(total) =
+            crate::exec::degree_count::try_two_hop_ungrouped_count(ctx, chain, &residual)?
+        else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        super::kernel_engaged();
+        record_walk_start(WalkStart::seed_side_forward());
+        Ok(Some(total))
+    }
 }

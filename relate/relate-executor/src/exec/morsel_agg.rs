@@ -23,8 +23,10 @@ use crate::pattern_walk::{bind_node_stub, bind_rel_stub, rel_variable_row_bound}
 use crate::row::Row;
 
 use super::agg_fold::{
-    finish_folded_rows, fold_return, note_path_binding, project_ranked_row, FoldedReturn, Rank,
+    finish_folded_rows, fold_return, note_path_binding, note_path_bindings, project_ranked_row,
+    FoldedReturn, Rank,
 };
+use super::degree_count::{self, AggGroupMode, DegreeAggTarget, DegreeCountOutcome};
 use super::kernels::matcher::{self, Chain};
 use super::kernels::scan_segment;
 use super::match_folds::FoldCtx;
@@ -175,7 +177,94 @@ impl<'a> AggregateSink<'a> {
         self.bound_nodes = bound;
     }
 
-    fn fetch_batches(&mut self, chunk: &MorselChunk) {
+    fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
+        let delta =
+            i64::try_from(count).map_err(|_| relate_core::Error::semantic("count overflow"))?;
+        note_path_bindings(count.min(u128::from(u64::MAX)) as u64);
+        match &mut self.storage {
+            SinkStorage::Ungrouped { accs } => {
+                for acc in accs {
+                    acc.add_count(delta);
+                }
+            }
+            SinkStorage::SingleNode {
+                groups, node_order, ..
+            } => {
+                if !groups.contains_key(&node) {
+                    let key = [GroupKey::new(&Value::Int(node))];
+                    self.group_retained.add_group_landing(
+                        self.graph,
+                        groups.len(),
+                        &key,
+                        1,
+                        SeatShape::of::<AggAccum>(self.agg_specs.len()),
+                    )?;
+                    node_order.push(node);
+                }
+                let accs = groups
+                    .entry(node)
+                    .or_insert_with(|| self.agg_specs.iter().map(AggAccum::new).collect());
+                for acc in accs {
+                    acc.add_count(delta);
+                }
+            }
+            SinkStorage::General { .. } => {
+                unreachable!("record_node_count only called on Ungrouped or SingleNode storage")
+            }
+        }
+        Ok(())
+    }
+
+    fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
+        match &self.storage {
+            SinkStorage::Ungrouped { .. } => self.record_node_count(0, u128::from(count)),
+            SinkStorage::SingleNode { slot, .. } => {
+                self.record_node_count(chunk.nodes[*slot][r], u128::from(count))
+            }
+            SinkStorage::General { .. } => {
+                let delta = i64::try_from(count)
+                    .map_err(|_| relate_core::Error::semantic("count overflow"))?;
+                note_path_bindings(count);
+                let SinkStorage::General { groups } = &mut self.storage else {
+                    unreachable!()
+                };
+                let mut vals = Vec::with_capacity(self.key_specs.len());
+                for (k_idx, key) in self.key_specs.iter().enumerate() {
+                    let val = match key {
+                        KeySpec::Node(slot) => bind_node_stub(self.graph, chunk.nodes[*slot][r]),
+                        KeySpec::Rel(slot) => bind_rel_stub(self.graph, chunk.rels[*slot][r]),
+                        KeySpec::NodeProp(_, _) => {
+                            self.scratch_keys[k_idx][r].clone().unwrap_or(Value::Null)
+                        }
+                    };
+                    vals.push(val);
+                }
+                let group_keys: Vec<GroupKey> = vals.iter().map(GroupKey::new).collect();
+                if !groups.contains_key(&group_keys) {
+                    self.group_retained.add_group_landing(
+                        self.graph,
+                        groups.len(),
+                        &group_keys,
+                        vals.len(),
+                        SeatShape::of::<AggAccum>(self.agg_specs.len()),
+                    )?;
+                }
+                let entry = match groups.entry(group_keys) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let fresh = self.agg_specs.iter().map(AggAccum::new).collect();
+                        entry.insert((vals, fresh))
+                    }
+                };
+                for acc in &mut entry.1 {
+                    acc.add_count(delta);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
         let chunk_len = chunk.len();
         if !matches!(self.storage, SinkStorage::SingleNode { .. }) {
             for (idx, key) in self.key_specs.iter().enumerate() {
@@ -188,6 +277,11 @@ impl<'a> AggregateSink<'a> {
                 }
             }
         }
+    }
+
+    fn fetch_batches(&mut self, chunk: &MorselChunk) {
+        let chunk_len = chunk.len();
+        self.fetch_key_batches(chunk);
         for (idx, agg) in self.agg_specs.iter().enumerate() {
             let (slot, prop) = match agg {
                 AggSpec::CountNodeProp { slot, prop, .. }
@@ -204,6 +298,35 @@ impl<'a> AggregateSink<'a> {
                 &mut self.scratch_aggs[idx][0..chunk_len],
             );
         }
+    }
+}
+
+impl DegreeAggTarget for AggregateSink<'_> {
+    fn group_mode(&self) -> AggGroupMode {
+        match self.storage {
+            SinkStorage::Ungrouped { .. } => AggGroupMode::Ungrouped,
+            SinkStorage::SingleNode { slot, .. } => AggGroupMode::SingleNode(slot),
+            SinkStorage::General { .. } => AggGroupMode::General,
+        }
+    }
+
+    fn key_uses_slot(&self, node_slot: usize, rel_slot: usize) -> bool {
+        self.key_specs.iter().any(|k| match *k {
+            KeySpec::Node(s) | KeySpec::NodeProp(s, _) => s == node_slot,
+            KeySpec::Rel(s) => s == rel_slot,
+        })
+    }
+
+    fn fetch_key_batches(&mut self, chunk: &MorselChunk) {
+        AggregateSink::fetch_key_batches(self, chunk);
+    }
+
+    fn record_node_count(&mut self, node: NodeId, count: u128) -> Result<()> {
+        AggregateSink::record_node_count(self, node, count)
+    }
+
+    fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()> {
+        AggregateSink::record_chunk_count(self, chunk, r, count)
     }
 }
 
@@ -489,6 +612,36 @@ fn merge_two_one_hop_patterns(patterns: &[PathPattern]) -> Option<PathPattern> {
     None
 }
 
+fn extract_bound_nodes(chain: &Chain<'_>, row: &Row, nslots: usize) -> Option<Vec<Option<NodeId>>> {
+    let mut bound_nodes = vec![None; nslots];
+    let mut row_mismatch = false;
+    if let Some(var) = chain.start.pattern.variable.as_ref() {
+        var.with_str(|s| {
+            if let Some(val) = row.get(s) {
+                if let Value::Node(n) = val {
+                    bound_nodes[0] = Some(n.id);
+                } else {
+                    row_mismatch = true;
+                }
+            }
+        });
+    }
+    for (j, hop) in chain.hops.iter().enumerate() {
+        if let Some(var) = hop.target.pattern.variable.as_ref() {
+            var.with_str(|s| {
+                if let Some(val) = row.get(s) {
+                    if let Value::Node(n) = val {
+                        bound_nodes[j + 1] = Some(n.id);
+                    } else {
+                        row_mismatch = true;
+                    }
+                }
+            });
+        }
+    }
+    (!row_mismatch).then_some(bound_nodes)
+}
+
 fn any_rel_bound(patterns: &[PathPattern], rows: &[Row]) -> bool {
     patterns
         .iter()
@@ -608,58 +761,62 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     }
 
     let exec_ctx = ExecCtx::new(graph, params);
-    let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
 
-    for row in rows {
-        let mut bound_nodes = vec![None; nslots];
-        let mut row_mismatch = false;
-
-        if let Some(var) = chain.start.pattern.variable.as_ref() {
-            var.with_str(|s| {
-                if let Some(val) = row.get(s) {
-                    if let Value::Node(n) = val {
-                        bound_nodes[0] = Some(n.id);
-                    } else {
-                        row_mismatch = true;
-                    }
-                }
-            });
-        }
-        for (j, hop) in chain.hops.iter().enumerate() {
-            if let Some(var) = hop.target.pattern.variable.as_ref() {
-                var.with_str(|s| {
-                    if let Some(val) = row.get(s) {
-                        if let Value::Node(n) = val {
-                            bound_nodes[j + 1] = Some(n.id);
-                        } else {
-                            row_mismatch = true;
-                        }
-                    }
-                });
-            }
-        }
-
-        if row_mismatch {
-            continue;
-        }
-
-        let starts = if let Some(start_id) = bound_nodes[0] {
-            vec![start_id]
-        } else {
+    let mut answered = false;
+    if rows.len() == 1 && sink.agg_specs.iter().all(AggSpec::is_pure_count) {
+        if let Some(bound_nodes) = extract_bound_nodes(&chain, &rows[0], nslots) {
             let compiled_slice = std::slice::from_ref(&path);
             let residual = Residual {
                 conjuncts: &conjuncts,
-                scope: &match_scope(graph, row, compiled_slice),
+                scope: &match_scope(graph, &rows[0], compiled_slice),
             };
-            scan_segment(exec_ctx, &chain.start, &residual)?
-        };
-
-        if starts.is_empty() {
-            continue;
+            match degree_count::try_run_morsel_agg_degree_count(
+                exec_ctx,
+                &chain,
+                &residual,
+                &bound_nodes,
+                &mut sink,
+            )? {
+                DegreeCountOutcome::Done => answered = true,
+                DegreeCountOutcome::Declined => {}
+                DegreeCountOutcome::Invalidated => {
+                    sink = AggregateSink::new(
+                        graph,
+                        &chain,
+                        params,
+                        sink.key_specs,
+                        sink.agg_specs,
+                        nslots,
+                    )?;
+                }
+            }
+        } else {
+            answered = true;
         }
+    }
 
-        sink.set_bound_nodes(bound_nodes);
-        runner.execute(starts, &chain.start, &mut sink)?;
+    if !answered {
+        let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
+        for row in rows {
+            let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) else {
+                continue;
+            };
+            let starts = if let Some(start_id) = bound_nodes[0] {
+                vec![start_id]
+            } else {
+                let compiled_slice = std::slice::from_ref(&path);
+                let residual = Residual {
+                    conjuncts: &conjuncts,
+                    scope: &match_scope(graph, row, compiled_slice),
+                };
+                scan_segment(exec_ctx, &chain.start, &residual)?
+            };
+            if starts.is_empty() {
+                continue;
+            }
+            sink.set_bound_nodes(bound_nodes);
+            runner.execute(starts, &chain.start, &mut sink)?;
+        }
     }
 
     let AggregateSink {

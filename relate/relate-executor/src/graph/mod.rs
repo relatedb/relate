@@ -18,7 +18,7 @@ use count_state::{CountDelta, CountStats};
 
 // The count-only reader's probe shape (LABS-370 round 3, F-1-5): re-exported
 // for the recognizer in `exec` — the window itself lives on `Graph`.
-pub(crate) use count_state::{CountProbe, LabelSetCount};
+pub(crate) use count_state::{CountProbe, HomogeneityProof, LabelSetCount};
 
 /// A live entity addressed by kind: an id alone does not say whether it names
 /// a node or a relationship, so every kind-dependent decision takes this pair
@@ -560,6 +560,12 @@ impl Graph {
         self.in_write.load(Ordering::Acquire)
     }
 
+    /// Snapshot of `write_ts` used to verify that no write started or aborted
+    /// across an optimistic degree-count pass (ADR-0739).
+    pub(crate) fn write_ts_snapshot(&self) -> u64 {
+        self.write_ts.load(Ordering::Acquire)
+    }
+
     pub fn set_commit_ts(&self, ts: u64) {
         self.published_ts.store(ts, Ordering::Release);
     }
@@ -718,6 +724,14 @@ impl Graph {
         self.rels
             .get(&id)
             .and_then(|vers| visible_version(&vers, ts).map(|v| (v.live.start, v.live.end)))
+    }
+
+    /// Snapshot-visible `(start, end, type_id)` without materializing properties
+    /// (ADR-0739).
+    pub(crate) fn rel_identity_at(&self, id: RelId, ts: u64) -> Option<(NodeId, NodeId, u32)> {
+        self.rels.get(&id).and_then(|vers| {
+            visible_version(&vers, ts).map(|v| (v.live.start, v.live.end, v.live.type_id))
+        })
     }
 
     /// The rel's LIVE identity — its endpoints and type (round 3,

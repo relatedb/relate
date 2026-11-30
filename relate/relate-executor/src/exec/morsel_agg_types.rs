@@ -135,6 +135,24 @@ impl AggSpec {
             | Self::CollectNodeProp { distinct, .. } => *distinct,
         }
     }
+
+    /// Whether this aggregate only counts matched rows without inspecting
+    /// properties or distinct values (so `O(1)` degree counts can feed it
+    /// directly, ADR-0739).
+    pub(super) fn is_pure_count(&self) -> bool {
+        matches!(
+            self,
+            Self::CountStar
+                | Self::CountNode {
+                    distinct: false,
+                    ..
+                }
+                | Self::CountRel {
+                    distinct: false,
+                    ..
+                }
+        )
+    }
 }
 
 pub(super) fn classify_agg(chain: &Chain<'_>, expr: &Expr) -> Option<AggSpec> {
@@ -269,6 +287,15 @@ pub(super) enum AggAccum {
 }
 
 impl AggAccum {
+    /// Add `delta` matched bindings directly to a non-distinct count
+    /// accumulator (ADR-0739).
+    pub(super) fn add_count(&mut self, delta: i64) {
+        match self {
+            Self::CountStar(n) | Self::Count(n) => *n += delta,
+            _ => unreachable!("add_count called on non-count AggAccum"),
+        }
+    }
+
     pub(super) fn new(spec: &AggSpec) -> Self {
         match spec {
             AggSpec::CountStar => Self::CountStar(0),

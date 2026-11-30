@@ -155,6 +155,31 @@ impl<'a> ExecGraph<'a> {
             && self.pinned_ts == self.base.commit_ts()
     }
 
+    /// Consistency-windowed proof that `typed_adj_len` is exact and endpoint-label
+    /// homogeneous for `(dir, type_ids, req_labels)` (ADR-0739).
+    pub(crate) fn exact_degree_proof(
+        &self,
+        dir: relate_ir::Direction,
+        type_ids: &[u32],
+        req_labels: &[u32],
+    ) -> Option<crate::graph::HomogeneityProof> {
+        if !self.sees_exact_base_stats() {
+            return None;
+        }
+        self.base.windowed_homogeneity_proof(
+            || self.sees_exact_base_stats(),
+            dir,
+            type_ids,
+            req_labels,
+        )
+    }
+
+    /// Re-verify after an optimistic `O(V)` degree loop that no write started,
+    /// committed, or aborted since `proof.write_ts` was captured (ADR-0739).
+    pub(crate) fn exact_degree_still_valid(&self, write_ts: u64) -> bool {
+        self.sees_exact_base_stats() && self.base.write_ts_snapshot() == write_ts
+    }
+
     /// Whether this view reads its committed snapshot unchanged: no write
     /// scratch, or one with no changes yet (an explicit transaction always
     /// carries a scratch, even when it only reads). The vector matrix

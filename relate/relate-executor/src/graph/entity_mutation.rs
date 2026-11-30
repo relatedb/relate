@@ -169,8 +169,13 @@ impl Graph {
         let edit = self.tracked_rel_edit(id, |scope| scope.touches_rel(live.type_id, &key_ids));
         self.finish_rel_edit(edit, id, Some(&live));
         let before_shape = self.rel_chain_shape(id);
+        let reused_rel_id = self.rels.get(&id).is_some();
         let before_array = self.rels.array_bytes();
+        let live_type_id = live.type_id;
         install(&self.rels, id, xmin, live);
+        if reused_rel_id {
+            self.mark_adj_type_dirty(live_type_id);
+        }
         self.mark_rel_dirty(id);
         // ADR-0185: lazy relationship postings — dirty-mark built pairs, and
         // only after the version is installed (apply-before-dirty ordering).
@@ -330,6 +335,7 @@ impl Graph {
                 self.price_sealed_event(start, end, type_id, id, Supersede::Repositioned);
             out_side.reposition(start, type_id, id, new_ts, xmax);
             in_side.reposition(end, type_id, id, new_ts, xmax);
+            self.mark_adj_type_dirty(type_id);
             self.charge(
                 (out_side.floor(start) + in_side.floor(end)) as i64 - adj_before as i64
                     + sealed_refusable

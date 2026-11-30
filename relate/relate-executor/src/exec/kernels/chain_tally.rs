@@ -109,6 +109,11 @@ pub(crate) fn try_fold_two_hop_tally(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     if first.expand_into.is_some() || second.expand_into.is_some() {
         return Ok(None);
     }
+    // ADR-0739: O(V) 2-hop degree-product when both outer endpoints are
+    // unfiltered and label-homogeneous (covers both same- and opposite-direction).
+    if let Some(count) = entry.try_two_hop_degree_count(&contract)? {
+        return Ok(count_fold_tail(ctx.graph, count, entry.item));
+    }
     if !same_directed(first, second) {
         return Ok(None);
     }
@@ -187,6 +192,85 @@ impl MiddleTallies<'_, '_> {
 /// they are tallied, so no adjacency walk nests inside another; the
 /// buffer's high-water allocation is charged like the start list.
 fn tally(ctx: ExecCtx<'_>, first: &Hop<'_>, second: &Hop<'_>, starts: &[NodeId]) -> Result<u128> {
+    // ADR-0739: when the second hop's target is unfiltered and label-homogeneous,
+    // answer each middle node's completions in O(1) via typed adjacency length.
+    if let Some(proven2) = crate::exec::degree_count::ProvenHop::prove(
+        ctx,
+        second.rel,
+        second.traverse,
+        &second.target,
+    ) {
+        if let Some(total) = tally_with_terminal_degree(ctx, first, &proven2, starts)? {
+            return Ok(total);
+        }
+    }
+    tally_walk(ctx, first, second, starts)
+}
+
+fn tally_with_terminal_degree(
+    ctx: ExecCtx<'_>,
+    first: &Hop<'_>,
+    proven2: &crate::exec::degree_count::ProvenHop,
+    starts: &[NodeId],
+) -> Result<Option<u128>> {
+    let graph = ctx.graph;
+    let mut retained: RetainedTotal =
+        graph.retain_bytes(byte_count(std::mem::size_of_val(starts)))?;
+    let types1 = graph.rel_types_of(first.rel);
+    let mid_pred = Memoized(&first.target);
+    let mut mid_prepared = None;
+    let tallies = WalkTallies::default();
+    let ts = graph.snapshot_ts();
+    let mut total: u128 = 0;
+    let mut arrivals: Vec<(RelId, NodeId)> = Vec::new();
+    let mut buffer_charged = 0usize;
+    for &start in starts {
+        graph.cancel_tick()?;
+        arrivals.clear();
+        graph.try_for_each_hop_resolved(start, first.traverse, &types1, |rid, mid| {
+            graph.cancel_tick()?;
+            if arrivals.len() == arrivals.capacity() {
+                let grown = arrivals.capacity().max(4) * 2 * size_of::<(RelId, NodeId)>();
+                if grown > buffer_charged {
+                    retained.add_bytes(graph, byte_count(grown - buffer_charged))?;
+                    buffer_charged = grown;
+                }
+            }
+            arrivals.push((rid, mid));
+            Ok::<(), Error>(())
+        })?;
+        for &(rid, mid) in &arrivals {
+            graph.cancel_tick()?;
+            if !mid_pred.admits(&mut mid_prepared, ctx, mid)? {
+                continue;
+            }
+            tallies.walk();
+            let deg = proven2.degree(graph, mid, &tallies);
+            let excl = if mid == start
+                && graph
+                    .base()
+                    .rel_identity_at(rid, ts)
+                    .is_some_and(|(_, _, tid)| proven2.type_ids.contains(&tid))
+            {
+                1
+            } else {
+                0
+            };
+            total += u128::from(deg.saturating_sub(excl));
+        }
+    }
+    if !proven2.is_still_valid(graph) {
+        return Ok(None);
+    }
+    Ok(Some(total))
+}
+
+fn tally_walk(
+    ctx: ExecCtx<'_>,
+    first: &Hop<'_>,
+    second: &Hop<'_>,
+    starts: &[NodeId],
+) -> Result<u128> {
     let graph = ctx.graph;
     // The start candidates are a retaining container: charged up front.
     let mut retained: RetainedTotal =

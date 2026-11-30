@@ -345,13 +345,15 @@ fn profile_reports_the_folds_exact_walk_count() {
         .unwrap();
     assert_eq!(result.rows, vec![vec![Value::Int(1)]]);
     let tree = plan(&result);
-    // The fold's walk: hop 1's anchors are the three Person candidates —
-    // the outgoing KNOWS rels walked are A->B and B->C (2) — and hop 2
-    // continues from the accepted ends: B->C from b=B, none from b=C
-    // (1). Three relationships walked in total, zero hop expansions (the
-    // path fold counts the `hops` kind per expansion step past the
-    // first, which its anchored collect never spells).
-    assert_eq!(tree_walks(tree), 3, "the fold walked three rels: {tree:?}");
+    // The two-hop degree-product pass (ADR-0739) checks each middle Person
+    // candidate's typed degree in O(1): A has in-degree 0 (1), B has
+    // in-degree 1 and out-degree 1 (2), C has in-degree 1 and out-degree 0
+    // (2) — five degree lookups in total, zero hop expansions.
+    assert_eq!(
+        tree_walks(tree),
+        5,
+        "the degree-product pass performed five degree lookups: {tree:?}"
+    );
     assert_eq!(
         tree_hops(tree),
         0,

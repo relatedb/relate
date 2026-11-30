@@ -135,6 +135,32 @@ pub(super) struct RelCounts {
     /// discipline: an uncharged query-controlled map is a memory-limit
     /// bypass).
     pub(super) pair_counts: HashMap<(u32, u32, u32), u64>,
+    /// Exact count of live relationships of `type_id` whose start node carries
+    /// `label_id` (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
+    pub(super) start_label_counts: HashMap<(u32, u32), u64>,
+    /// Exact count of live relationships of `type_id` whose end node carries
+    /// `label_id` (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
+    pub(super) end_label_counts: HashMap<(u32, u32), u64>,
+    /// Exact count of live self-loop relationships (`start == end`) per type
+    /// (ADR-0739). Vocabulary-bounded (drained on zero, no charge).
+    pub(super) self_loop_counts: HashMap<u32, u64>,
+    /// Relationship types whose adjacency chunks may hold uncompacted
+    /// tombstones, repositioned duplicates, or reused-id hops since the last
+    /// wholesale rebuild (ADR-0739).
+    pub(super) dirty_adj_types: HashSet<u32>,
+}
+
+/// Proof from a consistency-windowed `CountStats` read that `O(1)` typed
+/// adjacency lengths are exact and endpoint-label homogeneous for a directed
+/// hop (ADR-0739).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HomogeneityProof {
+    /// Whether any type in the hop has at least one live self-loop.
+    pub(crate) has_self_loops: bool,
+    /// `Graph::write_ts` captured inside the consistency window; callers
+    /// re-verify this after the `O(V)` degree loop so a concurrent write
+    /// causes a clean decline to the MVCC-versioned pipeline.
+    pub(crate) write_ts: u64,
 }
 
 impl RelCounts {
@@ -147,6 +173,10 @@ impl RelCounts {
     fn merge(&mut self, part: RelCounts) {
         sum_counts(&mut self.rel_type_counts, part.rel_type_counts);
         sum_counts(&mut self.pair_counts, part.pair_counts);
+        sum_counts(&mut self.start_label_counts, part.start_label_counts);
+        sum_counts(&mut self.end_label_counts, part.end_label_counts);
+        sum_counts(&mut self.self_loop_counts, part.self_loop_counts);
+        self.dirty_adj_types.extend(part.dirty_adj_types);
     }
 }
 
@@ -408,9 +438,48 @@ impl Graph {
     ) {
         let start_labels = self.live_label_ids(start);
         let end_labels = self.live_label_ids(end);
+        let is_self_loop = start == end;
         self.bump_counts(|stats| {
-            Self::fold_rel_stats(&mut stats.rel, &start_labels, type_id, &end_labels, delta)
+            Self::fold_rel_stats(
+                &mut stats.rel,
+                &start_labels,
+                type_id,
+                &end_labels,
+                is_self_loop,
+                delta,
+            )
         });
+    }
+
+    /// Record that `type_id`'s adjacency chunks may contain uncompacted
+    /// tombstones or repositioned/reused hops until the next wholesale rebuild
+    /// (ADR-0739).
+    pub(super) fn mark_adj_type_dirty(&self, type_id: u32) {
+        self.count_stats
+            .lock()
+            .unwrap()
+            .rel
+            .dirty_adj_types
+            .insert(type_id);
+    }
+
+    /// Update one endpoint-side label count map for an incident relationship
+    /// during a node label mutation (ADR-0739).
+    pub(super) fn bump_side_label_counts(
+        counts: &mut RelCounts,
+        type_id: u32,
+        is_out: bool,
+        labels: &[u32],
+        delta: CountDelta,
+    ) {
+        let side = if is_out {
+            &mut counts.start_label_counts
+        } else {
+            &mut counts.end_label_counts
+        };
+        for &label in labels {
+            let _ = Self::count_entry(side, &(type_id, label), delta, 0);
+        }
     }
 
     /// The bump seams' one scaffold — every incremental count-bundle
@@ -491,6 +560,7 @@ impl Graph {
         start_labels: &[u32],
         type_id: u32,
         end_labels: &[u32],
+        is_self_loop: bool,
         delta: CountDelta,
     ) -> i64 {
         let type_charge = Self::count_entry(&mut counts.rel_type_counts, &type_id, delta, 0);
@@ -501,6 +571,14 @@ impl Graph {
             end_labels,
             delta,
         );
+        Self::bump_side_label_counts(counts, type_id, true, start_labels, delta);
+        Self::bump_side_label_counts(counts, type_id, false, end_labels, delta);
+        if is_self_loop {
+            let _ = Self::count_entry(&mut counts.self_loop_counts, &type_id, delta, 0);
+        }
+        if matches!(delta, CountDelta::Remove) {
+            counts.dirty_adj_types.insert(type_id);
+        }
         type_charge + pair_charge
     }
 
@@ -619,6 +697,7 @@ impl Graph {
                 labels.get(row.start),
                 row.type_id,
                 labels.get(row.end),
+                row.start == row.end,
                 CountDelta::Add,
             );
         }
@@ -717,6 +796,52 @@ impl Graph {
         probe: CountProbe,
     ) -> Option<u64> {
         self.windowed_read(exact, |stats| Some(self.probe_count_under(probe, stats)))
+    }
+
+    /// Consistency-windowed check proving that `typed_adj_len` is exact and
+    /// every reached endpoint of `type_ids` in `dir` carries all `req_labels`
+    /// (ADR-0739). Returns `None` if `exact()` fails, any type has dirty
+    /// adjacency, `dir` is `Both`, or any type is non-homogeneous for any
+    /// required label.
+    pub(crate) fn windowed_homogeneity_proof(
+        &self,
+        exact: impl FnOnce() -> bool,
+        dir: relate_ir::Direction,
+        type_ids: &[u32],
+        req_labels: &[u32],
+    ) -> Option<HomogeneityProof> {
+        use relate_ir::Direction;
+        if matches!(dir, Direction::Both) {
+            return None;
+        }
+        self.windowed_read(exact, |stats| {
+            let side = match dir {
+                Direction::Outgoing => &stats.rel.end_label_counts,
+                Direction::Incoming => &stats.rel.start_label_counts,
+                Direction::Both => return None,
+            };
+            let mut has_self_loops = false;
+            for &tid in type_ids {
+                if stats.rel.dirty_adj_types.contains(&tid) {
+                    return None;
+                }
+                let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
+                if total > 0 && !req_labels.is_empty() {
+                    for &lid in req_labels {
+                        if side.get(&(tid, lid)).copied().unwrap_or(0) != total {
+                            return None;
+                        }
+                    }
+                }
+                if stats.rel.self_loop_counts.get(&tid).copied().unwrap_or(0) > 0 {
+                    has_self_loops = true;
+                }
+            }
+            Some(HomogeneityProof {
+                has_self_loops,
+                write_ts: self.write_ts_snapshot(),
+            })
+        })
     }
 
     /// The consistency window both windowed readers share: the exactness
