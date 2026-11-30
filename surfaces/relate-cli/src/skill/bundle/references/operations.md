@@ -142,7 +142,12 @@ relationship types, and property names from it. The procedures' contracts
 are revised (ADR-0667); the accepted document
 is the published Ontology Graph Spec 1.1.0 shape, and `null` from `get`
 means none is set — a document exists only after `CALL
-db.ontology.set($ontology)` stored one.
+db.ontology.set($ontology)` stored one. Under the same opt-in,
+`CALL dbms.listCapabilities() YIELD name, value WHERE name =
+'ontology.supported.version' RETURN value` answers the highest spec
+version the engine accepts (`{"value":"1.1.0"}` today, ADR-0741) — the
+same pin `set` validates against, so check it before writing a document
+against a newer spec.
 The procedures act on the session database and only `neo4j` holds the
 ontology, so stay on the default session. If `get` returns `null`, the call
 errors, or you cannot set the opt-in, fall back to the schema discovery

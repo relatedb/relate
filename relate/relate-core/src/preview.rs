@@ -10,10 +10,11 @@
 //! Only syntax-extending features gate: a purely additive function name
 //! never needs the opt-in, so it never lands in this registry. Four
 //! gate classes are recorded exceptions. (a) ADR-0378, widened by
-//! ADR-0593: a built-in surface whose contract tracks a non-final
-//! external spec — the `ontology` row gates the `db.ontology.*`
-//! procedure family and, through the namespace registry's one
-//! fixed-namespace → feature mapping, the `system_ontologies`
+//! ADR-0593 and ADR-0741: a built-in surface whose contract tracks a
+//! non-final external spec — the `ontology` row gates the
+//! `db.ontology.*` procedure family, the `dbms.listCapabilities` row
+//! `ontology.supported.version`, and, through the namespace registry's
+//! one fixed-namespace → feature mapping, the `system_ontologies`
 //! namespace's visibility. (b) ADR-0497: a
 //! *name admission* gate — a function name an approved CIP adds that no
 //! reference release ships, or one the corpus records as unreachable
@@ -46,40 +47,51 @@ use crate::error_kinds::TckErrorClass;
 
 use crate::Error;
 
-/// The `ParseOptions` field a parse-site feature switches on, one variant per
-/// option. The front applies each through one total `match`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ParseOption {
-    ObfuscatedLiterals,
-    MixedLabelSyntax,
-    CypherAnnotations,
-    PathConstruction,
-}
-
-macro_rules! detector_kinds {
-    ($($variant:ident),* $(,)?) => {
-        /// The front's AST detector a detected feature is checked by, one
-        /// variant per distinct detector. The front dispatches through one
-        /// total `match`.
+/// One declaration list per closed payload vocabulary: the macro emits
+/// the enum and its `ALL` enumeration from the same list, so a variant
+/// cannot exist without its row in `ALL` and vice versa — the compile
+/// guarantee the site audits rest on.
+macro_rules! closed_vocabulary {
+    ($name:ident, $doc:literal, [$($variant:ident),* $(,)?]) => {
+        #[doc = $doc]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum DetectorKind {
+        pub enum $name {
             $($variant,)*
         }
 
-        impl DetectorKind {
-            /// Every detector kind, declaration order: derived from the same
-            /// list as the enum, so a new kind joins it without a second edit.
-            pub const ALL: &'static [DetectorKind] = &[$(DetectorKind::$variant),*];
+        impl $name {
+            /// Every variant, declaration order — derived from the same
+            /// list as the enum, so a new variant joins it without a
+            /// second edit.
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
         }
     };
 }
 
-detector_kinds!(
-    HybridSearch,
-    LocalCallables,
-    Float16,
-    PathConstruction,
-    Chronological,
+closed_vocabulary!(
+    ParseOption,
+    "The `ParseOptions` field a parse-site feature switches on, one \
+     variant per option. The front applies each through one total `match`.",
+    [
+        ObfuscatedLiterals,
+        MixedLabelSyntax,
+        CypherAnnotations,
+        PathConstruction
+    ]
+);
+
+closed_vocabulary!(
+    DetectorKind,
+    "The front's AST detector a detected feature is checked by, one \
+     variant per distinct detector. The front dispatches through one \
+     total `match`.",
+    [
+        HybridSearch,
+        LocalCallables,
+        Float16,
+        PathConstruction,
+        Chronological,
+    ]
 );
 
 /// Where in the pipeline a preview feature's gate is checked, for the
@@ -103,9 +115,68 @@ pub enum GateSite {
     ProcedureDispatch,
     /// The namespace registry hides a fixed namespace.
     Namespace,
+    /// A `dbms.listCapabilities` row lists only while the opt-in is set —
+    /// a row-content gate, not a call gate: the procedure stays callable
+    /// and its always-on rows are unchanged.
+    CapabilityListing,
     /// Gated at a site this vocabulary does not name; the row's own doc says
     /// where. Distinct from "ungated": an empty site list is rejected.
     GatedElsewhere,
+}
+
+/// Where a [`GateSite`]'s gate is checked — the closed owner vocabulary
+/// each consumer matches once, so a new site names its consumer where
+/// the site is declared and no consumer re-lists the sites it does not
+/// own. The front owns the parse options, the AST detectors and the one
+/// graph-type walk; everything else belongs to a consumer outside the
+/// front (function admission, procedure dispatch, the namespace
+/// mapping, the capability-row producer, the evaluator, the open-time
+/// attach).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GateOwner {
+    /// [`GateSite::ParseOption`]'s owner.
+    Parse(ParseOption),
+    /// [`GateSite::AstDetector`]'s owner.
+    Detect(DetectorKind),
+    /// [`GateSite::GraphTypeMembership`]'s owner.
+    GraphTypeWalk,
+    /// An owner outside the front (the enum's doc names them).
+    External,
+}
+
+impl GateSite {
+    /// The site's owner: the one classification every consumer matches,
+    /// so the front's totals and the facade's audits hold one stable
+    /// match over this small vocabulary instead of re-listing the site
+    /// subsets they do not act on.
+    pub fn owner(self) -> GateOwner {
+        match self {
+            GateSite::ParseOption(option) => GateOwner::Parse(option),
+            GateSite::AstDetector(kind) => GateOwner::Detect(kind),
+            GateSite::GraphTypeMembership => GateOwner::GraphTypeWalk,
+            GateSite::NameAdmission
+            | GateSite::ProcedureDispatch
+            | GateSite::Namespace
+            | GateSite::CapabilityListing
+            | GateSite::GatedElsewhere => GateOwner::External,
+        }
+    }
+
+    /// Every payload-less site, one row per variant — the enumerable
+    /// subset the audits iterate. The payload-carrying sites — those
+    /// whose [`owner`](Self::owner) is `Parse` or `Detect` — enumerate
+    /// through their own payload vocabularies
+    /// ([`ParseOption::ALL`], [`DetectorKind::ALL`]); a new payload-less
+    /// variant joins this list, and the registry's gate-site audit fails
+    /// if a declared site is missing from it.
+    pub const ALL: &'static [GateSite] = &[
+        GateSite::GraphTypeMembership,
+        GateSite::NameAdmission,
+        GateSite::ProcedureDispatch,
+        GateSite::Namespace,
+        GateSite::CapabilityListing,
+        GateSite::GatedElsewhere,
+    ];
 }
 
 /// The one registry: each preview feature's variant, doc comment,
@@ -189,13 +260,16 @@ preview_feature_registry! {
         Ontology,
         "The ontology feature's whole dialect surface: the `db.ontology.*` procedures \
          (ADR-0378: the first non-syntax extension of ADR-0371's scope policy — the \
-         family's contract tracks the non-final Ontology Graph Spec and CIP-287) and, \
-         through the namespace registry's mapping, the `system_ontologies` namespace's \
-         visibility (ADR-0593 — the namespace exists to host this feature's stored \
+         family's contract tracks the non-final Ontology Graph Spec and CIP-287), the \
+         `system_ontologies` namespace's visibility through the namespace registry's \
+         mapping (ADR-0593 — the namespace exists to host this feature's stored \
          document, so its listing advertises the same non-final surface the procedures \
-         do). Row, mapping and gates are removed once the spec and CIP-287 are final.",
+         do), and the `dbms.listCapabilities` row `ontology.supported.version` \
+         (ADR-0741 — the supported-spec-version fact ontology tooling reads, absent \
+         while the opt-in is off like every other surface of the feature). Row, \
+         mapping and gates are removed once the spec and CIP-287 are final.",
         "ontology",
-        [GateSite::ProcedureDispatch, GateSite::Namespace]
+        [GateSite::ProcedureDispatch, GateSite::Namespace, GateSite::CapabilityListing]
     ),
     (
         ObfuscatedLiterals,
@@ -572,6 +646,27 @@ mod tests {
                 assert!(
                     seen.insert(*site),
                     "{} repeats {site:?}",
+                    feature.kebab_name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_declared_payload_less_site_is_enumerated() {
+        // `GateSite::ALL` is the hand-maintained enumeration the audits
+        // iterate; a declared payload-less site missing from it would
+        // silently escape them. The payload-carrying sites are excluded —
+        // their owner is `Parse` or `Detect` and they enumerate through
+        // their own payload vocabularies.
+        for feature in PREVIEW_FEATURES {
+            for site in feature.gate_sites() {
+                if matches!(site.owner(), GateOwner::Parse(_) | GateOwner::Detect(_)) {
+                    continue;
+                }
+                assert!(
+                    GateSite::ALL.contains(site),
+                    "{} declares {site:?}, which GateSite::ALL does not enumerate",
                     feature.kebab_name()
                 );
             }

@@ -5,8 +5,12 @@
 //! `RELATE_PREVIEW=ontology`); the fixture calls the resolved set
 //! directly so every registry row stays pinned.
 
-use relate_core::{GateSite, Namespace, PreviewFeature, PreviewFeatures, PREVIEW_FEATURES};
-use relate_executor::{procedure_preview_feature, BUILTIN_PROCEDURE_SIGNATURES};
+use relate_core::{
+    GateOwner, GateSite, Namespace, PreviewFeature, PreviewFeatures, PREVIEW_FEATURES,
+};
+use relate_executor::{
+    procedure_preview_feature, BUILTIN_PROCEDURE_SIGNATURES, GATED_CAPABILITIES,
+};
 use relate_front::validate::{function_passes_name_gate, gated_function_names};
 
 use crate::Database;
@@ -80,6 +84,11 @@ fn consumer_features(site: GateSite) -> Option<Vec<PreviewFeature>> {
                 .iter()
                 .any(|namespace| changed_by_opt_in(feature, |set| namespace.visible_under(set)))
         })),
+        GateSite::CapabilityListing => Some(features_where(|feature| {
+            GATED_CAPABILITIES
+                .iter()
+                .any(|capability| capability.feature == feature)
+        })),
     }
 }
 
@@ -87,21 +96,31 @@ fn consumer_features(site: GateSite) -> Option<Vec<PreviewFeature>> {
 /// consumer reads equal the features whose rows declare it: a row naming a
 /// site its consumer ignores, a consumer reading a feature whose row omits the
 /// site, or a row dropping the last declaration of a site, fails here. The
-/// sites are listed here, not read from the declarations, so a site no row
-/// declares any more is still checked; `consumer_features` matches the
+/// loop is driven by `GateSite::ALL` — the vocabulary's own enumeration, not
+/// a hand-maintained subset — so a site that gains a facade consumer is
+/// checked the moment it exists; `consumer_features` matches the site
 /// vocabulary exhaustively, so a new site kind is a compile error there.
 #[test]
 fn every_gate_site_matches_its_consumer() {
-    for site in [
-        GateSite::NameAdmission,
-        GateSite::ProcedureDispatch,
-        GateSite::Namespace,
-    ] {
-        let consumer = consumer_features(site).expect("these sites have a consumer here");
+    for site in GateSite::ALL {
+        let Some(consumer) = consumer_features(*site) else {
+            // Only front-owned sites and `GatedElsewhere` may lack a
+            // facade consumer: any other site silently skipped here
+            // would escape the audit entirely.
+            assert!(
+                matches!(
+                    site.owner(),
+                    GateOwner::Parse(_) | GateOwner::Detect(_) | GateOwner::GraphTypeWalk
+                ) || *site == GateSite::GatedElsewhere,
+                "{site:?} has no facade consumer; give it one in consumer_features \
+                 or classify why it may skip"
+            );
+            continue;
+        };
         let declared: Vec<PreviewFeature> = PREVIEW_FEATURES
             .iter()
             .copied()
-            .filter(|feature| feature.gate_sites().contains(&site))
+            .filter(|feature| feature.gate_sites().contains(site))
             .collect();
         assert_eq!(declared, consumer, "{site:?}");
     }

@@ -75,7 +75,7 @@ pub use namespace::{
 pub use output_safety::{escape_unsafe_output, is_unsafe_output_char, quote_message};
 pub use presence_bits::PresenceBits;
 pub use preview::{
-    preview_feature_disabled_text, DetectorKind, GateSite, ParseOption, PreviewFeature,
+    preview_feature_disabled_text, DetectorKind, GateOwner, GateSite, ParseOption, PreviewFeature,
     PreviewFeatures, PreviewSource, PreviewSources, PREVIEW_ENV_VAR, PREVIEW_FEATURES,
     STORE_CONFIG_FILE,
 };

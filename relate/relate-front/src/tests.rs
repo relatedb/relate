@@ -5,14 +5,19 @@ use super::*;
 /// feature with none leaves them untouched, an `AstDetector` site's detector
 /// fires on a statement using the construct, and a `GraphTypeMembership` site
 /// is reported by the graph-type walk. The detector probes are keyed by the
-/// site vocabulary (`DetectorKind`), never by feature, so the test restates no
-/// row; a new site kind is a compile error here. The negative direction: every
-/// detector kind is declared by some row, so a row dropping its last
-/// `AstDetector` site fails.
+/// site vocabulary (`DetectorKind`), never by feature, so the test restates
+/// no row; a new site kind is classified in `GateSite::owner`, and this
+/// test's match over the owner vocabulary is untouched by it. The negative
+/// direction: every payload vocabulary row — each detector kind and each
+/// parse option — is declared by some registry row, so a row dropping its
+/// last site of a kind fails here.
 #[test]
 fn declared_gate_sites_behave_as_named() {
     use crate::preview_gate::detector_uses;
-    use relate_core::{DetectorKind, GateSite, PreviewFeature, PreviewFeatures, PREVIEW_FEATURES};
+    use relate_core::{
+        DetectorKind, GateOwner, GateSite, ParseOption, PreviewFeature, PreviewFeatures,
+        PREVIEW_FEATURES,
+    };
     fn probe(kind: DetectorKind) -> &'static str {
         match kind {
             DetectorKind::HybridSearch => COMBINE_QUERY,
@@ -41,6 +46,7 @@ fn declared_gate_sites_behave_as_named() {
         }
     }
     let mut declared_kinds = std::collections::HashSet::new();
+    let mut declared_options = std::collections::HashSet::new();
     for feature in PREVIEW_FEATURES {
         let name = feature.kebab_name();
         // The canonical options with the feature enabled, so a probe that
@@ -56,17 +62,21 @@ fn declared_gate_sites_behave_as_named() {
             "{name}: parse-site mismatch"
         );
         for site in feature.gate_sites() {
-            match site {
-                GateSite::AstDetector(kind) => {
-                    declared_kinds.insert(*kind);
-                    let src = probe(*kind);
+            // The owner vocabulary: a site the front does not own lands
+            // in one no-op arm whatever it is. A new site kind names its
+            // consumer in `GateSite::owner` and lands in one of these
+            // arms.
+            match site.owner() {
+                GateOwner::Detect(kind) => {
+                    declared_kinds.insert(kind);
+                    let src = probe(kind);
                     let stmt = parse_sized_with_options(src, options).expect("probe parses");
                     assert!(
-                        detector_uses(*kind, &stmt).expect("detector runs"),
+                        detector_uses(kind, &stmt).expect("detector runs"),
                         "{name}: {kind:?} detector did not fire on {src}"
                     );
                 }
-                GateSite::GraphTypeMembership => {
+                GateOwner::GraphTypeWalk => {
                     let src = graph_type_probe(*feature);
                     let stmt = parse_sized_with_options(src, options).expect("probe parses");
                     let gates = validate::statement_graph_type_gates(&stmt).expect("gate walk");
@@ -75,14 +85,13 @@ fn declared_gate_sites_behave_as_named() {
                         "{name}: the graph-type walk did not report it on {src}"
                     );
                 }
-                // Covered above (parse sites) or by the consumer test in
-                // `relate/src/tests/preview.rs`; a new site kind must say here
-                // whether the front checks it.
-                GateSite::ParseOption(_)
-                | GateSite::NameAdmission
-                | GateSite::ProcedureDispatch
-                | GateSite::Namespace
-                | GateSite::GatedElsewhere => {}
+                // Covered by the parse-site assertion above (the option
+                // joins the declared set) or by the consumer test in
+                // `relate/src/tests/preview.rs`.
+                GateOwner::Parse(option) => {
+                    declared_options.insert(option);
+                }
+                GateOwner::External => {}
             }
         }
     }
@@ -90,6 +99,12 @@ fn declared_gate_sites_behave_as_named() {
         assert!(
             declared_kinds.contains(kind),
             "no registry row declares the {kind:?} detector site"
+        );
+    }
+    for option in ParseOption::ALL {
+        assert!(
+            declared_options.contains(option),
+            "no registry row declares the {option:?} parse site"
         );
     }
 }

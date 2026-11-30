@@ -49,8 +49,9 @@ transaction. `--read-only` is the fence for that.
   and discarded; lexer-gated, so the disabled form is a syntax error), and
   `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
   disabled they fail with
-  `preview feature 'ontology' is not enabled` and `SHOW PROCEDURES` omits
-  them.
+  `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits
+  them, and `dbms.listCapabilities` lists no `ontology.supported.version`
+  row (ADR-0741).
 - The engine caps the live graph and indexes with
   `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` / `--logical-graph-size-limit`
   (logical bytes; 0/unset = unlimited) — set it for untrusted

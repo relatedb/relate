@@ -428,6 +428,33 @@ fn show_procedures_lists_the_ontology_procedures() {
     );
 }
 
+/// ADR-0741: under the same opt-in, `dbms.listCapabilities` appends the
+/// mirrored `ontology.supported.version` row to ADR-0561's four always-on
+/// rows. The value is the spec pin `db.ontology.set` validates against
+/// — `1.1.0`, the published spec ADR-0487 §1 pins; the literal here
+/// changes only with a spec bump, never on its own.
+#[test]
+fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
+    common::ontology::preview_ontology();
+    let db = Database::open(":memory:").unwrap();
+    let mut conn = db.connect().unwrap();
+    let result = conn
+        .query("CALL dbms.listCapabilities() YIELD name, value RETURN name, value")
+        .unwrap();
+    let names = common::first_column_strings(&result);
+    assert_eq!(
+        names,
+        [
+            "cypher.version",
+            "fulltext.index",
+            "vector.index",
+            "pattern.engine",
+            "ontology.supported.version",
+        ]
+    );
+    assert_eq!(result.rows[4][1], Value::String("1.1.0".into()));
+}
+
 /// (7) Namespace gating (ADR-0227 §1, ADR-0229 §1): routed to
 /// `system_ontologies` every procedure — `get` included — fails the
 /// namespace's not-queryable gate with the 42N17 text, BEFORE the

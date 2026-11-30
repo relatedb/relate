@@ -260,6 +260,48 @@ fn gate_on_stores_reads_and_lists_the_ontology_family() {
     }
 }
 
+/// ADR-0741: the capability listing carries the mirrored ontology row
+/// only under the opt-in. The gate-off leg proves the listing still
+/// answers its always-on rows with no `ontology.*` name; the gate-on leg
+/// answers `ontology.supported.version` with the supported spec version.
+#[test]
+fn list_capabilities_carries_the_ontology_row_only_under_the_opt_in() {
+    let (_dir, db) = fresh_store();
+
+    let (status, stdout, stderr) = run_cli(CliRunOptions::new(&[
+        "query",
+        "CALL dbms.listCapabilities() YIELD name RETURN name",
+        "--mode",
+        "jsonl",
+        "-d",
+        db.as_str(),
+    ]));
+    assert!(status.success(), "the gate-off listing failed: {stderr}");
+    assert!(
+        stdout.contains("cypher.version"),
+        "the always-on rows still answer: {stdout}"
+    );
+    assert!(
+        !stdout.contains("ontology."),
+        "the disabled gate lists no ontology row: {stdout}"
+    );
+
+    let (status, stdout, stderr) = run_cli(
+        CliRunOptions::new(&[
+            "query",
+            "CALL dbms.listCapabilities() YIELD name, value \
+             WHERE name = 'ontology.supported.version' RETURN value",
+            "--mode",
+            "jsonl",
+            "-d",
+            db.as_str(),
+        ])
+        .with_envs(GATE_ON),
+    );
+    assert!(status.success(), "the gate-on listing failed: {stderr}");
+    assert_eq!(stdout.trim_end(), "{\"value\":\"1.1.0\"}");
+}
+
 #[test]
 fn reopening_the_same_store_respects_the_gate() {
     let (_dir, db) = fresh_store();

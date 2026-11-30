@@ -74,6 +74,29 @@ error must not advertise a name the catalog does not list. The durable
 catalog entry is untouched (the opt-in is per-open, not durable), so an
 existing store lists two rows while off and three once the opt-in is set.
 
+## Capability listing
+
+The same opt-in adds one row to `dbms.listCapabilities()`
+(ADR-0561's listing of the engine's own capabilities):
+`ontology.supported.version`, a STRING whose value is the highest
+Ontology Graph Spec version this engine accepts — the same pin the
+procedures validate against, today `1.1.0`
+([ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md) §1). The entry
+mirrors Neo4j's own capability of that name (ADR-0741), so ontology
+tooling reads the supported spec version from either engine; the value
+cannot drift from what `db.ontology.set` accepts because both read the
+one pin. While the opt-in is off the row is absent and the listing
+answers its four always-on rows unchanged — a content row, not a call
+gate: `dbms.listCapabilities()` itself stays callable with the gate
+closed. (Neo4j declares its row internal and lists it through the admin
+`dbms.listAllCapabilities()`; Relate has only the public listing, so the
+row appears there.)
+
+```cypher
+CALL dbms.listCapabilities() YIELD name, value
+WHERE name = 'ontology.supported.version' RETURN value
+```
+
 ## Procedures
 
 The four procedures — `set`, `get`, `drop`, `apply` — and their contracts
