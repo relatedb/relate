@@ -186,20 +186,20 @@ pub fn endpoint_estimate<'a>(
 /// read's [`BinaryOp::Eq`] — so `best_seek` consumes the same
 /// derivation the ladder prices, never a second spelling of the min
 /// policy. `None` when the stats cannot speak for any pair.
-fn best_equality<'a>(node: &'a NodePattern, stats: &dyn PatternStats) -> Option<SeekPick<'a>> {
-    let Expr::Map(pairs) = node.properties.as_ref()? else {
-        return None;
-    };
+fn best_equality<'a>(
+    node: &'a NodePattern,
+    where_conjuncts: impl IntoIterator<Item = &'a Expr>,
+    stats: &dyn PatternStats,
+) -> Option<SeekPick<'a>> {
     // The argmin kept as references until the winner is known: only the
     // winning pick's property is classified into an owned name — building
     // a `SeekPick` (a property name clone) per (pair, label) candidate
     // allocated for a minimum only one of them wins. Consult order and
     // the first-wins tie-break are the collected form's.
     let mut best: Option<(&SmallName, NamedToken, &Expr, u64)> = None;
-    for (key, value) in pairs {
-        // A value-map key enters the name domain here, beside the token
-        // planning resolved for it.
-        let key = pattern_prop_key(&node.prop_keys, key);
+    let consider = |best: &mut Option<(&'a SmallName, NamedToken, &'a Expr, u64)>,
+                    key: NamedToken,
+                    value: &'a Expr| {
         for named in &node.labels {
             let Some(rows) = stats.equality_rows(named, &key, value) else {
                 continue;
@@ -208,7 +208,27 @@ fn best_equality<'a>(node: &'a NodePattern, stats: &dyn PatternStats) -> Option<
                 .as_ref()
                 .is_none_or(|(_, _, _, best_rows)| rows < *best_rows)
             {
-                best = Some((&named.0, key.clone(), value, rows));
+                *best = Some((&named.0, key.clone(), value, rows));
+            }
+        }
+    };
+    if let Some(Expr::Map(pairs)) = node.properties.as_ref() {
+        for (key, value) in pairs {
+            // A value-map key enters the name domain here, beside the token
+            // planning resolved for it.
+            let key = pattern_prop_key(&node.prop_keys, key);
+            consider(&mut best, key, value);
+        }
+    }
+    // Only scan unfolded WHERE equalities when `node.properties` did not
+    // already yield an indexed equality (e.g. varlen/GPM patterns where
+    // `fold_where` leaves `WHERE n.p = v` in the clause predicate).
+    if best.is_none() {
+        if let Some(var) = node.variable.as_ref() {
+            for expr in where_conjuncts {
+                if let Some((prop, bound)) = eq_prop(expr, var) {
+                    consider(&mut best, prop, bound);
+                }
             }
         }
     }
@@ -219,6 +239,18 @@ fn best_equality<'a>(node: &'a NodePattern, stats: &dyn PatternStats) -> Option<
         bound,
         rows,
     })
+}
+
+fn eq_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken, &'a Expr)> {
+    let Expr::Binary {
+        op: BinaryOp::Eq,
+        left,
+        right,
+    } = expr
+    else {
+        return None;
+    };
+    orient(|e| key_named(e, var), left, right, BinaryOp::Eq).map(|(prop, bound, _)| (prop, bound))
 }
 
 /// The range window level (ADR-0486) as an argmin over the where
@@ -298,15 +330,7 @@ pub(super) fn priced_by_stats(expr: &Expr, node: &NodePattern, stats: &dyn Patte
             .iter()
             .any(|label| stats.range_rows(label, &prop, op, bound).is_some());
     }
-    let Expr::Binary {
-        op: BinaryOp::Eq,
-        left,
-        right,
-    } = expr
-    else {
-        return false;
-    };
-    orient(|e| key_named(e, var), left, right, BinaryOp::Eq).is_some_and(|(prop, bound, _)| {
+    eq_prop(expr, var).is_some_and(|(prop, bound)| {
         node.labels
             .iter()
             .any(|label| stats.equality_rows(label, &prop, bound).is_some())
@@ -374,10 +398,11 @@ pub struct SeekPick<'a> {
 /// second spelling of the ranking.
 pub fn best_seek<'a>(
     node: &'a NodePattern,
-    where_conjuncts: impl IntoIterator<Item = &'a Expr>,
+    where_conjuncts: impl IntoIterator<Item = &'a Expr, IntoIter: Clone>,
     stats: &dyn PatternStats,
 ) -> Option<SeekPick<'a>> {
-    best_equality(node, stats).or_else(|| best_range(node, where_conjuncts, stats))
+    let conjuncts = where_conjuncts.into_iter();
+    best_equality(node, conjuncts.clone(), stats).or_else(|| best_range(node, conjuncts, stats))
 }
 
 /// The CONTAINS level with its provenance: the minimum count across the

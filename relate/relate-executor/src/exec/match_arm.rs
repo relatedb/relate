@@ -7,6 +7,7 @@ use std::cell::OnceCell;
 
 use relate_core::Result;
 use relate_ir::Clause;
+use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
@@ -68,6 +69,7 @@ pub(super) fn exec_match_arm<'a>(
     sink_class: &'a OnceCell<ProjectionClass<'a>>,
     scope: Option<&'a Row>,
     profile: Option<PlanMetricsSite<'a>>,
+    planned_strategy: Option<MatchStrategy>,
 ) -> Result<MatchArm<'a>> {
     let ExecCtx { graph, params, .. } = ctx;
     let Clause::Match {
@@ -167,7 +169,12 @@ pub(super) fn exec_match_arm<'a>(
             charge_finished_container(graph, &rows)?;
         }
     } else {
-        let folded = if !optional {
+        // ADR-0737: when the planner selected HashJoinCrossClause, skip the
+        // aggregate-fold shortcuts (such as morsel_agg) so execution enters
+        // try_cross_clause_hash_join directly.
+        let skip_folds_for_join =
+            planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
+        let folded = if !optional && !skip_folds_for_join {
             try_match_folds(graph, &rows, &clauses[i..], params)?
         } else {
             None
@@ -240,6 +247,7 @@ pub(super) fn exec_match_arm<'a>(
                     projection.as_ref(),
                     &clauses[i + 1..],
                     consumer.as_ref().map(MatchConsumer::as_fold),
+                    planned_strategy,
                 )?;
                 rows = ladder_rows;
                 let streamed = consumer.is_some();
@@ -310,4 +318,15 @@ pub(super) fn exec_match_arm<'a>(
     }
     out.rows = rows;
     Ok(out)
+}
+
+fn hash_join_disabled() -> bool {
+    #[cfg(test)]
+    {
+        super::join::HASH_JOIN_DISABLED.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }

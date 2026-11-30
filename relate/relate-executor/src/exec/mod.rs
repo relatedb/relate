@@ -220,7 +220,7 @@ pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
 }
 
 use constraint_validation::validate_constraints;
-use dispatch::run_clauses;
+use dispatch::{run_clauses, PartStrategies};
 use scope::visible_keys;
 pub(crate) use shortest_eval::{eval_shortest, ShortestWant};
 pub(crate) use subquery_eval::{eval_collect_query, eval_count_query, eval_exists_query};
@@ -448,7 +448,7 @@ fn run_statement(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<(Qu
         request.plan,
         vec![entry.root],
         request.plan_metrics,
-        |part_clauses, part_seeds, site| {
+        |part_clauses, part_seeds, site, strategies| {
             let (mut rows, last) = run_clauses(
                 graph,
                 part_clauses,
@@ -456,6 +456,7 @@ fn run_statement(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<(Qu
                 part_seeds,
                 entry.ctx,
                 site,
+                Some(strategies),
             )?;
             Ok(call::concluding_part_result(
                 graph,
@@ -713,23 +714,43 @@ fn walk_statement(
     plan: &LogicalPlan,
     seeds: Vec<Row>,
     sink: Option<&dyn PlanMetricsSink>,
-    run_part: impl Fn(&[Clause], Vec<Row>, Option<PlanMetricsSite<'_>>) -> Result<QueryResult>,
+    run_part: impl Fn(
+        &[Clause],
+        Vec<Row>,
+        Option<PlanMetricsSite<'_>>,
+        PartStrategies<'_>,
+    ) -> Result<QueryResult>,
 ) -> Result<QueryResult> {
     fn walk_stages(
         plan: &LogicalPlan,
         stage: usize,
         seeds: Vec<Row>,
         sink: Option<&dyn PlanMetricsSink>,
-        run_part: &impl Fn(&[Clause], Vec<Row>, Option<PlanMetricsSite<'_>>) -> Result<QueryResult>,
+        run_part: &impl Fn(
+            &[Clause],
+            Vec<Row>,
+            Option<PlanMetricsSite<'_>>,
+            PartStrategies<'_>,
+        ) -> Result<QueryResult>,
     ) -> Result<QueryResult> {
         let site = |part: usize| sink.map(|sink| PlanMetricsSite::at(sink, stage, part));
         // A stage with one part consumes the seeds. Later parts of a UNION
         // each need the same bag, so those plans still clone it.
         let result = if plan.parts.len() == 1 {
-            run_part(plan.parts[0].as_slice(), seeds, site(0))?
+            run_part(
+                plan.parts[0].as_slice(),
+                seeds,
+                site(0),
+                PartStrategies::for_part(plan, 0),
+            )?
         } else {
             union::fold_parts(plan, |part, part_clauses| {
-                run_part(part_clauses, seeds.clone(), site(part))
+                run_part(
+                    part_clauses,
+                    seeds.clone(),
+                    site(part),
+                    PartStrategies::for_part(plan, part),
+                )
             })?
         };
         match &plan.next {

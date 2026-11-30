@@ -13,6 +13,7 @@ use relate_ir::{
     WithOrigin,
 };
 use relate_model::wire::Notification;
+use relate_planner::MatchStrategy;
 
 use crate::plan_node::warning::PlanWarning;
 use crate::stats::PlanStats;
@@ -99,7 +100,11 @@ const EAGER_AGGREGATION_OPERATOR: &str = "EagerAggregation";
 /// elsewhere — each naming its subject: patterns carry their text, a scan
 /// names its labels, an aggregation names its grouping keys, an estimate
 /// where ADR-0218 `PatternStats` offers one).
-pub(super) fn clause_node(clause: &Clause, stats: &dyn PlanStats) -> ClauseNode {
+pub(super) fn clause_node(
+    clause: &Clause,
+    match_strategy: Option<MatchStrategy>,
+    stats: &dyn PlanStats,
+) -> ClauseNode {
     match clause {
         Clause::Match {
             optional,
@@ -133,6 +138,10 @@ pub(super) fn clause_node(clause: &Clause, stats: &dyn PlanStats) -> ClauseNode 
             }
             if where_clause.is_some() {
                 details += ", WHERE filter";
+            }
+            if let Some(strategy) = match_strategy {
+                details += ", strategy: ";
+                details += strategy.as_str();
             }
             ClauseNode {
                 fused,

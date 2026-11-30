@@ -11,7 +11,7 @@ use std::rc::Rc;
 use relate_core::Result;
 use relate_ir::{path_pattern_vars, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
-use relate_planner::Basis;
+use relate_planner::{evaluate_cross_clause_cost, MatchStrategy};
 
 use crate::ctx::ExecCtx;
 use crate::exec::match_clause::MatchClauseInputs;
@@ -23,7 +23,7 @@ use crate::row::Row;
 
 use crate::exec::expand::{match_node, PathMatch};
 use crate::exec::far_probe::FarProbe;
-use crate::exec::graph_stats::{element_estimate, GraphStats};
+use crate::exec::graph_stats::GraphStats;
 use crate::exec::one_path::PathFilters;
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::predicate_spec;
@@ -39,18 +39,6 @@ use super::{
     downstream_projection, internal_vars_unused_downstream, min_side_rows, try_row_join_key,
     try_row_node_id,
 };
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum SearchEnd {
-    Start,
-    End,
-}
-
-impl SearchEnd {
-    fn should_reverse(self) -> bool {
-        matches!(self, Self::End)
-    }
-}
 
 /// Detect cross-clause hash-join applicability: `rows` binds one or more node variables
 /// in `patterns`, with no rel variable intersection and supported pattern shapes.
@@ -144,64 +132,16 @@ pub(crate) fn cross_clause_hash_join_eligible_and_pays(
         return false;
     };
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-    let exec_ctx = ExecCtx::new(graph, params);
-    evaluate_cross_clause_cost(exec_ctx, &patterns[0], &shared_vars, &conjuncts, rows.len()).1
-}
-
-fn per_row_expand_cost(pat: &PathPattern, stats: &GraphStats<'_>) -> u64 {
-    if pat.rels.is_empty() {
-        return 1;
-    }
-    let seed_is_start = relate_planner::seed_on_rel_start(&pat.rels[0], false);
-    let deg = relate_planner::apply_degree(1, &pat.nodes[1], &pat.rels[0], seed_is_start, stats);
-    deg.max(1) as u64
-}
-
-/// Evaluate endpoint estimates once: returns `(cheapest_end, pays)` where
-/// `cheapest_end` is the cheaper endpoint to start scanning from and `pays` is
-/// whether a selective unshared end beats nested-loop expansion.
-fn evaluate_cross_clause_cost(
-    ctx: ExecCtx<'_>,
-    pat: &PathPattern,
-    shared_vars: &[&SmallName],
-    conjuncts: &[Expr],
-    row_count: usize,
-) -> (SearchEnd, bool) {
-    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    let per_row = per_row_expand_cost(pat, &stats);
-    let nested_cost = per_row.saturating_mul(row_count as u64);
-
-    let unbound = |_: &str| false;
-    let last = pat.nodes.len() - 1;
-    let [est0, est1] =
-        [0, last].map(|end| element_estimate(&stats, pat, &unbound, conjuncts.iter(), end));
-
-    let can_reverse = relate_planner::can_reverse_path(pat, &unbound);
-    let cheapest_end = if can_reverse && est1.rows < est0.rows {
-        SearchEnd::End
-    } else {
-        SearchEnd::Start
-    };
-
-    let is_shared_0 = pat.nodes[0]
-        .variable
-        .as_ref()
-        .is_some_and(|v| shared_vars.contains(&v));
-    let is_shared_1 = pat.nodes[last]
-        .variable
-        .as_ref()
-        .is_some_and(|v| shared_vars.contains(&v));
-
-    let unshared_selective = [(!is_shared_0, est0), (can_reverse && !is_shared_1, est1)]
-        .into_iter()
-        .filter(|(eligible, est)| *eligible && !matches!(est.basis, Basis::Rank))
-        .map(|(_, est)| est)
-        .reduce(|a, b| a.cheaper(b));
-
-    let pays = unshared_selective
-        .is_some_and(|est| est.rows.saturating_add(row_count as u64) <= nested_cost);
-
-    (cheapest_end, pays)
+    let conjunct_refs: Vec<&Expr> = conjuncts.iter().collect();
+    let stats = GraphStats::new(graph.base(), params);
+    evaluate_cross_clause_cost(
+        &patterns[0],
+        &shared_vars,
+        &conjunct_refs,
+        rows.len() as u128,
+        &stats,
+    )
+    .pays
 }
 
 /// Check if pattern-internal variables are unused downstream, allowing `BuildTable::Multiplicity`.
@@ -285,6 +225,7 @@ pub(crate) fn try_cross_clause_hash_join(
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
+    planned_strategy: Option<MatchStrategy>,
 ) -> Result<Option<Vec<Row>>> {
     let MatchClauseInputs {
         optional,
@@ -311,17 +252,27 @@ pub(crate) fn try_cross_clause_hash_join(
     #[cfg(not(test))]
     let forced = false;
 
-    if !forced && rows.len() < min_side_rows() {
+    let planner_selected = planned_strategy == Some(MatchStrategy::HashJoinCrossClause);
+
+    if !forced && !planner_selected && rows.len() < min_side_rows() {
         return Ok(None);
     }
 
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+    let conjunct_refs: Vec<&Expr> = conjuncts.iter().collect();
     let primary_var = shared_vars[0];
-    let (search_end, pays) =
-        evaluate_cross_clause_cost(ctx, &patterns[0], &shared_vars, &conjuncts, rows.len());
-    if !forced && !pays {
+    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
+    let cost = evaluate_cross_clause_cost(
+        &patterns[0],
+        &shared_vars,
+        &conjunct_refs,
+        rows.len() as u128,
+        &stats,
+    );
+    if !forced && !planner_selected && !cost.pays {
         return Ok(None);
     }
+    let search_end = cost.cheapest_end;
 
     let semi_mask = Rc::new(SemiMask::from_rows(
         rows.iter().filter_map(|r| try_row_node_id(r, primary_var)),

@@ -456,6 +456,7 @@ impl<'a> Stage<'a> {
                     projection.as_ref(),
                     tail,
                     fold,
+                    None,
                 )?;
                 if let Some(stats) = stats {
                     stats.note_facts(facts);

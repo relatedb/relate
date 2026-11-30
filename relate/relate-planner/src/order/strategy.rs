@@ -1,0 +1,572 @@
+//! Cost-based physical `MatchStrategy` selection for `MATCH` clauses (ADR-0737).
+//!
+//! Runs in `relate-planner` after `MATCH` rewrites and pattern ordering, using
+//! `PatternStats` to choose between composable physical operators:
+//! - `HashJoinJunctionSplit` vs `FrontierNfa` on mixed fixed+varlen patterns,
+//! - `HashJoinCrossClause` vs `MorselPipeline` across `MATCH ... WITH ... MATCH`,
+//! - `HashJoinTwoPattern` vs `MorselPipeline`/`Walker` on two-pattern joins,
+//! - `MorselPipeline` / `FrontierNfa` / `Walker` on remaining shapes.
+
+use std::collections::{BTreeMap, HashSet};
+
+use relate_ir::{is_agg_expr, path_pattern_vars, Clause, Expr, MatchMode, PathPattern, Projection};
+use relate_names::SmallName;
+
+use crate::stats::PatternStats;
+
+use super::estimate::{endpoint_estimate, where_conjuncts_of, Basis};
+use super::junction::junction_split_pays;
+use super::{
+    apply_degree, apply_hop_bound, can_reverse_path, direction_cost, seed_on_rel_start, seed_rows,
+    walk_cost,
+};
+
+/// Minimum side-A / incoming row count before a hash join pays for itself.
+pub const HASH_JOIN_MIN_SIDE_ROWS: u128 = 128;
+
+/// Unmeasured cost margin gate against guess prices in two-pattern joins.
+const HASH_JOIN_GUESS_MARGIN: u128 = 2;
+
+/// Planner-selected physical execution strategy for one `MATCH` clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchStrategy {
+    /// Fixed-length single-pattern morsel pipeline or batched scan/expand.
+    MorselPipeline,
+    /// Frontier NFA breadth-first traversal for variable-length / quantified patterns.
+    FrontierNfa,
+    /// Two-pattern hash join over shared node variable(s) (`MATCH (a)--(h), (b)--(h)`).
+    HashJoinTwoPattern,
+    /// Cross-clause hash join with SemiMask SIP across `MATCH ... WITH ... MATCH`.
+    HashJoinCrossClause,
+    /// Junction-split hash join separating a selective fixed leg from a var-length/QPP leg.
+    HashJoinJunctionSplit,
+    /// Per-row pattern walker (OPTIONAL, SEARCH, REPEATABLE ELEMENTS, shortestPath,
+    /// multi-pattern cartesian, or complex GPM).
+    Walker,
+}
+
+impl MatchStrategy {
+    /// Canonical display name rendered in `EXPLAIN` plan details.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MorselPipeline => "MorselPipeline",
+            Self::FrontierNfa => "FrontierNfa",
+            Self::HashJoinTwoPattern => "HashJoinTwoPattern",
+            Self::HashJoinCrossClause => "HashJoinCrossClause",
+            Self::HashJoinJunctionSplit => "HashJoinJunctionSplit",
+            Self::Walker => "Walker",
+        }
+    }
+}
+
+/// Which endpoint of a cross-clause pattern is cheaper to scan from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossClauseSearchEnd {
+    Start,
+    End,
+}
+
+impl CrossClauseSearchEnd {
+    /// Whether the pattern should be reversed to start from the cheaper end.
+    pub fn should_reverse(self) -> bool {
+        matches!(self, Self::End)
+    }
+}
+
+/// Result of pricing a cross-clause `MATCH` pattern against nested-loop re-expansion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrossClauseCost {
+    pub cheapest_end: CrossClauseSearchEnd,
+    pub pays: bool,
+}
+
+/// Canonical cost helper for cross-clause HashJoin vs nested-loop expansion.
+///
+/// Compares scanning `pat` once from its cheapest measured unshared endpoint plus
+/// streaming `row_count` probe rows against expanding `pat` per input row.
+pub fn evaluate_cross_clause_cost(
+    pat: &PathPattern,
+    shared_vars: &[&SmallName],
+    where_conjuncts: &[&Expr],
+    row_count: u128,
+    stats: &dyn PatternStats,
+) -> CrossClauseCost {
+    let per_row = per_row_expand_cost(pat, shared_vars, stats);
+    let nested_cost = per_row.saturating_mul(row_count);
+
+    let unbound = |_: &str| false;
+    let last = pat.nodes.len() - 1;
+    let est0 = endpoint_estimate(
+        &pat.nodes[0],
+        &unbound,
+        where_conjuncts.iter().copied(),
+        stats,
+    );
+    let est1 = endpoint_estimate(
+        &pat.nodes[last],
+        &unbound,
+        where_conjuncts.iter().copied(),
+        stats,
+    );
+
+    let rows0 = seed_rows(est0);
+    let rows1 = seed_rows(est1);
+    let can_reverse = can_reverse_path(pat, &unbound);
+    let cheapest_end = if can_reverse && rows1 < rows0 {
+        CrossClauseSearchEnd::End
+    } else {
+        CrossClauseSearchEnd::Start
+    };
+
+    let is_shared_0 = pat.nodes[0]
+        .variable
+        .as_ref()
+        .is_some_and(|v| shared_vars.contains(&v));
+    let is_shared_1 = pat.nodes[last]
+        .variable
+        .as_ref()
+        .is_some_and(|v| shared_vars.contains(&v));
+
+    let unshared_selective = [
+        (!is_shared_0, est0, rows0),
+        (can_reverse && !is_shared_1, est1, rows1),
+    ]
+    .into_iter()
+    .filter(|(eligible, est, _)| *eligible && !matches!(est.basis(), Basis::Rank))
+    .min_by_key(|(_, _, rows)| *rows)
+    .map(|(_, _, rows)| rows);
+
+    let pays = unshared_selective
+        .is_some_and(|build_rows| build_rows.saturating_add(row_count) <= nested_cost);
+
+    CrossClauseCost { cheapest_end, pays }
+}
+
+fn per_row_expand_cost(
+    pat: &PathPattern,
+    shared_vars: &[&SmallName],
+    stats: &dyn PatternStats,
+) -> u128 {
+    if pat.rels.is_empty() {
+        return 1;
+    }
+    let last = pat.nodes.len() - 1;
+    let shared_at_start = pat.nodes[0]
+        .variable
+        .as_ref()
+        .is_some_and(|v| shared_vars.contains(&v));
+    let shared_at_end = pat.nodes[last]
+        .variable
+        .as_ref()
+        .is_some_and(|v| shared_vars.contains(&v));
+
+    let (start_node, rel, seed_is_start, other_node) = if shared_at_start {
+        (
+            &pat.nodes[0],
+            &pat.rels[0],
+            seed_on_rel_start(&pat.rels[0], false),
+            &pat.nodes[1],
+        )
+    } else if shared_at_end {
+        let r = &pat.rels[last - 1];
+        (
+            &pat.nodes[last],
+            r,
+            seed_on_rel_start(r, true),
+            &pat.nodes[last - 1],
+        )
+    } else {
+        (
+            &pat.nodes[0],
+            &pat.rels[0],
+            seed_on_rel_start(&pat.rels[0], false),
+            &pat.nodes[1],
+        )
+    };
+
+    let deg = apply_hop_bound(1, start_node, rel, seed_is_start, stats);
+    if deg > 1 {
+        return deg;
+    }
+    apply_degree(1, other_node, rel, seed_is_start, stats).max(1)
+}
+
+/// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` map for one stage's parts.
+pub(crate) fn plan_match_strategies(
+    parts: &[Vec<Clause>],
+    stats: &dyn PatternStats,
+) -> BTreeMap<(usize, usize), MatchStrategy> {
+    let mut strategies = BTreeMap::new();
+    for (part_idx, clauses) in parts.iter().enumerate() {
+        plan_part_strategies(part_idx, clauses, stats, &mut strategies);
+    }
+    strategies
+}
+
+fn plan_part_strategies(
+    part_idx: usize,
+    clauses: &[Clause],
+    stats: &dyn PatternStats,
+    out: &mut BTreeMap<(usize, usize), MatchStrategy>,
+) {
+    let mut scope: Vec<String> = Vec::new();
+    let mut bound: HashSet<String> = HashSet::new();
+    let mut est_rows: Option<u128> = Some(1);
+
+    for (clause_idx, clause) in clauses.iter().enumerate() {
+        if let Clause::Match {
+            optional,
+            match_mode,
+            patterns,
+            where_clause,
+            search,
+            ..
+        } = clause
+        {
+            let strategy = select_match_strategy(
+                *optional,
+                *match_mode,
+                patterns,
+                where_clause.as_ref(),
+                search.is_some(),
+                &bound,
+                est_rows,
+                stats,
+            );
+            out.insert((part_idx, clause_idx), strategy);
+        }
+        est_rows = advance_est_rows(clause, &bound, est_rows, stats);
+        advance_bound(&mut scope, &mut bound, clause);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_match_strategy(
+    optional: bool,
+    match_mode: MatchMode,
+    patterns: &[PathPattern],
+    where_clause: Option<&Expr>,
+    has_search: bool,
+    bound: &HashSet<String>,
+    est_input_rows: Option<u128>,
+    stats: &dyn PatternStats,
+) -> MatchStrategy {
+    if optional || has_search || patterns.is_empty() {
+        return MatchStrategy::Walker;
+    }
+
+    let has_varlen = patterns
+        .iter()
+        .any(|p| p.rels.iter().any(|r| r.var_length || r.quantified));
+
+    if match_mode == MatchMode::RepeatableElements {
+        return if has_varlen && patterns.len() == 1 && !patterns[0].is_shortest_path_function {
+            MatchStrategy::FrontierNfa
+        } else {
+            MatchStrategy::Walker
+        };
+    }
+
+    if patterns.iter().any(|p| p.is_shortest_path_function) {
+        return MatchStrategy::Walker;
+    }
+
+    let conjuncts = where_conjuncts_of(where_clause);
+
+    // 1. Mixed fixed + varlen single pattern: cost-based JunctionSplit vs FrontierNfa.
+    if patterns.len() == 1 && has_varlen {
+        if junction_split_pays(&patterns[0], &conjuncts, bound, stats) {
+            return MatchStrategy::HashJoinJunctionSplit;
+        }
+        return MatchStrategy::FrontierNfa;
+    }
+
+    // 2. Multi-pattern two-way join: cost-based HashJoinTwoPattern vs Walker.
+    if patterns.len() == 2 {
+        if two_pattern_hash_join_pays(patterns, &conjuncts, bound, stats) {
+            return MatchStrategy::HashJoinTwoPattern;
+        }
+        return MatchStrategy::Walker;
+    }
+
+    if patterns.len() > 2 {
+        return MatchStrategy::Walker;
+    }
+
+    let pat = &patterns[0];
+    if pat.needs_gpm() {
+        return MatchStrategy::Walker;
+    }
+
+    // 3. Cross-clause HashJoin across MATCH ... WITH ... MATCH.
+    if let Some(input_rows) = est_input_rows {
+        if cross_clause_hash_join_pays(pat, &conjuncts, bound, input_rows, stats) {
+            return MatchStrategy::HashJoinCrossClause;
+        }
+    }
+
+    MatchStrategy::MorselPipeline
+}
+
+fn cross_clause_hash_join_pays(
+    pat: &PathPattern,
+    conjuncts: &[&Expr],
+    bound: &HashSet<String>,
+    input_rows: u128,
+    stats: &dyn PatternStats,
+) -> bool {
+    if input_rows < HASH_JOIN_MIN_SIDE_ROWS {
+        return false;
+    }
+    if pat.nodes.len() < 2
+        || pat.rels.is_empty()
+        || pat.rels.len() != pat.nodes.len() - 1
+        || pat.is_shortest_path_function
+        || pat.needs_gpm()
+    {
+        return false;
+    }
+    if pat.rels.iter().any(|r| {
+        r.var_length
+            || r.quantified
+            || r.variable
+                .as_ref()
+                .is_some_and(|v| v.with_str(|s| bound.contains(s)))
+    }) {
+        return false;
+    }
+    let pat_vars: HashSet<String> = path_pattern_vars(pat).map(|v| v.to_string()).collect();
+    if conjuncts
+        .iter()
+        .any(|c| !relate_ir::all_vars_satisfy(c, |v| pat_vars.contains(v)))
+    {
+        return false;
+    }
+    let mut shared: Vec<&SmallName> = Vec::new();
+    for n in &pat.nodes {
+        if let Some(v) = &n.variable {
+            if v.with_str(|s| bound.contains(s)) && !shared.contains(&v) {
+                shared.push(v);
+            }
+        }
+    }
+    if shared.is_empty() {
+        return false;
+    }
+    shared.sort();
+    evaluate_cross_clause_cost(pat, &shared, conjuncts, input_rows, stats).pays
+}
+
+fn two_pattern_hash_join_pays(
+    patterns: &[PathPattern],
+    conjuncts: &[&Expr],
+    bound: &HashSet<String>,
+    stats: &dyn PatternStats,
+) -> bool {
+    if patterns.len() != 2 {
+        return false;
+    }
+    for p in patterns {
+        if p.nodes.len() < 2
+            || p.rels.is_empty()
+            || p.rels.len() != p.nodes.len() - 1
+            || p.is_shortest_path_function
+            || p.needs_gpm()
+            || p.rels.iter().any(|r| r.var_length || r.quantified)
+        {
+            return false;
+        }
+        if path_pattern_vars(p).any(|v| v.with_str(|s| bound.contains(s))) {
+            return false;
+        }
+    }
+
+    let a_nodes: HashSet<&SmallName> = patterns[0]
+        .nodes
+        .iter()
+        .filter_map(|n| n.variable.as_ref())
+        .collect();
+    let b_nodes: HashSet<&SmallName> = patterns[1]
+        .nodes
+        .iter()
+        .filter_map(|n| n.variable.as_ref())
+        .collect();
+    let mut shared_nodes: Vec<&SmallName> = a_nodes.intersection(&b_nodes).copied().collect();
+    if shared_nodes.is_empty() {
+        return false;
+    }
+
+    let a_rels: HashSet<&SmallName> = patterns[0]
+        .rels
+        .iter()
+        .filter_map(|r| r.variable.as_ref())
+        .collect();
+    let b_rels: HashSet<&SmallName> = patterns[1]
+        .rels
+        .iter()
+        .filter_map(|r| r.variable.as_ref())
+        .collect();
+    if a_rels.intersection(&b_rels).next().is_some() {
+        return false;
+    }
+    shared_nodes.sort();
+
+    let unbound = |_: &str| false;
+    let side_a = direction_cost(&patterns[0], false, &unbound, conjuncts, stats);
+    if matches!(side_a.basis, Basis::Rank) || side_a.walked < HASH_JOIN_MIN_SIDE_ROWS {
+        return false;
+    }
+
+    let side_b = &patterns[1];
+    let per_row = per_row_expand_cost(side_b, &shared_nodes, stats);
+    let nested_cost = per_row.saturating_mul(side_a.walked);
+
+    let last = side_b.nodes.len() - 1;
+    let est0 = endpoint_estimate(&side_b.nodes[0], &unbound, conjuncts.iter().copied(), stats);
+    let est1 = endpoint_estimate(
+        &side_b.nodes[last],
+        &unbound,
+        conjuncts.iter().copied(),
+        stats,
+    );
+    let can_rev = can_reverse_path(side_b, &unbound);
+    let (best_est, best_rows) = if can_rev && seed_rows(est1) < seed_rows(est0) {
+        (est1, seed_rows(est1))
+    } else {
+        (est0, seed_rows(est0))
+    };
+
+    if matches!(best_est.basis(), Basis::Rank) {
+        best_rows.saturating_mul(HASH_JOIN_GUESS_MARGIN) <= nested_cost
+    } else {
+        best_rows.saturating_add(side_a.walked) <= nested_cost
+    }
+}
+
+fn advance_est_rows(
+    clause: &Clause,
+    bound: &HashSet<String>,
+    est_rows: Option<u128>,
+    stats: &dyn PatternStats,
+) -> Option<u128> {
+    match clause {
+        Clause::Match {
+            optional,
+            patterns,
+            where_clause,
+            ..
+        } => {
+            let conjuncts = where_conjuncts_of(where_clause.as_ref());
+            let mut rows = est_rows?;
+            let mut local_bound = bound.clone();
+            for pat in patterns {
+                let bound_fn = |name: &str| local_bound.contains(name);
+                let pat_rows = estimate_pattern_rows(pat, &bound_fn, &conjuncts, rows, stats)?;
+                rows = if *optional {
+                    rows.max(pat_rows)
+                } else {
+                    pat_rows
+                };
+                for v in path_pattern_vars(pat) {
+                    local_bound.insert(v.to_string());
+                }
+            }
+            Some(rows)
+        }
+        Clause::With {
+            items,
+            group_by,
+            limit,
+            ..
+        } => {
+            let mut rows = if is_ungrouped_agg(items, group_by.as_deref()) {
+                Some(1)
+            } else {
+                est_rows
+            };
+            if let Some(Expr::Int(n)) = limit {
+                if *n >= 0 {
+                    let lim = *n as u128;
+                    rows = Some(rows.map_or(lim, |r| r.min(lim)));
+                }
+            }
+            rows
+        }
+        Clause::Unwind { expression, .. } => {
+            let base = est_rows?;
+            match expression {
+                Expr::List(items) => Some(base.saturating_mul(items.len() as u128)),
+                _ => None,
+            }
+        }
+        Clause::Create { .. }
+        | Clause::Merge { .. }
+        | Clause::Set { .. }
+        | Clause::Remove { .. }
+        | Clause::Delete { .. }
+        | Clause::Foreach { .. }
+        | Clause::Use { .. } => est_rows,
+        _ => None,
+    }
+}
+
+fn is_ungrouped_agg(items: &[Projection], group_by: Option<&[Expr]>) -> bool {
+    let has_agg = items.iter().any(|it| is_agg_expr(&it.expr));
+    if !has_agg {
+        return false;
+    }
+    match group_by {
+        Some(keys) => keys.is_empty(),
+        None => items.iter().all(|it| is_agg_expr(&it.expr)),
+    }
+}
+
+fn estimate_pattern_rows(
+    pat: &PathPattern,
+    bound: &impl Fn(&str) -> bool,
+    conjuncts: &[&Expr],
+    input_rows: u128,
+    stats: &dyn PatternStats,
+) -> Option<u128> {
+    let first = pat.nodes.first()?;
+    let start_bound = first.variable.as_ref().is_some_and(|v| v.with_str(bound));
+    if start_bound {
+        let mut rows = input_rows;
+        for (node, rel) in pat.nodes.iter().zip(pat.rels.iter()) {
+            let seed_is_start = seed_on_rel_start(rel, false);
+            rows = apply_degree(rows, node, rel, seed_is_start, stats);
+        }
+        return Some(rows);
+    }
+    let est = endpoint_estimate(first, bound, conjuncts.iter().copied(), stats);
+    if matches!(est.basis(), Basis::Rank) {
+        return None;
+    }
+    let walked = walk_cost(
+        est,
+        pat.nodes
+            .iter()
+            .zip(pat.rels.iter())
+            .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false))),
+        stats,
+    );
+    Some(input_rows.saturating_mul(walked))
+}
+
+fn advance_bound(scope: &mut Vec<String>, bound: &mut HashSet<String>, clause: &Clause) {
+    match clause {
+        Clause::With { items, .. } => {
+            *scope = crate::names::projected_scope(items, std::mem::take(scope));
+            *bound = scope.iter().cloned().collect();
+        }
+        _ => {
+            let introduced = crate::names::clause_bindings(clause, || scope.clone())
+                .expect("bind validated the query");
+            for name in introduced {
+                if bound.insert(name.clone()) {
+                    scope.push(name);
+                }
+            }
+        }
+    }
+}

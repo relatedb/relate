@@ -573,6 +573,7 @@ mod tests {
             union_all: Vec::new(),
             next: None,
             use_target: None,
+            match_strategies: std::collections::BTreeMap::new(),
         }
     }
 

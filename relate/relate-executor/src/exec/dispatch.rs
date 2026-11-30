@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_ir::Clause;
-use relate_planner::LogicalPlan;
+use relate_planner::{LogicalPlan, MatchStrategy};
 
 use crate::consumer::StreamSink;
 use crate::ctx::{ExecCtx, QueryCtx};
@@ -61,6 +61,26 @@ impl ClauseMode {
     }
 }
 
+/// Per-part view of the planner's `MatchStrategy` table for one stage part (ADR-0737).
+#[derive(Clone, Copy)]
+pub(crate) struct PartStrategies<'p> {
+    map: &'p BTreeMap<(usize, usize), MatchStrategy>,
+    part_idx: usize,
+}
+
+impl<'p> PartStrategies<'p> {
+    pub(crate) fn for_part(plan: &'p LogicalPlan, part_idx: usize) -> Self {
+        Self {
+            map: &plan.match_strategies,
+            part_idx,
+        }
+    }
+
+    pub(crate) fn get(self, clause_idx: usize) -> Option<MatchStrategy> {
+        self.map.get(&(self.part_idx, clause_idx)).copied()
+    }
+}
+
 pub(crate) fn run_clauses(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
@@ -68,6 +88,7 @@ pub(crate) fn run_clauses(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
+    strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     run_clauses_mode(
         graph,
@@ -79,6 +100,7 @@ pub(crate) fn run_clauses(
         profile,
         None,
         Terminal::Land,
+        strategies,
     )
 }
 
@@ -110,6 +132,7 @@ pub(crate) fn run_nested_clauses_scoped(
         None,
         Some(scope),
         Terminal::Land,
+        None,
     )
 }
 
@@ -127,7 +150,7 @@ pub(crate) fn run_nested_clauses(
     qctx: QueryCtx<'_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     graph.nested_evals().tick()?;
-    run_clauses(graph, clauses, params, rows, qctx, None)
+    run_clauses(graph, clauses, params, rows, qctx, None, None)
 }
 
 /// Where a clause loop's terminal `RETURN` delivers (ADR-0682): landed into
@@ -152,6 +175,7 @@ fn run_clauses_mode(
     profile: Option<PlanMetricsSite<'_>>,
     scope: Option<&Row>,
     mut terminal: Terminal<'_, '_>,
+    strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     // The statement's evaluation context, built once before the clause
     // loop (stellar round 2, F-2-21): the authenticated principal
@@ -444,6 +468,7 @@ fn run_clauses_mode(
                     &sink_class,
                     scope,
                     profile,
+                    strategies.and_then(|s| s.get(i)),
                 )?;
                 last_result = arm.last_result.or(last_result);
                 skip = arm.skip;
@@ -700,6 +725,7 @@ fn run_generator_batches(
             None,
             scope,
             Terminal::Land,
+            None,
         )?;
         if result.is_some() {
             return Err(Error::internal("the admitted tail projected a result"));
@@ -759,6 +785,7 @@ fn project_clause<'a>(
 #[derive(Clone, Copy)]
 pub(crate) struct StreamablePart<'p> {
     clauses: &'p [Clause],
+    strategies: PartStrategies<'p>,
 }
 
 /// The plan's streamable part, when its shape streams (ADR-0682 decision
@@ -787,7 +814,10 @@ pub(crate) fn streamable_part(plan: &LogicalPlan) -> Result<Option<StreamablePar
         return Ok(None);
     };
     let streams = maps_each_row(&ProjectionFields::of_projection(clause)?);
-    Ok(streams.then_some(StreamablePart { clauses }))
+    Ok(streams.then_some(StreamablePart {
+        clauses,
+        strategies: PartStrategies::for_part(plan, 0),
+    }))
 }
 
 /// Whether the clause after a generator is the `WITH`/`RETURN` that consumes
@@ -859,8 +889,18 @@ pub(crate) fn execute_part_read_seeded(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
+    strategies: Option<PartStrategies<'_>>,
 ) -> Result<QueryResult> {
-    read_part(graph, clauses, params, rows, qctx, profile, Terminal::Land)
+    read_part(
+        graph,
+        clauses,
+        params,
+        rows,
+        qctx,
+        profile,
+        Terminal::Land,
+        strategies,
+    )
 }
 
 /// [`execute_part_read_seeded`] for the admitted streamable part (ADR-0682):
@@ -889,9 +929,11 @@ pub(crate) fn execute_part_read_streamed(
         qctx,
         None,
         Terminal::Stream(sink),
+        Some(part.strategies),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_part(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
@@ -900,6 +942,7 @@ fn read_part(
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
     terminal: Terminal<'_, '_>,
+    strategies: Option<PartStrategies<'_>>,
 ) -> Result<QueryResult> {
     let (mut rows, last_result) = run_clauses_mode(
         graph,
@@ -911,6 +954,7 @@ fn read_part(
         profile,
         None,
         terminal,
+        strategies,
     )?;
     // The read path reports no write stats; its wrapper resets stats on
     // the way out regardless.

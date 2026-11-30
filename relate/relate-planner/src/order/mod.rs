@@ -12,13 +12,26 @@ use relate_names::NamedToken;
 use crate::stats::{NoPatternStats, PatternStats};
 
 mod estimate;
+mod junction;
 mod selectivity;
+mod strategy;
+#[cfg(test)]
+mod strategy_tests;
 
 pub use estimate::{
     best_seek, crossover_scan_rows, endpoint_estimate, range_seek_gated, where_conjuncts_of, Basis,
     Bound, Estimate, SeekPick,
 };
 use estimate::{endpoint_bound, label_hits, RANK_BARE};
+pub use junction::{
+    can_reverse_varlen_leg, detect_junction_split, junction_legs_have_cross_inline_refs,
+    reverse_varlen_leg, split_junction_legs, JunctionSplitPoint,
+};
+pub(crate) use strategy::plan_match_strategies;
+pub use strategy::{
+    evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
+    HASH_JOIN_MIN_SIDE_ROWS,
+};
 
 /// Named paths, named variable-length relationships, and non-alternating
 /// GPM paths (quantified patterns, path modes/selectors, path-level WHERE)

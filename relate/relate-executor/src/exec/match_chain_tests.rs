@@ -534,6 +534,7 @@ fn a_finished_container_is_charged_only_when_the_fold_asks() {
             None,
             &clauses[1..],
             Some(fold),
+            None,
         )
         .map(|_| ())
     };

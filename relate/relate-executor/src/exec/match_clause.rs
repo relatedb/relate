@@ -12,6 +12,7 @@
 
 use relate_core::Result;
 use relate_ir::{Clause, Expr, MatchMode, PathPattern};
+use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
 use crate::eval::candidate_passes;
@@ -140,6 +141,7 @@ impl MatchOperator {
 /// it as its rows-mode halt (LABS-990, ADR-0524) — the want rides, the
 /// kernel's final collection stops at it, and a shape the kernel
 /// declines keeps the cap at the walker, whose sink applies it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_match_operator_ladder(
     ctx: ExecCtx<'_>,
     mut rows: Vec<Row>,
@@ -148,6 +150,7 @@ pub(crate) fn run_match_operator_ladder(
     projection: Option<&SinkProjection<'_>>,
     suffix: &[Clause],
     fold: Option<&dyn RowFold>,
+    planned_strategy: Option<MatchStrategy>,
 ) -> Result<LadderRun> {
     let MatchClauseInputs {
         optional,
@@ -163,6 +166,60 @@ pub(crate) fn run_match_operator_ladder(
     // walker's per-row pad emits the null-extended row.
     if !optional {
         rows.retain(|row| !binds_a_null_in_any(patterns, row));
+    }
+
+    // ADR-0737: when the planner selected `HashJoinJunctionSplit` or
+    // `HashJoinCrossClause` via cost comparison, try that operator first
+    // before FrontierNfa / batch chain / kernels. If a runtime-only
+    // precondition declines (e.g. a dynamic non-node value), fall through
+    // safely to the rest of the ladder.
+    if matches!(
+        planned_strategy,
+        Some(MatchStrategy::HashJoinJunctionSplit | MatchStrategy::HashJoinCrossClause)
+    ) {
+        let sink_filters =
+            super::match_cap::sink_filters_clause(projection, cap.as_ref(), where_clause);
+        let reduce = (sink_filters || fold.is_some()).then_some(MatchReduce {
+            sink: ReduceSink::select(projection, fold),
+            patterns,
+            where_clause,
+            params: ctx.params,
+            single_input: rows.len() == 1,
+        });
+        let planned_hit = match planned_strategy {
+            Some(MatchStrategy::HashJoinJunctionSplit) => {
+                super::hash_join_varlen::try_junction_split_hash_join(
+                    ctx,
+                    &rows,
+                    clause,
+                    cap.as_mut(),
+                    projection,
+                    reduce.as_ref(),
+                    planned_strategy,
+                )?
+            }
+            Some(MatchStrategy::HashJoinCrossClause) => {
+                super::hash_join_cross::try_cross_clause_hash_join(
+                    ctx,
+                    &rows,
+                    clause,
+                    cap.as_mut(),
+                    projection,
+                    reduce.as_ref(),
+                    planned_strategy,
+                )?
+            }
+            _ => None,
+        };
+        if let Some(rows) = planned_hit {
+            return Ok(LadderRun {
+                rows,
+                facts: LadderFacts {
+                    operator: MatchOperator::Rung(KernelRung::Walker),
+                    frontier_decline: None,
+                },
+            });
+        }
     }
     // The frontier family's rung (ADR-0478): the quantified-path shapes
     // with a pair-shaped answer contract — the capped emission, the
@@ -271,6 +328,7 @@ pub(crate) fn run_match_operator_ladder(
         cap.as_mut(),
         projection,
         reduce.as_ref(),
+        planned_strategy,
     )? {
         return Ok(LadderRun {
             rows,
@@ -308,21 +366,33 @@ fn try_hash_join_ladder(
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     reduce: Option<&MatchReduce<'_>>,
+    planned_strategy: Option<MatchStrategy>,
 ) -> Result<Option<Vec<Row>>> {
-    if let Some(out) = super::hash_join_cross::try_cross_clause_hash_join(
-        ctx,
-        rows,
-        clause,
-        cap.as_deref_mut(),
-        projection,
-        reduce,
-    )? {
-        return Ok(Some(out));
+    if planned_strategy != Some(MatchStrategy::HashJoinCrossClause) {
+        if let Some(out) = super::hash_join_cross::try_cross_clause_hash_join(
+            ctx,
+            rows,
+            clause,
+            cap.as_deref_mut(),
+            projection,
+            reduce,
+            planned_strategy,
+        )? {
+            return Ok(Some(out));
+        }
     }
-    if let Some(out) = super::hash_join_varlen::try_junction_split_hash_join(
-        ctx, rows, clause, cap, projection, reduce,
-    )? {
-        return Ok(Some(out));
+    if planned_strategy != Some(MatchStrategy::HashJoinJunctionSplit) {
+        if let Some(out) = super::hash_join_varlen::try_junction_split_hash_join(
+            ctx,
+            rows,
+            clause,
+            cap,
+            projection,
+            reduce,
+            planned_strategy,
+        )? {
+            return Ok(Some(out));
+        }
     }
     Ok(None)
 }

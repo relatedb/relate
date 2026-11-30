@@ -16,6 +16,8 @@ pub(crate) mod varlen;
 #[cfg(test)]
 mod cross_tests;
 #[cfg(test)]
+mod strategy_crossover_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod varlen_tests;
@@ -47,7 +49,7 @@ use super::pushdown::{MatchCap, Residual};
 use super::rel_seek::{first_rel_seek, RelSeek};
 
 /// Minimum side-A row count before the hash join pays for itself.
-const HASH_JOIN_MIN_SIDE_ROWS: usize = 128;
+const HASH_JOIN_MIN_SIDE_ROWS: usize = relate_planner::HASH_JOIN_MIN_SIDE_ROWS as usize;
 
 /// Unmeasured cost margin gate against guess prices.
 const HASH_JOIN_GUESS_MARGIN: u64 = 2;

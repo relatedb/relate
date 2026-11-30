@@ -2,11 +2,14 @@
 //! validate it, and build the `LogicalPlan` the executor interprets
 //! (ADR-0009), with MATCH rewrites applied after bind (ADR-0024).
 
+use std::collections::BTreeMap;
+
 use relate_core::Result;
 use relate_ir::{Clause, Expr, Query};
 use relate_names::TokenResolver;
 
 use crate::names::stage_output_names;
+use crate::order::{plan_match_strategies, MatchStrategy};
 use crate::pattern::{label_expr_contains_dynamic, pattern_contains_dynamic_operands};
 use crate::rewrite;
 use crate::stats::{NoPatternStats, PatternStats, StatsMemo};
@@ -31,9 +34,17 @@ pub struct LogicalPlan {
     /// Always `None` on nested `NEXT`-stage plans; the top-level plan's
     /// resolution walks the whole statement.
     pub use_target: Option<relate_core::Namespace>,
+    /// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
+    /// for `MATCH` clauses in this stage (ADR-0737).
+    pub match_strategies: BTreeMap<(usize, usize), MatchStrategy>,
 }
 
 impl LogicalPlan {
+    /// Look up the planned [`MatchStrategy`] for `clause_idx` in `part_idx` of
+    /// this stage, if one was selected.
+    pub fn match_strategy(&self, part_idx: usize, clause_idx: usize) -> Option<MatchStrategy> {
+        self.match_strategies.get(&(part_idx, clause_idx)).copied()
+    }
     /// Every stage of this plan, top-level first: the plan itself, then each
     /// `NEXT` stage. The one place the stage-level recursion lives — the
     /// stage-level walk ([`plan_output_names`]) rides it; part-level walks
@@ -423,12 +434,14 @@ fn plan_stages(query: Query, stats: &dyn PatternStats) -> LogicalPlan {
     for part in &mut parts {
         rewrite::rewrite_part(part, stats);
     }
+    let match_strategies = plan_match_strategies(&parts, stats);
     let next = next.map(|next| Box::new(plan_stages(*next, stats)));
     LogicalPlan {
         parts,
         union_all,
         next,
         use_target: None,
+        match_strategies,
     }
 }
 

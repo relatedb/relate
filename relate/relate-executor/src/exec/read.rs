@@ -12,7 +12,9 @@ use crate::metrics::PlanMetricsSite;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::dispatch::{execute_part_read_seeded, execute_part_read_streamed, streamable_part};
+use super::dispatch::{
+    execute_part_read_seeded, execute_part_read_streamed, streamable_part, PartStrategies,
+};
 use super::{begin_statement_entry, finish_statement, walk_statement, QueryResult, ReadAdmission};
 
 /// Execute a read-only plan at the caller-pinned timestamp in `admission`
@@ -79,10 +81,20 @@ fn execute_read_inner(
     // plan enrichment — so a consumer stays disengaged and the caller replays
     // the rows itself. Every other attached consumer streams.
     let mut stream = sink.filter(|_| admission.request.plan_metrics.is_none());
-    let run_part =
-        |part_clauses: &[Clause], part_seeds: Vec<Row>, site: Option<PlanMetricsSite<'_>>| {
-            execute_part_read_seeded(&view, part_clauses, params, part_seeds, entry.ctx, site)
-        };
+    let run_part = |part_clauses: &[Clause],
+                    part_seeds: Vec<Row>,
+                    site: Option<PlanMetricsSite<'_>>,
+                    strategies: PartStrategies<'_>| {
+        execute_part_read_seeded(
+            &view,
+            part_clauses,
+            params,
+            part_seeds,
+            entry.ctx,
+            site,
+            Some(strategies),
+        )
+    };
     let mut result = match stream.as_deref_mut() {
         Some(sink) => match streamable_part(plan)? {
             Some(part) => {

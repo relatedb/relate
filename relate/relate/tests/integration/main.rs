@@ -96,6 +96,7 @@ mod load_csv;
 mod markdown_vault_e2e;
 mod match_mode_bindings;
 mod match_shape_validation;
+mod match_strategy_explain;
 mod misc_tail_forms;
 mod not_parenthesized_operand;
 mod notifications;
