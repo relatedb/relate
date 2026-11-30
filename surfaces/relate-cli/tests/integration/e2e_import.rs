@@ -154,7 +154,7 @@ fn an_agent_run_caps_the_listed_rejected_rows_at_100_by_default() {
             .with_envs(&envs),
     );
     assert!(status.success(), "{stderr}");
-    let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).expect("one JSON report");
     assert_eq!(report["rejected"]["total"], 150);
     assert_eq!(report["rejected"]["rows"].as_array().unwrap().len(), 100);
     assert_eq!(report["rejected"]["truncated"], true);
@@ -169,12 +169,13 @@ fn a_malformed_agent_mode_env_exits_2() {
     let db = work.path().join("store");
     let args = ["import", "-d", db.to_str().unwrap(), "--nodes", &nodes];
     let envs = [("RELATE_AGENT_MODE", "maybe")];
-    let (status, ..) = support::run_cli(
+    let (status, _, stderr) = support::run_cli(
         support::CliRunOptions::new(&args)
             .in_home(home.path())
             .with_envs(&envs),
     );
     assert_eq!(status.code(), Some(2));
+    assert!(stderr.contains("invalid RELATE_AGENT_MODE"), "{stderr}");
     assert!(!db.exists());
 }
 

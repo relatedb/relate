@@ -8,14 +8,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use relate_catalog::{ConstraintDef, IndexDef};
-use relate_core::temporal::{datetime_from_epoch, Temporal};
-use relate_core::{
-    Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value, VectorCoordKind,
-};
+use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_engine_api::{CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport};
 use relate_executor::Graph;
-use relate_model::VectorCoords;
 
+use crate::codec::{decode, encode, to_u32, Cursor};
 use crate::spill::{SpillReader, SpillWriter};
 
 const NO_PROPS: u64 = u64::MAX;
@@ -216,7 +213,7 @@ impl ImportGraph {
             self.read(reader, off, &mut len, "property record length")?;
             let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
             self.read(reader, off + 4, &mut body, "property record")?;
-            let mut cur = Cursor { b: &body, at: 0 };
+            let mut cur = Cursor::new(&body);
             let Some(entries) = cur.u32() else {
                 return self.fail("a truncated property record".into());
             };
@@ -232,178 +229,6 @@ impl ImportGraph {
         }
         Some(Arc::new(map))
     }
-}
-
-/// Spilled temporal tags (after the five scalar tags 0-4).
-const TAG_DATE: u8 = 5;
-const TAG_LOCAL_DATETIME: u8 = 6;
-const TAG_DATETIME: u8 = 7;
-/// A vector: kind index, dimension, then the packed coordinates.
-const TAG_VECTOR: u8 = 8;
-
-/// The kind byte of a spilled vector is its index here.
-const VECTOR_KINDS: [VectorCoordKind; 8] = [
-    VectorCoordKind::Int8,
-    VectorCoordKind::Int16,
-    VectorCoordKind::Int32,
-    VectorCoordKind::Int64,
-    VectorCoordKind::Float16,
-    VectorCoordKind::BFloat16,
-    VectorCoordKind::Float32,
-    VectorCoordKind::Float64,
-];
-
-fn encode(value: &Value, out: &mut Vec<u8>) {
-    match value {
-        Value::Int(i) => {
-            out.push(0);
-            out.extend_from_slice(&i.to_le_bytes());
-        }
-        Value::Float(f) => {
-            out.push(1);
-            out.extend_from_slice(&f.to_le_bytes());
-        }
-        Value::Bool(b) => {
-            out.push(2);
-            out.push(u8::from(*b));
-        }
-        Value::String(s) => {
-            out.push(3);
-            out.extend_from_slice(&(to_u32(s.len())).to_le_bytes());
-            out.extend_from_slice(s.as_bytes());
-        }
-        Value::List(items) => {
-            out.push(4);
-            out.extend_from_slice(&(to_u32(items.len())).to_le_bytes());
-            for item in items.iter() {
-                encode(item, out);
-            }
-        }
-        Value::Temporal(t) => {
-            // tag, epoch seconds, nanos, and for an instant its offset
-            // (header.rs `storable` admits only these three forms)
-            let (tag, at, offset) = match t {
-                Temporal::Date(d) => (
-                    TAG_DATE,
-                    d.and_hms_opt(0, 0, 0).expect("midnight exists"),
-                    0,
-                ),
-                Temporal::LocalDateTime(n) => (TAG_LOCAL_DATETIME, *n, 0),
-                Temporal::DateTime { utc, offset, .. } => (TAG_DATETIME, *utc, *offset),
-                other => unreachable!("header.rs storable refuses {other:?}"),
-            };
-            let at = at.and_utc();
-            out.push(tag);
-            out.extend_from_slice(&at.timestamp().to_le_bytes());
-            out.extend_from_slice(&at.timestamp_subsec_nanos().to_le_bytes());
-            if tag == TAG_DATETIME {
-                out.extend_from_slice(&offset.to_le_bytes());
-            }
-        }
-        Value::Vector { coord, coords } => {
-            out.push(TAG_VECTOR);
-            let kind = VECTOR_KINDS
-                .iter()
-                .position(|k| k == coord)
-                .expect("every coordinate kind is in the table");
-            out.push(kind as u8);
-            out.extend_from_slice(&(to_u32(coords.len())).to_le_bytes());
-            match coords {
-                VectorCoords::F32(v) => v
-                    .iter()
-                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
-                VectorCoords::F64(v) => v
-                    .iter()
-                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
-                VectorCoords::Int(v) => v
-                    .iter()
-                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
-            }
-        }
-        // The importer produces only the kinds above (header.rs).
-        other => unreachable!("the importer never builds {other:?}"),
-    }
-}
-
-/// A bounds-checked reader over one spilled property record: a truncated
-/// record is `None` in every arm, never a panic.
-struct Cursor<'a> {
-    b: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.at.checked_add(n)?;
-        let out = self.b.get(self.at..end)?;
-        self.at = end;
-        Some(out)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn i64(&mut self) -> Option<i64> {
-        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-}
-
-fn decode(c: &mut Cursor<'_>) -> Option<Value> {
-    Some(match c.u8()? {
-        0 => Value::Int(c.i64()?),
-        1 => Value::Float(f64::from_bits(c.i64()? as u64)),
-        2 => Value::Bool(c.u8()? != 0),
-        3 => {
-            let n = c.u32()? as usize;
-            Value::String(Arc::from(std::str::from_utf8(c.take(n)?).ok()?))
-        }
-        4 => {
-            let n = c.u32()? as usize;
-            let mut items = Vec::with_capacity(n.min(1 << 16));
-            for _ in 0..n {
-                items.push(decode(c)?);
-            }
-            Value::List(Arc::new(items))
-        }
-        TAG_VECTOR => {
-            let kind = *VECTOR_KINDS.get(usize::from(c.u8()?))?;
-            let n = c.u32()? as usize;
-            let coords = if kind.is_integer() {
-                VectorCoords::Int((0..n).map(|_| c.i64()).collect::<Option<Arc<[i64]>>>()?)
-            } else if kind.is_f32_family() {
-                VectorCoords::F32(
-                    (0..n)
-                        .map(|_| Some(f32::from_le_bytes(c.take(4)?.try_into().ok()?)))
-                        .collect::<Option<Arc<[f32]>>>()?,
-                )
-            } else {
-                VectorCoords::F64(
-                    (0..n)
-                        .map(|_| Some(f64::from_bits(c.i64()? as u64)))
-                        .collect::<Option<Arc<[f64]>>>()?,
-                )
-            };
-            Value::vector(kind, coords)
-        }
-        tag @ (TAG_DATE | TAG_LOCAL_DATETIME | TAG_DATETIME) => {
-            let (secs, nanos) = (c.i64()?, c.u32()?);
-            let Ok(Temporal::DateTime { utc, .. }) = datetime_from_epoch(secs, nanos.into()) else {
-                return None;
-            };
-            Value::Temporal(match tag {
-                TAG_DATE => Temporal::Date(utc.date()),
-                TAG_LOCAL_DATETIME => Temporal::LocalDateTime(utc),
-                _ => Temporal::DateTime {
-                    utc,
-                    offset: i32::from_le_bytes(c.take(4)?.try_into().ok()?),
-                    zone: None,
-                },
-            })
-        }
-        _ => return None,
-    })
 }
 
 impl GraphExport for ImportGraph {
@@ -501,13 +326,6 @@ impl CheckpointDirtyMarks for ImportGraph {
         CheckpointDirty::default()
     }
     fn merge_checkpoint_dirty(&self, _dirty: &CheckpointDirty) {}
-}
-
-/// An id, count or record length that the spill format stores in 32 bits.
-/// Exceeding it means a single value or table past 4 GiB entries: refuse
-/// loudly instead of wrapping.
-pub(crate) fn to_u32(n: usize) -> u32 {
-    u32::try_from(n).expect("spill format stores ids and lengths in 32 bits")
 }
 
 #[cfg(test)]

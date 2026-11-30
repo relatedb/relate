@@ -10,10 +10,11 @@ use relate_core::Value;
 use crate::error::{ImportError, Location, Result};
 use crate::graph::GraphBuilder;
 use crate::header::{coerce, infer, looks_like_header, parse_column, Cell, Column, PropType, Role};
+use crate::mapping::{split_inline_mapping, Mapping};
+use crate::mapping_file::resolve_mapping;
 use crate::report::{peak_rss_bytes, GroupSchema, Report};
-use crate::source::{
-    expand, leads_with_mapping, open, read_mapping, split_inline_mapping, Input, Mapping, Row,
-};
+use crate::row::Row;
+use crate::source::{expand, open, Input};
 
 /// Rows sampled to infer untyped column types.
 const SAMPLE_ROWS: usize = 1000;
@@ -38,8 +39,13 @@ pub struct FileGroup {
 /// Parse `TAG=file[,file...]`. A left side containing a path separator is
 /// not a tag (`https://h/x?a=b` stays one file spec).
 pub fn parse_group(arg: &str) -> Result<FileGroup> {
+    // decided by position: a leading `{` is a tagless inline mapping, and a
+    // left side holding a path separator is part of a URL or path
+    let arg = arg.trim_start();
     let (tag, files) = match arg.split_once('=') {
-        Some((tag, files)) if !tag.contains(['/', '\\', '{']) => (tag.trim(), files.trim_start()),
+        Some((tag, files)) if !arg.starts_with('{') && !tag.contains(['/', '\\']) => {
+            (tag.trim(), files.trim_start())
+        }
         _ => ("", arg),
     };
     let (mapping, files) = match split_inline_mapping(files)
@@ -186,7 +192,7 @@ fn prime(
     resolved: bool,
 ) -> Result<Option<Vec<Row>>> {
     let mut pending = Vec::new();
-    let names = input.parquet_columns().map(<[String]>::to_vec);
+    let names = input.parquet_columns();
     let first = input.next_row()?;
     if let Some(names) = names {
         match header {
@@ -260,11 +266,15 @@ impl std::fmt::Display for IdKey {
 
 /// An id cell as the map key: an int, a string, or why it is not one.
 fn id_key(cell: &Cell, col: &Column, what: &str) -> std::result::Result<IdKey, String> {
-    match coerce(cell, col.ty.unwrap_or(PropType::String), false) {
+    match coerce(cell, col.prop_type(), false) {
         Ok(Some(Value::Int(i))) => Ok(IdKey::Int(i)),
         Ok(Some(Value::String(s))) => Ok(IdKey::Str(s.as_ref().into())),
-        Ok(_) => Err(format!(
+        Ok(None) => Err(format!(
             "column '{}': the {what} is empty",
+            display_name(col)
+        )),
+        Ok(Some(_)) => Err(format!(
+            "column '{}': the {what} must be an int or a string",
             display_name(col)
         )),
         Err(e) => Err(format!("column '{}': {e}", display_name(col))),
@@ -390,7 +400,7 @@ impl Run<'_> {
     }
 
     fn group_id(&mut self, group: Option<&str>) -> u32 {
-        let next = crate::graph::to_u32(self.groups.len());
+        let next = crate::codec::to_u32(self.groups.len());
         *self.groups.entry(group.map(String::from)).or_insert(next)
     }
 
@@ -401,20 +411,8 @@ impl Run<'_> {
             .map(|f| expand(f))
             .collect::<Result<Vec<_>>>()?
             .concat();
-        let (mapping, files) = match (&group.mapping, leads_with_mapping(&files)) {
-            (Some(_), true) => {
-                return Err(ImportError::Usage(format!(
-                    "'{}' carries an inline {{...}} mapping and a mapping file; use one",
-                    group.files.join(",")
-                )))
-            }
-            (Some(inline), false) => (Some(inline.clone()), files),
-            (None, true) => {
-                let mapping = read_mapping(&files[0], self.opts.null.as_deref())?;
-                (Some(mapping), files[1..].to_vec())
-            }
-            (None, false) => (None, files),
-        };
+        let (mapping, files) =
+            resolve_mapping(group.mapping.as_ref(), files, self.opts.null.as_deref())?;
         let mut header: Option<Vec<String>> = None;
         let mut layout: Option<Layout> = None;
         let mut schema = GroupSchema {
@@ -435,12 +433,7 @@ impl Run<'_> {
                 let resolved = resolve(header.as_deref(), &pending, kind, path)?;
                 schema.columns = resolved
                     .iter()
-                    .map(|c| {
-                        (
-                            display_name(c),
-                            c.ty.map_or_else(|| "string".to_string(), PropType::label),
-                        )
-                    })
+                    .map(|c| (display_name(c), c.prop_type().label()))
                     .collect();
                 layout = Some(Layout::new(resolved, kind, path)?);
             }
@@ -511,17 +504,13 @@ impl Run<'_> {
                 continue;
             };
             if !self.groups.contains_key(g) {
-                let mut declared: Vec<&str> = self
-                    .groups
-                    .keys()
-                    .map(|k| k.as_deref().unwrap_or(""))
-                    .collect();
+                let mut declared: Vec<&str> = self.groups.keys().map(group_text).collect();
                 declared.sort_unstable();
                 return Err(ImportError::validation(
                     Location { file: file.to_string(), column: Some(display_name(col)), line: None },
                     format!(
                         "no node file declares the id group '{}' (declared: {}); fix the header or the node file's :ID(group)",
-                        g.as_deref().unwrap_or(""),
+                        group_text(g),
                         declared.join(", ")
                     ),
                 ));
@@ -566,7 +555,7 @@ impl Run<'_> {
             if !stored {
                 continue;
             }
-            let ty = col.ty.unwrap_or(PropType::String);
+            let ty = col.prop_type();
             match coerce(cell, ty, col.array) {
                 Ok(Some(v)) => props.push((col.name.clone(), v)),
                 Ok(None) => {}
@@ -615,10 +604,7 @@ impl Run<'_> {
             return self.reject(
                 file,
                 row.line,
-                format!(
-                    "duplicate id in group '{}'",
-                    id_group.as_deref().unwrap_or("")
-                ),
+                format!("duplicate id in group '{}'", group_text(id_group)),
             );
         }
         let props = match self.props(columns, row) {
@@ -685,7 +671,7 @@ impl Run<'_> {
                             "column '{}': no node with id {} in group '{}'",
                             display_name(col),
                             probe.1,
-                            g.as_deref().unwrap_or("")
+                            group_text(g)
                         ),
                     );
                 }
@@ -723,11 +709,17 @@ impl Run<'_> {
     }
 }
 
+/// An id group's text: the unnamed group prints as empty — the one place
+/// that rule lives.
+fn group_text(g: &Option<String>) -> &str {
+    g.as_deref().unwrap_or("")
+}
+
 fn display_name(c: &Column) -> String {
     match &c.role {
-        Role::Id(g) => format!("{}:ID({})", c.name, g.as_deref().unwrap_or("")),
-        Role::StartId(g) => format!(":START_ID({})", g.as_deref().unwrap_or("")),
-        Role::EndId(g) => format!(":END_ID({})", g.as_deref().unwrap_or("")),
+        Role::Id(g) => format!("{}:ID({})", c.name, group_text(g)),
+        Role::StartId(g) => format!(":START_ID({})", group_text(g)),
+        Role::EndId(g) => format!(":END_ID({})", group_text(g)),
         Role::Label => ":LABEL".into(),
         Role::Type => ":TYPE".into(),
         Role::Ignore => ":IGNORE".into(),
@@ -822,17 +814,11 @@ fn sample_type(sample: &[Row], idx: usize) -> PropType {
         })
         .collect();
     if strings.is_empty() {
-        return match sample
+        return sample
             .iter()
             .filter_map(|r| r.cells.get(idx))
-            .find(|c| !matches!(c, Cell::Null))
-        {
-            Some(Cell::Int(_)) => PropType::Int,
-            Some(Cell::Float(_)) => PropType::Float,
-            Some(Cell::Bool(_)) => PropType::Bool,
-            Some(Cell::Temporal(t)) => PropType::of_temporal(t),
-            _ => PropType::String,
-        };
+            .find_map(Cell::prop_type)
+            .unwrap_or(PropType::String);
     }
     infer(strings.into_iter())
 }

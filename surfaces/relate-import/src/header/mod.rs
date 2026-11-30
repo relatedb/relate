@@ -2,11 +2,16 @@
 //! (`name:type`, `:ID(group)`, `:START_ID(group)`, `:END_ID(group)`,
 //! `:LABEL`, `:TYPE`, `:IGNORE`) and the typed cell coercion behind them.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use relate_core::temporal::{parse_iso, Temporal};
-use relate_core::{Value, VectorCoordKind};
-use relate_model::{dimension_range_text, Coord, CoordError, VectorCoords, VECTOR_DIMENSION_RANGE};
+use relate_core::Value;
+
+mod vector;
+
+use vector::is_vector_token;
+pub use vector::VectorSpec;
 
 /// The separator inside an array cell (`tags:string[]`): fixed, so no flag.
 pub const ARRAY_DELIMITER: char = ';';
@@ -25,16 +30,42 @@ pub enum Cell {
 }
 
 impl Cell {
+    /// The property type a scalar cell has (`None`: a null, a list, or a
+    /// temporal the import does not store): the one Cell-to-type mapping.
+    pub fn prop_type(&self) -> Option<PropType> {
+        match self {
+            Self::Str(_) => Some(PropType::String),
+            Self::Int(_) => Some(PropType::Int),
+            Self::Float(_) => Some(PropType::Float),
+            Self::Bool(_) => Some(PropType::Bool),
+            Self::Temporal(t) => PropType::of_temporal(t),
+            Self::Null | Self::List(_) => None,
+        }
+    }
+
+    /// The cell's text, for a property read as a string (`None`: a null or
+    /// a list).
+    pub fn text(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Str(s) => Some(Cow::Borrowed(s)),
+            Self::Int(i) => Some(Cow::Owned(i.to_string())),
+            Self::Float(f) => Some(Cow::Owned(f.to_string())),
+            Self::Bool(b) => Some(Cow::Owned(b.to_string())),
+            Self::Temporal(t) => Some(Cow::Owned(t.iso_string())),
+            Self::Null | Self::List(_) => None,
+        }
+    }
+
     /// The value's kind, for messages.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Null => "null",
+            Self::List(_) => "list",
             Self::Str(_) => "string",
             Self::Int(_) => "int",
             Self::Float(_) => "float",
             Self::Bool(_) => "boolean",
-            Self::Temporal(t) => PropType::of_temporal(t).name(),
-            Self::List(_) => "list",
+            Self::Temporal(t) => PropType::of_temporal(t).map_or("temporal", PropType::name),
         }
     }
 }
@@ -50,109 +81,6 @@ pub enum PropType {
     DateTime,
     /// A fixed-size numeric vector (`name:vector{coordinateType:T,dimensions:N}`).
     Vector(VectorSpec),
-}
-
-/// A declared vector type: the coordinate kind and the dimension every
-/// value must have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VectorSpec {
-    pub coord: VectorCoordKind,
-    pub dimensions: u16,
-}
-
-impl VectorSpec {
-    /// Neo4j's coordinate-type names (`float` is 32-bit); the reduced-float
-    /// kinds are not admitted. The one table both directions read.
-    const KINDS: [(&'static str, VectorCoordKind); 6] = [
-        ("byte", VectorCoordKind::Int8),
-        ("short", VectorCoordKind::Int16),
-        ("int", VectorCoordKind::Int32),
-        ("long", VectorCoordKind::Int64),
-        ("float", VectorCoordKind::Float32),
-        ("double", VectorCoordKind::Float64),
-    ];
-
-    /// The header grammar, as every message spells it.
-    const SYNTAX: &'static str = "vector{coordinateType:TYPE,dimensions:N}";
-
-    fn kind(token: &str) -> Option<VectorCoordKind> {
-        Self::KINDS
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(token))
-            .map(|(_, kind)| *kind)
-    }
-
-    fn kind_name(coord: VectorCoordKind) -> &'static str {
-        Self::KINDS
-            .iter()
-            .find(|(_, kind)| *kind == coord)
-            .map_or_else(|| coord.canonical_name(), |(name, _)| name)
-    }
-
-    /// Parse `vector{coordinateType:float,dimensions:3}` (keys in either
-    /// order, spaces allowed). Both keys are required.
-    fn parse(token: &str) -> Result<Self, String> {
-        let names: Vec<&str> = Self::KINDS.iter().map(|(name, _)| *name).collect();
-        let usage = &format!(
-            "write {} with TYPE one of {}",
-            Self::SYNTAX,
-            names.join(", ")
-        );
-        let body = vector_body(token)
-            .and_then(|r| r.strip_suffix('}'))
-            .ok_or_else(|| format!("a vector type needs its braces: {usage}"))?;
-        let (mut coord, mut dimensions) = (None, None);
-        for entry in body.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-            let (key, value) = entry
-                .split_once(':')
-                .ok_or_else(|| format!("'{entry}' is not key:value; {usage}"))?;
-            match key.trim().to_ascii_lowercase().as_str() {
-                "coordinatetype" => {
-                    if coord.is_some() {
-                        return Err("coordinateType is given twice".to_string());
-                    }
-                    coord = Some(Self::kind(value.trim()).ok_or_else(|| {
-                        format!(
-                            "'{}' is not a vector coordinate type; {usage}",
-                            value.trim()
-                        )
-                    })?);
-                }
-                "dimensions" => {
-                    if dimensions.is_some() {
-                        return Err("dimensions is given twice".to_string());
-                    }
-                    let n: i64 = value
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("'{}' is not a dimension count", value.trim()))?;
-                    if !VECTOR_DIMENSION_RANGE.contains(&n) {
-                        return Err(format!(
-                            "dimensions must be {}, not {n}",
-                            dimension_range_text()
-                        ));
-                    }
-                    dimensions = Some(u16::try_from(n).map_err(|_| {
-                        format!("dimensions must be {}, not {n}", dimension_range_text())
-                    })?);
-                }
-                other => return Err(format!("unknown vector key '{other}'; {usage}")),
-            }
-        }
-        match (coord, dimensions) {
-            (Some(coord), Some(dimensions)) => Ok(Self { coord, dimensions }),
-            _ => Err(format!("a vector type needs both keys; {usage}")),
-        }
-    }
-
-    /// The header spelling, for reports and messages.
-    pub fn label(self) -> String {
-        format!(
-            "vector{{coordinateType:{},dimensions:{}}}",
-            Self::kind_name(self.coord),
-            self.dimensions
-        )
-    }
 }
 
 impl PropType {
@@ -178,12 +106,19 @@ impl PropType {
         }
     }
 
-    /// The type a temporal value is stored as.
-    pub fn of_temporal(t: &Temporal) -> Self {
+    /// The type a temporal value is stored as: the three forms an import
+    /// stores (see `storable`); `None` for every other temporal.
+    pub fn of_temporal(t: &Temporal) -> Option<Self> {
         match t {
-            Temporal::Date(_) | Temporal::CivilDate { .. } => Self::Date,
-            Temporal::LocalDateTime(_) | Temporal::CivilDateTime { .. } => Self::LocalDateTime,
-            _ => Self::DateTime,
+            Temporal::Date(_) => Some(Self::Date),
+            Temporal::LocalDateTime(_) => Some(Self::LocalDateTime),
+            Temporal::DateTime { .. } => Some(Self::DateTime),
+            Temporal::CivilDate { .. }
+            | Temporal::CivilDateTime { .. }
+            | Temporal::CivilZoned(_)
+            | Temporal::LocalTime(_)
+            | Temporal::Time { .. }
+            | Temporal::Duration { .. } => None,
         }
     }
 
@@ -222,6 +157,29 @@ pub struct Column {
     pub array: bool,
 }
 
+impl Column {
+    /// The column's property type: its declared or resolved type, string
+    /// when it has none — the one place that default lives.
+    pub fn prop_type(&self) -> PropType {
+        self.ty.unwrap_or(PropType::String)
+    }
+}
+
+/// The role a type token names (`ID`, `START_ID`, `END_ID`, `LABEL`, `TYPE`,
+/// `IGNORE`, any case), carrying the id group: the one place the role
+/// vocabulary is spelled.
+fn role_of(token: &str, group: Option<String>) -> Option<Role> {
+    Some(match token.to_ascii_uppercase().as_str() {
+        "ID" => Role::Id(group),
+        "START_ID" => Role::StartId(group),
+        "END_ID" => Role::EndId(group),
+        "LABEL" => Role::Label,
+        "TYPE" => Role::Type,
+        "IGNORE" => Role::Ignore,
+        _ => return None,
+    })
+}
+
 /// Parse one header field. The error names the fix.
 pub fn parse_column(field: &str) -> Result<Column, String> {
     let field = field.trim();
@@ -233,7 +191,7 @@ pub fn parse_column(field: &str) -> Result<Column, String> {
             array: false,
         });
     };
-    let (token, group) = match spec.split_once('(') {
+    let (token, group) = match spec.trim().split_once('(') {
         Some((t, rest)) => (
             t,
             Some(
@@ -244,18 +202,9 @@ pub fn parse_column(field: &str) -> Result<Column, String> {
                     .to_string(),
             ),
         ),
-        None => (spec, None),
+        None => (spec.trim(), None),
     };
-    let role = match token.to_ascii_uppercase().as_str() {
-        "ID" => Some(Role::Id(group.clone())),
-        "START_ID" => Some(Role::StartId(group.clone())),
-        "END_ID" => Some(Role::EndId(group.clone())),
-        "LABEL" => Some(Role::Label),
-        "TYPE" => Some(Role::Type),
-        "IGNORE" => Some(Role::Ignore),
-        _ => None,
-    };
-    if let Some(role) = role {
+    if let Some(role) = role_of(token, group.clone()) {
         let is_id = matches!(role, Role::Id(_) | Role::StartId(_) | Role::EndId(_));
         if group.is_some() && !is_id {
             return Err(format!(
@@ -273,29 +222,19 @@ pub fn parse_column(field: &str) -> Result<Column, String> {
         Some(base) => (base, true),
         None => (token, false),
     };
-    if is_vector_token(base) {
+    let ty = if is_vector_token(base) {
         if array {
             return Err(format!("'{field}': a vector is not an array type"));
         }
-        if name.is_empty() {
-            return Err(format!(
-                "'{field}': a typed property needs a name before ':'"
-            ));
-        }
-        let spec = VectorSpec::parse(base).map_err(|e| format!("'{field}': {e}"))?;
-        return Ok(Column {
-            role: Role::Prop,
-            name: name.to_string(),
-            ty: Some(PropType::Vector(spec)),
-            array: false,
-        });
-    }
-    let ty = PropType::parse(base).ok_or_else(|| {
-        format!(
-            "'{field}': unsupported type '{token}'; use string, int, float, boolean \
-             (append [] for an array) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role"
-        )
-    })?;
+        PropType::Vector(VectorSpec::parse(base).map_err(|e| format!("'{field}': {e}"))?)
+    } else {
+        PropType::parse(base).ok_or_else(|| {
+            format!(
+                "'{field}': unsupported type '{token}'; use string, int, float, boolean \
+                 (append [] for an array) or a :ID/:START_ID/:END_ID/:LABEL/:TYPE role"
+            )
+        })?
+    };
     if name.is_empty() {
         return Err(format!(
             "'{field}': a typed property needs a name before ':'"
@@ -309,32 +248,14 @@ pub fn parse_column(field: &str) -> Result<Column, String> {
     })
 }
 
-/// What follows the `vector{` head of a type token (the rest of the braces),
-/// or `None` when the token is not a vector spelling. The one recognizer:
-/// the case-insensitive head is matched on a char boundary, so any cell text
-/// is safe to ask.
-fn vector_body(token: &str) -> Option<&str> {
-    let t = token.trim();
-    t.get(..6)?.eq_ignore_ascii_case("vector").then_some(())?;
-    t[6..].trim_start().strip_prefix('{')
-}
-
-/// Whether a type token spells a vector.
-fn is_vector_token(token: &str) -> bool {
-    vector_body(token).is_some()
-}
-
 /// A first row is a header iff some field carries a role or a known type.
 pub fn looks_like_header(fields: &[String]) -> bool {
     fields.iter().any(|f| {
         f.split_once(':').is_some_and(|(_, spec)| {
-            let token = spec.split('(').next().unwrap_or("");
+            let token = spec.trim().split_once('(').map_or(spec.trim(), |(t, _)| t);
             let token = token.strip_suffix("[]").unwrap_or(token);
             is_vector_token(token)
-                || matches!(
-                    token.to_ascii_uppercase().as_str(),
-                    "ID" | "START_ID" | "END_ID" | "LABEL" | "TYPE" | "IGNORE"
-                )
+                || role_of(token, None).is_some()
                 || PropType::parse(token).is_some()
         })
     })
@@ -382,51 +303,6 @@ fn parse_bool(s: &str) -> Option<bool> {
     }
 }
 
-/// One parsed coordinate, before it meets its kind's rules.
-#[derive(Clone, Copy)]
-enum Num {
-    I(i64),
-    F(f64),
-}
-
-/// Build a `VECTOR` value: the length must be the declared dimension, and
-/// every coordinate follows the kind's rules (`VectorCoordKind::coerce`:
-/// integers within the width, floats rounded to the kind's precision, a
-/// non-finite or overflowing value refused).
-fn vector_value(spec: VectorSpec, nums: &[Num]) -> Result<Value, String> {
-    if nums.len() != usize::from(spec.dimensions) {
-        return Err(format!(
-            "has {} coordinates, the column declares {}",
-            nums.len(),
-            spec.dimensions
-        ));
-    }
-    let kind = spec.coord;
-    let mut coords: Vec<Coord> = Vec::with_capacity(nums.len());
-    for (at, num) in nums.iter().enumerate() {
-        let coord = match (*num, kind.is_integer()) {
-            (Num::I(i), true) if kind.holds_int(i) => Coord::I(i),
-            (Num::I(_), true) => {
-                return Err(format!("coordinate {at} is outside {}", spec.label()))
-            }
-            (Num::I(i), false) => kind.coerce(i as f64).map_err(|e| coord_error(at, e))?,
-            (Num::F(f), _) => kind.coerce(f).map_err(|e| coord_error(at, e))?,
-        };
-        coords.push(coord);
-    }
-    let packed = VectorCoords::from_coords(kind, coords.into_iter())
-        .ok_or_else(|| format!("the coordinates do not fit {}", spec.label()))?;
-    Ok(Value::vector(kind, packed))
-}
-
-fn coord_error(at: usize, e: CoordError) -> String {
-    match e {
-        CoordError::NonFinite => format!("coordinate {at} is not finite"),
-        CoordError::Overflow => format!("coordinate {at} is outside the coordinate type's range"),
-        CoordError::Inexact => format!("coordinate {at} overflows the coordinate type"),
-    }
-}
-
 /// The temporal forms an import stores: a calendar date, a local datetime,
 /// or an instant with a fixed offset (a `Z` zone is the zero offset). A
 /// far-year form or a named time zone is refused rather than narrowed.
@@ -461,7 +337,6 @@ fn storable(t: Temporal) -> Result<Temporal, String> {
 fn scalar(cell: &Cell, ty: PropType) -> Result<Value, String> {
     let bad = |what: &str, s: &str| format!("'{s}' is not a valid {what}");
     match (cell, ty) {
-        (Cell::Str(s), PropType::String) => Ok(Value::String(Arc::from(s.as_str()))),
         (Cell::Str(s), PropType::Int) => {
             s.trim().parse().map(Value::Int).map_err(|_| bad("int", s))
         }
@@ -484,60 +359,39 @@ fn scalar(cell: &Cell, ty: PropType) -> Result<Value, String> {
                 Err(format!("{i} is not exactly representable as a float"))
             }
         }
-        (Cell::Int(i), PropType::String) => Ok(Value::String(Arc::from(i.to_string().as_str()))),
-        (Cell::Float(f), PropType::String) => Ok(Value::String(Arc::from(f.to_string().as_str()))),
-        (Cell::Bool(b), PropType::String) => Ok(Value::String(Arc::from(b.to_string().as_str()))),
         (Cell::Float(f), PropType::Float) => Ok(Value::Float(*f)),
         (Cell::Bool(b), PropType::Bool) => Ok(Value::Bool(*b)),
-        (Cell::Str(s), PropType::Date | PropType::LocalDateTime | PropType::DateTime) => {
-            let parsed = parse_iso(ty.name(), s)
-                .map_err(|e| format!("'{s}' is not a valid {}: {e}", ty.name()))?;
-            storable(parsed).map(Value::Temporal)
-        }
-        (Cell::Str(s), PropType::Vector(spec)) => {
-            let nums = s
-                .split(ARRAY_DELIMITER)
-                .map(|part| {
-                    let part = part.trim();
-                    part.parse::<i64>()
-                        .map(Num::I)
-                        .or_else(|_| part.parse::<f64>().map(Num::F))
-                        .map_err(|_| format!("'{part}' is not a number"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            vector_value(spec, &nums)
-        }
-        (Cell::List(items), PropType::Vector(spec)) => {
-            let nums = items
-                .iter()
-                .map(|c| match c {
-                    Cell::Int(i) => Ok(Num::I(*i)),
-                    Cell::Float(f) => Ok(Num::F(*f)),
-                    other => Err(format!(
-                        "a {} element cannot be a vector coordinate",
-                        other.kind()
-                    )),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            vector_value(spec, &nums)
-        }
+        (Cell::Str(s), PropType::Date) => temporal_text(s, "date", ty),
+        (Cell::Str(s), PropType::LocalDateTime) => temporal_text(s, "localdatetime", ty),
+        (Cell::Str(s), PropType::DateTime) => temporal_text(s, "datetime", ty),
+        (Cell::Str(s), PropType::Vector(spec)) => vector::from_text(spec, s),
+        (Cell::List(items), PropType::Vector(spec)) => vector::from_list(spec, items),
         (Cell::List(_), _) => Err(format!(
             "a list column must be declared as {}, not {}",
             VectorSpec::SYNTAX,
             ty.name()
         )),
-        (Cell::Temporal(t), PropType::String) => {
-            Ok(Value::String(Arc::from(t.iso_string().as_str())))
-        }
-        (Cell::Temporal(t), want) if PropType::of_temporal(t) == want => {
+        (cell, PropType::String) => cell
+            .text()
+            .map(|text| Value::String(Arc::from(&*text)))
+            .ok_or_else(|| cannot_read(cell, ty)),
+        (Cell::Temporal(t), want) if PropType::of_temporal(t) == Some(want) => {
             Ok(Value::Temporal(t.clone()))
         }
-        (cell, ty) => Err(format!(
-            "a {} value cannot be read as {}",
-            cell.kind(),
-            ty.name()
-        )),
+        (cell, ty) => Err(cannot_read(cell, ty)),
     }
+}
+
+fn cannot_read(cell: &Cell, ty: PropType) -> String {
+    format!("a {} value cannot be read as {}", cell.kind(), ty.name())
+}
+
+/// ISO-8601 text as one of the stored temporal forms. `kind` is the word
+/// the engine's parser takes for `ty`.
+fn temporal_text(text: &str, kind: &str, ty: PropType) -> Result<Value, String> {
+    let parsed =
+        parse_iso(kind, text).map_err(|e| format!("'{text}' is not a valid {}: {e}", ty.name()))?;
+    storable(parsed).map(Value::Temporal)
 }
 
 #[cfg(test)]
