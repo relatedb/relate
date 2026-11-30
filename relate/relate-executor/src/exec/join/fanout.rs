@@ -38,28 +38,120 @@ pub(super) enum PendingProbe {
     },
 }
 
+/// Queue of pending probe expansions with automatic workspace memory accounting.
+struct PendingQueue {
+    entries: VecDeque<PendingProbe>,
+    charge: relate_core::tokens::WorkspaceCharge,
+}
+
+impl PendingQueue {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            charge: relate_core::tokens::WorkspaceCharge::empty(),
+        }
+    }
+
+    fn push(&mut self, probe: PendingProbe) -> Result<()> {
+        self.entries.push_back(probe);
+        self.charge.resize_with(|| {
+            crate::workspace::buffer_bytes(
+                self.entries.len(),
+                std::mem::size_of::<PendingProbe>() as u64,
+            )
+        })?;
+        Ok(())
+    }
+
+    fn pop_front(&mut self) -> Option<PendingProbe> {
+        let popped = self.entries.pop_front();
+        if self.entries.is_empty() {
+            self.charge = relate_core::tokens::WorkspaceCharge::empty();
+        }
+        popped
+    }
+
+    fn front_mut(&mut self) -> Option<&mut PendingProbe> {
+        self.entries.front_mut()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.charge = relate_core::tokens::WorkspaceCharge::empty();
+    }
+
+    #[allow(dead_code)]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Streaming probe fan-out: streams candidate by candidate, merging matching rows directly
 /// into the output batch stream without retaining an unbounded buffer of side B rows.
 pub(super) struct HashFanOut<'a, 'r> {
-    pub(super) ctx: ExecCtx<'a>,
-    pub(super) index: HashIndex<'r>,
-    pub(super) semi_mask: Rc<SemiMask>,
-    pub(super) join_vars: Vec<&'r SmallName>,
-    pub(super) merge: HashMerge,
-    pub(super) residual: &'r Residual<'r>,
-    pub(super) base_row: Row,
-    pub(super) candidates: std::vec::IntoIter<NodeId>,
-    pub(super) pending: VecDeque<PendingProbe>,
-    pub(super) pending_charge: relate_core::tokens::WorkspaceCharge,
-    pub(super) probe: FarProbe,
-    pub(super) pattern: &'r PathPattern,
-    pub(super) rel_filters: Vec<RelFilter>,
-    pub(super) rel_seek: Option<relate_core::RelId>,
-    pub(super) ladder: WalkLadder,
-    pub(super) start_k: usize,
-    pub(super) spec: predicate_spec::WalkSpec,
-    pub(super) probe_rows: u64,
-    pub(super) finished: bool,
+    ctx: ExecCtx<'a>,
+    index: HashIndex<'r>,
+    semi_mask: Rc<SemiMask>,
+    join_vars: Vec<&'r SmallName>,
+    merge: HashMerge,
+    residual: &'r Residual<'r>,
+    base_row: Row,
+    candidates: std::vec::IntoIter<NodeId>,
+    pending: PendingQueue,
+    probe: FarProbe,
+    pattern: &'r PathPattern,
+    rel_filters: Vec<RelFilter>,
+    rel_seek: Option<relate_core::RelId>,
+    ladder: WalkLadder,
+    start_k: usize,
+    spec: predicate_spec::WalkSpec,
+    probe_rows: u64,
+}
+
+impl<'a, 'r> HashFanOut<'a, 'r> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        ctx: ExecCtx<'a>,
+        index: HashIndex<'r>,
+        semi_mask: Rc<SemiMask>,
+        join_vars: Vec<&'r SmallName>,
+        merge: HashMerge,
+        residual: &'r Residual<'r>,
+        base_row: Row,
+        candidates: Vec<NodeId>,
+        probe: FarProbe,
+        pattern: &'r PathPattern,
+        rel_filters: Vec<RelFilter>,
+        rel_seek: Option<relate_core::RelId>,
+        ladder: WalkLadder,
+        start_k: usize,
+        spec: predicate_spec::WalkSpec,
+    ) -> Self {
+        Self {
+            ctx,
+            index,
+            semi_mask,
+            join_vars,
+            merge,
+            residual,
+            base_row,
+            candidates: candidates.into_iter(),
+            pending: PendingQueue::new(),
+            probe,
+            pattern,
+            rel_filters,
+            rel_seek,
+            ladder,
+            start_k,
+            spec,
+            probe_rows: 0,
+        }
+    }
+
+    fn exhaust(&mut self) {
+        self.candidates = Vec::new().into_iter();
+        self.pending.clear();
+    }
 }
 
 impl Drop for HashFanOut<'_, '_> {
@@ -78,7 +170,7 @@ impl Iterator for HashFanOut<'_, '_> {
     fn next(&mut self) -> Option<Result<Row>> {
         loop {
             if let Err(err) = self.ctx.graph.cancel_tick() {
-                self.finished = true;
+                self.exhaust();
                 return Some(Err(err));
             }
             while let Some(front) = self.pending.front_mut() {
@@ -89,17 +181,10 @@ impl Iterator for HashFanOut<'_, '_> {
                             let row = b_row.clone();
                             if *remaining == 0 {
                                 self.pending.pop_front();
-                                if self.pending.is_empty() {
-                                    self.pending_charge =
-                                        relate_core::tokens::WorkspaceCharge::empty();
-                                }
                             }
                             return Some(Ok(row));
                         } else {
                             self.pending.pop_front();
-                            if self.pending.is_empty() {
-                                self.pending_charge = relate_core::tokens::WorkspaceCharge::empty();
-                            }
                         }
                     }
                     PendingProbe::Rows {
@@ -113,9 +198,6 @@ impl Iterator for HashFanOut<'_, '_> {
                         };
                         let Some(a_entries) = by_key.get(key) else {
                             self.pending.pop_front();
-                            if self.pending.is_empty() {
-                                self.pending_charge = relate_core::tokens::WorkspaceCharge::empty();
-                            }
                             continue;
                         };
                         while *next_idx < a_entries.len() {
@@ -150,23 +232,14 @@ impl Iterator for HashFanOut<'_, '_> {
                             }
                         }
                         self.pending.pop_front();
-                        if self.pending.is_empty() {
-                            self.pending_charge = relate_core::tokens::WorkspaceCharge::empty();
-                        }
                     }
                 }
             }
 
-            if self.finished {
-                return None;
-            }
-            let Some(cand) = self.candidates.next() else {
-                self.finished = true;
-                return None;
-            };
+            let cand = self.candidates.next()?;
 
             if let Err(err) = self.expand_candidate(cand) {
-                self.finished = true;
+                self.exhaust();
                 return Some(Err(err));
             }
         }
@@ -196,7 +269,6 @@ impl HashFanOut<'_, '_> {
             residual: self.residual,
             params: self.ctx.params,
             pending: &mut self.pending,
-            pending_charge: &mut self.pending_charge,
             probe_rows: &mut self.probe_rows,
         };
 
@@ -210,60 +282,14 @@ impl HashFanOut<'_, '_> {
                 &mut sink,
             )
         } else {
-            let k = self.start_k;
-            let np = &self.pattern.nodes[k];
-            let gate = self.spec.gate_spec(np, &self.base_row);
-            if !predicate_spec::candidate_ok(self.ctx.graph, gate, cand)? {
-                return Ok(());
-            }
-            if !predicate_spec::admit(
-                self.ctx.graph,
-                gate,
-                cand,
-                np,
+            crate::exec::pivot::forced_pivot_expansion(
+                &pm,
+                self.start_k,
                 &self.base_row,
-                self.ctx.params,
-            )? {
-                return Ok(());
-            }
-            let mut row2 = self.base_row.clone();
-            let node_rung = &self.ladder.node[k];
-            if !crate::pattern_walk::bind_pattern_node(
-                self.ctx.graph,
-                &mut row2,
-                np,
-                cand,
-                k,
-                self.pattern.has_path_name(),
-                node_rung,
-            ) {
-                return Ok(());
-            }
-            let ready = crate::exec::pushdown::ready_conjuncts(
-                self.residual,
-                &self.base_row,
-                np.variable.as_ref(),
-                self.spec.settled_conjuncts(),
-            );
-            if !crate::exec::pushdown::conjuncts_hold(
-                self.ctx.graph,
-                &row2,
-                &ready,
-                self.ctx.params,
-            )? {
-                return Ok(());
-            }
-            crate::ctx::phase_walk(|| {
-                crate::exec::pivot::match_backward(
-                    &pm,
-                    k,
-                    k,
-                    cand,
-                    row2,
-                    UsedRels::default(),
-                    &mut sink,
-                )
-            })
+                &UsedRels::default(),
+                [cand],
+                &mut sink,
+            )
         }
     }
 }
@@ -273,8 +299,7 @@ struct HashProbeSink<'s, 'a, 'r> {
     join_vars: &'s [&'r SmallName],
     residual: &'r Residual<'r>,
     params: &'a BTreeMap<String, relate_core::Value>,
-    pending: &'s mut VecDeque<PendingProbe>,
-    pending_charge: &'s mut relate_core::tokens::WorkspaceCharge,
+    pending: &'s mut PendingQueue,
     probe_rows: &'s mut u64,
 }
 
@@ -285,32 +310,20 @@ impl BindingSink for HashProbeSink<'_, '_, '_> {
         match &self.index.table {
             BuildTable::Rows(by_key) => {
                 if by_key.contains_key(&key) {
-                    self.pending.push_back(PendingProbe::Rows {
+                    self.pending.push(PendingProbe::Rows {
                         b_row,
                         b_used: used.to_set(),
                         key,
                         next_idx: 0,
-                    });
-                    self.pending_charge.resize_with(|| {
-                        crate::workspace::buffer_bytes(
-                            self.pending.len(),
-                            std::mem::size_of::<PendingProbe>() as u64,
-                        )
                     })?;
                 }
             }
             BuildTable::Multiplicity(counts) => {
                 if let Some(&count) = counts.get(&key) {
                     if count > 0 && residual_ok(graph, &b_row, self.params, self.residual)? {
-                        self.pending.push_back(PendingProbe::Multiplicity {
+                        self.pending.push(PendingProbe::Multiplicity {
                             b_row,
                             remaining: count,
-                        });
-                        self.pending_charge.resize_with(|| {
-                            crate::workspace::buffer_bytes(
-                                self.pending.len(),
-                                std::mem::size_of::<PendingProbe>() as u64,
-                            )
                         })?;
                     }
                 }

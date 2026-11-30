@@ -27,15 +27,6 @@ pub(crate) mod matcher;
 mod matcher_tests;
 pub(crate) mod program;
 
-// The frontier NFA and BFS traversal engine (ADR-0478) moved to `exec/frontier/`.
-#[allow(unused_imports)]
-pub(crate) use crate::exec::frontier::frontier_run::try_frontier_rows;
-#[allow(unused_imports)]
-pub(crate) use crate::exec::frontier::{
-    frontier, frontier_cost, frontier_count, frontier_emit, frontier_match, frontier_run,
-    frontier_tables, nfa, rearival,
-};
-
 // The sparse node-keyed map under the frontier family's tables and the
 // re-arrival rule's buffers: open-addressed, generation-stamped (O(1)
 // reset), sized by the keys inserted — never by the store's span.
@@ -45,7 +36,6 @@ pub(crate) mod node_map;
 // stage-local table and the `Memoized` predicate wrapper the chain kernel
 // puts in front of its admission.
 pub(crate) mod construct_memo;
-pub(crate) mod guard_memo;
 pub(crate) mod memo;
 pub(crate) mod value_hash;
 
@@ -99,7 +89,7 @@ use super::graph_stats::GraphStats;
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::record_walk_start;
 
-use frontier_match::{boundary, boundary_vars};
+use crate::exec::frontier::frontier_match::{boundary, boundary_vars};
 use matcher::Contract;
 use program::{NodePred, NodeTarget};
 
@@ -322,7 +312,7 @@ pub(crate) fn try_exists_kernel(
     // budget tick stays the caller's (`patterns_exist`), after this
     // entry answers — one tick per engaged evaluation on either arm,
     // never on decline.
-    if let Some(hit) = frontier_run::try_frontier_exists(
+    if let Some(hit) = crate::exec::frontier::frontier_run::try_frontier_exists(
         ctx, patterns, row, match_mode, &conjuncts, counted, &stats,
     )? {
         #[cfg(test)]
@@ -491,16 +481,6 @@ pub(crate) fn kernels_stood_down(graph: &Graph) -> bool {
     let hooked = false;
     graph.pattern_engine() == PatternEngine::Walk || hooked
 }
-
-#[allow(unused_imports)]
-pub(crate) use crate::exec::frontier::frontier_stood_down;
-#[cfg(test)]
-#[allow(unused_imports)]
-pub(crate) use crate::exec::frontier::{
-    frontier_disabled, frontier_rider_tests, frontier_table_budget_override,
-    rearival_deferred_budget_override, with_frontier_disabled, with_frontier_table_budget,
-    with_rearival_deferred_budget,
-};
 
 /// Count one engaged kernel — the differential suites' test-only counter.
 /// The production rung is the ladder's own return value (LABS-1117), so

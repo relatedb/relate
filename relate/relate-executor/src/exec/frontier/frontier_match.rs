@@ -69,7 +69,7 @@ use super::super::match_cap::return_with_suffix;
 use super::super::pattern_policies::{gpm_group_vocabulary, inlined_all_reduces};
 use super::frontier_cost::frontier_engages;
 use super::nfa::{self, FrontierNfa, Pool};
-use super::program::{compile_node, NodeTarget};
+use crate::exec::kernels::program::{compile_node, NodeTarget};
 
 /// The answer shapes the frontier serves (ADR-0478 Decision 2): the
 /// consumers whose answers are functions of the (node, state) pair, not

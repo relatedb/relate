@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
-use super::{take_hash_join_engagements, with_hash_join_disabled};
+use super::{take_hash_join_engagements, with_hash_join_disabled, with_hash_join_forced};
 use crate::exec::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
 use crate::graph::Graph;
 
@@ -323,5 +323,29 @@ fn snw_q7_benchmark_scale_parity_and_db_hits() {
     assert!(
         total_db_hits < 600,
         "total db_hits ({total_db_hits}) must be dramatically smaller than scanning all 2,000 Person nodes"
+    );
+}
+
+#[test]
+fn cross_clause_multi_shared_var_does_not_misapply_primary_semi_mask() {
+    let g = build_snw_q7_benchmark_graph(400, 100, 10);
+    // Both `p` (Person) and `i` (Interest) are carried across WITH and shared by the second MATCH.
+    // Their NodeIds are disjoint: if `p`'s SemiMask were mistakenly installed under `i`,
+    // the second MATCH would falsely reject every `i` node and return 0 rows.
+    let query = "MATCH (p:Person)-[:HAS_INTEREST]->(i:Interest) WITH p, i \
+                 MATCH (p)-[:HAS_INTEREST]->(i) RETURN p.name, i.interest";
+
+    let _ = take_hash_join_engagements();
+    let joined_res = with_hash_join_forced(|| exec_cypher(&g, query));
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "forced cross-clause hash join must engage for two shared variables"
+    );
+    let nested_res = with_hash_join_disabled(|| exec_cypher(&g, query));
+
+    assert_eq!(joined_res.rows.len(), 400);
+    assert!(
+        same_rows(&joined_res, &nested_res),
+        "multi-shared-var cross-clause join must match nested loop"
     );
 }

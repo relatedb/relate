@@ -159,7 +159,7 @@ use self::search::{
 use super::frontier_tables::{Arm, Chain, Parents, Step};
 use super::guard_memo::StateMemos;
 use super::nfa::{FrontierNfa, Pool};
-use super::node_map::NodeMap;
+use crate::exec::kernels::node_map::NodeMap;
 
 /// The trail-existence search's depth ceiling for unbounded quantifiers
 /// (`max_hops = None`): a trail is at most rel-count hops long, but the

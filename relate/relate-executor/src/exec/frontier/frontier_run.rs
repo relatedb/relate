@@ -58,10 +58,10 @@ use super::frontier_match::{
     FrontierContract,
 };
 use super::frontier_tables::{Endpoint, FrontierTables};
-use super::memo::Memoized;
 use super::nfa;
-use super::program::NodePred;
 use super::rearival::RuleBuffers;
+use crate::exec::kernels::memo::Memoized;
+use crate::exec::kernels::program::NodePred;
 
 /// [`try_frontier_rows`]' verdict: the served rows, or the decline — with
 /// the typed reason that made it, plan-time gate or run-time decline
@@ -200,7 +200,7 @@ pub(crate) fn try_frontier_rows(
     // ladder's own return value now, LABS-1117; the exists entry's own
     // arm counts at its caller, `kernels/mod.rs`).
     #[cfg(test)]
-    super::kernel_engaged();
+    crate::exec::kernels::kernel_engaged();
     let mut out = serving.out;
     Row::share_schemas(&mut out);
     Ok(FrontierRows::Served(out))
@@ -730,12 +730,18 @@ pub(super) fn seeds(
         .as_ref()
         .and_then(|name| entering.get_name(name));
     match pinned {
-        Some(Value::Node(node)) => Ok(super::scan_admit(ctx, &contract.start, vec![node.id])?),
+        Some(Value::Node(node)) => Ok(crate::exec::kernels::scan_admit(
+            ctx,
+            &contract.start,
+            vec![node.id],
+        )?),
         // A null binding is the walker's unbound: the scan segment owns
         // the seed. Any other value fails the walker's prebound
         // reconciliation on every start (`gpm_bind_node`'s fallthrough
         // arm) — zero rows, the walker's own answer for this clause.
-        Some(Value::Null) | None => super::scan_segment(ctx, &contract.start, residual),
+        Some(Value::Null) | None => {
+            crate::exec::kernels::scan_segment(ctx, &contract.start, residual)
+        }
         Some(_) => Ok(Vec::new()),
     }
 }

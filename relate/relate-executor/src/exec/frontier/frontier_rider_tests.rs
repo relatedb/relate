@@ -33,10 +33,8 @@ use crate::QueryResult;
 
 use super::super::take_frontier_counters;
 use super::frontier_run::single_quantified;
-use super::{
-    take_kernel_engagements, with_frontier_disabled, with_frontier_table_budget,
-    with_kernels_disabled,
-};
+use super::{with_frontier_disabled, with_frontier_table_budget};
+use crate::exec::kernels::{take_kernel_engagements, with_kernels_disabled};
 use crate::frontier_decline::FrontierRunDecline;
 
 /// A small undirected `LINK` ring (the `gpm/emit_tests` fixture's shape):

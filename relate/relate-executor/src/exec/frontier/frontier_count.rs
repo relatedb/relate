@@ -51,9 +51,9 @@ use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::frontier_match::{compile_frontier, Consumer, FrontierContract};
 use super::frontier_run::{seeds, single_quantified};
 use super::frontier_tables::arms;
-use super::memo::Memoized;
 use super::nfa::FrontierNfa;
-use super::program::NodePred;
+use crate::exec::kernels::memo::Memoized;
+use crate::exec::kernels::program::NodePred;
 
 /// The fold entry, tried first among the `MATCH` folds: `clauses` starts
 /// at the `MATCH` and its `RETURN` follows. `Ok(None)` keeps every other
@@ -78,7 +78,7 @@ pub(crate) fn try_fold_walk_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     let Some(pattern) = single_quantified(graph.base(), patterns) else {
         return Ok(None);
     };
-    let Some(item) = super::counted_return(clauses.get(1), pattern) else {
+    let Some(item) = crate::exec::kernels::counted_return(clauses.get(1), pattern) else {
         return Ok(None);
     };
     let conjuncts = where_clause
@@ -131,8 +131,8 @@ pub(crate) fn try_fold_walk_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     };
     #[cfg(test)]
-    super::kernel_engaged();
-    Ok(super::count_fold_tail(graph, total, item))
+    crate::exec::kernels::kernel_engaged();
+    Ok(crate::exec::kernels::count_fold_tail(graph, total, item))
 }
 
 /// Every seed's [`count_walks`], summed. The target's one prepared

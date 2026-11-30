@@ -44,6 +44,8 @@ mod frontier_short_cap_tests;
 #[cfg(test)]
 mod frontier_decline_tests;
 
+pub(crate) mod guard_memo;
+
 pub(crate) mod nfa;
 #[cfg(test)]
 mod nfa_tests;
@@ -51,20 +53,6 @@ mod nfa_tests;
 pub(crate) mod rearival;
 #[cfg(test)]
 mod rearival_tests;
-
-#[allow(unused_imports)]
-pub(crate) use frontier_run::{try_frontier_rows, FrontierRows};
-
-// Re-exports of kernel helpers needed by frontier modules
-pub(crate) use crate::exec::kernels::guard_memo;
-pub(crate) use crate::exec::kernels::memo;
-pub(crate) use crate::exec::kernels::node_map;
-pub(crate) use crate::exec::kernels::program;
-pub(crate) use crate::exec::kernels::{count_fold_tail, counted_return, scan_admit, scan_segment};
-#[cfg(test)]
-pub(crate) use crate::exec::kernels::{
-    kernel_engaged, take_kernel_engagements, with_kernels_disabled,
-};
 
 #[cfg(test)]
 use std::cell::Cell;

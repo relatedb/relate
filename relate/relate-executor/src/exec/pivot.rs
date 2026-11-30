@@ -100,6 +100,21 @@ pub(super) fn cheapest_start_expansion(
     used: UsedRels,
     sink: &mut dyn BindingSink,
 ) -> Result<()> {
+    let np = &pm.path.nodes[k];
+    let candidates = node_candidates(pm.graph, np, &row, pm.params, pm.residual.conjuncts)?;
+    forced_pivot_expansion(pm, k, &row, &used, candidates, sink)
+}
+
+/// Bind each forced candidate at pivot node `k` (running gate, node admission,
+/// binding, and ready-conjunct checks) and drive the backward walker into `sink`.
+pub(super) fn forced_pivot_expansion(
+    pm: &PathMatch<'_, '_>,
+    k: usize,
+    row: &Row,
+    used: &UsedRels,
+    candidates: impl IntoIterator<Item = NodeId>,
+    sink: &mut dyn BindingSink,
+) -> Result<()> {
     let PathMatch {
         graph,
         path,
@@ -108,7 +123,6 @@ pub(super) fn cheapest_start_expansion(
         ..
     } = *pm;
     let np = &path.nodes[k];
-    let candidates = node_candidates(graph, np, &row, params, residual.conjuncts)?;
     // The residual's ready conjuncts, derived once for the whole candidate
     // loop (every candidate binds the same names before the residual
     // runs), not re-derived per scanned node — with the gate-settled
@@ -116,14 +130,14 @@ pub(super) fn cheapest_start_expansion(
     // them under the candidate's own read, so the re-run is redundant).
     let ready = super::pushdown::ready_conjuncts(
         residual,
-        &row,
+        row,
         np.variable.as_ref(),
         pm.spec.settled_conjuncts(),
     );
     // The scan-predicate gate, hoisted out of the loop (predicate_spec.rs);
     // the admission pair below (`candidate_ok` + `admit`) owns what it
     // settles.
-    let gate = pm.spec.gate_spec(np, &row);
+    let gate = pm.spec.gate_spec(np, row);
     // The start bind's rung — the schema after the walk binds node k from
     // the entry row.
     let node_rung = &pm.ladder.node[k];
@@ -138,7 +152,7 @@ pub(super) fn cheapest_start_expansion(
         // The admission's second half (predicate_spec.rs): a gated
         // candidate's one store read already covered `node_ok`'s
         // checks, so the pattern's own check runs only ungated.
-        if !predicate_spec::admit(graph, gate, id, np, &row, params)? {
+        if !predicate_spec::admit(graph, gate, id, np, row, params)? {
             continue;
         }
         let mut row2 = row.clone();
@@ -148,8 +162,7 @@ pub(super) fn cheapest_start_expansion(
         if !super::pushdown::conjuncts_hold(graph, &row2, &ready, params)? {
             continue;
         }
-        // LABS-448: the walk phase, through the one wrapper — inclusive
-        // of its nested phases.
+        // The walk phase, through the one wrapper — inclusive of its nested phases.
         crate::ctx::phase_walk(|| match_backward(pm, k, k, id, row2, used.clone(), sink))?;
         if sink.halted() {
             break;

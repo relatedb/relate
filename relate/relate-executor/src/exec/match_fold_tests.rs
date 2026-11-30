@@ -325,8 +325,8 @@ fn a_declining_frontier_rung_offers_the_fold_nothing() {
     use relate_front::parse_and_lower;
     use relate_ir::Clause;
 
-    use super::kernels::frontier_run::try_frontier_rows;
-    use super::kernels::with_frontier_table_budget;
+    use super::frontier::frontier_run::try_frontier_rows;
+    use super::frontier::with_frontier_table_budget;
     use super::pattern_policies::RowFold;
     use crate::ctx::ExecCtx;
     use crate::overlay::ExecGraph;
@@ -392,7 +392,7 @@ fn parked_fold_pairs_are_charged_against_the_expression_limit() {
     use relate_front::parse_and_lower;
     use relate_ir::Clause;
 
-    use super::kernels::frontier_run::try_frontier_rows;
+    use super::frontier::frontier_run::try_frontier_rows;
     use super::pattern_policies::RowFold;
     use crate::ctx::ExecCtx;
     use crate::overlay::ExecGraph;

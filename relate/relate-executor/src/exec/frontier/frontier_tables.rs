@@ -28,7 +28,7 @@ use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 
 use super::nfa::FrontierNfa;
-use super::node_map::NodeMap;
+use crate::exec::kernels::node_map::NodeMap;
 
 /// The per-run table-allocation ceiling (ADR-0478 Decision 6's
 /// allocation half, the ADR-0395 fixed-constant family): the exact bytes

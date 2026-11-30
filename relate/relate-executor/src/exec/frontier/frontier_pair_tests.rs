@@ -32,7 +32,7 @@ use crate::QueryResult;
 use super::super::take_frontier_counters;
 use super::frontier_match::{BoundaryPair, Consumer};
 use super::frontier_run::try_frontier_rows;
-use super::take_kernel_engagements;
+use crate::exec::kernels::take_kernel_engagements;
 
 /// One run of `cypher` under `engine`, the store's routing switch held
 /// for the run: the answer, the kernel engagements and the frontier

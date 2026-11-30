@@ -25,7 +25,7 @@ use crate::exec::expand::{match_node, PathMatch};
 use crate::exec::far_probe::FarProbe;
 use crate::exec::graph_stats::{element_estimate, GraphStats};
 use crate::exec::one_path::PathFilters;
-use crate::exec::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
+use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::predicate_spec;
 use crate::exec::profiling::count_hash_join;
 use crate::exec::pushdown::{flatten_and_owned, residual_ok, MatchCap, Residual};
@@ -35,7 +35,19 @@ use crate::exec::WalkTallies;
 
 use super::index::JoinKey;
 use super::semi_mask::SemiMask;
-use super::{min_side_rows, try_row_join_key, try_row_node_id};
+use super::{internal_vars_unused_downstream, min_side_rows, try_row_join_key, try_row_node_id};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SearchEnd {
+    Start,
+    End,
+}
+
+impl SearchEnd {
+    fn should_reverse(self) -> bool {
+        matches!(self, Self::End)
+    }
+}
 
 /// Reverse a linear path pattern so its endpoints and relationship directions flip.
 fn reverse_path(path: &mut PathPattern) {
@@ -147,7 +159,7 @@ pub(crate) fn cross_clause_hash_join_eligible_and_pays(
     };
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     let exec_ctx = ExecCtx::new(graph, params);
-    cross_clause_hash_join_pays(exec_ctx, patterns, &shared_vars, &conjuncts, rows.len())
+    evaluate_cross_clause_cost(exec_ctx, &patterns[0], &shared_vars, &conjuncts, rows.len()).1
 }
 
 fn per_row_expand_cost(pat: &PathPattern, stats: &GraphStats<'_>) -> u64 {
@@ -159,62 +171,50 @@ fn per_row_expand_cost(pat: &PathPattern, stats: &GraphStats<'_>) -> u64 {
     deg.max(1) as u64
 }
 
-/// Cost gate: cross-clause hash join pays when the actual build cost of evaluating `pat`
-/// starting from the cheapest selective end beats nested-loop expansion per row.
-fn cross_clause_hash_join_pays(
+/// Evaluate endpoint estimates once: returns `(cheapest_end, pays)` where
+/// `cheapest_end` is the cheaper endpoint to start scanning from and `pays` is
+/// whether a selective unshared end beats nested-loop expansion.
+fn evaluate_cross_clause_cost(
     ctx: ExecCtx<'_>,
-    patterns: &[PathPattern],
+    pat: &PathPattern,
     shared_vars: &[&SmallName],
     conjuncts: &[Expr],
     row_count: usize,
-) -> bool {
-    let pat = &patterns[0];
+) -> (SearchEnd, bool) {
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
     let per_row = per_row_expand_cost(pat, &stats);
     let nested_cost = per_row.saturating_mul(row_count as u64);
 
     let unbound = |_: &str| false;
-    let n_nodes = pat.nodes.len();
-    if n_nodes < 2 {
-        return false;
-    }
-    let ends = [0, n_nodes - 1];
+    let last = pat.nodes.len() - 1;
     let [est0, est1] =
-        ends.map(|end| element_estimate(&stats, pat, &unbound, conjuncts.iter(), end));
+        [0, last].map(|end| element_estimate(&stats, pat, &unbound, conjuncts.iter(), end));
+
+    let cheapest_end = if est1.rows < est0.rows {
+        SearchEnd::End
+    } else {
+        SearchEnd::Start
+    };
 
     let is_shared_0 = pat.nodes[0]
         .variable
         .as_ref()
         .is_some_and(|v| shared_vars.contains(&v));
-    let is_shared_1 = pat.nodes[n_nodes - 1]
+    let is_shared_1 = pat.nodes[last]
         .variable
         .as_ref()
         .is_some_and(|v| shared_vars.contains(&v));
 
-    let unshared_selective_cost = match (!is_shared_0, !is_shared_1) {
-        (true, false) if !matches!(est0.basis, Basis::Rank) => Some(est0.rows),
-        (false, true) if !matches!(est1.basis, Basis::Rank) => Some(est1.rows),
-        (true, true) => {
-            let s0 = !matches!(est0.basis, Basis::Rank);
-            let s1 = !matches!(est1.basis, Basis::Rank);
-            match (s0, s1) {
-                (true, true) => Some(est0.cheaper(est1).rows),
-                (true, false) => Some(est0.rows),
-                (false, true) => Some(est1.rows),
-                (false, false) => None,
-            }
-        }
-        _ => None,
-    };
+    let unshared_selective = [(!is_shared_0, est0), (!is_shared_1, est1)]
+        .into_iter()
+        .filter(|(unshared, est)| *unshared && !matches!(est.basis, Basis::Rank))
+        .map(|(_, est)| est)
+        .reduce(|a, b| a.cheaper(b));
 
-    let Some(unshared_cost) = unshared_selective_cost else {
-        // If pat has no selective unshared end, decline cleanly so cross.rs never
-        // scans an unindexed/unlabelled population when rows.len() is smaller.
-        return false;
-    };
+    let pays = unshared_selective
+        .is_some_and(|est| est.rows.saturating_add(row_count as u64) <= nested_cost);
 
-    let hash_join_cost = unshared_cost.saturating_add(row_count as u64);
-    hash_join_cost <= nested_cost
+    (cheapest_end, pays)
 }
 
 /// Check if pattern-internal variables are unused downstream, allowing `BuildTable::Multiplicity`.
@@ -239,33 +239,7 @@ fn is_multiplicity_downstream(
             }
         }
     }
-    if internal.is_empty() {
-        return true;
-    }
-    if projection.is_none() && reduce.is_none() {
-        return false;
-    }
-
-    let mut used = HashSet::new();
-    for c in conjuncts {
-        crate::eval::expr_vars(c, &mut used);
-    }
-    if let Some(proj) = projection {
-        crate::exec::pushdown::projection_needs(proj.fields(), &mut used);
-    }
-    if let Some(r) = reduce {
-        match &r.sink {
-            ReduceSink::Filter => return false,
-            ReduceSink::Fold(_) => return false,
-            ReduceSink::Project(proj) => {
-                if let Some(w) = r.where_clause {
-                    crate::eval::expr_vars(w, &mut used);
-                }
-                crate::exec::pushdown::projection_needs(proj.fields(), &mut used);
-            }
-        }
-    }
-    !used.iter().any(|v| internal.contains(v))
+    internal_vars_unused_downstream(&internal, conjuncts, projection, reduce)
 }
 
 struct CrossBuildSink<'a> {
@@ -352,8 +326,9 @@ pub(crate) fn try_cross_clause_hash_join(
 
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     let primary_var = shared_vars[0];
-    if !forced && !cross_clause_hash_join_pays(ctx, patterns, &shared_vars, &conjuncts, rows.len())
-    {
+    let (search_end, pays) =
+        evaluate_cross_clause_cost(ctx, &patterns[0], &shared_vars, &conjuncts, rows.len());
+    if !forced && !pays {
         return Ok(None);
     }
 
@@ -362,21 +337,8 @@ pub(crate) fn try_cross_clause_hash_join(
         |&id| id,
     )?);
 
-    let unbound = |_: &str| false;
-    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    let n_nodes = patterns[0].nodes.len();
-    let est0 = element_estimate(&stats, &patterns[0], &unbound, conjuncts.iter(), 0);
-    let est1 = element_estimate(
-        &stats,
-        &patterns[0],
-        &unbound,
-        conjuncts.iter(),
-        n_nodes - 1,
-    );
-
-    let should_reverse = est1.rows < est0.rows;
     let mut pat = patterns[0].clone();
-    if should_reverse {
+    if search_end.should_reverse() {
         reverse_path(&mut pat);
     }
 
@@ -395,9 +357,7 @@ pub(crate) fn try_cross_clause_hash_join(
     };
 
     let mut probe = FarProbe::prepare(ctx.graph, &pat, &empty_row, ctx.params, &residual);
-    for var in &shared_vars {
-        probe.install_semi_mask((**var).clone(), Rc::clone(&semi_mask));
-    }
+    probe.install_semi_mask(primary_var.clone(), Rc::clone(&semi_mask));
 
     let seek = match rel_filters.first() {
         Some(filter) => first_rel_seek(

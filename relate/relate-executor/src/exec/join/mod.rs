@@ -21,12 +21,10 @@ mod tests;
 mod varlen_tests;
 
 use fanout::{merged_schema, HashFanOut};
-#[allow(unused_imports)]
-pub(crate) use index::BuildTable;
-pub(crate) use index::{HashIndex, JoinKey};
-pub(crate) use semi_mask::SemiMask;
+use index::{HashIndex, JoinKey};
+use semi_mask::SemiMask;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use relate_core::{NodeId, Result};
@@ -253,6 +251,42 @@ fn rel_types_provably_disjoint(patterns: &[PathPattern]) -> bool {
     a_types.is_disjoint(&b_types)
 }
 
+/// Return true when none of `internal` is referenced by `conjuncts`, `projection`, or `reduce`.
+pub(super) fn internal_vars_unused_downstream(
+    internal: &HashSet<String>,
+    conjuncts: &[relate_ir::Expr],
+    projection: Option<&super::sink::SinkProjection<'_>>,
+    reduce: Option<&MatchReduce<'_>>,
+) -> bool {
+    if internal.is_empty() {
+        return true;
+    }
+    if projection.is_none() && reduce.is_none() {
+        return false;
+    }
+
+    let mut used = HashSet::new();
+    for c in conjuncts {
+        crate::eval::expr_vars(c, &mut used);
+    }
+    if let Some(proj) = projection {
+        super::pushdown::projection_needs(proj.fields(), &mut used);
+    }
+    if let Some(r) = reduce {
+        match &r.sink {
+            super::pattern_policies::ReduceSink::Filter
+            | super::pattern_policies::ReduceSink::Fold(_) => return false,
+            super::pattern_policies::ReduceSink::Project(proj) => {
+                if let Some(w) = r.where_clause {
+                    crate::eval::expr_vars(w, &mut used);
+                }
+                super::pushdown::projection_needs(proj.fields(), &mut used);
+            }
+        }
+    }
+    !used.iter().any(|v| internal.contains(v))
+}
+
 /// Check if side A's non-join variables are unused downstream (subsuming ADR-0713 multiplicity semi-join).
 fn is_multiplicity_only(
     patterns: &[PathPattern],
@@ -263,40 +297,11 @@ fn is_multiplicity_only(
     if patterns[0].has_path_name() || !rel_types_provably_disjoint(patterns) {
         return false;
     }
-    let a_vars: Vec<&SmallName> = path_pattern_vars(&patterns[0]).collect();
-    let non_join: HashSet<String> = a_vars
-        .into_iter()
+    let non_join: HashSet<String> = path_pattern_vars(&patterns[0])
         .filter(|v| !shared_vars.contains(v))
         .map(|v| v.to_string())
         .collect();
-
-    let mut used = HashSet::new();
-    for conj in residual.conjuncts {
-        crate::eval::expr_vars(conj, &mut used);
-    }
-    if used.iter().any(|v| non_join.contains(v)) {
-        return false;
-    }
-
-    if non_join.is_empty() {
-        return true;
-    }
-
-    let Some(r) = reduce else {
-        return false;
-    };
-    match &r.sink {
-        super::pattern_policies::ReduceSink::Filter => false,
-        super::pattern_policies::ReduceSink::Fold(_) => false,
-        super::pattern_policies::ReduceSink::Project(proj) => {
-            let mut sink_used = HashSet::new();
-            if let Some(where_expr) = r.where_clause {
-                crate::eval::expr_vars(where_expr, &mut sink_used);
-            }
-            super::pushdown::projection_needs(proj.fields(), &mut sink_used);
-            !sink_used.iter().any(|v| non_join.contains(v))
-        }
-    }
+    internal_vars_unused_downstream(&non_join, residual.conjuncts, None, reduce)
 }
 
 /// Attempt to engage the generalized hash join at the pattern-0 -> pattern-1 boundary.
@@ -345,8 +350,11 @@ pub(crate) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         return Ok(None);
     }
 
-    let multiplicity_only = is_multiplicity_only(patterns, &shared_vars, residual, reduce);
-    let a_index = HashIndex::build(a_rows.iter(), &shared_vars, multiplicity_only)?;
+    let a_index = if is_multiplicity_only(patterns, &shared_vars, residual, reduce) {
+        HashIndex::build_multiplicity(a_rows.iter(), &shared_vars)?
+    } else {
+        HashIndex::build_rows(a_rows.iter(), &shared_vars)?
+    };
     let semi_mask = Rc::new(SemiMask::from_rows(a_rows, |(r, _)| {
         row_node_id(r, primary_var)
     })?);
@@ -451,27 +459,23 @@ pub(crate) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         return Ok(Some(RowStream::emitting(std::iter::empty())));
     }
 
-    Ok(Some(RowStream::emitting(HashFanOut {
+    Ok(Some(RowStream::emitting(HashFanOut::new(
         ctx,
-        index: a_index,
+        a_index,
         semi_mask,
-        join_vars: shared_vars,
+        shared_vars,
         merge,
         residual,
-        base_row: row.clone(),
-        candidates: candidates.into_iter(),
-        pending: VecDeque::new(),
-        pending_charge: relate_core::tokens::WorkspaceCharge::empty(),
+        row.clone(),
+        candidates,
         probe,
-        pattern: &patterns[1],
+        &patterns[1],
         rel_filters,
         rel_seek,
         ladder,
         start_k,
         spec,
-        probe_rows: 0,
-        finished: false,
-    })))
+    ))))
 }
 
 /// The join's entry point from match_clause pattern loop.

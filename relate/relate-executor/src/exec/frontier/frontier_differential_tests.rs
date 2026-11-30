@@ -30,7 +30,8 @@ use crate::QueryResult;
 use super::frontier_rider_tests::{differential, differential_declined, ring_graph, seed_id};
 use super::nfa::compile;
 use super::rearival_tests::{multigraph, multigraph_case, pattern_body, VOCAB};
-use super::{take_kernel_engagements, with_frontier_disabled};
+use super::with_frontier_disabled;
+use crate::exec::kernels::take_kernel_engagements;
 
 /// What a statement shape's suffix proves about its consumer — which
 /// A/B assertion the differential runs on it.

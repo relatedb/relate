@@ -22,10 +22,10 @@ use crate::row::Row;
 use crate::UsedSet;
 
 use super::semi_mask::SemiMask;
-use super::{min_side_rows, row_node_id};
+use super::{internal_vars_unused_downstream, min_side_rows, row_node_id};
 use crate::exec::expand::match_resolved_path;
 use crate::exec::one_path::{match_one_path, PathFilters};
-use crate::exec::pattern_policies::{MatchReduce, MatchTail, ReduceSink};
+use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::profiling::count_hash_join;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
 use crate::exec::rider::BindingSink;
@@ -178,34 +178,7 @@ fn is_multiplicity_downstream_varlen(
         .filter(|v| *v != junction_var)
         .map(|v| v.to_string())
         .collect();
-
-    if internal.is_empty() {
-        return true;
-    }
-    if projection.is_none() && reduce.is_none() {
-        return false;
-    }
-
-    let mut used = HashSet::new();
-    for c in conjuncts {
-        crate::eval::expr_vars(c, &mut used);
-    }
-    if let Some(proj) = projection {
-        crate::exec::pushdown::projection_needs(proj.fields(), &mut used);
-    }
-    if let Some(r) = reduce {
-        match &r.sink {
-            ReduceSink::Filter => return false,
-            ReduceSink::Fold(_) => return false,
-            ReduceSink::Project(proj) => {
-                if let Some(w) = r.where_clause {
-                    crate::eval::expr_vars(w, &mut used);
-                }
-                crate::exec::pushdown::projection_needs(proj.fields(), &mut used);
-            }
-        }
-    }
-    !used.iter().any(|v| internal.contains(v))
+    internal_vars_unused_downstream(&internal, conjuncts, projection, reduce)
 }
 
 struct VarlenProbeSink<'a, 'c, 'cap, 'tail> {

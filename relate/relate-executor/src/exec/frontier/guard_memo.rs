@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 
 use relate_core::{NodeId, Result, Value};
 
-use super::memo::{MemoPolicy, NodeMemo};
+use super::nfa::FrontierNfa;
 use crate::exec::candidates::node_ok;
-use crate::exec::frontier::nfa::FrontierNfa;
+use crate::exec::kernels::memo::{MemoPolicy, NodeMemo};
 use crate::metrics::MemoCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;

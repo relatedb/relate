@@ -15,14 +15,14 @@ use relate_ir::{
     QuantifiedPathPattern, Query, RelPattern,
 };
 
-use super::super::graph_stats::GraphStats;
-use super::super::kernels::frontier::{run, FrontierRun, WalkBudget};
-use super::super::kernels::frontier_match::{
+use super::super::frontier::frontier::{run, FrontierRun, WalkBudget};
+use super::super::frontier::frontier_match::{
     compile_frontier, decode_consumer, Consumer, FrontierContract,
 };
-use super::super::kernels::frontier_tables::fresh_tables;
-use super::super::kernels::nfa::{compile, FrontierNfa, Pool};
-use super::super::kernels::rearival::RuleBuffers;
+use super::super::frontier::frontier_tables::fresh_tables;
+use super::super::frontier::nfa::{compile, FrontierNfa, Pool};
+use super::super::frontier::rearival::RuleBuffers;
+use super::super::graph_stats::GraphStats;
 use super::super::pushdown::flatten_and_owned;
 use super::{build, profiled, served, Builder, Built};
 use crate::ctx::ExecCtx;

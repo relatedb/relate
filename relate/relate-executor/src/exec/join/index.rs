@@ -33,55 +33,57 @@ pub(crate) struct HashIndex<'a> {
 }
 
 impl<'a> HashIndex<'a> {
-    pub(crate) fn build(
+    pub(crate) fn build_multiplicity(
         rows: impl Iterator<Item = &'a (Row, UsedSet)>,
         join_vars: &[&SmallName],
-        multiplicity_only: bool,
     ) -> Result<Self> {
-        if multiplicity_only {
-            let mut counts: IdMap<JoinKey, u64> = IdMap::default();
-            let mut slots = 0;
-            let mut charge = relate_core::tokens::WorkspaceCharge::empty();
-            for pair in rows {
-                let key = row_join_key(&pair.0, join_vars);
-                match counts.entry(key) {
-                    std::collections::hash_map::Entry::Occupied(mut occ) => {
-                        *occ.get_mut() += 1;
-                    }
-                    std::collections::hash_map::Entry::Vacant(vac) => {
-                        vac.insert(1);
-                    }
+        let mut counts: IdMap<JoinKey, u64> = IdMap::default();
+        let mut slots = 0;
+        let mut charge = relate_core::tokens::WorkspaceCharge::empty();
+        for pair in rows {
+            let key = row_join_key(&pair.0, join_vars);
+            match counts.entry(key) {
+                std::collections::hash_map::Entry::Occupied(mut occ) => {
+                    *occ.get_mut() += 1;
                 }
-                slots += 1;
-                charge.resize_with(|| {
-                    crate::workspace::map_entries_bytes(counts.len())
-                        + crate::workspace::buffer_bytes(slots, 16)
-                })?;
+                std::collections::hash_map::Entry::Vacant(vac) => {
+                    vac.insert(1);
+                }
             }
-            Ok(Self {
-                table: BuildTable::Multiplicity(counts),
-                charge,
-                slots,
-            })
-        } else {
-            const SLOT: u64 = size_of::<&(Row, UsedSet)>() as u64;
-            let mut by_key: IdMap<JoinKey, Vec<&'a (Row, UsedSet)>> = IdMap::default();
-            let mut charge = relate_core::tokens::WorkspaceCharge::empty();
-            let mut slots = 0;
-            for pair in rows {
-                let key = row_join_key(&pair.0, join_vars);
-                by_key.entry(key).or_default().push(pair);
-                slots += 1;
-                charge.resize_with(|| {
-                    crate::workspace::map_entries_bytes(by_key.len())
-                        + crate::workspace::buffer_bytes(slots, SLOT)
-                })?;
-            }
-            Ok(Self {
-                table: BuildTable::Rows(by_key),
-                charge,
-                slots,
-            })
+            slots += 1;
+            charge.resize_with(|| {
+                crate::workspace::map_entries_bytes(counts.len())
+                    + crate::workspace::buffer_bytes(slots, 16)
+            })?;
         }
+        Ok(Self {
+            table: BuildTable::Multiplicity(counts),
+            charge,
+            slots,
+        })
+    }
+
+    pub(crate) fn build_rows(
+        rows: impl Iterator<Item = &'a (Row, UsedSet)>,
+        join_vars: &[&SmallName],
+    ) -> Result<Self> {
+        const SLOT: u64 = size_of::<&(Row, UsedSet)>() as u64;
+        let mut by_key: IdMap<JoinKey, Vec<&'a (Row, UsedSet)>> = IdMap::default();
+        let mut charge = relate_core::tokens::WorkspaceCharge::empty();
+        let mut slots = 0;
+        for pair in rows {
+            let key = row_join_key(&pair.0, join_vars);
+            by_key.entry(key).or_default().push(pair);
+            slots += 1;
+            charge.resize_with(|| {
+                crate::workspace::map_entries_bytes(by_key.len())
+                    + crate::workspace::buffer_bytes(slots, SLOT)
+            })?;
+        }
+        Ok(Self {
+            table: BuildTable::Rows(by_key),
+            charge,
+            slots,
+        })
     }
 }

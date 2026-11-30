@@ -23,9 +23,9 @@ use crate::UsedSet;
 
 use super::batch::try_scan_filter_batch;
 use super::expr_safety::is_bare_node_scan_of;
+use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
 use super::hash_join::hash_join_answer;
 use super::kernels;
-use super::kernels::frontier_run::FrontierRows;
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::binds_a_null_in_any;
 use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink, RowFold};
@@ -169,7 +169,7 @@ pub(crate) fn run_match_operator_ladder(
     // distinct-endpoint answer — over the BFS that collapses the trail
     // enumeration. Every decline falls through to the ladder below with
     // the cap and projection untouched.
-    let frontier_decline = match kernels::frontier_run::try_frontier_rows(
+    let frontier_decline = match try_frontier_rows(
         ctx,
         &rows,
         optional,

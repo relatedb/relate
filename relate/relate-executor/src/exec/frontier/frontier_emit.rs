@@ -103,8 +103,8 @@ use super::frontier::{run_with_halt, FrontierRun, RunOutcome, WalkBudget};
 use super::frontier_match::FrontierContract;
 use super::frontier_tables::{Arm, Arrival, Chain, Endpoint, FrontierTables, Parents, Step};
 use super::nfa::Pool;
-use super::program::{AdmissionPrepared, NodePred};
 use super::rearival::{RearivalRule, RuleBuffers, Verdict};
+use crate::exec::kernels::program::{AdmissionPrepared, NodePred};
 
 /// The capped emission's paired answer (ADR-0516): the accepted rows
 /// and the served run that carried them — one fact, never a tuple

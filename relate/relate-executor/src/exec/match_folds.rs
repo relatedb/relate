@@ -16,7 +16,7 @@ use crate::row::Row;
 
 use super::agg_fold::FoldedReturn;
 use super::exists_probe::try_fold_boolean_count;
-use super::kernels::frontier_count::try_fold_walk_count;
+use super::frontier::frontier_count::try_fold_walk_count;
 
 /// One fold rung over the shared context — the signature every rung
 /// carries, so the ladder's tables name the rungs themselves, never an

@@ -16,7 +16,8 @@ use crate::QueryResult;
 
 use super::super::take_frontier_counters;
 use super::rearival_tests::{multigraph, multigraph_case, pattern_body};
-use super::{take_kernel_engagements, with_frontier_disabled};
+use super::with_frontier_disabled;
+use crate::exec::kernels::take_kernel_engagements;
 
 /// The single answer cell of a one-row, one-column result.
 fn scalar(g: &Graph, cypher: &str) -> Value {

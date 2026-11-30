@@ -19,7 +19,7 @@
 //! name carries, not any engine's enumeration order.
 
 use super::qpp_hops;
-use crate::exec::kernels::with_frontier_disabled;
+use crate::exec::frontier::with_frontier_disabled;
 use crate::exec::test_support::{column, exec_cypher, fan_in, path_value, Builder};
 use crate::graph::Graph;
 
