@@ -113,6 +113,8 @@ pub(crate) mod pushdown;
 pub(crate) mod rel_seek;
 pub(crate) mod rider;
 mod row_production;
+#[cfg(test)]
+mod row_production_tests;
 pub(crate) mod scope;
 pub(crate) mod search;
 pub(crate) mod search_filters;

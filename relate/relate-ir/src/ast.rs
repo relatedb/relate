@@ -2,16 +2,24 @@
 //! `Expr`-shape recognizers beside it. The expression model itself
 //! ([`Expr`] and its two carried types) lives in [`expr`], the pattern
 //! model ([`PathPattern`] and its element, label and type vocabularies) in
-//! [`pattern`], and both are re-exported here, so the public path stays
-//! `ast::*`.
+//! [`pattern`], the shared body-descent classification fold
+//! ([`ConcludingVerdict`] and its two entries) in [`body_descent`], and
+//! all three are re-exported here, so the public path stays `ast::*`.
 
 use relate_names::SmallName;
 
 use crate::search::SearchSpec;
 
+mod body_descent;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod body_descent_fixtures;
+#[cfg(test)]
+mod body_descent_tests;
 mod call;
 mod expr;
 mod pattern;
+pub use body_descent::*;
 pub use call::*;
 pub use expr::*;
 pub use pattern::*;
@@ -46,56 +54,6 @@ impl Query {
     /// pass, ADR-0669), so none re-spells the two conjuncts.
     pub fn is_single_flat_part(&self) -> bool {
         self.next.is_none() && self.parts.len() == 1
-    }
-
-    /// Whether this query projects columns: its true final stage (the end of
-    /// its `NEXT` chain, not merely its own part list) ends in a `RETURN`,
-    /// or in a `CONDITIONAL` / nested `CALL { … }` that projects. A body
-    /// that does not — an update clause, a bare procedure call — leaves a
-    /// `CALL { … }` a *unit* subquery.
-    ///
-    /// The one IR spelling of the fact: the planner's subquery-scope fold
-    /// and the redundant-`OPTIONAL` notification detector both read it.
-    ///
-    /// The executor keeps a twin descent — relate-executor's
-    /// `clause_spills_rows` over the planner's `clause_projects_rows`
-    /// table, recursing into nested bodies through its
-    /// `body_projects_rows` — for the run-time merge and seeding policies.
-    /// The two deliberately differ by layer (this fold speaks `RETURN`-only
-    /// vocabulary with a first-branch stand-in; the executor folds the
-    /// planner's full clause table with any-branch/any-arm breadth) and
-    /// agree only under the shared invariants both sides must preserve in
-    /// lockstep: the FINAL-stage cursor (a NEXT-chained body is judged by
-    /// its final stage, never its first), the branch/arm representative
-    /// agreement (every `WHEN` branch and UNION arm carries the same export
-    /// shape, so the first-branch stand-in and the any-branch fold answer
-    /// alike), and this descent's own arm set — a new nested-body arm here
-    /// needs its twin arm there, and vice versa.
-    pub fn projects_columns(&self) -> bool {
-        // A `Query` invariantly carries at least one part (the executor
-        // spells the same invariant at its `stage_export_columns` sites); an
-        // empty `parts` is a broken invariant to surface, never a "does not
-        // project" verdict.
-        let part = self
-            .final_stage()
-            .parts
-            .last()
-            .expect("a Query invariantly carries at least one part");
-        match part.clauses.last() {
-            Some(Clause::Return { .. }) => true,
-            // A `WHEN` clause invariantly carries at least one branch — the
-            // grammar pushes one before its loop can break — so the first
-            // branch stands in for the whole clause, as the front
-            // validator's twin spells it.
-            Some(Clause::Conditional { branches, .. }) => {
-                let (_, branch) = branches
-                    .first()
-                    .expect("a WHEN clause has at least one branch");
-                branch.projects_columns()
-            }
-            Some(Clause::CallSubquery { query, .. }) => query.projects_columns(),
-            _ => false,
-        }
     }
 }
 

@@ -129,6 +129,24 @@ pub(crate) fn clause_cannot_join_union(clause: &relate_ir::Clause) -> bool {
     clause_is_ddl_command(clause) || matches!(clause, Ir::ShowIndexes)
 }
 
+/// The family that cannot conclude a part: the read pipeline's feeding
+/// clauses — the interior `MATCH`/`WITH`/`UNWIND` and the routing
+/// `USE`, the clauses that carry the row stream forward without
+/// producing a statement result of their own or mutating the store.
+/// Membership has one home: the create-only gate's role table spells
+/// this family as its `Neutral` arm ([`clause_create_only_role`] — the
+/// same derivation shape [`clause_mutates_store`] takes from
+/// [`clause_class`]), compile-forced when the IR grows a variant, so no
+/// consumer re-lists the members. A part must end in a `RETURN`,
+/// `FINISH`, an update, or a nested body (`CALL { … }` / `WHEN`) whose
+/// own concluding clause the row-production classification judges
+/// ([`clause_projects_rows`] and the shared body-descent skeleton,
+/// ADR-0740); the stage validator's concluding-composition rule reads
+/// this one answer instead of assembling the family at its use site.
+pub(crate) fn clause_cannot_conclude_part(clause: &relate_ir::Clause) -> bool {
+    clause_create_only_role(clause) == CreateOnlyRole::Neutral
+}
+
 /// Classify one parser catalog command — the `Ir::Catalog` arm of
 /// [`clause_class`], and so the one home for that arm's table: the published
 /// [`clause_mutates_store`] reads this classification rather than a second
@@ -334,6 +352,8 @@ pub(crate) fn clause_create_only_role(clause: &relate_ir::Clause) -> CreateOnlyR
     use relate_ir::Clause as Ir;
     match clause {
         Ir::Create { .. } => CreateOnlyRole::Create,
+        // The feeding family — the one home of its membership
+        // ([`clause_cannot_conclude_part`] reads this arm).
         Ir::Match { .. } | Ir::With { .. } | Ir::Unwind { .. } | Ir::Use { .. } => {
             CreateOnlyRole::Neutral
         }

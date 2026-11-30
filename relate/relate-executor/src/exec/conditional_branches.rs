@@ -1,9 +1,9 @@
 //! The branch-set model of a `WHEN … THEN … / ELSE` clause: the branches
 //! plus the `ELSE` half riding as one value, with the bucket/index space
 //! its consumers read. A pure IR-shape model — the row-production policy
-//! over it lives in the sibling `row_production` ladder
-//! (`body_projects_rows` and its folds), which imports the model downward
-//! (REL8-2370's review round).
+//! over it lives in the sibling `row_production` (the executor's
+//! concluding-clause verdict and its body-descent skeleton entries),
+//! which imports the model downward (REL8-2370's review round).
 
 use relate_ir::{Expr, Query};
 
@@ -13,8 +13,8 @@ use relate_ir::{Expr, Query};
 /// index-space accessors ([`else_index`](Self::else_index) /
 /// [`bucket_count`](Self::bucket_count)); the planner bridge and the
 /// predicate walk take [`raw`](Self::raw). The row-production policy
-/// over the branch set lives in the ladder (`row_production`), never as
-/// model methods.
+/// over the branch set lives in the sibling `row_production` (the
+/// executor's concluding-clause verdict), never as model methods.
 #[derive(Clone, Copy)]
 pub(in crate::exec) struct ConditionalBranches<'q> {
     branches: &'q [(Expr, Query)],

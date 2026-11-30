@@ -141,10 +141,10 @@ fn validate_stage_with_env(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> Result<StageValidation> {
     // No empty-`parts` arm: a `Query` invariantly carries at least one
-    // part (the IR's own invariant — `Query::projects_columns`' `expect`
-    // states it), so the walk below reads `query.parts` unconditionally;
-    // a part with no clauses at all is the clause walk's own 42N45
-    // refusal, one spelling for the whole family.
+    // part (the IR's own invariant — the shared body-descent skeleton's
+    // `assert` states it, ADR-0740), so the walk below reads `query.parts`
+    // unconditionally; a part with no clauses at all is the clause walk's
+    // own 42N45 refusal, one spelling for the whole family.
     if !query.union_all.is_empty() {
         super::check_union_joiners(&query.union_all)?;
         if let Some(offender) = query
@@ -170,15 +170,11 @@ fn validate_stage_with_env(
             seed.write_history,
             is_write_procedure,
         )?);
-        if matches!(
-            part.clauses.last(),
-            Some(
-                Clause::Match { .. }
-                    | Clause::With { .. }
-                    | Clause::Unwind { .. }
-                    | Clause::Use { .. }
-            )
-        ) {
+        if part
+            .clauses
+            .last()
+            .is_some_and(crate::clause_kind::clause_cannot_conclude_part)
+        {
             return Err(Error::syntax(
                 "InvalidClauseComposition: query must conclude with RETURN, FINISH, an update, or a unit subquery",
             ));
