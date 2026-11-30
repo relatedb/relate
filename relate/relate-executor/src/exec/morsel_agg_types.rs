@@ -1,16 +1,14 @@
 //! Types and accumulators for the composable morsel aggregate sink (ADR-0730).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use relate_core::{NodeId, RelId, Result, Value};
 use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr};
 use relate_names::{NamedToken, SmallName};
 
 use crate::distinct_set::DistinctSet;
-use crate::eval::{eval, expr_vars, extreme_offer, Extreme, SumAcc};
+use crate::eval::{expr_vars, extreme_offer, Extreme, SumAcc};
 use crate::overlay::{ExecGraph, RetainedTotal};
-use crate::pattern_walk::{bind_node_stub, bind_rel_stub};
-use crate::row::Row;
 
 use super::kernels::matcher::Chain;
 
@@ -260,10 +258,14 @@ pub(super) enum AggAccum {
         acc: SumAcc,
         distinct: Option<DistinctAcc>,
     },
-    Min(Option<Value>),
-    Max(Option<Value>),
-    Collect(Vec<Value>),
-    CollectDistinct(DistinctAcc, Vec<Value>),
+    Extreme {
+        kind: Extreme,
+        best: Option<Value>,
+    },
+    Collect {
+        vals: Vec<Value>,
+        distinct: Option<DistinctAcc>,
+    },
 }
 
 impl AggAccum {
@@ -304,17 +306,23 @@ impl AggAccum {
                     None
                 },
             },
-            AggSpec::MinNodeProp { .. } => Self::Min(None),
-            AggSpec::MaxNodeProp { .. } => Self::Max(None),
-            AggSpec::CollectNode {
-                distinct: false, ..
-            }
-            | AggSpec::CollectNodeProp {
-                distinct: false, ..
-            } => Self::Collect(Vec::new()),
-            AggSpec::CollectNode { distinct: true, .. }
-            | AggSpec::CollectNodeProp { distinct: true, .. } => {
-                Self::CollectDistinct(DistinctAcc::default(), Vec::new())
+            AggSpec::MinNodeProp { .. } => Self::Extreme {
+                kind: Extreme::Min,
+                best: None,
+            },
+            AggSpec::MaxNodeProp { .. } => Self::Extreme {
+                kind: Extreme::Max,
+                best: None,
+            },
+            AggSpec::CollectNode { distinct, .. } | AggSpec::CollectNodeProp { distinct, .. } => {
+                Self::Collect {
+                    vals: Vec::new(),
+                    distinct: if *distinct {
+                        Some(DistinctAcc::default())
+                    } else {
+                        None
+                    },
+                }
             }
         }
     }
@@ -392,23 +400,23 @@ impl AggAccum {
                 }
                 acc.offer(val, "avg")?;
             }
-            Self::Min(best) => {
-                offer_extreme(best, Extreme::Min, val.clone(), group_retained, graph)?;
+            Self::Extreme { kind, best } => {
+                offer_extreme(best, *kind, val.clone(), group_retained, graph)?;
             }
-            Self::Max(best) => {
-                offer_extreme(best, Extreme::Max, val.clone(), group_retained, graph)?;
-            }
-            Self::Collect(vals) => {
-                group_retained.add_owned(graph, val)?;
-                group_retained.add_bytes(graph, std::mem::size_of::<Value>() as u64)?;
-                vals.push(val.clone());
-            }
-            Self::CollectDistinct(d, vals) => {
-                if d.set.insert_value(val)? {
-                    group_retained.add_owned(graph, val)?;
-                    group_retained.add_bytes(graph, std::mem::size_of::<Value>() as u64)?;
-                    vals.push(val.clone());
+            Self::Collect { vals, distinct } => {
+                if let Some(d) = distinct {
+                    if !d.set.insert_value(val)? {
+                        return Ok(());
+                    }
                 }
+                group_retained.add_owned(graph, val)?;
+                let growth = crate::workspace::buffer_growth(
+                    vals.len(),
+                    vals.len() + 1,
+                    std::mem::size_of::<Value>() as u64,
+                );
+                group_retained.add_bytes(graph, growth)?;
+                vals.push(val.clone());
             }
             _ => {}
         }
@@ -423,10 +431,8 @@ impl AggAccum {
             Self::CountDistinctVal(acc) => Ok(Value::Int(acc.set.len() as i64)),
             Self::Sum { acc, .. } => Ok(acc.finish_sum()),
             Self::Avg { acc, .. } => acc.finish_avg(),
-            Self::Min(best) => Ok(best.unwrap_or(Value::Null)),
-            Self::Max(best) => Ok(best.unwrap_or(Value::Null)),
-            Self::Collect(vals) => Value::checked_list(vals),
-            Self::CollectDistinct(_, vals) => Value::checked_list(vals),
+            Self::Extreme { best, .. } => Ok(best.unwrap_or(Value::Null)),
+            Self::Collect { vals, .. } => Value::checked_list(vals),
         }
     }
 
@@ -449,15 +455,33 @@ impl AggAccum {
             (Self::Avg { acc: a, .. }, Self::Avg { acc: b, .. }) => {
                 a.merge(b, "avg")?;
             }
-            (Self::Min(a), Self::Min(Some(b_val))) => {
-                offer_extreme(a, Extreme::Min, b_val, retained, graph)?;
+            (
+                Self::Extreme { kind: k1, best: a },
+                Self::Extreme {
+                    kind: k2,
+                    best: Some(b_val),
+                },
+            ) => {
+                debug_assert_eq!(k1, &k2);
+                offer_extreme(a, *k1, b_val, retained, graph)?;
             }
-            (Self::Min(_), Self::Min(None)) => {}
-            (Self::Max(a), Self::Max(Some(b_val))) => {
-                offer_extreme(a, Extreme::Max, b_val, retained, graph)?;
-            }
-            (Self::Max(_), Self::Max(None)) => {}
-            (Self::Collect(a), Self::Collect(b)) => {
+            (Self::Extreme { .. }, Self::Extreme { best: None, .. }) => {}
+            (
+                Self::Collect {
+                    vals: a,
+                    distinct: None,
+                },
+                Self::Collect {
+                    vals: b,
+                    distinct: None,
+                },
+            ) => {
+                let growth = crate::workspace::buffer_growth(
+                    a.len(),
+                    a.len() + b.len(),
+                    std::mem::size_of::<Value>() as u64,
+                );
+                retained.add_bytes(graph, growth)?;
                 a.extend(b);
             }
             _ => unreachable!("merge_from called on mismatched or distinct AggAccum variants"),
@@ -478,75 +502,6 @@ fn offer_extreme(
     if was_empty {
         if let Some(v) = best.as_ref() {
             retained.add_owned(graph, v)?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) struct FeedCtx<'a> {
-    pub(super) graph: &'a ExecGraph<'a>,
-    pub(super) chain: &'a Chain<'a>,
-    pub(super) params: &'a BTreeMap<String, Value>,
-    pub(super) agg_specs: &'a [AggSpec],
-    pub(super) scratch_aggs: &'a [Vec<Option<Value>>],
-}
-
-pub(super) fn feed_aggs(
-    ctx: &FeedCtx<'_>,
-    chunk: &super::morsel_pipeline::MorselChunk,
-    r: usize,
-    aggs: &mut [AggAccum],
-    group_retained: &mut RetainedTotal,
-) -> Result<()> {
-    for (idx, spec) in ctx.agg_specs.iter().enumerate() {
-        match spec {
-            AggSpec::CountStar => {
-                if let AggAccum::CountStar(n) = &mut aggs[idx] {
-                    *n += 1;
-                }
-            }
-            AggSpec::CountNode { slot, .. } => {
-                let id = chunk.nodes[*slot][r];
-                aggs[idx].offer_node(ctx.graph, id, group_retained)?;
-            }
-            AggSpec::CountRel { slot, .. } => {
-                let id = chunk.rels[*slot][r];
-                aggs[idx].offer_rel(ctx.graph, id, group_retained)?;
-            }
-            AggSpec::CollectNode { slot, .. } => {
-                let id = chunk.nodes[*slot][r];
-                let stub = bind_node_stub(ctx.graph, id);
-                aggs[idx].offer_val(ctx.graph, &stub, group_retained)?;
-            }
-            AggSpec::CountNodeProp { .. }
-            | AggSpec::SumNodeProp { .. }
-            | AggSpec::AvgNodeProp { .. }
-            | AggSpec::MinNodeProp { .. }
-            | AggSpec::MaxNodeProp { .. }
-            | AggSpec::CollectNodeProp { .. } => {
-                let val = ctx.scratch_aggs[idx][r].as_ref().unwrap_or(&Value::Null);
-                aggs[idx].offer_val(ctx.graph, val, group_retained)?;
-            }
-            AggSpec::CountExpr { expr, .. } => {
-                let mut scratch_row = Row::new();
-                if let Some(v) = ctx.chain.start.pattern.variable.as_ref() {
-                    scratch_row.insert(v.to_string(), bind_node_stub(ctx.graph, chunk.nodes[0][r]));
-                }
-                for (j, hop) in ctx.chain.hops.iter().enumerate() {
-                    if let Some(v) = hop.rel.variable.as_ref() {
-                        scratch_row
-                            .insert(v.to_string(), bind_rel_stub(ctx.graph, chunk.rels[j][r]));
-                    }
-                    if let Some(v) = hop.target.pattern.variable.as_ref() {
-                        scratch_row.insert(
-                            v.to_string(),
-                            bind_node_stub(ctx.graph, chunk.nodes[j + 1][r]),
-                        );
-                    }
-                }
-                let val = eval(ctx.graph, &scratch_row, expr, ctx.params)?;
-                aggs[idx].offer_val(ctx.graph, &val, group_retained)?;
-            }
         }
     }
     Ok(())

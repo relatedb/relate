@@ -15,6 +15,7 @@ use relate_ir::{classify_aggregate, AggregateKind, Expr, NodePattern, PathPatter
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
+use crate::eval::eval;
 use crate::group_key::GroupKey;
 use crate::hash_seed::IdMap;
 use crate::overlay::{ExecGraph, RetainedTotal, SeatShape};
@@ -27,9 +28,7 @@ use super::agg_fold::{
 use super::kernels::matcher::{self, Chain};
 use super::kernels::scan_segment;
 use super::match_folds::FoldCtx;
-use super::morsel_agg_types::{
-    classify_agg, classify_key, feed_aggs, AggAccum, AggSpec, FeedCtx, KeySpec,
-};
+use super::morsel_agg_types::{classify_agg, classify_key, AggAccum, AggSpec, KeySpec};
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 
@@ -206,6 +205,75 @@ impl<'a> AggregateSink<'a> {
             );
         }
     }
+}
+
+struct FeedCtx<'a> {
+    graph: &'a ExecGraph<'a>,
+    chain: &'a Chain<'a>,
+    params: &'a BTreeMap<String, Value>,
+    agg_specs: &'a [AggSpec],
+    scratch_aggs: &'a [Vec<Option<Value>>],
+}
+
+fn feed_aggs(
+    ctx: &FeedCtx<'_>,
+    chunk: &MorselChunk,
+    r: usize,
+    aggs: &mut [AggAccum],
+    group_retained: &mut RetainedTotal,
+) -> Result<()> {
+    for (idx, spec) in ctx.agg_specs.iter().enumerate() {
+        match spec {
+            AggSpec::CountStar => {
+                if let AggAccum::CountStar(n) = &mut aggs[idx] {
+                    *n += 1;
+                }
+            }
+            AggSpec::CountNode { slot, .. } => {
+                let id = chunk.nodes[*slot][r];
+                aggs[idx].offer_node(ctx.graph, id, group_retained)?;
+            }
+            AggSpec::CountRel { slot, .. } => {
+                let id = chunk.rels[*slot][r];
+                aggs[idx].offer_rel(ctx.graph, id, group_retained)?;
+            }
+            AggSpec::CollectNode { slot, .. } => {
+                let id = chunk.nodes[*slot][r];
+                let stub = bind_node_stub(ctx.graph, id);
+                aggs[idx].offer_val(ctx.graph, &stub, group_retained)?;
+            }
+            AggSpec::CountNodeProp { .. }
+            | AggSpec::SumNodeProp { .. }
+            | AggSpec::AvgNodeProp { .. }
+            | AggSpec::MinNodeProp { .. }
+            | AggSpec::MaxNodeProp { .. }
+            | AggSpec::CollectNodeProp { .. } => {
+                let val = ctx.scratch_aggs[idx][r].as_ref().unwrap_or(&Value::Null);
+                aggs[idx].offer_val(ctx.graph, val, group_retained)?;
+            }
+            AggSpec::CountExpr { expr, .. } => {
+                let mut scratch_row = Row::new();
+                if let Some(v) = ctx.chain.start.pattern.variable.as_ref() {
+                    scratch_row.insert(v.to_string(), bind_node_stub(ctx.graph, chunk.nodes[0][r]));
+                }
+                for (j, hop) in ctx.chain.hops.iter().enumerate() {
+                    if let Some(v) = hop.rel.variable.as_ref() {
+                        scratch_row
+                            .insert(v.to_string(), bind_rel_stub(ctx.graph, chunk.rels[j][r]));
+                    }
+                    if let Some(v) = hop.target.pattern.variable.as_ref() {
+                        scratch_row.insert(
+                            v.to_string(),
+                            bind_node_stub(ctx.graph, chunk.nodes[j + 1][r]),
+                        );
+                    }
+                }
+                let val = eval(ctx.graph, &scratch_row, expr, ctx.params)?;
+                aggs[idx].offer_val(ctx.graph, &val, group_retained)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl MorselSink for AggregateSink<'_> {

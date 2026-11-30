@@ -182,6 +182,9 @@ fn is_multiplicity_downstream_varlen(
     if internal.is_empty() {
         return true;
     }
+    if projection.is_none() && reduce.is_none() {
+        return false;
+    }
 
     let mut used = HashSet::new();
     for c in conjuncts {
@@ -404,6 +407,12 @@ pub(crate) fn try_junction_split_hash_join(
             reduce,
         );
 
+    // Decline early if fixed_leg is not Classic, avoiding wasted var_leg evaluation.
+    let fixed_filters = PathFilters::resolve(ctx.graph, &fixed_leg, match_mode);
+    let PathFilters::Classic { rels, plans } = &fixed_filters else {
+        return Ok(None);
+    };
+
     // Evaluate var_leg once into BuildTable keyed on junction_var.
     let var_filters = PathFilters::resolve(ctx.graph, &var_leg, match_mode);
     let var_patterns = [var_leg.clone()];
@@ -470,10 +479,6 @@ pub(crate) fn try_junction_split_hash_join(
     let semi_mask = Rc::new(SemiMask::from_rows(&ids, |id| **id)?);
 
     // Stream fixed_leg with SemiMask filtering junction_var directly into VarlenProbeSink.
-    let fixed_filters = PathFilters::resolve(ctx.graph, &fixed_leg, match_mode);
-    let PathFilters::Classic { rels, plans } = &fixed_filters else {
-        return Ok(None);
-    };
     let fixed_patterns = [fixed_leg.clone()];
     let fixed_scope = match_scope(ctx.graph, &Row::new(), &fixed_patterns);
     let fixed_conjuncts_owned = fixed_where

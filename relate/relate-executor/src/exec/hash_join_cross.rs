@@ -185,6 +185,9 @@ fn is_multiplicity_downstream(
     if internal.is_empty() {
         return true;
     }
+    if projection.is_none() && reduce.is_none() {
+        return false;
+    }
 
     let mut used = HashSet::new();
     for c in conjuncts {

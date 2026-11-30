@@ -97,6 +97,31 @@ fn cross_clause_hash_join_rows_mode_when_internal_var_needed() {
 }
 
 #[test]
+fn cross_clause_hash_join_rows_mode_when_subsequent_clause_consumes_internal_var() {
+    let g = build_snw_q7_graph(140, 2);
+    // MATCH has no immediate projection/reduce (the following clause is WITH i),
+    // so Multiplicity mode must be declined in favor of Rows mode to preserve `i`.
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 WITH i \
+                 RETURN count(i) AS c";
+
+    let _ = take_hash_join_engagements();
+    let joined = exec_cypher(&g, query);
+    assert!(
+        take_hash_join_engagements() >= 1,
+        "cross-clause hash join engaged"
+    );
+
+    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    assert!(
+        same_rows(&joined, &nested),
+        "rows mode preserves internal var across WITH"
+    );
+    assert_eq!(joined.rows, vec![vec![Value::Int(280)]]);
+}
+
+#[test]
 fn cross_clause_hash_join_with_limit_and_early_halt() {
     let g = build_snw_q7_graph(150, 3);
     let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
