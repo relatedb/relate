@@ -79,11 +79,6 @@ impl PendingQueue {
         self.entries.clear();
         self.charge = relate_core::tokens::WorkspaceCharge::empty();
     }
-
-    #[allow(dead_code)]
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }
 
 /// Streaming probe fan-out: streams candidate by candidate, merging matching rows directly

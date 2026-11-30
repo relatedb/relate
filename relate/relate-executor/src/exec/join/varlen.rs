@@ -22,7 +22,7 @@ use crate::row::Row;
 use crate::UsedSet;
 
 use super::semi_mask::SemiMask;
-use super::{internal_vars_unused_downstream, min_side_rows, row_node_id};
+use super::{internal_vars_unused_downstream, min_side_rows, row_node_id, Downstream};
 use crate::exec::expand::match_resolved_path;
 use crate::exec::one_path::{match_one_path, PathFilters};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
@@ -178,7 +178,11 @@ fn is_multiplicity_downstream_varlen(
         .filter(|v| *v != junction_var)
         .map(|v| v.to_string())
         .collect();
-    internal_vars_unused_downstream(&internal, conjuncts, projection, reduce)
+    internal_vars_unused_downstream(
+        &internal,
+        conjuncts,
+        Downstream::from_clause(projection, reduce),
+    )
 }
 
 struct VarlenProbeSink<'a, 'c, 'cap, 'tail> {

@@ -35,7 +35,9 @@ use crate::exec::WalkTallies;
 
 use super::index::JoinKey;
 use super::semi_mask::SemiMask;
-use super::{internal_vars_unused_downstream, min_side_rows, try_row_join_key, try_row_node_id};
+use super::{
+    internal_vars_unused_downstream, min_side_rows, try_row_join_key, try_row_node_id, Downstream,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SearchEnd {
@@ -190,7 +192,8 @@ fn evaluate_cross_clause_cost(
     let [est0, est1] =
         [0, last].map(|end| element_estimate(&stats, pat, &unbound, conjuncts.iter(), end));
 
-    let cheapest_end = if est1.rows < est0.rows {
+    let can_reverse = !pat.has_path_name();
+    let cheapest_end = if can_reverse && est1.rows < est0.rows {
         SearchEnd::End
     } else {
         SearchEnd::Start
@@ -205,9 +208,9 @@ fn evaluate_cross_clause_cost(
         .as_ref()
         .is_some_and(|v| shared_vars.contains(&v));
 
-    let unshared_selective = [(!is_shared_0, est0), (!is_shared_1, est1)]
+    let unshared_selective = [(!is_shared_0, est0), (can_reverse && !is_shared_1, est1)]
         .into_iter()
-        .filter(|(unshared, est)| *unshared && !matches!(est.basis, Basis::Rank))
+        .filter(|(eligible, est)| *eligible && !matches!(est.basis, Basis::Rank))
         .map(|(_, est)| est)
         .reduce(|a, b| a.cheaper(b));
 
@@ -239,7 +242,11 @@ fn is_multiplicity_downstream(
             }
         }
     }
-    internal_vars_unused_downstream(&internal, conjuncts, projection, reduce)
+    internal_vars_unused_downstream(
+        &internal,
+        conjuncts,
+        Downstream::from_clause(projection, reduce),
+    )
 }
 
 struct CrossBuildSink<'a> {

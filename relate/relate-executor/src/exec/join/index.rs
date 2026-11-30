@@ -42,14 +42,7 @@ impl<'a> HashIndex<'a> {
         let mut charge = relate_core::tokens::WorkspaceCharge::empty();
         for pair in rows {
             let key = row_join_key(&pair.0, join_vars);
-            match counts.entry(key) {
-                std::collections::hash_map::Entry::Occupied(mut occ) => {
-                    *occ.get_mut() += 1;
-                }
-                std::collections::hash_map::Entry::Vacant(vac) => {
-                    vac.insert(1);
-                }
-            }
+            *counts.entry(key).or_insert(0) += 1;
             slots += 1;
             charge.resize_with(|| {
                 crate::workspace::map_entries_bytes(counts.len())

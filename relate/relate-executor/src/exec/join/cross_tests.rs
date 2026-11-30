@@ -349,3 +349,34 @@ fn cross_clause_multi_shared_var_does_not_misapply_primary_semi_mask() {
         "multi-shared-var cross-clause join must match nested loop"
     );
 }
+
+#[test]
+fn cross_clause_named_path_preserves_element_order() {
+    let g = build_snw_q7_benchmark_graph(400, 100, 10);
+    // `i:Interest` is much smaller than `p:Person`, so an unnamed pattern would reverse.
+    // A named path `path = (p)-[:HAS_INTEREST]->(i)` must preserve `[p, i]` node order.
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(:City {name: 'Berlin'}) WITH p \
+                 MATCH path = (p)-[:HAS_INTEREST]->(i:Interest {interest: 'topic_0'}) \
+                 RETURN [n IN nodes(path) | labels(n)[0]] AS order";
+
+    let joined_res = with_hash_join_forced(|| exec_cypher(&g, query));
+    let nested_res = with_hash_join_disabled(|| exec_cypher(&g, query));
+
+    assert!(!joined_res.rows.is_empty());
+    assert!(
+        same_rows(&joined_res, &nested_res),
+        "named path element order must match nested loop"
+    );
+    for row in &joined_res.rows {
+        assert_eq!(
+            row[0],
+            Value::List(
+                vec![
+                    Value::String("Person".into()),
+                    Value::String("Interest".into()),
+                ]
+                .into(),
+            )
+        );
+    }
+}

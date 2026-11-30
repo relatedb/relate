@@ -251,29 +251,46 @@ fn rel_types_provably_disjoint(patterns: &[PathPattern]) -> bool {
     a_types.is_disjoint(&b_types)
 }
 
-/// Return true when none of `internal` is referenced by `conjuncts`, `projection`, or `reduce`.
+/// Single downstream consumer of a join's emitted rows.
+pub(super) enum Downstream<'a> {
+    None,
+    Project(&'a super::sink::SinkProjection<'a>),
+    Reduce(&'a MatchReduce<'a>),
+}
+
+impl<'a> Downstream<'a> {
+    pub(super) fn from_clause(
+        projection: Option<&'a super::sink::SinkProjection<'a>>,
+        reduce: Option<&'a MatchReduce<'a>>,
+    ) -> Self {
+        match (reduce, projection) {
+            (Some(r), _) => Self::Reduce(r),
+            (None, Some(p)) => Self::Project(p),
+            (None, None) => Self::None,
+        }
+    }
+}
+
+/// Return true when none of `internal` is referenced by `conjuncts` or `downstream`.
 pub(super) fn internal_vars_unused_downstream(
     internal: &HashSet<String>,
     conjuncts: &[relate_ir::Expr],
-    projection: Option<&super::sink::SinkProjection<'_>>,
-    reduce: Option<&MatchReduce<'_>>,
+    downstream: Downstream<'_>,
 ) -> bool {
     if internal.is_empty() {
         return true;
-    }
-    if projection.is_none() && reduce.is_none() {
-        return false;
     }
 
     let mut used = HashSet::new();
     for c in conjuncts {
         crate::eval::expr_vars(c, &mut used);
     }
-    if let Some(proj) = projection {
-        super::pushdown::projection_needs(proj.fields(), &mut used);
-    }
-    if let Some(r) = reduce {
-        match &r.sink {
+    match downstream {
+        Downstream::None => return false,
+        Downstream::Project(proj) => {
+            super::pushdown::projection_needs(proj.fields(), &mut used);
+        }
+        Downstream::Reduce(r) => match &r.sink {
             super::pattern_policies::ReduceSink::Filter
             | super::pattern_policies::ReduceSink::Fold(_) => return false,
             super::pattern_policies::ReduceSink::Project(proj) => {
@@ -282,7 +299,7 @@ pub(super) fn internal_vars_unused_downstream(
                 }
                 super::pushdown::projection_needs(proj.fields(), &mut used);
             }
-        }
+        },
     }
     !used.iter().any(|v| internal.contains(v))
 }
@@ -301,7 +318,11 @@ fn is_multiplicity_only(
         .filter(|v| !shared_vars.contains(v))
         .map(|v| v.to_string())
         .collect();
-    internal_vars_unused_downstream(&non_join, residual.conjuncts, None, reduce)
+    internal_vars_unused_downstream(
+        &non_join,
+        residual.conjuncts,
+        Downstream::from_clause(None, reduce),
+    )
 }
 
 /// Attempt to engage the generalized hash join at the pattern-0 -> pattern-1 boundary.
