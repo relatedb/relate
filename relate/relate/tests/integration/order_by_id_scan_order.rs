@@ -6,10 +6,6 @@
 
 use crate::common;
 
-fn ids(c: &mut relate::Connection, q: &str) -> Vec<i64> {
-    common::first_column_ints(&common::run(c, q))
-}
-
 fn seeded() -> relate::Connection {
     let mut c = common::connection();
     common::run(&mut c, "UNWIND range(1, 25) AS i CREATE (:N {k: i})");
@@ -28,12 +24,12 @@ fn the_dropped_sort_answers_what_the_sort_answers() {
         "SKIP 100 LIMIT 3",
         "LIMIT 0",
     ] {
-        let fast = ids(
+        let fast = common::column_ints(
             &mut c,
             &format!("MATCH (n) RETURN id(n) AS i ORDER BY id(n) {page}"),
         );
         // The oracle sorts a projected column, a shape the rewrite never touches.
-        let oracle = ids(
+        let oracle = common::column_ints(
             &mut c,
             &format!("MATCH (n) WITH id(n) AS i ORDER BY i {page} RETURN i"),
         );
@@ -44,12 +40,12 @@ fn the_dropped_sort_answers_what_the_sort_answers() {
 #[test]
 fn shapes_outside_the_rewrite_keep_their_order() {
     let mut c = seeded();
-    let desc = ids(
+    let desc = common::column_ints(
         &mut c,
         "MATCH (n) RETURN id(n) AS i ORDER BY id(n) DESC LIMIT 3",
     );
     assert!(desc.windows(2).all(|w| w[0] > w[1]), "{desc:?}");
-    let labeled = ids(
+    let labeled = common::column_ints(
         &mut c,
         "MATCH (n:M) RETURN id(n) AS i ORDER BY id(n) LIMIT 3",
     );
@@ -94,6 +90,6 @@ fn a_later_stage_matching_an_imported_variable_keeps_its_sort() {
     let mut c = seeded();
     let q = "MATCH (n:N) WITH n ORDER BY id(n) DESC LIMIT 3 RETURN n NEXT \
              MATCH (n) RETURN id(n) AS i ORDER BY id(n) LIMIT 5";
-    let got = ids(&mut c, q);
+    let got = common::column_ints(&mut c, q);
     assert!(got.windows(2).all(|w| w[0] < w[1]), "{got:?}");
 }

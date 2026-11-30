@@ -9,8 +9,8 @@
 //! suite builds its corpus from.
 
 use relate_ir::body_descent_fixtures::{
-    batched_call_clause, body, call_clause, create_clause, next_chain, return_clause, union_arms,
-    when_clause,
+    batched_call_clause, body, call_clause, create_clause, next_chain, proc_call_clause,
+    return_clause, union_arms, void_proc_call_clause, when_clause,
 };
 use relate_ir::{Clause, Query};
 
@@ -74,8 +74,8 @@ fn the_final_stage_cursor_and_any_arm_fold_carry_over_from_the_skeleton() {
 
 #[test]
 fn a_call_concluding_part_is_unit_output_for_the_next_seeding() {
-    // The one arm the seeding policy adds over the verdict: `CALL { … }`
-    // is a data write in the ADR-0287 vocabulary even when its merged
+    // Where the decision's unit-output answer is not the spills answer's
+    // negation: `CALL { … }` is a data write in the ADR-0287 vocabulary even when its merged
     // rows are a statement result, while a projecting `RETURN` part
     // never seeds a unit row.
     let unit_output = |concluding: Clause| {
@@ -85,6 +85,10 @@ fn a_call_concluding_part_is_unit_output_for_the_next_seeding() {
     assert!(unit_output(call_clause(body(vec![return_clause()]))));
     assert!(!unit_output(return_clause()));
     assert!(unit_output(create_clause()));
+    // A stage concluding in a void procedure call seeds one row too; a
+    // `YIELD` call's rows are the stage's own, so an empty one seeds none.
+    assert!(unit_output(void_proc_call_clause()));
+    assert!(!unit_output(proc_call_clause()));
 }
 
 /// The two verdicts over the shared body-descent skeleton (ADR-0740)
@@ -135,6 +139,15 @@ fn the_verdicts_agree_over_the_nested_body_vocabulary() {
         ),
         (next_chain(create_clause(), ret()), true, true),
         (union_arms(create_clause(), create_clause()), false, false),
+        // A body concluding in a procedure call is unit for both: the
+        // call's rows never become the body's statement result.
+        (body(vec![proc_call_clause()]), false, false),
+        (body(vec![void_proc_call_clause()]), false, false),
+        (
+            body(vec![call_clause(body(vec![proc_call_clause()]))]),
+            false,
+            false,
+        ),
         // The one recorded divergence: a batched call spills rows (its
         // batches' own output) while staying columnless for naming.
         (body(vec![batched_call_clause(unit())]), false, true),

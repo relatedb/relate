@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{connection, count, first_column_ints, list, map, params, run};
+use common::{column_ints, connection, count, list, map, params, run};
 use relate::{Connection, Database, Value};
 use relate_test_support::uri;
 
@@ -61,10 +61,6 @@ fn point_index_seek_correct_after_file_reopen() {
     let db = Database::open(uri(dir.path())).unwrap();
     let mut c = db.connect().unwrap();
     near_point_queries(&mut c);
-}
-
-fn ids(c: &mut Connection, statement: &str) -> Vec<i64> {
-    first_column_ints(&run(c, statement))
 }
 
 /// The corpus distance predicate: `point.distance(n.geo, origin) [op] radius`.
@@ -133,14 +129,18 @@ fn wgs84_distance_seek_past_a_quarter_circumference_matches_the_scan() {
     // table there independently of the seek.
     for (origin, radius, op, want) in cases {
         let stmt = statement(distance_scan(origin, *radius, op));
-        assert_eq!(ids(&mut c, &stmt), *want, "scan: {stmt}");
+        assert_eq!(column_ints(&mut c, &stmt), *want, "scan: {stmt}");
     }
     run(&mut c, "CREATE POINT INDEX geo41 FOR (n:A) ON (n.geo)");
     for (origin, radius, op, want) in cases {
         let indexed = statement(distance_seek(origin, *radius, op));
-        assert_eq!(ids(&mut c, &indexed), *want, "seek: {indexed}");
+        assert_eq!(column_ints(&mut c, &indexed), *want, "seek: {indexed}");
         let control = statement(distance_scan(origin, *radius, op));
-        assert_eq!(ids(&mut c, &control), *want, "control (no seek): {control}");
+        assert_eq!(
+            column_ints(&mut c, &control),
+            *want,
+            "control (no seek): {control}"
+        );
     }
 }
 

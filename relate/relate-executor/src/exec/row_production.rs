@@ -5,9 +5,10 @@
 //! skeleton in the IR (ADR-0740: `relate_ir::stage_projects_rows`,
 //! `Query::final_stage_projects_rows`), into which this layer injects
 //! its concluding-clause verdict ([`spills_concluding`]); this module
-//! keeps that verdict, the stage/body entries its consumers read, and
-//! the NEXT-seeding vocabulary ([`unit_output_concluding`] /
-//! [`parts_have_unit_output`]), split out of the statement-driver root so
+//! keeps the one concluding-clause decision ([`concluding`]) that verdict
+//! and the NEXT-seeding one ([`unit_output_concluding`]) project, the
+//! stage/body entries its consumers read, and the NEXT-seeding fold
+//! ([`parts_have_unit_output`]), split out of the statement-driver root so
 //! the classification lives beside its own vocabulary instead of inside
 //! the drivers. The conditional's branch-set model is its own sibling
 //! ([`super::conditional_branches`]); this verdict consumes it
@@ -52,70 +53,129 @@ pub(in crate::exec) fn stage_projects_rows(parts: &[SingleQuery]) -> bool {
     relate_ir::stage_projects_rows(parts, &spills_concluding)
 }
 
-/// The executor's concluding-clause verdict — whether the clause
-/// concluding an arm spills statement rows when it runs — over the
-/// shared body-descent skeleton (ADR-0740): the planner's published
-/// [`clause_projects_rows`] table plus the two refinements only this
-/// layer can make, one exhaustive match: a `WHEN`/`ELSE` conditional
-/// whose branch bodies are all unit output spills no rows (the per-row
-/// driver's buckets stay empty), and a `CALL { … }` whose body concludes
-/// unit output spills none either — except the batched form, which
-/// keeps the table's unconditional answer: `CALL { … } IN TRANSACTIONS`
-/// always spills rows (each batch's pass-through rows, `REPORT STATUS`
-/// rows, `ON ERROR` pads), whatever its body — the one verdict arm the
-/// naming twin deliberately does not share (a unit batched call stays
-/// columnless there: its rows are the outer pass-through, not body
-/// columns). `descend` is the skeleton's body descent — for this
-/// verdict, [`body_projects_rows`]. Every concluding-clause policy reads
-/// this one answer — the `CALL { … }` merge policy, a conditional
-/// branch body's row-lessness and the NEXT-stage seeding policy
-/// (through [`unit_output_clause`]) — so a unit conditional body is a
-/// unit body everywhere: its caller's outer rows pass through, never
-/// drop, and its `IN TRANSACTIONS` iterations report their status rows.
-fn spills_concluding(clause: &Clause, descend: &dyn Fn(&Query) -> bool) -> bool {
+/// The executor's one decision over the clause concluding an arm, under
+/// the shared body-descent skeleton (ADR-0740): its two answers are the
+/// two concluding-clause policies this layer reads, decided together per
+/// clause so they cannot drift. Built by [`concluding`]; read through
+/// its two projections, [`spills_concluding`] and
+/// [`unit_output_concluding`].
+#[derive(Clone, Copy)]
+struct Concluding {
+    /// Whether the clause spills statement rows when it runs — the
+    /// verdict the skeleton folds into [`body_projects_rows`] /
+    /// [`stage_projects_rows`], and so the `CALL { … }` merge policy, a
+    /// conditional's per-row buckets and the batch-pass admission.
+    spills: bool,
+    /// Whether the clause leaves its part unit output for the
+    /// NEXT-seeding rule (ADR-0287): an empty stage concluding in it
+    /// seeds the next stage with one unit row.
+    unit_output: bool,
+}
+
+/// The executor's concluding-clause decision, one exhaustive match: the
+/// planner's published [`clause_projects_rows`] table — position-agnostic,
+/// read once in the catch-all arm (a projecting clause spills rows and
+/// is not unit output; a non-projecting one the reverse) — plus the
+/// three position-specific refinements only this layer can make, each
+/// arm spelling both answers together:
+///
+/// - a `WHEN`/`ELSE` conditional spills rows exactly when some branch
+///   body does (a conditional whose branch bodies are all unit leaves
+///   the per-row driver's buckets empty), and is unit output exactly
+///   when it spills none;
+/// - a `CALL { … }` spills its body's answer — except the batched form,
+///   which keeps the table's unconditional answer: `CALL { … } IN
+///   TRANSACTIONS` always spills rows (each batch's pass-through rows,
+///   `REPORT STATUS` rows, `ON ERROR` pads), whatever its body, the one
+///   arm the naming twin deliberately does not share (a unit batched
+///   call stays columnless there: its rows are the outer pass-through,
+///   not body columns). Either form is unit output: a data write in the
+///   ADR-0287 vocabulary even when its merged rows are a statement
+///   result of its own;
+/// - a concluding procedure call spills no rows (as the naming twin
+///   rules), and is unit output only when it is void.
+///
+/// `descend` is the skeleton's body descent under the spills answer —
+/// [`body_projects_rows`] — for both projections: a unit conditional
+/// body is a unit body everywhere, so its caller's outer rows pass
+/// through, never drop, and its `IN TRANSACTIONS` iterations report
+/// their status rows.
+fn concluding(clause: &Clause, descend: &dyn Fn(&Query) -> bool) -> Concluding {
     match clause {
         Clause::Conditional {
             branches,
             else_query,
-        } => ConditionalBranches::new(branches, else_query.as_deref())
-            .bodies()
-            // The allocation-free any-branch short-circuit the per-row
-            // fold needs: a conditional whose branches are all unit
-            // bodies is itself unit output, so an empty result still
-            // seeds the next stage with one row (ADR-0287) instead of
-            // ending the chain.
-            .any(|body| body.is_some_and(descend)),
+        } => {
+            let spills = ConditionalBranches::new(branches, else_query.as_deref())
+                .bodies()
+                // The allocation-free any-branch short-circuit the per-row
+                // fold needs: a conditional whose branches are all unit
+                // bodies is itself unit output, so an empty result still
+                // seeds the next stage with one row (ADR-0287) instead of
+                // ending the chain.
+                .any(|body| body.is_some_and(descend));
+            Concluding {
+                spills,
+                unit_output: !spills,
+            }
+        }
         // The batched call always emits rows of its own — never judge it
         // by its body (a WHEN branch body concluding in `CALL { … } IN
         // TRANSACTIONS` dropped its batch rows under the body-classifying
         // spelling; main kept them) — the batched shape read through its
         // canonical helper, `in_transactions_body`.
-        Clause::CallSubquery { query, .. } => {
-            clause.in_transactions_body().is_some() || descend(query)
+        Clause::CallSubquery { query, .. } => Concluding {
+            spills: clause.in_transactions_body().is_some() || descend(query),
+            unit_output: true,
+        },
+        // A procedure call concludes a body only as a lone unfiltered
+        // `YIELD` call or a void call (the call-site rules), and either
+        // leaves the body unit — the outer row passes through once. A
+        // standalone top-level call's own rows go through the
+        // concluding-call path, never this decision. For seeding, a void
+        // call seeds one row, as a write does; a `YIELD` call's rows are
+        // the stage's rows, so an empty one seeds nothing. A call written
+        // without `YIELD` stands for the void call: the compile-time 42N25
+        // check rejects a non-void call without `YIELD` in a top-level
+        // part, so there the written tail answers the void fact without a
+        // registry lookup; inside a body that check does not reach yet,
+        // and a non-void call without `YIELD` there is one the reference
+        // rejects too.
+        Clause::Call { yield_items, .. } => Concluding {
+            spills: false,
+            unit_output: !yield_items.has_yield(),
+        },
+        other => {
+            let projects = clause_projects_rows(other);
+            Concluding {
+                spills: projects,
+                unit_output: !projects,
+            }
         }
-        other => clause_projects_rows(other),
     }
 }
 
-/// The NEXT-seeding rule's concluding-clause verdict (ADR-0287): a
-/// `CALL { … }` is a data write in that vocabulary even when its merged
-/// rows are a statement result of its own — the one arm this rule adds
-/// over [`spills_concluding`]; every other clause answers as the spills
-/// verdict's negation, a clause that spills no rows making its part
-/// unit output. Rides the shared verdict seam's shape — the clause,
-/// with the skeleton's body descent handed back — like the two policies
-/// the seam exists for.
+/// The spills answer of [`concluding`] — the executor's
+/// [`relate_ir::ConcludingVerdict`] injected into the shared
+/// body-descent skeleton (ADR-0740); the descent the skeleton hands back
+/// is this same verdict's recursion.
+fn spills_concluding(clause: &Clause, descend: &dyn Fn(&Query) -> bool) -> bool {
+    concluding(clause, descend).spills
+}
+
+/// The unit-output answer of [`concluding`] — the NEXT-seeding rule's
+/// concluding-clause verdict (ADR-0287), riding the shared verdict
+/// seam's shape (the clause, with the spills descent handed in) like the
+/// two policies the seam exists for.
 fn unit_output_concluding(clause: &Clause, descend: &dyn Fn(&Query) -> bool) -> bool {
-    match clause {
-        Clause::CallSubquery { .. } => true,
-        other => !spills_concluding(other, descend),
-    }
+    concluding(clause, descend).unit_output
 }
 
 /// Whether a finished stage seeds the next `NEXT` stage with one unit row
 /// when its own result is empty (ADR-0287). Data-write parts
 /// (`CREATE`/`MERGE`/`DELETE`/`SET`/`REMOVE`/`FOREACH`/`CALL { … }`) and
-/// `FINISH` count, and so do schema/admin DDL parts — the IR-native
+/// `FINISH` count, and so do void procedure calls and schema/admin DDL
+/// parts — the IR-native
 /// index/constraint variants outright, and `Clause::Catalog` exactly when
 /// the canonical `relate-front` predicate says the command is NOT
 /// row-producing. Row-producing catalog commands (the SHOW family and

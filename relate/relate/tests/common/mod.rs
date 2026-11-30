@@ -285,6 +285,16 @@ pub fn first_column_ints(result: &relate::QueryResult) -> Vec<i64> {
     })
 }
 
+/// [`run`] `query`, then its first column as `i64`s ([`first_column_ints`]).
+pub fn column_ints(connection: &mut relate::Connection, query: &str) -> Vec<i64> {
+    first_column_ints(&run(connection, query))
+}
+
+/// [`run`] `query`, then its first column as `String`s ([`first_column_strings`]).
+pub fn column_strings(connection: &mut relate::Connection, query: &str) -> Vec<String> {
+    first_column_strings(&run(connection, query))
+}
+
 /// The first column of every result row as a `Value` — the Value twin of
 /// [`first_column_strings`], the shape the LABS-1584 gap-4 visibility
 /// assertions spelled inline four times over.

@@ -9,8 +9,11 @@
 //! that enables `test-hooks` from its `[dev-dependencies]` — the
 //! relate-executor `test-hooks` precedent — never in a shipped build.
 
+use relate_names::SmallName;
+
 use super::{
-    CallScope, Clause, Concurrency, DisjointBy, Expr, InTransactions, OnError, Query, SingleQuery,
+    CallArgs, CallScope, Clause, Concurrency, DisjointBy, Expr, InTransactions, OnError, Query,
+    SingleQuery, YieldItems,
 };
 
 /// The one `CALL { … }` constructor: both spellings of the clause —
@@ -52,6 +55,33 @@ pub fn create_clause() -> Clause {
     Clause::Create {
         patterns: Vec::new(),
     }
+}
+
+/// The one procedure-call constructor: both spellings — `YIELD` and
+/// void — build from here, so the clause's fields are spelled once.
+fn proc_call(name: &str, yield_items: YieldItems) -> Clause {
+    Clause::Call {
+        name: SmallName::from_name(name),
+        args: CallArgs::Explicit(Vec::new()),
+        yield_items,
+        optional: false,
+        where_clause: None,
+    }
+}
+
+/// A procedure call `CALL db.labels() YIELD label` — the lone
+/// unfiltered `YIELD` call a body may conclude in, leaving it unit.
+pub fn proc_call_clause() -> Clause {
+    proc_call(
+        "db.labels",
+        YieldItems::Named(vec![(SmallName::from_name("label"), None)]),
+    )
+}
+
+/// A void procedure call `CALL db.awaitIndexes()` — no `YIELD` tail, the
+/// call that seeds the next `NEXT` stage with one row as a write does.
+pub fn void_proc_call_clause() -> Clause {
+    proc_call("db.awaitIndexes", YieldItems::Default)
 }
 
 /// A `CALL { … }` over `query`, unbatched — the nesting clause the
