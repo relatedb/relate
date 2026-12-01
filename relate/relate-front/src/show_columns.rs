@@ -147,12 +147,23 @@ pub const DEFAULT_DATABASE_COLUMNS: &[&str] = &[
 /// reachable via an explicit `YIELD`/`YIELD *`, never a bare clause
 /// (show-databases-new-columns.feature). CIP-170 adds a fifth,
 /// `defaultLanguage` ("The defaultLanguage column is not shown by
-/// default", 03/[1]), which belongs in the same non-default bucket.
+/// default", 03/[1]), which belongs in the same non-default bucket. Neo4j's
+/// verbose set adds the two id columns (`databaseID`, `serverID`) and the
+/// polled status columns (`lastCommittedTxn`, `replicationLag`, and the
+/// primaries/secondaries counts), all `YIELD`-only as well.
 pub const NON_DEFAULT_DATABASE_COLUMNS: &[&str] = &[
+    "databaseID",
+    "serverID",
     "creationTime",
     "lastStartTime",
     "lastStopTime",
     "store",
+    "lastCommittedTxn",
+    "replicationLag",
+    "currentPrimariesCount",
+    "currentSecondariesCount",
+    "requestedPrimariesCount",
+    "requestedSecondariesCount",
     "defaultLanguage",
 ];
 

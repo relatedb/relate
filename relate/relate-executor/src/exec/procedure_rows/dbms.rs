@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 
 use relate_core::Value;
 
+/// The one embedded instance's id: `dbms.info()`'s `id` and `SHOW DATABASES`'s
+/// `serverID` read this one value.
+pub(crate) const DBMS_INFO_ID: &str = "relate";
+
 use crate::exec::catalog::principal_cell;
 use crate::overlay::ExecGraph;
 
@@ -51,7 +55,7 @@ pub(super) fn db_info_rows(graph: &ExecGraph<'_>) -> Vec<BTreeMap<String, Value>
 /// creation time.
 pub(super) fn dbms_info_rows() -> Vec<BTreeMap<String, Value>> {
     vec![BTreeMap::from([
-        ("id".into(), Value::String("relate".into())),
+        ("id".into(), Value::String(DBMS_INFO_ID.into())),
         ("name".into(), Value::String("system".into())),
         (
             "creationDate".into(),

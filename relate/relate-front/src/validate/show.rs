@@ -83,6 +83,10 @@ fn validate_show_row_expressions(
             }
             relate_parser::PageStage::Skip(expr) | relate_parser::PageStage::Limit(expr) => {
                 check_expr_vars_defined(expr, &in_scope)?;
+                // A statically negative bound is the compile-time
+                // `SyntaxError`, the same rule the standalone page
+                // statement applies.
+                super::page_bounds::check_page_negative(expr)?;
             }
         }
     }
