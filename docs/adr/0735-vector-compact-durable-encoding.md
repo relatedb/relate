@@ -3,7 +3,7 @@ type: adr
 area: storage
 claim: 7c757de9e763fcdff16835bf74851b4a20c72205
 name: 0735-vector-compact-durable-encoding
-status: proposed
+status: accepted
 tags:
   - perf
   - storage

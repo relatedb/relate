@@ -442,7 +442,7 @@ fn pin_dump_and_recycle(shared: &Shared, trigger: Trigger) -> Result<()> {
     let cut = if dumping {
         // ADR-0120 §5/§6: the checkpoint publishes the store's current
         // ontology document (v4 manifest + object, or the JSON inline field
-        // at value_encoding 3); `None` keeps the previous format. It is
+        // at the ontology encoding); `None` keeps the previous format. It is
         // frozen into the cut with the image, under the same guard, so the
         // dump serves the document of its own cut.
         let ontology = shared.ontology.get();

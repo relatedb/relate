@@ -41,7 +41,7 @@ struct GraphData {
     #[serde(default)]
     read_only: bool,
     /// The inline ontology document (ADR-0120 §6). Written only at
-    /// `value_encoding` 3; absent means the store holds no ontology.
+    /// the ontology encoding; absent means the store holds no ontology.
     /// Opaque to storage: kept verbatim, validated elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ontology: Option<String>,
@@ -114,8 +114,8 @@ fn graph_to_data(
         .map(RelRow::encode)
         .collect::<Result<Vec<_>>>()?;
     Ok(GraphData {
-        // The format follows the content (ADR-0120 §8): encoding 3 when the
-        // inline ontology is present, 2 otherwise.
+        // The format follows the content (ADR-0120 §8): the ontology
+        // encoding when the inline ontology is present, the plain one otherwise.
         value_encoding: Some(crate::version::value_encoding::version_for_write(
             ontology.is_some(),
         )),

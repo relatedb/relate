@@ -508,7 +508,7 @@ impl Database {
         // open checkpointed — is that state; without one, the loaded
         // document is. It drives the WAL segment magic explicitly (over
         // the scanned active segment's default); no document keeps
-        // today's behavior exactly: MDBWAL01. The document stays the
+        // today's behavior exactly: MDBWAL03. The document stays the
         // sole stored source of truth — no `system_ontologies` graph is
         // derived from it (ADR-0229 §3) — but it still must parse: open
         // surfaces a corrupt or hand-crafted record here instead of

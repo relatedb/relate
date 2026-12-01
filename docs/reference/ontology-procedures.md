@@ -430,16 +430,16 @@ The format follows the content (ADR-0120 §8): a store that never sets an
 ontology stays byte-for-byte in the pre-ontology format and readable by
 older binaries.
 
-- The first committed `set` rotates the WAL to segments with the `MDBWAL02`
+- The first committed `set` rotates the WAL to segments with the `MDBWAL04`
   magic: a segment created while the store holds an ontology — committed or
-  still pending in the WAL — starts with `MDBWAL02`, and other segments
-  start with `MDBWAL01`.
+  still pending in the WAL — starts with `MDBWAL04`, and other segments
+  start with `MDBWAL03`.
 - A Parquet checkpoint of a store holding an ontology publishes one
   immutable `ontology/<128-bit-hex>.json` object and a manifest with
-  `ontology_path` at `format_version: 4`; without an ontology the manifest
-  stays at 3. A JSON checkpoint carries the document inline as the
-  `graph.json` `ontology` field, written with `value_encoding: 3` (encoding
-  2 plus that field); without an ontology it keeps 2.
+  `ontology_path` at `format_version: 8`; without an ontology the manifest
+  stays at 7. A JSON checkpoint carries the document inline as the
+  `graph.json` `ontology` field, written with `value_encoding: 5` (encoding
+  4 plus that field); without an ontology it keeps 4.
 - Reopening a store loads the stored document — a committed but not yet
   checkpointed `set` survives reopen through WAL replay. Nothing is
   derived from it at open (ADR-0229 §3); open still screens the folded
@@ -450,10 +450,10 @@ older binaries.
   JSON-equivalent value model, the depth cap — never the version gate or
   the structural validator (ADR-0364 §4).
 - After a `drop`, a checkpoint and WAL recycling, the store returns to
-  `MDBWAL01` segments, manifest v3 and `value_encoding` 2, and older
+  `MDBWAL03` segments, manifest v7 and `value_encoding` 4, and older
   binaries can open it again.
 - Older binaries fail closed on an ontology-carrying store — at the
-  `MDBWAL02` segment, the v4 manifest or `value_encoding: 3` — before
+  `MDBWAL04` segment, the v8 manifest or `value_encoding: 5` — before
   modifying any data (ADR-0114). A pre-bump ontology-aware binary likewise
   refuses a main-shape document at open, through its own stored-document
   validation and with no version-marker change; the bytes are intact and

@@ -6,7 +6,7 @@ use relate_engine_api::RedoOp;
 
 use crate::vfs::{atomic_write_stream, virt_join, Vfs, VfsFile, VfsOpen};
 
-use super::{FileWal, WalCursor, WalRecord, MAGIC, ONTOLOGY_MAGIC};
+use super::{is_ontology_magic, FileWal, WalCursor, WalRecord, MAGIC};
 
 /// The id of a brand-new WAL's first segment — the one name for the fact
 /// `write_empty_segment` writes, `Wal::open`'s no-segment branch pushes,
@@ -53,7 +53,7 @@ pub(super) fn write_magic(vfs: &dyn Vfs, path: &str, magic: &[u8; 8], sync: bool
 }
 
 /// Write a brand-new empty first segment under `prefix` — the directory,
-/// and the no-ontology magic (`MDBWAL01`, ADR-0120 §4) — the one
+/// and the no-ontology magic (`MDBWAL03`, ADR-0120 §4) — the one
 /// construction both a fresh store's open (`Wal::open`'s no-segment
 /// branch) and a source release (`Wal::release_source`) build. Returns
 /// the segment path it wrote, so a caller's append handle opens the
@@ -90,7 +90,7 @@ pub(super) fn is_torn_short_magic(vfs: &dyn Vfs, path: &str) -> Result<bool> {
 /// to the normal scanner, which handles complete headers and all frame
 /// corruption.
 pub(super) fn repair_short_new_magic(vfs: &dyn Vfs, path: &str) -> Result<()> {
-    // ADR-0120 §4: a repaired short header always becomes `MDBWAL01` — the
+    // ADR-0120 §4: a repaired short header always becomes `MDBWAL03` — the
     // segment holds no frames, so no ontology op can ever be appended to it.
     if is_torn_short_magic(vfs, path)? {
         crate::vfs::atomic_write(vfs, path, MAGIC)?;
@@ -281,7 +281,7 @@ pub(super) struct SegScan {
 impl SegScan {
     /// The scan of a segment too short to hold its magic (a torn rotate the
     /// read-only walk skips): no cursor, no tolerated tail, the default
-    /// `MDBWAL01` identity.
+    /// `MDBWAL03` identity.
     fn frameless() -> Self {
         Self {
             hint: None,
@@ -351,7 +351,7 @@ pub(super) fn scan_seg(
     }
     // The magic is read on every scan, also when the caller seeks past the
     // header: the ADR-0120 §4 corruption check (an ontology op in a
-    // non-`MDBWAL02` segment) needs it per segment.
+    // non-`MDBWAL04` segment) needs it per segment.
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic)?;
     if !crate::version::wal::is_readable(&magic) {
@@ -422,12 +422,12 @@ pub(super) fn scan_seg(
                  may have been written by a newer Relate ({e})"
             ))
         })?;
-        // ADR-0120 §4: an ontology op is only ever written to an `MDBWAL02`
-        // segment; decoded from any other (readable) segment it is
-        // corruption, never replayed.
-        if magic != *ONTOLOGY_MAGIC && rec.ops.iter().any(RedoOp::is_ontology_op) {
+        // ADR-0120 §4: an ontology op is only ever written to an ontology-
+        // magic segment (`MDBWAL04`, or `MDBWAL02` before ADR-0735); decoded
+        // from any other readable segment it is corruption, never replayed.
+        if !is_ontology_magic(&magic) && rec.ops.iter().any(RedoOp::is_ontology_op) {
             return Err(Error::storage(format!(
-                "ontology op in non-MDBWAL02 WAL segment {path} at offset {frame_start}"
+                "ontology op at offset {frame_start} in {path}, a WAL segment without an ontology magic"
             )));
         }
         if !super::commit_ts_advances(*window.last_ts, rec.commit_ts) {
@@ -618,7 +618,7 @@ pub(super) struct SegmentScan {
     pub(super) trims: Vec<(String, u64)>,
     pub(super) trimmed_active: bool,
     /// Identity magic of the active (highest) segment. Defaults to
-    /// `MDBWAL01` when the active segment was too short to scan (a
+    /// `MDBWAL03` when the active segment was too short to scan (a
     /// read-only open skips it); such a WAL never appends.
     pub(super) current_magic: [u8; 8],
 }

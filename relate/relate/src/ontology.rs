@@ -97,7 +97,7 @@ impl Database {
     /// transaction mixing rule an admission gate in
     /// `Connection::gates_classify_under_guard`, ADR-0667). After the
     /// commit is durable and applied, the stored document and the WAL's
-    /// `MDBWAL02` segment-magic state are updated atomically with the
+    /// `MDBWAL04` segment-magic state are updated atomically with the
     /// commit (ADR-0120 §2/§4).
     ///
     /// The document is validated before any WAL write; an invalid
@@ -115,7 +115,7 @@ impl Database {
     /// [`Self::commit_ontology_set`], this is the direct facade; the
     /// `db.ontology.drop` procedure reaches the same commit pipeline
     /// through the statement's redo. After the commit, the document
-    /// state is cleared and new WAL segments are `MDBWAL01` again.
+    /// state is cleared and new WAL segments are `MDBWAL03` again.
     #[doc(hidden)]
     pub fn commit_ontology_drop(&self) -> Result<()> {
         self.commit_ontology_op(RedoOp::OntologyDrop {

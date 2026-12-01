@@ -35,7 +35,7 @@ pub fn checkpoint_with_lsn(
 /// `ontology` is the store's current ontology document (ADR-0120), opaque
 /// to storage: the Parquet codec publishes it as an immutable
 /// `ontology/<128-bit-hex>.json` object selected by a v4 manifest, the JSON
-/// codec inlines it in `graph.json` at `value_encoding` 3; `None` keeps
+/// codec inlines it in `graph.json` at the ontology encoding; `None` keeps
 /// both codecs at the previous format. It is frozen into the cut with the
 /// image, so the dump serves the document of its own cut.
 pub fn checkpoint_at(

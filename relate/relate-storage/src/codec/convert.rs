@@ -80,10 +80,14 @@ pub fn props_from_cypher_json<'a>(
     value_encoding: u64,
 ) -> Result<BTreeMap<String, Value>> {
     let decoded = match value_encoding {
-        1 => try_json_entries_to_props_legacy(props),
+        crate::version::value_encoding::ABSENT => try_json_entries_to_props_legacy(props),
         // Encoding 3 is value encoding 2 plus the inline ontology field
-        // (ADR-0120 §6); the property encoding is identical.
-        2 | 3 => try_json_entries_to_props_v2(props),
+        // (ADR-0120 §6); the property encoding is identical. Encodings 4
+        // and 5 are 2 and 3 with a vector stored as its packed buffer
+        // (ADR-0735) — one v2 decoder reads both vector spellings.
+        marker if crate::version::value_encoding::decodes_as_v2(marker) => {
+            try_json_entries_to_props_v2(props)
+        }
         _ => return Err(Error::storage("unsupported graph value encoding")),
     }
     .map_err(|e| Error::storage(format!("invalid graph property {e}")))?;

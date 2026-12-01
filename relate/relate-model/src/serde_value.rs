@@ -8,7 +8,8 @@ use indexmap::IndexMap;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::value::{Coord2D, CypherValue, GeometryValue, IsoDuration, PointValue, VectorCoordKind};
-use crate::vector::coords::{Coord, VectorCoords};
+
+mod vector;
 
 /// Invalid persistence value, with a JSON path to the offending member.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,9 @@ fn require_minute_offset(offset: &FixedOffset, path: &str) -> Result<(), EncodeE
 }
 
 /// Encode a persistence value as v2 JSON, rejecting values that cannot round-trip.
+/// A vector is spelled as its element list here — the interchange spelling
+/// (Arrow, typed exports, `Serialize`); [`props_to_json`] is the storage
+/// entry and writes the packed buffer (ADR-0735). Decoders read both.
 /// Temporal, spatial, duration and vector values use `__type` tags, while user
 /// maps containing `__type` use the versioned `map` escape.
 /// A `DateTime` also requires a minute-aligned fixed offset whose UTC instant
@@ -122,10 +126,14 @@ fn require_minute_offset(offset: &FixedOffset, path: &str) -> Result<(), EncodeE
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn cypher_value_to_json(val: &CypherValue) -> Result<JsonValue, EncodeError> {
-    encode(val, "$")
+    encode(val, "$", vector::VectorForm::Elements)
 }
 
-fn encode(val: &CypherValue, path: &str) -> Result<JsonValue, EncodeError> {
+fn encode(
+    val: &CypherValue,
+    path: &str,
+    form: vector::VectorForm,
+) -> Result<JsonValue, EncodeError> {
     Ok(match val {
         CypherValue::Null => JsonValue::Null,
         CypherValue::Bool(b) => JsonValue::Bool(*b),
@@ -136,11 +144,11 @@ fn encode(val: &CypherValue, path: &str) -> Result<JsonValue, EncodeError> {
             items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| encode(item, &format!("{path}[{i}]")))
+                .map(|(i, item)| encode(item, &format!("{path}[{i}]"), form))
                 .collect::<Result<_, _>>()?,
         ),
         CypherValue::Map(map) => {
-            let obj = encode_map(map, path)?;
+            let obj = encode_map(map, path, form)?;
             if map.contains_key("__type") {
                 serde_json::json!({"__type": "map", "value": obj})
             } else {
@@ -194,26 +202,7 @@ fn encode(val: &CypherValue, path: &str) -> Result<JsonValue, EncodeError> {
             obj
         }
         CypherValue::Geometry(g) => encode_geometry(g, path)?,
-        CypherValue::Vector { coord, coords } => {
-            // The canonical constructor owns the whole exactness invariant
-            // (ADR-0706): family/kind pairing, widths, precision,
-            // finiteness, and `dim == coords.len()`. A `Vector` that
-            // reaches here is encodable by construction — the per-
-            // coordinate checks and the dim check this arm used to carry
-            // were that invariant's second spelling, now deleted. One
-            // walk over `iter()`'s two coordinate forms.
-            // The error path is one string, built once (not per
-            // coordinate) — a finite coordinate cannot use it.
-            let values_path = format!("{path}.values");
-            let encoded = coords
-                .iter()
-                .map(|c| match c {
-                    Coord::I(n) => Ok(JsonValue::Number(n.into())),
-                    Coord::F(f) => finite_number(f, &values_path),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            serde_json::json!({"__type": "vector", "coord": coord.canonical_name(), "dim": coords.len(), "values": encoded})
-        }
+        CypherValue::Vector { coord, coords } => vector::encode(*coord, coords, path, form)?,
         CypherValue::Node { .. } | CypherValue::Relationship { .. } | CypherValue::Path { .. } => {
             return Err(encode_error(
                 path,
@@ -226,9 +215,10 @@ fn encode(val: &CypherValue, path: &str) -> Result<JsonValue, EncodeError> {
 fn encode_map(
     map: &IndexMap<String, CypherValue>,
     path: &str,
+    form: vector::VectorForm,
 ) -> Result<JsonMap<String, JsonValue>, EncodeError> {
     map.iter()
-        .map(|(key, value)| Ok((key.clone(), encode(value, &format!("{path}.{key}"))?)))
+        .map(|(key, value)| Ok((key.clone(), encode(value, &format!("{path}.{key}"), form)?)))
         .collect()
 }
 
@@ -548,74 +538,12 @@ fn decode(val: &JsonValue, path: &str, mode: DecodeMode) -> Result<CypherValue, 
                     })
                 }
                 "geometry" => CypherValue::Geometry(decode_geometry(obj, path, mode)?),
-                "vector" => decode_vector(obj, path)?,
+                "vector" => vector::decode(obj, path)?,
                 _ => return decode_map(obj, path, mode),
             };
             Ok(value)
         }
     }
-}
-
-fn decode_vector(obj: &JsonMap<String, JsonValue>, path: &str) -> Result<CypherValue, DecodeError> {
-    keys(obj, &["__type", "coord", "dim", "values"], path)?;
-    let coord_path = format!("{path}.coord");
-    let coord =
-        VectorCoordKind::from_canonical_name(string(field(obj, "coord", path)?, &coord_path)?)
-            .ok_or_else(|| invalid(&coord_path, "unknown vector coordinate type"))?;
-    let dim_path = format!("{path}.dim");
-    let dim = usize::try_from(
-        field(obj, "dim", path)?
-            .as_u64()
-            .ok_or_else(|| invalid(&dim_path, "expected nonnegative integer dimension"))?,
-    )
-    .map_err(|_| invalid(&dim_path, "dimension exceeds usize range"))?;
-    let values_path = format!("{path}.values");
-    let items = array(field(obj, "values", path)?, &values_path)?;
-    if dim != items.len() {
-        return Err(invalid(&dim_path, "dimension does not match values length"));
-    }
-    // The decode-side classification (fail-closed with this codec's own
-    // error detail), landing in the ONE family-selection policy
-    // (ADR-0706's `VectorCoords::from_coords`). An integer JSON number
-    // under a float kind decodes into the `Int` family — the very shape
-    // the encoder writes for one, so a checkpoint round-trips; its
-    // equality with the float spelling is the exact numeric rule.
-    let mut tokens = Vec::with_capacity(items.len());
-    if coord.is_integer() {
-        for (i, item) in items.iter().enumerate() {
-            let at = format!("{values_path}[{i}]");
-            let n = integer(item, &at)?;
-            if !coord.holds_int(n) {
-                return Err(invalid(
-                    &at,
-                    format!("{} out of range", coord.canonical_name()),
-                ));
-            }
-            tokens.push(Coord::I(n));
-        }
-    } else {
-        for (i, item) in items.iter().enumerate() {
-            let at = format!("{values_path}[{i}]");
-            match item {
-                JsonValue::Number(n) if n.is_i64() || n.is_u64() => {
-                    tokens.push(Coord::I(integer(item, &at)?));
-                }
-                _ => {
-                    let f = float_number(item, &at)?;
-                    if !coord.is_exact(f) {
-                        return Err(invalid(
-                            &at,
-                            format!("{} out of range or loses precision", coord.canonical_name()),
-                        ));
-                    }
-                    tokens.push(Coord::F(f));
-                }
-            }
-        }
-    }
-    let coords = VectorCoords::from_coords(coord, tokens.into_iter())
-        .ok_or_else(|| invalid(&values_path, "coordinates mix integer and float families"))?;
-    Ok(CypherValue::vector(coord, coords))
 }
 
 fn float_number(val: &JsonValue, path: &str) -> Result<f64, DecodeError> {
@@ -742,10 +670,13 @@ fn decode_coords(val: &JsonValue, path: &str) -> Result<Vec<Coord2D>, DecodeErro
 }
 
 /// Convert a CypherValue property map to a serde_json::Map, retaining key paths.
+/// This is the storage entry: a vector is written as its packed buffer
+/// (family tag + base64 little-endian bytes, ADR-0735), where
+/// [`cypher_value_to_json`] writes the element list.
 pub fn props_to_json(
     props: &IndexMap<String, CypherValue>,
 ) -> Result<JsonMap<String, JsonValue>, EncodeError> {
-    encode_map(props, "$")
+    encode_map(props, "$", vector::VectorForm::Packed)
 }
 
 /// Decode standalone property values following version-2 tag rules.
@@ -893,3 +824,5 @@ pub fn parse_numeric_offset(s: &str) -> Option<FixedOffset> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vector_tests;

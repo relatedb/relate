@@ -20,3 +20,4 @@ pub use schema::{
 pub use value::{CoordError, CypherValue, GeometryValue, VectorCoordKind};
 pub use vector::coordinates::{dimension_range_text, VectorCoordToken, VECTOR_DIMENSION_RANGE};
 pub use vector::coords::{Coord, VectorCoords};
+pub use vector::durable::{decode_durable, DurableError};

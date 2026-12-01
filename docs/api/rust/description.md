@@ -283,7 +283,7 @@ needed to call the helper. The
 [CI-run numeric-offset doctest](examples/decoder_formats.md) demonstrates
 both outcomes.
 
-JSON checkpoints write `value_encoding: 2`, which escapes ordinary
+JSON checkpoints write `value_encoding: 4`, which escapes ordinary
 maps containing `__type`. Old checkpoints without the field remain readable
 under version-1 tag rules, including the unavoidable ambiguity of an old map
 that looks exactly like a valid typed value. Malformed known tags and unknown

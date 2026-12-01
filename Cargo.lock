@@ -3658,6 +3658,7 @@ dependencies = [
 name = "relate-model"
 version = "1.5.1"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "indexmap",
  "serde",

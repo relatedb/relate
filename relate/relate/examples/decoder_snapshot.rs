@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
 
     let file = dir.path().join("graph.json");
     let mut graph: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
-    assert_eq!(graph["value_encoding"], 2);
+    assert_eq!(graph["value_encoding"], 4);
     // Seed a v2 snapshot fixture: Cypher queries do not permit Map properties.
     graph["nodes"][0]["properties"]["meta"] =
         serde_json::json!({"__type":"map", "value":{"__type":"point", "x":1}});

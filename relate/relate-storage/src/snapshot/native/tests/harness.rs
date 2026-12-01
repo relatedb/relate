@@ -270,18 +270,7 @@ pub(super) fn committed_nodes(graph: &Graph, wal: &mut Wal, labels: [&str; 2]) {
     commit_open_write(graph, wal);
 }
 
-pub(super) fn commit_two_nodes(graph: &Graph, wal: &mut Wal) {
-    graph.begin_write().unwrap();
-    graph.set_next_node_id(0);
-    graph
-        .create_node(vec!["A".into()], Default::default())
-        .unwrap();
-    graph.set_next_node_id(300_000);
-    graph
-        .create_node(vec!["B".into()], Default::default())
-        .unwrap();
-    commit_open_write(graph, wal);
-}
+pub(super) use crate::tests::commit_two_nodes;
 
 pub(super) fn modify_two_nodes(graph: &Graph, wal: &mut Wal) {
     graph.begin_write().unwrap();

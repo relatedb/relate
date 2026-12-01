@@ -52,12 +52,18 @@ pub(crate) mod manifest {
     pub(crate) const ONTOLOGY_VERSION: u32 = 4;
     /// What the Parquet codec writes for a store without an ontology
     /// object (ADR-0553): one typed column per promoted property key plus
-    /// a residual tagged-JSON tail (ADR-0534).
-    pub(crate) const WIDE_VERSION: u32 = 5;
+    /// a residual tagged-JSON tail (ADR-0534), a vector stored as its
+    /// packed buffer (ADR-0735). Version 5 is the same layout with the
+    /// element-wise vector spelling.
+    pub(crate) const WIDE_VERSION: u32 = 7;
     /// What the Parquet codec writes when the manifest selects an ontology
-    /// object (ADR-0120 §5): a v6 manifest is a v5 manifest plus
+    /// object (ADR-0120 §5): a v8 manifest is a v7 manifest plus
     /// `ontology_path`.
-    pub(crate) const WIDE_ONTOLOGY_VERSION: u32 = 6;
+    pub(crate) const WIDE_ONTOLOGY_VERSION: u32 = 8;
+    /// The wide pair before ADR-0735: readable, rewritten at the next
+    /// checkpoint.
+    const PRE_PACKED_WIDE_VERSION: u32 = 5;
+    const PRE_PACKED_WIDE_ONTOLOGY_VERSION: u32 = 6;
     /// Every readable version; v1/v2 use the monolithic
     /// `nodes.parquet`/`relationships.parquet` fallback reader (ADR-0005,
     /// pre-ADR-0022 shards), v3/v4 carry the legacy tagged-JSON property
@@ -67,6 +73,8 @@ pub(crate) mod manifest {
         2,
         CURRENT_VERSION,
         ONTOLOGY_VERSION,
+        PRE_PACKED_WIDE_VERSION,
+        PRE_PACKED_WIDE_ONTOLOGY_VERSION,
         WIDE_VERSION,
         WIDE_ONTOLOGY_VERSION,
     ];
@@ -85,14 +93,17 @@ pub(crate) mod manifest {
         }
     }
 
-    /// Whether a manifest version records a wide-column store (ADR-0534)
-    /// — the one predicate over the wide pair, so the version-to-encoding
-    /// mapping lives only in this registry. Parquet-gated: the wide pair
-    /// is the Parquet codec's, so an experimental-manifest build without
-    /// Parquet never reads it.
+    /// Whether a manifest version is the wide pair this binary writes
+    /// (ADR-0534, ADR-0735) — the one predicate over it, so the
+    /// version-to-encoding mapping lives only in this registry. A previous
+    /// manifest that is not (a legacy part encoding, or the wide pair
+    /// before packed vectors) makes the next checkpoint rewrite every part,
+    /// so the one upgrade leaves no element-wise vector behind.
+    /// Parquet-gated: the wide pair is the Parquet codec's, so an
+    /// experimental-manifest build without Parquet never reads it.
     #[cfg(parquet_codec)]
     pub(crate) fn writes_wide(version: u32) -> bool {
-        version == WIDE_VERSION || version == WIDE_ONTOLOGY_VERSION
+        matches!(version, WIDE_VERSION | WIDE_ONTOLOGY_VERSION)
     }
 
     /// The version a manifest migration publishes: the same codec and
@@ -107,8 +118,10 @@ pub(crate) mod manifest {
     /// Classify a decoded manifest `format_version` against the content it
     /// carries (ADR-0127 Decision 2, ADR-0120 §8). Both pairs this binary
     /// writes are current — the legacy `(3, no ontology)` / `(4, ontology)`
-    /// of the experimental codecs (ADR-0537) and the wide `(5, no
-    /// ontology)` / `(6, ontology)` the Parquet codec writes (ADR-0553); a
+    /// of the experimental codecs (ADR-0537) and the wide pair
+    /// [`WIDE_VERSION`] / [`WIDE_ONTOLOGY_VERSION`] the Parquet codec writes
+    /// (ADR-0553, ADR-0735; the `(5, 6)` pair before packed vectors is
+    /// readable legacy); a
     /// legacy-encoded Parquet store upgrades to the wide pair at its next
     /// checkpoint, never the reverse. Every other readable pair is legacy
     /// and migrate-on-open normalizes it to the content's version.
@@ -157,14 +170,33 @@ pub(crate) mod value_encoding {
     /// The version an absent marker means, and the oldest this binary loads.
     pub(crate) const ABSENT: u64 = 1;
     /// What this binary writes while `graph.json` carries no ontology
-    /// document.
-    pub(crate) const CURRENT_VERSION: u64 = 2;
+    /// document: a vector stored as its packed buffer (ADR-0735).
+    pub(crate) const CURRENT_VERSION: u64 = 4;
     /// What this binary writes when `graph.json` carries the inline
-    /// `ontology` document (ADR-0120 §6): value encoding 2 plus that field.
-    pub(crate) const ONTOLOGY_VERSION: u64 = 3;
+    /// `ontology` document (ADR-0120 §6): [`CURRENT_VERSION`] plus that
+    /// field.
+    pub(crate) const ONTOLOGY_VERSION: u64 = 5;
+    /// Encodings 2 and 3 before ADR-0735: the element-wise vector
+    /// spelling; readable, rewritten at the next checkpoint.
+    const PRE_PACKED_VERSION: u64 = 2;
+    const PRE_PACKED_ONTOLOGY_VERSION: u64 = 3;
     /// Every readable marker, after the absent marker is normalized to
     /// encoding 1.
-    pub(crate) const READABLE: &[u64] = &[ABSENT, CURRENT_VERSION, ONTOLOGY_VERSION];
+    pub(crate) const READABLE: &[u64] = &[
+        ABSENT,
+        PRE_PACKED_VERSION,
+        PRE_PACKED_ONTOLOGY_VERSION,
+        CURRENT_VERSION,
+        ONTOLOGY_VERSION,
+    ];
+
+    /// Whether a readable marker's properties decode through the v2 tag
+    /// vocabulary — every readable marker but the absent one (encoding 1,
+    /// the legacy vocabulary). The one predicate the property decoder
+    /// dispatches on, so a new marker is declared here and nowhere else.
+    pub(crate) fn decodes_as_v2(marker: u64) -> bool {
+        marker != ABSENT && READABLE.contains(&marker)
+    }
 
     /// The encoding `graph.json` is written with (ADR-0120 §8: the format
     /// follows the content): [`ONTOLOGY_VERSION`] when it carries the
@@ -180,9 +212,9 @@ pub(crate) mod value_encoding {
     /// Classify a decoded `value_encoding` marker against the content it
     /// carries, normalizing the absent marker to encoding 1 (ADR-0127
     /// Decision 2, ADR-0120 §8). Only the pair the writer emits is current
-    /// — `(2, no ontology)` or `(3, ontology)`; every other readable pair
-    /// is legacy and migrate-on-open normalizes it to the content's
-    /// version.
+    /// — [`CURRENT_VERSION`] without an ontology, [`ONTOLOGY_VERSION`]
+    /// with one; every other readable pair is legacy and migrate-on-open
+    /// normalizes it to the content's version.
     pub(crate) fn classify(marker: Option<u64>, has_ontology: bool) -> Classification<u64> {
         let marker = marker.unwrap_or(ABSENT);
         if marker == version_for_write(has_ontology) {
@@ -227,7 +259,11 @@ pub(crate) mod value_encoding {
 /// ADR-0120's `MDBWAL02` is the second readable magic (ADR-0127
 /// Decision 5), written on segments created while the store holds an
 /// ontology so older binaries fail closed before they could trim an
-/// `OntologySet`/`OntologyDrop` record.
+/// `OntologySet`/`OntologyDrop` record. ADR-0735's packed vector records
+/// advance both writers: `MDBWAL03` (no ontology) and `MDBWAL04`
+/// (ontology) head every new segment, so an older binary refuses a new
+/// segment by magic; `MDBWAL01`/`MDBWAL02` segments stay readable and
+/// keep their records, which decode in either vector spelling.
 pub(crate) mod wal {
     use super::Classification;
 
@@ -238,26 +274,44 @@ pub(crate) mod wal {
     /// (ADR-0120 §4). The frame layout is unchanged; the magic alone
     /// fails older binaries closed. `pub` (not `pub(crate)`) for the
     /// same reason as `CURRENT_MAGIC`: the `wal` module re-exports it.
-    pub const ONTOLOGY_MAGIC: &[u8; 8] = b"MDBWAL02";
+    pub const ONTOLOGY_MAGIC: &[u8; 8] = b"MDBWAL04";
+    /// The ontology magic before ADR-0735: readable, never written.
+    const PRE_PACKED_ONTOLOGY_MAGIC: &[u8; 8] = b"MDBWAL02";
     /// Magic this binary writes at the head of every new segment whose
     /// store holds no ontology. `pub` (not `pub(crate)`) because the
     /// doc-hidden public `wal::MAGIC` re-export is backed by this
     /// constant.
-    pub const CURRENT_MAGIC: &[u8; 8] = MIN_READABLE_MAGIC;
+    pub const CURRENT_MAGIC: &[u8; 8] = b"MDBWAL03";
     /// Every readable segment magic.
-    pub(crate) const READABLE_MAGICS: &[&[u8; 8]] = &[MIN_READABLE_MAGIC, ONTOLOGY_MAGIC];
+    pub(crate) const READABLE_MAGICS: &[&[u8; 8]] = &[
+        MIN_READABLE_MAGIC,
+        PRE_PACKED_ONTOLOGY_MAGIC,
+        CURRENT_MAGIC,
+        ONTOLOGY_MAGIC,
+    ];
 
-    /// Classify a decoded segment magic (ADR-0127 Decision 2). Both
-    /// readable magics are written by this binary — the choice is
+    /// Classify a decoded segment magic (ADR-0127 Decision 2). `MDBWAL03`
+    /// and `MDBWAL04` are this binary's write magics — the choice is
     /// per-segment ontology state, not format age — so the non-default
-    /// `MDBWAL02` classifies `Legacy` only in the registry's
-    /// "not the default write marker" sense; no WAL migration exists.
+    /// `MDBWAL04` classifies `Legacy` only in the registry's "not the
+    /// default write marker" sense. `MDBWAL01` and `MDBWAL02` are the same
+    /// pair before ADR-0735: readable, never written; no WAL migration
+    /// exists.
     pub(crate) fn classify(magic: &[u8; 8]) -> Classification<[u8; 8]> {
         match magic {
             m if m == CURRENT_MAGIC => Classification::Current,
             m if READABLE_MAGICS.contains(&m) => Classification::Legacy(*m),
             m => Classification::Unreadable(*m),
         }
+    }
+
+    /// Whether a segment magic marks a segment created while the store
+    /// holds an ontology — the one predicate every ontology-magic rule
+    /// (the scanner's corruption guard, the open-time held default, the
+    /// rotate-before-append rule) consults, so the pre-ADR-0735 ontology
+    /// magic keeps its meaning beside the current one.
+    pub(crate) fn is_ontology_magic(magic: &[u8; 8]) -> bool {
+        magic == ONTOLOGY_MAGIC || magic == PRE_PACKED_ONTOLOGY_MAGIC
     }
 
     /// Whether a segment magic is readable. The single predicate behind

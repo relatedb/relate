@@ -80,7 +80,8 @@ writable open that adopts it. The markdown vault's `.relate/` sidecar
 (with its `.relate/schema/` mirror) follows the same adoption shape
 ([ADR-0623](../adr/0623-engine-sidecar-dir-rename.md)), and the
 `MDBWAL01` / `MDBWAL02` / `MDBCLB01` magics keep their exact spelling
-and bytes, so every store written by v0.8.0 through v0.16.x opens
+and bytes (`MDBWAL03` / `MDBWAL04` join them as the segment magics newer
+builds write), so every store written by v0.8.0 through v0.16.x opens
 unchanged ([ADR-0517 §4](../adr/0517-rename-to-relate.md)). The magics
 deliberately carry the pre-rename vocabulary as frozen compatibility
 markers.

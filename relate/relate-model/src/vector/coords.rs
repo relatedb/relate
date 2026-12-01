@@ -7,6 +7,7 @@
 use std::fmt;
 
 use crate::value::CypherValue;
+use crate::vector::family::VectorFamily;
 use std::sync::Arc;
 
 /// A vector's coordinates, packed per coordinate family (ADR-0706):
@@ -57,6 +58,15 @@ impl PartialEq for Coord {
 }
 
 impl Coord {
+    /// Whether this coordinate may be held under `kind` — the ONE
+    /// per-coordinate rule (ADR-0706): the `Int` family at full `i64` range
+    /// under a float kind, the kind's width under an integer kind, and a
+    /// finite, exactly-representable float. Every decoder and constructor
+    /// asks here, so the rule cannot drift between them.
+    pub fn conforms_to(self, kind: crate::value::VectorCoordKind) -> Result<(), String> {
+        coord_conforms(kind, self)
+    }
+
     /// The coordinate's scalar text — the rendering the per-`Value` walk
     /// produced (`Value::Float`'s `float_text`, `Value::Int`'s
     /// `to_string`), identical for the literal and display walks.
@@ -145,23 +155,15 @@ fn coord_conforms(kind: crate::value::VectorCoordKind, c: Coord) -> Result<(), S
     }
 }
 
-/// The buffer's family, the one pairing fact the invariant checks
-/// (ADR-0706): `F32` for the reduced float kinds, `F64` for FLOAT,
-/// `Int` for the integer kinds.
-fn family_of(coords: &VectorCoords) -> &'static str {
-    match coords {
-        VectorCoords::F32(_) => "F32",
-        VectorCoords::F64(_) => "F64",
-        VectorCoords::Int(_) => "Int",
-    }
-}
-
-fn kind_family(kind: crate::value::VectorCoordKind) -> &'static str {
+/// The family a kind's coordinates are packed into, the pairing fact the
+/// invariant checks (ADR-0706): `F32` for the reduced float kinds, `F64`
+/// for FLOAT, `I64` for the integer kinds.
+fn kind_family(kind: crate::value::VectorCoordKind) -> VectorFamily {
     use crate::value::VectorCoordKind;
     match kind {
-        k if k.is_f32_family() => "F32",
-        VectorCoordKind::Float64 => "F64",
-        _ => "Int",
+        k if k.is_f32_family() => VectorFamily::F32,
+        VectorCoordKind::Float64 => VectorFamily::F64,
+        _ => VectorFamily::I64,
     }
 }
 
@@ -193,13 +195,29 @@ impl VectorCoords {
         self.len() == 0
     }
 
-    /// The family's element width in bytes — the one width table the
-    /// memory charges read, never re-spelled 4/8/8 at a use site.
-    pub fn element_bytes(&self) -> u64 {
+    /// The family of this buffer — the one mapping from the buffer's
+    /// variant to the crate's family type.
+    pub(crate) fn family(&self) -> VectorFamily {
         match self {
-            VectorCoords::F32(_) => 4,
-            VectorCoords::F64(_) | VectorCoords::Int(_) => 8,
+            VectorCoords::F32(_) => VectorFamily::F32,
+            VectorCoords::F64(_) => VectorFamily::F64,
+            VectorCoords::Int(_) => VectorFamily::I64,
         }
+    }
+
+    /// Whether this buffer's family may be held under `kind`: the kind's own
+    /// family, or the `Int` family, which is legal under every kind (its
+    /// equality with the float spelling is the exact numeric rule). The one
+    /// pairing predicate, read by the invariant check and the durable
+    /// decoder alike.
+    pub(crate) fn family_pairs_with(&self, kind: crate::value::VectorCoordKind) -> bool {
+        self.family() == kind_family(kind) || self.family() == VectorFamily::I64
+    }
+
+    /// The family's element width in bytes — read from the family's one
+    /// width table, never re-spelled 4/8/8 at a use site.
+    pub fn element_bytes(&self) -> u64 {
+        self.family().width() as u64
     }
 
     /// The family's slice bytes — `len × element_bytes()`.
@@ -385,7 +403,7 @@ impl VectorCoords {
         // kind's precision check. The `Int` family is legal under every
         // kind (its equality with the float spelling is the exact
         // numeric rule), so only float buffers are gated.
-        if family_of(self) != kind_family(coord) && family_of(self) != "Int" {
+        if !self.family_pairs_with(coord) {
             return Err(format!(
                 "vector coordinate family does not match kind {}",
                 coord.canonical_name()

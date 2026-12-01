@@ -1,4 +1,5 @@
 use super::*;
+use crate::vector::coords::VectorCoords;
 use chrono::{Duration, TimeZone};
 
 #[test]

@@ -190,8 +190,8 @@ impl VersionGate {
 fn json_value_encoding_gate_precedes_wal_recovery() {
     gate_precedes_wal_recovery(
         VersionGate::JsonValueEncoding,
-        4,
-        "unsupported graph value encoding: 4",
+        6,
+        "unsupported graph value encoding: 6",
     );
 }
 
@@ -200,8 +200,8 @@ fn json_value_encoding_gate_precedes_wal_recovery() {
 fn parquet_format_version_gate_precedes_wal_recovery() {
     gate_precedes_wal_recovery(
         VersionGate::ParquetFormatVersion,
-        7,
-        "unsupported snapshot version 7",
+        9,
+        "unsupported snapshot version 9",
     );
 }
 
@@ -264,16 +264,16 @@ fn assert_readonly_open_preserves_store(root: &Path, objects: &[&str]) {
     );
 }
 
-/// ADR-0120 §6: a `graph.json` at `value_encoding` 3 with the inline
+/// ADR-0120 §6: a `graph.json` at `value_encoding` 5 with the inline
 /// ontology is the current format, not a future one.
 #[test]
-fn json_value_encoding_3_with_ontology_opens_read_only_unmodified() {
+fn json_value_encoding_5_with_ontology_opens_read_only_unmodified() {
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().join("db");
     seed_store(&uri, SnapshotCodecKind::Json);
 
     edit_store_json(&uri, "graph.json", |graph| {
-        graph["value_encoding"] = serde_json::Value::from(3);
+        graph["value_encoding"] = serde_json::Value::from(5);
         graph["ontology"] = serde_json::Value::from(VALID_ONTOLOGY);
     });
     write_ontology_mirror(&uri);

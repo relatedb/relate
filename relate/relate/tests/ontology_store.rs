@@ -10,12 +10,12 @@ mod common;
 use std::sync::Arc;
 
 use relate::{Database, Value};
-use relate_storage::{read_to_vec, MemoryVfs, SnapshotCodecKind, Vfs, VfsOpen};
+use relate_storage::{MemoryVfs, SnapshotCodecKind, Vfs};
 
 use common::checkpoint::{assert_checkpoint_format, ExpectedOntology};
 use common::err_text;
 use common::ontology::{get_doc, set_doc};
-use common::store::{active_segment, magics, ontology_set_frame, opts, seed_store, store_vfs};
+use common::store::{magics, opts, plant_ontology_record, seed_store};
 
 /// A small main-shape document (the gate URI, one node entry with two
 /// properties, one relationship entry).
@@ -142,8 +142,8 @@ fn set_without_checkpoint_survives_reopen_via_wal() {
 }
 
 /// Segment magic follows the ontology state (ADR-0120 §4/§8): the set
-/// rotates to `MDBWAL02`; after the drop, a checkpoint and the WAL recycle
-/// the store is back at manifest v3 / `value_encoding` 2 with `MDBWAL01`
+/// rotates to `MDBWAL04`; after the drop, a checkpoint and the WAL recycle
+/// the store is back at manifest v7 / `value_encoding` 4 with `MDBWAL03`
 /// segments only.
 #[test]
 fn drop_checkpoint_and_recycle_returns_the_store_to_the_plain_format() {
@@ -157,15 +157,15 @@ fn drop_checkpoint_and_recycle_returns_the_store_to_the_plain_format() {
         // The set's force-rotation leaves a closed segment, which schedules
         // a background checkpoint; this explicit checkpoint drains it, so
         // everything below is deterministic. The store now publishes the
-        // document and every remaining segment is MDBWAL02.
+        // document and every remaining segment is MDBWAL04.
         db.checkpoint().unwrap();
         assert_checkpoint_format(dir.path(), codec, ExpectedOntology::Document(DOC));
-        assert!(magics(dir.path(), codec).iter().all(|m| m == b"MDBWAL02"));
+        assert!(magics(dir.path(), codec).iter().all(|m| m == b"MDBWAL04"));
 
         db.commit_ontology_drop().unwrap();
         db.checkpoint().unwrap();
         assert_checkpoint_format(dir.path(), codec, ExpectedOntology::Absent);
-        assert_eq!(magics(dir.path(), codec), vec![*b"MDBWAL01"]);
+        assert_eq!(magics(dir.path(), codec), vec![*b"MDBWAL03"]);
 
         drop(db);
         let db = Database::open_with(&uri, opts(codec)).unwrap();
@@ -267,8 +267,8 @@ fn pre_bump_stored_document_opens_and_fails_its_readers() {
     // Plant the pre-bump document as the next WAL commit: the seeded
     // commits are lsn 1 (checkpointed) and lsn 2 (tailed), so the plant
     // writes lsn 3 — and an ontology op is only ever written to an
-    // `MDBWAL02` segment (ADR-0120 §4), which the plant stamps.
-    plant_stored_document(&uri, PRE_BUMP_DOC);
+    // `MDBWAL04` segment (ADR-0120 §4), which the plant stamps.
+    plant_ontology_record(&uri, PRE_BUMP_DOC);
 
     // The open path screens syntax only: the pre-bump document is expected
     // at rest and must not be refused.
@@ -341,7 +341,7 @@ fn an_older_released_stored_document_renders_and_applies() {
     seed_store(&uri, SnapshotCodecKind::Json);
 
     let older = common::ontology::older_released(DOC, common::ontology::RETIRED_MAIN_URI);
-    plant_stored_document(&uri, &older);
+    common::store::plant_ontology_record(&uri, &older);
 
     let db = Database::open(uri.to_str().unwrap()).expect("an older released document opens");
     assert_eq!(
@@ -390,22 +390,6 @@ fn the_facade_accepts_an_older_released_version() {
     );
 }
 
-/// Plant `document` as the next WAL commit of a freshly seeded store, the
-/// one way a stored document bypasses every public writer's validation
-/// (the facade and the `set` procedure both gate what they store).
-fn plant_stored_document(uri: &std::path::Path, document: &str) {
-    {
-        let vfs = store_vfs(uri);
-        let segment = active_segment(&*vfs);
-        let mut bytes = read_to_vec(&*vfs, &segment).unwrap();
-        bytes[..8].copy_from_slice(b"MDBWAL02");
-        bytes.extend_from_slice(&ontology_set_frame(3, 3, document));
-        let mut file = vfs.open(&segment, VfsOpen::create_truncate()).unwrap();
-        file.write_all(&bytes).unwrap();
-        file.sync_all().unwrap();
-    }
-}
-
 /// ADR-0667: a stored document that parses but fails the core
 /// validation fails `apply` with the stored-document envelope naming the
 /// issue — while `get`, which runs no structural validation, still
@@ -427,7 +411,7 @@ fn invalid_stored_document_fails_apply_but_renders_in_get() {
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().join("db");
     seed_store(&uri, SnapshotCodecKind::Json);
-    plant_stored_document(&uri, invalid);
+    plant_ontology_record(&uri, invalid);
 
     let db = Database::open(uri.to_str().unwrap()).expect("the syntax-screened store opens");
     let mut conn = db.connect().unwrap();

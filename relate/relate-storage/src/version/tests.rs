@@ -31,15 +31,21 @@ fn manifest_classification() {
     // without ontology.
     assert_eq!(manifest::classify(3, false), Classification::Current);
     assert_eq!(manifest::classify(4, true), Classification::Current);
-    assert_eq!(manifest::classify(5, false), Classification::Current);
-    assert_eq!(manifest::classify(6, true), Classification::Current);
+    assert_eq!(manifest::classify(7, false), Classification::Current);
+    assert_eq!(manifest::classify(8, true), Classification::Current);
+    // The wide pair before ADR-0735 (element-wise vectors) stays readable;
+    // migrate-on-open rewrites it.
+    assert_eq!(manifest::classify(5, false), Classification::Legacy(5));
+    assert_eq!(manifest::classify(6, true), Classification::Legacy(6));
     // Content-mismatched pairs are readable legacy: a wide manifest
     // selecting no ontology, an ontology-less wide one, and the crossed
     // pairs.
     assert_eq!(manifest::classify(5, true), Classification::Legacy(5));
     assert_eq!(manifest::classify(6, false), Classification::Legacy(6));
-    assert_eq!(manifest::classify(7, false), Classification::Unreadable(7));
-    assert_eq!(manifest::classify(7, true), Classification::Unreadable(7));
+    assert_eq!(manifest::classify(7, true), Classification::Legacy(7));
+    assert_eq!(manifest::classify(8, false), Classification::Legacy(8));
+    assert_eq!(manifest::classify(9, false), Classification::Unreadable(9));
+    assert_eq!(manifest::classify(9, true), Classification::Unreadable(9));
     assert_eq!(
         manifest::classify(99, false),
         Classification::Unreadable(99)
@@ -72,12 +78,22 @@ fn value_encoding_classification_normalizes_the_absent_marker_once() {
         Classification::Legacy(value_encoding::CURRENT_VERSION)
     );
     assert_eq!(
-        value_encoding::classify(Some(4), false),
-        Classification::Unreadable(4)
+        value_encoding::classify(Some(6), false),
+        Classification::Unreadable(6)
     );
     assert_eq!(
-        value_encoding::classify(Some(4), true),
-        Classification::Unreadable(4)
+        value_encoding::classify(Some(6), true),
+        Classification::Unreadable(6)
+    );
+    // Encodings 2 and 3 predate the packed vector spelling (ADR-0735):
+    // readable, rewritten at the next checkpoint.
+    assert_eq!(
+        value_encoding::classify(Some(2), false),
+        Classification::Legacy(2)
+    );
+    assert_eq!(
+        value_encoding::classify(Some(3), true),
+        Classification::Legacy(3)
     );
 }
 
@@ -100,19 +116,24 @@ fn value_encoding_gate_returns_the_stores_actual_version_when_current() {
 fn wal_magic_classification() {
     assert_eq!(wal::classify(wal::CURRENT_MAGIC), Classification::Current);
     assert!(wal::is_readable(wal::CURRENT_MAGIC));
-    // ADR-0120 §4: `MDBWAL02` (segments written while the store holds an
-    // ontology) is the second readable magic.
+    // ADR-0120 §4: the ontology magic (segments written while the store
+    // holds an ontology) is the second write magic.
     assert_eq!(
         wal::classify(wal::ONTOLOGY_MAGIC),
         Classification::Legacy(*wal::ONTOLOGY_MAGIC)
     );
     assert!(wal::is_readable(wal::ONTOLOGY_MAGIC));
-    // `MDBWAL03` is the still-future magic that fails closed.
+    // The pre-ADR-0735 magics stay readable; they are never written.
+    for old in [b"MDBWAL01", b"MDBWAL02"] {
+        assert_eq!(wal::classify(old), Classification::Legacy(*old));
+        assert!(wal::is_readable(old));
+    }
+    // `MDBWAL05` is the still-future magic that fails closed.
     assert_eq!(
-        wal::classify(b"MDBWAL03"),
-        Classification::Unreadable(*b"MDBWAL03")
+        wal::classify(b"MDBWAL05"),
+        Classification::Unreadable(*b"MDBWAL05")
     );
-    assert!(!wal::is_readable(b"MDBWAL03"));
+    assert!(!wal::is_readable(b"MDBWAL05"));
 }
 
 #[test]
@@ -181,7 +202,7 @@ fn migration_report_records_the_one_migration() {
             value_encoding::ONTOLOGY_VERSION
         ))
     );
-    assert_eq!(report.to_string(), "value_encoding 1→3");
+    assert_eq!(report.to_string(), "value_encoding 1→5");
 
     // A store's snapshot is one codec's marker, so a second record never
     // comes; should one anyway, it replaces — there is no list.
@@ -200,7 +221,7 @@ fn migration_report_records_the_one_migration() {
                 u64::from(manifest::WIDE_ONTOLOGY_VERSION)
             ))
         );
-        assert_eq!(report.to_string(), "manifest 1→6");
+        assert_eq!(report.to_string(), "manifest 1→8");
     }
 }
 

@@ -56,18 +56,6 @@ fn assert_failed_open_preserves_wal(target: &StoreTarget, message: &str) {
     }
 }
 
-/// Read, edit, and write back a JSON snapshot object.
-fn rewrite_json_object(
-    target: &StoreTarget,
-    name: &str,
-    edit: impl FnOnce(&mut serde_json::Value),
-) {
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&snapshot::get_object(target, name).unwrap()).unwrap();
-    edit(&mut value);
-    snapshot::put_object(target, name, &serde_json::to_vec(&value).unwrap()).unwrap();
-}
-
 fn json_stores(dir: &std::path::Path) -> Vec<StoreTarget> {
     vec![
         memory_store_with_codec(SnapshotCodecKind::Json).unwrap(),
@@ -92,9 +80,9 @@ fn json_value_encoding_gate_runs_before_wal_recovery() {
     for target in json_stores(dir.path()) {
         checkpointed_store_with_torn_tail(&target);
         rewrite_json_object(&target, "graph.json", |v| {
-            v["value_encoding"] = serde_json::Value::from(4);
+            v["value_encoding"] = serde_json::Value::from(6);
         });
-        assert_failed_open_preserves_wal(&target, "unsupported graph value encoding: 4");
+        assert_failed_open_preserves_wal(&target, "unsupported graph value encoding: 6");
     }
 }
 
@@ -134,7 +122,7 @@ fn unreadable_parquet_versions_gate_before_wal_recovery() {
     let dir = tempfile::tempdir().unwrap();
     for target in parquet_stores(dir.path()) {
         checkpointed_store_with_torn_tail(&target);
-        for version in [7, 99] {
+        for version in [9, 99] {
             rewrite_manifest_version(&target, version);
             assert_failed_open_preserves_wal(
                 &target,
@@ -151,7 +139,7 @@ fn unsupported_snapshot_without_wal_never_creates_wal_dir() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(
         root.join("graph.json"),
-        br#"{"value_encoding":4,"nodes":[],"relationships":[],"next_node_id":0,"next_rel_id":0}"#,
+        br#"{"value_encoding":6,"nodes":[],"relationships":[],"next_node_id":0,"next_rel_id":0}"#,
     )
     .unwrap();
     let wal = root.join("wal");
@@ -172,7 +160,7 @@ fn unsupported_snapshot_without_wal_never_creates_wal_dir() {
     assert!(matches!(err, Error::Storage(_)), "{err}");
     assert!(
         err.to_string()
-            .contains("unsupported graph value encoding: 4"),
+            .contains("unsupported graph value encoding: 6"),
         "{err}"
     );
     assert!(!wal.exists(), "failed open must not create the WAL dir");
