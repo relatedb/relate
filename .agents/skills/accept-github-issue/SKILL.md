@@ -4,7 +4,6 @@ description: |
   WHEN: deliberately invoked to accept a public GitHub issue into the internal Linear tracker — one issue in, one card filed, one public acknowledgment
   WHAT: read the gh issue → resolve the Linear team (from PR/issue cross-references, else ask the invoker) → file the Linear card with the issue contents copied + a source-of-truth note → reply on the gh issue, warm and appreciating, that we'll track it and get on it
   WHEN NOT: a question that wants an answer, not work (answer it instead); an issue already tracked in Linear (say which card); an issue the invoker never asked to accept
-disable-model-invocation: true
 metadata:
   version: "1.0"
 ---
