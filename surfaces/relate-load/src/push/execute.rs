@@ -403,19 +403,24 @@ fn pre_read_columns(
     Ok(items.join(", "))
 }
 
-/// Decode one pre-read cell: a typed envelope into its engine value, null
-/// into `None`. A malformed cell fails closed.
+/// Decode one pre-read cell: a typed envelope into its engine value,
+/// null into `None`. Both null spellings — a bare JSON null, and the
+/// typed `Null` envelope — are the one wire value, **absent**: null
+/// cannot identify a row, so it never becomes `Some(Value::Null)`
+/// however the server spells it. A malformed cell fails closed.
 fn decode_pre_read_cell(cell: &Json) -> Result<Option<Value>, LoadError> {
-    match cell {
-        Json::Null => Ok(None),
-        other => crate::typed_value::decode_value(other)
-            .map(Some)
-            .map_err(|e| {
-                LoadError::Push(format!(
-                    "the pre-read returned a value the engine cannot decode: {e}"
-                ))
-            }),
-    }
+    let decoded = match cell {
+        Json::Null => return Ok(None),
+        other => relate::typed_response_value(other).map_err(|e| {
+            LoadError::Push(format!(
+                "the pre-read returned a value the engine cannot decode: {e}"
+            ))
+        })?,
+    };
+    Ok(match decoded {
+        Value::Null => None,
+        present => Some(present),
+    })
 }
 
 /// The canonical identity string one row of identity values folds into —
@@ -440,4 +445,30 @@ fn row_identity(
     row: &PlanRow,
 ) -> Result<String, LoadError> {
     canonical_identity(layout.row_values(name, row)?.into_iter())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both null spellings are one wire value — absent — and a value
+    /// cell stays present: null cannot identify a row however the
+    /// server spells it (the boundaries round's collapsed spelling).
+    #[test]
+    fn pre_read_null_spellings_are_absent_and_values_stay_present() {
+        assert_eq!(decode_pre_read_cell(&Json::Null).unwrap(), None);
+        assert_eq!(
+            decode_pre_read_cell(&serde_json::json!(
+                {"$type": "Null", "_value": null}))
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            decode_pre_read_cell(&serde_json::json!(
+                {"$type": "Integer", "_value": "42"}))
+            .unwrap(),
+            Some(Value::Int(42))
+        );
+        assert!(decode_pre_read_cell(&serde_json::json!(5)).is_err());
+    }
 }

@@ -3,6 +3,7 @@
 //! impls behind the canonical tagged encoder.
 
 use super::*;
+use relate_model::value::{non_finite_float_text_of, parse_non_finite_float_text};
 
 impl Value {
     /// The tagged `{"t":..., "v":...}` JSON form. Built from the canonical
@@ -48,14 +49,17 @@ impl Value {
                     .and_then(|x| x.as_i64())
                     .ok_or_else(|| malformed("\"int\" with an integer \"v\""))?,
             ),
-            "float" => Value::Float(match obj.get("v") {
-                Some(serde_json::Value::String(s)) if s == "NaN" => f64::NAN,
-                Some(serde_json::Value::String(s)) if s == "Infinity" => f64::INFINITY,
-                Some(serde_json::Value::String(s)) if s == "-Infinity" => f64::NEG_INFINITY,
-                other => other
-                    .and_then(|x| x.as_f64())
-                    .ok_or_else(|| malformed("\"float\" with a number \"v\""))?,
-            }),
+            // The three non-finite spellings are the one table
+            // `parse_non_finite_float_text` owns (the same fact the
+            // writer consults); any other string, like a JSON number
+            // that is not one, is malformed — one refusal for both.
+            "float" => {
+                let parsed = match obj.get("v") {
+                    Some(serde_json::Value::String(s)) => parse_non_finite_float_text(s),
+                    other => other.and_then(|x| x.as_f64()),
+                };
+                Value::Float(parsed.ok_or_else(|| malformed("\"float\" with a number \"v\""))?)
+            }
             "string" => Value::String(
                 obj.get("v")
                     .and_then(|x| x.as_str())
@@ -560,7 +564,9 @@ impl<'de> serde::Deserialize<'de> for Value {
 
 /// The tagged number vocabulary (`{"t": "int"/"float", "v": …}`) — one
 /// spelling for `TaggedRef`'s scalar arms and the packed-coordinate
-/// encoder (ADR-0706), including the non-finite float spellings.
+/// encoder (ADR-0706), including the non-finite float spellings: the
+/// one table the reader side also consults, so the durable bytes and
+/// the decode policy cannot drift apart.
 fn write_tagged_number<M: serde::ser::SerializeMap>(m: &mut M, c: Coord) -> Result<(), M::Error> {
     match c {
         Coord::I(n) => {
@@ -569,14 +575,11 @@ fn write_tagged_number<M: serde::ser::SerializeMap>(m: &mut M, c: Coord) -> Resu
         }
         Coord::F(f) => {
             m.serialize_entry("t", "float")?;
-            if f.is_nan() {
-                m.serialize_entry("v", "NaN")?;
-            } else if f == f64::INFINITY {
-                m.serialize_entry("v", "Infinity")?;
-            } else if f == f64::NEG_INFINITY {
-                m.serialize_entry("v", "-Infinity")?;
-            } else {
-                m.serialize_entry("v", &f)?;
+            // The table's own Option is the finite/non-finite split —
+            // one discrimination, no re-derived guard, same bytes.
+            match non_finite_float_text_of(f) {
+                Some(spelling) => m.serialize_entry("v", spelling)?,
+                None => m.serialize_entry("v", &f)?,
             }
         }
     }

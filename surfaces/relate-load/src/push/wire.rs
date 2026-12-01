@@ -1,7 +1,8 @@
 //! The push side of the typed wire (ADR-0401 §2) — the one owner of the
 //! row's wire contract: the `{"$type": …, "_value": …}` parameter
 //! envelopes the Query API's typed request media type carries (the exact
-//! inverse of [`crate::typed_value::decode_value`]), the request dialect
+//! inverse of [`relate::typed_response_value`] — the facade's one tag
+//! table, ADR-0743), the request dialect
 //! each tag gates ([`TypedRequestVersion`]), the row-map field names the
 //! statements read ([`wire_field`], [`PROPS_FIELD`]), and the row body
 //! builder ([`write_row`]) — plus Cypher identifier quoting for the

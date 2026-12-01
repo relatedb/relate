@@ -4,6 +4,11 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use indexmap::IndexMap;
 use std::fmt;
 
+// The float-text vocabulary's own module (ADR-0743 item 5), re-exported
+// once — the one public path the engine's text forms already name.
+mod float_text;
+pub use float_text::{float_text, non_finite_float_text_of, parse_non_finite_float_text};
+
 /// ISO 8601 duration with separate month, day, second, and nanosecond components.
 /// chrono::Duration does not support months/years, so we need a custom type.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,31 +176,6 @@ impl fmt::Display for PointValue {
     }
 }
 
-/// The engine's one float rendering policy: `NaN`, `Infinity`, `-Infinity`,
-/// otherwise Rust's shortest round-tripping decimal with a `.0` appended when
-/// `Display` emits no fractional part (so `1.0` never reads as the integer
-/// `1`), never scientific notation. The engine's own text forms — the
-/// `relate_core::Value` display/literal, the Query API v2 `Float` encoding and
-/// EWKT point text — read this one function. The ADR-0280 JSON wire
-/// (`wire::json_f64`, through `CypherValue`'s Display) keeps that ADR's own
-/// `Inf`/`-Inf` spelling by decision, so this is not a claim about it.
-pub fn float_text(f: f64) -> String {
-    if f.is_nan() {
-        return "NaN".into();
-    }
-    if f == f64::INFINITY {
-        return "Infinity".into();
-    }
-    if f == f64::NEG_INFINITY {
-        return "-Infinity".into();
-    }
-    let mut rendered = format!("{f}");
-    if !rendered.contains('.') {
-        rendered.push_str(".0");
-    }
-    rendered
-}
-
 /// Why [`VectorCoordKind::coerce`] rejected a coordinate — the reason
 /// vocabulary the boundary that renders it maps to its typed error
 /// (ADR-0706); the model owns no user-facing sentence.
@@ -280,7 +260,7 @@ impl VectorCoordKind {
     /// forward mapping: every surface that writes the wire (push's
     /// parameter envelopes, serve's typed responses) consults this, and
     /// the decode side resolves the same names through
-    /// [`VectorCoordKind::from_alias`].
+    /// [`VectorCoordKind::from_query_api_name`].
     pub fn query_api_name(&self) -> Option<&'static str> {
         match self {
             VectorCoordKind::Int8 => Some("INT8"),
@@ -291,6 +271,21 @@ impl VectorCoordKind {
             VectorCoordKind::Float64 => Some("FLOAT64"),
             VectorCoordKind::Float16 | VectorCoordKind::BFloat16 => None,
         }
+    }
+
+    /// The inverse of [`VectorCoordKind::query_api_name`]: the kind a
+    /// wire `coordinatesType` name spells, `None` for anything else.
+    /// Derived, not copied — the wide [`VectorCoordKind::from_alias`]
+    /// table resolves the name to a kind and the forward mapping
+    /// confirms the name is exactly that kind's wire spelling — so the
+    /// six-name vocabulary lives only in `query_api_name` and the two
+    /// directions cannot drift. The decode side of the one wire-name
+    /// mapping: a wider alias such as `INTEGER8` answers HTTP 400 on a
+    /// real server, and `FLOAT16`/`BFLOAT16` have no wire name to
+    /// arrive under.
+    pub fn from_query_api_name(name: &str) -> Option<Self> {
+        let kind = Self::from_alias(name)?;
+        (kind.query_api_name() == Some(name)).then_some(kind)
     }
 
     /// Resolves the full CIP-200 alias vocabulary accepted by the `vector()`

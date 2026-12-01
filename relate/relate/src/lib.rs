@@ -36,6 +36,7 @@ pub mod test_opts;
 mod tests;
 mod token_budget;
 mod token_changes;
+mod typed_value;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -113,6 +114,7 @@ pub use relate_executor::{
     PatternEngine, PhaseTimes, Procedure, PullKind, QueryStats, RemoteFailure, StartReason,
     StatementEffect, StoreReads, VectorScanCounters, WalkStart,
 };
+pub use typed_value::{typed_param_value, typed_response_value, TypedValueError};
 // Research-only (speed-of-light kernels), quarantined behind the
 // non-default `research` cargo feature (ADR-0476): this re-export and the
 // `sol_graph` method on `Database` below compile only under it.

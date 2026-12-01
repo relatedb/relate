@@ -35,9 +35,9 @@ pub use schema::SchemaStats;
 pub use shape::split_statements;
 pub use shape::{assert_graph_shape, looks_like_path, resolve_shape_query};
 pub use stream::{load_streaming, StreamingLoad};
-// The decoder's error type is public because `TypedWireError::error`
-// exposes it; `decode_value` itself stays crate-internal (ADR-0181 item 7).
-pub use typed_value::DecodeError;
+// The decoder itself and its error type are the facade's one tag table
+// (ADR-0743): `TypedWireError::error` exposes `relate::TypedValueError`,
+// named through the facade — the pull path's pins live in `typed_value`.
 
 /// Source connection and shape query for [`load_streaming`].
 #[derive(Debug, Clone)]

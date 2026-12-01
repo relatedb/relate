@@ -420,6 +420,111 @@ fn test_push_writes_the_query_api_typed_envelopes() {
     server.stop();
 }
 
+/// The ticket's A/B, end to end (REL8-2534, ADR-0743): a store carrying
+/// the encodable property types, pushed into a **served** remote, keeps
+/// its Cypher types there — the push encoder's envelopes meet the serve
+/// request fold's shared decoder. Before the shared decoder the push
+/// "succeeded" while silently degrading types: the INT8 vector landed
+/// `LIST<FLOAT NOT NULL>`, the `datetime()` a STRING.
+#[cfg(all(unix, feature = "http", feature = "mcp"))]
+#[test]
+fn test_push_into_serve_keeps_cypher_types() {
+    use relate_test_support::loopback::{exchange, post_with_content_type};
+    use support::serve::{auth_header, free_port, graph_db, spawn_serve, wait_for_ports, AUTH};
+
+    let home = tempdir();
+    let db = home.path().join("graph");
+    let statements = [
+        "CREATE CONSTRAINT t_id IF NOT EXISTS FOR (t:Typed) REQUIRE t.id IS UNIQUE",
+        "CREATE (:Typed {id: 't1', \
+             d: date('2024-01-01'), \
+             dt: datetime(), \
+             dur: duration('P1Y2M3DT4H5M6.5S'), \
+             u: uuid('550e8400-e29b-41d4-a716-446655440000'), \
+             vi8: vector([1, 2, 3], 3, INT8), \
+             pt: point({x: 1.2, y: 3.4})})",
+    ];
+    for statement in statements {
+        support::seed_database(home.path(), &db, &[], statement);
+    }
+    // The served remote: a fresh store under its own home, behind the
+    // serve suites' pinned credential.
+    let serve_home = tempdir();
+    let serve_db = graph_db(&serve_home);
+    let http_port = free_port();
+    let mcp_port = free_port();
+    let server = spawn_serve(&serve_db, http_port, mcp_port, Some(AUTH));
+    wait_for_ports(&[http_port, mcp_port]);
+    let env = serve_home.path().join("serve.env");
+    std::fs::write(
+        &env,
+        format!(
+            "NEO4J_URI=http://127.0.0.1:{http_port}\nNEO4J_USERNAME=neo4j\nNEO4J_PASSWORD=s3cret\n"
+        ),
+    )
+    .unwrap();
+    let (status, _, stderr) =
+        run_cli(Opts::new(&push_args(&env, &db, &[])).in_home(serve_home.path()));
+    assert!(status.success(), "push into serve failed: {stderr}");
+
+    // The served store's own answer: every pushed property answers with
+    // its engine type (valueType is engine-side, so the UUID's wire
+    // crossing cannot mask it), and the typed response carries the
+    // vector's coordinate kind — not a LIST<FLOAT>.
+    let types = r#"{"statement": "MATCH (t:Typed) RETURN valueType(t.d) AS d, valueType(t.u) AS u, valueType(t.vi8) AS vi8, valueType(t.dur) AS dur"}"#;
+    let request = post_with_content_type(
+        "/db/neo4j/query/v2",
+        "application/vnd.neo4j.query.v1.2",
+        types,
+        &[("authorization", &auth_header())],
+    );
+    let (status, raw) = exchange(http_port, request.as_bytes());
+    assert_eq!(status, 200, "{raw}");
+    let served: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        served["data"]["values"],
+        serde_json::json!([[
+            "DATE NOT NULL",
+            "UUID NOT NULL",
+            "VECTOR<INTEGER8 NOT NULL>(3) NOT NULL",
+            "DURATION NOT NULL",
+        ]]),
+        "{served}"
+    );
+    let echo = r#"{"statement": "MATCH (t:Typed) RETURN t.d AS d, t.vi8 AS vi8, t.dt AS dt"}"#;
+    let request = post_with_content_type(
+        "/db/neo4j/query/v2",
+        "application/vnd.neo4j.query.v1.2",
+        echo,
+        &[
+            ("accept", "application/vnd.neo4j.query.v1.2"),
+            ("authorization", &auth_header()),
+        ],
+    );
+    let (status, raw) = exchange(http_port, request.as_bytes());
+    assert_eq!(status, 200, "{raw}");
+    let served: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let [d, vi8, dt] = &served["data"]["values"][0].as_array().unwrap()[..] else {
+        panic!("three cells: {served}");
+    };
+    assert_eq!(
+        d,
+        &serde_json::json!({"$type": "Date", "_value": "2024-01-01"}),
+        "{served}"
+    );
+    assert_eq!(
+        vi8,
+        &serde_json::json!({"$type": "Vector",
+            "_value": {"coordinatesType": "INT8", "coordinates": ["1", "2", "3"]}}),
+        "{served}"
+    );
+    // `datetime()` resolves through UTC, so it travels and lands as the
+    // offset-only spelling (the push encoder's mirrored split).
+    assert_eq!(dt["$type"], "OffsetDateTime", "{served}");
+    assert!(dt["_value"].as_str().unwrap().ends_with('Z'), "{served}");
+    server.stop();
+}
+
 /// A pre-read failure fails closed with the remote's own error (ADR-0401
 /// §4): exit 1, nothing written.
 #[test]

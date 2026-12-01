@@ -6,16 +6,34 @@ use super::*;
 use relate_model::VectorCoords;
 use std::collections::BTreeMap;
 
+/// Decode one encoded envelope through the shared seam, panicking with
+/// the envelope — the one decode spelling this module's tests read
+/// through (the decoder has one home, ADR-0743, so its test seam does
+/// too).
+fn decoded(encoded: &serde_json::Value) -> Value {
+    relate::typed_response_value(encoded).unwrap_or_else(|e| panic!("{encoded:?}: {e}"))
+}
+
+/// Encode through the seam — the labelled panic, returning the whole
+/// pair (envelope + gated dialect) so every row, envelope-asserting or
+/// dialect-asserting, reads through the one spelling.
+fn encoded(value: &Value) -> (serde_json::Value, TypedRequestVersion) {
+    encode_value(value).unwrap_or_else(|e| panic!("encoding failed: {e}"))
+}
+
+/// The module's one decode-compare seam: decode through [`decoded`],
+/// compare with a plain `assert!` — `assert_eq!` Debug-formats its
+/// operands, and a formatted UUID reads as logged sensitive data to
+/// code scanning, so the engine value is never formatted into a
+/// message; the encoded envelope carries the identification. The
+/// no-Debug rule lives here, once.
+fn assert_decodes_to(encoded: &serde_json::Value, value: &Value) {
+    assert!(decoded(encoded) == *value, "via {encoded}");
+}
+
 fn round_trips(value: Value) {
-    // A static panic label and a plain assert: the engine value is never
-    // formatted into a message (a formatted UUID reads as logged
-    // sensitive data to code scanning), and a plain `assert!` does not
-    // Debug-format the operands the way `assert_eq!` does — the encoded
-    // envelope carries the identification.
-    let (encoded, _) = encode_value(&value).unwrap_or_else(|e| panic!("encoding failed: {e}"));
-    let decoded =
-        crate::typed_value::decode_value(&encoded).unwrap_or_else(|e| panic!("{encoded:?}: {e}"));
-    assert!(decoded == value, "via {encoded}");
+    let (encoded, _) = encoded(&value);
+    assert_decodes_to(&encoded, &value);
 }
 
 fn temporal(kind: &str, iso: &str) -> relate::Temporal {
@@ -97,7 +115,7 @@ fn the_encoder_gates_each_tags_dialect() {
         ),
         ("Uuid", Value::Uuid(0x1234u128), TypedRequestVersion::V1_2),
     ] {
-        let (_, version) = encode_value(&value).unwrap();
+        let (_, version) = encoded(&value);
         assert_eq!(version, expected, "{label}");
     }
 }
@@ -237,7 +255,7 @@ fn nonfinite_floats_encode_to_the_query_api_spellings() {
         (f64::INFINITY, "Infinity"),
         (f64::NEG_INFINITY, "-Infinity"),
     ] {
-        let encoded = encode_value(&Value::Float(f)).unwrap().0;
+        let (encoded, _) = encoded(&Value::Float(f));
         assert_eq!(encoded["_value"], Json::String(expected.to_string()));
         let text = encoded["_value"].as_str().unwrap();
         // total_cmp: NaN compares equal to itself under the total order.
@@ -297,7 +315,7 @@ fn vector_coordinates_type_uses_the_query_api_vocabulary() {
         ),
     ] {
         let value = Value::vector(kind, coords);
-        let encoded = encode_value(&value).unwrap().0;
+        let (encoded, _) = encoded(&value);
         assert_eq!(
             encoded,
             serde_json::json!({
@@ -306,11 +324,7 @@ fn vector_coordinates_type_uses_the_query_api_vocabulary() {
             }),
             "{kind:?}"
         );
-        assert_eq!(
-            crate::typed_value::decode_value(&encoded).unwrap(),
-            value,
-            "{kind:?}"
-        );
+        assert_decodes_to(&encoded, &value);
     }
 }
 
@@ -432,8 +446,9 @@ fn every_kind_encodes_to_the_query_api_dialect() {
 fn non_iana_zoned_datetimes_travel_as_offset_datetime() {
     for iso in ["2026-01-15T12:34:56Z", "2026-01-15T12:34:56[UTC]"] {
         let value = Value::Temporal(temporal("datetime", iso));
+        let (encoded, _) = encoded(&value);
         assert_eq!(
-            encode_value(&value).unwrap().0,
+            encoded,
             serde_json::json!({"$type": "OffsetDateTime", "_value": "2026-01-15T12:34:56Z"}),
             "{iso}"
         );

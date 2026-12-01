@@ -305,6 +305,10 @@ preserves its prior graph and manifest bytes on both Native and Memory VFS.
 JSON **query parameters** are a
 separate format: all objects stay maps, even when they contain `__type`; use
 Cypher constructors for typed values or pass typed Rust values directly. The
+Query API's typed envelope dialect has its own folds: `typed_param_value`
+(request side) and `typed_response_value` (response wire) decode
+`{"$type","_value"}` values to the engine types their tags name — the one
+decoder `relate serve` and `relate pull` share (ADR-0743). The
 [CI-run persistence examples](examples/decoder_formats.md) exercise valid
 map/Point writes and a non-finite write error as well as both decode policies.
 

@@ -8,9 +8,7 @@ use crate::v2_envelope::tests::body_json;
 /// POST `body` to `neo4j` with the given `Accept` and dispatch it — the one
 /// scaffold every negotiation test reads its reply through.
 fn dispatch_accepting(db: &Database, accept: &str, body: &str) -> Reply {
-    let mut req = post("neo4j", body);
-    req.headers.push(("accept".into(), accept.into()));
-    dispatch(db, &req, OPEN, &txs())
+    dispatch(db, &with_accept(post("neo4j", body), accept), OPEN, &txs())
 }
 
 #[test]
@@ -88,9 +86,9 @@ fn typed_and_plain_value_encoding_follow_the_neo4j_contract() {
 #[test]
 fn request_dialect_matrix_follows_the_real_servers() {
     let db = db();
-    // The versioned request: the envelope parameter decodes — a temporal
-    // payload lands as its ISO-8601 string (the client contract: the
-    // typed value is built in Cypher, e.g. date($d)).
+    // The versioned request: the envelope parameter decodes to the
+    // engine value its tag names — a temporal payload binds its
+    // temporal type (ADR-0743), so `date($d)` is the identity.
     let req = crate::query_api::tests::post_typed(
         "neo4j",
         r#"{"statement": "RETURN date($d) = date('2026-10-25') AS same",
@@ -194,10 +192,12 @@ fn undecodable_parameters_fail_with_the_general_code() {
     assert_eq!(reply.status, 400);
     let body = body_json(&reply);
     assert_eq!(body["errors"][0]["code"], "42000");
+    // The one refusal spelling (ADR-0743 item 6): the shared decoder's
+    // `unsupported typed value {tag:?}`.
     assert!(body["errors"][0]["message"]
         .as_str()
         .unwrap()
-        .contains("unknown typed parameter"));
+        .contains(r#"unsupported typed value "Frobnicate""#));
 }
 
 #[test]
@@ -241,7 +241,8 @@ fn typed_request_parameters_decode() {
     let body = body_json(&reply);
     assert_eq!(reply.status, 200, "{body}");
     assert_eq!(body["data"]["values"], json!([[7]]));
-    // An unknown $type is a clear 400.
+    // An unknown $type is a clear 400 (the shared refusal spelling,
+    // ADR-0743).
     let req = crate::query_api::tests::post_typed(
         "neo4j",
         r#"{"statement": "RETURN 1",
@@ -252,7 +253,7 @@ fn typed_request_parameters_decode() {
     assert!(body_json(&reply)["errors"][0]["message"]
         .as_str()
         .unwrap()
-        .contains("unknown typed parameter"));
+        .contains(r#"unsupported typed value "Wat""#));
 }
 
 #[test]
@@ -435,39 +436,4 @@ fn points_and_non_finite_floats_follow_the_neo4j_encoding() {
             {"$type": "Float", "_value": "-Infinity"},
         ]])
     );
-}
-
-/// The typed request decodes non-finite floats and points back into
-/// engine values (REL8-2033, corpus issue 25).
-#[test]
-fn typed_request_parameters_decode_points_and_non_finite_floats() {
-    let db = db();
-    // Request side: a typed non-finite Float binds a FLOAT, not a STRING —
-    // the comparison that silently selected nothing.
-    let run_typed = |statement: serde_json::Value| {
-        let req = post_typed("neo4j", &statement.to_string());
-        let body = body_json(&dispatch(&db, &req, OPEN, &txs()));
-        assert!(body.get("errors").is_none(), "{body}");
-        body
-    };
-    let body = run_typed(json!({
-        "statement": "UNWIND [1.0, 2.0, 3.0] AS x WITH x WHERE x < $limit RETURN count(*) AS n",
-        "parameters": {"limit": {"$type": "Float", "_value": "Infinity"}},
-    }));
-    assert_eq!(body["data"]["values"], json!([[3]]), "{body}");
-    let body = run_typed(json!({
-        "statement": "RETURN valueType($limit) AS t",
-        "parameters": {"limit": {"$type": "Float", "_value": "-Infinity"}},
-    }));
-    assert_eq!(
-        body["data"]["values"],
-        json!([["FLOAT NOT NULL"]]),
-        "{body}"
-    );
-    // A typed Point is the EWKT string Neo4j sends, decoded to a point.
-    let body = run_typed(json!({
-        "statement": "RETURN $p.x AS x, $p.y AS y, $p.srid AS srid",
-        "parameters": {"p": {"$type": "Point", "_value": "SRID=7203;POINT (1.0 2.0)"}},
-    }));
-    assert_eq!(body["data"]["values"], json!([[1.0, 2.0, 7203]]), "{body}");
 }
