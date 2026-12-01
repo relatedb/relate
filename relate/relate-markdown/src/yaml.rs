@@ -373,6 +373,27 @@ pub fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
+/// The one split-and-parse boundary (ADR-0406 §6, as amended by
+/// ADR-0746): split the file, parse a present frontmatter block, and
+/// refuse one that does not parse — the error names `file` and carries
+/// the parser's message with its line, the same fail-closed shape as
+/// the key-mismatch refusal. Every caller crosses here — the storage
+/// codec's load and the text entry point
+/// ([`crate::parse_node_doc`]) — never re-spelling the wrap; a file
+/// with no frontmatter block parses as `None` (the body-only file, a
+/// shape of the grammar, not a failure).
+pub fn parse_frontmatter<'a>(
+    text: &'a str,
+    file: &str,
+) -> Result<(Option<serde_json::Value>, &'a str)> {
+    let (yaml, body) = split_frontmatter(text);
+    let root = yaml
+        .map(parse_yaml_value)
+        .transpose()
+        .map_err(|e| crate::vault_error(format!("{file}: {e}")))?;
+    Ok((root, body))
+}
+
 /// Re-join frontmatter YAML and body into file text (the inverse of
 /// [`split_frontmatter`]).
 pub(crate) fn join_frontmatter(yaml: &str, body: &str) -> String {
@@ -534,7 +555,7 @@ const BLOCK_SCALAR_THRESHOLD: usize = 80;
 /// A mapping key's spelling: plain when safe, double-quoted otherwise —
 /// never the `|-` block form, which is invalid in key position (a
 /// checkpoint that wrote one would produce a file the next open
-/// demotes to raw passthrough, silently losing the node).
+/// refuses, naming the file and line — ADR-0746).
 fn emit_key(text: &str) -> String {
     if is_plain_safe(text) {
         text.to_string()

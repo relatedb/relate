@@ -26,13 +26,11 @@ pub(crate) fn ensure_dump_ids(next_node_id: i64, next_rel_id: i64) -> Result<()>
 }
 
 /// Refuse a dump whose shape cannot round-trip: an exhausted snapshot
-/// timestamp or a negative next-id counter — the one spelling every writer
-/// consults ([`SnapshotContents::from_graph`], the sharded Parquet writer
-/// and the markdown writer); [`SnapshotRows::into_graph`] re-consults the
-/// id half on the read side. Each refusal keeps its own authored text —
-/// the dedup is of the code path, never of the message a caller sees. The
-/// markdown writer keeps its own authored refusal for the timestamp half,
-/// so the re-export's only caller is the sharded Parquet writer.
+/// timestamp or a negative next-id counter — the one spelling every
+/// writer consults through [`SnapshotContents::from_graph`] (the
+/// sharded Parquet writer re-consults it ahead of creating any shard);
+/// [`SnapshotRows::into_graph`] re-consults the id half on the read
+/// side.
 pub(crate) fn ensure_dump_shape(
     snapshot_ts: u64,
     next_node_id: i64,

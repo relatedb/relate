@@ -21,7 +21,6 @@ mod kind;
 
 pub(crate) mod markdown;
 mod model;
-pub(crate) use model::ensure_dump_ids;
 #[cfg(parquet_codec)]
 pub(crate) use model::ensure_dump_shape;
 pub(crate) mod open_config;

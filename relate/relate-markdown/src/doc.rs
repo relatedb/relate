@@ -58,7 +58,7 @@ use serde_json::Value;
 use crate::body::{parse_body_properties, render_body_properties, representable_as_body};
 use crate::link::{parse_link, render_wikilink, LinkTarget};
 use crate::vault_error;
-use crate::yaml::{emit_yaml_entries, join_frontmatter, parse_yaml_value, split_frontmatter};
+use crate::yaml::{emit_yaml_entries, join_frontmatter};
 
 /// Frontmatter key carrying the primary label (OKF's required `type`).
 pub(crate) const KEY_TYPE: &str = "type";
@@ -177,27 +177,6 @@ impl NodeDoc {
             })
             .collect()
     }
-
-    /// Set one body property (a builder for the body-only load path —
-    /// the raw-file tolerance names the label's first body property).
-    /// [`body_property`]'s rule is the contract: text that cannot be
-    /// the body (blank, outer whitespace) inserts no property — the
-    /// tolerance's own semantics for a raw file with no usable body,
-    /// not a silent drop a caller could miss.
-    pub fn with_body_property(mut self, name: &str, body: String) -> Self {
-        if let Some(value) = body_property(body) {
-            self.properties.insert(name.to_string(), value);
-        }
-        self
-    }
-}
-
-/// The body property's value: text that can be the bare body (non-empty,
-/// no outer whitespace) is the file body; any other text is no property
-/// at all — the construction half of the body rule, shared by the parser
-/// and the builder.
-fn body_property(body: String) -> Option<Value> {
-    representable_as_body(&body).then_some(Value::String(body))
 }
 
 /// The reserved frontmatter vocabulary, classified once: the parser's
@@ -332,7 +311,11 @@ pub fn validate_body_properties(props: &[String]) -> Result<()> {
 /// Parse one node file. `label` is the label directory; `file` names
 /// the file in error messages; `rel_types` is the relationship-type
 /// vocabulary the classification consults (ADR-0406 §4); `body_props`
-/// is the label's ordered body-property list (ADR-0460).
+/// is the label's ordered body-property list (ADR-0460). A frontmatter
+/// block that does not parse is an error naming the file and the
+/// parser's message with its line (ADR-0746) — parsed before the
+/// grammar guard, the load path's own order — through the one
+/// split-and-parse boundary ([`parse_frontmatter`]).
 pub fn parse_node_doc(
     label: &str,
     file: &str,
@@ -340,18 +323,18 @@ pub fn parse_node_doc(
     rel_types: &BTreeSet<String>,
     body_props: &[String],
 ) -> Result<NodeDoc> {
-    let grammar = VaultGrammar::new(rel_types, body_props)?;
-    let (frontmatter, body_text) = split_frontmatter(text);
-    let root = frontmatter.map(parse_yaml_value).transpose()?;
-    parse_root(label, file, root, body_text, &grammar)
+    let (root, body_text) = crate::parse_frontmatter(text, file)?;
+    // The already-parsed entry point owns the one grammar-entry
+    // sequence — the text form never re-composes the guard pair.
+    parse_node_doc_root(label, file, root, body_text, rel_types, body_props)
 }
 
 /// The already-parsed form of [`parse_node_doc`]: the caller that has
-/// classified the frontmatter tri-state (absent, parsed,
-/// present-but-unparseable) hands the parsed root over, so a file's
-/// yaml is parsed exactly once per open — the classification pass and
-/// the node parse share the one parse. `root: None` is absent
-/// frontmatter.
+/// split the frontmatter — and refused a present-but-unparseable
+/// block, the open's own boundary (ADR-0746) — hands the parsed root
+/// over, so a file's yaml is parsed exactly once per open — the
+/// classification pass and the node parse share the one parse.
+/// `root: None` is absent frontmatter.
 pub fn parse_node_doc_root(
     label: &str,
     file: &str,
