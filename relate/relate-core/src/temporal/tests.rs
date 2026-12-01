@@ -172,6 +172,69 @@ fn parse_iso_year_month_and_compact_time_offset() {
     );
 }
 
+/// REL8-2571: a year-month-only datetime body is year and month, not a
+/// year with the month read as its offset — `datetime('2024-02')` was
+/// `2024-01-01T00:00-02:00` (the `-02` consumed as a zone offset, the
+/// month defaulted to January); live Neo4j 2026.11.0 reads
+/// `2024-02-01T00:00Z` (and `localdatetime('2024-02')` →
+/// `2024-02-01T00:00`). The agreeing shapes the card records keep
+/// agreeing, and an offset after a time component — either sign, and the
+/// hour-only spelling — still splits; the compact-time offset split is
+/// the `time` kind's own and stays.
+#[test]
+fn a_year_month_datetime_body_is_year_and_month_not_an_offset() {
+    assert_eq!(
+        parse_iso("datetime", "2024-02").unwrap().iso_string(),
+        "2024-02-01T00:00Z"
+    );
+    assert_eq!(
+        parse_iso("localdatetime", "2024-02").unwrap().iso_string(),
+        "2024-02-01T00:00"
+    );
+    // The agreeing contrasts the card records.
+    assert_eq!(
+        parse_iso("date", "2024-02").unwrap().iso_string(),
+        "2024-02-01"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-01").unwrap().iso_string(),
+        "2024-02-01T00:00Z"
+    );
+    // A real offset follows a time component: positive and negative
+    // colon forms, and the hour-only spelling.
+    assert_eq!(
+        parse_iso("datetime", "2024-02-01T00:00+02:00")
+            .unwrap()
+            .iso_string(),
+        "2024-02-01T00:00+02:00"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-01T00:00:30-05:30")
+            .unwrap()
+            .iso_string(),
+        "2024-02-01T00:00:30-05:30"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-01T00:00-02")
+            .unwrap()
+            .iso_string(),
+        "2024-02-01T00:00-02:00"
+    );
+    assert_eq!(
+        parse_iso("localdatetime", "2024-02-01T00:00+02:00")
+            .unwrap()
+            .iso_string(),
+        "2024-02-01T00:00"
+    );
+    // The compact-time offset is the `time` kind's rule and stays: a
+    // digits-only body before the dash is a time, its tail the offset —
+    // the dash spelling keeps its negative offset.
+    assert_eq!(
+        parse_iso("time", "2140-02").unwrap().iso_string(),
+        "21:40-02:00"
+    );
+}
+
 /// The padded-ISO fast value is the general construction's value, and
 /// only ever answers for the exact padded form of a real calendar date:
 /// for every case — real calendar dates, impossible padded dates (the

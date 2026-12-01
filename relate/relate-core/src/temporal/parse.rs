@@ -28,7 +28,7 @@ pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
         // rather than the kind falling out of a shared guard into the
         // "unknown temporal kind" arm.
         "localtime" => parse_naive_time(s).map(Temporal::LocalTime),
-        "time" => parse_time_str(s),
+        "time" => parse_zoned_time(s),
         "localdatetime" => parse_localdatetime_str(s),
         "datetime" => parse_zoned_dt(s),
         "duration" => parse_duration_iso(s),
@@ -53,27 +53,21 @@ fn compact_time_offset(body: &str, off: &str) -> bool {
         && parse_offset(off).is_ok()
 }
 
-/// Whether a time literal carries an offset marker: a `+`/`Z` suffix, or a
-/// `-` past the first byte (a `-` in the first position is a sign the time
-/// grammar never has, so it is left to the parser's own rejection).
-fn time_has_offset(s: &str) -> bool {
-    s.contains('+') || s.contains('Z') || s.get(1..).unwrap_or("").contains('-')
-}
-
-/// A `time` literal: the zone-less spelling builds the offset-zero wall
-/// clock, a carrying one goes through [`parse_zoned_time`]. A `time` literal
-/// has no date, so a bracketed zone name is not assignable to it; the
-/// reference engine rejects the literal rather than dropping the zone.
-fn parse_time_str(s: &str) -> Result<Temporal> {
+/// A `time` literal: the bracketed-zone rejection and the offset split
+/// are the kind's whole grammar — a literal carrying no offset marker
+/// reads as the offset-zero wall clock. A `time` literal has no date, so
+/// a bracketed zone name is not assignable to it; the reference engine
+/// rejects the literal rather than dropping the zone.
+fn parse_zoned_time(s: &str) -> Result<Temporal> {
     if s.contains('[') {
         return Err(Error::argument_error(
             "Using a named time zone is not valid for a time without a date.",
         ));
     }
-    if time_has_offset(s) {
-        return parse_zoned_time(s);
-    }
-    parse_naive_time(s).map(|time| Temporal::Time { time, offset: 0 })
+    let (body, off) = split_time_offset(s);
+    let time = parse_naive_time(body)?;
+    let offset = off.map(parse_offset).transpose()?.unwrap_or(0);
+    Ok(Temporal::Time { time, offset })
 }
 
 pub fn parse_pattern(kind: &str, value: &str, pattern: &str) -> Result<Temporal> {
@@ -275,20 +269,57 @@ fn parse_ordinal_date(s: &str) -> Option<NaiveDate> {
     None
 }
 
+/// A civil wall clock — the far-year fields `parse_civil_body` reads and
+/// `civil_zoned_dt` completes (ADR-0683): one named shape, so the wall
+/// clock is decoded once at construction and never re-packed by position
+/// at a use site.
+struct CivilWall {
+    year: i64,
+    month: u32,
+    day: u32,
+    time: NaiveTime,
+}
+
+/// The wall clock a datetime body names — the one chrono-then-civil
+/// ladder (ADR-0683) the localdatetime and zoned-literal paths share:
+/// chrono first so its own rejections keep their texts, the civil body
+/// claiming only a year outside chrono's range, the chrono error
+/// preserved when both decline.
+enum Wall {
+    Chrono(NaiveDateTime),
+    Civil(CivilWall),
+}
+
+fn parse_wall(body: &str) -> Result<Wall> {
+    let chrono_err = match parse_naive_dt(body) {
+        Ok(dt) => return Ok(Wall::Chrono(dt)),
+        Err(err) => err,
+    };
+    match parse_civil_body(body) {
+        Some(wall) => Ok(Wall::Civil(wall)),
+        None => Err(chrono_err),
+    }
+}
+
 fn parse_localdatetime_str(s: &str) -> Result<Temporal> {
     let (body, _) = split_offset(s);
-    if let Ok(dt) = parse_naive_dt(body) {
-        return Ok(Temporal::LocalDateTime(dt));
-    }
-    if let Some((year, month, day, time)) = parse_civil_body(body) {
-        return Ok(Temporal::CivilDateTime {
+    // The unit's own rejection names the whole literal, not the split
+    // body the ladder parsed.
+    match parse_wall(body) {
+        Ok(Wall::Chrono(dt)) => Ok(Temporal::LocalDateTime(dt)),
+        Ok(Wall::Civil(CivilWall {
             year,
             month,
             day,
             time,
-        });
+        })) => Ok(Temporal::CivilDateTime {
+            year,
+            month,
+            day,
+            time,
+        }),
+        Err(_) => Err(Error::ty(format!("cannot parse localdatetime '{s}'"))),
     }
-    Err(Error::ty(format!("cannot parse localdatetime '{s}'")))
 }
 
 fn parse_naive_time(input: &str) -> Result<NaiveTime> {
@@ -389,6 +420,16 @@ fn parse_naive_dt(s: &str) -> Result<NaiveDateTime> {
     Ok(date.and_time(time))
 }
 
+/// Split a trailing offset off a temporal literal's body. `Z` and `+`
+/// split wherever they are found: neither glyph appears in a date
+/// spelling, so its position needs no body-shape test. A `-` does — the
+/// month's own dash is a `-` a date body legitimately carries — so the
+/// `-` arm splits only after a body carrying `T` or `:`, the one shape a
+/// legal offset takes in a date-bearing kind (`2024-02` is year-month,
+/// not the year `2024` with a `-02` offset). The `time` kind's
+/// compact-dash rule — a body with neither `T` nor `:` can still be a
+/// compact time-of-day whose tail is its offset — is
+/// [`split_time_offset`]'s own, on top of this split.
 fn split_offset(s: &str) -> (&str, Option<&str>) {
     if let Some(i) = s.find('Z') {
         return (&s[..i], Some("Z"));
@@ -399,26 +440,33 @@ fn split_offset(s: &str) -> (&str, Option<&str>) {
         }
     }
     if let Some(i) = s.rfind('-') {
-        if i > 0 && s.as_bytes()[i - 1].is_ascii_digit() {
-            if s[..i].contains('T') || s[..i].contains(':') {
-                return (&s[..i], Some(&s[i..]));
-            }
-            if compact_time_offset(&s[..i], &s[i + 1..]) {
-                return (&s[..i], Some(&s[i..]));
-            }
+        if i > 0
+            && s.as_bytes()[i - 1].is_ascii_digit()
+            && (s[..i].contains('T') || s[..i].contains(':'))
+        {
+            return (&s[..i], Some(&s[i..]));
         }
     }
     (s, None)
 }
 
-/// A `time` literal's offset. The bracketed-zone rejection lives in
-/// [`parse_time_str`], which every `time` literal passes through first, so
-/// there is no second copy here.
-fn parse_zoned_time(s: &str) -> Result<Temporal> {
-    let (body, off) = split_offset(s);
-    let time = parse_naive_time(body)?;
-    let offset = off.map(parse_offset).transpose()?.unwrap_or(0);
-    Ok(Temporal::Time { time, offset })
+/// A `time` literal's offset split: [`split_offset`]'s grammar plus the
+/// compact-dash rule only that kind earns — a `time` body with no `T` or
+/// `:` is a compact time-of-day, so a digits-and-separator run before a
+/// trailing `-` is the time and the tail its offset
+/// ([`compact_time_offset`], the time kind's one spelling of it — its
+/// digit-and-dot body test is itself the no-`T`/no-`:` test, so the rule
+/// is stated once there).
+fn split_time_offset(s: &str) -> (&str, Option<&str>) {
+    if let Some(i) = s.rfind('-') {
+        if i > 0
+            && s.as_bytes()[i - 1].is_ascii_digit()
+            && compact_time_offset(&s[..i], &s[i + 1..])
+        {
+            return (&s[..i], Some(&s[i..]));
+        }
+    }
+    split_offset(s)
 }
 
 /// The one spelling of a named zone contradicted by a supplied offset.
@@ -433,28 +481,28 @@ fn check_matching_offset(zone: &str, want: Option<i32>, actual: i32) -> Result<(
 }
 
 fn parse_zoned_dt(s: &str) -> Result<Temporal> {
-    let (body, zone_part) = if let Some(i) = s.find('[') {
-        (&s[..i], Some(s[i + 1..].trim_end_matches(']')))
-    } else {
-        let (b, o) = split_offset(s);
-        (b, o)
+    // The bracket, when present, ends the body: the core is split once,
+    // and the bracket decides what the offset that split finds is —
+    // beside a bracket it disambiguates the wall clock inside a DST
+    // overlap (`datetime('2020-10-25T02:30+01:00[Europe/Stockholm]')` is
+    // the post-transition 02:30, not an error), without one it is itself
+    // the zone spec.
+    let (core, bracket) = s
+        .split_once('[')
+        .map_or((s, None), |(c, z)| (c, Some(z.trim_end_matches(']'))));
+    let (body, off) = split_offset(core);
+    let (zone_part, body_offset) = match bracket {
+        Some(zone) => (Some(zone), off),
+        None => (off, None),
     };
-    // An offset written beside a bracketed zone disambiguates the wall clock
-    // inside a DST overlap: `datetime('2020-10-25T02:30+01:00[Europe/Stockholm]')`
-    // is the post-transition 02:30, not an error.
-    let (body, body_offset) = split_offset(body);
-    // The chrono parse stays first so its own rejections — a malformed
-    // time, an unparsable date — answer exactly as before; the civil
-    // fallback (ADR-0683) only claims a body whose year is outside
-    // chrono's range, and only an offset or `Z` zone spec can complete it.
-    let local = match parse_naive_dt(body) {
-        Ok(dt) => dt,
-        Err(chrono_err) => {
-            return match parse_civil_body(body) {
-                Some(wall) => civil_zoned_dt(s, zone_part, body_offset, wall),
-                None => Err(chrono_err),
-            }
-        }
+    // The wall-clock ladder the localdatetime path shares (ADR-0683):
+    // chrono first so its own rejections keep their texts, the civil
+    // fallback claiming only a far year and completing only under an
+    // offset or `Z` zone spec.
+    let local = match parse_wall(body) {
+        Ok(Wall::Chrono(dt)) => dt,
+        Ok(Wall::Civil(wall)) => return civil_zoned_dt(s, zone_part, body_offset, wall),
+        Err(chrono_err) => return Err(chrono_err),
     };
     if let Some(z) = zone_part {
         let want = body_offset.map(parse_offset).transpose()?;
@@ -499,7 +547,7 @@ fn parse_zoned_dt(s: &str) -> Result<Temporal> {
 /// reached a civil fallback only because the chrono parse rejected it,
 /// and its rejection stands), an absent or empty time part is midnight,
 /// and a present malformed time declines — never a midnight substitution.
-fn parse_civil_body(body: &str) -> Option<(i64, u32, u32, NaiveTime)> {
+fn parse_civil_body(body: &str) -> Option<CivilWall> {
     // A date-alone body is midnight, the chrono parse's own rule.
     let (date_s, time_s) = body.split_once('T').unwrap_or((body, ""));
     let (year, month, day) = parse_civil_ymd(date_s)?;
@@ -517,7 +565,12 @@ fn parse_civil_body(body: &str) -> Option<(i64, u32, u32, NaiveTime)> {
     } else {
         parse_naive_time(time_s).ok()?
     };
-    Some((year, month, day, time))
+    Some(CivilWall {
+        year,
+        month,
+        day,
+        time,
+    })
 }
 
 /// Complete a far-year zoned datetime (ADR-0683): the civil wall clock
@@ -528,9 +581,14 @@ fn civil_zoned_dt(
     s: &str,
     zone_part: Option<&str>,
     body_offset: Option<&str>,
-    wall: (i64, u32, u32, NaiveTime),
+    wall: CivilWall,
 ) -> Result<Temporal> {
-    let (year, month, day, time) = wall;
+    let CivilWall {
+        year,
+        month,
+        day,
+        time,
+    } = wall;
     let want = body_offset.map(parse_offset).transpose()?;
     let (offset, zone) = match zone_part {
         // No offset and no bracket: the UTC reading, as the chrono path.
