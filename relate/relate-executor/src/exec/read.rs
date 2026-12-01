@@ -12,10 +12,9 @@ use crate::metrics::PlanMetricsSite;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::dispatch::{
-    execute_part_read_seeded, execute_part_read_streamed, streamable_part, PartStrategies,
-};
+use super::dispatch::{execute_part_read_seeded, execute_part_read_streamed, streamable_part};
 use super::{begin_statement_entry, finish_statement, walk_statement, QueryResult, ReadAdmission};
+use crate::ctx::PartStrategies;
 
 /// Execute a read-only plan at the caller-pinned timestamp in `admission`
 /// without repinning. The caller must keep its `Graph::pin_now()` guard alive

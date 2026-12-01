@@ -64,7 +64,6 @@ use crate::metrics::ParkedRecord;
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
-use super::dispatch::PartStrategies;
 use super::match_arm::hash_join_disabled;
 
 use super::aggregate::Aggregation;
@@ -233,7 +232,6 @@ fn stage_transform<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
     scope: Option<&'a Row>,
-    planned_strategy: Option<MatchStrategy>,
 ) -> Result<Option<Transform<'a>>> {
     match &clauses[0] {
         Clause::Match {
@@ -250,7 +248,7 @@ fn stage_transform<'a>(
             // SemiMask over the whole entering row set; chopping it into
             // CHAIN_BATCH streaming batches would re-scan the unshared probe
             // side once per batch instead of once for the whole clause.
-            if planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled()
+            if ctx.strategy(0) == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled()
             {
                 return Ok(None);
             }
@@ -298,16 +296,13 @@ fn stage_run<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
     scope: Option<&'a Row>,
-    strategies: Option<PartStrategies<'_>>,
-    first_clause_idx: usize,
 ) -> Result<Vec<Transform<'a>>> {
     let mut run = Vec::new();
     while run.len() < MAX_STAGES {
         let Some(rest) = clauses.get(run.len()..).filter(|rest| !rest.is_empty()) else {
             break;
         };
-        let planned = strategies.and_then(|s| s.get(first_clause_idx + run.len()));
-        let Some(transform) = stage_transform(ctx, rest, scope, planned)? else {
+        let Some(transform) = stage_transform(ctx.at_clause_offset(run.len()), rest, scope)? else {
             break;
         };
         run.push(transform);
@@ -329,7 +324,6 @@ fn stage_run<'a>(
 /// other consumer (no cap or fold) and is neither `OPTIONAL` nor a
 /// `SEARCH`. `class_slot` is the part's one aggregation classification slot; it is
 /// claimed only once every other check has passed.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_match_chain<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
@@ -337,10 +331,8 @@ pub(crate) fn open_match_chain<'a>(
     sink_class: &'a OnceCell<ProjectionClass<'a>>,
     scope: Option<&'a Row>,
     record: Option<ParkedRecord<'a>>,
-    strategies: Option<PartStrategies<'_>>,
-    head_idx: usize,
 ) -> Result<Option<MatchChain<'a>>> {
-    let mut transforms = stage_run(ctx, &clauses[1..], scope, strategies, head_idx + 1)?;
+    let mut transforms = stage_run(ctx.at_clause_offset(1), &clauses[1..], scope)?;
     let stages = transforms.len();
     if stages == 0 {
         return Ok(None);
@@ -681,7 +673,6 @@ pub(crate) enum LandingKind<'a> {
 /// own facts (`StageStats`) — because a held path under PROFILE would
 /// materialize the clause's whole output, changing the memory shape of the
 /// very statement PROFILE reports.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_match_consumer<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
@@ -689,16 +680,12 @@ pub(crate) fn open_match_consumer<'a>(
     sink_class: &'a OnceCell<ProjectionClass<'a>>,
     scope: Option<&'a Row>,
     record: Option<ParkedRecord<'a>>,
-    strategies: Option<PartStrategies<'_>>,
-    head_idx: usize,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;
     if let Some(fold) = open_match_fold(graph, clauses.get(1), class_slot, params, scope)? {
         return Ok(Some(MatchConsumer::Fold(fold)));
     }
-    if let Some(chain) = open_match_chain(
-        ctx, clauses, class_slot, sink_class, scope, record, strategies, head_idx,
-    )? {
+    if let Some(chain) = open_match_chain(ctx, clauses, class_slot, sink_class, scope, record)? {
         return Ok(Some(MatchConsumer::Chain(chain)));
     }
     // No intermediate stage: a named `DISTINCT` or an `ORDER BY … LIMIT`

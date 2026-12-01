@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_ir::Clause;
-use relate_planner::{LogicalPlan, MatchStrategy};
+use relate_planner::LogicalPlan;
 
 use crate::consumer::StreamSink;
-use crate::ctx::{ExecCtx, QueryCtx};
+use crate::ctx::{ExecCtx, PartStrategies, QueryCtx};
 use crate::graph::QueryStats;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
@@ -58,26 +58,6 @@ enum ClauseMode {
 impl ClauseMode {
     fn is_read(self) -> bool {
         matches!(self, ClauseMode::Read)
-    }
-}
-
-/// Per-part view of the planner's `MatchStrategy` table for one stage part (ADR-0737).
-#[derive(Clone, Copy)]
-pub(crate) struct PartStrategies<'p> {
-    map: &'p BTreeMap<(usize, usize), MatchStrategy>,
-    part_idx: usize,
-}
-
-impl<'p> PartStrategies<'p> {
-    pub(crate) fn for_part(plan: &'p LogicalPlan, part_idx: usize) -> Self {
-        Self {
-            map: &plan.match_strategies,
-            part_idx,
-        }
-    }
-
-    pub(crate) fn get(self, clause_idx: usize) -> Option<MatchStrategy> {
-        self.map.get(&(self.part_idx, clause_idx)).copied()
     }
 }
 
@@ -181,7 +161,9 @@ fn run_clauses_mode(
     // loop (stellar round 2, F-2-21): the authenticated principal
     // (ADR-0273) travels with it, so every clause arm consumes the same
     // context — no per-arm construction.
-    let ctx = ExecCtx::new(graph, params).with_principal(qctx.principal);
+    let ctx = ExecCtx::new(graph, params)
+        .with_principal(qctx.principal)
+        .with_strategies(strategies);
     let mut last_result: Option<QueryResult> = None;
     // LABS-370 (v1): the count-only short-circuit — a whole-population
     // count answers from the maintained statistics (the label counts, the
@@ -468,7 +450,6 @@ fn run_clauses_mode(
                     &sink_class,
                     scope,
                     profile,
-                    strategies,
                 )?;
                 last_result = arm.last_result.or(last_result);
                 skip = arm.skip;

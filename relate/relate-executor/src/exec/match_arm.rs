@@ -15,7 +15,6 @@ use crate::row::Row;
 
 use super::aggregate::Aggregation;
 use super::classification::ProjectionClass;
-use super::dispatch::PartStrategies;
 use super::match_chain::{open_match_consumer, Landing, LandingKind, MatchConsumer};
 use super::match_clause::{
     charge_finished_container, run_match_operator_ladder, LadderFacts, LadderRun, MatchClauseInputs,
@@ -70,9 +69,8 @@ pub(super) fn exec_match_arm<'a>(
     sink_class: &'a OnceCell<ProjectionClass<'a>>,
     scope: Option<&'a Row>,
     profile: Option<PlanMetricsSite<'a>>,
-    strategies: Option<PartStrategies<'_>>,
 ) -> Result<MatchArm<'a>> {
-    let planned_strategy = strategies.and_then(|s| s.get(i));
+    let planned_strategy = ctx.strategy(i);
     let ExecCtx { graph, params, .. } = ctx;
     let Clause::Match {
         optional,
@@ -108,14 +106,12 @@ pub(super) fn exec_match_arm<'a>(
             None
         } else {
             open_match_consumer(
-                ctx,
+                ctx.at_clause_offset(i),
                 &clauses[i..],
                 fold_class,
                 sink_class,
                 scope,
                 profile.map(|site| ParkedRecord::at(site, i)),
-                strategies,
-                i,
             )?
         };
         rows = search_match_clause(
@@ -229,14 +225,12 @@ pub(super) fn exec_match_arm<'a>(
                 // to rows (ADR-0555, `match_chain.rs`).
                 let consumer = if cap.is_none() && !optional {
                     open_match_consumer(
-                        ctx,
+                        ctx.at_clause_offset(i),
                         &clauses[i..],
                         fold_class,
                         sink_class,
                         scope,
                         profile.map(|site| ParkedRecord::at(site, i)),
-                        strategies,
-                        i,
                     )?
                 } else {
                     None

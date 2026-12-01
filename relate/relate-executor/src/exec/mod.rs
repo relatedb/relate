@@ -227,8 +227,9 @@ pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
     });
 }
 
+use crate::ctx::PartStrategies;
 use constraint_validation::validate_constraints;
-use dispatch::{run_clauses, PartStrategies};
+use dispatch::run_clauses;
 use scope::visible_keys;
 pub(crate) use shortest_eval::{eval_shortest, ShortestWant};
 pub(crate) use subquery_eval::{eval_collect_query, eval_count_query, eval_exists_query};
