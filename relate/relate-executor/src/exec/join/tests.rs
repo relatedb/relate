@@ -120,14 +120,16 @@ fn multi_key_join_parity_and_rel_uniqueness() {
                  ORDER BY h1_id, h2_id, aid, bid";
 
     let _ = take_hash_join_engagements();
-    let joined = exec_cypher(&g, query);
+    let joined = super::intersect::with_wcoj_disabled(|| exec_cypher(&g, query));
     assert_eq!(
         take_hash_join_engagements(),
         1,
         "multi-key hash join engaged"
     );
 
-    let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
+    let nested = super::intersect::with_wcoj_disabled(|| {
+        with_hash_join_disabled(|| exec_cypher(&g, query))
+    });
     assert_eq!(joined.rows, nested.rows, "exact parity on multi-key join");
     assert!(!joined.rows.is_empty());
 }

@@ -71,10 +71,10 @@ pub use crate::namespaces::{
 pub use crate::order::{
     apply_degree, apply_hop_bound, apply_path_degree, best_seek, can_reverse_path,
     can_reverse_varlen_leg, detect_junction_split, endpoint_estimate, evaluate_cross_clause_cost,
-    junction_legs_have_cross_inline_refs, reverse_path, reverse_varlen_leg, seed_on_rel_start,
-    seed_rows, split_junction_legs, walk_cost, where_conjuncts_of, Basis, Bound, CrossClauseCost,
-    CrossClauseSearchEnd, Estimate, Hop, JunctionSplitPoint, MatchStrategy, SeekPick,
-    HASH_JOIN_MIN_SIDE_ROWS,
+    junction_legs_have_cross_inline_refs, plan_wcoj, reverse_path, reverse_varlen_leg,
+    seed_on_rel_start, seed_rows, split_junction_legs, walk_cost, where_conjuncts_of, Basis, Bound,
+    CrossClauseCost, CrossClauseSearchEnd, Estimate, Hop, JunctionSplitPoint, MatchStrategy,
+    SeekPick, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan, HASH_JOIN_MIN_SIDE_ROWS,
 };
 /// ADR-0493's range-seek crossover policy — `pub` for the executor
 /// funnel, the policy's second consumer (the ladder is the first).

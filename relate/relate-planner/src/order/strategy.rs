@@ -16,6 +16,7 @@ use crate::stats::PatternStats;
 
 use super::estimate::{endpoint_estimate, where_conjuncts_of, Basis, Estimate};
 use super::junction::junction_split_pays;
+use super::wcoj::plan_wcoj;
 use super::{
     apply_degree, apply_hop_bound, can_reverse_path, direction_cost, seed_on_rel_start, seed_rows,
     walk_cost,
@@ -40,6 +41,8 @@ pub enum MatchStrategy {
     HashJoinCrossClause,
     /// Junction-split hash join separating a selective fixed leg from a var-length/QPP leg.
     HashJoinJunctionSplit,
+    /// Worst-Case Optimal Join multi-way sorted CSR intersection on cyclic patterns (ADR-0749).
+    WcojIntersect,
     /// Per-row pattern walker (OPTIONAL, SEARCH, REPEATABLE ELEMENTS, shortestPath,
     /// multi-pattern cartesian, or complex GPM).
     Walker,
@@ -54,6 +57,7 @@ impl MatchStrategy {
             Self::HashJoinTwoPattern => "HashJoinTwoPattern",
             Self::HashJoinCrossClause => "HashJoinCrossClause",
             Self::HashJoinJunctionSplit => "HashJoinJunctionSplit",
+            Self::WcojIntersect => "WcojIntersect",
             Self::Walker => "Walker",
         }
     }
@@ -260,16 +264,23 @@ fn select_match_strategy(
         .iter()
         .any(|p| p.rels.iter().any(|r| r.var_length || r.quantified));
 
+    if patterns.iter().any(|p| p.is_shortest_path_function) {
+        return MatchStrategy::Walker;
+    }
+
+    // 0. Cyclic fixed-length patterns (triangles, 4-cycles, diamonds, cliques):
+    // WCOJ multi-way CSR Intersect handles both DifferentRelationships and
+    // RepeatableElements (ADR-0749).
+    if !has_varlen && plan_wcoj(patterns, where_clause, bound, stats).is_some() {
+        return MatchStrategy::WcojIntersect;
+    }
+
     if match_mode == MatchMode::RepeatableElements {
-        return if has_varlen && patterns.len() == 1 && !patterns[0].is_shortest_path_function {
+        return if has_varlen && patterns.len() == 1 {
             MatchStrategy::FrontierNfa
         } else {
             MatchStrategy::Walker
         };
-    }
-
-    if patterns.iter().any(|p| p.is_shortest_path_function) {
-        return MatchStrategy::Walker;
     }
 
     let conjuncts = where_conjuncts_of(where_clause);

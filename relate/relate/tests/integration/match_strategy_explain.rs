@@ -163,3 +163,52 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
         "expected MorselPipeline in EXPLAIN details for Shape B, got {details_b:?}"
     );
 }
+
+#[test]
+fn explain_reports_wcoj_intersect_on_cyclic_patterns_and_perturbations() {
+    let mut conn = common::connection();
+    conn.query("UNWIND range(0, 19) AS id CREATE (:Person {id: id, name: 'p_' + toString(id)})")
+        .unwrap();
+    conn.query(
+        "MATCH (a:Person), (b:Person) WHERE b.id = (a.id + 1) % 20 CREATE (a)-[:KNOWS]->(b)",
+    )
+    .unwrap();
+    conn.query(
+        "MATCH (a:Person), (b:Person) WHERE b.id = (a.id + 2) % 20 CREATE (a)-[:KNOWS]->(b)",
+    )
+    .unwrap();
+
+    let queries = [
+        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person), (b)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(c) RETURN count(*)",
+        "EXPLAIN MATCH (a:Person {name: 'p_0'})-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN a, b, c",
+        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) WHERE a.name = 'p_0' RETURN a, b, c",
+        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(d:Person)-[:KNOWS]->(c) RETURN count(*)",
+    ];
+    for q in queries {
+        let res = conn.query(q).unwrap();
+        let details = match_details(common::plan(&res));
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("strategy: WcojIntersect")),
+            "expected WcojIntersect in EXPLAIN details for {q}, got {details:?}"
+        );
+    }
+
+    let params = BTreeMap::from([("who".to_string(), Value::String("p_0".into()))]);
+    let res_param = conn
+        .query_with_params(
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) \
+                     WHERE a.name = $who RETURN a, b, c",
+            params,
+        )
+        .unwrap();
+    let details_param = match_details(common::plan(&res_param));
+    assert!(
+        details_param
+            .iter()
+            .any(|d| d.contains("strategy: WcojIntersect")),
+        "expected WcojIntersect for parameterized query, got {details_param:?}"
+    );
+}

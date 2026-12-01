@@ -344,6 +344,7 @@ pub(crate) fn run_match_operator_ladder(
 enum HashJoinCandidate {
     CrossClause,
     JunctionSplit,
+    WcojIntersect,
 }
 
 fn hash_join_schedule(
@@ -351,6 +352,7 @@ fn hash_join_schedule(
 ) -> (&'static [HashJoinCandidate], &'static [HashJoinCandidate]) {
     const CROSS: &[HashJoinCandidate] = &[HashJoinCandidate::CrossClause];
     const JUNCTION: &[HashJoinCandidate] = &[HashJoinCandidate::JunctionSplit];
+    const WCOJ: &[HashJoinCandidate] = &[HashJoinCandidate::WcojIntersect];
     const BOTH: &[HashJoinCandidate] = &[
         HashJoinCandidate::CrossClause,
         HashJoinCandidate::JunctionSplit,
@@ -358,6 +360,7 @@ fn hash_join_schedule(
     match planned {
         Some(MatchStrategy::HashJoinJunctionSplit) => (JUNCTION, CROSS),
         Some(MatchStrategy::HashJoinCrossClause) => (CROSS, JUNCTION),
+        Some(MatchStrategy::WcojIntersect) => (WCOJ, BOTH),
         _ => (&[], BOTH),
     }
 }
@@ -413,6 +416,24 @@ fn try_hash_join_ladder(
                     reduce,
                     planned_strategy,
                 )?
+            }
+            HashJoinCandidate::WcojIntersect => {
+                let mut out = Vec::new();
+                let mut charge = ctx.graph.retain_bytes(0)?;
+                let engaged = super::join::intersect::try_wcoj_intersect(
+                    ctx,
+                    rows,
+                    clause,
+                    cap.as_deref_mut(),
+                    reduce,
+                    planned_strategy,
+                    |finished| {
+                        charge.add_row(ctx.graph, finished.values())?;
+                        out.push(finished);
+                        Ok(std::ops::ControlFlow::Continue(()))
+                    },
+                )?;
+                engaged.then_some(out)
             }
         };
         if let Some(out) = hit {

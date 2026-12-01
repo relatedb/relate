@@ -169,12 +169,26 @@ pub(super) fn exec_match_arm<'a>(
             charge_finished_container(graph, &rows)?;
         }
     } else {
+        // ADR-0749: when the planner selected WcojIntersect, try its zero-row
+        // counting fold first; if declined (non-count RETURN, grouped agg, LIMIT),
+        // skip the single-pattern aggregate folds so execution enters
+        // `try_wcoj_intersect` in the operator ladder directly.
+        let wcoj_planned = planned_strategy == Some(MatchStrategy::WcojIntersect)
+            && !super::join::intersect::wcoj_disabled();
+        let wcoj_folded = if !optional && wcoj_planned {
+            super::join::intersect::try_fold_wcoj_count(ctx, &rows, &clauses[i..])?
+        } else {
+            None
+        };
         // ADR-0737: when the planner selected HashJoinCrossClause, skip the
         // aggregate-fold shortcuts (such as morsel_agg) so execution enters
         // try_cross_clause_hash_join directly.
-        let skip_folds_for_join =
-            planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
-        let folded = if !optional && !skip_folds_for_join {
+        let skip_folds_for_join = wcoj_planned
+            || (planned_strategy == Some(MatchStrategy::HashJoinCrossClause)
+                && !hash_join_disabled());
+        let folded = if wcoj_folded.is_some() {
+            wcoj_folded
+        } else if !optional && !skip_folds_for_join {
             try_match_folds(graph, &rows, &clauses[i..], params)?
         } else {
             None

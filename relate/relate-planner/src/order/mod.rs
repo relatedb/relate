@@ -17,6 +17,7 @@ mod selectivity;
 mod strategy;
 #[cfg(test)]
 mod strategy_tests;
+mod wcoj;
 
 pub use estimate::{
     best_seek, crossover_scan_rows, endpoint_estimate, range_seek_gated, where_conjuncts_of, Basis,
@@ -32,6 +33,7 @@ pub use strategy::{
     evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
     HASH_JOIN_MIN_SIDE_ROWS,
 };
+pub use wcoj::{plan_wcoj, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan};
 
 /// Named paths, named variable-length relationships, and non-alternating
 /// GPM paths (quantified patterns, path modes/selectors, path-level WHERE)

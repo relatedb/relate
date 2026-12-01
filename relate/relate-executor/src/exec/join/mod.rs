@@ -8,13 +8,17 @@
 //! an unbounded `Vec<Row>`.
 
 pub(crate) mod cross;
+mod csr_intersect;
 pub(crate) mod fanout;
 pub(crate) mod index;
+pub(crate) mod intersect;
 pub(crate) mod semi_mask;
 pub(crate) mod varlen;
 
 #[cfg(test)]
 mod cross_tests;
+#[cfg(test)]
+mod intersect_tests;
 #[cfg(test)]
 mod strategy_crossover_tests;
 #[cfg(test)]
