@@ -14,7 +14,8 @@ the `system_ontologies` namespace is visible only under the same
 [ADR-0229](../adr/0229-remove-system-ontologies-cypher-surface.md),
 [ADR-0364](../adr/0364-ontology-spec-main-gate.md),
 [ADR-0378](../adr/0378-ontology-procedures-preview-gate.md),
-[ADR-0667](../adr/0667-ontology-procedure-parity.md)). No database
+[ADR-0667](../adr/0667-ontology-procedure-parity.md),
+[ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)). No database
 argument — each procedure acts on the database it is executed against
 (the session database or the `USE` target). The procedures' code ships
 in every build: all CLI bundles, the Rust crate, the language bindings,
@@ -81,7 +82,9 @@ The same opt-in adds one row to `dbms.listCapabilities()`
 `ontology.supported.version`, a STRING whose value is the highest
 Ontology Graph Spec version this engine accepts — the same pin the
 procedures validate against, today `1.1.0`
-([ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md) §1). The entry
+([ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md) §1, the
+ceiling of the released-version read range
+[ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)). The entry
 mirrors Neo4j's own capability of that name (ADR-0741), so ontology
 tooling reads the supported spec version from either engine; the value
 cannot drift from what `db.ontology.set` accepts because both read the
@@ -114,7 +117,9 @@ storage behavior, and `apply`'s validate-first data check.
 `ontology` is the document as a string, in JSON or YAML 1.2 (YAML is a JSON
 superset; both syntaxes denote the same document and behave identically
 after parsing). The accepted shape is the published Ontology Graph Spec
-1.1.0 document (ADR-0364, raised to 1.1.0 by ADR-0487). `set` runs the
+1.1.0 document (ADR-0364, raised to 1.1.0 by ADR-0487), accepted from
+any released version's canonical URI (today 1.0.0 and 1.1.0, re-stamped
+to the latest at `set`; ADR-0744). `set` runs the
 document through the codec before anything is committed (ADR-0667):
 a `null` or empty argument clears the stored ontology — the same clear
 `drop` pushes — and a non-empty argument is validated and stored in the
@@ -197,14 +202,27 @@ constructs have no graph-type equivalent — follows the revised mapping
 ([ADR-0667](../adr/0667-ontology-procedure-parity.md)); `apply`'s result
 row reports the parts it skipped.
 
-The cutover is hard (ADR-0364 §1, repeated by ADR-0487 §1): there is no
-dual gate, URI alias or automatic migration. A document carrying an
-older URI — the 1.0.0 main URI or the draft URI — fails at the gate, and
-resubmitting a 1.1.0-shape document is the migration. The gate and
-structural validation are set-time policy (ADR-0364 §4): an
-already-stored pre-bump document opens (the open path screens syntax
-only) but fails the codec's version gate in `get` and `apply`, each with
-its own envelope, until it is replaced.
+The cutover is a read range over the released spec versions
+(ADR-0364 §1's exact-URI rule, raised to 1.1.0 by ADR-0487 §1, widened by
+[ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)):
+a document whose `schema` URL names any released Ontology Graph Spec
+version at its canonical base — today 1.0.0 and 1.1.0 — is accepted,
+with the URL read the way the published spec library reads it
+(surrounding whitespace, trailing slashes and a missing `schema.json`
+are normalized away). An accepted older version is re-stamped: `set`
+stores it in the canonical form the equivalent 1.1.0 document produces,
+so the URI a reader sees is always the latest one. An unreleased or
+unknown version — or a URL at any other base, including the retired
+draft line — fails at the gate, and resubmitting a content-conforming
+document is the migration. The shapes are not versioned: validation
+always checks the latest published schema, so an older version's URI
+never revives its retired members — `set` drops a 1.0.0-only member (a
+node `name`, a constraint `label`, `tables`/`mappings`) from the stored
+canonical form, and the typed gate behind the facade's direct set and
+the vault's committed file fails the document on that member. A stored
+older-URI document opens, renders in `get` as stored
+and `apply`s like a 1.1.0 document; the gate and structural validation
+are set-time policy (ADR-0364 §4) only for documents that fail them.
 
 A `set` replaces any currently stored ontology. The stored form — what
 the codec keeps and what `get` re-renders from — is the revised one

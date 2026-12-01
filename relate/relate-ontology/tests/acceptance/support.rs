@@ -65,9 +65,16 @@ pub fn mapping_error(rest: &str) -> OntologyError {
     err
 }
 
-/// Wrap a JSON body in a valid spec-shape document header.
+/// Wrap a JSON body in a valid spec-shape document header, at the
+/// canonical latest URI.
 pub fn json_doc(rest: &str) -> String {
-    format!("{{\"schema\":\"{PINNED_SCHEMA_URI}\",\"id\":\"test\",\"version\":\"1\"{rest}}}")
+    json_doc_at(PINNED_SCHEMA_URI, rest)
+}
+
+/// Wrap a JSON body in a document header naming `uri` — the gate tests'
+/// form for exercising an older released version's URI.
+pub fn json_doc_at(uri: &str, rest: &str) -> String {
+    format!("{{\"schema\":\"{uri}\",\"id\":\"test\",\"version\":\"1\"{rest}}}")
 }
 
 /// Walk `keys` down a value tree, panicking on the first non-object or

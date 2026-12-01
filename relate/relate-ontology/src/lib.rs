@@ -10,9 +10,11 @@
 //! hand-rolled structural checks against the vendored schema
 //! (`schema/ontology-graph-spec.schema.json`, `neo4j/graph-spec` tag
 //! `release-spec/v1.1.0` @ `5ff2c20aa7e428e7c563b17f573157293959a009`;
-//! ADR-0487 §2). The root `schema` field is gated on exactly the tag's
-//! `$id`, `https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json`,
-//! before structural validation (ADR-0487 §1). Accepted shapes are the
+//! ADR-0487 §2). The root `schema` field is gated on the canonical URI
+//! of a released spec version — today 1.0.0 and 1.1.0, read with the
+//! published spec library's tolerance and with the older ones accepted
+//! — before structural validation (ADR-0487 §1's exact-URI rule,
+//! widened to the released set). Accepted shapes are the
 //! published ones: string `version`, nullable property/constraint/index
 //! names with no node or relationship `name`, one closed constraint shape
 //! for both owners with the uppercase `type` enum, the closed 39-token
@@ -84,6 +86,7 @@ mod graph_type;
 mod model;
 mod parse;
 mod serialize;
+mod spec;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -92,7 +95,7 @@ mod value;
 pub use canonical::{
     canonicalize_ontology_document, parse_stored_ontology_document, render_ontology_document,
 };
-pub use error::{Construct, OntologyError, MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI};
+pub use error::{Construct, OntologyError};
 pub use format::DocumentFormat;
 pub use graph_type::{to_graph_type_body, GraphTypeMapping};
 pub use model::{
@@ -101,6 +104,7 @@ pub use model::{
 };
 pub use parse::{detect_format, parse_document_value};
 pub use serialize::{to_json_sorted_string, to_json_string, to_yaml_string};
+pub use spec::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI};
 pub use value::Value;
 
 // The map behind `Value::Object` — the enum already publishes the
@@ -111,11 +115,12 @@ pub use indexmap::IndexMap;
 ///
 /// The syntax is detected by a strict JSON parse (ADR-0227 §3); the
 /// document is then parsed into the ordered value model, gated on the
-/// pinned 1.1.0 `schema` URI (ADR-0487 §1), and structurally validated
-/// against the vendored schema (ADR-0487 §2) with unknown members
-/// rejected. The first issue found is the failure — the full list and
-/// the dropped-unknown-members rule belong to the canonicalize path
-/// (ADR-0667).
+/// canonical URI of a released spec version (ADR-0487 §1, widened to
+/// the released set: an accepted older version is carried as
+/// submitted), and structurally validated against the vendored schema
+/// (ADR-0487 §2) with unknown members rejected. The first issue found
+/// is the failure — the full list and the dropped-unknown-members rule
+/// belong to the canonicalize path (ADR-0667).
 ///
 /// # Errors
 ///
@@ -126,15 +131,14 @@ pub use indexmap::IndexMap;
 ///   construct outside the JSON-equivalent value model (non-string mapping
 ///   keys, custom tags, non-finite floats, multiple YAML documents).
 /// - [`OntologyError::UnsupportedSpecVersion`] — the `schema` URI is not
-///   the pinned 1.1.0 URI; the message names 1.1.0 as the highest
-///   supported version and the exact URI.
+///   the canonical URI of a released spec version; the message names
+///   1.1.0 as the highest supported version and its exact URI.
 /// - [`OntologyError::Validation`] — the document violates the schema;
 ///   the error names the violated field/path.
 pub fn parse_ontology_document(bytes: &[u8]) -> Result<OntologyDocument, OntologyError> {
     let (value, _) = parse_document_value(bytes)?;
-    if let Some(uri) = validate::schema_uri_mismatch(&value) {
-        return Err(OntologyError::UnsupportedSpecVersion { uri });
-    }
+    spec::schema_uri_mismatch(&value)
+        .map_err(|uri| OntologyError::UnsupportedSpecVersion { uri })?;
     validate::validate_document(value, validate::UnknownMembers::Reject)
         .map_err(validate::first_issue)
 }

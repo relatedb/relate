@@ -326,6 +326,69 @@ fn pre_bump_stored_document_opens_and_fails_its_readers() {
     );
 }
 
+/// The read-range gate's store-level leg: a document naming the
+/// canonical URI of an older released version — seeded through a raw
+/// `OntologySet` WAL record like the pre-bump one, but conforming to
+/// the latest shapes — opens, renders in `get` as stored, and applies
+/// like a 1.1.0 document: the version the URL names changes nothing
+/// but the spelling.
+#[test]
+fn an_older_released_stored_document_renders_and_applies() {
+    common::ontology::preview_ontology();
+    let dir = tempfile::tempdir().unwrap();
+    let uri = dir.path().join("db");
+    seed_store(&uri, SnapshotCodecKind::Json);
+
+    let older = common::ontology::older_released(DOC, common::ontology::RETIRED_MAIN_URI);
+    plant_stored_document(&uri, &older);
+
+    let db = Database::open(uri.to_str().unwrap()).expect("an older released document opens");
+    assert_eq!(
+        db.ontology_document().unwrap().as_deref(),
+        Some(older.as_str())
+    );
+    let mut conn = db.connect().unwrap();
+
+    // `get` renders the stored bytes: the older version's URI as stored.
+    let rendered = get_doc(
+        &mut conn,
+        "CALL db.ontology.get('json') YIELD ontology RETURN ontology",
+    );
+    let rendered = rendered
+        .as_string()
+        .expect("get answers a string for a stored document");
+    assert!(
+        rendered.contains(common::ontology::RETIRED_MAIN_URI),
+        "{rendered}"
+    );
+
+    // `apply` reads it through the same gate: the document applies.
+    conn.query("CALL db.ontology.apply()").unwrap();
+    let spec = common::scalar_one(
+        &mut conn,
+        "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification",
+    );
+    assert!(
+        spec.as_string().unwrap().contains("Person"),
+        "the applied graph type is current: {spec:?}"
+    );
+}
+
+/// The facade's direct set accepts the same released range: the
+/// document is validated through the same gate and stored verbatim —
+/// the facade keeps the submitted spelling; the procedure's canonical
+/// form is what re-stamps.
+#[test]
+fn the_facade_accepts_an_older_released_version() {
+    let db = Database::open(":memory:").unwrap();
+    let older = common::ontology::older_released(DOC, common::ontology::RETIRED_MAIN_URI);
+    db.commit_ontology_set(older.clone()).unwrap();
+    assert_eq!(
+        db.ontology_document().unwrap().as_deref(),
+        Some(older.as_str())
+    );
+}
+
 /// Plant `document` as the next WAL commit of a freshly seeded store, the
 /// one way a stored document bypasses every public writer's validation
 /// (the facade and the `set` procedure both gate what they store).

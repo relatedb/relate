@@ -4,9 +4,9 @@
 //! acceptance suite keeps its own local header helper in
 //! `tests/acceptance/support.rs` (the crate boundary requires it).
 
-use crate::error::PINNED_SCHEMA_URI;
 use crate::model::OntologyDocument;
 use crate::parse_ontology_document;
+use crate::spec::PINNED_SCHEMA_URI;
 
 /// Parse a spec-shape document whose root body is `rest` (a leading-comma
 /// JSON fragment), with the three required header fields filled in.

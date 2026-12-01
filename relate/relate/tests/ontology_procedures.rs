@@ -311,6 +311,26 @@ fn set_drops_unknown_members() {
     assert!(!stored.contains("noods"), "{stored}");
 }
 
+/// (2c) An older released version is accepted and re-stamped: the same
+/// document naming the 1.0.0 canonical URI stores the exact canonical
+/// form the 1.1.0 submission does — the URI a reader sees is always the
+/// latest one, and the older spelling is the migration.
+#[test]
+fn set_re_stamps_an_older_released_version() {
+    common::ontology::preview_ontology();
+    let db = Database::open(":memory:").unwrap();
+    let mut conn = db.connect().unwrap();
+    let older = common::ontology::older_released(DOC_JSON, common::ontology::RETIRED_MAIN_URI);
+    set_doc(&mut conn, &older).unwrap();
+    assert_eq!(
+        get_doc(
+            &mut conn,
+            "CALL db.ontology.get('json') YIELD ontology RETURN ontology"
+        ),
+        Value::String(common::ontology::canonical(DOC_JSON).into())
+    );
+}
+
 /// (3) `set(null)`, `set('')` and `drop` all push the clear;
 /// a later `set` replaces whatever is stored (last-set-wins); `drop` is
 /// idempotent; and the empty state survives a reopen.

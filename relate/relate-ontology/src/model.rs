@@ -73,7 +73,10 @@ impl OntologyDocument {
         &self.root
     }
 
-    /// The `schema` URI (always the pinned URI, ADR-0487 §1).
+    /// The `schema` URI as submitted — the gate accepts the canonical
+    /// URI of every released spec version and the tolerant spellings,
+    /// so an accepted older version's URI rides the typed view verbatim;
+    /// the canonical form is what re-stamps (ADR-0744).
     #[must_use]
     pub fn schema(&self) -> &str {
         &self.schema
@@ -401,6 +404,19 @@ pub(crate) enum ElementKind {
     Relationship,
 }
 
+/// The closed key sets of the extension envelopes — schema vocabulary,
+/// shared by the validation walk's `check_allowed` and the canonical
+/// path's grafts so the drop rule and the canonical member order read
+/// one table per envelope. They live here, in the model, so neither the
+/// validator nor the canonical builder reaches across for them.
+pub(crate) const NODE_ENVELOPE_KEYS: &[&str] = &["indexes", "display", "custom"];
+pub(crate) const RELATIONSHIP_ENVELOPE_KEYS: &[&str] = &["indexes", "custom"];
+pub(crate) const DOCUMENT_ENVELOPE_KEYS: &[&str] =
+    &["data_source_tables", "data_source_mappings", "custom"];
+/// The envelope of the members whose only extension is `custom`:
+/// `labels`, `properties` and `constraints`.
+pub(crate) const CUSTOM_ENVELOPE_KEYS: &[&str] = &["custom"];
+
 impl ElementKind {
     /// Whether the kind compiles to an edge type spec — the fact a
     /// compiled constraint definition carries.
@@ -426,8 +442,8 @@ impl ElementKind {
     /// The kind's closed extensions envelope key set.
     pub(crate) fn envelope_keys(self) -> &'static [&'static str] {
         match self {
-            Self::Node => crate::validate::NODE_ENVELOPE_KEYS,
-            Self::Relationship => crate::validate::RELATIONSHIP_ENVELOPE_KEYS,
+            Self::Node => NODE_ENVELOPE_KEYS,
+            Self::Relationship => RELATIONSHIP_ENVELOPE_KEYS,
         }
     }
 }

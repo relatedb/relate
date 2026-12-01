@@ -3,9 +3,11 @@
 //!
 //! [`canonicalize_ontology_document`] parses the submitted bytes as JSON
 //! first and as YAML when the JSON parse fails, gates the parsed root on
-//! the pinned spec version, runs the structural validation with
+//! a released spec version (every canonical URI the gate accepts, the
+//! tolerant spellings normalized), runs the structural validation with
 //! unknown members **dropped**, and re-serializes the validated document
-//! as canonical JSON — the form that gets stored. The canonical form is
+//! as canonical JSON — the form that gets stored, its `schema` member
+//! re-stamped to the canonical latest URI. The canonical form is
 //! model-built, so it carries only the schema's members in the schema's
 //! member order, with the `label` shorthand expanded into
 //! `labels.identifier` and the `must_exist`/`unique`/`key` property
@@ -46,11 +48,12 @@ use crate::error::{render_issues, render_stored_issues, Issue, OntologyError};
 use crate::format::DocumentFormat;
 use crate::model::{
     flag_derived_constraints, Constraint, ElementKind, NodeType, OntologyDocument, Property,
-    RelationshipType,
+    RelationshipType, CUSTOM_ENVELOPE_KEYS, DOCUMENT_ENVELOPE_KEYS,
 };
 use crate::parse::{parse_json_value, parse_yaml_value};
 use crate::serialize::{to_json_string, to_yaml_string};
-use crate::validate::{schema_uri_mismatch, validate_document, UnknownMembers};
+use crate::spec::{schema_uri_mismatch, PINNED_SCHEMA_URI};
+use crate::validate::{validate_document, UnknownMembers};
 use crate::value::Value;
 
 /// Parse and canonicalize an ontology document from JSON or YAML bytes:
@@ -106,9 +109,7 @@ fn codec_root(bytes: &[u8]) -> Result<Value, OntologyError> {
             yaml: yaml.to_string(),
         })?,
     };
-    if let Some(uri) = schema_uri_mismatch(&root) {
-        return Err(OntologyError::UnsupportedGraphSpecVersion { uri });
-    }
+    schema_uri_mismatch(&root).map_err(|uri| OntologyError::UnsupportedGraphSpecVersion { uri })?;
     Ok(root)
 }
 
@@ -268,7 +269,15 @@ fn graft_extensions(map: &mut IndexMap<String, Value>, source: Option<&Value>, k
 /// ([`canonical_constraints`]).
 fn canonical_tree(doc: &OntologyDocument) -> Result<Value, OntologyError> {
     let mut root = IndexMap::new();
-    set(&mut root, "schema", Value::String(doc.schema().to_owned()));
+    // The canonical form re-stamps the accepted URI to the canonical
+    // latest one: an accepted older released version is stored at the
+    // version this engine works with, and a tolerant spelling (a
+    // trailing slash, a missing `schema.json`) is normalized away.
+    set(
+        &mut root,
+        "schema",
+        Value::String(PINNED_SCHEMA_URI.to_owned()),
+    );
     set(
         &mut root,
         "version",
@@ -277,32 +286,47 @@ fn canonical_tree(doc: &OntologyDocument) -> Result<Value, OntologyError> {
     set(&mut root, "id", Value::String(doc.id().to_owned()));
     set_str(&mut root, "name", doc.name());
     set_str(&mut root, "description", doc.description());
-    if !doc.nodes().is_empty() {
-        let mut nodes = IndexMap::new();
-        for entry in doc.nodes() {
-            set(&mut nodes, &entry.key, canonical_node(doc, entry)?);
-        }
-        set(&mut root, "nodes", Value::Object(nodes));
-    }
-    if !doc.relationships().is_empty() {
-        let mut relationships = IndexMap::new();
-        for entry in doc.relationships() {
-            set(
-                &mut relationships,
-                &entry.key,
-                canonical_relationship(doc, entry)?,
-            );
-        }
-        set(&mut root, "relationships", Value::Object(relationships));
-    }
-    graft_extensions(
-        &mut root,
-        doc.root()
-            .as_object()
-            .and_then(|root| root.get("extensions")),
-        crate::validate::DOCUMENT_ENVELOPE_KEYS,
-    );
+    // One element section per call: the section is written iff it
+    // carries entries — empty and absent are the same state.
+    set_section(&mut root, "nodes", doc.nodes(), |entry| {
+        canonical_node(doc, entry).map(|value| (entry.key.clone(), value))
+    })?;
+    set_section(&mut root, "relationships", doc.relationships(), |entry| {
+        canonical_relationship(doc, entry).map(|value| (entry.key.clone(), value))
+    })?;
+    graft_source_extensions(&mut root, doc.root().as_object(), DOCUMENT_ENVELOPE_KEYS);
     Ok(Value::Object(root))
+}
+
+/// One keyed map built from `entries` — each entry through `entry`,
+/// inserted under the key it returns, in document order. The builder
+/// behind every canonical section.
+fn keyed_map<T>(
+    entries: &[T],
+    entry: impl Fn(&T) -> Result<(String, Value), OntologyError>,
+) -> Result<IndexMap<String, Value>, OntologyError> {
+    let mut map = IndexMap::new();
+    for item in entries {
+        let (entry_key, value) = entry(item)?;
+        map.insert(entry_key, value);
+    }
+    Ok(map)
+}
+
+/// One keyed section of the canonical root — `nodes`,
+/// `relationships`, or an element's `properties` — built through
+/// [`keyed_map`] and written through the shared iff-non-empty policy
+/// ([`set_map`]). The one section builder every site reads: an entry
+/// kind added to the form joins it by a call, never by a re-inlined
+/// loop.
+fn set_section<T>(
+    out: &mut IndexMap<String, Value>,
+    key: &str,
+    entries: &[T],
+    entry: impl Fn(&T) -> Result<(String, Value), OntologyError>,
+) -> Result<(), OntologyError> {
+    set_map(out, key, keyed_map(entries, entry)?);
+    Ok(())
 }
 
 /// The canonical node entry: the `labels` object always written (the one
@@ -324,7 +348,7 @@ fn canonical_node(doc: &OntologyDocument, entry: &NodeType) -> Result<Value, Ont
     graft_extensions(
         &mut labels,
         dig(source, &["labels", "extensions"]),
-        crate::validate::CUSTOM_ENVELOPE_KEYS,
+        CUSTOM_ENVELOPE_KEYS,
     );
     set(&mut node, "labels", Value::Object(labels));
     graft_element_body(&mut node, source, &ElementBody::from(entry))?;
@@ -409,17 +433,11 @@ fn graft_element_body(
     source: Option<&IndexMap<String, Value>>,
     entry: &ElementBody<'_>,
 ) -> Result<(), OntologyError> {
-    let mut properties = IndexMap::new();
-    for property in entry.properties {
-        set(
-            &mut properties,
-            &property.id,
-            canonical_property(source, property),
-        );
-    }
-    set_map(out, "properties", properties);
+    set_section(out, "properties", entry.properties, |property| {
+        Ok((property.id.clone(), canonical_property(source, property)))
+    })?;
     set_map(out, "constraints", canonical_constraints(source, entry)?);
-    graft_element_extensions(out, source, entry.kind.envelope_keys());
+    graft_source_extensions(out, source, entry.kind.envelope_keys());
     set_str(out, "description", entry.description);
     set_list(out, "aliases", entry.aliases);
     set_str(out, "reference", entry.reference);
@@ -459,7 +477,7 @@ fn canonical_property(
             element_source,
             &["properties", property.id.as_str(), "extensions"],
         ),
-        crate::validate::CUSTOM_ENVELOPE_KEYS,
+        CUSTOM_ENVELOPE_KEYS,
     );
     set_str(&mut out, "name", property.name.as_deref());
     set_str(&mut out, "description", property.description.as_deref());
@@ -487,14 +505,12 @@ fn canonical_constraints(
     element_source: Option<&IndexMap<String, Value>>,
     element: &ElementBody<'_>,
 ) -> Result<IndexMap<String, Value>, OntologyError> {
-    let mut out = IndexMap::new();
-    for constraint in element.constraints {
-        set(
-            &mut out,
-            &constraint.id,
+    let mut out = keyed_map(element.constraints, |constraint| {
+        Ok((
+            constraint.id.clone(),
             canonical_constraint(element_source, constraint),
-        );
-    }
+        ))
+    })?;
     for property in element.properties {
         for (kind, generated) in flag_derived_constraints(property, element.key) {
             // The one collision the form can see: a generated name
@@ -546,7 +562,7 @@ fn canonical_constraint(
             element_source,
             &["constraints", constraint.id.as_str(), "extensions"],
         ),
-        crate::validate::CUSTOM_ENVELOPE_KEYS,
+        CUSTOM_ENVELOPE_KEYS,
     );
     set_str(&mut out, "name", constraint.name.as_deref());
     Value::Object(out)
@@ -554,14 +570,14 @@ fn canonical_constraint(
 
 /// An element's own extensions envelope, grafted under the element's
 /// closed envelope key set.
-fn graft_element_extensions(
+fn graft_source_extensions(
     map: &mut IndexMap<String, Value>,
     source: Option<&IndexMap<String, Value>>,
     keys: &[&str],
 ) {
     graft_extensions(
         map,
-        source.and_then(|element| element.get("extensions")),
+        source.and_then(|object| object.get("extensions")),
         keys,
     );
 }

@@ -28,18 +28,8 @@ use super::read::{
 };
 use super::validate_custom_object;
 use crate::error::{Issue, IssueCode};
+use crate::model::{DOCUMENT_ENVELOPE_KEYS, NODE_ENVELOPE_KEYS, RELATIONSHIP_ENVELOPE_KEYS};
 use crate::value::Value;
-
-/// The closed key sets of the extension envelopes, shared with the
-/// canonicalize path's grafts so the drop rule and the canonical member
-/// order read one table per envelope.
-pub(crate) const NODE_ENVELOPE_KEYS: &[&str] = &["indexes", "display", "custom"];
-pub(crate) const RELATIONSHIP_ENVELOPE_KEYS: &[&str] = &["indexes", "custom"];
-pub(crate) const DOCUMENT_ENVELOPE_KEYS: &[&str] =
-    &["data_source_tables", "data_source_mappings", "custom"];
-/// The envelope of the members whose only extension is `custom`:
-/// `labels`, `properties` and `constraints`.
-pub(crate) const CUSTOM_ENVELOPE_KEYS: &[&str] = &["custom"];
 
 const NODE_INDEX_KEYS: &[&str] = &["type", "labels", "properties", "options", "custom", "name"];
 const RELATIONSHIP_INDEX_KEYS: &[&str] = &["type", "properties", "options", "custom", "name"];

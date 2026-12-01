@@ -8,11 +8,14 @@ original vendoring decision.
 
 - `ontology-graph-spec.schema.json` — the JSON Schema (2020-12) for the
   published Ontology Graph Spec 1.1.0. Its `$id` is
-  `https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json`, the only
-  value the root `schema` gate accepts (ADR-0487 §1). The validator in
-  this crate is hand-rolled structural checking of exactly this schema;
-  the file is vendored as the human-readable source of truth and for
-  fixture comparisons.
+  `https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json`, the
+  canonical URI of the latest released version — the one the root
+  `schema` gate re-stamps accepted documents to; the gate accepts the
+  canonical URI of every released version (today 1.0.0 and 1.1.0,
+  ADR-0744) and the validation always checks this schema's shapes. The
+  validator in this crate is hand-rolled structural checking of exactly
+  this schema; the file is vendored as the human-readable source of
+  truth and for fixture comparisons.
 - `example.json` — a **Relate-authored** document in the 1.1.0 shape,
   used as a validation fixture in this crate's tests. It is validation
   only: it deliberately contains spec-valid constructs that
@@ -50,4 +53,6 @@ curl https://raw.githubusercontent.com/neo4j/graph-spec/5ff2c20aa7e428e7c563b17f
 ```
 
 Bumping the supported spec version is a new ADR: a new vendored schema, a
-validator update, and a raised gate (ADR-0364 §1; done once by ADR-0487).
+validator update, and a released-version list grown by one (ADR-0364 §1;
+done once by ADR-0487; the read-range gate and its re-stamp are
+ADR-0744).

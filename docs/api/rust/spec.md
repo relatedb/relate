@@ -461,7 +461,9 @@ on, the catalog lists them and every call runs. The gate governs
 callability only: a stored document opens, replays and checkpoints with
 the gate off and is served again after reopening with the opt-in. `set`
 accepts a JSON or YAML document in the published Ontology Graph Spec
-1.1.0 shape (ADR-0487, succeeding ADR-0364) — a `null` or empty argument
+1.1.0 shape (ADR-0487, succeeding ADR-0364), accepted from any released
+version's canonical URI and re-stamped to the latest at `set`
+(ADR-0744) — a `null` or empty argument
 clears the stored ontology — and validates it before anything is
 committed (the accepted document shape is in the
 [ontology procedures reference](../../reference/ontology-procedures.md));

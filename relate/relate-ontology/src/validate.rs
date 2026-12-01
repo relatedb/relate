@@ -48,17 +48,14 @@ mod read;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use ext::{
-    CUSTOM_ENVELOPE_KEYS, DOCUMENT_ENVELOPE_KEYS, NODE_ENVELOPE_KEYS, RELATIONSHIP_ENVELOPE_KEYS,
-};
 pub(crate) use read::UnknownMembers;
 
 use indexmap::IndexMap;
 
-use crate::error::{Issue, IssueCode, OntologyError, PINNED_SCHEMA_URI};
+use crate::error::{Issue, IssueCode, OntologyError};
 use crate::model::{
     Constraint, ConstraintType, Labels, NodeType, OntologyDocument, Property, RelationshipTarget,
-    RelationshipType, CONSTRAINTS,
+    RelationshipType, CONSTRAINTS, CUSTOM_ENVELOPE_KEYS,
 };
 use crate::value::Value;
 
@@ -137,25 +134,11 @@ const TARGET_KEYS: &[&str] = &["node", "label", "count", "min_count", "max_count
 /// (ADR-0487 §2); the `label` spelling is rejected as unknown on both.
 const CONSTRAINT_KEYS: &[&str] = &["type", "properties", "extensions", "name"];
 
-/// The spec-version gate's one detection (ADR-0487 §1): the URI a root
-/// object's string `schema` member carries when it is not the pinned
-/// one. `None` for every other shape — an absent or non-string `schema`
-/// is the structural walk's to report. Both document paths consult this
-/// before structure: the typed parse fails with
-/// [`OntologyError::UnsupportedSpecVersion`], the canonicalize path with
-/// [`OntologyError::UnsupportedGraphSpecVersion`].
-pub(crate) fn schema_uri_mismatch(root: &Value) -> Option<String> {
-    match root.as_object()?.get("schema") {
-        Some(Value::String(uri)) if uri != PINNED_SCHEMA_URI => Some(uri.clone()),
-        _ => None,
-    }
-}
-
 /// Validate a parsed value model into a typed [`OntologyDocument`] under
 /// `policy` (the unknown-member rule; see [`UnknownMembers`]).
 ///
 /// The spec-version gate runs before this walk (each caller renders its
-/// own failure for [`schema_uri_mismatch`]). A non-string `schema` is
+/// own failure for [`schema_uri_mismatch`](crate::spec::schema_uri_mismatch)). A non-string `schema` is
 /// not a URI at all and falls through to the structural type error on
 /// that field. The walk is fail-fast within an entry and per-entry
 /// across the node and relationship maps: `Err` carries every issue

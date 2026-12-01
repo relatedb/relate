@@ -2,8 +2,10 @@
 //! and the three user-facing envelopes.
 
 use crate::canonicalize_ontology_document;
-use crate::error::PINNED_SCHEMA_URI;
 use crate::parse_stored_ontology_document;
+use crate::spec::{
+    MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI, RELEASED_SPEC_VERSIONS, SCHEMA_BASE,
+};
 use crate::to_graph_type_body;
 use crate::OntologyError;
 use relate_parser::{PredefinedKind, TypeExpr};
@@ -139,6 +141,62 @@ fn shorthand_is_expanded() {
         ),
         "{canonical}"
     );
+}
+
+/// An accepted older released version is re-stamped: the same document
+/// naming the 1.0.0 canonical URI — or a tolerant spelling of it —
+/// canonicalizes to the exact bytes the 1.1.0 submission does, and the
+/// form stays a fixed point. Every spelling is composed from
+/// [`PINNED_SCHEMA_URI`] and the released-version list — the same facts
+/// the gate and the canonical form read.
+#[test]
+fn an_older_released_version_is_re_stamped_to_the_latest() {
+    let from_latest = canonicalize_ontology_document(LIBRARY_JSON.as_bytes())
+        .unwrap_or_else(|e| panic!("the latest-version document canonicalizes: {e}"));
+    let latest_quoted = format!("\"{PINNED_SCHEMA_URI}\"");
+    let older_version = RELEASED_SPEC_VERSIONS[0];
+    let older_quoted = format!("\"{SCHEMA_BASE}{older_version}\"");
+    let older_canonical_quoted = format!("\"{SCHEMA_BASE}{older_version}/schema.json\"");
+    // One construction per source, each guard proving its own
+    // substitution — a twin that stops matching fails loudly instead of
+    // re-canonicalizing the latest document.
+    let json_twin = |replacement: &str| {
+        let older = LIBRARY_JSON.replace(&latest_quoted, replacement);
+        assert_ne!(older, LIBRARY_JSON);
+        older
+    };
+    let yaml_twin = || {
+        let older = LIBRARY_YAML.replace(
+            &format!("/{MAX_SUPPORTED_SPEC_VERSION}/"),
+            &format!("/{older_version}/"),
+        );
+        assert_ne!(older, LIBRARY_YAML);
+        older
+    };
+    for older_doc in [
+        // The canonical URI of the older released version, quoted as the
+        // JSON twin spells it.
+        json_twin(&older_canonical_quoted),
+        // The same URI without the schema file name — the tolerant
+        // spelling.
+        json_twin(&older_quoted),
+        // The YAML twin: the version segment swapped in place.
+        yaml_twin(),
+    ] {
+        let canonical = canonicalize_ontology_document(older_doc.as_bytes())
+            .unwrap_or_else(|e| panic!("the older released version canonicalizes: {e}"));
+        assert_eq!(canonical, from_latest, "{older_doc}");
+    }
+    // The re-stamped form is the latest canonical URI.
+    assert!(
+        from_latest.contains(&format!("\"schema\":{latest_quoted}")),
+        "{from_latest}"
+    );
+    // And re-canonicalizing the stored form is still a fixed point —
+    // the latest-URI document canonicalizes to itself.
+    let again = canonicalize_ontology_document(from_latest.as_bytes())
+        .expect("the canonical form re-canonicalizes");
+    assert_eq!(again, from_latest);
 }
 
 /// Unknown members are dropped, not refused: the canonical form carries

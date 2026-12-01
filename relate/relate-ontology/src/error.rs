@@ -1,39 +1,10 @@
 //! Typed errors for ontology document parsing and validation (ADR-0227,
 //! ADR-0364, ADR-0487), plus the canonicalize path's user-facing
-//! envelopes (ADR-0667).
+//! envelopes (ADR-0667). The spec-version vocabulary lives in
+//! [`crate::spec`], the policy's one home.
 
 use crate::format::DocumentFormat;
-
-/// The one spelling of the supported Ontology Graph Spec version. Both
-/// gate constants below derive from it, so the URI and the version the
-/// error messages name cannot drift apart (ADR-0487 §1).
-macro_rules! spec_version {
-    () => {
-        "1.1.0"
-    };
-}
-
-/// The pinned Ontology Graph Spec document URI: the `$id` of the
-/// published `release-spec/v1.1.0` tag and the only accepted value of a
-/// document's root `schema` field (ADR-0487 §1).
-pub const PINNED_SCHEMA_URI: &str = concat!(
-    "https://neo4j.com/docs/ontology-graph-spec/",
-    spec_version!(),
-    "/schema.json"
-);
-
-/// The highest Ontology Graph Spec version this crate supports.
-pub const MAX_SUPPORTED_SPEC_VERSION: &str = spec_version!();
-
-/// The support sentence both spec-version refusals end with — the one
-/// composition of [`MAX_SUPPORTED_SPEC_VERSION`] and
-/// [`PINNED_SCHEMA_URI`], so the two gates' messages cannot drift.
-fn spec_version_support() -> String {
-    format!(
-        "This version of Relate supports up to Ontology Graph Spec \
-         {MAX_SUPPORTED_SPEC_VERSION} ('{PINNED_SCHEMA_URI}')."
-    )
-}
+use crate::spec::{spec_version_support, MAX_SUPPORTED_SPEC_VERSION};
 
 /// A construct outside the JSON-equivalent value model of ADR-0227 §4,
 /// the typed handle behind [`OntologyError::UnsupportedConstruct`].
@@ -87,12 +58,14 @@ pub enum OntologyError {
     #[error("unsupported construct in ontology document: {0}")]
     UnsupportedConstruct(Construct),
 
-    /// The document's `schema` URI is not the pinned Ontology Graph
-    /// Spec 1.1.0 URI (ADR-0487 §1, succeeding ADR-0364 §1; the
-    /// exact-URI rule is Relate policy, since the spec's `schema`
-    /// is a plain string). The message names the highest supported
-    /// version through [`spec_version_support`], the one sentence both
-    /// spec-version refusals share.
+    /// The document's `schema` URI is not the canonical URI of a
+    /// released Ontology Graph Spec version (ADR-0487 §1's exact-URI
+    /// rule widened to the released set; the base and the version
+    /// segment are both checked, so a draft line, an unreleased
+    /// version, a prerelease suffix or another host is refused). The
+    /// message names the highest supported version through
+    /// [`spec_version_support`], the one sentence both spec-version
+    /// refusals share.
     #[error(
         "Unsupported ontology spec version: '{uri}'. {}",
         spec_version_support()
