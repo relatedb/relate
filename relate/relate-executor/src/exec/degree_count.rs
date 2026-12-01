@@ -26,7 +26,7 @@ pub(crate) struct ProvenHop {
     pub(crate) types: RelTypes,
     pub(crate) type_ids: Vec<u32>,
     pub(crate) has_self_loops: bool,
-    pub(crate) write_ts: u64,
+    pub(crate) write_epoch: u64,
 }
 
 /// Whether `target` constrains only static labels (no dynamic label expression,
@@ -123,7 +123,7 @@ impl ProvenHop {
             types,
             type_ids,
             has_self_loops: proof.has_self_loops,
-            write_ts: proof.write_ts,
+            write_epoch: proof.write_epoch,
         })
     }
 
@@ -140,7 +140,7 @@ impl ProvenHop {
     /// was captured.
     #[inline]
     pub(crate) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
-        graph.exact_degree_still_valid(self.write_ts)
+        graph.exact_degree_still_valid(self.write_epoch)
     }
 }
 
@@ -269,7 +269,7 @@ impl TwoHopDegreePlan {
         }
         let proven1 = ProvenHop::prove(ctx, first.rel, first.traverse.flip(), &chain.start)?;
         let proven2 = ProvenHop::prove(ctx, second.rel, second.traverse, &second.target)?;
-        if proven1.write_ts != proven2.write_ts {
+        if proven1.write_epoch != proven2.write_epoch {
             return None;
         }
         let overlap_ids = intersect_type_ids(&proven1.type_ids, &proven2.type_ids);
@@ -683,7 +683,7 @@ pub(crate) fn try_run_morsel_agg_degree_count<T: DegreeAggTarget>(
                     bound_prefix: &bound_nodes[..last_node_slot],
                     tallies: WalkTallies::default(),
                 };
-                runner.execute(starts, &chain.start, &mut agg_sink)?;
+                runner.execute(&starts, &chain.start, &mut agg_sink)?;
                 return Ok(if terminal.is_still_valid(ctx.graph) {
                     DegreeCountOutcome::Done
                 } else {

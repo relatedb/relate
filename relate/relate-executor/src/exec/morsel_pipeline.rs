@@ -603,7 +603,7 @@ impl<'a> PipelineRunner<'a> {
 
     pub(crate) fn execute(
         &mut self,
-        starts: Vec<NodeId>,
+        starts: &[NodeId],
         start_target: &'a NodeTarget<'a>,
         sink: &mut dyn MorselSink,
     ) -> Result<()> {
@@ -652,7 +652,7 @@ pub(crate) fn try_morsel_match(
                 bindings,
                 rows: Vec::new(),
             };
-            runner.execute(starts, &chain.start, &mut sink)?;
+            runner.execute(&starts, &chain.start, &mut sink)?;
             if let SinkMode::Rows { rows, .. } = sink {
                 Ok(KernelOutput::Rows(rows))
             } else {
@@ -685,7 +685,7 @@ pub(crate) fn try_morsel_match(
                 counted: counted_slot,
                 hit: false,
             };
-            runner.execute(starts, &chain.start, &mut sink)?;
+            runner.execute(&starts, &chain.start, &mut sink)?;
             if let SinkMode::Exists { hit, .. } = sink {
                 Ok(KernelOutput::Exists(hit))
             } else {
@@ -728,14 +728,14 @@ pub(crate) fn morsel_count(
             tallies: WalkTallies::default(),
             tally: 0,
         };
-        runner.execute(starts.clone(), &chain.start, &mut sink)?;
+        runner.execute(&starts, &chain.start, &mut sink)?;
         if terminal.is_still_valid(ctx.graph) {
             return Ok(sink.tally);
         }
     }
     let mut runner = PipelineRunner::new(ctx, chain)?;
     let mut sink = SinkMode::Count { tally: 0 };
-    runner.execute(starts, &chain.start, &mut sink)?;
+    runner.execute(&starts, &chain.start, &mut sink)?;
     if let SinkMode::Count { tally } = sink {
         Ok(tally)
     } else {

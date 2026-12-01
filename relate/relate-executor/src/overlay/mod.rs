@@ -175,9 +175,9 @@ impl<'a> ExecGraph<'a> {
     }
 
     /// Re-verify after an optimistic `O(V)` degree loop that no write started,
-    /// committed, or aborted since `proof.write_ts` was captured (ADR-0739).
-    pub(crate) fn exact_degree_still_valid(&self, write_ts: u64) -> bool {
-        self.sees_exact_base_stats() && self.base.write_ts_snapshot() == write_ts
+    /// committed, or aborted since `proof.write_epoch` was captured (ADR-0739).
+    pub(crate) fn exact_degree_still_valid(&self, write_epoch: u64) -> bool {
+        self.sees_exact_base_stats() && self.base.write_epoch_snapshot() == write_epoch
     }
 
     /// Whether this view reads its committed snapshot unchanged: no write

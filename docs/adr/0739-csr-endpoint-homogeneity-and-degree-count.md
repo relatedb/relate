@@ -89,11 +89,13 @@ For a directed hop of resolved types `T` and required static endpoint labels
   count equals `rel_type_counts[tid]`.
 
 The same windowed read returns `has_self_loops` (whether any `tid` in `T` has a
-non-zero `self_loop_counts` entry) and snapshots `write_ts`. After the `O(V)`
-degree loop completes, the reader verifies that `sees_exact_base_stats()` still
-holds and `write_ts` has not advanced; if a concurrent write started or
-committed during the loop, the helper declines cleanly (`Ok(None)`) so the
-MVCC-versioned pipeline answers at `pinned_ts`.
+non-zero `self_loop_counts` entry) and snapshots a monotonic `write_epoch`
+(incremented on every `begin_write_at` and after `abort_write`'s wholesale
+rebuild). After the `O(V)` degree loop completes, the reader verifies that
+`sees_exact_base_stats()` still holds and `write_epoch` has not advanced; if a
+concurrent write started, committed, or aborted during the loop, the helper
+declines cleanly (`Ok(None)`) so the MVCC-versioned pipeline answers at
+`pinned_ts`.
 
 ### 2. Composable `O(1)` degree-count inside the existing morsel and tally paths
 

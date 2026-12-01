@@ -528,3 +528,65 @@ fn profile_db_hits_are_o_of_v_on_dense_1000_node_20000_edge_graph() {
         total_walks(&q9_prof)
     );
 }
+
+#[test]
+fn decline_gates_preserve_exact_parity_for_nullable_prop_cycles_and_undirected() {
+    // (a) count(f.nickname) where nickname is NULL on some :Person nodes MUST
+    //     decline O(1) degree count and count only non-null values.
+    let nullable_fixture = || {
+        let g = social_fixture();
+        exec_autocommit(
+            &g,
+            "MATCH (p:Person) WHERE p.name IN ['Alice', 'Carol'] SET p.nickname = p.name",
+        )
+        .unwrap();
+        g
+    };
+    assert_parity(
+        nullable_fixture,
+        "MATCH (p:Person)<-[:FOLLOWS]-(f:Person)",
+        "RETURN p.id, count(f.nickname) AS c",
+    );
+    assert_parity(
+        nullable_fixture,
+        "MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person)",
+        "RETURN b.id, count(c.nickname) AS c",
+    );
+
+    // (b) 2-cycle `(a)-[:FOLLOWS]->(b)-[:FOLLOWS]->(a)` (`expand_into`) MUST
+    //     decline degree count and match walker parity on a fixture with a
+    //     real mutual 2-cycle (Alice <-> Bob).
+    let cycle_fixture = || {
+        let g = social_fixture();
+        exec_autocommit(
+            &g,
+            "MATCH (a:Person {name: 'Alice'}), (b:Person {name: 'Bob'})
+             CREATE (b)-[:FOLLOWS]->(a)",
+        )
+        .unwrap();
+        g
+    };
+    assert_parity(
+        cycle_fixture,
+        "MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(a)",
+        "RETURN count(*) AS c",
+    );
+    assert_parity(
+        cycle_fixture,
+        "MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(a)",
+        "RETURN b.id, count(*) AS c",
+    );
+
+    // (c) Undirected `(a:Person)-[:FOLLOWS]-(b:Person)` MUST decline degree
+    //     count (Direction::Both) and match walker parity.
+    assert_parity(
+        social_fixture,
+        "MATCH (a:Person)-[:FOLLOWS]-(b:Person)",
+        "RETURN a.id, count(b) AS c",
+    );
+    assert_parity(
+        social_fixture,
+        "MATCH (a:Person)-[:FOLLOWS]-(b:Person)",
+        "RETURN count(*) AS c",
+    );
+}

@@ -18,7 +18,8 @@ use count_state::{CountDelta, CountStats};
 
 // The count-only reader's probe shape (LABS-370 round 3, F-1-5): re-exported
 // for the recognizer in `exec` — the window itself lives on `Graph`.
-pub(crate) use count_state::{CountProbe, HomogeneityProof, LabelSetCount};
+pub(crate) use count_state::{CountProbe, LabelSetCount};
+pub(crate) use homogeneity::HomogeneityProof;
 
 /// A live entity addressed by kind: an id alone does not say whether it names
 /// a node or a relationship, so every kind-dependent decision takes this pair
@@ -41,6 +42,7 @@ mod engine_api;
 
 mod adjacency;
 mod apply_redo;
+mod homogeneity;
 // The research-only heap-census harness (ADR-0476 quarantine shape): the
 // testing example of the same name reads it through the research feature.
 // Private module with root re-exports only (one public path per item).
@@ -333,6 +335,10 @@ pub struct Graph {
     /// Last published commit (ADR-0012 / ADR-0013). Stored after apply (ADR-0018).
     published_ts: AtomicU64,
     write_ts: AtomicU64,
+    /// Monotonic counter incremented on every write start and abort rebuild so
+    /// optimistic degree-count readers detect any intervening write without
+    /// ABA races (ADR-0739).
+    write_epoch: AtomicU64,
     in_write: AtomicBool,
     /// The graph's restore phase: one latch, born open and closed once by
     /// `graph/restore.rs::close_restoring` (`finish_restore`, a published
@@ -438,6 +444,7 @@ impl Default for Graph {
             next_rel_id: AtomicI64::new(0),
             published_ts: AtomicU64::new(0),
             write_ts: AtomicU64::new(0),
+            write_epoch: AtomicU64::new(0),
             in_write: AtomicBool::new(false),
             restoring: AtomicBool::new(true),
             record_redo: AtomicBool::new(true),
@@ -560,10 +567,11 @@ impl Graph {
         self.in_write.load(Ordering::Acquire)
     }
 
-    /// Snapshot of `write_ts` used to verify that no write started or aborted
-    /// across an optimistic degree-count pass (ADR-0739).
-    pub(crate) fn write_ts_snapshot(&self) -> u64 {
-        self.write_ts.load(Ordering::Acquire)
+    /// Snapshot of monotonic `write_epoch` used to verify that no write
+    /// started, committed, or aborted across an optimistic degree-count pass
+    /// (ADR-0739).
+    pub(crate) fn write_epoch_snapshot(&self) -> u64 {
+        self.write_epoch.load(Ordering::Acquire)
     }
 
     pub fn set_commit_ts(&self, ts: u64) {
@@ -624,6 +632,7 @@ impl Graph {
         if write_ts == u64::MAX {
             return Err(relate_core::Error::execution("write timestamp exhausted"));
         }
+        self.write_epoch.fetch_add(1, Ordering::Release);
         self.in_write.store(true, Ordering::Release);
         self.write_ts.store(write_ts, Ordering::Release);
         self.pending_redo.lock().unwrap().clear();
@@ -689,9 +698,10 @@ impl Graph {
         self.rels.retain(|_, vers| vers.abort(ts));
         // An aborted write never reaches the attached store's feed.
         self.attached_store.clear();
-        self.close_window();
         self.rebuild_adj();
         self.rebuild_indexes();
+        self.write_epoch.fetch_add(1, Ordering::Release);
+        self.close_window();
     }
 
     pub fn reset_stats(&self) {

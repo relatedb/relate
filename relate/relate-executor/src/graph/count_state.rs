@@ -150,19 +150,6 @@ pub(super) struct RelCounts {
     pub(super) dirty_adj_types: HashSet<u32>,
 }
 
-/// Proof from a consistency-windowed `CountStats` read that `O(1)` typed
-/// adjacency lengths are exact and endpoint-label homogeneous for a directed
-/// hop (ADR-0739).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct HomogeneityProof {
-    /// Whether any type in the hop has at least one live self-loop.
-    pub(crate) has_self_loops: bool,
-    /// `Graph::write_ts` captured inside the consistency window; callers
-    /// re-verify this after the `O(V)` degree loop so a concurrent write
-    /// causes a clean decline to the MVCC-versioned pipeline.
-    pub(crate) write_ts: u64,
-}
-
 impl RelCounts {
     /// Merge a wholesale-rebuild shard's counts into this one by
     /// summing. Owned by the type whose two maps it merges, so a third
@@ -376,7 +363,7 @@ impl Graph {
     /// label-churn delete that drains an entry must give its creation
     /// bytes back or `used_bytes` drifts upward while the recount stays
     /// true).
-    fn count_entry<K, Q>(
+    pub(super) fn count_entry<K, Q>(
         counts: &mut HashMap<K, u64>,
         key: &Q,
         delta: CountDelta,
@@ -449,37 +436,6 @@ impl Graph {
                 delta,
             )
         });
-    }
-
-    /// Record that `type_id`'s adjacency chunks may contain uncompacted
-    /// tombstones or repositioned/reused hops until the next wholesale rebuild
-    /// (ADR-0739).
-    pub(super) fn mark_adj_type_dirty(&self, type_id: u32) {
-        self.count_stats
-            .lock()
-            .unwrap()
-            .rel
-            .dirty_adj_types
-            .insert(type_id);
-    }
-
-    /// Update one endpoint-side label count map for an incident relationship
-    /// during a node label mutation (ADR-0739).
-    pub(super) fn bump_side_label_counts(
-        counts: &mut RelCounts,
-        type_id: u32,
-        is_out: bool,
-        labels: &[u32],
-        delta: CountDelta,
-    ) {
-        let side = if is_out {
-            &mut counts.start_label_counts
-        } else {
-            &mut counts.end_label_counts
-        };
-        for &label in labels {
-            let _ = Self::count_entry(side, &(type_id, label), delta, 0);
-        }
     }
 
     /// The bump seams' one scaffold — every incremental count-bundle
@@ -798,58 +754,12 @@ impl Graph {
         self.windowed_read(exact, |stats| Some(self.probe_count_under(probe, stats)))
     }
 
-    /// Consistency-windowed check proving that `typed_adj_len` is exact and
-    /// every reached endpoint of `type_ids` in `dir` carries all `req_labels`
-    /// (ADR-0739). Returns `None` if `exact()` fails, any type has dirty
-    /// adjacency, `dir` is `Both`, or any type is non-homogeneous for any
-    /// required label.
-    pub(crate) fn windowed_homogeneity_proof(
-        &self,
-        exact: impl FnOnce() -> bool,
-        dir: relate_ir::Direction,
-        type_ids: &[u32],
-        req_labels: &[u32],
-    ) -> Option<HomogeneityProof> {
-        use relate_ir::Direction;
-        if matches!(dir, Direction::Both) {
-            return None;
-        }
-        self.windowed_read(exact, |stats| {
-            let side = match dir {
-                Direction::Outgoing => &stats.rel.end_label_counts,
-                Direction::Incoming => &stats.rel.start_label_counts,
-                Direction::Both => return None,
-            };
-            let mut has_self_loops = false;
-            for &tid in type_ids {
-                if stats.rel.dirty_adj_types.contains(&tid) {
-                    return None;
-                }
-                let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
-                if total > 0 && !req_labels.is_empty() {
-                    for &lid in req_labels {
-                        if side.get(&(tid, lid)).copied().unwrap_or(0) != total {
-                            return None;
-                        }
-                    }
-                }
-                if stats.rel.self_loop_counts.get(&tid).copied().unwrap_or(0) > 0 {
-                    has_self_loops = true;
-                }
-            }
-            Some(HomogeneityProof {
-                has_self_loops,
-                write_ts: self.write_ts_snapshot(),
-            })
-        })
-    }
-
     /// The consistency window both windowed readers share: the exactness
     /// check and `read` run under the bundle's one guard, and a failed
     /// check — or a `read` that declines — is `None` (the scan answers).
     /// `exact` carries the lock-free obligation [`Self::windowed_stats_count`]
     /// states; `read` runs under the guard and must not lock the bundle.
-    fn windowed_read<R>(
+    pub(super) fn windowed_read<R>(
         &self,
         exact: impl FnOnce() -> bool,
         read: impl FnOnce(&CountStats) -> Option<R>,
