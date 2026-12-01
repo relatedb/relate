@@ -5,7 +5,7 @@ claim: fca46d61d81fbd56ed6c034841f9f05c9fd5dc55
 date: 2026-11-30
 deciders: Relate maintainers
 name: 0739-csr-endpoint-homogeneity-and-degree-count
-status: proposed
+status: accepted
 tags:
   - executor
   - pattern-matching
