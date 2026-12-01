@@ -134,33 +134,55 @@ pub(super) struct Resolver {
 impl Resolver {
     /// Resolves one statement block at call site `site`: registers its
     /// definitions (rewriting each body first, in order), rewrites its
-    /// clauses, then recurses into its UNION arms and NEXT stages (each a
-    /// fresh frame, at the same site).
+    /// clauses, then recurses into its UNION arms and NEXT stages, each a
+    /// fresh frame. This block's clauses and UNION arms sit at
+    /// `site.of_stage(stmt)`; the NEXT-stage recursion takes `site`
+    /// because the callee derives its own stage site, so a stage feeding a
+    /// NEXT can never inherit a body site's leniency. The stage rule
+    /// matters here, on the written statement, so a local call gets the
+    /// registered verdict at every position: once the rewrite replaces the
+    /// call with a subquery ending in a `RETURN`, the downstream
+    /// call-site validator can no longer see the shape to reject it.
     pub(super) fn resolve_statement(&mut self, stmt: &mut Statement, site: CallSite) -> Result<()> {
         self.frames.push(Vec::new());
         let definitions = std::mem::take(&mut stmt.definitions);
         for definition in definitions {
             self.register_definition(definition)?;
         }
-        self.visit_clauses(&mut stmt.clauses, site)?;
-        // A brace-wrapped statement's definitions do not escape its
-        // braces: the UNION arms and NEXT stages chained *after* a
-        // `{ DEFINE ... }` body are sibling blocks, not nested ones, so
-        // the frame carrying them is popped before the chain is walked
-        // (an unbraced block's definitions, per the grammar, head its
-        // whole `<statement block>` -- so they DO reach its stages).
-        let escaped = stmt.brace_wrapped;
-        if escaped {
+        let head_site = site.of_stage(stmt);
+        self.visit_clauses(&mut stmt.clauses, head_site)?;
+        // The frame's extent is the parser-provenance flag, one branch:
+        // a brace-wrapped statement's definitions do not escape its
+        // braces — the UNION arms and NEXT stages chained *after* a
+        // `{ DEFINE … }` body are sibling blocks, not nested ones, so
+        // the frame dies with the braces — while an unbraced block's
+        // definitions, per the grammar, head its whole `<statement
+        // block>`, so they DO reach its stages and the frame dies after
+        // the chain.
+        if stmt.brace_wrapped {
             self.frames.pop();
+            self.resolve_chain(stmt, site, head_site)
+        } else {
+            let result = self.resolve_chain(stmt, site, head_site);
+            self.frames.pop();
+            result
         }
+    }
+
+    /// The block's chain, below its head clauses: each UNION arm at the
+    /// head's stage site, each NEXT stage as its own block at the
+    /// block's site (the callee derives its own stage site).
+    fn resolve_chain(
+        &mut self,
+        stmt: &mut Statement,
+        site: CallSite,
+        head_site: CallSite,
+    ) -> Result<()> {
         if let Some(union) = &mut stmt.union {
-            self.resolve_statement(&mut union.statement, site)?;
+            self.resolve_statement(&mut union.statement, head_site)?;
         }
         if let Some(next) = &mut stmt.next {
             self.resolve_statement(next, site)?;
-        }
-        if !escaped {
-            self.frames.pop();
         }
         Ok(())
     }

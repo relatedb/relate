@@ -7,8 +7,7 @@
 //! stage ending in a void call seeds the next stage with one row
 //! (ADR-0287), like a write stage. A standalone top-level call keeps
 //! returning its own rows. Every expectation is the reference
-//! implementation's answer on the `CREATE (:A), (:B)` graph, except the
-//! one pinned engine answer its test marks.
+//! implementation's answer on the `CREATE (:A), (:B)` graph.
 
 use crate::common;
 
@@ -131,17 +130,6 @@ fn a_void_call_stage_seeds_the_next_stage_with_one_row() {
     );
     // A projecting stage with no rows seeds nothing.
     assert!(rows(&mut c, "MATCH (n:Nope) RETURN n NEXT RETURN 1 AS y").is_empty());
-}
-
-#[test]
-fn a_yield_call_stage_seeds_the_next_stage_with_its_own_rows() {
-    // The engine's answer for a shape the reference rejects at compile
-    // time (its body-level call-site rule is separate work), pinned so
-    // the seeding rule cannot drift: only a void call seeds one row; a
-    // `YIELD` call's rows are the stage's, so an empty one seeds none.
-    let statement = "CALL () { CALL db.labels() YIELD label NEXT RETURN count(*) AS c } RETURN c";
-    assert_eq!(column_ints(&mut connection(), statement), vec![0]);
-    assert_eq!(column_ints(&mut ab_store(), statement), vec![2]);
 }
 
 #[test]

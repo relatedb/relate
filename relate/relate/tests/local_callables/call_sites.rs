@@ -171,6 +171,50 @@ fn a_local_call_in_a_next_part_or_union_arm_is_not_the_standalone_form() {
 }
 
 #[test]
+fn a_local_call_concluding_a_body_stage_feeding_a_next_is_rejected() {
+    // A body's concluding leniency (a lone unfiltered call may conclude its
+    // final stage) does not reach a stage that feeds a NEXT (42N71): a
+    // local call gets the registered verdict there too, judged on the
+    // written statement — after the rewrite the replacement ends in a
+    // RETURN and the shape would silently be legal.
+    let mut c = gated_connection();
+    for (query, needle) in [
+        (
+            format!(
+                "{CITY_PROC} CALL () {{ CALL cities('Stefan', 1) YIELD city \
+                 NEXT RETURN count(*) AS c }} RETURN c"
+            ),
+            "cannot conclude with CALL",
+        ),
+        (
+            format!(
+                "{CITY_PROC} WHEN true THEN {{ CALL cities('Stefan', 1) YIELD city \
+                 NEXT RETURN 1 AS a }}"
+            ),
+            "cannot conclude with CALL",
+        ),
+        (
+            format!(
+                "{CITY_PROC} RETURN EXISTS {{ CALL cities('Stefan', 1) YIELD city \
+                 NEXT RETURN 1 AS a }} AS e"
+            ),
+            "cannot conclude with CALL",
+        ),
+    ] {
+        let err = c.query(&query).unwrap_err().to_string();
+        assert!(err.contains(needle), "{query}: {err}");
+    }
+    // The body's final stage — reached through a NEXT or not — keeps the
+    // leniency.
+    let query = format!(
+        "{CITY_PROC} CALL () {{ RETURN 1 AS a NEXT CALL cities('Stefan', 1) YIELD city }} \
+         RETURN 1 AS z"
+    );
+    c.query(&query)
+        .unwrap_or_else(|error| panic!("{query}: {error}"));
+}
+
+#[test]
 fn an_implicit_standalone_call_of_a_defaulted_procedure_fails_closed() {
     let mut c = gated_connection();
     let err = c

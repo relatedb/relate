@@ -76,14 +76,18 @@ impl LogicalPlan {
     }
 
     /// Whether the statement has the standalone call shape: the
-    /// [`single_part`](Self::single_part) whole-statement shape holding one
-    /// substantive clause (a leading `USE` routes and does not count:
-    /// `USE system CALL db.info()` is standalone). Any other part — a
-    /// `UNION` arm, a `NEXT` part, a longer clause list — is in-query. The
+    /// [`single_part`](Self::single_part) whole-statement shape whose one
+    /// substantive clause ([`clause_kind::sole_query_clause`]; a leading
+    /// `USE` routes and does not count: `USE system CALL db.info()` is
+    /// standalone) is a `CALL`. A lone clause of any other kind — a `WHEN`,
+    /// a `FOREACH`, a naked `CALL { … }` — is not the standalone call, and
+    /// the calls inside its body are in-query. Any other part — a `UNION`
+    /// arm, a `NEXT` part, a longer clause list — is in-query too. The
     /// plan side's spelling of the front end's `CallSite::of_statement`.
     pub fn is_standalone_call_shape(&self) -> bool {
         self.single_part()
-            .is_some_and(|part| crate::clause_kind::query_clause_count(part) == 1)
+            .and_then(crate::clause_kind::sole_query_clause)
+            .is_some_and(|clause| matches!(clause, Clause::Call { .. }))
     }
 }
 

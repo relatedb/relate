@@ -5,7 +5,7 @@
 //! validator and the local-procedure resolver alike.
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{CallProcedureClause, Clause, Statement, YieldMode};
+use relate_parser::{Clause, Statement, YieldMode};
 
 use crate::ast::collect::union_chain;
 
@@ -17,26 +17,55 @@ pub(crate) enum CallSite {
     /// The whole top-level statement: one query clause, no `UNION` arm and
     /// no `NEXT` part.
     Standalone,
-    /// Any other top-level part: a longer clause list, a `UNION` arm, a
-    /// `NEXT` part.
+    /// A query part: any other top-level part — a longer clause list, a
+    /// `UNION` arm, a `NEXT` part — and every stage inside a nested block
+    /// that feeds a `NEXT` ([`validate_statement_call_sites`] passes this
+    /// site there, wherever the block itself sits).
     QueryPart,
-    /// A `CALL { … }` body or a `WHEN`/`ELSE` arm (each of its parts).
+    /// The final stage of a `CALL { … }` body or a `WHEN`/`ELSE` arm, and
+    /// a `FOREACH` body's clause list (the local-callable resolver's site
+    /// — the one walk that judges FOREACH bodies; a clause list has no
+    /// stages of its own).
     Body,
-    /// An `EXISTS`/`COUNT`/`COLLECT { … }` body (each of its parts).
+    /// The final stage of an `EXISTS`/`COUNT`/`COLLECT { … }` body.
     Expression,
 }
 
 impl CallSite {
     /// The top-level statement's position: [`CallSite::Standalone`] when the
-    /// whole query is one clause with no `UNION` arm and no `NEXT` part,
-    /// else [`CallSite::QueryPart`] for each of its parts. The front end's
-    /// one spelling of the fact; the plan side's spelling over the lowered
-    /// IR is `LogicalPlan::is_standalone_call_shape`.
+    /// whole query is one clause — a `CALL`, besides a leading `USE` — with
+    /// no `UNION` arm and no `NEXT` part; a lone clause of any other kind
+    /// (a `WHEN`, a `FOREACH`, a naked `CALL { … }`) is not the standalone
+    /// call. Else [`CallSite::QueryPart`] for each of its parts. The front
+    /// end's one spelling of the fact; the plan side's spelling over the
+    /// lowered IR is `LogicalPlan::is_standalone_call_shape`.
     pub(crate) fn of_statement(stmt: &Statement) -> Self {
-        if stmt.union.is_none() && stmt.next.is_none() && query_clause_count(&stmt.clauses) == 1 {
+        if stmt.union.is_none()
+            && stmt.next.is_none()
+            && matches!(
+                sole_query_clause(&stmt.clauses),
+                Some(Clause::CallProcedure(_))
+            )
+        {
             CallSite::Standalone
         } else {
             CallSite::QueryPart
+        }
+    }
+
+    /// A stage's site within a block sitting at `site`: the block's own
+    /// site for its **final** stage, and [`CallSite::QueryPart`] for every
+    /// stage that feeds a `NEXT` — the concluding leniency the body sites
+    /// carry (42N71) belongs to a block's final stage only, wherever the
+    /// block itself sits. The one stage-aware spelling, read by the
+    /// statement walk ([`validate_statement_call_sites`]) and the
+    /// local-callable resolver's own stage walk alike, so a local call and
+    /// a registered call in the same written position can never diverge.
+    pub(crate) fn of_stage(self, stmt: &Statement) -> Self {
+        if stmt.next.is_some() {
+            CallSite::QueryPart
+        } else {
+            self
         }
     }
 
@@ -48,31 +77,49 @@ impl CallSite {
         self == CallSite::Standalone
     }
 
-    /// Whether `clauses` may conclude with their last clause, the call
-    /// `call` yielding its columns (42N71 otherwise): the standalone call
-    /// may; a query part may not; a body's lone, unfiltered call may; an
-    /// expression body's concluding call may, unless it is a lone call
-    /// that filters with `YIELD … WHERE`.
-    fn may_conclude_with(self, clauses: &[Clause], call: &CallProcedureClause) -> bool {
-        let lone = query_clause_count(clauses) == 1;
-        let filtered = call.where_expr.is_some();
-        match self {
-            CallSite::Standalone => true,
-            CallSite::QueryPart => false,
-            CallSite::Body => lone && !filtered,
-            CallSite::Expression => !(lone && filtered),
+    /// The concluding `CALL … YIELD` this site refuses, if any — the
+    /// 42N71 rule. `None`: the clause list may conclude as it does (any
+    /// last clause but a yielded call, or a yielded call the site
+    /// allows); `Some`: the offending concluding call, for the caller's
+    /// rejection. The standalone call may always conclude with its
+    /// yielded call; a query part may never; a body's final stage may
+    /// when its concluding call is lone and unfiltered; an expression
+    /// body's final stage may, unless it concludes with a lone call that
+    /// filters with `YIELD … WHERE`. A stage that feeds a `NEXT` —
+    /// inside a nested body as at the top level — is a query part, so it
+    /// refuses. The concluding call is found here, from the clause list
+    /// itself — the one fact, and the one derivation the caller reads.
+    fn refused_concluding_call(self, clauses: &[Clause]) -> Option<&Clause> {
+        let clause @ Clause::CallProcedure(call) = clauses.last()? else {
+            return None;
+        };
+        if !call.yields.present() {
+            return None;
         }
+        let lone = sole_query_clause(clauses).is_some();
+        let filtered = call.where_expr.is_some();
+        let refused = match self {
+            CallSite::Standalone => false,
+            CallSite::QueryPart => true,
+            CallSite::Body => !(lone && !filtered),
+            CallSite::Expression => lone && filtered,
+        };
+        refused.then_some(clause)
     }
 }
 
-/// The clauses that count toward a clause list's call position: a leading
-/// `USE` routes the statement and is not a query clause (`USE neo4j CALL
-/// db.labels() YIELD label` is the standalone call form).
-fn query_clause_count(clauses: &[Clause]) -> usize {
-    clauses
+/// The clause list's one query clause, when it is exactly one — a leading
+/// `USE` routes the statement and does not count (`USE neo4j CALL
+/// db.labels()`'s sole query clause is the call). The one predicate for
+/// the "exactly one substantive clause" fact: the standalone-call shape
+/// and the concluding leniency's `lone` test both read it (the parser's
+/// `sole_conditional` is the same shape, for the conditional arm).
+fn sole_query_clause(clauses: &[Clause]) -> Option<&Clause> {
+    let mut query_clauses = clauses
         .iter()
-        .filter(|clause| !matches!(clause, Clause::Use(_)))
-        .count()
+        .filter(|clause| !matches!(clause, Clause::Use(_)));
+    let sole = query_clauses.next()?;
+    query_clauses.next().is_none().then_some(sole)
 }
 
 /// The call-site rules over one clause list at `site`, each asking the
@@ -107,16 +154,14 @@ pub(crate) fn validate_call_sites(clauses: &[Clause], site: CallSite) -> Result<
             ));
         }
     }
-    if let Some(last @ Clause::CallProcedure(cp)) = clauses.last() {
-        if cp.yields.present() && !site.may_conclude_with(clauses, cp) {
-            return Err(EngineError::semantic(
-                ErrorKind::IncompleteQuery,
-                format!(
-                    "incomplete query: a query cannot conclude with {} together with YIELD",
-                    last.keyword()
-                ),
-            ));
-        }
+    if let Some(offending) = site.refused_concluding_call(clauses) {
+        return Err(EngineError::semantic(
+            ErrorKind::IncompleteQuery,
+            format!(
+                "incomplete query: a query cannot conclude with {} together with YIELD",
+                offending.keyword()
+            ),
+        ));
     }
     Ok(())
 }
@@ -126,14 +171,18 @@ pub(crate) fn validate_call_sites(clauses: &[Clause], site: CallSite) -> Result<
 /// arms). The top-level statement is judged at its
 /// [`CallSite::of_statement`] position, a `CALL { … }` body or a
 /// `WHEN`/`ELSE` arm at [`CallSite::Body`], an `EXISTS`/`COUNT`/`COLLECT`
-/// body at [`CallSite::Expression`].
+/// body at [`CallSite::Expression`] — each at its **final** stage. Every
+/// other stage of the block — one that feeds a `NEXT`, wherever the block
+/// sits — is a query part: no site's concluding leniency applies to it
+/// (42N71, live 2026.10).
 pub(crate) fn validate_statement_call_sites(
     stmt: &Statement,
     site: CallSite,
 ) -> Result<(), EngineError> {
-    std::iter::successors(Some(stmt), |stage| stage.next.as_deref())
-        .flat_map(union_chain)
-        .try_for_each(|part| validate_call_sites(&part.clauses, site))
+    std::iter::successors(Some(stmt), |stage| stage.next.as_deref()).try_for_each(|stage| {
+        let stage_site = site.of_stage(stage);
+        union_chain(stage).try_for_each(|part| validate_call_sites(&part.clauses, stage_site))
+    })
 }
 
 #[cfg(test)]
@@ -152,14 +201,32 @@ mod tests {
         );
     }
 
+    /// The shared scaffold of the position batteries: parse, run the
+    /// statement-tree battery, require the needle.
+    fn rejects(query: &str, needle: &str) {
+        let stmt = relate_parser::parse(query).unwrap_or_else(|err| panic!("{query}: {err}"));
+        let err = crate::validate::validate_statement_tree(&stmt)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(needle), "{query}: {err}");
+    }
+
+    /// The accept half of the scaffold: the tree battery passes.
+    fn accepts(query: &str) {
+        let stmt = relate_parser::parse(query).unwrap_or_else(|err| panic!("{query}: {err}"));
+        crate::validate::validate_statement_tree(&stmt)
+            .unwrap_or_else(|err| panic!("{query}: {err}"));
+    }
+
     #[test]
-    fn only_the_whole_statement_is_the_standalone_call_form() {
-        // Every part of a top-level NEXT chain -- the first included -- and
-        // every UNION arm is judged by the in-query call-site rules; a
-        // leading USE does not count as a clause (live 2026.10).
+    fn top_level_next_parts_and_union_arms_are_in_query_calls() {
+        // Every part of a top-level NEXT chain -- the first included --
+        // and every UNION arm is judged by the in-query call-site rules;
+        // a leading USE does not count as a clause (live 2026.10).
         for (query, needle) in [
             (
-                "MATCH (n) RETURN count(n) AS nodes NEXT CALL db.labels() YIELD label NEXT RETURN 1 AS done",
+                "MATCH (n) RETURN count(n) AS nodes NEXT CALL db.labels() YIELD label NEXT \
+                 RETURN 1 AS done",
                 "cannot conclude with CALL",
             ),
             (
@@ -200,7 +267,18 @@ mod tests {
                 "CALL db.labels() YIELD * RETURN label UNION RETURN 'a' AS label",
                 "YIELD * is not allowed",
             ),
-            // A `CALL { … }` body is never the whole query either.
+        ] {
+            rejects(query, needle);
+        }
+    }
+
+    #[test]
+    fn call_subquery_bodies_and_when_arms_follow_the_body_rules() {
+        // A `CALL { … }` body is never the whole query, and a WHEN/ELSE
+        // arm follows the same body rules, part by part: in-query
+        // parentheses and `YIELD *`, and a concluding call that is lone
+        // and unfiltered only.
+        for (query, needle) in [
             (
                 "CALL () { CALL db.labels() YIELD * } RETURN 1 AS z",
                 "YIELD * is not allowed",
@@ -217,7 +295,6 @@ mod tests {
                 "CALL () { CALL db.labels() YIELD label WHERE label = 'A' } RETURN 1 AS z",
                 "cannot conclude with CALL",
             ),
-            // A WHEN/ELSE arm follows the body rules, part by part.
             (
                 "WHEN true THEN { MATCH (n) CALL db.labels() YIELD label }",
                 "cannot conclude with CALL",
@@ -238,8 +315,16 @@ mod tests {
                 "CALL () { WHEN true THEN { MATCH (n) CALL db.labels() YIELD label } } RETURN 1 AS z",
                 "cannot conclude with CALL",
             ),
-            // An EXISTS/COUNT/COLLECT body: in-query, but its call may
-            // conclude it unless it is a lone filtered one.
+        ] {
+            rejects(query, needle);
+        }
+    }
+
+    #[test]
+    fn expression_bodies_follow_the_expression_rules() {
+        // An EXISTS/COUNT/COLLECT body: in-query, but its call may
+        // conclude it unless it is a lone filtered one.
+        for (query, needle) in [
             (
                 "RETURN EXISTS { CALL db.labels YIELD label } AS e",
                 "missing parentheses",
@@ -257,13 +342,38 @@ mod tests {
                 "YIELD * is not allowed",
             ),
         ] {
-            let stmt = relate_parser::parse(query).unwrap_or_else(|err| panic!("{query}: {err}"));
-            let err = crate::validate::validate_statement_tree(&stmt).unwrap_err().to_string();
-            assert!(err.contains(needle), "{query}: {err}");
+            rejects(query, needle);
         }
-        // A part that concludes properly, the unchained standalone call, and
-        // a NEXT chain inside a `CALL { … }` body (whose parts may conclude
-        // with `CALL … YIELD`) stay valid.
+    }
+
+    #[test]
+    fn a_stage_feeding_a_next_is_a_query_part_wherever_it_sits() {
+        // The concluding leniency of a body's final stage (a lone
+        // unfiltered call may conclude it) does not reach a stage that
+        // feeds a NEXT — inside a `CALL { … }` body, a WHEN arm or an
+        // expression body, and for its UNION arms too (live 2026.10).
+        for query in [
+            "CALL () { CALL db.labels() YIELD label NEXT RETURN count(*) AS c } RETURN c",
+            "CALL () { MATCH (n) CALL db.labels() YIELD label NEXT RETURN count(*) AS c } \
+             RETURN c",
+            "WHEN true THEN { CALL db.labels() YIELD label NEXT RETURN 1 AS a }",
+            "RETURN EXISTS { CALL db.labels() YIELD label NEXT RETURN 1 AS a } AS e",
+            "RETURN EXISTS { MATCH (n) CALL db.labels() YIELD label NEXT RETURN 1 AS a } AS e",
+            "CALL () { CALL db.labels() YIELD label UNION CALL db.labels() YIELD label \
+             NEXT RETURN count(*) AS c } RETURN c",
+        ] {
+            rejects(query, "cannot conclude with CALL");
+        }
+    }
+
+    #[test]
+    fn the_valid_call_positions_stay_valid() {
+        // A part that concludes properly, the unchained standalone call,
+        // and a NEXT chain inside a `CALL { … }` body -- whose FINAL
+        // stage may still conclude with a lone `CALL … YIELD`, while its
+        // feeding stages are rejected above. So do a body's UNION arms
+        // at that final stage, and a void unit call (`db.awaitIndexes()`,
+        // no YIELD) concluding any stage.
         for query in [
             "RETURN 1 AS a NEXT CALL db.labels() YIELD label RETURN label",
             "CALL db.labels() YIELD label RETURN label NEXT RETURN count(*) AS c",
@@ -274,6 +384,10 @@ mod tests {
             "USE neo4j CALL db.labels",
             "CALL () { RETURN 1 AS a NEXT CALL db.labels() YIELD label } RETURN 1 AS z",
             "CALL () { CALL db.labels() YIELD label WHERE label = 'A' RETURN label } RETURN label",
+            "CALL () { CALL db.labels() YIELD label UNION CALL db.labels() YIELD label } \
+             RETURN 1 AS z",
+            "CALL () { CALL db.awaitIndexes() NEXT RETURN 1 AS a } RETURN 1 AS z",
+            "CALL () { MATCH (n) CALL db.awaitIndexes() NEXT RETURN 1 AS a } RETURN 1 AS z",
             "WHEN true THEN { CALL db.labels() YIELD label }",
             "WHEN true THEN { RETURN 1 AS a NEXT CALL db.labels() YIELD label }",
             "RETURN EXISTS { CALL db.labels() YIELD label } AS e",
@@ -282,9 +396,7 @@ mod tests {
             "RETURN COUNT { MATCH (n) CALL db.labels() YIELD label } AS c",
             "RETURN COLLECT { CALL db.labels() YIELD label RETURN label } AS l",
         ] {
-            let stmt = relate_parser::parse(query).unwrap_or_else(|err| panic!("{query}: {err}"));
-            crate::validate::validate_statement_tree(&stmt)
-                .unwrap_or_else(|err| panic!("{query}: {err}"));
+            accepts(query);
         }
     }
 }

@@ -84,6 +84,18 @@ pub(crate) fn query_clause_count(part: &[relate_ir::Clause]) -> usize {
         .count()
 }
 
+/// The part's one substantive clause, when it is exactly one —
+/// [`query_clause_count`]'s filter (routing `USE`s do not count). The
+/// standalone call shape reads it: a part whose sole substantive clause
+/// IS a `CALL` holds the whole-statement standalone call, and any other
+/// sole clause (a lone `WHEN`, `FOREACH` or naked `CALL { … }` statement)
+/// does not.
+pub(crate) fn sole_query_clause(part: &[relate_ir::Clause]) -> Option<&relate_ir::Clause> {
+    let mut query_clauses = part.iter().filter(|clause| !clause_is_routing(clause));
+    let sole = query_clauses.next()?;
+    query_clauses.next().is_none().then_some(sole)
+}
+
 /// The grammar-ending DDL family: the commands whose own grammar ends at
 /// its `OPTIONS`/EOF, so no continuation may follow them. Membership is
 /// decided here, explicitly — not through `clause_class`, which is the

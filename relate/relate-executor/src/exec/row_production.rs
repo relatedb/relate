@@ -136,11 +136,12 @@ fn concluding(clause: &Clause, descend: &dyn Fn(&Query) -> bool) -> Concluding {
         // call seeds one row, as a write does; a `YIELD` call's rows are
         // the stage's rows, so an empty one seeds nothing. A call written
         // without `YIELD` stands for the void call: the compile-time 42N25
-        // check rejects a non-void call without `YIELD` in a top-level
-        // part, so there the written tail answers the void fact without a
-        // registry lookup; inside a body that check does not reach yet,
-        // and a non-void call without `YIELD` there is one the reference
-        // rejects too.
+        // check rejects a non-void call without `YIELD` anywhere inside a
+        // query — top-level parts and every nested body alike — so a
+        // written tail without `YIELD` always denotes a void call and the
+        // seeding answer needs no registry lookup. (The `YIELD`-call
+        // seeding arm stays reachable for an IR-level verdict only; the
+        // front end rejects the shape that would reach it.)
         Clause::Call { yield_items, .. } => Concluding {
             spills: false,
             unit_output: !yield_items.has_yield(),
