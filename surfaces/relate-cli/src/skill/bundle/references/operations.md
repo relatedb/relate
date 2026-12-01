@@ -144,7 +144,9 @@ is the published Ontology Graph Spec 1.1.0 shape, accepted from any
 released version's canonical URI and re-stamped to the latest at `set`
 (ADR-0744), and `null` from `get`
 means none is set — a document exists only after `CALL
-db.ontology.set($ontology)` stored one. Under the same opt-in,
+db.ontology.set($ontology)` stored one. The document engine is the
+published spec library (ADR-0744 §4): a refused document's validation
+messages are the library's own texts. Under the same opt-in,
 `CALL dbms.listCapabilities() YIELD name, value WHERE name =
 'ontology.supported.version' RETURN value` answers the highest spec
 version the engine accepts (`{"value":"1.1.0"}` today, ADR-0741) — the

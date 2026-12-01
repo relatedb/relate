@@ -203,9 +203,10 @@ fn invalid_document_is_refused() {
         db.commit_ontology_set("{\"schema\":\"wrong\",\"id\":\"x\",\"version\":\"1\"}".to_string()),
     );
     assert!(err.contains("Unsupported ontology spec version"), "{err}");
-    // A bare scalar is valid YAML but not a document.
+    // A bare scalar is valid YAML but not a document: the library's
+    // schema message.
     let err = err_text(db.commit_ontology_set("not a document".to_string()));
-    assert!(err.contains("must be an object"), "{err}");
+    assert!(err.contains("is not of type \"object\""), "{err}");
     assert_eq!(db.ontology_document().unwrap(), None);
 }
 
@@ -405,18 +406,23 @@ fn plant_stored_document(uri: &std::path::Path, document: &str) {
     }
 }
 
-/// ADR-0667: a stored document that parses but fails the structural
+/// ADR-0667: a stored document that parses but fails the core
 /// validation fails `apply` with the stored-document envelope naming the
 /// issue — while `get`, which runs no structural validation, still
-/// renders it.
+/// renders it. (An integer `version` no longer serves here: the
+/// library's decode coerces it, ADR-0744 §4 — the count conflict below
+/// is the core validation's own refusal.)
 #[test]
 fn invalid_stored_document_fails_apply_but_renders_in_get() {
     common::ontology::preview_ontology();
     let invalid = concat!(
         "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json\",",
-        "\"id\":\"invalid\",\"version\":1,",
+        "\"id\":\"invalid\",\"version\":\"1\",",
         "\"nodes\":{\"Person\":{\"label\":\"Person\",\"properties\":",
-        "{\"id\":{\"type\":\"STRING\",\"key\":true}}}}}"
+        "{\"id\":{\"type\":\"STRING\",\"key\":true}}}},",
+        "\"relationships\":{\"KNOWS\":{\"type\":\"KNOWS\",",
+        "\"from\":{\"node\":\"Person\",\"count\":1,\"min_count\":1},",
+        "\"to\":{\"node\":\"Person\"}}}}"
     );
     let dir = tempfile::tempdir().unwrap();
     let uri = dir.path().join("db");
@@ -437,7 +443,10 @@ fn invalid_stored_document_fails_apply_but_renders_in_get() {
     let err = err_text(conn.query("CALL db.ontology.apply()"));
     assert!(err.contains("The stored ontology is invalid:"), "{err}");
     assert!(
-        err.contains("invalid_type: 'version' must be a string, found an integer (/version)"),
+        err.contains(
+            "relationship_count_conflict: Relationship 'KNOWS' from can't set both count and \
+             min/max count (/relationships/KNOWS/from)"
+        ),
         "{err}"
     );
     // The failed apply changed nothing.

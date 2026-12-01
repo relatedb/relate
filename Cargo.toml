@@ -143,6 +143,13 @@ saphyr = { version = "0.2", default-features = false }
 # The event-stream parser saphyr builds on (same crate release): used
 # directly for the ontology depth screen.
 saphyr-parser = { version = "0.2", default-features = false }
+# The published Ontology Graph Spec document engine (ADR-0744 §4, the
+# R6 record): the decode/validate/encode semantics the database's own
+# ontology procedures run. Pure safe Rust on serde/indexmap; the
+# `schema-validation` feature adds jsonschema with default features off
+# (no HTTP resolver) for the structural gate against the crate's own
+# embedded published schema.
+ontology-graph-spec = { version = "0.14.0", features = ["schema-validation"] }
 
 # REPL
 rustyline = "14"

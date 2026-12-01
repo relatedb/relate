@@ -16,12 +16,17 @@
 //! open tail and is applied there through the replay path — the
 //! mirror's open-time verification compares the checkpointed state
 //! (ADR-0481 §4), so a committed change must land after it.
+//!
+//! The document engine is the published spec library (ADR-0744 §4):
+//! the extraction below reads its typed model — `NodeIndex` and
+//! `IndexOption` included — through the `relate-ontology` re-exports.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::{Error, Result, Value as CypherValue};
 use relate_engine_api::redo::IndexKindSpec;
 use relate_markdown as md;
+use relate_ontology::{canonical_json, ConstraintType, GraphModel, IndexOption, IndexType};
 
 use super::manifest::LearnedSchema;
 use crate::snapshot::{CommittedIndex, CommittedSchema};
@@ -199,8 +204,10 @@ pub(super) fn read_vault_ontology(
     // The expressibility gate: the file claims to be the store's
     // schema, so the engine must be able to hold its graph type — the
     // same conversion `db.ontology.apply` runs (ADR-0226), proven at
-    // open rather than at first apply. A type-less relationship entry
-    // fails here naming the file, so every surviving entry has a type.
+    // open rather than at first apply. A relationship entry without a
+    // `type` cannot reach here (the published schema requires the
+    // member); the empty-string spelling and every other
+    // inexpressible construct fail here naming the file.
     let body = relate_ontology::to_graph_type_body(&document)
         .map_err(|e| file_error(&name, e))?
         .body;
@@ -208,28 +215,23 @@ pub(super) fn read_vault_ontology(
         .map_err(|e| file_error(&name, e))?;
 
     // The vocabulary: every declared relationship type, by its Neo4j
-    // type token. The expressibility gate above refused every type-less
-    // entry naming the file, so a surviving entry's type is that gate's
-    // proven invariant — expected here, never re-refused with a second
-    // text.
+    // type token. The expressibility gate above refused the
+    // empty-string type naming the file, so a surviving entry's type
+    // is that gate's proven invariant — expected here, never
+    // re-refused with a second text.
     let mut rel_types = BTreeSet::new();
-    for relationship in document.relationships() {
-        rel_types.insert(
-            relationship
-                .rel_type
-                .clone()
-                .expect("the expressibility gate (to_graph_type_body) refused every type-less relationship entry"),
-        );
+    for relationship in document.relationships.values() {
+        rel_types.insert(relationship.r#type.clone());
     }
 
     // The key declarations (ADR-0649 §2), keyed by the identity fold:
-    // [`keys_of`] refuses both ambiguity shapes closed, naming the
-    // file — a two-key node type, and two node types whose
-    // identifying labels collide under the fold.
-    let keys = keys_of(&document, &name)?;
+    // [`keys_of`] refuses both ambiguity shapes closed — a two-key node
+    // type, and two node types whose identifying labels collide under
+    // the fold.
+    let keys = keys_of(&document).map_err(|what| file_error(&name, what))?;
 
-    let indexes = indexes_of(&document, &name)?;
-    let canonical = document.to_json().map_err(|e| file_error(&name, e))?;
+    let indexes = indexes_of(&document).map_err(|what| file_error(&name, what))?;
+    let canonical = canonical_json(&document).map_err(|e| file_error(&name, e))?;
 
     Ok(Some(VaultOntology {
         rel_types,
@@ -242,65 +244,154 @@ pub(super) fn read_vault_ontology(
     }))
 }
 
+/// One key declaration as the fold-keyed table holds it (see
+/// [`keys_of`]): the declaring node type's identifying label — kept for
+/// the collision refusal, which names both declarers — and the declared
+/// key property, the fact the returned map answers.
+struct KeyDeclaration {
+    /// The declaring node type's identifying label.
+    label: String,
+    /// The declared key property.
+    key: String,
+}
+
 /// Extract the key declarations (ADR-0649 §2): each node type's
-/// identifying label and its `key: true` property — the property's
-/// addressable id is its name (the map key, never the display name,
-/// ADR-0364 §5.1). The returned map is keyed by the vault's one
-/// identity relation (the composed fold, ADR-0647) so the
-/// declarations and the walked labels meet at one direct lookup in
-/// [`VaultOntology::bind_keys`]. Both ambiguity shapes refuse closed
-/// naming the file: a node type declaring two key properties, and two
-/// node types whose identifying labels collide under the fold — never
-/// a silent first-wins by map order.
-fn keys_of(
-    document: &relate_ontology::OntologyDocument,
-    file: &str,
-) -> Result<BTreeMap<String, String>> {
-    // One table: the fold → (declared label, key property). The fold
-    // keys it — the identity relation the declarations bind through —
-    // and the declared label rides the value for the collision
-    // refusal's message, naming both node types.
-    let mut declared: BTreeMap<String, (String, String)> = BTreeMap::new();
-    for node in document.nodes() {
-        let Some(label) = node.identifying_label() else {
-            continue;
+/// identifying label and its key property — the property's addressable
+/// id is its name (the map key, never the display name,
+/// ADR-0364 §5.1). A key declaration is a `KEY` constraint entry
+/// covering exactly one property: the decode turns the `key: true`
+/// shorthand into exactly that, so both spellings of the declaration
+/// bind. The returned map is keyed by the vault's one identity
+/// relation (the composed fold, ADR-0647) so the declarations and the
+/// walked labels meet at one direct lookup in
+/// [`VaultOntology::bind_keys`]. Every ambiguity shape refuses closed:
+/// an explicitly empty identifying label (the module's present-but-
+/// empty policy, as the index-name extraction refuses its own), a node
+/// type declaring two key properties, and two node types whose
+/// identifying labels collide under the fold — never a silent
+/// first-wins by map order. The refusal reasons are bare —
+/// [`read_vault_ontology`] wraps each with the file's name once.
+fn keys_of(document: &GraphModel) -> std::result::Result<BTreeMap<String, String>, String> {
+    // One table: the fold → the key declaration ([`KeyDeclaration`]).
+    // The fold keys it — the identity relation the declarations bind
+    // through — and the declared label rides the value for the
+    // collision refusal's message, naming both node types.
+    let mut declared: BTreeMap<String, KeyDeclaration> = BTreeMap::new();
+    for (node_id, node) in &document.nodes {
+        // The module's present-but-empty policy, one spelling: an
+        // explicitly empty identifying label is a hand edit, not an
+        // absent member — refused naming the entry, exactly as the
+        // index-name extraction refuses its own empty name.
+        let label = match node.labels.identifier.as_deref() {
+            Some("") => {
+                return Err(format!(
+                    "node type '{node_id}' declares an empty identifying label; a label \
+                     is non-empty"
+                ))
+            }
+            Some(label) => label,
+            None => continue,
         };
-        let keys: Vec<&relate_ontology::Property> = node
-            .properties
-            .iter()
-            .filter(|prop| prop.key == Some(true))
+        // A node type's key declarations: the property lists its `KEY`
+        // constraint entries cover, retained per entry — the decode
+        // turns the `key: true` shorthand into exactly that shape, so
+        // both spellings of the declaration bind, and the arms below
+        // read the real declaration structure.
+        let keys: Vec<&[String]> = node
+            .constraints
+            .values()
+            .filter(|constraint| constraint.r#type == ConstraintType::Key)
+            .map(|constraint| constraint.properties.as_slice())
             .collect();
         match keys.as_slice() {
             [] => continue,
-            [only] => {
-                let fold = md::fold_case(label);
-                if let Some((first, _)) = declared.get(&fold) {
-                    return Err(file_error(
-                        file,
-                        format!(
-                            "node types '{first}' and '{label}' declare the same identifying \
-                             label under the vault's identity fold; one label, one key \
-                             declaration"
-                        ),
+            [[only]] => {
+                // The insert answers the previous declaration under the
+                // same fold — one lookup, the collision check and the
+                // insert one operation, never a check-then-insert pair
+                // that could drift apart.
+                if let Some(first) = declared.insert(
+                    md::fold_case(label),
+                    KeyDeclaration {
+                        label: label.to_string(),
+                        key: only.to_string(),
+                    },
+                ) {
+                    return Err(format!(
+                        "node types '{}' and '{label}' declare the same identifying \
+                         label under the vault's identity fold; one label, one key \
+                         declaration",
+                        first.label
                     ));
                 }
-                declared.insert(fold, (label.to_string(), only.id.clone()));
             }
-            _ => {
-                return Err(file_error(
-                    file,
-                    format!(
-                        "node type '{label}' declares more than one key property; a node \
-                         type has one Concept ID"
-                    ),
-                ))
-            }
+            // The many arm reads the retained structure: which many
+            // shape happened — one property asserted by several
+            // entries, or several distinct properties — is the
+            // extracted verdict's ([`many_declarations_refusal`]).
+            _ => return Err(many_declarations_refusal(label, &keys)),
         }
     }
     Ok(declared
         .into_iter()
-        .map(|(fold, (_label, key))| (fold, key))
+        .map(|(fold, declaration)| (fold, declaration.key))
         .collect())
+}
+
+/// The many-shape verdict for a node type whose `KEY` entries cover
+/// anything but exactly one property (see [`keys_of`]'s many arm):
+/// the distinct properties the entries cover decide which many shape
+/// happened — one property asserted by several entries (the
+/// decode-expanded `key` flag beside an explicit entry naming the same
+/// property), or several distinct properties — so the verdict reads
+/// the retained structure, not the entry count.
+fn many_declarations_refusal(label: &str, keys: &[&[String]]) -> String {
+    let mut distinct: Vec<&str> = keys
+        .iter()
+        .flat_map(|props| props.iter())
+        .map(String::as_str)
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    // The declared clause is selected once and the model fact composed
+    // once — the two arms cannot drift apart.
+    let declared = match distinct.as_slice() {
+        [one] => format!("the key property '{one}' more than once"),
+        _ => "more than one key property".to_owned(),
+    };
+    format!("node type '{label}' declares {declared}; a node type has one Concept ID")
+}
+
+/// The two list fields an index entry declares — the typed field name
+/// the exactly-one refusals render. Each variant carries its own
+/// singular and plural spellings (an appended `s` would read
+/// "propertys"), so both refusals read correctly and the vocabulary
+/// lives in one place.
+#[derive(Clone, Copy)]
+enum IndexListField {
+    /// The index's `labels` list.
+    Label,
+    /// The index's `properties` list.
+    Property,
+}
+
+impl IndexListField {
+    /// The field's plural spelling.
+    fn plural(self) -> &'static str {
+        match self {
+            Self::Label => "labels",
+            Self::Property => "properties",
+        }
+    }
+}
+
+impl std::fmt::Display for IndexListField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Label => f.write_str("label"),
+            Self::Property => f.write_str("property"),
+        }
+    }
 }
 
 /// Extract the extension-envelope indexes (ADR-0649 §5): node entries
@@ -308,60 +399,52 @@ fn keys_of(
 /// engine's catalog row does not yet round-trip a relationship index,
 /// and a committed file declares only what every open can hold. The
 /// catalog row holds one label and one property; entries declaring
-/// more of either are refused the same way, naming the file.
-fn indexes_of(
-    document: &relate_ontology::OntologyDocument,
-    file: &str,
-) -> Result<Vec<CommittedIndex>> {
-    // The one file-naming wrap, partial-applied to this document.
-    let fail = |what: String| file_error(file, what);
+/// more of either are refused the same way. The typed model
+/// (ADR-0744 §4) carries the indexes as `NodeIndex` values: the kind,
+/// the labels, the properties and the typed option payload read off
+/// the entry directly. The refusal reasons are bare —
+/// [`read_vault_ontology`] wraps each with the file's name once.
+fn indexes_of(document: &GraphModel) -> std::result::Result<Vec<CommittedIndex>, String> {
     let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let root = document
-        .root()
-        .as_object()
-        .expect("the validated document's root is a mapping");
     // An absent section is an empty iteration, never an early return:
     // the relationship refusal below runs unconditionally, so a
     // committed file that declares indexes on relationships refuses
     // the same way whether or not it also declares nodes.
-    for (_, node) in section(root, "nodes") {
-        let Some(indexes) = declared_indexes(node) else {
-            continue;
-        };
-        for (id, index) in indexes {
-            let index = index
-                .as_object()
-                .expect("the validated document maps index entries to mappings");
-            let name = index
-                .get("name")
-                .and_then(relate_ontology::Value::as_str)
-                .filter(|name| !name.is_empty())
-                .unwrap_or(id)
-                .to_string();
+    for (_, node) in &document.nodes {
+        for (index_id, index) in &node.extensions.indexes {
+            // Absent names default to the entry's id; an explicitly
+            // empty name is a hand edit, not an absent member —
+            // refused naming the entry, never silently rewritten to
+            // the id.
+            let name = match index.name.as_deref() {
+                Some("") => {
+                    return Err(format!(
+                        "index '{index_id}' declares an empty name; an index name is non-empty"
+                    ))
+                }
+                absent => absent.unwrap_or(index_id).to_string(),
+            };
             if !seen.insert(name.clone()) {
-                return Err(fail(format!(
+                return Err(format!(
                     "index '{name}' is declared more than once in the document"
-                )));
+                ));
             }
-            let kind = index
-                .get("type")
-                .map(|value| index_kind(value).map_err(fail))
-                .transpose()?
-                .ok_or_else(|| fail("an index declares no type".to_string()))?;
-            let labels = strings_of(index.get("labels"), "labels").map_err(fail)?;
-            exactly_one(&labels, "label", &name).map_err(fail)?;
-            let properties = strings_of(index.get("properties"), "properties").map_err(fail)?;
-            exactly_one(&properties, "property", &name).map_err(fail)?;
-            let options = options_of(index.get("options"))
-                .map_err(|what| fail(format!("index '{name}': {what}")))?;
+            let kind = index_kind(&index.r#type)?;
+            // The surviving entry of each exactly-one check is the
+            // fact the row below is built from — never a clone of the
+            // whole list the check just proved held one.
+            let label = exactly_one(&index.labels, IndexListField::Label, &name)?;
+            let property = exactly_one(&index.properties, IndexListField::Property, &name)?;
+            let options = options_of(index.options.as_ref())
+                .map_err(|what| format!("index '{name}': {what}"))?;
             out.push(CommittedIndex {
                 name,
                 detail: relate_engine_api::redo::IndexDetailSpec {
                     kind,
                     relationship: false,
-                    labels,
-                    properties,
+                    labels: vec![label.to_string()],
+                    properties: vec![property.to_string()],
                     with_properties: Vec::new(),
                 },
                 options,
@@ -370,165 +453,118 @@ fn indexes_of(
     }
     // A relationship entry's index envelopes are refused as a class:
     // the catalog row the engine holds does not round-trip them.
-    for (id, relationship) in section(root, "relationships") {
-        if declared_indexes(relationship).is_some_and(|indexes| !indexes.is_empty()) {
-            return Err(fail(format!(
+    for (id, relationship) in &document.relationships {
+        if !relationship.extensions.indexes.is_empty() {
+            return Err(format!(
                 "relationship '{id}' declares indexes; relationship indexes are \
                  not held from the vault file"
-            )));
+            ));
         }
     }
     Ok(out)
 }
 
-/// One declared section's entries: absent is an empty iteration
-/// (never an early return — a later refusal stays unconditional), and
-/// a present-but-wrong shape is the validator's invariant, expected
-/// here once.
-fn section<'a>(
-    root: &'a relate_ontology::IndexMap<String, relate_ontology::Value>,
+/// One list field's "exactly one entry" check — the catalog row holds
+/// one label and one property, and the two fields' refusals share one
+/// shape, naming the field and the index. The answer is the surviving
+/// entry, so the row is built from the fact the check proved.
+fn exactly_one<'a>(
+    list: &'a [String],
+    field: IndexListField,
     name: &str,
-) -> impl Iterator<Item = (&'a String, &'a relate_ontology::Value)> + 'a {
-    root.get(name)
-        .map(|entries| {
-            entries
-                .as_object()
-                .expect("the validated document maps a present section field to a mapping")
-        })
-        .into_iter()
-        .flat_map(relate_ontology::IndexMap::iter)
-}
-
-/// One list field's "exactly one entry" refusal — the catalog row
-/// holds one label and one property, and the two fields' refusals
-/// share one shape, naming the field and the index.
-fn exactly_one(list: &[String], field: &str, name: &str) -> std::result::Result<(), String> {
-    if list.is_empty() {
-        return Err(format!("index '{name}' declares no {field}s"));
+) -> std::result::Result<&'a str, String> {
+    match list {
+        [only] => Ok(only.as_str()),
+        [] => Err(format!("index '{name}' declares no {}", field.plural())),
+        _ => Err(format!(
+            "index '{name}' must declare exactly one {field} (multi-{} indexes are not \
+             held from the vault file)",
+            field.plural()
+        )),
     }
-    if list.len() > 1 {
-        return Err(format!(
-            "index '{name}' must declare exactly one {field} \
-             (multi-{field} indexes are not held from the vault file)"
-        ));
-    }
-    Ok(())
-}
-
-/// One entry's declared index envelopes: the `extensions.indexes`
-/// mapping (ADR-0649 §5) — the one navigation spelling for both entry
-/// kinds, the node loop iterating it and the relationship refusal
-/// reading it. The present-but-wrong shapes are the validator's
-/// invariants, expected like every level of this extraction; absence
-/// (`extensions`, the `indexes` key) is genuine — an entry that
-/// declares none.
-fn declared_indexes(
-    entry: &relate_ontology::Value,
-) -> Option<&relate_ontology::IndexMap<String, relate_ontology::Value>> {
-    let entry = entry
-        .as_object()
-        .expect("the validated document maps entries to mappings");
-    let extensions = entry
-        .get("extensions")?
-        .as_object()
-        .expect("the validated document maps a present extensions field to a mapping");
-    Some(
-        extensions
-            .get("indexes")?
-            .as_object()
-            .expect("the validated document maps a present indexes field to a mapping"),
-    )
 }
 
 /// The index-kind classifier, one match owning both the mapping and
-/// the refusal: the token vocabulary the pinned spec validates
-/// (`FULLTEXT | POINT | RANGE | TEXT | VECTOR | LOOKUP`, always a
-/// string) against the kinds the engine's catalog row holds. `LOOKUP`
-/// is spec-valid but not held from the vault file; the non-string and
-/// absent arms are the validator's invariants, kept defensive.
-fn index_kind(value: &relate_ontology::Value) -> std::result::Result<IndexKindSpec, String> {
-    match value {
-        relate_ontology::Value::String(token) => {
-            // The token→kind mapping lives once, in the engine's own
-            // display-name table — this arm holds only the vault
-            // file's policy over the parsed kinds.
-            match IndexKindSpec::from_display_name(token) {
-                Some(kind) if kind.is_lookup() => {
-                    Err("the LOOKUP index kind is not held from the vault file".to_string())
-                }
-                Some(kind) => Ok(kind),
-                None => Err(format!("index type '{token}' is not one the engine holds")),
-            }
+/// the refusal: the token vocabulary the published model carries
+/// (`FULLTEXT | POINT | RANGE | TEXT | VECTOR | LOOKUP`) against the
+/// kinds the engine's catalog row holds. `LOOKUP` is spec-valid but
+/// not held from the vault file.
+fn index_kind(kind: &IndexType) -> std::result::Result<IndexKindSpec, String> {
+    // The token→kind mapping lives once, in the engine's own
+    // display-name table — this arm holds only the vault file's policy
+    // over the parsed kinds.
+    match IndexKindSpec::from_display_name(kind.as_str()) {
+        Some(kind) if kind.is_lookup() => {
+            Err("the LOOKUP index kind is not held from the vault file".to_string())
         }
-        _ => Err("an index's type is not a string".to_string()),
+        Some(kind) => Ok(kind),
+        None => Err(format!(
+            "index type '{}' is not one the engine holds",
+            kind.as_str()
+        )),
     }
 }
 
-/// A spec list field's strings, in document order. Fails closed on a
-/// non-string entry — the schema's `items: {type: string}` admits
-/// none, so a non-string here is a hand edit, and the refusal names
-/// the field rather than silently dropping the entry.
-fn strings_of(
-    value: Option<&relate_ontology::Value>,
-    field: &str,
-) -> std::result::Result<Vec<String>, String> {
-    let Some(items) = value.and_then(relate_ontology::Value::as_array) else {
-        return Ok(Vec::new());
+/// The typed option payload → the engine's value model, carrying only
+/// what differs from the option's default (the same normalization the
+/// canonical form writes, ADR-0744 §4: an explicitly written default
+/// is indistinguishable from an absent member in the published model).
+/// The members decode through the scalar-only canonical helper
+/// ([`CypherValue::from_json_scalars`] — no `_type` shape-sniffing),
+/// and the spec's flat-scalar-or-list rule fails closed over the
+/// member's shape: a mapping member (nothing the spec's index options
+/// define) is refused naming the key, exactly as the typed conversion
+/// the engine swap removed did.
+fn options_of(
+    options: Option<&IndexOption>,
+) -> std::result::Result<BTreeMap<String, CypherValue>, String> {
+    let Some(options) = options else {
+        return Ok(BTreeMap::new());
     };
-    items
-        .iter()
-        .map(|item| {
-            item.as_str()
-                .map(str::to_string)
-                .ok_or_else(|| format!("{field} holds a non-string entry"))
+    // The published model's own serde view is the one home for the
+    // option spellings: every key below is the crate's `#[serde(rename)]`
+    // string and every omission its `skip_serializing_if` default — a
+    // crate release that adds an option field surfaces here (visible,
+    // never silently dropped), and no dotted key or default is spelled
+    // twice. The `type` tag names the kind the vault's index row
+    // already carries; the config members are the answer. The crate's
+    // own serializers fail on a non-finite coordinate rather than
+    // write null — the failure carries its reason, never dropped.
+    let mut members = match serde_json::to_value(options) {
+        Ok(serde_json::Value::Object(members)) => members,
+        Err(e) => return Err(format!("the index's options are not representable: {e}")),
+        // An internally tagged enum's serde view is always a map; any
+        // other `Ok` shape is a crate release changing the encode —
+        // the unshaped value is named, never folded into the error
+        // above.
+        Ok(unshaped) => {
+            return Err(format!(
+                "the index's options are not representable: {unshaped}"
+            ))
+        }
+    };
+    members.remove("type");
+    members
+        .into_iter()
+        .map(|(key, value)| {
+            if holds_a_mapping(&value) {
+                return Err(format!("option '{key}' holds a mapping"));
+            }
+            Ok((key, CypherValue::from_json_scalars(&value)))
         })
         .collect()
 }
 
-/// The options envelope's payload → the engine's value model, verbatim
-/// minus the `type` discriminator. A mapping-valued option (nothing
-/// the spec's index options define) fails closed naming the key.
-fn options_of(
-    options: Option<&relate_ontology::Value>,
-) -> std::result::Result<BTreeMap<String, CypherValue>, String> {
-    let mut out = BTreeMap::new();
-    let Some(options) = options.and_then(relate_ontology::Value::as_object) else {
-        return Ok(out);
-    };
-    for (key, value) in options {
-        if key == "type" {
-            continue;
-        }
-        out.insert(
-            key.clone(),
-            cypher_value(value).map_err(|what| format!("option '{key}' {what}"))?,
-        );
+/// Whether one option member's JSON shape is a mapping, or a list
+/// holding one — the spec's index options are flat scalars and lists,
+/// so a mapping is either a foreign extension or a hand edit, and
+/// both fail closed naming the key that carried it.
+fn holds_a_mapping(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(_) => true,
+        serde_json::Value::Array(items) => items.iter().any(holds_a_mapping),
+        _ => false,
     }
-    Ok(out)
-}
-
-/// The ordered value model → the engine's value model, for the option
-/// payload's flat scalars and lists.
-fn cypher_value(value: &relate_ontology::Value) -> std::result::Result<CypherValue, String> {
-    use relate_ontology::Value as Doc;
-    Ok(match value {
-        Doc::Null => CypherValue::Null,
-        Doc::Boolean(b) => CypherValue::Bool(*b),
-        Doc::Integer(i) => CypherValue::Int(*i),
-        Doc::Float(f) => CypherValue::Float(*f),
-        Doc::String(s) => CypherValue::String(s.as_str().into()),
-        Doc::Array(items) => CypherValue::List(
-            items
-                .iter()
-                .map(cypher_value)
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .into(),
-        ),
-        // The spec's index options are flat scalars and lists; a
-        // mapping is either a foreign extension or a hand edit, and
-        // both fail closed naming the key that carried it.
-        Doc::Object(_) => return Err("holds a mapping".to_string()),
-    })
 }
 
 impl VaultOntology {

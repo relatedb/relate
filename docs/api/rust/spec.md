@@ -428,7 +428,7 @@ value is fabricated: `activeLockCount`, `allocatedDirectBytes`, `cpuTime`,
 SHOW TRANSACTIONS YIELD currentQueryStatus, parameters, elapsedTime
 ```
 
-### Ontology procedures (ADR-0121, ADR-0226, ADR-0227, ADR-0364, ADR-0378, ADR-0667)
+### Ontology procedures (ADR-0121, ADR-0226, ADR-0227, ADR-0364, ADR-0378, ADR-0667, ADR-0744)
 
 `db.ontology.set`, `db.ontology.get`, `db.ontology.drop` and
 `db.ontology.apply` manage the store's single ontology document. Their
@@ -466,8 +466,16 @@ version's canonical URI and re-stamped to the latest at `set`
 (ADR-0744) — a `null` or empty argument
 clears the stored ontology — and validates it before anything is
 committed (the accepted document shape is in the
-[ontology procedures reference](../../reference/ontology-procedures.md));
-`get` returns the stored document in the requested format or `null`
+[ontology procedures reference](../../reference/ontology-procedures.md)).
+The document engine is the published spec library
+(`ontology-graph-spec`, ADR-0744 §4): the accepted shape, the canonical
+stored form and the validation messages are the library's, with
+Relate's envelopes on top — the typed model behind
+`parse_ontology_document` / `parse_stored_ontology_document` /
+`to_graph_type_body` is the library's `GraphModel` (with its `Node`,
+`Relationship`, `Property` and `Constraint` types), re-exported by the
+`relate-ontology` crate. `get` returns the stored document in the
+requested format or `null`
 when none is set; `drop` succeeds when none is set; `apply` converts the
 document to a CIP-176 graph type and applies it to `neo4j` with `ALTER
 CURRENT GRAPH TYPE SET` semantics, failing when existing data violates
