@@ -30,13 +30,13 @@ pub(crate) struct ProvenHop {
 }
 
 /// Whether `target` constrains only static labels (no dynamic label expression,
-/// property map, inline `WHERE`, or compiled predicate).
+/// property map, inline `WHERE`, or compiled predicate) — read from the
+/// compiled vocabulary: `compile_node` declines an inline `WHERE` and a
+/// label requirement the retained list cannot serve, and leaves `prog`
+/// bare exactly when nothing else was compiled, so a bare program over a
+/// servable pattern is the one labels-only proof.
 pub(crate) fn is_labels_only(target: &NodeTarget<'_>) -> bool {
-    target.pattern.has_static_labels()
-        && target.pattern.properties.is_none()
-        && target.pattern.where_clause.is_none()
-        && matches!(target.prog, Prog::Bare)
-        && target.bytecode.is_none()
+    target.pattern.labels_serve_by_name() && matches!(target.prog, Prog::Bare)
 }
 
 /// Resolve every static label required by `pattern` (covering both flat

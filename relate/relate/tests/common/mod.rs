@@ -20,6 +20,7 @@ pub mod checkpoint;
 pub mod env_seam;
 pub mod fulltext;
 pub mod ontology;
+pub mod plan;
 pub mod show_variants;
 pub mod store;
 pub mod vault;
@@ -359,13 +360,6 @@ pub fn two_label_store() -> relate::Connection {
     conn.query("CREATE (:City)").unwrap();
     conn
 }
-/// The plan tree an `EXPLAIN`/`PROFILE` statement stamps on its result —
-/// the shared guarded accessor: the per-test files never re-spell
-/// `plan_root().expect(…)`.
-pub fn plan(result: &relate::QueryResult) -> &relate::PlanNode {
-    result.plan_root().expect("EXPLAIN/PROFILE stamps the plan")
-}
-
 /// The notification kinds of one result, in list order — the shared
 /// helper of the notification test files.
 pub fn kinds(result: &relate::QueryResult) -> Vec<relate_model::wire::NotificationKind> {
@@ -417,51 +411,6 @@ pub fn only_notification(
             matches.len(),
             result.notifications()
         ),
-    }
-}
-
-/// The first node with the given operator name, pre-order — the shared
-/// fixture for pinning an affected operator in a plan tree (ADR-0359:
-/// the engine emits the tree only, so assertions target operators, not
-/// rendered lines).
-/// The first (pre-order) node with the given operator name — the
-/// early-return view of [`find_nodes`], one recursion for the one
-/// matching policy.
-pub fn find_node<'a>(node: &'a relate::PlanNode, operator: &str) -> Option<&'a relate::PlanNode> {
-    find_nodes(node, operator).into_iter().next()
-}
-
-/// Every node with the given operator name, pre-order — the shared
-/// fixture for counting a statement's occurrences of an operator.
-pub fn find_nodes<'a>(node: &'a relate::PlanNode, operator: &str) -> Vec<&'a relate::PlanNode> {
-    let mut collected = Vec::new();
-    collect_nodes(node, operator, &mut collected);
-    collected
-}
-
-/// One plan-tree metric, folded: `of` over every node's stamped
-/// metrics, summed — a whole statement's store work, for shapes too
-/// small to pin per operator. An unstamped node (a never-executed arm)
-/// contributes zero: it did no work.
-pub fn tree_metric(node: &relate::PlanNode, of: fn(&relate::ClauseMetrics) -> u64) -> u64 {
-    node.metrics.as_ref().map_or(0, of)
-        + node
-            .children
-            .iter()
-            .map(|child| tree_metric(child, of))
-            .sum::<u64>()
-}
-
-fn collect_nodes<'a>(
-    node: &'a relate::PlanNode,
-    operator: &str,
-    collected: &mut Vec<&'a relate::PlanNode>,
-) {
-    if node.operator == operator {
-        collected.push(node);
-    }
-    for child in &node.children {
-        collect_nodes(child, operator, collected);
     }
 }
 

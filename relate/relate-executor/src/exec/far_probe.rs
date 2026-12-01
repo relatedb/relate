@@ -300,7 +300,7 @@ fn far_node_seeks(
     params: &BTreeMap<String, Value>,
     residual: &Residual<'_>,
 ) -> Vec<Seek> {
-    let label_seekable = node.has_static_labels();
+    let label_seekable = node.labels_serve_by_name();
     let mut seeks = Vec::new();
     if label_seekable {
         // The probe is lenient by design: a malformed property map just

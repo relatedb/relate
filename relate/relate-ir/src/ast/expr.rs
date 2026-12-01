@@ -1,13 +1,16 @@
-//! The expression model: [`Expr`] and the two small types its variants
-//! carry ([`MapProjectionItem`], [`VectorMetric`]), with the methods that
-//! answer questions about an expression itself, plus the binary-operator
-//! vocabulary's shared facts ([`BinaryOp`]'s token spelling, boolean
-//! connectives, and absorbing-constant fold). Split from [`super`] so the
-//! statement/clause vocabulary and the expression vocabulary stay one
-//! concern per file; [`super`] re-exports every item, so the public path is
-//! unchanged (`ast::call` sets the same precedent).
+//! The expression model: [`Expr`] and the small types its variants
+//! carry ([`MapProjectionItem`], [`VectorMetric`], the list-predicate
+//! quantifier [`QuantifierKind`], and the type expressions
+//! [`TypeExpr`]/[`PredefinedType`] its `::`-typed variants read), with
+//! the methods that answer questions about an expression itself, plus
+//! the binary-operator vocabulary's shared facts ([`BinaryOp`]'s token
+//! spelling, boolean connectives, and absorbing-constant fold). Split
+//! from [`super`] so the statement/clause vocabulary and the
+//! expression vocabulary stay one concern per file; [`super`]
+//! re-exports every item, so the public path is unchanged
+//! (`ast::call` sets the same precedent).
 
-use super::{BinaryOp, ChronoOp, LabelExpr, PathPattern, QuantifierKind, Query, TypeExpr, UnaryOp};
+use super::{BinaryOp, ChronoOp, LabelExpr, PathPattern, Query, UnaryOp};
 use relate_names::{SmallName, Token};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -403,6 +406,88 @@ impl BinaryOp {
                 Some(false)
             }
             _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantifierKind {
+    All,
+    Any,
+    None,
+    Single,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeExpr {
+    Predefined {
+        kind: PredefinedType,
+        not_null: bool,
+    },
+    List {
+        element: Box<TypeExpr>,
+        not_null: bool,
+    },
+    PropertyValue {
+        not_null: bool,
+    },
+    Union(Vec<TypeExpr>),
+    Vector {
+        coord: Option<String>,
+        dimension: Option<i64>,
+        not_null: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredefinedType {
+    Nothing,
+    Null,
+    Any,
+    Boolean,
+    String,
+    Integer,
+    Float,
+    Date,
+    Duration,
+    Point,
+    LocalTime,
+    ZonedTime,
+    LocalDateTime,
+    ZonedDateTime,
+    Node,
+    Relationship,
+    Path,
+    Map,
+    /// CIP-246.
+    Uuid,
+}
+
+impl PredefinedType {
+    /// The type's Cypher keyword — the one type→text map, so a diagnostic
+    /// that echoes a type expression (`x IS :: STRING`) spells the keyword
+    /// the query wrote instead of a `Debug` rendering.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PredefinedType::Nothing => "NOTHING",
+            PredefinedType::Null => "NULL",
+            PredefinedType::Any => "ANY",
+            PredefinedType::Boolean => "BOOLEAN",
+            PredefinedType::String => "STRING",
+            PredefinedType::Integer => "INTEGER",
+            PredefinedType::Float => "FLOAT",
+            PredefinedType::Date => "DATE",
+            PredefinedType::Duration => "DURATION",
+            PredefinedType::Point => "POINT",
+            PredefinedType::LocalTime => "LOCAL TIME",
+            PredefinedType::ZonedTime => "ZONED TIME",
+            PredefinedType::LocalDateTime => "LOCAL DATETIME",
+            PredefinedType::ZonedDateTime => "ZONED DATETIME",
+            PredefinedType::Node => "NODE",
+            PredefinedType::Relationship => "RELATIONSHIP",
+            PredefinedType::Path => "PATH",
+            PredefinedType::Map => "MAP",
+            PredefinedType::Uuid => "UUID",
         }
     }
 }

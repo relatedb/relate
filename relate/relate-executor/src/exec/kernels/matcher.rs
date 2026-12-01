@@ -176,32 +176,27 @@ fn plain_pattern(path: &PathPattern) -> Option<()> {
         // An inline element predicate is GPM (caught above; re-stated for
         // the compact form). A property map is compiled — the planner
         // folds every `WHERE var.key = value` into one, so declining maps
-        // would decline the family's own queries.
-        if node.where_clause.is_some() {
-            return None;
-        }
-        // A dynamic label expression keeps the walker's label evaluation.
-        if !node.has_static_labels() {
+        // would decline the family's own queries. A label requirement the
+        // retained list cannot serve by name keeps the walker's own
+        // evaluation (`labels_serve_by_name`, the one decision `node_ok`'s
+        // label arm reads).
+        if node.where_clause.is_some() || !node.labels_serve_by_name() {
             return None;
         }
     }
     for rel in &path.rels {
         // Var-length and quantified hops keep the recursive walker; a
         // rel property map keeps the walker's `rel_edge_ok`; a non-1
-        // bound is a quantified spelling. A static single type keeps the
-        // `types` list the kernel's adjacency reads (the synthesized
-        // `type_expr` of every typed rel, like the nodes' `label_expr`);
-        // a dynamic — or disjunctive — type expression keeps the walker,
-        // and the single-type bound is what the degree estimator prices.
-        if rel.var_length
-            || !rel_plain(rel)
-            || !rel
-                .type_expr
-                .as_ref()
-                .is_none_or(|expr| expr.is_static_conjunction())
-            || rel.min_hops != 1
-            || rel.max_hops.is_some_and(|max| max != 1)
-        {
+        // bound is a quantified spelling; a type expression the
+        // retained `types` list cannot serve alone — anything but a
+        // single static type — keeps the walker's own `type_expr`
+        // evaluation (the single-type bound is also what the degree
+        // estimator prices).
+        // The quantifier invariant is the predicate's one spelling
+        // (`is_single_fixed_hop` declines var-length and non-1 bounds
+        // alike); `rel_plain` carries the property-map and inline-WHERE
+        // facts, the type predicate the rest.
+        if !rel_plain(rel) || !rel.type_expr_is_single_static_type() || !rel.is_single_fixed_hop() {
             return None;
         }
     }

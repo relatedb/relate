@@ -15,23 +15,19 @@ use crate::common;
 
 /// `(matrix, value_scan)` summed over every operator of a PROFILE tree.
 fn scans(result: &relate::QueryResult) -> (u64, u64) {
-    let plan = common::plan(result);
+    let plan = common::plan::plan(result);
     (
-        common::tree_metric(plan, |m| m.vector_scan.matrix),
-        common::tree_metric(plan, |m| m.vector_scan.value_scan),
+        common::plan::tree_metric(plan, |m| m.vector_scan.matrix),
+        common::plan::tree_metric(plan, |m| m.vector_scan.value_scan),
     )
 }
 
 /// The operator carrying the vector-scan group, and its wire args.
 fn scanning_node(result: &relate::QueryResult) -> &relate::PlanNode {
-    fn find(node: &relate::PlanNode) -> Option<&relate::PlanNode> {
-        let scanned = node.metrics.as_ref().is_some_and(|m| m.vector_scan.ran());
-        if scanned {
-            return Some(node);
-        }
-        node.children.iter().find_map(find)
-    }
-    find(common::plan(result)).expect("an operator reports the vector scan")
+    common::plan::find_node_where(common::plan::plan(result), |node| {
+        common::plan::metrics(node).is_some_and(|m| m.vector_scan.ran())
+    })
+    .expect("an operator reports the vector scan")
 }
 
 fn store(label: &str) -> Connection {
@@ -189,11 +185,17 @@ fn a_plan_without_a_vector_scan_emits_no_group() {
     let mut c = common::connection();
     c.query("CREATE (:Plain {id: 1})").unwrap();
     let result = c.query("PROFILE MATCH (n:Plain) RETURN n.id").unwrap();
+    // The summed (0, 0) is the presence rule (the wire emits the
+    // group's keys only when a counter holds), and the group's key
+    // set is read from its one home: no operator carries any of it.
     assert_eq!(scans(&result), (0, 0));
-    fn absent(node: &relate::PlanNode) {
-        assert_eq!(common::wire_arg(node, plan_keys::VECTOR_SCAN_MATRIX), None);
-        assert_eq!(common::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE), None);
-        node.children.iter().for_each(absent);
-    }
-    absent(common::plan(&result));
+    assert!(
+        common::plan::find_node_where(common::plan::plan(&result), |node| {
+            plan_keys::VECTOR_SCAN_GROUP_KEYS
+                .iter()
+                .any(|key| common::wire_arg(node, key).is_some())
+        })
+        .is_none(),
+        "no operator carries the vector-scan group's keys"
+    );
 }

@@ -15,7 +15,8 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, find_node, plan, scalar};
+use common::plan::{find_node, plan};
+use common::{connection, scalar};
 
 /// The batch pass end-to-end (ADR-0669): the exact bulk-create shape
 /// the WAL payload cap's remedy names — 100 001 rows through

@@ -262,7 +262,7 @@ fn compile<'a>(
     }
     let node = &path.nodes[0];
     let var = node.variable.as_ref()?;
-    if node.properties.is_some() || node.where_clause.is_some() || !node.has_static_labels() {
+    if node.properties.is_some() || node.where_clause.is_some() || !node.labels_serve_by_name() {
         return None;
     }
     let mut plan = BatchPlan {

@@ -6,7 +6,8 @@
 
 use crate::common;
 
-use common::{connection, plan};
+use common::connection;
+use common::plan::plan;
 
 const INLINE: &str = "MATCH (e:E) WITH e MATCH (e)<-[:MENTIONS]-(r:M) \
      WHERE r.current = true AND r.user = 'u0' RETURN count(r) AS c";

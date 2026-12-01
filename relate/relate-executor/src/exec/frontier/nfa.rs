@@ -435,16 +435,14 @@ fn epsilon_closure(eps_from: &[Vec<u32>]) -> Vec<Vec<u32>> {
 /// enumerate the interned vocabulary, so the decline this used to carry
 /// (LABS-1434) is gone.
 fn plain_rel(rel: &RelPattern) -> bool {
-    !(rel.var_length
-        || rel.min_hops != 1
-        || rel.max_hops != Some(1)
-        || rel.properties.is_some()
-        || rel.where_clause.is_some()
+    rel.is_single_fixed_hop()
+        && rel.properties.is_none()
+        && rel.where_clause.is_none()
         // The synthesized `type_expr` of every typed rel: static
         // disjunctions are exactly what the `types` list already carries
         // (single label or `Or`-chain of labels); anything dynamic,
         // negated, or conjunctive keeps the walker's type evaluation.
-        || !rel.types_are_complete_filter())
+        && rel.types_are_complete_filter()
 }
 
 /// The quantifier admissibility every quantifier consults — the spine's

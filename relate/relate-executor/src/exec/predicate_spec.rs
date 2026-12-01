@@ -438,12 +438,10 @@ impl WalkSpec {
         if !path_vars.occurs_once(var) {
             return None;
         }
-        // The scan shapes only: a dynamic label expression and a pattern
-        // property map keep `node_ok`'s own checks.
-        if np.properties.is_some() {
-            return None;
-        }
-        if !np.has_static_labels() {
+        // The scan shapes only — the property map and the label
+        // requirement the retained list cannot serve by name
+        // (`labels_serve_by_name`) both keep `node_ok`'s own checks.
+        if np.properties.is_some() || !np.labels_serve_by_name() {
             return None;
         }
         let (preds, mine) = Self::gate_conjuncts(graph, var, path_vars, params, conjuncts)?;

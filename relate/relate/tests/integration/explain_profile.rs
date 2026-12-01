@@ -12,7 +12,8 @@ use crate::common;
 
 use relate::{QueryType, Value};
 
-use common::{connection, find_node, find_nodes, plan, scalar_one};
+use common::plan::{find_node, find_nodes, plan};
+use common::{connection, scalar_one};
 use relate_model::wire::plan_keys;
 
 #[test]

@@ -291,12 +291,15 @@ fn boundary_guard_shapes_answer_identically_on_both_legs() {
 /// record's `frontier.levels`), so the error is the rung's own.
 #[test]
 fn erroring_interior_guard_errors_on_both_legs() {
-    /// Whether any operator of the tree ran the frontier family — its
-    /// `frontier.levels > 0` engagement mark.
-    fn frontier_engaged(node: &relate::PlanNode) -> bool {
-        node.metrics.as_ref().is_some_and(|m| m.frontier.levels > 0)
-            || node.children.iter().any(frontier_engaged)
-    }
+    // Whether any operator of the tree ran the frontier family — its
+    // `frontier.levels > 0` engagement mark, asked through the
+    // family's predicate probe.
+    let frontier_engaged = |node: &relate::PlanNode| {
+        common::plan::find_node_where(node, |node| {
+            common::plan::metrics(node).is_some_and(|m| m.frontier.levels > 0)
+        })
+        .is_some()
+    };
 
     let seed = "CREATE \
                 (n0:N {id: 0, k: 1}), (n1:N {id: 1, k: 1}), (n2:N {id: 2, k: 1}), \
@@ -310,7 +313,7 @@ fn erroring_interior_guard_errors_on_both_legs() {
     let served = run(&mut nfa, &format!("PROFILE {}", shape("1")));
     assert!(!served.rows.is_empty(), "the evaluable guard answers");
     assert!(
-        frontier_engaged(common::plan(&served)),
+        frontier_engaged(common::plan::plan(&served)),
         "the forced leg serves the shape on the frontier rung"
     );
     let nfa_class = common::error_class_literal(&mut nfa, &shape("1/0"));

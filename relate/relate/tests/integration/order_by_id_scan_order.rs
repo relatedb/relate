@@ -60,7 +60,7 @@ fn shapes_outside_the_rewrite_keep_their_order() {
 /// details say `ordered` exactly when an ordered window is kept.
 fn profiled_window_is_ordered(c: &mut relate::Connection, query: &str) -> bool {
     let result = c.query(&format!("PROFILE {query}")).unwrap();
-    common::plan(&result).details.contains("ordered")
+    common::plan::plan(&result).details.contains("ordered")
 }
 
 /// The differential test cannot see the rewrite stop firing (the answers

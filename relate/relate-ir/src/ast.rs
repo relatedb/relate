@@ -1,10 +1,11 @@
 //! OpenCypher AST (ADR-0007): the statement and clause model, with the pure
 //! `Expr`-shape recognizers beside it. The expression model itself
 //! ([`Expr`] and its two carried types) lives in [`expr`], the pattern
-//! model ([`PathPattern`] and its element, label and type vocabularies) in
-//! [`pattern`], the shared body-descent classification fold
+//! model ([`PathPattern`] and its element vocabulary) in [`pattern`],
+//! the label and type expression vocabulary ([`LabelExpr`] and kin) in
+//! [`label_expr`], the shared body-descent classification fold
 //! ([`ConcludingVerdict`] and its two entries) in [`body_descent`], and
-//! all three are re-exported here, so the public path stays `ast::*`.
+//! all four are re-exported here, so the public path stays `ast::*`.
 
 use relate_names::SmallName;
 
@@ -18,10 +19,12 @@ pub mod body_descent_fixtures;
 mod body_descent_tests;
 mod call;
 mod expr;
+mod label_expr;
 mod pattern;
 pub use body_descent::*;
 pub use call::*;
 pub use expr::*;
+pub use label_expr::*;
 pub use pattern::*;
 
 #[derive(Debug, Clone, PartialEq)]

@@ -95,26 +95,28 @@ pub(crate) fn resolve_create_patterns(
 /// resolve a node's label (or a rel's type) expression once into the
 /// interner-facing names, returning the classified name list plus the
 /// rebuilt static conjunction — the block the node and rel loops of
-/// [`resolve_create_patterns`] each spelled inline. `None` leaves an
-/// element without an expression untouched.
+/// [`resolve_create_patterns`] each spelled inline. `None` — an
+/// element without an expression, or a resolution that names no
+/// labels — leaves the element untouched: the constructor's one
+/// empty-list decline is this boundary's single "no requirement"
+/// answer for both.
 fn resolve_element_names(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
     expr: Option<&LabelExpr>,
 ) -> Result<Option<(Vec<NamedToken>, LabelExpr)>> {
-    let Some(expr) = expr else {
+    let names = resolve_creation_labels(graph, row, params, expr)?;
+    // The resolved (String, interner-facing) label list enters the IR
+    // pattern's name fields here, classified once — strings interned
+    // through the one bridge (`relate_names::intern_all`), the
+    // requirement rebuilt through the one constructor, the retained
+    // list derived through the one conversion every pairing reads.
+    let names = relate_names::intern_all(&names);
+    let Some(rebuilt) = LabelExpr::conjunction_of(names.iter().cloned()) else {
         return Ok(None);
     };
-    let names = resolve_creation_labels(graph, row, params, Some(expr))?;
-    // The resolved (String, interner-facing) label list enters the IR
-    // pattern's name fields here, classified once.
-    let names: Vec<_> = names
-        .iter()
-        .map(|name| SmallName::from_name(name.as_str()))
-        .collect();
-    let rebuilt = LabelExpr::And(names.iter().cloned().map(LabelExpr::Label).collect());
-    let names = names.into_iter().map(relate_names::unresolved).collect();
+    let names = relate_names::unresolved_all(names);
     Ok(Some((names, rebuilt)))
 }
 

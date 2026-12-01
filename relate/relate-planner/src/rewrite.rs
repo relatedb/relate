@@ -309,11 +309,12 @@ fn fold_where(
     flatten_into(expr, &mut conjuncts);
     // The label-conjunction folds run before the disjunction folds: a
     // companion label conjunct beside a disjunction must land in the
-    // node's conjunction FIRST — folded after the `Or`, its
-    // `static_labels` normalization declines the non-conjunction
-    // expression and the scan loses the conjunction's narrowing, so
-    // statement order must not decide whether `WHERE (p:A OR p:B) AND
-    // p:C` scans `:C` (LABS-1083 review: the fold is order-independent).
+    // node's conjunction FIRST — folded after the `Or`, the conjunction
+    // fold's derivation (`static_conjunction_labels`) declines the
+    // non-conjunction expression and the scan loses the conjunction's
+    // narrowing, so statement order must not decide whether
+    // `WHERE (p:A OR p:B) AND p:C` scans `:C` (LABS-1083 review: the
+    // fold is order-independent).
     let defers_to_disjunction_pass = |conjunct: &Expr| {
         or_label_predicates(conjunct).is_some()
             || matches!(
@@ -366,8 +367,7 @@ fn fold_conjunct(
     {
         if let Expr::Variable(v) = expr.as_ref() {
             if introduced_unbound(v) {
-                if let Some(labels) = static_labels(label_expr).filter(|labels| !labels.is_empty())
-                {
+                if let Some(labels) = label_expr.static_conjunction_labels() {
                     return add_labels(patterns, v, &labels);
                 }
                 if let Some(disjuncts) = static_label_disjunction(label_expr) {
@@ -405,7 +405,7 @@ fn fold_conjunct(
 /// leaf is a plain label predicate on that same variable — the WHERE
 /// spelling `p:A OR p:B OR p:C` (the parenthesized `p:(A|B)` lowers to
 /// one LabelPredicate with an `Or` label expression instead, handled
-/// beside `static_labels`). A bare label predicate is never a
+/// beside the conjunction fold). A bare label predicate is never a
 /// disjunction of its own — it is the conjunction fold's conjunct — so
 /// only an `Or` tree answers, and it always carries at least two
 /// leaves: the caller never re-checks arity or variables.
@@ -460,11 +460,11 @@ fn collect_or_leaves(expr: &Expr) -> Option<(SmallName, Vec<SmallName>)> {
 /// beside the `Or` is the pattern's post-fold shape, not a foldable
 /// predicate (folding its disjuncts alone would drop the base), and a
 /// one-arm `Or` is identity — both decline. The two classifiers are
-/// disjoint: `static_labels` answers conjunctions, this one answers
-/// disjunctions of plain labels only.
+/// disjoint: `static_conjunction_labels` answers conjunctions, this one
+/// answers disjunctions of plain labels only.
 fn static_label_disjunction(expr: &LabelExpr) -> Option<Vec<SmallName>> {
     let arms = expr.static_disjunction_arms()?;
-    if !arms.base().is_empty() || arms.len() < 2 {
+    if !arms.base().is_empty() || arms.disjuncts().len() < 2 {
         return None;
     }
     Some(
@@ -579,12 +579,9 @@ fn add_label_disjunction(
         // one list the entailment test and the final expression both
         // read, never wrapped in `LabelExpr::Label`s only to be
         // re-discriminated below.
-        let base: Vec<SmallName> = match n.label_expr.as_ref() {
-            None => n.label_names().cloned().collect(),
-            Some(expr) => match static_labels(expr) {
-                Some(labels) => labels,
-                None => return false,
-            },
+        let base: Vec<SmallName> = match n.conjunction_names() {
+            Some(names) => names,
+            None => return false,
         };
         // One disjunct the node already carries as a conjunction
         // label makes the whole `Or` always true under the node's own
@@ -602,33 +599,6 @@ fn add_label_disjunction(
         });
         true
     })
-}
-
-/// The flat label set of a static conjunction (`A`, `A&B`, `(A&B)&C`), or
-/// `None` when the expression is anything else — a disjunction, negation,
-/// wildcard or dynamic leaf anywhere in the tree makes the whole expression
-/// unfoldable. Gated on [`LabelExpr::is_static_conjunction`], the one
-/// predicate for "a conjunction of plain labels" and the only place it is
-/// consulted: callers ask this helper, never the raw predicate.
-///
-/// Flattening leaf by leaf and comparing the collected labels against the
-/// item count used to accept `(A&B)&!(B&C)` as `{A, B}` (the inner `And`
-/// contributed two labels for one item), folded the pattern to those two
-/// labels and dropped the predicate -- so the negation never applied.
-fn static_labels(expr: &LabelExpr) -> Option<Vec<SmallName>> {
-    match expr {
-        LabelExpr::Label(label) => Some(vec![label.clone()]),
-        LabelExpr::And(items) if expr.is_static_conjunction() => {
-            // `is_static_conjunction` guarantees every item is static too,
-            // so the recursion cannot drop one.
-            items
-                .iter()
-                .map(static_labels)
-                .collect::<Option<Vec<_>>>()
-                .map(|parts| parts.concat())
-        }
-        _ => None,
-    }
 }
 
 fn eq_prop(expr: &Expr) -> Option<(SmallName, NamedToken, Expr)> {
@@ -654,21 +624,18 @@ fn add_labels(patterns: &mut [PathPattern], var: &SmallName, labels: &[SmallName
         // own static label set plus the folded conjunct, so it is only
         // faithful when that set holds every label the pattern needs: a
         // disjunction/negation/wildcard/dynamic expression
-        // (`MATCH (n:A|B) WHERE n:C`) would be narrowed to `{C}`.
-        let mut folded = match n.label_expr.as_ref() {
-            None => n.labels.clone(),
-            // A label the pattern already resolved keeps its token.
-            Some(expr) => match static_labels(expr) {
-                Some(labels) => labels
-                    .into_iter()
-                    .map(|label| {
-                        let (_, token) =
-                            label.with_str(|name| relate_ir::named_token(&n.labels, name));
-                        (label, token)
-                    })
-                    .collect(),
-                None => return false,
-            },
+        // (`MATCH (n:A|B) WHERE n:C`) would be narrowed to `{C}` —
+        // `conjunction_names` is that set's one spelling, and this
+        // candidate declines when it does not answer.
+        let mut folded = match n.conjunction_names() {
+            None => return false,
+            Some(names) => names
+                .into_iter()
+                .map(|label| {
+                    let (_, token) = label.with_str(|name| relate_ir::named_token(&n.labels, name));
+                    (label, token)
+                })
+                .collect::<Vec<relate_names::NamedToken>>(),
         };
         // A label folded in from the WHERE has no token yet: resolution
         // ran before this rewrite and no resolver is in scope here, so
@@ -678,10 +645,16 @@ fn add_labels(patterns: &mut [PathPattern], var: &SmallName, labels: &[SmallName
                 folded.push(relate_names::unresolved(l.clone()));
             }
         }
+        // The rebuild derives the expression from the final list
+        // through the one constructor; an empty list is no
+        // requirement, and declines the fold with the candidate
+        // untouched.
+        let Some(expr) = LabelExpr::conjunction_of(folded.iter().map(|(name, _)| name.clone()))
+        else {
+            return false;
+        };
         n.labels = folded;
-        n.label_expr = Some(LabelExpr::And(
-            n.label_names().cloned().map(LabelExpr::Label).collect(),
-        ));
+        n.label_expr = Some(expr);
         true
     })
 }

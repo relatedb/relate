@@ -484,31 +484,11 @@ pub(crate) fn node_ok(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
-    // Cypher keeps a deleted-but-bound entity addressable for the rest of
-    // the query: when the row already binds this candidate's variable to
-    // the node a DELETE removed, the checks below read that binding's
-    // tombstone (`refresh_rows` writes it: the same id, no labels, no
-    // properties) instead of the store, which no longer has the node. So
-    // `MATCH (u) DELETE u WITH u MATCH (u)` still matches, while a labelled
-    // re-match fails like it does against the tombstone's empty label set.
-    // Nothing else may see a deleted node — a pattern over an unbound
-    // variable still matches nothing.
-    let snapshot: Option<Arc<Node>> =
-        np.variable
-            .as_ref()
-            .and_then(|v| row.get_name(v))
-            .and_then(|value| match value {
-                Value::Node(n) if n.id == id && graph.is_deleted_node(id) => Some(Arc::clone(n)),
-                _ => None,
-            });
     // The tombstone-vs-store fork, decided once per candidate (F-1-8):
     // every read below — label, label list, bare visibility, property —
-    // goes through the view's one spelling of it, never four inline
-    // matches each deciding visibility differently.
-    let view = match snapshot.as_deref() {
-        Some(node) => ReadView::Tombstone(node),
-        None => ReadView::Store,
-    };
+    // goes through the view's own construction and reads, never four
+    // inline matches each deciding visibility differently.
+    let view = ReadView::of(graph, np, row, id);
     // One visibility read per path, and label checks without
     // materializing the label list (LABS-347, stellar F-1-17/F-1-36).
     match &np.label_expr {
@@ -516,12 +496,11 @@ pub(crate) fn node_ok(
         // synthesized static conjunction. Checking each label by name
         // pays one interner lookup per (candidate, label) — no
         // `Vec<String>` materialization, the q19 hot-path cost.
-        // A static conjunction implies a non-empty label list at every
-        // construction site (the planner's `add_labels` rebuilds
-        // `label_expr` as `And(...)` over exactly `n.labels`; nothing
-        // builds `And([])`), so the guard needs no labels cross-check —
-        // the same single criterion `NodePattern::has_static_labels` uses.
-        Some(expr) if expr.is_static_conjunction() => {
+        // `labels_serve_by_name` is the one by-name/evaluate decision
+        // (the same predicate the kernel gates read): an expression the
+        // retained list cannot serve by name keeps the evaluation arm
+        // below, never a vacuous by-name match.
+        Some(_) if np.labels_serve_by_name() => {
             if !np
                 .labels
                 .iter()
@@ -556,14 +535,34 @@ pub(crate) fn node_ok(
 /// deleted-but-bound node, or the store for every live candidate. The
 /// fork `node_ok` once re-decided at four reads — label, label list,
 /// bare visibility, property — each spelling visibility differently; it
-/// is spelled once here, as this type's reads.
+/// is spelled once here, as this type's construction and reads.
 #[derive(Clone, Copy)]
 enum ReadView<'a> {
     Tombstone(&'a Node),
     Store,
 }
 
-impl ReadView<'_> {
+impl<'a> ReadView<'a> {
+    /// The view of one candidate — the tombstone-vs-store decision
+    /// living with the reads it decides. Cypher keeps a
+    /// deleted-but-bound entity addressable for the rest of the query:
+    /// when the row already binds this candidate's variable to the
+    /// node a DELETE removed, the view's reads serve that binding's
+    /// tombstone (`refresh_rows` writes it: the same id, no labels, no
+    /// properties) instead of the store, which no longer has the node.
+    /// So `MATCH (u) DELETE u WITH u MATCH (u)` still matches, while a
+    /// labelled re-match fails like it does against the tombstone's
+    /// empty label set. Nothing else may see a deleted node — a
+    /// pattern over an unbound variable still matches nothing.
+    fn of(graph: &ExecGraph<'_>, np: &NodePattern, row: &'a Row, id: NodeId) -> Self {
+        // One match over the row read: the deleted binding's tombstone,
+        // or the store.
+        match np.variable.as_ref().and_then(|v| row.get_name(v)) {
+            Some(Value::Node(n)) if n.id == id && graph.is_deleted_node(id) => Self::Tombstone(n),
+            _ => Self::Store,
+        }
+    }
+
     /// One label check: the tombstone's own string list, or the
     /// interning check — whose `None` (an invisible node) fails the
     /// check exactly like an absent label.

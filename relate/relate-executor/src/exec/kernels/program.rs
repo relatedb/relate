@@ -270,25 +270,13 @@ impl PropCheck for PreparedBytecode<'_> {
 
 /// The compiled program's prepared form — the small enum holding the stage's
 /// resolved facts (interned labels and any evaluated bound or bytecode
-/// stack), with per-candidate check inlined via [`Self::admits`].
+/// stack), with per-candidate check inlined via the `NodePred::check`
+/// impl over it.
 pub(crate) enum AdmissionPrepared<'a> {
     Bare(InternedLabels<'a>),
     Cmp(PreparedPred<'a, CmpCheck<'a>>),
     Null(PreparedPred<'a, NullCheck<'a>>),
     Bytecode(PreparedPred<'a, PreparedBytecode<'a>>),
-}
-
-impl AdmissionPrepared<'_> {
-    /// The prepared form's check — the variant's own, over its prepared
-    /// facts.
-    fn admits(&mut self, ctx: ExecCtx<'_>, node: NodeId) -> Result<bool> {
-        match self {
-            AdmissionPrepared::Bare(labels) => Ok(labels.admits(ctx.graph, node)),
-            AdmissionPrepared::Cmp(prepared) => prepared.admits(ctx, node),
-            AdmissionPrepared::Null(prepared) => prepared.admits(ctx, node),
-            AdmissionPrepared::Bytecode(prepared) => prepared.admits(ctx, node),
-        }
-    }
 }
 
 impl<'a> NodePred for &'a NodeTarget<'a> {
@@ -323,8 +311,16 @@ impl<'a> NodePred for &'a NodeTarget<'a> {
         })
     }
 
+    /// The prepared form's check — the variant's own, over its prepared
+    /// facts, one operation and one name at the boundary that performs
+    /// it.
     fn check(&self, prepared: &mut Self::Prepared, ctx: ExecCtx<'_>, node: NodeId) -> Result<bool> {
-        prepared.admits(ctx, node)
+        match prepared {
+            AdmissionPrepared::Bare(labels) => Ok(labels.admits(ctx.graph, node)),
+            AdmissionPrepared::Cmp(prepared) => prepared.admits(ctx, node),
+            AdmissionPrepared::Null(prepared) => prepared.admits(ctx, node),
+            AdmissionPrepared::Bytecode(prepared) => prepared.admits(ctx, node),
+        }
     }
 }
 
@@ -341,7 +337,11 @@ pub(crate) fn compile_node<'a>(
     pattern: &'a NodePattern,
     grouped: &BTreeMap<SmallName, Vec<&Expr>>,
 ) -> Option<NodeTarget<'a>> {
-    if pattern.where_clause.is_some() || !pattern.has_static_labels() {
+    // The same by-name/evaluate decision the other kernel gates and
+    // `node_ok`'s label arm read (`labels_serve_by_name`): a label
+    // requirement the retained list cannot serve by name keeps the
+    // walker's own evaluation.
+    if pattern.where_clause.is_some() || !pattern.labels_serve_by_name() {
         return None;
     }
     let conjuncts = pattern

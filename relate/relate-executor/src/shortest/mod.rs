@@ -237,8 +237,8 @@ impl Search<'_, '_> {
 pub(crate) fn followable(start: &NodePattern, rel: &RelPattern, end: &NodePattern) -> bool {
     rel.types_are_complete_filter()
         && rel.properties.is_none()
-        && start.has_static_labels()
-        && end.has_static_labels()
+        && start.labels_serve_by_name()
+        && end.labels_serve_by_name()
 }
 
 /// Whether no relationship occurs twice in `trail`.

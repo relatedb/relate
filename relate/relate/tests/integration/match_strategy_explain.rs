@@ -5,19 +5,27 @@ use std::collections::BTreeMap;
 use crate::common;
 use relate::{PlanNode, Value};
 
-fn collect_match_details<'a>(node: &'a PlanNode, out: &mut Vec<&'a str>) {
-    if node.details.contains("strategy: ") {
-        out.push(node.details.as_str());
-    }
-    for child in &node.children {
-        collect_match_details(child, out);
-    }
+/// The one spelling of the strategy prefix a plan's MATCH details
+/// carry (`strategy: <name>`) — the probes' needle, read from its one
+/// home.
+const STRATEGY_PREFIX: &str = "strategy: ";
+
+/// The plan's strategy-bearing MATCH detail lines, pre-order — the
+/// readable form the assertions' failure messages dump, collected
+/// through the family's predicate protocol.
+fn match_details(root: &PlanNode) -> Vec<&str> {
+    common::plan::find_nodes_where(root, |node| node.details.contains(STRATEGY_PREFIX))
+        .into_iter()
+        .map(|node| node.details.as_str())
+        .collect()
 }
 
-fn match_details(root: &PlanNode) -> Vec<&str> {
-    let mut out = Vec::new();
-    collect_match_details(root, &mut out);
-    out
+/// Whether the plan's MATCH details carry `strategy` — the one
+/// conditional both EXPLAIN tests assert through: the family's
+/// predicate probe, the prefix read from its one home.
+fn has_strategy(root: &PlanNode, strategy: &str) -> bool {
+    let needle = format!("{STRATEGY_PREFIX}{strategy}");
+    common::plan::find_node_where(root, |node| node.details.contains(&needle)).is_some()
 }
 
 fn seed_shape_a(conn: &mut relate::Connection) {
@@ -90,26 +98,23 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
         "EXPLAIN MATCH (p:Person)-[:KNOWS*1..2]->(f:Person)-[:HAS_INTEREST]->(i:Interest) \
                        WHERE i.name = $topic RETURN p, i";
 
-    for q in [clause_where, inline_where] {
-        let res = conn_a.query(q).unwrap();
-        let details = match_details(common::plan(&res));
+    // The three syntactic perturbations of one statement (clause
+    // `WHERE`, inline `WHERE`, `$param`) assert once: a fourth
+    // perturbation is one more list row.
+    let params = BTreeMap::from([("topic".to_string(), Value::String("Rust".into()))]);
+    for (q, params) in [
+        (clause_where, BTreeMap::new()),
+        (inline_where, BTreeMap::new()),
+        (param_where, params),
+    ] {
+        let res = conn_a.query_with_params(q, params).unwrap();
+        let tree = common::plan::plan(&res);
         assert!(
-            details
-                .iter()
-                .any(|d| d.contains("strategy: HashJoinJunctionSplit")),
-            "expected HashJoinJunctionSplit in EXPLAIN details for {q}, got {details:?}"
+            has_strategy(tree, "HashJoinJunctionSplit"),
+            "expected HashJoinJunctionSplit in EXPLAIN details for {q}, got {:?}",
+            match_details(tree)
         );
     }
-
-    let params = BTreeMap::from([("topic".to_string(), Value::String("Rust".into()))]);
-    let res_param = conn_a.query_with_params(param_where, params).unwrap();
-    let details_param = match_details(common::plan(&res_param));
-    assert!(
-        details_param
-            .iter()
-            .any(|d| d.contains("strategy: HashJoinJunctionSplit")),
-        "expected HashJoinJunctionSplit for parameterized query, got {details_param:?}"
-    );
 
     // Flipped cardinalities (Shape B): tiny anchored Person + 500 unselective Interests.
     let mut conn_b = common::connection();
@@ -117,12 +122,11 @@ fn explain_reports_junction_split_vs_frontier_nfa_and_perturbations() {
     let q_b = "EXPLAIN MATCH (p:Person {name: 'Alice'})-[:KNOWS*1..2]->(f:Person)-[:HAS_INTEREST]->(i:Interest) \
                RETURN p, i";
     let res_b = conn_b.query(q_b).unwrap();
-    let details_b = match_details(common::plan(&res_b));
+    let tree_b = common::plan::plan(&res_b);
     assert!(
-        details_b
-            .iter()
-            .any(|d| d.contains("strategy: FrontierNfa")),
-        "expected FrontierNfa in EXPLAIN details for Shape B, got {details_b:?}"
+        has_strategy(tree_b, "FrontierNfa"),
+        "expected FrontierNfa in EXPLAIN details for Shape B, got {:?}",
+        match_details(tree_b)
     );
 }
 
@@ -135,12 +139,11 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
                MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.name = 'Rust' \
                RETURN count(p) AS c";
     let res_a = conn_a.query(q_a).unwrap();
-    let details_a = match_details(common::plan(&res_a));
+    let tree_a = common::plan::plan(&res_a);
     assert!(
-        details_a
-            .iter()
-            .any(|d| d.contains("strategy: HashJoinCrossClause")),
-        "expected HashJoinCrossClause in EXPLAIN details for Shape A, got {details_a:?}"
+        has_strategy(tree_a, "HashJoinCrossClause"),
+        "expected HashJoinCrossClause in EXPLAIN details for Shape A, got {:?}",
+        match_details(tree_a)
     );
 
     let mut conn_b = common::connection();
@@ -149,17 +152,15 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
                MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
                RETURN count(i) AS c";
     let res_b = conn_b.query(q_b).unwrap();
-    let details_b = match_details(common::plan(&res_b));
+    let tree_b = common::plan::plan(&res_b);
     assert!(
-        details_b
-            .iter()
-            .all(|d| !d.contains("strategy: HashJoinCrossClause")),
-        "expected no HashJoinCrossClause in EXPLAIN details for Shape B, got {details_b:?}"
+        !has_strategy(tree_b, "HashJoinCrossClause"),
+        "expected no HashJoinCrossClause in EXPLAIN details for Shape B, got {:?}",
+        match_details(tree_b)
     );
     assert!(
-        details_b
-            .iter()
-            .any(|d| d.contains("strategy: MorselPipeline")),
-        "expected MorselPipeline in EXPLAIN details for Shape B, got {details_b:?}"
+        has_strategy(tree_b, "MorselPipeline"),
+        "expected MorselPipeline in EXPLAIN details for Shape B, got {:?}",
+        match_details(tree_b)
     );
 }

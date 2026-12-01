@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{BinaryOp, DisjunctionArms, Expr, NodePattern};
+use relate_ir::{BinaryOp, DisjunctionArms, Expr, LabelScanShape, NodePattern};
 use relate_names::SmallName;
 
 use crate::eval::expr_vars;
@@ -42,7 +42,7 @@ pub(crate) use seek::{id_fn_conversion, leaf_seek, IdConversion, Seek, ServedIds
 /// check filters later — its length says nothing about how many nodes
 /// match, so a capped caller must not read it as a match count.
 fn scan_answers_exactly(node: &NodePattern) -> bool {
-    node.has_static_labels() || node.static_disjunction_arms().is_some()
+    !matches!(node.label_scan(), LabelScanShape::All)
 }
 
 /// The disjunction fold's union serve (LABS-1083): every arm's label set
@@ -65,7 +65,7 @@ fn seek_union(
     seek: &Seek,
     arms: &DisjunctionArms<'_>,
 ) -> Result<Option<Vec<NodeId>>> {
-    let mut per_arm: Vec<Vec<NodeId>> = Vec::with_capacity(arms.len());
+    let mut per_arm: Vec<Vec<NodeId>> = Vec::with_capacity(arms.disjuncts().len());
     for arm in arms.arms() {
         // Map-bridge: the graph's label lookups stay String-keyed; one
         // arm's labels render once per candidate selection, at the graph
@@ -289,7 +289,7 @@ fn prepared<'a>(
     Some(Prepared {
         seeks: ranked_seeks(v, conjuncts, graph, row, params),
         labels: pattern_labels(np),
-        label_seekable: np.has_static_labels(),
+        label_seekable: np.labels_serve_by_name(),
         arms: np.static_disjunction_arms(),
     })
 }
@@ -729,23 +729,27 @@ fn scan_ids(
     props: impl FnOnce() -> Result<BTreeMap<String, Value>>,
     cap: Option<usize>,
 ) -> Result<Vec<NodeId>> {
-    // The two label shapes are exclusive — a static conjunction never
-    // carries the `Or` the disjunction arms read, and a disjunction is
-    // not a static conjunction — so the `FnOnce` map evaluates at most
+    // One classification of the label-scan shape, the same
+    // [`NodePattern::label_scan`] the exactness predicate reads — the
+    // two shapes are exclusive, so the `FnOnce` map evaluates at most
     // once, on the path its pattern's shape takes.
-    if np.has_static_labels() {
-        // Same render-once bridge as the seek loop above.
-        let labels = pattern_labels(np);
-        if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap) {
-            return Ok(ids);
+    match np.label_scan() {
+        LabelScanShape::Conjunction => {
+            // Same render-once bridge as the seek loop above.
+            let labels = pattern_labels(np);
+            if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap) {
+                return Ok(ids);
+            }
+            // The lookup's one decline is the both-empty shape (no labels, no
+            // equalities) — a pattern that carries no disjunction arms either,
+            // so the all-nodes scan below answers it.
         }
-        // The lookup's one decline is the both-empty shape (no labels, no
-        // equalities) — a pattern that carries no disjunction arms either,
-        // so the all-nodes scan below answers it.
-    } else if let Some(arms) = np.static_disjunction_arms() {
-        if let Some(ids) = scan_disjunction_arms(graph, &arms, &props()?, cap)? {
-            return Ok(ids);
+        LabelScanShape::Disjunction(arms) => {
+            if let Some(ids) = scan_disjunction_arms(graph, &arms, &props()?, cap)? {
+                return Ok(ids);
+            }
         }
+        LabelScanShape::All => {}
     }
     Ok(graph.all_node_ids())
 }

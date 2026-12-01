@@ -400,18 +400,12 @@ fn qpp_hop<'p>(
 
 /// Compile a 1-hop QPP inner node pattern into its [`InnerPlan`].
 fn compile_inner_node_plan(np: &NodePattern) -> InnerPlan {
-    if !np.has_static_labels() {
+    if !np.labels_serve_by_name() {
         return InnerPlan::Fallback;
     }
-    let has_predicates = np.where_clause.is_some()
-        || match &np.properties {
-            Some(Expr::Map(m)) => !m.is_empty(),
-            Some(_) => true,
-            None => false,
-        };
-    if !has_predicates {
-        return InnerPlan::LabelsOnly;
-    }
+    // One match over the property map: the entries the bytecode reads,
+    // with the labels-only case derived from what it found (no inline
+    // WHERE, no map entries).
     let map_entries: Vec<(NamedToken, &Expr)> = match &np.properties {
         None => Vec::new(),
         Some(Expr::Map(entries)) => {
@@ -426,6 +420,9 @@ fn compile_inner_node_plan(np: &NodePattern) -> InnerPlan {
         }
         Some(_) => return InnerPlan::Fallback,
     };
+    if np.where_clause.is_none() && map_entries.is_empty() {
+        return InnerPlan::LabelsOnly;
+    }
     match NodeBytecode::compile_entries_and_exprs(
         np.variable.as_ref(),
         map_entries,
