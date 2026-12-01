@@ -5,6 +5,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::test_support::{component_map, naive_utc};
+use super::zone::{
+    iana_offset_at, invalid_offset, offset_from_map, parse_offset, resolve_wall_forward,
+    zone_offset_mismatch, IanaAt, OverlapPolicy, ResolvedZone,
+};
 use super::*;
 
 /// The exported resolver's three outcomes (ADR-0178). A unique wall time
@@ -203,4 +207,149 @@ fn gmt_prefixed_offsets_keep_their_spelling() {
     );
     assert_eq!(dt.component("offsetMinutes").unwrap(), Value::Int(180));
     assert_eq!(dt.iso_string(), "2025-01-01T00:00+03:00");
+}
+
+/// The one overlap policy: each variant keeps or rejects its own
+/// occurrence, so no resolver re-spells the earlier/later match.
+#[test]
+fn overlap_policy_picks_the_occurrence_it_names() {
+    let (earlier, later) = (7200, 3600);
+    assert_eq!(OverlapPolicy::Earliest.pick(earlier, later), Some(earlier));
+    assert_eq!(
+        OverlapPolicy::Prefer(later).pick(earlier, later),
+        Some(later)
+    );
+    assert_eq!(OverlapPolicy::Prefer(0).pick(earlier, later), Some(earlier));
+    assert_eq!(
+        OverlapPolicy::Require(later).pick(earlier, later),
+        Some(later)
+    );
+    assert_eq!(OverlapPolicy::Require(0).pick(earlier, later), None);
+    assert_eq!(OverlapPolicy::Reject.pick(earlier, later), None);
+}
+
+/// A supplied offset is `Require`d by the one resolver: it must name the
+/// zone's own occurrence, and cannot name a wall clock in a DST gap.
+#[test]
+fn resolve_wall_forward_requires_a_supplied_offset() {
+    let at = |m, d, h| naive_utc(2020, m, d, h, 30, 0);
+    let zone = "Europe/Stockholm";
+    // Unique wall clock: the matching offset stands, another is a mismatch.
+    let summer = at(7, 1, 12);
+    assert_eq!(
+        resolve_wall_forward(zone, summer, OverlapPolicy::Require(7200)).unwrap(),
+        (summer, 7200)
+    );
+    assert_eq!(
+        resolve_wall_forward(zone, summer, OverlapPolicy::Require(3600)),
+        Err(zone_offset_mismatch(zone))
+    );
+    // Overlap: `Require` picks the named occurrence, `Reject` refuses.
+    let overlap = at(10, 25, 2);
+    assert_eq!(
+        resolve_wall_forward(zone, overlap, OverlapPolicy::Require(3600))
+            .unwrap()
+            .1,
+        3600
+    );
+    assert!(resolve_wall_forward(zone, overlap, OverlapPolicy::Reject).is_err());
+    // Gap: an explicit offset is ambiguous; without one the clock shifts.
+    let gap = at(3, 29, 2);
+    assert!(resolve_wall_forward(zone, gap, OverlapPolicy::Require(3600)).is_err());
+    assert_eq!(
+        resolve_wall_forward(zone, gap, OverlapPolicy::Reject).unwrap(),
+        (at(3, 29, 3), 7200)
+    );
+}
+
+/// ADR-0340: the UTC-instant resolver shares the typed failure
+/// vocabulary; an instant is never ambiguous, so an unknown zone is
+/// the only error.
+#[test]
+fn zone_offset_at_utc_is_typed_and_unambiguous() {
+    // Either side of the 2021-10-31 Stockholm fall-back: two instants,
+    // two offsets.
+    assert_eq!(
+        zone_offset_at_utc("Europe/Stockholm", naive_utc(2021, 10, 31, 0, 30, 0)),
+        Ok(7200)
+    );
+    assert_eq!(
+        zone_offset_at_utc("Europe/Stockholm", naive_utc(2021, 10, 31, 1, 30, 0)),
+        Ok(3600)
+    );
+    assert_eq!(
+        zone_offset_at_utc("Mars/Base", naive_utc(2021, 10, 31, 1, 30, 0)),
+        Err(ZoneError::UnknownZone)
+    );
+    // The wall-clock resolver's gap outcome cannot arise at an instant:
+    // the local reading 2021-03-28T02:30 does not exist, while the UTC
+    // instant 00:30 resolves normally (01:30 CET, before the switch).
+    let before_transition = naive_utc(2021, 3, 28, 0, 30, 0);
+    assert_eq!(
+        zone_offset_at_utc("Europe/Stockholm", before_transition),
+        Ok(3600)
+    );
+}
+
+/// F-1-27: a missing `timezone` key is the documented UTC default; a
+/// present but non-string value is a typed error, never a silent default.
+#[test]
+fn offset_from_map_distinguishes_missing_from_malformed_timezone() {
+    let at = || IanaAt::Local(naive_utc(2021, 1, 1, 0, 0, 0));
+    let missing = BTreeMap::new();
+    assert_eq!(
+        offset_from_map(&missing, at()),
+        Ok(ResolvedZone {
+            offset: 0,
+            zone: Some("Z".into()),
+        })
+    );
+    let malformed = [("timezone".into(), Value::Int(42))]
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        offset_from_map(&malformed, at()),
+        Err(Error::argument_error("timezone must be STRING"))
+    );
+}
+
+/// LABS-871: the offset grammar carries at most one leading sign — a
+/// second sign character is the digit-or-colon tail check's typed
+/// rejection, never a sign silently folded away: `--01:00` used to
+/// answer `-01:00`.
+#[test]
+fn parse_offset_carries_at_most_one_leading_sign() {
+    assert_eq!(parse_offset("+01:00"), Ok(3600));
+    assert_eq!(parse_offset("-01:00"), Ok(-3600));
+    assert_eq!(parse_offset("-0130"), Ok(-5400));
+    assert_eq!(parse_offset("-05"), Ok(-18000));
+    assert_eq!(parse_offset("Z"), Ok(0));
+    assert_eq!(parse_offset("UTC"), Ok(0));
+    assert_eq!(parse_offset("GMT+03:00"), Ok(10800));
+    for s in [
+        "--01:00",
+        "+-01:00",
+        "++01:00",
+        "-+01:00",
+        "UTC+-01:00",
+        "GMT--05:00",
+    ] {
+        assert_eq!(parse_offset(s), Err(invalid_offset(s)), "{s}");
+    }
+}
+
+/// `iana_offset_at` renders the same `unknown timezone` message for
+/// both readings (the message single-sourced with ADR-0340).
+#[test]
+fn iana_offset_at_renders_one_unknown_zone_message() {
+    let local = naive_utc(2021, 3, 28, 12, 0, 0);
+    let expected = Error::ty("unknown timezone 'Not/AZone'");
+    assert_eq!(
+        iana_offset_at("Not/AZone", IanaAt::Local(local)),
+        Err(expected.clone())
+    );
+    assert_eq!(
+        iana_offset_at("Not/AZone", IanaAt::Utc(local)),
+        Err(expected)
+    );
 }

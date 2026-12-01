@@ -806,8 +806,10 @@ fn duration_from_map(m: &Fields) -> Result<Temporal> {
         let slot = field.slot(&mut tiers);
         slot.accumulator.add(*number, slot.scale)?;
     }
-    let (months, days, nanos) = tiers.finish()?;
-    Temporal::duration_checked(months, days, nanos)
+    // The map path is approximate (Neo4j's float `mul`/`div` chain), so the
+    // loose-triple seam at the approximate bound stays.
+    let f = tiers.finish()?;
+    Temporal::duration_checked(f.months, f.days, f.nanos)
 }
 
 /// Build a duration from integer map fields through Neo4j's lane arithmetic:

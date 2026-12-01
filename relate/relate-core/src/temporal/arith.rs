@@ -12,8 +12,11 @@ use chrono::{Datelike, Duration as ChronoDur, NaiveDate, NaiveDateTime, NaiveTim
 
 use crate::{Error, Result};
 
-use super::exact::DurationTiers;
-use super::zone::{add_offset, sub_offset};
+use super::exact::{DurationFields, DurationTiers};
+use super::zone::{
+    add_offset, calendar_zone, iana_offset_at, resolve_wall_forward, sub_offset, IanaAt,
+    OverlapPolicy,
+};
 use super::{nanos_to_time, range_err, time_to_nanos, Temporal, NANOS_PER_DAY};
 
 /// Days from 1970-01-01 to `year-month-day` in the proleptic Gregorian
@@ -100,27 +103,57 @@ fn last_day(year: i32, month: u32) -> u32 {
 /// Shift a time of day by `nanos`, wrapping within the day. `rem_euclid`
 /// bounds the result to `[0, NANOS_PER_DAY)`, so it is a within-day nanosecond
 /// count by construction and the `i64` conversion cannot fail.
+///
+/// A time has no date, so a duration's calendar components (months, days)
+/// are dropped before its sub-day tail reaches here — the mirror of
+/// [`add_to_date`]'s sub-day truncation, and the answer the reference
+/// engine's `time + duration` gives.
 fn shift_time_of_day(tm: NaiveTime, nanos: i128) -> NaiveTime {
     let within_day = (i128::from(time_to_nanos(tm)) + nanos).rem_euclid(NANOS_PER_DAY);
     nanos_to_time(i64::try_from(within_day).expect("rem_euclid bounds a within-day nanos count"))
 }
 
-/// The checked negation of a duration's three fields: the one spelling of
-/// `-months / -days / -nanos`, shared by subtraction's additive twin and the
-/// unary-minus entry point.
-pub(super) fn negate_fields(months: i64, days: i64, nanos: i128) -> Result<(i64, i64, i128)> {
-    Ok((
-        months.checked_neg().ok_or_else(range_err)?,
-        days.checked_neg().ok_or_else(range_err)?,
-        nanos.checked_neg().ok_or_else(range_err)?,
-    ))
+/// The arithmetic combinators of the stored triple
+/// ([`DurationFields`](super::exact::DurationFields), the model
+/// [`duration_fields`] extracts and every add/subtract arm consumes).
+impl DurationFields {
+    /// The componentwise sum, each field checked — a sum past a field's
+    /// bound is the range error, never a wrap.
+    pub(super) fn added(self, other: Self) -> Result<Self> {
+        Ok(Self {
+            months: self
+                .months
+                .checked_add(other.months)
+                .ok_or_else(range_err)?,
+            days: self.days.checked_add(other.days).ok_or_else(range_err)?,
+            nanos: self.nanos.checked_add(other.nanos).ok_or_else(range_err)?,
+        })
+    }
+
+    /// The checked componentwise negation: the one spelling of
+    /// `-months / -days / -nanos`, shared by subtraction's additive twin,
+    /// the unary-minus entry point and the ISO parse's leading sign.
+    pub(super) fn negated(self) -> Result<Self> {
+        Ok(Self {
+            months: self.months.checked_neg().ok_or_else(range_err)?,
+            days: self.days.checked_neg().ok_or_else(range_err)?,
+            nanos: self.nanos.checked_neg().ok_or_else(range_err)?,
+        })
+    }
+
+    /// The close-back to a value through the one assembly seam, which
+    /// applies the representability bound — the mirror of [`Self::added`]
+    /// and [`Self::negated`], so no producer hand-unpacks the triple.
+    pub(super) fn to_temporal_exact(self) -> Result<Temporal> {
+        Temporal::duration_checked_exact(self.months, self.days, self.nanos)
+    }
 }
 
-/// The one duration-extraction boundary: the `(months, days, nanos)`
-/// triple of a duration operand, with the family's single type error
-/// ("expected duration") — negate/add/sub/scale all route through here,
-/// so a fifth duration operation cannot grow a second spelling.
-fn duration_fields(t: &Temporal) -> Result<(i64, i64, i128)> {
+/// The one duration-extraction boundary: the components of a duration
+/// operand, with the family's single type error ("expected duration") —
+/// negate/add/sub/scale all route through here, so a fifth duration
+/// operation cannot grow a second spelling.
+fn duration_fields(t: &Temporal) -> Result<DurationFields> {
     let Temporal::Duration {
         months,
         days,
@@ -129,7 +162,11 @@ fn duration_fields(t: &Temporal) -> Result<(i64, i64, i128)> {
     else {
         return Err(Error::ty("expected duration"));
     };
-    Ok((*months, *days, *nanos))
+    Ok(DurationFields {
+        months: *months,
+        days: *days,
+        nanos: *nanos,
+    })
 }
 
 /// The checked negation of a duration, through the one assembly seam:
@@ -139,72 +176,148 @@ fn duration_fields(t: &Temporal) -> Result<(i64, i64, i128)> {
 /// negation is Neo4j's interval-field overflow, not a duration past the
 /// bound. The unary-minus arm routes through here.
 pub fn negate_duration(t: &Temporal) -> Result<Temporal> {
-    let (months, days, nanos) = duration_fields(t)?;
-    let (months, days, nanos) = negate_fields(months, days, nanos)?;
     // Exact arithmetic: the strict stored-model bound applies (negating
     // `i64::MIN` seconds reaches the unrepresentable `2^63`).
-    Temporal::duration_checked_exact(months, days, nanos)
+    duration_fields(t)?.negated()?.to_temporal_exact()
 }
 
-/// Apply a duration's three fields to a civil datetime — the
-/// months→days→nanos tail the `LocalDateTime` arm runs directly and the
-/// zoned `DateTime` arm runs between its offset shifts, so the two arms
-/// cannot drift apart in order or checking.
-fn add_months_days_nanos(
-    dt: NaiveDateTime,
-    months: i64,
-    days: i64,
-    nanos: i128,
-) -> Result<NaiveDateTime> {
-    let dt = add_months(dt, months)?;
-    let dt = checked_add_dur(dt, ChronoDur::try_days(days))?;
+/// The checked nanosecond tail of every duration application: a
+/// user-controlled nanosecond count moves a datetime by whole nanoseconds,
+/// erroring instead of panicking past chrono's range — the one spelling of
+/// the nanos-fits-`ChronoDur` policy, shared by the civil and zoned arms.
+fn checked_add_nanos(dt: NaiveDateTime, nanos: i128) -> Result<NaiveDateTime> {
     let nanos64 = i64::try_from(nanos).map_err(|_| range_err())?;
     checked_add_dur(dt, Some(ChronoDur::nanoseconds(nanos64)))
 }
 
+/// `duration + duration`: the componentwise sum through the one assembly
+/// seam, which applies the representability bound — a sum past it is the
+/// same overflow the constructors report, and the exact sum carries the
+/// strict stored-model bound.
+fn add_durations(a: DurationFields, b: DurationFields) -> Result<Temporal> {
+    a.added(b)?.to_temporal_exact()
+}
+
+/// Apply a duration's three fields to a civil datetime — the
+/// months→days→nanos tail the `LocalDateTime` and `Date` arms run, in that
+/// order, with the same checking the zoned arm's steps apply.
+fn add_months_days_nanos(dt: NaiveDateTime, f: DurationFields) -> Result<NaiveDateTime> {
+    let dt = add_months(dt, f.months)?;
+    let dt = checked_add_dur(dt, ChronoDur::try_days(f.days))?;
+    checked_add_nanos(dt, f.nanos)
+}
+
+/// `date + duration`: a date has no time of day, so the sub-day
+/// nanosecond tail is dropped, not added — truncating toward zero keeps a
+/// negative component smaller than one day from stealing an extra
+/// calendar day. The i128 day count may exceed i64 for extreme durations;
+/// error honestly instead of wrapping through `as`.
+fn add_to_date(date: NaiveDate, f: DurationFields) -> Result<NaiveDate> {
+    let extra_days = i64::try_from(f.nanos / NANOS_PER_DAY).map_err(|_| range_err())?;
+    let f = DurationFields {
+        days: f.days.checked_add(extra_days).ok_or_else(range_err)?,
+        nanos: 0,
+        ..f
+    };
+    Ok(add_months_days_nanos(date.and_time(NaiveTime::MIN), f)?.date())
+}
+
+/// One calendar-unit shift of a zoned wall clock: [`CivilUnit::Months`]
+/// with day-of-month clamping, [`CivilUnit::Days`] as a plain day count.
+/// A calendar zone re-resolves the offset at the zone's own reading of
+/// the shifted wall clock — the construction rule (ADR-0178): a DST
+/// overlap keeps the current offset while it stays valid, a gap shifts
+/// forward. An offset-only spelling carries no calendar, so the step
+/// keeps the value's offset. Answers the shifted UTC instant and its
+/// offset.
+enum CivilUnit {
+    Months(i64),
+    Days(i64),
+}
+
+fn zoned_civil_step(
+    utc: NaiveDateTime,
+    offset: i32,
+    zone: Option<&str>,
+    unit: CivilUnit,
+) -> Result<(NaiveDateTime, i32)> {
+    let local = add_offset(utc, offset)?;
+    let local = match unit {
+        CivilUnit::Months(months) => add_months(local, months)?,
+        CivilUnit::Days(days) => checked_add_dur(local, ChronoDur::try_days(days))?,
+    };
+    let (local, offset) = match calendar_zone(zone) {
+        Some(zone) => resolve_wall_forward(zone, local, OverlapPolicy::Prefer(offset))?,
+        None => (local, offset),
+    };
+    Ok((sub_offset(local, offset)?, offset))
+}
+
+/// The zoned `datetime` arm of [`add_duration`]: the calendar components
+/// move the wall clock civilly (two steps, each re-resolving the offset —
+/// the order the reference engine applies them in) and the sub-day tail
+/// moves the UTC instant — the reference engine's split. `P1D` keeps the
+/// wall time across a DST change and takes the offset the zone has on the
+/// new day; `PT24H` keeps the instant and the wall time moves with the
+/// offset change; a sub-day shift that crosses a transition resolves at
+/// the instant, never through a wall clock the zone does not have. An
+/// offset-only spelling (`Z`, `+01:00`, `GMT+03:00`) carries no calendar
+/// to re-resolve against, so the offset never moves.
+fn add_zoned_duration(
+    utc: NaiveDateTime,
+    offset: i32,
+    zone: Option<&str>,
+    f: DurationFields,
+) -> Result<(NaiveDateTime, i32)> {
+    let (utc, offset) = zoned_civil_step(utc, offset, zone, CivilUnit::Months(f.months))?;
+    // The day step's re-resolved offset only fixes the instant the sub-day
+    // tail runs from; a calendar zone's final offset comes from that
+    // tail's result.
+    let (utc, offset) = zoned_civil_step(utc, offset, zone, CivilUnit::Days(f.days))?;
+    let utc = checked_add_nanos(utc, f.nanos)?;
+    // The one remaining conditional: an instant names exactly one offset
+    // in a calendar zone, so the sub-day tail re-resolves there — never by
+    // shifting the wall clock. An offset-only zone has no reading.
+    let offset = match calendar_zone(zone) {
+        Some(zone) => iana_offset_at(zone, IanaAt::Utc(utc))?,
+        None => offset,
+    };
+    Ok((utc, offset))
+}
+
 pub fn add_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
-    let (months, days, nanos) = duration_fields(d)?;
+    add_fields(t, duration_fields(d)?)
+}
+
+/// The one duration-operand core every add and subtract spell routes
+/// through: `t` plus the duration components `f`, by `t`'s kind.
+fn add_fields(t: &Temporal, f: DurationFields) -> Result<Temporal> {
     match t {
         Temporal::Duration {
-            months: m,
-            days: da,
-            nanos: n,
-        } => {
-            let months = m.checked_add(months).ok_or_else(range_err)?;
-            let days = da.checked_add(days).ok_or_else(range_err)?;
-            let nanos = n.checked_add(nanos).ok_or_else(range_err)?;
-            // The one assembly seam applies the representability bound, so a
-            // sum past it is the same overflow the constructors report. The
-            // sum is exact, so the strict stored-model bound applies too.
-            Temporal::duration_checked_exact(months, days, nanos)
-        }
-        Temporal::Date(date) => {
-            // A date has no time of day, so the sub-day nanosecond tail is
-            // dropped, not added: truncating toward zero keeps a negative
-            // component smaller than one day from stealing an extra calendar
-            // day. The i128 day count may exceed i64 for extreme durations;
-            // error honestly instead of wrapping through `as`.
-            let extra_days = i64::try_from(nanos / NANOS_PER_DAY).map_err(|_| range_err())?;
-            let days_total = days.checked_add(extra_days).ok_or_else(range_err)?;
-            let dt = add_months_days_nanos(date.and_time(NaiveTime::MIN), months, days_total, 0)?;
-            Ok(Temporal::Date(dt.date()))
-        }
-        Temporal::LocalDateTime(dt) => Ok(Temporal::LocalDateTime(add_months_days_nanos(
-            *dt, months, days, nanos,
-        )?)),
+            months,
+            days,
+            nanos,
+        } => add_durations(
+            DurationFields {
+                months: *months,
+                days: *days,
+                nanos: *nanos,
+            },
+            f,
+        ),
+        Temporal::Date(date) => Ok(Temporal::Date(add_to_date(*date, f)?)),
+        Temporal::LocalDateTime(dt) => Ok(Temporal::LocalDateTime(add_months_days_nanos(*dt, f)?)),
         Temporal::DateTime { utc, offset, zone } => {
-            let local = add_offset(*utc, *offset)?;
-            let local = add_months_days_nanos(local, months, days, nanos)?;
-            let utc = sub_offset(local, *offset)?;
+            let (utc, offset) = add_zoned_duration(*utc, *offset, zone.as_deref(), f)?;
             Ok(Temporal::DateTime {
                 utc,
-                offset: *offset,
+                offset,
                 zone: zone.clone(),
             })
         }
-        Temporal::LocalTime(tm) => Ok(Temporal::LocalTime(shift_time_of_day(*tm, nanos))),
+        Temporal::LocalTime(tm) => Ok(Temporal::LocalTime(shift_time_of_day(*tm, f.nanos))),
         Temporal::Time { time, offset } => Ok(Temporal::Time {
-            time: shift_time_of_day(*time, nanos),
+            time: shift_time_of_day(*time, f.nanos),
             offset: *offset,
         }),
         Temporal::CivilDate { .. } | Temporal::CivilDateTime { .. } | Temporal::CivilZoned(_) => {
@@ -214,23 +327,12 @@ pub fn add_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
 }
 
 pub fn sub_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
-    let (months, days, nanos) = {
-        let (m, d, n) = duration_fields(d)?;
-        negate_fields(m, d, n)?
-    };
-    add_duration(
-        t,
-        &Temporal::Duration {
-            months,
-            days,
-            nanos,
-        },
-    )
+    add_fields(t, duration_fields(d)?.negated()?)
 }
 
 /// Scale a duration by a number (openCypher `duration * n` / `duration / n`).
 pub fn scale_duration(t: &Temporal, factor: f64) -> Result<Temporal> {
-    let (months, days, nanos) = duration_fields(t)?;
+    let f = duration_fields(t)?;
     if !factor.is_finite() {
         return Err(Error::ty("duration scale factor"));
     }
@@ -238,9 +340,11 @@ pub fn scale_duration(t: &Temporal, factor: f64) -> Result<Temporal> {
     // not a second hand-rolled months→days→nanos cascade — the same
     // approximate chain Neo4j's float `mul`/`div` uses.
     let mut tiers = DurationTiers::default();
-    tiers.months.add_float(months as f64 * factor)?;
-    tiers.days.add_float(days as f64 * factor)?;
-    tiers.sub_second.add_float(nanos as f64 * factor)?;
-    let (months, days, nanos) = tiers.finish()?;
-    Temporal::duration_checked(months, days, nanos)
+    tiers.months.add_float(f.months as f64 * factor)?;
+    tiers.days.add_float(f.days as f64 * factor)?;
+    tiers.sub_second.add_float(f.nanos as f64 * factor)?;
+    // Scaling is approximate (Neo4j's float `mul`/`div` chain), so the
+    // loose-triple seam at the approximate bound stays.
+    let f = tiers.finish()?;
+    Temporal::duration_checked(f.months, f.days, f.nanos)
 }

@@ -320,20 +320,18 @@ fn timezone_part(t: &Temporal) -> Option<String> {
         Temporal::CivilZoned(f) => f.zone.as_deref(),
         _ => None,
     };
-    if let Some(zone) = named_zone {
-        return Some(match zone_kind(zone) {
-            ZoneSpec::Iana(name) => name.into(),
-            // A numeric offset spelling renders through the one zero-offset
-            // rule, so `.timezone` and `.offset` agree on `Z`; a
-            // `GMT`/`UTC` prefixed spelling keeps its own text
-            // (Neo4j-verified: `timezone: 'GMT'` answers `GMT` while
-            // `.offset` answers `Z`).
-            ZoneSpec::Fixed(_) | ZoneSpec::Other(_) => format_zone_offset(offset),
-            ZoneSpec::Prefixed(name) => name.into(),
-            ZoneSpec::Utc => "Z".into(),
-        });
-    }
-    Some(format_zone_offset(offset))
+    // A numeric offset spelling renders through the one zero-offset rule
+    // (`format_zone_offset` answers `Z` for 0, and a `Z`-zoned value is 0
+    // by construction), so `.timezone` and `.offset` agree on `Z`; a
+    // `GMT`/`UTC` prefixed spelling keeps its own text (Neo4j-verified:
+    // `timezone: 'GMT'` answers `GMT` while `.offset` answers `Z`); a
+    // value with no named zone renders its offset.
+    Some(match named_zone.map(zone_kind) {
+        Some(ZoneSpec::Iana(name)) | Some(ZoneSpec::Prefixed(name)) => name.into(),
+        Some(ZoneSpec::Utc) | Some(ZoneSpec::Fixed) | Some(ZoneSpec::Other(_)) | None => {
+            format_zone_offset(offset)
+        }
+    })
 }
 
 /// The one reader: the component's value for `t`, or `None` when the value's
