@@ -222,13 +222,21 @@ pub fn value_to_wire_json(val: &CypherValue) -> Value {
             }
             Value::Array(items)
         }
-        // Temporal values: canonical ISO-8601 Display strings (documented,
-        // stable, and tag-free). This is the one intentional "Display" arm.
+        // The bare-Display scalars — the temporals' canonical ISO-8601
+        // strings and a UUID's canonical hyphenated text (ADR-0747) —
+        // cross as plain strings. The variant list is spelled out because
+        // this match is exhaustively compile-forced: the POLICY is the
+        // model's `is_wire_scalar` (one enumeration, consulted by the
+        // non-exhaustive renderers), and this list is its wire arm. The
+        // plain JSON value carries no kind; the column type, the FFI kind
+        // and the typed-response tag do, so the recording format and every
+        // existing recording are unchanged.
         CypherValue::Date(_)
         | CypherValue::Time(_, _)
         | CypherValue::DateTime(_, _)
         | CypherValue::LocalDateTime(_)
-        | CypherValue::Duration(_) => Value::String(val.to_string()),
+        | CypherValue::Duration(_)
+        | CypherValue::Uuid(_) => Value::String(val.to_string()),
         CypherValue::Point(p) => point_to_wire_json(p),
         CypherValue::Geometry(g) => geometry_to_wire_json(g),
         CypherValue::Vector { coord, coords } => {
@@ -596,10 +604,11 @@ pub const STAT_COUNTERS: [StatCounter; 11] = [
 /// renamed or extended kind fails to compile at every mapping site instead
 /// of drifting into a second hand-maintained table.
 ///
-/// `Uuid` and `Binary` are reserved kinds: neither value enum has a
-/// distinct variant that classifies into them today (UUID values cross as
-/// `Str`/`String` and stamp `STRING`), so the names exist only to keep a
-/// future distinct value kind from renumbering the set.
+/// `Binary` is the one reserved kind: no value enum has a distinct
+/// variant that classifies into it today (an engine byte array crosses
+/// as the `LIST<INTEGER>` of its values and stamps `LIST`). `Uuid` went
+/// live with `CypherValue::Uuid` (ADR-0747): both value taxonomies carry
+/// the variant and classify it here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnTypeKind {
     Any,
@@ -660,6 +669,7 @@ pub fn column_type_kind(value: &CypherValue) -> ColumnTypeKind {
         CypherValue::Int(_) => ColumnTypeKind::Integer,
         CypherValue::Float(_) => ColumnTypeKind::Float,
         CypherValue::Str(_) => ColumnTypeKind::String,
+        CypherValue::Uuid(_) => ColumnTypeKind::Uuid,
         CypherValue::List(_) => ColumnTypeKind::List,
         CypherValue::Map(_) => ColumnTypeKind::Map,
         CypherValue::Node { .. } => ColumnTypeKind::Node,

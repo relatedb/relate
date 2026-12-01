@@ -118,7 +118,9 @@ maps to one Go type:
 
 Temporals are components. The zoned kinds report their local wall clock; `Zone`
 is the IANA id, or `""` when the value carries only an offset. Byte arrays come
-back as `[]any` of `int64`, and a UUID as `string`. A node's `ElementID` is `""`
+back as `[]any` of `int64`; a UUID comes back as its kind's canonical
+hyphenated `string` (ADR-0747 — Go's stdlib has no UUID type, so the text
+is the value). A node's `ElementID` is `""`
 in the `system` namespace, which has no element ids. Every entity also carries
 the deprecated numeric entity ids (ADR-0506): `Node.ID` / `Relationship.ID` are
 exactly the INTEGER Cypher `id()` returns for the same entity, and

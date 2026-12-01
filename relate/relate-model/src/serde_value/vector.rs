@@ -4,10 +4,9 @@
 
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use super::{
-    array, encode_error, field, finite_number, float_number, integer, invalid, keys, string,
-    DecodeError, EncodeError,
-};
+use super::decode::{array, field, invalid, keys, number_token, string, NumberToken};
+use super::encode::{encode_error, finite_number};
+use super::{DecodeError, EncodeError};
 use crate::value::{CypherValue, VectorCoordKind};
 use crate::vector::coords::{Coord, VectorCoords};
 use crate::vector::durable::{decode_durable, DurableError};
@@ -147,10 +146,11 @@ fn decode_element_vector(
     let mut tokens = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let at = format!("{values_path}[{i}]");
-        let token = match item {
-            JsonValue::Number(n) if n.is_i64() || n.is_u64() => Coord::I(integer(item, &at)?),
-            JsonValue::Number(_) => Coord::F(float_number(item, &at)?),
-            _ => return Err(invalid(&at, "coordinate is not a number")),
+        // The integer-vs-float spelling is decode's one number
+        // classification, shared with its Number arm.
+        let token = match number_token(item, &at)? {
+            NumberToken::Int(n) => Coord::I(n),
+            NumberToken::Float(f) => Coord::F(f),
         };
         token
             .conforms_to(coord)

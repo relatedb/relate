@@ -669,8 +669,7 @@ mod unavailable {
     pub fn checkpoint_at(
         _: &StoreTarget,
         _: &crate::codec::cut::CheckpointCut<'_>,
-        _: crate::codec::cut::Rewrite,
-    ) -> Result<()> {
+    ) -> Result<crate::version::PublishedMarker> {
         Err(codec_unavailable(SnapshotCodecKind::Parquet))
     }
 

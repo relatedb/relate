@@ -126,6 +126,12 @@ pub fn value_fixtures() -> Vec<ValueFixture> {
             value: CypherValue::Str("hello".into()),
             expected: serde_json::json!("hello"),
         },
+        // ADR-0747: a UUID's wire form is its canonical hyphenated string.
+        ValueFixture {
+            name: "uuid",
+            value: CypherValue::Uuid(0x550e8400_e29b_41d4_a716_446655440000),
+            expected: serde_json::json!("550e8400-e29b-41d4-a716-446655440000"),
+        },
         ValueFixture {
             name: "list_heterogeneous",
             value: CypherValue::List(vec![

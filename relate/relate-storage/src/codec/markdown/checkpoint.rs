@@ -528,8 +528,7 @@ fn render_node_files(
 pub(crate) fn checkpoint_at(
     target: &StoreTarget,
     cut: &crate::codec::cut::CheckpointCut<'_>,
-    _rewrite: crate::codec::cut::Rewrite,
-) -> Result<()> {
+) -> Result<crate::version::PublishedMarker> {
     let ontology = cut.ontology_document();
     let snapshot_ts = cut.snapshot_ts();
     // The dump-shape guard is `SnapshotContents::from_graph`'s own
@@ -585,13 +584,12 @@ pub(crate) fn checkpoint_at(
     );
 
     // The new manifest, published last.
+    let value_encoding = contents.write_version(ontology.is_some());
     let manifest = VaultManifest {
         codec: Some(SnapshotCodecKind::Markdown),
         checkpoint_lsn: cut.lsn(),
         commit_ts: snapshot_ts,
-        value_encoding: Some(crate::version::value_encoding::version_for_write(
-            ontology.is_some(),
-        )),
+        value_encoding: Some(value_encoding),
         next_node_id: contents.next_node_id,
         next_rel_id: contents.next_rel_id,
         catalog: catalog::to_json(&contents, &theater),
@@ -620,7 +618,10 @@ pub(crate) fn checkpoint_at(
         &rendered_views,
         census.by_path,
         manifest,
-    )
+    )?;
+    Ok(crate::version::PublishedMarker::ValueEncoding(
+        value_encoding,
+    ))
 }
 
 /// The checkpoint's apply tail (ADR-0406 §5): the copy-on-write journal

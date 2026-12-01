@@ -357,39 +357,16 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
         migrations: version::MigrationReport::default(),
         trimmed_tails,
     };
-    if let version::SnapshotMarker::Legacy(subsystem, from) = marker {
+    if let version::SnapshotMarker::Legacy(legacy) = marker {
         if target.is_fully_durable() {
-            // The published version from the same codec/ontology facts
-            // the checkpoint below hands its codec — each subsystem's
-            // canonical derivation, never a per-subsystem constant.
-            let to = match subsystem {
-                version::Subsystem::Manifest => u64::from(version::manifest::published_with(
-                    target.codec,
-                    ontology.is_some(),
-                )),
-                version::Subsystem::ValueEncoding => {
-                    version::value_encoding::version_for_write(ontology.is_some())
-                }
-            };
-            report.migrations.record(subsystem, from, to);
-            // The migration checkpoint carries the loaded ontology document
-            // so a content-mismatched marker (ADR-0120 §8) is normalized,
-            // never dropped. It publishes at the graph's own commit
-            // timestamp, like every checkpoint.
-            crate::checkpoint_at(
+            migrate_legacy_marker(
                 target,
                 &graph,
-                wal.lsn,
-                graph.commit_ts(),
+                &mut wal,
+                legacy,
                 ontology.as_deref(),
+                &mut report,
             )?;
-            // Rotate to a fresh segment with the current magic and recycle
-            // every segment the checkpoint covers. A fully checkpointed
-            // tail leaves no commits on the open segment, so `rotate` is a
-            // no-op and the open segment — whose magic `Wal::open` already
-            // verified as readable — stays active.
-            let cut = wal.rotate()?;
-            wal.recycle(cut)?;
         }
     }
     sweep_after_open(target)?;
@@ -403,6 +380,40 @@ pub fn open_store_notifying<G: SnapshotGraph + relate_engine_api::CheckpointDirt
         },
         report,
     })
+}
+
+/// Normalize a legacy marker on a fully-durable store (ADR-0127): the
+/// migration checkpoint carries the loaded ontology document so a
+/// content-mismatched marker (ADR-0120 §8) is normalized, never dropped;
+/// it publishes at the graph's own commit timestamp, like every
+/// checkpoint, and reports the marker it stamped — the record names the
+/// published fact for both subsystems, never a prediction over a second
+/// walk (ADR-0747). Then the WAL rotates to a fresh segment with the
+/// current magic and recycles every segment the checkpoint covers — a
+/// fully checkpointed tail leaves no commits on the open segment, so
+/// `rotate` is a no-op and the open segment, whose magic `Wal::open`
+/// already verified as readable, stays active.
+fn migrate_legacy_marker<G: SnapshotGraph + relate_engine_api::CheckpointDirtyMarks>(
+    target: &StoreTarget,
+    graph: &G,
+    wal: &mut Wal,
+    legacy: version::LegacyMarker,
+    ontology: Option<&str>,
+    report: &mut OpenReport,
+) -> Result<()> {
+    // The loaded marker arrives as the one value it is — the named
+    // legacy payload, its subsystem and `from` never independent scalars.
+    let version::LegacyMarker { subsystem, from } = legacy;
+    let published = crate::checkpoint_at(target, graph, wal.lsn, graph.commit_ts(), ontology)?;
+    // A codec's marker subsystem is a per-codec constant — the ops table
+    // fixes the dump and the load entry fixes the loader — so the
+    // published fact's subsystem is the loaded one by construction; the
+    // record takes each half from the value that owns it.
+    report
+        .migrations
+        .record(subsystem, from, published.version());
+    let cut = wal.rotate()?;
+    wal.recycle(cut)
 }
 
 /// Materialize the live graph: snapshot + streamed WAL records after `checkpoint_lsn`.

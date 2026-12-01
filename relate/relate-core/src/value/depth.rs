@@ -2,9 +2,12 @@
 //! walk and its two front ends, the typed guard, and the checked
 //! constructors. Extracted from `value/mod.rs` for the file-size rule (the
 //! `ordering.rs`/`json.rs` precedent); the methods stay inherent, so no
-//! caller changes.
+//! caller changes. The container vocabulary also serves the one
+//! kind-presence fold ([`crosses_uuid`]): a value-walk over the same
+//! children the depth walk enumerates, answering a kind question instead
+//! of a depth one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Node, PropertyMap, Relationship, Value};
@@ -178,6 +181,59 @@ fn container(value: &Value) -> Option<(PayloadKey, Children<'_>)> {
         | Value::Vector { .. }
         | Value::Bytes(_) => None,
     }
+}
+
+/// True when any value reachable from `value` — itself, or any leaf at
+/// any container depth — is the UUID kind (ADR-0747): the one
+/// uuid-crossing predicate the checkpoint marker derivation consults.
+/// Derived from [`container`]'s own enumeration, so there is no second
+/// vocabulary to keep in step: a container recurses through its children
+/// (an entity through its properties, exactly as the depth walk does),
+/// every other value answers the kind question itself.
+pub fn crosses_uuid(value: &Value) -> bool {
+    // One bounded traversal over `container`'s own enumeration — the same
+    // memo the depth walk keeps (a shared subtree is visited once, so a
+    // fan-out DAG costs distinct payloads, never expanded nodes) and the
+    // same step budget, so the fold can refuse but never hang. The
+    // refusal fails CLOSED: budget exhaustion answers "crossed", so the
+    // checkpoint stamps the uuid marker (ADR-0747; an older binary is
+    // refused at the gate) rather than silently under-declaring a UUID
+    // the walk did not finish scanning.
+    // A scalar root answers the kind question directly — before the
+    // worklist, the memo, or any heap allocation exists. The walk (and
+    // its budget) is for values that actually carry children.
+    if container(value).is_none() {
+        return is_uuid(value);
+    }
+    let mut visited: HashSet<PayloadKey> = HashSet::new();
+    let mut stack: Vec<&Value> = vec![value];
+    let mut steps = MAX_DEPTH_WALK_STEPS;
+    while let Some(current) = stack.pop() {
+        match container(current) {
+            Some((key, children)) => {
+                if visited.insert(key) {
+                    stack.extend(children);
+                }
+            }
+            None => {
+                if is_uuid(current) {
+                    return true;
+                }
+            }
+        }
+        steps = match steps.checked_sub(1) {
+            Some(next) => next,
+            None => return true,
+        };
+    }
+    false
+}
+
+/// The kind question every leaf of the uuid walk answers — the one
+/// spelling of it, consulted by the scalar fast path and the walk's
+/// leaf arm alike.
+fn is_uuid(value: &Value) -> bool {
+    matches!(value, Value::Uuid(_))
 }
 
 /// One frame of the iterative depth walk.

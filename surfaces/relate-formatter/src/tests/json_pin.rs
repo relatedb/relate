@@ -97,6 +97,11 @@ fn test_json_pin_scalar_variants() {
     );
     pin_json_family(CypherValue::Str("hello".into()), serde_json::json!("hello"));
     pin_json_family(CypherValue::Str(String::new()), serde_json::json!(""));
+    // ADR-0747: a UUID's wire JSON is its canonical hyphenated string.
+    pin_json_family(
+        CypherValue::Uuid(0x550e8400_e29b_41d4_a716_446655440000),
+        serde_json::json!("550e8400-e29b-41d4-a716-446655440000"),
+    );
 }
 
 #[test]

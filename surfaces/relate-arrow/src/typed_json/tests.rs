@@ -91,6 +91,30 @@ fn scalar_and_persistence_payload_shape_is_stable() {
     assert!(decode(r#"{"type":"INTEGER","value":"1"}"#).is_err());
 }
 
+/// A UUID rides the self-describing fallback: the `UUID` envelope tag
+/// over the model's `uuid` payload, round-tripping the kind (ADR-0747) —
+/// and a UUID column classifies the fallback, never `Str`.
+#[test]
+fn uuid_roundtrips_through_the_typed_json_fallback() {
+    let u = CypherValue::Uuid(0x550e8400_e29b_41d4_a716_446655440000);
+    let payload = encode(&u).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&payload).unwrap(),
+        json!({
+            "type": "UUID",
+            "value": {"__type":"uuid","value":"550e8400-e29b-41d4-a716-446655440000"},
+        })
+    );
+    assert_eq!(decode(&payload).unwrap(), u);
+    // The tag is validated against the decoded kind.
+    assert!(decode(r#"{"type":"UUID","value":{"__type":"date","value":"2024-01-01"}}"#).is_err());
+    assert!(decode(r#"{"type":"UUID","value":"550e8400-e29b-41d4-a716-446655440000"}"#).is_err());
+    assert_eq!(
+        crate::schema::value_kind(&u),
+        crate::schema::ColType::TypedJson
+    );
+}
+
 #[test]
 fn spatial_and_vector_payloads_match_model_in_nested_typed_json() {
     let values = vec![

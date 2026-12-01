@@ -29,8 +29,10 @@ pub fn publish(
         }
         Err(e) => return Err(ImportError::fatal(e)),
     };
+    // The dump's reported marker has no consumer here (the
+    // migrate-on-open report owns it, ADR-0747).
     let written = checkpoint_at(&target, &graph, 0, graph.commit_ts(), None)
-        .and_then(|()| init_empty_wal(&target, 0));
+        .and_then(|_| init_empty_wal(&target, 0));
     drop(target);
     written.map_err(|e| remove_created(database, ImportError::fatal(e)))?;
     // The checkpoint read the spill through `Option` accessors: a failure it

@@ -141,6 +141,10 @@ pub fn value_kind(v: &CypherValue) -> ColType {
         CypherValue::Int(_) => ColType::Int,
         CypherValue::Float(_) => ColType::Float,
         CypherValue::Str(_) => ColType::Str,
+        // A UUID has no native Arrow logical type; the self-describing
+        // fallback column carries the kind (`UUID` envelope tag) so the
+        // round trip returns a UUID, not a string (ADR-0747).
+        CypherValue::Uuid(_) => ColType::TypedJson,
         CypherValue::Date(_) => ColType::Date,
         CypherValue::Time(_, Some(_)) => ColType::TypedJson,
         CypherValue::Time(_, None) => ColType::Time,

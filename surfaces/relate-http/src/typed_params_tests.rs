@@ -110,12 +110,10 @@ fn typed_request_parameters_bind_their_cypher_types() {
 }
 
 /// The typed response echoes each parameter under the tag it arrived
-/// under — the Vector with its coordinate kind and string coordinates.
-/// The one documented deviation: a UUID echoes as String —
-/// `value_to_cypher` crosses `Value::Uuid` as `Str` (ADR-0224's
-/// reserved kind), so the response taxonomy cannot distinguish it; the
-/// parameter itself still binds a UUID (the valueType rows in the
-/// binding test).
+/// under — the Vector with its coordinate kind and string coordinates,
+/// the UUID under its own kind: `value_to_cypher` crosses
+/// `Value::Uuid` as `CypherValue::Uuid` (ADR-0747), so the echo keeps
+/// the tag the parameter arrived under.
 #[test]
 fn typed_parameters_echo_under_the_tag_they_arrived_under() {
     let db = db();
@@ -131,7 +129,7 @@ fn typed_parameters_echo_under_the_tag_they_arrived_under() {
         body["data"]["values"],
         json!([[
             {"$type": "Date", "_value": "2024-01-01"},
-            {"$type": "String", "_value": "550e8400-e29b-41d4-a716-446655440000"},
+            {"$type": "UUID", "_value": "550e8400-e29b-41d4-a716-446655440000"},
             {"$type": "Vector", "_value": {"coordinatesType": "INT8", "coordinates": ["1", "2"]}},
         ]]),
         "{body}"

@@ -381,8 +381,10 @@ double relate_result_execute_ms(relate_query_result result);
  * like a node, an entity is NODE / RELATIONSHIP, a nested path is PATH, a
  * Cypher null is a handle of kind NULL (never a NULL handle). TIME and
  * DATETIME carry an offset (and DATETIME possibly a zone id); LOCAL_TIME
- * and LOCAL_DATETIME carry neither. Byte arrays cross as LIST of INT and
- * UUIDs as STRING. A client meeting an enumerator it does not know (a
+ * and LOCAL_DATETIME carry neither. Byte arrays cross as LIST of INT
+ * (the engine's byte value is statement-scoped); a UUID carries its own
+ * kind (ADR-0747) and relate_value_string serves its canonical
+ * hyphenated text. A client meeting an enumerator it does not know (a
  * later, additive ABI) treats it as a defined, reportable case.
  *
  * Out-of-kind access is a DEFINED REFUSAL, never undefined behaviour.
@@ -420,7 +422,8 @@ enum relate_value_kind {
     RELATE_V_DATETIME = 14,
     RELATE_V_LOCAL_DATETIME = 15,
     RELATE_V_DURATION = 16,
-    RELATE_V_VECTOR = 17
+    RELATE_V_VECTOR = 17,
+    RELATE_V_UUID = 18
 };
 
 /*
@@ -441,7 +444,8 @@ relate_status relate_value_is_nan(relate_value v, uint8_t *out);
 relate_status relate_value_is_inf(relate_value v, uint8_t *out);
 
 /*
- * STRING: the payload; RELATIONSHIP: the relationship type. NUL-terminated
+ * STRING: the payload; RELATIONSHIP: the relationship type; UUID: the
+ * canonical lowercase hyphenated text. NUL-terminated
  * UTF-8, result-owned. When len is non-NULL it receives the byte length
  * (excluding the terminator) — a string carrying an interior NUL crosses
  * whole.

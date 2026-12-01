@@ -541,6 +541,28 @@ struct LoadSchema {
     recorded: MarkdownBodyProperties,
 }
 
+/// Resolve the vault manifest's `value_encoding` into the decode encoding
+/// and the open-report marker — this load entry's one absent-marker
+/// policy. A store without a sidecar was never written by an older engine,
+/// so its absent marker classifies as the current encoding, not legacy 1
+/// (the bootstrap skeleton carries it); a present sidecar with no marker
+/// gets the same current-encoding default — a file without the marker
+/// predates the `uuid` tag, which always stamps 4 (ADR-0747). The policy
+/// is `current_for`, the one spelling of the expected-current fact, the
+/// same one classify consults.
+fn resolve_value_encoding(
+    manifest: &VaultManifest,
+) -> Result<(u64, crate::version::SnapshotMarker)> {
+    let has_ontology = manifest.ontology.is_some();
+    // The absent default is this entry's whole policy (see the doc
+    // above); the registry's one resolve performs the pair.
+    crate::version::value_encoding::resolve(
+        manifest.value_encoding,
+        crate::version::value_encoding::current_for(has_ontology),
+        has_ontology,
+    )
+}
+
 /// Load phase 6 (ADR-0406 §2/§5): record this load's expectation —
 /// the shared fields applied once over the sidecar this load read (or
 /// the bootstrap skeleton when the store has none), then the
@@ -620,9 +642,12 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // store has none — so "does this open have a sidecar" is never
     // re-asked as a nullable downstream. Only the publication decision
     // (phase 6) still needs the presence fact, passed as one bool.
+    // The bootstrap skeleton (a store with no sidecar, never written by
+    // an older engine) leaves the marker absent on purpose: the one
+    // absent policy at the gate below answers it, so the expected-current
+    // fact has exactly one spelling (ADR-0747).
     let bootstrap = VaultManifest {
         codec: Some(SnapshotCodecKind::Markdown),
-        value_encoding: Some(crate::version::value_encoding::version_for_write(false)),
         ..VaultManifest::default()
     };
     let manifest = sidecar.as_ref().unwrap_or(&bootstrap);
@@ -649,19 +674,7 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // fixed root spellings for this store.
     let vault_ontology = ontology::read_vault_ontology(&*target.vfs(), ontology_locator)?;
 
-    let has_ontology = manifest.ontology.is_some();
-    // A store without a sidecar was never written by an older engine, so
-    // its absent marker classifies as the current encoding, not legacy 1
-    // (the bootstrap skeleton carries it); a present sidecar with no
-    // marker gets the same current-encoding default.
-    let marker_value =
-        manifest
-            .value_encoding
-            .or(Some(crate::version::value_encoding::version_for_write(
-                has_ontology,
-            )));
-    let (value_encoding, marker) =
-        crate::version::value_encoding::gate(marker_value, has_ontology)?;
+    let (value_encoding, marker) = resolve_value_encoding(manifest)?;
 
     // The learned schema regenerates with this open's evidence; the
     // phases below read and extend it. The vault-committed ontology's

@@ -17,8 +17,8 @@ mod json;
 mod ordering;
 mod pretty;
 mod props;
+pub use depth::{crosses_uuid, next_depth, value_depth_exceeded, MAX_VALUE_DEPTH};
 pub(crate) use depth::{descends, DEPTH_LIMIT_MARKER};
-pub use depth::{next_depth, value_depth_exceeded, MAX_VALUE_DEPTH};
 pub use json::{pack_decoded_values, tagged_str, TaggedStr};
 pub use props::PropertyMap;
 
@@ -871,44 +871,17 @@ fn guarded_container(
 }
 
 /// Render a 128-bit UUID value as the canonical lowercase hyphenated
-/// string (8-4-4-4-12, CIP-246 / RFC 4122).
-pub fn uuid_hyphenated(u: u128) -> String {
-    let hex = format!("{u:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
+/// string. Moved to the model crate (ADR-0747) so the `CypherValue` arm,
+/// the persistence codec and every surface share the one spelling; the
+/// engine crate re-exports it to keep its public path
+/// (`relate::uuid_hyphenated`) stable.
+pub use relate_model::uuid::uuid_hyphenated;
 
 /// Parse an RFC-4122-shaped UUID string (case-insensitive, hyphens
 /// required, 8-4-4-4-12 groups) into its 128-bit value. `None` on any
-/// non-conforming input, mirroring Java's `UUID.fromString` strictness
-/// (CIP-246).
-pub fn uuid_parse(s: &str) -> Option<u128> {
-    // Allocation-free single pass over the original string: `to_digit(16)`
-    // accepts both hex cases, so no lowercasing or concatenation is needed.
-    // Strictness is unchanged -- exactly five groups of 8-4-4-4-12 hex digits
-    // separated by four hyphens, with nothing before or after.
-    const GROUP_LEN: [usize; 5] = [8, 4, 4, 4, 12];
-    let mut chars = s.chars();
-    let mut u: u128 = 0;
-    for (i, &len) in GROUP_LEN.iter().enumerate() {
-        if i > 0 && chars.next()? != '-' {
-            return None;
-        }
-        for _ in 0..len {
-            u = (u << 4) | chars.next()?.to_digit(16)? as u128;
-        }
-    }
-    if chars.next().is_some() {
-        return None;
-    }
-    Some(u)
-}
+/// non-conforming input, mirroring Java's `UUID.fromString` strictness.
+/// Lives in the model crate (ADR-0747); re-exported for path stability.
+pub use relate_model::uuid::uuid_parse;
 
 #[cfg(test)]
 mod depth_tests;

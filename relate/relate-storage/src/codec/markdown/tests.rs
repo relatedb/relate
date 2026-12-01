@@ -682,6 +682,7 @@ mod legacy_adoption;
 mod normalization;
 mod ontology_file;
 mod sidecar_bound;
+mod uuid_durability;
 mod vault_read;
 
 #[cfg(unix)]

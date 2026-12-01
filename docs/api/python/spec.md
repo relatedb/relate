@@ -61,7 +61,7 @@ with string keys, referenced as `$name` in the query. Value conversion:
 | `datetime.datetime` / `date` / `time` / `timedelta` | the matching temporal value (`timedelta` normalizes hours into days itself: `timedelta(hours=36)` binds as `P1DT12H`) |
 | `relate.Duration` | `DURATION`, losslessly — months, days, seconds and nanoseconds as given (ADR-0502 §1) |
 | `relate.Vector` (as returned by a query) | `VECTOR`, unchanged |
-| `uuid.UUID` | `STRING`, canonical lowercase hyphenated form (CIP-246: UUIDs stay strings on this surface) |
+| `uuid.UUID` | the `UUID` kind, parsed from its canonical text (ADR-0747) — and results return `uuid.UUID` |
 | `bytes`, `bytearray` (incl. the PEP 249 `Binary` constructor) | `LIST<INTEGER>` of byte values 0–255 — the lossless form on this surface (the engine's statement-scoped byte array, ADR-0327, is reached only through Bolt) |
 | `list`, `tuple` | `LIST` (nested values convert recursively) |
 | `dict` | `MAP` — always; see points below |

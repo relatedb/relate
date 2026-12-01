@@ -220,8 +220,8 @@ log lines (CWE-117).
 
 Strings and map keys carry a byte length, so interior NULs cross whole
 (`'a\u0000b'` is `.string("a\u{0}b")`); a present key holding `null`
-(`.map(["a": .null])`) is distinct from an absent key. UUIDs cross as
-`STRING`, byte arrays as `LIST` of `INT`.
+(`.map(["a": .null])`) is distinct from an absent key. A UUID crosses as
+`.uuid(Foundation.UUID)` (ADR-0747); byte arrays as `LIST` of `INT`.
 
 ## Managed asynchronous access
 
@@ -530,7 +530,8 @@ Typed reads are strict. The conversions are:
 | `[T]` | `.list`, or a `.vector` as the list of its coordinates | `.list` (never a vector: use `CypherValue(vector:)`) |
 | `[String: T]` | `.map` (not a node or relationship) | `.map` |
 | `Foundation.Date` | `.dateTime` (a `.localDateTime` has no instant) | a UTC `.dateTime` |
-| `URL`, `UUID` | `.string` that parses as one | `.string` (a `UUID` lowercase, as `randomUUID()` spells one) |
+| `URL` | `.string` that parses as one | `.string` (a URL's absolute text) |
+| `UUID` | `.uuid` | `.uuid` (the walker's `RELATE_V_UUID` kind; `CypherValueConvertible` decodes `uuid(...)` literals too) |
 | `Data` | a `.list` of integers `0...255` | the same |
 | `CLLocationCoordinate2D` | a geographic `.point` | a 2D WGS 84 `.point` (an invalid coordinate is refused) |
 | `CypherValue` and its payload structs (`Point`, `Date`, `DateTime`, `Vector`, `Node`, …) | their own case | their own case |

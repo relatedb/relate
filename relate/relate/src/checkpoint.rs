@@ -448,7 +448,16 @@ fn pin_dump_and_recycle(shared: &Shared, trigger: Trigger) -> Result<()> {
         let ontology = shared.ontology.get();
         Some((
             shared.graph.pin_now()?,
-            CheckpointCut::take(&**shared.graph, lsn, snapshot_ts, ontology.as_deref())?,
+            // The rewrite (copy-on-write vs ADR-0183's coalescing) is the
+            // trigger's one classification — frozen into the cut with the
+            // image, so the dump's whole argument is the cut.
+            CheckpointCut::take(
+                &**shared.graph,
+                lsn,
+                snapshot_ts,
+                ontology.as_deref(),
+                trigger.rewrite(),
+            )?,
         ))
     } else {
         None
@@ -457,11 +466,10 @@ fn pin_dump_and_recycle(shared: &Shared, trigger: Trigger) -> Result<()> {
     if let Some((_pin, cut)) = cut {
         // The dump reads rows at the cut's snapshot timestamp from the
         // pinned graph and everything else from its image — the ontology
-        // document included, frozen in the cut. A failure hands the
-        // image's dirty ids back, so the next checkpoint still covers
-        // them. The rewrite (copy-on-write vs ADR-0183's coalescing) is the
-        // trigger's one classification, handed to the shard writer.
-        checkpoint_at_image(&shared.store, &cut, trigger.rewrite())?;
+        // document and the rewrite policy included, frozen in the cut. A
+        // failure hands the image's dirty ids back, so the next checkpoint
+        // still covers them.
+        checkpoint_at_image(&shared.store, &cut)?;
     }
     recycle_and_gc(shared, lsn)
 }

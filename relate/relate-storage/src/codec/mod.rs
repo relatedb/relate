@@ -13,7 +13,7 @@ pub(crate) mod cut;
 /// rows through it.
 mod experimental;
 pub(crate) use experimental::{
-    assemble_loaded, checkpoint_identity_mismatch, content_encoding, publish_staged_payload,
+    assemble_loaded, check_payload_encoding, checkpoint_identity_mismatch, publish_staged_payload,
     read_codec_manifest, StagedNames,
 };
 pub mod json;
@@ -37,8 +37,7 @@ pub(crate) mod rkyv {
     pub(crate) fn dump(
         _: &StoreTarget,
         _: &super::cut::CheckpointCut<'_>,
-        _: super::cut::Rewrite,
-    ) -> Result<()> {
+    ) -> Result<crate::version::PublishedMarker> {
         Err(codec_unavailable(SnapshotCodecKind::Rkyv))
     }
 
@@ -111,14 +110,19 @@ use crate::snapshot;
 use crate::vfs::Vfs;
 use crate::StoreTarget;
 
-/// One codec's checkpoint writer. The cut is the export surface, so the
-/// pointer does not name a concrete engine: it carries the frozen image,
-/// the live graph the rows are read from, the ontology document the codecs
-/// publish (ADR-0120), and the LSN and snapshot timestamp the dump
-/// records. The rewrite policy is the one fact that is not the cut's —
-/// it is the trigger's classification of this checkpoint.
+/// One codec's checkpoint writer. The cut is the export surface and the
+/// writer's whole argument, so the pointer does not name a concrete
+/// engine: the cut carries the frozen image, the live graph the rows are
+/// read from, the ontology document the codecs publish (ADR-0120), the
+/// LSN and snapshot timestamp the dump records, and the rewrite policy
+/// (frozen with the image, read by the one codec that has parts).
+///
+/// The dump reports the marker it stamped as one typed
+/// [`crate::version::PublishedMarker`] per subsystem — so a caller that
+/// must name the published marker (the migrate-on-open report, ADR-0747)
+/// records the fact, never a prediction over a second walk.
 pub(crate) type CheckpointDump =
-    fn(&StoreTarget, &cut::CheckpointCut<'_>, cut::Rewrite) -> Result<()>;
+    fn(&StoreTarget, &cut::CheckpointCut<'_>) -> Result<crate::version::PublishedMarker>;
 
 /// The replay window an open hands the codec's open tail: where the WAL
 /// stands (`wal_lsn`) and the checkpoint it replays from

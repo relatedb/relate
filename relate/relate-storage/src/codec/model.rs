@@ -75,6 +75,33 @@ impl SnapshotContents {
         })
     }
 
+    /// The `value_encoding` marker a checkpoint of these rows stamps —
+    /// the ONE derivation of the write-marker policy (ADR-0747), beside
+    /// the rows it reads: format follows content, a crossed UUID
+    /// outranking the ontology dimension. The boundary names exactly the
+    /// facts the derivation reads (the ontology dimension as one bool,
+    /// `current_for`'s own shape; the uuid dimension asked here). Every
+    /// codec dump consults this and reports the result up its dump entry,
+    /// so a caller that must name the published marker records the fact,
+    /// never a re-spelled pair or a second walk.
+    pub(crate) fn write_version(&self, has_ontology: bool) -> u64 {
+        // The uuid half of the content facts, asked here so the pair has
+        // exactly one reader (ADR-0747): `relate_core::crosses_uuid` —
+        // the kind-presence fold over the depth walk's own container
+        // enumeration — over every row's properties.
+        let crosses = |props: &relate_core::PropertyMap| {
+            props.iter().any(|(_, v)| relate_core::crosses_uuid(v))
+        };
+        let has_uuid = self.nodes.iter().any(|n| crosses(&n.properties))
+            || self.relationships.iter().any(|r| crosses(&r.properties));
+        crate::version::value_encoding::version_for_write(
+            crate::version::value_encoding::WriteContent {
+                has_ontology,
+                has_uuid,
+            },
+        )
+    }
+
     /// Nodes for `ids`, ids the graph enumerated at `snapshot_ts`: an id
     /// with no node at that timestamp breaks the enumeration's contract and
     /// is refused, never skipped.

@@ -15,7 +15,7 @@ pub fn checkpoint(
     target: &StoreTarget,
     graph: &dyn CheckpointDirtyMarks,
     ontology: Option<&str>,
-) -> Result<()> {
+) -> Result<crate::version::PublishedMarker> {
     checkpoint_at(target, graph, 0, graph.commit_ts(), ontology)
 }
 
@@ -24,7 +24,7 @@ pub fn checkpoint_with_lsn(
     graph: &dyn CheckpointDirtyMarks,
     checkpoint_lsn: u64,
     ontology: Option<&str>,
-) -> Result<()> {
+) -> Result<crate::version::PublishedMarker> {
     checkpoint_at(target, graph, checkpoint_lsn, graph.commit_ts(), ontology)
 }
 
@@ -44,9 +44,15 @@ pub fn checkpoint_at(
     checkpoint_lsn: u64,
     snapshot_ts: u64,
     ontology: Option<&str>,
-) -> Result<()> {
-    let cut = CheckpointCut::take(graph, checkpoint_lsn, snapshot_ts, ontology)?;
-    checkpoint_at_image(target, &cut, Rewrite::Coalesce)
+) -> Result<crate::version::PublishedMarker> {
+    let cut = CheckpointCut::take(
+        graph,
+        checkpoint_lsn,
+        snapshot_ts,
+        ontology,
+        Rewrite::Coalesce,
+    )?;
+    checkpoint_at_image(target, &cut)
 }
 
 /// The same dump at a cut the caller already froze (ADR-0643):
@@ -65,12 +71,13 @@ pub fn checkpoint_at(
 pub fn checkpoint_at_image(
     target: &StoreTarget,
     cut: &CheckpointCut<'_>,
-    rewrite: Rewrite,
-) -> Result<()> {
+) -> Result<crate::version::PublishedMarker> {
     // The codec vocabulary's one behavioral surface (see `codec::codec_ops`):
     // a codec's writer is one table entry, not an arm here. The failed-dump
-    // marks hand-back is the cut's own protocol.
-    cut.dump_with_marks(|| (codec::codec_ops(target.codec).dump)(target, cut, rewrite))
+    // marks hand-back is the cut's own protocol. The returned marker is the
+    // typed one the dump stamped (see `CheckpointDump`), so a caller that
+    // must name the published marker records the fact, never a prediction.
+    cut.dump_with_marks(|| (codec::codec_ops(target.codec).dump)(target, cut))
 }
 
 /// Create an empty WAL positioned at `checkpoint_lsn` (ADR-0156).

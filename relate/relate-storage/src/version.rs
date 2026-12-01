@@ -37,7 +37,6 @@ pub(crate) enum Classification<T> {
 /// (ADR-0665), with or without the Parquet codec (ADR-0105).
 pub(crate) mod manifest {
     use super::Classification;
-    use crate::codec::SnapshotCodecKind;
 
     /// Oldest manifest this binary can load.
     pub(crate) const MIN_READABLE_VERSION: u32 = 1;
@@ -83,7 +82,9 @@ pub(crate) mod manifest {
     /// follows the content; ADR-0534: the part encoding follows the
     /// codec — the wide pair for a codec that writes wide parts, the
     /// legacy pair for one that does not): the ontology half of each pair
-    /// when the manifest selects an ontology object.
+    /// when the manifest selects an ontology object. The width derives
+    /// from the codec the writer already knows; the ontology half is the
+    /// one content fact, named.
     pub(crate) fn version_for_write(has_ontology: bool, wide: bool) -> u32 {
         match (has_ontology, wide) {
             (true, true) => WIDE_ONTOLOGY_VERSION,
@@ -104,15 +105,6 @@ pub(crate) mod manifest {
     #[cfg(parquet_codec)]
     pub(crate) fn writes_wide(version: u32) -> bool {
         matches!(version, WIDE_VERSION | WIDE_ONTOLOGY_VERSION)
-    }
-
-    /// The version a manifest migration publishes: the same codec and
-    /// content facts the migration checkpoint hands its codec — the wide
-    /// pair for a codec that writes wide parts (ADR-0553), the legacy
-    /// pair for one that does not (ADR-0537), the ontology half
-    /// following the content (ADR-0120 §8).
-    pub(crate) fn published_with(codec: SnapshotCodecKind, ontology: bool) -> u32 {
-        version_for_write(ontology, codec.writes_wide_parts())
     }
 
     /// Classify a decoded manifest `format_version` against the content it
@@ -149,10 +141,12 @@ pub(crate) mod manifest {
     ) -> relate_core::Result<super::SnapshotMarker> {
         match classify(version, has_ontology) {
             Classification::Current => Ok(super::SnapshotMarker::Current),
-            Classification::Legacy(version) => Ok(super::SnapshotMarker::Legacy(
-                super::Subsystem::Manifest,
-                u64::from(version),
-            )),
+            Classification::Legacy(version) => {
+                Ok(super::SnapshotMarker::Legacy(super::LegacyMarker {
+                    subsystem: super::Subsystem::Manifest,
+                    from: u64::from(version),
+                }))
+            }
             Classification::Unreadable(version) => Err(relate_core::Error::storage(format!(
                 "unsupported snapshot version {version}"
             ))),
@@ -163,7 +157,9 @@ pub(crate) mod manifest {
 /// JSON snapshot: `graph.json` `value_encoding`. The envelope has no
 /// separate `format_version`; this marker *is* the JSON codec's version
 /// dimension (ADR-0127 Decision 1). The persisted shape (`Option<u64>`,
-/// absent means encoding 1) is normalized once, in [`classify`].
+/// absent means encoding 1) is normalized by each load entry, which owns
+/// its own absent policy (the JSON codec's is `unwrap_or(ABSENT)`); the
+/// registry itself classifies the concrete marker.
 pub(crate) mod value_encoding {
     use super::Classification;
 
@@ -176,12 +172,28 @@ pub(crate) mod value_encoding {
     /// `ontology` document (ADR-0120 §6): [`CURRENT_VERSION`] plus that
     /// field.
     pub(crate) const ONTOLOGY_VERSION: u64 = 5;
+    /// What this binary writes when the checkpoint's property content
+    /// crossed a UUID (ADR-0747): the v2 property codec plus the `uuid`
+    /// tag. An older binary meeting that tag would silently decode a user
+    /// MAP (the unknown-`__type` fallback), so the marker refuses it
+    /// closed at the gate instead — the same tripwire ADR-0120 gave the
+    /// ontology field. It outranks the ontology dimension: a UUID-bearing
+    /// checkpoint stamps it whether or not it carries an ontology, and
+    /// the ontology's presence still rides content probing. The marker
+    /// lands as 6: ADR-0735 claimed 4 and 5 for the packed-vector pair
+    /// between this decision's acceptance and its implementation.
+    pub(crate) const UUID_VERSION: u64 = 6;
     /// Encodings 2 and 3 before ADR-0735: the element-wise vector
     /// spelling; readable, rewritten at the next checkpoint.
     const PRE_PACKED_VERSION: u64 = 2;
     const PRE_PACKED_ONTOLOGY_VERSION: u64 = 3;
-    /// Every readable marker, after the absent marker is normalized to
-    /// encoding 1.
+    /// Every readable marker the Current checks did not claim: the absent
+    /// marker, the pre-packed pair (ADR-0735), and the content pair
+    /// stamped against other content — each rewritten at the next
+    /// checkpoint. The uuid marker is a member of classify's `writes`
+    /// set (claimed before this list is consulted), so it is deliberately
+    /// not listed here — the list states exactly what it answers, so the
+    /// vocabulary has no second spelling.
     pub(crate) const READABLE: &[u64] = &[
         ABSENT,
         PRE_PACKED_VERSION,
@@ -190,34 +202,84 @@ pub(crate) mod value_encoding {
         ONTOLOGY_VERSION,
     ];
 
-    /// Whether a readable marker's properties decode through the v2 tag
-    /// vocabulary — every readable marker but the absent one (encoding 1,
-    /// the legacy vocabulary). The one predicate the property decoder
-    /// dispatches on, so a new marker is declared here and nowhere else.
-    pub(crate) fn decodes_as_v2(marker: u64) -> bool {
-        marker != ABSENT && READABLE.contains(&marker)
-    }
-
     /// The encoding `graph.json` is written with (ADR-0120 §8: the format
-    /// follows the content): [`ONTOLOGY_VERSION`] when it carries the
-    /// inline ontology document, [`CURRENT_VERSION`] otherwise.
-    pub(crate) fn version_for_write(has_ontology: bool) -> u64 {
-        if has_ontology {
+    /// follows the content): [`UUID_VERSION`] when the content crossed a
+    /// UUID, else [`ONTOLOGY_VERSION`] when it carries the inline ontology
+    /// document, else [`CURRENT_VERSION`].
+    pub(crate) fn version_for_write(content: WriteContent) -> u64 {
+        if content.has_uuid {
+            UUID_VERSION
+        } else if content.has_ontology {
             ONTOLOGY_VERSION
         } else {
             CURRENT_VERSION
         }
     }
 
+    /// The two content facts that pick a write marker (ADR-0747) — named
+    /// fields, never two adjacent booleans a swapped call could silently
+    /// mis-stamp; a UUID outranks an ontology (see [`UUID_VERSION`]).
+    #[derive(Clone, Copy)]
+    pub(crate) struct WriteContent {
+        pub(crate) has_ontology: bool,
+        pub(crate) has_uuid: bool,
+    }
+
+    /// The current marker for uuid-free content — the one spelling of the
+    /// "expected current version" fact, consulted by [`classify`] (the
+    /// Current check for the content pair) and by the markdown loader's
+    /// absent-marker default (a marker-less vault sidecar is a current
+    /// engine's file and cannot carry the `uuid` tag, ADR-0747).
+    pub(crate) fn current_for(has_ontology: bool) -> u64 {
+        version_for_write(WriteContent {
+            has_ontology,
+            has_uuid: false,
+        })
+    }
+
+    /// Which property codec decodes a marker (ADR-0747): the one table
+    /// the JSON property loader consults — never a numeric range
+    /// re-derived at a call site. `None` is the unsupported marker.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PropertyCodec {
+        Legacy,
+        V2,
+    }
+
+    /// The marker vocabulary and its codec, declared once — the rows
+    /// `property_codec` looks up, so a marker a new format decision adds
+    /// is stamped, classified and given a codec from this one table.
+    const MARKERS: &[(u64, PropertyCodec)] = &[
+        (ABSENT, PropertyCodec::Legacy),
+        (PRE_PACKED_VERSION, PropertyCodec::V2),
+        (PRE_PACKED_ONTOLOGY_VERSION, PropertyCodec::V2),
+        (CURRENT_VERSION, PropertyCodec::V2),
+        (ONTOLOGY_VERSION, PropertyCodec::V2),
+        (UUID_VERSION, PropertyCodec::V2),
+    ];
+
+    pub(crate) fn property_codec(marker: u64) -> Option<PropertyCodec> {
+        MARKERS
+            .iter()
+            .find(|(m, _)| *m == marker)
+            .map(|(_, codec)| *codec)
+    }
+
     /// Classify a decoded `value_encoding` marker against the content it
-    /// carries, normalizing the absent marker to encoding 1 (ADR-0127
-    /// Decision 2, ADR-0120 §8). Only the pair the writer emits is current
-    /// — [`CURRENT_VERSION`] without an ontology, [`ONTOLOGY_VERSION`]
-    /// with one; every other readable pair is legacy and migrate-on-open
-    /// normalizes it to the content's version.
-    pub(crate) fn classify(marker: Option<u64>, has_ontology: bool) -> Classification<u64> {
-        let marker = marker.unwrap_or(ABSENT);
-        if marker == version_for_write(has_ontology) {
+    /// carries. Only the pair the writer emits is current — `(4, no
+    /// ontology)` or `(5, ontology)` — and the uuid marker (6) is current
+    /// unconditionally: it declares only that the file may carry `uuid`
+    /// tags, which every binary that understands the marker decodes, and the
+    /// uuid-bearing dimension cannot be probed before decode. Every other
+    /// readable pair is legacy and migrate-on-open normalizes it to the
+    /// content's version. The caller normalizes its own absent marker
+    /// (each load entry states its absent policy once).
+    pub(crate) fn classify(marker: u64, has_ontology: bool) -> Classification<u64> {
+        // The writes array, exactly as the manifest registry's sibling
+        // classify spells it: the content pair plus the uuid marker, one
+        // Current set — no early return, no special-case paragraph.
+        let writes = [current_for(has_ontology), UUID_VERSION];
+        if writes.contains(&marker) {
             Classification::Current
         } else if READABLE.contains(&marker) {
             Classification::Legacy(marker)
@@ -226,31 +288,66 @@ pub(crate) mod value_encoding {
         }
     }
 
-    /// The ADR-0114 gate for a decoded `value_encoding` marker: normalize
-    /// the absent marker once, classify, and reject an unreadable store
-    /// with this subsystem's one unsupported-version error. A readable
-    /// marker comes back with its normalized version — which the loader
-    /// needs for decode — and the [`super::SnapshotMarker`] it hands to
-    /// its caller.
-    pub(crate) fn gate(
+    /// The load entries' one two-step resolve: normalize the persisted
+    /// marker (the caller's absent policy supplies the default — the
+    /// JSON entry's `ABSENT`, the markdown entry's `current_for`), gate
+    /// it, and hand back the concrete decode encoding beside the open
+    /// report's marker. One spelling of the pair every classic load
+    /// performs (ADR-0747).
+    pub(crate) fn resolve(
         marker: Option<u64>,
+        absent: u64,
         has_ontology: bool,
     ) -> relate_core::Result<(u64, super::SnapshotMarker)> {
+        let marker = marker.unwrap_or(absent);
+        Ok((marker, gate(marker, has_ontology)?))
+    }
+
+    /// The ADR-0114 gate for a decoded `value_encoding` marker: classify
+    /// it and reject an unreadable store with this subsystem's one
+    /// unsupported-version error, handing back the
+    /// [`super::SnapshotMarker`] for the caller's open report. The
+    /// caller normalizes absence and keeps its own concrete marker for
+    /// decode (its load entry owns that policy) — the gate never hands
+    /// back an argument it was just given.
+    pub(crate) fn gate(
+        marker: u64,
+        has_ontology: bool,
+    ) -> relate_core::Result<super::SnapshotMarker> {
         match classify(marker, has_ontology) {
-            // The store's actual write version, not the no-ontology
-            // default: `(3, ontology)` is Current too, and the loader
-            // needs the 3 back for decode.
-            Classification::Current => Ok((
-                version_for_write(has_ontology),
-                super::SnapshotMarker::Current,
-            )),
-            Classification::Legacy(version) => Ok((
-                version,
-                super::SnapshotMarker::Legacy(super::Subsystem::ValueEncoding, version),
-            )),
+            Classification::Current => Ok(super::SnapshotMarker::Current),
+            Classification::Legacy(version) => {
+                Ok(super::SnapshotMarker::Legacy(super::LegacyMarker {
+                    subsystem: super::Subsystem::ValueEncoding,
+                    from: version,
+                }))
+            }
             Classification::Unreadable(other) => Err(relate_core::Error::storage(format!(
                 "unsupported graph value encoding: {other}"
             ))),
+        }
+    }
+}
+
+/// What a checkpoint dump stamped (ADR-0747): the report
+/// `CheckpointDump` hands back, one typed variant per marker subsystem —
+/// so a caller that must name the published marker (the migrate-on-open
+/// report) reads the fact, never an `Option` whose `None` encodes a
+/// codec identity, never a prediction over a second walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishedMarker {
+    /// The Parquet codec's manifest `format_version`.
+    ManifestVersion(u32),
+    /// The classic codecs' `graph.json` / sidecar `value_encoding`.
+    ValueEncoding(u64),
+}
+
+impl PublishedMarker {
+    /// The stamped marker value, either subsystem.
+    pub(crate) fn version(self) -> u64 {
+        match self {
+            Self::ManifestVersion(v) => u64::from(v),
+            Self::ValueEncoding(v) => v,
         }
     }
 }
@@ -358,7 +455,16 @@ pub(crate) mod bundle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SnapshotMarker {
     Current,
-    Legacy(Subsystem, u64),
+    Legacy(LegacyMarker),
+}
+
+/// The legacy half of [`SnapshotMarker`] as one named value: the
+/// subsystem whose marker read legacy, and the version it read — the
+/// pair never travels as independent scalars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LegacyMarker {
+    pub(crate) subsystem: Subsystem,
+    pub(crate) from: u64,
 }
 
 #[cfg(test)]

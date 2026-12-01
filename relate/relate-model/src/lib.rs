@@ -6,9 +6,11 @@
 pub mod canonical_key;
 pub mod identifier;
 pub mod name_list;
+mod offset;
 pub mod point;
 pub mod schema;
 pub mod serde_value;
+pub mod uuid;
 pub mod value;
 mod vector;
 pub mod wire;

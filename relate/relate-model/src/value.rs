@@ -555,6 +555,11 @@ pub enum CypherValue {
     Int(i64),
     Float(f64),
     Str(String),
+    /// The UUID kind (ADR-0747): the engine's `Value::Uuid` crosses here
+    /// losslessly, renders as its canonical lowercase hyphenated string,
+    /// and classifies the column type `UUID`. Equality-only in Cypher —
+    /// `PartialOrd` never orders two UUIDs.
+    Uuid(u128),
     List(Vec<CypherValue>),
     Map(IndexMap<String, CypherValue>),
     Node {
@@ -632,6 +637,7 @@ impl CypherValue {
             | CypherValue::Int(_)
             | CypherValue::Float(_)
             | CypherValue::Str(_)
+            | CypherValue::Uuid(_)
             | CypherValue::List(_)
             | CypherValue::Map(_)
             | CypherValue::Node { .. }
@@ -643,6 +649,47 @@ impl CypherValue {
         }
     }
 
+    /// The constructor word a wire scalar's Cypher literal round-trips
+    /// through (`date('…')`, `duration('…')`, `uuid('…')`) — the ONE
+    /// table of the bare-Display set: every member names its constructor
+    /// here and nothing else enumerates the set. `None` = not a wire
+    /// scalar.
+    pub fn wire_constructor(&self) -> Option<&'static str> {
+        match self {
+            CypherValue::Date(_) => Some("date"),
+            CypherValue::Time(..) => Some("time"),
+            CypherValue::DateTime(..) => Some("datetime"),
+            CypherValue::LocalDateTime(_) => Some("localdatetime"),
+            CypherValue::Duration(_) => Some("duration"),
+            CypherValue::Uuid(_) => Some("uuid"),
+            // Every non-member spelled: a future variant is a compile
+            // error at this one table, never a silent None.
+            CypherValue::Null
+            | CypherValue::Bool(_)
+            | CypherValue::Int(_)
+            | CypherValue::Float(_)
+            | CypherValue::Str(_)
+            | CypherValue::List(_)
+            | CypherValue::Map(_)
+            | CypherValue::Node { .. }
+            | CypherValue::Relationship { .. }
+            | CypherValue::Path { .. }
+            | CypherValue::Geometry(_)
+            | CypherValue::Vector { .. }
+            | CypherValue::Point(_) => None,
+        }
+    }
+
+    /// True for the scalars whose `Display` is their wire form — the
+    /// temporals (their ISO-8601 spellings) and a UUID (its canonical
+    /// hyphenated text, ADR-0747): derived from
+    /// [`Self::wire_constructor`], the one table, so a renderer never
+    /// re-lists the variants and a new bare-Display scalar is declared
+    /// exactly once. [`Self::is_temporal`] is the subset.
+    pub fn is_wire_scalar(&self) -> bool {
+        self.wire_constructor().is_some()
+    }
+
     /// Returns the type name as a string (for the `type()` function).
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -651,6 +698,7 @@ impl CypherValue {
             CypherValue::Int(_) => "INTEGER",
             CypherValue::Float(_) => "FLOAT",
             CypherValue::Str(_) => "STRING",
+            CypherValue::Uuid(_) => "UUID",
             CypherValue::List(_) => "LIST",
             CypherValue::Map(_) => "MAP",
             CypherValue::Node { .. } => "NODE",
@@ -755,6 +803,10 @@ impl fmt::Display for CypherValue {
                 }
             }
             CypherValue::Str(s) => write!(f, "\"{s}\""),
+            // The canonical hyphenated text, bare — the same spelling the
+            // engine's display form gives a UUID (ADR-0747); a UUID is not
+            // a quoted string.
+            CypherValue::Uuid(u) => write!(f, "{}", crate::uuid::uuid_hyphenated(*u)),
             CypherValue::List(items) => {
                 write!(f, "[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -967,6 +1019,7 @@ impl PartialEq for CypherValue {
                 crate::canonical_key::eq_i64_f64(*b, *a)
             }
             (CypherValue::Str(a), CypherValue::Str(b)) => a == b,
+            (CypherValue::Uuid(a), CypherValue::Uuid(b)) => a == b,
             (CypherValue::List(a), CypherValue::List(b)) => a == b,
             (CypherValue::Map(a), CypherValue::Map(b)) => a == b,
             (CypherValue::Node { id: a, .. }, CypherValue::Node { id: b, .. }) => a == b,

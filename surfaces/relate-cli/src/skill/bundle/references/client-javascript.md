@@ -87,8 +87,11 @@ shared (acyclic) reference binds at each place it appears.
 - **Node 18+** — older runtimes are unsupported (`engines: node >=18`).
 - **No per-column types** (ADR-0502) — every cell carries its own kind
   through the typed value walker, so discriminate per value (`typeof`,
-  `kind`, `instanceof`), not per column. Byte arrays cross as a list of integers 0–255 and UUIDs as
-  strings; byte arrays cannot be stored as properties.
+  `kind`, `instanceof`), not per column. Byte arrays cross as a list of integers 0–255 and cannot
+  be stored as properties; a UUID crosses as its own kind (`UUID`) whose
+  value is the canonical hyphenated text (ADR-0747) — JavaScript has no
+  stdlib UUID type, so the text is the value and the kind discriminates it
+  from a STRING.
 - **Errors are typed, retry by flag** — every failure throws
   `RelateError` carrying the engine's own classification: `code` (the
   Neo4j status code), `gqlStatus`, `stage` (`"compile"` / `"runtime"` /

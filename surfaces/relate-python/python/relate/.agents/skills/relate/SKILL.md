@@ -23,8 +23,8 @@ db.close()
 ```
 
 Parameters are `$name`, passed as a plain dict with string keys
-(ADR-0219): `uuid.UUID` crosses as its canonical string,
-`bytes`/`bytearray` as a list of byte values 0–255, tuples as lists, and
+(ADR-0219; ADR-0747): `uuid.UUID` binds the UUID kind and results return
+`uuid.UUID`; `bytes`/`bytearray` as a list of byte values 0–255, tuples as lists, and
 dicts are always maps — a `{"srid": …, "x": …, "y": …}` dict is NOT
 silently turned into a point; pass `relate.Point(srid, x, y)` or use
 `point($coords)` in Cypher. Non-dict params or non-string keys raise

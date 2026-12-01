@@ -54,15 +54,6 @@ fn expect_list(v: CypherValue) -> Vec<CypherValue> {
 
 /// See [`expect_list`].
 #[track_caller]
-fn expect_str(v: CypherValue) -> String {
-    match v {
-        CypherValue::Str(s) => s,
-        other => panic!("expected Str, got {}", other.type_name()),
-    }
-}
-
-/// See [`expect_list`].
-#[track_caller]
 fn expect_map(v: CypherValue) -> IndexMap<String, CypherValue> {
     match v {
         CypherValue::Map(map) => map,

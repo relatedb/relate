@@ -34,7 +34,7 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
-use relate::{node_element_id, rel_element_id, Namespace};
+use relate::{node_element_id, rel_element_id, uuid_hyphenated, Namespace};
 use relate_core::temporal::zone_region;
 use relate_model::{Coord, CypherValue, IndexMap, VectorCoords};
 
@@ -65,6 +65,7 @@ pub enum relate_value_kind {
     RELATE_V_LOCAL_DATETIME = 15,
     RELATE_V_DURATION = 16,
     RELATE_V_VECTOR = 17,
+    RELATE_V_UUID = 18,
 }
 
 /// The kind of an engine value — the one exhaustive match from
@@ -97,6 +98,7 @@ pub(crate) fn kind_of(v: &CypherValue) -> Option<relate_value_kind> {
         CypherValue::Duration(_) => RELATE_V_DURATION,
         CypherValue::Point(_) => RELATE_V_POINT,
         CypherValue::Vector { .. } => RELATE_V_VECTOR,
+        CypherValue::Uuid(_) => RELATE_V_UUID,
         CypherValue::Geometry(_) => return None,
     })
 }
@@ -121,7 +123,8 @@ pub struct relate_value {
     /// are spelled in (ADR-0502 §6).
     ns: Namespace,
     /// The kind's one text component, NUL-terminated: a STRING's payload,
-    /// a RELATIONSHIP's type, a TIME/DATETIME zone id, a VECTOR's dtype.
+    /// a RELATIONSHIP's type, a TIME/DATETIME zone id, a VECTOR's dtype,
+    /// a UUID's canonical hyphenated text.
     text: OnceLock<Option<Box<[u8]>>>,
     /// A NODE's / RELATIONSHIP's element ids.
     ids: OnceLock<Option<EntityIds>>,
@@ -204,19 +207,27 @@ fn map_entries(v: &CypherValue) -> Option<&IndexMap<String, CypherValue>> {
     }
 }
 
-/// The kind's one text component (see [`relate_value::text`]).
-fn text_of(v: &CypherValue) -> Option<&str> {
-    match v {
-        CypherValue::Str(s) => Some(s),
-        CypherValue::Relationship { rel_type, .. } => Some(rel_type),
+/// The kind's one text component (see [`relate_value::text`]) as a
+/// NUL-terminated buffer: the borrowed component for the string-shaped
+/// kinds, the rendered canonical hyphenated text for a UUID (its text is
+/// not stored in the value, ADR-0747).
+fn text_of(v: &CypherValue) -> Option<Box<[u8]>> {
+    // A UUID's text is rendered (the value holds the 128 bits, not the
+    // string, ADR-0747); every other kind's text is borrowed — one
+    // NUL-termination at the tail either way.
+    let text: std::borrow::Cow<'_, str> = match v {
+        CypherValue::Str(s) => s.into(),
+        CypherValue::Relationship { rel_type, .. } => rel_type.into(),
         // A TIME carries only an offset: its zone id is always "".
-        CypherValue::Time(_, Some(_)) => Some(""),
+        CypherValue::Time(_, Some(_)) => "".into(),
         // The engine's classifier answers whether the kept zone names an
         // IANA region; an offset-only zone (`Z`, `+01:00`) reads "".
-        CypherValue::DateTime(_, zone) => Some(zone_region(zone.as_deref()).unwrap_or("")),
-        CypherValue::Vector { coord, .. } => Some(coord.canonical_name()),
-        _ => None,
-    }
+        CypherValue::DateTime(_, zone) => zone_region(zone.as_deref()).unwrap_or("").into(),
+        CypherValue::Vector { coord, .. } => coord.canonical_name().into(),
+        CypherValue::Uuid(u) => uuid_hyphenated(*u).into(),
+        _ => return None,
+    };
+    Some(nul_terminated(&text))
 }
 
 impl relate_value {
@@ -251,9 +262,7 @@ impl relate_value {
     }
 
     fn text(&self) -> Option<&[u8]> {
-        self.text
-            .get_or_init(|| text_of(self.value()).map(nul_terminated))
-            .as_deref()
+        self.text.get_or_init(|| text_of(self.value())).as_deref()
     }
 
     fn ids(&self) -> Option<&EntityIds> {
@@ -446,10 +455,12 @@ pub unsafe extern "C" fn relate_value_string(
     v: *const relate_value,
     len: *mut usize,
 ) -> *const c_char {
-    use relate_value_kind::{RELATE_V_RELATIONSHIP, RELATE_V_STRING};
+    use relate_value_kind::{RELATE_V_RELATIONSHIP, RELATE_V_STRING, RELATE_V_UUID};
     unsafe {
         with_value(v, |h| match h.kind()? {
-            RELATE_V_STRING | RELATE_V_RELATIONSHIP => h.text().map(|t| text_ptr(t, len)),
+            RELATE_V_STRING | RELATE_V_RELATIONSHIP | RELATE_V_UUID => {
+                h.text().map(|t| text_ptr(t, len))
+            }
             _ => None,
         })
         .unwrap_or(ptr::null())

@@ -122,8 +122,10 @@ relationship's `startId` / `endId` are `id(startNode(r))` /
 `id(endNode(r))` — all under the `Int64` policy. Prefer `elementId`
 (new code, stable identity); the numeric ids exist for driver providers
 that decide entity equality by `id()`. Byte
-arrays cross as a LIST of integers 0–255 and UUIDs as STRING (the walker
-has no separate kinds for them).
+arrays cross as a LIST of integers 0–255. A UUID crosses as kind `UUID`
+(ADR-0747) whose value is the canonical hyphenated text — JavaScript has no
+stdlib UUID type, so the text is the value and the kind discriminates it
+from a STRING.
 
 **Durations are components, not ISO text.** `duration('PT36H')` is
 `{seconds: 129600, days: 0}` and `duration('P1DT12H')` is

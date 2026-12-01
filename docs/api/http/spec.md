@@ -673,7 +673,12 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   (`_element_id`, `_labels`, `_properties`, …), integers/floats as strings
   inside `_value`, and graph entities under their `_value`. Geometry (a
   Relate extension the Neo4j codecs do not know) is
-  `{"$type": "Unsupported", "_value": "…"}` when typed.
+  `{"$type": "Unsupported", "_value": "…"}` when typed. A UUID — a `uuid()`
+  result or a stored UUID property — is `{"$type": "UUID", "_value": "<the
+  canonical lowercase hyphenated text>"}` when typed and the bare text
+  under `application/json` (ADR-0747); the typed request's `UUID`
+  parameter tag binds a UUID (ADR-0743), so a parameter echoes under the
+  same tag it arrived under.
 - Byte arrays (ADR-0327) — the engine's statement-scoped byte array enters
   only through Bolt or a Rust `Value::Bytes` parameter, never through this
   surface's JSON parameters. A result value holding one is a list of

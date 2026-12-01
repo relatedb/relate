@@ -202,8 +202,9 @@ is owned by the result**; there is no per-value free, and
 `RELATE_V_NULL=0`, `_BOOL=1`, `_INT=2`, `_FLOAT=3`, `_STRING=4`,
 `_NODE=5`, `_RELATIONSHIP=6`, `_PATH=7`, `_LIST=8`, `_MAP=9`, `_POINT=10`,
 `_DATE=11`, `_TIME=12`, `_LOCAL_TIME=13`, `_DATETIME=14`,
-`_LOCAL_DATETIME=15`, `_DURATION=16`, `_VECTOR=17`. Byte arrays cross as
-LIST of INT and UUIDs as STRING. A Cypher `null` is a handle of kind `NULL`,
+`_LOCAL_DATETIME=15`, `_DURATION=16`, `_VECTOR=17`, `_UUID=18` (ADR-0747:
+`relate_value_string` serves the UUID's canonical hyphenated text). Byte
+arrays cross as LIST of INT. A Cypher `null` is a handle of kind `NULL`,
 never a NULL handle — a NULL handle means "no such value" (index out of
 range, absent map key, an error result). A client meeting an enumerator it
 does not know (a later, additive ABI) treats it as a defined, reportable

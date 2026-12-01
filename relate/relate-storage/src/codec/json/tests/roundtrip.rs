@@ -100,10 +100,16 @@ fn snapshot_header_selects_legacy_or_escaped_map_decoding() {
     assert_eq!(map.len(), 1);
     assert_eq!(map["x"], Value::Int(1));
     let empty = Graph::default();
-    assert!(
-        serde_json::to_value(graph_to_data(&empty, 0, empty.checkpoint_theater(), None).unwrap())
-            .unwrap()["value_encoding"]
-            == 4
+    let (data, marker) = graph_to_data(&empty, 0, empty.checkpoint_theater(), None).unwrap();
+    assert_eq!(
+        marker,
+        crate::version::PublishedMarker::ValueEncoding(
+            crate::version::value_encoding::CURRENT_VERSION
+        )
+    );
+    assert_eq!(
+        data.value_encoding,
+        Some(crate::version::value_encoding::CURRENT_VERSION)
     );
 }
 
@@ -119,24 +125,32 @@ fn snapshot_rejects_malformed_nested_tags_and_unknown_versions() {
         "{err}"
     );
     assert!(graph_from_data::<relate_executor::Graph>(snapshot(bad, Some(2)), 2, None).is_err());
-    // The registry classification is the one value_encoding gate; an
-    // unknown marker is unreadable and the load fails naming it.
+    // The registry classification is the one value_encoding gate; the
+    // first marker past the declared vocabulary is unreadable and the
+    // load fails naming it (derived, never hand-written).
+    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
     assert_eq!(
-        crate::version::value_encoding::classify(Some(6), false),
-        crate::version::Classification::Unreadable(6)
+        crate::version::value_encoding::classify(unreadable, false),
+        crate::version::Classification::Unreadable(unreadable)
     );
     let store = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
     crate::snapshot::put_object(
         &store,
         GRAPH_JSON,
-        br#"{"value_encoding":6,"nodes":[],"relationships":[],"next_node_id":0,"next_rel_id":0}"#,
+        format!(
+            "{{\"value_encoding\":{unreadable},\"nodes\":[],\"relationships\":[],\"next_node_id\":0,\"next_rel_id\":0}}"
+        )
+        .as_bytes(),
     )
     .unwrap();
     let err = load_with_checkpoint_lsn::<relate_executor::Graph>(&store)
         .err()
         .unwrap()
         .to_string();
-    assert!(err.contains("unsupported graph value encoding: 6"), "{err}");
+    assert!(
+        err.contains(&format!("unsupported graph value encoding: {unreadable}")),
+        "{err}"
+    );
     let mut invalid_header =
         serde_json::json!({"nodes":[],"relationships":[],"next_node_id":1,"next_rel_id":1});
     invalid_header["value_encoding"] = serde_json::Value::Null;
@@ -186,6 +200,72 @@ fn ontology_document_roundtrips_inline_at_value_encoding_5() {
     } = load_with_checkpoint_lsn::<relate_executor::Graph>(&bare).unwrap();
     assert_eq!(ontology, None);
     assert_eq!(marker, crate::version::SnapshotMarker::Current);
+}
+
+#[test]
+fn uuid_property_roundtrips_at_value_encoding_6() {
+    // ADR-0747: a UUID property persists under its `uuid` tag, and the
+    // checkpoint stamps marker 4 — format follows content, outranking the
+    // ontology dimension.
+    const UUID: u128 = 0x550e8400_e29b_41d4_a716_446655440000;
+    let graph = super::fixtures::graph_with(
+        std::collections::BTreeMap::from([
+            ("u".into(), Value::Uuid(UUID)),
+            ("nested".into(), Value::List(vec![Value::Uuid(UUID)].into())),
+        ]),
+        Default::default(),
+        Default::default(),
+    );
+    let store = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
+    crate::checkpoint(&store, &graph, None).unwrap();
+    let raw = crate::snapshot::get_object(&store, GRAPH_JSON).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(
+        data["value_encoding"],
+        serde_json::Value::from(crate::version::value_encoding::UUID_VERSION)
+    );
+    assert_eq!(
+        data["nodes"][0]["properties"]["u"],
+        serde_json::json!({"__type": "uuid", "value": "550e8400-e29b-41d4-a716-446655440000"})
+    );
+    assert_eq!(
+        data["nodes"][0]["properties"]["nested"][0],
+        serde_json::json!({"__type": "uuid", "value": "550e8400-e29b-41d4-a716-446655440000"})
+    );
+
+    let LoadedSnapshot::<relate_executor::Graph> {
+        graph: loaded,
+        marker,
+        ..
+    } = load_with_checkpoint_lsn::<relate_executor::Graph>(&store).unwrap();
+    assert_eq!(marker, crate::version::SnapshotMarker::Current);
+    assert_eq!(loaded.node(1).unwrap().properties["u"], Value::Uuid(UUID));
+    assert_eq!(
+        loaded.node(1).unwrap().properties["nested"],
+        Value::List(vec![Value::Uuid(UUID)].into())
+    );
+
+    // The uuid dimension outranks ontology: a uuid-bearing checkpoint
+    // with an ontology still stamps the uuid marker, and both facts
+    // reload.
+    let both = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
+    crate::checkpoint(&both, &graph, Some(ONTOLOGY_DOC)).unwrap();
+    let raw = crate::snapshot::get_object(&both, GRAPH_JSON).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(
+        data["value_encoding"],
+        serde_json::Value::from(crate::version::value_encoding::UUID_VERSION)
+    );
+    assert_eq!(data["ontology"], ONTOLOGY_DOC);
+    let LoadedSnapshot::<relate_executor::Graph> {
+        graph: loaded,
+        ontology,
+        marker,
+        ..
+    } = load_with_checkpoint_lsn::<relate_executor::Graph>(&both).unwrap();
+    assert_eq!(ontology.as_deref(), Some(ONTOLOGY_DOC));
+    assert_eq!(marker, crate::version::SnapshotMarker::Current);
+    assert_eq!(loaded.node(1).unwrap().properties["u"], Value::Uuid(UUID));
 }
 
 /// Content-mismatched markers (ADR-0120 §8) are readable; migrate-on-open

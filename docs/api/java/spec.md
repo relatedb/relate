@@ -52,6 +52,7 @@ family per kind, no JSON. Every Cypher kind hydrates into a Java value:
 | `INTEGER` | `Long` (the full int64 range, exactly — `RETURN 9007199254740993` hydrates as that `Long`) |
 | `FLOAT` | `Double` (NaN/±Inf as themselves) |
 | `STRING` | `String` (interior `\u0000` survives: the pointer+length read) |
+| `UUID` | `java.util.UUID` (ADR-0747: the walker's kind 18; `relate_value_string` serves the canonical hyphenated text) |
 | node | `Node` record — `elementId`, `id` (`long`), `labels` (`List<String>`), `properties` (`Map<String,Object>`, engine order) |
 | relationship | `Relationship` record — `elementId`, `id`, `startElementId`, `startId`, `endElementId`, `endId`, `type`, `properties` |
 | path | `Path` record — `elements` alternating node, relationship, …, node |

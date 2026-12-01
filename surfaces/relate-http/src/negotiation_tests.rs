@@ -12,6 +12,51 @@ fn dispatch_accepting(db: &Database, accept: &str, body: &str) -> Reply {
 }
 
 #[test]
+fn uuid_values_carry_the_uuid_tag_on_the_typed_wire() {
+    let db = db();
+    // ADR-0747: a UUID — constructed, or echoed from a stored UUID
+    // property — tags `UUID` under a typed Accept where real Neo4j does,
+    // and no longer degrades to `STRING`. (`uuid()` is the constructor
+    // that returns the UUID kind; `randomUUID()` crosses as its text.)
+    for statement in [
+        "RETURN uuid() AS u",
+        "CREATE (n:X {u: uuid()}) RETURN n.u AS u",
+    ] {
+        let body = format!(r#"{{"statement": "{statement}"}}"#);
+        let reply = dispatch_accepting(&db, "application/vnd.neo4j.query.v1.2", &body);
+        assert_eq!(reply.status, 200, "{}", body_json(&reply));
+        let values = &body_json(&reply)["data"]["values"];
+        assert_eq!(values[0][0]["$type"], "UUID", "{statement}: {values}");
+        let text = values[0][0]["_value"].as_str().unwrap();
+        assert!(relate::uuid_parse(text).is_some(), "{statement}: {text}");
+    }
+    // The plain form carries the canonical hyphenated text with no tag.
+    let reply = dispatch_accepting(
+        &db,
+        "application/json",
+        r#"{"statement": "MATCH (n:X) RETURN n.u AS u"}"#,
+    );
+    assert_eq!(reply.status, 200, "{}", body_json(&reply));
+    let values = &body_json(&reply)["data"]["values"];
+    let text = values[0][0].as_str().unwrap();
+    assert!(relate::uuid_parse(text).is_some(), "{values}");
+    // And a nested UUID property inside a returned node rides the typed
+    // entity form with the same tag.
+    let reply = dispatch_accepting(
+        &db,
+        "application/vnd.neo4j.query.v1.2",
+        r#"{"statement": "MATCH (n:X) RETURN n AS n"}"#,
+    );
+    assert_eq!(reply.status, 200, "{}", body_json(&reply));
+    let node = &body_json(&reply)["data"]["values"][0][0];
+    assert_eq!(node["$type"], "Node", "{node}");
+    assert_eq!(
+        node["_value"]["_properties"]["u"]["$type"], "UUID",
+        "{node}"
+    );
+}
+
+#[test]
 fn accept_negotiates_the_content_type_and_never_406s_the_browser() {
     let db = db();
     let mut req = post("neo4j", r#"{"statement": "RETURN 1 AS n"}"#);

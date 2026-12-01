@@ -190,8 +190,11 @@ impl VersionGate {
 fn json_value_encoding_gate_precedes_wal_recovery() {
     gate_precedes_wal_recovery(
         VersionGate::JsonValueEncoding,
-        6,
-        "unsupported graph value encoding: 6",
+        // The first marker past the composed vocabulary: the uuid
+        // marker (ADR-0747) is 6, so 7 is unreadable — stamped as a
+        // literal (the registry is the storage crate's pub(crate) seam).
+        7,
+        "unsupported graph value encoding: 7",
     );
 }
 
