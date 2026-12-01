@@ -191,12 +191,15 @@ pub(crate) fn mutates_store(clause: &Clause) -> bool {
 /// untaken branch — is therefore still an attempt, which is the same
 /// short-circuit the empty top-level pipeline is made of. Both statement
 /// boundaries that name an effect record it here — the write path and the
-/// read admission — so the fact has one source on every route.
+/// read admission — so the fact has one source on every route. The READ
+/// access-mode gate (ADR-0742, `relate::gate`) asks the same question, so
+/// it is exported from this module, the one that owns `mutates_store` —
+/// the clause-level callback the walk applies.
 ///
 /// The planner's [`clause_mutates_store`] answers each clause; the two shapes
 /// whose answer lives at this layer are decided by [`mutates_store`], which
 /// this walk applies clause by clause.
-pub(crate) fn plan_mutates_store(plan: &LogicalPlan) -> bool {
+pub fn plan_mutates_store(plan: &LogicalPlan) -> bool {
     plan_any_clause(plan, &mut mutates_store)
 }
 

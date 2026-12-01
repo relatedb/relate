@@ -62,7 +62,7 @@ pub use binding::{
     query_result_to_wire, query_stats_to_wire, run_script_wire, timing_stamp_ms,
 };
 pub use clone::CloneOptions;
-pub use connection::{Connection, Executed, ExecutionFailure, StreamEvent};
+pub use connection::{AccessMode, Connection, Executed, ExecutionFailure, StreamEvent};
 pub use relate_core::deadline::{
     Limit as StatementLimit, TimeoutPolicy, DEFAULT_STATEMENT_TIMEOUT_SECS,
 };

@@ -207,6 +207,11 @@ pub use metrics::REARRIVAL_WORK_BUDGET;
 pub use memory::EXPRESSION_BUDGET_BYTES;
 // The ADR-0657 default shared memo budget (whole MiB): read by the engine's
 // open-time resolver, deliberately not advertised API.
+/// The statement's one write-attempt fact (ADR-0402 Decision 2): the plan
+/// walk over [`call_writes_store`]'s effect question and the planner's
+/// clause table — the READ access-mode gate's (ADR-0742) key, exported
+/// from the exec module that owns it.
+pub use exec::plan_mutates_store;
 #[doc(hidden)]
 pub use memory::DEFAULT_MEMO_BUDGET_MIB;
 pub use procedure_gate::{procedure_preview_feature, GatedCapability, GATED_CAPABILITIES};

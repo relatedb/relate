@@ -228,6 +228,21 @@ pub fn read_only_write() -> Error {
     ))
 }
 
+/// ADR-0742: a statement whose plan holds a mutation operator (the
+/// write-attempt fact, `plan_mutates_store` — stated once in the
+/// engine's `access_mode_gate_error`), run under a connection armed
+/// READ access mode. Refused at the plan gate, before any work is done,
+/// with the code drivers branch on for `execute_read` misuse
+/// (`Neo.ClientError.Statement.AccessMode`, GQLSTATUS 42N02); the
+/// wording is the message shape Neo4j sends drivers, `database` naming
+/// the namespace the statement was routed to.
+pub fn write_in_read_access_mode(database: &str) -> Error {
+    Error::semantic(format!(
+        "{}: Writing in read access mode not allowed. Attempted write to {database}",
+        ErrorKind::AccessMode.as_str()
+    ))
+}
+
 /// ADR-0649: `db.ontology.set`/`drop` (procedure or API) on a store
 /// whose ontology document comes from the vault's committed ontology
 /// file — the file is the document's source, so the swap is refused;
@@ -547,6 +562,16 @@ mod tests {
         assert_ce_text(
             &read_only_write(),
             "WriteOnReadOnlyAccessDatabase: No write operations are allowed on this database. The database is in read-only mode on this Neo4j instance.",
+        );
+    }
+
+    /// ADR-0742's refusal names the routed database in Neo4j's message
+    /// shape, under its own class token.
+    #[test]
+    fn write_in_read_access_mode_names_the_database() {
+        assert_ce_text(
+            &write_in_read_access_mode("neo4j"),
+            "AccessMode: Writing in read access mode not allowed. Attempted write to neo4j",
         );
     }
 

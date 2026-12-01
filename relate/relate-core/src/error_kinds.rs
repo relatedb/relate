@@ -302,6 +302,10 @@ error_kinds! {
     // the swap is a statement-level semantic rejection (the write-
     // policy twin of read-only's 42N18), never a storage failure.
     CommittedOntologyImmutable => SemanticError,
+    // ADR-0742: a write, read-write or schema statement run under a
+    // connection armed READ access mode (Neo4j's
+    // `Neo.ClientError.Statement.AccessMode`, GQLSTATUS 42N02).
+    AccessMode => SemanticError,
 }
 
 impl ErrorKind {

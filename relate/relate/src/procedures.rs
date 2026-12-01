@@ -252,6 +252,13 @@ fn static_expr_value(expr: &Expr) -> Option<Value> {
 /// the registry it reads (`relate_executor::call_is_write`).
 pub(crate) use relate_executor::call_is_write;
 
+/// The statement's one write-attempt fact (ADR-0402 Decision 2), re-exported
+/// for the READ access-mode gate (ADR-0742, `crate::gate`): the plan walk
+/// over the effect question and the planner's clause table. Its definition
+/// and rationale live in the exec module that records it at statement entry
+/// (`relate_executor::plan_mutates_store`).
+pub(crate) use relate_executor::plan_mutates_store;
+
 #[cfg(test)]
 mod tests {
     use super::*;

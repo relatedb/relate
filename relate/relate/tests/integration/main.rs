@@ -12,6 +12,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod access_mode;
 mod aggregate_grouping_key_through_scalar_call;
 mod aggregate_in_pattern_comprehension;
 mod aggregate_postfix;
