@@ -16,7 +16,7 @@ REFERENCES:
   - "[[adr/0395-nested-evaluation-budget]]"
   - "[[adr/0669-in-transactions-batch-pass]]"
   - "[[adr/0670-nested-eval-budget-one-million]]"
-  - "[[adr/0685-pattern-comprehension-collect-subquery]]"
+  - "[[adr/0685-pattern-comprehension-is-a-collect-subquery]]"
 ---
 
 # 0748: CALL { … } IN TRANSACTIONS — a body mixing graph reads and writes runs per row
