@@ -11,10 +11,37 @@ use super::super::{
     LOCK_MARKER, WRITER_LEASE,
 };
 use super::*;
+
+mod settlement;
 use crate::{adopt_native_default_wal, parse_uri_opening, reset_uri};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+/// Relabel one directory's marker pair to the pre-rename spelling — the
+/// loop body every legacy fixture shares, split out so a test can
+/// relabel the root alone (a phantom whose WAL directory stays
+/// adopted).
+fn relabel_dir_to_legacy(dir: &Path, role: &[u8]) {
+    std::fs::rename(dir.join(LOCK_MARKER), dir.join(LEGACY_LOCK_MARKER)).unwrap();
+    std::fs::write(dir.join(LEGACY_LOCK_MARKER), role).unwrap();
+    std::fs::rename(dir.join(WRITER_LEASE), dir.join(LEGACY_WRITER_LEASE)).unwrap();
+}
+
+/// The two-leg concurrent pins' one acceptance, over the legs that
+/// lost: a losing leg lost loudly — to the typed single-writer lock
+/// (the other leg's guard was still held when this one's budget ended)
+/// or to the remembered repair refusal (this leg's final probe
+/// straddled the other's rename; the next open retries it) — never an
+/// error about a lease file or marker that no longer exists.
+fn assert_lost_loudly(legs: impl IntoIterator<Item = crate::Error>) {
+    for e in legs {
+        assert!(
+            matches!(e, crate::Error::Locked(_)) || is_marker_refusal(&e),
+            "a losing leg names the held lease or a repair, never a vanished file: {e:?}"
+        );
+    }
+}
 
 /// The honest legacy shape — the pattern the sidecar adoption's tests
 /// use: build a real store with the current engine, then relabel its
@@ -22,14 +49,8 @@ use std::path::Path;
 /// store's WAL directory — the classic direct `wal/` child, or a
 /// markdown store's engine WAL before its sidecar tree is renamed.
 fn relabel_to_legacy(root: &Path, wal: &Path) {
-    for (dir, role) in [
-        (root.to_path_buf(), LEGACY_ROOT_ROLE),
-        (wal.to_path_buf(), LEGACY_WAL_ROLE),
-    ] {
-        std::fs::rename(dir.join(LOCK_MARKER), dir.join(LEGACY_LOCK_MARKER)).unwrap();
-        std::fs::write(dir.join(LEGACY_LOCK_MARKER), role).unwrap();
-        std::fs::rename(dir.join(WRITER_LEASE), dir.join(LEGACY_WRITER_LEASE)).unwrap();
-    }
+    relabel_dir_to_legacy(root, LEGACY_ROOT_ROLE);
+    relabel_dir_to_legacy(wal, LEGACY_WAL_ROLE);
 }
 
 fn open_writable(root: &Path) -> crate::StoreTarget {

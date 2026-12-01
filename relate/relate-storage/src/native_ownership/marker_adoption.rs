@@ -14,6 +14,7 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 
 use relate_core::{Error, Result};
 
@@ -49,6 +50,7 @@ enum MarkerEntry {
 /// lock family can still owe work on: its adopted name may carry
 /// legacy role bytes (the torn-window resume); the writer lease carries
 /// no bytes, so for that family the shape is finished.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MarkerVerdict {
     /// No legacy entry: a fresh or already-adopted family, nothing to do.
     Nothing,
@@ -65,6 +67,7 @@ enum MarkerVerdict {
 /// offending marker name for a present non-regular entry, nothing for
 /// the both-spellings hand repair (that text spells all four names
 /// itself).
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MarkerRefusalCase {
     /// `name` exists and is not a regular file.
     NotRegular(&'static str),
@@ -77,7 +80,7 @@ enum MarkerRefusalCase {
 /// the guard derivation, and both family adoptions consume, so none of
 /// them can disagree with another about what the directory carries or
 /// which file a refusal names.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct MarkerPair {
     family: MarkerFamily,
     legacy: MarkerEntry,
@@ -132,6 +135,23 @@ fn marker_refusal(dir: &Path, case: MarkerRefusalCase) -> Error {
         ),
     };
     Error::storage(text)
+}
+
+/// Whether `e` is one of this module's authored refusals — the one
+/// typed answer for a caller that must distinguish a refused shape
+/// from any other storage error, spelled once here, beside the
+/// constructor whose text it reads — `marker_refusal`'s own
+/// `"refusing to open:"` prefix, this module's words and no other
+/// module's (the read-only leg's repair shares its opening words with
+/// the markdown sidecar's refusal, so that prefix discriminates
+/// nothing and stays out). `Error::Storage` carries no case of its
+/// own, so the authored prefix is the only discriminator there is.
+#[cfg(test)]
+pub(crate) fn is_marker_refusal(e: &Error) -> bool {
+    let Error::Storage(text) = e else {
+        return false;
+    };
+    text.starts_with("refusing to open:")
 }
 
 /// The read-only leg's adopt-at-writable-open refusal (ADR-0738):
@@ -281,49 +301,147 @@ fn pairs_owed(dir: &Path, lock: &MarkerPair, writer: &MarkerPair) -> Result<bool
 /// Both families' probed pairs, by name (ADR-0738) — the lock family's
 /// pair is the torn probe's subject, and no consumer reaches for a
 /// family by array position.
+#[derive(PartialEq, Eq)]
 struct ProbedFamilies {
     lock: MarkerPair,
     writer: MarkerPair,
 }
 
-/// Every refusal speaks before any rename (ADR-0738's
-/// fail-before-mutation): a family that will refuse — both spellings,
-/// or a non-regular entry — does so before the other family's rename
-/// touches the directory.
-fn refuse_shapes(dir: &Path, probed: &ProbedFamilies) -> Result<()> {
+/// One family's refusing case (ADR-0738's fail-before-mutation), or
+/// none: a family that will refuse — both spellings, or a non-regular
+/// entry — does so before any rename the writable leg would run. A pure
+/// verdict over one probe; whether that probe's refusal may *speak* is
+/// the caller's authority question (a re-probed straddle can
+/// manufacture a phantom refusal — see [`adoption_policy`]).
+fn refused_shape(probed: &ProbedFamilies) -> Option<MarkerRefusalCase> {
     for pair in [probed.lock, probed.writer] {
         if let MarkerVerdict::Refuse(case) = pair.adoption() {
-            return Err(marker_refusal(dir, case));
+            return Some(case);
         }
     }
-    Ok(())
+    None
+}
+
+/// Probe both families' pairs — refusal and owed-ness decide nothing
+/// here (the policy entry below and the read-only leg decide).
+fn classify_families(dir: &Path) -> Result<ProbedFamilies> {
+    Ok(ProbedFamilies {
+        lock: marker_pair(dir, LOCK_FAMILY)?,
+        writer: marker_pair(dir, WRITER_FAMILY)?,
+    })
+}
+
+/// The one policy entry over a probe (ADR-0738): answer what the
+/// directory's shape admits — refused work, owed work, or a finished
+/// adoption. Runs before the guard and again under it — a racing
+/// adoption between the two may finish the work, and a finished store
+/// is never renamed.
+///
+/// The entry never raises a refusal itself, because one probe's
+/// refusal is not authoritative: the probe's two `lstat`s — legacy,
+/// then adopted — can straddle a racing adoption's rename (legacy seen
+/// at the first, the rename landing, adopted seen at the second) and so
+/// report both spellings of a family the disk never carried together.
+/// The callers decide authority: a probe run under a held guard
+/// excludes every racing rename and may refuse outright; an unguarded
+/// one rides [`settle`]'s budget and raises only a refusal that
+/// persists across it.
+enum AdoptionPolicy {
+    /// A refusing shape — the hand-repair cases (ADR-0738). Not yet
+    /// authoritative: see the entry's doc.
+    Refused(MarkerRefusalCase),
+    /// Adoption work is still owed; the pairs are ready for the guard.
+    Owed(ProbedFamilies),
+    /// Fresh or already-adopted: nothing to do.
+    Finished,
+}
+
+fn adoption_policy(dir: &Path) -> Result<AdoptionPolicy> {
+    let probed = classify_families(dir)?;
+    if let Some(case) = refused_shape(&probed) {
+        return Ok(AdoptionPolicy::Refused(case));
+    }
+    if pairs_owed(dir, &probed.lock, &probed.writer)? {
+        Ok(AdoptionPolicy::Owed(probed))
+    } else {
+        Ok(AdoptionPolicy::Finished)
+    }
+}
+
+/// One guard attempt's three-way answer, consumed by the adoption loop
+/// below: the held lease, a shape owing no guard, and a raced attempt
+/// to re-probe for. `Raced` keeps a concurrent first open's effect
+/// inside the loop — the other open holds the guard right now, or
+/// finished the rename between this open's probe and its lock — instead
+/// of surfacing an error about a lease file that no longer exists or a
+/// contention the caller cannot act on.
+enum GuardOutcome {
+    /// The writer lease is held; this open's renames run under it.
+    Held(PreflightLease),
+    /// This writer shape owes no guard (nothing to rename or retype on
+    /// the writer family; the no-replace rename is the lock family's
+    /// own protection for the pre-ADR-0136 shape, ADR-0738).
+    Unneeded,
+    /// A concurrent adoption holds the lease or renamed it away between
+    /// the probe and the lock: re-probe — a finished adoption exits, a
+    /// still-owed store retries with a freshly derived guard.
+    Raced,
 }
 
 /// The adoption's guard (ADR-0738), derived from the same writer-pair
 /// classification the writer adoption consumes — the two can never
 /// disagree about the shapes. A legacy writer to rename is guarded by
 /// the legacy lease (a live pre-rename writer, including an old binary,
-/// fails the open with `Error::Locked` instead of being renamed under);
-/// the torn shape's retype is guarded by the adopted lease (no legacy
-/// file remains, but the retype must still exclude a concurrent
-/// writable opener). Every other writer shape — nothing owed, or a
-/// refusal [`refuse_shapes`] raised before this point — needs no guard.
-/// The lease is opened existing-only, nonblocking (creating the legacy
-/// spelling is what the adoption exists to remove); a file that
-/// vanishes between the probe and the open fails closed through the
-/// open's own error. The guard covers markers present when it is taken:
-/// a legacy file created after the probe by a concurrent pre-rename
-/// binary is the documented-unsupported mixed-generation race
+/// contends instead of being renamed under); the torn shape's retype is
+/// guarded by the adopted lease (no legacy file remains, but the retype
+/// must still exclude a concurrent writable opener). Every other writer
+/// shape — nothing owed, or a refusal [`refused_shape`] raised before
+/// this point — needs no guard. The lease is opened existing-only,
+/// nonblocking (creating the legacy spelling is what the adoption
+/// exists to remove). The guard covers markers present when it is
+/// taken: a legacy file created after the probe by a concurrent
+/// pre-rename binary is the documented-unsupported mixed-generation race
 /// (ADR-0738), caught by the both-spellings refusal at the next open.
 /// The temporary lock is the lease module's own unlock-on-drop guard,
 /// not a second copy of it.
-fn writer_guard(dir: &Path, writer: MarkerVerdict) -> Result<Option<PreflightLease>> {
+///
+/// Contention and the vanished legacy lease are both [`Raced`](GuardOutcome::Raced),
+/// not failures: the adopted spelling is the rename's destination, so
+/// only the legacy spelling can vanish, and its absence between the
+/// probe and this lock means a racing adoption is finishing the work —
+/// the caller re-probes, and a holder that never releases (the
+/// pre-rename writer ADR-0738 pins) exhausts the caller's attempts and
+/// fails the open with the typed [`Error::Locked`].
+fn writer_guard(dir: &Path, writer: MarkerVerdict) -> Result<GuardOutcome> {
     let lease = match writer {
         MarkerVerdict::Proceed => WRITER_FAMILY.legacy,
         MarkerVerdict::AdoptedPresent => WRITER_FAMILY.adopted,
-        _ => return Ok(None),
+        // A refusing writer shape never reaches the guard: the policy
+        // entry answers `Refused` for a refusing shape before a guard
+        // is derived, and the under-guard re-probe re-raises it. If
+        // that invariant ever breaks, the guard fails closed on the
+        // refusal instead of adopting unguarded — never silently.
+        MarkerVerdict::Refuse(case) => return Err(marker_refusal(dir, case)),
+        // Fresh or finished writer work owes no guard; the pre-ADR-0136
+        // shape (no lease file at either spelling) is the no-replace
+        // rename's own to protect (ADR-0738).
+        MarkerVerdict::Nothing => return Ok(GuardOutcome::Unneeded),
     };
-    Ok(Some(NativeVfs::lock_existing_writer_lease(dir, lease)?))
+    match NativeVfs::lock_existing_writer_lease(dir, lease) {
+        Ok(guard) => Ok(GuardOutcome::Held(guard)),
+        Err(Error::Locked(_)) => Ok(GuardOutcome::Raced),
+        Err(err) => {
+            // Only the family table's legacy spelling — the rename's
+            // source — can vanish between the probe and this lock; the
+            // adopted spelling is the rename's destination and nothing
+            // ever renames it away, so its absence is a genuine
+            // failure that fails closed through its own error.
+            if lease == WRITER_FAMILY.legacy && lstat_meta(&dir.join(lease))?.is_none() {
+                return Ok(GuardOutcome::Raced);
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Read a marker file's bytes under a shared lock at an explicit path —
@@ -400,6 +518,168 @@ fn adopt_writer_marker(dir: &Path, pair: MarkerPair) -> Result<()> {
     }
 }
 
+/// How many times the writable leg re-probes a raced guard before the
+/// open fails — sized with [`GUARD_RETRY_PAUSE`] to span a concurrent
+/// adoption's whole guard-held window (two local renames and a retype,
+/// milliseconds) many times over, while a holder that never releases
+/// (a live pre-rename writer) fails within a bounded fraction of a
+/// second instead of blocking the open indefinitely.
+const GUARD_ATTEMPTS: usize = 8;
+
+/// The pause between raced guard attempts, so a concurrent adoption
+/// finishing its renames is observed on the next probe rather than
+/// spun past.
+const GUARD_RETRY_PAUSE: Duration = Duration::from_millis(10);
+
+/// One owed attempt's outcome for the settlement driver: the work is
+/// done, or the attempt hit contention and the driver re-probes. No
+/// state carries between attempts; a leg that owes no attempt — the
+/// read-only leg's owed action is the refusal itself — never produces
+/// these values, because its error propagates through the driver
+/// directly.
+enum Attempt {
+    /// The adoption finished, or the directory turned out to need
+    /// none.
+    Done,
+    /// The guard was raced (see [`GuardOutcome::Raced`]), or an
+    /// unguarded attempt met a racing first open: re-probe.
+    Raced,
+}
+
+/// The writable leg's one attempt (ADR-0738): derive the guard the
+/// probed writer shape yields, then run the regime that guard leaves
+/// the directory in — authoritative under the held lease,
+/// reconciling without one (the pre-ADR-0136 shape, no lease file at
+/// either spelling, nothing to exclude a racing first open).
+fn adopt_with_derived_guard(dir: &Path, before: &ProbedFamilies) -> Result<Attempt> {
+    match writer_guard(dir, before.writer.adoption())? {
+        GuardOutcome::Held(lease) => adopt_authoritatively(dir, lease),
+        GuardOutcome::Unneeded => adopt_reconciling(dir, before),
+        GuardOutcome::Raced => Ok(Attempt::Raced),
+    }
+}
+
+/// Both families, in the one recorded order — lock first, writer
+/// second (ADR-0738's sequencing: the lock's rename is what the
+/// writer's guard expects to find at the adopted spelling) — the one
+/// home of the order each regime hands its error policy to.
+fn adopt_families(dir: &Path, owed: &ProbedFamilies) -> Result<()> {
+    adopt_lock_marker(dir, owed.lock)?;
+    adopt_writer_marker(dir, owed.writer)
+}
+
+/// The authoritative regime: under the held writer lease nothing can
+/// rename, so every verdict the under-guard re-probe returns is final
+/// — a refusal speaks at once (that probe cannot have straddled), and
+/// a family adoption that fails is the genuine error.
+fn adopt_authoritatively(dir: &Path, _lease: PreflightLease) -> Result<Attempt> {
+    // The policy again, under the guard (see [`adoption_policy`]): a
+    // racing adoption between the two probes may have finished the
+    // work, and a finished store is never renamed.
+    match adoption_policy(dir)? {
+        AdoptionPolicy::Finished => Ok(Attempt::Done),
+        AdoptionPolicy::Refused(case) => Err(marker_refusal(dir, case)),
+        AdoptionPolicy::Owed(probed) => {
+            adopt_families(dir, &probed)?;
+            Ok(Attempt::Done)
+        }
+    }
+}
+
+/// The reconciling regime (the pre-ADR-0136 shape): no lease exists to
+/// exclude a racing first open, so one rule governs every race the
+/// attempt can meet — an error or refusal the immediate re-probe
+/// *contradicts* is contention (the driver re-probes; its probe-level
+/// arm remembers the refusal within the same budget), and only an
+/// error the unchanged probe pair confirms is genuine. The comparison
+/// is against the attempt's own probe pair, not a re-probe's owed-ness:
+/// a racing winner mid-rename leaves the directory owed-looking (the
+/// lock renamed but the writer not yet, or the retype mid-window), so
+/// `Owed` alone cannot distinguish a race from a broken store — the
+/// *changed* pair can.
+fn adopt_reconciling(dir: &Path, before: &ProbedFamilies) -> Result<Attempt> {
+    let owed = match adoption_policy(dir)? {
+        AdoptionPolicy::Finished => return Ok(Attempt::Done),
+        // Hand it back: the driver's next probe re-derives it and
+        // remembers it — an unguarded refusal never speaks from inside
+        // an attempt.
+        AdoptionPolicy::Refused(_) => return Ok(Attempt::Raced),
+        AdoptionPolicy::Owed(probed) => probed,
+    };
+    match adopt_families(dir, &owed) {
+        Ok(()) => Ok(Attempt::Done),
+        Err(err) => match adoption_policy(dir)? {
+            // The racing first open finished the work, or left a
+            // refusing shape behind: both are contention — the next
+            // probe lands on Finished or remembers the refusal.
+            AdoptionPolicy::Finished | AdoptionPolicy::Refused(_) => Ok(Attempt::Raced),
+            // The re-probe still owes work: genuine only when the
+            // directory probed exactly as this attempt found it — the
+            // same pairs again — because a racing winner mid-rename
+            // also leaves an owed-looking directory, with different
+            // pairs than this attempt started from.
+            AdoptionPolicy::Owed(reprobed) => {
+                if reprobed == *before {
+                    Err(err)
+                } else {
+                    Ok(Attempt::Raced)
+                }
+            }
+        },
+    }
+}
+
+/// One settlement driver for both legs (ADR-0738): the re-probe budget
+/// a concurrent first open needs — the attempt count, the pause
+/// cadence, and the remembered-refusal authority rule live here once —
+/// and each leg supplies exactly its two decisions: its owed action
+/// (the writable leg guards and adopts via [`adopt_with_derived_guard`]; the
+/// read-only leg's owed action is its refusal, which propagates
+/// straight through the driver) and its contended exit, the error a
+/// budget exhausted with no refusal still remembered fails through
+/// (the writable leg's typed [`Error::Locked`]; the read-only leg's
+/// writable-repair refusal).
+///
+/// An unguarded probe's refusal never speaks on its own — it can
+/// straddle a racing rename (see [`adoption_policy`]) — so the driver
+/// remembers it, and any later non-refusing probe clears it: the exit
+/// reflects the last observed state, never a refusal the disk already
+/// contradicted. A refusal still remembered when the budget ends —
+/// observed by the probes that carried it and never cleared by a later
+/// live one — is the persistent, genuinely hand-mangled shape, and it
+/// is the driver's exit.
+///
+/// The between-probes hook serves the resolution pins — the production
+/// entries pass a no-op (the `lease_with` callback pattern); the pins
+/// drive the disk between probes through it, deterministically, instead
+/// of racing a wall-clock sleep against the budget.
+fn settle_between_probes(
+    dir: &Path,
+    owed: impl Fn(&ProbedFamilies) -> Result<Attempt>,
+    contended: impl Fn() -> Error,
+    mut between_probes: impl FnMut(),
+) -> Result<()> {
+    let mut refusal = None;
+    for _ in 0..GUARD_ATTEMPTS {
+        match adoption_policy(dir)? {
+            AdoptionPolicy::Finished => return Ok(()),
+            // Not authoritative unguarded: remember it; the exit rule
+            // (last observed state) clears it on any later live probe.
+            AdoptionPolicy::Refused(case) => refusal = Some(marker_refusal(dir, case)),
+            AdoptionPolicy::Owed(before) => {
+                refusal = None;
+                match owed(&before)? {
+                    Attempt::Done => return Ok(()),
+                    Attempt::Raced => (),
+                }
+            }
+        }
+        between_probes();
+        std::thread::sleep(GUARD_RETRY_PAUSE);
+    }
+    Err(refusal.unwrap_or_else(contended))
+}
+
 /// ADR-0738's writable leg: adopt one directory's legacy ownership
 /// markers in place. The open path calls it for the root (through
 /// [`super::adopt_legacy_layout`], sequenced with the engine-directory
@@ -409,42 +689,30 @@ fn adopt_writer_marker(dir: &Path, pair: MarkerPair) -> Result<()> {
 /// it for their identities before they create any marker. Call it
 /// unconditionally: fresh and already-adopted directories no-op here
 /// before any lease is touched.
+///
+/// Concurrent first opens serialize through the settlement driver: a
+/// racing adoption's guard contention or its vanished legacy lease
+/// re-probes this one's policy, so the loser either finds the work
+/// finished and proceeds or, against a holder that never releases,
+/// fails with the typed [`Error::Locked`] instead of an error about a
+/// lease file that no longer exists; a refusal seen under a held guard
+/// refuses at once, and one that persists across the whole budget is
+/// genuinely hand-mangled and refuses then.
 pub(crate) fn adopt_legacy_markers(dir: &Path) -> Result<()> {
-    let Some(before) = adoption_owed(dir)? else {
-        return Ok(());
-    };
-    let _guard = writer_guard(dir, before.writer.adoption())?;
-    // The policy again, under the guard (see `adoption_owed`).
-    let Some(probed) = adoption_owed(dir)? else {
-        return Ok(());
-    };
-    adopt_lock_marker(dir, probed.lock)?;
-    adopt_writer_marker(dir, probed.writer)?;
-    Ok(())
+    adopt_legacy_markers_between_probes(dir, || ())
 }
 
-/// Probe both families' pairs — refusal and owed-ness decide nothing
-/// here (the policy entry below and the read-only leg decide).
-fn classify_families(dir: &Path) -> Result<ProbedFamilies> {
-    Ok(ProbedFamilies {
-        lock: marker_pair(dir, LOCK_FAMILY)?,
-        writer: marker_pair(dir, WRITER_FAMILY)?,
-    })
-}
-
-/// The writable leg's one policy entry (ADR-0738): probe both families,
-/// refuse any refused shape, and answer the probed pairs only when
-/// adoption work is still owed. Runs before the guard and again under
-/// it — a racing adoption between the two may finish the work, and a
-/// finished store is never renamed.
-fn adoption_owed(dir: &Path) -> Result<Option<ProbedFamilies>> {
-    let probed = classify_families(dir)?;
-    refuse_shapes(dir, &probed)?;
-    if pairs_owed(dir, &probed.lock, &probed.writer)? {
-        Ok(Some(probed))
-    } else {
-        Ok(None)
-    }
+/// [`adopt_legacy_markers`] with the settlement driver's between-probes
+/// hook exposed: the resolution pins drive the disk between probes
+/// through this leg's own wiring, deterministically — production passes
+/// a no-op.
+fn adopt_legacy_markers_between_probes(dir: &Path, between_probes: impl FnMut()) -> Result<()> {
+    settle_between_probes(
+        dir,
+        |before| adopt_with_derived_guard(dir, before),
+        || Error::Locked(dir.display().to_string()),
+        between_probes,
+    )
 }
 
 /// ADR-0738's read-only leg: read-only never adopts, so a store the
@@ -456,20 +724,40 @@ fn adoption_owed(dir: &Path) -> Result<Option<ProbedFamilies>> {
 /// demands, a legacy entry or the torn lock names the one writable
 /// open that adopts or finishes it. A directory with no markers at all
 /// keeps the open path's own "requires an existing database" refusal.
-/// An alias spelling of the root probes twice, harmlessly: both probes
-/// are read-only.
+/// A lexically distinct `wal` (the common case: the root's `wal/`
+/// child) is probed after the root; a `wal` spelling equal to the root
+/// skips the second probe. Alias spellings of one directory compare
+/// unequal here — the probe pair is harmless (both probes are
+/// read-only) and the lease that follows canonicalizes.
+///
+/// A refusal this leg's probe reports is re-probed within the writable
+/// leg's budget before it speaks — an unguarded probe can straddle a
+/// racing writable adoption's rename (see [`adoption_policy`]) — so a
+/// read-only open racing an adoption fails closed with the repair the
+/// store actually needs once the phantom resolves, never the hand
+/// repair for a both-spellings shape the disk never carried.
 pub(crate) fn refuse_unadopted_legacy_markers(root: &Path, wal: &Path) -> Result<()> {
     let second = (wal != root).then_some(wal);
     for dir in [Some(root), second].into_iter().flatten() {
-        // The writable leg's one policy entry, consumed not re-derived:
-        // its refusals speak first (one refusal precedence for both
-        // legs), and any still-owed work names the one writable open
-        // that adopts or finishes it.
-        if adoption_owed(dir)?.is_some() {
-            return Err(unadopted_store_refusal(dir));
-        }
+        refuse_unadopted_dir_between_probes(dir, || ())?;
     }
     Ok(())
+}
+
+/// The read-only leg's one directory, through the shared driver: the
+/// owed action is the refusal itself — work still owed names the one
+/// writable open that adopts or finishes it, the recorded read-only
+/// refusal, failing closed and succeeding on retry — and the contended
+/// exit is the same repair, because contention with a live adoption is
+/// unobservable from a read-only probe. The between-probes hook serves
+/// the resolution pins, exactly as the writable leg's does.
+fn refuse_unadopted_dir_between_probes(dir: &Path, between_probes: impl FnMut()) -> Result<()> {
+    settle_between_probes(
+        dir,
+        |_: &ProbedFamilies| Err(unadopted_store_refusal(dir)),
+        || unadopted_store_refusal(dir),
+        between_probes,
+    )
 }
 
 #[cfg(test)]

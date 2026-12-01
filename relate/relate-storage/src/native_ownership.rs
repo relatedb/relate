@@ -61,7 +61,7 @@ pub const LEGACY_WRITER_LEASE: &str = ".cypherlite.writer";
 /// Both spellings of one marker family's names (ADR-0738) — the one
 /// family table the adoption's probes, guard, and refusals consult,
 /// beside the name constants it derives from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MarkerFamily {
     /// The pre-rename spelling, the name the marker adoption renames
     /// away.
