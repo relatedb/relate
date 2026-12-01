@@ -30,12 +30,13 @@ result, err := conn.QueryParams("RETURN $n AS n", map[string]any{"n": 1})
 a missing store at open, in both target forms (a Native directory and a
 `.rl` bundle).
 
-## Errors (ADR-0502 §2, §3)
+## Errors (ADR-0502 §2, §3; ADR-0745)
 
 Two classes of error reach the caller:
 
 - **Engine and boundary failures** are a `*relate.Error`, decoded from the
-  ABI's error shape (`code`, `gql_status`, `stage`, `retryable`, `message`).
+  ABI's error shape (`code`, `gql_status`, `stage`, `retryable`, `kind`,
+  `message`).
 - **Client-side refusals** are plain `error` values, not `*Error`. See the
   end of this section.
 
@@ -47,7 +48,8 @@ type Error struct {
     GQLStatus string // five-character GQLSTATUS, e.g. "22G03"
     Stage     Stage  // StageCompile | StageRuntime | StageInternal
     Retryable bool   // true exactly when re-running the same work may succeed
-    Message   string // the engine's message, or the boundary's for StageInternal
+    Kind      string // the binding kind (ADR-0745): "StorageError", "SyntaxError", "WriteConflict" — the class to branch on
+    Message   string // the engine's own text for every engine error but Error::Internal (the internal stage's storage/locked/IO messages name the store the caller supplied, ADR-0745; the engine-internal variant keeps the fixed text); the boundary's for StageInternal
 }
 func (e *Error) Error() string // returns Message
 ```

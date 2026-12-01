@@ -168,7 +168,13 @@ return their bookmark from commit. Null means no commit sequence was produced.
 
 `RelateException` extends Exception and has default, message, message+inner,
 and full-detail constructors. It carries `Code`, `GqlStatus`, `Stage`
-(Unknown/Compile/Runtime/Internal) and `IsRetryable`. Both query errors and
+(Unknown/Compile/Runtime/Internal), `IsRetryable` and `Kind` (the
+machine-readable binding kind, ADR-0745: `"StorageError"`,
+`"SyntaxError"`, `"WriteConflict"` — the failure class to branch on
+without parsing the message; the `Message` is the engine's own text for
+every engine error but the engine-internal variant, including the internal
+stage's storage, locked and IO
+messages, which name the store the caller supplied). Both query errors and
 native out-parameter errors preserve the structured engine details. Native
 strings/results/builders are released even if decoding throws. Invalid ABI
 collection lengths or missing handles/keys throw rather than fabricate values.

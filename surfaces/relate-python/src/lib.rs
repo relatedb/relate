@@ -60,9 +60,9 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use relate::{
-    binding_error_metadata, cypher_to_value, error_info, query_result_to_cypher_rows,
-    Connection as RelateConnection, Database as RelateDatabase, Error as RelateError, ErrorInfo,
-    OpenMode, OpenOptions, Value,
+    binding_error_metadata, cypher_to_value, embedded_message, error_info,
+    query_result_to_cypher_rows, Connection as RelateConnection, Database as RelateDatabase,
+    Error as RelateError, ErrorInfo, OpenMode, OpenOptions, Value,
 };
 use relate_arrow::record_batch::result_to_record_batch;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -95,7 +95,10 @@ create_exception!(
 /// Build a [`RelateNativeError`] from a typed Relate error, attaching the
 /// `.kind` and `.tck_class` attributes so the Python package can map onto the
 /// DB-API exception tree without parsing the message, and the engine's
-/// [`ErrorInfo`] facts (ADR-0502 §2).
+/// [`ErrorInfo`] facts (ADR-0502 §2). The message is the in-process
+/// embedder's policy text (ADR-0745) — the engine's own Display text
+/// through the one `embedded_message` helper, the same message the C ABI
+/// and wasm surface.
 ///
 /// `relate::binding_error_metadata` is the single source of truth for
 /// the binding vocabulary — it already resolves OpenCypher error names nested
@@ -108,7 +111,13 @@ create_exception!(
 /// post-execution refusal, ADR-0628).
 pub(crate) fn relate_err_to_py(py: Python<'_>, e: &RelateError) -> PyErr {
     let (kind, tck_class) = binding_error_metadata(e);
-    native_error(py, e.to_string(), kind, tck_class, Some(error_info(e)))
+    native_error(
+        py,
+        embedded_message(e),
+        kind,
+        tck_class,
+        Some(error_info(e)),
+    )
 }
 
 /// Set one attribute on a fresh [`RelateNativeError`] — the invariant
@@ -138,7 +147,10 @@ impl BindingErrorKind {
         match self {
             BindingErrorKind::WrongThread => "WrongThread",
             BindingErrorKind::ConnectionClosed => "ConnectionClosed",
-            BindingErrorKind::InternalError => "InternalError",
+            // The engine table's own spelling (ADR-0745): the binding's
+            // internal kind and an engine-internal failure's kind are one
+            // vocabulary, never two literals.
+            BindingErrorKind::InternalError => relate::INTERNAL_ERROR_KIND,
         }
     }
 }

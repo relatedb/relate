@@ -101,8 +101,11 @@ exceptions — see gotchas.
   workspace cap), `ClientException` for `Neo.ClientError.*`,
   `DatabaseException` for `Neo.DatabaseError.*`; every exception carries
   `getCode()`, `getGqlStatus()`, `getStage()` (the closed enum
-  `RelateException.Stage`: `COMPILE` / `RUNTIME` / `INTERNAL`) and
-  `isRetryable()`.
+  `RelateException.Stage`: `COMPILE` / `RUNTIME` / `INTERNAL`),
+  `isRetryable()` and `getKind()` (the machine binding kind, ADR-0745:
+  `"StorageError"`, `"SyntaxError"`, `"WriteConflict"` — branch on it,
+  never on the message, which is the engine's own text for every engine
+  error but the engine-internal variant, ADR-0745).
 - **Close what you open** — `Database` and `Connection` are
   `AutoCloseable`; without `close()` a file store cannot be reopened in
   the same JVM. A failed commit ends the transaction (no rollback needed).

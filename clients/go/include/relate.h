@@ -5,22 +5,27 @@
  * and Swift clients via their FFI mechanisms. relate_abi_version()
  * returns 2.
  *
- * Error channel (ADR-0502 §2): one error shape travels with the call that
- * failed — there is no thread-local error slot.
+ * Error channel (ADR-0502 §2, ADR-0745): one error shape travels with
+ * the call that failed — there is no thread-local error slot.
  *
  *   {"code":"<Neo4j status code>","gql_status":"<GQLSTATUS>",
  *    "stage":"compile|runtime|internal","retryable":<bool>,
- *    "message":"<message>"}
+ *    "kind":"<binding kind>","message":"<message>"}
  *
  * The classification — code, gql_status, stage, retryable — is the
- * engine's single table (`relate::error_info`); the message is the
- * engine's own for a compile/runtime failure, the boundary's own for a
- * failure the engine never saw (a null or poisoned handle, an argument
- * that failed to decode), and the fixed "internal error" text for
- * engine-internal, IO/storage/locked failures and caught panics
- * (ADR-0260): paths and panic payloads never cross the ABI. The
- * redacted original is logged to the host's stderr only when the host
- * opts in by setting RELATE_FFI_LOG=1 (read once per process).
+ * engine's single table (`relate::error_info`), and kind is the binding
+ * kind from the engine's one binding table (`relate::binding_error_metadata`,
+ * ADR-0745: "StorageError", "InternalError", "SyntaxError", ...). The
+ * message is the in-process embedder's policy (ADR-0745): the
+ * engine's own text for every engine error but the engine-internal
+ * variant and caught panics, which keep the fixed "internal error"
+ * (panic payloads never cross the ABI; RELATE_FFI_LOG=1 logs the
+ * genericized original to the host's stderr, read once per process).
+ * The boundary's own failures (a null or poisoned handle, an argument
+ * that failed to decode) carry their own message with kind
+ * "InternalError". The boundary taxonomy's one canonical statement,
+ * including the recorded wasm divergence, is
+ * relate_error::embedded_message's doc.
  *   - A statement failure rides the result: relate_query_params
  *     returns RELATE_OK with an error result —
  *     relate_result_is_error(r) is 1 and

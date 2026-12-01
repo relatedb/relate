@@ -128,9 +128,10 @@ public struct ResultMismatch: Sendable, Hashable {
 public struct EngineError: Sendable, Hashable {
     public let code: String        // "Neo.ClientError.Statement.ArithmeticError" — pass through unchanged
     public let gqlStatus: String   // the GQLSTATUS, e.g. "22G03"
-    public let stage: Stage        // .compile | .runtime | .internal (a boundary failure)
+    public let stage: Stage        // .compile | .runtime | .internal (the engine's internal class, or a boundary failure)
     public let retryable: Bool     // the drivers' transient test: retry exactly when true
-    public let message: String
+    public let kind: String        // the binding kind (ADR-0745): "StorageError", "SyntaxError", "WriteConflict" — the class to branch on
+    public let message: String     // the engine's own text for every engine error but the engine-internal variant (ADR-0745); "internal error" for engine-internal failures and caught panics
     public enum Stage: String, Sendable, Hashable { case compile, runtime, internal }
 
     public var classification: Classification?   // the code's second segment; nil for a code not shaped `Neo.<Class>.<Category>.<Title>`
@@ -737,14 +738,20 @@ mismatch) surfaces as the typed `.engine` error with stage `internal`.
 ## Errors
 
 Every failure the C ABI reports crosses as one typed shape
-(``EngineError``): `code`, `gqlStatus`, `stage`, `retryable`, `message` —
-classified by the engine's own single table, so the client never sniffs
-message text. Branch on `code` / `stage`; retry exactly when `retryable`
+(``EngineError``): `code`, `gqlStatus`, `stage`, `retryable`, `kind`,
+`message` —
+classified by the engine's own single tables, so the client never sniffs
+message text. Branch on `code` / `stage` / `kind`; retry exactly when `retryable`
 (today: the write-write conflict and the retryable workspace cap). A
 statement failure rides the result (`RETURN 1/0` throws
 `.engine(EngineError(code: "Neo.ClientError.Statement.ArithmeticError",
-gqlStatus: "22G03", stage: .runtime, retryable: false, …))`); every other
-call failure fills that call's own `error_json` out-param. The predicates
+gqlStatus: "22G03", stage: .runtime, retryable: false, kind: "TypeError", …))`); every other
+call failure fills that call's own `error_json` out-param. `message` is the
+engine's own text for every engine error but the engine-internal variant —
+including the internal stage's
+storage, locked and IO messages, which name the store the caller supplied
+(ADR-0745); the fixed `"internal error"` text appears for engine-internal
+failures and a caught panic. The predicates
 (`isConstraintViolation`, `isSyntaxError`, `isMissingParameter`,
 `isWriteConflict`) and `classification` are read off `code`; the package's
 tests provoke each from the engine, so they track the engine's table. `stage ==

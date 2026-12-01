@@ -61,7 +61,13 @@ explicit transaction — `"relate:<n>"`, the engine's commit sequence.
 - **One error shape, two channels** — statement failures are result-owned
   (never freed); every other failure fills the call's trailing
   `char **error_json` out-param (caller-owned, free with
-  `relate_free_string`). Parse it once and map `retryable` to your
+  `relate_free_string`). The JSON carries `code`, `gql_status`, `stage`,
+  `retryable`, `kind` (the machine binding kind, ADR-0745: branch on
+  `"StorageError"` / `"SyntaxError"` / `"WriteConflict"`) and `message`
+  (the engine's own text for every engine error but the engine-internal
+  variant, ADR-0745; the fixed `internal error` for engine-internal
+  failures and caught panics). Parse it once, branch on
+  `kind`, and map `retryable` to your
   transient class; never sniff message text. No thread-local slot, so the
   channel is async-safe.
 - **`relate_conn_commit` reports through its status** —

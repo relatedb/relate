@@ -48,11 +48,11 @@ error shape and it travels with the call that failed.
 
 ## Error channel
 
-One error shape, two delivery points (ADR-0502 §2). The shape is a JSON
-object — no C structs cross the ABI:
+One error shape, two delivery points (ADR-0502 §2, ADR-0745). The shape is
+a JSON object — no C structs cross the ABI:
 
 ```json
-{"code":"Neo.ClientError.Statement.ArithmeticError","gql_status":"22G03","stage":"runtime","retryable":false,"message":"type error: / by zero"}
+{"code":"Neo.ClientError.Statement.ArithmeticError","gql_status":"22G03","stage":"runtime","retryable":false,"kind":"TypeError","message":"type error: / by zero"}
 ```
 
 | key | type | meaning |
@@ -61,20 +61,17 @@ object — no C structs cross the ABI:
 | `gql_status` | string | the GQLSTATUS (five characters) |
 | `stage` | `"compile"` \| `"runtime"` \| `"internal"` | parse/plan failure, execution failure, or a failure the engine never saw: a NULL or poisoned handle, a caught panic, an argument that failed to decode, a params-builder refusal |
 | `retryable` | bool | the drivers' transient test: `true` exactly when re-running the same work may succeed |
-| `message` | string | the engine's own message for a `compile`/`runtime` failure; the boundary's own for a NULL/poisoned handle or a refused argument; the fixed `internal error` for engine-internal, IO/storage/locked failures and caught panics |
+| `kind` | string | the machine-readable binding kind (ADR-0745): `"StorageError"`, `"SyntaxError"`, `"WriteConflict"`, … — the failure class to branch on without parsing the message; `"InternalError"` for the boundary's own failures |
+| `message` | string | the engine's own `Display` text through the in-process embedder's policy (ADR-0745) — the internal stage's storage, locked and IO messages cross, naming the store the embedding host itself supplied, while the engine-internal variant keeps the fixed `internal error` (its text is engine internals, including the panic payloads the engine's own containment wraps into it); the boundary's own message for a NULL/poisoned handle or a refused argument; the fixed `internal error` for a caught panic |
 
 The classification — `code`, `gql_status`, `stage`, `retryable` — comes from
-the engine's single table (`relate::error_info`); Bolt, HTTP, the CLI,
-Python and this ABI all derive from it, so a client never classifies an
-error itself. A `point()` argument rejection carries its site's `gql_status` (`22N20` dimension, `22N21` unknown srid/crs, `22N23` latitude, `22N24` non-finite, `22G03` wrong type) under `Neo.ClientError.Statement.ArgumentError`, not `42000`. Internal-class messages are genericized (ADR-0260): a
-storage failure's file path or a panic payload never crosses the ABI —
-`message` is the fixed `internal error` text, the same policy as Bolt's
-and HTTP's boundaries. The redacted original is logged to the host's
-stderr only when `RELATE_FFI_LOG=1` is set in the environment (read
-once per process) — the embedding application's stderr is its channel, so
-redaction is the default. Never branch on
+the engine's single table (`relate::error_info`), and `kind` from the one
+binding table (`relate::binding_error_metadata`, ADR-0745); Bolt, HTTP, the
+CLI, Python and this ABI all derive from them, so a client never
+classifies an
+error itself. A `point()` argument rejection carries its site's `gql_status` (`22N20` dimension, `22N21` unknown srid/crs, `22N23` latitude, `22N24` non-finite, `22G03` wrong type) under `Neo.ClientError.Statement.ArgumentError`, not `42000`. The message is the in-process embedder's policy (ADR-0745): the engine's own text crosses for every engine error but the engine-internal variant — the same text Python and wasm surface — because the embedding host owns the process and supplied the store path the storage messages name, while `Error::Internal`'s text (engine internals, including wrapped panic payloads) and caught panics keep the fixed `internal error`; the remote boundaries (Bolt, HTTP) keep ADR-0260's genericized text for the whole internal stage. The one text class that stays behind every boundary is a caught panic's payload: the message is the fixed `internal error`, and the payload is logged to the host's stderr only when `RELATE_FFI_LOG=1` is set in the environment (read once per process) — the embedding application's stderr is its channel, so redaction is the default. Never branch on
 `message` text; parse the JSON once into a
-typed error and map `retryable` to the client's transient class.
+typed error, branch on `kind`, and map `retryable` to the client's transient class.
 
 Where a failure comes back:
 

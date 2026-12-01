@@ -318,6 +318,7 @@ const shape = (over = {}) => JSON.stringify({
   gql_status: "22G03",
   stage: "runtime",
   retryable: false,
+  kind: "ArithmeticError",
   message: "division by zero",
   ...over,
 });
@@ -328,11 +329,13 @@ assert.strictEqual(parsed.code, "Neo.ClientError.Statement.ArithmeticError");
 assert.strictEqual(parsed.gqlStatus, "22G03");
 assert.strictEqual(parsed.stage, "runtime");
 assert.strictEqual(parsed.retryable, false);
+assert.strictEqual(parsed.kind, "ArithmeticError");
 assert.strictEqual(parsed.isRetriable, false);
 // A retryable one keeps its flag end to end.
 const transient = errorFromJson(shape({
   code: "Neo.TransientError.Transaction.Outdated",
   retryable: true,
+  kind: "WriteConflict",
   message: "write-write conflict",
 }));
 assert.strictEqual(transient.isRetriable, true);
@@ -379,6 +382,10 @@ assert.throws(() => errorFromJson("[1]"), /ABI contract violated: .*not an objec
 assert.throws(
   () => errorFromJson('{"code":"c","gql_status":"22G03","stage":"runtime","retryable":false}'),
   /ABI contract violated: .*missing "message"/
+);
+assert.throws(
+  () => errorFromJson(shape({ kind: undefined })),
+  /ABI contract violated: .*missing "kind"/
 );
 assert.throws(
   () => errorFromJson(shape({ retryable: "yes" })),

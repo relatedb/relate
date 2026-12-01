@@ -111,8 +111,17 @@ the client never sniffs message text:
 | `DatabaseException` | `Neo.DatabaseError.*`, including the boundary's `internal` stage (a poisoned handle, a caught panic, an undecodable argument) |
 | `RelateException` (base) | a code outside the Neo4j classifications, or a client-side failure (native loading, a malformed ABI payload) — `getCode()` is then null |
 
-All four carry `getCode()`, `getGqlStatus()`, `getStage()` and
-`isRetryable()`. `getStage()` returns the closed enum
+All four carry `getCode()`, `getGqlStatus()`, `getStage()`,
+`isRetryable()` and `getKind()`. `getKind()` is the machine-readable
+binding kind (ADR-0745) — `"StorageError"`, `"SyntaxError"`,
+`"WriteConflict"` — the failure class to branch on without parsing the
+message; `getMessage()` is the engine's own text for every engine error but
+the engine-internal variant,
+including the internal stage's storage, locked and IO messages, which
+name the store the caller itself supplied (ADR-0745; the fixed
+`"internal error"` text appears for the engine-internal variant and a
+caught panic).
+`getStage()` returns the closed enum
 `RelateException.Stage` — `Stage.COMPILE` (a parse or plan failure),
 `Stage.RUNTIME` (an execution failure) or `Stage.INTERNAL` (a failure the
 engine never saw: a poisoned handle, a caught panic, an undecodable

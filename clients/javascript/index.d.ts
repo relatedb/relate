@@ -154,13 +154,15 @@ export interface PlanDocument {
 }
 
 /**
- * The error every failing call throws (ADR-0502 §2): the engine's own
- * classification — never re-derived from message text. Retry a
- * `retryable` error (the write-write conflict, the retryable workspace
- * cap); everything else fails loudly. `stage === "internal"` means a
- * boundary failure (a poisoned handle, a caught panic, an argument that
- * failed to decode): close the handle and open a new one instead of
- * retrying.
+ * The error every failing call throws (ADR-0502 §2, ADR-0745): the
+ * engine's own classification and binding kind — never re-derived from
+ * message text. Retry a `retryable` error (the write-write conflict, the
+ * retryable workspace cap); everything else fails loudly. `stage ===
+ * "internal"` covers the engine's internal class (storage, locked, IO
+ * and engine-internal failures — whose messages name the store you
+ * supplied, ADR-0745) and the boundary's own failures (a poisoned
+ * handle, a caught panic, an argument that failed to decode): close the
+ * handle and open a new one instead of retrying.
  */
 export class RelateError extends Error {
   /** The Neo4j status code, e.g. "Neo.ClientError.Statement.ArithmeticError". */
@@ -171,6 +173,12 @@ export class RelateError extends Error {
   readonly stage: ErrorStage | null;
   /** The drivers' transient test: re-run the same work only when true. */
   readonly retryable: boolean;
+  /**
+   * The machine-readable binding kind, e.g. "StorageError",
+   * "SyntaxError", "WriteConflict" (ADR-0745): branch on the failure
+   * class without parsing the message. `null` on a client-side refusal.
+   */
+  readonly kind: string | null;
   /** The drivers' retriable spelling (=== retryable). */
   get isRetriable(): boolean;
 }

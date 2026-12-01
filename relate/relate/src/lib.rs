@@ -60,6 +60,7 @@ pub use binding::{
     binding_error_metadata, execute_wire, params_from_json, params_from_map, params_from_map_with,
     params_from_value, plain_param_value, plan_wire_json, query_result_to_cypher_rows,
     query_result_to_wire, query_stats_to_wire, run_script_wire, timing_stamp_ms,
+    INTERNAL_ERROR_KIND,
 };
 pub use clone::CloneOptions;
 pub use connection::{AccessMode, Connection, Executed, ExecutionFailure, StreamEvent};
@@ -104,8 +105,8 @@ pub use relate_core::{PreviewFeature, PreviewFeatures};
 /// exit-code classifier, Python and the C ABI derive from, never a second
 /// table.
 pub use relate_error::{
-    client_message, error_info, log_internal_original, ErrorInfo, ErrorStage, INTERNAL_ERROR_INFO,
-    INTERNAL_MESSAGE,
+    client_message, embedded_message, error_info, log_internal_original, ErrorInfo, ErrorStage,
+    INTERNAL_ERROR_INFO, INTERNAL_MESSAGE,
 };
 pub use relate_executor::{
     BatchFlow, CsvRemote, ExpandIntoCounters, FrontierCounters, FrontierDecline,

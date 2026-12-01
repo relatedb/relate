@@ -153,3 +153,10 @@ errors with full messages, and server-side diagnostics are not reduced.
   internal-class variants go out as `Neo.DatabaseError.General.UnknownError`.
   Item 1's genericization stands: those variants still reach the client
   only as `internal error`, with the full error on the server's stderr.
+- [ADR-0745](./0745-embedded-error-message-and-kind.md) narrows item 1's genericization to the
+  remote boundaries this decision saw: the in-process embedders (the C ABI, Python, wasm) carry
+  the engine's Display text for every engine error through one single-sourced
+  `embedded_message` helper, because the embedder owns the process and supplied the store path
+  those messages name — the same trust position the CLI has always held. Bolt and HTTP keep the
+  genericization exactly as pinned here, and panic payloads stay the fixed text at every
+  boundary.

@@ -6,23 +6,30 @@
 // index.js — so the parsing contract is testable on its own (a malformed
 // shape never needs a library to reproduce).
 
-/// The error shape's field table (ADR-0502 §2): the ABI key, the
-/// exception's property (a null jsKey — the message — rides the
+/// The error shape's field table (ADR-0502 §2, ADR-0745): the ABI key,
+/// the exception's property (a null jsKey — the message — rides the
 /// constructor's first argument, Error's own channel, never assigned from
-/// facts), and the required type. One vocabulary drives both halves:
-/// errorFromJson validates through it, the constructor assigns through
-/// it, so the two cannot drift.
+/// facts), the required type, and the value the client-side refusal
+/// carries for the field (the no-classification shape: null for every
+/// classified field but the boolean `retryable`, which is a real
+/// `false`). One vocabulary drives every half: errorFromJson validates
+/// through it, the constructor assigns through it, and
+/// clientRefusalError builds its facts from it — so a new wire field is
+/// exactly one edit, never a second hand-maintained spelling of the key
+/// set.
 const ERROR_FIELDS = [
-  ["message", null, "string"],
-  ["code", "code", "string"],
-  ["gql_status", "gqlStatus", "string"],
-  ["stage", "stage", "string"],
-  ["retryable", "retryable", "boolean"],
+  ["message", null, "string", null],
+  ["code", "code", "string", null],
+  ["gql_status", "gqlStatus", "string", null],
+  ["stage", "stage", "string", null],
+  ["retryable", "retryable", "boolean", false],
+  ["kind", "kind", "string", null],
 ];
 
 /// The typed form of the ABI's error shape: the classification (code,
-/// gql_status, stage, retryable) comes straight from the engine's single
-/// table — never re-derived from message text. `retryable` is the drivers'
+/// gql_status, stage, retryable) and the binding kind come straight from
+/// the engine's single tables (ADR-0745) — never re-derived from message
+/// text. `retryable` is the drivers'
 /// transient test: re-run the work only when it is true. `stage ===
 /// "internal"` means a boundary failure (a poisoned handle, a caught
 /// panic, an argument that failed to decode): close the handle and open a
@@ -67,16 +74,17 @@ function decodeClosed(vocabulary, what, raw) {
 
 /// The one non-ABI construction: the sync-call refusal while an async
 /// query is in flight (index.js) — a client-side refusal that carries no
-/// engine classification. The only site the no-classification shape
-/// (null / null / null / false) is written; every other RelateError
-/// comes from a validated ABI shape.
+/// engine classification. The no-classification value of every field
+/// comes from the one field table (its fourth column), so the refusal
+/// cannot drift from the shape it mirrors; only the site where the
+/// shape is written is here. Every other RelateError comes from a
+/// validated ABI shape.
 function clientRefusalError(message) {
-  return new RelateError(message, {
-    code: null,
-    gql_status: null,
-    stage: null,
-    retryable: false,
-  });
+  const facts = {};
+  for (const [abiKey, jsKey, , refusal] of ERROR_FIELDS) {
+    if (jsKey !== null) facts[abiKey] = refusal;
+  }
+  return new RelateError(message, facts);
 }
 
 /// The stage vocabulary of the ABI's error shape (ADR-0502 §2). The prose

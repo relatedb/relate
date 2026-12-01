@@ -92,7 +92,11 @@ shared (acyclic) reference binds at each place it appears.
 - **Errors are typed, retry by flag** — every failure throws
   `RelateError` carrying the engine's own classification: `code` (the
   Neo4j status code), `gqlStatus`, `stage` (`"compile"` / `"runtime"` /
-  `"internal"`) and `retryable` (also `isRetriable`). Retry only
+  `"internal"`), `retryable` (also `isRetriable`) and `kind` (the
+  machine binding kind, ADR-0745: `"StorageError"`, `"SyntaxError"`,
+  `"WriteConflict"` — branch on it, never on the message; the message is
+  the engine's own text for every engine error but the engine-internal
+  variant, ADR-0745). Retry only
   `retryable === true` — the write-write conflict and the retryable
   workspace cap; never blind-retry. `stage === "internal"` (a poisoned
   handle, a caught panic): close and reopen instead of retrying.

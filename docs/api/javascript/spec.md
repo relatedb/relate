@@ -186,23 +186,33 @@ dynamic clauses.
 
 See [`examples/tagged_templates.js`](examples/tagged_templates.js).
 
-## Errors (the one error shape, ADR-0502 §2)
+## Errors (the one error shape, ADR-0502 §2, ADR-0745)
 
 Every failure throws a `RelateError` carrying the engine's own
-classification — parsed once from the ABI's error JSON, never re-derived
-from message text:
+classification and binding kind — parsed once from the ABI's error
+JSON, never re-derived from message text:
 
 - `code` — the Neo4j status code
   (`"Neo.ClientError.Statement.ArithmeticError"`)
 - `gqlStatus` — the GQLSTATUS value (`"22G03"`)
 - `stage` — `"compile"` (parse/plan), `"runtime"` (execution) or
-  `"internal"` (a boundary failure: a NULL or poisoned handle, a caught
-  panic, an argument that failed to decode)
+  `"internal"` (the engine's internal class — storage, locked, IO and
+  engine-internal failures — or a boundary failure: a NULL or poisoned
+  handle, a caught panic, an argument that failed to decode)
 - `retryable` — the drivers' transient test, also spelled `isRetriable`;
   **the retry decision**: `true` exactly when re-running the same work
   may succeed (today the write-write conflict and the retryable workspace
   cap). Everything else fails loudly — inspect it, never blind-retry.
-- `message` — the engine's message
+- `kind` — the machine-readable binding kind (`"StorageError"`,
+  `"SyntaxError"`, `"WriteConflict"`, …, ADR-0745): **the branching
+  decision** — the failure class without parsing the message; `null` on
+  the client-side refusal
+- `message` — the engine's own text for every engine error but the
+  engine-internal variant — including
+  the internal stage's storage, locked and IO messages, which name the
+  store this client itself supplied (ADR-0745: the same text the Python
+  surface carries); the fixed `"internal error"` for the engine-internal
+  variant and a caught panic
 
 The shape is validated, never defaulted: every field present and
 correctly typed, the stage in the vocabulary. A malformed or partial

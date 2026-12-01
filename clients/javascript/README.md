@@ -142,14 +142,17 @@ try {
 
 Every failure throws a `RelateError` carrying the engine's own
 classification — `code` (the Neo4j status code), `gqlStatus`, `stage`
-(`"compile"`, `"runtime"` or `"internal"`) and `retryable` — so a retry loop
-never parses messages:
+(`"compile"`, `"runtime"` or `"internal"`), `retryable` and `kind` (the
+machine binding kind, ADR-0745: `"StorageError"`, `"SyntaxError"`,
+`"WriteConflict"`) — so a retry loop
+never parses messages (the message is the engine's own text for every
+engine error but the engine-internal variant, ADR-0745):
 
 ```js
 try {
   conn.query("RETURN 1/0");
 } catch (e) {
-  console.log(e.code, e.retryable);        // Neo.ClientError.Statement.ArithmeticError false
+  console.log(e.code, e.retryable, e.kind); // Neo.ClientError.Statement.ArithmeticError false TypeError
 }
 await conn.queryAsync("RETURN 1/0").catch((e) => console.log(e.code));
 ```

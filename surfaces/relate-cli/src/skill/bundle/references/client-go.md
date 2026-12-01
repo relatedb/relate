@@ -76,7 +76,11 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
   untrusted input into the statement text.
 - **Errors are typed, never message-sniffed** — engine and boundary failures
   are `*relate.Error` with `Code`, `GQLStatus`, `Stage`
-  (`compile` / `runtime` / `internal`) and `Retryable`; retry a unit of work
+  (`compile` / `runtime` / `internal`), `Retryable` and `Kind` (the
+  machine binding kind, ADR-0745: `"StorageError"`, `"SyntaxError"`,
+  `"WriteConflict"` — branch on it; the message is the engine's own text
+  for every engine error but the engine-internal variant, ADR-0745);
+  retry a unit of work
   exactly when `Retryable` (the write-write conflict). A failed `Commit`
   surfaces the conflict, so a retry loop checks both `Query`/`QueryParams`
   and `Commit`.

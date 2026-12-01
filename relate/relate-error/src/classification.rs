@@ -191,6 +191,66 @@ pub fn client_message(e: &Error) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The message an **in-process** embedder may show for `e` (ADR-0745):
+/// the engine's Display text for every engine error but the
+/// engine-internal variant — the other side of
+/// the boundary taxonomy from [`client_message`]. The embedder owns the
+/// process, supplied the store path, and is debugging its own machine,
+/// so a message naming the host's own path is a fact the host already
+/// has, not a disclosure. The C ABI and Python read this helper; wasm's
+/// Display conversion yields the same text for every error but the
+/// engine-internal variant, where wasm keeps its raw Display — the one
+/// recorded divergence, to be closed by the future policy change that
+/// adds wasm's typed port (ADR-0745 item 4); the remote boundaries
+/// (Bolt, HTTP) keep [`client_message`]. This doc is the taxonomy's one
+/// canonical statement — the surface docs cite it, they do not
+/// re-spell it.
+/// A caught panic payload is not an engine error and never rides this
+/// helper — the C ABI's panic channel keeps the fixed
+/// [`INTERNAL_MESSAGE`], and so does the engine's own panic
+/// containment: `Error::Internal` text is where a wrapped payload
+/// travels (`query worker thread panicked: …`), so the engine-internal
+/// variant keeps the fixed text here too, while the rest of the
+/// internal *stage* — storage, locked, IO, whose messages name the
+/// host's own store — crosses.
+///
+/// Unlike [`client_message`], this helper owns its text (an owned
+/// [`String`], not a [`Cow`](std::borrow::Cow)): every error it renders
+/// produces fresh Display bytes, so there is nothing to borrow — the
+/// return type states exactly what the caller gets.
+///
+/// ```
+/// use relate_error::{client_message, embedded_message, INTERNAL_MESSAGE};
+///
+/// let locked = relate_core::Error::Locked("/store".into());
+/// // The remote boundary genericizes the internal stage (ADR-0260) …
+/// assert_eq!(client_message(&locked).as_ref(), "internal error");
+/// // … the in-process embedder sees the storage text (ADR-0745): the
+/// // path names the store its caller supplied.
+/// assert_eq!(embedded_message(&locked), "storage locked: /store");
+/// // The engine-internal variant stays behind every boundary: its text
+/// // is engine internals — including the panic payloads the engine's
+/// // own containment wraps into it.
+/// let internal = relate_core::Error::internal("query worker thread panicked: boom");
+/// assert_eq!(embedded_message(&internal), INTERNAL_MESSAGE);
+/// ```
+pub fn embedded_message(e: &Error) -> String {
+    // The exposure decision reads the classification's own stage table
+    // (the one vocabulary `client_message` reads), with one guard for
+    // the single member the stage cannot decide: the engine-internal
+    // variant, whose Display is where the engine's own panic
+    // containment ships wrapped payloads (`query worker thread
+    // panicked: …`) — it keeps the fixed text (ADR-0745 items 1–2),
+    // while the rest of the internal stage (storage, locked, IO)
+    // names the host's own store and crosses.
+    match error_info(e).stage {
+        // The caller-facing classes cross at both boundaries.
+        ErrorStage::Compile | ErrorStage::Runtime => e.to_string(),
+        ErrorStage::Internal if matches!(e, Error::Internal(_)) => INTERNAL_MESSAGE.to_string(),
+        ErrorStage::Internal => e.to_string(),
+    }
+}
+
 /// Log the internal class's original message to stderr — the
 /// boundary-log half of the same ADR-0260 policy
 /// (OPLANE_REQ-00340359): the class whose message [`client_message`]
