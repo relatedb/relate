@@ -140,24 +140,26 @@ fn base_and_perturbed_predicates_match_walker() {
 
 #[test]
 fn cyclic_patterns_with_expand_into_match_walker() {
-    let g = build_cycle_multigraph();
+    crate::exec::join::intersect::with_wcoj_disabled(|| {
+        let g = build_cycle_multigraph();
 
-    // Triangle cycle: (a)-[:STEP]->(b)-[:STEP]->(c)-[:STEP]->(a)
-    // All 3 triangle vertices are :Item, and (a)->(b) has 2 parallel edges,
-    // so there are 3 * 2 = 6 completed triangle cycles.
-    let cycle_q = "MATCH (a:Item)-[r1:STEP]->(b:Item)-[r2:STEP]->(c:Item)-[r3:STEP]->(a) \
-                   RETURN a.name, b.name, c.name, r1.id, r3.id LIMIT 99";
-    let res = differential(&g, cycle_q, ExpectedEngagement::Engaged);
-    assert_eq!(res.rows.len(), 6, "must find all 6 triangle cycle paths");
-    assert_eq!(
-        res.columns,
-        vec!["a.name", "b.name", "c.name", "r1.id", "r3.id"]
-    );
+        // Triangle cycle: (a)-[:STEP]->(b)-[:STEP]->(c)-[:STEP]->(a)
+        // All 3 triangle vertices are :Item, and (a)->(b) has 2 parallel edges,
+        // so there are 3 * 2 = 6 completed triangle cycles.
+        let cycle_q = "MATCH (a:Item)-[r1:STEP]->(b:Item)-[r2:STEP]->(c:Item)-[r3:STEP]->(a) \
+                       RETURN a.name, b.name, c.name, r1.id, r3.id LIMIT 99";
+        let res = differential(&g, cycle_q, ExpectedEngagement::Engaged);
+        assert_eq!(res.rows.len(), 6, "must find all 6 triangle cycle paths");
+        assert_eq!(
+            res.columns,
+            vec!["a.name", "b.name", "c.name", "r1.id", "r3.id"]
+        );
 
-    // Self-loop cycle: (a)-[:LOOP]->(a)
-    let loop_q = "MATCH (a:Item)-[r:LOOP]->(a) RETURN a.id, r.id LIMIT 99";
-    let loop_res = differential(&g, loop_q, ExpectedEngagement::Engaged);
-    assert_eq!(loop_res.rows, vec![vec![Value::Int(1), Value::Int(201)]]);
+        // Self-loop cycle: (a)-[:LOOP]->(a)
+        let loop_q = "MATCH (a:Item)-[r:LOOP]->(a) RETURN a.id, r.id LIMIT 99";
+        let loop_res = differential(&g, loop_q, ExpectedEngagement::Engaged);
+        assert_eq!(loop_res.rows, vec![vec![Value::Int(1), Value::Int(201)]]);
+    });
 }
 
 #[test]

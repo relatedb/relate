@@ -182,10 +182,12 @@ pub(super) fn exec_match_arm<'a>(
         };
         // ADR-0737: when the planner selected HashJoinCrossClause, skip the
         // aggregate-fold shortcuts (such as morsel_agg) so execution enters
-        // try_cross_clause_hash_join directly.
-        let skip_folds_for_join = wcoj_planned
-            || (planned_strategy == Some(MatchStrategy::HashJoinCrossClause)
-                && !hash_join_disabled());
+        // try_cross_clause_hash_join directly. Do NOT skip `try_match_folds`
+        // for WcojIntersect when `try_fold_wcoj_count` declined: existence
+        // folds like `COUNT(DISTINCT c.ID) > 0` short-circuit on the first
+        // match in O(1), whereas full WCOJ enumeration would walk the whole graph.
+        let skip_folds_for_join =
+            planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
         let folded = if wcoj_folded.is_some() {
             wcoj_folded
         } else if !optional && !skip_folds_for_join {
