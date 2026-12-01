@@ -24,7 +24,7 @@ exec/feed.rs::held_or_stopped # the stopped-stream handoff's one reshape: collec
 exec/join/mod.rs::hash_join_answer # the join's reduced answer rows — the clause arm's materializing landing (match_paths' own); the fan-out itself streams batch by batch, only the reduced output collects
 exec/join/cross.rs::try_cross_clause_hash_join # cross-clause hash join answer rows matching match_clause landing (ADR-0732)
 exec/join/varlen.rs::try_junction_split_hash_join # junction-split hash join answer rows matching match_clause landing (ADR-0732)
-exec/match_clause.rs::try_hash_join_ladder # unified hash join ladder dispatcher answer rows (ADR-0732)
+exec/match_clause.rs::try_join_ladder # unified join ladder dispatcher answer rows (ADR-0732, ADR-0749)
 exec/feed.rs::into_vec # moves the batch's own already-bounded rows out to the one consumer that needs the Vec (the write barrier): no new container, no copy
 exec/catalog_schema.rs::catalog_alter_database # bounded catalog/admin/procedure result, not graph-sized
 exec/catalog_schema.rs::catalog_create_constraint # bounded catalog/admin/procedure result, not graph-sized

@@ -3,11 +3,12 @@
 //!
 //! When closing a vertex with `k >= 2` already-bound neighbors, lazily loads
 //! and caches `(peer, rid)` sorted adjacency slices via [`CsrCache`], orders
-//! the `k` lists by degree ascending, and intersects via galloping search from
-//! the smallest list. Handles parallel edges, self-loops,
+//! the `k` lists by degree ascending, and streams galloping intersection from
+//! the smallest list at every level. Handles parallel edges, self-loops,
 //! `DifferentRelationships` vs `RepeatableElements`, `NodeBytecode` filters,
 //! write overlays, counting mode (`count(*)` / `count(v)` without row
-//! allocation), and streaming row emission (`MatchTail`, `MatchCap`, `RowFold`).
+//! allocation), and push-streaming row emission (`MatchTail`, `MatchCap`,
+//! `RowFold`).
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;
@@ -37,7 +38,7 @@ use crate::row::Row;
 use crate::store::RelTypes;
 
 use super::csr_intersect::{
-    count_valid_rel_tuples, intersect_k_slices, peer_run, CsrCache, SliceRef,
+    count_valid_rel_tuples, intersect_k_slices, peer_run, CsrCache, LoadedSlice,
 };
 
 #[cfg(test)]
@@ -201,7 +202,6 @@ impl<'a> CompiledWcoj<'a> {
                                 prop_entries.push((pattern_prop_key(&np.prop_keys, k), v));
                             }
                         }
-                        // Non-map property expression (e.g., `$props`) declines to Walker.
                         _ => return Ok(None),
                     }
                 }
@@ -297,7 +297,7 @@ impl<'a> CompiledWcoj<'a> {
 
 enum WcojSink<'a, 'c, 'cap> {
     Count {
-        total: u128,
+        total: &'c mut u128,
     },
     Rows {
         entering: &'a Row,
@@ -354,32 +354,23 @@ impl WcojState<'_, '_, '_> {
             return self.assign_edges_and_descend(level, back_runs, &[]);
         }
 
-        let mut overflow: Vec<Vec<PeerHop>> = Vec::new();
-        let mut refs: Vec<SliceRef> = Vec::with_capacity(n_self);
+        let mut loaded: Vec<LoadedSlice> = Vec::with_capacity(n_self);
         for si in 0..n_self {
             let sl = &self.program.levels[level].self_loops[si];
             let types = &self.program.types.resolved[sl.type_slot as usize];
-            let r = self.cache.load(
-                self.ctx.graph,
-                cand,
-                sl.dir,
-                sl.type_slot,
-                types,
-                &mut overflow,
-            )?;
-            refs.push(r);
-        }
-
-        let mut sl_runs: Vec<Vec<PeerHop>> = Vec::with_capacity(n_self);
-        for r in &refs {
-            let slice = self.cache.resolve(r, &overflow);
-            let run = peer_run(slice, cand);
-            if run.is_empty() {
+            let slice = self
+                .cache
+                .load(self.ctx.graph, cand, sl.dir, sl.type_slot, types)?;
+            if peer_run(slice.as_slice(), cand).is_empty() {
                 return Ok(ControlFlow::Continue(()));
             }
-            sl_runs.push(run.to_vec());
+            loaded.push(slice);
         }
-        let sl_slices: Vec<&[PeerHop]> = sl_runs.iter().map(Vec::as_slice).collect();
+
+        let sl_slices: Vec<&[PeerHop]> = loaded
+            .iter()
+            .map(|s| peer_run(s.as_slice(), cand))
+            .collect();
         self.assign_edges_and_descend(level, back_runs, &sl_slices)
     }
 
@@ -400,7 +391,7 @@ impl WcojState<'_, '_, '_> {
             all_runs.extend_from_slice(self_runs);
             let mult = count_valid_rel_tuples(&all_runs, &self.used_rels, self.program.match_mode);
             if let WcojSink::Count { total } = &mut self.sink {
-                *total = total.saturating_add(mult);
+                **total = total.saturating_add(mult);
             }
             return Ok(ControlFlow::Continue(()));
         }
@@ -430,14 +421,7 @@ impl WcojState<'_, '_, '_> {
         if idx == all_runs.len() {
             let last_level = self.program.levels.len() - 1;
             return if level == last_level {
-                emit_leaf_row(
-                    self.ctx,
-                    &self.program,
-                    &self.bound_nodes,
-                    &self.bound_rels,
-                    &self.residual_scope,
-                    &mut self.sink,
-                )
+                self.emit_leaf()
             } else {
                 self.descend_level(level + 1)
             };
@@ -482,31 +466,22 @@ impl WcojState<'_, '_, '_> {
             load_order.sort_unstable_by_key(|&(deg, _)| deg);
         }
 
-        let mut overflow: Vec<Vec<PeerHop>> = Vec::new();
-        let mut refs: Vec<Option<SliceRef>> = (0..k).map(|_| None).collect();
+        let mut loaded: Vec<Option<LoadedSlice>> = (0..k).map(|_| None).collect();
         for &(_, bi) in &load_order {
             let be = &self.program.levels[level].back_edges[bi];
             let from_node = self.bound_nodes[be.from_level];
             let types = &self.program.types.resolved[be.type_slot as usize];
-            let sref = self.cache.load(
-                self.ctx.graph,
-                from_node,
-                be.dir,
-                be.type_slot,
-                types,
-                &mut overflow,
-            )?;
-            if self.cache.resolve(&sref, &overflow).is_empty() {
+            let slice = self
+                .cache
+                .load(self.ctx.graph, from_node, be.dir, be.type_slot, types)?;
+            if slice.is_empty() {
                 return Ok(ControlFlow::Continue(()));
             }
-            refs[bi] = Some(sref);
+            loaded[bi] = Some(slice);
         }
 
         if k == 1 {
-            let slice = self
-                .cache
-                .resolve(refs[0].as_ref().expect("loaded"), &overflow)
-                .to_vec();
+            let slice = loaded[0].as_ref().expect("loaded").as_slice();
             let mut i = 0usize;
             while i < slice.len() {
                 self.ctx.graph.cancel_tick()?;
@@ -529,205 +504,81 @@ impl WcojState<'_, '_, '_> {
             return Ok(ControlFlow::Continue(()));
         }
 
-        // k >= 2: multi-way sorted CSR galloping intersection.
-        // At the closing leaf without self-loops, stream directly inside `intersect_k_slices`
-        // with zero intermediate buffering and immediate `MatchCap` early halt.
-        let last_level = self.program.levels.len() - 1;
-        if level == last_level && self.program.levels[level].self_loops.is_empty() {
-            let WcojState {
-                ctx,
-                program,
-                cache,
-                bound_nodes,
-                bound_rels,
-                used_rels,
-                residual_scope,
-                sink,
-            } = self;
-            let slices: Vec<&[PeerHop]> = refs
-                .iter()
-                .map(|r| cache.resolve(r.as_ref().expect("loaded"), &overflow))
-                .collect();
-            let edge_slots: Vec<usize> = program.levels[level]
-                .back_edges
-                .iter()
-                .map(|be| be.edge_slot)
-                .collect();
-            let count_fast =
-                program.residual_conjuncts.is_empty() && matches!(sink, WcojSink::Count { .. });
-            let match_mode = program.match_mode;
-
-            return intersect_k_slices(&slices, |cand, runs| {
-                ctx.graph.cancel_tick()?;
-                if !program.levels[level].filter.admits(*ctx, cand)? {
-                    return Ok(ControlFlow::Continue(()));
-                }
-                bound_nodes[level] = cand;
-                if count_fast {
-                    let mult = count_valid_rel_tuples(runs, used_rels, match_mode);
-                    if let WcojSink::Count { total } = sink {
-                        *total = total.saturating_add(mult);
-                    }
-                    return Ok(ControlFlow::Continue(()));
-                }
-                let mut emit = LeafEmit {
-                    ctx: *ctx,
-                    program,
-                    bound_nodes,
-                    bound_rels,
-                    used_rels,
-                    residual_scope,
-                    sink,
-                };
-                assign_leaf_edges_rec(&mut emit, 0, &edge_slots, runs)
-            });
-        }
-
-        let slices: Vec<&[PeerHop]> = refs
+        // k >= 2: multi-way sorted CSR galloping intersection streamed directly
+        // at every level (leaf and non-leaf) via detached `LoadedSlice` handles.
+        let slices: Vec<&[PeerHop]> = loaded
             .iter()
-            .map(|r| self.cache.resolve(r.as_ref().expect("loaded"), &overflow))
+            .map(|s| s.as_ref().expect("loaded").as_slice())
             .collect();
 
-        let mut matches: Vec<(NodeId, Vec<Vec<PeerHop>>)> = Vec::new();
-        let _ = intersect_k_slices(&slices, |cand, runs| {
-            let copied: Vec<Vec<PeerHop>> = runs.iter().map(|r| r.to_vec()).collect();
-            matches.push((cand, copied));
-            Ok(ControlFlow::Continue(()))
-        })?;
-
-        for (cand, runs_owned) in matches {
+        intersect_k_slices(&slices, |cand, runs| {
             self.ctx.graph.cancel_tick()?;
             if !self.program.levels[level].filter.admits(self.ctx, cand)? {
-                continue;
+                return Ok(ControlFlow::Continue(()));
             }
             self.bound_nodes[level] = cand;
-            let run_slices: Vec<&[PeerHop]> = runs_owned.iter().map(Vec::as_slice).collect();
-            if self
-                .enter_with_self_loops(level, cand, &run_slices)?
-                .is_break()
-            {
-                return Ok(ControlFlow::Break(()));
+            self.enter_with_self_loops(level, cand, runs)
+        })
+    }
+
+    fn build_bound_row(&self, base: Option<&Row>) -> Row {
+        let mut row = base.cloned().unwrap_or_default();
+        for (lvl, spec) in self.program.levels.iter().enumerate() {
+            if let Some(var) = &spec.variable {
+                row.insert(
+                    var.to_string(),
+                    bind_node_stub(self.ctx.graph, self.bound_nodes[lvl]),
+                );
             }
         }
-        Ok(ControlFlow::Continue(()))
-    }
-}
-
-fn build_bound_row(
-    ctx: ExecCtx<'_>,
-    program: &CompiledWcoj<'_>,
-    bound_nodes: &[NodeId],
-    bound_rels: &[RelId],
-    base: Option<&Row>,
-) -> Row {
-    let mut row = base.cloned().unwrap_or_default();
-    for (lvl, spec) in program.levels.iter().enumerate() {
-        if let Some(var) = &spec.variable {
-            row.insert(var.to_string(), bind_node_stub(ctx.graph, bound_nodes[lvl]));
-        }
-    }
-    for (slot, var) in program.edge_vars.iter().enumerate() {
-        if let Some(var) = var {
-            row.insert(var.to_string(), bind_rel_stub(ctx.graph, bound_rels[slot]));
-        }
-    }
-    row
-}
-
-fn emit_leaf_row(
-    ctx: ExecCtx<'_>,
-    program: &CompiledWcoj<'_>,
-    bound_nodes: &[NodeId],
-    bound_rels: &[RelId],
-    residual_scope: &HashSet<String>,
-    sink: &mut WcojSink<'_, '_, '_>,
-) -> Result<ControlFlow<()>> {
-    let has_residual = !program.residual_conjuncts.is_empty();
-    match sink {
-        WcojSink::Count { total } => {
-            if has_residual {
-                let row = build_bound_row(ctx, program, bound_nodes, bound_rels, None);
-                let residual = Residual {
-                    conjuncts: &program.residual_conjuncts,
-                    scope: residual_scope,
-                };
-                if !residual_ok(ctx.graph, &row, ctx.params, &residual)? {
-                    return Ok(ControlFlow::Continue(()));
-                }
+        for (slot, var) in self.program.edge_vars.iter().enumerate() {
+            if let Some(var) = var {
+                row.insert(
+                    var.to_string(),
+                    bind_rel_stub(self.ctx.graph, self.bound_rels[slot]),
+                );
             }
-            *total = total.saturating_add(1);
-            Ok(ControlFlow::Continue(()))
         }
-        WcojSink::Rows {
-            entering,
-            tail,
-            cap,
-            on_row,
-        } => {
-            let row = build_bound_row(ctx, program, bound_nodes, bound_rels, Some(entering));
-            if has_residual {
-                let residual = Residual {
-                    conjuncts: &program.residual_conjuncts,
-                    scope: residual_scope,
-                };
-                if !residual_ok(ctx.graph, &row, ctx.params, &residual)? {
-                    return Ok(ControlFlow::Continue(()));
-                }
-            }
-            if let Some(finished) = tail.finish_row(ctx.graph, row, cap.as_deref_mut())? {
-                if on_row(finished)?.is_break() {
-                    return Ok(ControlFlow::Break(()));
-                }
-                if cap.as_ref().is_some_and(|c| c.full()) {
-                    return Ok(ControlFlow::Break(()));
-                }
-            }
-            Ok(ControlFlow::Continue(()))
-        }
+        row
     }
-}
 
-struct LeafEmit<'a, 'b, 'c, 'cap> {
-    ctx: ExecCtx<'a>,
-    program: &'b CompiledWcoj<'a>,
-    bound_nodes: &'b [NodeId],
-    bound_rels: &'b mut [RelId],
-    used_rels: &'b mut Vec<RelId>,
-    residual_scope: &'b HashSet<String>,
-    sink: &'b mut WcojSink<'a, 'c, 'cap>,
-}
-
-fn assign_leaf_edges_rec(
-    emit: &mut LeafEmit<'_, '_, '_, '_>,
-    idx: usize,
-    edge_slots: &[usize],
-    all_runs: &[&[PeerHop]],
-) -> Result<ControlFlow<()>> {
-    if idx == all_runs.len() {
-        return emit_leaf_row(
-            emit.ctx,
-            emit.program,
-            emit.bound_nodes,
-            emit.bound_rels,
-            emit.residual_scope,
-            emit.sink,
-        );
-    }
-    let slot = edge_slots[idx];
-    let enforce_unique = emit.program.match_mode == MatchMode::DifferentRelationships;
-    for hop in all_runs[idx] {
-        if enforce_unique && emit.used_rels.contains(&hop.rid) {
-            continue;
+    fn emit_leaf(&mut self) -> Result<ControlFlow<()>> {
+        let has_residual = !self.program.residual_conjuncts.is_empty();
+        let row_opt = match &self.sink {
+            WcojSink::Count { .. } => has_residual.then(|| self.build_bound_row(None)),
+            WcojSink::Rows { entering, .. } => Some(self.build_bound_row(Some(entering))),
+        };
+        if has_residual {
+            let row = row_opt.as_ref().expect("built when residual present");
+            let residual = Residual {
+                conjuncts: &self.program.residual_conjuncts,
+                scope: &self.residual_scope,
+            };
+            if !residual_ok(self.ctx.graph, row, self.ctx.params, &residual)? {
+                return Ok(ControlFlow::Continue(()));
+            }
         }
-        emit.bound_rels[slot] = hop.rid;
-        emit.used_rels.push(hop.rid);
-        let flow = assign_leaf_edges_rec(emit, idx + 1, edge_slots, all_runs)?;
-        emit.used_rels.pop();
-        if flow.is_break() {
-            return Ok(ControlFlow::Break(()));
+        match &mut self.sink {
+            WcojSink::Count { total } => {
+                **total = total.saturating_add(1);
+                Ok(ControlFlow::Continue(()))
+            }
+            WcojSink::Rows {
+                tail, cap, on_row, ..
+            } => {
+                let row = row_opt.expect("built for rows sink");
+                if let Some(finished) = tail.finish_row(self.ctx.graph, row, cap.as_deref_mut())? {
+                    if on_row(finished)?.is_break() {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    if cap.as_ref().is_some_and(|c| c.full()) {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                }
+                Ok(ControlFlow::Continue(()))
+            }
         }
     }
-    Ok(ControlFlow::Continue(()))
 }
 
 fn wcoj_counted_return<'c>(
@@ -816,23 +667,23 @@ pub(crate) fn try_fold_wcoj_count(
     let n_edges = program.edge_vars.len();
     let residual_scope = match_scope(ctx.graph, entering, patterns);
     let cache = CsrCache::new(ctx.graph)?;
-    let mut state = WcojState {
-        ctx,
-        program,
-        cache,
-        bound_nodes: vec![0; n_verts],
-        bound_rels: vec![0; n_edges],
-        used_rels: Vec::with_capacity(n_edges),
-        residual_scope,
-        sink: WcojSink::Count { total: 0 },
+    let mut total = 0u128;
+    let store_reads = {
+        let mut state = WcojState {
+            ctx,
+            program,
+            cache,
+            bound_nodes: vec![0; n_verts],
+            bound_rels: vec![0; n_edges],
+            used_rels: Vec::with_capacity(n_edges),
+            residual_scope,
+            sink: WcojSink::Count { total: &mut total },
+        };
+        state.run(patterns)?;
+        state.cache.store_reads
     };
-    state.run(patterns)?;
-    count_neighbor_walks(state.cache.store_reads);
+    count_neighbor_walks(store_reads);
 
-    let total = match state.sink {
-        WcojSink::Count { total } => total,
-        WcojSink::Rows { .. } => unreachable!(),
-    };
     Ok(count_fold_tail(ctx.graph, total, item))
 }
 

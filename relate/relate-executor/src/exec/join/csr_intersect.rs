@@ -3,6 +3,7 @@
 
 use std::mem::size_of;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use relate_core::{NodeId, RelId, Result};
 use relate_ir::{Direction, MatchMode};
@@ -13,8 +14,8 @@ use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::store::RelTypes;
 
 /// Soft entry cap on the per-query lazy sorted CSR cache (~4 MiB of `PeerHop`).
-/// Entries beyond this cap load into a bounded per-level scratch buffer so peak
-/// memory stays bounded (ADR-0463, ADR-0555).
+/// Entries beyond this cap are returned as transient charged [`LoadedSlice`]s
+/// released when the level finishes, keeping peak memory bounded (ADR-0463, ADR-0555).
 const MAX_CSR_CACHE_ENTRIES: usize = 262_144;
 
 /// Direction tag for CSR cache keying.
@@ -27,11 +28,26 @@ fn dir_key(dir: Direction) -> u8 {
     }
 }
 
-/// Handle to a sorted adjacency slice: either stored in [`CsrCache`] or held in
-/// the caller's per-level overflow buffer when the cache cap is reached.
-pub(super) enum SliceRef {
-    Cached(usize),
-    Local(usize),
+/// Owned, detached handle to a sorted adjacency slice.
+///
+/// Backed by `Rc<[PeerHop]>` so callers can hold slices across recursive levels
+/// without borrowing [`CsrCache`]. Overflow slices past [`MAX_CSR_CACHE_ENTRIES`]
+/// carry their own [`RetainedTotal`] charge for the lifetime of the handle.
+pub(super) struct LoadedSlice {
+    slice: Rc<[PeerHop]>,
+    _charge: Option<RetainedTotal>,
+}
+
+impl LoadedSlice {
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[PeerHop] {
+        &self.slice
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.slice.is_empty()
+    }
 }
 
 /// Per-query lazy sorted CSR cache storing `(peer, rid)` sorted slices.
@@ -40,7 +56,7 @@ pub(super) enum SliceRef {
 /// identical resolved relationship type filters across the pattern's edges.
 pub(super) struct CsrCache {
     index: IdMap<(NodeId, u8, u16), usize>,
-    entries: Vec<Vec<PeerHop>>,
+    entries: Vec<Rc<[PeerHop]>>,
     cached_entries: usize,
     charge: RetainedTotal,
     pub(super) store_reads: u64,
@@ -57,9 +73,8 @@ impl CsrCache {
         })
     }
 
-    /// Ensure `(node, dir, type_slot)` is loaded and sorted. Returns `Cached(idx)`
-    /// when served from or inserted into the cache, or `Local(idx)` in `overflow`
-    /// when the cache cap is reached.
+    /// Ensure `(node, dir, type_slot)` is loaded and sorted, returning a zero-copy
+    /// detached [`LoadedSlice`].
     pub(super) fn load(
         &mut self,
         graph: &ExecGraph<'_>,
@@ -67,11 +82,13 @@ impl CsrCache {
         dir: Direction,
         type_slot: u16,
         types: &RelTypes,
-        overflow: &mut Vec<Vec<PeerHop>>,
-    ) -> Result<SliceRef> {
+    ) -> Result<LoadedSlice> {
         let key = (node, dir_key(dir), type_slot);
         if let Some(&idx) = self.index.get(&key) {
-            return Ok(SliceRef::Cached(idx));
+            return Ok(LoadedSlice {
+                slice: Rc::clone(&self.entries[idx]),
+                _charge: None,
+            });
         }
 
         let mut list = Vec::new();
@@ -82,31 +99,26 @@ impl CsrCache {
         self.store_reads += list.len() as u64;
         list.sort_unstable_by_key(|h| (h.peer, h.rid));
 
-        if self.cached_entries < MAX_CSR_CACHE_ENTRIES {
-            let bytes = list.capacity().saturating_mul(size_of::<PeerHop>()) as u64
-                + crate::workspace::map_entries_bytes(1);
-            self.charge.add_bytes(graph, bytes)?;
-            self.cached_entries = self.cached_entries.saturating_add(list.len());
-            let idx = self.entries.len();
-            self.entries.push(list);
-            self.index.insert(key, idx);
-            Ok(SliceRef::Cached(idx))
-        } else {
-            let idx = overflow.len();
-            overflow.push(list);
-            Ok(SliceRef::Local(idx))
-        }
-    }
+        let slice: Rc<[PeerHop]> = list.into();
+        let slice_bytes = slice.len().saturating_mul(size_of::<PeerHop>()) as u64;
 
-    #[inline]
-    pub(super) fn resolve<'a>(
-        &'a self,
-        r: &SliceRef,
-        overflow: &'a [Vec<PeerHop>],
-    ) -> &'a [PeerHop] {
-        match *r {
-            SliceRef::Cached(idx) => &self.entries[idx],
-            SliceRef::Local(idx) => &overflow[idx],
+        if self.cached_entries < MAX_CSR_CACHE_ENTRIES {
+            let bytes = slice_bytes.saturating_add(crate::workspace::map_entries_bytes(1));
+            self.charge.add_bytes(graph, bytes)?;
+            self.cached_entries = self.cached_entries.saturating_add(slice.len());
+            let idx = self.entries.len();
+            self.entries.push(Rc::clone(&slice));
+            self.index.insert(key, idx);
+            Ok(LoadedSlice {
+                slice,
+                _charge: None,
+            })
+        } else {
+            let charge = graph.retain_bytes(slice_bytes)?;
+            Ok(LoadedSlice {
+                slice,
+                _charge: Some(charge),
+            })
         }
     }
 }

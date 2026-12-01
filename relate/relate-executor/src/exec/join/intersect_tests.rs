@@ -492,3 +492,32 @@ fn profile_db_hits_skewed_hub_triangle_is_dramatically_lower_than_nested_loop() 
         "WCOJ db_hits ({wcoj_hits}) must be lower than baseline ({base_hits})"
     );
 }
+
+#[test]
+fn rel_type_expressions_disjunction_engages_and_conjunction_declines_with_parity() {
+    let g = build_cyclic_graph();
+
+    // Disjunction `[:T1|T2|T3]` is a complete filter: WCOJ engages and matches walker.
+    assert_wcoj_parity(
+        &g,
+        "MATCH (a)-[:T1|T2]->(b)-[:T1|T2]->(c)<-[:T3|T1]-(a) RETURN count(*)",
+    );
+    assert_wcoj_parity(
+        &g,
+        "MATCH (a)-[:T1|T2]->(b)-[:T1|T2]->(c)<-[:T3|T1]-(a) RETURN a.id, b.id, c.id",
+    );
+
+    // Conjunction `[:T1&T2]` is NOT a complete filter: WCOJ must decline and match
+    // walker (0 rows, since no single relationship has two distinct types).
+    let conj_q = "MATCH (a)-[:T1&T2]->(b)-[:T2]->(c)<-[:T3]-(a) RETURN a.id, b.id, c.id";
+    let _ = take_wcoj_engagements();
+    let res = exec_cypher(&g, conj_q);
+    assert_eq!(
+        take_wcoj_engagements(),
+        0,
+        "WCOJ must decline conjunctive rel-type expression `[:T1&T2]`"
+    );
+    let baseline = with_wcoj_disabled(|| exec_cypher(&g, conj_q));
+    assert!(same_rows(&res, &baseline));
+    assert!(res.rows.is_empty());
+}

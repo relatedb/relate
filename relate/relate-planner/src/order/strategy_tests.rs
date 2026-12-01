@@ -282,6 +282,7 @@ fn wcoj_intersect_selected_on_cyclic_patterns_and_declined_on_acyclic_or_guarded
         "MATCH (a:Person {name: 'Alice'})-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN a, b, c",
         "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) WHERE a.name = $who RETURN a, b, c",
         "MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c), (a)-[:KNOWS]->(d)-[:KNOWS]->(c) RETURN count(*)",
+        "MATCH (a)-[:T1|T2]->(b)-[:T1|T2]->(c)-[:T1|T2]->(a) RETURN count(*)",
         "MATCH REPEATABLE ELEMENTS (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
     ];
     for q in cyclic {
@@ -303,6 +304,8 @@ fn wcoj_intersect_selected_on_cyclic_patterns_and_declined_on_acyclic_or_guarded
         "MATCH (a:Person)-[:KNOWS*1..2]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
         // Disconnected patterns
         "MATCH (a:Person)-[:KNOWS]->(b:Person), (c:Person)-[:KNOWS]->(d:Person) RETURN count(*)",
+        // Conjunction rel-type expression (types_are_complete_filter is false)
+        "MATCH (a)-[:T1&T2]->(b)-[:T1]->(c)-[:T2]->(a) RETURN count(*)",
     ];
     for q in non_wcoj {
         assert_ne!(

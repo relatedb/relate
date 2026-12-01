@@ -168,10 +168,10 @@ pub(crate) fn run_match_operator_ladder(
         rows.retain(|row| !binds_a_null_in_any(patterns, row));
     }
 
-    // ADR-0737: partition hash-join candidates once from the planner's strategy
-    // into pre-frontier (when cost-based selection chose a join ahead of
+    // ADR-0737 / ADR-0749: partition join candidates once from the planner's strategy
+    // into pre-frontier (when cost-based selection chose a join/WCOJ ahead of
     // FrontierNfa/kernels) and post-kernel fallback.
-    let (pre_joins, post_joins) = hash_join_schedule(planned_strategy);
+    let (pre_joins, post_joins) = join_schedule(planned_strategy);
     if !pre_joins.is_empty() {
         let reduce = build_match_reduce(
             ctx.params,
@@ -182,7 +182,7 @@ pub(crate) fn run_match_operator_ladder(
             projection,
             fold,
         );
-        if let Some(rows) = try_hash_join_ladder(
+        if let Some(rows) = try_join_ladder(
             pre_joins,
             ctx,
             &rows,
@@ -301,7 +301,7 @@ pub(crate) fn run_match_operator_ladder(
         projection,
         fold,
     );
-    if let Some(rows) = try_hash_join_ladder(
+    if let Some(rows) = try_join_ladder(
         post_joins,
         ctx,
         &rows,
@@ -341,22 +341,19 @@ pub(crate) fn run_match_operator_ladder(
 }
 
 #[derive(Clone, Copy)]
-enum HashJoinCandidate {
+enum JoinCandidate {
     CrossClause,
     JunctionSplit,
     WcojIntersect,
 }
 
-fn hash_join_schedule(
+fn join_schedule(
     planned: Option<MatchStrategy>,
-) -> (&'static [HashJoinCandidate], &'static [HashJoinCandidate]) {
-    const CROSS: &[HashJoinCandidate] = &[HashJoinCandidate::CrossClause];
-    const JUNCTION: &[HashJoinCandidate] = &[HashJoinCandidate::JunctionSplit];
-    const WCOJ: &[HashJoinCandidate] = &[HashJoinCandidate::WcojIntersect];
-    const BOTH: &[HashJoinCandidate] = &[
-        HashJoinCandidate::CrossClause,
-        HashJoinCandidate::JunctionSplit,
-    ];
+) -> (&'static [JoinCandidate], &'static [JoinCandidate]) {
+    const CROSS: &[JoinCandidate] = &[JoinCandidate::CrossClause];
+    const JUNCTION: &[JoinCandidate] = &[JoinCandidate::JunctionSplit];
+    const WCOJ: &[JoinCandidate] = &[JoinCandidate::WcojIntersect];
+    const BOTH: &[JoinCandidate] = &[JoinCandidate::CrossClause, JoinCandidate::JunctionSplit];
     match planned {
         Some(MatchStrategy::HashJoinJunctionSplit) => (JUNCTION, CROSS),
         Some(MatchStrategy::HashJoinCrossClause) => (CROSS, JUNCTION),
@@ -385,8 +382,8 @@ fn build_match_reduce<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn try_hash_join_ladder(
-    candidates: &[HashJoinCandidate],
+fn try_join_ladder(
+    candidates: &[JoinCandidate],
     ctx: ExecCtx<'_>,
     rows: &[Row],
     clause: MatchClauseInputs<'_>,
@@ -397,7 +394,7 @@ fn try_hash_join_ladder(
 ) -> Result<Option<Vec<Row>>> {
     for &candidate in candidates {
         let hit = match candidate {
-            HashJoinCandidate::CrossClause => super::hash_join_cross::try_cross_clause_hash_join(
+            JoinCandidate::CrossClause => super::hash_join_cross::try_cross_clause_hash_join(
                 ctx,
                 rows,
                 clause,
@@ -406,18 +403,16 @@ fn try_hash_join_ladder(
                 reduce,
                 planned_strategy,
             )?,
-            HashJoinCandidate::JunctionSplit => {
-                super::hash_join_varlen::try_junction_split_hash_join(
-                    ctx,
-                    rows,
-                    clause,
-                    cap.as_deref_mut(),
-                    projection,
-                    reduce,
-                    planned_strategy,
-                )?
-            }
-            HashJoinCandidate::WcojIntersect => {
+            JoinCandidate::JunctionSplit => super::hash_join_varlen::try_junction_split_hash_join(
+                ctx,
+                rows,
+                clause,
+                cap.as_deref_mut(),
+                projection,
+                reduce,
+                planned_strategy,
+            )?,
+            JoinCandidate::WcojIntersect => {
                 let mut out = Vec::new();
                 let mut charge = ctx.graph.retain_bytes(0)?;
                 let engaged = super::join::intersect::try_wcoj_intersect(

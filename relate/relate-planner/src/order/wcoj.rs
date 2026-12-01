@@ -92,14 +92,16 @@ pub fn plan_wcoj(
             if !n.has_static_labels() {
                 return None;
             }
+            if let Some(props) = &n.properties {
+                if !matches!(props, Expr::Map(_)) {
+                    return None;
+                }
+            }
         }
         for r in &p.rels {
             if r.var_length
                 || r.quantified
-                || !r
-                    .type_expr
-                    .as_ref()
-                    .is_none_or(|e| e.is_static_conjunction())
+                || !r.types_are_complete_filter()
                 || r.properties.is_some()
                 || r.where_clause.is_some()
                 || r.min_hops != 1
@@ -118,6 +120,21 @@ pub fn plan_wcoj(
                 return None;
             }
             pat_vars.insert(v.to_string());
+        }
+    }
+
+    for p in patterns {
+        for n in &p.nodes {
+            if let Some(props) = &n.properties {
+                if !relate_ir::all_vars_satisfy(props, |v| pat_vars.contains(v)) {
+                    return None;
+                }
+            }
+            if let Some(w) = &n.where_clause {
+                if !relate_ir::all_vars_satisfy(w, |v| pat_vars.contains(v)) {
+                    return None;
+                }
+            }
         }
     }
 

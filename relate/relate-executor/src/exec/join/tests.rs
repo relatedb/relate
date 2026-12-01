@@ -127,9 +127,8 @@ fn multi_key_join_parity_and_rel_uniqueness() {
         "multi-key hash join engaged"
     );
 
-    let nested = super::intersect::with_wcoj_disabled(|| {
-        with_hash_join_disabled(|| exec_cypher(&g, query))
-    });
+    let nested =
+        super::intersect::with_wcoj_disabled(|| with_hash_join_disabled(|| exec_cypher(&g, query)));
     assert_eq!(joined.rows, nested.rows, "exact parity on multi-key join");
     assert!(!joined.rows.is_empty());
 }
