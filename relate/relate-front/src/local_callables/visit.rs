@@ -8,6 +8,7 @@ use relate_parser::{
     CallProcedureClause, Clause, Expr, GraphTypeBody, LocalCallableKind, PageStage, ReturnItem,
 };
 
+use super::rewrite::CallEnd;
 use super::{validate, Resolver};
 use crate::validate::CallSite;
 
@@ -34,8 +35,18 @@ impl Resolver {
         }) {
             validate::validate_local_call_sites(clauses, site)?;
         }
-        for mut clause in std::mem::take(clauses) {
-            match self.visit_clause(&mut clause, site)? {
+        let last = clauses.len().saturating_sub(1);
+        for (index, mut clause) in std::mem::take(clauses).into_iter().enumerate() {
+            // The final clause of a body's last stage ends that body: a
+            // call there is a unit subquery whose yielded names stay inside
+            // it (the call-site validator has already refused every shape
+            // but the lone call).
+            let end = if site == CallSite::Body && index == last {
+                CallEnd::EndsBody
+            } else {
+                CallEnd::Continues
+            };
+            match self.visit_clause(&mut clause, site, end)? {
                 Some(replacement) => clauses.extend(replacement),
                 None => clauses.push(clause),
             }
@@ -50,6 +61,7 @@ impl Resolver {
         &mut self,
         call: &mut CallProcedureClause,
         site: CallSite,
+        end: CallEnd,
     ) -> Result<Option<Vec<Clause>>> {
         for arg in &mut call.args {
             self.visit_expr(arg)?;
@@ -62,14 +74,26 @@ impl Resolver {
         let Some(callable) = self.lookup(LocalCallableKind::Procedure, &call.procedure)? else {
             return Ok(None);
         };
-        self.rewrite_procedure_call(&callable.name, &callable.params, &callable.body, call, site)
-            .map(Some)
+        self.rewrite_procedure_call(
+            &callable.name,
+            &callable.params,
+            &callable.body,
+            call,
+            site,
+            end,
+        )
+        .map(Some)
     }
 
     /// Visits one clause at call site `site`: a local procedure call is
     /// rewritten and its replacement clauses returned; every other clause
     /// is visited in place (`None`).
-    fn visit_clause(&mut self, clause: &mut Clause, site: CallSite) -> Result<Option<Vec<Clause>>> {
+    fn visit_clause(
+        &mut self,
+        clause: &mut Clause,
+        site: CallSite,
+        end: CallEnd,
+    ) -> Result<Option<Vec<Clause>>> {
         let visited = match clause {
             Clause::Match(match_clause) => {
                 for path in &mut match_clause.pattern {
@@ -162,7 +186,7 @@ impl Resolver {
                 }
                 self.resolve_statement(&mut call.statement, CallSite::Body)
             }
-            Clause::CallProcedure(call) => return self.rewrite_call(call, site),
+            Clause::CallProcedure(call) => return self.rewrite_call(call, site, end),
             Clause::ShowFunctions(show) => {
                 self.visit_show_tail(&mut show.where_expr, &mut show.stages)
             }

@@ -630,3 +630,55 @@ fn a_user_function_of_a_compat_procedure_name_does_not_shadow_the_procedure() {
         vec!["Base", "UserFn"]
     );
 }
+
+#[test]
+fn a_procedure_call_ending_a_subquery_body_leaks_no_yielded_name() {
+    let mut c = gated_connection();
+    let def = "DEFINE PROCEDURE y(i :: INTEGER) :: (out :: INTEGER) { RETURN i * 10 AS out } ";
+    // Sibling unit subqueries may yield the same name.
+    let r = c
+        .query(&format!(
+            "{def}CALL {{ CALL y(1) YIELD out }} CALL {{ CALL y(2) YIELD out }} RETURN 1 AS done"
+        ))
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(1)]]);
+    // The yielded name does not collide with, or replace, an outer variable.
+    let r = c
+        .query(&format!(
+            "{def}WITH 1 AS out CALL {{ CALL y(1) YIELD out }} RETURN out"
+        ))
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(1)]]);
+    // A unit subquery does not multiply the outer rows.
+    let r = c
+        .query(&format!(
+            "{def}UNWIND [1, 2, 3] AS i CALL (i) {{ CALL y(i) YIELD out }} RETURN count(*) AS n"
+        ))
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(3)]]);
+    // A call that is not last still yields into its body.
+    let r = c
+        .query(&format!(
+            "{def}CALL {{ CALL y(1) YIELD out RETURN out AS v }} RETURN v"
+        ))
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(10)]]);
+}
+
+#[test]
+fn a_call_continuing_into_a_next_stage_is_not_a_body_tail() {
+    let mut c = gated_connection();
+    let def = "DEFINE PROCEDURE y(i :: INTEGER) :: (out :: INTEGER) { RETURN i * 10 AS out } ";
+    // Only the call ending the body is a unit tail; a stage feeding a NEXT
+    // is a query part and refuses a concluding yielded call, as for a
+    // registered procedure.
+    let err = c
+        .query(&format!(
+            "{def}CALL {{ CALL y(1) YIELD out NEXT RETURN out AS v }} RETURN v"
+        ))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("cannot conclude with CALL"),
+        "{err}"
+    );
+}

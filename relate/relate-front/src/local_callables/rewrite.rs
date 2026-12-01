@@ -262,6 +262,14 @@ impl Resolver {
         SmallName::from_name(&format!("_lc{}", self.internal_counter))
     }
 
+    /// Re-aliases every mapped column to a fresh internal name.
+    fn rename_to_fresh_names(&mut self, (pairs, mapped_names): &mut YieldMapping) {
+        for (pair, mapped) in pairs.iter_mut().zip(mapped_names.iter_mut()) {
+            *mapped = self.next_internal_name();
+            pair.1 = Some(mapped.clone());
+        }
+    }
+
     /// Rewrites one local function invocation into the scalar-subquery
     /// shape. A query body returning zero rows yields `head([]) = null`
     /// (the CIP's scalar-subquery semantics); a simple body always yields
@@ -384,6 +392,7 @@ impl Resolver {
         body: &LocalDefinitionBody,
         call: &mut CallProcedureClause,
         site: CallSite,
+        end: CallEnd,
     ) -> Result<Vec<Clause>> {
         let args = call_arguments(name, params, call)?;
         let temps: Vec<SmallName> = params.iter().map(|_| self.next_internal_name()).collect();
@@ -406,7 +415,15 @@ impl Resolver {
         let body_stmt = query.clone();
         let exports = super::validate::body_export_names(&body_stmt);
 
-        let mapping = yield_mapping(call, &body_stmt, exports.as_deref(), site)?;
+        let mut mapping = yield_mapping(call, &body_stmt, exports.as_deref(), site)?;
+        // A call ending its body never returns its yielded columns, so they
+        // take fresh internal names: the written names cannot then collide
+        // with an outer variable the shell imports.
+        if end == CallEnd::EndsBody {
+            if let Some(mapping) = mapping.as_mut() {
+                self.rename_to_fresh_names(mapping);
+            }
+        }
 
         // The isolating wrapper: the parameters rebound from the temp
         // names (on every UNION arm -- an arm without the rebind could not
@@ -451,20 +468,10 @@ impl Resolver {
         // columns, so its replacement carries one after the subquery.
         let mut surfacing_return = None;
         if let Some((_, items)) = map {
-            // `YIELD ... WHERE w`: the shell's scope is the outer row plus
-            // the yielded columns (the `CALL (*)` import and the column-add
-            // rule of the inner subquery), so `WITH * WHERE w` filters on
-            // exactly the names the written `WHERE` could see, before the
-            // re-exporting RETURN narrows to the mapped columns.
-            // The parser attaches a `WHERE` only to a written `YIELD`, so a
-            // call with no mapping (a body with no terminal RETURN) has none.
-            if let Some(where_expr) = call.where_expr.take() {
-                clauses.push(with_star_where(where_expr));
-            }
             if site.is_standalone() {
                 surfacing_return = Some(Clause::Return(bare_return(items.clone())));
             }
-            clauses.push(Clause::Return(bare_return(items)));
+            clauses.extend(shell_tail(call.where_expr.take(), items, end));
         }
 
         let subquery = CallSubqueryClause {
@@ -513,6 +520,33 @@ fn call_arguments(
         .iter()
         .map(|param| Expr::Parameter(param.name.to_string()))
         .collect())
+}
+
+/// The shell's trailing clauses after the body call: the `YIELD ... WHERE`
+/// filter (`WITH * WHERE w` over the outer row plus the yielded columns, so
+/// it sees the names the written `WHERE` could) and then the re-exporting
+/// `RETURN` of the mapped columns -- or `FINISH` for a call ending its
+/// enclosing body, a unit subquery that returns nothing. The parser attaches
+/// a `WHERE` only to a written `YIELD`, so a call with no mapping has none.
+fn shell_tail(where_expr: Option<Expr>, items: Vec<ReturnItem>, end: CallEnd) -> Vec<Clause> {
+    let mut tail = Vec::with_capacity(2);
+    if let Some(where_expr) = where_expr {
+        tail.push(with_star_where(where_expr));
+    }
+    tail.push(match end {
+        CallEnd::EndsBody => Clause::Finish,
+        CallEnd::Continues => Clause::Return(bare_return(items)),
+    });
+    tail
+}
+
+/// Whether a local procedure call is the final clause of a body (a `CALL { }`
+/// body or a `WHEN`/`ELSE` arm's last stage): such a call is a unit
+/// subquery, not a row source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallEnd {
+    Continues,
+    EndsBody,
 }
 
 /// `WITH * WHERE <where_expr>`: the filter of a `YIELD ... WHERE`, applied
