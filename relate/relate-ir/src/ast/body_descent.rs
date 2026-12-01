@@ -13,7 +13,9 @@
 //! executor verdict's suite build their subjects from live in
 //! `body_descent_fixtures`, gated behind this crate's `test-hooks`.
 
-use super::{Clause, Query, SingleQuery};
+use relate_core::{Error, Result};
+
+use super::{Clause, Expr, Query, SingleQuery};
 
 impl Query {
     /// Whether this query's FINAL stage projects a statement result of
@@ -41,6 +43,24 @@ impl Query {
     /// executor's verdict pins it.
     pub fn final_stage_projects_rows(&self, verdict: &ConcludingVerdict) -> bool {
         stage_projects_rows(&self.final_stage().parts, verdict)
+    }
+
+    /// The concluding clauses of this query's FINAL stage's `UNION`
+    /// arms — the all-form, query-level twin of
+    /// [`Query::final_stage_projects_rows`]: the same FINAL-stage
+    /// cursor and [`stage_concluding_clauses`] enumeration, for the
+    /// consumers whose verdict is class-valued or all-form rather than
+    /// the bool any-form the [`ConcludingVerdict`] seam carries (the
+    /// planner's conditional arm-class fold reads it, folding its
+    /// three-valued class over every arm where the seam's verdicts ask
+    /// whether any arm projects).
+    pub fn final_stage_concluding_clauses(&self) -> impl Iterator<Item = &Clause> {
+        stage_concluding_clauses(
+            self.final_stage()
+                .parts
+                .iter()
+                .map(|part| part.clauses.as_slice()),
+        )
     }
 
     /// Whether this query projects columns: its true final stage (the end of
@@ -109,6 +129,137 @@ pub fn stage_concluding_clauses<'p>(
         .map(part_concluding_clause)
 }
 
+/// A conditional's arm set, split so the grammar's ≥1-branch invariant
+/// is carried by the shape: `first` is the leading `WHEN` branch
+/// (infallible — the parser pushes one before its loop can break),
+/// `rest` the later branches, `else_query` the optional `ELSE` body.
+/// The non-empty view the arm enumerators build on, so no consumer
+/// re-derives or re-expects the branch count — the representative body
+/// is `first`'s, infallibly. Module-private: the free functions below
+/// are the one public path off it. The executor's `ConditionalBranches` keeps
+/// its own branch-set model (the bucket/index slot space its driver
+/// indexes, a different contract than these pairs) and is this view's
+/// documented sibling.
+struct ConditionalArms<'a> {
+    first: &'a (Expr, Query),
+    rest: &'a [(Expr, Query)],
+    else_query: Option<&'a Query>,
+}
+
+impl<'a> ConditionalArms<'a> {
+    /// Split a conditional's arms, refusing the branchless conditional —
+    /// the one fallible entry both boundaries of the grammar invariant
+    /// (a `WHEN` clause carries at least one branch; live Neo4j's answer
+    /// is the 42N45 empty-part error) read: the panicking [`Self::new`]
+    /// states the invariant through its expect, the fallible twins
+    /// ([`try_conditional_arm_bodies`] /
+    /// [`try_conditional_representative_body`]) propagate this result.
+    fn try_new(branches: &'a [(Expr, Query)], else_query: Option<&'a Query>) -> Result<Self> {
+        let first = branches
+            .first()
+            .ok_or_else(|| Error::syntax(EMPTY_QUERY_PART))?;
+        Ok(Self {
+            first,
+            rest: &branches[1..],
+            else_query,
+        })
+    }
+
+    /// Split a conditional's arms; the grammar invariant is stated once,
+    /// here, the sibling of [`part_concluding_clause`]'s and
+    /// [`stage_concluding_clauses`]'s own expects — [`Self::try_new`]'s
+    /// refusal surfaced as the panic.
+    fn new(branches: &'a [(Expr, Query)], else_query: Option<&'a Query>) -> Self {
+        Self::try_new(branches, else_query).expect("a WHEN clause carries at least one branch")
+    }
+
+    /// The representative body: the first `WHEN` branch's — infallible
+    /// past the shape (the first branch always exists, so the `ELSE`
+    /// body is never the stand-in).
+    fn representative_body(&self) -> &'a Query {
+        &self.first.1
+    }
+
+    /// The arm bodies with their predicates: the `WHEN` bodies (each
+    /// with its predicate) plus the `ELSE` body (predicate `None`).
+    pub fn bodies_with_predicates(&self) -> impl Iterator<Item = (Option<&'a Expr>, &'a Query)> {
+        let Self {
+            first,
+            rest,
+            else_query,
+        } = *self;
+        std::iter::once((Some(&first.0), &first.1))
+            .chain(
+                rest.iter()
+                    .map(|(predicate, query)| (Some(predicate), query)),
+            )
+            .chain(else_query.map(|query| (None, query)))
+    }
+
+    /// The arm bodies alone — [`Self::bodies_with_predicates`]'
+    /// projection.
+    fn bodies(&self) -> impl Iterator<Item = &'a Query> {
+        self.bodies_with_predicates().map(|(_, query)| query)
+    }
+}
+
+/// A conditional's arm bodies with their predicates — the one spelling
+/// of "branches plus ELSE" both layers read (the planner's arm-class
+/// pass, the access fold, the conditional's output names and the
+/// walker's `Conditional` arm here in the IR), built on the
+/// [`ConditionalArms`] view that carries the branch-count invariant.
+pub fn conditional_arm_bodies<'a>(
+    branches: &'a [(Expr, Query)],
+    else_query: Option<&'a Query>,
+) -> impl Iterator<Item = (Option<&'a Expr>, &'a Query)> {
+    ConditionalArms::new(branches, else_query).bodies_with_predicates()
+}
+
+/// The arm bodies alone — [`conditional_arm_bodies`]' projection for
+/// the consumers that walk arms without their predicates.
+pub fn conditional_arm_queries<'a>(
+    branches: &'a [(Expr, Query)],
+    else_query: Option<&'a Query>,
+) -> impl Iterator<Item = &'a Query> {
+    ConditionalArms::new(branches, else_query).bodies()
+}
+
+/// The conditional's representative body — the first `WHEN` branch's,
+/// infallibly ([`ConditionalArms::representative_body`]); the one
+/// stand-in this module's own consumers (the naming verdict above and
+/// the fallible twin below) read instead of re-deriving first-or-ELSE —
+/// module-private, the fallible twin being the crate-public form.
+fn conditional_representative_body(branches: &[(Expr, Query)]) -> &Query {
+    ConditionalArms::new(branches, None).representative_body()
+}
+
+/// The empty-part message — the one spelling of the empty-shape
+/// refusal's text, exported for the planner's part validation (its
+/// `refuse_empty_part` authored the rule; the fallible twins below and
+/// that planner spelling answer with this same text). Live Neo4j
+/// reports an empty/whitespace-only statement as a compile-time
+/// SyntaxError, 42N45.
+pub const EMPTY_QUERY_PART: &str = "empty query part";
+
+/// A conditional's arm bodies with their predicates, refusing the
+/// branchless conditional — [`conditional_arm_bodies`]' fallible twin,
+/// for the consumers that must answer the broken invariant with the
+/// error instead of the kit's expect: the planner's validation passes,
+/// where a user-supplied query reaches the enumeration.
+pub fn try_conditional_arm_bodies<'a>(
+    branches: &'a [(Expr, Query)],
+    else_query: Option<&'a Query>,
+) -> Result<impl Iterator<Item = (Option<&'a Expr>, &'a Query)>> {
+    Ok(ConditionalArms::try_new(branches, else_query)?.bodies_with_predicates())
+}
+
+/// The conditional's representative body, refusing the branchless
+/// conditional — [`conditional_representative_body`]' fallible twin, the
+/// one fallible stand-in the naming layer's output-name fold reads.
+pub fn try_conditional_representative_body(branches: &[(Expr, Query)]) -> Result<&Query> {
+    Ok(ConditionalArms::try_new(branches, None)?.representative_body())
+}
+
 /// The stage-level entry of the one shared body-descent skeleton
 /// (ADR-0740): whether any of one stage's `UNION` arms projects a
 /// statement result of its own under a layer's [`ConcludingVerdict`].
@@ -158,12 +309,7 @@ pub(super) fn projects_columns_concluding(
     // the verdict-agreement test cannot see.
     match clause {
         Clause::Return { .. } => true,
-        Clause::Conditional { branches, .. } => descend(
-            &branches
-                .first()
-                .expect("a WHEN clause has at least one branch")
-                .1,
-        ),
+        Clause::Conditional { branches, .. } => descend(conditional_representative_body(branches)),
         Clause::CallSubquery { query, .. } => descend(query),
         Clause::Catalog(_)
         | Clause::Match { .. }

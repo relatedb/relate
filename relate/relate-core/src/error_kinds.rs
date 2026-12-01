@@ -147,6 +147,11 @@ error_kinds! {
     InvalidLabelExpression => SyntaxError,
     InvalidNodePatternPredicate => SyntaxError,
     InvalidClauseComposition => SyntaxError,
+    // REL8-2518: a conditional whose arms disagree on their compatibility
+    // class — one returns rows, another updates the graph or explicitly
+    // finishes, a third only reads (Neo4j 42001 / 42N3A, live-verified
+    // 2026.10.1: every arm must "either return rows or update the graph").
+    IncompatibleConditionalQuery => SyntaxError,
     InvalidAggregation => SyntaxError,
     AmbiguousAggregationExpression => SyntaxError,
     NestedAggregation => SyntaxError,

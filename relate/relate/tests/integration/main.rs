@@ -40,6 +40,7 @@ mod compat_callables;
 mod compile_time_error_classes;
 mod comprehension_label_filter_map_expr;
 mod comprehension_pipe_preference;
+mod conditional_arm_types;
 mod constraint_numeric_equivalence;
 mod count_subquery_declaration;
 mod cypher25_dialect;

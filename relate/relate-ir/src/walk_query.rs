@@ -15,7 +15,8 @@ use crate::search::SearchSpec;
 use crate::walk::each_label_expr_child;
 use crate::Bearing;
 use crate::{
-    Clause, Expr, LabelExpr, OrderItem, PathPattern, Projection, Query, RemoveItem, SetItem,
+    conditional_arm_bodies, Clause, Expr, LabelExpr, OrderItem, PathPattern, Projection, Query,
+    RemoveItem, SetItem,
 };
 
 mod pattern;
@@ -244,11 +245,10 @@ fn walk_clauses_at<'a>(
                 branches,
                 else_query,
             } => {
-                for (predicate, query) in branches {
-                    walk_expr(predicate, ExprRole::Read, on_clause, on_expr);
-                    walk_query_at(query, true, on_clause, on_expr);
-                }
-                if let Some(query) = else_query.as_deref() {
+                for (predicate, query) in conditional_arm_bodies(branches, else_query.as_deref()) {
+                    if let Some(predicate) = predicate {
+                        walk_expr(predicate, ExprRole::Read, on_clause, on_expr);
+                    }
                     walk_query_at(query, true, on_clause, on_expr);
                 }
             }

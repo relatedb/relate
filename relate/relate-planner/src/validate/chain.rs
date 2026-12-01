@@ -43,6 +43,15 @@ pub(crate) struct StageSeed {
     pub(crate) excluded_imports: std::collections::HashSet<String>,
     pub(crate) scope_clause: bool,
     pub(crate) write_history: WriteHistory,
+    /// The kind of body this seed seeds — which [`Scope`] construction
+    /// the per-part validation derives from `env`
+    /// ([`super::ScopeKind`]'s vocabulary, in validate.rs beside the
+    /// scopes it maps): a statement's or `CALL` body's stages treat
+    /// their seed bindings as aggregation imports; a `WHEN`/`ELSE`
+    /// arm's body shares the enclosing scope as a fresh branch where
+    /// nothing is an import (REL8-2518: the arm bodies ride this driver
+    /// too, their branch semantics threading through here).
+    kind: super::ScopeKind,
 }
 
 impl StageSeed {
@@ -55,6 +64,7 @@ impl StageSeed {
             excluded_imports: crate::names::no_excluded_imports(),
             scope_clause: false,
             write_history: WriteHistory::empty(),
+            kind: super::ScopeKind::Stage,
         }
     }
 
@@ -75,6 +85,23 @@ impl StageSeed {
             excluded_imports,
             scope_clause: scope.has_scope_clause(),
             write_history: WriteHistory::empty(),
+            kind: super::ScopeKind::Stage,
+        }
+    }
+
+    /// A `WHEN`/`ELSE` arm body's seed: the arm shares the enclosing
+    /// scope wholesale — its chain starts fresh (no write behind), its
+    /// own `RETURN *` expansion order is the same empty-seed derivation
+    /// the arm's output names always used, no import exclusion, no
+    /// scope clause — and its per-part scope is the branch's
+    /// ([`ScopeKind::Branch`]: nothing an aggregation import), the one
+    /// fact that distinguishes it from a `CALL` body riding the same
+    /// driver.
+    pub(crate) fn branch(env: Env) -> Self {
+        Self {
+            env,
+            kind: super::ScopeKind::Branch,
+            ..Self::statement()
         }
     }
 
@@ -92,6 +119,7 @@ impl StageSeed {
             excluded_imports: self.excluded_imports,
             scope_clause: self.scope_clause,
             write_history: write_behind,
+            kind: self.kind,
         }
     }
 }
@@ -166,7 +194,7 @@ fn validate_stage_with_env(
     for part in &query.parts {
         write_behind = write_behind.union(super::validate_clauses_with_env(
             &part.clauses,
-            Scope::stage(seed.env.clone()),
+            seed.kind.scope(seed.env.clone()),
             seed.write_history,
             is_write_procedure,
         )?);

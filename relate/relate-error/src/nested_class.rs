@@ -99,6 +99,11 @@ const GQLSTATUS_INCOMPATIBLE_GRAPH_TYPE_DEPENDENCE: &str = "22NB2";
 /// An administration command that needs the system database.
 const GQLSTATUS_NOT_SYSTEM_DATABASE: &str = "51N28";
 
+/// A conditional whose arms disagree on returning rows vs updating the
+/// graph — live Neo4j's own condition token (42001 with cause 42N3A,
+/// probed 2026-12-01 on 2026.10.1; REL8-2518).
+const GQLSTATUS_INCOMPATIBLE_CONDITIONAL: &str = "42N3A";
+
 /// A statement execution failure (live's `Statement.ExecutionFailed`); the
 /// element-id format rejections carry it.
 const GQLSTATUS_EXECUTION_FAILED: &str = "50N00";
@@ -208,6 +213,9 @@ nested_error_classes! {
     IndexStillPopulating,
     /// An administration command that needs the system database (`51N28`).
     SystemDatabaseRequired,
+    /// A conditional whose arms disagree on returning rows vs updating
+    /// the graph (`42N3A`).
+    IncompatibleConditionalQuery,
     /// An element id whose format cannot be resolved (`50N00`).
     ElementIdUnexpectedFormat,
 }
@@ -291,6 +299,7 @@ impl NestedErrorClass {
             IndexDoesNotExist => ClassRow::Condition(GQLSTATUS_INDEX_NOT_FOUND),
             IndexStillPopulating => ClassRow::Condition(GQLSTATUS_INDEX_STILL_POPULATING),
             SystemDatabaseRequired => ClassRow::Condition(GQLSTATUS_NOT_SYSTEM_DATABASE),
+            IncompatibleConditionalQuery => ClassRow::Condition(GQLSTATUS_INCOMPATIBLE_CONDITIONAL),
             ElementIdUnexpectedFormat => ClassRow::Condition(GQLSTATUS_EXECUTION_FAILED),
         }
     }

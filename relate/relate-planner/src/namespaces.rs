@@ -43,13 +43,17 @@ pub fn plan_calls_write_procedure(
     plan: &LogicalPlan,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> bool {
-    let mut calls_write = false;
-    crate::walk_plan_clauses(plan, &mut |clause| {
-        if let Clause::Call { name, .. } = clause {
-            calls_write |= name.with_str(|text| is_write_procedure(text));
-        }
-    });
-    calls_write
+    // The procedure-write probe stays in its one home (the
+    // clause_kind bridge); the walk-and-accumulate stays in its one
+    // home too (plan_any_clause, so the classifier is a one-line
+    // predicate).
+    crate::plan_any_clause(plan, &mut |clause| {
+        matches!(
+            clause,
+            Clause::Call { name, .. }
+                if crate::clause_kind::procedure_call_writes(name, is_write_procedure)
+        )
+    })
 }
 
 /// ADR-0116 §2: the database-administration `Catalog` vocabulary, matched

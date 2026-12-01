@@ -85,8 +85,8 @@ pub(in crate::exec) fn exec_conditional(
         }
     }
     let rows: Vec<Row> = buckets.into_iter().flatten().collect();
-    let (raw_branches, raw_else) = branches.raw();
-    let columns = relate_planner::conditional_declared_columns(raw_branches, raw_else)?;
+    let (raw_branches, _) = branches.raw();
+    let columns = relate_planner::conditional_declared_columns(raw_branches)?;
     // The shared clause-exit tail records this clause's PROFILE tick from
     // the returned rows, so the projection runs on a copy: moving the cells
     // out here would make the operator report the nulled slots'

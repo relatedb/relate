@@ -49,7 +49,7 @@ fn clause_is_write_by(
             writes = writes
                 || mutates(clause)
                 || matches!(clause, Clause::Call { name, .. }
-                    if name.with_str(|text| is_write_procedure(text)));
+                    if crate::clause_kind::procedure_call_writes(name, is_write_procedure));
         },
         &mut |_| {},
     );

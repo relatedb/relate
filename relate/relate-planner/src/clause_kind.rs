@@ -324,6 +324,19 @@ pub fn clause_writes_store(clause: &relate_ir::Clause) -> bool {
     clause_mutates_store(clause) && !matches!(clause, relate_ir::Clause::LoadCsv { .. })
 }
 
+/// Whether a `CALL` clause's procedure is flagged writing — the one
+/// bridge from the IR name domain to the registry's `&str` classifier,
+/// read by the access fold, the namespace write-procedure sweep, the
+/// write-composition rules and the arm-class `CALL` ruling (the four
+/// sites that each threaded `name.with_str(|text| …)` before the bridge
+/// had one home).
+pub(crate) fn procedure_call_writes(
+    name: &relate_names::SmallName,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    name.with_str(|text| is_write_procedure(text))
+}
+
 /// How one clause participates in the pipelined write batch's create-only
 /// gate ([`crate::plan::plan_is_create_only`], ADR-0642): beside
 /// [`clause_mutates_store`] and [`clause_projects_rows`], the table the gate
