@@ -16,10 +16,10 @@ title: Composable WCOJ Multi-Way CSR Intersect for Cyclic Patterns
 REFERENCES:
   - "[[adr/0218-stats-based-match-orientation]]"
   - "[[adr/0344-query-plan-node-tree-and-per-operator-metrics]]"
-  - "[[adr/0463-bounded-memory-workspace-pool]]"
+  - "[[adr/0463-expression-allocation-budget]]"
   - "[[adr/0555-operators-stream-rows-never-accumulate]]"
-  - "[[adr/0720-node-bytecode-predicate-evaluator]]"
-  - "[[adr/0722-composable-expand-into-operator]]"
+  - "[[adr/0720-flat-bytecode-node-predicate-evaluator]]"
+  - "[[adr/0722-composable-expand-into]]"
   - "[[adr/0725-composable-hash-join-and-semimasker]]"
   - "[[adr/0737-planner-owned-cost-based-match-strategy]]"
 ---

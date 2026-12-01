@@ -15,16 +15,18 @@ use crate::QueryResult;
 const SHARED_TERMINAL_SORT_THRESHOLD: usize = 32;
 
 fn hash_join_differential(graph: &Graph, cypher: &str) -> QueryResult {
-    crate::exec::hash_join::with_hash_join_forced(|| {
-        let _ = crate::exec::hash_join::take_hash_join_engagements();
-        let default = try_exec_cypher(graph, cypher).unwrap();
-        let engagements = crate::exec::hash_join::take_hash_join_engagements();
-        assert!(engagements >= 1, "hash join engages on {cypher}");
-        let stood_down = crate::exec::hash_join::with_hash_join_disabled(|| {
-            try_exec_cypher(graph, cypher).unwrap()
-        });
-        assert!(same_rows(&default, &stood_down), "parity on {cypher}");
-        default
+    crate::exec::join::intersect::with_wcoj_disabled(|| {
+        crate::exec::hash_join::with_hash_join_forced(|| {
+            let _ = crate::exec::hash_join::take_hash_join_engagements();
+            let default = try_exec_cypher(graph, cypher).unwrap();
+            let engagements = crate::exec::hash_join::take_hash_join_engagements();
+            assert!(engagements >= 1, "hash join engages on {cypher}");
+            let stood_down = crate::exec::hash_join::with_hash_join_disabled(|| {
+                try_exec_cypher(graph, cypher).unwrap()
+            });
+            assert!(same_rows(&default, &stood_down), "parity on {cypher}");
+            default
+        })
     })
 }
 
