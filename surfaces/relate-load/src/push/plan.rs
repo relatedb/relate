@@ -166,13 +166,6 @@ impl EntityKind {
     /// identity to classify by, so it answers `None` here: the keyed
     /// decision and its policy are one fact, never a flag beside an
     /// `Option`.
-    pub(crate) fn keyed_policy(&self) -> Option<UpdatePolicy> {
-        match self {
-            EntityKind::NodeCreate { .. } => None,
-            other => other.policy(),
-        }
-    }
-
     /// Whether the kind is a relationship entity (a written group, a
     /// skipped one, or the dangling bucket) — one exhaustive answer, so
     /// a new kind must state its side.
@@ -222,9 +215,15 @@ impl PlannedEntity {
         self.rows().len()
     }
 
-    /// The identity-column derivation of a keyed group; `None` for the
-    /// kinds that never pre-read (unkeyed `CREATE`, counted buckets).
-    pub(crate) fn identity_layout(&self) -> Option<IdentityLayout<'_>> {
+    /// The keyed facts of one written entity: the identity layout its
+    /// pre-read selects by and its row identity encodes, with the
+    /// update policy that scopes it — one value for the one
+    /// keyed-ness decision (ADR-0401 §1/§5), so the classifier matches
+    /// once and no caller re-derives keyedness with its own refusal.
+    /// `None` for the unkeyed kinds — the CREATE escape hatch, the
+    /// skipped groups, the dangling bucket — one exhaustive answer, so
+    /// a new kind states its side here once.
+    pub(crate) fn keyed(&self) -> Option<Keyed<'_>> {
         let run = |field, var, alias, props| IdentityRun {
             field,
             var,
@@ -232,19 +231,28 @@ impl PlannedEntity {
             props,
         };
         match &self.kind {
-            EntityKind::NodeLabel { .. } => Some(IdentityLayout {
-                runs: vec![run(IdentityField::Key, "n", "k", &self.merge_key)],
-                candidate_var: "n",
+            EntityKind::NodeLabel { policy, .. } => Some(Keyed {
+                layout: IdentityLayout {
+                    runs: vec![run(IdentityField::Key, "n", "k", &self.merge_key)],
+                    candidate_var: "n",
+                },
+                policy: *policy,
             }),
             EntityKind::Rel {
-                start_key, end_key, ..
-            } => Some(IdentityLayout {
-                runs: vec![
-                    run(IdentityField::Start, "a", "k", start_key),
-                    run(IdentityField::End, "b", "e", end_key),
-                    run(IdentityField::Key, "r", "r", &self.merge_key),
-                ],
-                candidate_var: "r",
+                policy,
+                start_key,
+                end_key,
+                ..
+            } => Some(Keyed {
+                layout: IdentityLayout {
+                    runs: vec![
+                        run(IdentityField::Start, "a", "k", start_key),
+                        run(IdentityField::End, "b", "e", end_key),
+                        run(IdentityField::Key, "r", "r", &self.merge_key),
+                    ],
+                    candidate_var: "r",
+                },
+                policy: *policy,
             }),
             EntityKind::NodeCreate { .. }
             | EntityKind::NodeSkipped { .. }
@@ -252,6 +260,17 @@ impl PlannedEntity {
             | EntityKind::Dangling => None,
         }
     }
+}
+
+/// The keyed facts [`PlannedEntity::keyed`] returns — the identity
+/// layout and the update policy together, one value for the one
+/// keyed-ness decision.
+pub(crate) struct Keyed<'a> {
+    /// Which identity columns the pre-read selects and the row identity
+    /// encodes.
+    pub(crate) layout: IdentityLayout<'a>,
+    /// The update policy scoped to the entity.
+    pub(crate) policy: UpdatePolicy,
 }
 
 /// The push options the plan needs (a slice of [`super::PushOpts`], split

@@ -14,7 +14,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{body, body_json, unmappable_element_id};
+use common::wire::{body, body_json, unmappable_element_id};
 use relate::{Database, Value};
 use relate_load::{load_streaming, DecodeError, LoadError};
 use relate_test_support::loopback::{loopback_opts, spawn_single_response};

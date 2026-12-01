@@ -24,8 +24,7 @@ pub use creds::{strip_assigned, Credentials};
 pub use error::{LoadError, QueryApiError, TypedWireError};
 pub use extract::{subgraph_from_v2, Subgraph, SubgraphNode, SubgraphRel};
 pub use http::{
-    identity_source, query_api_url, run_query, run_query_streaming, run_query_typed_params,
-    TYPED_ACCEPT_HEADER, TYPED_CONTENT_TYPE,
+    identity_source, query_api_url, run_query, run_query_streaming, TYPED_ACCEPT_HEADER,
 };
 pub use materialize::{load_into_database, load_subgraph};
 pub use push::{

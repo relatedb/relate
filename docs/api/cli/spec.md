@@ -1439,7 +1439,15 @@ the local store's uniqueness and node/relationship key constraints
 and sent as batched, parameterized UNWIND statements —
 `UNWIND $rows AS row MERGE (n:`Movie` {`title`: row.key.`title`}) SET n += row.props`
 — with every value a typed parameter envelope, so a pushed property keeps
-its Cypher type (`DATE`, `POINT`, `UUID`, …) on the remote. A label with no
+its Cypher type (`DATE`, `POINT`, `UUID`, …) on the remote. Each batch's
+request `Content-Type` is the lowest typed-JSON dialect that carries its
+values (ADR-0401 §2): base types travel as
+`application/vnd.neo4j.query.v1.0`, a batch carrying a `VECTOR` property
+as `.v1.1` (Neo4j 2025.11+), a `UUID` as `.v1.2` (Neo4j 2026.07+) — so a
+push into a server that predates a dialect (Neo4j 2026.04 rejects `.v1.2`
+with HTTP 415) still lands every batch it can represent, and a batch the
+server cannot read fails naming the dialect and the values that gated it.
+A label with no
 merge key fails closed by default: it is reported and skipped, never
 guessed; `--merge-key` supplies one, `--unkeyed-labels create` switches to
 one-shot `CREATE` rows (non-idempotent). Nothing in V1 deletes remote
