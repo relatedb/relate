@@ -50,6 +50,14 @@ and for reading one file's full prose once a query has named it.
 - Status lives in the frontmatter `status:` key; accepted ADRs are
   immutable — a later change is a new ADR plus a **Later references**
   note on the old one
+- **An implementation change merges only with its governing ADR
+  `accepted`** — the flip to `accepted` (or `superseded`) rides the
+  implementation PR or an earlier one. A PR that co-lands code beside an
+  ADR it adds lands that ADR already `accepted`, and every `ADR-NNNN`
+  an implementation PR's title cites must name an accepted or
+  superseded ADR — the `adr-numbers` CI check enforces both forms
+  (`--pr-title` in CI); a `proposed` ADR lands alone, ahead of its
+  implementation
 - Mint a number via `python3 scripts/adr_mint.py` only once the ADR text
   is written and the file lands in the same change; every added ADR
   carries the frontmatter `claim:` mint proof the `adr-numbers` CI check

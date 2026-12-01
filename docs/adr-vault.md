@@ -58,7 +58,11 @@ deciders live in the frontmatter alone.
 ### Status, superseding and immutability
 
 Status lives in the frontmatter `status:` key: starts `proposed`, set
-`accepted` only when agreed. A superseding ADR's `SUPERSEDES` entry
+`accepted` only when agreed. An ADR co-landing with the implementation
+it governs lands `accepted` — the PR's review is the agreement;
+`proposed` is the mint-ahead state of an ADR landing alone (the
+accepted-before-merge gate the `adr-numbers` check enforces). A
+superseding ADR's `SUPERSEDES` entry
 names the ADR it replaces; the replaced one's status becomes
 `superseded`, any remainder in `status_note`. Accepted ADRs immutable —
 later change = new ADR + **Later references** note on old one; the

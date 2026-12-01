@@ -597,6 +597,7 @@ test-compare-loadtest:
 test-adr-scripts:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_adr_mint.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_check_adr_numbers.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_check_adr_merge_gate.py
 
 ## test-rename-residuals: Unit-test the pre-rename residual scanner and run
 ##   its tracked-tree gate (scripts/rename-residuals.py)
