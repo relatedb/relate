@@ -435,10 +435,30 @@ impl Expr {
     /// payload classification ([`bearing`](Expr::bearing)), so walkers
     /// that must refuse or specially handle these variants consult this
     /// predicate — or the payload itself — instead of re-listing the
-    /// variants. The `scope_bearing_variants_match_children_skip_set`
-    /// test keeps it aligned with `children()`'s skip set.
+    /// variants. The
+    /// `scope_bearing_variants_read_the_graph_and_match_children_skip_set`
+    /// test keeps it aligned with `children()`'s skip set and with
+    /// [`reads_graph`](Self::reads_graph)'s reads answer.
     pub fn is_scope_bearing(&self) -> bool {
         self.bearing().is_some()
+    }
+
+    /// Whether evaluating the expression reads the graph: a pattern
+    /// predicate, an expression `shortestPath`, an
+    /// `EXISTS`/`COUNT`/`COLLECT` subquery — a pattern comprehension
+    /// included, lowering to `COLLECT` on the way here. The published
+    /// name of the reads answer, so consumers asking "does this read
+    /// the graph?" call this predicate instead of the scope fact; the
+    /// answer is today exactly the scope-bearing classification
+    /// ([`is_scope_bearing`](Self::is_scope_bearing) — the payload set
+    /// [`bearing`](Expr::bearing) unifies, the one home of the variant
+    /// list), so this predicate delegates rather than re-listing the
+    /// variants: it is the one place a future scope-bearing variant
+    /// that does *not* read the graph diverges. The
+    /// `scope_bearing_variants_read_the_graph_and_match_children_skip_set`
+    /// test pins today's agreement.
+    pub fn reads_graph(&self) -> bool {
+        self.is_scope_bearing()
     }
 
     /// Whether the variant binds its own identifiers (a comprehension's or

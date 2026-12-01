@@ -227,8 +227,10 @@ pub use redo::{
 #[doc(hidden)]
 pub use workspace::{result_rows_bytes, ResultRowsMeter};
 
-/// Whether an `IN TRANSACTIONS` body takes the batch pass (ADR-0669):
-/// one clause-engine pass per batch instead of one nested invocation
-/// per row. Plan-time over the body's IR, so the plan node renders the
+/// Whether an `IN TRANSACTIONS` body takes the batch pass (ADR-0669,
+/// narrowed by ADR-0748: a body mixing graph reads with graph writes,
+/// or carrying a procedure call, runs per row for Neo4j parity): one
+/// clause-engine pass per batch instead of one nested invocation per
+/// row. Plan-time over the body's IR, so the plan node renders the
 /// execution strategy in its details.
 pub use exec::call::in_tx_strategy::batch_pass_admission;

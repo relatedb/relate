@@ -1174,6 +1174,8 @@ CALL { MATCH (n:Row) RETURN n } IN TRANSACTIONS;
 
 `ON ERROR RETRY`, `IN n CONCURRENT TRANSACTIONS` (adapted to sequential batching in the embedded engine), and per-batch rollback are supported. Each batch commits independently (ADR-0210): a committed batch stays committed and durable even when a later batch fails under `ON ERROR FAIL`, and live memory during the statement is bounded by the batch size rather than the total write volume. This independent-commit behavior applies to auto-commit statements; inside an explicit transaction the batches accumulate in the statement's overlay and commit with the enclosing transaction (ADR-0210 Consequences).
 
+Within a batch, each execution of the body observes the writes of the earlier executions of the same batch — and nothing of the later ones — matching Neo4j's nested loop at every batch size (ADR-0748). A body whose graph reads and writes sit in different clauses — in either order — runs one execution per row; reads and writes inside one same clause are coincident when the read is the clause's own pattern matching (a lone `MERGE` upsert keeps the batch pass), while a graph-reading expression inside a write clause (a pattern comprehension, an `EXISTS`/`COUNT`/`COLLECT` subquery) is never coincident — the batch evaluates the clause's expressions for every row before its writes land — so it runs per row. A body carrying a procedure call runs per row. `EXPLAIN` names which path a body takes on the `CallSubquery` operator (`batch pass` / `per-row`).
+
 ### Clause annotations (`@name(params)`, preview)
 
 A clause may be preceded by one or more annotations (Neo4j's CIP-281, behind

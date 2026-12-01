@@ -324,6 +324,100 @@ pub fn clause_writes_store(clause: &relate_ir::Clause) -> bool {
     clause_mutates_store(clause) && !matches!(clause, relate_ir::Clause::LoadCsv { .. })
 }
 
+/// One clause's graph-reads verdict — the published answer to the
+/// cross-clause visibility question: whether running the clause can
+/// observe graph state that another clause of the same body, or
+/// another row of the same batch, wrote (ADR-0748). Three answers, so
+/// "does not read" and "cannot tell" are never the same `false` a
+/// consumer could silently take for a procedure body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClauseReadsGraph {
+    /// A `MATCH`'s bindings, a `MERGE`'s pattern: they observe graph
+    /// state beyond their own clause.
+    Reads,
+    /// The clause's reads — if any — never cross its own boundary.
+    DoesNotRead,
+    /// A procedure `CALL`: whether it reads per invocation is not
+    /// knowable from the IR — extension procedures register outside
+    /// the built-in table — so this verdict carries no reads answer at
+    /// all (ADR-0748 treats the clause as opaque and takes the per-row
+    /// path; the procedure's *writes* are the registry's fact, the
+    /// executor's `exec::mutates_store` ruling).
+    Opaque,
+}
+
+/// The per-clause graph-reads verdict, the clause half of ADR-0748's
+/// read evidence, read by the executor's `CALL { … } IN TRANSACTIONS`
+/// admission (the batch-pass/per-row strategy) — beside
+/// [`clause_writes_store`], the IR tables' home. The match is
+/// exhaustive over the IR enum, the file's discipline: a new clause
+/// variant fails compilation here instead of silently reading as
+/// non-reading.
+///
+/// Every graph-reading *expression* is a fact of its expression —
+/// [`Expr::reads_graph`](relate_ir::Expr::reads_graph), the one home
+/// of that shape list — not of its clause: a caller that needs the
+/// expressions' answer walks them (`relate_ir::walk_query`), never a
+/// per-clause list here. A clause that carries a nested body
+/// (`CALL { … }`, `WHEN`/`ELSE`, `FOREACH`) is answered for the clause
+/// itself; a caller that needs the bodies' answer walks them, as with
+/// [`clause_mutates_store`].
+///
+/// The same-named private helper in `relate-front`'s safe-mode
+/// validation is this table's parser-AST sibling — it folds its own
+/// expression walk into the clause answer (this table keeps
+/// expressions to the caller's walk) — and differs on one arm,
+/// deliberately: safe mode's fold is position-unaware and does not
+/// count a `MERGE`'s pattern as a read, where this table does —
+/// ADR-0748's position rule needs it (a `MERGE` after an earlier
+/// write clause diverges on the batch pass). A second copy by layer,
+/// not by drift: the two ASTs are distinct (`relate_parser::Clause`
+/// vs `relate_ir::Clause`) and neither layer may import down into the
+/// other's vocabulary, so each AST carries its own table.
+pub fn clause_reads_graph(clause: &relate_ir::Clause) -> ClauseReadsGraph {
+    use relate_ir::Clause as Ir;
+    match clause {
+        // A `MERGE`'s pattern read is a real read: it observes graph
+        // state other clauses wrote (an earlier `CREATE`'s nodes, a
+        // later `SET`'s properties). What keeps a lone `MERGE` upsert
+        // on the `IN TRANSACTIONS` batch pass is not this table but
+        // the admission's position rule — the pattern read and the
+        // `MERGE`'s own write share one clause position, and
+        // same-position read-and-write is coincident (ADR-0669's
+        // within-clause rule, ADR-0748).
+        Ir::Match { .. } | Ir::Merge { .. } => ClauseReadsGraph::Reads,
+        Ir::Call { .. } => ClauseReadsGraph::Opaque,
+        Ir::Catalog(_)
+        | Ir::Create { .. }
+        | Ir::Delete { .. }
+        | Ir::Set { .. }
+        | Ir::Remove { .. }
+        | Ir::Foreach { .. }
+        | Ir::With { .. }
+        | Ir::Unwind { .. }
+        | Ir::Return { .. }
+        | Ir::CreateIndex { .. }
+        | Ir::DropIndex { .. }
+        | Ir::LoadCsv { .. }
+        | Ir::CallSubquery { .. }
+        | Ir::Conditional { .. }
+        | Ir::Use { .. }
+        | Ir::Finish
+        | Ir::ShowIndexes => ClauseReadsGraph::DoesNotRead,
+    }
+}
+
+/// Whether `clause` is a `WITH` — the membership fact the `IN
+/// TRANSACTIONS` admission's structural exclusion reads (ADR-0669: a
+/// `WITH`-carrying body needs the importing-scope re-attach, per-row
+/// by construction). A one-variant membership predicate in
+/// [`clause_is_routing`]'s shape, so every per-clause fact the
+/// admission composes — reads, writes, DDL, `WITH` — has one home in
+/// this table file, never a second inline spelling in a consumer.
+pub fn clause_is_with(clause: &relate_ir::Clause) -> bool {
+    matches!(clause, relate_ir::Clause::With { .. })
+}
+
 /// Whether a `CALL` clause's procedure is flagged writing — the one
 /// bridge from the IR name domain to the registry's `&str` classifier,
 /// read by the access fold, the namespace write-procedure sweep, the

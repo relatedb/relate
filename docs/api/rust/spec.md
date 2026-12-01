@@ -1332,8 +1332,9 @@ memory — so the compile budget keeps its 100 000.
 clause-engine part pass for every nested body run — each `CALL { … }` body
 once per imported row **per UNION part of the body** — except that a
 `CALL … IN TRANSACTIONS` body that is a single flat non-projecting part
-free of `WITH` and schema/admin DDL ticks **once per batch**, not once
-per row (ADR-0669), each taken conditional
+free of `WITH` and schema/admin DDL, mixing no graph reads with graph
+writes and carrying no procedure call (ADR-0669, ADR-0748), ticks **once
+per batch**, not once per row, each taken conditional
 branch body once, each `EXISTS { … }` / `COUNT { … }` /
 `COLLECT { … }` subquery once per outer row, each `FOREACH` clause list once
 per list item per row, and each chained NEXT-stage statement once — and a

@@ -329,7 +329,8 @@ pub(super) fn clause_node(
 }
 
 /// The `IN TRANSACTIONS` facts of a batched `CALL { … }`'s details
-/// (ADR-0669): the batch size when authored, the failure policy in
+/// (ADR-0669, narrowed by ADR-0748): the batch size when authored, the
+/// failure policy in
 /// Neo4j's spelling, and the execution strategy — all plan-time, so
 /// EXPLAIN shows them before any row runs. The rendering lives here
 /// with the rest of the plan text (relate-ir stays a pure data model);

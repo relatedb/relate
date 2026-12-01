@@ -451,7 +451,7 @@ fn part_offence(clauses: &[Clause]) -> Option<SystemComposition> {
         |clause: &Clause| SystemComposition::ClausesNotAllowed(ir_clause_keyword(clause));
     clauses
         .iter()
-        .find(|clause| matches!(clause, Clause::With { .. }))
+        .find(|clause| crate::clause_kind::clause_is_with(clause))
         .map(clauses_not_allowed)
         .or_else(|| {
             (commands > 1 && clauses.iter().any(is_show_current_graph_type))
