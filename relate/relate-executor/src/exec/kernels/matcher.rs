@@ -404,3 +404,122 @@ pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &[Expr]) -> Op
         .collect::<Option<Vec<_>>>()?;
     Some(Chain { start, hops })
 }
+
+fn push_missing<T: PartialEq + Clone>(dst: &mut Vec<T>, src: &[T]) {
+    for item in src {
+        if !dst.contains(item) {
+            dst.push(item.clone());
+        }
+    }
+}
+
+fn merge_nodes(
+    n0: &relate_ir::NodePattern,
+    n1: &relate_ir::NodePattern,
+) -> Option<relate_ir::NodePattern> {
+    if n0.where_clause.is_some() || n1.where_clause.is_some() {
+        return None;
+    }
+    let properties = match (&n0.properties, &n1.properties) {
+        (None, None) => None,
+        (Some(p), None) => Some(p.clone()),
+        (None, Some(p)) => Some(p.clone()),
+        (Some(_), Some(_)) => return None,
+    };
+    let mut labels = n0.labels.clone();
+    push_missing(&mut labels, &n1.labels);
+    let mut prop_keys = n0.prop_keys.clone();
+    push_missing(&mut prop_keys, &n1.prop_keys);
+    let label_expr = match (&n0.label_expr, &n1.label_expr) {
+        (None, None) => None,
+        (Some(e), None) => Some(e.clone()),
+        (None, Some(e)) => Some(e.clone()),
+        (Some(e0), Some(e1)) if e0 == e1 => Some(e0.clone()),
+        (Some(e0), Some(e1)) => Some(relate_ir::LabelExpr::And(vec![e0.clone(), e1.clone()])),
+    };
+    Some(relate_ir::NodePattern {
+        variable: n0.variable.clone().or_else(|| n1.variable.clone()),
+        labels,
+        label_expr,
+        properties,
+        prop_keys,
+        where_clause: None,
+        force_scan: n0.force_scan || n1.force_scan,
+    })
+}
+
+/// Merge two comma-separated 1-hop patterns sharing a single join node into one
+/// 2-hop linear `PathPattern` for chain matching and degree-product folding.
+pub(crate) fn merge_two_one_hop_patterns(
+    patterns: &[relate_ir::PathPattern],
+) -> Option<relate_ir::PathPattern> {
+    if patterns.len() != 2 {
+        return None;
+    }
+    let p0 = &patterns[0];
+    let p1 = &patterns[1];
+    if p0.rels.len() != 1 || p1.rels.len() != 1 || p0.nodes.len() != 2 || p1.nodes.len() != 2 {
+        return None;
+    }
+    let n0_0 = p0.nodes[0].variable.as_ref();
+    let n0_1 = p0.nodes[1].variable.as_ref();
+    let n1_0 = p1.nodes[0].variable.as_ref();
+    let n1_1 = p1.nodes[1].variable.as_ref();
+
+    let m_00 = n0_0.is_some() && n0_0 == n1_0;
+    let m_01 = n0_0.is_some() && n0_0 == n1_1;
+    let m_10 = n0_1.is_some() && n0_1 == n1_0;
+    let m_11 = n0_1.is_some() && n0_1 == n1_1;
+
+    if (m_00 as usize + m_01 as usize + m_10 as usize + m_11 as usize) != 1 {
+        return None;
+    }
+
+    if m_10 {
+        let shared = merge_nodes(&p0.nodes[1], &p1.nodes[0])?;
+        let mut merged = p0.clone();
+        merged.elements.clear();
+        merged.nodes[1] = shared;
+        merged.nodes.push(p1.nodes[1].clone());
+        merged.rels.push(p1.rels[0].clone());
+        return Some(merged);
+    }
+    if m_11 {
+        let shared = merge_nodes(&p0.nodes[1], &p1.nodes[1])?;
+        let mut merged = p0.clone();
+        merged.elements.clear();
+        merged.nodes[1] = shared;
+        merged.nodes.push(p1.nodes[0].clone());
+        let mut r1 = p1.rels[0].clone();
+        r1.direction = r1.direction.flip();
+        merged.rels.push(r1);
+        return Some(merged);
+    }
+    if m_00 {
+        let shared = merge_nodes(&p0.nodes[0], &p1.nodes[0])?;
+        let mut merged = relate_ir::PathPattern {
+            nodes: vec![p0.nodes[1].clone(), shared, p1.nodes[1].clone()],
+            rels: vec![
+                {
+                    let mut r0 = p0.rels[0].clone();
+                    r0.direction = r0.direction.flip();
+                    r0
+                },
+                p1.rels[0].clone(),
+            ],
+            ..p0.clone()
+        };
+        merged.elements.clear();
+        return Some(merged);
+    }
+    if m_01 {
+        let shared = merge_nodes(&p0.nodes[0], &p1.nodes[1])?;
+        let mut merged = p1.clone();
+        merged.elements.clear();
+        merged.nodes[1] = shared;
+        merged.nodes.push(p0.nodes[1].clone());
+        merged.rels.push(p0.rels[0].clone());
+        return Some(merged);
+    }
+    None
+}

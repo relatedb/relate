@@ -207,69 +207,11 @@ fn tally(ctx: ExecCtx<'_>, first: &Hop<'_>, second: &Hop<'_>, starts: &[NodeId])
     tally_walk(ctx, first, second, starts)
 }
 
-fn tally_with_terminal_degree(
+fn tally_pass(
     ctx: ExecCtx<'_>,
     first: &Hop<'_>,
-    proven2: &crate::exec::degree_count::ProvenHop,
     starts: &[NodeId],
-) -> Result<Option<u128>> {
-    let graph = ctx.graph;
-    let mut retained: RetainedTotal =
-        graph.retain_bytes(byte_count(std::mem::size_of_val(starts)))?;
-    let types1 = graph.rel_types_of(first.rel);
-    let mid_pred = Memoized(&first.target);
-    let mut mid_prepared = None;
-    let tallies = WalkTallies::default();
-    let ts = graph.snapshot_ts();
-    let mut total: u128 = 0;
-    let mut arrivals: Vec<(RelId, NodeId)> = Vec::new();
-    let mut buffer_charged = 0usize;
-    for &start in starts {
-        graph.cancel_tick()?;
-        arrivals.clear();
-        graph.try_for_each_hop_resolved(start, first.traverse, &types1, |rid, mid| {
-            graph.cancel_tick()?;
-            if arrivals.len() == arrivals.capacity() {
-                let grown = arrivals.capacity().max(4) * 2 * size_of::<(RelId, NodeId)>();
-                if grown > buffer_charged {
-                    retained.add_bytes(graph, byte_count(grown - buffer_charged))?;
-                    buffer_charged = grown;
-                }
-            }
-            arrivals.push((rid, mid));
-            Ok::<(), Error>(())
-        })?;
-        for &(rid, mid) in &arrivals {
-            graph.cancel_tick()?;
-            if !mid_pred.admits(&mut mid_prepared, ctx, mid)? {
-                continue;
-            }
-            tallies.walk();
-            let deg = proven2.degree(graph, mid, &tallies);
-            let excl = if mid == start
-                && graph
-                    .base()
-                    .rel_identity_at(rid, ts)
-                    .is_some_and(|(_, _, tid)| proven2.type_ids.contains(&tid))
-            {
-                1
-            } else {
-                0
-            };
-            total += u128::from(deg.saturating_sub(excl));
-        }
-    }
-    if !proven2.is_still_valid(graph) {
-        return Ok(None);
-    }
-    Ok(Some(total))
-}
-
-fn tally_walk(
-    ctx: ExecCtx<'_>,
-    first: &Hop<'_>,
-    second: &Hop<'_>,
-    starts: &[NodeId],
+    mut complete: impl FnMut(NodeId, NodeId, RelId) -> Result<u128>,
 ) -> Result<u128> {
     let graph = ctx.graph;
     // The start candidates are a retaining container: charged up front.
@@ -278,23 +220,6 @@ fn tally_walk(
     let types1 = graph.rel_types_of(first.rel);
     let mid_pred = Memoized(&first.target);
     let mut mid_prepared = None;
-    let mut run = MiddleTallies {
-        ctx,
-        second,
-        types2: graph.rel_types_of(second.rel),
-        end_pred: Memoized(&second.target),
-        end_prepared: None,
-        tallies: WalkTallies::default(),
-    };
-    let live = graph.memo_live();
-    // The memoised function is a whole adjacency walk, far costlier than a
-    // probe, so the memo starts after a handful of inputs rather than the
-    // node-check policy's thousand (the break-even rule, ADR-0640).
-    let policy = MemoPolicy {
-        warm_up: TALLY_WARM_UP,
-        ..MemoPolicy::moderate(&live)
-    };
-    let mut memo = RecordedMemo(Memo::new(policy, live));
     let mut total: u128 = 0;
     let mut arrivals: Vec<(RelId, NodeId)> = Vec::new();
     let mut buffer_charged = 0usize;
@@ -321,15 +246,74 @@ fn tally_walk(
             if !mid_pred.admits(&mut mid_prepared, ctx, mid)? {
                 continue;
             }
-            run.first_hop_arrived();
-            total += if mid == start {
-                // The one lineage case: the first hop's rel is also a
-                // candidate of the second hop from `mid`.
-                run.completions_excluding(mid, rid)?
-            } else {
-                memo.0.answer(graph, mid, || run.completions_all(mid))?
-            };
+            total += complete(start, mid, rid)?;
         }
     }
     Ok(total)
+}
+
+fn tally_with_terminal_degree(
+    ctx: ExecCtx<'_>,
+    first: &Hop<'_>,
+    proven2: &crate::exec::degree_count::ProvenHop,
+    starts: &[NodeId],
+) -> Result<Option<u128>> {
+    let graph = ctx.graph;
+    let tallies = WalkTallies::default();
+    let ts = graph.snapshot_ts();
+    let total = tally_pass(ctx, first, starts, |start, mid, rid| {
+        tallies.walk();
+        let deg = proven2.degree(graph, mid, &tallies);
+        let excl = if mid == start
+            && graph
+                .base()
+                .rel_identity_at(rid, ts)
+                .is_some_and(|(_, _, tid)| proven2.type_ids.contains(&tid))
+        {
+            1
+        } else {
+            0
+        };
+        Ok(u128::from(deg.saturating_sub(excl)))
+    })?;
+    if !proven2.is_still_valid(graph) {
+        return Ok(None);
+    }
+    Ok(Some(total))
+}
+
+fn tally_walk(
+    ctx: ExecCtx<'_>,
+    first: &Hop<'_>,
+    second: &Hop<'_>,
+    starts: &[NodeId],
+) -> Result<u128> {
+    let graph = ctx.graph;
+    let mut run = MiddleTallies {
+        ctx,
+        second,
+        types2: graph.rel_types_of(second.rel),
+        end_pred: Memoized(&second.target),
+        end_prepared: None,
+        tallies: WalkTallies::default(),
+    };
+    let live = graph.memo_live();
+    // The memoised function is a whole adjacency walk, far costlier than a
+    // probe, so the memo starts after a handful of inputs rather than the
+    // node-check policy's thousand (the break-even rule, ADR-0640).
+    let policy = MemoPolicy {
+        warm_up: TALLY_WARM_UP,
+        ..MemoPolicy::moderate(&live)
+    };
+    let mut memo = RecordedMemo(Memo::new(policy, live));
+    tally_pass(ctx, first, starts, |start, mid, rid| {
+        run.first_hop_arrived();
+        if mid == start {
+            // The one lineage case: the first hop's rel is also a
+            // candidate of the second hop from `mid`.
+            run.completions_excluding(mid, rid)
+        } else {
+            memo.0.answer(graph, mid, || run.completions_all(mid))
+        }
+    })
 }

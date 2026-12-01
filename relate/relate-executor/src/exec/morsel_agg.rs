@@ -30,9 +30,7 @@ use super::degree_count::{self, AggGroupMode, DegreeAggTarget, DegreeCountOutcom
 use super::kernels::matcher::{self, Chain};
 use super::kernels::scan_segment;
 use super::match_folds::FoldCtx;
-use super::morsel_agg_types::{
-    classify_agg, classify_key, merge_two_one_hop_patterns, AggAccum, AggSpec, KeySpec,
-};
+use super::morsel_agg_types::{classify_agg, classify_key, AggAccum, AggSpec, KeySpec};
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 
@@ -605,7 +603,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             let unrolled = matcher::chain_spelling(patterns);
             unrolled.first().cloned()
         }
-        2 => merge_two_one_hop_patterns(patterns),
+        2 => super::kernels::matcher::merge_two_one_hop_patterns(patterns),
         _ => None,
     };
     let Some(path) = single_pattern else {
