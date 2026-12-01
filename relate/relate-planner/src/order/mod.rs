@@ -12,6 +12,8 @@ use relate_names::NamedToken;
 use crate::stats::{NoPatternStats, PatternStats};
 
 mod estimate;
+#[cfg(test)]
+mod estimator_matrix_tests;
 mod junction;
 mod selectivity;
 mod strategy;

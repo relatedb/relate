@@ -605,6 +605,8 @@ fn rung_container_refused(query: &str) -> bool {
         &sink_slot,
         None,
         None,
+        None,
+        0,
     )
     .unwrap()
     .expect("the follower opens a sink");
@@ -671,6 +673,8 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
         &sink_slot,
         None,
         None,
+        None,
+        0,
     )
     .unwrap()
     .expect("the second MATCH streams");

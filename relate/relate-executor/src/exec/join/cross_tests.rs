@@ -79,9 +79,9 @@ fn snw_q7_cross_clause_hash_join_multiplicity_parity() {
 
 #[test]
 fn cross_clause_hash_join_rows_mode_when_internal_var_needed() {
-    let g = build_snw_q7_graph(140, 2);
+    let g = build_snw_q7_graph(140, 4);
     let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
-                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = 'graph' \
                  RETURN p.id AS pid, i.topic AS topic ORDER BY pid, topic LIMIT 50";
 
     let _ = take_hash_join_engagements();
@@ -98,11 +98,11 @@ fn cross_clause_hash_join_rows_mode_when_internal_var_needed() {
 
 #[test]
 fn cross_clause_hash_join_rows_mode_when_subsequent_clause_consumes_internal_var() {
-    let g = build_snw_q7_graph(140, 2);
+    let g = build_snw_q7_graph(140, 4);
     // MATCH has no immediate projection/reduce (the following clause is WITH i),
     // so Multiplicity mode must be declined in favor of Rows mode to preserve `i`.
     let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
-                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = 'graph' \
                  WITH i \
                  RETURN count(i) AS c";
 
@@ -118,14 +118,14 @@ fn cross_clause_hash_join_rows_mode_when_subsequent_clause_consumes_internal_var
         same_rows(&joined, &nested),
         "rows mode preserves internal var across WITH"
     );
-    assert_eq!(joined.rows, vec![vec![Value::Int(280)]]);
+    assert_eq!(joined.rows, vec![vec![Value::Int(140)]]);
 }
 
 #[test]
 fn cross_clause_hash_join_with_limit_and_early_halt() {
-    let g = build_snw_q7_graph(150, 3);
+    let g = build_snw_q7_graph(150, 4);
     let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
-                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) WHERE i.topic = 'graph' \
                  RETURN p.id AS pid LIMIT 10";
 
     let _ = take_hash_join_engagements();
@@ -138,6 +138,25 @@ fn cross_clause_hash_join_with_limit_and_early_halt() {
     let nested = with_hash_join_disabled(|| exec_cypher(&g, query));
     assert_eq!(joined.rows.len(), 10);
     assert_eq!(joined.rows.len(), nested.rows.len());
+}
+
+#[test]
+fn unfiltered_high_fanin_declines_cross_clause_hash_join() {
+    // Unfiltered target label: walking from every Interest traverses the exact
+    // same edges as expanding from Person plus a wasted hash-table build.
+    let g = build_snw_q7_graph(150, 4);
+    let query = "MATCH (p:Person)-[:LIVES_IN]->(s) WITH p, s \
+                 MATCH (p)-[:HAS_INTEREST]->(i:Interest) \
+                 RETURN count(i) AS c";
+
+    let _ = take_hash_join_engagements();
+    let res = exec_cypher(&g, query);
+    assert_eq!(
+        take_hash_join_engagements(),
+        0,
+        "unfiltered cross-clause fan-in must not waste a hash-table build"
+    );
+    assert_eq!(res.rows, vec![vec![Value::Int(600)]]);
 }
 
 #[test]
@@ -295,18 +314,32 @@ fn snw_q7_benchmark_scale_parity_and_db_hits() {
     let mut params = BTreeMap::new();
     params.insert("interest".into(), Value::String("TOPIC_0".into()));
 
+    let stats = crate::exec::graph_stats::GraphStats::new(&g, &params);
+    let parsed = relate_front::parse_and_lower(query).expect("valid cypher");
+    let planned = relate_planner::plan_with_stats(parsed, &mut |_| false, &stats)
+        .expect("valid planned query");
+    assert_eq!(
+        planned.match_strategy(0, 2),
+        Some(relate_planner::MatchStrategy::HashJoinCrossClause),
+        "planner must select HashJoinCrossClause for SNW q7"
+    );
+
     let _ = take_hash_join_engagements();
-    let records = crate::exec::test_support::profiled_params(&g, query, &params);
-    assert!(
-        take_hash_join_engagements() >= 1,
-        "cross-clause hash join must engage for SNW q7"
+    let recorder = crate::exec::test_support::ClauseRecords(std::cell::RefCell::new(Vec::new()));
+    let joined_res =
+        crate::exec::test_support::run_planned(&g, &planned, query, &params, Some(&recorder))
+            .expect("planned execution");
+    let records = recorder.0.take();
+    assert_eq!(
+        take_hash_join_engagements(),
+        1,
+        "cross-clause hash join must engage exactly once for SNW q7 (not re-scanned per CHAIN_BATCH)"
     );
 
     let total_db_hits: u64 = records.iter().map(|r| r.reads.total()).sum();
 
     let nested_res =
         with_hash_join_disabled(|| try_exec_cypher_params(&g, query, &params).unwrap());
-    let joined_res = try_exec_cypher_params(&g, query, &params).unwrap();
 
     assert!(
         same_rows(&joined_res, &nested_res),

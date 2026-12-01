@@ -468,7 +468,7 @@ fn run_clauses_mode(
                     &sink_class,
                     scope,
                     profile,
-                    strategies.and_then(|s| s.get(i)),
+                    strategies,
                 )?;
                 last_result = arm.last_result.or(last_result);
                 skip = arm.skip;
