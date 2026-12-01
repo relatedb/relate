@@ -10,7 +10,7 @@ tags:
   - values
 title: A vector's durable form is its packed buffer — one family-tagged little-endian codec, base64 only as JSON transport
 REFERENCES:
-  - "[[adr/0127-storage-format-versioning]]"
+  - "[[adr/0127-store-version-compatibility]]"
   - "[[adr/0424-vector-binary-companion]]"
   - "[[adr/0464-float16-vector-coordinate-gate]]"
   - "[[adr/0706-vector-packed-coordinates]]"

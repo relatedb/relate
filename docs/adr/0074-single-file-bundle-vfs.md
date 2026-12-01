@@ -4,7 +4,8 @@ area: engine
 date: 2026-09-21
 deciders: CypherLite maintainers
 name: 0074-single-file-bundle-vfs
-status: accepted
+status: superseded
+status_note: by [ADR-0093](./0093-bundle-wal-page-ownership.md)
 tags:
   - storage
 title: Single-file bundle VFS selected by `.cl` path

@@ -8,16 +8,12 @@ name: 0637-path-construction-and-concatenation-preview
 status: proposed
 tags:
   - cypher
-title: Path values: PATH [ ... ] construction and path || concatenation behind preview gates
+title: "Path values: PATH [ ... ] construction and path || concatenation behind preview gates"
 REFERENCES:
   - "[[adr/0371-preview-feature-gating]]"
 ---
 
 # 0637: Path values: PATH [ ... ] construction and path || concatenation behind preview gates
-
-Status: Proposed
-
-Claim: c71fc14511315657532d8f98af3cef7ba0f6267e
 
 ## Context
 

@@ -11,9 +11,9 @@ tags:
 title: Batched property store and morsel bytecode evaluation
 REFERENCES:
   - "[[adr/0468-soa-batch-substrate]]"
-  - "[[adr/0555-streaming-row-interface]]"
-  - "[[adr/0665-columnar-property-store]]"
-  - "[[adr/0703-vortex-store-feature-gate]]"
+  - "[[adr/0555-operators-stream-rows-never-accumulate]]"
+  - "[[adr/0665-vortex-columnar-property-store]]"
+  - "[[adr/0703-vortex-store-preview-gate]]"
   - "[[adr/0720-flat-bytecode-node-predicate-evaluator]]"
 ---
 
@@ -21,7 +21,7 @@ REFERENCES:
 
 ## Context
 
-The engine read boundary dispatches property reads through [`PropStore`](../../relate/relate-executor/src/graph/prop_store.rs) ([ADR-0665](./0665-columnar-property-store.md)). While the default implementation serves point reads from compact in-memory MVCC version chains, columnar storage engines (such as the optional Vortex store, [ADR-0703](./0703-vortex-store-feature-gate.md)) store data in dense, typed columnar arrays.
+The engine read boundary dispatches property reads through [`PropStore`](../../relate/relate-executor/src/graph/prop_store.rs) ([ADR-0665](./0665-vortex-columnar-property-store.md)). While the default implementation serves point reads from compact in-memory MVCC version chains, columnar storage engines (such as the optional Vortex store, [ADR-0703](./0703-vortex-store-preview-gate.md)) store data in dense, typed columnar arrays.
 
 However, the existing `PropStore` trait only exposed scalar point reads (`point`) and whole-label aggregate/equality lookups. As a result:
 1. Candidate filtering in batch and morsel pipelines was forced to loop candidate-by-candidate through scalar `point` reads, causing repeated cache lookups, dynamic dispatch, and value conversions.

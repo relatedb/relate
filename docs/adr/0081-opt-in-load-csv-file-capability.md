@@ -4,7 +4,7 @@ area: engine
 date: 2026-09-23
 deciders: CypherLite maintainers
 name: 0081-opt-in-load-csv-file-capability
-status: proposed
+status: accepted
 tags:
   - load
   - security

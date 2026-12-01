@@ -10,7 +10,7 @@ tags:
 title: LOAD CSV position functions linenumber() and file()
 REFERENCES:
   - "[[adr/0081-opt-in-load-csv-file-capability]]"
-  - "[[adr/0555-streaming-row-interface]]"
+  - "[[adr/0555-operators-stream-rows-never-accumulate]]"
 ---
 
 # ADR-0731: LOAD CSV position functions linenumber() and file()
@@ -25,7 +25,7 @@ unknown function. Neo4j specifies both as zero-argument, `null` outside a
 
 [ADR-0081](./0081-opt-in-load-csv-file-capability.md) confines local sources to a configured root and leaks no
 host path in errors. The clause is a streaming generator
-([ADR-0555](./0555-streaming-row-interface.md)): it builds one row per record and never holds the records.
+([ADR-0555](./0555-operators-stream-rows-never-accumulate.md)): it builds one row per record and never holds the records.
 
 ## Decision
 

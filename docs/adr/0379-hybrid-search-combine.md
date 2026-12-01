@@ -3,7 +3,8 @@ type: adr
 area: cypher
 claim: 9ddeb5a417f3977c391d314e2142eac1c06b7b43
 name: 0379-hybrid-search-combine
-status: accepted
+status: superseded
+status_note: by [ADR-0378](./0378-ontology-procedures-preview-gate.md)
 tags:
   - dialect
   - search

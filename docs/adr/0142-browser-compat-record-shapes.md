@@ -4,7 +4,8 @@ area: surface
 date: 2026-09-29
 deciders: CypherLite maintainers
 name: 0142-browser-compat-record-shapes
-status: accepted
+status: superseded
+status_note: by [ADR-0152](./0152-neo4j-kernel-version-reporting-policy.md)
 tags:
   - bolt
   - conformance

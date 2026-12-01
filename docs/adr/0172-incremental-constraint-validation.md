@@ -4,7 +4,8 @@ area: engine
 date: 2026-10-06
 deciders: Oskar Hane (agreed in conversation), CypherLite maintainers
 name: 0172-incremental-constraint-validation
-status: accepted
+status: superseded
+status_note: by [ADR-0173](./0173-overlay-owned-redo-log-and-scratch-index.md)
 tags:
   - catalog
 title: Incremental constraint validation

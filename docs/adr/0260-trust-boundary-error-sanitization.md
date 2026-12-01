@@ -4,7 +4,8 @@ area: surface
 date: 2026-09-26
 deciders: CypherLite maintainers
 name: 0260-trust-boundary-error-sanitization
-status: accepted
+status: superseded
+status_note: by [ADR-0122](./0122-pull-auth-hardening.md) and [ADR-0307](./0307-bolt-failure-carries-neo4j-status-codes.md)
 tags:
   - errors
   - security

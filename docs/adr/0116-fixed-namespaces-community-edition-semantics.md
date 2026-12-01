@@ -4,7 +4,8 @@ area: engine
 date: 2026-09-27
 deciders: CypherLite maintainers
 name: 0116-fixed-namespaces-community-edition-semantics
-status: accepted
+status: superseded
+status_note: by [ADR-0229](./0229-remove-system-ontologies-cypher-surface.md) and [ADR-0276](./0276-store-level-databases-catalog.md) and [ADR-0307](./0307-bolt-failure-carries-neo4j-status-codes.md) and [ADR-0590](./0590-administration-command-composition-boundary.md)
 tags:
   - conformance
   - namespaces

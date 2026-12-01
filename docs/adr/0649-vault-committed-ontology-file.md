@@ -13,7 +13,7 @@ REFERENCES:
   - "[[adr/0406-markdown-vault-snapshot-codec]]"
   - "[[adr/0226-ontology-mappings]]"
   - "[[adr/0120-ontology-document-persistence]]"
-  - "[[adr/0487-ontology-spec-1-1-0-pin]]"
+  - "[[adr/0487-ontology-graph-spec-1-1-0-bump]]"
   - "[[adr/0719-store-committed-config-file]]"
 ---
 

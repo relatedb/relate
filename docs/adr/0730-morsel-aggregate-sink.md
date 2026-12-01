@@ -10,9 +10,9 @@ tags:
   - memory
 title: Composable morsel aggregate sink and retirement of bespoke agg_fold kernels
 REFERENCES:
-  - "[[adr/0036-aggregate-folding]]"
-  - "[[adr/0463-workspace-charge-memory-accounting]]"
-  - "[[adr/0555-streaming-row-interface]]"
+  - "[[adr/0036-fold-one-hop-aggregates]]"
+  - "[[adr/0463-expression-allocation-budget]]"
+  - "[[adr/0555-operators-stream-rows-never-accumulate]]"
   - "[[adr/0720-flat-bytecode-node-predicate-evaluator]]"
   - "[[adr/0726-batched-propstore-and-morsel-bytecode]]"
   - "[[adr/0727-morsel-batched-multi-hop-pipeline]]"
@@ -55,10 +55,10 @@ With the landing of the bounded morsel pipeline ([ADR-0727](./0727-morsel-batche
    - **Specialized Group Storage**:
      - Fast `IdMap<NodeId, ...>` integer table when grouping by a single `NodeId` slot.
      - General `IndexMap<Vec<GroupKey>, ...>` for property or multi-key groupings.
-   - **Rigorous Memory Accounting ([ADR-0463](./0463-workspace-charge-memory-accounting.md))**:
+   - **Rigorous Memory Accounting ([ADR-0463](./0463-expression-allocation-budget.md))**:
      - Group table growth is accounted to both `WorkspaceCharge` and `RetainedTotal` before new buckets are inserted.
      - Distinct set payloads are charged on insertion.
-     - Peak memory scales with the number of distinct groups, never with the total path count ([ADR-0555](./0555-streaming-row-interface.md)).
+     - Peak memory scales with the number of distinct groups, never with the total path count ([ADR-0555](./0555-operators-stream-rows-never-accumulate.md)).
 
 3. **Pattern Support**:
    - Handle single-pattern chains with 1 or 2 hops.

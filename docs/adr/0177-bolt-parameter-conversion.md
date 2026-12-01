@@ -4,7 +4,8 @@ area: surface
 date: 2026-10-07
 deciders: CypherLite maintainers
 name: 0177-bolt-parameter-conversion
-status: accepted
+status: superseded
+status_note: by [ADR-0178](./0178-engine-zone-resolver.md) and [ADR-0179](./0179-bolt-parameter-conversion-crate-internal.md) and [ADR-0307](./0307-bolt-failure-carries-neo4j-status-codes.md) and [ADR-0325](./0325-bolt-temporal-results-as-packstream-structs.md) and [ADR-0328](./0328-bolt-bytes-parameters-round-trip.md) and [ADR-0329](./0329-bolt-patch-bolt-utc.md)
 tags:
   - bolt
   - values
