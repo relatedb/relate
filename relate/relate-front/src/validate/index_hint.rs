@@ -44,11 +44,12 @@
 use crate::ast::tree::keeps_operand_predicates;
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_model::identifier::quote_identifier_shaped;
+use relate_model::EntityKind;
 use relate_names::SmallName;
 
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, IndexHint, LabelExpr, MatchClause, PatternElement};
+use relate_parser::{Clause, Expr, IndexHint, LabelExpr, MatchClause, PatternElement, PatternPath};
 
 use super::static_literal::{outside, static_list_element_kinds, static_type_outside};
 
@@ -68,21 +69,22 @@ fn reject_unfulfillable_index_hints(mc: &MatchClause) -> Result<(), EngineError>
     }
     let pattern = PatternBindings::of(&mc.pattern);
     for hint in &mc.using_index {
-        let Some(binding) = pattern.get(&hint.variable) else {
+        let Some(var) = pattern.vars.get(&hint.variable) else {
             return Err(hint.variable.with_str(EngineError::undefined_variable));
         };
         // A node hint needs its label servable from the pattern (asserted,
         // or an arm of a label disjunction) or asserted by a WHERE label
         // predicate; a relationship hint (`USING INDEX r:REL(p)`) needs
         // the type in the relationship pattern's type expression.
-        let labelled = match binding {
-            Binding::Node(labels) => {
-                labels.contains(&hint.label)
-                    || where_has_label(mc.where_expr.as_ref(), &hint.variable, &hint.label)
-            }
-            Binding::Relationship(types) => types.contains(&hint.label),
-        };
-        if !(labelled && where_has_index_predicate(mc.where_expr.as_ref(), hint)) {
+        let labelled = var.asserts_label(hint)
+            || (var.kind == EntityKind::Node
+                && where_has_label(mc.where_expr.as_ref(), &hint.variable, &hint.label));
+        let predicated = mc
+            .where_expr
+            .as_ref()
+            .is_some_and(|expr| where_has_index_predicate(expr, hint))
+            || var.asserts_index_predicate(hint);
+        if !(labelled && predicated) {
             return Err(unfulfillable_hint(hint));
         }
     }
@@ -106,29 +108,65 @@ fn unfulfillable_hint(hint: &IndexHint) -> EngineError {
     )
 }
 
-/// How one pattern variable is bound: a node with the labels an index
-/// hint can be served through (asserted, or a disjunction arm), a
-/// relationship with the types its pattern asserts.
-enum Binding<'a> {
-    Node(&'a IdentHashSet<SmallName>),
-    Relationship(&'a IdentHashSet<SmallName>),
+/// What the graph pattern asserts about one variable name.
+struct VarBinding<'a> {
+    kind: EntityKind,
+    /// The labels a node hint can be served through (asserted, or a
+    /// disjunction arm) or the types a relationship pattern asserts.
+    asserted: IdentHashSet<SmallName>,
+    /// The predicates the pattern element carries itself: its inline
+    /// property map (`{p: v}`, an equality per entry) and its
+    /// element-pattern `WHERE`.
+    inline: Vec<(&'a SmallName, &'a Expr)>,
+    element_where: Vec<&'a Expr>,
 }
 
-/// The graph pattern's variable bindings: per node variable the labels an
-/// index hint can be served through (the pattern's asserted labels plus
-/// its label disjunctions' arms), per relationship variable the asserted
-/// types. A name bound as a node anywhere in the graph pattern is a node
-/// binding; only relationship-only names are relationships (the
-/// type-conflict rule reports the mixed case; the hint only needs the
-/// label set).
+impl VarBinding<'_> {
+    fn new(kind: EntityKind) -> Self {
+        Self {
+            kind,
+            asserted: IdentHashSet::default(),
+            inline: Vec::new(),
+            element_where: Vec::new(),
+        }
+    }
+
+    /// Whether the pattern itself asserts the hint's label (node) or type
+    /// (relationship): in its label expression or, for a node, an
+    /// element-pattern `WHERE` label predicate. The clause `WHERE` is the
+    /// caller's half.
+    fn asserts_label(&self, hint: &IndexHint) -> bool {
+        self.asserted.contains(&hint.label)
+            || (self.kind == EntityKind::Node
+                && self
+                    .element_where
+                    .iter()
+                    .any(|expr| where_has_label(Some(expr), &hint.variable, &hint.label)))
+    }
+
+    /// Whether the pattern itself asserts an index-servable predicate on
+    /// the hint's property: an inline property map entry (an equality, so
+    /// any usable value) or an element-pattern `WHERE` holding one -- the
+    /// same predicates a clause `WHERE` would carry.
+    fn asserts_index_predicate(&self, hint: &IndexHint) -> bool {
+        self.inline
+            .iter()
+            .any(|(key, value)| hint.properties.contains(key) && usable_value(value, hint))
+            || self
+                .element_where
+                .iter()
+                .any(|expr| where_has_index_predicate(expr, hint))
+    }
+}
+
+/// The graph pattern's variable bindings, one record per name.
 #[derive(Default)]
-struct PatternBindings {
-    nodes: IdentHashMap<SmallName, IdentHashSet<SmallName>>,
-    relationships: IdentHashMap<SmallName, IdentHashSet<SmallName>>,
+struct PatternBindings<'a> {
+    vars: IdentHashMap<SmallName, VarBinding<'a>>,
 }
 
-impl PatternBindings {
-    fn of(patterns: &[relate_parser::PatternPath]) -> Self {
+impl<'a> PatternBindings<'a> {
+    fn of(patterns: &'a [PatternPath]) -> Self {
         let mut bindings = Self::default();
         for path in patterns {
             for element in &path.elements {
@@ -140,24 +178,22 @@ impl PatternBindings {
 
     /// Bind one pattern element's variables, recursing into a quantified
     /// group (the one element walk both the flat and the nested view use).
-    fn bind(&mut self, element: &PatternElement) {
+    fn bind(&mut self, element: &'a PatternElement) {
         match element {
-            PatternElement::Node(node) => {
-                if let Some(name) = &node.variable {
-                    let labels = self.nodes.entry(name.clone()).or_default();
-                    if let Some(label_expr) = &node.label_expr {
-                        collect_servable_labels(label_expr, labels);
-                    }
-                }
-            }
-            PatternElement::Relationship(rel) => {
-                if let Some(name) = &rel.variable {
-                    let types = self.relationships.entry(name.clone()).or_default();
-                    if let Some(type_expr) = &rel.type_expr {
-                        collect_asserted_labels(type_expr, types);
-                    }
-                }
-            }
+            PatternElement::Node(node) => self.bind_element(
+                node.variable.as_ref(),
+                EntityKind::Node,
+                node.label_expr.as_ref(),
+                &node.properties,
+                node.where_expr.as_ref(),
+            ),
+            PatternElement::Relationship(rel) => self.bind_element(
+                rel.variable.as_ref(),
+                EntityKind::Relationship,
+                rel.type_expr.as_ref(),
+                &rel.properties,
+                rel.where_expr.as_ref(),
+            ),
             PatternElement::Quantified(qpp) => {
                 for inner in &qpp.elements {
                     self.bind(inner);
@@ -166,12 +202,41 @@ impl PatternBindings {
         }
     }
 
-    /// The binding of `name`; a node binding wins over a relationship one.
-    fn get(&self, name: &SmallName) -> Option<Binding<'_>> {
-        self.nodes
-            .get(name)
-            .map(Binding::Node)
-            .or_else(|| self.relationships.get(name).map(Binding::Relationship))
+    /// Record one element's assertions under its variable. A name bound
+    /// as a node anywhere is a node binding (the type-conflict rule
+    /// reports the mixed case; the hint only needs the label set), so a
+    /// node binding replaces a relationship's type set and a later
+    /// relationship adds nothing to a node.
+    fn bind_element(
+        &mut self,
+        name: Option<&SmallName>,
+        kind: EntityKind,
+        asserted: Option<&LabelExpr>,
+        properties: &'a [(SmallName, Expr)],
+        where_expr: Option<&'a Expr>,
+    ) {
+        let Some(name) = name else { return };
+        let var = self
+            .vars
+            .entry(name.clone())
+            .or_insert_with(|| VarBinding::new(kind));
+        // A node binding replaces everything a relationship of the same
+        // name asserted; a later relationship adds nothing to a node.
+        if kind == EntityKind::Node && var.kind == EntityKind::Relationship {
+            *var = VarBinding::new(EntityKind::Node);
+        }
+        if kind == var.kind {
+            if let Some(label_expr) = asserted {
+                match kind {
+                    EntityKind::Node => collect_servable_labels(label_expr, &mut var.asserted),
+                    EntityKind::Relationship => {
+                        collect_asserted_labels(label_expr, &mut var.asserted)
+                    }
+                }
+            }
+            var.inline.extend(properties.iter().map(|(k, v)| (k, v)));
+            var.element_where.extend(where_expr);
+        }
     }
 }
 
@@ -259,28 +324,30 @@ fn where_has_label(expr: Option<&Expr>, variable: &SmallName, label: &SmallName)
     )
 }
 
+/// Whether a call is `id()` / `elementId()`, which cannot feed an index seek.
+fn is_id_call(e: &Expr) -> bool {
+    match e {
+        Expr::FunctionCall(fc) => {
+            let name = fc.name.with_str(str::to_ascii_lowercase);
+            name == "id" || name == "elementid"
+        }
+        _ => false,
+    }
+}
+
+/// Whether a predicate's value side can feed the hinted index's seek: not an
+/// `id()` / `elementId()` call, and for a string-only (TEXT) hint not a
+/// known non-string.
+fn usable_value(e: &Expr, hint: &IndexHint) -> bool {
+    !(hint.kind.serves_only_strings() && is_known_non_string(e)) && !is_id_call(e)
+}
+
 /// Whether the WHERE clause contains a compatible index predicate on the
 /// hint's `<variable>.<property>`.
-fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
-    let Some(expr) = expr else { return false };
-    let target = |e: &Expr| match e {
-        Expr::Property(prop) => match &prop.expr {
-            Expr::Variable(name) if name == &hint.variable => {
-                hint.properties.contains(&prop.property)
-            }
-            _ => false,
-        },
-        _ => false,
-    };
-    let usable_value = |e: &Expr| {
-        !(hint.kind.serves_only_strings() && is_known_non_string(e))
-            && match e {
-                Expr::FunctionCall(fc) => {
-                    let name = fc.name.with_str(str::to_ascii_lowercase);
-                    name != "id" && name != "elementid"
-                }
-                _ => true,
-            }
+fn where_has_index_predicate(expr: &Expr, hint: &IndexHint) -> bool {
+    let target = |e: &Expr| {
+        crate::ast::tree::var_property(e)
+            .is_some_and(|(var, prop)| var == &hint.variable && hint.properties.contains(prop))
     };
     // Only the top-level boolean structure is searched (see
     // `descends_to_servable_operand`); subquery bodies stay opaque: an
@@ -292,11 +359,12 @@ fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
             Expr::Comparison(cmp) => {
                 let op = cmp.op;
                 matches!(op, "=" | "<" | ">" | "<=" | ">=")
-                    && ((target(&cmp.left) && usable_value(&cmp.right))
-                        || (target(&cmp.right) && usable_value(&cmp.left)))
+                    && ((target(&cmp.left) && usable_value(&cmp.right, hint))
+                        || (target(&cmp.right) && usable_value(&cmp.left, hint)))
             }
             Expr::In(in_expr) => {
                 target(&in_expr.expr)
+                    && !is_id_call(&in_expr.list)
                     && !(hint.kind.serves_only_strings()
                         && list_holds_known_non_string(&in_expr.list))
             }
@@ -399,6 +467,16 @@ mod tests {
              WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
             // A relationship hint whose pattern carries another type.
             "MATCH ()-[r:OTHER]->() USING INDEX r:REL(age) WHERE r.age > 1 RETURN r",
+            // An inline map on another property, or an id() value, does not
+            // serve the hinted property.
+            "MATCH (n:Person {lastname: 'T'}) USING INDEX n:Person(name) RETURN n",
+            "MATCH (n:Person {id: id(n)}) USING INDEX n:Person(id) RETURN n",
+            // `IN` over an id() list is no index seek either.
+            "MATCH (n:Person) USING INDEX n:Person(id) WHERE n.id IN id(n) RETURN n",
+            // A TEXT hint over an inline map holding a non-string.
+            "MATCH (n:Person {name: 1}) USING TEXT INDEX n:Person(name) RETURN n",
+            // The inline map belongs to the other node.
+            "MATCH (n:Person), (m:Person {name: 'J'}) USING INDEX n:Person(name) RETURN n",
             // No compatible predicate at all.
             "MATCH (n:Person) USING INDEX n:Person(age) RETURN n",
             // `IS NULL` is not index-servable; live rejects the `NOT … IS NULL`
@@ -460,6 +538,8 @@ mod tests {
         for query in [
             "MATCH (n:Person) USING INDEX n:Person(age) WHERE n.age = 30 RETURN n",
             "MATCH (n) USING INDEX n:Person(name) WHERE n:Person AND n.name = 'Johan' RETURN n",
+            // The label supplied by an element-pattern `WHERE`.
+            "MATCH (n WHERE n:Person) USING INDEX n:Person(name) WHERE n.name = 'J' RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(name) WHERE n.name STARTS WITH 'J' RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(name) WHERE n.name IN ['a', 'b'] RETURN n",
             "MATCH (n:Person) USING INDEX n:Person(age) WHERE n.age > 30 RETURN n",
@@ -472,6 +552,16 @@ mod tests {
             // A bounding box over the hinted point property, corners free.
             "MATCH (p:Label) USING INDEX SEEK p:Label(prop) \
              WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
+            // An inline property map is an equality on its property.
+            "MATCH (n:Person {name: 'Johan'}) USING INDEX n:Person(name) RETURN n",
+            "MATCH (n:Person {name: $name}) USING INDEX n:Person(name) RETURN n",
+            "MATCH (n:Person {age: 30, name: 'J'}) USING INDEX n:Person(name) RETURN n",
+            "MATCH ()-[r:REL {age: 5}]->() USING INDEX r:REL(age) RETURN r",
+            // Element-pattern WHERE carries the predicate too.
+            "MATCH (n:Person WHERE n.age > 30) USING INDEX n:Person(age) RETURN n",
+            // The LOAD CSV shape: two hinted nodes, each with an inline map.
+            "MATCH (l:Login {loginId: line.u}), (p:Permission {platformId: line.p}) \
+             USING INDEX l:Login(loginId) USING INDEX p:Permission(platformId) RETURN l",
             // A conjunctive label expression asserts both labels.
             "MATCH (n:A&B) USING INDEX n:A(p) WHERE n.p = 1 RETURN n",
             // A pattern label disjunction serves a hint on an arm's label

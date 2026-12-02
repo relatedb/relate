@@ -130,7 +130,7 @@ fn observe_join_hints(notifications: &mut Vec<Notification>, join_hints: &[JoinH
 /// The role a hint's variable binds as, in one pass over the pattern
 /// payloads: a node binding wins over a relationship binding of the same
 /// name, exactly the front end's fulfillability tie-break (`relate_front`
-/// `PatternBindings::get`); `None` when no element binds the name.
+/// `VarKind`); `None` when no element binds the name.
 fn hinted_entity_kind(patterns: &[PathPattern], variable: &SmallName) -> Option<EntityKind> {
     let (mut binds_node, mut binds_relationship) = (false, false);
     for pattern in patterns {

@@ -373,3 +373,32 @@ fn a_relationship_hint_is_served_by_a_relationship_index_only() {
         "a relationship index must not serve a node hint"
     );
 }
+
+/// An inline property map is the equality an index hint needs: the hinted
+/// query runs, with one hint per pattern node, and returns the matched rows
+/// (the form the LOAD CSV hint scenarios use; `WHERE` and inline forms are
+/// the same predicate).
+#[test]
+fn an_inline_property_map_fulfils_an_index_hint() {
+    let mut conn = connection();
+    run(
+        &mut conn,
+        "UNWIND range(0, 9) AS i CREATE (:Login {loginId: toString(i)}), \
+         (:Permission {platformId: toString(i)})",
+    );
+    run(&mut conn, "CREATE INDEX FOR (l:Login) ON (l.loginId)");
+    run(
+        &mut conn,
+        "CREATE INDEX FOR (p:Permission) ON (p.platformId)",
+    );
+    let both = "UNWIND [{u: '1', p: '5'}, {u: '2', p: '4'}] AS line \
+                MATCH (l:Login {loginId: line.u}), (p:Permission {platformId: line.p}) \
+                USING INDEX l:Login(loginId) USING INDEX p:Permission(platformId) \
+                RETURN count(*) AS n";
+    assert_eq!(scalar_one(&mut conn, both), int(2));
+    // The inline map on a different property does not serve the hint.
+    let err = conn
+        .query("MATCH (l:Login {other: 1}) USING INDEX l:Login(loginId) RETURN l")
+        .unwrap_err();
+    assert!(err.to_string().contains("cannot be fulfilled"), "{err}");
+}
