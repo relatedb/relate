@@ -497,6 +497,24 @@ impl Graph {
     /// declared seek family and the lazy
     /// postings' single-key serve (ADR-0614) re-check through this same
     /// filter, so both answer exactly the same candidates.
+    /// Raw-version per-candidate re-check shared by [`Self::finish_ids`] and
+    /// streaming declared-index walks: true when `id` has a visible version at
+    /// `ts` carrying every label in `lids` and a `kid` property passing `pred`.
+    pub(in crate::graph) fn raw_node_matches(
+        &self,
+        id: NodeId,
+        lids: &[u32],
+        kid: u32,
+        ts: u64,
+        pred: &impl Fn(&Value) -> bool,
+    ) -> bool {
+        self.nodes.get(&id).is_some_and(|vers| {
+            visible_version(&vers, ts).is_some_and(|ver| {
+                ver.live.has_labels(lids) && ver.live.props.get(kid).is_some_and(pred)
+            })
+        })
+    }
+
     pub(in crate::graph) fn finish_ids(
         &self,
         acc: impl IntoIterator<Item = NodeId>,
@@ -514,13 +532,7 @@ impl Graph {
         };
         let mut ids: Vec<_> = acc
             .into_iter()
-            .filter(|id| {
-                self.nodes.get(id).is_some_and(|vers| {
-                    visible_version(&vers, ts).is_some_and(|ver| {
-                        ver.live.has_labels(&lids) && ver.live.props.get(kid).is_some_and(&pred)
-                    })
-                })
-            })
+            .filter(|&id| self.raw_node_matches(id, &lids, kid, ts, &pred))
             .collect();
         ids.sort_unstable();
         ids.dedup();

@@ -231,7 +231,9 @@ impl<'a> ExecGraph<'a> {
             return Ok(None);
         }
         self.base
-            .count_range_seek_arms(arms, key, op, bound, self.snapshot_ts())
+            .count_range_seek_arms(arms, key, op, bound, self.snapshot_ts(), || {
+                self.cancel_tick()
+            })
     }
 
     pub(crate) fn lookup_spatial(

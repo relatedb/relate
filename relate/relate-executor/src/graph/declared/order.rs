@@ -680,22 +680,28 @@ pub(super) fn range_ids(
     out
 }
 
-/// Superset of values on the far side of a bound, preserving posting order
-/// without hashing so callers can merge or filter across arms directly.
-pub(super) fn range_vec(
+/// Visit candidate ids in the range superset without allocating an intermediate
+/// collection; stops early when `visit` returns [`ControlFlow::Break`].
+pub(super) fn each_range_id(
     order: &BTreeMap<OrderKey, Postings>,
     op: BinaryOp,
     bound: &Value,
-) -> Vec<NodeId> {
-    let mut out = Vec::new();
+    mut visit: impl FnMut(NodeId) -> ControlFlow<()>,
+) {
+    let mut stopped = false;
     scan::visit_range_postings(order, op, bound, |ids| {
-        out.reserve(ids.len());
-        let _ = ids.each(|id| {
-            out.push(id);
-            std::ops::ControlFlow::Continue(())
+        if stopped {
+            return;
+        }
+        ids.each(|id| {
+            if visit(id).is_break() {
+                stopped = true;
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         });
     });
-    out
 }
 
 /// Upper bound on [`range_ids`], summed from posting lengths. A node posted

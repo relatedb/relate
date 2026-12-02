@@ -4,6 +4,7 @@
 //! The pair wiring (build, drain, drop) these read stays in the parent.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::BinaryOp;
@@ -13,7 +14,7 @@ use super::index_postings::EqualityRoute;
 use super::order::{self, RangeSeek, SpatialSeek};
 use super::{intersect_acc, point, text, DrainState};
 use crate::graph::*;
-use crate::tiered_set::{TieredWordSet, WordHash};
+use crate::tiered_set::{id_word, TieredWordSet, WordHash};
 
 impl Graph {
     /// The shared seek: drain each indexed label's pair, scan it, intersect
@@ -374,9 +375,10 @@ impl Graph {
     }
 
     /// Count distinct live nodes at `ts` matching at least one label conjunction
-    /// arm in `arms` whose `key` property satisfies `op bound`, reading directly
-    /// from declared range indexes without materializing candidate sets or rows.
-    /// Returns `Ok(None)` if any arm cannot be served by a declared range index.
+    /// arm in `arms` whose `key` property satisfies `op bound`, streaming
+    /// directly over declared range index postings without materializing
+    /// candidate vectors or rows. Returns `Ok(None)` if any arm cannot be served
+    /// by a declared range index.
     pub(crate) fn count_range_seek_arms(
         &self,
         arms: &[Vec<String>],
@@ -384,6 +386,7 @@ impl Graph {
         op: BinaryOp,
         bound: &Value,
         ts: u64,
+        mut on_tick: impl FnMut() -> Result<()>,
     ) -> Result<Option<usize>> {
         if arms.is_empty() || order::order_key(bound).is_none() {
             return Ok(None);
@@ -422,30 +425,37 @@ impl Graph {
         let mut seen = TieredWordSet::new(WordHash::Id);
         let mut matched = 0usize;
         let mut examined = 0u64;
+        let mut err: Option<relate_core::Error> = None;
+        let pred = |v: &Value| order::cmp_holds(v, op, bound);
         for (kid, best_lid, all_lids) in resolved {
             let Some(st) = self.indexes.range_pairs.get(&(best_lid, kid)) else {
                 return Ok(None);
             };
-            let ids = order::range_vec(&st.order, op, bound);
-            drop(st);
-            for id in ids {
+            order::each_range_id(&st.order, op, bound, |id| {
                 examined += 1;
+                if let Err(e) = on_tick() {
+                    err = Some(e);
+                    return ControlFlow::Break(());
+                }
                 // Check label conjunction, snapshot visibility, and predicate before
                 // recording `id` in `seen` so a multi-labeled node rejected by an
                 // earlier arm is still counted if a later arm admits it.
-                let ok = self.nodes.get(&id).is_some_and(|vers| {
-                    visible_version(&vers, ts).is_some_and(|ver| {
-                        ver.live.has_labels(&all_lids)
-                            && ver
-                                .live
-                                .props
-                                .get(kid)
-                                .is_some_and(|v| order::cmp_holds(v, op, bound))
-                    })
-                });
-                if ok && seen.insert(id as u64, "count")? {
-                    matched += 1;
+                if self.raw_node_matches(id, &all_lids, kid, ts, &pred) {
+                    match seen.insert(id_word(id), "count") {
+                        Ok(true) => matched += 1,
+                        Ok(false) => {}
+                        Err(e) => {
+                            err = Some(e);
+                            return ControlFlow::Break(());
+                        }
+                    }
                 }
+                ControlFlow::Continue(())
+            });
+            drop(st);
+            if let Some(e) = err {
+                crate::ctx::count_node_reads(examined);
+                return Err(e);
             }
         }
         crate::ctx::count_node_reads(examined);

@@ -29,12 +29,20 @@
 //! the pattern walker (a unit test greps this source to hold that).
 
 use relate_core::tokens::WorkspaceCharge;
-use relate_core::Result;
+use relate_core::{NodeId, Result};
 
 use crate::hash_seed::{id_set_with_capacity, seeded_set_with_capacity, IdSet, SeededSet};
 #[cfg(test)]
 use crate::workspace::word_set_bytes;
 use crate::workspace::{charge_set_delta, word_insert_delta};
+
+/// A node id as the raw word [`TieredWordSet`] holds: `NodeId` is `i64` and
+/// the bit-pattern cast is injective over its whole range, so distinct ids
+/// stay distinct words whatever their sign.
+#[inline]
+pub(crate) fn id_word(id: NodeId) -> u64 {
+    id as u64
+}
 
 /// T1's capacity: `2^4` words, 128 B — two cache lines.
 const INLINE_WORDS: usize = 16;
