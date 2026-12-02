@@ -134,17 +134,14 @@ fn concluding(clause: &Clause, descend: &dyn Fn(&Query) -> bool) -> Concluding {
         // standalone top-level call's own rows go through the
         // concluding-call path, never this decision. For seeding, a void
         // call seeds one row, as a write does; a `YIELD` call's rows are
-        // the stage's rows, so an empty one seeds nothing. A call written
-        // without `YIELD` stands for the void call: the compile-time 42N25
-        // check rejects a non-void call without `YIELD` anywhere inside a
-        // query — top-level parts and every nested body alike — so a
-        // written tail without `YIELD` always denotes a void call and the
-        // seeding answer needs no registry lookup. (The `YIELD`-call
-        // seeding arm stays reachable for an IR-level verdict only; the
-        // front end rejects the shape that would reach it.)
-        Clause::Call { yield_items, .. } => Concluding {
+        // the stage's rows, so an empty one seeds nothing — the void tail
+        // read through [`Clause::is_void_call`], the one spelling of the
+        // fact. (The `YIELD`-call seeding arm stays reachable for an
+        // IR-level verdict only; the front end rejects the shape that
+        // would reach it.)
+        Clause::Call { .. } => Concluding {
             spills: false,
-            unit_output: !yield_items.has_yield(),
+            unit_output: clause.is_void_call(),
         },
         other => {
             let projects = clause_projects_rows(other);

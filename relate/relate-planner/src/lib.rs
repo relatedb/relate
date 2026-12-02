@@ -92,6 +92,7 @@ pub use crate::stats::{
     RowEstimate,
 };
 pub use crate::validate::check_union_joiners;
+pub use crate::validate::write::reject_subquery_expression_body;
 
 /// Test helper: parse `cypher` and plan it with no write procedures
 /// registered. Shared by the `namespaces`, `query_type` and `inline` test

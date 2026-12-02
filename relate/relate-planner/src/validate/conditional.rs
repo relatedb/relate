@@ -166,9 +166,7 @@ fn concluding_arm_class(
     use relate_ir::Clause as Ir;
     Ok(match clause {
         Ir::Return { .. } => ConditionalArmClass::Returning,
-        Ir::Call {
-            name, yield_items, ..
-        } => call_arm_class(name, yield_items, is_write_procedure),
+        Ir::Call { name, .. } => call_arm_class(name, clause.is_void_call(), is_write_procedure),
         Ir::CallSubquery { query, .. } => subquery_call_arm_class(query, is_write_procedure)?,
         Ir::Conditional {
             branches,
@@ -191,8 +189,9 @@ fn concluding_arm_class(
     })
 }
 
-/// The `CALL` arm's class: no `YIELD` is the void-call arm
-/// (`db.awaitIndexes()`), and a writes-flagged procedure concludes a
+/// The `CALL` arm's class: the void tail ([`Clause::is_void_call`], the
+/// one spelling of the fact) is the void-call arm (`db.awaitIndexes()`),
+/// and a writes-flagged procedure concludes a
 /// unit arm regardless of its `YIELD`; a reading `YIELD` call reads.
 ///
 /// The registry's flag rides the [`procedure_call_writes`] bridge, and
@@ -204,10 +203,10 @@ fn concluding_arm_class(
 /// registered-read test).
 fn call_arm_class(
     name: &relate_names::SmallName,
-    yield_items: &relate_ir::YieldItems,
+    void_call: bool,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> ConditionalArmClass {
-    if !yield_items.has_yield() || procedure_call_writes(name, is_write_procedure) {
+    if void_call || procedure_call_writes(name, is_write_procedure) {
         ConditionalArmClass::Unit
     } else {
         ConditionalArmClass::ReadOnly

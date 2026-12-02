@@ -6,12 +6,15 @@
 //! empty result — and a top-level unit `WHEN` returns no rows. A `NEXT`
 //! stage ending in a void call seeds the next stage with one row
 //! (ADR-0287), like a write stage. A standalone top-level call keeps
-//! returning its own rows. Every expectation is the reference
-//! implementation's answer on the `CREATE (:A), (:B)` graph.
+//! returning its own rows. An `EXISTS { … }` / `COUNT { … }` body
+//! concluding in a void call keeps its rows the same way — the terminal
+//! call's empty unit result is the statement-boundary fact, never the
+//! body's rows. Every expectation is the reference implementation's
+//! answer on the `CREATE (:A), (:B)` graph.
 
 use crate::common;
 
-use common::{column_ints, column_strings, connection, rows, run};
+use common::{column_ints, column_strings, connection, first_column_bools, rows, run};
 
 /// The two-label graph every case runs on: `db.labels()` yields two rows.
 fn ab_store() -> relate::Connection {
@@ -108,6 +111,94 @@ fn a_when_arm_concluding_in_a_call_is_unit() {
         ),
         vec![1, 2]
     );
+}
+
+/// An `EXISTS`/`COUNT` expression-subquery body concluding in a void
+/// call keeps its rows: the call passed the driving rows through — a
+/// lone void-call body its one unit row — and the empty unit result the
+/// terminal call reports (a statement-boundary fact) never shadows
+/// them. A void call over an emptied driving table passes nothing
+/// through, a void call with clauses after it keeps the pipeline rows,
+/// and the yielding controls bracket the rule (the missing-`YIELD`
+/// rejection is `procedure_validation`'s battery, not this test's
+/// subject).
+#[test]
+fn an_expression_subquery_body_concluding_in_a_void_call_keeps_its_rows() {
+    let mut c = ab_store();
+    // The EXISTS family: the lone void call, the void call after other
+    // clauses, the void UNION arms, the mid-body void call with clauses
+    // after it, the NEXT-tail chains, the per-outer-row answers, the
+    // emptied driving table (a void call never fabricates the unit row
+    // over no rows), and the yielding control.
+    for (statement, expected) in [
+        ("RETURN EXISTS { CALL db.awaitIndexes() } AS e", vec![true]),
+        (
+            "RETURN EXISTS { MATCH (n) CALL db.awaitIndexes() } AS e",
+            vec![true],
+        ),
+        (
+            "RETURN EXISTS { CALL db.awaitIndexes() UNION CALL db.awaitIndexes() } AS e",
+            vec![true],
+        ),
+        (
+            "RETURN EXISTS { CALL db.awaitIndexes() WITH 1 AS x } AS e",
+            vec![true],
+        ),
+        (
+            "RETURN EXISTS { CALL db.awaitIndexes() NEXT RETURN 1 AS a } AS e",
+            vec![true],
+        ),
+        (
+            "RETURN EXISTS { MATCH (n) CALL db.awaitIndexes() NEXT RETURN 1 AS a } AS e",
+            vec![true],
+        ),
+        (
+            "UNWIND [1, 2] AS i RETURN EXISTS { CALL db.awaitIndexes() } AS e",
+            vec![true, true],
+        ),
+        (
+            "RETURN EXISTS { MATCH (n:Nope) CALL db.awaitIndexes() } AS e",
+            vec![false],
+        ),
+        (
+            "RETURN EXISTS { CALL db.labels() YIELD label } AS e",
+            vec![true],
+        ),
+    ] {
+        assert_eq!(
+            first_column_bools(&run(&mut c, statement)),
+            expected,
+            "{statement}"
+        );
+    }
+    // The COUNT family: the lone void call's one unit row, the void call
+    // after other clauses counting the driving rows, the NEXT-tail
+    // chain, the emptied driving table, and the yielding controls (a
+    // `YIELD` call's own rows are the body's rows, composed with the
+    // driving rows before it).
+    for (statement, expected) in [
+        ("RETURN COUNT { CALL db.awaitIndexes() } AS c", 1),
+        ("RETURN COUNT { MATCH (n) CALL db.awaitIndexes() } AS c", 2),
+        (
+            "RETURN COUNT { CALL db.awaitIndexes() NEXT RETURN 1 AS a } AS c",
+            1,
+        ),
+        (
+            "RETURN COUNT { MATCH (n:Nope) CALL db.awaitIndexes() } AS c",
+            0,
+        ),
+        ("RETURN COUNT { CALL db.labels() YIELD label } AS c", 2),
+        (
+            "RETURN COUNT { MATCH (n) CALL db.labels() YIELD label } AS c",
+            4,
+        ),
+    ] {
+        assert_eq!(
+            column_ints(&mut c, statement),
+            vec![expected],
+            "{statement}"
+        );
+    }
 }
 
 #[test]

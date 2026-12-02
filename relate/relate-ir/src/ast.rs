@@ -390,6 +390,24 @@ impl Clause {
             _ => None,
         }
     }
+
+    /// Whether this clause is a void procedure call by its written tail —
+    /// a `CALL` with no `YIELD`. The compile-time 42N25 check rejects a
+    /// non-void call without `YIELD` anywhere inside a query — top-level
+    /// parts and every nested body alike — so a written tail without
+    /// `YIELD` always denotes the void call and no reader of this fact
+    /// needs a registry lookup. The one spelling of the void-tail fact:
+    /// the executor's concluding-clause decision (its `Call` arm's
+    /// seeding answer), the expression-subquery row fold
+    /// (`subquery_eval`), and the planner's conditional arm
+    /// classification all derive it here rather than re-reading
+    /// `YieldItems::has_yield`.
+    pub fn is_void_call(&self) -> bool {
+        matches!(
+            self,
+            Clause::Call { yield_items, .. } if !yield_items.has_yield()
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

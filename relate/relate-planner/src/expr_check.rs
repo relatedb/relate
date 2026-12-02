@@ -10,7 +10,7 @@ use relate_core::{Error, Result};
 // known-function registry is owned by `relate-front`. The planner binds
 // against these single definitions instead of keeping local copies.
 use relate_front::agg::is_aggregate_name as is_agg_fn;
-use relate_ir::{BinaryOp, Clause, Expr, MapProjectionItem, UnaryOp};
+use relate_ir::{BinaryOp, Expr, MapProjectionItem, UnaryOp};
 use relate_names::SmallName;
 
 use crate::binding::{require_bound, Binding, Env, EnvBridge};
@@ -208,18 +208,11 @@ fn check_subquery_expression(
     // One chain-composition gate: the body is the whole statement chain, so
     // a `NEXT` stage's FINISH or write is the same violation as the first
     // stage's. The first violation reports its authored error.
-    if crate::query_any_clause(&scoped_query, &mut |clause| {
-        matches!(clause, Clause::Finish)
-    }) {
-        return Err(Error::syntax(
-            "InvalidClauseComposition: FINISH is not allowed in a subquery expression",
-        ));
-    }
-    if crate::validate::write::query_contains_write(&scoped_query, is_write_procedure) {
-        return Err(Error::syntax(
-            "InvalidClauseComposition: writes are not allowed in subquery expressions",
-        ));
-    }
+    // The one admission battery — the same refusal the executor's
+    // defense-in-depth seam raises for hand-built IR
+    // (`reject_subquery_expression_body`, the single home of both gates
+    // and their authored messages).
+    crate::validate::write::reject_subquery_expression_body(&scoped_query, is_write_procedure)?;
     // Non-entity imports are shadowable by this body's own pattern
     // variables: `EXISTS { (n) … }` binds a fresh node `n` even when the
     // enclosing scope bound `n` to a scalar (the source's "subquery may open
