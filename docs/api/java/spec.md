@@ -228,9 +228,13 @@ JVM:
 1. `RELATE_LIB`, when set and non-empty, is passed to JNA unchanged.
    A **development escape hatch** for a self-built library — not a
    deployment mechanism.
-2. Otherwise the bundled resource for the running platform is extracted
+2. On the Android runtime (`java.vm.vendor` is `The Android Project`),
+   the library name `relate_ffi` is returned and JNA resolves
+   `librelate_ffi.so` from the APK's native directory (ADR-0750). Android
+   is detected from the runtime; it is not a bundled-platform row.
+3. Otherwise the bundled resource for the running platform is extracted
    and loaded by absolute path.
-3. Otherwise the first database call fails with a loud `RelateException`
+4. Otherwise the first database call fails with a loud `RelateException`
    (the library resolves lazily, so the exception reaches every caller
    unwrapped, not just the first — no `ExceptionInInitializerError`):
 
