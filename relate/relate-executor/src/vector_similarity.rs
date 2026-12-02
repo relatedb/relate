@@ -232,6 +232,16 @@ impl CandidateCoords<'_> {
         }
     }
 
+    /// Whether the source holds 2-byte rows — a half-width `VECTOR`
+    /// (ADR-0736); a plain list never does. The one decline question the
+    /// packed matrix asks of a candidate.
+    pub(crate) fn is_half_width(&self) -> bool {
+        match self {
+            CandidateCoords::Vector(coords) => coords.is_half_width(),
+            CandidateCoords::List(_) => false,
+        }
+    }
+
     /// The coordinates as one `f64` list — the packed family's own
     /// widening, or the list's fallible `value_coord` walk (the same
     /// skip contract the scan applies). The query side's one conversion.

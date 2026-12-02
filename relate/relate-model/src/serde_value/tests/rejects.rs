@@ -310,41 +310,5 @@ fn persistence_encoder_rejects_non_finite_and_graph_entities_at_nested_paths() {
     );
 }
 
-// ADR-0706 moved the shape/variant/range validation this test used to
-// exercise at the encoder into the canonical `CypherValue::vector`
-// constructor: a malformed Vector can no longer be *constructed*, so
-// nothing downstream re-checks it. The dim-mismatch shape is gone
-// entirely (the constructor derives `dim`); the range/precision/family
-// rejections are the constructor's invariant asserts, covered below. The
-// typed user-input rejections live at the coercion boundaries — the
-// serde decoder's fail-closed paths and `vector()`'s error classes.
-
-#[test]
-#[should_panic(expected = "out of INTEGER8 range")]
-fn vector_constructor_rejects_a_width_overflow() {
-    CypherValue::vector(VectorCoordKind::Int8, VectorCoords::from_int(vec![128]));
-}
-
-#[test]
-#[should_panic(expected = "loses precision")]
-fn vector_constructor_rejects_a_kind_inexact_coordinate() {
-    // The F32 family is always f32-exact by representation, so the
-    // precision assert can only fire for the narrower float kinds: an
-    // f32-representable value outside Float16's range.
-    CypherValue::vector(VectorCoordKind::Float16, VectorCoords::from_f32(vec![1e5]));
-}
-
-#[test]
-#[should_panic(expected = "non-finite")]
-fn vector_constructor_rejects_a_nan_float64_coordinate() {
-    CypherValue::vector(
-        VectorCoordKind::Float64,
-        VectorCoords::from_f64(vec![f64::NAN]),
-    );
-}
-
-#[test]
-#[should_panic(expected = "family does not match kind")]
-fn vector_constructor_rejects_a_family_kind_mismatch() {
-    CypherValue::vector(VectorCoordKind::Int64, VectorCoords::from_f64(vec![1.0]));
-}
+// The `CypherValue::vector` constructor-invariant rejections (ADR-0706,
+// ADR-0736) live beside the invariant in `vector/coords.rs`.

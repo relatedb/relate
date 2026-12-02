@@ -136,8 +136,12 @@ or `value_encoding: 5` — before modifying any data.
 
 The current markers also carry a vector as its packed buffer
 ([ADR-0735](https://github.com/relatedb/relate/blob/main/docs/adr/0735-vector-compact-durable-encoding.md)):
-a family tag (`f32`, `f64`, `i64`) and the little-endian coordinate bytes as
-base64, instead of one JSON number per coordinate. Stores written before it
+a family tag (`f32`, `f64`, `i64`, and the half-width `f16` / `bf16` of a
+FLOAT16 / BFLOAT16 vector, two bytes per coordinate,
+[ADR-0736](https://github.com/relatedb/relate/blob/main/docs/adr/0736-vector-stored-precision.md))
+and the little-endian coordinate bytes as base64, instead of one JSON number
+per coordinate. A FLOAT16 / BFLOAT16 vector an earlier build wrote under the
+`f32` tag reads back into its own half-width family. Stores written before it
 (manifest 5/6, encoding 2/3, `MDBWAL01`/`MDBWAL02`) stay readable and decode
 the element-wise form; they are rewritten at the next checkpoint.
 

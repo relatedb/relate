@@ -7,20 +7,24 @@ use std::sync::Arc;
 
 use relate_core::temporal::{datetime_from_epoch, Temporal};
 use relate_core::{Value, VectorCoordKind};
-use relate_model::{Coord, VectorCoords};
+use relate_model::decode_durable_bytes;
 
 /// An id, count or record length that the spill format stores in 32 bits.
 /// Exceeding it means a single value or table past 4 GiB entries: refuse
 /// loudly instead of wrapping.
-pub(crate) fn to_u32(n: usize) -> u32 {
-    u32::try_from(n).expect("spill format stores ids and lengths in 32 bits")
+pub(crate) fn to_u32(n: impl TryInto<u32>) -> u32 {
+    n.try_into()
+        .ok()
+        .expect("spill format stores ids and lengths in 32 bits")
 }
 
 /// Spilled temporal tags (after the five scalar tags 0-4).
 const TAG_DATE: u8 = 5;
 const TAG_LOCAL_DATETIME: u8 = 6;
 const TAG_DATETIME: u8 = 7;
-/// A vector: kind index, dimension, then the packed coordinates.
+/// A vector: kind index, dimension, the coordinate byte count, the packed
+/// coordinate bytes (the model's durable byte layer), then the family tag
+/// (length-prefixed).
 const TAG_VECTOR: u8 = 8;
 
 /// The kind byte of a spilled vector: one exhaustive match each way, so a
@@ -103,17 +107,15 @@ pub(crate) fn encode(value: &Value, out: &mut Vec<u8>) {
             out.push(TAG_VECTOR);
             out.push(vector_kind_code(*coord));
             out.extend_from_slice(&(to_u32(coords.len())).to_le_bytes());
-            match coords {
-                VectorCoords::F32(v) => v
-                    .iter()
-                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
-                VectorCoords::F64(v) => v
-                    .iter()
-                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
-                VectorCoords::Int(v) => v
-                    .iter()
-                    .for_each(|c| out.extend_from_slice(&c.to_le_bytes())),
-            }
+            // The spill is the model's durable byte layer (ADR-0735,
+            // ADR-0736) without its base64: the little-endian bytes (counted
+            // first, written straight into the scratch buffer) then the
+            // family's tag, so the importer holds no family or width table
+            // of its own.
+            out.extend_from_slice(&to_u32(coords.byte_len()).to_le_bytes());
+            let family = coords.write_durable_bytes(out);
+            out.push(u8::try_from(family.len()).expect("a family tag is a few bytes"));
+            out.extend_from_slice(family.as_bytes());
         }
         // The importer produces only the kinds above (header.rs).
         other => unreachable!("the importer never builds {other:?}"),
@@ -169,32 +171,15 @@ pub(crate) fn decode(c: &mut Cursor<'_>) -> Option<Value> {
         TAG_VECTOR => {
             let kind = vector_kind_from_code(c.u8()?)?;
             let n = c.u32()? as usize;
-            // the byte width of one coordinate on the spill (see `encode`);
-            // the count is checked against the bytes present before any
-            // allocation, and the coordinates go through the engine's own
-            // packing, so a corrupt record is `None`, never a panic
-            enum Elem {
-                I64,
-                F32,
-                F64,
-            }
-            let elem = if kind.is_integer() {
-                Elem::I64
-            } else if kind.is_f32_family() {
-                Elem::F32
-            } else {
-                Elem::F64
-            };
-            let width = if matches!(elem, Elem::F32) { 4 } else { 8 };
-            let body = c.take(n.checked_mul(width)?)?;
-            let tokens = body.chunks_exact(width).map(|bytes| match elem {
-                Elem::I64 => Coord::I(i64::from_le_bytes(bytes.try_into().expect("8 bytes"))),
-                Elem::F32 => Coord::F(f64::from(f32::from_le_bytes(
-                    bytes.try_into().expect("4 bytes"),
-                ))),
-                Elem::F64 => Coord::F(f64::from_le_bytes(bytes.try_into().expect("8 bytes"))),
-            });
-            Value::vector(kind, VectorCoords::from_coords(kind, tokens)?)
+            // The byte count and the family tag are checked against the bytes
+            // present before any allocation, and the model's durable decoder
+            // owns the width, the family/kind pairing and every coordinate
+            // check, so a corrupt record is `None`, never a panic.
+            let byte_len = c.u32()? as usize;
+            let body = c.take(byte_len)?;
+            let family_len = c.u8()? as usize;
+            let family = std::str::from_utf8(c.take(family_len)?).ok()?;
+            Value::vector(kind, decode_durable_bytes(kind, family, n, body).ok()?)
         }
         tag @ (TAG_DATE | TAG_LOCAL_DATETIME | TAG_DATETIME) => {
             let (secs, nanos) = (c.i64()?, c.u32()?);
@@ -218,6 +203,7 @@ pub(crate) fn decode(c: &mut Cursor<'_>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relate_model::VectorCoords;
 
     #[test]
     fn a_corrupt_vector_record_decodes_to_none_not_a_panic() {
@@ -236,5 +222,37 @@ mod tests {
         kind[1] = 200;
         assert!(decode(&mut Cursor::new(&kind)).is_none());
         assert!(decode(&mut Cursor::new(&bytes[..bytes.len() - 1])).is_none());
+    }
+
+    #[test]
+    fn a_half_width_vector_spills_two_bytes_per_coordinate_and_reads_back() {
+        // (kind, coordinates, a 16-bit pattern that spells infinity)
+        for (kind, coords, infinity) in [
+            (
+                VectorCoordKind::Float16,
+                VectorCoords::from_f16_bits(vec![0x3c00u16, 0xc000]),
+                0x7c00u16,
+            ),
+            (
+                VectorCoordKind::BFloat16,
+                VectorCoords::from_bf16_bits(vec![0x3f80u16, 0xc000]),
+                0x7f80u16,
+            ),
+        ] {
+            let (family, _) = coords.to_durable_bytes();
+            let v = Value::vector(kind, coords);
+            let mut bytes = Vec::new();
+            encode(&v, &mut bytes);
+            // tag, kind, u32 count, u32 byte count, 2 coordinates x 2 bytes,
+            // then the family tag (length-prefixed).
+            let body = 1 + 1 + 4 + 4;
+            assert_eq!(bytes.len(), body + 4 + 1 + family.len());
+            assert_eq!(decode(&mut Cursor::new(&bytes)), Some(v));
+            // A 16-bit pattern can spell infinity: the record is refused as
+            // `None`, never a panic.
+            let mut corrupt = bytes.clone();
+            corrupt[body + 2..body + 4].copy_from_slice(&infinity.to_le_bytes());
+            assert!(decode(&mut Cursor::new(&corrupt)).is_none());
+        }
     }
 }

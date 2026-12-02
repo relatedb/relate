@@ -74,3 +74,55 @@ fn malformed_tagged_vectors_are_storage_errors() {
     missing_fam.as_object_mut().unwrap().remove("dim");
     assert!(Value::from_json_tagged(&missing_fam).is_err());
 }
+
+#[test]
+fn a_half_width_tagged_vector_is_two_bytes_per_coordinate_and_round_trips() {
+    // ADR-0736: FLOAT16 / BFLOAT16 write their own tag and 2 raw bytes per
+    // coordinate, and read back into the same 2-byte family.
+    for (kind, fam, coords) in [
+        (
+            VectorCoordKind::Float16,
+            "f16",
+            VectorCoords::from_f16_bits(vec![0x3c00u16, 0xc000, 0x7bff]),
+        ),
+        (
+            VectorCoordKind::BFloat16,
+            "bf16",
+            VectorCoords::from_bf16_bits(vec![0x3f80u16, 0xc000, 0x4380]),
+        ),
+    ] {
+        let v = Value::vector(kind, coords);
+        let tree = v.to_json_tagged();
+        assert_eq!(tree["fam"], fam);
+        assert_eq!(tree["dim"], 3);
+        // 6 bytes of payload -> 8 base64 characters.
+        assert_eq!(tree["v"].as_str().unwrap().len(), 8);
+        let back = Value::from_json_tagged(&tree).unwrap();
+        assert_eq!(back, v);
+        let Value::Vector { coords, .. } = back else {
+            panic!("vector")
+        };
+        assert!(coords.is_half_width());
+        assert_eq!(coords.byte_len(), 6);
+    }
+}
+
+#[test]
+fn a_store_written_with_an_f32_buffer_under_a_half_width_kind_still_reads() {
+    use serde_json::json;
+    // The tag table before the half-width families held FLOAT16 as `f32`:
+    // 1.0 and -2.0 as little-endian binary32.
+    let old = json!({"t": "vector", "coord": "FLOAT16", "dim": 2, "fam": "f32",
+        "v": "AACAPwAAAMA="});
+    let v = Value::from_json_tagged(&old).unwrap();
+    let Value::Vector { coord, coords } = &v else {
+        panic!("vector")
+    };
+    assert_eq!(*coord, VectorCoordKind::Float16);
+    assert!(coords.is_half_width());
+    assert_eq!(coords.to_f64_vec(), vec![1.0, -2.0]);
+    // 1e5 is an f32 but outside FLOAT16: the legacy form cannot smuggle it in.
+    let big = json!({"t": "vector", "coord": "FLOAT16", "dim": 1, "fam": "f32",
+        "v": "AFDDRw=="});
+    assert!(Value::from_json_tagged(&big).is_err());
+}

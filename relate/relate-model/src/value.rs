@@ -1,5 +1,5 @@
 use crate::vector::coords::VectorCoords;
-use crate::vector::float16::{bfloat16_bits, f16_bits_to_f32, f32_to_f16_bits};
+use crate::vector::float16::{bf16_to_f64, f16_to_f64, f32_to_bf16_bits, f32_to_f16_bits};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use indexmap::IndexMap;
 use std::fmt;
@@ -349,8 +349,8 @@ impl VectorCoordKind {
         let narrowed = match self {
             VectorCoordKind::Float64 => f,
             VectorCoordKind::Float32 => f as f32 as f64,
-            VectorCoordKind::Float16 => f16_bits_to_f32(f32_to_f16_bits(f as f32)) as f64,
-            VectorCoordKind::BFloat16 => f32::from_bits(bfloat16_bits(f as f32)) as f64,
+            VectorCoordKind::Float16 => f16_to_f64(f32_to_f16_bits(f as f32)),
+            VectorCoordKind::BFloat16 => bf16_to_f64(f32_to_bf16_bits(f as f32)),
             VectorCoordKind::Int8
             | VectorCoordKind::Int16
             | VectorCoordKind::Int32
@@ -399,13 +399,11 @@ impl VectorCoordKind {
         }
     }
 
-    /// Whether this kind lives in the packed `f32` family — the one
-    /// predicate every f32-membership test reads (ADR-0706).
-    pub fn is_f32_family(self) -> bool {
-        matches!(
-            self,
-            VectorCoordKind::Float16 | VectorCoordKind::BFloat16 | VectorCoordKind::Float32
-        )
+    /// Whether this kind is stored as a 2-byte family (FLOAT16, BFLOAT16;
+    /// ADR-0736) — the one predicate for the half-width kind pair, beside
+    /// [`Self::is_integer`].
+    pub fn is_half_width(self) -> bool {
+        matches!(self, VectorCoordKind::Float16 | VectorCoordKind::BFloat16)
     }
 
     /// Whether the integer `n` is a coordinate this kind holds — within

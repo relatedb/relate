@@ -3,9 +3,9 @@
 //! its kind's through it, and the durable codec ([`super::durable`]) writes
 //! its tag and width.
 
-/// The family of a vector buffer. `F16` and `Bf16` are defined now so
-/// adopting a half-width stored family needs no second format bump; nothing
-/// writes them yet (the stored-precision decision does). One-byte FP8 tags
+/// The family of a vector buffer. `F16` and `Bf16` are the half-width
+/// stored families of a declared FLOAT16 / BFLOAT16 vector (ADR-0736): two
+/// bytes per coordinate in memory and in the durable form. One-byte FP8 tags
 /// are reserved in the codec and refused by its decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VectorFamily {
@@ -15,9 +15,9 @@ pub(crate) enum VectorFamily {
     F64,
     /// Two's-complement `i64`, little-endian.
     I64,
-    /// IEEE binary16 bit pattern, little-endian (reserved).
+    /// IEEE binary16 bit pattern, little-endian.
     F16,
-    /// bfloat16 bit pattern, little-endian (reserved).
+    /// bfloat16 bit pattern, little-endian.
     Bf16,
 }
 
