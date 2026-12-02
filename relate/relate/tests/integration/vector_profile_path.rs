@@ -197,3 +197,32 @@ fn a_plan_without_a_vector_scan_emits_no_group() {
     }
     absent(common::plan(&result));
 }
+
+/// The `relate.plan/v1` document every binding hands out (Python, the C
+/// ABI and the clients over it, MCP) carries the same counts under the
+/// operator's `actual.vector_scan`, so the path is observable beyond the
+/// wire args the CLI, HTTP and Bolt render.
+#[test]
+fn the_plan_document_names_the_path_under_actual() {
+    fn group(doc: &serde_json::Value) -> Option<serde_json::Value> {
+        let own = doc["actual"].get("vector_scan").cloned();
+        own.or_else(|| doc["children"].as_array()?.iter().find_map(group))
+    }
+    let mut c = store("PathDocDoc");
+    let served = c.query(&search("PathDocDoc")).unwrap();
+    let doc = relate::plan_wire_json(&served).unwrap().expect("a plan");
+    assert_eq!(
+        group(&doc["root"]),
+        Some(serde_json::json!({"matrix": 1, "value_scan": 0}))
+    );
+
+    c.begin().unwrap();
+    c.query("CREATE (:Scratch)").unwrap();
+    let declined = c.query(&search("PathDocDoc")).unwrap();
+    c.rollback().unwrap();
+    let doc = relate::plan_wire_json(&declined).unwrap().expect("a plan");
+    assert_eq!(
+        group(&doc["root"]),
+        Some(serde_json::json!({"matrix": 0, "value_scan": 1}))
+    );
+}
