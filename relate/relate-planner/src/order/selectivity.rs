@@ -12,10 +12,10 @@
 //! every term came from statistics, [`crate::Estimate::Defaulted`] when any
 //! term fell to the table — never a measurement.
 
-use relate_ir::{orient, pattern_prop_key, var_prop, BinaryOp, Expr, NodePattern};
+use relate_ir::{orient, pattern_prop_key, BinaryOp, Expr, NodePattern};
 use relate_names::{NamedToken, SmallName, Token};
 
-use super::estimate::Basis;
+use super::estimate::{min_over_labels, var_key, Basis};
 use crate::literal::static_arg_value;
 use crate::stats::{PatternStats, Provenance};
 
@@ -166,12 +166,11 @@ impl Context<'_> {
     /// as a fraction of the label's rows. `None` when no label's
     /// statistics are built.
     fn equality(&self, property: &NamedToken, value: &Expr) -> Option<(f64, Basis)> {
-        let best = self
-            .node
-            .labels
-            .iter()
-            .filter_map(|label| self.stats.equality_estimate(label, property, value))
-            .min_by_key(|estimate| estimate.rows)?;
+        let best = min_over_labels(
+            self.node,
+            |label| self.stats.equality_estimate(label, property, value),
+            |estimate| estimate.rows,
+        )?;
         Some((self.fraction(best.rows), Basis::Statistic(best.provenance)))
     }
 
@@ -180,14 +179,16 @@ impl Context<'_> {
     /// raw count under-estimates the selected rows — the answer is a
     /// sketch, not a bound).
     fn wrapped_equality(&self, property: &NamedToken) -> Option<(f64, Basis)> {
-        let distinct = self
-            .node
-            .labels
-            .iter()
-            .filter_map(|label| self.stats.key_stats(label, property))
-            .map(|key| key.distinct)
-            .filter(|distinct| *distinct > 0)
-            .min()?;
+        let distinct = min_over_labels(
+            self.node,
+            |label| {
+                self.stats
+                    .key_stats(label, property)
+                    .map(|key| key.distinct)
+                    .filter(|distinct| *distinct > 0)
+            },
+            |distinct| *distinct,
+        )?;
         Some((
             1.0 / distinct as f64,
             Basis::Statistic(Provenance::Sketched),
@@ -577,8 +578,8 @@ fn conjunct_term<'a>(ctx: &Context<'_>, expr: &'a Expr, var: &SmallName) -> Opti
 /// The property when `expr` is `var.key` or a function of it with
 /// constant remaining arguments (`tolower(var.key)`).
 fn targeted_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<Property<'a>> {
-    if let (Some((name, key)), Expr::Property { key_id, .. }) = (var_prop(expr), expr) {
-        return (name == var).then_some(Property::plain(key, *key_id));
+    if let Some((key, token)) = var_key(expr, var) {
+        return Some(Property::plain(key, token));
     }
     let Expr::Function { args, .. } = expr else {
         return None;

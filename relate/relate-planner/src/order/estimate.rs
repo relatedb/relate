@@ -4,9 +4,9 @@
 //! derivation.
 
 use relate_ir::{
-    orient, pattern_prop_key, var_prop_named, walk_clauses, BinaryOp, Clause, Expr, NodePattern,
+    orient, pattern_prop_key, var_prop, walk_clauses, BinaryOp, Clause, Expr, NodePattern,
 };
-use relate_names::{NamedToken, SmallName};
+use relate_names::{NamedToken, SmallName, Token};
 
 use super::selectivity::{self, SelectivityBucket};
 use crate::plan::{walk_plan_parts, LogicalPlan};
@@ -538,10 +538,19 @@ pub fn plan_value_buckets(
 }
 
 pub(super) fn label_hits(node: &NodePattern, stats: &dyn PatternStats) -> Option<u64> {
-    node.labels
-        .iter()
-        .filter_map(|label| stats.label_rows(label))
-        .min()
+    min_over_labels(node, |label| stats.label_rows(label), |rows| *rows)
+}
+
+/// The answer ranked lowest by `rank` among the labels of `node` that
+/// answer at all (a multi-label node is the conjunction, so its smallest
+/// per-label answer is the tightest); `None` when no label answers. The
+/// one spelling of the "minimum over answered labels" fold.
+pub(super) fn min_over_labels<T, K: Ord>(
+    node: &NodePattern,
+    answer: impl FnMut(&NamedToken) -> Option<T>,
+    rank: impl FnMut(&T) -> K,
+) -> Option<T> {
+    node.labels.iter().filter_map(answer).min_by_key(rank)
 }
 
 fn each_conjunct<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
@@ -558,11 +567,21 @@ fn each_conjunct<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
     }
 }
 
+/// The one `var.key` recognizer of the order module: the key's borrowed
+/// name beside its plan-resolved token when `expr` reads a property of
+/// `var`. [`key_named`] and the selectivity pricing's `targeted_property`
+/// both derive from it.
+pub(super) fn var_key<'a>(expr: &'a Expr, var: &SmallName) -> Option<(&'a SmallName, Token)> {
+    let Expr::Property { key_id, .. } = expr else {
+        return None;
+    };
+    let (name, key) = var_prop(expr)?;
+    (name == var).then_some((key, *key_id))
+}
+
 /// `key_of` with the key beside its plan-resolved token.
 fn key_named(expr: &Expr, var: &SmallName) -> Option<NamedToken> {
-    var_prop_named(expr)
-        .filter(|(name, _)| *name == var)
-        .map(|(_, key)| key)
+    var_key(expr, var).map(|(key, token)| (key.clone(), token))
 }
 
 fn contains_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken, &'a Expr)> {
