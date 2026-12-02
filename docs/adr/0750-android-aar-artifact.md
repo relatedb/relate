@@ -5,7 +5,7 @@ claim: a705bdabeb0f2148d3e3863a062f4e765f42161d
 date: 2026-12-02
 deciders: the maintainers
 name: 0750-android-aar-artifact
-status: proposed
+status: accepted
 tags:
   - clients
   - ffi
