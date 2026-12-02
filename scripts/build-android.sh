@@ -43,7 +43,7 @@ cargo ndk --target "$abi" --platform "$ANDROID_API" -o target/android-jni \
 
 lib="target/$triple/release/librelate_ffi.so"
 [ -f "$lib" ] || { echo "missing $lib" >&2; exit 1; }
-strip="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip -type f | head -1)"
+strip="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -1)"
 "$strip" --strip-unneeded "$lib"
 python3 scripts/check_elf_alignment.py "$lib" >&2
 echo "$REPO/$lib"
