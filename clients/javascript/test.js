@@ -166,7 +166,7 @@ assert.strictEqual(
 // NUL); floats arrive as themselves, NaN included.
 const {
   CypherDate, CypherTime, CypherLocalTime, CypherDateTime, CypherLocalDateTime,
-  CypherDuration, CypherPoint, CypherVector, float, RelateError,
+  CypherDuration, CypherPoint, CypherVector, float, RelateError, SyncRefusalError,
 } = require("./index");
 const tv = metaConn
   .query(
@@ -687,6 +687,11 @@ require("../../docs/api/javascript/examples/tagged_templates.js");
 
 console.log("tagged templates ok");
 
+// Handle lifecycle (close): close_test.js, required here so the CI
+// lane's `node test.js` runs it with the rest (the Go client's
+// close_test.go is the sibling suite).
+require("./close_test.js");
+
 // The structured plan (LABS-418, ADR-0381): a relate.plan/v1 document on
 // EXPLAIN/PROFILE, null on a plain run. Each node's warnings carry the
 // engine's remedy-bearing notifications, joined by operator id.
@@ -824,6 +829,16 @@ async function asyncSuite() {
   ]);
   assert.deepStrictEqual(queued.map((r) => r.single().n), [1, 2, 3]);
 
+  // Overlap across ticks queues too: an in-flight window being open
+  // must not refuse a second async call — the serial executor exists
+  // to serialize exactly this, so queryAsync never takes the sync-call
+  // refusal (CI round F-1-1's regression pin).
+  const firstAcrossTicks = conn.queryAsync("RETURN 1 AS n");
+  await Promise.resolve(); // the first task enters the in-flight window
+  const secondAcrossTicks = await conn.queryAsync("RETURN 2 AS n");
+  assert.strictEqual((await firstAcrossTicks).single().n, 1);
+  assert.strictEqual(secondAcrossTicks.single().n, 2);
+
   // Distinct connections need no queue between themselves.
   const other = db.connect();
   const [a, b] = await Promise.all([
@@ -834,21 +849,21 @@ async function asyncSuite() {
   assert.strictEqual(b.single().x, "b");
 
   // A sync query while an async query is in flight on the same connection
-  // refuses definedly (the guard), and works again once the flight lands.
-  // The window is synchronized, not raced: one microtask hop drains the
-  // queued task's start (the window's opening edge — the FFI dispatch)
-  // first, and the koffi callback can only be delivered on a later
-  // event-loop turn, so the assertions run inside the window however fast
-  // the worker finishes the count.
+  // refuses definedly (the guard — SyncRefusalError, the typed form), and
+  // works again once the flight lands. The window is synchronized, not
+  // raced: one microtask hop drains the queued task's start (the window's
+  // opening edge — the FFI dispatch) first, and the koffi callback can
+  // only be delivered on a later event-loop turn, so the assertions run
+  // inside the window however fast the worker finishes the count.
   const inFlight = conn.queryAsync("UNWIND range(1, 500000) AS i RETURN count(i) AS n");
   await Promise.resolve();
-  assert.throws(() => conn.query("RETURN 1 AS n"), /synchronous query .*in flight/);
+  assert.throws(() => conn.query("RETURN 1 AS n"), (e) => e instanceof SyncRefusalError);
   // Every synchronous FFI call on the connection follows the same policy:
   // begin, commit, rollback and setNamespace refuse during the flight too.
-  assert.throws(() => conn.begin(), /synchronous begin .*in flight/);
-  assert.throws(() => conn.commit(), /synchronous commit .*in flight/);
-  assert.throws(() => conn.rollback(), /synchronous rollback .*in flight/);
-  assert.throws(() => conn.setNamespace("neo4j"), /synchronous setNamespace .*in flight/);
+  assert.throws(() => conn.begin(), (e) => e instanceof SyncRefusalError);
+  assert.throws(() => conn.commit(), (e) => e instanceof SyncRefusalError);
+  assert.throws(() => conn.rollback(), (e) => e instanceof SyncRefusalError);
+  assert.throws(() => conn.setNamespace("neo4j"), (e) => e instanceof SyncRefusalError);
   await inFlight;
   assert.strictEqual(conn.query("RETURN 1 AS n").single().n, 1);
   conn.setNamespace("neo4j"); // the flight landed: the connection is free again

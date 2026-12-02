@@ -222,17 +222,54 @@ error shape — a library this client cannot trust — throws an
 `ABI contract violated: ...` error naming the problem, never a
 `RelateError` with fabricated null fields (a missing `retryable`
 would silently decode as `false` and a retry loop would decline to
-retry). The Go and Swift clients hold the same contract. The one
-client-side `RelateError` — the sync-call refusal while an async
-query is in flight — carries no engine classification (`code` /
-`gqlStatus` / `stage` `null`, `retryable` `false`).
+retry). The Go and Swift clients hold the same contract. The client-side
+refusals carry no engine classification (`code` / `gqlStatus` / `stage`
+`null`, `retryable` `false`) and each has its own type, caught with
+`instanceof` never message text: `SyncRefusalError` — a synchronous
+call while an async query is in flight — and `ClosedError` (the
+Lifecycle section).
 
-`stage === "internal"` means the handle may be poisoned: close it and
-open a new one instead of retrying. A write-write conflict can surface on
+`stage === "internal"` means the handle may be poisoned: close it
+(`close()`, below) and open a new one instead of retrying. A write-write conflict can surface on
 a statement (`Neo.TransientError.Transaction.Outdated`,
 `retryable: true`) or on `commit()` — a retry loop must check both.
 
 See [`examples/typed_values.js`](examples/typed_values.js).
+
+## Lifecycle (close — the ABI's ownership rules)
+
+The ABI hands both handles to the caller; `close()` releases them.
+
+`Database#close()` frees the database handle. It is idempotent (second
+and later calls are no-ops) and the **one way a file store becomes
+reopenable in this process**: the engine's shutdown checkpoints a
+writable store, the writer lease releases, and a new `Database.open` of
+the same path succeeds. Connections hold the engine, so a live
+connection outlives the database close and keeps answering — the store
+releases when the last connection closes. Close connections first for a
+prompt release.
+
+`Connection#close()` disconnects the session; an open transaction is
+rolled back first (the engine's behavior on disconnect). Idempotent. A
+synchronous `close` refuses with `SyncRefusalError` while an async
+query is in flight on the connection — the same defined refusal as
+every other synchronous call — so `await` the query, then `close()`.
+
+Every method but `close()` itself on a closed handle — `connect`,
+`checkpoint`, `query`, `queryAsync`, `begin`, `commit`, `rollback`,
+`setNamespace`, `setStatementTimeout` — throws `ClosedError`: a
+`RelateError` carrying no engine classification (`code`, `gqlStatus`,
+`stage`, `kind` `null`, `retryable` `false`), its own type so a caller
+ends a loop with `instanceof ClosedError` (the Go client's `ErrClosed`,
+the Java client's "database is closed").
+
+A handle garbage-collected without `close()` is closed by a
+`FinalizationRegistry` — the Go client's finalizer and Python's
+`__del__` in Node form, so a forgotten `Database` still releases its
+store. It is a safety net, never a release mechanism: collection timing
+is nondeterministic, so `close()` is the only prompt path.
+
+See [`examples/lifecycle.js`](examples/lifecycle.js).
 
 ## Async queries
 
@@ -247,10 +284,8 @@ lands, and the resolved value is the same `Result`.
 - **One call at a time per connection** is the ABI's connection contract.
   Overlapping `queryAsync` calls on one connection are serialized through
   a per-connection queue; distinct connections run concurrently. Every
-  synchronous call on a connection — `query`, `begin`, `commit`,
-  `rollback`, `setNamespace` — while an async query is in flight on it
-  refuses with a defined `RelateError` instead of breaking the
-  contract.
+  synchronous call on a connection while an async query is in flight on
+  it refuses with `SyncRefusalError` instead of breaking the contract.
 
 ## Bookmarks (ADR-0502 §7)
 

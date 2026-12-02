@@ -11,6 +11,8 @@
   },
   "files": [
     "index.js",
+    "loader.js",
+    "abi.js",
     "values.js",
     "graph.js",
     "entity.js",

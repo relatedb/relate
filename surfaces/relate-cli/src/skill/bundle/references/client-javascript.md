@@ -110,7 +110,8 @@ shared (acyclic) reference binds at each place it appears.
   form) runs the call on koffi's worker thread and rejects with the same
   typed `RelateError`. Overlapping calls on one connection are serialized;
   any sync call (`query`, `begin`, `commit`, `rollback`, `setNamespace`)
-  while an async query is in flight on the same connection refuses.
+  while an async query is in flight on the same connection refuses with
+  `SyncRefusalError`.
 - **Result ergonomics (ADR-0216)** — rows are column-keyed objects;
   `result.stats` carries the 11 mutation counters (snake_case, zeros
   included; Neo4j's counting: labels per node, every property write); `single()` throws `ResultNotSingleError` on zero or >1 rows;
@@ -145,6 +146,16 @@ shared (acyclic) reference binds at each place it appears.
   render the remedy rather than jumping to source.
 - **One writer process per database** — the same single-writer rule as the
   CLI applies; `:memory:` is ephemeral.
+- **Close handles; don't rely on GC** — `conn.close()` disconnects (an
+  open transaction rolls back) and `db.close()` releases the store: the
+  one way a file store becomes reopenable in this process (connections
+  hold the engine, so the store releases when the last one closes).
+  Both idempotent; every method but `close()` itself on a closed handle
+  throws `ClosedError` (an `instanceof` check, like Go's `ErrClosed`); a
+  synchronous call while an async query is in flight on the connection
+  throws its own type, `SyncRefusalError`; a garbage-collected handle is
+  closed by a finalizer — a safety net with nondeterministic timing,
+  never the prompt path.
 - **Experimental Vortex store (ADR-0703)** — set
   `process.env.RELATE_PREVIEW = "vortex-store"` before the **first** open:
   the variable is process-global, so every `Database.open` in the process

@@ -72,20 +72,53 @@ function decodeClosed(vocabulary, what, raw) {
   return raw;
 }
 
-/// The one non-ABI construction: the sync-call refusal while an async
-/// query is in flight (index.js) — a client-side refusal that carries no
-/// engine classification. The no-classification value of every field
-/// comes from the one field table (its fourth column), so the refusal
-/// cannot drift from the shape it mirrors; only the site where the
-/// shape is written is here. Every other RelateError comes from a
-/// validated ABI shape.
-function clientRefusalError(message) {
+/// The no-classification facts of a client-side RelateError: every
+/// classified field at its refusal value, from the one field table (its
+/// fourth column). One derivation of the refusal shape, so the
+/// constructions below cannot drift from the shape they mirror or from
+/// each other. They are the only RelateErrors built without the ABI's
+/// error shape; every other one comes from errorFromJson's validated
+/// shape.
+function refusalFacts() {
   const facts = {};
   for (const [abiKey, jsKey, , refusal] of ERROR_FIELDS) {
     if (jsKey !== null) facts[abiKey] = refusal;
   }
-  return new RelateError(message, facts);
+  return facts;
 }
+
+/// The base of the client-side refusals: a RelateError whose facts are
+/// the refusal shape (no engine classification, never retriable) and
+/// whose type is the discrimination — the name comes from the subclass
+/// itself (`new.target`), so a subclass is its declaration and nothing
+/// else, matching its empty declaration in index.d.ts.
+class RefusalError extends RelateError {
+  constructor(message) {
+    super(message, refusalFacts());
+    this.name = new.target.name;
+  }
+}
+
+/// The untyped client-side refusal (index.js: setStatementTimeout's
+/// argument check) — a plain RelateError carrying the refusal facts, no
+/// engine classification. The handle-state refusals have their own
+/// types below.
+function clientRefusalError(message) {
+  return new RelateError(message, refusalFacts());
+}
+
+/// The closed-handle refusal (index.js close): a call on a Database or
+/// Connection whose close() already ran. Caught with
+/// `instanceof ClosedError` (the Go client's ErrClosed sentinel, the
+/// Java client's "database is closed" RelateException) — never message
+/// text.
+class ClosedError extends RefusalError {}
+
+/// The sync-call refusal while an async query is in flight (index.js):
+/// a synchronous call on a connection whose worker-thread call owns it
+/// right now. The typed sibling of ClosedError — caught with
+/// `instanceof SyncRefusalError`.
+class SyncRefusalError extends RefusalError {}
 
 /// The stage vocabulary of the ABI's error shape (ADR-0502 §2). The prose
 /// definition of the three stages lives on the `ErrorStage` d.ts union;
@@ -127,6 +160,8 @@ function errorFromJson(json) {
 
 module.exports = {
   RelateError,
+  ClosedError,
+  SyncRefusalError,
   abiViolation,
   clientRefusalError,
   decodeClosed,

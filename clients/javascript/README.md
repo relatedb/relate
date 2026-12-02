@@ -138,6 +138,24 @@ try {
 }
 ```
 
+## Lifecycle
+
+`close()` releases a handle — the C ABI's ownership rule, mirrored from
+the Go and Java clients. `conn.close()` disconnects (an open transaction
+rolls back); `db.close()` releases the store — the one way a file store
+becomes reopenable in this process. Both are idempotent, every method
+but `close()` itself on a closed handle throws `ClosedError`
+(`instanceof`, like Go's `ErrClosed`), and a garbage-collected handle is
+closed by a finalizer: a safety net, not the prompt path.
+
+```js
+const db = Database.open("./friends");
+const conn = db.connect();
+conn.query("CREATE (:Person {name: 'Zoe'})");
+conn.close();   // the write already auto-committed
+db.close();     // store on disk, released for the next open
+```
+
 ## Errors
 
 Every failure throws a `RelateError` carrying the engine's own
@@ -166,8 +184,8 @@ poisoned: close it and open a new one.
 `queryAsync` calls on one connection run one at a time (queued for you);
 distinct connections run concurrently. While an async query is in flight, a
 synchronous call on the same connection (`query`, `begin`, `commit`,
-`rollback`, `setNamespace`) throws instead of breaking the connection's
-contract.
+`rollback`, `setNamespace`, `close`) throws `SyncRefusalError` instead of
+breaking the connection's contract.
 
 ## Bigger loads
 
