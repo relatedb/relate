@@ -41,6 +41,7 @@ use crate::exec::kernels::{count_fold_tail, KernelMode, KernelOutput};
 use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::WalkTallies;
+use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, bind_rel_stub};
 use crate::row::Row;
 use crate::store::RelTypes;
@@ -172,6 +173,25 @@ impl MorselChunk {
 #[inline]
 fn lineage_contains(chunk: &MorselChunk, r: usize, j: usize, rid: RelId) -> bool {
     (0..j).any(|slot| chunk.rels[slot][r] == rid)
+}
+
+/// Pick the smaller-degree endpoint of `(a)-[dir:types]-(b)`, returning
+/// `(anchor, scan_dir, target, min_deg, reversed)`.
+#[inline]
+pub(crate) fn smaller_degree_side(
+    graph: &ExecGraph<'_>,
+    a: NodeId,
+    dir: Direction,
+    b: NodeId,
+    types: &RelTypes,
+) -> (NodeId, Direction, NodeId, usize, bool) {
+    let deg_a = graph.typed_adj_len_resolved(a, dir, types);
+    let deg_b = graph.typed_adj_len_resolved(b, dir.flip(), types);
+    if deg_b < deg_a {
+        (b, dir.flip(), a, deg_b, true)
+    } else {
+        (a, dir, b, deg_a, false)
+    }
 }
 
 /// Prepared node filter checking static labels and compiled [`PreparedBytecode`].
@@ -447,16 +467,8 @@ impl<'a> PipelineCore<'a> {
 
             if let Some(target_slot) = expand_into {
                 let target = input.nodes[target_slot][r];
-                let from_deg = ctx.graph.typed_adj_len_resolved(from, hop_dir, &hop_types);
-                let to_deg = ctx
-                    .graph
-                    .typed_adj_len_resolved(target, hop_dir.flip(), &hop_types);
-
-                let (anchor, scan_dir, reversed) = if to_deg < from_deg {
-                    (target, hop_dir.flip(), true)
-                } else {
-                    (from, hop_dir, false)
-                };
+                let (anchor, scan_dir, _, _, reversed) =
+                    smaller_degree_side(ctx.graph, from, hop_dir, target, &hop_types);
 
                 self.tallies.expand_into(reversed);
                 ctx.graph.try_for_each_neighbor_resolved::<Error>(
@@ -686,6 +698,19 @@ impl<'a> PipelineRunner<'a> {
         start_target: &'a NodeTarget<'a>,
         sink: &mut dyn MorselSink,
     ) -> Result<()> {
+        self.execute_internal(starts, start_target, None, sink)
+    }
+
+    /// Scan `starts`, optionally attaching `head_proven.degree` as each row's
+    /// multiplicity weight (skipping zero-degree starts) before entering the
+    /// pipeline hops.
+    fn execute_internal(
+        &mut self,
+        starts: &[NodeId],
+        start_target: &'a NodeTarget<'a>,
+        head_proven: Option<&ProvenHop>,
+        sink: &mut dyn MorselSink,
+    ) -> Result<()> {
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
 
         // Scan in chunks of BATCH_ROWS:
@@ -703,50 +728,15 @@ impl<'a> PipelineRunner<'a> {
 
             self.stage_chunks[0].clear();
             for idx in mask.iter_set(batch.len()) {
-                self.stage_chunks[0].nodes[0].push(batch[idx]);
-            }
-            if !self.apply_start_cross_filters()? {
-                continue;
-            }
-
-            self.core
-                .expand_stage(self.ctx, &mut self.stage_chunks, 0, sink)?;
-        }
-        Ok(())
-    }
-
-    /// Scan `starts` (slot 1), attaching `head_proven.degree` as each row's
-    /// multiplicity weight and skipping zero-degree starts before entering the
-    /// middle hops.
-    pub(crate) fn execute_weighted(
-        &mut self,
-        starts: &[NodeId],
-        start_target: &'a NodeTarget<'a>,
-        head_proven: &ProvenHop,
-        sink: &mut dyn MorselSink,
-    ) -> Result<()> {
-        let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
-
-        for batch in starts.chunks(BATCH_ROWS) {
-            self.ctx.graph.cancel_tick()?;
-            if sink.halted() {
-                break;
-            }
-
-            let mut mask = SelectionMask::all_set(batch.len());
-            start_filter.filter_batch(self.ctx, batch, &mut mask)?;
-            if mask.count_ones(batch.len()) == 0 {
-                continue;
-            }
-
-            self.stage_chunks[0].clear();
-            for idx in mask.iter_set(batch.len()) {
                 let node = batch[idx];
-                let weight = head_proven.degree(self.ctx.graph, node, &self.core.tallies);
-                if weight > 0 {
-                    self.stage_chunks[0].nodes[0].push(node);
+                if let Some(head) = head_proven {
+                    let weight = head.degree(self.ctx.graph, node, &self.core.tallies);
+                    if weight == 0 {
+                        continue;
+                    }
                     self.stage_chunks[0].weights.push(weight);
                 }
+                self.stage_chunks[0].nodes[0].push(node);
             }
             if self.stage_chunks[0].is_empty() || !self.apply_start_cross_filters()? {
                 continue;
@@ -820,6 +810,35 @@ pub(crate) fn try_morsel_match(
     }
 }
 
+/// Sink tallying `O(1)` terminal-hop completions (optionally scaled by per-row
+/// head-hop multiplicity weights when `chunk.weights` is populated).
+struct TerminalTallySink<'a> {
+    terminal: &'a TerminalHopCount,
+    prefix_hops: &'a [crate::exec::kernels::matcher::Hop<'a>],
+    overlap_offset: usize,
+    tallies: WalkTallies,
+    tally: u128,
+}
+
+impl MorselSink for TerminalTallySink<'_> {
+    fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+        for r in 0..chunk.len() {
+            ctx.graph.cancel_tick()?;
+            let completions = self.terminal.completions_with_offset(
+                ctx,
+                chunk,
+                r,
+                self.prefix_hops,
+                self.overlap_offset,
+                &self.tallies,
+            );
+            let weight = chunk.weights.get(r).copied().unwrap_or(1);
+            self.tally += u128::from(weight) * u128::from(completions);
+        }
+        Ok(())
+    }
+}
+
 /// Execute a `k >= 3` chain count fold with both-end degree folding (head-hop
 /// weight on slot 1 + terminal-hop degree on slot `k - 1`), traversing only the
 /// `k - 2` middle hops. Returns `Ok(None)` if a concurrent write invalidated
@@ -835,36 +854,19 @@ fn morsel_both_end_count(
     }
     let middle_len = chain.hops.len() - 2;
     let mut runner = PipelineRunner::new_window(ctx, chain, 1, middle_len, true)?;
-    struct WeightedTerminalTallySink<'a> {
-        terminal: &'a TerminalHopCount,
-        middle_hops: &'a [crate::exec::kernels::matcher::Hop<'a>],
-        tallies: WalkTallies,
-        tally: u128,
-    }
-    impl MorselSink for WeightedTerminalTallySink<'_> {
-        fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
-            for r in 0..chunk.len() {
-                ctx.graph.cancel_tick()?;
-                let completions = self.terminal.completions_with_offset(
-                    ctx,
-                    chunk,
-                    r,
-                    self.middle_hops,
-                    1,
-                    &self.tallies,
-                );
-                self.tally += u128::from(chunk.weights[r]) * u128::from(completions);
-            }
-            Ok(())
-        }
-    }
-    let mut sink = WeightedTerminalTallySink {
+    let mut sink = TerminalTallySink {
         terminal: &plan.terminal,
-        middle_hops: &chain.hops[1..1 + middle_len],
+        prefix_hops: &chain.hops[1..1 + middle_len],
+        overlap_offset: 1,
         tallies: WalkTallies::default(),
         tally: 0,
     };
-    runner.execute_weighted(slot1_starts, &chain.hops[0].target, &plan.head, &mut sink)?;
+    runner.execute_internal(
+        slot1_starts,
+        &chain.hops[0].target,
+        Some(&plan.head),
+        &mut sink,
+    )?;
     Ok(plan.is_still_valid(ctx.graph).then_some(sink.tally))
 }
 
@@ -878,30 +880,10 @@ pub(crate) fn morsel_count(
     if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
         let prefix_len = chain.hops.len() - 1;
         let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
-        struct TerminalTallySink<'a> {
-            terminal: &'a TerminalHopCount,
-            prefix_hops: &'a [crate::exec::kernels::matcher::Hop<'a>],
-            tallies: WalkTallies,
-            tally: u128,
-        }
-        impl MorselSink for TerminalTallySink<'_> {
-            fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
-                for r in 0..chunk.len() {
-                    ctx.graph.cancel_tick()?;
-                    self.tally += u128::from(self.terminal.completions(
-                        ctx,
-                        chunk,
-                        r,
-                        self.prefix_hops,
-                        &self.tallies,
-                    ));
-                }
-                Ok(())
-            }
-        }
         let mut sink = TerminalTallySink {
             terminal: &terminal,
             prefix_hops: &chain.hops[..prefix_len],
+            overlap_offset: 0,
             tallies: WalkTallies::default(),
             tally: 0,
         };

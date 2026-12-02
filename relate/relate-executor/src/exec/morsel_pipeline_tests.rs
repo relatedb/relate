@@ -12,6 +12,7 @@
 //! 5. `LIMIT` early exit and bounded memory independent of path count.
 //! 6. PROFILE plan-shape assertions ensuring base and perturbed variants engage the morsel pipeline.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use relate_core::Value;
@@ -23,7 +24,36 @@ use crate::exec::test_support::{
     try_exec_cypher_params, walk_only, write_scratch, written_and_held, Builder,
 };
 use crate::graph::Graph;
-use crate::metrics::KernelRung;
+use crate::metrics::{ClauseMetricsRecord, KernelRung};
+use crate::overlay::WriteScratch;
+
+/// Profile `q` on `g` and assert that no clause fell back to `KernelRung::Walker`.
+fn assert_off_walker(g: &Graph, q: &str) -> Vec<ClauseMetricsRecord> {
+    let records = profiled(g, q);
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
+        "expected MorselPipeline (not Walker) on {q}"
+    );
+    records
+}
+
+/// Assert parity between the written query and its walker-held baseline against
+/// an uncommitted `WriteScratch`.
+fn assert_scratch_parity(
+    g: &Graph,
+    scratch: &RefCell<WriteScratch>,
+    pairs: &[(&str, &str)],
+    phase: &str,
+) {
+    for &(matched, rest) in pairs {
+        let (q, held) = written_and_held(matched, rest);
+        let got = exec_write(g, scratch, &q).unwrap();
+        let expected = exec_write(g, scratch, &held).unwrap();
+        assert!(same_rows(&got, &expected), "{phase} parity mismatch on {q}");
+    }
+}
 
 /// Helper to build a linear chain corridor of arbitrary length `hops`.
 fn build_chain_graph(hops: usize) -> Graph {
@@ -362,13 +392,7 @@ fn cross_slot_node_cmp_and_edge_exists_variants_match_walker() {
         let got = exec_cypher(&g, q);
         let expected = exec_cypher(&g_walk, q);
         assert!(same_rows(&got, &expected), "parity mismatch on {q}");
-        let records = profiled(&g, q);
-        assert!(
-            !records
-                .iter()
-                .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
-            "expected MorselPipeline (not Walker) on {q}"
-        );
+        let _ = assert_off_walker(&g, q);
     }
 
     // Rows mode and 3-hop count(*) queries directly engage try_match_kernel /
@@ -407,13 +431,7 @@ fn lsqb_q6_q9_shape_combines_cross_filter_and_terminal_hop_folding() {
 
     // Verify PROFILE stays off Walker (reports folded count, not KernelRung::Walker).
     for q in [q_pred, q_exists] {
-        let records = profiled(&g, q);
-        assert!(
-            !records
-                .iter()
-                .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
-            "LSQB Q6/Q9 shape must not fall back to Walker: {q}"
-        );
+        let _ = assert_off_walker(&g, q);
     }
 }
 
@@ -438,12 +456,9 @@ fn high_cardinality_five_and_six_hop_chains_engage_both_end_folding() {
         }
         layer_nodes.push(nodes);
     }
-    // Dense bipartite layers: each L0->L1 has 12*8=96 edges, middle layers fan out
-    // with degree 6 each, L5->L6 has degree 12 per L5 node.
-    // Total 6-hop paths = 12 * 8 * 6 * 6 * 6 * 6 * 12 = 1,492,992 (> 2^20)!
-    // Wait: keep exact count smaller for fast walker differential (e.g. degree 3 in middle
-    // with high-degree head & tail so estimated rows stay fast for walker while still > 2^20
-    // on the 6-hop count).
+    // Dense bipartite outer layers (L0->L1 has 12*8 = 96 edges, L5->L6 has degree 12 per
+    // L5 node) around 4 middle layers of degree 2 each: 12 * 8 * 2^4 * 12 = 18,432 paths
+    // (small enough for fast walker differential while still exercising both-end folding).
     for &u in &layer_nodes[0] {
         for &v in &layer_nodes[1] {
             b.rel(u, v, "E0", &[]);
@@ -511,15 +526,7 @@ fn uncommitted_overlay_insert_and_delete_visible_to_not_exists() {
         "MATCH (a:Person {id: 1}), (d:Person {id: 4}) CREATE (a)-[:KNOWS]->(d)",
     )
     .unwrap();
-    for (matched, rest) in pairs {
-        let (q, held) = written_and_held(matched, rest);
-        let got = exec_write(&g, &scratch, &q).unwrap();
-        let expected = exec_write(&g, &scratch, &held).unwrap();
-        assert!(
-            same_rows(&got, &expected),
-            "uncommitted insert parity mismatch on {q}"
-        );
-    }
+    assert_scratch_parity(&g, &scratch, &pairs, "uncommitted insert");
 
     // 2. Delete an uncommitted :KNOWS edge opening triangle p1-p2-p3 -> must be seen!
     exec_write(
@@ -528,24 +535,18 @@ fn uncommitted_overlay_insert_and_delete_visible_to_not_exists() {
         "MATCH (a:Person {id: 1})-[r:KNOWS]-(c:Person {id: 3}) DELETE r",
     )
     .unwrap();
-    for (matched, rest) in pairs {
-        let (q, held) = written_and_held(matched, rest);
-        let got = exec_write(&g, &scratch, &q).unwrap();
-        let expected = exec_write(&g, &scratch, &held).unwrap();
-        assert!(
-            same_rows(&got, &expected),
-            "uncommitted delete parity mismatch on {q}"
-        );
-    }
+    assert_scratch_parity(&g, &scratch, &pairs, "uncommitted delete");
 
     commit_scratch(&g, scratch);
     let _ = take_kernel_engagements();
     for (matched, rest) in pairs {
-        let q = format!("{matched} {rest}");
         let (q_full, held) = written_and_held(matched, rest);
         let got = exec_cypher(&g, &q_full);
         let expected = exec_cypher(&g, &held);
-        assert!(same_rows(&got, &expected), "post-commit parity on {q}");
+        assert!(
+            same_rows(&got, &expected),
+            "post-commit parity mismatch on {q_full}"
+        );
     }
 }
 
@@ -609,13 +610,7 @@ fn six_hop_above_stage_ceiling_engages_both_end_folding_under_tight_budget() {
     let res = try_exec_cypher_params(&g, q, &BTreeMap::new()).unwrap();
     assert_eq!(res.rows, vec![vec![Value::Int(25_600_000)]]);
 
-    let records = profiled(&g, q);
-    assert!(
-        !records
-            .iter()
-            .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
-        "25.6M-path 6-hop chain must not fall back to Walker"
-    );
+    let records = assert_off_walker(&g, q);
     let walks: u64 = records.iter().map(|r| r.reads.neighbor_walks).sum();
     assert!(
         walks < 20_000,

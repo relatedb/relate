@@ -1,6 +1,8 @@
 //! Endpoint-label homogeneity and clean-adjacency proof helpers over
 //! `Graph::count_stats` (ADR-0739).
 
+use std::collections::HashMap;
+
 use relate_ir::Direction;
 
 use super::count_state::{CountDelta, RelCounts};
@@ -82,40 +84,15 @@ impl Graph {
                 let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
                 if total > 0 && !req_labels.is_empty() {
                     for &lid in req_labels {
+                        let side_ok = |counts: &HashMap<(u32, u32), u64>| {
+                            counts.get(&(tid, lid)).copied().unwrap_or(0) == total
+                        };
                         let ok = match dir {
-                            Direction::Outgoing => {
-                                stats
-                                    .rel
-                                    .end_label_counts
-                                    .get(&(tid, lid))
-                                    .copied()
-                                    .unwrap_or(0)
-                                    == total
-                            }
-                            Direction::Incoming => {
-                                stats
-                                    .rel
-                                    .start_label_counts
-                                    .get(&(tid, lid))
-                                    .copied()
-                                    .unwrap_or(0)
-                                    == total
-                            }
+                            Direction::Outgoing => side_ok(&stats.rel.end_label_counts),
+                            Direction::Incoming => side_ok(&stats.rel.start_label_counts),
                             Direction::Both => {
-                                stats
-                                    .rel
-                                    .end_label_counts
-                                    .get(&(tid, lid))
-                                    .copied()
-                                    .unwrap_or(0)
-                                    == total
-                                    && stats
-                                        .rel
-                                        .start_label_counts
-                                        .get(&(tid, lid))
-                                        .copied()
-                                        .unwrap_or(0)
-                                        == total
+                                side_ok(&stats.rel.end_label_counts)
+                                    && side_ok(&stats.rel.start_label_counts)
                             }
                         };
                         if !ok {

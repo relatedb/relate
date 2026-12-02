@@ -109,16 +109,22 @@ impl<'a> CountEntry<'a> {
         ExecCtx::new(self.graph, self.params)
     }
 
+    /// Build the clause's [`Residual`] once and pass it with [`ExecCtx`] to `f`.
+    fn with_residual<R>(&self, f: impl FnOnce(ExecCtx<'a>, &Residual<'_>) -> R) -> R {
+        let ctx = self.exec_ctx();
+        let scope = match_scope(self.graph, self.entering, &self.compiled);
+        let residual = Residual {
+            conjuncts: &self.conjuncts,
+            scope: &scope,
+        };
+        f(ctx, &residual)
+    }
+
     /// Scan `target` through the clause's residual without marking engagement yet
     /// (used by both-end folding, which scans slot 1 and falls back if a
     /// concurrent write invalidates the consistency proof).
     pub(crate) fn scan_target(&self, target: &NodeTarget<'_>) -> Result<Vec<NodeId>> {
-        let ctx = self.exec_ctx();
-        let residual = Residual {
-            conjuncts: &self.conjuncts,
-            scope: &match_scope(self.graph, self.entering, &self.compiled),
-        };
-        scan_segment(ctx, target, &residual)
+        self.with_residual(|ctx, residual| scan_segment(ctx, target, residual))
     }
 
     /// Record test engagement and walk-start once a fold commits to its answer.
@@ -141,19 +147,13 @@ impl<'a> CountEntry<'a> {
     /// when both outer endpoints are unfiltered and label-homogeneous
     /// (ADR-0739).
     pub(crate) fn try_two_hop_degree_count(&self, chain: &Chain<'_>) -> Result<Option<u128>> {
-        let ctx = ExecCtx::new(self.graph, self.params);
-        let residual = Residual {
-            conjuncts: &self.conjuncts,
-            scope: &match_scope(self.graph, self.entering, &self.compiled),
-        };
-        let Some(total) =
-            crate::exec::degree_count::try_two_hop_ungrouped_count(ctx, chain, &residual)?
+        let Some(total) = self.with_residual(|ctx, residual| {
+            crate::exec::degree_count::try_two_hop_ungrouped_count(ctx, chain, residual)
+        })?
         else {
             return Ok(None);
         };
-        #[cfg(test)]
-        super::kernel_engaged();
-        record_walk_start(WalkStart::seed_side_forward());
+        self.mark_engaged();
         Ok(Some(total))
     }
 }

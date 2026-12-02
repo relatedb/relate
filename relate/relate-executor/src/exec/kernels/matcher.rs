@@ -137,55 +137,18 @@ pub(crate) enum CrossSlotFilter<'a> {
 
 impl<'a> CrossSlotFilter<'a> {
     #[inline]
-    pub(crate) fn slot_a(&self) -> usize {
+    pub(crate) fn slots(&self) -> [usize; 2] {
         match *self {
-            Self::NodeSlotCmp { slot_a, .. } | Self::EdgeExists { slot_a, .. } => slot_a,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn slot_b(&self) -> usize {
-        match *self {
-            Self::NodeSlotCmp { slot_b, .. } | Self::EdgeExists { slot_b, .. } => slot_b,
+            Self::NodeSlotCmp { slot_a, slot_b, .. } | Self::EdgeExists { slot_a, slot_b, .. } => {
+                [slot_a, slot_b]
+            }
         }
     }
 
     #[inline]
     pub(crate) fn max_slot(&self) -> usize {
-        self.slot_a().max(self.slot_b())
-    }
-
-    /// Shift both node slot indices down by `offset` (used when head-hop
-    /// folding trims leading slots that no cross-slot filter references).
-    pub(crate) fn shifted(&self, offset: usize) -> Self {
-        match *self {
-            Self::NodeSlotCmp {
-                slot_a,
-                slot_b,
-                equal,
-            } => Self::NodeSlotCmp {
-                slot_a: slot_a - offset,
-                slot_b: slot_b - offset,
-                equal,
-            },
-            Self::EdgeExists {
-                slot_a,
-                slot_b,
-                rel,
-                dir,
-                node_a,
-                node_b,
-                negated,
-            } => Self::EdgeExists {
-                slot_a: slot_a - offset,
-                slot_b: slot_b - offset,
-                rel,
-                dir,
-                node_a,
-                node_b,
-                negated,
-            },
-        }
+        let [a, b] = self.slots();
+        a.max(b)
     }
 }
 
@@ -230,7 +193,7 @@ pub(crate) fn compile<'a>(
 /// declines var-length hops outright; `unroll_fixed` expands the exact
 /// `*k` subset — both consult this one predicate for the spelling facts
 /// they share, never a second derivation.
-fn rel_plain(rel: &RelPattern) -> bool {
+pub(crate) fn rel_plain(rel: &RelPattern) -> bool {
     !rel.quantified && rel.properties.is_none() && rel.where_clause.is_none()
 }
 
@@ -469,7 +432,10 @@ fn try_compile_cross_filter<'a>(
     })
 }
 
-type GroupedNodeExprs<'a> = BTreeMap<SmallName, Vec<&'a Expr>>;
+struct PartitionedConjuncts<'a> {
+    node_exprs: BTreeMap<SmallName, Vec<&'a Expr>>,
+    cross_filters: Vec<CrossSlotFilter<'a>>,
+}
 
 /// Partition `WHERE` conjuncts into single-variable node predicates (compiled
 /// into `NodeBytecode`, ADR-0720) and cross-slot predicates (`CrossSlotFilter`).
@@ -477,8 +443,8 @@ type GroupedNodeExprs<'a> = BTreeMap<SmallName, Vec<&'a Expr>>;
 fn partition_conjuncts<'a>(
     node_var_slots: &BTreeMap<&SmallName, usize>,
     conjuncts: &'a [Expr],
-) -> Option<(GroupedNodeExprs<'a>, Vec<CrossSlotFilter<'a>>)> {
-    let mut grouped: BTreeMap<SmallName, Vec<&'a Expr>> = BTreeMap::new();
+) -> Option<PartitionedConjuncts<'a>> {
+    let mut node_exprs: BTreeMap<SmallName, Vec<&'a Expr>> = BTreeMap::new();
     let mut cross_filters: Vec<CrossSlotFilter<'a>> = Vec::new();
     for conjunct in conjuncts {
         if let Some(filter) = try_compile_cross_filter(conjunct, node_var_slots) {
@@ -489,9 +455,12 @@ fn partition_conjuncts<'a>(
         if !node_var_slots.contains_key(&var) {
             return None;
         }
-        grouped.entry(var).or_default().push(conjunct);
+        node_exprs.entry(var).or_default().push(conjunct);
     }
-    Some((grouped, cross_filters))
+    Some(PartitionedConjuncts {
+        node_exprs,
+        cross_filters,
+    })
 }
 
 /// The set of node variable names across `patterns`.
@@ -552,7 +521,10 @@ pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &'a [Expr]) ->
     if !rel_vars_unique(std::slice::from_ref(path)) {
         return None;
     }
-    let (grouped, cross_filters) = partition_conjuncts(&node_var_slots, conjuncts)?;
+    let PartitionedConjuncts {
+        node_exprs: grouped,
+        cross_filters,
+    } = partition_conjuncts(&node_var_slots, conjuncts)?;
     let start = compile_node(&path.nodes[0], &grouped)?;
     let hops = path
         .rels

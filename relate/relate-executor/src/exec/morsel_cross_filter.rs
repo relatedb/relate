@@ -16,7 +16,7 @@ use crate::eval::bytecode::SelectionMask;
 use crate::exec::join::csr_intersect::{peer_run, CsrCache};
 use crate::exec::kernels::matcher::CrossSlotFilter;
 use crate::exec::kernels::program::InternedLabels;
-use crate::exec::morsel_pipeline::MorselChunk;
+use crate::exec::morsel_pipeline::{smaller_degree_side, MorselChunk};
 use crate::store::RelTypes;
 
 /// One cross-slot filter prepared with resolved labels, relationship types,
@@ -46,12 +46,12 @@ impl PreparedCrossFilter<'_> {
     }
 }
 
-/// Cross-slot filters partitioned by pipeline stage, plus a lazy [`CsrCache`]
-/// constructed only when at least one `EdgeExists` filter is present.
+/// Cross-slot filters partitioned by pipeline stage, plus a [`CsrCache`]
+/// for `EdgeExists` probes (empty when unused).
 pub(crate) struct StageCrossFilters<'a> {
     start: Vec<PreparedCrossFilter<'a>>,
     hops: Vec<Vec<PreparedCrossFilter<'a>>>,
-    csr_cache: Option<CsrCache>,
+    csr_cache: CsrCache,
 }
 
 impl<'a> StageCrossFilters<'a> {
@@ -66,53 +66,47 @@ impl<'a> StageCrossFilters<'a> {
         let mut start = Vec::new();
         let mut hops: Vec<Vec<PreparedCrossFilter<'a>>> = (0..k).map(|_| Vec::new()).collect();
         let mut unique_types: Vec<RelTypes> = Vec::new();
-        let mut has_edge_exists = false;
 
         for &raw in filters {
-            debug_assert!(
-                raw.slot_a() >= slot_offset && raw.slot_b() >= slot_offset,
-                "cross-slot filter references trimmed slot below slot_offset"
-            );
-            let shifted = raw.shifted(slot_offset);
-            let max_slot = shifted.max_slot();
+            let [raw_a, raw_b] = raw.slots();
+            let slot_a = raw_a.checked_sub(slot_offset).ok_or_else(|| {
+                relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
+            })?;
+            let slot_b = raw_b.checked_sub(slot_offset).ok_or_else(|| {
+                relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
+            })?;
+            let max_slot = slot_a.max(slot_b);
             debug_assert!(
                 max_slot <= k,
                 "cross-slot filter max_slot {max_slot} exceeds pipeline hop count {k}"
             );
 
-            let prepared = match shifted {
-                CrossSlotFilter::NodeSlotCmp {
-                    slot_a,
-                    slot_b,
-                    equal,
-                } => PreparedCrossFilter::NodeSlotCmp {
+            let prepared = match raw {
+                CrossSlotFilter::NodeSlotCmp { equal, .. } => PreparedCrossFilter::NodeSlotCmp {
                     slot_a,
                     slot_b,
                     equal,
                 },
                 CrossSlotFilter::EdgeExists {
-                    slot_a,
-                    slot_b,
                     rel,
                     dir,
                     node_a,
                     node_b,
                     negated,
+                    ..
                 } => {
-                    has_edge_exists = true;
                     let types = ctx.graph.rel_types_of(rel);
-                    let type_slot = if let Some(pos) = unique_types.iter().position(|t| t == &types)
-                    {
-                        u16::try_from(pos).map_err(|_| {
-                            relate_core::Error::semantic("cross-slot filter type slots exceed u16")
-                        })?
-                    } else {
-                        let pos = unique_types.len();
-                        unique_types.push(types.clone());
-                        u16::try_from(pos).map_err(|_| {
-                            relate_core::Error::semantic("cross-slot filter type slots exceed u16")
-                        })?
-                    };
+                    let pos = unique_types
+                        .iter()
+                        .position(|t| t == &types)
+                        .unwrap_or_else(|| {
+                            let pos = unique_types.len();
+                            unique_types.push(types.clone());
+                            pos
+                        });
+                    let type_slot = u16::try_from(pos).map_err(|_| {
+                        relate_core::Error::semantic("cross-slot filter type slots exceed u16")
+                    })?;
                     PreparedCrossFilter::EdgeExists {
                         slot_a,
                         slot_b,
@@ -139,16 +133,10 @@ impl<'a> StageCrossFilters<'a> {
             stage.sort_by_key(|f| !f.is_node_cmp());
         }
 
-        let csr_cache = if has_edge_exists {
-            Some(CsrCache::new(ctx.graph)?)
-        } else {
-            None
-        };
-
         Ok(Self {
             start,
             hops,
-            csr_cache,
+            csr_cache: CsrCache::new(ctx.graph)?,
         })
     }
 
@@ -182,7 +170,7 @@ impl<'a> StageCrossFilters<'a> {
 fn eval_filters(
     ctx: ExecCtx<'_>,
     filters: &[PreparedCrossFilter<'_>],
-    csr_cache: &mut Option<CsrCache>,
+    csr_cache: &mut CsrCache,
     chunk: &MorselChunk,
     mask: &mut SelectionMask,
 ) -> Result<()> {
@@ -220,9 +208,6 @@ fn eval_filters(
             } => {
                 let graph = ctx.graph;
                 let has_overlay = graph.has_write_overlay();
-                let cache = csr_cache
-                    .as_mut()
-                    .expect("CsrCache initialized whenever EdgeExists is present");
                 let col_a = &chunk.nodes[*slot_a];
                 let col_b = &chunk.nodes[*slot_b];
                 for i in 0..count {
@@ -235,17 +220,13 @@ fn eval_filters(
                     let found = if !labels_a.admits(graph, a) || !labels_b.admits(graph, b) {
                         false
                     } else {
-                        let deg_a = graph.typed_adj_len_resolved(a, *dir, types);
-                        let deg_b = graph.typed_adj_len_resolved(b, dir.flip(), types);
-                        if !has_overlay && (deg_a == 0 || deg_b == 0) {
+                        let (anchor, scan_dir, target, min_deg, _) =
+                            smaller_degree_side(graph, a, *dir, b, types);
+                        if !has_overlay && min_deg == 0 {
                             false
                         } else {
-                            let (anchor, scan_dir, target) = if deg_b < deg_a {
-                                (b, dir.flip(), a)
-                            } else {
-                                (a, *dir, b)
-                            };
-                            let slice = cache.load(graph, anchor, scan_dir, *type_slot, types)?;
+                            let slice =
+                                csr_cache.load(graph, anchor, scan_dir, *type_slot, types)?;
                             !peer_run(slice.as_slice(), target).is_empty()
                         }
                     };
