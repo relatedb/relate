@@ -31,7 +31,9 @@ use super::frontier_run::record_run;
 use super::frontier_tables::arms;
 use super::nfa::Pool;
 
-pub(crate) use exists::{try_filter_rows_exists_batch, try_match_exists_batch};
+pub(crate) use exists::{
+    prepare_batch_exists, try_filter_rows_exists_batch, try_match_exists_batch,
+};
 
 /// Concurrent source lanes carried in one `u64` bitmask word.
 pub(crate) const LANES: usize = 64;
@@ -48,7 +50,6 @@ const BYTES_PER_ID: u64 = 72;
 thread_local! {
     static MS_BFS_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MS_BFS_ENGAGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static MS_BFS_SPAN_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Test helper: run `f` with MS-BFS disabled so differential tests compare
@@ -72,14 +73,6 @@ fn ms_bfs_disabled() -> bool {
 #[cfg(test)]
 pub(super) fn record_engagement() {
     MS_BFS_ENGAGED.with(|c| c.set(c.get().saturating_add(1)));
-}
-
-fn span_cap() -> usize {
-    #[cfg(test)]
-    if let Some(cap) = MS_BFS_SPAN_CAP.with(std::cell::Cell::get) {
-        return cap;
-    }
-    MAX_SPAN
 }
 
 /// Whether `contract` over `graph` is eligible for 64-lane bit-parallel MS-BFS:
@@ -108,7 +101,7 @@ pub(crate) fn eligible(contract: &FrontierContract<'_>, graph: &ExecGraph<'_>) -
     if t.from != 0 || t.to != 0 || !t.accepts || !nfa.accepting.first().copied().unwrap_or(false) {
         return false;
     }
-    usize::try_from(graph.node_id_bound()).is_ok_and(|span| span <= span_cap())
+    usize::try_from(graph.node_id_bound()).is_ok_and(|span| span <= MAX_SPAN)
 }
 
 /// Reusable, memory-charged dense arrays and sparse active-node lists for

@@ -566,6 +566,10 @@ pub(crate) fn match_clause(
     // which the shortest-path route shares between rows (its reach cache).
     // The graph is read-only for the whole loop.
     let resolved = ResolvedPatterns::resolve(graph, patterns, match_mode);
+    let batch_exists = reduce
+        .is_none()
+        .then(|| super::frontier::ms_bfs::prepare_batch_exists(ctx, where_clause))
+        .flatten();
 
     for row in rows {
         graph.cancel_tick()?;
@@ -602,17 +606,22 @@ pub(crate) fn match_clause(
         // A reduce already applied the inline predicates, the WHERE, and
         // any projection in the sink.
         if reduce.is_none() {
-            let mut filtered = Vec::with_capacity(matched.len());
-            if !super::frontier::ms_bfs::try_filter_rows_exists_batch(
-                ctx,
-                patterns,
-                where_clause,
-                &mut matched,
-                |candidate| {
-                    filtered.push(candidate);
-                    Ok(())
-                },
-            )? {
+            let mut filtered = Vec::new();
+            let used_batch = match batch_exists.as_ref() {
+                Some(prepared) => super::frontier::ms_bfs::try_filter_rows_exists_batch(
+                    ctx,
+                    patterns,
+                    prepared,
+                    &mut matched,
+                    |candidate| {
+                        filtered.push(candidate);
+                        Ok(())
+                    },
+                )?,
+                None => false,
+            };
+            if !used_batch {
+                filtered.reserve(matched.len());
                 for candidate in matched {
                     if candidate_passes(graph, patterns, where_clause, &candidate, params)? {
                         filtered.push(candidate);

@@ -626,7 +626,7 @@ fn run_ms_bfs_rows<'r, P: NodePred>(
             chunk_seeds,
             |seed_idx, endpoint| {
                 let s = chunk_seeds[seed_idx];
-                if !pred.admits(admitted, run.ctx, endpoint)? || !pair.admits(s, endpoint) {
+                if !admit_endpoint(pred, admitted, pair, run.ctx, s, endpoint)? {
                     return Ok(std::ops::ControlFlow::Continue(()));
                 }
                 if f(run.ctx, chunk_rows[seed_idx], s, endpoint)? {
@@ -840,6 +840,20 @@ pub(super) fn record_run(facts: FrontierCounters) {
     super::super::count_frontier(facts);
 }
 
+/// One canonical endpoint admission check: the target predicate paired with
+/// the clause's boundary-pair comparison (`for_each_admitted` and the MS-BFS
+/// batch path both consult it).
+fn admit_endpoint<P: NodePred>(
+    pred: P,
+    prepared: &mut Option<P::Prepared>,
+    pair: BoundaryPair,
+    ctx: ExecCtx<'_>,
+    seed: NodeId,
+    node: NodeId,
+) -> Result<bool> {
+    Ok(pred.admits(prepared, ctx, node)? && pair.admits(seed, node))
+}
+
 /// The run's endpoints through the target's admission and the clause's
 /// boundary-pair comparison, one loop every pass shares: `f` runs for
 /// every admitted endpoint that answers for `seed` until it answers
@@ -858,7 +872,7 @@ fn for_each_admitted<P: NodePred>(
 ) -> Result<bool> {
     for endpoint in endpoints {
         ctx.graph.cancel_tick()?;
-        if !pred.admits(prepared, ctx, endpoint.node)? || !pair.admits(seed, endpoint.node) {
+        if !admit_endpoint(pred, prepared, pair, ctx, seed, endpoint.node)? {
             continue;
         }
         if f(ctx, endpoint.node)? {

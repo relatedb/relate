@@ -124,7 +124,7 @@ pub(super) fn exists_batch_with_ws(
 
 /// An extracted top-level correlated `[NOT] EXISTS { (s)-[:R*]->(:T) }`
 /// conjunct compiled into a `FrontierContract` eligible for MS-BFS.
-struct BatchExistsConjunct<'a> {
+pub(crate) struct BatchExistsConjunct<'a> {
     negated: bool,
     seed_var: SmallName,
     /// All variables mentioned anywhere in the `EXISTS` subquery (boundary,
@@ -424,6 +424,16 @@ pub(crate) fn try_match_exists_batch(
     Ok(true)
 }
 
+/// Compile a clause's `WHERE` once ahead of a per-row loop, returning a
+/// [`BatchExistsConjunct`] when a top-level correlated `[NOT] EXISTS` conjunct
+/// is eligible for MS-BFS filtering.
+pub(crate) fn prepare_batch_exists<'a>(
+    ctx: ExecCtx<'_>,
+    where_clause: Option<&'a Expr>,
+) -> Option<BatchExistsConjunct<'a>> {
+    extract_batch_exists(ctx, where_clause?, None)
+}
+
 /// Batched correlated `EXISTS` filter for an already-matched batch of `>= 2`
 /// rows (e.g. a multi-hop `MATCH` followed by `WHERE [NOT] EXISTS { ... }`).
 ///
@@ -433,19 +443,13 @@ pub(crate) fn try_match_exists_batch(
 pub(crate) fn try_filter_rows_exists_batch(
     ctx: ExecCtx<'_>,
     patterns: &[PathPattern],
-    where_clause: Option<&Expr>,
+    extracted: &BatchExistsConjunct<'_>,
     matched: &mut Vec<Row>,
     mut on_row: impl FnMut(Row) -> Result<()>,
 ) -> Result<bool> {
     if matched.len() < 2 {
         return Ok(false);
     }
-    let Some(where_expr) = where_clause else {
-        return Ok(false);
-    };
-    let Some(extracted) = extract_batch_exists(ctx, where_expr, None) else {
-        return Ok(false);
-    };
     // Every row must bind `seed_var` to a `Node` and must not bind any other
     // variable referenced inside the `EXISTS` subquery.
     if matched.iter().any(|r| {
