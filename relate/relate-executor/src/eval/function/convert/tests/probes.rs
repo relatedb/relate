@@ -383,32 +383,57 @@ fn conversions_match_adr_0175_string_forms() {
     let (max, min) = (i64::MAX, i64::MIN);
     let (nan, inf, ninf) = (f64::NAN, f64::INFINITY, f64::NEG_INFINITY);
     let mut rows = Vec::new();
-    rows.extend(scalar_forms(" 1.5 ", int(1), float(1.5)));
-    rows.extend(scalar_forms("1.5f", int(1), float(1.5)));
-    rows.extend(scalar_forms("1.5F", int(1), float(1.5)));
-    rows.extend(scalar_forms("1.5d", int(1), float(1.5)));
-    rows.extend(scalar_forms("1.5D", int(1), float(1.5)));
-    rows.extend(scalar_forms("2f", NULL, float(2.0)));
-    rows.extend(scalar_forms("2L", NULL, NULL));
-    rows.extend(scalar_forms("0x1F", int(31), float(31.0)));
-    rows.extend(scalar_forms("-0x1F", int(-31), float(-31.0)));
-    rows.extend(scalar_forms("0o17", int(15), float(15.0)));
-    rows.extend(scalar_forms("017", int(17), float(17.0)));
-    rows.extend(scalar_forms("1_000", int(1000), float(1000.0)));
-    rows.extend(scalar_forms("1_000.5", int(1000), float(1000.5)));
-    rows.extend(scalar_forms("0x1p3", NULL, float(8.0)));
-    rows.extend(scalar_forms("0x1.8p1", NULL, float(3.0)));
-    rows.extend(scalar_forms("1e3000000000", int(max), float(inf)));
-    rows.extend(scalar_forms("-1e3000000000", int(min), float(ninf)));
-    rows.extend(scalar_forms("1e-3000000000", int(0), float(0.0)));
-    rows.extend(scalar_forms("\\t1.5\\t", int(1), float(1.5)));
-    rows.extend(scalar_forms("\\n1.5\\n", int(1), float(1.5)));
-    rows.extend(scalar_forms("1e-400", int(0), float(0.0)));
-    rows.extend(scalar_forms(".5f", int(0), float(0.5)));
-    rows.extend(scalar_forms("-1.5f", int(-1), float(-1.5)));
-    rows.extend(scalar_forms("1.5e2f", int(150), float(150.0)));
+    // The pinned quartet inputs, one table: every entry feeds
+    // [`scalar_forms`], pinning toInteger/toFloat and both OrNull
+    // spellings per input.
+    let quartets = [
+        (" 1.5 ", int(1), float(1.5)),
+        ("1.5f", int(1), float(1.5)),
+        ("1.5F", int(1), float(1.5)),
+        ("1.5d", int(1), float(1.5)),
+        ("1.5D", int(1), float(1.5)),
+        ("2f", NULL, float(2.0)),
+        ("2L", NULL, NULL),
+        ("0x1F", int(31), float(31.0)),
+        ("-0x1F", int(-31), float(-31.0)),
+        ("0o17", int(15), float(15.0)),
+        ("017", int(17), float(17.0)),
+        ("1_000", int(1000), float(1000.0)),
+        ("1_000.5", int(1000), float(1000.5)),
+        ("0x1p3", NULL, float(8.0)),
+        ("0x1.8p1", NULL, float(3.0)),
+        ("1e3000000000", int(max), float(inf)),
+        ("-1e3000000000", int(min), float(ninf)),
+        ("1e-3000000000", int(0), float(0.0)),
+        ("\\t1.5\\t", int(1), float(1.5)),
+        ("\\n1.5\\n", int(1), float(1.5)),
+        ("1e-400", int(0), float(0.0)),
+        (".5f", int(0), float(0.5)),
+        ("-1.5f", int(-1), float(-1.5)),
+        ("1.5e2f", int(150), float(150.0)),
+        // REL8-2576: exactly one sign leads the number. Java's
+        // `Double.parseDouble` grammar carries one sign and the
+        // Cypher25-literal fallback takes only one `-`, so every repeated
+        // or mixed-sign spelling is null — toInteger already was (its
+        // parseLong/exact-decimal paths reject a second sign).
+        ("--1", NULL, NULL),
+        ("+-1", NULL, NULL),
+        ("-+1", NULL, NULL),
+        ("++1", NULL, NULL),
+        ("--1.5", NULL, NULL),
+        ("+-Infinity", NULL, NULL),
+    ];
+    for (input, int_want, float_want) in quartets {
+        rows.extend(scalar_forms(input, int_want, float_want));
+    }
     // The rows ADR-0175 pins without the full quartet:
     rows.extend([
+        // REL8-2576's list-element path: the OrNull element rule parses with
+        // the scalar string rules, so a double-sign element is null there too.
+        (
+            "toFloatList(['--1', '+-1'])".to_string(),
+            list(vec![Value::Null, Value::Null]),
+        ),
         ("toInteger('0x')".to_string(), NULL),
         ("toFloat('0x')".to_string(), NULL),
         ("toInteger('0X1F')".to_string(), NULL),

@@ -83,6 +83,40 @@ pub(super) fn trim_java(s: &str) -> &str {
     s.trim_matches(|c: char| c <= '\u{0020}')
 }
 
+/// The sign a number literal leads with.
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+enum Sign {
+    Positive,
+    Negative,
+}
+
+impl Sign {
+    fn is_negative(self) -> bool {
+        self == Sign::Negative
+    }
+}
+
+/// The one-sign rule every string→number parser in this module shares:
+/// exactly one optional sign leads the number, and a body that is empty or
+/// begins with another sign is not a number. The sign is returned typed —
+/// `None` when no sign was stripped — so a grammar that takes no `+` (the
+/// Cypher25 literal) rejects it at its own call site. Callers trim their
+/// own input first; the Cypher25 fallback trims again after the strip,
+/// where whitespace or a comment may sit between sign and digits.
+fn strip_sign(s: &str) -> Option<(Option<Sign>, &str)> {
+    let (sign, body) = match s.strip_prefix('-') {
+        Some(rest) => (Some(Sign::Negative), rest),
+        None => match s.strip_prefix('+') {
+            Some(rest) => (Some(Sign::Positive), rest),
+            None => (None, s),
+        },
+    };
+    if body.is_empty() || body.starts_with(['+', '-']) {
+        return None;
+    }
+    Some((sign, body))
+}
+
 /// The Cypher25 lexer's SPACE set (Cypher25Lexer.g4): Unicode `White_Space`
 /// plus U+001C–U+001F. This is the "Unicode trim" the literal fallback
 /// applies, which is why `toInteger('\u{00A0}7\u{00A0}')` = 7 even though
@@ -112,10 +146,8 @@ pub(super) enum DecimalInteger {
 /// constructor's `NumberFormatException`, which diverts the string to the
 /// Cypher25-literal fallback.
 pub(super) fn parse_decimal_integer(s: &str) -> Option<DecimalInteger> {
-    let (negative, unsigned) = match s.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
-    };
+    let (sign, unsigned) = strip_sign(s)?;
+    let negative = sign.is_some_and(Sign::is_negative);
     let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => (mantissa, parse_decimal_exponent(exponent)?),
         None => (unsigned, 0),
@@ -202,45 +234,43 @@ fn parse_decimal_exponent(s: &str) -> Option<i64> {
 
 /// `toFloat()`'s `Double.parseDouble` emulation (ADR-0168's spelling guard on
 /// the ADR-0175 pipeline): leading/trailing characters ≤ U+0020 are ignored;
-/// the only non-finite spellings are exactly `NaN` or `Infinity`, optionally
-/// after one `+` or `-`; Java's hex-float forms (`0x1p3`, `0x1.8p1`,
-/// case-tolerant `0X1P3`) parse; one trailing `f`/`F`/`d`/`D` suffix is
-/// accepted (`1.5f`, `2f`); numeric strings that overflow `f64` parse to
-/// ±Infinity. The other spellings Rust accepts (`nan`, `inf`, `infinity` in
-/// any case) are not numbers.
+/// exactly one `+` or `-` leads the number (the shared [`strip_sign`] rule —
+/// a second sign, `'--1'`/`'+-1'`, is not a number, though Rust's own `f64`
+/// grammar would fold it into the value); the only non-finite spellings are
+/// exactly `NaN` or `Infinity`, optionally after that one sign; Java's
+/// hex-float forms (`0x1p3`, `0x1.8p1`, case-tolerant `0X1P3`) parse; one
+/// trailing `f`/`F`/`d`/`D` suffix is accepted (`1.5f`, `2f`); numeric
+/// strings that overflow `f64` parse to ±Infinity. The other spellings Rust
+/// accepts (`nan`, `inf`, `infinity` in any case) are not numbers.
 fn parse_double_java(s: &str) -> Option<f64> {
     let s = trim_java(s);
-    if s.is_empty() {
-        return None;
-    }
-    let (negative, body) = match s.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
-    };
+    let (sign, body) = strip_sign(s)?;
+    let negative = sign.is_some_and(Sign::is_negative);
     // Java's non-finite spellings, exact case (ADR-0168); the sign is
     // meaningless for NaN.
     if body == "NaN" {
         return Some(f64::NAN);
     }
-    if body == "Infinity" {
-        return Some(if negative {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        });
-    }
-    // In Rust's grammar only the non-finite spellings start with a letter;
-    // reject every other such spelling before Rust's `f64` parse sees them.
-    if body.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let value = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        parse_hex_float(hex)?
+    // One magnitude parse per number — `Infinity` included — and one
+    // negation point at the return: a future exit between the two cannot
+    // drop the sign.
+    let value = if body == "Infinity" {
+        f64::INFINITY
     } else {
-        // One optional trailing float/double suffix (`1.5f`, `2f`); `2L` is
-        // not a number.
-        let core = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
-        core.parse::<f64>().ok()?
+        // In Rust's grammar only the non-finite spellings start with a
+        // letter; reject every other such spelling before Rust's `f64`
+        // parse sees them.
+        if body.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            parse_hex_float(hex)?
+        } else {
+            // One optional trailing float/double suffix (`1.5f`, `2f`);
+            // `2L` is not a number.
+            let core = body.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(body);
+            core.parse::<f64>().ok()?
+        }
     };
     Some(if negative { -value } else { value })
 }
@@ -346,13 +376,17 @@ fn cypher25_number_literal(s: &str) -> Option<NumberLiteral> {
     // `'-/* x */ 1'` are number literals.
     let stripped = strip_cypher_comments(s)?;
     let s = trim_cypher25(&stripped);
-    let (negative, body) = match s.strip_prefix('-') {
-        Some(rest) => (true, trim_cypher25(rest)),
-        None => (false, s),
+    // The Cypher25 literal grammar takes no `+` (`'+0x1F'` is null): the
+    // shared rule's stripped sign is rejected here, and the sign is decoded
+    // in the same match. Whitespace or a comment may sit between the sign
+    // and the digits, so the body is trimmed after the strip.
+    let (sign, unsigned) = strip_sign(s)?;
+    let negative = match sign {
+        Some(Sign::Negative) => true,
+        Some(Sign::Positive) => return None,
+        None => false,
     };
-    if body.is_empty() {
-        return None;
-    }
+    let body = trim_cypher25(unsigned);
     // UNSIGNED_HEX_INTEGER / UNSIGNED_OCTAL_INTEGER (lowercase prefix only).
     if let Some(hex) = body.strip_prefix("0x") {
         return parse_radix_literal(negative, hex, 16).map(NumberLiteral::Int);
