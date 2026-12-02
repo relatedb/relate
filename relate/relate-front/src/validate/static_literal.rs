@@ -3,11 +3,13 @@
 //! core [`LiteralValueKind`] table), the arithmetic and concat/regex
 //! operator sets, the boolean-position policy ([`boolean_operand_check`]
 //! and its answer's shared sentence binding, [`list_returning_builtin_error`]
-//! — each position binds its own literal-rule sentence), and the constant
-//! fold. The one lower home both [`super::static_types`] (the operator
-//! gate) and [`super::static_arithmetic`] (the quantifier/`reduce()`
-//! arithmetic rules) build on, so neither module imports the other's
-//! vocabulary.
+//! — each position binds its own literal-rule sentence), the list-operand
+//! gate ([`require_list_operand`] with its temporal-constructor half
+//! [`reject_temporal_list_operand`]), and the constant fold. The one
+//! lower home [`super::static_types`] (the operator gate),
+//! [`super::static_calls`] (the builtin-call argument rules) and
+//! [`super::static_arithmetic`] (the quantifier/`reduce()` arithmetic
+//! rules) build on, so none imports the other's vocabulary.
 
 use relate_core::{builtin_returns_list, LiteralValueKind, Value};
 use relate_error::{EngineError, ErrorKind};
@@ -172,6 +174,47 @@ pub(super) fn require_static_type(
     detail: impl FnOnce(&LiteralValueKind) -> String,
 ) -> Result<(), EngineError> {
     require_static_type_kind(expr, allowed, ErrorKind::InvalidArgumentType, detail)
+}
+
+/// The one list-operand gate the `IN`, quantifier and `allReduce()` list
+/// positions read, both halves stated once: a statically-known operand
+/// outside `LIST_OR_NULL` is the position's rejection, and a temporal
+/// constructor call is the same rejection —
+/// [`reject_temporal_list_operand`] owns that half. `phrase` is the
+/// position's own sentence head (`"IN requires a list"`,
+/// `"quantifier needs a list"`), so each position keeps its authored
+/// wording while one gate owns the rule.
+pub(super) fn require_list_operand(operand: &Expr, phrase: &str) -> Result<(), EngineError> {
+    require_static_type(operand, LIST_OR_NULL, |ty| {
+        format!("{phrase}, got {}", ty.name())
+    })?;
+    reject_temporal_list_operand(operand, || format!("{phrase}, got a temporal value"))
+}
+
+/// The temporal-constructor half of the list-operand rule, stated once:
+/// a temporal constructor call's declared result domain is one temporal
+/// value or null, never a list, so the list-requiring position rejects
+/// it with its own sentence — live Neo4j 2026.11 (Cypher 25) reports the
+/// same compile-time mismatch (`Type mismatch: expected List<T> but was
+/// Date`). The result type is the constructor's, not the arguments', so
+/// every argument spelling qualifies — a folding constant, a parameter,
+/// a clock map, null — and `is_constructor` is the one name table. A
+/// list operand of temporal *elements* (`x IN [date('2024-01-01')]`) is
+/// a list and stays the runtime's to answer, as does every operand whose
+/// type only a row decides.
+pub(super) fn reject_temporal_list_operand(
+    operand: &Expr,
+    detail: impl FnOnce() -> String,
+) -> Result<(), EngineError> {
+    match unparen(operand) {
+        Expr::FunctionCall(call) if call.name.with_str(relate_core::temporal::is_constructor) => {
+            Err(EngineError::semantic(
+                ErrorKind::InvalidArgumentType,
+                detail(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// [`require_static_type`] under a caller-chosen error class — the

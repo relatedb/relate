@@ -4,11 +4,14 @@
 //! literal argument types — or literal values — are statically invalid during
 //! semantic analysis and reports `Neo.ClientError.Statement.SyntaxError`. A
 //! value whose type is only known per row keeps the runtime TypeError class.
-//! These rows pin one statement per family the front end decides.
+//! These rows pin one statement per family the front end decides. The file
+//! also pins each rule's negative boundary once — the operand shapes the
+//! rule must leave answering — because a class pin alone cannot catch a
+//! rule grown past its boundary.
 
 use crate::common;
 
-use common::{connection, error_class_literal};
+use common::{connection, error_class_literal, scalar};
 
 const SYNTAX: &str = "SyntaxError";
 
@@ -140,4 +143,71 @@ fn row_time_type_faults_stay_type_errors() {
         ),
         "TypeError"
     );
+}
+
+/// A temporal value on the right of `IN` is the compile-time type mismatch:
+/// the temporal constructor family's declared result domain is one temporal
+/// value or null, never a list, so live Neo4j 2026.11 (Cypher 25) rejects
+/// `1 IN date('2024-02-29')` during semantic analysis (`expected List<T> but
+/// was Date`) instead of answering it per row. The same analysis reports the
+/// literal non-list right operands (`1 IN 2`, `1 IN 'abc'`) — one family,
+/// one class.
+#[test]
+fn temporal_and_literal_in_right_operands_are_syntax_errors() {
+    let mut conn = connection();
+    for (query, family) in [
+        ("RETURN 1 IN date('2024-02-29') AS c", "date"),
+        ("RETURN 1 IN duration('P1D') AS c", "duration"),
+        (
+            "RETURN date('2024-02-29') IN date('2024-02-29') AS c",
+            "date rhs",
+        ),
+        ("RETURN 'a' IN localtime('10:15') AS c", "localtime"),
+        ("RETURN 1 IN time('10:15') AS c", "time"),
+        ("RETURN 1 IN datetime('2024-02-29T10:15') AS c", "datetime"),
+        (
+            "RETURN 1 IN localdatetime('2024-02-29T10:15') AS c",
+            "localdatetime",
+        ),
+        // The result type is the constructor's, not the arguments': every
+        // argument spelling and the parenthesised call reject the same way.
+        (
+            "RETURN 1 IN (date('2024-02-29')) AS c",
+            "parenthesised call",
+        ),
+        ("RETURN 1 IN date(null) AS c", "null argument"),
+        (
+            "RETURN 1 IN date({timezone: 'UTC'}) AS c",
+            "clock-map argument",
+        ),
+        ("RETURN 1 IN 2 AS c", "integer literal"),
+        ("RETURN 1 IN 'abc' AS c", "string literal"),
+    ] {
+        assert_eq!(
+            error_class_literal(&mut conn, query),
+            SYNTAX,
+            "{family}: `{query}`"
+        );
+    }
+}
+
+/// The rule's negative boundary: a list or null right operand — a list of
+/// temporal elements included — stays an answer, not an error.
+#[test]
+fn list_and_null_in_right_operands_stay_answers() {
+    let mut conn = connection();
+    for (query, expected) in [
+        ("RETURN 1 IN [1, 2] AS c", relate::Value::Bool(true)),
+        ("RETURN 1 IN null AS c", relate::Value::Null),
+        (
+            "RETURN date('2024-01-01') IN [date('2024-01-01')] AS c",
+            relate::Value::Bool(true),
+        ),
+        (
+            "RETURN 1 IN [date('2024-01-01')] AS c",
+            relate::Value::Bool(false),
+        ),
+    ] {
+        assert_eq!(scalar(&mut conn, query), expected, "`{query}`");
+    }
 }

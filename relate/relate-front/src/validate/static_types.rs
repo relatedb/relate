@@ -1,4 +1,5 @@
-//! Compile-time checks decidable from *literal* operand types, and the
+//! Compile-time checks decidable from *literal* operand types — plus the
+//! temporal constructor family's declared result domain — and the
 //! literal-type vocabulary ([`super::static_literal`]) they share:
 //! boolean-operator operands, `IN` list operands, and quantifier-variable
 //! arithmetic over a statically non-numeric list literal. The builtin-call
@@ -15,8 +16,8 @@ use crate::ast::tree::{is_boolean_operator, walk_clause_list_tree_with_clauses, 
 use super::static_arithmetic::check_quantifier_arithmetic;
 use super::static_literal::{
     boolean_operand_check, is_concat_operator, is_regex_operator, list_returning_builtin_error,
-    require_static_type, require_static_type_kind, BooleanOperandCheck, LIST_OR_NULL,
-    STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
+    require_list_operand, require_static_type_kind, BooleanOperandCheck, STRING_OR_LIST_OR_NULL,
+    STRING_OR_NULL,
 };
 use super::static_reduce::{check_reduce_accumulator_type, check_reduce_temporal_arithmetic};
 
@@ -67,23 +68,27 @@ fn require_string_literal_operand(operand: &Expr) -> Result<(), EngineError> {
 }
 
 /// Compile-time type checking for operators/functions whose operand type is
-/// statically knowable from a *literal*. Neo4j/openCypher rejects these during
-/// semantic analysis (a compile-time `SyntaxError: InvalidArgumentType`), not at
-/// runtime — so `RETURN NOT [1]`, `RETURN 1 IN 2`, and
-/// `RETURN properties(1)` are compile errors. This validator reproduces exactly
-/// that boundary and *only* for literal operands; every non-literal operand
-/// (variable, parameter, function result, …) is left to the runtime evaluator,
-/// so no valid query is affected. It rides the shared clause walk
-/// ([`walk_clause_list_tree_with_clauses`]) over every clause shape's expressions — the
-/// `MERGE` `ON CREATE`/`ON MATCH SET` values, `FOREACH` lists, `CALL`
-/// arguments and `WHERE`, `SKIP`/`LIMIT` bounds and write-clause property
-/// maps included — exactly as [`super::static_calls`]' pass does; nested
-/// statement bodies stay opaque, because the validation battery already
+/// statically knowable: from a *literal*, or — the one exception — from the
+/// temporal constructor family's declared result domain, which no argument
+/// list can change. Live Neo4j rejects these during semantic analysis (a
+/// compile-time `SyntaxError: InvalidArgumentType`), not at runtime — so
+/// `RETURN NOT [1]`, `RETURN 1 IN 2`, and `RETURN properties(1)` are compile
+/// errors. This validator reproduces exactly that boundary and leaves every
+/// operand whose type is only known per row (a variable, a parameter, any
+/// other function result, …) to the runtime evaluator, so no valid query is
+/// affected. It rides the shared clause walk
+/// ([`walk_clause_list_tree_with_clauses`]) over every clause shape's
+/// expressions — the `MERGE` `ON CREATE`/`ON MATCH SET` values, `FOREACH`
+/// lists, `CALL` arguments and `WHERE`, `SKIP`/`LIMIT` bounds and write-clause
+/// property maps included — exactly as [`super::static_calls`]' pass does;
+/// nested statement bodies stay opaque, because the validation battery already
 /// visits each as its own node.
 ///
-/// Covered (all `expressions/…` TCK features):
-/// - `NOT` / `AND` / `OR` / `XOR` require boolean operands (Boolean1-4).
-/// - `x IN <list>` requires a list right operand (List5 scenario 42).
+/// Covered:
+/// - `NOT` / `AND` / `OR` / `XOR` require boolean operands.
+/// - `x IN <list>` requires a list right operand.
+/// - `x IN <temporal constructor call>` rejects the same way: the family's
+///   declared result domain is one temporal value or null, never a list.
 pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineError> {
     walk_clause_list_tree_with_clauses(
         clauses,
@@ -139,11 +144,9 @@ fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
             require_string_literal_operand(&c.left)?;
             require_string_literal_operand(&c.right)?;
         }
-        Expr::In(ie) => {
-            require_static_type(&ie.list, LIST_OR_NULL, |ty| {
-                format!("IN requires a list, got {}", ty.name())
-            })?;
-        }
+        // The `IN` list rule: one position contract, both halves stated in
+        // the shared `require_list_operand` gate.
+        Expr::In(ie) => require_list_operand(&ie.list, "IN requires a list")?,
         // A list quantifier's arithmetic rule: its decision lives in
         // `static_arithmetic` beside every piece it reads.
         Expr::Quantifier(q) => check_quantifier_arithmetic(q)?,
@@ -389,6 +392,83 @@ mod tests {
         // A non-static operand is NOT caught by the static pass.
         assert!(parse_and_check_static_ops("UNWIND ['abc'] AS x RETURN x % 2").is_ok());
     }
+
+    // ---- `IN` over a temporal constructor call: compile-time TypeError ----
+    //
+    // The constructor family's declared result domain is one temporal value
+    // or null, never a list, so live Neo4j 2026.11 rejects `1 IN date(…)` in
+    // the same compile-time semantic analysis as the literal mismatches
+    // (`expected List<T> but was Date`). The result type is the
+    // constructor's, not the arguments', so every argument spelling
+    // qualifies.
+
+    #[test]
+    fn in_over_each_temporal_constructor_is_a_compile_time_type_error() {
+        for (ctor, arg) in [
+            ("date", "'2024-02-29'"),
+            ("time", "'10:15'"),
+            ("localtime", "'10:15'"),
+            ("datetime", "'2024-02-29T10:15'"),
+            ("localdatetime", "'2024-02-29T10:15'"),
+            ("duration", "'P1D'"),
+        ] {
+            let query = format!("RETURN 1 IN {ctor}({arg}) AS c");
+            let err = parse_and_check_static_ops(&query)
+                .expect_err(&format!("expected a compile-time type error for `{query}`"));
+            assert!(
+                matches!(err, EngineError::Semantic { .. }),
+                "`{query}` must fail at compile time (Semantic), got {err:?}"
+            );
+            assert_eq!(
+                err.kind(),
+                ErrorKind::InvalidArgumentType,
+                "`{query}` must carry the InvalidArgumentType detail"
+            );
+        }
+    }
+
+    #[test]
+    fn in_over_a_temporal_constructor_rejects_every_argument_spelling() {
+        for arg in ["'2024-02-29'", "$p", "null", "{timezone: 'UTC'}"] {
+            let query = format!("RETURN 1 IN date({arg}) AS c");
+            let err = parse_and_check_static_ops(&query)
+                .expect_err(&format!("expected a compile-time type error for `{query}`"));
+            assert_eq!(
+                err.kind(),
+                ErrorKind::InvalidArgumentType,
+                "`{query}` must carry the InvalidArgumentType detail"
+            );
+        }
+        // Paren-transparent, like every literal-rule spelling.
+        let err = parse_and_check_static_ops("RETURN 1 IN (date('2024-02-29')) AS c")
+            .expect_err("expected a compile-time type error for the parenthesised call");
+        assert_eq!(err.kind(), ErrorKind::InvalidArgumentType, "{err:?}");
+    }
+
+    #[test]
+    fn in_right_operands_the_temporal_rule_leaves_alone() {
+        for query in [
+            // A list right operand is valid whatever its elements spell.
+            "RETURN 1 IN [date('2024-01-01'), 2] AS c",
+            "RETURN date('2024-01-01') IN [date('2024-01-01')] AS c",
+            // Dynamically typed right operands stay the runtime evaluator's.
+            "RETURN 1 IN $xs AS c",
+            "RETURN 1 IN null AS c",
+            "UNWIND [date('2024-01-01')] AS d RETURN 1 IN d AS c",
+            // The constructor call in a non-`IN`-rhs position is untouched.
+            "RETURN date('2024-02-29') AS c",
+            "RETURN date('2024-02-29') = date('2024-02-29') AS c",
+            // Temporal *arithmetic* is not the constructor family — the
+            // resolver does not answer it, so the runtime decides.
+            "RETURN 1 IN date('2024-01-01') + duration('P1D') AS c",
+        ] {
+            assert!(
+                parse_and_check_static_ops(query).is_ok(),
+                "`{query}` must not be rejected by the static pass"
+            );
+        }
+    }
+
     /// ADR-0715: a builtin call whose catalog-declared return type is a
     /// list, in a boolean position, is the compile-time coercion
     /// rejection — the WHERE root and every boolean-operator operand —
