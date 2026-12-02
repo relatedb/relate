@@ -119,7 +119,7 @@ pub(crate) fn part_error(query: &relate_ir::Query) -> String {
     };
     validate::validate_clauses_with_env(
         &part.clauses,
-        validate::Scope::stage(binding::Env::new()),
+        validate::Scope::stage(binding::Env::new(), crate::agg::Imports::new()),
         validate::write::WriteHistory::empty(),
         &mut |_| false,
     )

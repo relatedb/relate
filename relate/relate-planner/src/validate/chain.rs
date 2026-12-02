@@ -43,15 +43,15 @@ pub(crate) struct StageSeed {
     pub(crate) excluded_imports: std::collections::HashSet<String>,
     pub(crate) scope_clause: bool,
     pub(crate) write_history: WriteHistory,
-    /// The kind of body this seed seeds — which [`Scope`] construction
-    /// the per-part validation derives from `env`
-    /// ([`super::ScopeKind`]'s vocabulary, in validate.rs beside the
-    /// scopes it maps): a statement's or `CALL` body's stages treat
-    /// their seed bindings as aggregation imports; a `WHEN`/`ELSE`
-    /// arm's body shares the enclosing scope as a fresh branch where
-    /// nothing is an import (REL8-2518: the arm bodies ride this driver
-    /// too, their branch semantics threading through here).
-    kind: super::ScopeKind,
+    /// The chain's own aggregation-import set ([`super::Scope::imports`]):
+    /// fixed once at the chain's seed and threaded unchanged through
+    /// every later stage — empty for a planned statement, a `CALL { … }`
+    /// body's declared (or whole-row) imports for a body. Never
+    /// re-derived from a later stage's `env`: a `NEXT` stage's seed
+    /// bindings already include the previous stage's exported columns
+    /// (REL8-2585), which are ordinary non-grouping variables, not
+    /// imports.
+    imports: crate::agg::Imports,
 }
 
 impl StageSeed {
@@ -64,7 +64,7 @@ impl StageSeed {
             excluded_imports: crate::names::no_excluded_imports(),
             scope_clause: false,
             write_history: WriteHistory::empty(),
-            kind: super::ScopeKind::Stage,
+            imports: crate::agg::Imports::new(),
         }
     }
 
@@ -72,35 +72,40 @@ impl StageSeed {
     /// own `RETURN *` expansion order (`names`), and the scope clause's
     /// import exclusion — with the scope-clause fact derived from the
     /// scope itself, the one statement of it. No write history behind: a
-    /// body's chain starts fresh.
+    /// body's chain starts fresh. `env`'s own keys are the body's
+    /// aggregation imports (ADR-0453: every declared import, or the
+    /// whole row for a naked body) — captured once, here, so a later
+    /// `NEXT` stage of the body keeps exactly this set
+    /// ([`Self::successor`]) rather than one re-derived from its own
+    /// larger seed.
     pub(crate) fn body(
         scope: &relate_ir::CallScope,
         env: Env,
         names: Vec<String>,
         excluded_imports: std::collections::HashSet<String>,
     ) -> Self {
+        let imports = env.keys().cloned().collect();
         Self {
             env,
             names,
             excluded_imports,
             scope_clause: scope.has_scope_clause(),
             write_history: WriteHistory::empty(),
-            kind: super::ScopeKind::Stage,
+            imports,
         }
     }
 
     /// A `WHEN`/`ELSE` arm body's seed: the arm shares the enclosing
     /// scope wholesale — its chain starts fresh (no write behind), its
     /// own `RETURN *` expansion order is the same empty-seed derivation
-    /// the arm's output names always used, no import exclusion, no
-    /// scope clause — and its per-part scope is the branch's
-    /// ([`ScopeKind::Branch`]: nothing an aggregation import), the one
-    /// fact that distinguishes it from a `CALL` body riding the same
-    /// driver.
+    /// the arm's output names always used, no import exclusion, no scope
+    /// clause, and nothing an aggregation import
+    /// ([`Self::statement`]'s empty `imports`, which this seed keeps):
+    /// the branch shares the enclosing scope's bindings but is a fresh
+    /// stage, never one of the enclosing scope's own imports.
     pub(crate) fn branch(env: Env) -> Self {
         Self {
             env,
-            kind: super::ScopeKind::Branch,
             ..Self::statement()
         }
     }
@@ -110,7 +115,12 @@ impl StageSeed {
     /// inherited names (the chained statement keeps the imported names
     /// visible in *every* of its parts), the same exclusion set and
     /// scope-clause fact, and `write_behind` — the previous stage's 42I25
-    /// answer.
+    /// answer. `imports` carries over unchanged (REL8-2585): a `NEXT`
+    /// stage's own exported columns join `env`/`names` to stay visible,
+    /// but they are ordinary non-grouping variables, never aggregation
+    /// imports — only the chain's original import set (empty for a
+    /// statement, a `CALL` body's declared or whole-row imports) stays
+    /// exempt from the grouping-key discipline in every later stage.
     pub(crate) fn successor(self, output_names: &[String], write_behind: WriteHistory) -> Self {
         let (env, names) = next_stage_scope(&self.env, &self.names, output_names);
         Self {
@@ -119,8 +129,15 @@ impl StageSeed {
             excluded_imports: self.excluded_imports,
             scope_clause: self.scope_clause,
             write_history: write_behind,
-            kind: self.kind,
+            imports: self.imports,
         }
+    }
+
+    /// The per-part scope this seed's `env`/`imports` build — the one
+    /// pairing of the two facts the seed owns, so a later field added
+    /// beside them has one call site to update, not every consumer.
+    pub(crate) fn stage_scope(&self) -> Scope {
+        Scope::stage(self.env.clone(), self.imports.clone())
     }
 }
 
@@ -194,7 +211,7 @@ fn validate_stage_with_env(
     for part in &query.parts {
         write_behind = write_behind.union(super::validate_clauses_with_env(
             &part.clauses,
-            seed.kind.scope(seed.env.clone()),
+            seed.stage_scope(),
             seed.write_history,
             is_write_procedure,
         )?);

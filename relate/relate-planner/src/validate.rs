@@ -41,37 +41,14 @@ pub(crate) struct Scope {
     pub(crate) shadowable: std::collections::HashSet<String>,
 }
 
-/// The kind of body a [`StageSeed`] seeds — which [`Scope`] construction
-/// the stage driver's per-part validation derives from the seed's env:
-/// the driver's own vocabulary, mapping to the scope constructors it
-/// serves (the driver never sees an expression body — those stay the
-/// front's). The one home of the mapping ([`Self::scope`]), beside the
-/// vocabulary it maps.
-#[derive(Clone, Copy)]
-enum ScopeKind {
-    /// A statement's or `CALL { … }` body's stage: seed bindings are
-    /// aggregation imports ([`Scope::stage`]).
-    Stage,
-    /// A `WHEN`/`ELSE` arm's body: the enclosing scope shared as a
-    /// fresh branch, nothing an import ([`Scope::branch_body`]).
-    Branch,
-}
-
-impl ScopeKind {
-    /// The per-part scope construction this kind carries.
-    fn scope(self, env: Env) -> Scope {
-        match self {
-            ScopeKind::Stage => Scope::stage(env),
-            ScopeKind::Branch => Scope::branch_body(env),
-        }
-    }
-}
-
 impl Scope {
-    /// A plain stage: its seed bindings are its imports, and nothing is
-    /// shadowable (a same-scope rebinding is a type conflict).
-    pub(crate) fn stage(env: Env) -> Self {
-        let imports = env.keys().cloned().collect();
+    /// A plain stage: `imports` is the caller's own carried import set —
+    /// a statement chain's is empty at every stage, a `CALL { … }` body's
+    /// is its declared (or whole-row) imports, fixed at the body's seed
+    /// and threaded unchanged through its own `NEXT` stages
+    /// ([`chain::StageSeed::imports`]'s doc). Nothing is shadowable (a
+    /// same-scope rebinding is a type conflict).
+    pub(crate) fn stage(env: Env, imports: crate::agg::Imports) -> Self {
         Self {
             env,
             imports,
@@ -102,18 +79,6 @@ impl Scope {
             env.remove_name(name);
         }
         Self::expression_body(env)
-    }
-
-    /// A `WHEN`/`ELSE` body: it shares the enclosing scope but is a fresh
-    /// branch — nothing is an aggregation import and nothing is shadowable
-    /// (a rebinding there is a type conflict like any other same-scope
-    /// rebinding).
-    pub(crate) fn branch_body(env: Env) -> Self {
-        Self {
-            env,
-            imports: crate::agg::Imports::new(),
-            shadowable: std::collections::HashSet::new(),
-        }
     }
 
     /// A FOREACH body: it shares the enclosing scope (`outer`), so nothing is
