@@ -583,9 +583,7 @@ fn a_bounded_sink_leaves_a_later_match_its_aggregation_fold() {
 /// cap — the container is held whole while the sink folds it, so the cap
 /// must see it.
 fn rung_container_refused(query: &str) -> bool {
-    use std::cell::OnceCell;
-
-    use super::match_chain::open_match_consumer;
+    use super::match_chain::{open_match_consumer, ClassSlots};
 
     let mut built = ring(40);
     built
@@ -596,18 +594,10 @@ fn rung_container_refused(query: &str) -> bool {
     let clauses = &plan.parts[0];
     let view = ExecGraph::read(&built.graph);
     let params = BTreeMap::new();
-    let slot = OnceCell::new();
-    let sink_slot = OnceCell::new();
-    let consumer = open_match_consumer(
-        ExecCtx::new(&view, &params),
-        clauses,
-        &slot,
-        &sink_slot,
-        None,
-        None,
-    )
-    .unwrap()
-    .expect("the follower opens a sink");
+    let slots = ClassSlots::default();
+    let consumer = open_match_consumer(ExecCtx::new(&view, &params), clauses, &slots, None, None)
+        .unwrap()
+        .expect("the follower opens a sink");
     let names = RowNames::new(&["n".to_string()]);
     let pad = "p".repeat(1024);
     let rows: Vec<Row> = (0..300)
@@ -646,11 +636,9 @@ fn the_count_only_sink_charges_a_rung_container() {
 /// cancellation instead of running the batch.
 #[test]
 fn a_cancelled_statement_stops_at_the_next_batch() {
-    use std::cell::OnceCell;
-
     use relate_core::CancelToken;
 
-    use super::match_chain::open_match_chain;
+    use super::match_chain::{open_match_chain, ClassSlots};
 
     let built = ring(40);
     let query = parse_and_lower(
@@ -662,18 +650,10 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
     let token = CancelToken::new();
     let view = ExecGraph::read(&built.graph).with_cancel(Some(&token));
     let params = BTreeMap::new();
-    let slot = OnceCell::new();
-    let sink_slot = OnceCell::new();
-    let chain = open_match_chain(
-        ExecCtx::new(&view, &params),
-        clauses,
-        &slot,
-        &sink_slot,
-        None,
-        None,
-    )
-    .unwrap()
-    .expect("the second MATCH streams");
+    let slots = ClassSlots::default();
+    let chain = open_match_chain(ExecCtx::new(&view, &params), clauses, &slots, None, None)
+        .unwrap()
+        .expect("the second MATCH streams");
     for _ in 0..CHAIN_BATCH - 1 {
         chain.offer(&view, Row::new()).unwrap();
     }

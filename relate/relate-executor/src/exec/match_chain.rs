@@ -315,6 +315,22 @@ fn stage_run<'a>(
     Ok(run)
 }
 
+/// The two classification slots one query part threads through its `MATCH`
+/// consumers. They are distinct cells on purpose: a bounded sink that claimed
+/// the aggregation fold's cell would make a later `MATCH`'s fold decline to
+/// the held path (the folding-consumer-stops-folding class), so each consumer
+/// owns the cell its plan borrows from. Bundling them keeps the pair from
+/// being passed swapped: there is one parameter, and each use names its field.
+/// `sink` is declared first so it drops before `agg`, as the two separate
+/// locals did.
+#[derive(Default)]
+pub(crate) struct ClassSlots<'a> {
+    /// The bounded sink's classification slot.
+    pub(crate) sink: OnceCell<ProjectionClass<'a>>,
+    /// The streamed-aggregation fold's classification slot.
+    pub(crate) agg: OnceCell<ProjectionClass<'a>>,
+}
+
 /// Open the pipeline for the `MATCH` at `clauses[0]`: the stages that
 /// follow it, ending at the first barrier. `record` is the statement's
 /// PROFILE site paired with the head clause's index (the consumed stages
@@ -322,13 +338,12 @@ fn stage_run<'a>(
 /// `None` when no clause after the
 /// head streams. The caller has already decided the head streams to no
 /// other consumer (no cap or fold) and is neither `OPTIONAL` nor a
-/// `SEARCH`. `class_slot` is the part's one aggregation classification slot; it is
+/// `SEARCH`. `slots` is the part's classification slots; the aggregation slot is
 /// claimed only once every other check has passed.
 pub(crate) fn open_match_chain<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
-    class_slot: &'a OnceCell<ProjectionClass<'a>>,
-    sink_class: &'a OnceCell<ProjectionClass<'a>>,
+    slots: &'a ClassSlots<'a>,
     scope: Option<&'a Row>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchChain<'a>>> {
@@ -342,7 +357,7 @@ pub(crate) fn open_match_chain<'a>(
     // fed directly (when its order slot is free); any other receives the
     // last stage's retained output.
     let after = clauses.get(1 + stages);
-    let terminal = match open_match_fold(graph, after, class_slot, params, scope)? {
+    let terminal = match open_match_fold(graph, after, &slots.agg, params, scope)? {
         Some(fold) => Next::Fold(Box::new(fold)),
         None => {
             // A last `MATCH` owns the barrier's sink projection. When that
@@ -360,7 +375,7 @@ pub(crate) fn open_match_chain<'a>(
                 if projection.is_some() {
                     collector.shape = Collected::SinkProjected;
                     sink = match after {
-                        Some(next) => open_sink(ctx, next, sink_class, None)?,
+                        Some(next) => open_sink(ctx, next, &slots.sink, None)?,
                         None => None,
                     };
                 } else {
@@ -676,16 +691,15 @@ pub(crate) enum LandingKind<'a> {
 pub(crate) fn open_match_consumer<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
-    class_slot: &'a OnceCell<ProjectionClass<'a>>,
-    sink_class: &'a OnceCell<ProjectionClass<'a>>,
+    slots: &'a ClassSlots<'a>,
     scope: Option<&'a Row>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;
-    if let Some(fold) = open_match_fold(graph, clauses.get(1), class_slot, params, scope)? {
+    if let Some(fold) = open_match_fold(graph, clauses.get(1), &slots.agg, params, scope)? {
         return Ok(Some(MatchConsumer::Fold(fold)));
     }
-    if let Some(chain) = open_match_chain(ctx, clauses, class_slot, sink_class, scope, record)? {
+    if let Some(chain) = open_match_chain(ctx, clauses, slots, scope, record)? {
         return Ok(Some(MatchConsumer::Chain(chain)));
     }
     // No intermediate stage: a named `DISTINCT` or an `ORDER BY … LIMIT`
@@ -697,7 +711,7 @@ pub(crate) fn open_match_consumer<'a>(
     let Some(projection) = sinkable_projection(graph, next) else {
         return Ok(None);
     };
-    Ok(open_sink(ctx, next, sink_class, Some(projection))?.map(MatchConsumer::Sink))
+    Ok(open_sink(ctx, next, &slots.sink, Some(projection))?.map(MatchConsumer::Sink))
 }
 
 impl<'a> MatchConsumer<'a> {

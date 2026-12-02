@@ -3,8 +3,6 @@
 //! `dispatch.rs` owns the loop; this owns what one `MATCH` clause does and
 //! hands the loop back one [`MatchArm`] for its loop-carried state.
 
-use std::cell::OnceCell;
-
 use relate_core::Result;
 use relate_ir::Clause;
 use relate_planner::MatchStrategy;
@@ -14,8 +12,7 @@ use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::row::Row;
 
 use super::aggregate::Aggregation;
-use super::classification::ProjectionClass;
-use super::match_chain::{open_match_consumer, Landing, LandingKind, MatchConsumer};
+use super::match_chain::{open_match_consumer, ClassSlots, Landing, LandingKind, MatchConsumer};
 use super::match_clause::{
     charge_finished_container, run_match_operator_ladder, LadderFacts, LadderRun, MatchClauseInputs,
 };
@@ -57,16 +54,12 @@ pub(super) struct MatchArm<'a> {
 /// consumed stage records its own facts, and the tick observes the head
 /// clause through [`MatchArm::streamed`] instead of the clause holding
 /// its output for attribution.
-// The two classification slots are distinct cells (a sink must never claim
-// the fold's), so the arm takes both beside its clause/scope arguments.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn exec_match_arm<'a>(
     ctx: ExecCtx<'a>,
     mut rows: Vec<Row>,
     clauses: &'a [Clause],
     i: usize,
-    fold_class: &'a OnceCell<ProjectionClass<'a>>,
-    sink_class: &'a OnceCell<ProjectionClass<'a>>,
+    slots: &'a ClassSlots<'a>,
     scope: Option<&'a Row>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<MatchArm<'a>> {
@@ -108,8 +101,7 @@ pub(super) fn exec_match_arm<'a>(
             open_match_consumer(
                 ctx.at_clause_offset(i),
                 &clauses[i..],
-                fold_class,
-                sink_class,
+                slots,
                 scope,
                 profile.map(|site| ParkedRecord::at(site, i)),
             )?
@@ -227,8 +219,7 @@ pub(super) fn exec_match_arm<'a>(
                     open_match_consumer(
                         ctx.at_clause_offset(i),
                         &clauses[i..],
-                        fold_class,
-                        sink_class,
+                        slots,
                         scope,
                         profile.map(|site| ParkedRecord::at(site, i)),
                     )?
