@@ -50,6 +50,11 @@ digest() {
   python3 -c 'import hashlib,sys; print(hashlib.new(sys.argv[1], open(sys.argv[2],"rb").read()).hexdigest())' "$1" "$2"
 }
 
+# Tools both modes lean on, checked up front so a bare runner fails by name.
+for tool in zip unzip python3 sed; do
+  command -v "$tool" >/dev/null || { echo "android-aar.sh needs $tool on PATH" >&2; exit 1; }
+done
+
 mode="${1:-}"; shift || true
 natives=""; out=""; dry=false
 while [ $# -gt 0 ]; do
@@ -132,6 +137,9 @@ publish() {
   echo "bundle: $out/bundle.zip" >&2
   if $dry; then echo "dry run: nothing uploaded" >&2; return 0; fi
 
+  for tool in gpg curl base64; do
+    command -v "$tool" >/dev/null || { echo "publish needs $tool on PATH" >&2; exit 1; }
+  done
   local token id state i
   token="$(printf '%s:%s' "${MAVEN_CENTRAL_USERNAME:?}" "${MAVEN_CENTRAL_TOKEN:?}" | base64 | tr -d '\n')"
   id="$(curl -fsS -X POST -H "Authorization: Bearer $token" \
