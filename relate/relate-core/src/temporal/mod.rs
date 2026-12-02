@@ -34,6 +34,8 @@ mod tests_civil_zoned;
 #[cfg(test)]
 mod tests_clock;
 #[cfg(test)]
+mod tests_component;
+#[cfg(test)]
 mod tests_construct;
 #[cfg(test)]
 mod tests_duration;
@@ -516,7 +518,8 @@ fn weekday_from_i(i: i64) -> Weekday {
 /// average-month/overflow facts — lives in [`field`]; these names are the
 /// facade the sibling modules read through `super::`.
 use field::{
-    average_length_seconds, DurationField, AVG_NANOS_PER_MONTH, MAX_DURATION_SECONDS,
-    MONTHS_PER_QUARTER, MONTHS_PER_YEAR, NANOS_PER_DAY, NANOS_PER_HOUR, NANOS_PER_MICRO,
-    NANOS_PER_MILLI, NANOS_PER_MINUTE, NANOS_PER_SECOND, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+    average_length_seconds, DurationField, AVG_NANOS_PER_MONTH, DAYS_PER_WEEK,
+    MAX_DURATION_SECONDS, MINUTES_PER_HOUR, MONTHS_PER_QUARTER, MONTHS_PER_YEAR, NANOS_PER_DAY,
+    NANOS_PER_HOUR, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_MINUTE, NANOS_PER_SECOND,
+    SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };

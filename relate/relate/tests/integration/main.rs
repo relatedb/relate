@@ -55,6 +55,7 @@ mod distinct_bounded;
 mod distinct_differential;
 mod distinct_order_by_base_variable;
 mod duration_fraction_truncation;
+mod duration_negative_components;
 mod dynamic_operand_validation;
 mod equality_postings_serve_labs1731;
 mod explain_profile;

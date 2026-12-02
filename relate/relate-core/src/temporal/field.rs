@@ -49,10 +49,12 @@ pub(super) const NANOS_PER_MINUTE: i128 = 60_000_000_000;
 pub(super) const NANOS_PER_SECOND: i128 = 1_000_000_000;
 pub(super) const NANOS_PER_MILLI: i128 = 1_000_000;
 pub(super) const NANOS_PER_MICRO: i128 = 1_000;
-/// Whole-second views of the minute/hour scales, derived from the nanosecond
-/// constants (the map constructor's and the formatter's lane arithmetic work
-/// in seconds and milliseconds).
+/// Whole-second and whole-minute views of the minute/hour scales, derived
+/// from the nanosecond constants (the map constructor's and the formatter's
+/// lane arithmetic works in seconds and milliseconds; the duration
+/// component accessors read the minutes-of-hour remainder).
 pub(super) const SECONDS_PER_MINUTE: i128 = NANOS_PER_MINUTE / NANOS_PER_SECOND;
+pub(super) const MINUTES_PER_HOUR: i128 = NANOS_PER_HOUR / NANOS_PER_MINUTE;
 pub(super) const SECONDS_PER_HOUR: i128 = NANOS_PER_HOUR / NANOS_PER_SECOND;
 
 /// Neo4j's average month length in nanoseconds, the constant its
