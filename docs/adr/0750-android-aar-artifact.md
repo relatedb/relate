@@ -71,7 +71,9 @@ only.**
    sidecar, and a CI assertion that every shipped library's load segments
    are 16 KB aligned. The AAR is assembled from the leg outputs without the
    Android SDK or Gradle (an AAR is a zip with a fixed layout), then signed
-   and published by the existing Maven Central job.
+   and uploaded to the Central Portal by the existing Maven Central job, as
+   a bundle in the Maven repository layout (the Maven plugin has no AAR
+   packaging).
 6. **Minimum API level.** The target is API 26, about 99% of active
    devices; the shipped value is the lowest of 26, 28, 29 and 31 for which
    the build and the emulator smoke below both pass. The outside report

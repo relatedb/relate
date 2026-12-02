@@ -844,6 +844,31 @@ jobs:
               -Drelate.natives.dir="$PWD/natives"
           fi
 
+      # ADR-0750: the Android archive publishes beside the jars, from the
+      # same release assets (the two Android FFI archives were downloaded
+      # and attestation-verified with the rest). The classes, sources and
+      # javadoc are the Java jars' own build output from the step above.
+      # Order matters on a re-run: the jars are already on Central by now,
+      # so recover an AAR-only failure with a dispatch that skips them.
+      - name: Assemble and publish the Android archive
+        env:
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_TOKEN: ${{ secrets.MAVEN_CENTRAL_TOKEN }}
+        run: |
+          set -euo pipefail
+          for pair in "aarch64-linux-android:arm64-v8a" "x86_64-linux-android:x86_64"; do
+            triple="${pair%%:*}"; abi="${pair##*:}"
+            mkdir -p "android-natives/$abi"
+            tar xzf "ffi/relate-ffi-$triple.tar.gz" -C "android-natives/$abi"
+          done
+          bash scripts/android-aar.sh assemble --natives android-natives --out android-aar
+          if [ "${{ inputs.maven-dry-run }}" = "true" ]; then
+            bash scripts/android-aar.sh publish --out android-aar --dry-run
+          else
+            bash scripts/android-aar.sh publish --out android-aar
+          fi
+
   # A rehearsal for the APT/RPM signing lanes before they exist as
   # publish jobs: nothing is signed into a registry, so the tag's tree is
   # not the subject — the dry run takes main, like the maven dry run, and

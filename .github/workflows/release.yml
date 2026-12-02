@@ -914,6 +914,44 @@ jobs:
           name: relate-ffi-${{ matrix.target }}
           path: relate-ffi-${{ matrix.target }}.tar.gz
 
+  # ADR-0750: the Android natives for the AAR (arm64-v8a devices, x86_64
+  # emulators), one leg per target on the pinned NDK. The leg builds through
+  # cargo-ndk, strips, and fails unless every load segment is 16 KB aligned
+  # (scripts/build-android.sh). The tarball carries the bare library and
+  # rides the release as relate-ffi-<triple>.tar.gz, so the attestation and
+  # the Maven Central job treat it like the other FFI archives.
+  android:
+    name: Android natives (${{ matrix.target }})
+    needs: [release-owner, swift-stamp]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [aarch64-linux-android, x86_64-linux-android]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.swift-stamp.outputs.sha }}
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          sccache: "true"
+          toolchain-targets: ${{ matrix.target }}
+          mold: "false"
+      - name: Install the pinned NDK and cargo-ndk
+        run: |
+          set -euo pipefail
+          ndk="$(bash scripts/build-android.sh --print-ndk-version)"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" >/dev/null
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build, strip, and assert 16 KB alignment
+        id: build
+        run: echo "lib=$(bash scripts/build-android.sh ${{ matrix.target }})" >> "$GITHUB_OUTPUT"
+      - name: Package
+        run: tar czf relate-ffi-${{ matrix.target }}.tar.gz -C "$(dirname "${{ steps.build.outputs.lib }}")" librelate_ffi.so
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relate-ffi-${{ matrix.target }}
+          path: relate-ffi-${{ matrix.target }}.tar.gz
+
   # maturin builds the `relate-db` wheel and sdist from
   # surfaces/relate-python/pyproject.toml ([project].name; the import
   # module is `relate`).
@@ -1363,7 +1401,7 @@ jobs:
     # published tag pointing at a release commit. The npm pack jobs are part
     # of the invariant: a broken npm package blocks the tag like every other
     # artifact, so the published npm version always equals the tag.
-    needs: [version, swift-stamp, cli, cli-linux-amd64, apt-repo, rpm-repo, ffi, python, java, dotnet-nupkg, npm-platform, npm-wasm, npm-main]
+    needs: [version, swift-stamp, cli, cli-linux-amd64, apt-repo, rpm-repo, ffi, android, python, java, dotnet-nupkg, npm-platform, npm-wasm, npm-main]
     runs-on: ubuntu-latest
     permissions:
       contents: write

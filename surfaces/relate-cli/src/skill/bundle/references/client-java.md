@@ -51,6 +51,14 @@ transaction committed nothing). `Database.openReadOnly(path)` refuses
 writes and checkpoints (the store must exist). Errors throw typed
 exceptions — see gotchas.
 
+## Android
+
+`implementation("ai.relatedb:relate-android:0.1.0")` (an AAR: `arm64-v8a`
+and `x86_64` natives, minSdk 26; needs Android Gradle Plugin 8.5.1+ for
+16 KB page support). The `Database` API is identical; the loader resolves
+`librelate_ffi.so` from the APK by name, with no extraction. Use this
+artifact, not the plain `ai.relatedb:relate` jar, on Android.
+
 ## Gotchas
 
 - **Metadata vocabularies are closed enums** — a `getQueryType()` /

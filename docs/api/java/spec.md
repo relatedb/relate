@@ -345,6 +345,33 @@ from step 2. `quay.io/jbangdev/jbang-action` does not work for this: it
 runs linux/amd64 with a pre-17 JDK and cannot read the Java 17 class
 files.)
 
+## Android (ADR-0750)
+
+`ai.relatedb:relate-android` is an AAR built from the same Java sources
+and classes as the JVM jars (never a fork). It carries
+`jni/arm64-v8a/librelate_ffi.so` (devices) and `jni/x86_64/librelate_ffi.so`
+(emulators), a manifest with `minSdkVersion` 26, and depends on JNA's
+`aar` artifact and Jackson. 32-bit ABIs are not shipped.
+
+- **Loading.** On the Android runtime (`java.vm.vendor` is
+  `The Android Project`) the loader returns the library name `relate_ffi`
+  and JNA resolves it from the APK's native directory; nothing is
+  extracted and no cache directory is used. `RELATE_LIB` still wins when
+  set.
+- **16 KB pages.** Every shipped library's `PT_LOAD` segments are 16 KB
+  aligned (asserted per release leg by `scripts/check_elf_alignment.py`);
+  apps need Android Gradle Plugin 8.5.1 or newer so the packaged
+  libraries stay uncompressed and page-aligned.
+- **Usage.** `implementation("ai.relatedb:relate-android:<version>")`, then
+  the same `Database` API as on the JVM (`examples/BundledNative.java` is
+  the emulator smoke, run by the `Android` workflow).
+- **Build.** `scripts/build-android.sh <triple>` (`aarch64-linux-android`
+  or `x86_64-linux-android`; pinned NDK, `ANDROID_API` default 26, needs
+  cargo-ndk) builds and strips one library; `scripts/android-aar.sh
+  assemble --natives DIR --out DIR` zips the AAR and
+  `publish --out DIR [--dry-run]` signs and uploads it to Maven Central.
+  Env: `ANDROID_NDK_HOME`, `ANDROID_HOME`, `NDK_VERSION`, `ANDROID_API`.
+
 ## Result metadata (ADR-0285)
 
 Every `Result` carries two plan-time stamps, read from the C ABI while the
