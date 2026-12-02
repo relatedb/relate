@@ -106,7 +106,10 @@ pub(crate) fn try_fold_two_hop_tally(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     let [first, second] = contract.hops.as_slice() else {
         return Ok(None);
     };
-    if first.expand_into.is_some() || second.expand_into.is_some() {
+    if first.expand_into.is_some()
+        || second.expand_into.is_some()
+        || !contract.cross_filters.is_empty()
+    {
         return Ok(None);
     }
     // ADR-0739: O(V) 2-hop degree-product when both outer endpoints are

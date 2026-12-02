@@ -97,6 +97,7 @@ pub(crate) mod match_consumer;
 pub(crate) mod match_folds;
 pub(crate) mod morsel_agg;
 mod morsel_agg_types;
+pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_pipeline;
 pub(crate) mod named_path;
 // The one engine fork (`match_one_path`) every per-path consumer routes

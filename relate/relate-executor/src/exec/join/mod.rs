@@ -8,7 +8,7 @@
 //! an unbounded `Vec<Row>`.
 
 pub(crate) mod cross;
-mod csr_intersect;
+pub(crate) mod csr_intersect;
 pub(crate) mod fanout;
 pub(crate) mod index;
 pub(crate) mod intersect;

@@ -16,10 +16,10 @@ use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::super::graph_stats::GraphStats;
 use super::super::match_folds::FoldCtx;
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::matcher::{self, Chain, Contract};
+use super::program::NodeTarget;
 use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment};
 
 /// A clause the count folds may take: a plain default-mode `MATCH` of one
@@ -104,28 +104,36 @@ impl<'a> CountEntry<'a> {
         }
     }
 
-    /// The flattened `WHERE` conjuncts, for the cost gate's estimate.
-    pub(crate) fn conjuncts(&self) -> &[Expr] {
-        &self.conjuncts
+    /// The execution context for this entry.
+    pub(crate) fn exec_ctx(&self) -> ExecCtx<'a> {
+        ExecCtx::new(self.graph, self.params)
     }
 
-    /// The planner's statistics over this clause's graph and parameters.
-    pub(crate) fn stats(&self) -> GraphStats<'_> {
-        GraphStats::new(self.graph.base(), self.params)
+    /// Scan `target` through the clause's residual without marking engagement yet
+    /// (used by both-end folding, which scans slot 1 and falls back if a
+    /// concurrent write invalidates the consistency proof).
+    pub(crate) fn scan_target(&self, target: &NodeTarget<'_>) -> Result<Vec<NodeId>> {
+        let ctx = self.exec_ctx();
+        let residual = Residual {
+            conjuncts: &self.conjuncts,
+            scope: &match_scope(self.graph, self.entering, &self.compiled),
+        };
+        scan_segment(ctx, target, &residual)
+    }
+
+    /// Record test engagement and walk-start once a fold commits to its answer.
+    pub(crate) fn mark_engaged(&self) {
+        #[cfg(test)]
+        super::kernel_engaged();
+        record_walk_start(WalkStart::seed_side_forward());
     }
 
     /// Engage: count the engagement (tests), record the walk start and scan
     /// the admitted start candidates. Called once every gate has passed.
     pub(crate) fn scan(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, Vec<NodeId>)> {
-        #[cfg(test)]
-        super::kernel_engaged();
-        let ctx = ExecCtx::new(self.graph, self.params);
-        let residual = Residual {
-            conjuncts: &self.conjuncts,
-            scope: &match_scope(self.graph, self.entering, &self.compiled),
-        };
-        record_walk_start(WalkStart::seed_side_forward());
-        let starts = scan_segment(ctx, &chain.start, &residual)?;
+        self.mark_engaged();
+        let ctx = self.exec_ctx();
+        let starts = self.scan_target(&chain.start)?;
         Ok((ctx, starts))
     }
 

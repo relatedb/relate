@@ -119,17 +119,13 @@ fn starred(head: &str, tail: &str, step: &Step, k: usize) -> String {
 
 impl Step {
     /// Whether a chain of `k` hops engages a kernel — the one engagement
-    /// policy. The two-hop tally fold carries no cost gate, so a directed
-    /// same-way two-hop count engages whatever the scan; otherwise a
-    /// `bare_scan` (an unlabelled head and tail) is declined outright by
-    /// the cost gate, and any other chain engages from the step's stated
-    /// first `k`.
-    fn engages(&self, k: usize, bare_scan: bool) -> ExpectedEngagement {
-        let engaged = if k == 2 && self.tally_shape {
-            true
-        } else {
-            !bare_scan && self.spelled_engages_from.is_some_and(|from| k >= from)
-        };
+    /// policy. Because `try_fold_morsel_count` streams fixed-size morsels
+    /// without materializing intermediate stages, it carries no stage-width
+    /// ceiling, so both labelled and bare-scan chains engage from the step's
+    /// stated first `k` (and the two-hop tally fold engages on `k == 2`).
+    fn engages(&self, k: usize) -> ExpectedEngagement {
+        let engaged =
+            (k == 2 && self.tally_shape) || self.spelled_engages_from.is_some_and(|from| k >= from);
         if engaged {
             ExpectedEngagement::Engaged
         } else {
@@ -158,36 +154,33 @@ fn chain_count_matches_the_walker_on_adversarial_shapes() {
                             && starred_rows != vec![vec![Value::Int(0)]],
                     );
                     let spelled_query = spelled(head, tail, step, k);
-                    let spelled_rows =
-                        differential(&g, &spelled_query, step.engages(k, false)).rows;
+                    let spelled_rows = differential(&g, &spelled_query, step.engages(k)).rows;
                     assert_eq!(spelled_rows, starred_rows, "{spelled_query}");
                 }
             }
         }
     }
-    // A bare scan head with a labelled tail: the cost gate's estimate
-    // from an unlabelled start still prices the spelled chain by the
-    // step's own policy — the labelled tail re-prices it under the stage
-    // ceiling — so the expectation stays the step's, derived, never
-    // re-stated.
+    // A bare scan head with a labelled tail: streams via `try_fold_morsel_count`
+    // under the step's own policy.
     for tail in LABELLED_TAILS {
         for step in all_steps() {
             for k in 2..=MAX_UNROLL_HOPS.min(6) {
-                let engages = step.engages(k, false);
+                let engages = step.engages(k);
                 differential(&g, &spelled(BARE_HEAD, tail, step, k), engages);
             }
         }
     }
-    // A bare scan head with a bare tail: the cost gate's estimate from an
-    // unlabelled start declines every chain outright — the block's one
-    // fact, stated once here, overriding the step policies above.
-    // The one exception is the two-hop tally fold, which carries no cost
-    // gate (its memory is the distinct middle nodes, not the stages).
+    // A bare scan head with a bare tail: `try_fold_morsel_count` streams
+    // bounded morsels with no stage-width ceiling, so every step engages
+    // under its own policy and matches the walker.
     for step in all_steps() {
         for k in 2..=MAX_UNROLL_HOPS.min(6) {
-            let engages = step.engages(k, true);
-            differential(&g, &starred(BARE_HEAD, BARE_TAIL, step, k), engages);
-            differential(&g, &spelled(BARE_HEAD, BARE_TAIL, step, k), engages);
+            differential(
+                &g,
+                &starred(BARE_HEAD, BARE_TAIL, step, k),
+                step.star_engages,
+            );
+            differential(&g, &spelled(BARE_HEAD, BARE_TAIL, step, k), step.engages(k));
         }
     }
     // The sweep is not vacuous: the engaging shapes answer over real paths.

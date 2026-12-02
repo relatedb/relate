@@ -33,19 +33,19 @@ fn dir_key(dir: Direction) -> u8 {
 /// Backed by `Rc<[PeerHop]>` so callers can hold slices across recursive levels
 /// without borrowing [`CsrCache`]. Overflow slices past [`MAX_CSR_CACHE_ENTRIES`]
 /// carry their own [`RetainedTotal`] charge for the lifetime of the handle.
-pub(super) struct LoadedSlice {
+pub(crate) struct LoadedSlice {
     slice: Rc<[PeerHop]>,
     _charge: Option<RetainedTotal>,
 }
 
 impl LoadedSlice {
     #[inline]
-    pub(super) fn as_slice(&self) -> &[PeerHop] {
+    pub(crate) fn as_slice(&self) -> &[PeerHop] {
         &self.slice
     }
 
     #[inline]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.slice.is_empty()
     }
 }
@@ -54,16 +54,16 @@ impl LoadedSlice {
 ///
 /// Keyed by `(node, dir_tag, type_slot)` where `type_slot` deduplicates
 /// identical resolved relationship type filters across the pattern's edges.
-pub(super) struct CsrCache {
+pub(crate) struct CsrCache {
     index: IdMap<(NodeId, u8, u16), usize>,
     entries: Vec<Rc<[PeerHop]>>,
     cached_entries: usize,
     charge: RetainedTotal,
-    pub(super) store_reads: u64,
+    pub(crate) store_reads: u64,
 }
 
 impl CsrCache {
-    pub(super) fn new(graph: &ExecGraph<'_>) -> Result<Self> {
+    pub(crate) fn new(graph: &ExecGraph<'_>) -> Result<Self> {
         Ok(Self {
             index: IdMap::default(),
             entries: Vec::new(),
@@ -75,7 +75,7 @@ impl CsrCache {
 
     /// Ensure `(node, dir, type_slot)` is loaded and sorted, returning a zero-copy
     /// detached [`LoadedSlice`].
-    pub(super) fn load(
+    pub(crate) fn load(
         &mut self,
         graph: &ExecGraph<'_>,
         node: NodeId,
@@ -144,7 +144,7 @@ pub(super) fn gallop_lower_bound(slice: &[PeerHop], start: usize, target: NodeId
 /// Return the contiguous slice of `PeerHop` entries with `peer == target`,
 /// or an empty slice if absent.
 #[inline]
-pub(super) fn peer_run(slice: &[PeerHop], target: NodeId) -> &[PeerHop] {
+pub(crate) fn peer_run(slice: &[PeerHop], target: NodeId) -> &[PeerHop] {
     let start = gallop_lower_bound(slice, 0, target);
     let mut end = start;
     while end < slice.len() && slice[end].peer == target {
