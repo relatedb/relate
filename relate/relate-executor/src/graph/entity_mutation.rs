@@ -265,7 +265,7 @@ impl Graph {
         } else {
             Some(self.interner.intern(key))
         };
-        self.note_changed_tokens(key_id.into_iter().chain(self.live_label_ids(id)));
+        self.note_changed_tokens(key_id.into_iter().chain(n.labels.iter().copied()));
         let (op, props_set) = if value.is_null() {
             if let Some(kid) = key_id {
                 n.props.remove(kid);
