@@ -79,12 +79,12 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_comparison(&mut self) -> ParseResult<Expr> {
-        let left = self.parse_string_null_check()?;
+        let left = self.parse_comparison_operand()?;
 
         let Some(op) = self.take_comparison_spelling() else {
             return Ok(left);
         };
-        let mut right = self.parse_string_null_check()?;
+        let mut right = self.parse_comparison_operand()?;
         let mut result = Expr::Comparison(Box::new(ComparisonExpr {
             left,
             op,
@@ -93,7 +93,7 @@ impl<'a> Parser<'a> {
 
         // Chained comparisons
         while let Some(next_op) = self.take_comparison_spelling() {
-            let next_right = self.parse_string_null_check()?;
+            let next_right = self.parse_comparison_operand()?;
             result = Expr::Binary(Box::new(BinaryExpr {
                 left: result,
                 op: AND,
@@ -110,79 +110,32 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses `ComparisonExpression6`: an `AddOrSubtractExpression` followed
-    /// by *at most one* of `IN`/`STARTS WITH`/`ENDS WITH`/`CONTAINS`/`IS
+    /// by *at most one* of `IN`/`STARTS WITH`/`ENDS WITH`/`CONTAINS`/`=~`/`IS
     /// [NOT] NULL`/`IS [NOT] [<normal form>] NORMALIZED`/the CIP-87 type
     /// predicate (`IS [NOT] ::`, `IS [NOT] TYPED`, bare `::`). These
     /// alternatives do not chain: per CIP-87's "Precedence of Type
     /// Predicate Expression" section, combining any two of them without
     /// parentheses (e.g. `"ab" STARTS WITH "a" IS :: BOOLEAN`, or two type
     /// predicates back to back) is a compile-time syntax error, so this is
-    /// a single optional suffix rather than a loop.
-    pub(super) fn parse_string_null_check(&mut self) -> ParseResult<Expr> {
-        let mut left = self.parse_add_sub()?;
+    /// a single optional suffix rather than a loop. `=~` sits in this set,
+    /// not among the six chainable simple comparisons the comparison
+    /// loop's `Parser::take_comparison_spelling` reads: the grammar makes
+    /// it an advanced comparison operator alongside `CONTAINS` and `IN`,
+    /// so `'abc' =~ 'a' =~ 'b'` rejects exactly like
+    /// `'abc' CONTAINS 'b' CONTAINS 'c'`. The suffix production itself
+    /// lives in `is_predicate.rs` (`Parser::parse_advanced_comparison_suffix`),
+    /// shared with the simple-CASE `WHEN` operand; this is only the
+    /// comparison chain's operand entry onto it.
+    pub(super) fn parse_comparison_operand(&mut self) -> ParseResult<Expr> {
+        let left = self.parse_add_sub()?;
         // Per CIP-87's precedence rules, a string/list predicate and an
         // IS-suffix (null/type/normalized check) do not combine without
-        // parens: only try the IS-suffix if the first did not fire.
-        match self.parse_in_or_string_match_suffix(left, Self::parse_add_sub)? {
-            Suffix::Parsed(predicate) => return Ok(predicate),
-            Suffix::Unmatched(operand) => left = operand,
-        }
-
-        match self.peek_type() {
-            TokenType::IS => {
-                self.next_token();
-                let negated = if self.peek_type() == TokenType::NOT {
-                    self.next_token();
-                    true
-                } else {
-                    false
-                };
-
-                left = match self.parse_is_predicate_common(left, negated)? {
-                    Suffix::Parsed(predicate) => predicate,
-                    Suffix::Unmatched(operand) => {
-                        self.parse_is_label_tail(operand, negated, IsLabelPolicy::General)?
-                    }
-                };
-            }
-            TokenType::DoubleColon => {
-                // x :: <value type>  (CIP-87 bare shorthand for IS ::)
-                self.next_token();
-                let type_expr = self.parse_value_type()?;
-                left = Expr::IsType(Box::new(IsTypeExpr {
-                    expr: left,
-                    type_expr,
-                    negated: false,
-                }));
-            }
-            TokenType::Colon => {
-                // x:<label-expr>  (CIP-14, colon spelling of the label
-                // predicate, interchangeable with `IS <label-expr>`).
-                // CIP-190 moves this from `<postfix operator>` (tighter than
-                // `+`) to here, `<advanced comparison predicate part 2>`
-                // (looser than `+`): `[1,'abc',3] + n:A` now parses as
-                // `([1,'abc',3] + n):A`, not `[1,'abc',3] + (n:A)`
-                // (label-expression-precedence.feature [1]/[3]). Unlike the
-                // pre-CIP-190 postfix version, `left` here is a whole
-                // `<add or subtract expression>`, not necessarily a bare
-                // variable -- but that's fine: SET/REMOVE's own `n:Label`
-                // grammar is parsed by its own bespoke logic before ever
-                // reaching general expression parsing, and
-                // `parse_general_property_target` (SET's complex-target
-                // fallback) calls `parse_postfix` directly, which no longer
-                // handles `:` at all, so there's still no conflict.
-                let label_expr = self.parse_label_spec(true)?.expr;
-                left = Expr::HasLabel(Box::new(HasLabelExpr {
-                    expr: left,
-                    label_expr,
-                    negated: false,
-                    strict: false,
-                }));
-            }
-            _ => {}
-        }
-
-        Ok(left)
+        // parens: the composed production offers the operand the
+        // advanced operators first and the IS-tail only when none
+        // fired, at most one of them firing.
+        Ok(self
+            .parse_advanced_comparison_suffix(left, Self::parse_add_sub, IsLabelPolicy::General)?
+            .into_expr())
     }
 
     /// True if the current token is the contextual `TYPED` keyword (like

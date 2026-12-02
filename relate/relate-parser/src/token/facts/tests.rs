@@ -43,16 +43,21 @@ fn the_operand_ending_set_is_pinned() {
 }
 
 /// The operand-introducing set: access, openers, separators, the
-/// operators — the comparison family through its one table — and the
-/// operand-requiring keywords.
+/// operators — the six chainable simple comparisons through their one
+/// table, the advanced `=~` beside the operand-requiring keywords —
+/// and the keywords themselves.
 #[test]
 fn the_operand_introducing_set_is_pinned() {
     // The comparison family, iterated over its one enumerable home
     // (`token::COMPARISON_SPELLINGS`): every variant the table spells
-    // is an introducer, so an eighth comparison variant added there
-    // is an introducer here with no list to update. (The lookup is a
-    // first-match scan, so the pin also holds the table's own
-    // uniqueness: one row per variant.)
+    // is an introducer, so a seventh simple comparison variant added
+    // there is an introducer here with no list to update. (The lookup
+    // is a first-match scan, so the pin also holds the table's own
+    // uniqueness: one row per variant.) `=~` left the table with the
+    // class move — the advanced comparison operators have no second
+    // table (the suffix production's dispatch is that class's one
+    // home), so its operand fact is pinned directly below instead of
+    // growing the hand-listed vocabulary the exhaustive match owns.
     let rows = crate::token::COMPARISON_SPELLINGS;
     for (index, (ty, _)) in rows.iter().enumerate() {
         assert_eq!(
@@ -62,6 +67,15 @@ fn the_operand_introducing_set_is_pinned() {
         );
         assert!(ty.introduces_operand(), "{ty:?} introduces an operand");
     }
+    // The one advanced comparison operator with a symbol spelling:
+    // `=~` introduces an operand like the keyword spellings the list
+    // below already pins (`IN`, `STARTS`, `ENDS`, `CONTAINS`). Pinned
+    // as the single fact it is, not by listing — the exhaustive match
+    // in `token_facts` owns the full vocabulary.
+    assert!(
+        TokenType::RegexMatch.introduces_operand(),
+        "RegexMatch introduces an operand"
+    );
     for ty in [
         TokenType::Dot,
         TokenType::LeftParen,

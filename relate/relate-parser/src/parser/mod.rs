@@ -14,7 +14,7 @@ use speculation::{ProbeGate, Speculation};
 // `pub(crate)` beyond the parser module for the statement normalizer
 // (ADR-0503), which extracts the same values the parser would bind.
 use interp::parse_interp_body;
-use is_predicate::{IsLabelPolicy, Suffix};
+use is_predicate::IsLabelPolicy;
 pub(crate) use literals::parse_int_literal;
 use literals::{IntLiteralError, IntLiteralSite};
 

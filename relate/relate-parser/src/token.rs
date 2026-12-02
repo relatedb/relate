@@ -226,14 +226,18 @@ impl TokenType {
     /// own `Equals` row reads this constant, so the text has one owner.
     pub(crate) const EQUALS: &str = "=";
 
-    /// The dialect's comparison operators and their ADR-0505 §2 spellings,
-    /// ONE table at the lowest shared module (the token layer owns text
-    /// policy — `quote_identifier`, `is_field_terminator_word`): the set
-    /// and the spelling of every comparison variant live together. Its
-    /// readers: `Parser::take_comparison_spelling` (the cursor's
-    /// consuming read), the tokenless simple-CASE default
-    /// ([`Self::EQUALS`]), and the token-fact pin, which iterates
-    /// [`COMPARISON_SPELLINGS`].
+    /// The dialect's six chainable simple comparison operators and their
+    /// ADR-0505 §2 spellings, ONE table at the lowest shared module (the
+    /// token layer owns text policy — `quote_identifier`,
+    /// `is_field_terminator_word`): the set and the spelling of every
+    /// simple comparison variant live together. `=~` is deliberately not
+    /// one of them — the grammar makes it an advanced comparison
+    /// operator, the class of the string predicates, spelled in the
+    /// parser's operator table and parsed as the comparison operand's
+    /// single optional suffix, never a chain link. Its readers:
+    /// `Parser::take_comparison_spelling` (the cursor's consuming read),
+    /// the tokenless simple-CASE default ([`Self::EQUALS`]), and the
+    /// token-fact pin, which iterates [`COMPARISON_SPELLINGS`].
     pub(crate) fn comparison_spelling(self) -> Option<&'static str> {
         COMPARISON_SPELLINGS
             .iter()
@@ -342,19 +346,21 @@ impl TokenType {
     }
 }
 
-/// The comparison family's variants and their ADR-0505 §2 spellings — the
-/// one enumerable home of the set: [`TokenType::comparison_spelling`]
-/// consults it, and the token-fact pin iterates it, so "every variant
-/// with a spelling introduces an operand" is asserted over the table
-/// itself, never over a hand-copied list.
-pub(crate) const COMPARISON_SPELLINGS: [(TokenType, &str); 7] = [
+/// The simple comparison family's six variants and their ADR-0505 §2
+/// spellings — the one enumerable home of the set:
+/// [`TokenType::comparison_spelling`] consults it, and the token-fact pin
+/// iterates it, so "every variant with a spelling introduces an operand"
+/// is asserted over the table itself, never over a hand-copied list. The
+/// regex match `=~` is deliberately absent: an advanced comparison
+/// operator (the string-predicate class), it parses as the operand's
+/// single optional suffix and never chains.
+pub(crate) const COMPARISON_SPELLINGS: [(TokenType, &str); 6] = [
     (TokenType::Equals, TokenType::EQUALS),
     (TokenType::NotEquals, "<>"),
     (TokenType::LessThan, "<"),
     (TokenType::GreaterThan, ">"),
     (TokenType::LessEqual, "<="),
     (TokenType::GreaterEqual, ">="),
-    (TokenType::RegexMatch, "=~"),
 ];
 
 /// The clause keywords: keyword tokens that start or continue a clause
