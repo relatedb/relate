@@ -42,21 +42,6 @@ pub(super) struct GpmEmit<'a, 'data> {
 /// rider's offer, a collector's push, or the quantification DFS's descent.
 pub(super) type StateSink<'a> = dyn FnMut(super::GpmState) -> Result<()> + 'a;
 
-/// The complete-state delivery policy — the one spelling every per-accept
-/// site reads (the rel DFS and the quantified expansion): the state goes
-/// to the walk's sink (a rider's offer runs the completion pipeline, the
-/// reduce tail, the count or the probe-answer policy; a collector
-/// materializes it) and a halt the sink raised ends the frame. Returns
-/// whether the walk halted.
-pub(super) fn deliver(
-    gctx: &GpmCtx<'_>,
-    sink: &mut StateSink<'_>,
-    state: super::GpmState,
-) -> Result<bool> {
-    sink(state)?;
-    Ok(gctx.halted())
-}
-
 impl GpmEmit<'_, '_> {
     /// One complete state through the completion pipeline and the sink —
     /// the same pipeline, in the same order, the materializing path's

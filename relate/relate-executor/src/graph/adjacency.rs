@@ -763,10 +763,11 @@ impl Graph {
     ) -> std::result::Result<(), E> {
         // Copy the hop ids, then drop the store guard before visiting.
         // `IdVec`'s lock is not re-entrant. The variable-length walker
-        // (`pattern_walk::walk_var_length`) and the GPM descent
-        // (`gpm_rel_dfs`) call back into this same map from `f`; holding
-        // the guard across that call deadlocks on the second hop. The walk
-        // is the delta+sealed merge at `ts` (ADR-0551), delta first.
+        // (`pattern_walk::walk_var_length`) calls back into this same map
+        // from `f`; holding the guard across that call deadlocks on the
+        // second hop. The GPM machine collects each level's hops into its
+        // own frame instead, but the discipline stands for every caller.
+        // The walk is the delta+sealed merge at `ts` (ADR-0551), delta first.
         ids.clear();
         side.copy_hop_ids(id, ts, types, ids);
         for &rid in ids.iter() {

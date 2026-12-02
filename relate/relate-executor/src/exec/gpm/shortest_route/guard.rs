@@ -15,7 +15,7 @@ use crate::row::{row_bound, Row};
 use crate::shortest::followable;
 
 use super::super::selector::resolve_gpm_count;
-use super::super::{ElementFilter, GpmFilters};
+use super::super::{GpmFilters, Slot};
 use crate::pattern_walk::RelFilter;
 use crate::shortest::CommonEndNodes;
 
@@ -214,7 +214,8 @@ pub(super) fn route_shape<'p>(
     // answers may reuse a relationship) stays on GPM: the length-class
     // walk enumerates trails, so a count selector declines it (ADR-0607).
     // A group predicate over a later-declared name is decided per
-    // iteration against its final binding: only the GPM walk holds that.
+    // iteration against its final binding: only the GPM walk holds that
+    // (ADR-0754).
     if relate_ir::path_defers_qpp_predicates(path) {
         return None;
     }
@@ -329,18 +330,20 @@ fn routed_hop<'p>(
     match_mode: MatchMode,
     row: &Row,
 ) -> Option<Shape<'p>> {
-    let [PatternElement::Node(start), rel_element, PatternElement::Node(end)] =
-        path.elements.as_slice()
+    let [PatternElement::Node(start), _, PatternElement::Node(end)] = path.elements.as_slice()
     else {
         return None;
     };
-    // The rel element's resolved filter sits at its own index in the
-    // pattern-level table (LABS-801) — the shape decode and the filter
-    // lookup read one position, so they cannot disagree. The arms differ
-    // only in where the rel, its filter, inner QPP nodes and bounds come from.
-    let (rel, filter, qpp_inner, min, max) = match (rel_element, &filters.filters[1]) {
-        (PatternElement::Quantified(qpp), ElementFilter::Group(group)) => {
-            let ElementFilter::Rel(filter) = &group.elements[1] else {
+    // The rel element arrives fused with its resolved filter — the
+    // pattern's second slot, one vocabulary with the shape decode (the
+    // element and its filter are one fact, LABS-801's one resolve walk).
+    // The arms differ only in where the rel, its filter, inner QPP nodes
+    // and bounds come from.
+    let (rel, filter, qpp_inner, min, max) = match &filters.slots[1] {
+        Slot::Group(qpp, _, body) => {
+            // The implicit var-length body's rel filter — the body's
+            // second slot (head, rel, tail).
+            let Slot::Rel(_, filter) = &filters.bodies[*body][1] else {
                 return None;
             };
             if let Some(rel) = qpp.implicit_var_length_rel() {
@@ -350,8 +353,8 @@ fn routed_hop<'p>(
                 (rel, filter, Some(inner), qpp.min, qpp.max)
             }
         }
-        (PatternElement::Relationship(rel), ElementFilter::Rel(filter)) if rel.var_length => {
-            (rel, filter, None, rel.min_hops, rel.max_hops)
+        Slot::Rel(rel, filter) if rel.var_length => {
+            (*rel, filter, None, rel.min_hops, rel.max_hops)
         }
         _ => return None,
     };

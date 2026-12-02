@@ -1,39 +1,22 @@
-//! Quantified path patterns: the repetition cursor, the per-variable
-//! group accumulators, the QPP DFS over `gpm_walk_elements` iterations,
-//! and the mid-path `allReduce` inliner (an allReduce conjunct of the
-//! MATCH WHERE whose list is one of the quantification's group lists is
-//! evaluated per iteration, pruning the branch the moment a prefix
-//! predicate is false — a null prefix poisons the fold instead, since
-//! the list evaluator scans past a null and a later element can raise).
+//! Quantified path patterns (the machine's quantified arm, ADR-0758): the
+//! expansion's preparation (`qpp_seed`), one repetition level's dispatch
+//! (`qpp_entry`: the stop-offer, the max gate, the body build), the
+//! body-end descent (`qpp_descend` — one complete body iteration becomes
+//! the child level's trail), and the level finish (`qpp_finish` — the
+//! trail returns to the parent level, truncated to its marks). Beside
+//! them the reduce machinery: the per-variable group accumulators (riding
+//! the machine's [`QppLevel`] frames), and the mid-path `allReduce`
+//! inliner (an allReduce conjunct of the MATCH WHERE whose list is one of
+//! the quantification's group lists is evaluated per iteration, pruning
+//! the branch the moment a prefix predicate is false — a null prefix
+//! poisons the fold instead, since the list evaluator scans past a null
+//! and a later element can raise).
 
 use std::sync::Arc;
 
-use super::walk::{gpm_accept_target, gpm_walk_elements, target_rejects_before_clone};
+use super::walk::{Frame, QppExpansion, QppLevel, QppPhase, Seq};
 use super::*;
-use relate_ir::QuantifiedPathPattern;
-
-/// Quantified-path-pattern iteration cursor: repetition count, the
-/// per-variable group accumulators, the inlined allReduce folds running
-/// down this DFS branch, and the pre-bound group lists (the legacy
-/// var-length exact-trail pins, captured once at expansion entry — see
-/// `gpm_expand_quantified`). Each accumulator is the shared list a stop
-/// binds as-is (`Value::List`'s own `Arc`): a stop's bind is one `Arc`
-/// clone, never a copy of the list; an iteration's push copies only a
-/// list the parent branch still shares (`Arc::make_mut`).
-struct QppCursor<'a> {
-    count: u32,
-    max: u32,
-    groups: Vec<(&'a str, Arc<Vec<Value>>)>,
-    reduces: Vec<BranchReduce<'a>>,
-    prebound: &'a BTreeMap<String, Value>,
-    /// The group's own element table (LABS-801), built once at the
-    /// group's entry — the per-iteration re-entry into the elements walk
-    /// reads it, never re-resolves.
-    filters: &'a [super::ElementFilter],
-    /// The group's classified predicates: the eager ones gate each hop,
-    /// the deferred ones ride every accepted state.
-    predicates: &'a Arc<GroupPredicates>,
-}
+use relate_ir::{PatternElement, QuantifiedPathPattern};
 
 /// One inlined allReduce's running state down a DFS branch: the fold, or
 /// `None` once a step (or the initial) raised — the branch then runs
@@ -43,7 +26,7 @@ struct QppCursor<'a> {
 /// every row this branch produces, and a branch that produces no rows was
 /// never evaluated there.
 #[derive(Clone)]
-struct BranchReduce<'a> {
+pub(super) struct BranchReduce<'a> {
     spec: &'a InlinedAllReduce<'a>,
     fold: Option<AllReduceFold<'a>>,
 }
@@ -52,7 +35,13 @@ struct BranchReduce<'a> {
 /// is one of its accumulated names), each with its fold started from the
 /// initial's value on the entering row. A spec whose initial raises is
 /// poisoned from the start (`fold: None`).
-fn active_reduces<'a>(gctx: &GpmCtx<'a>, names: &[String], row: &Row) -> Vec<BranchReduce<'a>> {
+///
+/// The `gctx` parameter ties to the frame's own lifetime (`&'a
+/// GpmCtx<'a>`): the returned reduces borrow the walk state's inlined
+/// specs at that lifetime, the borrow the child levels' frames carry —
+/// the sibling entry functions take `&GpmCtx<'_>` because they read the
+/// context without storing a borrow of it.
+fn active_reduces<'a>(gctx: &'a GpmCtx<'a>, names: &[String], row: &Row) -> Vec<BranchReduce<'a>> {
     let GpmCtx { graph, params, .. } = *gctx;
     let inlined = &gctx.walk.inlined;
     #[cfg(test)]
@@ -148,228 +137,328 @@ fn allreduce_pruning_disabled() -> bool {
     ALLREDUCE_PRUNING_DISABLED.with(|flag| flag.get())
 }
 
-pub(super) fn gpm_expand_quantified(
-    gctx: &GpmCtx<'_>,
-    mut state: GpmState,
-    qpp: &QuantifiedPathPattern,
-    group: &super::GroupFilter,
-    target: Option<&NodePattern>,
-    sink: &mut StateSink<'_>,
+/// Seed one quantified expansion's first repetition level — the recursive
+/// `gpm_expand_quantified`'s preparation, whole: the group's rebinding
+/// vocabulary (`gpm_group_vocabulary`), the non-local singleton names its
+/// predicates reference bound to null on the trail row (ADR-0335), the
+/// pre-bound group lists captured once (the legacy exact-trail pins,
+/// LABS-661), the inlined reduces started, and the repetition ceiling
+/// resolved (the group's written max, or the GPM engine's unbounded
+/// ceiling — `GpmCtx::unbounded_dfs_cap`, the walk-memoized rel-table
+/// bound that makes an unbounded walk sound under DIFFERENT
+/// RELATIONSHIPS on a cyclic graph, ADR-0471 §3).
+pub(super) fn qpp_seed<'a>(
+    gctx: &'a GpmCtx<'a>,
+    frames: &mut Vec<Frame<'a>>,
+    qpp: &'a QuantifiedPathPattern,
+    predicates: &Arc<super::GroupPredicates>,
+    body: usize,
+    tail: (Option<&'a NodePattern>, usize),
+    trail: GpmState,
 ) -> Result<()> {
-    let filters = &group.elements;
     // The group's whole rebinding vocabulary — inner element names plus
     // the subpath variable — from the one spelling every consumer reads.
+    // (A predicate reading a later-declared singleton is no longer
+    // pre-bound to null here: ADR-0754 defers it to the completion, once
+    // per iteration, against the later name's final binding.)
     let mut names = Vec::new();
     gpm_group_vocabulary(qpp, &mut names);
-    // The group accumulators, one entry per vocabulary name **in the
-    // vocabulary's order** (`gpm_group_vocabulary`: inner element names
-    // in pattern order, the subpath variable last) — the order the
-    // accept's group-bind binds a fresh name in. That is the order every
-    // count>=1 stop's iteration walk binds the names in (its accepts
-    // bind the elements in pattern order; the subpath variable is
-    // constructed into its list, never bound by the walk, so it appends
-    // last), so the zero-repetition stop — where every vocabulary name
-    // is fresh — appends them in the same positions and every complete
-    // state of one quantified walk carries the same schema. The
-    // completion's memoized path-name rung stamps all of them
-    // (`Row::stamp`'s prefix invariant); an accept that bound in any
-    // other order — a sorted map's alphabetical one, say — would give
-    // the zero-repetition row a differently ordered schema and corrupt
-    // every later completion's row (the original failure sorted `p2` before
-    // `x`/`z`).
-    let groups = names
-        .iter()
-        .map(|name| (name.as_str(), Arc::new(Vec::<Value>::new())))
-        .collect::<Vec<_>>();
-    // The legacy var-length reuse rule (LABS-661): a group name the
-    // entering row already binds to a list pins the exact trail — the
-    // accumulated list must equal that binding for a branch to be
-    // accepted (`WITH [r1, r2] AS rs MATCH (a)-[rs*]->(b)`), the same
-    // compatibility check `gpm_rel_dfs` applies to a relationship
-    // variable. Captured once at entry: the DFS levels below replace the
-    // row with per-iteration rows, which rebind the name per hop. A
-    // fresh name (absent or null — `prebound`, the pinned-or-fresh
-    // policy every rebinding reads) pins nothing.
+    // The pre-bound group lists (the legacy var-length reuse rule,
+    // LABS-661): a group name the entering row already binds to a list
+    // pins the exact trail — the accumulated list must equal that binding
+    // for a branch to be accepted (`WITH [r1, r2] AS rs MATCH
+    // (a)-[rs*]->(b)`), the same compatibility check `gpm_bind_rel`
+    // applies to a relationship variable. A fresh name (absent or null —
+    // `prebound`, the pinned-or-fresh policy every rebinding reads) pins
+    // nothing.
     let prebound: BTreeMap<String, Value> = names
         .iter()
-        .filter_map(|name| match prebound(state.row.get(name)) {
+        .filter_map(|name| match prebound(trail.row.get(name)) {
             Prebound::Fresh => None,
             Prebound::Pinned(pinned) => Some((name.clone(), pinned.clone())),
         })
         .collect();
-    let reduces = active_reduces(gctx, &names, &state.row);
-    // The unbounded (`{m,}` / legacy `*`) DFS depth cap: one rule for every
-    // spelling — the rel count under DIFFERENT RELATIONSHIPS (a sound
-    // uniqueness bound), the satiety cap under REPEATABLE ELEMENTS (no
-    // uniqueness termination; see [`GpmCtx::unbounded_dfs_cap`], the
-    // walk-memoized helper the legacy var-length rel DFS consults too, so
-    // both spellings of one unbounded pattern enumerate to the same depth,
-    // LABS-661).
-    let max = qpp.max.unwrap_or_else(|| gctx.unbounded_dfs_cap());
-    gpm_qpp_dfs(
-        gctx,
-        &mut state,
-        qpp,
-        target,
-        QppCursor {
-            count: 0,
-            max,
-            groups,
-            reduces,
-            prebound: &prebound,
-            filters,
-            predicates: &group.predicates,
+    let lists = names
+        .iter()
+        .map(|name| (Arc::from(name.as_str()), Arc::new(Vec::new())))
+        .collect();
+    let reduces = active_reduces(gctx, &names, &trail.row);
+    let marks = (trail.nodes.len(), trail.rels.len());
+    frames.push(Frame::Qpp(QppLevel {
+        parent: None,
+        expansion: QppExpansion {
+            qpp,
+            body,
+            target: tail.0,
+            continue_at: tail.1,
+            max: qpp.max.unwrap_or_else(|| gctx.unbounded_dfs_cap()),
+            prebound: Arc::new(prebound),
+            predicates: Arc::clone(predicates),
         },
-        sink,
-    )?;
+        count: 0,
+        lists,
+        reduces,
+        marks,
+        phase: QppPhase::Entry,
+        trail: Some(trail),
+    }));
     Ok(())
 }
 
-/// The quantification DFS over one in-place state, in the shape of
-/// `gpm_rel_dfs` (REL8-2242): an iteration's chain ids extend the
-/// state's trail and are truncated again after the descent, never cloned
-/// per hop, and the frame *consumes* the state's row and used set (moved
-/// into the iteration walk, replaced by the iteration's own before each
-/// descent) — so only an accepted stop clones the state, and the caller
-/// must not read `row`/`used` after the call. The group vocabulary names
-/// are borrowed from the entry (`QppCursor::groups`), never re-allocated
-/// per iteration.
-fn gpm_qpp_dfs(
+/// The quantified arm's level accessor: the driver dispatches the arm
+/// only on a repetition level, so this is the arm's one guard on that
+/// invariant — the guard pair of this variant's frame (the popper,
+/// `qpp_finish`, lives below) staying with the arm that owns them.
+fn qpp_level<'f, 'a>(frames: &'f mut [Frame<'a>]) -> &'f mut QppLevel<'a> {
+    match frames.last_mut() {
+        Some(Frame::Qpp(level)) => level,
+        _ => unreachable!("the quantified arm runs with a repetition level on top"),
+    }
+}
+
+/// Dispatch one repetition level — the recursive `gpm_qpp_dfs`
+/// activation, phased as the rel arm is (the driver's peek hands the
+/// phase in; a pushed continuation suspends the level exactly where the
+/// recursion's `deliver` call did).
+pub(super) fn qpp_entry(
     gctx: &GpmCtx<'_>,
-    state: &mut GpmState,
-    qpp: &QuantifiedPathPattern,
-    target: Option<&NodePattern>,
-    cursor: QppCursor<'_>,
-    sink: &mut StateSink<'_>,
+    frames: &mut Vec<Frame<'_>>,
+    phase: QppPhase,
 ) -> Result<()> {
     let GpmCtx { graph, params, .. } = *gctx;
-    let QppCursor {
-        count,
-        max,
-        groups,
-        reduces,
-        prebound,
-        filters,
-        predicates,
-    } = cursor;
-    if count >= qpp.min && !target_rejects_before_clone(gctx, state, target)? {
-        let mut accepted = state.clone();
-        if predicates.defers() {
-            accepted.deferred.push(DeferredQpp::new(predicates, count));
-        }
-        // The pre-bound group lists gate the accept: a branch whose
-        // accumulated list differs from the pinned binding is dropped —
-        // the legacy exact-trail rule (see `gpm_expand_quantified`).
-        // The binds run in `groups`' order — the vocabulary's — so a
-        // fresh name (every name at the zero-repetition stop, the
-        // subpath variable at the others) appends exactly where the
-        // iteration walk's own binds put it: one schema for every
-        // complete state of the walk (see `gpm_expand_quantified`).
-        let mut compatible = true;
-        for (name, values) in &groups {
-            let value = Value::List(Arc::clone(values));
-            if let Some(pinned) = prebound.get(*name) {
-                if !pinned.eq_non_null(&value) {
-                    compatible = false;
-                    break;
+    match phase {
+        QppPhase::Entry => {
+            // The stop: the pre-bound group lists gate the accept first
+            // (a branch whose accumulated list differs from the pinned
+            // binding is dropped — the legacy exact-trail rule), the
+            // binds run in the vocabulary's order — the same order the
+            // iteration walk's own accepts put each name in, so one
+            // schema for every complete state of the walk — then the
+            // target accept; an accepted stop delivers its clone to the
+            // top-level continuation, exactly where the recursion's
+            // `deliver` call ran it.
+            let continuation = {
+                let level = qpp_level(frames);
+                level.phase = QppPhase::Armed;
+                if level.count < level.expansion.qpp.min {
+                    return Ok(());
                 }
+                let trail = level
+                    .trail
+                    .as_ref()
+                    .expect("the level holds its trail at entry");
+                if target_rejects_before_clone(gctx, trail, level.expansion.target)? {
+                    return Ok(());
+                }
+                // The pre-bound pins gate before the clone: a branch whose
+                // accumulated list differs from the pinned binding is
+                // dropped — the legacy exact-trail rule — without paying
+                // the clone its rejected prefix would cost.
+                if !level.lists.iter().all(|(name, values)| {
+                    prebound_pins(level.expansion.prebound.get(&**name), values)
+                }) {
+                    return Ok(());
+                }
+                let mut accepted = trail.clone();
+                // The group's deferred predicates — reading a
+                // later-declared name — ride this accepted state with its
+                // iteration count and run at completion, once per
+                // iteration, against that iteration's element bindings
+                // and the later name's final binding (ADR-0754).
+                if level.expansion.predicates.defers() {
+                    accepted
+                        .deferred
+                        .push(DeferredQpp::new(&level.expansion.predicates, level.count));
+                }
+                for (name, values) in level.lists.iter() {
+                    accepted
+                        .row
+                        .insert((*name).to_string(), Value::List(Arc::clone(values)));
+                }
+                if gpm_accept_target(gctx, &mut accepted, level.expansion.target)? {
+                    Some((level.expansion.continue_at, accepted))
+                } else {
+                    None
+                }
+            };
+            if let Some((index, state)) = continuation {
+                frames.push(Frame::Step {
+                    seq: Seq::Top,
+                    index,
+                    state,
+                });
             }
-            accepted.row.insert((*name).to_string(), value);
+            Ok(())
         }
-        if compatible && gpm_accept_target(gctx, &mut accepted, target)? {
-            // the one complete-state delivery spelling — a rider (this
-            // element is the pattern's last) receives the state and its
-            // answer halts the enumeration: no further iterations, no
-            // deeper hops
-            if super::emit::deliver(gctx, sink, accepted)? {
+        QppPhase::Armed => {
+            // The two gates, each its own early return: the repetition
+            // ceiling first, then the body's opening node element (a
+            // quantification that does not open on one — the lowering's
+            // flat label-alternation spelling — has no iteration walk to
+            // drive: no further hop, as before). The iteration's walk
+            // never offers to the rider (its states are iteration rows,
+            // not complete bindings) — it starts at the body's first
+            // relationship (index 1: the body opens on the node element
+            // the iteration rebinds) over a body state built from the
+            // trail's row and used-set.
+            let owner = frames.len() - 1;
+            // The two gates, read before the level borrow ends: the
+            // repetition ceiling, then the body's opening element (the
+            // pattern reference the gate returns outlives the level
+            // borrow — its lifetime is the pattern's own).
+            let (over_ceiling, opens) = {
+                let level = qpp_level(frames);
+                (
+                    level.count >= level.expansion.max,
+                    level.expansion.qpp.elements.first(),
+                )
+            };
+            if over_ceiling {
+                qpp_finish(frames);
                 return Ok(());
             }
+            let Some(PatternElement::Node(first)) = opens else {
+                qpp_finish(frames);
+                return Ok(());
+            };
+            let built = {
+                let level = qpp_level(frames);
+                level.phase = QppPhase::Body;
+                // The trail's row moves into the iteration's clean
+                // row — the vocabulary's names leave before the
+                // body walk rebinds them — and the body's first node
+                // binds the trail's current node through the boundary
+                // accept's own two-stage policy
+                // (`gpm_bind_boundary_node`, bind.rs — the one
+                // spelling of the accept pipeline's admission and
+                // binding stages).
+                let trail = level.trail.as_mut().expect("armed holds the trail");
+                let mut clean = std::mem::take(&mut trail.row);
+                for (name, _) in level.lists.iter() {
+                    clean.shift_remove(name);
+                }
+                let current = trail.current;
+                if !gpm_bind_boundary_node(graph, params, first, current, &mut clean)? {
+                    None
+                } else {
+                    // The iteration's slice opens on its start
+                    // node's id — the one slice-entry policy
+                    // (`push_visible_node`).
+                    let mut local_start = Vec::new();
+                    push_visible_node(graph, current, &mut local_start);
+                    let iter_start = GpmState {
+                        row: clean,
+                        used: std::mem::take(&mut trail.used),
+                        current,
+                        nodes: local_start,
+                        rels: Vec::new(),
+                        // Quantifications never nest (the
+                        // parser's Rule-4 reject), so the
+                        // iteration walk accepts no deferred
+                        // claim of its own.
+                        deferred: Vec::new(),
+                    };
+                    let seq = Seq::Body {
+                        body: level.expansion.body,
+                        owner,
+                    };
+                    Some((seq, iter_start))
+                }
+            };
+            match built {
+                Some((seq, state)) => {
+                    frames.push(Frame::Step {
+                        seq,
+                        index: 1,
+                        state,
+                    });
+                }
+                None => qpp_finish(frames),
+            }
+            Ok(())
+        }
+        // The body walk ran to exhaustion above this level: every
+        // iteration descended, every child returned. The level is done.
+        QppPhase::Body => {
+            qpp_finish(frames);
+            Ok(())
         }
     }
-    if count >= max {
-        return Ok(());
-    }
-    let Some(PatternElement::Node(first)) = qpp.elements.first() else {
-        // a quantification that does not open on a node element (the
-        // lowering's flat label-alternation spelling) has no iteration
-        // walk to drive: no further hop, as before
-        return Ok(());
-    };
-    let mut clean = std::mem::take(&mut state.row);
-    // The vocabulary rides one carrier — the cursor's `groups` list, its
-    // names the group's whole rebinding vocabulary in bind order
-    // (`gpm_expand_quantified` builds it 1:1 from
-    // `gpm_group_vocabulary`): the row's rebinding names leave before
-    // the iteration walk rebinds them.
-    for (name, _) in &groups {
-        clean.shift_remove(name);
-    }
-    if !node_ok(graph, state.current, first, &clean, params)?
-        || !gpm_bind_node(graph, first, state.current, &mut clean)
-    {
-        return Ok(());
-    }
-    // The iteration's slice opens on its start node's id — the one
-    // slice-entry policy (`push_visible_node`).
-    let mut local_start = Vec::new();
-    push_visible_node(graph, state.current, &mut local_start);
-    let iter_start = GpmState {
-        row: clean,
-        used: std::mem::take(&mut state.used),
-        current: state.current,
-        nodes: local_start,
-        rels: Vec::new(),
-        deferred: Vec::new(),
-    };
-    // The quantified operand's own walk never offers to the rider (its
-    // states are iteration rows, not complete bindings — the accepted
-    // stops below go to the continuation, whose last element offers
-    // those). Each complete iteration streams into the closure below, no
-    // iteration `Vec` (REL8-2242).
-    let mut descend = |iteration: GpmState| -> Result<()> {
-        if gctx.halted() {
-            return Ok(());
-        }
-        // Quantifications never nest (the parser's Rule-4 reject), so the
-        // iteration walk accepts no deferred claim of its own.
+}
+
+/// Whether one pre-bound pin holds for this stop's accumulated list — the
+/// legacy exact-trail compatibility half of the stop's gate, spelled once
+/// so the stop-offer's check is a quantified fold over the pins.
+fn prebound_pins(pinned: Option<&Value>, values: &Arc<Vec<Value>>) -> bool {
+    pinned.is_none_or(|pinned| pinned.eq_non_null(&Value::List(Arc::clone(values))))
+}
+
+/// The body-end descent — the recursive `gpm_qpp_dfs`'s `descend`
+/// closure, run at the body sequence's terminal: one complete iteration
+/// becomes the child repetition level's trail (its row, used-set and
+/// current replace the trail's; its chain ids extend the trail's slices),
+/// with this level's accumulated groups advanced one iteration.
+pub(super) fn qpp_descend(
+    gctx: &GpmCtx<'_>,
+    frames: &mut Vec<Frame<'_>>,
+    owner: usize,
+    iteration: GpmState,
+) -> Result<()> {
+    // The halt gate has one home — the driver's loop, which never
+    // dispatches a frame once the rider halted — so this entry, like the
+    // step arm's, relies on it.
+    let GpmCtx { graph, params, .. } = *gctx;
+    // The owner level, accessed once: the read phase (the predicates,
+    // the reduce folds, the accumulators' extension) and the trail take
+    // all run under this one borrow — the child is built owned inside it
+    // and pushed after it ends.
+    let child = {
+        let Some(Frame::Qpp(level)) = frames.get_mut(owner) else {
+            unreachable!("the body walk runs above its owner level")
+        };
+        // Quantifications never nest, so the iteration carries no
+        // deferred claim of its own.
         debug_assert!(iteration.deferred.is_empty());
-        if !predicates.eager_hold(graph, &iteration.row, params)? {
+        // The group's eager predicates gate each hop (ADR-0754) — the
+        // deferred ones ride the accepted states, not the iterations.
+        if !level
+            .expansion
+            .predicates
+            .eager_hold(graph, &iteration.row, params)?
+        {
             return Ok(());
         }
-        // PROFILE: one quantification hop taken — the store-read tally
-        // behind the plan table's `hops` kind and `Db Hits` total, so a
-        // pruned and an unpruned run of the same query are comparable.
         gctx.walk.tallies.hop();
-        // Mid-path allReduce: advance each fold one element. A prefix
-        // predicate that is false kills every extension of this
-        // iteration — the post-filter would reject them all.
-        let mut next_reduces = reduces.clone();
+        let mut next_reduces = level.reduces.clone();
         if !advance_reduces(gctx, &mut next_reduces, &iteration.row)? {
             return Ok(());
         }
-        // One carrier again: the vocabulary names are the map's keys.
-        // Each list takes this iteration's binding for its name — the
-        // subpath variable's the constructed path, every other name's
-        // the iteration row's binding. Every key exists by construction
-        // (the map was keyed 1:1 from the vocabulary at entry) and so
-        // does every row binding: the walk of the group's elements
-        // binds each named element at its accept and returns only
-        // complete iterations — the entering row's vocabulary names
-        // were scrubbed before the walk — so an absent binding is an
-        // invariant break, never a skip.
-        let mut next_groups = groups.clone();
-        for (name, values) in &mut next_groups {
-            let values = Arc::make_mut(values);
-            if qpp.subpath_variable.as_ref().is_some_and(|v| v == name) {
+        // Each accumulator takes this iteration's binding for its name —
+        // the subpath variable's the constructed path, every other
+        // name's the iteration row's binding. Every list carries its
+        // name, so the extension reads it directly; every row binding
+        // exists because the body walk binds each named element at its
+        // accept and returns only complete iterations — an absent binding
+        // is an invariant break, never a skip.
+        let mut next_lists = level.lists.clone();
+        for (name, values) in &mut next_lists {
+            let list = Arc::make_mut(values);
+            if level
+                .expansion
+                .qpp
+                .subpath_variable
+                .as_ref()
+                .is_some_and(|v| v == name.as_ref())
+            {
                 // the subpath variable observes the iteration's path —
                 // the one place an iteration's slices materialize
-                values.push(Value::from_path(super::materialize_path(
+                list.push(Value::from_path(super::materialize_path(
                     graph,
                     &iteration.nodes,
                     &iteration.rels,
                 )));
             } else {
-                values.push(
+                list.push(
                     iteration
                         .row
                         .get(name)
@@ -378,33 +467,47 @@ fn gpm_qpp_dfs(
                 );
             }
         }
-        // The iteration's row, used set and cursor replace the state's;
-        // its chain ids extend the trail, truncated again below.
-        let (trail_nodes, trail_rels) = (state.nodes.len(), state.rels.len());
-        state.row = iteration.row;
-        state.used = iteration.used;
-        state.current = iteration.current;
-        state.nodes.extend(iteration.nodes.into_iter().skip(1));
-        state.rels.extend(iteration.rels);
-        let descended = gpm_qpp_dfs(
-            gctx,
-            state,
-            qpp,
-            target,
-            QppCursor {
-                count: count + 1,
-                max,
-                groups: next_groups,
-                reduces: next_reduces,
-                prebound,
-                filters,
-                predicates,
-            },
-            sink,
-        );
-        state.nodes.truncate(trail_nodes);
-        state.rels.truncate(trail_rels);
-        descended
+        // The iteration's row, used set and current replace the owner
+        // level's trail; its chain ids extend the trail's slices,
+        // truncated again when the pushed child level finishes (the
+        // owner's `marks`).
+        let mut trail = level
+            .trail
+            .take()
+            .expect("the owner level holds its trail while its body walks");
+        trail.row = iteration.row;
+        trail.used = iteration.used;
+        trail.current = iteration.current;
+        trail.nodes.extend(iteration.nodes.into_iter().skip(1));
+        trail.rels.extend(iteration.rels);
+        QppLevel::descended(level, owner, next_lists, next_reduces, trail)
     };
-    gpm_walk_elements(gctx, &qpp.elements, filters, 1, iter_start, &mut descend)
+    frames.push(Frame::Qpp(child));
+    Ok(())
+}
+
+/// One repetition level's finish: a level a descent pushed (the `parent`
+/// frame index) returns its trail there, truncated to the parent's marks
+/// — the parent's current iteration extend undone, the recursive
+/// descent's record-and-truncate. A step-seeded level — an element
+/// position, or an accepted stop's continuation, which owns its own
+/// trail exactly as the recursion's nested call did — drops the trail
+/// with the expansion: the frames below it are some other expansion's
+/// suspended machinery, never its parent.
+pub(super) fn qpp_finish(frames: &mut Vec<Frame<'_>>) {
+    let level = match frames.pop() {
+        Some(Frame::Qpp(level)) => level,
+        _ => unreachable!("qpp_finish runs with a repetition level on top"),
+    };
+    let mut trail = level.trail.expect("a finishing level holds its trail");
+    let Some(owner) = level.parent else {
+        // Step-seeded: the trail dies with the expansion.
+        return;
+    };
+    let Some(Frame::Qpp(parent)) = frames.get_mut(owner) else {
+        unreachable!("a descent-pushed level finishes on its parent")
+    };
+    trail.nodes.truncate(parent.marks.0);
+    trail.rels.truncate(parent.marks.1);
+    parent.trail = Some(trail);
 }

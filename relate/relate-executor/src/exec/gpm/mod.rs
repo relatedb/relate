@@ -7,21 +7,24 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{NodeId, Path, RelId, Result, Value};
-use relate_ir::{Expr, MatchMode, NodePattern, PathPattern, PatternElement, RelPattern};
+use relate_ir::{
+    Expr, MatchMode, NodePattern, PathPattern, PatternElement, QuantifiedPathPattern, RelPattern,
+};
 
 use crate::ctx::ExecCtx;
 use crate::eval::{eval, predicate_holds, AllReduceFold, AllReduceStep};
 use crate::exec::WalkTallies;
 use crate::overlay::ExecGraph;
 
-use super::candidates::{expect_enumerated_candidate, node_ok};
+use super::candidates::expect_enumerated_candidate;
 use super::pushdown::Residual;
 use crate::pattern_walk::{
-    bind_node_stub, bind_path_names, bind_rel_stub, bind_rel_stub_list, memoized_path_rung,
-    node_candidates, rel_edge_ok, RelFilter, RelHop,
+    bind_path_names, bind_rel_stub, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter,
+    RelHop,
 };
 use crate::row::{Row, RowRung};
 
+mod bind;
 mod early;
 mod emit;
 mod group_predicates;
@@ -33,24 +36,30 @@ mod walk;
 
 use crate::exec::rider::Rider;
 use crate::shortest::reject_static_common_end_nodes;
+// The rebinding and accept policies' re-export: `bind.rs` is the family's
+// lowest shared tier (every arm reads them), and this glob puts them back
+// on `super::` so each child's `use super::*` reaches them unchanged —
+// the one public path stays the parent's.
+use bind::*;
 use early::{early_predicates, EarlyPredicates};
 use emit::StateSink;
 use group_predicates::{deferred_predicates_hold, DeferredQpp, GroupPredicates};
-use qpp::gpm_expand_quantified;
 use shortest_route::match_shortest_route;
 pub(crate) use shortest_route::{fold_shortest_route, RouteCaches};
 use sink::MatchedSink;
-use walk::gpm_walk_elements;
+use walk::WalkMachine;
 
 // The family-neutral pattern policies the GPM engine and the frontier
 // family share — their exec-level home (`exec/pattern_policies.rs`),
 // imported here for this module and its children (`use super::*`
 // re-sees them). The path-name binding family (`bind_path_names`, the
 // memoized rung) is imported above from `crate::pattern_walk`, the one
-// tier both walk engines reach. The GPM-only policies (the node binding
-// `gpm_bind_node`, the pinned-or-fresh classification `prebound`, the
-// unbounded DFS cap `unbounded_dfs_cap`) are defined below in this
-// module — the parent every gpm consumer, including the
+// tier both walk engines reach. The GPM-only policies (the node and rel
+// bindings, the pinned-or-fresh classification, the accept pipeline
+// with its clone-free early reject, the slice-entry policy) live in
+// `bind.rs` — the family's lowest shared tier, re-exported whole above
+// — and the unbounded DFS cap `unbounded_dfs_cap` is defined below in
+// this module, the parent every gpm consumer, including the
 // shortest-route child, already reaches. The candidate-filter policy
 // lives in its own home, `eval/predicates.rs` (the row-predicate
 // family's `crate::eval` home), imported above.
@@ -62,7 +71,8 @@ use super::pattern_policies::{
 /// One partial (or complete) binding of the GPM walk. The walked path
 /// rides as ids — `nodes` the visible node slice entries (an invisible,
 /// overlay-deleted endpoint contributes none — the family's established
-/// spelling, see `gpm_rel_dfs`), `rels` every walked rel in order — never
+/// spelling, see the walk machine's rel arm in `walk.rs`), `rels` every
+/// walked rel in order — never
 /// as full records: an interior hop of a var-length chain is never bound
 /// or returned, so its node and rel are materialized only where the path
 /// is observed — the path-name bind and the quantified subpath value,
@@ -158,73 +168,81 @@ struct GpmCtx<'a> {
     halt: &'a Cell<bool>,
 }
 
-/// A GPM pattern's resolved rel-type filters (LABS-801), built once per
-/// pattern at the clause's pattern loop: one table entry per pattern
-/// ELEMENT, in element order — the elements walk reads `filters[index]`
-/// at its own position, so no cursor exists to mistrack. A quantified
-/// path's compact `path.rels` projection is empty (the front's
-/// `compact_projections` declines it), so the GPM engine's table keys on
-/// elements, not `rels`. The quantified DFS re-enters the elements walk
-/// per iteration over the group's own inner table — never a
-/// re-resolution per row, frame, or iteration.
-pub(crate) struct GpmFilters {
-    pub(crate) filters: Vec<ElementFilter>,
+/// A GPM pattern's resolved element view, built once per pattern at the
+/// clause's pattern loop by the one resolve walk: each pattern element
+/// fused with its resolved filter ([`Slot`]), plus each top-level
+/// group's body table. A quantified path's compact `path.rels`
+/// projection is empty (the front's `compact_projections` declines it),
+/// so the engine's tables key on elements, not `rels`; the quantified
+/// repetition re-enters the element walk per iteration over the group's
+/// own body table — never a re-resolution per row, frame, or iteration.
+pub(crate) struct GpmFilters<'a> {
+    /// The top-level element slots, in pattern order.
+    pub(crate) slots: Vec<Slot<'a>>,
+    /// The top-level groups' body slot tables, in the order the resolve
+    /// walk met their groups; a [`Slot::Group`] indexes here.
+    pub(crate) bodies: Vec<Vec<Slot<'a>>>,
 }
 
-/// A quantified element's resolved table: its own elements' filters and
-/// its classified predicates (`group_predicates`), shared by every state
-/// the walk accepts through it.
-pub(crate) struct GroupFilter {
-    pub(crate) elements: Vec<ElementFilter>,
-    pub(crate) predicates: Arc<GroupPredicates>,
+/// One pattern element with its resolved filter fused — the one element
+/// vocabulary every GPM reader walks (the machine's element walk, the
+/// shortest route's shape guard). The element and its filter are one
+/// fact, built in the one resolve walk.
+pub(crate) enum Slot<'a> {
+    /// A node element.
+    Node(&'a NodePattern),
+    /// A relationship element with its resolved filter.
+    Rel(&'a RelPattern, RelFilter),
+    /// A quantified group with its body's table, by [`GpmFilters`]'s
+    /// body index, and its classified predicates (`group_predicates`,
+    /// ADR-0754: the eager ones gate each hop, the deferred ride every
+    /// accepted state) — groups cannot nest (the parser's Rule-4 reject
+    /// the resolve walk asserts), so a body's own table holds only node
+    /// and relationship slots.
+    Group(&'a QuantifiedPathPattern, Arc<GroupPredicates>, usize),
 }
 
-/// One pattern element's resolved filter slot — see [`GpmFilters`].
-pub(crate) enum ElementFilter {
-    /// A Node element: nothing to filter.
-    Node,
-    /// A Relationship element's filter.
-    Rel(RelFilter),
-    /// A Quantified element: its own elements' table (quantified groups
-    /// cannot nest, so one level is exact).
-    Group(GroupFilter),
-}
-
-impl GpmFilters {
-    pub(crate) fn resolve(graph: &ExecGraph<'_>, path: &PathPattern) -> Self {
-        GpmFilters {
-            filters: Self::resolve_elements(graph, &path.elements),
-        }
+impl<'a> GpmFilters<'a> {
+    pub(crate) fn resolve(graph: &ExecGraph<'_>, path: &'a PathPattern) -> Self {
+        let mut bodies = Vec::new();
+        let slots = Self::resolve_elements(graph, &path.elements, &mut bodies);
+        GpmFilters { slots, bodies }
     }
 
-    /// One element list's table — the pattern's top level or a
+    /// One element list's slot table — the pattern's top level or a
     /// quantified group's body. The match is exhaustive over the element
     /// vocabulary: a nested Quantified is the parser's Rule-4 reject, so
     /// its arm cannot silently drop a filter.
-    fn resolve_elements(graph: &ExecGraph<'_>, elements: &[PatternElement]) -> Vec<ElementFilter> {
-        elements
-            .iter()
-            .enumerate()
-            .map(|(index, element)| match element {
-                PatternElement::Node(_) => ElementFilter::Node,
+    fn resolve_elements(
+        graph: &ExecGraph<'_>,
+        elements: &'a [PatternElement],
+        bodies: &mut Vec<Vec<Slot<'a>>>,
+    ) -> Vec<Slot<'a>> {
+        let mut slots = Vec::with_capacity(elements.len());
+        for (index, element) in elements.iter().enumerate() {
+            match element {
+                PatternElement::Node(node) => slots.push(Slot::Node(node)),
                 PatternElement::Relationship(rp) => {
-                    ElementFilter::Rel(RelFilter::resolve(graph, rp))
+                    slots.push(Slot::Rel(rp, RelFilter::resolve(graph, rp)));
                 }
                 PatternElement::Quantified(qpp) => {
-                    let inner = Self::resolve_elements(graph, &qpp.elements);
+                    let body = Self::resolve_elements(graph, &qpp.elements, bodies);
                     // Postcondition of the parser's no-nesting check: the
-                    // inner table holds no Group.
+                    // body holds no group slot.
                     assert!(
-                        inner.iter().all(|e| !matches!(e, ElementFilter::Group(_))),
+                        body.iter().all(|slot| !matches!(slot, Slot::Group(..))),
                         "quantified path patterns cannot be nested (parser Rule 4)"
                     );
-                    ElementFilter::Group(GroupFilter {
-                        elements: inner,
-                        predicates: Arc::new(GroupPredicates::of(elements, index)),
-                    })
+                    bodies.push(body);
+                    // The group's predicates, classified once in the one
+                    // resolve walk (ADR-0754): the eager gate each hop,
+                    // the deferred ride every accepted state.
+                    let predicates = Arc::new(GroupPredicates::of(elements, index));
+                    slots.push(Slot::Group(qpp, predicates, bodies.len() - 1));
                 }
-            })
-            .collect()
+            }
+        }
+        slots
     }
 }
 
@@ -329,97 +347,6 @@ impl<'c> WalkState<'c> {
     }
 }
 
-/// The meaning of an existing binding when a pattern element rebinds its
-/// name — the pinned-or-fresh policy every GPM rebinding site reads:
-/// absent, or `null`, is [`Prebound::Fresh`] (the variable rebinds); any
-/// other value is [`Prebound::Pinned`] (the site reconciles its new
-/// binding against it). The `null` here is the engine's own mid-walk
-/// placeholder, never a binding a clause made: a CIP-28 non-local
-/// singleton is pre-bound to null on the walk's base row and rebound at
-/// its own site (ADR-0335) — `Value::eq_non_null` is false for any null
-/// operand, so a site that compared its new binding against the
-/// placeholder would silently reject the row instead of rebinding (the
-/// node binding, the walk's rel-variable binding, and the quantified
-/// group's exact-trail pins all read this one spelling; the frontier
-/// start selection spells the same classification at
-/// exec/kernels/frontier_run.rs — this home becomes the family's when a
-/// second family reads the classification instead of spelling its own).
-/// A null a *clause* bound (a failed OPTIONAL MATCH, `WITH null AS x`)
-/// never reaches a walk: the per-path row rule answers that row empty
-/// ahead of the engine (`binds_a_null`, REL8-2023 issue 34).
-enum Prebound<'a> {
-    /// Absent or engine-placeholder null — the name is unbound as far as
-    /// this rebinding is concerned; the site binds it.
-    Fresh,
-    /// A value the site must reconcile its new binding against (a node
-    /// or rel by identity, a var-length trail as the same list).
-    Pinned(&'a Value),
-}
-
-/// Classify an existing binding for a pattern rebinding — see
-/// [`Prebound`].
-fn prebound<'a>(existing: Option<&'a Value>) -> Prebound<'a> {
-    match existing {
-        None | Some(Value::Null) => Prebound::Fresh,
-        Some(value) => Prebound::Pinned(value),
-    }
-}
-
-/// Bind (or reconcile) the node pattern's variable against `id`: a fresh
-/// name binds the node's stub (null when the stub is gone — a deleted
-/// node's tombstone reads from the row binding, never the store); a
-/// pinned node binding must name the same node; a pinned value of any
-/// other kind refuses the binding. The one spelling every GPM node
-/// binding site reads — the walk's node and target accepts
-/// (`gpm/walk.rs`), the start-point selection (below), the quantified
-/// iteration's boundary node (`gpm/qpp.rs`), and the shortest-route row
-/// builder (`gpm/shortest_route/route.rs`).
-fn gpm_bind_node(graph: &ExecGraph<'_>, node: &NodePattern, id: NodeId, row: &mut Row) -> bool {
-    let Some(name) = &node.variable else {
-        return true;
-    };
-    match prebound(row.get_name(name)) {
-        Prebound::Fresh => {
-            // Text render: the row schema's names are String.
-            row.insert(name.to_string(), bind_node_stub(graph, id));
-            true
-        }
-        Prebound::Pinned(Value::Node(existing)) => existing.id == id,
-        Prebound::Pinned(_) => false,
-    }
-}
-
-/// The rel variable's binding, the twin of [`gpm_bind_node`] — the
-/// pinned-or-fresh policy over the walked segment: a fresh name (absent,
-/// or the walk's own null placeholder) binds here, exactly as
-/// `gpm_bind_node` rebinds a null-placeholder node; a pinned value must
-/// name the same binding (a single rel by identity, a var-length trail as
-/// the same list — the LABS-661 exact-trail pin). The row carries stubs
-/// (`bind_rel_stub` / `bind_rel_stub_list`), inflated where a value leaves
-/// the engine.
-fn gpm_bind_rel(graph: &ExecGraph<'_>, row: &mut Row, rel: &RelPattern, segment: &[RelId]) -> bool {
-    let Some(name) = &rel.variable else {
-        return true;
-    };
-    let value = if rel.var_length {
-        bind_rel_stub_list(graph, segment)
-    } else {
-        bind_rel_stub(
-            graph,
-            *segment
-                .last()
-                .expect("a non-var-length walk always parks one relationship"),
-        )
-    };
-    match prebound(row.get_name(name)) {
-        Prebound::Fresh => {
-            row.insert(name.to_string(), value);
-            true
-        }
-        Prebound::Pinned(pinned) => pinned.eq_non_null(&value),
-    }
-}
-
 /// The unbounded (`*` / `{m,}`) DFS depth cap of one match mode — the one
 /// rule every unbounded GPM traversal spelling takes (LABS-661 parity,
 /// the stellar B8 unification: the quantified expansion, the legacy
@@ -473,7 +400,7 @@ fn unbounded_dfs_cap(graph: &ExecGraph<'_>, match_mode: MatchMode) -> u32 {
 pub(crate) fn match_gpm_path(
     ctx: ExecCtx<'_>,
     path: &PathPattern,
-    rel_filters: &GpmFilters,
+    filters: &GpmFilters,
     caches: &RouteCaches,
     row: Row,
     used: UsedSet,
@@ -509,16 +436,7 @@ pub(crate) fn match_gpm_path(
         tail,
         &mut routed,
     );
-    if match_shortest_route(
-        sink,
-        ctx,
-        path,
-        rel_filters,
-        caches,
-        &row,
-        &used,
-        match_mode,
-    )? {
+    if match_shortest_route(sink, ctx, path, filters, caches, &row, &used, match_mode)? {
         return Ok(routed);
     }
     if path.elements.is_empty() {
@@ -586,18 +504,12 @@ pub(crate) fn match_gpm_path(
             }
         };
         crate::ctx::phase_walk(|| {
+            let mut machine = WalkMachine::new(&gctx, filters, &mut sink);
             for state in states {
                 if gctx.halted() {
                     break;
                 }
-                gpm_walk_elements(
-                    &gctx,
-                    elements,
-                    &rel_filters.filters,
-                    start,
-                    state,
-                    &mut sink,
-                )?;
+                machine.run(start, state)?;
             }
             Ok(())
         })?;
@@ -674,10 +586,8 @@ fn complete_state(gctx: &GpmCtx<'_>, path: &PathPattern, state: &mut GpmState) -
     if !deferred_predicates_hold(graph, &mut state.row, &state.deferred, params)? {
         return Ok(false);
     }
-    if let Some(predicate) = path.where_clause.as_deref() {
-        if !inline_predicate_holds(graph, &state.row, predicate, params)? {
-            return Ok(false);
-        }
+    if !inline_predicate_holds(graph, &state.row, path.where_clause.as_deref(), params)? {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -724,28 +634,6 @@ fn bind_path_value(
     });
 }
 
-/// The slice-entry policy every GpmState builder rides (one spelling):
-/// a visible node's id joins the walk's node slice; an invisible
-/// (overlay-deleted) endpoint contributes no slice entry — the family's
-/// established spelling (the eval engine's path builder omits it the
-/// same way, `bind_eval_path`'s `if let Some(n) = graph.node(…)`),
-/// read as an existence check, never the full record. Returns whether
-/// the id joined — the walk's push/pop pairing and the start-node
-/// selection gate their state on it; the QPP iteration's start discards
-/// it on purpose (an invisible start walks on an empty slice, the
-/// binding's tombstone policy).
-pub(crate) fn push_visible_node(
-    graph: &ExecGraph<'_>,
-    id: NodeId,
-    nodes: &mut Vec<NodeId>,
-) -> bool {
-    let visible = graph.node_exists(id);
-    if visible {
-        nodes.push(id);
-    }
-    visible
-}
-
 fn gpm_start_nodes(
     graph: &ExecGraph<'_>,
     node: &NodePattern,
@@ -765,17 +653,16 @@ fn gpm_start_nodes(
     let candidates = node_candidates(graph, node, &row, params, residual.conjuncts)?;
     for id in candidates {
         graph.cancel_tick()?;
-        if !node_ok(graph, id, node, &row, params)? {
-            continue;
-        }
         let mut bound = row.clone();
-        if !gpm_bind_node(graph, node, id, &mut bound) {
+        // The admission-then-bind prefix, one spelling: the boundary
+        // accept's own policy (bind.rs), admitted on the cloned row the
+        // start's later stages read — the same content the pristine row
+        // held, so the verdict is the one the pre-clone admission gave.
+        if !gpm_bind_boundary_node(graph, params, node, id, &mut bound)? {
             continue;
         }
-        if let Some(predicate) = &node.where_clause {
-            if !inline_predicate_holds(graph, &bound, predicate, params)? {
-                continue;
-            }
+        if !inline_predicate_holds(graph, &bound, node.where_clause.as_ref(), params)? {
+            continue;
         }
         if !super::pushdown::conjuncts_hold(graph, &bound, &ready, params)? {
             continue;
@@ -798,17 +685,24 @@ fn gpm_start_nodes(
     Ok(out)
 }
 
-/// Whether `predicate` holds on `row`. A row that does not yet bind every
-/// variable the predicate names leaves the predicate to the post-filter
-/// (through `crate::eval::candidate_passes`) instead of rejecting the row.
+/// Whether the optional inline `WHERE` clause holds on `row` — the
+/// crate's one optional gate (`crate::eval::optional_gate`: a clause
+/// that is absent imposes no constraint), carrying this engine's own
+/// readiness fold: a row that does not yet bind every variable the
+/// predicate names leaves the predicate to the post-filter (through
+/// `crate::eval::candidate_passes`) instead of rejecting the row. Every
+/// GPM optional-WHERE site reads this, never a hand-spelled
+/// `if let Some(...)`.
 fn inline_predicate_holds(
     graph: &ExecGraph<'_>,
     row: &Row,
-    predicate: &Expr,
+    where_clause: Option<&Expr>,
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
-    Ok(!super::pushdown::expr_ready(predicate, row)
-        || predicate_holds(graph, row, predicate, params)?)
+    crate::eval::optional_gate(where_clause, |predicate| {
+        Ok(!super::pushdown::expr_ready(predicate, row)
+            || predicate_holds(graph, row, predicate, params)?)
+    })
 }
 
 /// PROFILE's hop counter (the `hops` read kind behind `Db Hits`), as the
@@ -832,3 +726,7 @@ mod emit_tests;
 mod gpm_tests;
 #[cfg(test)]
 mod unify_tests;
+#[cfg(test)]
+mod walk_order_tests;
+#[cfg(test)]
+mod walk_stack_tests;

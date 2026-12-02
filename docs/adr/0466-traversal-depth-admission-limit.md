@@ -151,3 +151,13 @@ stack, and cannot rely on a server-sized thread stack.
   always the behavior. The `shortestPath` MATCH route remains uncapped
  ([ADR-0186](./0186-match-clause-shortest-path-bfs.md)), still bounded by the relationship count, not by this
   limit.
+
+## Later references
+
+- [ADR-0758](./0758-gpm-walk-explicit-stack-machine.md) makes the GPM
+  walk engines explicit-stack machines, so the stack hazard this ADR's
+  ceiling guards against is gone for every GPM-served shape (all
+  var-length `MATCH` spellings the frontier declines): the small-stack
+  caveat now covers the classic walker and the eval-side pattern
+  predicates alone, and an unbounded GPM walk no longer recurses at
+  all. The admission limit itself stands unchanged.

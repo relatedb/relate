@@ -135,7 +135,7 @@ pub(crate) fn plain_where_holds(
 /// The optional gate both WHERE gates above share: `None` holds, `Some`
 /// defers to the caller's predicate reading — one spelling of "an absent
 /// clause imposes no constraint".
-fn optional_gate(
+pub(crate) fn optional_gate(
     where_clause: Option<&Expr>,
     holds: impl FnOnce(&Expr) -> Result<bool>,
 ) -> Result<bool> {

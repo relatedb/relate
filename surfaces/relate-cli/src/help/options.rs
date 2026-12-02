@@ -217,8 +217,10 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         continuation: &[
             "                       A query whose explicit hop bound exceeds this fails at",
             "                       admission with TraversalDepthExceeded. This is a safety",
-            "                       limit, not a database limit: raising it risks a stack",
-            "                       overflow on small-stack platforms.",
+            "                       limit, not a database limit: var-length MATCH walks are",
+            "                       stack-safe at any admitted depth; the classic",
+            "                       pattern-predicate walker still recurses per hop, so",
+            "                       raising it towards 2000 on WASM is deliberate.",
             "                       RELATE_MAX_TRAVERSAL_DEPTH sets the default",
         ],
         flags: &["--max-traversal-depth"],

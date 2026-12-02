@@ -1,0 +1,48 @@
+# The rows `relate --help` must gain against the pre-feature golden
+# (pre-feature-top-level-help.txt), one line each, byte for byte;
+# `{codecs}` splices the build's compiled snapshot codecs.
+
+  import         Build a new database from CSV or Parquet files
+  feedback       File a GitHub issue about CLI friction, or manage the agent grant (enable, disable)
+  run            Run an installed extension action into a store the host owns
+  extension      Scaffold, install, check, list, or remove command extensions
+                       The store to open — never a URL: a remote store is a --load
+                       source
+  --timings     Append the per-statement timing line to --jsonl output (default off)
+  --snapshot-format F  Snapshot codec ({codecs}); empty directory only
+  --markdown-body-properties LIST  Markdown vault body properties (LIST or
+                       Label=LIST; entries separated by ';'; first bare, rest as
+                       ## sections; default: body)
+  --preview NAME[,NAME]  Preview feature opt-in (same grammar as
+                       RELATE_PREVIEW; additive with it and the store's
+                       relate.yaml preview list; see SHOW SETTINGS)
+  --durability-mode MODE  WAL durability (full|everysecond|snapshot; default full,
+                       RELATE_DURABILITY_MODE)
+                       limit, not a database limit: var-length MATCH walks are
+                       stack-safe at any admitted depth; the classic
+                       pattern-predicate walker still recurses per hop, so
+                       raising it towards 2000 on WASM is deliberate.
+  --load SOURCE        Load a store's content from a .rl path, a directory, or an
+                       https URL. With :memory: (the default target) the source is
+                       turned into the in-memory store: a read-only open that releases
+                       the source after the load (nothing is held open or locked, so
+                       it can be deleted or opened writable underneath). With a
+                       --database path the source is cloned there and the store opens
+                       normally (the target must not exist yet). --read-only=live is
+                       refused
+                       An https URL is fetched to a private temp copy — a GitHub blob
+                       or raw link is rewritten to its raw form; a remote folder store
+                       is not supported. Nothing is kept: the memory target releases
+                       the copy after the load, a path target removes it after the
+                       clone
+  --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the 8 MiB source limit)
+                       system_ontologies is visible only under the
+                       ontology preview opt-in (RELATE_PREVIEW,
+                       --preview, or the store's relate.yaml):
+                       without it the store opens but the session
+                       connect fails with
+                       'Graph not found: system_ontologies' (exit 6) and
+                       SHOW DATABASES lists the two Community Edition
+                       rows; with it the namespace is visible but not
+                       queryable (only the administration commands run
+                       from there)

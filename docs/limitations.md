@@ -160,19 +160,20 @@ are fixed: no option or environment override.
 ## Traversal depth
 
 An explicit variable-length hop bound (`*1..N`, `*..N`, or the CIP-28
-group form `{1,N}`) is walked recursively, so a large enough `N` would
-abort the process on the native stack. Statement admission rejects a bound
-above the limit with `TraversalDepthExceeded` — a syntax error, before the
-statement is planned or run ([ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md)).
+group form `{1,N}`) is bounded at statement admission: a bound above the
+limit is rejected with `TraversalDepthExceeded` — a syntax error, before
+the statement is planned or run ([ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md)).
 An unbounded upper bound (`*`, `*1..`, `{1,}`) is exempt: the classic
-walk already stops at 32 hops.
+walk already stops at 32 hops, and the GPM walk machine runs unbounded
+walks to the live relationship count without touching the native stack
+([ADR-0758](https://github.com/relatedb/relate/blob/main/docs/adr/0758-gpm-walk-explicit-stack-machine.md)).
 
 | | |
 |---|---|
-| What it protects | The process from a stack-overflow abort (no error, no recovery). |
+| What it protects | The process from unbounded traversal work (the limit predates the stack-safe walk machine; the admission contract stands). |
 | Knob | `--max-traversal-depth N`, `RELATE_MAX_TRAVERSAL_DEPTH`, or `OpenOptions::max_traversal_depth`. |
 | Default | 500 hops. Valid values are 1 through 2000. |
-| Action | Lower the path bound, or raise the knob. Above 2000 the recursive walker risks a stack overflow on small-stack platforms (WebAssembly's 16 MiB stack is the tightest supported surface); measured abort bounds are ≈2,700 hops (debug WASM) to ≈11,000 (debug native). |
+| Action | Lower the path bound, or raise the knob. The GPM walk machine serves every var-length `MATCH` spelling without per-hop recursion, so a raised knob is stack-safe there to the relationship count; the classic walker (pattern predicates like `EXISTS { (a)-[:R*1..N]->(b) }`) still recurses per hop and is the tight surface — WebAssembly's 16 MiB stack measured ≈2,700 hops in a debug build. |
 
 The `MATCH p = shortestPath(...)` route explores without a hop cap
 (ADR-0186) and is not covered by this limit; it is bounded by the

@@ -97,6 +97,44 @@ fn reset_discards_data() {
     assert_eq!(v["rows"], serde_json::json!([{"c": 0}]));
 }
 
+/// ADR-0758: a deep var-length walk to a filtered endpoint is
+/// stack-safe on the wasm32 stack — the recursive engine it replaced
+/// overflowed at ~450 hops ("Maximum call stack size exceeded") on
+/// exactly this shape, because the answer (a path count) is one the
+/// frontier declines and the walk engine must serve. 600 hops here, on
+/// every spelling the machine serves.
+#[wasm_bindgen_test]
+fn deep_var_length_walks_to_filtered_endpoints_do_not_overflow_the_stack() {
+    let build = "UNWIND range(0, 600) AS i CREATE (:C {id: i}) \
+                 UNWIND range(0, 599) AS i \
+                 MATCH (a:C {id: i}), (b:C {id: i + 1}) CREATE (a)-[:NEXT_TO]->(b)";
+    for (label, query) in [
+        (
+            "bracket",
+            "MATCH (s:C {id: 0})-[:NEXT_TO*]->(e:C {id: 600}) RETURN count(*) AS c",
+        ),
+        (
+            "postfix",
+            "MATCH (s:C {id: 0})-[:NEXT_TO]->*(e:C {id: 600}) RETURN count(*) AS c",
+        ),
+        (
+            "qpp group",
+            "MATCH (s:C {id: 0}) (()-[:NEXT_TO]->()){1,} (e:C {id: 600}) RETURN count(*) AS c",
+        ),
+    ] {
+        let mut db = RelateDb::new(None, None, None).expect("open :memory:");
+        db.execute_script(build, None);
+        let raw = db.execute(query, None);
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("wire envelope");
+        assert!(v["error"].is_null(), "{label} failed: {raw}");
+        assert_eq!(
+            v["rows"],
+            serde_json::json!([{"c": 1}]),
+            "{label}: exactly one trail reaches the filtered end"
+        );
+    }
+}
+
 #[wasm_bindgen_test]
 fn execute_script_runs_each_statement() {
     let mut db = RelateDb::new(None, None, None).expect("open :memory:");

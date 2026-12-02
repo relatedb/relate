@@ -35,7 +35,7 @@
 
 #![cfg(feature = "extensions")]
 
-mod support;
+use crate::support;
 
 use std::process::ExitStatus;
 
@@ -55,8 +55,8 @@ use support::{query_count, run_cli, tempdir, CliRunOptions as Opts};
 /// valid SSHSIG over it made by a fixture key — NOT the pinned release
 /// key, so the channel leg stops at verification, deterministically (the
 /// same pair `e2e_extensions` drives the generic channel refusals with).
-const EXTENSIONS_JSON: &str = include_str!("fixtures/extension/extensions.json");
-const TEST_KEY_SIG: &str = include_str!("fixtures/extension/extensions-test-key.sig");
+const EXTENSIONS_JSON: &str = include_str!("../fixtures/extension/extensions.json");
+const TEST_KEY_SIG: &str = include_str!("../fixtures/extension/extensions-test-key.sig");
 
 /// The pre-feature main's captured top-level help — the golden the
 /// feature's help delta is measured against (LABS-552: "Top-level
@@ -71,7 +71,8 @@ const TEST_KEY_SIG: &str = include_str!("fixtures/extension/extensions-test-key.
 /// suite's `run_cli` sees. Full-bundle only, beside the comparison that
 /// reads it.
 #[cfg(feature = "full")]
-const PRE_FEATURE_HELP: &str = include_str!("fixtures/walkthrough/pre-feature-top-level-help.txt");
+const PRE_FEATURE_HELP: &str =
+    include_str!("../fixtures/walkthrough/pre-feature-top-level-help.txt");
 
 /// The version the git-to-graph crate's committed manifest declares —
 /// the value the loud install line reads back from what landed.
@@ -425,22 +426,19 @@ fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> (Vec<&'a str>, Vec<&'a str
     (removed, added)
 }
 
+/// One help-delta fixture's rows: its non-empty, non-comment lines — the
+/// one fixture grammar, spelled once for both files the golden reads.
+#[cfg(feature = "full")]
+fn fixture_rows(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+}
+
 /// LABS-552's `--help` acceptance as a golden comparison: the final
-/// build's top-level help differs from the pre-feature main's captured
-/// help exactly by gaining the `feedback` (ADR-0588), `run` and `extension`
-/// rows, losing the
-/// `lab` row (the retirement's clean break, ADR-0431 §12), gaining the
-/// markdown codec in the `--snapshot-format` row (ADR-0406), gaining
-/// the `--markdown-body-properties` rows (ADR-0460), re-rendering
-/// the `--durability-mode` row to carry its `RELATE_DURABILITY_MODE`
-/// default (ADR-0470), gaining the `--database` target-axis
-/// continuation and the `--load` entry (LABS-903, ADR-0500 — LABS-872's
-/// remote fetch folded into `--load`), gaining the `--timings` row
-/// (ADR-0581), gaining the `--preview` row and re-rendering the
-/// `--namespace` row's opt-in sources (ADR-0719) — every other line, byte for byte,
-/// is the
-/// feature's untouched inheritance, so any other help change this
-/// feature made fails here. The full bundle only (the
+/// build's top-level help differs from the pre-feature golden exactly by
+/// the rows the two delta fixtures carry — `expected-help-removed.txt`
+/// for what a release lost, `expected-help-added.txt` for what it
+/// gained, one line each, byte for byte. The full bundle only (the
 /// release binary's feature set — the golden's build).
 #[cfg(feature = "full")]
 #[test]
@@ -452,76 +450,26 @@ fn the_top_level_help_differs_from_pre_feature_main_by_exactly_the_feature_rows(
     let pre: Vec<&str> = PRE_FEATURE_HELP.lines().collect();
     let now: Vec<&str> = current.lines().collect();
     let (removed, added) = line_diff(&pre, &now);
-    // The gained row's value set is the one shared derivation
-    // (`support::compiled_codecs`, over `compiled()`'s pinned order): a
-    // codec change fails here without a golden re-capture.
-    let gained_codec_row = format!(
-        "  --snapshot-format F  Snapshot codec ({}); empty directory only",
-        compiled_codecs()
-    );
-    // The full row texts, byte for byte: the golden pins not just the
-    // words but the blurbs the rows carry.
+    let expected_removed: Vec<&str> = fixture_rows(include_str!(
+        "../fixtures/walkthrough/expected-help-removed.txt"
+    ))
+    .collect();
+    // The gained snapshot-format row's codec set derives from the build
+    // (`compiled_codecs`, over `compiled()`'s pinned order) — the added
+    // fixture's `{codecs}` placeholder splices it in, so a codec change
+    // fails here without a golden re-capture.
+    let expected_added: Vec<String> = fixture_rows(include_str!(
+        "../fixtures/walkthrough/expected-help-added.txt"
+    ))
+    .map(|line| line.replace("{codecs}", &compiled_codecs()))
+    .collect();
+    assert!(!expected_removed.is_empty() && !expected_added.is_empty());
     assert_eq!(
-        removed,
-        vec![
-            "  lab            Import a directory tree or a git history into a graph (experimental)",
-            "  --snapshot-format F  Snapshot codec (parquet|json); empty directory only",
-            "  --durability-mode MODE  WAL durability (full|everysecond|snapshot; default full)",
-        ],
-        "the pre-feature help must lose exactly the lab, parquet-only snapshot-format, and\
-         pre-variable durability-mode rows"
+        removed, expected_removed,
+        "the pre-feature help must lose exactly the fixture's removed rows"
     );
     assert_eq!(
-        added,
-        vec![
-            "  import         Build a new database from CSV or Parquet files",
-            "  feedback       File a GitHub issue about CLI friction, or manage the agent grant (enable, disable)",
-            "  run            Run an installed extension action into a store the host owns",
-            "  extension      Scaffold, install, check, list, or remove command extensions",
-            "                       The store to open — never a URL: a remote store is a --load",
-            "                       source",
-            "  --timings     Append the per-statement timing line to --jsonl output (default off)",
-            gained_codec_row.as_str(),
-            "  --markdown-body-properties LIST  Markdown vault body properties (LIST or",
-            "                       Label=LIST; entries separated by ';'; first bare, rest as",
-            "                       ## sections; default: body)",
-            "  --preview NAME[,NAME]  Preview feature opt-in (same grammar as",
-            "                       RELATE_PREVIEW; additive with it and the store's",
-            "                       relate.yaml preview list; see SHOW SETTINGS)",
-            "  --durability-mode MODE  WAL durability (full|everysecond|snapshot; default full,",
-            "                       RELATE_DURABILITY_MODE)",
-            "  --load SOURCE        Load a store's content from a .rl path, a directory, or an",
-            "                       https URL. With :memory: (the default target) the source is",
-            "                       turned into the in-memory store: a read-only open that releases",
-            "                       the source after the load (nothing is held open or locked, so",
-            "                       it can be deleted or opened writable underneath). With a",
-            "                       --database path the source is cloned there and the store opens",
-            "                       normally (the target must not exist yet). --read-only=live is",
-            "                       refused",
-            "                       An https URL is fetched to a private temp copy — a GitHub blob",
-            "                       or raw link is rewritten to its raw form; a remote folder store",
-            "                       is not supported. Nothing is kept: the memory target releases",
-            "                       the copy after the load, a path target removes it after the",
-            "                       clone",
-            "  --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the 8 MiB source limit)",
-            "                       system_ontologies is visible only under the",
-            "                       ontology preview opt-in (RELATE_PREVIEW,",
-            "                       --preview, or the store's relate.yaml):",
-            "                       without it the store opens but the session",
-            "                       connect fails with",
-            "                       'Graph not found: system_ontologies' (exit 6) and",
-            "                       SHOW DATABASES lists the two Community Edition",
-            "                       rows; with it the namespace is visible but not",
-            "                       queryable (only the administration commands run",
-            "                       from there)",
-        ],
-        "the final build's help must gain exactly the import (ADR-0724), feedback (ADR-0588), run, \
-         extension, --database target-axis (LABS-903, ADR-0500), --timings \
-         (ADR-0581), markdown-codec snapshot-format, \
-         markdown body-properties, durability-mode variable (ADR-0470), \
-         --load (LABS-903, ADR-0500; LABS-872's remote fetch folded into it), \
-         --load-csv-remote (ADR-0723), \
-         --preview (ADR-0719), and --namespace system_ontologies visibility \
-         (ADR-0593, its opt-in sources re-rendered by ADR-0719) rows"
+        added, expected_added,
+        "the final build's help must gain exactly the fixture's added rows"
     );
 }

@@ -1,277 +1,652 @@
-//! The GPM walk engine: the one sink-driven element walk over a path
-//! pattern's elements (`gpm_walk_elements`, REL8-2242), the var-length relationship
-//! DFS it dispatches to (`gpm_rel_dfs` over the `GpmRelWalk` cursor),
-//! and the accept policies the walk applies at its binding points
-//! (`gpm_accept_node`, `gpm_accept_target`). The pinned-or-fresh
-//! rebinding policy (`prebound`), the node binding (`gpm_bind_node`),
-//! and the unbounded DFS cap (`unbounded_dfs_cap`) live in the parent
-//! module (`gpm/mod.rs`) — the lowest module every gpm consumer,
-//! including the shortest-route child, already reaches; their consumers
-//! sit throughout the gpm family, so the walk is not their home. The
-//! orchestrator (`match_gpm_path`), the shared context types
-//! (`GpmState`, `GpmCtx`), and the per-candidate completion policies
-//! (`complete_state`, `bind_path_value`) stay in the parent module; the
-//! walk calls into its siblings `emit` (the sink type and delivery policy) and
-//! `qpp` (the quantified expansion).
+//! The GPM walk machine (ADR-0758): the one explicit-stack driver that
+//! replaced the engine's three recursive walks — the element walk, the
+//! var-length relationship DFS, and the quantified repetition DFS. One
+//! `Vec<Frame>` holds every activation: a [`Frame::Step`] per element-walk
+//! position, a [`Frame::Rel`] per hop level of a var-length relationship
+//! (its neighbor cursor and the hop-undo record), a [`Frame::Qpp`] per
+//! repetition level of a quantified group (its group accumulators,
+//! inlined reduces, and trail truncation marks). The native call stack is
+//! O(pattern size) — independent of hops, repetitions and graph size, the
+//! stack-safety invariant every walk engine now carries (a per-hop or
+//! per-repetition recursion in a walk engine is a defect, ADR-0758 §4).
 //!
-//! `gpm_accept_node` is walk-side by its consumers: its only call sites
-//! are the walk's own — the node element accept inside
-//! `gpm_walk_elements` and every expansion's target accept through
-//! `gpm_accept_target` (which `qpp`'s DFS also reads). The start-point
-//! selection (`gpm_start_nodes`, orchestrator-side) spells its own
-//! admission against the residual pushdown, so it is not one.
+//! Parity is the machine's contract: it enumerates identically to the
+//! recursive walks it replaced — the same sink-call order (row order, cap
+//! halts, probe answers), the same admission and predicate call points,
+//! the same PROFILE tallies — pinned by the golden order/count tests in
+//! `walk_order_tests.rs` and by the GPM and differential suites.
+//!
+//! The machine's vocabulary splits by home, the family's established
+//! shape: this module owns the driver, the frame vocabulary (the
+//! [`RelLevel`]/[`QppLevel`] payloads) and the Step and Rel arms; `qpp.rs`
+//! owns the quantified arm — the expansion's preparation, the repetition
+//! level's entry, the body-end descent, and the finish protocol — as
+//! functions over the machine's frame stack, beside the reduce machinery
+//! they read. The element slots the machine walks (each pattern element
+//! fused with its resolved filter) are `GpmFilters`'s — built in the one
+//! resolve walk, borrowed whole. The rebinding and accept policies both
+//! arms read (`gpm_bind_node`/`gpm_bind_rel`, `gpm_accept_node` and its
+//! target spelling, the clone-free early reject
+//! `target_rejects_before_clone`) are `bind.rs`'s — the family's lowest
+//! shared tier; the rel arm's hop-undo pairing (`GpmState::push_hop` /
+//! `HopFrame::pop`) is the parent module's.
+
+use std::sync::Arc;
+
+use relate_ir::{NodePattern, QuantifiedPathPattern, RelPattern};
+
+use crate::graph::PeerHop;
 
 use super::*;
 
-/// Variable-length relationship DFS bounds and cursor: the hop bounds,
-/// the hop count, and the base index into `GpmState::rels` where this
-/// expansion's segment begins — the segment walked so far is always
-/// `state.rels[base..]` (each hop pushes its rel there), so the cursor
-/// carries one rel list, the state's own, never a second one beside it.
-/// The rel pattern and its resolved filter ride as one pair
-/// (`RelFilter`, LABS-801): the pattern the DFS binds and the filter its
-/// enumeration reads cannot be mis-paired.
-struct GpmRelWalk<'a> {
-    min: u32,
-    max: u32,
-    hops: u32,
-    base: usize,
-    rel: &'a RelPattern,
-    filter: &'a RelFilter,
+/// Which element sequence a frame walks: the pattern's top level, or the
+/// body of the one active quantified group. A body names its table by
+/// index into the machine's [`GpmFilters`] body tables (so a frame carries
+/// no borrow of them) and its owning repetition level by frame index — a
+/// body's frames sit between that level and any deeper repetition level,
+/// and the body's end finds its owner by that index.
+#[derive(Clone, Copy)]
+pub(super) enum Seq {
+    /// The pattern's top-level elements.
+    Top,
+    /// The body of the one active quantified group: its body table's
+    /// index in the machine's [`GpmFilters`] body tables, and the frame
+    /// index of the [`Frame::Qpp`] level that is enumerating it.
+    Body { body: usize, owner: usize },
 }
 
-/// The one element walk (REL8-2242): one entering state is driven through
-/// the pattern's elements depth-first, and every complete state is handed
-/// to `sink` as it is produced — a rider's offer, a collector's push or
-/// the quantification DFS's descent, the caller's choice. No per-element
-/// or complete-state `Vec<GpmState>` is materialized, and a rider's halt
-/// (the shared `GpmCtx` cell) stops the enumeration mid-expansion. Order
-/// is the level-by-level walk's: each element is an order-preserving map
-/// over its input states, so the depth-first and the level-wise
-/// concatenations enumerate identically.
-pub(super) fn gpm_walk_elements(
-    gctx: &GpmCtx<'_>,
-    elements: &[PatternElement],
-    filters: &[super::ElementFilter],
-    index: usize,
-    mut state: GpmState,
-    sink: &mut StateSink<'_>,
-) -> Result<()> {
-    if gctx.halted() {
-        return Ok(());
-    }
-    let Some(element) = elements.get(index) else {
-        // The walk's deepest point: the state is a complete binding.
-        return sink(state);
-    };
-    // One dispatch over the element — the node arm is the walk's accept
-    // stage, the two expansion arms share the target lookahead below.
-    // Each expansion element reads its resolved filter from the
-    // pattern-level tables by cursor (LABS-801) — never a per-frame
-    // re-resolution.
-    match element {
-        PatternElement::Node(node) => {
-            // the four-stage node-accept pipeline (`gpm_accept_node`) — a
-            // failed stage drops the state, before the following elements
-            // enumerate for it
-            if gpm_accept_node(gctx, node, state.current, &mut state.row)? {
-                gpm_walk_elements(gctx, elements, filters, index + 1, state, sink)?;
-            }
-            Ok(())
-        }
-        PatternElement::Relationship(_) | PatternElement::Quantified(_) => {
-            // The expansion's target: the node element that follows, when
-            // one does — the walk then advances past the pair; an
-            // expansion with no node element behind it (the pattern
-            // continues with another rel or a quantification) advances
-            // one element and hands the expansion no target.
-            let (target, advance) = match elements.get(index + 1) {
-                Some(PatternElement::Node(node)) => (Some(node), 2),
-                _ => (None, 1),
-            };
-            // each accepted stop continues the walk at once
-            let mut onward = |next: GpmState| {
-                gpm_walk_elements(gctx, elements, filters, index + advance, next, sink)
-            };
-            match (element, &filters[index]) {
-                (PatternElement::Relationship(rel), super::ElementFilter::Rel(filter)) => {
-                    gpm_expand_relationship(gctx, state, rel, filter, target, &mut onward)
-                }
-                (PatternElement::Quantified(qpp), super::ElementFilter::Group(filter)) => {
-                    gpm_expand_quantified(gctx, state, qpp, filter, target, &mut onward)
-                }
-                _ => panic!(
-                    "GpmFilters is built from the same elements: the slot matches its element"
-                ),
-            }
-        }
-    }
+/// One hop level of a var-length relationship expansion — the recursive
+/// `gpm_rel_dfs` activation's whole state. `state` is the walk state this
+/// level owns, `None` exactly while the child level above holds it;
+/// `opened_by` is the hop-undo record of the hop that opened this level
+/// (`None` for the expansion's first level), applied when the level
+/// finishes and the state returns to its parent.
+pub(super) struct RelLevel<'a> {
+    pub(super) seq: Seq,
+    pub(super) rel: &'a RelPattern,
+    pub(super) filter: &'a RelFilter,
+    pub(super) target: Option<&'a NodePattern>,
+    /// Where the walk continues in `seq` on an accepted stop — the
+    /// element behind the rel, when one follows.
+    pub(super) continue_at: usize,
+    /// The resolved hop-bound pair (`pattern_walk::hop_bounds_with` with
+    /// the GPM engine's unbounded ceiling, `GpmCtx::unbounded_dfs_cap`),
+    /// computed once at the expansion's seed.
+    pub(super) bounds: (u32, u32),
+    pub(super) hops: u32,
+    /// Where this expansion's rel segment begins in the walk state's
+    /// `rels` — the stop binds `rels[base..]`.
+    pub(super) base: usize,
+    /// This level's candidate hops, collected once in the `Armed` phase
+    /// (after the stop-offer, the recursive order); the loop walks it by
+    /// `cursor`, degree-bounded.
+    pub(super) neighbors: Vec<PeerHop>,
+    pub(super) cursor: usize,
+    pub(super) phase: RelPhase,
+    pub(super) opened_by: Option<HopFrame>,
+    pub(super) state: Option<GpmState>,
 }
 
-fn gpm_expand_relationship(
-    gctx: &GpmCtx<'_>,
-    state: GpmState,
-    rel: &RelPattern,
-    filter: &RelFilter,
-    target: Option<&NodePattern>,
-    sink: &mut StateSink<'_>,
-) -> Result<()> {
-    // The var-length bound pair — the one bound-pair spelling every
-    // walk engine reads (`pattern_walk::hop_bounds_with`), with the GPM engine's
-    // own unbounded ceiling: the walk's memoized cap
-    // (`GpmCtx::unbounded_dfs_cap`, derived once per walk). The ceiling
-    // closure runs only for an unbounded pattern — a bounded one never
-    // pays the rel-count enumeration behind it.
-    let (min, max) = crate::pattern_walk::hop_bounds_with(rel, || gctx.unbounded_dfs_cap());
-    // where this expansion's segment begins in the state's own rel list
-    // (read before the state moves into the DFS)
-    let base = state.rels.len();
-    // The DFS descends and backtracks on this one state in place (see
-    // `gpm_rel_dfs`); only an accepted stop clones it.
-    let mut state = state;
-    gpm_rel_dfs(
-        gctx,
-        &mut state,
-        target,
-        GpmRelWalk {
-            min,
-            max,
-            hops: 0,
-            base,
+impl<'a> RelLevel<'a> {
+    /// One level descended from `parent`'s: the expansion-invariant half
+    /// (`seq`, `rel`, `filter`, `target`, `continue_at`, `bounds`,
+    /// `base`) carried whole from the parent, the level's own hop count,
+    /// undo record and state the caller's. The mirror of
+    /// [`QppLevel::descended`] — both construction sites (the element
+    /// walk's seed and the loop's child push) call it, so the
+    /// expansion-invariant fields are spelled once.
+    pub(super) fn descended(
+        parent: &Self,
+        hops: u32,
+        opened_by: Option<HopFrame>,
+        state: GpmState,
+    ) -> Self {
+        RelLevel {
+            seq: parent.seq,
+            rel: parent.rel,
+            filter: parent.filter,
+            target: parent.target,
+            continue_at: parent.continue_at,
+            bounds: parent.bounds,
+            hops,
+            base: parent.base,
+            neighbors: Vec::new(),
+            cursor: 0,
+            phase: RelPhase::Entry,
+            opened_by,
+            state: Some(state),
+        }
+    }
+
+    /// The expansion's first level, seeded by the element walk with the
+    /// state it popped — [`Self::descended`] with no parent to carry. The
+    /// stop's continuation arrives as the [`expansion_tail`] pair it was
+    /// computed as (the target and the position behind it are one fact).
+    pub(super) fn seeded(
+        seq: Seq,
+        rel: &'a RelPattern,
+        filter: &'a RelFilter,
+        tail: (Option<&'a NodePattern>, usize),
+        bounds: (u32, u32),
+        base: usize,
+        state: GpmState,
+    ) -> Self {
+        RelLevel {
+            seq,
             rel,
             filter,
-        },
-        sink,
-    )?;
-    Ok(())
+            target: tail.0,
+            continue_at: tail.1,
+            bounds,
+            hops: 0,
+            base,
+            neighbors: Vec::new(),
+            cursor: 0,
+            phase: RelPhase::Entry,
+            opened_by: None,
+            state: Some(state),
+        }
+    }
 }
 
-/// The var-length rel DFS over one in-place state: each hop pushes its
-/// rel id (and its far endpoint's id, when visible) onto the state,
-/// descends, and pops them again — the walk never clones a state per
-/// hop, and never materializes an interior hop's node or rel (the ids
-/// ride, `GpmState`; LABS-853). Only an in-bounds stop clones the state,
-/// into the accepted binding it delivers.
-fn gpm_rel_dfs(
-    gctx: &GpmCtx<'_>,
-    state: &mut GpmState,
-    target: Option<&NodePattern>,
-    walk: GpmRelWalk<'_>,
-    sink: &mut StateSink<'_>,
-) -> Result<()> {
-    let GpmCtx { graph, params, .. } = *gctx;
-    let GpmRelWalk {
-        min,
-        max,
-        hops,
-        base,
-        rel,
-        filter,
-    } = walk;
-    if gctx.halted() {
-        return Ok(());
-    }
-    if hops >= min {
-        let mut accepted = state.clone();
-        // The rel variable's binding over the segment walked so far —
-        // the state's own rel ids from this
-        // expansion's base (see `GpmRelWalk`) — bound through the stub
-        // spellings, the pinned-or-fresh policy `gpm_bind_rel` owns
-        // (the anonymous case is its own, like `gpm_bind_node`'s)
-        let bound = gpm_bind_rel(graph, &mut accepted.row, rel, &state.rels[base..]);
-        // The early conjuncts whose reading completed at this rel
-        // binding (`early`) — evaluated *before* the target accept: the
-        // rel variable binds first, so a conjunct naming both it and the
-        // target's variable becomes ready only at the target's own event
-        // inside `gpm_accept_target` (each conjunct evaluated exactly
-        // once per binding), while a conjunct naming only the rel
-        // variable prunes before the target check. An anonymous rel
-        // binds no name, so no conjunct completes at it — `holds_at`'s
-        // `None` event is that same trivial pass.
-        //
-        // The shared accept tail both variable spellings (named and
-        // anonymous) end in: the target accept, then the one
-        // complete-state delivery — a rider (this element is the
-        // pattern's last) receives the state and its answer halts the
-        // walk.
-        if bound
-            && gctx
-                .walk
-                .early
-                .holds_at(graph, &accepted.row, rel.variable.as_ref(), params)?
-            && gpm_accept_target(gctx, &mut accepted, target)?
-            && emit::deliver(gctx, sink, accepted)?
-        {
-            return Ok(());
+/// The expansion-invariant half of one repetition level — everything a
+/// quantified expansion fixes for all its levels: the group's QPP and
+/// body table, the stop's continuation and target, the resolved
+/// repetition ceiling (the group's written max, or the GPM engine's
+/// unbounded ceiling, `GpmCtx::unbounded_dfs_cap`, for an unbounded
+/// group — the floor reads `qpp.min` directly, one spelling of the
+/// fact), the pre-bound group lists captured once at the expansion's
+/// entry (the legacy exact-trail pins), and the group's classified
+/// predicates (ADR-0754: the eager gate each hop, the deferred ride
+/// every accepted state). Carried whole from parent to child, so no
+/// level re-spells it.
+#[derive(Clone)]
+pub(super) struct QppExpansion<'a> {
+    pub(super) qpp: &'a QuantifiedPathPattern,
+    /// The group's body table, by the caller's [`GpmFilters`] body index
+    /// — the body walk's element sequence.
+    pub(super) body: usize,
+    pub(super) target: Option<&'a NodePattern>,
+    /// Where the walk continues in the top-level sequence on an accepted
+    /// stop.
+    pub(super) continue_at: usize,
+    pub(super) max: u32,
+    /// The pins are shared by every level — a derived clone is one Arc
+    /// bump, never a copy of the map.
+    pub(super) prebound: Arc<BTreeMap<String, Value>>,
+    /// The group's classified predicates, shared by every level the same
+    /// way — one Arc bump.
+    pub(super) predicates: Arc<super::GroupPredicates>,
+}
+
+/// One repetition level of a quantified group expansion — the recursive
+/// `gpm_qpp_dfs` activation's whole state: the expansion-invariant half
+/// ([`QppExpansion`]) plus this level's own count, accumulators, reduce
+/// folds and trail. `trail` is the pattern-level walk state this level
+/// mutates per iteration, `None` exactly while the child level above
+/// holds it; `marks` is where the trail's node and rel slices truncate
+/// when that child returns (the lengths the trail had when this level
+/// was pushed — every iteration's extend returns to it, the recursive
+/// descent's record-and-truncate). `parent` names the frame a descent
+/// pushed this level from — `None` for a step-seeded level, whose trail
+/// dies with the expansion exactly as the recursion's nested call's
+/// state did.
+pub(super) struct QppLevel<'a> {
+    pub(super) parent: Option<usize>,
+    pub(super) expansion: QppExpansion<'a>,
+    pub(super) count: u32,
+    /// This level's accumulators, each carrying its vocabulary name — a
+    /// stop binds them as the group lists, a descent clones and extends
+    /// them into the child level. The name rides with the list, so no
+    /// consumer re-aligns two parallel vectors.
+    pub(super) lists: Vec<(Arc<str>, Arc<Vec<Value>>)>,
+    pub(super) reduces: Vec<qpp::BranchReduce<'a>>,
+    pub(super) marks: (usize, usize),
+    pub(super) phase: QppPhase,
+    pub(super) trail: Option<GpmState>,
+}
+
+impl<'a> QppLevel<'a> {
+    /// One level descended from `parent`'s: the expansion-invariant half
+    /// carried whole (one clone), the level's own state the caller's.
+    /// The `owner` is the frame index the descent runs from — the child
+    /// returns its trail there when it finishes. The child's count and
+    /// truncation marks are derived here from the parent and the trail,
+    /// never passed beside them — the truncation point cannot disagree
+    /// with the trail it is built from.
+    pub(super) fn descended(
+        parent: &Self,
+        owner: usize,
+        lists: Vec<(Arc<str>, Arc<Vec<Value>>)>,
+        reduces: Vec<qpp::BranchReduce<'a>>,
+        trail: GpmState,
+    ) -> Self {
+        QppLevel {
+            parent: Some(owner),
+            expansion: parent.expansion.clone(),
+            count: parent.count + 1,
+            lists,
+            reduces,
+            marks: (trail.nodes.len(), trail.rels.len()),
+            phase: QppPhase::Entry,
+            trail: Some(trail),
         }
     }
-    if hops >= max {
-        return Ok(());
-    }
-    // A walk invariant, fixed for the whole walk — hoisted to the walk
-    // entry (`WalkState::enforce_unique`), read here, never re-derived
-    // per hop.
-    let enforce_unique = gctx.walk.enforce_unique;
-    let current = state.current;
-    graph.try_for_each_hop_resolved(current, rel.direction, &filter.types, |rid, next_id| {
-        if gctx.halted() {
-            return Ok(());
-        }
-        graph.cancel_tick()?;
-        if enforce_unique && state.used.contains(&rid) {
-            return Ok(());
-        }
-        // The admission reads only what it checks — the type, the
-        // wanted property entries, the inline WHERE over the rel's stub —
-        // never the full record (`rel_admission_ok`).
-        if !rel_admission_ok(gctx, &state.row, rel, filter, rid)? {
-            return Ok(());
-        }
-        // A hop the rel does not resolve (it does not touch the current
-        // node) never reaches this closure: the fused hop walk drops it
-        // (`hop_other`'s `None`), the classic walker's own rule
-        // (`hop_candidate`).
-        // PROFILE: one relationship traversed — the walkers' counting
-        // event (the relationship actually walked, tallied after the hop
-        // resolves; the folds' enumerated-pair event differs — see
-        // `count_neighbor_walks`' doc, exec/profiling.rs), tallied
-        // exactly where the classic walker tallies it. The quantified
-        // spelling additionally tallies the `hops` kind once per iteration
-        // (gpm/qpp.rs — its repetition unit) where the classic walker
-        // ticks it per expansion step: same read kind, per-spelling unit.
-        gctx.walk.tallies.walk();
-        // Descend in place: the hop's rel id, its consumption, and the
-        // far endpoint's slice entry go onto the state, and come off
-        // again after the descent — a rel the used-set already held (a
-        // non-unique walk) stays held. The far endpoint's slice entry:
-        // an invisible (overlay-deleted) endpoint contributes no slice
-        // entry — the family's established spelling (the eval engine's
-        // path builder omits it the same way, `bind_eval_path`'s
-        // `if let Some(n) = graph.node(…)`), read here as existence only
-        // (the id rides, `GpmState`). The admission pipeline stays the
-        // authority for whether the walk may continue from it: a deleted
-        // endpoint the row already binds walks on its tombstone
-        // (`node_ok`'s deleted-but-bound arm), an unbound one fails the
-        // next accept's bare visibility check.
-        let frame = state.push_hop(graph, rid, next_id);
-        let descended = gpm_rel_dfs(
+}
+
+/// One activation of the walk — the explicit-stack spelling of what the
+/// recursive engine held in native frames (ADR-0758 §1). A frame is
+/// pushed by the arm that consumes it and popped by the driver when its
+/// work is done; only the top frame runs.
+pub(super) enum Frame<'a> {
+    /// One element-walk position: process `seq`'s element at `index`
+    /// against `state` — the recursive `gpm_walk_elements` activation.
+    /// A node element's accept advances `index` in place; a relationship
+    /// or quantified element pops this frame and pushes its expansion
+    /// seeded with the state; the sequence's end is the terminal (the
+    /// pattern's sink, or the quantified arm's body-end descent).
+    Step {
+        seq: Seq,
+        index: usize,
+        state: GpmState,
+    },
+    /// One [`RelLevel`] hop level — the rel arm's frame.
+    Rel(RelLevel<'a>),
+    /// One [`QppLevel`] repetition level — the quantified arm's frame.
+    Qpp(QppLevel<'a>),
+}
+
+/// One rel level's progress through its activation (the recursive
+/// function's entry-to-loop ordering, spelled as phases so a pushed
+/// continuation suspends the level exactly where the recursion's
+/// `deliver` call did).
+#[derive(Clone, Copy)]
+pub(super) enum RelPhase {
+    /// The stop-offer has not run yet.
+    Entry,
+    /// The stop-offer ran (its continuation may sit above); the max gate
+    /// and the neighbor collection are pending.
+    Armed,
+    /// The candidate loop is live.
+    Loop,
+}
+
+/// One repetition level's progress through its activation — the
+/// [`RelPhase`] shape over the quantified arm's entry (stop-offer, then
+/// max gate and body build, then the body walk above).
+#[derive(Clone, Copy)]
+pub(super) enum QppPhase {
+    /// The stop-offer has not run yet.
+    Entry,
+    /// The stop-offer ran; the max gate and the body build are pending.
+    Armed,
+    /// The body walk is (or was) running above this level.
+    Body,
+}
+
+/// The GPM walk machine: the driver loop over the frame stack. Built once
+/// per `match_gpm_path` walk and run once per start state — the frame
+/// stack drains (or is cleared, on the rider's halt) per run, so a start
+/// state's frames never mix with another's.
+pub(super) struct WalkMachine<'a, 'sink> {
+    gctx: &'a GpmCtx<'a>,
+    /// The pattern's resolved tables — the fused element/filter slot
+    /// view (built in [`GpmFilters`]'s one resolve walk) and the groups'
+    /// body slot tables, borrowed as one value so the machine cannot be
+    /// built from two unrelated patterns' halves.
+    filters: &'a GpmFilters<'a>,
+    frames: Vec<Frame<'a>>,
+    /// The pattern's sink: every complete top-level state (the
+    /// [`Seq::Top`] end) is delivered here, in enumeration order.
+    sink: &'sink mut StateSink<'sink>,
+}
+
+impl<'a> WalkMachine<'a, '_> {
+    /// The machine's one construction: the walk's context, the pattern's
+    /// resolved tables (one borrowed `GpmFilters`), and the pattern's
+    /// sink.
+    pub(super) fn new<'sink>(
+        gctx: &'a GpmCtx<'a>,
+        filters: &'a GpmFilters<'a>,
+        sink: &'sink mut StateSink<'sink>,
+    ) -> WalkMachine<'a, 'sink> {
+        WalkMachine {
             gctx,
-            state,
-            target,
-            GpmRelWalk {
-                min,
-                max,
-                hops: hops + 1,
-                base,
-                rel,
-                filter,
-            },
+            filters,
+            frames: Vec::new(),
             sink,
-        );
-        frame.pop(state);
-        descended
-    })?;
-    Ok(())
+        }
+    }
+
+    /// Run one start state's whole walk: the element walk from `index`
+    /// over `state`, driving the frame stack to exhaustion (or the
+    /// rider's halt — a global fact the driver reads between frames). The
+    /// stack is empty when the call returns, either way: a drain finished
+    /// every frame, and the halt exit clears the rest — a halted run's
+    /// dead frames never leak into the next start state's walk.
+    pub(super) fn run(&mut self, index: usize, state: GpmState) -> Result<()> {
+        self.frames.push(Frame::Step {
+            seq: Seq::Top,
+            index,
+            state,
+        });
+        let walked = self.drive();
+        self.frames.clear();
+        walked
+    }
+
+    /// The driver: dispatch the top frame until the stack drains or the
+    /// rider halts. Every halt is global (`GpmCtx::halted`), so a halt
+    /// anywhere ends the whole walk — the recursive engine's unwind
+    /// through every enclosing activation, spelled as one return; the
+    /// phase the driver's peek already matched rides into the arm, so
+    /// the arms never re-read the top frame to recover it.
+    fn drive(&mut self) -> Result<()> {
+        while !self.gctx.halted() {
+            let Some(frame) = self.frames.last() else {
+                return Ok(());
+            };
+            // The driver's invariant: only the top frame runs.
+            match frame {
+                Frame::Step { .. } => self.step()?,
+                Frame::Rel(level) => {
+                    let phase = level.phase;
+                    self.rel(phase)?
+                }
+                Frame::Qpp(level) => {
+                    let phase = level.phase;
+                    qpp::qpp_entry(self.gctx, &mut self.frames, phase)?
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The Step arm — the recursive `gpm_walk_elements` activation: the
+    /// element at `index` against the frame's state. A node element
+    /// accepts and advances in place; a relationship or quantified
+    /// element pops this frame and pushes its expansion seeded with the
+    /// state; the sequence's end is its terminal.
+    fn step(&mut self) -> Result<()> {
+        let WalkMachine {
+            gctx,
+            filters,
+            frames,
+            sink,
+        } = self;
+        let gctx = *gctx;
+        let (seq, index) = step_head(frames);
+        // `Seq` resolved once into the two facts it stands for: the
+        // element table the position indexes, and the terminal the
+        // sequence's end takes (the pattern's sink at the top level; the
+        // body-end descent for a group body, by its owner's frame index).
+        let (slots, terminal): (&[Slot<'a>], Option<usize>) = match seq {
+            Seq::Top => (&filters.slots, None),
+            Seq::Body { body, owner } => (&filters.bodies[body], Some(owner)),
+        };
+        let Some(slot) = slots.get(index) else {
+            // The sequence's end: the terminal.
+            let (_, _, state) = pop_step(frames);
+            return match terminal {
+                None => (*sink)(state),
+                Some(owner) => qpp::qpp_descend(gctx, frames, owner, state),
+            };
+        };
+        match slot {
+            Slot::Node(node) => {
+                // The four-stage node-accept pipeline (`gpm_accept_node`)
+                // — a failed stage drops the state, before the following
+                // elements enumerate for it.
+                let (index, state) = step_fields(frames);
+                if gpm_accept_node(gctx, node, state.current, &mut state.row)? {
+                    *index += 1;
+                } else {
+                    frames.pop();
+                }
+                Ok(())
+            }
+            // The expansion's seed (the recursive `gpm_expand_relationship`'s
+            // whole body): the hop bounds and the segment base, read before
+            // the state moves into the level.
+            Slot::Rel(rel, filter) => {
+                let tail = expansion_tail(slots, index);
+                let (seq, _, state) = pop_step(frames);
+                let bounds = crate::pattern_walk::hop_bounds_with(rel, || gctx.unbounded_dfs_cap());
+                let base = state.rels.len();
+                frames.push(Frame::Rel(RelLevel::seeded(
+                    seq, rel, filter, tail, bounds, base, state,
+                )));
+                Ok(())
+            }
+            Slot::Group(qpp, predicates, body) => {
+                let tail = expansion_tail(slots, index);
+                let (_, _, state) = pop_step(frames);
+                qpp::qpp_seed(gctx, frames, qpp, predicates, *body, tail, state)
+            }
+        }
+    }
+
+    /// The Rel arm — the recursive `gpm_rel_dfs` activation: the
+    /// stop-offer at entry, the max gate, then the candidate loop; each
+    /// admitted candidate's hop pushes the next level with the walk state
+    /// moved into it. One candidate per dispatch — the loop holds no sink
+    /// call, so nothing can suspend it mid-candidate.
+    fn rel(&mut self, phase: RelPhase) -> Result<()> {
+        let WalkMachine { gctx, frames, .. } = self;
+        let gctx = *gctx;
+        let GpmCtx { graph, params, .. } = *gctx;
+        match phase {
+            RelPhase::Entry => {
+                // The stop-offer: the state's rel segment binds (or
+                // reconciles), the early conjuncts whose reading completed
+                // at this rel run, then the target accept — an accepted
+                // stop delivers its clone to the continuation, exactly
+                // where the recursion's `deliver` call ran it.
+                let continuation = {
+                    let level = rel_level(frames);
+                    level.phase = RelPhase::Armed;
+                    let state = level
+                        .state
+                        .as_mut()
+                        .expect("the level holds its state at entry");
+                    if level.hops < level.bounds.0 {
+                        return Ok(());
+                    }
+                    // The shared clone-free early reject the stops take
+                    // before copying the state (`target_rejects_before_clone`):
+                    // its label-only verdict is the post-clone accept's.
+                    if target_rejects_before_clone(gctx, state, level.target)? {
+                        return Ok(());
+                    }
+                    let mut accepted = state.clone();
+                    let bound = gpm_bind_rel(
+                        graph,
+                        &mut accepted.row,
+                        level.rel,
+                        &state.rels[level.base..],
+                    );
+                    if bound
+                        && gctx.walk.early.holds_at(
+                            graph,
+                            &accepted.row,
+                            level.rel.variable.as_ref(),
+                            params,
+                        )?
+                        && gpm_accept_target(gctx, &mut accepted, level.target)?
+                    {
+                        Some((level.seq, level.continue_at, accepted))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((seq, index, state)) = continuation {
+                    frames.push(Frame::Step { seq, index, state });
+                }
+                Ok(())
+            }
+            RelPhase::Armed => {
+                // The max gate, then the neighbor collection — the
+                // recursion's order: the stop-offer first, the enumeration
+                // after. This level's candidate hops, collected once into
+                // the frame's own degree-bounded list — the same fused hop
+                // walk the recursion enumerated per candidate (the base
+                // walk copies hop ids out of its guard before callbacks,
+                // so collecting adds no re-entrancy).
+                let over_max = {
+                    let level = rel_level(frames);
+                    level.hops >= level.bounds.1
+                };
+                if over_max {
+                    rel_finish(frames);
+                    return Ok(());
+                }
+                rel_level(frames).phase = RelPhase::Loop;
+                let mut collected = Vec::new();
+                {
+                    let level = rel_level(frames);
+                    let current = level.state.as_ref().expect("armed holds the state").current;
+                    graph.try_for_each_hop_resolved(
+                        current,
+                        level.rel.direction,
+                        &level.filter.types,
+                        |rid, peer| {
+                            // The cancellation window, per resolved hop —
+                            // the deleted DFS's own cadence, kept so a
+                            // statement cancel interrupts the scan of a
+                            // high-degree node instead of running past it
+                            // to the first Loop-phase tick.
+                            graph.cancel_tick()?;
+                            collected.push(PeerHop { peer, rid });
+                            Ok::<(), relate_core::Error>(())
+                        },
+                    )?;
+                    level.neighbors = collected;
+                }
+                Ok(())
+            }
+            RelPhase::Loop => {
+                let candidate = {
+                    let level = rel_level(frames);
+                    level.neighbors.get(level.cursor).copied()
+                };
+                let Some(PeerHop { peer, rid }) = candidate else {
+                    // The candidates are exhausted: the level is done.
+                    rel_finish(frames);
+                    return Ok(());
+                };
+                // The candidate's ordered checks, the recursion's own
+                // order: the cancellation tick, the uniqueness gate, the
+                // admission, the walk tally, then the hop. A rejected
+                // candidate advances the cursor and re-dispatches.
+                let child = {
+                    let level = rel_level(frames);
+                    let state = level
+                        .state
+                        .as_mut()
+                        .expect("the loop holds the state between candidates");
+                    graph.cancel_tick()?;
+                    // One admission verdict — a candidate that may not be
+                    // taken (already consumed under the uniqueness gate,
+                    // or refused by the admission pipeline) — one
+                    // advance-and-return tail.
+                    let admitted = !(gctx.walk.enforce_unique && state.used.contains(&rid))
+                        && rel_admission_ok(gctx, &state.row, level.rel, level.filter, rid)?;
+                    if !admitted {
+                        level.cursor += 1;
+                        return Ok(());
+                    }
+                    gctx.walk.tallies.walk();
+                    // Descend in place: the hop's mutations go onto the
+                    // state and come off again when the child level
+                    // returns (the parent module's HopFrame pairing).
+                    let hop = state.push_hop(graph, rid, peer);
+                    let state = level.state.take().expect("the loop held the state");
+                    RelLevel::descended(level, level.hops + 1, Some(hop), state)
+                };
+                frames.push(Frame::Rel(child));
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The expansion's target: the node element that follows the expansion
+/// at `index`, when one does — the walk then advances past the pair; an
+/// expansion with no node element behind it advances one element and
+/// hands the expansion no target. The one spelling of the lookahead both
+/// expansion arms read.
+fn expansion_tail<'a>(slots: &[Slot<'a>], index: usize) -> (Option<&'a NodePattern>, usize) {
+    match slots.get(index + 1) {
+        Some(Slot::Node(node)) => (Some(node), index + 2),
+        _ => (None, index + 1),
+    }
+}
+
+/// The step frame's head, copied — the step arm's one guard on the
+/// driver's dispatch invariant (the driver runs the step arm only on a
+/// step frame), for the arm's read-only uses.
+fn step_head(frames: &[Frame<'_>]) -> (Seq, usize) {
+    match frames.last() {
+        Some(Frame::Step { seq, index, .. }) => (*seq, *index),
+        _ => unreachable!("the step arm runs with a step frame on top"),
+    }
+}
+
+/// The step frame's mutable fields — the same invariant as
+/// [`step_head`], for the node arm's in-place advance.
+fn step_fields<'f>(frames: &'f mut [Frame<'_>]) -> (&'f mut usize, &'f mut GpmState) {
+    match frames.last_mut() {
+        Some(Frame::Step { index, state, .. }) => (index, state),
+        _ => unreachable!("the step arm runs with a step frame on top"),
+    }
+}
+
+/// The step frame's pop, whole — the same invariant again, for the arm's
+/// three consume sites (the terminal and both expansion seeds).
+fn pop_step(frames: &mut Vec<Frame<'_>>) -> (Seq, usize, GpmState) {
+    match frames.pop() {
+        Some(Frame::Step { seq, index, state }) => (seq, index, state),
+        _ => unreachable!("the step arm pops the step frame it dispatched on"),
+    }
+}
+
+/// The machine's rel-level accessor: the driver dispatches the rel arm
+/// only on a rel level, so this is the arm's one guard on that invariant.
+pub(super) fn rel_level<'f, 'a>(frames: &'f mut [Frame<'a>]) -> &'f mut RelLevel<'a> {
+    match frames.last_mut() {
+        Some(Frame::Rel(level)) => level,
+        _ => unreachable!("the rel arm runs with a rel level on top"),
+    }
+}
+
+/// One rel level's finish: a level a parent level's loop opened (the
+/// `opened_by` hop record) unwinds that hop and hands the walk state
+/// back, the parent's candidate cursor moving past the returned one.
+/// A step-seeded level — an element position, or an accepted stop's
+/// continuation, which owns its own state exactly as the recursion's
+/// nested call did — drops the state with the expansion: the frame
+/// below it is some other expansion's suspended machinery, never its
+/// parent.
+pub(super) fn rel_finish(frames: &mut Vec<Frame<'_>>) {
+    let level = match frames.pop() {
+        Some(Frame::Rel(level)) => level,
+        _ => unreachable!("rel_finish runs with a rel level on top"),
+    };
+    let mut state = level.state.expect("a finishing level holds its state");
+    let Some(hop) = level.opened_by else {
+        // Step-seeded: the state dies with the expansion.
+        return;
+    };
+    hop.pop(&mut state);
+    match frames.last_mut() {
+        Some(Frame::Rel(parent)) => {
+            parent.state = Some(state);
+            parent.cursor += 1;
+        }
+        // The driver's invariant: a hop-opened level sits directly on the
+        // parent level whose loop pushed it.
+        _ => unreachable!("a hop-opened rel level finishes on its parent"),
+    }
 }
 
 /// The per-neighbor rel admission pipeline — the type-expression label
@@ -281,7 +656,7 @@ fn gpm_rel_dfs(
 /// LABS-853), then the inline `WHERE` (with the rel variable bound to
 /// its stub for the predicate's read — property reads go through the
 /// graph, `prop`'s graph-first policy) — the one spelling the walk's
-/// per-neighbor closure reads; the classic walker reads the same
+/// per-neighbor loop reads; the classic walker reads the same
 /// `rel_edge_ok` beside `static_rel_type_ok` (`hop_candidate`). Both
 /// engines enumerate by the element's static `types` (interned ids,
 /// LABS-801): the resolved `filter` is the walk's once-computed verdict,
@@ -306,82 +681,18 @@ fn rel_admission_ok(
     )? {
         return Ok(false);
     }
-    if let Some(predicate) = &rel.where_clause {
+    // The rel's optional inline WHERE — the helper's own absent-holds
+    // gate — read over a row carrying the rel's own stub binding, the
+    // binding the predicate's variable reads; the guard keeps the stub
+    // row's clone off the no-WHERE candidates.
+    if rel.where_clause.is_some() {
         let mut predicate_row = row.clone();
         if let Some(name) = &rel.variable {
             predicate_row.insert(name.to_string(), bind_rel_stub(graph, rid));
         }
-        if !inline_predicate_holds(graph, &predicate_row, predicate, params)? {
+        if !inline_predicate_holds(graph, &predicate_row, rel.where_clause.as_ref(), params)? {
             return Ok(false);
         }
     }
     Ok(true)
-}
-
-/// The four-stage node-accept pipeline — label/property admission
-/// (`node_ok`), the node's own bindings (`gpm_bind_node`), the node's
-/// inline `WHERE`, and the early conjuncts whose reading completed at
-/// this binding — the one spelling both accept sites read: the walk's
-/// node element (a failed stage drops the state before the following
-/// elements enumerate for it) and every expansion's target (a failed
-/// stage rejects the hop).
-fn gpm_accept_node(
-    gctx: &GpmCtx<'_>,
-    node: &NodePattern,
-    id: NodeId,
-    row: &mut Row,
-) -> Result<bool> {
-    let GpmCtx { graph, params, .. } = *gctx;
-    if !node_ok(graph, id, node, row, params)? || !gpm_bind_node(graph, node, id, row) {
-        return Ok(false);
-    }
-    if let Some(predicate) = &node.where_clause {
-        if !inline_predicate_holds(graph, row, predicate, params)? {
-            return Ok(false);
-        }
-    }
-    // The early conjuncts whose reading completed at this binding
-    // (`WalkState::early`): a failed one drops the accept — the prefix
-    // behind it enumerates no further hops.
-    gctx.walk
-        .early
-        .holds_at(graph, row, node.variable.as_ref(), params)
-}
-
-/// Whether `target` is label-only (no inline properties) and the
-/// state's current node already fails it: the clone-free early reject
-/// the var-length stops take before copying the state (REL8-2242). The
-/// label-only `node_ok` reads nothing the stop's own bindings write (the
-/// rel or group lists), so its verdict is the post-clone accept's.
-/// Property-bearing targets and dynamic label expressions answer `false`:
-/// their check can read a name the accepted copy binds first.
-pub(super) fn target_rejects_before_clone(
-    gctx: &GpmCtx<'_>,
-    state: &GpmState,
-    target: Option<&NodePattern>,
-) -> Result<bool> {
-    let Some(node) = target else {
-        return Ok(false);
-    };
-    if node.properties.is_some()
-        || node
-            .label_expr
-            .as_ref()
-            .is_some_and(|expr| !expr.is_static_conjunction())
-    {
-        return Ok(false);
-    }
-    let GpmCtx { graph, params, .. } = *gctx;
-    Ok(!node_ok(graph, state.current, node, &state.row, params)?)
-}
-
-pub(super) fn gpm_accept_target(
-    gctx: &GpmCtx<'_>,
-    state: &mut GpmState,
-    target: Option<&NodePattern>,
-) -> Result<bool> {
-    let Some(node) = target else {
-        return Ok(true);
-    };
-    gpm_accept_node(gctx, node, state.current, &mut state.row)
 }

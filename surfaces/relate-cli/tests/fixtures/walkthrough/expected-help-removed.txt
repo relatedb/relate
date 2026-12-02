@@ -1,0 +1,8 @@
+# The rows `relate --help` must lose against the pre-feature golden
+# (pre-feature-top-level-help.txt), one line each, byte for byte.
+
+  lab            Import a directory tree or a git history into a graph (experimental)
+  --snapshot-format F  Snapshot codec (parquet|json); empty directory only
+  --durability-mode MODE  WAL durability (full|everysecond|snapshot; default full)
+                       limit, not a database limit: raising it risks a stack
+                       overflow on small-stack platforms.

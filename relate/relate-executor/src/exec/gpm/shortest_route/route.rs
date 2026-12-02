@@ -485,7 +485,13 @@ impl<'a> Route<'a> {
         let max = self.walk_max();
         let mut walk = trail_walk::TrailWalk::new(self, s, e, srow);
         for length in self.shape.min..=max {
-            if walk.any_of_length(s, length, out)? {
+            // The halt fact, at the ladder head like the sibling ladders
+            // (`each_of`, the trail loop, `select_k`): once the consumer
+            // is answered, later lengths walk for nothing.
+            if self.halted() {
+                break;
+            }
+            if walk.any_of_length(length, out)? {
                 return Ok(());
             }
         }

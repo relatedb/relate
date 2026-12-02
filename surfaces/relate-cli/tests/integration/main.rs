@@ -67,6 +67,7 @@ mod e2e_telemetry;
 mod e2e_timeout;
 mod e2e_upgrade;
 mod e2e_upgrade_route;
+mod e2e_walkthrough;
 mod params;
 mod wire_golden;
 

@@ -531,6 +531,30 @@ pub(crate) fn node_ok(
     Ok(props_all_match(&want, |key| view.prop(graph, id, key)))
 }
 
+/// The part of [`node_ok`] that is decidable before a stop's own bindings
+/// write anything — the clone-free early reject's half of the accept,
+/// spelled here beside `node_ok` so the decidable subset has one
+/// definition instead of each stop site re-deriving which checks are
+/// pre-bind-sound. `Some(verdict)` when the pattern's shape makes the
+/// full check's answer pre-bind-decidable (no inline properties, a label
+/// expression the retained list serves by name — reads that touch
+/// nothing a stop binds); `None` when the pattern can read a name the
+/// stop's own bindings write (inline properties, a dynamic label
+/// expression) — the full accept, on the bound state, is the only sound
+/// check there.
+pub(crate) fn node_ok_before_bind(
+    graph: &ExecGraph<'_>,
+    id: NodeId,
+    np: &NodePattern,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<bool>> {
+    if np.properties.is_some() || !np.labels_serve_by_name() {
+        return Ok(None);
+    }
+    Ok(Some(node_ok(graph, id, np, row, params)?))
+}
+
 /// The candidate's one read view (F-1-8): the row's tombstone for a
 /// deleted-but-bound node, or the store for every live candidate. The
 /// fork `node_ok` once re-decided at four reads — label, label list,

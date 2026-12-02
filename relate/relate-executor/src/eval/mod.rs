@@ -157,7 +157,7 @@ pub(crate) use predicates::plain_where_holds;
 pub(crate) use predicates::take_candidate_passes;
 pub(crate) use predicates::{
     candidate_passes, filter_rows_where, filter_rows_where_clause, inline_predicates_ok,
-    predicate_holds, where_clause_holds,
+    optional_gate, predicate_holds, where_clause_holds,
 };
 use quantifier::{eval_all_reduce, eval_quantifier, eval_reduce};
 pub(crate) use quantifier::{AllReduceFold, AllReduceStep};
