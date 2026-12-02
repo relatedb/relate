@@ -38,7 +38,10 @@ import xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
 for dep in root.iterfind("./{*}dependencies/{*}dependency"):
     if dep.findtext("{*}artifactId") == sys.argv[2]:
-        print(dep.findtext("{*}version"))
+        version = (dep.findtext("{*}version") or "").strip()
+        if not version:
+            sys.exit("dependency " + sys.argv[2] + " has no pinned <version>")
+        print(version)
         break
 else:
     sys.exit("no dependency " + sys.argv[2])
@@ -97,9 +100,14 @@ assemble() {
   # with its own compression and 16 KB alignment, so the archive's own
   # compression only shrinks the download.
   ( cd "$work/aar" && zip -q -X -r "$stage/$ARTIFACT-$version.aar" AndroidManifest.xml classes.jar R.txt jni )
+  # Resolved into variables first: a failing reader inside a sed argument
+  # would have its exit status discarded.
+  local jna_version jackson_version
+  jna_version="$(dep_version jna)"
+  jackson_version="$(dep_version jackson-databind)"
   sed -e "s/@VERSION@/$version/" \
-      -e "s/@JNA_VERSION@/$(dep_version jna)/" \
-      -e "s/@JACKSON_VERSION@/$(dep_version jackson-databind)/" \
+      -e "s/@JNA_VERSION@/$jna_version/" \
+      -e "s/@JACKSON_VERSION@/$jackson_version/" \
       "$JAVA/android/relate-android.pom" > "$stage/$ARTIFACT-$version.pom"
   # A renamed or misspelled placeholder must not publish as a literal.
   if grep -q '@[A-Z_]*@' "$stage/$ARTIFACT-$version.pom" "$work/aar/AndroidManifest.xml"; then
