@@ -503,3 +503,41 @@ fn linenumber_and_file_describe_the_row_the_clause_is_reading() {
     let outside = conn.query("RETURN linenumber(), file()").unwrap();
     assert_eq!(outside.rows, vec![vec![Value::Null, Value::Null]]);
 }
+
+#[test]
+fn a_load_csv_row_variable_is_visible_in_a_scoped_call_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.csv");
+    fs::write(&path, "a\nb\n").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let params = BTreeMap::from([("src".into(), Value::String(local_file_url(&path).into()))]);
+    // The row variable of a LOAD CSV inside `CALL () { }` / `CALL (*) { }` /
+    // `CALL (x) { }` is a body binding, as it is inside a bare `CALL { }`.
+    for scope in ["()", "(*)", "", "(q)"] {
+        let query = format!(
+            "WITH 1 AS q CALL {scope} {{ LOAD CSV FROM $src AS row RETURN row[0] AS first }} \
+             RETURN first ORDER BY first"
+        );
+        let rows = conn
+            .query_with_params(&query, params.clone())
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .rows;
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::String("a".into())],
+                vec![Value::String("b".into())]
+            ],
+            "{query}"
+        );
+    }
+    // An undefined name in the body is still rejected.
+    let err = conn
+        .query_with_params(
+            "CALL () { LOAD CSV FROM $src AS row RETURN missing AS first } RETURN first",
+            params,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("missing"), "{err}");
+}

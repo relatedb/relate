@@ -31,7 +31,7 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    CallScope, CallSubqueryClause, Clause, ConditionalClause, PatternPath, ReturnClause,
+    CallScope, CallSubqueryClause, Clause, ConditionalClause, Expr, PatternPath, ReturnClause,
     ReturnItem, Statement, WithClause,
 };
 
@@ -130,6 +130,22 @@ fn check_and_insert(
     }
     local_scope.insert(name.clone());
     Ok(())
+}
+
+/// A row-source clause (`UNWIND <expr> AS a`, `LOAD CSV FROM <expr> AS a`):
+/// its source expression reads only names already in scope (when `strict`),
+/// then its alias is bound like any other body binding.
+fn bind_row_source(
+    source: &Expr,
+    alias: &SmallName,
+    imported: &IdentHashSet<SmallName>,
+    local_scope: &mut IdentHashSet<SmallName>,
+    strict: bool,
+) -> Result<(), EngineError> {
+    if strict {
+        check_expr_vars_defined(source, local_scope)?;
+    }
+    check_and_insert(alias, imported, local_scope, strict)
 }
 
 fn shadow_error(name: &str) -> EngineError {
@@ -240,10 +256,12 @@ fn walk_branch_seeded(
                 bind_pattern_vars_checked(&cc.pattern, imported, &mut local_scope, strict)?;
             }
             Clause::Unwind(uw) => {
-                if strict {
-                    check_expr_vars_defined(&uw.expr, &local_scope)?;
-                }
-                check_and_insert(&uw.alias, imported, &mut local_scope, strict)?;
+                bind_row_source(&uw.expr, &uw.alias, imported, &mut local_scope, strict)?;
+            }
+            // A `LOAD CSV` row variable is a body binding like an `UNWIND`
+            // alias: a later clause of the same scope-clause body reads it.
+            Clause::LoadCSV(lc) => {
+                bind_row_source(&lc.source, &lc.alias, imported, &mut local_scope, strict)?;
             }
             Clause::CallProcedure(cp) => {
                 // The effective post-alias yield name comes from the one
