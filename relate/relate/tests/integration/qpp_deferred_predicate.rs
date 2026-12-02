@@ -32,7 +32,7 @@ fn rung(conn: &mut relate::Connection, query: &str) -> Option<relate::KernelRung
     let result = conn
         .query(&format!("PROFILE {query} RETURN count(*) AS c"))
         .unwrap();
-    find(common::plan(&result))
+    find(common::plan::plan(&result))
 }
 
 fn count(conn: &mut relate::Connection, query: &str) -> relate::Value {
