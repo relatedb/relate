@@ -444,21 +444,47 @@ fn split_on_the_empty_delimiter_yields_each_character() {
         bi_split(&graph, "split", vec![s("añ😀b"), s("")]).unwrap(),
         Value::List(vec![s("a"), s("ñ"), s("😀"), s("b")].into())
     );
+    // The ASCII counterpart: one part per character.
     assert_eq!(
-        bi_split(&graph, "split", vec![s(""), s("")]).unwrap(),
-        Value::List(Vec::new().into())
+        bi_split(&graph, "split", vec![s("abc"), s("")]).unwrap(),
+        Value::List(vec![s("a"), s("b"), s("c")].into())
     );
-    // The list shape must agree with the scalar shape for empty input: the
-    // whole-input rule does not apply when the input is empty, so an empty
-    // delimiter still yields no parts rather than two empty ones.
+}
+
+/// An empty input is one empty part, whatever the separator shape —
+/// Neo4j's split has the explicit branch, and it answers before the
+/// separators are decoded, so `split('', '')` is `['']` (not `[]`), the
+/// list shapes agree (`split('', [''])`, `split('', [null])`), a wrongly
+/// typed separator is never examined, and only a null separator stays
+/// null: it is checked before the branch.
+#[test]
+fn split_on_the_empty_input_is_one_empty_part_whatever_the_separator() {
+    let g = Graph::default();
+    let graph = ExecGraph::read(&g);
+    let s = |v: &str| Value::String(v.into());
+    let one_empty = || Value::List(vec![s("")].into());
+    let cases: Vec<(&str, Value)> = vec![
+        ("an empty separator", s("")),
+        ("a non-empty separator", s("a")),
+        ("an empty-delimiter list", Value::List(vec![s("")].into())),
+        ("an empty list", Value::List(Vec::new().into())),
+        (
+            "a list whose null element is never reached",
+            Value::List(vec![Value::Null].into()),
+        ),
+        ("a wrongly typed separator, never examined", Value::Int(5)),
+    ];
+    for (label, separator) in cases {
+        assert_eq!(
+            bi_split(&graph, "split", vec![s(""), separator]).unwrap(),
+            one_empty(),
+            "{label}"
+        );
+    }
+    // A null separator is null before the empty-input branch fires.
     assert_eq!(
-        bi_split(
-            &graph,
-            "split",
-            vec![s(""), Value::List(vec![s("")].into())],
-        )
-        .unwrap(),
-        Value::List(Vec::new().into())
+        bi_split(&graph, "split", vec![s(""), Value::Null]).unwrap(),
+        Value::Null
     );
 }
 
