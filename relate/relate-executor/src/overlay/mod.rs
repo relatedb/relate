@@ -109,8 +109,11 @@ pub struct ExecGraph<'a> {
 }
 
 /// Sampling mask for cooperative cancellation checks on hot per-row loops
-/// (ADR-0111). `ticks & CANCEL_SAMPLE_MASK == 0` checks the token roughly
-/// once per 1024 iterations, so the atomic load is not paid on every row.
+/// (ADR-0111). A tick reads the token when it lands on a window boundary —
+/// `ticks & CANCEL_SAMPLE_MASK == 0` for the single-tick form — and a
+/// batched add of `n` ticks reads it when the added span crosses one
+/// (`(ticks & CANCEL_SAMPLE_MASK) < n`, ADR-0757) — roughly once per 1024
+/// iterations either way, so the atomic load is not paid on every row.
 const CANCEL_SAMPLE_MASK: usize = 1023;
 
 /// Ticks between two token reads: the sampling interval the mask encodes.
@@ -406,10 +409,22 @@ impl<'a> ExecGraph<'a> {
     /// the token is cancelled.
     #[inline]
     pub(crate) fn cancel_tick(&self) -> Result<()> {
+        self.cancel_ticks_n(1)
+    }
+
+    /// [`Self::cancel_tick`] for `n` consecutive hot-loop iterations at
+    /// once: the batched form the shortest-path reader's per-relationship
+    /// ticks take (ADR-0757), so a `HOP_BATCH`-hop batch pays one poll
+    /// instead of one per relationship. Semantically identical to `n`
+    /// consecutive [`Self::cancel_tick`] calls — the token is read when the
+    /// added ticks cross a window boundary, and any span of `n` at least
+    /// the window long crosses one.
+    #[inline]
+    pub(crate) fn cancel_ticks_n(&self, n: usize) -> Result<()> {
         relate_core::tokens::poll()?;
-        let ticks = self.cancel_ticks.get().wrapping_add(1);
+        let ticks = self.cancel_ticks.get().wrapping_add(n);
         self.cancel_ticks.set(ticks);
-        if ticks & CANCEL_SAMPLE_MASK == 0 {
+        if (ticks & CANCEL_SAMPLE_MASK) < n {
             self.check_cancelled()?;
         }
         Ok(())
