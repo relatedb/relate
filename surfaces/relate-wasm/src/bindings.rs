@@ -12,6 +12,7 @@ use relate_formatter::recording;
 use relate_storage::Vfs;
 use wasm_bindgen::prelude::*;
 
+use crate::open_options::JsOpenOptions;
 use crate::opfs::OpfsVfs;
 
 #[wasm_bindgen(start)]
@@ -62,9 +63,18 @@ impl RelateDb {
     /// feature-name list, the same grammar as the CLI's `--preview`; the
     /// only opt-in source a wasm host has, unioned at the open with the
     /// store's own `relate.yaml`. A bad name fails the construction.
+    /// `options` is a plain object of the engine knobs that are environment
+    /// variables elsewhere (`maxTraversalDepth`, `expressionMemoryLimit`,
+    /// `expressionMemoBudget`, `logicalGraphSizeLimit`,
+    /// `concurrentLogicalWorkspaceLimit`, `safeMode`); an unknown key or a
+    /// value the engine refuses fails the construction.
     #[wasm_bindgen(constructor)]
-    pub fn new(read_only: Option<bool>, preview: Option<String>) -> Result<RelateDb, JsError> {
-        let options = open_options(read_only, preview)?;
+    pub fn new(
+        read_only: Option<bool>,
+        preview: Option<String>,
+        options: Option<JsValue>,
+    ) -> Result<RelateDb, JsError> {
+        let options = open_options(read_only, preview, options)?;
         let (conn, db) = memory_db(options.clone())?;
         Ok(RelateDb {
             conn,
@@ -81,13 +91,15 @@ impl RelateDb {
     /// loads once and refuses writes (ADR-0136); omit it to stay writable.
     /// `preview` is the typed preview opt-in (ADR-0719) — the same grammar
     /// as the constructor's, the only opt-in source a wasm host has,
-    /// unioned at the open with the store's own `relate.yaml`.
+    /// unioned at the open with the store's own `relate.yaml`. `options` is
+    /// the constructor's engine-knob object.
     pub async fn open(
         uri: &str,
         read_only: Option<bool>,
         preview: Option<String>,
+        options: Option<JsValue>,
     ) -> Result<RelateDb, JsError> {
-        let options = open_options(read_only, preview)?;
+        let options = open_options(read_only, preview, options)?;
         let name = opfs_name(uri)?;
         let vfs = OpfsVfs::prepare(&name).await.map_err(to_js_err)?;
         let (conn, db) = opfs_db(&vfs, options.clone()).map_err(to_js_err)?;
@@ -191,12 +203,29 @@ fn open_mode(read_only: bool) -> OpenMode {
 /// absent or false stays writable, and the preview parameter resolves
 /// with the one grammar (ADR-0719) — a bad name throws here, naming the
 /// known features; absent opts into nothing.
-fn open_options(read_only: Option<bool>, preview: Option<String>) -> Result<OpenOptions, JsError> {
-    Ok(OpenOptions {
-        preview: PreviewFeatures::parse_optional("preview", preview.as_deref())
-            .map_err(to_js_err)?,
-        ..OpenOptions::with_mode(open_mode(read_only.unwrap_or(false)))
-    })
+fn open_options(
+    read_only: Option<bool>,
+    preview: Option<String>,
+    knobs: Option<JsValue>,
+) -> Result<OpenOptions, JsError> {
+    let preview =
+        PreviewFeatures::parse_optional("preview", preview.as_deref()).map_err(to_js_err)?;
+    // `undefined` and `null` both mean no options, decided here once.
+    let knobs = match knobs.filter(|v| !v.is_undefined() && !v.is_null()) {
+        None => None,
+        Some(object) => {
+            let text = js_sys::JSON::stringify(&object).map_err(|e| {
+                JsError::new(&format!(
+                    "RelateDb options must be JSON-serializable: {}",
+                    js_sys::Error::from(e).message()
+                ))
+            })?;
+            Some(serde_json::from_str(&String::from(text)).map_err(to_js_err)?)
+        }
+    };
+    Ok(JsOpenOptions::parse(knobs)
+        .map_err(to_js_err)?
+        .into_options(open_mode(read_only.unwrap_or(false)), preview))
 }
 
 /// Open a store and connect its one session — the pair every handle

@@ -3827,6 +3827,7 @@ dependencies = [
  "relate",
  "relate-formatter",
  "relate-storage",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

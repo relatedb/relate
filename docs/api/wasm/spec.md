@@ -115,7 +115,7 @@ const result = JSON.parse(wireJson);
 // result.error: string | null              // null on success
 ```
 
-`new RelateDb(readOnly?, preview?)` — opens `:memory:` and takes one
+`new RelateDb(readOnly?, preview?, options?)` — opens `:memory:` and takes one
 `Connection`. `readOnly` true loads once and refuses writes (ADR-0136);
 omitting it, or passing false, stays writable, so `new RelateDb()` is
 unchanged. `preview` is the typed preview opt-in (ADR-0719) — a
@@ -125,7 +125,28 @@ store's own `relate.yaml` are the only preview sources a page has,
 unioned once at the open. A bad name throws. The opt-in survives
 `reset()`. Throws a JS `Error` if the underlying open fails.
 
-`await RelateDb.open(uri, readOnly?, preview?)` — opens a durable OPFS
+`options` (both entry points) is a plain object of the engine knobs that
+are environment variables on other surfaces — a wasm host has no process
+environment, so this object is the only source. Every key is optional and
+keeps the meaning, range and validation of the matching `OpenOptions`
+field; an unknown key, a wrong type, or a value the engine refuses
+(e.g. `maxTraversalDepth: 0`) throws at the open. The object survives
+`reset()`.
+
+| Key | Environment equivalent | Meaning |
+| --- | --- | --- |
+| `maxTraversalDepth` | `RELATE_MAX_TRAVERSAL_DEPTH` | Largest explicit hop bound (`*1..N`) a statement may ask for; 1–2000, default 500 (ADR-0466) |
+| `expressionMemoryLimit` | `RELATE_EXPRESSION_MEMORY_LIMIT` | Per-allocation expression cap in bytes; 0 = no cap (ADR-0463) |
+| `expressionMemoBudget` | `RELATE_EXPRESSION_MEMO_BUDGET` | Memo-table budget in MiB; 0 = off (ADR-0657) |
+| `logicalGraphSizeLimit` | `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` | Live graph + index cap in bytes; 0 = unlimited (ADR-0042) |
+| `concurrentLogicalWorkspaceLimit` | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | Concurrent workspace pool in bytes (ADR-0452) |
+| `safeMode` | — | Refuse agent-typical dangerous statement shapes (ADR-0477) |
+
+```js
+const db = new RelateDb(false, "ontology", { maxTraversalDepth: 1200 });
+```
+
+`await RelateDb.open(uri, readOnly?, preview?, options?)` — opens a durable OPFS
 database
 (ADR-0145). `readOnly` true loads once and refuses writes; omit it to stay
 writable. `preview` is the typed preview opt-in (ADR-0719), as the
