@@ -62,13 +62,7 @@ fn seed_shape_b(conn: &mut relate::Connection) {
          CREATE (:Person {id: id, name: CASE WHEN id = 0 THEN 'Alice' ELSE 'p_' + toString(id) END})",
     )
     .unwrap();
-    conn.query(
-        "MATCH (p:Person) \
-         UNWIND [1, 2] AS offset \
-         MATCH (q:Person {id: (p.id + offset) % 500}) \
-         CREATE (p)-[:KNOWS]->(q)",
-    )
-    .unwrap();
+    seed_person_ring(conn, 500);
     conn.query(
         "UNWIND range(0, 499) AS id \
          CREATE (:Interest {id: id, name: 'topic_' + toString(id)})",
@@ -81,6 +75,20 @@ fn seed_shape_b(conn: &mut relate::Connection) {
          CREATE (p)-[:HAS_INTEREST]->(i)",
     )
     .unwrap();
+}
+
+/// The `KNOWS` ring the shapes in this file share: every `Person` knows
+/// the next two ids around a ring of `people` — seed_shape_b's 500-node
+/// ring and the WCOJ test's 20-node cycle are one argument apart.
+fn seed_person_ring(conn: &mut relate::Connection, people: i64) {
+    common::run_with_params(
+        conn,
+        "MATCH (p:Person) \
+         UNWIND [1, 2] AS offset \
+         MATCH (q:Person {id: (p.id + offset) % $people}) \
+         CREATE (p)-[:KNOWS]->(q)",
+        common::params(&[("people", common::int(people))]),
+    );
 }
 
 #[test]
@@ -168,48 +176,49 @@ fn explain_reports_cross_clause_hash_join_vs_morsel_pipeline() {
 #[test]
 fn explain_reports_wcoj_intersect_on_cyclic_patterns_and_perturbations() {
     let mut conn = common::connection();
-    conn.query("UNWIND range(0, 19) AS id CREATE (:Person {id: id, name: 'p_' + toString(id)})")
-        .unwrap();
-    conn.query(
-        "MATCH (a:Person), (b:Person) WHERE b.id = (a.id + 1) % 20 CREATE (a)-[:KNOWS]->(b)",
-    )
-    .unwrap();
-    conn.query(
-        "MATCH (a:Person), (b:Person) WHERE b.id = (a.id + 2) % 20 CREATE (a)-[:KNOWS]->(b)",
-    )
-    .unwrap();
+    common::run(
+        &mut conn,
+        "UNWIND range(0, 19) AS id CREATE (:Person {id: id, name: 'p_' + toString(id)})",
+    );
+    seed_person_ring(&mut conn, 20);
 
-    let queries = [
-        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
-        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person), (b)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(c) RETURN count(*)",
-        "EXPLAIN MATCH (a:Person {name: 'p_0'})-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN a, b, c",
-        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) WHERE a.name = 'p_0' RETURN a, b, c",
-        "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(d:Person)-[:KNOWS]->(c) RETURN count(*)",
-    ];
-    for q in queries {
-        let res = conn.query(q).unwrap();
-        let details = match_details(common::plan(&res));
+    // The syntactic perturbations of the cyclic pattern (bare triangle,
+    // comma-separated, inline `WHERE`, clause `WHERE`, two-path diamond,
+    // `$param`) assert once through the family probe: the next
+    // perturbation is one more list row.
+    for (q, params) in [
+        (
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+            BTreeMap::new(),
+        ),
+        (
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person), (b)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(c) RETURN count(*)",
+            BTreeMap::new(),
+        ),
+        (
+            "EXPLAIN MATCH (a:Person {name: 'p_0'})-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN a, b, c",
+            BTreeMap::new(),
+        ),
+        (
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) WHERE a.name = 'p_0' RETURN a, b, c",
+            BTreeMap::new(),
+        ),
+        (
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(d:Person)-[:KNOWS]->(c) RETURN count(*)",
+            BTreeMap::new(),
+        ),
+        (
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) \
+             WHERE a.name = $who RETURN a, b, c",
+            common::params(&[("who", common::string("p_0"))]),
+        ),
+    ] {
+        let res = common::run_with_params(&mut conn, q, params);
+        let tree = common::plan::plan(&res);
         assert!(
-            details
-                .iter()
-                .any(|d| d.contains("strategy: WcojIntersect")),
-            "expected WcojIntersect in EXPLAIN details for {q}, got {details:?}"
+            has_strategy(tree, "WcojIntersect"),
+            "expected WcojIntersect in EXPLAIN details for {q}, got {:?}",
+            match_details(tree)
         );
     }
-
-    let params = BTreeMap::from([("who".to_string(), Value::String("p_0".into()))]);
-    let res_param = conn
-        .query_with_params(
-            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) \
-                     WHERE a.name = $who RETURN a, b, c",
-            params,
-        )
-        .unwrap();
-    let details_param = match_details(common::plan(&res_param));
-    assert!(
-        details_param
-            .iter()
-            .any(|d| d.contains("strategy: WcojIntersect")),
-        "expected WcojIntersect for parameterized query, got {details_param:?}"
-    );
 }
