@@ -211,3 +211,74 @@ fn list_and_null_in_right_operands_stay_answers() {
         assert_eq!(scalar(&mut conn, query), expected, "`{query}`");
     }
 }
+
+/// A temporal constructor in a boolean-operator operand position is the
+/// compile-time type mismatch — the boolean-operator half of the same
+/// declared-result-domain fact the `IN` rows above read: one temporal
+/// value or null is never a boolean, so live Neo4j 2026.11 (Cypher 25)
+/// rejects `date('2024-02-29') OR true` during semantic analysis
+/// (`expected Boolean but was Date`). Either operand order — the
+/// absorbing-constant fold cannot swallow a compile-time mismatch — and
+/// every boolean operator; the shapes that failed at runtime before the
+/// rule existed (`OR false`, `AND true`, `NOT`, `XOR`) fail one phase
+/// earlier now, under the compile-time class live reports for all of
+/// them.
+#[test]
+fn temporal_boolean_operator_operands_are_syntax_errors() {
+    let mut conn = connection();
+    for (query, family) in [
+        ("RETURN date('2024-02-29') OR true AS c", "date or-true"),
+        ("RETURN true OR date('2024-02-29') AS c", "true-or date"),
+        ("RETURN date('2024-02-29') OR false AS c", "date or-false"),
+        ("RETURN false OR date('2024-02-29') AS c", "false-or date"),
+        ("RETURN date('2024-02-29') AND true AS c", "and"),
+        ("RETURN date('2024-02-29') XOR true AS c", "xor"),
+        ("RETURN NOT date('2024-02-29') AS c", "not"),
+        ("RETURN duration('P1D') OR true AS c", "duration"),
+        ("RETURN (date('2024-02-29')) OR true AS c", "parenthesised"),
+        ("RETURN date(null) OR true AS c", "null argument"),
+        (
+            "RETURN date({timezone: 'UTC'}) OR true AS c",
+            "clock-map argument",
+        ),
+        (
+            "WITH 1 AS x WHERE true OR date('2024-01-01') RETURN x",
+            "where operand",
+        ),
+        // The bare WHERE root: the same compile-time class its nested
+        // forms get (the pre-fix engine's runtime TypeError moved here).
+        ("MATCH (n) WHERE date('2024-01-01') RETURN n", "where root"),
+        (
+            "WITH 1 AS x WHERE date('2024-01-01') RETURN x",
+            "with where root",
+        ),
+        (
+            "CREATE (n {flag: date('2024-01-01') OR true})",
+            "write-clause map",
+        ),
+    ] {
+        assert_eq!(
+            error_class_literal(&mut conn, query),
+            SYNTAX,
+            "{family}: `{query}`"
+        );
+    }
+}
+
+/// The rule's per-row half: a temporal value that reaches a boolean
+/// operator through a *variable* keeps the runtime TypeError — the type
+/// is only decided per row, so the deprecated fold may still skip it
+/// next to the absorbing constant, but a shape that must evaluate the
+/// operand keeps the executor's runtime rejection.
+#[test]
+fn variable_bound_temporal_boolean_operands_keep_the_runtime_class() {
+    let mut conn = connection();
+    assert_eq!(
+        error_class_literal(
+            &mut conn,
+            "UNWIND [date('2024-01-01')] AS d RETURN d OR false AS c"
+        ),
+        "TypeError",
+        "the operand must be evaluated, so the rejection is the runtime one"
+    );
+}

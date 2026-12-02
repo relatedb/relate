@@ -467,6 +467,14 @@ pub fn params(entries: &[(&str, relate::Value)]) -> BTreeMap<String, relate::Val
         .collect()
 }
 
+/// A temporal DATE value built from its ISO text — the bound-parameter
+/// fixture the boolean-operand and `keys()` suites share, so the
+/// constructor spelling and its `expect` live once.
+pub fn date_value(text: &str) -> relate::Value {
+    relate_core::temporal::construct_named("date", &[relate::Value::String(text.into())])
+        .expect("the fixture text parses")
+}
+
 /// The `file://` URL of a local path, as the `LOAD CSV` local-file policy
 /// expects it. `tempfile` gives an absolute path (`/tmp/...` or `C:\...`):
 /// the URL is `file:///tmp/...` or `file:///C:/...`, with no authority and

@@ -17,6 +17,8 @@ use relate_parser::{Expr, LiteralValue};
 
 use crate::ast::tree::{is_boolean_operator, unparen};
 
+use relate_core::temporal::TemporalKind;
+
 /// The env-less default of [`static_type_in`]: every variable is
 /// runtime-decided.
 pub(super) fn static_literal_type(expr: &Expr) -> Option<LiteralValueKind> {
@@ -196,6 +198,18 @@ pub(super) fn require_list_operand(operand: &Expr, phrase: &str) -> Result<(), E
     reject_temporal_list_operand(operand, || format!("{phrase}, got a temporal value"))
 }
 
+/// The temporal constructor kind a direct call spells — the one
+/// name-classification shape the `IN` list rule
+/// ([`reject_temporal_list_operand`]) and the boolean-position policy
+/// ([`boolean_operand_check`]) both read: the family's declared result
+/// domain is knowable by the call's name alone, whatever its arguments
+/// spell. The classifier is case-insensitive and allocates nothing, so
+/// no caller folds or copies the name first. `None` for every
+/// non-constructor call.
+fn temporal_constructor_kind(call: &relate_parser::FunctionCallExpr) -> Option<TemporalKind> {
+    call.name.with_str(relate_core::temporal::constructor_kind)
+}
+
 /// The temporal-constructor half of the list-operand rule, stated once:
 /// a temporal constructor call's declared result domain is one temporal
 /// value or null, never a list, so the list-requiring position rejects
@@ -203,21 +217,19 @@ pub(super) fn require_list_operand(operand: &Expr, phrase: &str) -> Result<(), E
 /// same compile-time mismatch (`Type mismatch: expected List<T> but was
 /// Date`). The result type is the constructor's, not the arguments', so
 /// every argument spelling qualifies — a folding constant, a parameter,
-/// a clock map, null — and `is_constructor` is the one name table. A
-/// list operand of temporal *elements* (`x IN [date('2024-01-01')]`) is
-/// a list and stays the runtime's to answer, as does every operand whose
-/// type only a row decides.
+/// a clock map, null — and the classification is the one
+/// [`temporal_constructor_kind`] shape. A list operand of temporal
+/// *elements* (`x IN [date('2024-01-01')]`) is a list and stays the
+/// runtime's to answer, as does every operand whose type only a row
+/// decides.
 pub(super) fn reject_temporal_list_operand(
     operand: &Expr,
     detail: impl FnOnce() -> String,
 ) -> Result<(), EngineError> {
     match unparen(operand) {
-        Expr::FunctionCall(call) if call.name.with_str(relate_core::temporal::is_constructor) => {
-            Err(EngineError::semantic(
-                ErrorKind::InvalidArgumentType,
-                detail(),
-            ))
-        }
+        Expr::FunctionCall(call) if temporal_constructor_kind(call).is_some() => Err(
+            EngineError::semantic(ErrorKind::InvalidArgumentType, detail()),
+        ),
         _ => Ok(()),
     }
 }
@@ -291,12 +303,59 @@ pub(super) enum BooleanOperandCheck {
     /// catalog-declared return type is a list, or a `COLLECT { … }`
     /// subquery expression (a list by construction).
     ListReturning,
+    /// The temporal constructor family's declared result domain: one
+    /// temporal value or null, never a boolean — the same declared-domain
+    /// fact the `IN` list rule reads ([`reject_temporal_list_operand`]),
+    /// with the kind for the sentence, rendered through its CamelCase
+    /// name like the literal rule's kind.
+    Temporal(TemporalKind),
     /// A preview-gated name (ADR-0497 §4): not this policy's call. The
     /// admission gate — later in the boundary's validation sequence —
     /// owns the name, answering UnknownFunction while its feature is
     /// off, so every boolean position defers rather than answer for a
     /// name the catalogue must not list.
     DeferredToAdmission,
+}
+
+/// The literal rule's per-position policy: every full-policy boolean
+/// position rejects a statically-known non-boolean literal, while the
+/// predicate-position roots leave that rejection to the planner — its
+/// 42N06 SyntaxError class is the pinned root sentence, so the front's
+/// root check passes the literal answer through.
+#[derive(Clone, Copy)]
+pub(super) enum LiteralRule {
+    /// Reject the literal through the position's operand-mismatch
+    /// sentence, like every other rule.
+    Reject,
+    /// Pass the literal answer: the planner's own root rejection owns
+    /// it.
+    LeaveToThePlanner,
+}
+
+impl BooleanOperandCheck {
+    /// One position's rejection decision for this answer: the two
+    /// operand-mismatch rules — literal and temporal — render the kind's
+    /// CamelCase name through the caller's own sentence binding (one
+    /// dispatcher, so no position restates the arm set), the list rule
+    /// keeps ADR-0715's shared coercion sentence, and a gated name
+    /// defers to the admission gate. The literal arm reads the
+    /// position's [`LiteralRule`] — the one parameter the policies
+    /// differ by.
+    pub(super) fn reject(
+        self,
+        literal: LiteralRule,
+        operand_mismatch: impl FnOnce(&str) -> EngineError,
+    ) -> Result<(), EngineError> {
+        match self {
+            Self::NonBooleanLiteral(kind) => match literal {
+                LiteralRule::Reject => Err(operand_mismatch(kind.camel_name())),
+                LiteralRule::LeaveToThePlanner => Ok(()),
+            },
+            Self::Temporal(kind) => Err(operand_mismatch(kind.camel_name())),
+            Self::ListReturning => Err(list_returning_builtin_error()),
+            Self::DeferredToAdmission | Self::Admitted => Ok(()),
+        }
+    }
 }
 
 /// ADR-0715's rejection: the reference server's coercion sentence for a
@@ -323,13 +382,14 @@ pub(super) fn is_list_by_construction(expr: &Expr) -> bool {
 }
 
 /// The boolean-position policy, detection stated once: which rule (if
-/// either) the operand violates, in check order — the literal rule, then
-/// the builtin rule — with gated names explicitly deferred to the
-/// admission gate. Every boolean position reads this one classifier and
-/// binds its own sentence and class to the violation: `static_types`'
-/// operator arms and predicate roots, and `static_calls`' `allReduce()`
-/// predicate. It lives here — the shared vocabulary home both siblings
-/// build on — so neither validator imports the other's policy.
+/// any) the operand violates, in check order — the literal rule, then
+/// the list rule, then the temporal-constructor rule — with gated names
+/// explicitly deferred to the admission gate. Every boolean position
+/// reads this one classifier and binds its own sentence and class to the
+/// violation: `static_types`' operator arms and predicate roots, and
+/// `static_calls`' `allReduce()` predicate. It lives here — the shared
+/// vocabulary home both siblings build on — so neither validator imports
+/// the other's policy.
 pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
     if let Some(kind) = static_type_outside(operand, BOOLEAN_OPERAND_TYPES) {
         return BooleanOperandCheck::NonBooleanLiteral(kind);
@@ -339,14 +399,19 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
         return BooleanOperandCheck::ListReturning;
     }
     if let Expr::FunctionCall(call) = operand {
-        // One lowered spelling serves both name facts (the gated table
-        // compares case-insensitively, the list table demands lower-case).
+        // One lowered spelling serves both lower-case-demanding name
+        // facts (the gated table compares case-insensitively, the list
+        // table demands lower-case); the temporal rule classifies the
+        // same call through the shared helper, which needs no fold.
         let name = call.name.with_str(str::to_ascii_lowercase);
         if function_preview_feature(&name).is_some() {
             return BooleanOperandCheck::DeferredToAdmission;
         }
         if builtin_returns_list(&name) {
             return BooleanOperandCheck::ListReturning;
+        }
+        if let Some(kind) = temporal_constructor_kind(call) {
+            return BooleanOperandCheck::Temporal(kind);
         }
     }
     BooleanOperandCheck::Admitted

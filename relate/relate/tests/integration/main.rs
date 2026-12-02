@@ -21,6 +21,7 @@ mod argument_error_classes;
 mod avg_float_running_mean;
 mod bar_function;
 mod batch_consumer;
+mod boolean_operand_types;
 mod boolean_short_circuit;
 mod bytes_value;
 mod call_in_transactions_batch_pass;
