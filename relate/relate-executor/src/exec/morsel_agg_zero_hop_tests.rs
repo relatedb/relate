@@ -168,3 +168,31 @@ fn cancelled_token_stops_range_count_walk() {
         "expected cancellation error, got {err}"
     );
 }
+
+#[test]
+fn broad_window_above_crossover_declines_to_streaming_pipeline() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    for id in 0..500 {
+        g.create_node(
+            vec!["Person".into()],
+            BTreeMap::from([("id".into(), Value::Int(id))]),
+        )
+        .unwrap();
+    }
+    g.commit_write();
+    exec_autocommit(&g, "CREATE RANGE INDEX person_id FOR (n:Person) ON (n.id)").unwrap();
+
+    let _ = take_kernel_engagements();
+    let count = count_scalar(
+        &g,
+        "MATCH (n:Person) WHERE n.id >= 0 RETURN count(*) AS n",
+        &BTreeMap::new(),
+    );
+    assert_eq!(
+        take_kernel_engagements(),
+        0,
+        "broad window above ADR-0493 crossover must decline to streaming pipeline"
+    );
+    assert_eq!(count, 500);
+}
