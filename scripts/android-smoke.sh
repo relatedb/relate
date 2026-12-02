@@ -21,6 +21,9 @@ android_jar="$(find "$ANDROID_HOME/platforms" -name android.jar | sort | tail -1
 # The AAR's own classes and library, plus the example (test classes) and
 # JNA's and Jackson's Android-usable pieces.
 unzip -q "$aar" -d "$work/aar"
+# The API level the AAR declares, so the dex is built for what ships.
+min_sdk="$(sed -n 's/.*android:minSdkVersion="\([0-9]*\)".*/\1/p' "$work/aar/AndroidManifest.xml")"
+[ -n "$min_sdk" ] || { echo "no minSdkVersion in the AAR manifest" >&2; exit 1; }
 mvn -q -B -f "$JAVA/pom.xml" dependency:copy-dependencies -DincludeScope=runtime \
   -DexcludeArtifactIds=jna -DoutputDirectory="$work/deps"
 jna_version="$(python3 - "$JAVA/pom.xml" <<'PY'
@@ -33,7 +36,7 @@ unzip -q "$work/jna-aar"/jna-*.aar -d "$work/jna"
 ( cd "$JAVA/target/test-classes" && zip -qr "$work/example.jar" ai/relatedb/examples )
 
 mkdir -p "$work/dex"
-"$d8" --min-api 26 --lib "$android_jar" --output "$work/dex" \
+"$d8" --min-api "$min_sdk" --lib "$android_jar" --output "$work/dex" \
   "$work/aar/classes.jar" "$work/jna/classes.jar" "$work/example.jar" "$work"/deps/*.jar
 ( cd "$work/dex" && zip -q "$work/smoke.jar" classes*.dex )
 
