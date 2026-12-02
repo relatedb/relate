@@ -57,13 +57,32 @@ impl Seek {
     /// label conjunction (a non-indexed seek — the scan fallback — is
     /// usable either way), and ADR-0493's crossover (a majority range
     /// window is cheaper as the scan the funnel falls through to).
+    /// The funnels' ONE per-seek eligibility check: classifies whether this
+    /// seek can serve `labels` ([`SeekEligibility::Servable`]), is gated by
+    /// ADR-0493's crossover ([`SeekEligibility::CrossoverDeclined`]), or is
+    /// unservable for this label shape ([`SeekEligibility::Unservable`]).
+    pub(crate) fn eligibility(
+        &self,
+        graph: &ExecGraph<'_>,
+        labels: &[String],
+        label_seekable: bool,
+    ) -> SeekEligibility {
+        if self.indexed() && !label_seekable {
+            return SeekEligibility::Unservable;
+        }
+        if self.crossover_declines(graph, labels) {
+            return SeekEligibility::CrossoverDeclined;
+        }
+        SeekEligibility::Servable
+    }
+
     pub(crate) fn servable(
         &self,
         graph: &ExecGraph<'_>,
         labels: &[String],
         label_seekable: bool,
     ) -> bool {
-        (!self.indexed() || label_seekable) && !self.crossover_declines(graph, labels)
+        self.eligibility(graph, labels, label_seekable) == SeekEligibility::Servable
     }
 
     /// Whether this seek is a point lookup — `id(n) = …`, `n IN [nodes…]`,
@@ -136,6 +155,25 @@ impl Seek {
         }
     }
 
+    /// Outcome of attempting to serve a seek against a static label conjunction:
+    /// checks [`Self::eligibility`] once so callers can distinguish a crossover
+    /// decline from a missing index without re-running the crossover probe.
+    pub(super) fn try_serve_conjunction(
+        &self,
+        graph: &ExecGraph<'_>,
+        labels: &[String],
+        cap: Option<usize>,
+    ) -> ServeOutcome {
+        match self.eligibility(graph, labels, true) {
+            SeekEligibility::CrossoverDeclined => ServeOutcome::CrossoverDeclined,
+            SeekEligibility::Unservable => ServeOutcome::Unserved,
+            SeekEligibility::Servable => match self.serve(graph, labels, cap) {
+                Some(ids) => ServeOutcome::Served(ids),
+                None => ServeOutcome::Unserved,
+            },
+        }
+    }
+
     /// ADR-0493's crossover, this seek's own arm: a range window at or
     /// above a quarter of the scan population it replaces — the
     /// smallest label the pattern names (the label conjunction the
@@ -147,25 +185,6 @@ impl Seek {
     /// not an unknown. A window the index cannot size, or an empty
     /// label set, keeps the seek (no measurement, no gate). Every
     /// other seek kind never declines here.
-    /// Outcome of attempting to serve a seek against a static label conjunction
-    /// (such as one arm of a [`DisjunctionArms`]): checks ADR-0493's crossover
-    /// once so callers can distinguish a crossover decline from a missing index
-    /// without re-running the crossover probe or supplying a bare boolean.
-    pub(super) fn try_serve_conjunction(
-        &self,
-        graph: &ExecGraph<'_>,
-        labels: &[String],
-        cap: Option<usize>,
-    ) -> ServeOutcome {
-        if self.crossover_declines(graph, labels) {
-            return ServeOutcome::CrossoverDeclined;
-        }
-        match self.serve(graph, labels, cap) {
-            Some(ids) => ServeOutcome::Served(ids),
-            None => ServeOutcome::Unserved,
-        }
-    }
-
     fn crossover_declines(&self, graph: &ExecGraph<'_>, labels: &[String]) -> bool {
         let Seek::Range(..) = self else {
             return false;
@@ -185,6 +204,15 @@ impl Seek {
         );
         relate_planner::range_seek_gated(window as u64, scan_rows)
     }
+}
+
+/// Typed result of checking whether a [`Seek`] is eligible to serve a
+/// static label conjunction (ADR-0493 crossover + label seekability).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeekEligibility {
+    Servable,
+    CrossoverDeclined,
+    Unservable,
 }
 
 /// Typed outcome of attempting to serve one seek against a static label

@@ -46,10 +46,15 @@ pub(super) enum Pop<'a> {
     No,
 }
 
+/// The node-level predicate fields whole-population and range-count
+/// shortcuts never check, one spelling: no inline properties and no
+/// inline `WHERE`.
+pub(super) fn node_has_no_inline_predicates(np: &relate_ir::NodePattern) -> bool {
+    np.properties.is_none() && np.where_clause.is_none()
+}
+
 pub(super) fn node_population(np: &relate_ir::NodePattern) -> Pop<'_> {
-    // The node-level predicate fields the counts never check, one
-    // spelling: no properties, no inline WHERE.
-    let plain = np.properties.is_none() && np.where_clause.is_none();
+    let plain = node_has_no_inline_predicates(np);
     if np.labels.len() == 1 && plain && super::label_expr_ok(&np.label_expr, &np.labels) {
         Pop::Label(&np.labels[0].0)
     } else if np.is_unconstrained() {

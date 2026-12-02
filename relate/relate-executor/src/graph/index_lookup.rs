@@ -487,16 +487,6 @@ impl Graph {
         labels.iter().map(|l| self.interner.get_id(l)).collect()
     }
 
-    /// Re-check each posted candidate against the snapshot at `ts`: the
-    /// visible version must carry every pattern label and a `key` value
-    /// that satisfies `pred`. Reads the raw version — interned label ids
-    /// and the one-slot `CompactProps::get` — never `node_at`, which
-    /// materializes the full property map per candidate (the profile-hot
-    /// `to_map` path, ADR-0033; LABS-853). The raw-version member of the
-    /// recheck family (beside [`RecheckWalk`]'s materializing form): the
-    /// declared seek family and the lazy
-    /// postings' single-key serve (ADR-0614) re-check through this same
-    /// filter, so both answer exactly the same candidates.
     /// Raw-version per-candidate re-check shared by [`Self::finish_ids`] and
     /// streaming declared-index walks: true when `id` has a visible version at
     /// `ts` carrying every label in `lids` and a `kid` property passing `pred`.
@@ -515,6 +505,16 @@ impl Graph {
         })
     }
 
+    /// Re-check each posted candidate against the snapshot at `ts`: the
+    /// visible version must carry every pattern label and a `key` value
+    /// that satisfies `pred`. Reads the raw version — interned label ids
+    /// and the one-slot `CompactProps::get` — never `node_at`, which
+    /// materializes the full property map per candidate (the profile-hot
+    /// `to_map` path, ADR-0033; LABS-853). The raw-version member of the
+    /// recheck family (beside [`RecheckWalk`]'s materializing form): the
+    /// declared seek family and the lazy
+    /// postings' single-key serve (ADR-0614) re-check through this same
+    /// filter, so both answer exactly the same candidates.
     pub(in crate::graph) fn finish_ids(
         &self,
         acc: impl IntoIterator<Item = NodeId>,
