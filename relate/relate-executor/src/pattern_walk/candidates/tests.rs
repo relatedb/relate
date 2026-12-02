@@ -750,32 +750,47 @@ fn only_exact_scan_shapes_answer_a_capped_probe() {
     assert!(!super::scan_answers_exactly(&not));
 }
 
+/// Mixed-crossover disjunction: when one arm (`Person`: 500 nodes, 300 in
+/// window) exceeds ADR-0493's 25% crossover gate while a sibling arm (`Post`:
+/// 1300 nodes, 300 in window) stays index-served, `seek_union` serves `Post`
+/// from its range index and falls back to a label scan for `Person`, returning
+/// the deduplicated union (500 + 300 = 800) rather than declining to a full
+/// scan (1800).
 #[test]
-fn mixed_crossover_seek_union_matches_fallback_for_rows() {
+fn mixed_crossover_disjunction_seeks_indexed_arm_and_scans_declined_arm() {
     let g = Graph::default();
     g.begin_write().unwrap();
-    for id in 0..40 {
+    for id in 0..500 {
         g.create_node(
             vec!["Person".into()],
             BTreeMap::from([("id".into(), Value::Int(id))]),
         )
         .unwrap();
     }
-    for id in 0..200 {
+    for id in 0..1300 {
         g.create_node(
             vec!["Post".into()],
             BTreeMap::from([("id".into(), Value::Int(id))]),
         )
         .unwrap();
     }
+    // Dual-labeled node inside the window must appear once in the deduplicated union.
+    let dual = g
+        .create_node(
+            vec!["Person".into(), "Post".into()],
+            BTreeMap::from([("id".into(), Value::Int(42))]),
+        )
+        .unwrap();
     g.commit_write();
     test_support::range_index(&g, "Person", "id");
     test_support::range_index(&g, "Post", "id");
 
-    let cypher = "MATCH (n:Person|Post) WHERE n.id < $maxId RETURN n.id AS id ORDER BY id";
-    let params = BTreeMap::from([("maxId".into(), Value::Int(20))]);
-    let fast = crate::exec::test_support::try_exec_cypher_params(&g, cypher, &params).unwrap();
-    assert_eq!(fast.rows.len(), 40);
-    assert_eq!(fast.rows[0][0], Value::Int(0));
-    assert_eq!(fast.rows[39][0], Value::Int(19));
+    let ids = candidates_with(
+        &g,
+        &or_node(Some("n"), &["Person", "Post"]),
+        &[comparison("n", "id", BinaryOp::Lt, Expr::Int(300))],
+    );
+    // 500 Person + 1 dual (Person label scan) + 300 Post (range seek) = 801 distinct ids.
+    assert_eq!(ids.len(), 801);
+    assert_eq!(ids.iter().filter(|&&id| id == dual).count(), 1);
 }

@@ -16,6 +16,20 @@ use crate::row::Row;
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
 use super::shortcut_common::{count_value, is_node_count, node_has_no_inline_predicates};
 
+/// Try to fold a 0-hop ungrouped pure-count `MATCH` (`count(*)` / `count(var)`)
+/// over a single range comparison on a static label conjunction or disjunction.
+///
+/// Declines (`Ok(None)`) when:
+/// - kernels are stood down for the graph,
+/// - `rows` is not a single driving row,
+/// - `path` needs GPM, is not a single relationship-free node, or carries
+///   `force_scan` / inline node predicates,
+/// - the node variable is already row-bound or its label expression is not a
+///   static conjunction/disjunction,
+/// - any projection item is not `count(*)` / `count(var)`,
+/// - `conjuncts` is not a single range comparison seek, or
+/// - `ExecGraph::count_range_arms` declines (active write overlay or missing
+///   range index).
 pub(super) fn try_fold_zero_hop_range_count(
     graph: &ExecGraph<'_>,
     rows: &[Row],
@@ -52,11 +66,10 @@ pub(super) fn try_fold_zero_hop_range_count(
         }
         LabelScanShape::All => return Ok(None),
     };
-    if output.items.is_empty()
-        || !output
-            .items
-            .iter()
-            .all(|item| is_node_count(&item.expr, var))
+    if !output
+        .items
+        .iter()
+        .all(|item| is_node_count(&item.expr, var))
     {
         return Ok(None);
     }

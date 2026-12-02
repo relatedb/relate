@@ -74,24 +74,21 @@ fn seek_union(
     }
 
     let mut plan: Vec<ArmSource> = Vec::with_capacity(arms.disjuncts().len());
-    let mut any_indexed = false;
     for arm in arms.arms() {
         // Map-bridge: the graph's label lookups stay String-keyed; one
         // arm's labels render once per candidate selection, at the graph
         // call itself — the arms stay the classifier's borrowed views.
         let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
         match seek.try_serve_conjunction(graph, &labels, None) {
-            ServeOutcome::Served(ids) => {
-                any_indexed = true;
-                plan.push(ArmSource::Served(ids.into_ids()));
-            }
-            ServeOutcome::CrossoverDeclined => {
-                plan.push(ArmSource::Scan(labels));
-            }
+            ServeOutcome::Served(ids) => plan.push(ArmSource::Served(ids.into_ids())),
+            ServeOutcome::CrossoverDeclined => plan.push(ArmSource::Scan(labels)),
             ServeOutcome::Unserved => return Ok(None),
         }
     }
-    if !any_indexed {
+    if !plan
+        .iter()
+        .any(|source| matches!(source, ArmSource::Served(_)))
+    {
         return Ok(None);
     }
     let empty_props = BTreeMap::new();

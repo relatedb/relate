@@ -227,7 +227,7 @@ impl<'a> ExecGraph<'a> {
         op: relate_ir::BinaryOp,
         bound: &Value,
     ) -> relate_core::Result<Option<usize>> {
-        if self.scratch.is_some() {
+        if self.has_write_overlay() {
             return Ok(None);
         }
         self.base
