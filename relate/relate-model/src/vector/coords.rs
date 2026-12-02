@@ -293,6 +293,20 @@ impl VectorCoords {
         self.len() == 0
     }
 
+    /// The packed buffer when the family is `f32` (FLOAT32), else `None`: the
+    /// one slice a scan kernel can run over without widening per coordinate.
+    /// The two-byte families (ADR-0736) and the `f64` and integer families
+    /// widen each coordinate through the reader.
+    pub fn as_f32(&self) -> Option<&[f32]> {
+        match self {
+            VectorCoords::F32(xs) => Some(xs),
+            VectorCoords::F64(_)
+            | VectorCoords::Int(_)
+            | VectorCoords::F16(_)
+            | VectorCoords::Bf16(_) => None,
+        }
+    }
+
     /// The family of this buffer — the one mapping from the buffer's
     /// variant to the crate's family type.
     pub(crate) fn family(&self) -> VectorFamily {
