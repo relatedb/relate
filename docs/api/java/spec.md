@@ -360,8 +360,8 @@ and classes as the JVM jars (never a fork). It carries
   set.
 - **16 KB pages.** Every shipped library's `PT_LOAD` segments are 16 KB
   aligned (asserted per release leg by `scripts/check_elf_alignment.py`);
-  apps need Android Gradle Plugin 8.5.1 or newer so the packaged
-  libraries stay uncompressed and page-aligned.
+  apps need Android Gradle Plugin 8.5.1 or newer, which page-aligns
+  the packaged libraries for 16 KB devices.
 - **Usage.** `implementation("ai.relatedb:relate-android:<version>")`, then
   the same `Database` API as on the JVM (`examples/BundledNative.java` is
   the emulator smoke, run by the `Android` workflow).
