@@ -555,26 +555,112 @@ fn for_each_admitted_endpoint_until<'r>(
     // The consumer's boundary pair is a fact of the clause's contract,
     // not of a seed: read once here, never re-derived in the hot loop.
     let pair = run.contract.consumer.pair();
+    if super::ms_bfs::eligible(run.contract, run.ctx.graph) {
+        return run_ms_bfs_rows(run, rows, pred, &mut admitted, pair, &mut f);
+    }
     for entering in rows {
         for seed in run.row_seeds(entering)? {
-            let walked =
-                match seed_run(run.ctx, run.contract, seed, &mut run.tables, &mut run.bufs)? {
-                    Ok(walked) => walked,
-                    Err(reason) => return Ok(RunLoop::Declined(reason.into())),
-                };
-            let stopped = for_each_admitted(
-                run.ctx,
-                pred,
-                &mut admitted,
-                pair,
-                seed,
-                &walked.endpoints,
-                |ctx, endpoint| f(ctx, entering, seed, endpoint),
-            )?;
-            run.tables = walked.reclaim();
-            if stopped {
+            if let Some(loop_end) =
+                run_one_seed(run, entering, seed, pred, &mut admitted, pair, &mut f)?
+            {
+                return Ok(loop_end);
+            }
+        }
+    }
+    Ok(RunLoop::Exhausted)
+}
+
+/// Run a single seed through `frontier::run` and stream its admitted endpoints.
+fn run_one_seed<'r, P: NodePred>(
+    run: &mut ClauseRun<'_, '_>,
+    entering: &'r Row,
+    seed: NodeId,
+    pred: P,
+    admitted: &mut Option<P::Prepared>,
+    pair: BoundaryPair,
+    f: &mut impl FnMut(ExecCtx<'_>, &'r Row, NodeId, NodeId) -> Result<bool>,
+) -> Result<Option<RunLoop>> {
+    let walked = match seed_run(run.ctx, run.contract, seed, &mut run.tables, &mut run.bufs)? {
+        Ok(walked) => walked,
+        Err(reason) => return Ok(Some(RunLoop::Declined(reason.into()))),
+    };
+    let stopped = for_each_admitted(
+        run.ctx,
+        pred,
+        admitted,
+        pair,
+        seed,
+        &walked.endpoints,
+        |ctx, endpoint| f(ctx, entering, seed, endpoint),
+    )?;
+    run.tables = walked.reclaim();
+    Ok(stopped.then_some(RunLoop::Stopped))
+}
+
+/// Stream `(entering, seed)` pairs in bounded 64-lane chunks through MS-BFS;
+/// falls back to `run_one_seed` if the entire clause produces fewer than 2 seeds.
+fn run_ms_bfs_rows<'r, P: NodePred>(
+    run: &mut ClauseRun<'_, '_>,
+    rows: &'r [Row],
+    pred: P,
+    admitted: &mut Option<P::Prepared>,
+    pair: BoundaryPair,
+    f: &mut impl FnMut(ExecCtx<'_>, &'r Row, NodeId, NodeId) -> Result<bool>,
+) -> Result<RunLoop> {
+    let mut ws: Option<super::ms_bfs::MsBfsWorkspace> = None;
+    let mut chunk_rows: Vec<&'r Row> = Vec::with_capacity(super::ms_bfs::LANES);
+    let mut chunk_seeds: Vec<NodeId> = Vec::with_capacity(super::ms_bfs::LANES);
+
+    let mut flush = |ws: &mut Option<super::ms_bfs::MsBfsWorkspace>,
+                     chunk_rows: &mut Vec<&'r Row>,
+                     chunk_seeds: &mut Vec<NodeId>|
+     -> Result<bool> {
+        let ws_ref = match ws.as_mut() {
+            Some(w) => w,
+            None => ws.insert(super::ms_bfs::MsBfsWorkspace::new(run.ctx.graph)?),
+        };
+        let flow = super::ms_bfs::run_endpoints_batch(
+            run.ctx,
+            run.contract,
+            ws_ref,
+            chunk_seeds,
+            |seed_idx, endpoint| {
+                let s = chunk_seeds[seed_idx];
+                if !pred.admits(admitted, run.ctx, endpoint)? || !pair.admits(s, endpoint) {
+                    return Ok(std::ops::ControlFlow::Continue(()));
+                }
+                if f(run.ctx, chunk_rows[seed_idx], s, endpoint)? {
+                    Ok(std::ops::ControlFlow::Break(()))
+                } else {
+                    Ok(std::ops::ControlFlow::Continue(()))
+                }
+            },
+        )?;
+        chunk_rows.clear();
+        chunk_seeds.clear();
+        Ok(flow.is_break())
+    };
+
+    for entering in rows {
+        for seed in run.row_seeds(entering)? {
+            chunk_rows.push(entering);
+            chunk_seeds.push(seed);
+            if chunk_seeds.len() == super::ms_bfs::LANES
+                && flush(&mut ws, &mut chunk_rows, &mut chunk_seeds)?
+            {
                 return Ok(RunLoop::Stopped);
             }
+        }
+    }
+    if ws.is_some() || chunk_seeds.len() >= 2 {
+        if !chunk_seeds.is_empty() && flush(&mut ws, &mut chunk_rows, &mut chunk_seeds)? {
+            return Ok(RunLoop::Stopped);
+        }
+        return Ok(RunLoop::Exhausted);
+    }
+    for (entering, seed) in chunk_rows.into_iter().zip(chunk_seeds) {
+        if let Some(loop_end) = run_one_seed(run, entering, seed, pred, admitted, pair, f)? {
+            return Ok(loop_end);
         }
     }
     Ok(RunLoop::Exhausted)
@@ -666,7 +752,7 @@ pub(crate) fn try_frontier_exists(
 /// entries need the one pattern anyway), and exactly one top-level
 /// quantified element — the compile's own count fact
 /// (`nfa::exactly_one_quantified`), one shared spelling, O(len).
-pub(super) fn single_quantified<'p>(
+pub(crate) fn single_quantified<'p>(
     graph: &Graph,
     patterns: &'p [PathPattern],
 ) -> Option<&'p PathPattern> {
@@ -735,13 +821,10 @@ pub(super) fn seeds(
             &contract.start,
             vec![node.id],
         )?),
-        // A null binding is the walker's unbound: the scan segment owns
-        // the seed. Any other value fails the walker's prebound
-        // reconciliation on every start (`gpm_bind_node`'s fallthrough
-        // arm) — zero rows, the walker's own answer for this clause.
-        Some(Value::Null) | None => {
-            crate::exec::kernels::scan_segment(ctx, &contract.start, residual)
-        }
+        // An unbound seed-side variable scans the start segment; any
+        // prebound non-node value (including `Value::Null`) fails prebound
+        // node reconciliation (`gpm_bind_node`) — zero seeds.
+        None => crate::exec::kernels::scan_segment(ctx, &contract.start, residual),
         Some(_) => Ok(Vec::new()),
     }
 }

@@ -228,6 +228,36 @@ pub(crate) fn run_match_operator_ladder(
         }
         FrontierRows::Declined(reason) => reason,
     };
+    // Batched correlated `EXISTS` / `NOT EXISTS` over a single-node `MATCH`
+    // via 64-lane MS-BFS, streaming directly into `projection` / `fold`.
+    {
+        let mut batched_out = Vec::new();
+        let mut batched_retained = ctx.graph.retain_bytes(0)?;
+        if super::frontier::ms_bfs::try_match_exists_batch(
+            ctx,
+            &rows,
+            optional,
+            patterns,
+            where_clause,
+            cap.is_some(),
+            projection,
+            fold,
+            |landed| {
+                batched_retained.add_row(ctx.graph, landed.values())?;
+                batched_out.push(landed);
+                Ok(())
+            },
+        )? {
+            Row::share_schemas(&mut batched_out);
+            return Ok(LadderRun {
+                rows: batched_out,
+                facts: LadderFacts {
+                    operator: MatchOperator::Rung(KernelRung::FrontierNfa),
+                    frontier_decline,
+                },
+            });
+        }
+    }
     // The one cap classification both rungs below read: the plain cap's
     // want, `Some` only for a plain cap. The gate admits the clause on
     // it and the kernel rung passes it as the rows mode's halt — one
@@ -573,9 +603,20 @@ pub(crate) fn match_clause(
         // any projection in the sink.
         if reduce.is_none() {
             let mut filtered = Vec::with_capacity(matched.len());
-            for candidate in matched {
-                if candidate_passes(graph, patterns, where_clause, &candidate, params)? {
+            if !super::frontier::ms_bfs::try_filter_rows_exists_batch(
+                ctx,
+                patterns,
+                where_clause,
+                &mut matched,
+                |candidate| {
                     filtered.push(candidate);
+                    Ok(())
+                },
+            )? {
+                for candidate in matched {
+                    if candidate_passes(graph, patterns, where_clause, &candidate, params)? {
+                        filtered.push(candidate);
+                    }
                 }
             }
             matched = filtered;

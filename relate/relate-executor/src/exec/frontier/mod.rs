@@ -46,6 +46,10 @@ mod frontier_decline_tests;
 
 pub(crate) mod guard_memo;
 
+pub(crate) mod ms_bfs;
+#[cfg(test)]
+mod ms_bfs_tests;
+
 pub(crate) mod nfa;
 #[cfg(test)]
 mod nfa_tests;

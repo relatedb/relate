@@ -268,6 +268,21 @@ pub(crate) fn try_exists_kernel(
     if kernels_stood_down(ctx.graph.base()) {
         return Ok(None);
     }
+    // The frontier family's arm (ADR-0478 Decision 2's first shape): gate on
+    // the O(pattern len) `single_quantified` check before allocating
+    // `conjuncts` / `GraphStats` so non-quantified `EXISTS` pays zero overhead.
+    if crate::exec::frontier::frontier_run::single_quantified(ctx.graph.base(), patterns).is_some()
+    {
+        let conjuncts: Vec<Expr> = wheres.iter().flat_map(flatten_and_owned).collect();
+        let stats = GraphStats::new(ctx.graph.base(), ctx.params);
+        if let Some(hit) = crate::exec::frontier::frontier_run::try_frontier_exists(
+            ctx, patterns, row, match_mode, &conjuncts, counted, &stats,
+        )? {
+            #[cfg(test)]
+            kernel_engaged();
+            return Ok(Some(hit));
+        }
+    }
     if match_mode != MatchMode::DifferentRelationships || !row.is_empty() {
         return Ok(None);
     }
@@ -305,19 +320,6 @@ pub(crate) fn try_exists_kernel(
                 }
             }));
         }
-    }
-    // The frontier family's arm (ADR-0478 Decision 2's first shape): the
-    // quantified patterns the structural matcher above declines, as a
-    // witness existence answer over the BFS. The nested-evaluation
-    // budget tick stays the caller's (`patterns_exist`), after this
-    // entry answers — one tick per engaged evaluation on either arm,
-    // never on decline.
-    if let Some(hit) = crate::exec::frontier::frontier_run::try_frontier_exists(
-        ctx, patterns, row, match_mode, &conjuncts, counted, &stats,
-    )? {
-        #[cfg(test)]
-        kernel_engaged();
-        return Ok(Some(hit));
     }
     Ok(None)
 }

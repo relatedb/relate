@@ -134,7 +134,7 @@ impl WalkBudget {
 /// The authored budget error (Decision 6): the `Kind:` prefix names the
 /// `ErrorKind::WalkBudgetExceeded` row the error channel classifies, in
 /// the ADR-0395 `NestedEvaluationBudgetExceeded` message's shape.
-fn walk_budget_exceeded() -> Error {
+pub(super) fn walk_budget_exceeded() -> Error {
     Error::execution(format!(
         "WalkBudgetExceeded: frontier walk exceeds {FRONTIER_WALK_BUDGET} edge \
          visits per run; a frontier that would blow up fails here instead of \
