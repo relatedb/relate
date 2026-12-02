@@ -26,7 +26,7 @@ exits; the store opens with a clean WAL. Use it for large datasets instead of
   numeric list; no vector index is created). Delimiter (`,` `|` tab `;`) and untyped column types are detected;
   headerless one-column node files are ids, two-column relationship files are
   start,end. Each named id property gets a range index.
-- `--null TEXT` (a CSV cell equal to TEXT is null, e.g. pokec's `null`), `--on-error fail|skip`, `--check` (validate, write nothing), `--json`,
+- `--null TEXT` (a CSV cell equal to TEXT is null, e.g. pokec's `null`), `--on-error fail|skip`, `--graph-type` (install a graph type from the headers: id = key, other properties typed and optional, one pattern per relationship type; rows are not re-checked), `--check` (validate, write nothing), `--json`,
   `--pretty`, `--max-rows N` (rejected rows listed; agent default 100).
 - Result is one JSON report (counts, `schema`, `rejected`, `elapsed_ms`,
   `peak_rss_bytes`). Errors use the standard envelope; exit 2 usage, 5 target

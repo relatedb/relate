@@ -2,6 +2,7 @@
 //! One test binary, grouped by what the input is (ADR-0724).
 
 mod csv_files;
+mod graph_type;
 mod mapping;
 mod parquet_files;
 mod remote;

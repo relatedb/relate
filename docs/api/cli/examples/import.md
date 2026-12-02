@@ -17,6 +17,17 @@ store opens with a clean WAL and a range index on `Person(id)`. The second
 returns `Ada` and `Bob`. Running the import again exits **5**, because the
 target exists.
 
+Declare the model in the store too (`--graph-type`): the id column becomes a
+key, the other properties are typed and optional, and the relationship gets a
+pattern; no row is checked again:
+
+```bash
+relate import -d ./typed --nodes Person=people.csv --relationships KNOWS=knows.csv --graph-type
+relate -d ./typed "SHOW CURRENT GRAPH TYPE"
+relate -d ./typed "CREATE (:Person {id: 1})"      # refused: duplicate key
+relate -d ./typed "CREATE (:Person {id: 3, age: 'x'})"  # refused: age is an integer
+```
+
 Validate without writing (`--check`), keep going past bad rows (`--on-error
 skip`), or read over http(s) and from Parquet:
 

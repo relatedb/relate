@@ -24,7 +24,7 @@ pub struct ImportCmd {
 }
 
 pub fn parse_import_args(rest: &[String]) -> Result<ImportCmd, ParseError> {
-    let (mut json, mut pretty, mut check) = (false, false, false);
+    let (mut json, mut pretty, mut check, mut graph_type) = (false, false, false, false);
     let (mut database, mut on_error, mut max_rows, mut null) = (None, None, None, None);
     let (mut nodes, mut relationships) = (Vec::new(), Vec::new());
     let mut args = rest.iter();
@@ -33,6 +33,9 @@ pub fn parse_import_args(rest: &[String]) -> Result<ImportCmd, ParseError> {
             "--json" => crate::parse_error::flag_once("import", "--json", &mut json)?,
             "--pretty" => crate::parse_error::flag_once("import", "--pretty", &mut pretty)?,
             "--check" => crate::parse_error::flag_once("import", "--check", &mut check)?,
+            "--graph-type" => {
+                crate::parse_error::flag_once("import", "--graph-type", &mut graph_type)?
+            }
             "-d" | "--database" => {
                 let value = crate::parse_error::database_flag(&mut args)?;
                 crate::parse_error::set_once("import", &mut database, "--database", value.clone())?;
@@ -89,6 +92,7 @@ pub fn parse_import_args(rest: &[String]) -> Result<ImportCmd, ParseError> {
             check,
             progress: true,
             null,
+            graph_type,
         },
         json,
         pretty,

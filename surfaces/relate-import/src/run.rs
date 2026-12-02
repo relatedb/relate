@@ -9,7 +9,11 @@ use relate_core::Value;
 
 use crate::error::{ImportError, Location, Result};
 use crate::graph::GraphBuilder;
-use crate::header::{coerce, infer, looks_like_header, parse_column, Cell, Column, PropType, Role};
+use crate::graph_type::TypeDraft;
+use crate::header::{
+    coerce, group_labels, group_text, infer, looks_like_header, parse_column, Cell, Column,
+    PropType, Role,
+};
 use crate::mapping::{split_inline_mapping, Mapping};
 use crate::mapping_file::resolve_mapping;
 use crate::report::{peak_rss_bytes, GroupSchema, Report};
@@ -82,6 +86,9 @@ pub struct Options {
     pub progress: bool,
     /// A CSV cell equal to this text is a null (`--null`).
     pub null: Option<String>,
+    /// Derive and install a graph type from the headers (`--graph-type`,
+    /// ADR-0751).
+    pub graph_type: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -317,6 +324,8 @@ struct Run<'a> {
     groups: HashMap<Option<String>, u32>,
     report: Report,
     indexes: Vec<IndexDef>,
+    /// The graph type's declarations, collected when `--graph-type` is set.
+    draft: Option<TypeDraft>,
 }
 
 pub fn run(opts: &Options) -> Result<Report> {
@@ -343,6 +352,7 @@ pub fn run(opts: &Options) -> Result<Report> {
             ..Report::default()
         },
         indexes: Vec::new(),
+        draft: opts.graph_type.then(TypeDraft::default),
     };
     for group in &opts.nodes {
         run.group(group, Kind::Nodes)?;
@@ -354,14 +364,23 @@ pub fn run(opts: &Options) -> Result<Report> {
         sink,
         mut report,
         indexes,
+        draft,
         ..
     } = run;
+    if let Some(draft) = draft {
+        report.graph_type = Some(draft.spec(&report.nodes_by_label)?);
+    }
     report.indexes = indexes
         .iter()
         .map(|i| format!(":{}({})", i.label, i.property))
         .collect();
     if let Sink::Build(builder) = sink {
-        crate::store::publish(&opts.database, *builder, indexes)?;
+        crate::store::publish(
+            &opts.database,
+            *builder,
+            indexes,
+            report.graph_type.as_deref(),
+        )?;
     }
     report.elapsed_ms = started.elapsed().as_millis() as u64;
     report.peak_rss_bytes = peak_rss_bytes();
@@ -415,6 +434,8 @@ impl Run<'_> {
             resolve_mapping(group.mapping.as_ref(), files, self.opts.null.as_deref())?;
         let mut header: Option<Vec<String>> = None;
         let mut layout: Option<Layout> = None;
+        let mut layout_file = "";
+        let nodes_before = self.report.nodes;
         let mut schema = GroupSchema {
             kind: kind.as_str(),
             tag: group.tag.clone(),
@@ -436,6 +457,7 @@ impl Run<'_> {
                     .map(|c| (display_name(c), c.prop_type().label()))
                     .collect();
                 layout = Some(Layout::new(resolved, kind, path)?);
+                layout_file = path;
             }
             let layout = layout.as_ref().expect("resolved above");
             if let Shape::Node(id) = &layout.shape {
@@ -447,7 +469,7 @@ impl Run<'_> {
             }
             self.stream(group, layout, path, pending, input)?;
         }
-        let Some(Layout { columns, .. }) = layout else {
+        let Some(Layout { columns, shape, .. }) = layout else {
             return Err(ImportError::validation(
                 Location {
                     file: group.files.join(","),
@@ -459,6 +481,7 @@ impl Run<'_> {
         if kind == Kind::Nodes {
             self.schema_entries(group, &columns);
         }
+        self.declare(layout_file, group, &columns, &shape, nodes_before)?;
         self.report.schema.push(schema);
         Ok(())
     }
@@ -519,8 +542,36 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Hand a finished group's declarations to the graph-type draft
+    /// (`--graph-type`, ADR-0751); `nodes_before` is the node count before
+    /// the group's rows.
+    fn declare(
+        &mut self,
+        file: &str,
+        group: &FileGroup,
+        columns: &[Column],
+        shape: &Shape,
+        nodes_before: u64,
+    ) -> Result<()> {
+        let Some(draft) = &mut self.draft else {
+            return Ok(());
+        };
+        match shape {
+            Shape::Node(id) => {
+                let accepted = self.report.nodes - nodes_before;
+                draft.node_group(file, &group.tag, columns, (id.idx, &id.group), accepted)
+            }
+            Shape::Rel { start, end } => {
+                draft.rel_group(file, columns, [&start.group, &end.group]);
+                Ok(())
+            }
+        }
+    }
+
     /// Schema entries (ADR-0724): a range index on each named id property of
     /// each declared label, so id lookups are indexed from the first open.
+    /// Under `--graph-type` the first label's index is the key's own backing
+    /// index (ADR-0751), so it is not created twice.
     fn schema_entries(&mut self, group: &FileGroup, columns: &[Column]) {
         let Some(id) = columns
             .iter()
@@ -528,7 +579,9 @@ impl Run<'_> {
         else {
             return;
         };
-        for label in group.tag.split(':').filter(|l| !l.is_empty()) {
+        // under --graph-type the identifying label's index is the key's own
+        let keyed = self.draft.as_ref().and(group_labels(&group.tag).next());
+        for label in group_labels(&group.tag).filter(|l| Some(*l) != keyed) {
             let name = format!("import_{label}_{}", id.name);
             if !self.indexes.iter().any(|i| i.name == name) {
                 self.indexes.push(IndexDef {
@@ -611,28 +664,12 @@ impl Run<'_> {
             Ok(p) => p,
             Err(e) => return self.reject(file, row.line, e),
         };
-        let mut labels: Vec<String> = group
-            .tag
-            .split(':')
-            .filter(|l| !l.is_empty())
-            .map(String::from)
-            .collect();
-        for &i in &layout.extras {
-            match &row.cells[i] {
-                Cell::Str(s) => labels.extend(
-                    s.split(crate::header::ARRAY_DELIMITER)
-                        .filter(|l| !l.is_empty())
-                        .map(String::from),
-                ),
-                Cell::Null => {}
-                other => {
-                    let reason = format!("column ':LABEL': a {} value is not text", other.kind());
-                    return self.reject(file, row.line, reason);
-                }
-            }
-        }
-        let id = self.sink.add_node(&labels, &props)?;
-        self.ids.insert(slot, id);
+        let labels = match node_labels(group, layout, row) {
+            Ok(l) => l,
+            Err(reason) => return self.reject(file, row.line, reason),
+        };
+        let node = self.sink.add_node(&labels, &props)?;
+        self.ids.insert(slot, node);
         self.report.nodes += 1;
         for l in &labels {
             *self.report.nodes_by_label.entry(l.clone()).or_default() += 1;
@@ -698,6 +735,9 @@ impl Run<'_> {
             Ok(p) => p,
             Err(e) => return self.reject(file, row.line, e),
         };
+        if let Some(draft) = &mut self.draft {
+            draft.saw_type(&rel_type);
+        }
         self.sink.add_rel(ends[0], ends[1], &rel_type, &props)?;
         self.report.relationships += 1;
         *self
@@ -709,10 +749,38 @@ impl Run<'_> {
     }
 }
 
-/// An id group's text: the unnamed group prints as empty — the one place
-/// that rule lives.
-fn group_text(g: &Option<String>) -> &str {
-    g.as_deref().unwrap_or("")
+/// A node's labels: its group's tag, then its `:LABEL` values, each once.
+fn node_labels(
+    group: &FileGroup,
+    layout: &Layout,
+    row: &Row,
+) -> std::result::Result<Vec<String>, String> {
+    let mut labels: Vec<String> = Vec::new();
+    group_labels(&group.tag).for_each(|l| push_label(&mut labels, l));
+    for &i in &layout.extras {
+        match &row.cells[i] {
+            Cell::Str(s) => s
+                .split(crate::header::ARRAY_DELIMITER)
+                .filter(|l| !l.is_empty())
+                .for_each(|l| push_label(&mut labels, l)),
+            Cell::Null => {}
+            other => {
+                return Err(format!(
+                    "column ':LABEL': a {} value is not text",
+                    other.kind()
+                ))
+            }
+        }
+    }
+    Ok(labels)
+}
+
+/// Add `label` to a node's labels unless it has it: a label named twice (`A:A`,
+/// or a `:LABEL` value the tag already names) is one label.
+fn push_label(labels: &mut Vec<String>, label: &str) {
+    if !labels.iter().any(|l| l == label) {
+        labels.push(label.to_string());
+    }
 }
 
 fn display_name(c: &Column) -> String {

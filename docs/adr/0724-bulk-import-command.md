@@ -157,3 +157,8 @@ the codec takes (8 bytes per row); both are declared breakers.
 - Labels, relationship types and id-group indexes declared by the headers
   also create schema entries in the checkpoint's catalog image, not data
   only.
+
+## Later references
+
+- [ADR-0751](./0751-import-graph-type.md) adds `--graph-type`: a graph type
+  derived from the headers and installed without re-validating rows.

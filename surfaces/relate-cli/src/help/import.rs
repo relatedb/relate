@@ -1,7 +1,7 @@
 //! The `import` command help page: the shared synopsis plus its flags.
 
 /// The `import` synopsis, shared by its help page and its usage errors.
-pub(super) const IMPORT_USAGE: &str = "Usage: relate import --database PATH --nodes TAG=FILE[,FILE...] [--nodes ...] [--relationships TYPE=FILE[,FILE...] ...] [--on-error fail|skip] [--null TEXT] [--check] [--json] [--pretty] [--max-rows N]";
+pub(super) const IMPORT_USAGE: &str = "Usage: relate import --database PATH --nodes TAG=FILE[,FILE...] [--nodes ...] [--relationships TYPE=FILE[,FILE...] ...] [--on-error fail|skip] [--null TEXT] [--graph-type] [--check] [--json] [--pretty] [--max-rows N]";
 
 pub(super) fn import_help() -> String {
     format!(
@@ -21,6 +21,9 @@ streaming pass and exits. The store opens with a clean WAL.
                           in the report and continue
   --null TEXT             A CSV cell equal to TEXT is a null (e.g. --null null); an
                           empty cell is always null
+  --graph-type            Install a graph type derived from the headers: the id column is
+                          the key, every other property typed and optional, one pattern
+                          per relationship type; rows are not checked again
   --check                 Validate and report counts and the resolved schema; write nothing
   --json                  One JSON object on stdout (default when stdout is not a terminal)
   --pretty                Indent the JSON
@@ -60,6 +63,7 @@ mod tests {
             "--nodes",
             "--relationships",
             "--on-error",
+            "--graph-type",
             "--check",
             "--json",
             "--pretty",

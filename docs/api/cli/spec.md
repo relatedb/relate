@@ -128,7 +128,7 @@ relate feedback [TEXT | enable | disable] [--category NAME] [--expected TEXT] [-
 relate agent-feedback [--category NAME] --expected TEXT --observed TEXT [--command PATH] [--error-code CODE] [--model MODEL] [--request-id UUID]
 relate pull [--from FILE] --query Q [--param N=V] [--allow-plaintext] --database PATH  # Q: statement, `;`-list, file, or `-`
 relate push --to CREDS --database PATH [--query Q | --labels L1,L2 | --types T1,T2] [--batch-size N] [--nodes-update POLICY] [--rels-update POLICY] [--updated-at NAME[,NAME]] [--rel-mode MODE] [--merge-key LABEL:PROP[,PROP]] [--rel-key TYPE:PROP[,PROP]] [--unkeyed-labels ACTION] [--dry-run] [--json] [--allow-plaintext]
-relate import --database PATH --nodes TAG=FILE[,FILE...] [--relationships TYPE=FILE[,FILE...]] [--on-error fail|skip] [--null TEXT] [--check] [--json] [--pretty] [--max-rows N]
+relate import --database PATH --nodes TAG=FILE[,FILE...] [--relationships TYPE=FILE[,FILE...]] [--on-error fail|skip] [--null TEXT] [--graph-type] [--check] [--json] [--pretty] [--max-rows N]
 relate run <name> [flags]
 relate extension init <name> [--lang sh|py|ts|rust]
 relate extension install <name> [--github REPO@TAG|@SHA] [--url URL | --from DIR|URL] [--version V] [--force] [--re-approve | --approve SHA]
@@ -1387,6 +1387,7 @@ relate import -d ./so --nodes Tag=tags_map.csv,tags.parquet
 | `--relationships TYPE=FILE[,FILE...]` | | Relationship files for type `TYPE`. Same file forms. Repeatable |
 | `--on-error fail\|skip` | `fail` | `fail` stops at the first bad row (duplicate id, unresolved endpoint, unparsable value); `skip` records it in the report and continues |
 | `--null TEXT` | none | A CSV cell equal to `TEXT` (for example `null`) is a null: the property is omitted, and an `:int` column accepts it. An empty cell is always null. Parquet nulls are always nulls |
+| `--graph-type` | off | Install a graph type derived from the headers as the store's current graph type ([Graph type](#graph-type)); under `--check`, report it and write nothing |
 | `--check` | off | Run the whole pass and print the report (counts and resolved schema) without creating a store |
 | `--json` | on when stdout is not a terminal | One JSON object on stdout |
 | `--pretty` | off | Indent the JSON |
@@ -1397,6 +1398,7 @@ The JSON report has the fields `check`, `store`, `nodes`, `relationships`,
 `kind`, `tag`, `files`, `columns` with the header cell as written, such as
 `id:ID(Person)`, and its resolved `type`; the stored property is the name before the colon),
 `rejected` (`total`, `rows` with `file`/`line`/`reason`, `truncated`),
+`graph_type` (only with `--graph-type`: the specification text installed),
 `elapsed_ms` and `peak_rss_bytes`. An `https://` source refuses a redirect to
 plaintext. On a terminal without `--json` the
 command prints a one-line human summary. Progress, one JSON object per
@@ -1427,6 +1429,37 @@ relate import -d ./store \
 ```
 
 See [the import example](examples/import.md).
+
+### Graph type
+
+`--graph-type` (ADR-0751) installs a graph type derived from the headers, so
+the imported store declares the same model a notebook-built one does. It is
+derived from the headers and the counts the run keeps, so it costs no time
+per row, and it is installed without checking the rows again: the import has
+already coerced every value, resolved every endpoint and refused every
+duplicate or null id.
+
+- **Node types.** One per node group, identified by the group's first label
+  (further labels stay on the nodes and are not typed). A named `ID` column is
+  the key (`INTEGER` or `STRING`, `NOT NULL IS KEY`); its backing index
+  replaces the id range index. Every other property is declared with its type
+  and no `NOT NULL`: a present value must have the type, an absent one (an
+  empty or null cell) is allowed.
+- **Types.** `int`, `float`, `string`, `boolean`, `date`, `localdatetime`,
+  `datetime` become `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`,
+  `LOCAL DATETIME`, `ZONED DATETIME`; an array column `LIST<T NOT NULL>`; a
+  vector column `VECTOR<T>(N)`.
+- **Relationship patterns.** One per relationship type (each `:TYPE` value
+  seen). An endpoint carries a label when the groups using the type agree on
+  one label for that end's id group; otherwise it is left unlabeled.
+- **Refused (exit 6, naming the files).** A label declared by two groups
+  with different id groups, id columns or property types; a typed label that
+  more nodes carry than its own groups loaded (an extra label of another group
+  or a `:LABEL` value).
+
+Afterwards `SHOW CURRENT GRAPH TYPE` lists the types, and a mistyped value or
+a duplicate key is refused. Names are not supported: the type is the store's
+current graph type.
 
 ## `push` command
 

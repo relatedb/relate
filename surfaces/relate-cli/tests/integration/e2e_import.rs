@@ -65,6 +65,52 @@ fn import_builds_a_store_the_cli_reopens() {
 
 #[cfg(feature = "import")]
 #[test]
+fn graph_type_declares_the_model_and_the_store_enforces_it() {
+    let home = tempdir();
+    let work = tempdir();
+    let (nodes, rels) = fixture(work.path());
+    let db = work.path().join("typed");
+    let db = db.to_str().unwrap();
+
+    let (status, stdout, stderr) = run_cli_in_home(
+        &[
+            "import",
+            "-d",
+            db,
+            "--nodes",
+            &nodes,
+            "--relationships",
+            &rels,
+            "--graph-type",
+            "--json",
+        ],
+        home.path(),
+    );
+    assert!(status.success(), "import failed: {stderr}");
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).expect("one JSON report");
+    let spec = report["graph_type"].as_str().expect("the installed type");
+    assert!(spec.contains("`id` :: INTEGER NOT NULL IS KEY"), "{spec}");
+    assert_eq!(
+        report["indexes"].as_array().unwrap().len(),
+        0,
+        "the key's index stands in"
+    );
+
+    let (status, stdout, stderr) =
+        run_cli_in_home(&["-d", db, "SHOW CURRENT GRAPH TYPE"], home.path());
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("KNOWS"), "got: {stdout}");
+    for refused in [
+        "CREATE (:Person {id: 1})",
+        "CREATE (:Person {id: 3, age: 'x'})",
+    ] {
+        let (status, ..) = run_cli_in_home(&["-d", db, refused], home.path());
+        assert!(!status.success(), "{refused} must be refused");
+    }
+}
+
+#[cfg(feature = "import")]
+#[test]
 fn an_existing_target_exits_5_and_check_writes_nothing() {
     let home = tempdir();
     let work = tempdir();

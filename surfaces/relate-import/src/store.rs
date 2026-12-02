@@ -11,8 +11,15 @@ use relate_storage::{checkpoint_at, init_empty_wal, parse_uri_creating, DESTINAT
 use crate::error::{ImportError, Result};
 use crate::graph::GraphBuilder;
 
-pub fn publish(database: &str, builder: GraphBuilder, indexes: Vec<IndexDef>) -> Result<()> {
-    let graph = builder.finish(indexes).map_err(ImportError::fatal)?;
+pub fn publish(
+    database: &str,
+    builder: GraphBuilder,
+    indexes: Vec<IndexDef>,
+    graph_type: Option<&str>,
+) -> Result<()> {
+    let graph = builder
+        .finish(indexes, graph_type)
+        .map_err(ImportError::fatal)?;
     let target = match parse_uri_creating(database, None, None) {
         Ok(t) => t,
         Err(relate_core::Error::Storage(m)) if m.starts_with(DESTINATION_EXISTS) => {

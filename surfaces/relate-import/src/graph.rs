@@ -136,8 +136,14 @@ impl GraphBuilder {
     }
 
     /// Seal the spill files and attach the schema entries (ADR-0724).
-    pub fn finish(self, indexes: Vec<IndexDef>) -> Result<ImportGraph> {
+    ///
+    /// `graph_type` is installed first, without validating rows: the run has
+    /// already made every one conform (ADR-0751).
+    pub fn finish(self, indexes: Vec<IndexDef>, graph_type: Option<&str>) -> Result<ImportGraph> {
         let catalog = Graph::default();
+        if let Some(spec) = graph_type {
+            catalog.install_graph_type(spec)?;
+        }
         for def in indexes {
             catalog.install_named_index(def)?;
         }
@@ -337,7 +343,7 @@ mod tests {
         let mut b = GraphBuilder::new().unwrap();
         b.add_node(&["P".to_string()], &[("n".to_string(), Value::Int(1))])
             .unwrap();
-        let g = b.finish(Vec::new()).unwrap();
+        let g = b.finish(Vec::new(), None).unwrap();
         assert!(g.node_at(0, 0).is_some() && g.fault().is_none());
         // a property offset past the end of the spill: unreadable
         assert!(g.decode_props(&g.node_props, 1 << 40).is_none());

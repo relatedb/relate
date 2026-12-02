@@ -41,6 +41,9 @@ pub struct Report {
     pub rejected_total: u64,
     pub indexes: Vec<String>,
     pub schema: Vec<GroupSchema>,
+    /// The graph type installed (or, under `--check`, that would be), when
+    /// `--graph-type` was set (ADR-0751).
+    pub graph_type: Option<String>,
     pub elapsed_ms: u64,
     pub peak_rss_bytes: Option<u64>,
 }
@@ -89,7 +92,7 @@ impl Report {
                 json!({"kind": g.kind, "tag": g.tag, "files": g.files, "columns": columns})
             })
             .collect();
-        json!({
+        let mut out = json!({
             "check": self.check,
             "store": self.store,
             "nodes": self.nodes,
@@ -101,7 +104,11 @@ impl Report {
             "rejected": {"total": self.rejected_total, "rows": listed, "truncated": truncated},
             "elapsed_ms": self.elapsed_ms,
             "peak_rss_bytes": self.peak_rss_bytes,
-        })
+        });
+        if let Some(spec) = &self.graph_type {
+            out["graph_type"] = json!(spec);
+        }
+        out
     }
 }
 

@@ -239,6 +239,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
             "--relationships",
             "--on-error",
             "--null",
+            "--graph-type",
             "--check",
             "--json",
             "--pretty",

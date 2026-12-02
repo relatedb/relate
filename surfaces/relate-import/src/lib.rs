@@ -4,6 +4,7 @@ mod codec;
 mod csv;
 mod error;
 mod graph;
+mod graph_type;
 mod header;
 mod mapping;
 mod mapping_file;

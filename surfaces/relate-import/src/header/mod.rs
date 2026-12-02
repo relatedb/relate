@@ -16,6 +16,18 @@ pub use vector::VectorSpec;
 /// The separator inside an array cell (`tags:string[]`): fixed, so no flag.
 pub const ARRAY_DELIMITER: char = ';';
 
+/// The labels a group's `TAG` names (`A:B`), in order: the one place the tag
+/// is split.
+pub(crate) fn group_labels(tag: &str) -> impl Iterator<Item = &str> {
+    tag.split(':').filter(|l| !l.is_empty())
+}
+
+/// An id group's text: the unnamed group prints as empty — the one place
+/// that rule lives.
+pub(crate) fn group_text(g: &Option<String>) -> &str {
+    g.as_deref().unwrap_or("")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
     Null,
