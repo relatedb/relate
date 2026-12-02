@@ -67,6 +67,7 @@ mod memo_differential_tests;
 mod memo_profile_tests;
 #[cfg(test)]
 mod memo_wiring_tests;
+pub(super) mod node_count;
 
 pub(crate) use chain_tally::try_fold_two_hop_tally;
 

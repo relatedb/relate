@@ -483,7 +483,7 @@ impl Graph {
     /// label conjunction matches nothing. The one spelling of the rule
     /// the keyed lookup's label-only arm, the shortest-bucket choice,
     /// and `finish_ids`' re-check all read.
-    fn intern_labels(&self, labels: &[String]) -> Option<Vec<u32>> {
+    pub(in crate::graph) fn intern_labels(&self, labels: &[String]) -> Option<Vec<u32>> {
         labels.iter().map(|l| self.interner.get_id(l)).collect()
     }
 

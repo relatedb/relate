@@ -680,6 +680,24 @@ pub(super) fn range_ids(
     out
 }
 
+/// Superset of values on the far side of a bound, preserving posting order
+/// without hashing so callers can merge or filter across arms directly.
+pub(super) fn range_vec(
+    order: &BTreeMap<OrderKey, Postings>,
+    op: BinaryOp,
+    bound: &Value,
+) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    scan::visit_range_postings(order, op, bound, |ids| {
+        out.reserve(ids.len());
+        let _ = ids.each(|id| {
+            out.push(id);
+            std::ops::ControlFlow::Continue(())
+        });
+    });
+    out
+}
+
 /// Upper bound on [`range_ids`], summed from posting lengths. A node posted
 /// under more than one visited key is counted once per key. No id set is built.
 pub(super) fn range_count(

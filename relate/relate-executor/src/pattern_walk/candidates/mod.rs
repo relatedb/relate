@@ -66,19 +66,32 @@ fn seek_union(
     arms: &DisjunctionArms<'_>,
 ) -> Result<Option<Vec<NodeId>>> {
     let mut per_arm: Vec<Vec<NodeId>> = Vec::with_capacity(arms.disjuncts().len());
+    let mut any_indexed = false;
+    let empty_props = BTreeMap::new();
     for arm in arms.arms() {
         // Map-bridge: the graph's label lookups stay String-keyed; one
         // arm's labels render once per candidate selection, at the graph
         // call itself — the arms stay the classifier's borrowed views.
         let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
         // Each arm IS a static conjunction by construction of the arm
-        // classifier, so the arm's own label criterion passes; the
-        // crossover prices the arm's own scan population. The union is
-        // all-or-nothing: one unserved arm declines the whole conjunct.
-        let Some(ids) = served(seek, graph, &labels, true, None) else {
+        // classifier. When one arm exceeds ADR-0493's crossover threshold
+        // (`crossover_declines`), fall back to that arm's label scan instead
+        // of discarding indexed seeks on sibling arms; still decline to
+        // `Ok(None)` if no arm is index-served or an arm has no index at all.
+        if let Some(ids) = served(seek, graph, &labels, true, None) {
+            any_indexed = true;
+            per_arm.push(ids.into_ids());
+        } else if seek.crossover_declines(graph, &labels) {
+            let ids = graph
+                .lookup_nodes_upto(&labels, &empty_props, None)
+                .expect("an arm's labels are non-empty: lookup_nodes always serves");
+            per_arm.push(ids);
+        } else {
             return Ok(None);
-        };
-        per_arm.push(ids.into_ids());
+        }
+    }
+    if !any_indexed {
+        return Ok(None);
     }
     union_dedup(per_arm.into_iter()).map(Some)
 }

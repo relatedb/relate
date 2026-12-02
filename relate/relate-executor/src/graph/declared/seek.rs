@@ -5,13 +5,15 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use relate_core::{NodeId, Value};
+use relate_core::{NodeId, Result, Value};
+use relate_ir::BinaryOp;
 
 use super::index_lookup::RecheckSpec;
 use super::index_postings::EqualityRoute;
 use super::order::{self, RangeSeek, SpatialSeek};
 use super::{intersect_acc, point, text, DrainState};
 use crate::graph::*;
+use crate::tiered_set::{TieredWordSet, WordHash};
 
 impl Graph {
     /// The shared seek: drain each indexed label's pair, scan it, intersect
@@ -369,5 +371,84 @@ impl Graph {
                     .is_some_and(|pk| self.indexes.range_pairs.contains_key(&pk))
             })
         })
+    }
+
+    /// Count distinct live nodes at `ts` matching at least one label conjunction
+    /// arm in `arms` whose `key` property satisfies `op bound`, reading directly
+    /// from declared range indexes without materializing candidate sets or rows.
+    /// Returns `Ok(None)` if any arm cannot be served by a declared range index.
+    pub(crate) fn count_range_seek_arms(
+        &self,
+        arms: &[Vec<String>],
+        key: &str,
+        op: BinaryOp,
+        bound: &Value,
+        ts: u64,
+    ) -> Result<Option<usize>> {
+        if arms.is_empty() || order::order_key(bound).is_none() {
+            return Ok(None);
+        }
+        // Validate and choose the tightest indexed label per arm before reading
+        // any postings so an unindexed later arm declines cheaply.
+        let mut resolved = Vec::with_capacity(arms.len());
+        for labels in arms {
+            let Some((kid, lids)) = self.indexed_labels(labels, key, &self.indexes.range_pairs)
+            else {
+                return Ok(None);
+            };
+            let Some(all_lids) = self.intern_labels(labels) else {
+                continue;
+            };
+            let mut best: Option<(usize, u32)> = None;
+            for lid in lids {
+                self.drain_pair(&self.indexes.range_pairs, lid, kid);
+                let Some(st) = self.indexes.range_pairs.get(&(lid, kid)) else {
+                    return Ok(None);
+                };
+                if !st.unbounded.is_empty() {
+                    continue;
+                }
+                let est = order::range_count(&st.order, op, bound);
+                if best.is_none_or(|(least, _)| est < least) {
+                    best = Some((est, lid));
+                }
+            }
+            let Some((_, best_lid)) = best else {
+                return Ok(None);
+            };
+            resolved.push((kid, best_lid, all_lids));
+        }
+
+        let mut seen = TieredWordSet::new(WordHash::Id);
+        let mut matched = 0usize;
+        let mut examined = 0u64;
+        for (kid, best_lid, all_lids) in resolved {
+            let Some(st) = self.indexes.range_pairs.get(&(best_lid, kid)) else {
+                return Ok(None);
+            };
+            let ids = order::range_vec(&st.order, op, bound);
+            drop(st);
+            for id in ids {
+                examined += 1;
+                // Check label conjunction, snapshot visibility, and predicate before
+                // recording `id` in `seen` so a multi-labeled node rejected by an
+                // earlier arm is still counted if a later arm admits it.
+                let ok = self.nodes.get(&id).is_some_and(|vers| {
+                    visible_version(&vers, ts).is_some_and(|ver| {
+                        ver.live.has_labels(&all_lids)
+                            && ver
+                                .live
+                                .props
+                                .get(kid)
+                                .is_some_and(|v| order::cmp_holds(v, op, bound))
+                    })
+                });
+                if ok && seen.insert(id as u64, "count")? {
+                    matched += 1;
+                }
+            }
+        }
+        crate::ctx::count_node_reads(examined);
+        Ok(Some(matched))
     }
 }

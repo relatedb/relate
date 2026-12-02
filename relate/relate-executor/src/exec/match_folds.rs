@@ -17,6 +17,7 @@ use crate::row::Row;
 use super::agg_fold::FoldedReturn;
 use super::exists_probe::try_fold_boolean_count;
 use super::frontier::frontier_count::try_fold_walk_count;
+use super::kernels::node_count::try_fold_node_count;
 
 /// One fold rung over the shared context — the signature every rung
 /// carries, so the ladder's tables name the rungs themselves, never an
@@ -24,9 +25,13 @@ use super::frontier::frontier_count::try_fold_walk_count;
 type Rung = fn(&FoldCtx<'_>) -> Result<Option<FoldedReturn>>;
 
 /// The rungs that answer every match mode, in order: the boolean-count
-/// probe, then the walk-count kernel (a bounded REPEATABLE ELEMENTS
-/// quantified pattern under a plain `count`).
-const ANY_MODE_RUNGS: [Rung; 2] = [try_fold_boolean_count, try_fold_walk_count];
+/// probe, the walk-count kernel (a bounded REPEATABLE ELEMENTS quantified
+/// pattern under a plain `count`), then the 0-hop range node-count fold.
+const ANY_MODE_RUNGS: [Rung; 3] = [
+    try_fold_boolean_count,
+    try_fold_walk_count,
+    try_fold_node_count,
+];
 
 /// The default-mode rungs, in order — the two-hop tally fold first (a
 /// structural gate on exactly two same-direction hops declines every other

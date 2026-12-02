@@ -147,7 +147,7 @@ impl Seek {
     /// not an unknown. A window the index cannot size, or an empty
     /// label set, keeps the seek (no measurement, no gate). Every
     /// other seek kind never declines here.
-    fn crossover_declines(&self, graph: &ExecGraph<'_>, labels: &[String]) -> bool {
+    pub(super) fn crossover_declines(&self, graph: &ExecGraph<'_>, labels: &[String]) -> bool {
         let Seek::Range(..) = self else {
             return false;
         };
