@@ -52,6 +52,7 @@ fn a_grade_for_a_superseded_plan_is_dropped() {
         },
         // The stand-in re-plan consulted no statistics (ADR-0700).
         None,
+        ValueChurn::default(),
     );
     cache.record_grade("t", &served, 9.0);
     assert_eq!(
@@ -88,6 +89,7 @@ fn entry(template: &str, generation: u64, raw: &str) -> PlanCacheEntry {
             key_stats_epoch: None,
             dirty: false,
             grade: PlanGrade::default(),
+            churn: ValueChurn::default(),
         },
         raw: RawStatement {
             text: raw.into(),
@@ -140,6 +142,7 @@ fn template_lookup_hands_the_entry_handles() {
         rel_types: Vec::new(),
         prop_keys: Vec::new(),
         seeks: Vec::new(),
+        buckets: Vec::new(),
         absent: false,
     });
     cache.mark_dirty("t", 7);
@@ -153,6 +156,7 @@ fn template_lookup_hands_the_entry_handles() {
             epoch: 2,
         },
         Some(3),
+        ValueChurn::default(),
     );
     let replanned = cache.find_template("t").expect("present");
     assert_eq!(replanned.stamps.generation, 8);
@@ -216,6 +220,7 @@ fn hits_hand_the_footprint_out_as_a_pointer_clone() {
         rel_types: vec![(TokenId(4), Some(1))],
         prop_keys: vec![TokenId(5)],
         seeks: Vec::new(),
+        buckets: Vec::new(),
         absent: false,
     });
     let mut cache = PlanCache::default();

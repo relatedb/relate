@@ -321,6 +321,12 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         self.graph.key_stats(lid, kid)
     }
 
+    /// A parameter range bound's value, resolved the `equality_rows` way
+    /// (literals and parameters only).
+    fn bound_value(&self, bound: &Expr) -> Option<Value> {
+        bound.seek_value(self.params)
+    }
+
     /// An equality's row estimate with provenance, resolved the
     /// `equality_rows` way (literals and parameters only). The sources
     /// are ordered here and nowhere else: a declared index's postings

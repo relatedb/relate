@@ -159,7 +159,7 @@ impl Connection {
         query: Query,
         params: &BTreeMap<String, Value>,
     ) -> Result<LogicalPlan> {
-        self.plan_stamped_under_guard(query, params)
+        self.plan_stamped_under_guard(query, params, crate::stats::ValuePricing::FromValues)
             .map(|(plan, _)| plan)
     }
 
@@ -174,9 +174,11 @@ impl Connection {
         &self,
         query: Query,
         params: &BTreeMap<String, Value>,
+        pricing: crate::stats::ValuePricing,
     ) -> Result<(LogicalPlan, Option<u64>)> {
         let mut is_write_proc = |name: &str| call_is_write(&self.inner.graph, name);
-        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, params);
+        let stats =
+            crate::stats::GraphPatternStats::new(&self.inner.graph, params).with_pricing(pricing);
         // Same bound-literal window the parameterized parse uses, so a
         // float slice bound fails here the way the original literal does.
         let _auto = relate_core::AutoLiteralGuard::install(params);
@@ -212,8 +214,10 @@ impl Connection {
         &self,
         plan: &LogicalPlan,
         params: &BTreeMap<String, Value>,
+        pricing: crate::stats::ValuePricing,
     ) -> crate::plan_footprint::PlanFootprint {
-        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, params);
+        let stats =
+            crate::stats::GraphPatternStats::new(&self.inner.graph, params).with_pricing(pricing);
         crate::plan_footprint::plan_footprint(plan, &stats)
     }
 
