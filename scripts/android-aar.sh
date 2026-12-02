@@ -77,9 +77,10 @@ assemble() {
     cp "$natives/$abi/librelate_ffi.so" "$work/aar/jni/$abi/"
   done
   rm -f "$out/$ARTIFACT-$version.aar"
-  # Libraries stay uncompressed so the Android Gradle Plugin can page-align them.
-  ( cd "$work/aar" && zip -q -X -0 -r "$out/$ARTIFACT-$version.aar" jni \
-    && zip -q -X -r "$out/$ARTIFACT-$version.aar" AndroidManifest.xml classes.jar R.txt )
+  # Compressed: the consuming app's Gradle plugin repackages jni/ into the APK
+  # with its own compression and 16 KB alignment, so the archive's own
+  # compression only shrinks the download.
+  ( cd "$work/aar" && zip -q -X -r "$out/$ARTIFACT-$version.aar" AndroidManifest.xml classes.jar R.txt jni )
   sed -e "s/@VERSION@/$version/" \
       -e "s/@JNA_VERSION@/$(pom_version jna)/" \
       -e "s/@JACKSON_VERSION@/$(pom_version jackson-databind)/" \
