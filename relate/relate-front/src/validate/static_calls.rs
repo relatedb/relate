@@ -14,7 +14,7 @@
 //! them. Every rejection here rides the front-end boundary, which reports the
 //! SyntaxError class.
 
-use relate_core::{builtin_arity, LiteralValueKind, Value};
+use relate_core::{builtin_arity, map_entity_mismatch_detail, LiteralValueKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_model::VectorCoordToken;
 use relate_parser::{Clause, Concurrency, Expr, FunctionCallExpr, PathCount, PathSelector};
@@ -162,14 +162,10 @@ fn check_properties_argument(args: &[Expr]) -> Result<(), EngineError> {
 /// relationship or a map. Live 2026.10.1 rejects a literal of any other
 /// kind at compile time (SyntaxError 22G03, `Type mismatch: expected Map,
 /// Node or Relationship but was String`); `keys(null)` stays null and a
-/// runtime-typed operand stays runtime-decided.
+/// runtime-typed operand stays runtime-decided — the executor's runtime
+/// arm refuses that one per row with the same sentence.
 fn check_keys_argument(args: &[Expr]) -> Result<(), EngineError> {
-    check_map_like_argument(args, |ty| {
-        format!(
-            "Type mismatch: expected Map, Node or Relationship but was {}",
-            ty.camel_name()
-        )
-    })
+    check_map_like_argument(args, |ty| map_entity_mismatch_detail(ty.camel_name()))
 }
 
 /// The one map-like-operand gate `properties()` and `keys()` share: the

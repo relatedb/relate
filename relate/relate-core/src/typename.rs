@@ -2,12 +2,16 @@
 //!
 //! The one `Value` → Cypher-type-name spelling and the one type-union order
 //! (CIP-100, mirroring the parser's `type_normalize::rank`; a pinning test in
-//! each crate fails when its table moves). Two renderings come from the one
-//! table: [`value_type_name`] for the executor's `valueType()` surface (its
-//! `exec`/`eval` call sites import `relate_core::value_type_name`) and
+//! each crate fails when its table moves). Three renderings come from this
+//! module: [`value_type_name`] for the executor's `valueType()` surface (its
+//! `exec`/`eval` call sites import `relate_core::value_type_name`),
 //! [`bare_type_name`] for the 22N27/22NB1 dynamic-operand detail text, which
-//! drops the nullability suffix. The suffix spelling is [`NOT_NULL_SUFFIX`],
-//! so neither consumer restates it.
+//! drops the nullability suffix, and [`camel_value_name`] for live's
+//! `Type mismatch: … but was <Type>` sentences — a third spelling family
+//! (CamelCase sentence names), stated beside the UPPER wire names because
+//! the two are not derivable from one another (`ZONED DATETIME` wires,
+//! `DateTime` sentences). The suffix spelling is [`NOT_NULL_SUFFIX`],
+//! so no consumer restates it.
 
 use std::collections::HashSet;
 
@@ -72,6 +76,54 @@ pub fn value_type_name(value: &Value) -> String {
 /// stay in this module.
 pub fn bare_type_name(value: &Value) -> String {
     value_type_name(value).replace(NOT_NULL_SUFFIX, "")
+}
+
+/// The CamelCase type name live's `Type mismatch: … but was <Type>`
+/// sentences render for any value — [`LiteralValueKind::camel_name`]'s one
+/// table for every kind a literal can spell, the runtime-only kinds stated
+/// once below. The static argument checks read the literal half through the
+/// kind; the runtime rejections read this table, so the two layers'
+/// sentences can never diverge.
+///
+/// The match is deliberately one exhaustive `Value` match with no wildcard —
+/// the same shape [`value_type_name`] holds for the UPPER wire vocabulary —
+/// rather than a routing hand-off through
+/// [`LiteralValueKind::of_value`]: that would glue a second partial match
+/// with an `unreachable` wildcard for the literal kinds, and a wildcard
+/// would let a future runtime-only variant reach this table un-named (a
+/// panic at first use instead of the compile error the no-wildcard match
+/// raises). The names themselves have one home each — the literal kinds'
+/// `spellings` table, the temporals' `TemporalKind::camel_name` — so only
+/// the variant routing is restated, and both spellings are
+/// compiler-forced on a new variant.
+pub fn camel_value_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => LiteralValueKind::Null.camel_name(),
+        Value::Bool(_) => LiteralValueKind::Boolean.camel_name(),
+        Value::Int(_) => LiteralValueKind::Integer.camel_name(),
+        Value::Float(_) => LiteralValueKind::Float.camel_name(),
+        Value::String(_) => LiteralValueKind::String.camel_name(),
+        Value::List(_) => LiteralValueKind::List.camel_name(),
+        Value::Map(_) => LiteralValueKind::Map.camel_name(),
+        // Live's mismatch names for the runtime-only kinds follow its
+        // TypeName vocabulary: `… but was Date` is live-pinned (the
+        // temporal `IN` rejection), the remaining temporals, the point
+        // and the graph kinds its documented CamelCase spellings, and a
+        // UUID the all-caps spelling live's `valueType` pins for the
+        // kind (`UUID NOT NULL`) — the one name in this table that is
+        // not CamelCase.
+        Value::Node(_) => "Node",
+        Value::Relationship(_) => "Relationship",
+        Value::Path(_) => "Path",
+        Value::Temporal(temporal) => temporal.kind().camel_name(),
+        Value::Point(_) => "Point",
+        Value::Uuid(_) => "UUID",
+        Value::Vector { .. } => "Vector",
+        // A byte array has no sentence name of its own: Cypher types it
+        // as a list of integers (ADR-0327), so the mismatch sentence
+        // names the list kind.
+        Value::Bytes(_) => LiteralValueKind::List.camel_name(),
+    }
 }
 
 /// Strip exactly one trailing ` NOT NULL` refinement — the outer-only
@@ -521,6 +573,79 @@ mod tests {
             value_type_name(&mixed),
             "LIST<STRING NOT NULL | INTEGER NOT NULL> NOT NULL"
         );
+    }
+
+    /// The sentence-name table's pin: one value per `Value` variant with
+    /// the name [`camel_value_name`] renders. The function's
+    /// wildcard-free match already fails compilation on a new variant;
+    /// this table pins what each renders, so a renamed spelling fails
+    /// here instead of drifting silently.
+    #[test]
+    fn camel_value_name_names_every_variant() {
+        use crate::temporal;
+        use crate::value::VectorCoords;
+        use crate::{Node, Path, PointValue, PropertyMap, Relationship, VectorCoordKind};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let props = || PropertyMap::share(BTreeMap::new());
+        let node = || {
+            Value::from_node(Node {
+                id: -1,
+                labels: Arc::new(vec![]),
+                properties: props(),
+            })
+        };
+        let temporal = |name: &str, text: &str| {
+            temporal::construct_named(name, &[Value::String(text.into())])
+                .expect("the fixture text parses")
+        };
+        for (value, name) in [
+            (Value::Null, "Null"),
+            (Value::Bool(true), "Boolean"),
+            (Value::Int(1), "Integer"),
+            (Value::Float(1.5), "Float"),
+            (Value::String("s".into()), "String"),
+            (Value::List(vec![Value::Int(1)].into()), "List"),
+            (Value::Map(BTreeMap::new().into()), "Map"),
+            (node(), "Node"),
+            (
+                Value::from_relationship(Relationship {
+                    id: -2,
+                    start: -1,
+                    end: -1,
+                    rel_type: "T".to_string(),
+                    properties: props(),
+                }),
+                "Relationship",
+            ),
+            (
+                Value::Path(Arc::new(Path {
+                    nodes: vec![],
+                    rels: vec![],
+                })),
+                "Path",
+            ),
+            (temporal("date", "2024-02-29"), "Date"),
+            (temporal("localtime", "10:00:00"), "LocalTime"),
+            (temporal("time", "10:00:00"), "Time"),
+            (
+                temporal("localdatetime", "2024-02-29T10:00:00"),
+                "LocalDateTime",
+            ),
+            (temporal("datetime", "2024-02-29T10:00:00"), "DateTime"),
+            (temporal("duration", "P14DT16H12M"), "Duration"),
+            (Value::Point(PointValue::cartesian_2d(1.0, 2.0)), "Point"),
+            (Value::Uuid(1), "UUID"),
+            (
+                Value::vector(VectorCoordKind::Float64, VectorCoords::from_f64(vec![1.0])),
+                "Vector",
+            ),
+            // A byte array is typed as a list of integers (ADR-0327).
+            (Value::Bytes(vec![1u8].into()), "List"),
+        ] {
+            assert_eq!(camel_value_name(&value), name, "{value:?}");
+        }
     }
 
     /// Nested list types merge by subtype subsumption on the bare member

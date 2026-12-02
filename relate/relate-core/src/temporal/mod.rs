@@ -162,18 +162,39 @@ pub enum TemporalKind {
 }
 
 impl TemporalKind {
+    /// The kind's two spellings — the lowercase name [`Self::name`]
+    /// answers (the `Temporal::kind_name` spelling the temporal module's
+    /// own paths read: the ISO parse, the constructor errors, the
+    /// truncate procedure names) and the CamelCase name
+    /// [`Self::camel_name`] answers (`typename.rs::camel_value_name`
+    /// reads it for live's `Type mismatch: … but was <Type>` sentences)
+    /// — from one table, so a variant is named once. The `valueType()`
+    /// UPPER wire names are a third vocabulary of their own (`ZONED
+    /// DATETIME`, not this table's `datetime`/`DateTime`) and stay in
+    /// `typename.rs::value_type_name`.
+    fn spellings(self) -> (&'static str, &'static str) {
+        match self {
+            TemporalKind::DateTime => ("datetime", "DateTime"),
+            TemporalKind::LocalDateTime => ("localdatetime", "LocalDateTime"),
+            TemporalKind::Date => ("date", "Date"),
+            TemporalKind::Time => ("time", "Time"),
+            TemporalKind::LocalTime => ("localtime", "LocalTime"),
+            TemporalKind::Duration => ("duration", "Duration"),
+        }
+    }
+
     /// The kind's lowercase wire name — the `Temporal::kind_name`
     /// spelling, owned by the kind so the variant partition has one
     /// owner.
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            TemporalKind::DateTime => "datetime",
-            TemporalKind::LocalDateTime => "localdatetime",
-            TemporalKind::Date => "date",
-            TemporalKind::Time => "time",
-            TemporalKind::LocalTime => "localtime",
-            TemporalKind::Duration => "duration",
-        }
+        self.spellings().0
+    }
+
+    /// The kind's CamelCase sentence name — the spelling live's
+    /// `Type mismatch: … but was <Type>` sentences render for the kind,
+    /// which `typename.rs::camel_value_name` reads.
+    pub(crate) fn camel_name(self) -> &'static str {
+        self.spellings().1
     }
 }
 

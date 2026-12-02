@@ -750,6 +750,16 @@ pub fn expected_type_detail(expected: &str, actual: &str) -> String {
     format!("Expected the value to be of type {expected}, but was of type {actual}")
 }
 
+/// The one spelling of the map-entity operand mismatch — `Type mismatch:
+/// expected Map, Node or Relationship but was <Type>` — that `keys()`'s
+/// compile-time literal gate (relate-front) and its executor runtime arm
+/// share, so the two layers cannot drift. The actual name is the caller's
+/// vocabulary: [`crate::LiteralValueKind::camel_name`] at the static gate,
+/// [`crate::camel_value_name`] per row.
+pub fn map_entity_mismatch_detail(actual: &str) -> String {
+    format!("Type mismatch: expected Map, Node or Relationship but was {actual}")
+}
+
 /// [`Error::Type`]'s Display: the shared Type-class prefix and the detail.
 fn type_error_display(detail: &str) -> String {
     format!("{TYPE_ERROR_PREFIX}: {detail}")
