@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           ndk="$(bash scripts/build-android.sh --print-ndk-version)"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" < <(yes) >/dev/null
           cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
       - name: Build, strip, and assert 16 KB alignment
         id: build
