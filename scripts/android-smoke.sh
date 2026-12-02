@@ -32,6 +32,7 @@ mvn -q -B dependency:copy -Dartifact="net.java.dev.jna:jna:$jna_version:aar" -Do
 unzip -q "$work/jna-aar"/jna-*.aar -d "$work/jna"
 ( cd "$JAVA/target/test-classes" && zip -qr "$work/example.jar" ai/relatedb/examples )
 
+mkdir -p "$work/dex"
 "$d8" --min-api 26 --lib "$android_jar" --output "$work/dex" \
   "$work/aar/classes.jar" "$work/jna/classes.jar" "$work/example.jar" "$work"/deps/*.jar
 ( cd "$work/dex" && zip -q "$work/smoke.jar" classes*.dex )
