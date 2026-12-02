@@ -101,7 +101,12 @@ pub(crate) fn eligible(contract: &FrontierContract<'_>, graph: &ExecGraph<'_>) -
     if t.from != 0 || t.to != 0 || !t.accepts || !nfa.accepting.first().copied().unwrap_or(false) {
         return false;
     }
-    usize::try_from(graph.node_id_bound()).is_ok_and(|span| span <= MAX_SPAN)
+    usize::try_from(graph.node_id_bound()).is_ok_and(|span| {
+        span <= MAX_SPAN
+            && super::frontier_tables::within_table_budget(
+                span.saturating_mul(BYTES_PER_ID as usize),
+            )
+    })
 }
 
 /// Reusable, memory-charged dense arrays and sparse active-node lists for
