@@ -72,8 +72,8 @@ to `surfaces/relate-wasm/pkg/`. In `--mode dev` it uses the workspace
 `release` profile and `wasm-opt -O2`. A host that serves the bundle
 itself copies `relate.js`, `relate.d.ts`, `relate_bg.wasm`,
 `relate_bg.wasm.d.ts`, every file in `js/` (`trap.js`, `trap.d.ts`,
-`opfs.js`, `opfs.d.ts` — the pair of `.d.ts` files is what keeps the
-`@relate/relate-wasm/trap.js` and `/opfs.js` subpath exports typed for
+`envelope.js`, `envelope.d.ts`, `opfs.js`, `opfs.d.ts` — the `.d.ts` files
+keep the `@relate/relate-wasm/trap.js`, `/envelope.js` and `/opfs.js` subpath exports typed for
 TypeScript consumers), and the `snippets/` directory the glue imports
 into `pkg/`, plus the stamped `package.json` and the package README.
 The npm manifest's `files` list, its `exports` map and the files the
@@ -227,6 +227,18 @@ if (last.error) throw new Error(last.error);
 No envelopes render as `(no rows)`. It is `relate_formatter::recording`.
 Throws on an envelope that is not wire JSON.
 
+`parseEnvelope(text: string): any` — exported by `envelope.js`, shipped
+next to `relate.js`. Parses an envelope's text without losing 64-bit
+integers. The envelope encodes a Cypher INTEGER as the exact JSON integer,
+and `JSON.parse` rounds one beyond ±(2^53 − 1) to a double. `parseEnvelope`
+returns an integer token as a `number` when it is exactly representable and
+as a `bigint` otherwise — the JavaScript client's policy, deterministic by
+value. Floats (a token with `.` or an exponent) stay `number`, and digits
+inside strings are untouched. Text with no 16-digit run goes straight to
+`JSON.parse`. Malformed text throws `SyntaxError`. The envelope itself is
+unchanged, so any other JSON reader still sees the lossy view. This is the
+read direction only: parameters are still passed as JSON text.
+
 `isWasmTrap(err: unknown): boolean` — exported by `trap.js`, which
 `scripts/build-wasm.sh` ships next to `relate.js`. True when `err`,
 thrown by a call into the bundle, means the instance trapped and must be
@@ -246,8 +258,9 @@ cookbook pages use it.
 
 Runnable examples live in [`examples/`](examples/): `return_one.js`
 (one round-trip), `execute_script.js` (a multi-statement script and a
-failing one), `render_result.js` (a recording), and `is_wasm_trap.js`
-(trap classification, per-engine wording). CI runs them against
+failing one), `render_result.js` (a recording), `is_wasm_trap.js`
+(trap classification, per-engine wording), `open_options.js` (engine knobs),
+and `parse_envelope.js` (exact 64-bit integers). CI runs them against
 the release bundle (the `wasm` job):
 
 ```sh
