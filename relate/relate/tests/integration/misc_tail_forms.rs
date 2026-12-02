@@ -348,8 +348,19 @@ fn parameter_null_keeps_a_boolean_operator_working() {
 #[test]
 fn absorbing_boolean_constants_still_resolve_the_other_operand() {
     let mut connection = connection();
+    // The front end's scope check reports this one (the reference
+    // layer's sorted-first pick, ADR-0505 §4 — both names unbound, the
+    // lexicographically smallest is the diagnostic), where the
+    // planner's binder alone reported the left operand first.
+    let error = connection
+        .query("WITH 1 AS x WHERE undefinedVar IN [anotherUndefinedVar] OR true RETURN x")
+        .unwrap_err();
+    assert_eq!(
+        error,
+        Error::undefined_variable("anotherUndefinedVar"),
+        "{error}"
+    );
     for query in [
-        "WITH 1 AS x WHERE undefinedVar IN [anotherUndefinedVar] OR true RETURN x",
         "WITH 1 AS x WHERE true OR undefinedVar RETURN x",
         "WITH 1 AS x WHERE undefinedVar IN [1] AND false RETURN x",
         "WITH 1 AS x WHERE undefinedVar IN [1] RETURN x",

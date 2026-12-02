@@ -90,10 +90,11 @@ fn a_true_call_import_stays_exempt() {
 /// Within one query part, the rule is unchanged: a bare `RETURN`-level
 /// column beside an aggregate is still ambiguous (the front-end's own
 /// check, not this fix — pinned here so the `NEXT` fix cannot regress
-/// it).
+/// it). The column is bound by a leading `WITH` so the undefined-variable
+/// check does not answer first.
 #[test]
 fn within_one_part_the_rule_is_unchanged() {
-    let err = rejection("RETURN c0 - count(*) AS d");
+    let err = rejection("WITH 1 AS c0 RETURN c0 - count(*) AS d");
     assert!(
         err.contains("AmbiguousAggregationExpression"),
         "expected AmbiguousAggregationExpression, got {err}"

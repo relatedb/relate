@@ -162,7 +162,19 @@ impl ScopedExprVisitor for SubqueryExprVisitor {
         inner
             .names_mut()
             .extend(self.binders.names().iter().cloned());
-        validate_expression_constraints_in_clauses(&statement.clauses, &mut inner)
+        // Captured before the walk below: it commits projections into
+        // its own carrier, and the body's read walk must seed from the
+        // position's view, not the walk's end state.
+        let enclosing = inner.names().clone();
+        validate_expression_constraints_in_clauses(&statement.clauses, &mut inner)?;
+        // The body's projection items also resolve through the one
+        // sound read walk (UNION arms, nested bodies and `NEXT` stages
+        // carried; the isolated frame's shadowing untouched), seeded
+        // from the same view — an unbound name in an item, including
+        // one inside the operand a boolean constant fold later
+        // discards, is the compile-time `UndefinedVariable` here like
+        // everywhere else.
+        crate::call_scope::validate_subquery_body_items(statement, &enclosing)
     }
 }
 
@@ -514,24 +526,27 @@ fn validate_callsubquery_clause(
     scope.extend(exports);
     // `REPORT STATUS AS <var>` binds `<var>` into scope
     // for every clause after the CALL (newness of the name
-    // itself is checked separately by `validate_variable_types`).
-    if let Some(cit) = &csq.in_transactions {
-        if let Some(var) = &cit.report_status {
-            scope.insert(var.clone());
-        }
-        // A `DISJOINT BY` key partitions the batch's rows by
-        // value, which only holds when the key is deterministic per row —
-        // `randomUUID()` would put every row in its own partition (42N7B).
-        if let Some(relate_parser::DisjointBy::Expressions(keys)) = &cit.disjoint {
-            if keys
-                .iter()
-                .any(super::aggregation::contains_non_deterministic)
-            {
-                return Err(EngineError::semantic(
-                    ErrorKind::NonDeterministicDisjointBy,
-                    "'DISJOINT BY' expressions must be deterministic",
-                ));
-            }
+    // itself is checked separately by `validate_variable_types`;
+    // the extraction is the one shared `status_binding`).
+    if let Some(var) = crate::call_scope::status_binding(csq) {
+        scope.insert(var.clone());
+    }
+    // A `DISJOINT BY` key partitions the batch's rows by
+    // value, which only holds when the key is deterministic per row —
+    // `randomUUID()` would put every row in its own partition (42N7B).
+    if let Some(relate_parser::DisjointBy::Expressions(keys)) = csq
+        .in_transactions
+        .as_ref()
+        .and_then(|cit| cit.disjoint.as_ref())
+    {
+        if keys
+            .iter()
+            .any(super::aggregation::contains_non_deterministic)
+        {
+            return Err(EngineError::semantic(
+                ErrorKind::NonDeterministicDisjointBy,
+                "'DISJOINT BY' expressions must be deterministic",
+            ));
         }
     }
     Ok(())
