@@ -302,7 +302,16 @@ fn parse_wall(body: &str) -> Result<Wall> {
 }
 
 fn parse_localdatetime_str(s: &str) -> Result<Temporal> {
-    let (body, _) = split_offset(s);
+    let (body, off) = split_offset(s);
+    // A local datetime carries no offset and no zone: when the shared
+    // split finds an offset marker, the whole literal is refused — the
+    // reference engine rejects the text, it never reads the wall clock
+    // out of it and silently drops the zone. A bracketed zone without an
+    // offset marker reaches the body parse below and fails there under
+    // the same error.
+    if off.is_some() {
+        return Err(Error::ty(format!("cannot parse localdatetime '{s}'")));
+    }
     // The unit's own rejection names the whole literal, not the split
     // body the ladder parsed.
     match parse_wall(body) {
@@ -323,49 +332,58 @@ fn parse_localdatetime_str(s: &str) -> Result<Temporal> {
 }
 
 fn parse_naive_time(input: &str) -> Result<NaiveTime> {
-    // The decimal-separator policy at the time-of-day funnel; the parsed
-    // text carries the normalized separator while a rejection quotes the
-    // caller's own spelling. The literal-entry trim is [`parse_iso`]'s —
-    // every caller here already carries trimmed text.
+    // The literal-entry trim is [`parse_iso`]'s — every caller here
+    // already carries trimmed text.
+    compact_time_text(input)
+        .and_then(|text| parse_time_formats(&text).ok_or_else(|| cannot_parse_time(input)))
+}
+
+/// The text the time-of-day ladder parses: the literal with its decimal
+/// separator normalized, and a bare digit run completed into its
+/// six-digit compact spelling (hour alone, hour and minute). Every other
+/// shape — the six-digit form, the colon spellings, junk — parses as
+/// written. A digit run of any other length is not a compact form, and a
+/// digit run under a fraction is a form only at six digits (`12345.5` is
+/// not `12:34:05.5` — the ladder's numeric rows read one-or-two digits):
+/// the authored rejection, quoted as the caller spelled the text.
+fn compact_time_text(input: &str) -> Result<std::borrow::Cow<'_, str>> {
     let s = decimal_comma_as_dot(input);
-    for fmt in ["%H:%M:%S%.f", "%H:%M:%S", "%H:%M", "%H%M%S", "%H%M"] {
-        if let Ok(t) = NaiveTime::parse_from_str(&s, fmt) {
-            return Ok(t);
-        }
-    }
-    if let Some((hms, frac)) = s.split_once('.') {
-        if hms.len() == 6 && hms.chars().all(|c| c.is_ascii_digit()) {
-            let h: u32 = hms[..2].parse().unwrap_or(0);
-            let m: u32 = hms[2..4].parse().unwrap_or(0);
-            let sec: u32 = hms[4..].parse().unwrap_or(0);
-            let mut nano = 0u32;
-            let mut place = 100_000_000u32;
-            for c in frac.chars().filter(|c| c.is_ascii_digit()) {
-                nano += (c as u32 - b'0' as u32) * place;
-                place /= 10;
-                if place == 0 {
-                    break;
-                }
-            }
-            if let Some(t) = NaiveTime::from_hms_nano_opt(h, m, sec, nano) {
-                return Ok(t);
+    if !s.chars().all(|c| c.is_ascii_digit()) {
+        // A fraction form is the ladder's own six-digit run; a shorter
+        // one is a near-miss, not a form.
+        if let Some((run, frac)) = s.split_once('.') {
+            if run.chars().all(|c| c.is_ascii_digit())
+                && frac.chars().all(|c| c.is_ascii_digit())
+                && run.len() != 6
+            {
+                return Err(cannot_parse_time(input));
             }
         }
+        return Ok(s);
     }
-    if s.chars().all(|c| c.is_ascii_digit()) {
-        let padded = match s.len() {
-            1 | 2 => format!("{s:0>2}0000"),
-            4 => format!("{s}00"),
-            6 => s.to_string(),
-            _ => String::new(),
-        };
-        if padded.len() == 6 {
-            if let Ok(t) = NaiveTime::parse_from_str(&padded, "%H%M%S") {
-                return Ok(t);
-            }
-        }
+    match s.len() {
+        1 | 2 => Ok(std::borrow::Cow::Owned(format!("{s:0>2}0000"))),
+        4 => Ok(std::borrow::Cow::Owned(format!("{s}00"))),
+        6 => Ok(s),
+        _ => Err(cannot_parse_time(input)),
     }
-    Err(Error::ty(format!("cannot parse time '{input}'")))
+}
+
+/// The one authored rejection of the time-of-day funnel: the text is not
+/// a time, quoted as the caller spelled it.
+fn cannot_parse_time(input: &str) -> Error {
+    Error::ty(format!("cannot parse time '{input}'"))
+}
+
+/// The one time-of-day spelling mechanism, shared by the literal and its
+/// padded compact form: the format ladder. The `%.f` rows own the
+/// optional fraction, so a tail that is not a pure digit run — an offset
+/// marker, junk — matches no row. `None` — no row matched; the funnel
+/// owns the rejection.
+fn parse_time_formats(s: &str) -> Option<NaiveTime> {
+    ["%H:%M:%S%.f", "%H:%M", "%H%M%S%.f"]
+        .iter()
+        .find_map(|fmt| NaiveTime::parse_from_str(s, fmt).ok())
 }
 
 pub fn datetime_from_epoch(seconds: i64, nanos: i64) -> Result<Temporal> {

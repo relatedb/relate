@@ -214,6 +214,47 @@ fn localtime_rejects_an_offset_with_its_own_parse_error() {
     );
 }
 
+/// A `localdatetime` literal carrying an offset or a zone is a parse
+/// error, never the wall clock with the zone silently dropped (the
+/// reference engine refuses the text). The offset-free literal parses,
+/// and the zoned kinds keep the offsets the local kind refuses.
+#[test]
+fn a_localdatetime_literal_rejects_an_offset_or_zone() {
+    let mut c = connection();
+    for literal in [
+        "localdatetime('2024-02-29T10:15+02:00')",
+        "localdatetime('2024-02-29T10:15-02:00')",
+        "localdatetime('2024-02-29T10:15-02')",
+        "localdatetime('2024-02-29T10:15Z')",
+        "localdatetime('2024-02-29T10:15+01:00[Europe/Stockholm]')",
+    ] {
+        let err = err_text(c.query(&format!("RETURN {literal} AS x")));
+        assert!(
+            err.contains("cannot parse localdatetime"),
+            "{literal}: {err}"
+        );
+    }
+    // The offset-free literal parses; the zoned kinds keep the offset.
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(localdatetime('2024-02-29T10:15')) AS x"
+        ),
+        "2024-02-29T10:15:00"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime('2024-02-29T10:15+02:00')) AS x"
+        ),
+        "2024-02-29T10:15:00+02:00"
+    );
+    assert_eq!(
+        text(&mut c, "RETURN toString(time('10:15+02:00')) AS x"),
+        "10:15:00+02:00"
+    );
+}
+
 /// RB5: a user-controlled offset field can saturate the signed total to
 /// `i64::MIN`, whose `abs()` panics in debug builds. The magnitude check is a
 /// typed rejection, never an engine panic.

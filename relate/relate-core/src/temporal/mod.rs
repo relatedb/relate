@@ -40,6 +40,8 @@ mod tests_duration;
 #[cfg(test)]
 mod tests_fields;
 #[cfg(test)]
+mod tests_parse;
+#[cfg(test)]
 mod tests_pattern;
 #[cfg(test)]
 mod tests_ranges;
