@@ -710,22 +710,20 @@ impl<'a> Parser<'a> {
         }
 
         let right_tok = self.next_token();
-        let right_head = match right_tok.ty {
-            TokenType::ArrowRight => true,
-            TokenType::Dash => {
-                if self.peek_type() == TokenType::GreaterThan {
-                    self.next_token();
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => {
-                return Err(self.error_at_token(
-                    &right_tok,
-                    format!("expected -> or -, got {:?}", right_tok.literal),
-                ));
-            }
+        if !right_tok.ty.is_relationship_tail() {
+            return Err(self.error_at_token(
+                &right_tok,
+                format!("expected -> or -, got {:?}", right_tok.literal),
+            ));
+        }
+        // The tail dash carries the arrowhead when a spaced `>` follows it.
+        let right_head = if right_tok.ty == TokenType::ArrowRight {
+            true
+        } else if self.peek_type() == TokenType::GreaterThan {
+            self.next_token();
+            true
+        } else {
+            false
         };
         Ok((left_arrow, right_head))
     }

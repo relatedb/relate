@@ -169,6 +169,25 @@ impl TokenType {
         matches!(self, Self::Dash | Self::ArrowLeft)
     }
 
+    /// The tokens that close a relationship pattern after its head and
+    /// optional bracket body: the tail `-` (a spaced `>` may follow it)
+    /// or the glued `->`. `Parser::read_relationship_heads` reads the
+    /// tail through this set.
+    pub(crate) fn is_relationship_tail(self) -> bool {
+        matches!(self, Self::Dash | Self::ArrowRight)
+    }
+
+    /// The tokens that can follow a relationship head (`-` or `<-`)
+    /// inside a relationship pattern: the bracket body's `[`, or a tail
+    /// ([`Self::is_relationship_tail`]). The expression-context gates
+    /// consult it after [`Self::is_relationship_start`], so a `-`
+    /// followed by anything else keeps its operator meaning:
+    /// `RETURN (x) - 3` and `RETURN (x) - (3)` are subtractions, never
+    /// the start of a relationship pattern.
+    pub(crate) fn continues_relationship_head(self) -> bool {
+        self == Self::LeftBracket || self.is_relationship_tail()
+    }
+
     /// The pattern-body superset of [`Self::is_relationship_start`]:
     /// every token that opens a relationship element arm inside a
     /// pattern body -- the fused pair (derived, so the superset holds by
