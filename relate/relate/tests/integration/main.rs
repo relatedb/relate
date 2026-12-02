@@ -123,6 +123,7 @@ mod pattern_predicates;
 mod pattern_prop_policy;
 mod pipelined_write_batch;
 mod plan_cache_subscript_literals;
+mod point_distance_parity;
 mod point_index;
 mod pokec_fixture;
 mod predicate_list_coercion;
