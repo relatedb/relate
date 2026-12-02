@@ -583,15 +583,13 @@ pub(crate) fn apply_removes(
 }
 
 /// The DELETE clause's one delete set (LABS-819): every relationship the
-/// clause's resolved values name leaves the graph before any node is
-/// admitted, so a node's connectivity is judged by the admitting
-/// [`crate::overlay::ExecGraph::delete_node`]'s `DeleteConnectedNode`
-/// check — the one [`crate::graph::delete_connected_node_error`]
-/// spelling the primitive's `Graph::delete_node` and the bulk preflight
-/// also return — against exactly the relationships *outside* the set:
-/// the same policy (and error) as a single-node `DELETE n`, with no
-/// path-specific skip. The set spans the whole clause's row space, the
-/// model the bulk delete path already preflights against.
+/// clause's resolved values name leaves the graph before any node does,
+/// and a node's connectivity is judged by the one `DeleteConnectedNode`
+/// policy — [`crate::overlay::ExecGraph::delete_node`] records a node
+/// still related, and the write boundary fails the statement when it is
+/// still related there (ADR-0760) — with the same
+/// [`crate::graph::delete_connected_node_error`] a single-node `DELETE n`
+/// and the bulk preflight return, and no path-specific skip.
 pub(crate) fn delete_values(graph: &ExecGraph<'_>, values: &[Value], detach: bool) -> Result<()> {
     let mut rels: Vec<RelId> = Vec::new();
     let mut nodes: Vec<NodeId> = Vec::new();
@@ -602,7 +600,7 @@ pub(crate) fn delete_values(graph: &ExecGraph<'_>, values: &[Value], detach: boo
         graph.delete_rel(id);
     }
     for id in nodes {
-        graph.delete_node(id, detach)?;
+        graph.delete_node(id, detach);
     }
     Ok(())
 }

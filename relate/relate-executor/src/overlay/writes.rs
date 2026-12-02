@@ -340,22 +340,31 @@ impl ExecGraph<'_> {
         s.push_redo(RedoOp::delete_rel(id));
     }
 
-    pub fn delete_node(&self, id: NodeId, detach: bool) -> Result<()> {
-        let incident: Vec<RelId> = self.neighbors(id, Direction::Both);
-        if !detach && !incident.is_empty() {
-            return Err(crate::graph::delete_connected_node_error());
-        }
-        for rid in &incident {
-            self.delete_rel(*rid);
+    /// Delete node `id`; `detach` deletes its relationships first. A
+    /// non-`DETACH` delete of a node that still has relationships does not
+    /// fail here: the `DeleteConnectedNode` check is a commit-time check
+    /// (ADR-0760), so the node is recorded and
+    /// [`Self::check_connected_deletes`] judges it at the write boundary,
+    /// after every later clause of the statement had its chance to delete
+    /// those relationships.
+    pub fn delete_node(&self, id: NodeId, detach: bool) {
+        if detach {
+            for rid in self.neighbors(id, Direction::Both) {
+                self.delete_rel(rid);
+            }
         }
         // One fetch answers both "is the node live" and "what does it
         // carry": a missing node has nothing to delete.
         let Some(node) = self.node(id) else {
-            return Ok(());
+            return;
         };
+        let still_connected = !detach && self.has_relationship(id);
         let nprops = node.properties.len() as i64;
         let labels = node.labels;
         let mut s = self.scratch_mut();
+        if still_connected {
+            s.batch.connected_deletes.insert(id);
+        }
         let (labels_added, labels_removed) = self.label_deltas(&s, &labels, LabelChange::Loss);
         release_created(&mut s, EntityId::Node(id));
         s.batch.deleted_nodes.insert(id);
@@ -363,6 +372,40 @@ impl ExecGraph<'_> {
         s.net_label_stats(labels_added, labels_removed);
         net_or_count_delete(&mut s, EntityId::Node(id), nprops);
         s.push_redo(RedoOp::delete_node(id));
+    }
+
+    /// The write boundary's `DeleteConnectedNode` check (ADR-0760): every
+    /// node a non-`DETACH` delete removed while it still had relationships
+    /// must have none left now. A node still related fails the statement
+    /// through [`Self::require_unconnected`]; the set is cleared only on
+    /// success, so a failed boundary fails again.
+    pub(crate) fn check_connected_deletes(&self) -> Result<()> {
+        // A read view has no scratch, so no delete ever recorded a node in
+        // it: there is nothing to judge, and success is the exact answer.
+        let Some(cell) = self.scratch else {
+            return Ok(());
+        };
+        // The ids are copied out so no scratch borrow is alive while the
+        // probe walks the overlay (`scratch_hops`' borrow discipline).
+        let suspects: Vec<NodeId> = cell
+            .borrow()
+            .batch
+            .connected_deletes
+            .iter()
+            .copied()
+            .collect();
+        self.require_unconnected(suspects)?;
+        cell.borrow_mut().batch.connected_deletes.clear();
+        Ok(())
+    }
+
+    /// The one `DeleteConnectedNode` fold (ADR-0760): any of `ids` still
+    /// related fails with [`crate::graph::delete_connected_node_error`].
+    /// The write boundary and the bulk delete's preflight both call it.
+    pub(crate) fn require_unconnected(&self, ids: impl IntoIterator<Item = NodeId>) -> Result<()> {
+        if ids.into_iter().any(|id| self.has_relationship(id)) {
+            return Err(crate::graph::delete_connected_node_error());
+        }
         Ok(())
     }
 }

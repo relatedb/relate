@@ -38,6 +38,11 @@ pub(super) struct PerBatchState {
     pub(super) rel_prop_ix: ScratchPropIndex<Relationship>,
     pub(super) deleted_nodes: HashSet<NodeId>,
     pub(super) deleted_rels: HashSet<RelId>,
+    /// Nodes a non-`DETACH` delete removed while they still had
+    /// relationships: the `DeleteConnectedNode` check is a commit-time
+    /// check (ADR-0760), so a later clause may still delete those
+    /// relationships. Checked and cleared at the write boundary.
+    pub(super) connected_deletes: HashSet<NodeId>,
     pub(super) created_nodes: HashSet<NodeId>,
     pub(super) created_rels: HashSet<RelId>,
     pub(super) out_adj: HashMap<NodeId, Vec<RelId>>,
@@ -233,6 +238,7 @@ impl WriteScratch {
                 rel_prop_ix: ScratchPropIndex::default(),
                 deleted_nodes: HashSet::new(),
                 deleted_rels: HashSet::new(),
+                connected_deletes: HashSet::new(),
                 created_nodes: HashSet::new(),
                 created_rels: HashSet::new(),
                 out_adj: HashMap::new(),

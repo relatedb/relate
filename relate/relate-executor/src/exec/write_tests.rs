@@ -4,11 +4,15 @@
 //! wrong-typed dynamic label; non-entity write targets fall into the
 //! static and runtime error classes by the target's shape; DELETE
 //! admits lists, paths and path sets through the one DeleteConnectedNode
-//! policy, and a deleted-but-bound relationship tombstones like a node.
+//! policy — judged at the end of the statement (ADR-0760) — and a
+//! deleted-but-bound relationship tombstones like a node.
 
 use relate_core::{Error, Value};
 
-use crate::exec::test_support::{exec_write, exec_write_uncommitted, write_scratch, Builder};
+use crate::exec::test_support::{
+    commit_scratch, exec_autocommit, exec_cypher, exec_write, exec_write_uncommitted,
+    write_scratch, Builder,
+};
 use crate::graph::Graph;
 
 /// LABS-709: the runtime half of the shared dynamic-access rule rejects
@@ -209,13 +213,7 @@ fn delete_path_fails_like_delete_n_on_outside_relationships() {
         Ok(_) => panic!("DELETE b on the same graph state must fail"),
     };
     assert_eq!(path_error.to_string(), node_error.to_string());
-    assert!(
-        path_error.to_string().contains(
-            "ConstraintVerificationFailed: DeleteConnectedNode: Cannot delete node with \
-             relationships unless DETACH"
-        ),
-        "unexpected error: {path_error}"
-    );
+    assert_eq!(path_error.to_string(), delete_connected());
 }
 
 /// The Delete5::[7] graph: two `:User` nodes joined by a
@@ -323,4 +321,82 @@ fn property_set_after_delete_and_label_set_before_delete_stay_accepted() {
         &Graph::default(),
         "CREATE (a:X) WITH a, a AS b SET b:Y DELETE a",
     );
+}
+
+/// The `DeleteConnectedNode` refusal as its one producer renders it, so no
+/// test restates the message.
+fn delete_connected() -> String {
+    crate::graph::delete_connected_node_error().to_string()
+}
+
+/// ADR-0760: the connected-node check is a commit-time check, so a later
+/// clause of the same statement may delete the relationship that made
+/// the earlier node delete a violation — node first, relationship second
+/// answers like the relationship-first spelling always did.
+#[test]
+fn a_later_clause_deleting_the_relationship_repairs_an_earlier_node_delete() {
+    for query in [
+        "CREATE (a:S)-[:R]->(b:S) WITH a, b MATCH (a)-[r]->(b) DELETE a DELETE r RETURN 1 AS x",
+        "CREATE (a:S)-[:R]->(b:S) WITH a, b MATCH (a)-[r]->(b) DELETE r DELETE a RETURN 1 AS x",
+        "CREATE (a:S)-[:R]->(a) WITH a MATCH (a)-[r]->() DELETE a DELETE r RETURN 1 AS x",
+        "CREATE (a:S)-[:R]->(b:S) WITH a, b MATCH (a)-[r]->(b) DELETE a, b WITH r DELETE r \
+         RETURN 1 AS x",
+    ] {
+        let g = Graph::default();
+        let scratch = write_scratch(&g);
+        let result = exec_write(&g, &scratch, query)
+            .unwrap_or_else(|error| panic!("{query}: expected success, got {error}"));
+        assert_eq!(result.rows, vec![vec![Value::Int(1)]], "{query}");
+        commit_scratch(&g, scratch);
+        let left = exec_cypher(&g, "MATCH ()-[r]->() RETURN count(r) AS c");
+        assert_eq!(left.rows, vec![vec![Value::Int(0)]], "{query}");
+    }
+}
+
+/// The timing moves, the refusal does not: a node still related when the
+/// statement ends fails with the same message, whether nothing later
+/// touched its relationships or a later clause deleted only some of
+/// them, and the failed statement writes nothing.
+#[test]
+fn a_node_still_related_at_the_end_of_the_statement_still_fails() {
+    for query in [
+        "MATCH (a:A) DELETE a",
+        "MATCH (a:A) DELETE a RETURN 1 AS x",
+        "MATCH (a:A)-[r:R1]->() DELETE a DELETE r",
+        "MATCH (a:A) DELETE a WITH a MATCH (b:B) CREATE (b)-[:LATE]->(:C)",
+    ] {
+        let builder = Builder::new();
+        let a = builder.anon(&["A"]);
+        let b = builder.anon(&["B"]);
+        builder.rel(a, b, "R1", &[]);
+        builder.rel(b, a, "R2", &[]);
+        let g = builder.done();
+        let error = match exec_autocommit(&g, query) {
+            Err(error) => error,
+            Ok(_) => panic!("{query}: a still-related node must fail the statement"),
+        };
+        assert_eq!(error.to_string(), delete_connected(), "{query}");
+        let left = exec_cypher(
+            &g,
+            "MATCH (n) OPTIONAL MATCH (n)-[r]->() RETURN count(n), count(r)",
+        );
+        assert_eq!(
+            left.rows,
+            vec![vec![Value::Int(2), Value::Int(2)]],
+            "{query}"
+        );
+    }
+}
+
+/// `DETACH DELETE` never consults the check, at either timing.
+#[test]
+fn detach_delete_never_reports_a_connected_node() {
+    let builder = Builder::new();
+    let a = builder.anon(&["A"]);
+    let b = builder.anon(&["B"]);
+    builder.rel(a, b, "R", &[]);
+    let g = builder.done();
+    let result = exec_autocommit(&g, "MATCH (a:A) DETACH DELETE a").unwrap();
+    assert_eq!(result.stats.nodes_deleted, 1);
+    assert_eq!(result.stats.relationships_deleted, 1);
 }

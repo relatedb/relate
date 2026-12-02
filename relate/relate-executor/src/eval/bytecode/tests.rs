@@ -324,7 +324,7 @@ fn eval_batch_respects_uncommitted_write_overlay() {
     write_graph.set_property_node(ids[0], "age", Value::Int(5));
 
     // Node 1 deleted in write overlay
-    write_graph.delete_node(ids[1], false).unwrap();
+    write_graph.delete_node(ids[1], false);
 
     // Node 6 created in write overlay: age 50 (> 20)
     let mut p6 = BTreeMap::new();

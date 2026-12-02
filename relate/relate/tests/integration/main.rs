@@ -50,6 +50,7 @@ mod cypher_version_preamble;
 mod dbms_procedures;
 mod ddl_error_classes;
 mod ddl_result_shape;
+mod delete_connected_node_at_end;
 mod distinct_bounded;
 mod distinct_differential;
 mod distinct_order_by_base_variable;
