@@ -68,6 +68,18 @@ pub(super) const AVG_NANOS_PER_MONTH: f64 = AVG_SECONDS_PER_MONTH as f64 * NANOS
 /// guard cannot drift apart.
 pub(super) const AVG_SECONDS_PER_MONTH: i128 = 2_629_746;
 
+/// The months/days half of a duration's average length in seconds
+/// (`months * AVG_SECONDS_PER_MONTH + days * 86400`) — the one fold
+/// [`super::Temporal::duration_checked`]'s overflow guard and
+/// `relations::duration_order_nanos`'s ranking key both read, so the two
+/// never restate the months/days term with their own arithmetic. Each
+/// caller adds its own sub-day term (`duration_checked`'s clamped
+/// `seconds`, the ranking key's `nanos`) on top.
+pub(super) fn average_length_seconds(months: i64, days: i64) -> i128 {
+    i128::from(months) * AVG_SECONDS_PER_MONTH
+        + i128::from(days) * (NANOS_PER_DAY / NANOS_PER_SECOND)
+}
+
 /// The largest `seconds` magnitude a duration accepts. The sub-day part is a
 /// pair of `i64` `seconds` and `[0, 10^9)` `nanos` fields in Neo4j, but the
 /// scaling path rounds its product through `f64` before the cast, and `2^63`

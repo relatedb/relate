@@ -369,6 +369,71 @@ fn temporal_equality_is_offset_and_zone_sensitive() {
     assert_eq!(ZoneId::of(Some("Z"), 0), ZoneId::Offset(0));
 }
 
+/// REL8-2574: `ORDER BY`/`min`/`max` rank durations by the Cypher manual's
+/// fixed approximate-length conversion (year = 365.2425 days, month =
+/// 30.436875 days, day = 24h) — never the stored `(months, days, nanos)`
+/// triple lexicographically, which `PT12H < PT36H < P1D < P1M` (months
+/// first) gets backwards against live Neo4j's by-length
+/// `PT12H < P1D < PT36H < P1M`. `<`/`>`/`<=`/`>=` stay undefined
+/// ([`temporal_equality_is_offset_and_zone_sensitive`]'s `d.compare(&d) ==
+/// None`), and `=` stays component-wise (checked below): only the
+/// `total_cmp` ranking changes.
+#[test]
+fn duration_total_cmp_ranks_by_approximate_length() {
+    let dur = |months, days, hours: i64| Temporal::Duration {
+        months,
+        days,
+        nanos: i128::from(hours) * NANOS_PER_HOUR,
+    };
+    let p1d = dur(0, 1, 0);
+    let pt36h = dur(0, 0, 36);
+    let pt12h = dur(0, 0, 12);
+    let p1m = dur(1, 0, 0);
+
+    // The reported repro: live Neo4j 2026.11.0 orders
+    // `PT12H < P1D < PT36H < P1M`; the stored triple's lexicographic
+    // (months, days, nanos) order would put `P1D` and `PT36H` the other
+    // way around because it never reads their actual lengths.
+    assert_eq!(pt12h.total_cmp(&p1d), Ordering::Less);
+    assert_eq!(p1d.total_cmp(&pt36h), Ordering::Less);
+    assert_eq!(pt36h.total_cmp(&p1m), Ordering::Less);
+
+    // Control: two durations already in length order under the old
+    // lexicographic triple rank must stay in that order (the regression
+    // this fix must not flip).
+    assert_eq!(pt12h.total_cmp(&pt36h), Ordering::Less);
+
+    // Equal-length near-ties resolve by the documented conversion, not by
+    // a float rounding error: `P1M` (30.436875 days) is shorter than
+    // `P31D` (31 days); `P1Y` (12 months = 365.2425 days) is longer than
+    // `P365D`; `PT8765H` (8765 h = 365.2083(3) days) is shorter than
+    // `P1Y` (365.2425 days).
+    assert_eq!(dur(1, 0, 0).total_cmp(&dur(0, 31, 0)), Ordering::Less);
+    assert_eq!(dur(12, 0, 0).total_cmp(&dur(0, 365, 0)), Ordering::Greater);
+    assert_eq!(dur(0, 0, 8765).total_cmp(&dur(12, 0, 0)), Ordering::Less);
+
+    // Two distinct triples landing on the exact same approximate length
+    // (`P1D` and `PT24H`, unequal under `=`) must not collapse to `Equal`:
+    // a proper `Ord` ranks `Equal` only when nothing else distinguishes a
+    // pair, and an `Equal` here would make `min`/`max`'s fold
+    // (`fold::extreme_offer`) answer whichever of the two the executor
+    // visited first — order-dependent, not value-dependent. The stored
+    // triple is the deterministic tiebreak: `(0, 0, 24h)` < `(0, 1, 0)`.
+    let pt24h = dur(0, 0, 24);
+    assert_ne!(p1d.total_cmp(&pt24h), Ordering::Equal);
+    assert_eq!(pt24h.total_cmp(&p1d), Ordering::Less);
+    assert_eq!(p1d.total_cmp(&pt24h), Ordering::Greater);
+
+    // A duration still ties with itself.
+    assert_eq!(p1d.total_cmp(&p1d), Ordering::Equal);
+
+    // The ranking change never touches `<`/`>`/`<=`/`>=` (still null) or
+    // `=` (still component-wise): `P1D` and `PT24H` are the same length
+    // but stay unequal.
+    assert_eq!(p1d.compare(&pt36h), None);
+    assert!(!p1d.equals(&pt24h));
+}
+
 #[test]
 fn chronological_same_instant_and_same_representation() {
     // The TemporalChronologicalCompare matrix rows that pin the two

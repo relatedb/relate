@@ -355,3 +355,46 @@ fn far_year_dates_order_with_in_range_dates() {
         Some(Ordering::Greater)
     );
 }
+
+/// REL8-2574: `Value::order_by_cmp` — this module's one entry point for
+/// `ORDER BY`/`min`/`max` — routes DURATION the same as every other kind,
+/// to [`crate::temporal::Temporal::total_cmp`]; `temporal::tests` owns the
+/// full approximate-length ranking matrix (near-ties, the equal-length
+/// tiebreak), so this test only pins the routing contract and the
+/// `min_by` consumer `coll.min()`/`min()` actually call.
+#[test]
+fn durations_order_by_approximate_length_not_the_stored_triple() {
+    let dur = |months, days, hours: i64| {
+        temporal(Temporal::Duration {
+            months,
+            days,
+            nanos: i128::from(hours) * 3_600_000_000_000,
+        })
+    };
+    let p1d = dur(0, 1, 0);
+    let pt36h = dur(0, 0, 36);
+
+    assert_eq!(
+        p1d.order_by_cmp(&pt36h),
+        Temporal::Duration {
+            months: 0,
+            days: 1,
+            nanos: 0
+        }
+        .total_cmp(&Temporal::Duration {
+            months: 0,
+            days: 0,
+            nanos: 36 * 3_600_000_000_000
+        })
+    );
+
+    assert_eq!(
+        [p1d.clone(), pt36h.clone()]
+            .iter()
+            .min_by(|x, y| x.order_by_cmp(y))
+            .unwrap()
+            .clone(),
+        p1d,
+        "min(P1D, PT36H) is the shorter P1D"
+    );
+}

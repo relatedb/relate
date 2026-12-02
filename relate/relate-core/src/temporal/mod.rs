@@ -249,8 +249,8 @@ impl Temporal {
     /// sub-day part must fit Neo4j's `i64` seconds field (inclusive of
     /// `2^63`, the `f64` image of `i64::MAX` that the scaling path still
     /// casts back), and the duration's average length in seconds
-    /// (`months * AVG_SECONDS_PER_MONTH + days * 86400 + seconds`) must fit
-    /// an `i64` (`DurationValue.assertNoOverflow`). Every producer — the ISO
+    /// ([`average_length_seconds`] plus `seconds`) must fit an `i64`
+    /// (`DurationValue.assertNoOverflow`). Every producer — the ISO
     /// numeral parser, the pattern parser, the map constructor, scaling and
     /// duration addition — builds through this seam, so one value is
     /// accepted or rejected regardless of how it was spelled; a value past
@@ -267,9 +267,7 @@ impl Temporal {
         // stays in i128 and the final `i64::try_from` rejects an out-of-range
         // total, so the clamp only keeps the sum's own arithmetic in range.
         let seconds = seconds.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
-        let average = i128::from(months) * AVG_SECONDS_PER_MONTH
-            + i128::from(days) * (NANOS_PER_DAY / NANOS_PER_SECOND)
-            + seconds;
+        let average = average_length_seconds(months, days) + seconds;
         i64::try_from(average).map_err(|_| range_err())?;
         Ok(Temporal::Duration {
             months,
@@ -497,7 +495,7 @@ fn weekday_from_i(i: i64) -> Weekday {
 /// average-month/overflow facts — lives in [`field`]; these names are the
 /// facade the sibling modules read through `super::`.
 use field::{
-    DurationField, AVG_NANOS_PER_MONTH, AVG_SECONDS_PER_MONTH, MAX_DURATION_SECONDS,
+    average_length_seconds, DurationField, AVG_NANOS_PER_MONTH, MAX_DURATION_SECONDS,
     MONTHS_PER_QUARTER, MONTHS_PER_YEAR, NANOS_PER_DAY, NANOS_PER_HOUR, NANOS_PER_MICRO,
     NANOS_PER_MILLI, NANOS_PER_MINUTE, NANOS_PER_SECOND, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
