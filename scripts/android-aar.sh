@@ -26,15 +26,22 @@ GROUP_PATH="ai/relatedb"
 ARTIFACT="relate-android"
 PORTAL="https://central.sonatype.com/api/v1/publisher"
 
-pom_version() { # first <version> in a pom, or the version of an artifactId
+# The project version: the repo's one pom reader (release-bump.sh's).
+project_version() { python3 "$REPO/scripts/lib/pom.py" get "$JAVA/pom.xml"; }
+
+# A dependency's version, matched structurally by artifactId (the pom parses
+# with a default xmlns, so elements match by local name).
+dep_version() {
   python3 - "$JAVA/pom.xml" "$1" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
-key = sys.argv[2]
-if key == "project":
-    print(re.search(r"<artifactId>relate</artifactId>\s*<version>([^<]+)</version>", text).group(1))
+import sys
+import xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+for dep in root.iterfind("./{*}dependencies/{*}dependency"):
+    if dep.findtext("{*}artifactId") == sys.argv[2]:
+        print(dep.findtext("{*}version"))
+        break
 else:
-    print(re.search(r"<artifactId>%s</artifactId>\s*<version>([^<]+)</version>" % re.escape(key), text).group(1))
+    sys.exit("no dependency " + sys.argv[2])
 PY
 }
 
@@ -54,20 +61,25 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] || { echo "usage: $0 assemble|publish --out DIR [--natives DIR] [--dry-run]" >&2; exit 2; }
-version="$(pom_version project)"
+version="$(project_version)"
 
 assemble() {
   [ -n "$natives" ] || { echo "assemble needs --natives" >&2; exit 2; }
-  local classes="$JAVA/target/classes" work
+  local classes="$JAVA/target/classes" work stage
   [ -d "$classes/ai" ] || { echo "build the Java client first: mvn -f clients/java/pom.xml package" >&2; exit 1; }
   for abi in arm64-v8a x86_64; do
     [ -s "$natives/$abi/librelate_ffi.so" ] || { echo "missing $natives/$abi/librelate_ffi.so" >&2; exit 1; }
     python3 "$REPO/scripts/check_elf_alignment.py" "$natives/$abi/librelate_ffi.so" >&2
   done
+  for kind in sources javadoc; do
+    [ -s "$JAVA/target/relate-$version-$kind.jar" ] \
+      || { echo "missing clients/java/target/relate-$version-$kind.jar (build with the sources and javadoc goals)" >&2; exit 1; }
+  done
   mkdir -p "$out"; out="$(cd "$out" && pwd)"
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' RETURN
-  mkdir -p "$work/aar/jni"
+  mkdir -p "$work/aar/jni" "$work/stage"
+  stage="$work/stage"
   # The same compiled classes as the JVM jars, minus the desktop natives.
   ( cd "$classes" && zip -qr "$work/aar/classes.jar" . -x 'native/*' )
   sed "s/@MIN_SDK@/$ANDROID_API/" "$JAVA/android/AndroidManifest.xml" > "$work/aar/AndroidManifest.xml"
@@ -76,18 +88,25 @@ assemble() {
     mkdir -p "$work/aar/jni/$abi"
     cp "$natives/$abi/librelate_ffi.so" "$work/aar/jni/$abi/"
   done
-  rm -f "$out/$ARTIFACT-$version.aar"
   # Compressed: the consuming app's Gradle plugin repackages jni/ into the APK
   # with its own compression and 16 KB alignment, so the archive's own
   # compression only shrinks the download.
-  ( cd "$work/aar" && zip -q -X -r "$out/$ARTIFACT-$version.aar" AndroidManifest.xml classes.jar R.txt jni )
+  ( cd "$work/aar" && zip -q -X -r "$stage/$ARTIFACT-$version.aar" AndroidManifest.xml classes.jar R.txt jni )
   sed -e "s/@VERSION@/$version/" \
-      -e "s/@JNA_VERSION@/$(pom_version jna)/" \
-      -e "s/@JACKSON_VERSION@/$(pom_version jackson-databind)/" \
-      "$JAVA/android/relate-android.pom" > "$out/$ARTIFACT-$version.pom"
+      -e "s/@JNA_VERSION@/$(dep_version jna)/" \
+      -e "s/@JACKSON_VERSION@/$(dep_version jackson-databind)/" \
+      "$JAVA/android/relate-android.pom" > "$stage/$ARTIFACT-$version.pom"
+  # A renamed or misspelled placeholder must not publish as a literal.
+  if grep -q '@[A-Z_]*@' "$stage/$ARTIFACT-$version.pom" "$work/aar/AndroidManifest.xml"; then
+    echo "unresolved @PLACEHOLDER@ in the stamped pom or manifest" >&2
+    exit 1
+  fi
   for kind in sources javadoc; do
-    cp "$JAVA/target/relate-$version-$kind.jar" "$out/$ARTIFACT-$version-$kind.jar"
+    cp "$JAVA/target/relate-$version-$kind.jar" "$stage/$ARTIFACT-$version-$kind.jar"
   done
+  # The whole set lands together, last: --out holds the previous complete
+  # set or this one, never a mix.
+  mv -f "$stage"/* "$out/"
   unzip -l "$out/$ARTIFACT-$version.aar" >&2
   echo "$out/$ARTIFACT-$version.aar"
 }

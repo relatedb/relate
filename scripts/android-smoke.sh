@@ -26,11 +26,16 @@ min_sdk="$(sed -n 's/.*android:minSdkVersion="\([0-9]*\)".*/\1/p' "$work/aar/And
 [ -n "$min_sdk" ] || { echo "no minSdkVersion in the AAR manifest" >&2; exit 1; }
 mvn -q -B -f "$JAVA/pom.xml" dependency:copy-dependencies -DincludeScope=runtime \
   -DexcludeArtifactIds=jna -DoutputDirectory="$work/deps"
-jna_version="$(python3 - "$JAVA/pom.xml" <<'PY'
-import re, sys
-print(re.search(r"<artifactId>jna</artifactId>\s*<version>([^<]+)</version>", open(sys.argv[1]).read()).group(1))
+# JNA's version as the AAR's own pom (beside it) declares it.
+jna_version="$(python3 - "${aar%.aar}.pom" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+for dep in ET.parse(sys.argv[1]).getroot().iterfind("./{*}dependencies/{*}dependency"):
+    if dep.findtext("{*}artifactId") == "jna":
+        print(dep.findtext("{*}version"))
 PY
 )"
+[ -n "$jna_version" ] || { echo "no jna dependency in ${aar%.aar}.pom" >&2; exit 1; }
 mvn -q -B dependency:copy -Dartifact="net.java.dev.jna:jna:$jna_version:aar" -DoutputDirectory="$work/jna-aar"
 unzip -q "$work/jna-aar"/jna-*.aar -d "$work/jna"
 ( cd "$JAVA/target/test-classes" && zip -qr "$work/example.jar" ai/relatedb/examples )
