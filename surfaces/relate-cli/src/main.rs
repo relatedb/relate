@@ -83,6 +83,11 @@ mod import_cmd;
 mod info_cmd;
 mod params;
 mod parse_error;
+// The ADR-0199 statement-progress report: Position and Progress, the
+// arithmetic of how far a failed multi-statement run got and what of it is
+// durable. The error envelope renders its fields, the stderr line its
+// prose, the ADR-0402 zero-effect note its position.
+mod progress;
 // The one terminal-prompt answer kit (fail-closed): skill refresh's ask and
 // the feedback grant ask share it, so an unrecognized answer can never
 // grant anything.

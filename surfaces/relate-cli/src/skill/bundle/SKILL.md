@@ -179,8 +179,9 @@ what the graph actually holds.
   `{"error":{"code","exit_code","kind","message","retryable"}}` on stdout (a
   syntax error adds `column` and `source`); branch on `code`. When several
   statements stop on a failure the error adds `statement`, `statements` and
-  `committed` (`0` inside an open `.begin`), so you know whether earlier
-  statements already changed the store.
+  `committed` (autocommit statements and committed `.begin`…`.commit`
+  blocks count; the open transaction's slice and `.rollback`ed blocks do
+  not), so you know which earlier statements already changed the store.
   `relate <command> --help` prints one command's help.
   In pipe mode the first failing statement stops the batch.
 

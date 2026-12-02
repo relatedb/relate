@@ -20,7 +20,7 @@ use relate::StatementEffect;
 use relate_formatter::{Formatter, PlanPresentation, StatementMeta};
 use relate_model::CypherValue;
 
-use crate::{errors, row_cap, write_error, write_report};
+use crate::{errors, progress, row_cap, write_error, write_report};
 
 /// The per-statement render/execution controls of [`exec_relate_query`]
 /// (keeps it under the clippy argument limit). Every field defaults to the
@@ -32,7 +32,7 @@ pub(crate) struct RenderOpts {
     /// The per-statement timeout (ADR-0241); `None` is no bound.
     pub(crate) timeout: Option<std::time::Duration>,
     /// Batch position for the error envelope (ADR-0199).
-    pub(crate) progress: Option<errors::Progress>,
+    pub(crate) progress: Option<progress::Progress>,
     /// The session's `.timer` flag.
     pub(crate) timer: bool,
 }

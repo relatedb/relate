@@ -2294,7 +2294,7 @@ on stdout, after any rows already written, so `... | jq` sees the cause:
 | `retryable` | boolean | `true` only for a write-write `conflict`; a locked store is not retryable until its other opener exits |
 | `statement` | number | present only for a multi-statement run: the 1-based index of the failed statement |
 | `statements` | number | present with `statement`: how many statements the input held |
-| `committed` | number | present with `statement`: how many earlier statements are durable, all that completed, or `0` while an explicit `.begin` transaction is open |
+| `committed` | number | present with `statement`: how many earlier statements are durable — autocommit statements and the whole of committed `.begin`…`.commit` blocks; a block closed by `.rollback` counts none of its statements, and while an explicit `.begin` transaction is open, its statements (from the `.begin` on) are not durable either |
 | `column` | number, optional | syntax errors only (ADR-0290): the 1-based character column the error points at, within `source` |
 | `source` | string, optional | syntax errors only: the line of the statement the parser echoed, sanitized to one line |
 | `line` | number, optional | syntax errors only, when the parser reported a position but no source line: the 1-based line within the statement |
@@ -2378,9 +2378,18 @@ statement 2 of 3 failed; 1 completed and committed; 1 not run
 {"error":{"code":"validation_error","column":9,"committed":1,"exit_code":6,"kind":"syntax","message":"…","retryable":false,"source":"RETRN 2","statement":2,"statements":3}}
 ```
 
-Inside an open `.begin` transaction the earlier statements are not durable, and
-the line says so: `statement 3 of 4 failed; 2 completed, not committed (open
-transaction); 1 not run`, with `"committed":0`. A `.`-command such as `.begin`
+Inside an open `.begin` transaction the statements from its `.begin` on are
+not durable, and the line says so: `statement 3 of 4 failed; 2 completed (0
+committed, 2 in the open transaction, not committed); 1 not run`, with
+`"committed":0`. Statements before the `.begin` are durable however the run
+ends — an autocommit statement or an earlier committed `.begin`…`.commit`
+block — so the same failure after them reads `statement 4 of 5 failed; 3
+completed (1 committed, 2 in the open transaction, not committed); 1 not run`,
+with `"committed":1`. A block closed by `.rollback` is durable none of
+itself: after one, the middle clause gains its slice — `statement 6 of 7
+failed; 5 completed (0 committed, 2 in the open transaction, not committed,
+3 rolled back); 1 not run` — and the same holds outside any transaction
+(`4 completed (1 committed, 3 rolled back)`). A `.`-command such as `.begin`
 or `.timer on` counts toward the numbering, as typed; empty fragments and a
 trailing `;` do not. Only a failed Cypher statement reports: a failed
 `.`-command (say `.commit` with no open transaction) stops the run with its
