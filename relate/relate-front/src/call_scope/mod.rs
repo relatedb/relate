@@ -838,10 +838,12 @@ pub(crate) fn call_subquery_exports(
 
 /// Advances a linear body's visible-variable `scope` past one clause: a
 /// WITH replaces the scope (a projection — names it drops stop being
-/// referenceable), a `CALL { }` extends it by its body's exports (which
-/// depend on the scope so far), and every other clause extends it by its
-/// introduced names. The one scope-lifecycle fold the validators that walk
-/// clauses in order share.
+/// referenceable, under the one canonical [`projected_names`] star rule
+/// every scope walk applies), a `CALL { }` extends it by its body's
+/// exports (which depend on the scope so far), and every other clause
+/// extends it by its introduced names (a RETURN introduces none, so
+/// advancing past one is a no-op). The one scope-lifecycle fold the
+/// validators that walk clauses in order share.
 pub(crate) fn advance_scope(scope: &mut IdentHashSet<SmallName>, clause: &Clause) {
     match clause {
         Clause::With(wc) => *scope = projected_names(&wc.items, scope),
