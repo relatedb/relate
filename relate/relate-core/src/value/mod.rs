@@ -18,7 +18,9 @@ mod ordering;
 mod point;
 mod pretty;
 mod props;
-pub use depth::{crosses_uuid, next_depth, value_depth_exceeded, MAX_VALUE_DEPTH};
+pub use depth::{
+    crosses_uuid, next_depth, value_depth_exceeded, SharedDepthScope, MAX_VALUE_DEPTH,
+};
 pub(crate) use depth::{descends, DEPTH_LIMIT_MARKER};
 pub use json::{pack_decoded_values, tagged_str, TaggedStr};
 use point::point_display;
