@@ -100,7 +100,7 @@ fn check_gpm_element_exprs(
                     // bridge.
                     !local_names.contains(&SmallName::from_name(name.as_str()))
                         && env.get_name(&SmallName::from_name(name.as_str()))
-                            == Some(&Binding::List)
+                            == Some(&Binding::Group)
                 }) {
                     return Err(Error::syntax(
                         "NonLocalGroupVariableReference: quantified predicates cannot reference another group variable",
@@ -355,6 +355,25 @@ pub(crate) enum GroupOrigin {
     VarLengthRel,
 }
 
+impl GroupOrigin {
+    /// Whether the origin records the name in the group-owned set: only a
+    /// group does; a var-length relationship never owns its name.
+    fn claims_name(self) -> bool {
+        matches!(self, GroupOrigin::Group)
+    }
+
+    /// Whether the outer pre-binding of a name admits this origin: a group
+    /// needs a fresh name (nothing pre-binds it outside); a var-length rel
+    /// reuses the legacy rule — absent or a list (a pinned UNWIND/FOR list
+    /// element included, it IS a list).
+    fn admits_outer(self, outer: Option<&Binding>) -> bool {
+        match self {
+            GroupOrigin::Group => outer.is_none(),
+            GroupOrigin::VarLengthRel => outer.is_none_or(|b| b.is_list_like()),
+        }
+    }
+}
+
 /// Whether `name`, introduced with `origin`, may be bound by this MATCH:
 /// a group variable must be fresh (not owned by another group, not
 /// pre-bound outside); a var-length rel variable follows the legacy rules
@@ -372,28 +391,15 @@ fn name_is_legal(
     outer: &Env,
     seen: &mut HashSet<SmallName>,
 ) -> Result<()> {
-    match origin {
-        // fresh for a group: no group owns it and nothing pre-binds it
-        // outside — the claim is recorded and the name is legal
-        GroupOrigin::Group if !seen.contains(name) && !outer.contains_name(name) => {
-            seen.insert(name.clone());
-            Ok(())
-        }
-        // legacy reuse for a var-length rel: no group owns it, and any
-        // outer pre-binding is absent or a list (a pinned UNWIND/FOR list
-        // element included — it IS a list)
-        GroupOrigin::VarLengthRel
-            if !seen.contains(name)
-                && outer
-                    .get_name(name)
-                    .is_none_or(|b| b.plain_kind() == Binding::List) =>
-        {
-            Ok(())
-        }
-        _ => Err(Error::syntax(format!(
+    if seen.contains(name) || !origin.admits_outer(outer.get_name(name)) {
+        return Err(Error::syntax(format!(
             "GroupVariableReuse: `{name}` is already bound"
-        ))),
+        )));
     }
+    if origin.claims_name() {
+        seen.insert(name.clone());
+    }
+    Ok(())
 }
 
 pub(crate) fn collect_qpp_group_names(
