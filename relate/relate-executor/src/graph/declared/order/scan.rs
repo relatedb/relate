@@ -128,7 +128,7 @@ fn int_cross_start(f: f64, side: OrderingSide) -> OrderKey {
 
 /// Every posting under `start..end`, through the one range walk; stops
 /// early when `visit` returns [`ControlFlow::Break`].
-pub(super) fn visit_range<B>(
+pub(super) fn try_visit_range<B>(
     order: &BTreeMap<OrderKey, Postings>,
     start: Bound<OrderKey>,
     end: Bound<OrderKey>,
@@ -140,7 +140,20 @@ pub(super) fn visit_range<B>(
     ControlFlow::Continue(())
 }
 
-pub(super) fn visit_range_postings<B>(
+/// Every posting under `start..end` (non-breaking adapter over [`try_visit_range`]).
+pub(super) fn visit_range(
+    order: &BTreeMap<OrderKey, Postings>,
+    start: Bound<OrderKey>,
+    end: Bound<OrderKey>,
+    mut visit: impl FnMut(&Postings),
+) {
+    let _ = try_visit_range(order, start, end, |ids| {
+        visit(ids);
+        ControlFlow::Continue::<()>(())
+    });
+}
+
+pub(super) fn try_visit_range_postings<B>(
     order: &BTreeMap<OrderKey, Postings>,
     op: BinaryOp,
     bound: &Value,
@@ -150,7 +163,19 @@ pub(super) fn visit_range_postings<B>(
         return ControlFlow::Continue(());
     };
     for (start, end) in seek.ranges() {
-        visit_range(order, start, end, &mut visit)?;
+        try_visit_range(order, start, end, &mut visit)?;
     }
     ControlFlow::Continue(())
+}
+
+pub(super) fn visit_range_postings(
+    order: &BTreeMap<OrderKey, Postings>,
+    op: BinaryOp,
+    bound: &Value,
+    mut visit: impl FnMut(&Postings),
+) {
+    let _ = try_visit_range_postings(order, op, bound, |ids| {
+        visit(ids);
+        ControlFlow::Continue::<()>(())
+    });
 }

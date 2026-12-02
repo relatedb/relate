@@ -112,10 +112,12 @@ impl Postings {
     }
 
     fn extend_into(&self, out: &mut HashSet<NodeId>) {
-        let _ = self.each(|id| {
-            out.insert(id);
-            ControlFlow::Continue::<()>(())
-        });
+        match self {
+            Postings::One(id) => {
+                out.insert(*id);
+            }
+            Postings::Many(set) => out.extend(set.iter().copied()),
+        }
     }
 }
 
@@ -664,10 +666,7 @@ pub(super) fn collect_range(
     end: Bound<OrderKey>,
     out: &mut HashSet<NodeId>,
 ) {
-    let _ = scan::visit_range(order, start, end, |ids| {
-        ids.extend_into(out);
-        ControlFlow::Continue::<()>(())
-    });
+    scan::visit_range(order, start, end, |ids| ids.extend_into(out));
 }
 
 /// Superset of values on the far side of a bound, covering both ints and
@@ -679,10 +678,7 @@ pub(super) fn range_ids(
     bound: &Value,
 ) -> HashSet<NodeId> {
     let mut out = HashSet::new();
-    let _ = scan::visit_range_postings(order, op, bound, |ids| {
-        ids.extend_into(&mut out);
-        ControlFlow::Continue::<()>(())
-    });
+    scan::visit_range_postings(order, op, bound, |ids| ids.extend_into(&mut out));
     out
 }
 
@@ -694,7 +690,7 @@ pub(super) fn each_range_id<B>(
     bound: &Value,
     mut visit: impl FnMut(NodeId) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    scan::visit_range_postings(order, op, bound, |ids| ids.each(&mut visit))
+    scan::try_visit_range_postings(order, op, bound, |ids| ids.each(&mut visit))
 }
 
 /// Upper bound on [`range_ids`], summed from posting lengths. A node posted
@@ -705,9 +701,8 @@ pub(super) fn range_count(
     bound: &Value,
 ) -> usize {
     let mut count = 0usize;
-    let _ = scan::visit_range_postings(order, op, bound, |ids| {
+    scan::visit_range_postings(order, op, bound, |ids| {
         count = count.saturating_add(ids.len());
-        ControlFlow::Continue::<()>(())
     });
     count
 }

@@ -13,8 +13,8 @@ use crate::overlay::ExecGraph;
 use crate::pattern_walk::{binding, leaf_seek, Binding, Seek};
 use crate::row::Row;
 
-use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, FoldedReturn, Rank};
-use super::shortcut_common::{is_node_count, node_has_no_inline_predicates};
+use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
+use super::shortcut_common::{count_value, is_node_count, node_has_no_inline_predicates};
 
 pub(super) fn try_fold_zero_hop_range_count(
     graph: &ExecGraph<'_>,
@@ -71,12 +71,12 @@ pub(super) fn try_fold_zero_hop_range_count(
     let Some(matched) = graph.count_range_arms(&arms, &key, op, &bound)? else {
         return Ok(None);
     };
-    let Ok(count) = i64::try_from(matched) else {
-        return Ok(None);
-    };
     #[cfg(test)]
     super::kernels::kernel_engaged();
-    let ranks: Vec<Rank> = (0..output.items.len()).map(Rank::Agg).collect();
-    let row = project_ranked_row(output.items, &ranks, &[], |_| Value::Int(count));
+    let val = count_value(matched as u64);
+    let mut row = Row::new();
+    for (idx, item) in output.items.iter().enumerate() {
+        row.insert(item.output_name(idx), val.clone());
+    }
     Ok(Some(finish_folded_rows(graph, output, vec![row])?))
 }

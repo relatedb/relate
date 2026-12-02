@@ -422,37 +422,38 @@ impl Graph {
             resolved.push((kid, best_lid, all_lids));
         }
 
-        let mut seen = TieredWordSet::new(WordHash::Id);
-        let mut matched = 0usize;
         let mut examined = 0u64;
-        let pred = |v: &Value| order::cmp_holds(v, op, bound);
-        for (kid, best_lid, all_lids) in resolved {
-            let Some(st) = self.indexes.range_pairs.get(&(best_lid, kid)) else {
-                return Ok(None);
-            };
-            if let ControlFlow::Break(e) = order::each_range_id(&st.order, op, bound, |id| {
-                examined += 1;
-                if let Err(e) = on_tick() {
-                    return ControlFlow::Break(e);
-                }
-                // Check label conjunction, snapshot visibility, and predicate before
-                // recording `id` in `seen` so a multi-labeled node rejected by an
-                // earlier arm is still counted if a later arm admits it.
-                if self.raw_node_matches(id, &all_lids, kid, ts, &pred) {
-                    match seen.insert(id_word(id), "count") {
-                        Ok(true) => matched += 1,
-                        Ok(false) => {}
-                        Err(e) => return ControlFlow::Break(e),
+        let result: Result<Option<usize>> = (|| {
+            let mut seen = TieredWordSet::new(WordHash::Id);
+            let mut matched = 0usize;
+            let pred = |v: &Value| order::cmp_holds(v, op, bound);
+            for (kid, best_lid, all_lids) in resolved {
+                let Some(st) = self.indexes.range_pairs.get(&(best_lid, kid)) else {
+                    return Ok(None);
+                };
+                if let ControlFlow::Break(e) = order::each_range_id(&st.order, op, bound, |id| {
+                    examined += 1;
+                    if let Err(e) = on_tick() {
+                        return ControlFlow::Break(e);
                     }
+                    // Check label conjunction, snapshot visibility, and predicate before
+                    // recording `id` in `seen` so a multi-labeled node rejected by an
+                    // earlier arm is still counted if a later arm admits it.
+                    if self.raw_node_matches(id, &all_lids, kid, ts, &pred) {
+                        match seen.insert(id_word(id), "count") {
+                            Ok(true) => matched += 1,
+                            Ok(false) => {}
+                            Err(e) => return ControlFlow::Break(e),
+                        }
+                    }
+                    ControlFlow::Continue(())
+                }) {
+                    return Err(e);
                 }
-                ControlFlow::Continue(())
-            }) {
-                drop(st);
-                crate::ctx::count_node_reads(examined);
-                return Err(e);
             }
-        }
+            Ok(Some(matched))
+        })();
         crate::ctx::count_node_reads(examined);
-        Ok(Some(matched))
+        result
     }
 }

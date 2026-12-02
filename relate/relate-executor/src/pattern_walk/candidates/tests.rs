@@ -749,3 +749,33 @@ fn only_exact_scan_shapes_answer_a_capped_probe() {
     not.label_expr = Some(LabelExpr::Not(Box::new(LabelExpr::Label("A".into()))));
     assert!(!super::scan_answers_exactly(&not));
 }
+
+#[test]
+fn mixed_crossover_seek_union_matches_fallback_for_rows() {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    for id in 0..40 {
+        g.create_node(
+            vec!["Person".into()],
+            BTreeMap::from([("id".into(), Value::Int(id))]),
+        )
+        .unwrap();
+    }
+    for id in 0..200 {
+        g.create_node(
+            vec!["Post".into()],
+            BTreeMap::from([("id".into(), Value::Int(id))]),
+        )
+        .unwrap();
+    }
+    g.commit_write();
+    test_support::range_index(&g, "Person", "id");
+    test_support::range_index(&g, "Post", "id");
+
+    let cypher = "MATCH (n:Person|Post) WHERE n.id < $maxId RETURN n.id AS id ORDER BY id";
+    let params = BTreeMap::from([("maxId".into(), Value::Int(20))]);
+    let fast = crate::exec::test_support::try_exec_cypher_params(&g, cypher, &params).unwrap();
+    assert_eq!(fast.rows.len(), 40);
+    assert_eq!(fast.rows[0][0], Value::Int(0));
+    assert_eq!(fast.rows[39][0], Value::Int(19));
+}

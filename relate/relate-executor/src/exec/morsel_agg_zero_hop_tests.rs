@@ -168,33 +168,3 @@ fn cancelled_token_stops_range_count_walk() {
         "expected cancellation error, got {err}"
     );
 }
-
-#[test]
-fn mixed_crossover_seek_union_matches_fallback_for_rows() {
-    let g = Graph::default();
-    g.begin_write().unwrap();
-    for id in 0..40 {
-        g.create_node(
-            vec!["Person".into()],
-            BTreeMap::from([("id".into(), Value::Int(id))]),
-        )
-        .unwrap();
-    }
-    for id in 0..200 {
-        g.create_node(
-            vec!["Post".into()],
-            BTreeMap::from([("id".into(), Value::Int(id))]),
-        )
-        .unwrap();
-    }
-    g.commit_write();
-    exec_autocommit(&g, "CREATE RANGE INDEX person_id FOR (n:Person) ON (n.id)").unwrap();
-    exec_autocommit(&g, "CREATE RANGE INDEX post_id FOR (n:Post) ON (n.id)").unwrap();
-
-    let cypher = "MATCH (n:Person|Post) WHERE n.id < $maxId RETURN n.id AS id ORDER BY id";
-    let params = BTreeMap::from([("maxId".into(), Value::Int(20))]);
-    let fast = run_query(&g, cypher, &params);
-    assert_eq!(fast.rows.len(), 40);
-    assert_eq!(fast.rows[0][0], Value::Int(0));
-    assert_eq!(fast.rows[39][0], Value::Int(19));
-}

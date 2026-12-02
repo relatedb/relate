@@ -57,32 +57,13 @@ impl Seek {
     /// label conjunction (a non-indexed seek — the scan fallback — is
     /// usable either way), and ADR-0493's crossover (a majority range
     /// window is cheaper as the scan the funnel falls through to).
-    /// The funnels' ONE per-seek eligibility check: classifies whether this
-    /// seek can serve `labels` ([`SeekEligibility::Servable`]), is gated by
-    /// ADR-0493's crossover ([`SeekEligibility::CrossoverDeclined`]), or is
-    /// unservable for this label shape ([`SeekEligibility::Unservable`]).
-    pub(crate) fn eligibility(
-        &self,
-        graph: &ExecGraph<'_>,
-        labels: &[String],
-        label_seekable: bool,
-    ) -> SeekEligibility {
-        if self.indexed() && !label_seekable {
-            return SeekEligibility::Unservable;
-        }
-        if self.crossover_declines(graph, labels) {
-            return SeekEligibility::CrossoverDeclined;
-        }
-        SeekEligibility::Servable
-    }
-
     pub(crate) fn servable(
         &self,
         graph: &ExecGraph<'_>,
         labels: &[String],
         label_seekable: bool,
     ) -> bool {
-        self.eligibility(graph, labels, label_seekable) == SeekEligibility::Servable
+        (!self.indexed() || label_seekable) && !self.crossover_declines(graph, labels)
     }
 
     /// Whether this seek is a point lookup — `id(n) = …`, `n IN [nodes…]`,
@@ -156,7 +137,7 @@ impl Seek {
     }
 
     /// Outcome of attempting to serve a seek against a static label conjunction:
-    /// checks [`Self::eligibility`] once so callers can distinguish a crossover
+    /// checks [`Self::servable`] once so callers can distinguish a crossover
     /// decline from a missing index without re-running the crossover probe.
     pub(super) fn try_serve_conjunction(
         &self,
@@ -164,13 +145,12 @@ impl Seek {
         labels: &[String],
         cap: Option<usize>,
     ) -> ServeOutcome {
-        match self.eligibility(graph, labels, true) {
-            SeekEligibility::CrossoverDeclined => ServeOutcome::CrossoverDeclined,
-            SeekEligibility::Unservable => ServeOutcome::Unserved,
-            SeekEligibility::Servable => match self.serve(graph, labels, cap) {
-                Some(ids) => ServeOutcome::Served(ids),
-                None => ServeOutcome::Unserved,
-            },
+        if !self.servable(graph, labels, true) {
+            return ServeOutcome::CrossoverDeclined;
+        }
+        match self.serve(graph, labels, cap) {
+            Some(ids) => ServeOutcome::Served(ids),
+            None => ServeOutcome::Unserved,
         }
     }
 
@@ -204,15 +184,6 @@ impl Seek {
         );
         relate_planner::range_seek_gated(window as u64, scan_rows)
     }
-}
-
-/// Typed result of checking whether a [`Seek`] is eligible to serve a
-/// static label conjunction (ADR-0493 crossover + label seekability).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SeekEligibility {
-    Servable,
-    CrossoverDeclined,
-    Unservable,
 }
 
 /// Typed outcome of attempting to serve one seek against a static label

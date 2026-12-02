@@ -172,10 +172,7 @@ fn range_count_sums_posting_lengths() {
     let seek = scan::seek_ranges(BinaryOp::Gt, &bound).expect("a comparison");
     let mut summed = 0usize;
     for (start, end) in seek.ranges() {
-        let _ = scan::visit_range(&st.order, start, end, |postings| {
-            summed += postings.len();
-            std::ops::ControlFlow::Continue::<()>(())
-        });
+        scan::visit_range(&st.order, start, end, |postings| summed += postings.len());
     }
     assert_eq!(count, 6, "node 2's two in-range postings both count");
     assert_eq!(count, summed);
