@@ -7,7 +7,10 @@ use std::fmt;
 // The float-text vocabulary's own module (ADR-0743 item 5), re-exported
 // once — the one public path the engine's text forms already name.
 mod float_text;
-pub use float_text::{float_text, non_finite_float_text_of, parse_non_finite_float_text};
+pub use float_text::{
+    float_text, java_double_text, non_finite_float_text_of, parse_non_finite_float_text,
+    split_scientific,
+};
 
 /// ISO 8601 duration with separate month, day, second, and nanosecond components.
 /// chrono::Duration does not support months/years, so we need a custom type.
@@ -152,7 +155,8 @@ impl PointValue {
     /// srid/dimensionality pair is outside the four `point()` codes (a
     /// decoder can produce such a value; `point()` cannot). The names come
     /// from [`crate::wire::crs_name`], the canonical mapping every surface
-    /// shares.
+    /// shares. Describing surfaces read [`PointValue::frame`] (in
+    /// `point.rs`), the CRS-or-srid decision built on this.
     pub fn crs_name(&self) -> Option<&'static str> {
         let canonical_3d = crate::point::srid_dimension(self.srid)? == 3;
         (canonical_3d == self.is_3d()).then(|| crate::wire::crs_name(self.srid))

@@ -177,6 +177,7 @@ mod temporal_identity_split;
 mod temporal_map_field_policy;
 mod temporal_pattern_safety;
 mod to_integer_error_classes;
+mod to_string_java_float;
 mod to_string_path_display;
 mod transaction_clock;
 mod tx_created_delete_stats;
