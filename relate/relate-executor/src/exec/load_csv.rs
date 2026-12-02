@@ -23,6 +23,7 @@ use relate_names::SmallName;
 
 use crate::csv::{
     field_terminator_char, record_value, split_csv_line, RecordCursor, FILE_KEY, LINE_KEY,
+    POSITION_KEYS,
 };
 use crate::ctx::ExecCtx;
 use crate::eval::eval;
@@ -48,7 +49,7 @@ struct OpenRead {
 /// How many hidden position columns a built row carries: the one count the
 /// charge width reads, and the length [`PositionCells`] is declared with, so
 /// `position_cells` cannot stamp more or fewer than the width prices.
-const POSITION_WIDTH: usize = 2;
+const POSITION_WIDTH: usize = POSITION_KEYS.len();
 
 /// The hidden position columns of one row, each key beside its value.
 type PositionCells = [(&'static str, Value); POSITION_WIDTH];
@@ -420,8 +421,8 @@ mod tests {
 
     /// `file()` is the source as the query spelled it, never the resolved
     /// host path (ADR-0081); both functions are `null` outside `LOAD CSV`
-    /// and on a row a projection rebuilt, and a `WITH` that computes them
-    /// alongside the record keeps the value.
+    /// and after an aggregating `WITH`; a non-aggregating `WITH` carries
+    /// them (ADR-0731).
     #[test]
     fn file_is_the_spelled_source_and_both_are_null_outside_load_csv() {
         let dir = test_root();
@@ -442,10 +443,28 @@ mod tests {
             cells("LOAD CSV WITH HEADERS FROM 'rows.csv' AS r WITH r, linenumber() AS n RETURN n AS v"),
             vec![Value::Int(2), Value::Int(3), Value::Int(4)]
         );
-        // After a projection that dropped the clause's row: null.
+        // A non-aggregating projection carries the position: plain, `*`,
+        // and one that drops the record variable.
+        for with in ["WITH r", "WITH *", "WITH r.a AS a"] {
+            assert_eq!(
+                cells(&format!(
+                    "LOAD CSV WITH HEADERS FROM 'rows.csv' AS r {with} RETURN linenumber() AS v"
+                )),
+                vec![Value::Int(2), Value::Int(3), Value::Int(4)],
+                "{with}"
+            );
+            assert_eq!(
+                cells(&format!(
+                    "LOAD CSV WITH HEADERS FROM 'rows.csv' AS r {with} RETURN file() AS v"
+                )),
+                vec![Value::String("rows.csv".into()); 3],
+                "{with}"
+            );
+        }
+        // An aggregating projection ends the per-record context: null.
         assert_eq!(
-            cells("LOAD CSV WITH HEADERS FROM 'rows.csv' AS r WITH r RETURN linenumber() AS v"),
-            vec![Value::Null; 3]
+            cells("LOAD CSV WITH HEADERS FROM 'rows.csv' AS r WITH count(*) AS c RETURN linenumber() AS v"),
+            vec![Value::Null]
         );
     }
 

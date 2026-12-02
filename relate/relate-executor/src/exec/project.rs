@@ -21,6 +21,7 @@ use super::post_merge::{adopt_rows, land_feed, Landed, LandedTail};
 use super::scope::{return_columns, star_scope_names, visible_keys, ProjectionFields};
 use super::{materialize_rows_strict, QueryResult, RowFeed};
 use crate::consumer::{BatchFlow, StreamSink};
+use crate::csv::carry_position_keys;
 
 /// The statement's result columns for a `RETURN`/`WITH`: the shared
 /// [`return_columns`] item set, with a `RETURN *`/`WITH *` item expanded
@@ -609,6 +610,7 @@ fn star_output_row(
             n.insert(k.clone(), refresh.apply(graph, v.clone()));
         }
     }
+    carry_position_keys(&r, &mut n);
     for (projection, name) in &class.value_items {
         let value = eval(graph, &r, &projection.expr, params)?;
         n.insert(name.clone(), refresh.apply(graph, value));
@@ -734,6 +736,7 @@ fn plain_output_row(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut row2 = Row::new();
+    carry_position_keys(&row, &mut row2);
     for (name, value) in row.iter_mut() {
         if keep.contains(name.as_str()) {
             row2.insert(name.clone(), std::mem::replace(value, Value::Null));

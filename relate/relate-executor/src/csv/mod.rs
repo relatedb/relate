@@ -49,6 +49,22 @@ pub(crate) const LINE_KEY: &str = "__load_csv_line";
 /// `file()` reads it back.
 pub(crate) const FILE_KEY: &str = "__load_csv_file";
 
+/// The hidden position columns, the one spelling of the set: the stamp
+/// (`LOAD CSV`), its charge width and the projection carry all read it.
+pub(crate) const POSITION_KEYS: [&str; 2] = [LINE_KEY, FILE_KEY];
+
+/// Copy the hidden position columns `from` one row `to` the row a
+/// non-aggregating projection builds, so `linenumber()` and `file()` still
+/// answer after a `WITH` (ADR-0731). The aggregating shapes build their own
+/// rows and drop them.
+pub(crate) fn carry_position_keys(from: &crate::row::Row, to: &mut crate::row::Row) {
+    for key in POSITION_KEYS {
+        if let Some(value) = from.get(key) {
+            to.insert(key.to_owned(), value.clone());
+        }
+    }
+}
+
 /// One memo per statement, shared across its nested clauses even when the
 /// execution view is reused for subsequent statements.
 pub(crate) struct CsvReader<'a> {

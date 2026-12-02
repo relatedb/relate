@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: e613ee3bf03e2c5679f342c3ad0b2588cfb12bdf
 name: 0731-load-csv-position-functions
-status: proposed
+status: accepted
 tags:
   - cypher
   - load
@@ -40,13 +40,17 @@ host path in errors. The clause is a streaming generator
 - **`file()` is the source as the query spelled it**, not the resolved
   path. [ADR-0081](./0081-opt-in-load-csv-file-capability.md)'s rule that no host path reaches a query author
   holds; the registry description changes from "absolute path" accordingly.
-- Both are `null` outside a `LOAD CSV` and on a row a projection rebuilt.
+- Both are `null` outside a `LOAD CSV` and after an aggregating `WITH`. A
+  non-aggregating `WITH` (plain, `*`, or one that drops the record variable)
+  carries the two columns forward, so `WITH row RETURN linenumber()` answers
+  as Neo4j does; `RETURN`/`WITH *` never expose them (internal keys).
 
 ## Consequences
 
-- Neo4j answers from session state ("the most recent `LOAD CSV`"), so
-  `WITH row RETURN linenumber()` returns a number there and `null` here;
-  `WITH row, linenumber() AS n` agrees in both. The spec documents it.
+- Neo4j answers from session state ("the most recent `LOAD CSV`"); carrying
+  the columns through non-aggregating projections reproduces its observable
+  answers there. An aggregating `WITH` yields `null` in both. A `CALL { … }`
+  body does not see the columns (Neo4j does); not covered here.
 - `file()` differs from Neo4j for local files (spelled source, not the
   absolute path). Remote sources are not supported by this clause.
 - Rows carry two more columns, so the clause's per-row charge widens by two.
