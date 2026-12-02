@@ -153,6 +153,8 @@ pub(super) fn visit_range(
     });
 }
 
+/// Every posting across `seek_ranges(op, bound)`, stopping early when `visit`
+/// returns [`ControlFlow::Break`].
 pub(super) fn try_visit_range_postings<B>(
     order: &BTreeMap<OrderKey, Postings>,
     op: BinaryOp,
@@ -168,6 +170,8 @@ pub(super) fn try_visit_range_postings<B>(
     ControlFlow::Continue(())
 }
 
+/// Every posting across `seek_ranges(op, bound)` (non-breaking adapter over
+/// [`try_visit_range_postings`]).
 pub(super) fn visit_range_postings(
     order: &BTreeMap<OrderKey, Postings>,
     op: BinaryOp,
