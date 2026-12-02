@@ -1,26 +1,29 @@
-//! LABS-384 / CIP-274 + CIP-286: the `coll.zip(list1, list2, ...)` and
+//! LABS-384: the `coll.zip(list1, list2, ...)` and
 //! `coll.hasAnyOf` / `coll.hasAllOf` / `coll.hasNoneOf` collection functions.
 //! `coll.zip` zips to the longest input, padding with null; the `coll.has*Of`
 //! functions are quantifiers over the canonical three-valued `IN`
 //! membership, so a null element acts as an unknown value exactly like
 //! `any()` / `all()` / `none()`.
 //!
-//! Both families are preview-gated (ADR-0497): the `coll-zip` and `coll-has`
-//! opt-ins are resolved at `Database::open`, so this binary sets them once
-//! before its first open.
+//! Both families are preview-gated at name admission (ADR-0497), and
+//! their scopes are hidden (ADR-0756): no preview source can name them,
+//! so this suite opts in through the typed open option, once per
+//! connection — safe to share this binary's process (the closed side,
+//! the ordinary unknown-function rejection, stays its own binary,
+//! `function_preview_closed.rs`).
 
-mod common;
+use crate::common;
 
 use common::{err_text, list, rows, scalar_one, string};
-use relate::Value;
+use relate::{PreviewFeature, Value};
 
-/// [`common::connection`] with this binary's preview opt-ins: `coll.zip` and
-/// `coll.has*` are callable and listed only while their flags are enabled
-/// (ADR-0497), and the process-wide set is installed once before the first
-/// open ([`common::set_preview_once`]).
-fn connection() -> relate::Connection {
-    common::set_preview_once("coll-zip,coll-has");
-    common::connection()
+/// The tree's gated-fixture name over [`common::gated_connection`], with this suite's preview opt-ins:
+/// `coll.zip` and `coll.has*` are callable and listed only while their
+/// features are enabled (ADR-0497), and the set is built from the
+/// registry's own constructor (ADR-0756 — the enabled path stays tested
+/// for the reopening).
+fn gated_connection() -> relate::Connection {
+    common::gated_connection(&[PreviewFeature::CollectionZip, PreviewFeature::CollectionHas])
 }
 
 fn i(n: i64) -> Value {
@@ -29,12 +32,12 @@ fn i(n: i64) -> Value {
 
 /// `RETURN <expr> AS result` → the single result value.
 fn eval(query: &str) -> Value {
-    let mut conn = connection();
+    let mut conn = gated_connection();
     scalar_one(&mut conn, query)
 }
 
 fn eval_err(query: &str) -> String {
-    let mut conn = connection();
+    let mut conn = gated_connection();
     err_text(conn.query(query).map(|_| ()))
 }
 
@@ -388,7 +391,7 @@ fn coll_has_functions_require_two_list_arguments() {
 
 #[test]
 fn coll_zip_and_has_functions_appear_in_show_functions() {
-    let mut conn = connection();
+    let mut conn = gated_connection();
     let mut names: Vec<String> = rows(
         &mut conn,
         "SHOW FUNCTIONS YIELD name WHERE toLower(name) IN ['coll.zip', 'coll.hasanyof', \

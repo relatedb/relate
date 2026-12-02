@@ -4,19 +4,18 @@
 //! the acceptance-matrix rows of the temporal-literals cluster
 //! (TemporalChronologicalCompare / LiteralAcceptance).
 
-mod common;
+use crate::common;
 
 use relate::Value;
 
-use common::{connection, row, scalar_one};
+use common::{row, scalar_one};
 
 /// The four operators live behind the ADR-0371 `chronological-comparisons`
-/// preview gate: `Database::open` resolves `RELATE_PREVIEW` once per
-/// process, so this crate opts in once before its first open (the
-/// `hybrid_search.rs` shape) and every test in it runs gated-on.
+/// preview gate, hidden (ADR-0756): no preview source can name it, so this
+/// suite opts in through the shared typed fixture, once per connection —
+/// safe to share this binary's process.
 fn gated_connection() -> relate::Connection {
-    common::set_preview_once("chronological-comparisons");
-    connection()
+    common::gated_connection(&[relate::PreviewFeature::ChronologicalComparisons])
 }
 
 /// The operator matrix: one query per row of the zoned-datetime and

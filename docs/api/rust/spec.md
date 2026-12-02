@@ -78,9 +78,11 @@ Must be the only clause in the query part. Durable via WAL + `manifest.json` `in
 ### `SHOW CURRENT GRAPH TYPE` display variants (ADR-0638)
 
 `SHOW CURRENT GRAPH TYPE [AS CONSOLIDATED | AS FLATTENED] [AS GRAPH [SINGLE | SEPARATE]] [YIELD … [WHERE …]]`
-(CIP-275). Both variants sit behind the `graph-type-show-variants` preview
-feature (ADR-0371); the result columns are the plain ones (`specification`,
-or `nodes` and `relationships` with `AS GRAPH`). The variants are written
+(ADR-0638). Both variants are registered but not supported in this build
+(hidden, ADR-0756: no preview source names the row, and either variant
+fails closed with the row's own not-supported error); the result columns
+are the plain ones (`specification`, or `nodes` and `relationships` with
+`AS GRAPH`). The variants are written
 before `AS GRAPH`, are mutually exclusive, and `CONSOLIDATED` / `FLATTENED`
 are contextual words (identifiers everywhere else); both words, or a
 repeated variant, is a parse error.
@@ -94,11 +96,13 @@ repeated variant, is a parse error.
 Both are display transforms of the stored body and the constraints created
 outside it: nothing is altered, created or persisted, and the plain `SHOW`
 is identical before and after. The result may be a graph type `ALTER CURRENT
-GRAPH TYPE SET` would reject (conflicting inlined rules). Ungated, either
-variant fails with `Error::Semantic` ending `SemanticError: preview feature
-'graph-type-show-variants' is not enabled: set
-RELATE_PREVIEW=graph-type-show-variants`. See the [runnable
-example](examples/graph_type_show_variants.md).
+GRAPH TYPE SET` would reject (conflicting inlined rules). Either variant
+fails with `Error::Semantic` ending `SemanticError: the `SHOW CURRENT
+GRAPH TYPE` display variants (`AS CONSOLIDATED` / `AS FLATTENED`) are
+not supported`. See the [runnable
+example](examples/graph_type_show_variants.md) — it opts in through the
+typed `OpenOptions.preview` field, the one path a hidden row's enabled
+behavior stays reachable on.
 
 ## Types
 
@@ -2125,7 +2129,7 @@ so cargo compiles and runs them in CI (`cargo run -p relate --example <name>`):
 | `storage_lock.rs` | exclusive persistent open, typed contention error and reopen after drop; run `cargo run -p relate --example storage_lock` |
 | `adopt_legacy_wal.rs` | offline operator-verified default-WAL adoption, reopen and reset; run `cargo run -p relate --example adopt_legacy_wal` |
 | `decoder_snapshot.rs` | checkpoint and reopen Point/Vector and valid temporals, verify a failed temporal checkpoint preserves the previous JSON checkpoint, decode a v2 escaped map, reject direct/nested Geometry on v1/v2 snapshot open with contextual `Error::Storage`, and reject a malformed point |
-| `graph_type_show_variants.rs` | `SHOW CURRENT GRAPH TYPE AS CONSOLIDATED` / `AS FLATTENED` under the `graph-type-show-variants` opt-in (ADR-0638); run `cargo run -p relate --example graph_type_show_variants` |
+| `graph_type_show_variants.rs` | `SHOW CURRENT GRAPH TYPE AS CONSOLIDATED` / `AS FLATTENED` under the display-variants row's typed opt-in (ADR-0638; the row is hidden, ADR-0756, so the typed field is the one opt-in); run `cargo run -p relate --example graph_type_show_variants` |
 | `value_sharing.rs` | clones of String/List/Map/Vector results share their `Arc` payload; `.into()` / `Arc::new` parameters, `Arc::unwrap_or_clone` (ADR-0170); run `cargo run -p relate --example value_sharing` ([walkthrough](examples/value_sharing.md)) |
 
 The [persistence writer and decoder examples](examples/decoder_formats.md) are

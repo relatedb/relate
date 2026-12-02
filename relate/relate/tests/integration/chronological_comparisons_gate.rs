@@ -1,23 +1,21 @@
 //! The `chronological-comparisons` preview gate, ENABLED side (ADR-0371):
-//! with `RELATE_PREVIEW=chronological-comparisons` the four Cypher 25
-//! chronological operators run, in the binary predicate and the simple-CASE
-//! `WHEN IS …` spellings alike.
-//!
-//! `RELATE_PREVIEW` is process-global and read once per `Database::open`
-//! (ADR-0371), so the enabled and closed sides are separate test binaries:
-//! `chronological_comparisons_closed.rs` pins the authored
-//! disabled-feature error and must never share a process with this file.
+//! with the feature enabled the four Cypher 25 chronological operators
+//! run, in the binary predicate and the simple-CASE `WHEN IS …` spellings
+//! alike. The scope is hidden (ADR-0756): no preview source can name it,
+//! so this suite opts in through the shared typed fixture, once per
+//! connection — sharing this binary's process is safe (the closed side
+//! stays its own binary, `chronological_comparisons_closed.rs`).
 
-mod common;
+use crate::common;
 
 use relate::Value;
 
-use common::{connection, first_column_bools, set_preview_once};
+use common::first_column_bools;
+use relate::PreviewFeature;
 
 #[test]
 fn the_four_operators_evaluate_under_the_opt_in() {
-    set_preview_once("chronological-comparisons");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::ChronologicalComparisons]);
     let result = c
         .query(
             "RETURN date('2020-01-01') IS BEFORE date('2020-01-02') AS before, \
@@ -39,8 +37,7 @@ fn the_four_operators_evaluate_under_the_opt_in() {
 
 #[test]
 fn negated_operators_are_the_logical_negation() {
-    set_preview_once("chronological-comparisons");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::ChronologicalComparisons]);
     // The corpus's "Null operands and IS NOT stay null" policy: a NOT form
     // over a non-null comparison is its negation.
     let result = c
@@ -58,8 +55,7 @@ fn negated_operators_are_the_logical_negation() {
 
 #[test]
 fn the_simple_case_when_is_spelling_uses_the_same_gate() {
-    set_preview_once("chronological-comparisons");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::ChronologicalComparisons]);
     let result = c
         .query(
             "RETURN CASE date('2020-01-01') WHEN IS BEFORE date('2020-01-02') \
@@ -71,9 +67,10 @@ fn the_simple_case_when_is_spelling_uses_the_same_gate() {
 
 #[test]
 fn an_ordinary_comparison_needs_no_opt_in() {
-    // The gate covers the chronological operator family only.
-    set_preview_once("chronological-comparisons");
-    let mut c = connection();
+    // The gate covers the chronological operator family only — asserted
+    // on the ungated floor, not on this suite's gated fixture (a widened
+    // gate would stay invisible there).
+    let mut c = common::connection();
     let result = c.query("RETURN 1 < 2 AS r").unwrap();
     assert_eq!(first_column_bools(&result), vec![true]);
 }

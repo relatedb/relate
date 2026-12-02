@@ -1,25 +1,17 @@
 //! Hybrid search: the `COMBINE` source specification behind the
-//! ADR-0371 `hybrid-search` preview gate. The film corpus (synopses,
+//! ADR-0371 `hybrid-search` preview gate (hidden, ADR-0756: the scope
+//! name resolves through no preview source, so the suite opts in
+//! through the typed open option, once per connection — safe to share
+//! this binary's process). The film corpus (synopses,
 //! embeddings, motif embeddings) and every query below are authored
 //! locally for this suite; the WRRF-fused expectations were recomputed
 //! by running these fixtures through this engine and are pinned to its
 //! deterministic rank orders.
 
-mod common;
+use crate::common;
 
 use common::first_column_strings as titles;
 use relate::Value;
-
-/// The hybrid-search preview gate is process-level (ADR-0371:
-/// `Database::open` resolves `RELATE_PREVIEW` once), and an
-/// integration-test crate is its own process -- set it before any store
-/// opens and keep every test in this crate behind the gate.
-fn gated_connection() -> relate::Connection {
-    // Fail loudly (the same contract as the preview fixture in
-    // `relate/src/tests/preview.rs`) rather than run half-gated.
-    common::set_preview_once("hybrid-search");
-    common::connection()
-}
 
 /// Extracts a FLOAT cell from a result row.
 fn float(value: &Value) -> f64 {
@@ -30,9 +22,12 @@ fn float(value: &Value) -> f64 {
 }
 
 /// The corpus: eight films with a synopsis and a 3-dimensional stand-in
-/// embedding, plus the vector and fulltext indexes over them.
+/// embedding, plus the vector and fulltext indexes over them. The
+/// hybrid-search scope is hidden (ADR-0756): no preview source can name
+/// it, so the fixture opts in through the shared typed constructor,
+/// keeping the enabled path tested for the reopening.
 fn film_store() -> relate::Connection {
-    let mut c = gated_connection();
+    let mut c = common::gated_connection(&[relate::PreviewFeature::HybridSearch]);
     c.query(
         "CREATE FULLTEXT INDEX filmSynopsisFulltext IF NOT EXISTS \
          FOR (film:Film) ON EACH [film.synopsis]",

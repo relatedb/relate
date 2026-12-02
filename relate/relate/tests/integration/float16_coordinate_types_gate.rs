@@ -1,25 +1,21 @@
-//! The `float16-coordinate-types` preview gate, ENABLED side (ADR-0371,
-//! CIP-280): with `RELATE_PREVIEW=float16-coordinate-types` the
-//! FLOAT16/BFLOAT16 vector coordinate types work in the `vector()`
-//! constructor and in `VECTOR<…>` type expressions, and stay distinct
-//! coordinate kinds.
-//!
-//! `RELATE_PREVIEW` is process-global and read once per
-//! `Database::open` (ADR-0371), so the enabled and closed sides of the
-//! gate are separate test binaries: `float16_coordinate_types_closed.rs`
-//! pins the authored disabled-feature error and must never share a process
-//! with this file.
+//! The `float16-coordinate-types` preview gate, ENABLED side (ADR-0371):
+//! with the feature enabled the FLOAT16/BFLOAT16 vector coordinate types
+//! work in the `vector()` constructor and in `VECTOR<…>` type
+//! expressions, and stay distinct coordinate kinds. The scope is hidden
+//! (ADR-0756): no preview source can name it, so this suite opts in
+//! through the shared typed fixture, once per connection — sharing this
+//! binary's process is safe (the closed side stays its own binary,
+//! `float16_coordinate_types_closed.rs`).
 
-mod common;
+use crate::common;
 
 use relate::Value;
 
-use common::{connection, set_preview_once};
+use relate::PreviewFeature;
 
 #[test]
 fn float16_and_bfloat16_vector_coordinate_kinds_are_distinct() {
-    set_preview_once("float16-coordinate-types");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
     let r = c
         .query(
             "RETURN VECTOR([1, 2, 3], 3, FLOAT16) IS :: VECTOR<FLOAT16>(3) AS a, \
@@ -41,8 +37,7 @@ fn bfloat16_orders_before_float16() {
     // CIP-200's coordinate-type order is BFLOAT16 < FLOAT16 (Neo4j's
     // `CypherTypeOrder`); VectorValueAcceptance's "Ordering of Vectors
     // amongst other types" pins the same relative order.
-    set_preview_once("float16-coordinate-types");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
     let r = c
         .query(
             "UNWIND [VECTOR([1.0, 2.0, 1.0, 4.0, 5.0], 5, FLOAT16), \
@@ -69,8 +64,7 @@ fn bfloat16_orders_before_float16() {
 
 #[test]
 fn float16_coordinate_types_work_in_declared_property_types() {
-    set_preview_once("float16-coordinate-types");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::Float16CoordinateTypes]);
     c.query("CREATE CONSTRAINT v FOR (n:V) REQUIRE n.embedding IS :: VECTOR<FLOAT16>(3)")
         .expect("a FLOAT16-typed property constraint lowers behind the gate");
 }
@@ -79,8 +73,9 @@ fn float16_coordinate_types_work_in_declared_property_types() {
 fn float32_coordinates_need_no_opt_in() {
     // The gate covers only FLOAT16/BFLOAT16; the other coordinate kinds
     // stay on the dialect floor.
-    set_preview_once("float16-coordinate-types");
-    let mut c = connection();
+    // Ungated: the claim is about the dialect floor, so the fixture must
+    // be the floor (a gated connection would admit it either way).
+    let mut c = common::connection();
     let r = c.query("RETURN VECTOR([1], 1, FLOAT32) AS v").unwrap();
     assert!(matches!(r.rows[0][0], Value::Vector { .. }));
 }

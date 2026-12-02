@@ -17,6 +17,7 @@ REFERENCES:
   - "[[adr/0497-catalogue-corpus-alignment]]"
   - "[[adr/0593-system-ontologies-visibility-preview-gate]]"
   - "[[adr/0719-store-committed-config-file]]"
+  - "[[adr/0756-hidden-preview-rows]]"
 ---
 
 # ADR-0371: Preview Cypher feature gating via CYPHERLITE_PREVIEW
@@ -164,3 +165,8 @@ removes; the presence of a committed ontology file implies nothing.
   grammar, read once at open, additive only. The registry, the
   fail-closed semantics and the scope policy are unchanged, and the
   presence of a committed ontology file implies no feature.
+- [ADR-0756](./0756-hidden-preview-rows.md) adds a third registry row state, hidden: a hidden row's
+  name resolves through no carrier (the fail-closed known-names list
+  renders listed rows only) and its gate stays closed with the row's own
+  authored text. The registry, the carriers and the fail-closed
+  semantics are unchanged for listed rows.

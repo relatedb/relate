@@ -1,22 +1,21 @@
-//! The `cypher-annotations` preview gate, ENABLED side (ADR-0371, CIP-281):
-//! with `RELATE_PREVIEW=cypher-annotations` a clause-level `@name(params)`
-//! annotation parses, is checked, and is discarded: the query answers exactly
-//! as it does without it, and an invalid annotation is rejected.
-//!
-//! `RELATE_PREVIEW` is process-global and read once per `Database::open`, so
-//! the enabled and closed sides are separate test binaries:
-//! `cypher_annotations_closed.rs` must never share a process with this file.
+//! The `cypher-annotations` preview gate, ENABLED side (ADR-0371): with
+//! the feature enabled a clause-level `@name(params)` annotation parses, is
+//! checked, and is discarded: the query answers exactly as it does without
+//! it, and an invalid annotation is rejected. The scope is hidden
+//! (ADR-0756): no preview source can name it, so this suite opts in
+//! through the shared typed fixture, once per connection — sharing this
+//! binary's process is safe (the closed side stays its own binary,
+//! `cypher_annotations_closed.rs`).
 
-mod common;
+use crate::common;
 
 use relate::Value;
 
-use common::{connection, set_preview_once};
+use relate::PreviewFeature;
 
 #[test]
 fn an_annotated_query_answers_as_the_plain_one_does() {
-    set_preview_once("cypher-annotations");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::CypherAnnotations]);
     let plain = c.query("UNWIND [1, 2, 3] AS x RETURN x").unwrap();
     for query in [
         "@profile() UNWIND [1, 2, 3] AS x RETURN x",
@@ -30,8 +29,7 @@ fn an_annotated_query_answers_as_the_plain_one_does() {
 
 #[test]
 fn an_invalid_annotation_is_rejected() {
-    set_preview_once("cypher-annotations");
-    let mut c = connection();
+    let mut c = common::gated_connection(&[PreviewFeature::CypherAnnotations]);
     for query in [
         "@a($p) RETURN 1",
         "@a(1, 2) RETURN 1",

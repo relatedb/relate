@@ -1,32 +1,68 @@
 //! The graph-type trio behind the ADR-0371 preview gates: optional
-//! properties (`graph-type-opt-props`), property default values
-//! (`graph-type-default-values`), and implied labels identifying node
-//! element types -- `graph-type-implied-labels` (inheritance). Every
+//! properties, property default values, and implied labels identifying
+//! node element types (inheritance). Every
 //! case below is authored locally for this suite, and every expectation
 //! was recomputed by running these fixtures through this engine
 //! (adjusted only where this engine's statement-is-the-transaction
 //! commit boundary names itself).
 //!
-//! The gates are process-level (ADR-0371: `Database::open` resolves
-//! `RELATE_PREVIEW` once), and an integration-test crate is its own
-//! process -- set the three features before any store opens. The
-//! ungated fail-closed errors are pinned in `tests/graph_type.rs` (a
-//! separate, ungated process).
+//! The trio's scopes are hidden (ADR-0756): no preview source can name
+//! them, so this suite opts in through the typed open option, once per
+//! connection — sharing this binary's process is safe. The ungated
+//! fail-closed errors are pinned in `tests/graph_type.rs` (its own
+//! binary, kept separate for its process-wide preview pin).
 
-mod common;
+use crate::common;
 
-use relate::Value;
+use relate::{PreviewFeature, Value};
 
-use common::{connection, err_text, run, scalar_one, string};
+use common::{assert_preview_closed_on, err_text, run, scalar_one, string};
 
-/// The gated connection: the trio's three preview features, set before
-/// any store opens (fail loudly rather than run half-gated, the same
-/// contract as the hybrid-search fixture).
+/// The gated connection: the trio's three preview features, enabled
+/// through the typed open option built from the registry's own
+/// constructor (ADR-0756 — the enabled path stays tested for the
+/// reopening).
 fn gated_connection() -> relate::Connection {
-    common::set_preview_once(
-        "graph-type-opt-props,graph-type-default-values,graph-type-implied-labels",
-    );
-    connection()
+    common::gated_connection(&[
+        PreviewFeature::GraphTypeOptProps,
+        PreviewFeature::GraphTypeDefaultValues,
+        PreviewFeature::GraphTypeImpliedLabels,
+    ])
+}
+
+/// The rows are independently enableable (ADR-0388): exactly one feature
+/// on, the other two constructs still fail closed with their own
+/// sentences — one single-feature connection per row, the leg the
+/// ungated suite cannot run.
+#[test]
+fn each_feature_admits_only_its_own_construct() {
+    let constructs = [
+        (
+            PreviewFeature::GraphTypeOptProps,
+            "ALTER CURRENT GRAPH TYPE SET { (:L => {p :: ANY}) }",
+        ),
+        (
+            PreviewFeature::GraphTypeDefaultValues,
+            "ALTER CURRENT GRAPH TYPE SET { (:L => {p :: STRING DEFAULT ON COMMIT 'x'}) }",
+        ),
+        (
+            PreviewFeature::GraphTypeImpliedLabels,
+            // A valid body (the empty-property-set spelling is a body
+            // rule the ungated gate error preempts, so it cannot run
+            // behind the gate).
+            "ALTER CURRENT GRAPH TYPE SET { (:A => {p :: STRING}), (:B => :A) }",
+        ),
+    ];
+    for enabled in constructs.iter().map(|(feature, _)| *feature) {
+        let mut c = common::gated_connection(&[enabled]);
+        for (feature, query) in constructs {
+            if feature == enabled {
+                run(&mut c, query);
+            } else {
+                assert_preview_closed_on(&mut c, feature, query);
+            }
+        }
+    }
 }
 
 fn spec_of(c: &mut relate::Connection) -> Value {

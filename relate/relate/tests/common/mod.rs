@@ -80,12 +80,18 @@ pub fn set_preview_once(features: &str) {
 
 /// Assert that `query` fails closed with the authored preview-gate error for
 /// `feature` (ADR-0371) — the one closed-side assertion every gated-feature
-/// test binary shares. The expected text comes from
-/// [`relate_core::preview_feature_disabled_text`], the engine's single
-/// source of the message, so no fixture re-spells it.
-pub fn assert_preview_closed(feature: relate_core::PreviewFeature, query: &str) {
+/// test binary shares, over a caller-owned connection: the expected text
+/// comes from [`relate_core::preview_feature_disabled_text`], the engine's
+/// single source of the message, so no fixture re-spells it. Returns the
+/// rendered error, so a caller pins further properties of the same run
+/// instead of re-running the query.
+pub fn assert_preview_closed_on(
+    connection: &mut relate::Connection,
+    feature: relate_core::PreviewFeature,
+    query: &str,
+) -> String {
     let expected = relate_core::preview_feature_disabled_text(feature);
-    let error = connection()
+    let error = connection
         .query(query)
         .expect_err("a gated feature must fail closed without the opt-in");
     let rendered = error.to_string();
@@ -93,6 +99,12 @@ pub fn assert_preview_closed(feature: relate_core::PreviewFeature, query: &str) 
         rendered.contains(&expected),
         "{query}: expected the authored preview error {expected:?}, got {rendered}"
     );
+    rendered
+}
+
+/// [`assert_preview_closed_on`] on a fresh connection — the common case.
+pub fn assert_preview_closed(feature: relate_core::PreviewFeature, query: &str) {
+    assert_preview_closed_on(&mut connection(), feature, query);
 }
 
 /// A fresh connection on a fresh in-memory store, its session namespace set
@@ -116,6 +128,30 @@ pub fn connection() -> relate::Connection {
 /// so the one documented test-store open path stays the only one.
 pub fn connection_with(options: relate::OpenOptions) -> relate::Connection {
     env_seam::open(":memory:", options).connect().unwrap()
+}
+
+/// The gated suites' typed opt-in (ADR-0756): `OpenOptions` carrying
+/// `features`, built from the registry's own fixture constructor — the
+/// one construction every gated fixture shares, so a suite opts in by
+/// naming only its feature list. A hidden scope's enabled path is opted
+/// in the same way as a listed one's: through the typed option, never a
+/// name-resolved source.
+pub fn preview_options(features: &[relate::PreviewFeature]) -> relate::OpenOptions {
+    let preview = features
+        .iter()
+        .fold(relate::PreviewFeatures::none(), |set, feature| {
+            set.with_feature(*feature)
+        });
+    relate::OpenOptions {
+        preview,
+        ..Default::default()
+    }
+}
+
+/// [`connection_with`] on [`preview_options`] — the gated suite's
+/// connection in one call.
+pub fn gated_connection(features: &[relate::PreviewFeature]) -> relate::Connection {
+    connection_with(preview_options(features))
 }
 
 /// A fresh `Database` handle on a fresh in-memory store, for the tests

@@ -10,6 +10,8 @@ mod lower;
 mod output_vars;
 mod preview_gate;
 pub mod show_columns;
+#[cfg(test)]
+mod test_gates;
 pub mod validate;
 
 use std::time::Duration;
