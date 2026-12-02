@@ -5,7 +5,8 @@
 //! and its answer's shared sentence binding, [`list_returning_builtin_error`]
 //! — each position binds its own literal-rule sentence), the list-operand
 //! gate ([`require_list_operand`] with its temporal-constructor half
-//! [`reject_temporal_list_operand`]), and the constant fold. The one
+//! [`reject_temporal_list_operand`]), the deny-set static rejection
+//! ([`reject_static_type_in`]), and the constant fold. The one
 //! lower home [`super::static_types`] (the operator gate),
 //! [`super::static_calls`] (the builtin-call argument rules) and
 //! [`super::static_arithmetic`] (the quantifier/`reduce()` arithmetic
@@ -245,6 +246,32 @@ pub(super) fn require_static_type_kind(
 ) -> Result<(), EngineError> {
     reject_static_type(static_literal_type(expr), allowed, kind, detail)
 }
+
+/// The deny-set sibling of [`require_static_type_kind`]: reject `expr`
+/// when its statically-known type is one of `denied` — the membership a
+/// position that admits every kind but one reads, which no allowed set
+/// can spell — under the caller's class with the caller's authored
+/// detail. An undecided type is deferred to the runtime, as in every
+/// gate here; the one deny-set reader today is the range-subscript
+/// STRING rule (`static_types`). Its deny set lives here, beside the
+/// gate that reads it — never in the allowed-set block, whose `*_OR_*`
+/// shape names the opposite polarity.
+pub(super) fn reject_static_type_in(
+    expr: &Expr,
+    denied: &[LiteralValueKind],
+    kind: ErrorKind,
+    detail: impl FnOnce() -> String,
+) -> Result<(), EngineError> {
+    match static_literal_type(expr) {
+        Some(ty) if denied.contains(&ty) => Err(EngineError::semantic(kind, detail())),
+        _ => Ok(()),
+    }
+}
+
+/// The range-subscript rule's deny set — the one statically-known kind
+/// that position refuses (a STRING operand): every other kind stays the
+/// runtime's, null included, so no allowed set can spell the membership.
+pub(super) const STRING_DENIED: &[LiteralValueKind] = &[LiteralValueKind::String];
 
 /// The class a list element must not have for quantifier arithmetic: a
 /// statically known literal type that is neither numeric nor null (STRING,

@@ -472,6 +472,19 @@ impl Error {
         ))
     }
 
+    /// Indexing a map with a non-string key — the runtime twin the
+    /// `MapElementAccessByNonString` kind classifies as `TypeError` (the
+    /// status-code reference's Map2). Renders `type error:
+    /// MapElementAccessByNonString: map index must be a string` from the
+    /// one detail helper the kind's token composes, so the token cannot
+    /// drift from the kind table.
+    pub fn map_element_access_by_non_string() -> Self {
+        Self::ty(kind_prefixed(
+            ErrorKind::MapElementAccessByNonString,
+            "map index must be a string",
+        ))
+    }
+
     pub fn ty(msg: impl Into<String>) -> Self {
         Self::Type(msg.into())
     }
@@ -713,6 +726,13 @@ const TYPE_ERROR_PREFIX: &str = "type error";
 /// compile-time rule, the planner's rule and the executor's runtime guard:
 /// the layer that fires decides the class, never the wording.
 pub const NEGATIVE_PAGE_BOUND_DETAIL: &str = "SKIP/LIMIT must be non-negative";
+
+/// The one detail for a subscript whose operand is neither a list nor a
+/// map, shared by the executor's runtime single-index rejection and the
+/// front end's compile-time string-slice rule: the layer that fires
+/// decides the class, never the wording (the [`NEGATIVE_PAGE_BOUND_DETAIL`]
+/// shape).
+pub const SUBSCRIPT_LIST_OR_MAP_DETAIL: &str = "subscript requires a list or map";
 
 /// [`NEGATIVE_PAGE_BOUND_DETAIL`] under its pinned `NegativeIntegerArgument`
 /// token — the one composition both stringly layers use: the planner wraps

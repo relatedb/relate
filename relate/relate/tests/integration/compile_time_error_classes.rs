@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{connection, error_class_literal, scalar};
+use common::{assert_ce_rejection, connection, error_class_literal, scalar};
 
 const SYNTAX: &str = "SyntaxError";
 
@@ -281,4 +281,55 @@ fn variable_bound_temporal_boolean_operands_keep_the_runtime_class() {
         "TypeError",
         "the operand must be evaluated, so the rejection is the runtime one"
     );
+}
+
+/// A statically-known STRING operand under a range subscript is the
+/// compile-time list requirement: live Neo4j 2026.11 (Cypher 25) rejects
+/// `'abc'[1..]` during semantic analysis (`Type mismatch: expected List<T>
+/// but was String`), where Relate's runtime evaluator answered the
+/// substring. The single-index form keeps its runtime rejection — one
+/// detail, two phases.
+#[test]
+fn string_range_subscript_operands_are_syntax_errors() {
+    let mut conn = connection();
+    // One execution per row, both facets — the class the statement reports
+    // and the text it ends with: the shared detail under its kind token,
+    // composed from the one home, never a re-spelled copy. The
+    // single-index row rides the same table — one detail, two phases.
+    let subscript = format!(
+        "{}: {}",
+        relate_core::ErrorKind::InvalidArgumentType.as_str(),
+        relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL
+    );
+    for (query, class) in [
+        ("RETURN 'abc'[1..] AS c", SYNTAX),
+        ("RETURN 'abc'[1..2] AS c", SYNTAX),
+        ("RETURN 'abc'[..1] AS c", SYNTAX),
+        ("RETURN ('a' + 'bc')[1..] AS c", SYNTAX),
+        ("RETURN coalesce('abc'[1..], 'x') AS c", SYNTAX),
+        ("EXPLAIN RETURN 'abc'[1..] AS c", SYNTAX),
+        ("RETURN 'abc'[1] AS c", "TypeError"),
+    ] {
+        assert_ce_rejection(&mut conn, query, &subscript, class);
+    }
+}
+
+/// The string rule's negative boundary: the operands it must leave
+/// answering — lists and null keep their slice answers, a row-decided
+/// STRING keeps today's substring (its type is only known per row; the
+/// single-index form's runtime rejection rides the rejection table above).
+#[test]
+fn list_null_and_row_decided_range_subscripts_stay_answers() {
+    let mut conn = connection();
+    for (query, expected) in [
+        ("RETURN [1, 2, 3][1..] AS c", common::ints(&[2, 3])),
+        ("RETURN [1, 2, 3][..1] AS c", common::ints(&[1])),
+        ("RETURN null[1..] AS c", relate::Value::Null),
+        (
+            "WITH head(['hello', 'x']) AS s RETURN s[1..] AS c",
+            relate::Value::String("ello".into()),
+        ),
+    ] {
+        assert_eq!(scalar(&mut conn, query), expected, "`{query}`");
+    }
 }

@@ -15,8 +15,9 @@ use crate::ast::tree::{is_boolean_operator, walk_clause_list_tree_with_clauses, 
 
 use super::static_arithmetic::check_quantifier_arithmetic;
 use super::static_literal::{
-    boolean_operand_check, is_concat_operator, is_regex_operator, require_list_operand,
-    require_static_type_kind, LiteralRule, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
+    boolean_operand_check, is_concat_operator, is_regex_operator, reject_static_type_in,
+    require_list_operand, require_static_type_kind, LiteralRule, STRING_DENIED,
+    STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
 };
 use super::static_reduce::{check_reduce_accumulator_type, check_reduce_temporal_arithmetic};
 
@@ -68,6 +69,27 @@ fn require_string_literal_operand(operand: &Expr) -> Result<(), EngineError> {
     require_static_type_kind(operand, STRING_OR_NULL, ErrorKind::UnexpectedSyntax, |ty| {
         format!("Type mismatch: expected String but was {}", ty.name())
     })
+}
+
+/// A range subscript is a list operation: a statically-known STRING operand
+/// is the compile-time half of the single-index subscript's runtime
+/// rejection — the one [`relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL`]
+/// sentence, this layer choosing the class. Live Neo4j 2026.11 (Cypher 25)
+/// reports the mismatch during semantic analysis (`Type mismatch: expected
+/// List<T> but was String`), where Relate's runtime answered the substring.
+/// Every other operand keeps its per-row slice: null and lists are answers,
+/// an undecided type (a variable, a parameter) is the runtime's, and a
+/// statically-known non-string literal already errors there — so the string
+/// form's silent substring is this rule's one removal. The decision is
+/// [`super::static_literal::reject_static_type_in`]'s, the deny-set gate
+/// beside the allowed-set family.
+fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
+    reject_static_type_in(
+        operand,
+        STRING_DENIED,
+        ErrorKind::InvalidArgumentType,
+        || relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL.to_string(),
+    )
 }
 
 /// Compile-time type checking for operators/functions whose operand type is
@@ -153,6 +175,10 @@ fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
         // The `IN` list rule: one position contract, both halves stated in
         // the shared `require_list_operand` gate.
         Expr::In(ie) => require_list_operand(&ie.list, "IN requires a list")?,
+        // The range-subscript string rule: `expr[from..to]` over a
+        // statically-known STRING operand is the compile-time list
+        // requirement; the single-index form keeps its runtime rejection.
+        Expr::Subscript(s) if s.slice => reject_string_slice_operand(&s.expr)?,
         // A list quantifier's arithmetic rule: its decision lives in
         // `static_arithmetic` beside every piece it reads.
         Expr::Quantifier(q) => check_quantifier_arithmetic(q)?,
@@ -178,6 +204,24 @@ fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
 pub(super) fn parse_and_check_static_ops(query: &str) -> Result<(), EngineError> {
     let stmt = relate_parser::parse(query).expect("parse");
     validate_static_operator_types(&stmt.clauses)
+}
+
+/// The shared contract every static-rule rejection asserts, stated once:
+/// the refusal is compile-time (a `Semantic` error) under the rule's own
+/// kind. Returns the error so each rule's test adds only its own facet on
+/// top (the detail it carries, the class it maps to). The one home, beside
+/// the pass's own entry point — the sibling rules' test helpers
+/// (`static_reduce`'s temporal-fault assert) call it too.
+#[cfg(test)]
+pub(super) fn static_rejection(query: &str, kind: ErrorKind) -> EngineError {
+    let err = parse_and_check_static_ops(query)
+        .expect_err(&format!("`{query}` must be rejected statically"));
+    assert!(
+        matches!(err, EngineError::Semantic { .. }),
+        "`{query}` must fail at compile time (Semantic), got {err:?}"
+    );
+    assert_eq!(err.kind(), kind, "`{query}` must carry the {kind:?} detail");
+    err
 }
 
 #[cfg(test)]

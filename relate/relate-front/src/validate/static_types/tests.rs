@@ -27,17 +27,7 @@ fn quantifier_over_string_literal_arith_predicate_is_compile_time_type_error() {
             "[false, true]",
         ] {
             let query = format!("RETURN {q}(x IN {list} WHERE x % 2 = 0) AS result");
-            let err = parse_and_check_static_ops(&query)
-                .expect_err(&format!("expected a compile-time type error for `{query}`"));
-            assert!(
-                matches!(err, EngineError::Semantic { .. }),
-                "`{query}` must fail at compile time (Semantic), got {err:?}"
-            );
-            assert_eq!(
-                err.kind(),
-                ErrorKind::InvalidArgumentType,
-                "`{query}` must carry the InvalidArgumentType detail"
-            );
+            let err = static_rejection(&query, ErrorKind::InvalidArgumentType);
             assert_eq!(err.tck_class(), relate_error::TckErrorClass::TypeError);
         }
     }
@@ -128,21 +118,6 @@ fn quantifier_static_helpers_are_narrow() {
     assert!(!hits("y % 2 = 0")); // different variable
 }
 
-#[test]
-fn quantifier_type_mismatch_surfaces_through_full_engine_at_compile_time() {
-    // End-to-end through the engine: the query must error, as a compile
-    // (Semantic) InvalidArgumentType, before any row evaluation.
-    // Compile-time validation: a static list of strings under `%` is InvalidArgumentType.
-    let err = parse_and_check_static_ops("RETURN all(x IN ['Clara'] WHERE x % 2 = 0) AS result")
-        .expect_err("quantifier type mismatch must error");
-    assert_eq!(err.kind(), ErrorKind::InvalidArgumentType);
-    assert!(
-        matches!(err, EngineError::Semantic { .. }),
-        "must be a compile-time (Semantic) error, got {err:?}"
-    );
-    assert_eq!(err.kind(), ErrorKind::InvalidArgumentType);
-}
-
 // ---- The pass rides the shared clause walk: every clause shape's
 // expressions are checked, not just the projection/where roots the
 // retired hand-rolled clause match reached ----
@@ -157,17 +132,7 @@ fn merge_on_create_and_on_match_set_value_type_errors_are_compile_time() {
         "MERGE (n:Person {id: 1}) ON CREATE SET n.flag = NOT [1]",
         "MERGE (n:Person {id: 1}) ON MATCH SET n.flag = NOT [1]",
     ] {
-        let err = parse_and_check_static_ops(query)
-            .expect_err(&format!("`{query}` must be rejected statically"));
-        assert!(
-            matches!(err, EngineError::Semantic { .. }),
-            "`{query}` must fail at compile time (Semantic), got {err:?}"
-        );
-        assert_eq!(
-            err.kind(),
-            ErrorKind::InvalidArgumentType,
-            "`{query}` must carry the InvalidArgumentType detail"
-        );
+        static_rejection(query, ErrorKind::InvalidArgumentType);
     }
 }
 
@@ -188,12 +153,7 @@ fn every_clause_shapes_expressions_are_compile_time_checked() {
         "CREATE (n {flag: NOT [1]})",
         "MERGE (n:Person {flag: NOT [1]})",
     ] {
-        let err = parse_and_check_static_ops(query)
-            .expect_err(&format!("`{query}` must be rejected statically"));
-        assert!(
-            matches!(err, EngineError::Semantic { .. }),
-            "`{query}` must fail at compile time (Semantic), got {err:?}"
-        );
+        static_rejection(query, ErrorKind::InvalidArgumentType);
     }
 }
 
@@ -227,17 +187,7 @@ fn in_over_each_temporal_constructor_is_a_compile_time_type_error() {
         ("duration", "'P1D'"),
     ] {
         let query = format!("RETURN 1 IN {ctor}({arg}) AS c");
-        let err = parse_and_check_static_ops(&query)
-            .expect_err(&format!("expected a compile-time type error for `{query}`"));
-        assert!(
-            matches!(err, EngineError::Semantic { .. }),
-            "`{query}` must fail at compile time (Semantic), got {err:?}"
-        );
-        assert_eq!(
-            err.kind(),
-            ErrorKind::InvalidArgumentType,
-            "`{query}` must carry the InvalidArgumentType detail"
-        );
+        static_rejection(&query, ErrorKind::InvalidArgumentType);
     }
 }
 
@@ -245,18 +195,13 @@ fn in_over_each_temporal_constructor_is_a_compile_time_type_error() {
 fn in_over_a_temporal_constructor_rejects_every_argument_spelling() {
     for arg in ["'2024-02-29'", "$p", "null", "{timezone: 'UTC'}"] {
         let query = format!("RETURN 1 IN date({arg}) AS c");
-        let err = parse_and_check_static_ops(&query)
-            .expect_err(&format!("expected a compile-time type error for `{query}`"));
-        assert_eq!(
-            err.kind(),
-            ErrorKind::InvalidArgumentType,
-            "`{query}` must carry the InvalidArgumentType detail"
-        );
+        static_rejection(&query, ErrorKind::InvalidArgumentType);
     }
     // Paren-transparent, like every literal-rule spelling.
-    let err = parse_and_check_static_ops("RETURN 1 IN (date('2024-02-29')) AS c")
-        .expect_err("expected a compile-time type error for the parenthesised call");
-    assert_eq!(err.kind(), ErrorKind::InvalidArgumentType, "{err:?}");
+    static_rejection(
+        "RETURN 1 IN (date('2024-02-29')) AS c",
+        ErrorKind::InvalidArgumentType,
+    );
 }
 
 #[test]
@@ -275,6 +220,67 @@ fn in_right_operands_the_temporal_rule_leaves_alone() {
         // Temporal *arithmetic* is not the constructor family — the
         // resolver does not answer it, so the runtime decides.
         "RETURN 1 IN date('2024-01-01') + duration('P1D') AS c",
+    ] {
+        assert!(
+            parse_and_check_static_ops(query).is_ok(),
+            "`{query}` must not be rejected by the static pass"
+        );
+    }
+}
+
+// ---- Range subscript over a statically-known STRING: compile-time
+// list requirement ----
+//
+// Slicing is a list operation: live Neo4j 2026.11 (Cypher 25) rejects
+// `'abc'[1..]` during semantic analysis (`Type mismatch: expected
+// List<T> but was String`), where Relate's runtime answered the
+// substring. The compile-time rule reuses the single-index form's
+// runtime detail, so both spellings of the same mistake read
+// identically.
+
+#[test]
+fn string_range_subscripts_are_compile_time_type_errors() {
+    for query in [
+        "RETURN 'abc'[1..] AS c",
+        "RETURN 'abc'[1..2] AS c",
+        "RETURN 'abc'[..1] AS c",
+        // Paren-transparent, like every literal-rule spelling.
+        "RETURN ('abc')[1..] AS c",
+        // A constant string concatenation is a decided STRING type.
+        "RETURN ('a' + 'bc')[1..] AS c",
+        // The walk reaches the subscript inside a call argument.
+        "RETURN coalesce('abc'[1..], 'x') AS c",
+    ] {
+        let err = static_rejection(query, ErrorKind::InvalidArgumentType);
+        assert!(
+            err.to_string()
+                .contains(relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL),
+            "`{query}` must carry the single-index form's detail, got {err}"
+        );
+    }
+}
+
+#[test]
+fn range_subscript_operands_the_string_rule_leaves_alone() {
+    for query in [
+        // Lists keep slicing, whatever their elements spell.
+        "RETURN [1, 2, 3][1..] AS c",
+        "RETURN [1, 2, 3][1..2] AS c",
+        "RETURN ['a', 'b'][1..] AS c",
+        // Null slices to null per row.
+        "RETURN null[1..] AS c",
+        // The single-index STRING form keeps its runtime rejection.
+        "RETURN 'abc'[1] AS c",
+        // Row-decided operand types keep the runtime slice.
+        "WITH head(['abc', 'x']) AS s RETURN s[1..] AS c",
+        "RETURN $p[1..] AS c",
+        // Statically-known non-string, non-list literals already error
+        // at runtime (`slice needs a list`); the rule does not move
+        // them, nor a temporal constructor call (its result type is
+        // the constructor's, not a literal's).
+        "RETURN {a: 1}[1..] AS c",
+        "RETURN 1[1..] AS c",
+        "RETURN date('2024-01-01')[1..] AS c",
     ] {
         assert!(
             parse_and_check_static_ops(query).is_ok(),
