@@ -154,6 +154,25 @@ impl Seek {
         }
     }
 
+    /// Count distinct visible nodes matching this range comparison seek across
+    /// static label-conjunction `arms`, declining (`Ok(None)`) when this seek
+    /// is not a range comparison, when every arm exceeds ADR-0493's crossover
+    /// threshold, or when the graph's range-count path declines (active write
+    /// overlay or missing index).
+    pub(crate) fn count_range_arms(
+        &self,
+        graph: &ExecGraph<'_>,
+        arms: &[Vec<String>],
+    ) -> relate_core::Result<Option<usize>> {
+        let Seek::Range(key, RangeSeek::Cmp { op, bound }) = self else {
+            return Ok(None);
+        };
+        if !arms.iter().any(|arm| self.servable(graph, arm, true)) {
+            return Ok(None);
+        }
+        graph.count_range_arms(arms, key, *op, bound)
+    }
+
     /// ADR-0493's crossover, this seek's own arm: a range window at or
     /// above a quarter of the scan population it replaces — the
     /// smallest label the pattern names (the label conjunction the

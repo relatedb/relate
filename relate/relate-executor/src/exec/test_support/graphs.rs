@@ -250,3 +250,19 @@ pub(crate) fn person_named(g: &Graph, id: i64, first: &str, last: &str) -> NodeI
     )
     .unwrap()
 }
+
+/// Seed nodes carrying `labels`, an `id` property for each item in `ids`, and
+/// any `extra` properties inside an active write transaction.
+pub(crate) fn seed_id_nodes(
+    g: &Graph,
+    labels: &[&str],
+    ids: impl IntoIterator<Item = i64>,
+    extra: &[(&str, Value)],
+) {
+    let label_vec: Vec<String> = labels.iter().map(|l| (*l).into()).collect();
+    for id in ids {
+        let mut props = map(extra);
+        props.insert("id".into(), Value::Int(id));
+        g.create_node(label_vec.clone(), props).unwrap();
+    }
+}

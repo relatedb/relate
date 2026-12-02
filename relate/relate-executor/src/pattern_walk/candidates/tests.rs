@@ -82,18 +82,6 @@ fn alice_props() -> Result<BTreeMap<String, Value>> {
     )]))
 }
 
-/// Seed `ids` with sequential `id` properties (and an optional `name`) under
-/// `label` inside an active write transaction.
-fn seed_id_nodes(g: &Graph, label: &str, ids: std::ops::Range<i64>, name: Option<&str>) {
-    for id in ids {
-        let mut props = BTreeMap::from([("id".into(), Value::Int(id))]);
-        if let Some(name) = name {
-            props.insert("name".into(), Value::String(name.into()));
-        }
-        g.create_node(vec![label.into()], props).unwrap();
-    }
-}
-
 /// The Boolean composite keeps its exactness tag only when both arms are
 /// exact — one superset arm keeps the composite a superset — and folds
 /// the ids through the merge the op selects.
@@ -771,14 +759,14 @@ fn only_exact_scan_shapes_answer_a_capped_probe() {
 fn mixed_crossover_disjunction_seeks_indexed_arm_and_scans_declined_arm() {
     let g = Graph::default();
     g.begin_write().unwrap();
-    seed_id_nodes(&g, "Person", 0..499, None);
+    crate::exec::test_support::seed_id_nodes(&g, &["Person"], 0..499, &[]);
     let far_person = g
         .create_node(
             vec!["Person".into()],
             BTreeMap::from([("id".into(), Value::Int(499))]),
         )
         .unwrap();
-    seed_id_nodes(&g, "Post", 0..1299, None);
+    crate::exec::test_support::seed_id_nodes(&g, &["Post"], 0..1299, &[]);
     let far_post = g
         .create_node(
             vec!["Post".into()],
@@ -823,8 +811,9 @@ fn mixed_crossover_disjunction_seeks_indexed_arm_and_scans_declined_arm() {
 fn partially_scanned_disjunction_defers_to_later_fully_indexed_seek() {
     let g = Graph::default();
     g.begin_write().unwrap();
-    seed_id_nodes(&g, "Person", 0..500, Some("other"));
-    seed_id_nodes(&g, "Post", 0..1300, Some("other"));
+    let other = [("name", Value::String("other".into()))];
+    crate::exec::test_support::seed_id_nodes(&g, &["Person"], 0..500, &other);
+    crate::exec::test_support::seed_id_nodes(&g, &["Post"], 0..1300, &other);
     let target = g
         .create_node(
             vec!["Person".into()],

@@ -8,9 +8,8 @@ use std::collections::BTreeMap;
 use relate_core::{Result, Value};
 use relate_ir::{Expr, LabelScanShape, PathPattern};
 
-use crate::graph::RangeSeek;
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{binding, leaf_seek, Binding, Seek};
+use crate::pattern_walk::{binding, leaf_seek, Binding};
 use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
@@ -80,13 +79,7 @@ pub(super) fn try_fold_zero_hop_range_count(
     let Some(seek) = leaf_seek(var, conjunct, graph, entering, params) else {
         return Ok(None);
     };
-    let Seek::Range(key, RangeSeek::Cmp { op, bound }) = &seek else {
-        return Ok(None);
-    };
-    if !arms.iter().any(|arm| seek.servable(graph, arm, true)) {
-        return Ok(None);
-    }
-    let Some(matched) = graph.count_range_arms(&arms, key, *op, bound)? else {
+    let Some(matched) = seek.count_range_arms(graph, &arms)? else {
         return Ok(None);
     };
     #[cfg(test)]
