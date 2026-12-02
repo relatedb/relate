@@ -126,6 +126,9 @@ assemble() {
 
 publish() {
   local dir="$out/bundle/$GROUP_PATH/$ARTIFACT/$version" f
+  for tool in gpg curl base64; do
+    command -v "$tool" >/dev/null || { echo "publish needs $tool on PATH" >&2; exit 1; }
+  done
   rm -rf "$out/bundle" "$out/bundle.zip"
   mkdir -p "$dir"
   for f in "$out/$ARTIFACT-$version"{.aar,.pom,-sources.jar,-javadoc.jar}; do
@@ -145,23 +148,20 @@ publish() {
   echo "bundle: $out/bundle.zip" >&2
   if $dry; then echo "dry run: nothing uploaded" >&2; return 0; fi
 
-  for tool in gpg curl base64; do
-    command -v "$tool" >/dev/null || { echo "publish needs $tool on PATH" >&2; exit 1; }
-  done
   local token id state i
   token="$(printf '%s:%s' "${MAVEN_CENTRAL_USERNAME:?}" "${MAVEN_CENTRAL_TOKEN:?}" | base64 | tr -d '\n')"
   id="$(curl -fsS -X POST -H "Authorization: Bearer $token" \
     -F "bundle=@$out/bundle.zip" \
     "$PORTAL/upload?name=$ARTIFACT-$version&publishingType=AUTOMATIC")"
   echo "deployment $id" >&2
-  # Timeboxed: ~15 minutes. A deployment Central rejects (FAILED) fails the job,
-  # like the Java jars' validation gate (ADR-0630).
+  # Timeboxed: ~15 minutes, polling to the terminal PUBLISHED state so a
+  # deployment that fails after validation still fails the job (ADR-0630).
   for i in $(seq 1 90); do
     state="$(curl -fsS -X POST -H "Authorization: Bearer $token" "$PORTAL/status?id=$id" \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')"
     echo "state: $state" >&2
     case "$state" in
-      PUBLISHING|PUBLISHED) return 0 ;;
+      PUBLISHED) return 0 ;;
       FAILED) echo "Central rejected the deployment $id" >&2; exit 1 ;;
     esac
     sleep 10
