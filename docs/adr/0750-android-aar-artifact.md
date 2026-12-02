@@ -103,8 +103,12 @@ only.**
 ## Consequences
 
 - Android apps depend on one coordinate and need no build recipe; the
-  library stays about 19 MB stripped per ABI, and a size pass (profile and
-  link-time options) is a measured follow-up, not a precondition.
+  library is 24.8 MB stripped for arm64-v8a (about 9.8 MB gzipped; the AAR
+  with both ABIs is 20.5 MB). Measured levers on arm64: `opt-level = "s"`
+  21.6 MB, `"z"` 18.6 MB, dropping the Parquet feature 18.4 MB (15.7 MB
+  with `"s"`). `panic = "abort"` is not an option: the C ABI's
+  `catch_unwind` contract needs unwinding. A size pass applying them is a
+  follow-up, not a precondition.
 - A release gains two Rust legs and an assembly step, and its Maven job
   publishes a second artifact with the same credentials and signing.
 - Consumers need the Android Gradle Plugin 8.5.1 or newer so their package
