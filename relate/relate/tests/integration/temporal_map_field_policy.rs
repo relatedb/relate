@@ -1,7 +1,8 @@
 //! The component-field map policy's boundary inputs (W4b): the epoch
 //! spelling families, the presence notion the validator and the reader share,
-//! an unreadable source field, the zero-offset rendering, and the temporal
-//! fixes round 2's short-zone/epoch/civil-source cases. Each expected value
+//! an unreadable source field, the zero-offset rendering, the DST fall-back
+//! literal resolution, and the temporal fixes round 2's short-zone/epoch/
+//! civil-source cases. Each expected value
 //! was verified against live
 //! Neo4j 2026.09 where the reference engine defines one; the two deliberate
 //! divergences (a null form/epoch sibling is ignored rather than selected)
@@ -358,5 +359,53 @@ fn a_second_leading_sign_in_an_offset_is_a_typed_rejection() {
     assert_eq!(
         text(&mut c, "RETURN toString(time('12:00:00-01:00')) AS x"),
         "12:00:00-01:00"
+    );
+}
+
+/// A zoned datetime literal whose wall clock occurs twice on a DST
+/// fall-back night resolves at the earlier, pre-transition occurrence
+/// when the literal writes no offset — the java.time rule the reference
+/// engine answers (`2024-10-27T01:30[Europe/London]` is the `+01:00`
+/// half, `2024-11-03T01:30[America/New_York]` the `-04:00` half); the
+/// offset naming the later occurrence still selects it, a spring-forward
+/// gap keeps its forward shift, and an unambiguous wall clock on the same
+/// night keeps its single offset.
+#[test]
+fn a_dst_fall_back_literal_resolves_the_earlier_occurrence() {
+    let mut c = connection();
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime('2024-10-27T01:30[Europe/London]')) AS x"
+        ),
+        "2024-10-27T01:30:00+01:00[Europe/London]"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime('2024-11-03T01:30[America/New_York]')) AS x"
+        ),
+        "2024-11-03T01:30:00-04:00[America/New_York]"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime('2024-10-27T01:30+00:00[Europe/London]')) AS x"
+        ),
+        "2024-10-27T01:30:00Z[Europe/London]"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime('2024-03-31T02:30[Europe/Stockholm]')) AS x"
+        ),
+        "2024-03-31T03:30:00+02:00[Europe/Stockholm]"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime('2024-10-27T00:30[Europe/London]')) AS x"
+        ),
+        "2024-10-27T00:30:00+01:00[Europe/London]"
     );
 }

@@ -530,10 +530,12 @@ fn parse_zoned_dt(s: &str) -> Result<Temporal> {
         let spec = zone_kind(z);
         let (local, offset, zone) = match spec.written() {
             // A supplied offset must name the zone's own occurrence of
-            // the wall clock (never silently replaced), an overlap needs
-            // one, and a gap shifts forward only when none was written.
+            // the wall clock (never silently replaced); without one an
+            // overlap resolves at its earliest (pre-transition)
+            // occurrence, and a gap shifts forward only when none was
+            // written.
             None => {
-                let policy = want.map_or(OverlapPolicy::Reject, OverlapPolicy::Require);
+                let policy = want.map_or(OverlapPolicy::Earliest, OverlapPolicy::Require);
                 let (local, offset) = resolve_wall_forward(z, local, policy)?;
                 (local, offset, Some(z.to_string()))
             }

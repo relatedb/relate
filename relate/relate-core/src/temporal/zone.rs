@@ -162,8 +162,8 @@ impl LocalResolution {
 /// Resolve the wall clock `local` in `tz` — the one call site of chrono's
 /// `from_local_datetime`. Each consumer spells its own policy on the
 /// outcome: [`zone_offset_at`] keeps the earliest occurrence (ADR-0178),
-/// while the zoned-literal parse keeps its supplied-offset
-/// disambiguation.
+/// and the zoned-literal parse adds its supplied offset's disambiguation
+/// on top of that earliest rule.
 pub(super) fn resolve_local(tz: Tz, local: NaiveDateTime) -> LocalResolution {
     match tz.from_local_datetime(&local) {
         chrono::LocalResult::Single(dt) => LocalResolution::Unique(dt),
@@ -206,11 +206,13 @@ enum WallClock {
 /// wall-clock resolver consults instead of re-spelling the earlier/later
 /// match. Its main decision is which occurrence of a DST overlap (a wall
 /// clock that occurs twice) is kept; [`Self::admits_unique`] and
-/// [`Self::shifts_gap`] answer the two other questions a supplied offset
-/// (`Require`/`Reject`) changes, so the resolver never re-matches variants.
+/// [`Self::shifts_gap`] answer the two other questions a `Require`d offset
+/// changes, so the resolver never re-matches variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OverlapPolicy {
-    /// The earliest (pre-transition) occurrence (ADR-0178).
+    /// The earliest (pre-transition) occurrence (ADR-0178): the rule for a
+    /// wall clock that names no offset of its own — a zoned literal
+    /// without one, and a component constructor.
     Earliest,
     /// The occurrence at this offset when it is one of the two (a source
     /// `datetime`'s stored offset), else the earliest.
@@ -218,9 +220,6 @@ pub(super) enum OverlapPolicy {
     /// Only the occurrence at this offset (an offset written beside a
     /// bracketed zone); another offset is ambiguous.
     Require(i32),
-    /// Neither occurrence: the overlap itself is ambiguous (a literal that
-    /// wrote no offset).
-    Reject,
 }
 
 impl OverlapPolicy {
@@ -229,7 +228,7 @@ impl OverlapPolicy {
     pub(super) fn admits_unique(self, offset: i32) -> bool {
         match self {
             Self::Require(want) => want == offset,
-            Self::Earliest | Self::Prefer(_) | Self::Reject => true,
+            Self::Earliest | Self::Prefer(_) => true,
         }
     }
 
@@ -247,7 +246,7 @@ impl OverlapPolicy {
             Self::Prefer(want) if want == later => Some(later),
             Self::Prefer(_) => Some(earlier),
             Self::Require(want) if want == earlier || want == later => Some(want),
-            Self::Require(_) | Self::Reject => None,
+            Self::Require(_) => None,
         }
     }
 }
@@ -295,7 +294,8 @@ pub(super) fn zone_offset_mismatch(zone: &str) -> Error {
 /// Resolve a wall clock the way Neo4j's constructors do: a unique time
 /// stands (under [`OverlapPolicy::Require`] its offset must be the supplied
 /// one, else [`zone_offset_mismatch`]); an overlap picks its occurrence by
-/// `overlap` (an unpicked overlap is the ambiguous-datetime error); a gap
+/// `overlap` (a `Require`d offset naming neither occurrence is the
+/// ambiguous-datetime error); a gap
 /// shifts the wall clock forward by the gap and resolves at the
 /// post-transition offset (`datetime('2020-03-29T02:30[Europe/Stockholm]')`
 /// is `03:30+02:00`) — except under `Require`, where an explicit offset

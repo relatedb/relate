@@ -336,3 +336,11 @@ entry.**
   the 5.0 UTC tags" alternative for connections that negotiate the Bolt
   4.4 `patch_bolt` `utc` patch: there `0x49`/`0x69` decode and the legacy
   `0x46`/`0x66` are rejected. Without the patch this ADR is unchanged.
+- **2026-12-02 — the item 4 parenthetical on the string parser no longer
+  holds.** "`parse.rs`'s string parser rejects overlaps too, but the wire
+  path follows the `iana_offset_at` precedent" is stale: a zoned literal
+  that writes no offset now resolves a DST overlap at the earliest
+  occurrence — the same rule the wire path follows, matching the reference
+  engine's java.time resolution (recorded as a later reference on
+  [ADR-0178](./0178-engine-zone-resolver.md)). The 0x66 decode contract
+  pinned here is unchanged.
