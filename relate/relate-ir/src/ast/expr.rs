@@ -393,12 +393,17 @@ impl BinaryOp {
 
     /// The constant this binary node folds to when an operand is the
     /// operator's absorbing boolean constant (`x OR true` → `true`,
-    /// `x AND false` → `false`), or `None` when it does not fold: the
-    /// reference engine's rewriter discards the whole node — operands
-    /// included — before variable resolution (`MiscAcceptance` "IN
-    /// predicate with undefined variable is accepted when it can be
-    /// rewritten away"). Exact under Cypher's three-valued logic
-    /// (`null OR true` is `true`, `null AND false` is `false`).
+    /// `x AND false` → `false`), or `None` when it does not fold. Exact
+    /// under Cypher's three-valued logic (`null OR true` is `true`,
+    /// `null AND false` is `false`). A runtime-value shortcut only: both
+    /// operands are still lowered and variable-resolved first, unconditionally
+    /// (REL8-2583: `true OR zz` still raises `Variable 'zz' not defined`) —
+    /// this never exempts an operand from name resolution. Two readers apply
+    /// it after that resolution: the planner (`relate-planner::expr_check`)
+    /// exempts a folded-away operand from the static boolean-operand *type*
+    /// rule (ADR-0511), and the executor (`relate-executor`'s scalar and
+    /// aggregate evaluators) skips *evaluating* the folded-away operand's
+    /// value, so `count(*) OR true` never runs the count.
     pub fn absorbing_constant(self, left: &Expr, right: &Expr) -> Option<bool> {
         match (self, left, right) {
             (BinaryOp::Or, Expr::Bool(true), _) | (BinaryOp::Or, _, Expr::Bool(true)) => Some(true),

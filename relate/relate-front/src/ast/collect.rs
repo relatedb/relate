@@ -16,8 +16,8 @@ use crate::ident_hash::{IdentBuildHasher, IdentHashMap, IdentHashSet};
 
 use relate_error::EngineError;
 use relate_parser::{
-    Clause, Expr, InterpPart, LiteralValue, MatchClause, PatternElement, PatternPath, ReturnItem,
-    Statement, UnionPart,
+    Clause, Expr, InterpPart, MatchClause, PatternElement, PatternPath, ReturnItem, Statement,
+    UnionPart,
 };
 
 use super::naming::{effective_name, item_variable};
@@ -333,45 +333,8 @@ pub(crate) fn check_expr_vars_defined(
     scope: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     let mut vars = IdentHashSet::default();
-    walk_expr_with(
-        expr,
-        &mut |node: &Expr| {
-            if let Expr::Variable(v) = node {
-                vars.insert(v.clone());
-            }
-            Ok(())
-        },
-        |parent, child| {
-            expr_child_reaches_scope(parent, child) && !is_dead_boolean_operand(parent, child)
-        },
-        SubqueryDescent::Opaque,
-    )?;
+    collect_expr_variables(expr, &mut vars);
     check_names_allowed(&vars, |v| scope.contains(v))
-}
-
-/// Whether `child` is the unreachable operand of `parent` under the
-/// reference engine's `x OR true` / `x AND false` rewrite. That rewriter
-/// runs before variable resolution, so the dead side's variables are never
-/// resolved (`MiscAcceptance` "IN predicate with undefined variable is
-/// accepted when it can be rewritten away").
-fn is_dead_boolean_operand(parent: &Expr, child: &Expr) -> bool {
-    let Expr::Binary(binary) = parent else {
-        return false;
-    };
-    let constant = match binary.op {
-        "OR" => true,
-        "AND" => false,
-        _ => return false,
-    };
-    let is_constant =
-        |e: &Expr| matches!(e, Expr::Literal(LiteralValue::Bool(v)) if *v == constant);
-    if is_constant(&binary.right) {
-        std::ptr::eq(child, &binary.left)
-    } else if is_constant(&binary.left) {
-        std::ptr::eq(child, &binary.right)
-    } else {
-        false
-    }
 }
 
 /// Whether a pattern is relationship-bearing: a `Relationship` element, or

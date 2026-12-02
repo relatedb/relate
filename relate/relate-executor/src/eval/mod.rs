@@ -421,6 +421,20 @@ pub fn eval(
             unary(*op, v)
         }
         Expr::Binary { op, left, right } => {
+            // The absorbing-constant fold (`x OR true`, `x AND false`)
+            // runs here, at evaluation, not at lowering: REL8-2583 moved
+            // variable resolution to run over both operands unconditionally
+            // (`true OR zz` must still raise `UndefinedVariable`), so the
+            // fold can no longer discard the dead operand before that
+            // check sees it. Folding here instead keeps the dead operand's
+            // *runtime value* unevaluated, matching live Neo4j: `count(*)
+            // OR true` still returns `true` without ever evaluating
+            // `count(*)`, and `n.flag OR (1 / 0 = 1)` still raises the
+            // division error, because `absorbing_constant` only fires on a
+            // literal `true`/`false` operand, never a dynamic one.
+            if let Some(folded) = op.absorbing_constant(left, right) {
+                return Ok(Value::Bool(folded));
+            }
             let l = eval(graph, row, left, params)?;
             let r = eval(graph, row, right, params)?;
             binary(graph, *op, l, r)

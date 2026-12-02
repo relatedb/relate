@@ -256,7 +256,13 @@ fn check_expr_ctx(
                     ExprPos::Value
                 }
             };
-            check_operands(env, is_write_procedure, operand_pos, &[operand.as_ref()])?;
+            check_operands(
+                env,
+                is_write_procedure,
+                operand_pos,
+                &[operand.as_ref()],
+                false,
+            )?;
         }
         Expr::Binary { op, left, right } => {
             check_binary(env, is_write_procedure, *op, left, right)?;
@@ -500,24 +506,39 @@ fn check_call(
 
 /// Walk every operand at `pos`, then reject a statically non-boolean one when
 /// `pos` reads booleans: all operands are walked first, so a name error
-/// outranks the static type rejection.
+/// outranks the static type rejection. `skip_static_check` carries
+/// [`check_binary`]'s absorbing-constant exemption (ADR-0511): the walk
+/// always runs, the static-type rejection is the one phase it skips.
 fn check_operands(
     env: &Env,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     pos: ExprPos,
     operands: &[&Expr],
+    skip_static_check: bool,
 ) -> Result<()> {
     for operand in operands {
         check_expr_ctx(env, is_write_procedure, operand, pos)?;
     }
-    for operand in operands {
-        pos.reject_static_non_bool(operand)?;
+    if !skip_static_check {
+        for operand in operands {
+            pos.reject_static_non_bool(operand)?;
+        }
     }
     Ok(())
 }
 
-/// A binary node's checks: the absorbing-constant fold, operand walks, the
-/// boolean-operand requirement, and the `IN` list rule.
+/// A binary node's checks: operand walks, the boolean-operand requirement,
+/// and the `IN` list rule.
+///
+/// `BinaryOp::absorbing_constant` folds a boolean connective's value at
+/// evaluation time (`x OR true` → `true`), but live Neo4j still resolves
+/// both operands' variables first — `true OR zz`, `zz OR true` and `false
+/// AND zz` all raise `Variable 'zz' not defined` — so the fold is a
+/// runtime-value shortcut, never a scope-checking exemption: both operands
+/// are always walked for name resolution. ADR-0511 (LABS-400) keeps a
+/// narrower exemption on top: a statically non-boolean operand the fold
+/// discards (`1 OR true`) is not rejected for its static type, since the
+/// whole node evaluates to the constant regardless of that operand's type.
 fn check_binary(
     env: &Env,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
@@ -525,21 +546,12 @@ fn check_binary(
     left: &Expr,
     right: &Expr,
 ) -> Result<()> {
-    // A binary node carrying its operator's absorbing boolean
-    // constant (`x OR true`, `x AND false`) folds to that constant
-    // before variable resolution — the same rewrite
-    // `BinaryOp::absorbing_constant` documents — so every operand
-    // is discarded and there is nothing here to check
-    // (`MiscAcceptance` "IN predicate with undefined variable is
-    // accepted when it can be rewritten away").
-    if op.absorbing_constant(left, right).is_some() {
-        return Ok(());
-    }
     check_operands(
         env,
         is_write_procedure,
         ExprPos::of_binary_operands(op),
         &[left, right],
+        op.absorbing_constant(left, right).is_some(),
     )?;
     if op == BinaryOp::In {
         if let Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_) = right {

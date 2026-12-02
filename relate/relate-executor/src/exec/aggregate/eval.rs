@@ -230,6 +230,17 @@ pub(crate) fn agg_eval<'e>(
                 agg_eval(graph, scope, expr, params)
             })
         }
+        // The same absorbing-constant fold `eval`'s scalar `Expr::Binary`
+        // arm applies (`count(*) OR true` never evaluates `count(*)`): tried
+        // before the bind-and-rebuild, which would otherwise `agg_eval` the
+        // discarded operand — discovering and computing an aggregate call
+        // the folded value never reads. A non-absorbing binary node falls
+        // through to the same compound path every other arm below rides.
+        Expr::Binary { op, left, right } => match op.absorbing_constant(left, right) {
+            Some(_) if scope.is_discovery() => Ok(Value::Null),
+            Some(folded) => Ok(Value::Bool(folded)),
+            None => agg_eval_compound(graph, scope, expr, params),
+        },
         // Every compound arm rides the one bind-and-rebuild (see
         // `bind_enclosing_children`, which owns the rationale).
         Expr::List(_)
@@ -239,7 +250,6 @@ pub(crate) fn agg_eval<'e>(
         | Expr::Quantifier { .. }
         | Expr::Reduce { .. }
         | Expr::AllReduce { .. }
-        | Expr::Binary { .. }
         | Expr::Unary { .. }
         | Expr::Property { .. }
         | Expr::IsType { .. }

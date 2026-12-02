@@ -14,7 +14,7 @@ use crate::exec::graph_stats::GraphStats;
 use crate::exec::kernels::memo::Memoized;
 use crate::exec::kernels::program::NodePred;
 use crate::exec::pattern_policies::{reduce_row, MatchReduce, ReduceSink, RowFold};
-use crate::exec::pushdown::flatten_and_owned;
+use crate::exec::pushdown::{and_conjuncts, flatten_and_owned};
 use crate::exec::sink::SinkProjection;
 use crate::pattern_walk::node_candidates;
 use crate::row::Row;
@@ -145,7 +145,7 @@ fn extract_batch_exists<'a>(
     required_var: Option<&SmallName>,
 ) -> Option<BatchExistsConjunct<'a>> {
     let mut flat_refs: Vec<&'a Expr> = Vec::new();
-    collect_and_refs(where_expr, &mut flat_refs);
+    and_conjuncts(where_expr, &mut flat_refs);
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
 
     for (idx, &expr) in flat_refs.iter().enumerate() {
@@ -239,20 +239,6 @@ fn row_correlates_other_sub_var(
 ) -> bool {
     row.keys()
         .any(|name| seed_var != name.as_str() && sub_vars.iter().any(|v| v == name.as_str()))
-}
-
-fn collect_and_refs<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
-    if let Expr::Binary {
-        op: relate_ir::BinaryOp::And,
-        left,
-        right,
-    } = expr
-    {
-        collect_and_refs(left, out);
-        collect_and_refs(right, out);
-    } else {
-        out.push(expr);
-    }
 }
 
 /// Evaluate all `other_conjuncts` on `row`, returning `true` iff every conjunct holds.

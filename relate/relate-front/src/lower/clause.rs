@@ -504,10 +504,8 @@ fn split_match_where(m: &cl::MatchClause) -> Result<MatchWhereHalves> {
         .partition(|conjunct| crate::ast::collect::expr_mentions_variable(conjunct, score_var));
     // Each side folds back through the IR's one conjunction constructor
     // (left-associative `AND`: each conjunct becomes the right child of
-    // the chain built so far); the folding never hits the
-    // absorbing-constant special case the canonical `binary_expr`
-    // carries — each part is a user conjunct, and the constants that
-    // case folds were single conjuncts before the split.
+    // the chain built so far) — `lower_expr` lowers each conjunct
+    // unconditionally, with no constant-folding of its own.
     let lowered = |side: Vec<&cl::Expr>| -> Result<Option<mdb::Expr>> {
         Ok(mdb::Expr::conjunction(
             side.into_iter()
