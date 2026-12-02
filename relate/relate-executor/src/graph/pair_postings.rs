@@ -322,21 +322,35 @@ impl PairPostings {
         if prefix == 0 || total <= prefix {
             return;
         }
-        if let Some(distinct) = distinct {
-            let distinct = usize::try_from(distinct).unwrap_or(usize::MAX);
-            let want = distinct
-                .saturating_add(distinct / PRESIZE_MARGIN_DIVISOR)
-                .min(total);
-            self.reserve_in_busiest(|held| want.saturating_sub(held));
+        let Some(estimate) = self.final_distinct_estimate(prefix, total, distinct) else {
             return;
+        };
+        self.reserve_in_busiest(|held| estimate.saturating_sub(held));
+    }
+
+    /// The one estimate of the build's final distinct count `presize` sizes
+    /// from, capped at `total`: the published `distinct` plus its margin
+    /// when there is one, otherwise the prefix's bucket count scaled to
+    /// `total` when the prefix looks unique, otherwise `None` (nothing to
+    /// reserve). The published count saturates in `u64` first: a count above
+    /// `total` is capped by `total` anyway.
+    fn final_distinct_estimate(
+        &self,
+        prefix: usize,
+        total: usize,
+        distinct: Option<u64>,
+    ) -> Option<usize> {
+        if let Some(distinct) = distinct {
+            let capped = distinct.min(total as u64);
+            let want = capped.saturating_add(capped / PRESIZE_MARGIN_DIVISOR as u64);
+            return Some(want.min(total as u64) as usize);
         }
         let buckets = self.ints.len() + self.others.len();
         let ids = self.ints.posted() + self.others.posted();
         if buckets == 0 || buckets * 100 < ids * PRESIZE_UNIQUE_PERCENT {
-            return;
+            return None;
         }
-        let rest = total - prefix;
-        self.reserve_in_busiest(|held| held.saturating_mul(rest) / prefix);
+        Some((buckets.saturating_mul(total) / prefix).min(total))
     }
 
     /// The two tables' bucket capacities, `(integer, general)`: what a
