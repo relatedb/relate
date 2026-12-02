@@ -941,7 +941,7 @@ jobs:
           set -euo pipefail
           ndk="$(bash scripts/build-android.sh --print-ndk-version)"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" < <(yes) >/dev/null
-          cargo install cargo-ndk --version 4.1.2 --locked
+          cargo install cargo-ndk --version "$(bash scripts/build-android.sh --print-cargo-ndk-version)" --locked
       - name: Build, strip, and assert 16 KB alignment
         id: build
         run: echo "lib=$(bash scripts/build-android.sh ${{ matrix.target }})" >> "$GITHUB_OUTPUT"

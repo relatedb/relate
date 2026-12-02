@@ -4,7 +4,8 @@
 # triple, mirroring build-xcframework.sh --build-target.
 #
 # usage: build-android.sh TRIPLE        aarch64-linux-android | x86_64-linux-android
-#        build-android.sh --print-ndk-version   the pinned NDK, for the CI install step
+#        build-android.sh --print-ndk-version | --print-cargo-ndk-version
+#                                       the pins, for the CI install steps
 #
 # Env:
 #   ANDROID_NDK_HOME   the NDK root (default: $ANDROID_HOME/ndk/$NDK_VERSION)
@@ -16,13 +17,15 @@
 set -euo pipefail
 
 NDK_VERSION="${NDK_VERSION:-28.2.13676358}"
+# The cargo-ndk pin (ADR-0750 §5): one home, read by the CI install steps.
+CARGO_NDK_VERSION="4.1.2"
 ANDROID_API="${ANDROID_API:-26}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if [ "${1:-}" = "--print-ndk-version" ]; then
-  echo "$NDK_VERSION"
-  exit 0
-fi
+case "${1:-}" in
+  --print-ndk-version) echo "$NDK_VERSION"; exit 0 ;;
+  --print-cargo-ndk-version) echo "$CARGO_NDK_VERSION"; exit 0 ;;
+esac
 
 triple="${1:-}"
 case "$triple" in
