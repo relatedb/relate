@@ -159,3 +159,9 @@ so the filter sees the names a written `WHERE` could. `OPTIONAL CALL`
 keeps the outer row when the filter removes every yielded row. The
 composition rules of registered procedures still apply (`YIELD *` and a
 `WHERE` on a standalone call stay errors).
+
+A procedure may declare `:: VOID` in place of the output field list: the
+declaration of no output, identical to omitting the output list (Neo4j's
+procedure-signature spelling, which the openCypher test fixtures use for
+procedures that yield nothing). It is accepted only in a procedure's
+output position; a function's return type stays a value type.

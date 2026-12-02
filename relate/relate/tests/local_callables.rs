@@ -438,6 +438,31 @@ fn void_procedure_needs_no_yield() {
 }
 
 #[test]
+fn a_procedure_declared_void_is_a_unit_procedure() {
+    let mut c = gated_connection();
+    // `:: VOID` declares the same no-output procedure as omitting the list.
+    let r = c
+        .query("DEFINE PROCEDURE noop(i :: INTEGER) :: VOID { FINISH } CALL noop(1)")
+        .unwrap();
+    assert!(r.rows.is_empty());
+    let r = c
+        .query(
+            "DEFINE PROCEDURE noop(i :: INTEGER) :: VOID { FINISH } \
+             UNWIND [1, 2, 3] AS i CALL noop(i) RETURN count(*) AS n",
+        )
+        .unwrap();
+    assert_eq!(r.rows, vec![vec![Value::Int(3)]]);
+    // A void procedure has no column to yield.
+    let err = c
+        .query("DEFINE PROCEDURE noop() :: VOID { FINISH } CALL noop() YIELD x RETURN x")
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("naming results implicitly"),
+        "{err}"
+    );
+}
+
+#[test]
 fn procedure_and_function_definitions_inside_a_subquery() {
     // An evens/odds split driven by a local function and a local
     // procedure defined inside the scoped CALL body.

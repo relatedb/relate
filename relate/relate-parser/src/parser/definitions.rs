@@ -10,7 +10,8 @@
 //! <definition statement>   ::= DEFINE <procedure definition>
 //!                             | DEFINE <function definition>
 //! <procedure definition>   ::= PROCEDURE <qualified name> <callable input
-//!                              signature> [ <typed> ( <output fields> ) ]
+//!                              signature> [ <typed> ( <output fields> )
+//!                              | <typed> VOID ]
 //!                              { <procedure specification> }
 //! <function definition>    ::= FUNCTION <qualified name> <callable input
 //!                              signature> [ <typed> <value type> ]
@@ -98,7 +99,7 @@ impl<'a> Parser<'a> {
         let params = self.parse_local_input_signature(&name)?;
 
         let output = if self.at_typed_marker() {
-            Some(self.parse_local_output(kind, &name)?)
+            self.parse_local_output(kind, &name)?
         } else {
             None
         };
@@ -255,14 +256,20 @@ impl<'a> Parser<'a> {
     /// Parses the declared output type after the `<typed>` marker:
     /// a procedure's `( field [:: type] , ... )` field list (42NAJ on
     /// `NOT NULL`) or a function's `<value type>` return type (42NAK).
+    /// A procedure's `VOID` declares no output at all -- the same
+    /// declaration as omitting the output list, so it returns `None`.
     fn parse_local_output(
         &mut self,
         kind: LocalCallableKind,
         callable: &SmallName,
-    ) -> ParseResult<LocalOutput> {
+    ) -> ParseResult<Option<LocalOutput>> {
         self.consume_typed_marker();
         match kind {
             LocalCallableKind::Procedure => {
+                if self.peek_is_ident("void") {
+                    self.next_token();
+                    return Ok(None);
+                }
                 self.expect(TokenType::LeftParen)?;
                 let mut fields = Vec::new();
                 if self.peek_type() != TokenType::RightParen {
@@ -300,7 +307,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect(TokenType::RightParen)?;
-                Ok(LocalOutput::Fields(fields))
+                Ok(Some(LocalOutput::Fields(fields)))
             }
             LocalCallableKind::Function => {
                 let t = self.parse_value_type()?;
@@ -312,7 +319,7 @@ impl<'a> Parser<'a> {
                         callable
                     )));
                 }
-                Ok(LocalOutput::Type(t))
+                Ok(Some(LocalOutput::Type(t)))
             }
         }
     }
@@ -607,6 +614,24 @@ mod tests {
             error.contains("is not supported as local function return type"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_procedure_declares_no_output_with_void() {
+        let definitions = |query: &str| parse(query).expect("parses").definitions;
+        let voided = definitions("DEFINE PROCEDURE foo() :: VOID { FINISH } CALL foo()");
+        let omitted = definitions("DEFINE PROCEDURE foo() { FINISH } CALL foo()");
+        assert_eq!(voided[0].output, omitted[0].output);
+        assert!(voided[0].output.is_none());
+        // Case-insensitive.
+        let lower = definitions("DEFINE PROCEDURE foo() :: void { FINISH } CALL foo()");
+        assert!(lower[0].output.is_none());
+    }
+
+    #[test]
+    fn void_is_not_a_function_return_type() {
+        let error = definition_err("DEFINE FUNCTION foo() :: VOID = 1 RETURN foo()");
+        assert!(error.contains("VOID"), "{error}");
     }
 
     #[test]

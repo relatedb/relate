@@ -1205,7 +1205,8 @@ call it from the same query (Neo4j's CIP-231, behind the
 `RELATE_PREVIEW=local-callables` preview gate, ADR-0371 / ADR-0382).
 A definition block heads any statement block — the top level, or a braced
 body (`CALL { … }`, a conditional arm, a `COLLECT { … }` subquery, a NEXT
-stage):
+stage). A procedure that returns no columns may declare `:: VOID` (the same as
+omitting the output list):
 
 ```cypher
 DEFINE FUNCTION isEven(num, radix = 2) =
