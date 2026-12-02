@@ -363,6 +363,13 @@ pub(crate) fn compile_frontier<'a>(
     let engine = graph.pattern_engine();
     // The structural proof engine: the NFA compiler's declines are this
     // arm's declines.
+    // A quantified group predicate reading a name only a later element
+    // declares is decided against that name's final binding, per
+    // iteration (`relate_ir::qpp_predicate_split`): the frontier holds no
+    // such per-iteration state, so the DFS answers.
+    if relate_ir::path_defers_qpp_predicates(pattern) {
+        return Err(FrontierDecline::GuardedGroup);
+    }
     let nfa = nfa::compile(graph, pattern, engine).ok_or(FrontierDecline::NfaShape)?;
     // A predicate-guarded NFA (the forced rung's class F — a quantified
     // group whose WHERE references its own pattern variables) compiles,

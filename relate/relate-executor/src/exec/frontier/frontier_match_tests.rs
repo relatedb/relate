@@ -428,6 +428,25 @@ fn the_capped_want_counts_skip() {
     );
 }
 
+// A quantified group predicate over a name only a later element declares
+// is decided per iteration against that name's final binding: the matcher
+// arm declines it by name before the compiler sees it. The same predicate
+// over the group's own names keeps the compiler's decline.
+#[test]
+fn declines_a_group_predicate_over_a_later_declared_name() {
+    let graph = corpus_graph();
+    declines_with(
+        "MATCH p = (x)((a)-[r:KNOWS]-(b WHERE b.ID < y.ID)){1,}(y) RETURN p LIMIT 100",
+        &graph,
+        FrontierDecline::GuardedGroup,
+    );
+    declines_with(
+        "MATCH p = (x)((a)-[r:KNOWS]-(b WHERE b.ID < a.ID)){1,}(y) RETURN p LIMIT 100",
+        &graph,
+        FrontierDecline::NfaShape,
+    );
+}
+
 // The structural declines the NFA compiler owns — its declines are this
 // arm's declines, one shape each from the coverage corpus's out-of-
 // vocabulary neighborhoods (the compiler's own suite pins each in

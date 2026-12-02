@@ -471,3 +471,41 @@ fn twelve_level_branching_reachability_counts_answer_without_enumeration() {
         );
     }
 }
+
+/// A quantified group predicate over a singleton declared after the group
+/// is decided per iteration against that singleton's final binding, and
+/// both forced legs answer identically: the frontier rung declines such a
+/// group (the walker answers on the `nfa` leg too).
+#[test]
+fn later_declared_group_predicate_answers_identically_on_both_legs() {
+    const CHAIN: &str = "CREATE (a:N {h:5})-[:R]->(b:N {h:1})-[:R]->(u:N {h:3})-[:R]->(:N {h:0})";
+    let queries = [
+        (
+            "MATCH ((a)-[e]->(b) WHERE u.h IS NULL)+ (u) RETURN count(*) AS c",
+            0,
+        ),
+        (
+            "MATCH ((a)-[e]->(b) WHERE u.h IS NOT NULL)+ (u) RETURN count(*) AS c",
+            6,
+        ),
+        (
+            "MATCH ((a)-[e]->(b) WHERE a.h > u.h)+ (u) RETURN count(*) AS c",
+            4,
+        ),
+        (
+            "MATCH (x)((:N)-[:R]->(:N) WHERE u.h > 2){1,2} (u) RETURN count(*) AS c",
+            2,
+        ),
+    ];
+    for engine in ["nfa", "walk"] {
+        let mut conn = open_with_engine(engine);
+        run(&mut conn, CHAIN);
+        for (query, expected) in queries {
+            assert_eq!(
+                rows(&mut conn, query),
+                vec![vec![relate::Value::Int(expected)]],
+                "{engine}: {query}"
+            );
+        }
+    }
+}

@@ -213,6 +213,11 @@ pub(super) fn route_shape<'p>(
     // vocabulary decoded once, here. An explicit `WALK` (whose longer
     // answers may reuse a relationship) stays on GPM: the length-class
     // walk enumerates trails, so a count selector declines it (ADR-0607).
+    // A group predicate over a later-declared name is decided per
+    // iteration against its final binding: only the GPM walk holds that.
+    if relate_ir::path_defers_qpp_predicates(path) {
+        return None;
+    }
     let explicit_walk = match path.mode {
         Some(PathMode::Walk) => true,
         None | Some(PathMode::Trail) => false,
@@ -334,8 +339,8 @@ fn routed_hop<'p>(
     // lookup read one position, so they cannot disagree. The arms differ
     // only in where the rel, its filter, inner QPP nodes and bounds come from.
     let (rel, filter, qpp_inner, min, max) = match (rel_element, &filters.filters[1]) {
-        (PatternElement::Quantified(qpp), ElementFilter::Group(inner)) => {
-            let ElementFilter::Rel(filter) = &inner[1] else {
+        (PatternElement::Quantified(qpp), ElementFilter::Group(group)) => {
+            let ElementFilter::Rel(filter) = &group.elements[1] else {
                 return None;
             };
             if let Some(rel) = qpp.implicit_var_length_rel() {

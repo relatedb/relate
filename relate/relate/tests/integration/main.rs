@@ -129,6 +129,7 @@ mod profile_warnings;
 mod projection_paren_transparency;
 mod property_index_numeric_equivalence;
 mod publish_race;
+mod qpp_deferred_predicate;
 mod qpp_memo_equivalence;
 mod read_only;
 mod recovery_fails_closed;

@@ -47,6 +47,9 @@ pub use wcoj::{plan_wcoj, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan};
 fn orientation_locked(path: &PathPattern) -> bool {
     path.has_path_name()
         || !path.has_compact_alternating_elements()
+        // a quantified predicate over a later-declared name is decided
+        // against that name's final binding, in the written order
+        || relate_ir::path_defers_qpp_predicates(path)
         || path.nodes.len() < 2
         || path
             .rels

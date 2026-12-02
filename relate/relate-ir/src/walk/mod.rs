@@ -22,11 +22,16 @@ use relate_names::SmallName;
 
 use crate::{Expr, LabelExpr, MapProjectionItem};
 
+mod qpp;
 mod vars;
 
 // The name-collection family's one path out of the private `vars`
 // module: the crate re-export in `lib.rs` reads these names from here,
 // so the public spelling (`relate_ir::expr_vars` &c.) never changed.
+pub use qpp::{
+    each_element_binding_name, each_group_binding_name, path_defers_qpp_predicates,
+    qpp_predicate_split, qpp_predicates, QppPredicateSplit,
+};
 pub use vars::{
     all_vars_satisfy, correlated_reads, exists_outer_vars, expr_row_vars, expr_vars,
     label_expr_vars, map_projection_shorthand_names, path_pattern_vars, references_any,

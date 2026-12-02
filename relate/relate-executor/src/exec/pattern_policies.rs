@@ -52,7 +52,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::expr_safety::is_bare_node_scan_of;
 use relate_core::{NodeId, RelId, Result, Value};
-use relate_ir::{Expr, PathMode, PathPattern, PatternElement, QuantifiedPathPattern};
+use relate_ir::{
+    each_element_binding_name, each_group_binding_name, Expr, PathMode, PathPattern,
+    PatternElement, QuantifiedPathPattern,
+};
 use relate_names::SmallName;
 
 use crate::eval::{candidate_passes, expr_vars};
@@ -429,35 +432,6 @@ pub(crate) fn binds_a_null(row: &Row, path: &PathPattern) -> bool {
 /// `OPTIONAL MATCH` pads its null-extended row).
 pub(crate) fn binds_a_null_in_any(patterns: &[PathPattern], row: &Row) -> bool {
     patterns.iter().any(|pattern| binds_a_null(row, pattern))
-}
-
-/// The names one pattern element binds, in binding order — the one
-/// enumeration of the whole element-binding vocabulary: a node or
-/// relationship variable, or a quantified group's names (its inner
-/// elements', nested groups' included) and its own subpath variable.
-/// Every per-element consumer reads this: [`element_binding_names`]
-/// collects the set, [`gpm_group_vocabulary`] dedupes it into its list, and
-/// [`binds_a_null`] tests each name against the entering row — so a
-/// consumer can hold a name without building the `Vec`.
-fn each_element_binding_name(element: &PatternElement, f: &mut impl FnMut(&SmallName)) {
-    match element {
-        PatternElement::Node(np) => np.variable.iter().for_each(f),
-        PatternElement::Relationship(rp) => rp.variable.iter().for_each(f),
-        PatternElement::Quantified(qpp) => each_group_binding_name(qpp, f),
-    }
-}
-
-/// A quantified group's whole binding vocabulary — its inner elements'
-/// names (nested groups included) then its own subpath variable: the one
-/// spelling both [`each_element_binding_name`]'s `Quantified` arm and
-/// [`gpm_group_vocabulary`] read.
-fn each_group_binding_name(qpp: &QuantifiedPathPattern, f: &mut impl FnMut(&SmallName)) {
-    for inner in &qpp.elements {
-        each_element_binding_name(inner, f);
-    }
-    if let Some(name) = &qpp.subpath_variable {
-        f(name);
-    }
 }
 
 /// The names one pattern element binds, as a set — [`each_element_binding_name`]
