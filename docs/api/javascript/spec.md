@@ -13,6 +13,14 @@ ADR-0278) — no install scripts. In a repo checkout, or on a platform
 without a published package, it is found via `RELATE_LIB` or the repo
 `target/{debug,release}` directories (the dev fallback).
 
+The Linux platform packages (`@relate/relate-linux-x64`,
+`@relate/relate-linux-arm64`) ship a glibc build that honors the CLI
+spec's [Platform requirements](../cli/spec.md) floor: the release builds
+the library in the pinned baseline container and gate-checks each shipped
+`.so`, so a Linux that runs the CLI binary loads the Node client's
+library too. The floor value and its distro list are the CLI spec's one
+literal; musl Linux is not supported.
+
 The client wraps the **typed C ABI v2** (ADR-0502) through koffi. At
 `require` time it resolves `relate_abi_version()` and refuses to load
 anything but `2` — a library without the symbol or one with a later

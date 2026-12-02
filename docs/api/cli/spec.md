@@ -33,6 +33,23 @@ floor from its `readelf --version-info` symbol versions, fails the release
 when it exceeds `GLIBC_2.35`, and hands the derived value to the APT and
 RPM builders.
 
+`relate-linux-arm64` runs on any arm64 Linux with glibc 2.35 or newer
+(Debian 12+, Ubuntu 22.04+, Fedora 36+): it is cross-compiled in the same
+pinned `rust:1.99-bookworm` container — a Linux leg built on a moving
+runner links against that runner's glibc and ships above the floor, which
+is exactly what the arm64 binary once did — and the same
+`scripts/check-glibc-floor.sh relate-linux-arm64` gate fails the release
+above `GLIBC_2.35`, handing the arm64 APT lane its own derived floor,
+never the x86-64 leg's value.
+
+The shipped Linux natives carry the same floor: `librelate_ffi.so` —
+staged into `@relate/relate-linux-x64`/`@relate/relate-linux-arm64`, the
+Java natives and the NuGet RIDs — is built in that same pinned container
+and gated by the same script, so every glibc-linked Linux artifact the
+release ships, not only the CLI binaries, honors the floor. The Python
+wheel builds separately under manylinux (its own, older floor), and the
+Android natives link bionic, not glibc.
+
 The installers carry the same requirement: on a Linux whose glibc is below
 that floor — or that is not glibc-based (musl, where no glibc version can
 be determined) — `install.sh` refuses before downloading anything, printing
@@ -42,7 +59,8 @@ refuses to start. The floor value is one literal in the installer, the
 release gate, and this section — held together by the installer harness's
 drift guard.
 
-The Debian/Ubuntu package declares that derived floor — `Depends: libc6
+The Debian/Ubuntu package declares the derived floor of its own
+architecture's binary — `Depends: libc6
 (>= <the derived floor>)` — and is served from the signed APT repository at
 <https://relatedb.ai/apt> ([ADR-0659](../../adr/0659-package-manager-distribution-channels.md),
 install steps in the README).

@@ -18,6 +18,17 @@ entry point per operation (ADR-0220).
 Empty URIs honor `RELATE_SNAPSHOT_FORMAT`. Persistent URIs honor
 `RELATE_CHECKPOINT_INTERVAL_SECS` and `RELATE_LOGICAL_GRAPH_SIZE_LIMIT`.
 
+## Platform requirements
+
+The Linux `librelate_ffi` builds are glibc builds: the release builds them
+in the same pinned baseline container as the CLI binaries and gate-checks
+each shipped `.so` with the CLI's floor script, so any Linux the CLI
+spec's [Platform requirements](../cli/spec.md) covers loads the library
+too — the floor value and its distro list live there, in the installer and
+in the release gate as one literal. The Android natives are a separate
+bionic build (ADR-0750); musl Linux is not a glibc floor and is not
+supported.
+
 ## Usage
 
 ```c

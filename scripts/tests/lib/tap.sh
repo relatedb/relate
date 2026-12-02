@@ -1,9 +1,10 @@
 # The one TAP-ish assertion harness for the scripts/tests shell tests
 # (LABS-622): numbered `ok`/`not ok` lines, a SKIP form, command wrappers
 # that state their own outcome, a silent-failure assertion, an equality
-# assertion over extracted literals, a sandbox helper with signal-safe
-# cleanup, and a plan+summary footer whose exit status is 0 only when
-# nothing failed. POSIX sh bodies — source it:
+# assertion over extracted literals, an absence assertion over capture
+# files, a sandbox helper with signal-safe cleanup, and a plan+summary
+# footer whose exit status is 0 only when nothing failed. POSIX sh
+# bodies — source it:
 #   . "$(dirname -- "$0")/lib/tap.sh"
 #
 # State (tap_num, tap_passed, tap_failed, sandbox, and the helpers'
@@ -88,6 +89,38 @@ assert_failed_empty() { # $1 = description; rest = the command that must print n
 	# tap_check. The command's status is scratch, never tap_status (that
 	# is tap_run_capture's outcome channel).
 	[ -z "$tap_out" ] && [ "$tap_cmd_status" -ne 0 ]; tap_check "$tap_desc" $?
+}
+
+assert_absent() { # $1 = description, $2 = literal needle, $3 = file — the fixed
+	# string must not appear in the file; a not-ok line carries the lines
+	# that did, paste-joined on the failure line. A missing file is its
+	# own failure, never a pass, and so is a grep that could not read or
+	# match: grep's status is three-valued (0 found, 1 absent, 2 error)
+	# and each value routes to its own outcome — an error can never
+	# masquerade as absence. The needle is literal (grep -F): callers
+	# pass the exact text they forbid, never a pattern. The absence
+	# counterpart of assert_failed_empty: that one binds a failing
+	# command's empty stdout, this one a capture file's content.
+	tap_desc=$1
+	tap_absent_needle=$2
+	tap_absent_file=$3
+	if [ ! -f "$tap_absent_file" ]; then
+		tap_not_ok "$tap_desc: no capture file $tap_absent_file to read"
+		return
+	fi
+	tap_absent_out=$(grep -F "$tap_absent_needle" "$tap_absent_file")
+	tap_absent_status=$?
+	case $tap_absent_status in
+	0)
+		tap_not_ok "$tap_desc: $(printf '%s\n' "$tap_absent_out" | paste -sd';' -)"
+		;;
+	1)
+		tap_ok "$tap_desc"
+		;;
+	*)
+		tap_not_ok "$tap_desc: grep could not read the capture (status $tap_absent_status)"
+		;;
+	esac
 }
 
 assert_same() { # $1 = description, $2.. = values that must all be non-empty and equal
