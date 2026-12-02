@@ -39,35 +39,53 @@ fn ascii_class(escaped: char) -> Option<&'static str> {
         .map(|(_, set)| *set)
 }
 
-/// A pattern rewritten so the regex crate's class escapes read as Java's:
-/// each one becomes the ASCII set [`ASCII_CLASSES`] gives it.
+/// A pattern rewritten so the regex crate's defaults read as Java's.
+///
+/// Two rewrites, both purely local:
+///
+/// * each class escape becomes the ASCII set Java gives it, taken from
+///   [`ASCII_CLASSES`];
+/// * the `:` of a `[:` pair is escaped, because Java has no POSIX bracket
+///   classes — it reads `[[:alpha:]]` as a nested set of the characters
+///   `:alph`, so `'A' =~ '[[:alpha:]]'` is false. Escaping the colon stops
+///   the regex crate reading a POSIX class and leaves exactly that set.
 ///
 /// Everything else is copied verbatim: `.`, negated classes, `\p{…}`,
 /// non-ASCII literals and inline flags keep the behavior they have, which
-/// is why the class escapes are rewritten one at a time rather than by
+/// is why the two constructs are rewritten one at a time rather than by
 /// building the whole pattern without Unicode support — Java's own `.`,
 /// negated classes and property classes are Unicode-aware too.
 pub(super) fn java_defaults(pattern: &str) -> Cow<'_, str> {
     // Allocated only once a rewrite is due: the overwhelmingly common
-    // pattern carries no class escape and is borrowed through.
+    // pattern carries neither construct and is borrowed through.
     let mut rewritten = String::new();
     // How much of `pattern` has been flushed into the rewrite.
     let mut copied = 0;
     let mut cursor = pattern.char_indices().peekable();
     while let Some((at, c)) = cursor.next() {
-        if c != '\\' {
-            continue;
-        }
-        // An escape is two characters, consumed together: in `\\w` the
-        // `\\` is an escaped backslash and the `w` an ordinary literal.
-        let Some(ascii) = cursor.next().and_then(|(_, escaped)| ascii_class(escaped)) else {
+        // An arm's replacement is what its trigger became, covering `at`
+        // through whatever that arm consumed from the cursor — no arm
+        // re-emits a character it did not consume. Every position that
+        // triggers no rewrite yields `None` and leaves through the one
+        // `else`.
+        let replacement = match c {
+            // An escape is two characters, consumed together: in `\\w` the
+            // `\\` is an escaped backslash and the `w` an ordinary literal.
+            '\\' => cursor.next().and_then(|(_, escaped)| ascii_class(escaped)),
+            // The colon of a `[:` pair, read from the text already copied
+            // rather than by consuming the `[`, so the bracket stays part
+            // of the verbatim copy.
+            ':' if pattern[..at].ends_with('[') => Some(r"\:"),
+            _ => None,
+        };
+        let Some(replacement) = replacement else {
             continue;
         };
         rewritten.push_str(&pattern[copied..at]);
-        rewritten.push_str(ascii);
-        // The cursor already stands past both characters of the escape, so
-        // the resume position is read from it rather than recomputed — the
-        // one place the replacement and the cursor agree by construction.
+        rewritten.push_str(replacement);
+        // The cursor already stands past everything this arm consumed, so
+        // the resume position is read from it rather than recomputed per
+        // arm — the one place the two agree by construction.
         copied = cursor.peek().map_or(pattern.len(), |(next, _)| *next);
     }
     if rewritten.is_empty() {
@@ -82,11 +100,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pattern_needing_no_rewrite_is_borrowed_through() {
+    fn only_a_rewritten_pattern_allocates() {
         assert!(matches!(java_defaults("a.c"), Cow::Borrowed(_)));
         assert!(matches!(java_defaults(r"\\w"), Cow::Borrowed(_)));
         assert!(matches!(java_defaults(""), Cow::Borrowed(_)));
         assert!(matches!(java_defaults(r"\w"), Cow::Owned(_)));
+        assert!(matches!(java_defaults("[[:alpha:]]"), Cow::Owned(_)));
     }
 
     #[test]
@@ -118,10 +137,20 @@ mod tests {
     }
 
     #[test]
-    fn the_rewrite_repeats_across_one_pattern() {
+    fn the_colon_of_a_bracket_pair_is_escaped() {
+        assert_eq!(java_defaults("[[:alpha:]]"), r"[[\:alpha:]]");
+        assert_eq!(java_defaults("[:alpha:]"), r"[\:alpha:]");
+        // Only the `[:` pair is touched: a later colon, and a `[` that no
+        // colon follows, stay as written.
+        assert_eq!(java_defaults("[a:b]"), "[a:b]");
+        assert_eq!(java_defaults("[abc]"), "[abc]");
+    }
+
+    #[test]
+    fn the_rewrites_compose_across_one_pattern() {
         assert_eq!(
-            java_defaults(r"\w+\s\d"),
-            r"[0-9A-Za-z_]+[\x20\t\n\x0B\f\r][0-9]"
+            java_defaults(r"\w[[:alpha:]]\s"),
+            r"[0-9A-Za-z_][[\:alpha:]][\x20\t\n\x0B\f\r]"
         );
         // Non-ASCII text around a rewrite is copied verbatim, byte ranges
         // intact.

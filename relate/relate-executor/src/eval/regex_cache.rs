@@ -371,6 +371,33 @@ mod tests {
     }
 
     #[test]
+    fn a_posix_bracket_class_is_the_literal_set_java_reads() {
+        // Java has no POSIX bracket classes: `[[:alpha:]]` is a nested set
+        // of `:`, `a`, `l`, `p`, `h`.
+        assert!(!regex_is_match("A", "[[:alpha:]]").unwrap());
+        assert!(!regex_is_match("x", "[[:alpha:]]").unwrap());
+        assert!(regex_is_match("a", "[[:alpha:]]").unwrap());
+        assert!(regex_is_match("h", "[[:alpha:]]").unwrap());
+        assert!(regex_is_match(":", "[[:alpha:]]").unwrap());
+        // Same for a name the regex crate would otherwise take, and for
+        // one it would reject outright.
+        assert!(!regex_is_match("0", "[[:digit:]]").unwrap());
+        assert!(regex_is_match("d", "[[:digit:]]").unwrap());
+        assert!(regex_is_match("b", "[[:bogus:]]").unwrap());
+        assert!(!regex_is_match("a", "[[:bogus:]]").unwrap());
+        // Negated, nested deeper, or beside another member — still the
+        // literal reading.
+        assert!(regex_is_match("^", "[[:^alpha:]]").unwrap());
+        assert!(!regex_is_match("x", "[[:^alpha:]]").unwrap());
+        assert!(regex_is_match("a", "[[[:alpha:]]]").unwrap());
+        assert!(!regex_is_match("x", "[[[:alpha:]]]").unwrap());
+        assert!(regex_is_match("x", "[[:alpha:]x]").unwrap());
+        // A single bracket pair is the same set without the nesting.
+        assert!(regex_is_match("a", "[:alpha:]").unwrap());
+        assert!(!regex_is_match("A", "[:alpha:]").unwrap());
+    }
+
+    #[test]
     fn everything_outside_the_rewrite_keeps_its_unicode_behavior() {
         // Java's `.`, negated classes and `\p{…}` are Unicode-aware, and
         // non-ASCII literals match themselves — none of it is rewritten.
@@ -401,13 +428,15 @@ mod tests {
     #[test]
     fn every_mode_carries_the_same_defaults() {
         // The dialect is applied at the seam both modes compile through,
-        // so `string.regexReplace`'s `\w` is as ASCII as `=~`'s. Stated
-        // over the enum's own table, so a new mode is covered here the
-        // moment it is declared.
+        // so `string.regexReplace`'s `\w` is as ASCII as `=~`'s, and its
+        // POSIX-looking brackets as literal. Stated over the enum's own
+        // table, so a new mode is covered here the moment it is declared.
         for mode in Mode::ALL {
             assert!(with_regex("é", mode, |re| re.is_match("é")).unwrap());
             assert!(with_regex(r"\w+", mode, |re| re.is_match("abc")).unwrap());
             assert!(!with_regex(r"\w+", mode, |re| re.is_match("é")).unwrap());
+            assert!(!with_regex("[[:alpha:]]", mode, |re| re.is_match("A")).unwrap());
+            assert!(with_regex("[[:alpha:]]", mode, |re| re.is_match("a")).unwrap());
         }
     }
 
