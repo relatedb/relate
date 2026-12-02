@@ -282,3 +282,45 @@ fn deleted_relationship_all_properties_projection_raises_deleted_access() {
     };
     assert!(error.to_string().contains("DeletedEntityAccess"), "{error}");
 }
+
+/// A node an earlier clause deleted — reached through a second alias
+/// bound before the delete — refuses a later label SET/REMOVE with the
+/// same `DeletedEntityAccess` refusal a property read raises, matching
+/// live's `EntityNotFound` on the same shape. Covers the plain `SET`,
+/// `REMOVE`, and a `FOREACH`-nested `SET` (FOREACH runs its body clauses
+/// through the same write path, so no separate guard is needed there).
+#[test]
+fn label_set_or_remove_on_a_node_deleted_earlier_via_an_alias_is_refused() {
+    for query in [
+        "CREATE (a:X) WITH a, a AS b DELETE a SET b:Y",
+        "CREATE (a:X) WITH a, a AS b DELETE a REMOVE b:X",
+        "CREATE (a:X) WITH a, a AS b DELETE a FOREACH (i IN [1] | SET b:Y)",
+    ] {
+        let g = Graph::default();
+        let error = match exec_write(&g, &write_scratch(&g), query) {
+            Err(error) => error,
+            Ok(_) => panic!("{query}: a label write on a deleted node must be refused"),
+        };
+        assert!(
+            error.to_string().contains("DeletedEntityAccess"),
+            "{query}: expected DeletedEntityAccess, got {error}"
+        );
+    }
+}
+
+/// The two engines' agreed exceptions stay exactly as-is: a PROPERTY
+/// SET on a node deleted earlier (through an alias) is still accepted
+/// — DELETE+label is the only path refused, never DELETE+property — and
+/// a label SET *before* the DELETE in the same statement stays
+/// accepted, since the node is still live when the label write runs.
+#[test]
+fn property_set_after_delete_and_label_set_before_delete_stay_accepted() {
+    exec_write_uncommitted(
+        &Graph::default(),
+        "CREATE (a:X) WITH a, a AS b DELETE a SET b.p = 1",
+    );
+    exec_write_uncommitted(
+        &Graph::default(),
+        "CREATE (a:X) WITH a, a AS b SET b:Y DELETE a",
+    );
+}

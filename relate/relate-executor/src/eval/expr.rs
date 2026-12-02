@@ -20,11 +20,11 @@ use super::{bool_operand, eval, predicate_value_holds};
 
 pub(crate) fn reject_deleted_access(graph: &ExecGraph<'_>, v: &Value) -> Result<()> {
     match v {
-        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::execution(
-            "DeletedEntityAccess: cannot access properties of a deleted node",
+        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::deleted_entity_access(
+            "cannot access properties of a deleted node",
         )),
-        Value::Relationship(r) if graph.is_deleted_rel(r.id) => Err(Error::execution(
-            "DeletedEntityAccess: cannot access properties of a deleted relationship",
+        Value::Relationship(r) if graph.is_deleted_rel(r.id) => Err(Error::deleted_entity_access(
+            "cannot access properties of a deleted relationship",
         )),
         _ => Ok(()),
     }
