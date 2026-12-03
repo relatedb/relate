@@ -123,6 +123,12 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 /// - `x IN <temporal-returning builtin call>` rejects the same way: the
 ///   family's declared result domain is one temporal value or null, never
 ///   a list.
+/// - A list comprehension in a boolean position (a predicate root or a
+///   boolean-operator operand) is a statically-known LIST type the
+///   reference server refuses during semantic analysis: its own coercion
+///   sentence under the `SyntaxError` class, naming the `NOT isEmpty(…)`
+///   remedy — not the list rule's `TypeError` sentence the call/subquery
+///   shapes carry.
 pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineError> {
     walk_clause_list_tree_with_clauses(
         clauses,
@@ -135,7 +141,8 @@ pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineEr
 /// ADR-0715's predicate-position roots: the `WHERE` of a `MATCH`, `WITH`
 /// or `CALL … YIELD … WHERE` (the one table: [`Clause::predicate_where`])
 /// is itself a boolean position, so its root expression answers the same
-/// builtin-list rejection the operator operands get, and — since the
+/// list rejections the operator operands get (the builtin-list rule's and
+/// the list comprehension's own coercion sentence), and — since the
 /// temporal rule joined the policy — the same
 /// operand-mismatch rejection: a bare `WHERE date('2024-01-01')` is the
 /// compile-time `Type mismatch` live's semantic analysis reports, not a
@@ -228,6 +235,14 @@ pub(super) fn static_rejection(query: &str, kind: ErrorKind) -> EngineError {
     assert_eq!(err.kind(), kind, "`{query}` must carry the {kind:?} detail");
     err
 }
+
+/// The reference server's list-coercion sentence, hand-spelled once for
+/// the comprehension rule's tests (a pin never composes its expectation
+/// from the production helper it pins) — the integration file's
+/// `COERCION` convention, at this pass's own test home.
+#[cfg(test)]
+pub(super) const COERCION: &str =
+    "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.";
 
 #[cfg(test)]
 mod tests;

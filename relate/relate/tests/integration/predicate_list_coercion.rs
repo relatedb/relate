@@ -10,7 +10,7 @@ use crate::common;
 
 use relate::Value;
 
-use common::{connection, error_class_literal, row, rows};
+use common::{assert_error_class, connection, error_class_literal, refused_literal, row, rows};
 
 #[test]
 fn a_list_valued_property_coerces_to_a_predicate() {
@@ -183,4 +183,68 @@ fn a_collect_subquery_predicate_is_a_type_error() {
          RETURN n",
     );
     assert_eq!(n.len(), 2);
+}
+
+/// A list comprehension is a list by construction like the `COLLECT { … }`
+/// above, but the one shape the reference server refuses with its own
+/// coercion sentence during semantic analysis — a compile-time
+/// `SyntaxError` ("Coercion of list to boolean is not allowed. Please use
+/// `NOT isEmpty(...)` instead."), not the COLLECT rule's `TypeError` — in
+/// every predicate root (`MATCH`/`WITH`/`CALL … YIELD … WHERE` and
+/// `FILTER` alike), and no runtime conversion applies. The class, code
+/// and GQLSTATUS pins live in `compile_time_error_classes.rs`.
+#[test]
+fn a_list_comprehension_predicate_is_a_compile_time_syntax_error() {
+    let mut c = connection();
+    for query in [
+        // The finding's repros, with and without a property map.
+        "MATCH (n:Person) WHERE [x IN n.tags | 1] RETURN n.name",
+        "MATCH (n:Person {name:'nobody'}) WHERE [x IN n.tags | 1] RETURN n.name",
+        // The other predicate roots: WITH, CALL … YIELD … WHERE, FILTER.
+        "WITH 1 AS x WHERE [y IN [1, 2] | y] RETURN x",
+        "CALL db.labels() YIELD label WHERE [y IN [label] | y] RETURN label",
+        "MATCH (n) FILTER [x IN [1] | x] RETURN n",
+    ] {
+        // One execution, both facets: the class and the sentence read
+        // the one error.
+        let error = refused_literal(&mut c, query);
+        assert_error_class(&error, "SyntaxError", query);
+        assert!(
+            error.to_string().contains(
+                "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead."
+            ),
+            "{query}: {error}"
+        );
+    }
+}
+
+/// The comprehension rule's negative boundary: a list *literal* root
+/// stays the planner's own pinned rejection (the same class, its own
+/// sentence), a dynamically typed predicate keeps the runtime decision,
+/// and a comprehension in a non-boolean position — a `size()` argument,
+/// a comparison side, a projection — is the point of the query.
+#[test]
+fn the_list_comprehension_rule_leaves_the_boundary_shapes_alone() {
+    let mut c = connection();
+    let literal_root = "MATCH (n:Person) WHERE [1] RETURN n.name";
+    let error = refused_literal(&mut c, literal_root);
+    assert_error_class(&error, "SyntaxError", literal_root);
+    assert!(
+        error.to_string().contains("predicate requires a boolean"),
+        "{error}"
+    );
+    for query in [
+        "MATCH (n:Person) WHERE n.tags RETURN n.name",
+        "MATCH (n:Person) WHERE size([x IN n.tags | 1]) > 0 RETURN n.name",
+        "MATCH (n:Person) WHERE [x IN n.tags | 1] = [1] RETURN n.name",
+    ] {
+        assert!(
+            rows(&mut c, query).is_empty(),
+            "`{query}` must keep its answer"
+        );
+    }
+    assert_eq!(
+        row(&mut c, "RETURN [x IN [1, 2] | x] AS c"),
+        vec![Value::List(vec![Value::Int(1), Value::Int(2)].into())]
+    );
 }

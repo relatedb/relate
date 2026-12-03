@@ -397,6 +397,98 @@ fn a_call_yield_where_root_rejects_the_list_returning_call() {
     );
 }
 
+// ---- A list comprehension in a boolean position: the reference
+// server's own coercion refusal ----
+//
+// A `[x IN xs | …]` is a statically-known LIST type by construction, and
+// live Neo4j 2026.11 (Cypher 25) refuses it during semantic analysis —
+// a compile-time `SyntaxError` reading "Coercion of list to boolean is
+// not allowed. Please use `NOT isEmpty(...)` instead.", not the list
+// rule's `TypeError` sentence the call/subquery shapes carry, and not a
+// silent per-row coercion. One rule, every boolean position: the
+// predicate roots, the boolean operators' operands (the absorbing
+// constant cannot swallow a compile-time refusal) and `allReduce()`'s
+// predicate.
+
+/// Both comprehension-rule tests assert the same three facets —
+/// compile-time, the `SyntaxError` kind and class, and the reference's
+/// verbatim sentence — so the pin lives once.
+fn assert_coercion_sentence(query: &str) {
+    let err = static_rejection(query, ErrorKind::SyntaxError);
+    assert_eq!(
+        err.tck_class(),
+        relate_error::TckErrorClass::SyntaxError,
+        "`{query}` must classify as the reference's SyntaxError"
+    );
+    assert!(
+        err.to_string().contains(COERCION),
+        "`{query}` must carry the reference coercion sentence, got {err}"
+    );
+}
+
+#[test]
+fn a_list_comprehension_predicate_root_rejects_with_the_coercion_sentence() {
+    for query in [
+        // The finding's two shapes: a bare MATCH WHERE root, with and
+        // without a property map on the pattern.
+        "MATCH (n:Person) WHERE [x IN n.tags | 1] RETURN n.name",
+        "MATCH (n:Person {name:'nobody'}) WHERE [x IN n.tags | 1] RETURN n.name",
+        // The other predicate roots: WITH, CALL … YIELD … WHERE, FILTER.
+        "WITH 1 AS x WHERE [y IN [1, 2] | y] RETURN x",
+        "CALL db.labels() YIELD label WHERE [y IN [label] | y] RETURN label",
+        "MATCH (n) FILTER [x IN [1] | x] RETURN n",
+        // Paren-transparent, like every spelling of the policy.
+        "MATCH (n:Person) WHERE ([x IN n.tags | 1]) RETURN n.name",
+        // The comprehension's own WHERE and projection spellings change
+        // nothing: the construction is a list either way.
+        "MATCH (n:Person) WHERE [x IN n.tags WHERE x > 0 | x] RETURN n.name",
+    ] {
+        assert_coercion_sentence(query);
+    }
+}
+
+#[test]
+fn a_list_comprehension_boolean_operand_rejects_beside_every_operator() {
+    for query in [
+        "RETURN NOT [x IN [1, 2] | x] AS c",
+        "RETURN [x IN [1, 2] | x] AND true AS c",
+        "RETURN true AND [x IN [1, 2] | x] AS c",
+        "RETURN [x IN [1, 2] | x] XOR true AS c",
+        // The absorbing constant cannot swallow a compile-time refusal.
+        "RETURN [x IN [1, 2] | x] OR true AS c",
+        "RETURN true OR [x IN [1, 2] | x] AS c",
+        "RETURN [x IN [1, 2] | x] AND false AS c",
+        "RETURN NOT ([x IN [1, 2] | x]) AS c",
+        // The walk reaches the operand inside a quantifier's predicate.
+        "RETURN all(y IN [1, 2] WHERE NOT [x IN [y] | x]) AS r",
+    ] {
+        assert_coercion_sentence(query);
+    }
+}
+
+#[test]
+fn the_list_comprehension_rule_leaves_the_agreed_and_dynamic_shapes_alone() {
+    for query in [
+        // The finding's agreement shape: a list *literal* predicate root
+        // is the planner's own pinned rejection, not this pass's.
+        "MATCH (n:Person) WHERE [1] RETURN n.name",
+        // Dynamically typed roots keep their runtime decision.
+        "MATCH (n:Person) WHERE n.tags RETURN n.name",
+        "MATCH (n:Person) WHERE $p RETURN n.name",
+        // A comprehension in a non-boolean position is the point of the
+        // query: a projection, a `size()` argument, a comparison side.
+        "RETURN [x IN [1, 2] | x] AS c",
+        "MATCH (n:Person) WHERE size([x IN n.tags | 1]) > 0 RETURN n.name",
+        "MATCH (n:Person) WHERE [x IN n.tags | 1] = [1] RETURN n.name",
+        "RETURN [x IN [1, 2] | x] = [1, 2] AS c",
+    ] {
+        assert!(
+            parse_and_check_static_ops(query).is_ok(),
+            "`{query}` must not be rejected by the static pass"
+        );
+    }
+}
+
 // ---- Temporal constructor operands of the boolean operators:
 // compile-time type errors ----
 //

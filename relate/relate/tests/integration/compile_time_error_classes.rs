@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{assert_ce_rejection, connection, error_class_literal, scalar};
+use common::{assert_ce_rejection, connection, error_class_literal, refused_literal, scalar};
 
 const SYNTAX: &str = "SyntaxError";
 
@@ -360,4 +360,47 @@ fn list_null_and_row_decided_range_subscripts_stay_answers() {
     ] {
         assert_eq!(scalar(&mut conn, query), expected, "`{query}`");
     }
+}
+
+/// A list comprehension in a boolean position is the reference server's
+/// own compile-time coercion refusal (live Neo4j 2026.11, Cypher 25:
+/// "Coercion of list to boolean is not allowed. Please use
+/// `NOT isEmpty(...)` instead.") — one class row per boolean position
+/// the front end's policy covers, the code and GQLSTATUS pinned once on
+/// the finding's shape. The sentence pins live with the position
+/// coverage (`predicate_list_coercion.rs`, `boolean_operand_types.rs`).
+#[test]
+fn list_comprehension_boolean_positions_are_syntax_errors() {
+    let mut conn = connection();
+    for (query, family) in [
+        (
+            "MATCH (n:Person) WHERE [x IN n.tags | 1] RETURN n.name",
+            "where root",
+        ),
+        ("RETURN NOT [x IN [1, 2] | x] AS c", "not operand"),
+        (
+            "RETURN [x IN [1, 2] | x] OR true AS c",
+            "absorbing or operand",
+        ),
+        (
+            "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, [y IN [1] | y]) AS r",
+            "allReduce predicate",
+        ),
+    ] {
+        assert_eq!(
+            error_class_literal(&mut conn, query),
+            SYNTAX,
+            "{family}: `{query}`"
+        );
+    }
+    let error = refused_literal(
+        &mut conn,
+        "MATCH (n:Person) WHERE [x IN n.tags | 1] RETURN n.name",
+    );
+    let info = relate::error_info(&error);
+    assert_eq!(
+        info.neo4j_code, "Neo.ClientError.Statement.SyntaxError",
+        "{error}"
+    );
+    assert_eq!(info.gql_status, "42N06", "{error}");
 }

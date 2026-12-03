@@ -675,6 +675,12 @@ mod tests {
                 "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, date.realtime()) AS result",
                 "allReduce() predicate must be boolean",
             ),
+            // A list comprehension as the predicate: the comprehension
+            // rule's own coercion sentence, at this boolean position too.
+            (
+                "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, [y IN [1] | y]) AS result",
+                "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
+            ),
         ] {
             let err = parse_and_check_static_calls(query)
                 .expect_err(&format!("`{query}` must be rejected at compile time"));

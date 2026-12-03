@@ -1,5 +1,6 @@
-//! Boolean-operator operands whose type the temporal-returning builtin
-//! family declares, engine-visible: a temporal call next to `OR true` —
+//! Boolean-operator operands whose type is statically known, engine-visible
+//! — two operand rules share this home. The temporal-returning builtin
+//! family's declared domain: a temporal call next to `OR true` —
 //! the absorbing constant whose evaluation-time fold used to swallow the
 //! runtime type error, the finding's two shapes — and beside every other
 //! boolean operator is the compile-time `Type mismatch: expected Boolean
@@ -8,8 +9,12 @@
 //! variable, a parameter, an aggregating call) keeps its runtime answer.
 //! Constructors, clock spellings and value accessors
 //! (`duration.between`, `datetime.fromepoch`, `<kind>.truncate`) are one
-//! family (REL8-2761); the class split (compile-time SyntaxError vs
-//! runtime TypeError) is pinned in `compile_time_error_classes.rs`; the
+//! family. And a list comprehension — a statically-known LIST
+//! by construction — refuses with the reference server's own coercion
+//! sentence ("Coercion of list to boolean is not allowed. …"), its
+//! predicate-root and boundary coverage in `predicate_list_coercion.rs`.
+//! The class split (compile-time SyntaxError vs runtime TypeError) is
+//! pinned in `compile_time_error_classes.rs`; the
 //! F110/F1 fold and unbound-variable pins live in `misc_tail_forms.rs`
 //! and `undefined_variable.rs`.
 
@@ -143,6 +148,33 @@ fn the_temporal_operand_rule_reaches_every_clause_shape() {
         assert!(
             err.contains("allReduce() predicate must be boolean"),
             "the allReduce predicate keeps its own sentence, got {err}"
+        );
+    }
+}
+
+/// A list comprehension as a boolean-operator operand or `allReduce()`
+/// predicate is the same statically-known LIST the predicate roots
+/// refuse (`predicate_list_coercion.rs`), under the reference server's
+/// own coercion sentence — either operand order, the absorbing constant
+/// included. The class pin lives in `compile_time_error_classes.rs`.
+#[test]
+fn list_comprehension_boolean_operands_reject_with_the_coercion_sentence() {
+    let mut conn = connection();
+    for statement in [
+        "RETURN NOT [x IN [1, 2] | x] AS c",
+        "RETURN [x IN [1, 2] | x] AND true AS c",
+        "RETURN true AND [x IN [1, 2] | x] AS c",
+        "RETURN [x IN [1, 2] | x] XOR true AS c",
+        "RETURN [x IN [1, 2] | x] OR true AS c",
+        "RETURN true OR [x IN [1, 2] | x] AS c",
+        "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, [y IN [1] | y]) AS r",
+    ] {
+        let err = refused_literal(&mut conn, statement).to_string();
+        assert!(
+            err.contains(
+                "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead."
+            ),
+            "`{statement}` must carry the reference coercion sentence, got {err}"
         );
     }
 }

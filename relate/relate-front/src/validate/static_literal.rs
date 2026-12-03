@@ -2,8 +2,10 @@
 //! share: the statically-known kind and value of a literal expression (the
 //! core [`LiteralValueKind`] table), the arithmetic and concat/regex
 //! operator sets, the boolean-position policy ([`boolean_operand_check`]
-//! and its answer's shared sentence binding, [`list_returning_builtin_error`]
-//! — each position binds its own literal-rule sentence), the list-operand
+//! and its answers' sentence bindings — the list rule's one dispatcher
+//! [`list_coercion_error`] selects the coercion sentence by the
+//! construction the answer carries; each position binds its own
+//! literal-rule sentence), the list-operand
 //! gate ([`require_list_operand`] with its temporal half
 //! [`reject_temporal_list_operand`]), the deny-set static rejection
 //! ([`reject_static_type_in`]), and the constant fold. The one
@@ -339,9 +341,13 @@ pub(super) enum BooleanOperandCheck {
     /// literal, with the offending kind for the sentence.
     NonBooleanLiteral(LiteralValueKind),
     /// ADR-0715's list rule: a direct builtin call whose
-    /// catalog-declared return type is a list, or a `COLLECT { … }`
-    /// subquery expression (a list by construction).
-    ListReturning,
+    /// catalog-declared return type is a list, or a list by
+    /// construction. The construction rides the variant like
+    /// [`Self::Temporal`]'s kind (`None` for a builtin call), so the
+    /// dispatcher selects the coercion sentence by payload: a list
+    /// comprehension carries the reference server's own `SyntaxError`
+    /// sentence, every other shape the shared `TypeError` one.
+    ListReturning(Option<ListConstruction>),
     /// The temporal-returning builtin family's declared result domain:
     /// one temporal value or null, never a boolean — constructors, clock
     /// spellings and value accessors alike (REL8-2761) — the same
@@ -377,11 +383,11 @@ impl BooleanOperandCheck {
     /// One position's rejection decision for this answer: the two
     /// operand-mismatch rules — literal and temporal — render the kind's
     /// CamelCase name through the caller's own sentence binding (one
-    /// dispatcher, so no position restates the arm set), the list rule
-    /// keeps ADR-0715's shared coercion sentence, and a gated name
-    /// defers to the admission gate. The literal arm reads the
-    /// position's [`LiteralRule`] — the one parameter the policies
-    /// differ by.
+    /// dispatcher, so no position restates the arm set), the list rule's
+    /// single arm selects the coercion sentence by the construction it
+    /// carries, and a gated name defers to the admission gate. The
+    /// literal arm reads the position's [`LiteralRule`] — the one
+    /// parameter the policies differ by.
     pub(super) fn reject(
         self,
         literal: LiteralRule,
@@ -393,8 +399,66 @@ impl BooleanOperandCheck {
                 LiteralRule::LeaveToThePlanner => Ok(()),
             },
             Self::Temporal(kind) => Err(operand_mismatch(kind.camel_name())),
-            Self::ListReturning => Err(list_returning_builtin_error()),
+            Self::ListReturning(shape) => Err(list_coercion_error(shape)),
             Self::DeferredToAdmission | Self::Admitted => Ok(()),
+        }
+    }
+}
+
+/// The list-by-construction shapes, as data: the one vocabulary the
+/// boolean-position policy ([`boolean_operand_check`]) and the
+/// system-database graph-read policy (`validate::show`'s phrase, through
+/// the projection [`is_list_by_construction`]) both read, so the "a list
+/// by construction" fact is asked once.
+#[derive(Clone, Copy)]
+pub(super) enum ListConstruction {
+    /// A list comprehension (`[x IN xs | …]`).
+    Comprehension,
+    /// A `COLLECT { … }` subquery expression.
+    CollectSubquery,
+    /// A pattern comprehension (`[(n)-->(m) | m]`).
+    PatternComprehension,
+}
+
+/// The list-construction shape `expr` spells, or `None` for any other
+/// expression. Paren-transparent at entry, like the module's other shape
+/// resolvers (`static_type_in`, `static_value`, `constant_value`), so
+/// every reader answers the same expression identically and no caller
+/// remembers a precondition.
+fn list_construction(expr: &Expr) -> Option<ListConstruction> {
+    match unparen(expr) {
+        Expr::ListComprehension(_) => Some(ListConstruction::Comprehension),
+        Expr::CollectSubquery(_) => Some(ListConstruction::CollectSubquery),
+        Expr::PatternComprehension(_) => Some(ListConstruction::PatternComprehension),
+        _ => None,
+    }
+}
+
+/// Whether the expression is a list by its construction — a `COLLECT { }`
+/// subquery or a pattern comprehension: the collect-or-pattern
+/// projection of [`list_construction`] the system-database graph-read
+/// policy (`validate::show::system_graph_read_phrase`) reads. A list
+/// comprehension is a list by construction too, but it reads no graph by
+/// itself, so that policy never grouped it — the projection keeps the
+/// boundary exact.
+pub(super) fn is_list_by_construction(expr: &Expr) -> bool {
+    matches!(
+        list_construction(expr),
+        Some(ListConstruction::CollectSubquery | ListConstruction::PatternComprehension)
+    )
+}
+
+/// The list rule's rejection, selected by the construction the answer
+/// carries: a list comprehension is the one shape the reference server
+/// refuses with its own `SyntaxError` coercion sentence, naming the
+/// `NOT isEmpty(…)` remedy; the `COLLECT { … }` and pattern
+/// comprehensions, and the builtin calls (which carry no construction),
+/// keep ADR-0715's shared `TypeError` sentence.
+fn list_coercion_error(shape: Option<ListConstruction>) -> EngineError {
+    match shape {
+        Some(ListConstruction::Comprehension) => list_comprehension_predicate_error(),
+        Some(ListConstruction::CollectSubquery | ListConstruction::PatternComprehension) | None => {
+            list_returning_builtin_error()
         }
     }
 }
@@ -404,27 +468,28 @@ impl BooleanOperandCheck {
 /// — the one sentence binding every boolean position reads for the list
 /// rule (positions that pin their own sentence keep it for the literal
 /// rule).
-pub(super) fn list_returning_builtin_error() -> EngineError {
+fn list_returning_builtin_error() -> EngineError {
     EngineError::semantic(
         ErrorKind::TypeError,
         "invalid coercion. Cannot coerce LIST to BOOLEAN.",
     )
 }
 
-/// Whether the expression is a list by its construction — a `COLLECT { }`
-/// subquery or a pattern comprehension — the one named grouping the
-/// boolean-position policy and the system-database graph-read policy
-/// (`validate::show::system_graph_read_phrase`) both read.
-pub(super) fn is_list_by_construction(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::CollectSubquery(_) | Expr::PatternComprehension(_)
+/// The list comprehension's own rejection: the reference server's
+/// coercion sentence for a `[x IN xs | …]` in a boolean position,
+/// `SyntaxError` class — a statically-known list type refused during
+/// semantic analysis, naming the `NOT isEmpty(…)` remedy.
+fn list_comprehension_predicate_error() -> EngineError {
+    EngineError::semantic(
+        ErrorKind::SyntaxError,
+        "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
     )
 }
 
 /// The boolean-position policy, detection stated once: which rule (if
 /// any) the operand violates, in check order — the literal rule, then
-/// the list rule, then the temporal-returning-builtin rule — with gated
+/// the list rule (a construction shape or a list-returning call), then
+/// the temporal-returning-builtin rule — with gated
 /// names explicitly deferred to the admission gate. Every boolean
 /// position reads this one classifier and binds its own sentence and
 /// class to the violation: `static_types`' operator arms and predicate
@@ -435,10 +500,10 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
     if let Some(kind) = static_type_outside(operand, BOOLEAN_OPERAND_TYPES) {
         return BooleanOperandCheck::NonBooleanLiteral(kind);
     }
-    let operand = unparen(operand);
-    if is_list_by_construction(operand) {
-        return BooleanOperandCheck::ListReturning;
+    if let Some(shape) = list_construction(operand) {
+        return BooleanOperandCheck::ListReturning(Some(shape));
     }
+    let operand = unparen(operand);
     if let Expr::FunctionCall(call) = operand {
         // One lowered spelling serves both lower-case-demanding name
         // facts (the gated table compares case-insensitively, the list
@@ -449,7 +514,7 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
             return BooleanOperandCheck::DeferredToAdmission;
         }
         if builtin_returns_list(&name) {
-            return BooleanOperandCheck::ListReturning;
+            return BooleanOperandCheck::ListReturning(None);
         }
         if let Some(kind) = temporal_return_kind(call) {
             return BooleanOperandCheck::Temporal(kind);
@@ -641,5 +706,45 @@ pub(super) fn constant_binary(op: &str, left: Value, right: Value) -> Option<Val
         ("-", Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
         ("*", Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::tree::tests::return_expr_of;
+
+    /// The recognizer owns the paren transparency, like the module's
+    /// other shape resolvers: a parenthesised construction answers
+    /// exactly like its bare twin. The boolean policy's *typed* answer
+    /// pins the comprehension half; the collect-or-pattern rows pin the
+    /// SHOW policy's projection, comprehensions excluded by design.
+    #[test]
+    fn the_list_construction_recognizer_is_paren_transparent() {
+        for query in ["RETURN [x IN [1] | x] AS c", "RETURN ([x IN [1] | x]) AS c"] {
+            let expr = return_expr_of(query);
+            assert!(
+                matches!(
+                    boolean_operand_check(&expr),
+                    BooleanOperandCheck::ListReturning(Some(ListConstruction::Comprehension))
+                ),
+                "`{query}` must answer the comprehension construction"
+            );
+        }
+        for (query, collect_or_pattern) in [
+            ("RETURN (COLLECT { MATCH (m) RETURN m }) AS c", true),
+            ("RETURN ([(n)-->(m) | m]) AS c", true),
+            // The projection stays narrow: a comprehension is a list by
+            // construction but reads no graph, so the SHOW policy never
+            // groups it.
+            ("RETURN ([x IN [1] | x]) AS c", false),
+        ] {
+            let expr = return_expr_of(query);
+            assert_eq!(
+                is_list_by_construction(&expr),
+                collect_or_pattern,
+                "`{query}`"
+            );
+        }
     }
 }
