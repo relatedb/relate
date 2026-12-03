@@ -131,6 +131,12 @@ impl<'a> Parser<'a> {
     /// expressions and GPM forms (`(n:A|B)-->()`, `(IS A&B)-->()`), bare
     /// node or juxtaposed bodies (`(n)`, `(a)(b)`), parenthesized subpaths
     /// (`((q = (a)-->(b)))`) and the `shortestPath(...)` wrapper alike.
+    /// The gate answers only "a pattern follows the `=`", so it stays on
+    /// the general grammar: a juxtaposed body still commits to the
+    /// comprehension reading, where the committing parse
+    /// (`parse_pattern_comprehension_path`) applies the comprehension
+    /// body's own grammar and rejects the juxtaposed pair at the second
+    /// element's `(`.
     ///
     /// The probe is invisible when it does not commit: the token position
     /// and every clause-level side-effect flag the parse can set (the
@@ -212,7 +218,7 @@ impl<'a> Parser<'a> {
         // the shared accumulators). See
         // `comprehension_quantifiers`.
         let saved = std::mem::take(&mut self.side_effects.quantifiers);
-        let pattern = self.parse_pattern_path();
+        let pattern = self.parse_pattern_comprehension_path();
         let inner = std::mem::replace(&mut self.side_effects.quantifiers, saved);
         self.side_effects.comprehension_quantifiers.absorb(inner);
         let pattern = pattern?;

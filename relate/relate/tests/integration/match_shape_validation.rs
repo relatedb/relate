@@ -461,3 +461,68 @@ fn write_clauses_reject_juxtaposed_node_patterns() {
     // the comma forms' seven (2 + 2 + 3 created; both MERGE patterns
     // matched an existing path and created nothing).
 }
+
+// ---- juxtaposition: a pattern comprehension body is not a pattern position ----
+
+#[test]
+fn pattern_comprehension_bodies_reject_juxtaposed_node_patterns() {
+    // The reference engine rejects a juxtaposed path pattern inside a
+    // pattern comprehension as a syntax error at the `(` of the second
+    // element — `Invalid input '('` — never with the juxtaposition
+    // message pattern positions answer: the comprehension body's own
+    // grammar does not admit the adjacent node pair, so Relate rejects it
+    // in the parser, at that same `(`, instead of parsing it and letting
+    // the lowered nested query's MATCH run the planner's juxtaposition
+    // gate (the pre-fix behavior: the same queries failed with
+    // `Juxtaposition is currently only supported for quantified path
+    // patterns`, no position). Every juxtaposed spelling answers alike —
+    // the pair at the body's head, a longer run of bare nodes (rejected
+    // at the *second* element's `(`), anonymous nodes, a pair mid-body
+    // after a relationship chain, the segments joined at a shared
+    // boundary variable, and a `WHERE`-committed body.
+    let mut conn = connection();
+    for query in [
+        "RETURN [p = (a)(b) | p] AS r",
+        "RETURN [p = (a)(b)(c) | p] AS r",
+        "RETURN [p = ()() | p] AS r",
+        "RETURN [p = (a)-[:R]->(b) (c) | p] AS r",
+        "RETURN [p = (a)-[:R]->(b) (b)-[:S]->(c) | p] AS r",
+        "RETURN [p = (a)(b) WHERE a.x = 1 | p] AS r",
+        "MATCH (n) RETURN [p = (n)(m) | p] AS r",
+    ] {
+        assert_rejected(
+            &mut conn,
+            query,
+            "JuxtaposedNodePatterns: a pattern comprehension body cannot juxtapose node \
+             patterns",
+        );
+    }
+    // The error points at the pair's own `(` (the ticket's repro row),
+    // not at a later token: the rendered parse error's caret sits under
+    // the second `(` of the juxtaposed pair.
+    let rendered = err_text(conn.query("RETURN [p = (a)(b) | p] AS r"));
+    let mut lines = rendered.lines();
+    let caret = lines.next_back().expect("caret line");
+    let excerpt = lines.next_back().expect("source line");
+    let caret_at = caret.find('^').expect("a caret");
+    let second_paren = excerpt
+        .match_indices('(')
+        .nth(1)
+        .map(|(i, _)| i)
+        .expect("the pair's second `(`");
+    assert_eq!(caret_at, second_paren, "{rendered}");
+    // The legal comprehension bodies keep executing: a single bare node,
+    // a relationship chain, a parenthesized group, the `shortestPath()`
+    // wrapper — and the legal juxtapositions, a node beside a
+    // parenthesized quantified path pattern and group beside group, the
+    // forms the pattern grammar admits beside a quantified path pattern.
+    run(&mut conn, "RETURN [p = (n) | p] AS r");
+    run(&mut conn, "RETURN [p = (n)-->(m) | p] AS r");
+    run(&mut conn, "RETURN [p = ((a)-->(b)) | p] AS r");
+    run(&mut conn, "RETURN [p = shortestPath((n)-->(m)) | p] AS r");
+    run(&mut conn, "RETURN [p = (n)((a)-->(b))+ | p] AS r");
+    run(
+        &mut conn,
+        "RETURN [p = ((a)-->(b))+ ((c)-->(d)){2,3} | p] AS r",
+    );
+}

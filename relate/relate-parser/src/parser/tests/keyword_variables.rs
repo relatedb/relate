@@ -781,16 +781,21 @@ fn test_pattern_comprehension_gate_reads_the_real_grammar() {
         }
     }
 
-    // Bodies that are not plain node-relationship: a bare node, juxtaposed
-    // nodes, a parenthesized subpath, and the shortestPath wrapper around
-    // one. (A named subpath inside the group is Neo4j's 42N42 -- a
+    // Bodies that are not plain node-relationship: a bare node, a
+    // parenthesized subpath, and the shortestPath wrapper around one.
+    // (A named subpath inside the group is Neo4j's 42N42 -- a
     // non-selective search cannot assign a sub-path variable -- so the
-    // group here is unnamed.)
+    // group here is unnamed.) The legal juxtapositions -- a node beside a
+    // parenthesized quantified path pattern, and group beside group --
+    // read through the same gate; the juxtaposed *node* pair is the one
+    // body the comprehension grammar refuses (see
+    // `pattern_comprehension_bodies_reject_juxtaposed_node_patterns`).
     for q in [
         "RETURN [p = (n) | p] AS r",
-        "RETURN [p = (a)(b) | p] AS r",
         "RETURN [p = ((a)-->(b)) | p] AS r",
         "RETURN [p = shortestPath(((a)-->(b))) | p] AS r",
+        "RETURN [p = (n)((a)-->(b))+ | p] AS r",
+        "RETURN [p = ((a)-->(b))+ ((c)-->(d)){2,3} | p] AS r",
     ] {
         match return_expr(&parse_ok(q)) {
             Expr::PatternComprehension(pc) => {
@@ -832,6 +837,45 @@ fn test_pattern_comprehension_gate_reads_the_real_grammar() {
             }
             other => panic!("{q}: expected a list literal, got {other:?}"),
         }
+    }
+}
+
+/// A pattern comprehension's body is the one pattern-reading grammar
+/// without node-pattern juxtaposition: the reference engine rejects
+/// `[p = (a)(b) | p]` at the `(` of the second element (a syntax error --
+/// pattern positions answer the planner's `Juxtaposition is currently
+/// only supported for quantified path patterns` instead, so this is not
+/// that message). The `=`-gate probe stays on the general grammar -- a
+/// juxtaposed body still *is* a pattern, so the comprehension reading
+/// commits -- and the committing parse refuses the adjacent node pair at
+/// the second element's `(`: the error's position is the pair's own
+/// (line, column, token), never a later one. Every juxtaposed spelling
+/// answers alike: the pair at the body's head, a longer run of bare
+/// nodes (rejected at the *second* element's `(`), anonymous nodes, a
+/// pair mid-body after a relationship chain, the segments joined at a
+/// shared boundary variable, a `WHERE`-committed body, and a keyword
+/// path-variable spelling (ADR-0191).
+#[test]
+fn pattern_comprehension_bodies_reject_juxtaposed_node_patterns() {
+    for (q, col) in [
+        ("RETURN [p = (a)(b) | p] AS r", 16),
+        ("RETURN [p = (a)(b)(c) | p] AS r", 16),
+        ("RETURN [p = ()() | p] AS r", 15),
+        ("RETURN [p = (a)-[:R]->(b) (c) | p] AS r", 27),
+        ("RETURN [p = (a)-[:R]->(b) (b)-[:S]->(c) | p] AS r", 27),
+        ("RETURN [p = (a)(b) WHERE a.x | p] AS r", 16),
+        ("RETURN [MATCH = (a)(b) | MATCH] AS r", 20),
+        ("MATCH (n) RETURN [p = (n)(m) | p] AS r", 26),
+    ] {
+        assert!(q[col - 1..].starts_with('('), "{q}: no '(' at col {col}");
+        let err = parse(q).expect_err(q);
+        assert_eq!(
+            err.message,
+            "JuxtaposedNodePatterns: a pattern comprehension body cannot juxtapose node \
+             patterns",
+            "{q}: {err}"
+        );
+        assert_eq!((err.line, err.col), (1, col), "{q}: {err}");
     }
 }
 

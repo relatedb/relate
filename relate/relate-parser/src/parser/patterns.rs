@@ -1,5 +1,27 @@
 use super::*;
 
+/// Which grammar a pattern-path body is being read under. Every pattern
+/// position — a clause's own patterns, the `shortestPath()` sugar body, a
+/// parenthesized group's body, a pattern predicate, and the speculative
+/// `=`-gate probe — reads the general grammar, where node factors may be
+/// juxtaposed directly and the juxtaposition gate the planner runs on the
+/// finished pattern answers the illegal pairs. A pattern comprehension's
+/// body is the one exception: the reference engine rejects a juxtaposed
+/// path pattern there at the `(` of the second element — a syntax error,
+/// never the planner's juxtaposition message — so its body reader refuses
+/// a plain node pattern directly after a node element (the adjacent-pair
+/// spelling; the legal juxtapositions, a node beside a parenthesized
+/// quantified path pattern, take the group arm and stay accepted).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyGrammar {
+    /// A pattern position: juxtaposed node patterns parse; the planner's
+    /// gate rejects the illegal pairs on the finished pattern.
+    Pattern,
+    /// A pattern comprehension body: an adjacent node pair is a syntax
+    /// error at the second element's `(`.
+    Comprehension,
+}
+
 /// The property spec and element `WHERE` read after a node or relationship
 /// element's variable and label/type spec.
 #[derive(Default)]
@@ -35,6 +57,22 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_pattern_path(&mut self) -> ParseResult<PatternPath> {
+        self.parse_pattern_path_under(BodyGrammar::Pattern)
+    }
+
+    /// The pattern-comprehension entry of [`Self::parse_pattern_path`]:
+    /// the same named-path prefix and sugar handling, with the body read
+    /// under [`BodyGrammar::Comprehension`] — the one grammar without
+    /// node-pattern juxtaposition. Used by the comprehension's committing
+    /// parse only; the `=`-gate probe stays on the general reader, because
+    /// its verdict answers "a pattern follows the `=`", which a
+    /// juxtaposed body still satisfies — the commit then applies the
+    /// comprehension grammar and raises the authored rejection.
+    pub(super) fn parse_pattern_comprehension_path(&mut self) -> ParseResult<PatternPath> {
+        self.parse_pattern_path_under(BodyGrammar::Comprehension)
+    }
+
+    fn parse_pattern_path_under(&mut self, grammar: BodyGrammar) -> ParseResult<PatternPath> {
         // Optional named-path prefix: `p = ...`. Consumed up front so that a
         // path variable assigned to a top-level parenthesized path pattern
         // (`p = ((a)-[r]->(b))`, CIP-19 basic-structure #15) is recognized
@@ -48,12 +86,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.parse_pattern_path_named(outer_var)
+        self.parse_pattern_path_named(outer_var, grammar)
     }
 
     fn parse_pattern_path_named(
         &mut self,
         outer_var: Option<SmallName>,
+        grammar: BodyGrammar,
     ) -> ParseResult<PatternPath> {
         // Pre-GPM `shortestPath(...)`/`allShortestPaths(...)` used as a
         // top-level MATCH pattern is one reader of its own
@@ -82,7 +121,7 @@ impl<'a> Parser<'a> {
                 // (`subpath_binding_allowed`) and threaded through the body
                 // reader unchanged.
                 let allowed = subpath_binding_allowed(outer_var.is_some(), selector.as_ref());
-                let mut path = self.parse_pattern_path_body(allowed)?;
+                let mut path = self.parse_pattern_path_body(allowed, grammar)?;
                 path.mode = mode;
                 path.selector = selector;
                 path
@@ -165,10 +204,15 @@ impl<'a> Parser<'a> {
         if self.peek_at(1).ty != TokenType::LeftParen {
             return Ok(None);
         }
+        // The sugar's own body keeps the general grammar even inside a
+        // comprehension commit: the wrapper's body is a pattern position
+        // in its own right (`[p = shortestPath((n)-->(m)) | p]`).
         self.next_token(); // consume shortestPath/allShortestPaths
         self.next_token(); // consume (
-        let mut path =
-            self.parse_pattern_path_body(subpath_binding_allowed(true, Some(&selector)))?;
+        let mut path = self.parse_pattern_path_body(
+            subpath_binding_allowed(true, Some(&selector)),
+            BodyGrammar::Pattern,
+        )?;
         self.expect(TokenType::RightParen)?;
         if contains_gpm_quantification(&path.elements) {
             return Err(self.error(
@@ -211,7 +255,9 @@ impl<'a> Parser<'a> {
     /// factors may be juxtaposed directly (no relationship between them,
     /// e.g. `(x)((a)-->(b))*` or `((a)-->(b))*((c)-->(d))*`); a relationship
     /// factor must always be preceded by an already-parsed element and
-    /// followed by a node or quantified factor.
+    /// followed by a node or quantified factor. Under
+    /// [`BodyGrammar::Comprehension`] the adjacent node pair is the one
+    /// juxtaposition this grammar refuses at parse time (see the enum).
     ///
     /// `subpath_binding_allowed` is the 42N42 sub-path-binding rule
     /// resolved by the enclosing reader (the path is named, or the search
@@ -220,6 +266,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_pattern_path_body(
         &mut self,
         subpath_binding_allowed: bool,
+        grammar: BodyGrammar,
     ) -> ParseResult<PatternPath> {
         let mut path = PatternPath {
             variable: None,
@@ -275,6 +322,21 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenType::LeftParen => {
+                    // The comprehension body's one grammar rule: a node
+                    // pattern directly after a node element is the
+                    // juxtaposed pair the reference engine rejects at this
+                    // `(` (a syntax error; pattern positions answer the
+                    // planner's juxtaposition message instead). Checked
+                    // before the token is consumed so the error points at
+                    // the second element's `(`.
+                    if grammar == BodyGrammar::Comprehension
+                        && matches!(path.elements.last(), Some(PatternElement::Node(_)))
+                    {
+                        return Err(self.error(
+                            "JuxtaposedNodePatterns: a pattern comprehension body cannot \
+                             juxtapose node patterns",
+                        ));
+                    }
                     let node = self.parse_node_pattern()?;
                     path.elements.push(PatternElement::Node(node));
                 }

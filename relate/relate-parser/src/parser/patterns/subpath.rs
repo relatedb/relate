@@ -32,8 +32,12 @@ impl<'a> Parser<'a> {
 
         // ADR-0257: nested parenthesized subpaths recurse here directly,
         // bypassing `parse_expression`, so each level must count
-        // separately (LABS-69).
-        let inner = self.with_expr_depth(|p| p.parse_pattern_path_body(subpath_binding_allowed))?;
+        // separately (LABS-69). A group's own body is a pattern position —
+        // even inside a comprehension commit, its juxtaposition rules are
+        // the general grammar's.
+        let inner = self.with_expr_depth(|p| {
+            p.parse_pattern_path_body(subpath_binding_allowed, BodyGrammar::Pattern)
+        })?;
         let where_expr = if self.peek_type() == TokenType::WHERE {
             self.next_token();
             Some(self.parse_expression()?)
