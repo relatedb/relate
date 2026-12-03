@@ -183,7 +183,9 @@ must be replaced (a new worker, or a page reload). Test for it with
 `reset(): void` — drops the current database and connection. An
 in-memory handle opens a fresh `:memory:` database. An OPFS handle
 wipes that `opfs://` name and reopens it, so a later reload stays
-empty. Throws on open or wipe failure.
+empty. An open transaction is discarded with the connection (connection
+drop is the implicit rollback, ADR-0028 §5). Throws on open or wipe
+failure.
 
 `classify(query: string, paramsJson: string | null): string` — classifies
 one Cypher statement **without executing it** (ADR-0773) and returns its
@@ -208,8 +210,10 @@ the CLI shell and the TCK runner use, so a `;` inside a `'…'`/`"…"`
 string, a `` `…` `` identifier, or a `//` / `/* */` comment is not a
 terminator, and comment-only pieces are skipped. Every statement gets the
 same `paramsJson`. The run stops after the first envelope whose `error`
-is not null; each statement auto-commits, so the ones before it stay
-applied. A blank or comment-only script returns `[]`; parameters that do
+is not null; outside a transaction each statement auto-commits, so the
+ones before it stay applied, while inside an open `begin()` the
+statements run in that transaction and nothing is durable until its
+`commit()`. A blank or comment-only script returns `[]`; parameters that do
 not decode return one error envelope and run nothing. A CLI dot-command
 line (`.begin`) is a statement of its own and fails as a syntax error.
 
@@ -217,6 +221,43 @@ line (`.begin`) is a statement of its own and fails as a syntax error.
 const envelopes = db.executeScript("CREATE (:A); CREATE (:B)", null).map((e) => JSON.parse(e));
 const last = envelopes[envelopes.length - 1];
 if (last.error) throw new Error(last.error);
+```
+
+`begin(): void` — start an explicit transaction (ADR-0028, ADR-0775) on
+the handle's one connection. Every `execute` / `executeScript` statement
+until the transaction ends runs inside it: reads see the pinned snapshot
+plus the transaction's own writes, per-statement stats are unchanged,
+and nothing is durable until `commit`. `BEGIN` / `COMMIT` / `ROLLBACK`
+as Cypher are parse errors (ADR-0028 §8) — the methods are the surface,
+the same trio the Python package and the C ABI expose. Throws `already
+in a transaction` on a nested `begin`; a read-only handle's first write
+fails closed with the engine's read-only refusal.
+
+`commit(): string | undefined` — durably commit the transaction and
+return its bookmark (ADR-0502 §7): the engine's commit sequence spelled
+`relate:<n>` (ADR-0310), monotonically increasing across every
+connection and surface of the store — compare the parsed `n`, not the
+strings — or `undefined` when the transaction committed nothing (no
+write ran, or every write was a no-op): no bookmark is fabricated for a
+commit that crossed no WAL boundary. Throws `no transaction` when none
+is open, and `transaction failed; rollback required` when a statement
+error failed the transaction — only `rollback()` (or `reset()`) clears
+that state. On an OPFS handle this is the Full-durability WAL commit.
+
+`rollback(): void` — discard the transaction's writes; nothing is
+appended to the WAL. Throws `no transaction` when none is open.
+Connection drop — including `reset()` — is the implicit rollback
+(ADR-0028 §5): an open transaction is never checkpointed, and a page
+that simply closes discards it.
+
+```js
+db.begin();
+db.execute("MATCH (i:I) SET i.closed = true", null);
+const seen = JSON.parse(db.execute("MATCH (i:I) RETURN i.closed AS closed", null));
+// seen.rows: [{ closed: true }] — the transaction's own write is visible
+db.rollback();
+const after = JSON.parse(db.execute("MATCH (i:I) RETURN i.closed AS closed", null));
+// after.rows: [{ closed: false }] — the rollback discarded it
 ```
 
 `renderResult(envelopes: string[]): string` — a free function
@@ -275,7 +316,9 @@ cookbook pages use it.
 Runnable examples live in [`examples/`](examples/): `return_one.js`
 (one round-trip), `classify.js` (classification without execution,
 ADR-0773), `execute_script.js` (a multi-statement script and a
-failing one), `render_result.js` (a recording), `is_wasm_trap.js`
+failing one), `transactions.js` (begin, the in-transaction read,
+rollback, and a committed bookmark, ADR-0775), `render_result.js`
+(a recording), `is_wasm_trap.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs),
 and `parse_envelope.js` (exact 64-bit integers). CI runs them against
 the release bundle (the `wasm` job):

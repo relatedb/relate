@@ -6,7 +6,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use relate_wasm::RelateDb;
+use relate_wasm::{js_error_message, RelateDb};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::*;
@@ -207,14 +207,6 @@ fn render_result_renders_a_recording() {
         "| n |\n|---|\n| 1 |\n1 row · nodes created: 1, labels added: 1"
     );
     assert_eq!(r["table"]["rows"], serde_json::json!([["1"]]));
-}
-
-fn js_error_message(err: JsError) -> String {
-    let value = JsValue::from(err);
-    js_sys::Reflect::get(&value, &JsValue::from_str("message"))
-        .ok()
-        .and_then(|text| text.as_string())
-        .unwrap_or_else(|| format!("{value:?}"))
 }
 
 #[wasm_bindgen_test]

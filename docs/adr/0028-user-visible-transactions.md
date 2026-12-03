@@ -113,3 +113,8 @@ exit path, one-shot and piped-stdin runs exit 1 when a transaction is
 open at exit, and interactive exit (`.quit` / EOF) warns but stays 0.
 The discard itself — an open transaction is never checkpointed — is the
 implicit-rollback-on-drop behavior specified here, unchanged.
+
+[ADR-0775](./0775-wasm-explicit-transactions.md) adds the wasm surface to §7's enumeration: `RelateDb`
+`begin` / `commit` / `rollback`, pass-throughs to the connection trio,
+with `commit` returning the bookmark. The surface postdated this ADR's
+enumeration; the model is unchanged.

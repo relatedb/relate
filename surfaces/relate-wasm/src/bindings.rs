@@ -140,6 +140,36 @@ impl RelateDb {
             .collect()
     }
 
+    /// Start an explicit transaction (ADR-0028, ADR-0775). Every
+    /// `execute` / `executeScript` statement until the end runs inside
+    /// it on the handle's one connection: reads see the pinned snapshot
+    /// plus the transaction's own writes, per-statement stats are
+    /// unchanged, and nothing is durable until [`Self::commit`]. Nested
+    /// `begin` throws `already in a transaction`. `BEGIN` as Cypher is
+    /// a parse error (ADR-0028 §8) — this method is the surface.
+    pub fn begin(&mut self) -> Result<(), JsError> {
+        self.conn.begin().map_err(to_js_err)
+    }
+
+    /// Durably commit the explicit transaction and return its bookmark
+    /// (ADR-0502 §7): the engine's commit sequence spelled `relate:<n>`
+    /// (ADR-0310), monotonic per store — or `undefined` when the
+    /// transaction committed nothing (it wrote nothing): no bookmark is
+    /// fabricated for a commit that crossed no WAL boundary. Throws `no
+    /// transaction` when none is open, and `transaction failed; rollback
+    /// required` when a statement error failed it.
+    pub fn commit(&mut self) -> Result<Option<String>, JsError> {
+        self.conn.commit().map_err(to_js_err)
+    }
+
+    /// Discard the explicit transaction's writes (ADR-0028): nothing is
+    /// appended. Throws `no transaction` when none is open. Connection
+    /// drop — including [`Self::reset`] — is the implicit rollback, so
+    /// an open transaction is never checkpointed.
+    pub fn rollback(&mut self) -> Result<(), JsError> {
+        self.conn.rollback().map_err(to_js_err)
+    }
+
     /// Reset to a fresh, empty store of the same backing, keeping the
     /// handle's own open request (ADR-0719: a reset never silently
     /// narrows the dialect). One dispatch on the typed backing: a parked
@@ -228,9 +258,11 @@ fn open_options(
         None => None,
         Some(object) => {
             let text = js_sys::JSON::stringify(&object).map_err(|e| {
+                // The rejection is a JS TypeError — the raw seam's
+                // helper, whose one downcast it is.
                 JsError::new(&format!(
                     "RelateDb options must be JSON-serializable: {}",
-                    js_sys::Error::from(e).message()
+                    js_value_message(e)
                 ))
             })?;
             Some(serde_json::from_str(&String::from(text)).map_err(to_js_err)?)
@@ -295,20 +327,41 @@ fn to_js_err(err: impl std::fmt::Display) -> JsError {
     JsError::new(&err.to_string())
 }
 
+/// The one downcast-and-read at the raw seam: a `JsValue` its caller
+/// knows by provenance to be a JS `Error` (a thrown error's carried
+/// value, or `JSON::stringify`'s TypeError rejection) read as its
+/// message text. The unchecked `js_sys::Error::from` crossing lives
+/// here and nowhere else — callers holding the typed `JsError` go
+/// through [`js_error_message`] instead.
+fn js_value_message(value: JsValue) -> String {
+    String::from(js_sys::Error::from(value).message())
+}
+
+/// The one extraction of a thrown JS error's message text: `JsError`
+/// and `js_sys::Error` carry no `Display` on wasm32, so the text
+/// crosses through the `JsValue` and back. `pub` for the smoke tests,
+/// the policy's second consumer — a non-`#[wasm_bindgen]` item crosses
+/// into no shipped npm artifact.
+pub fn js_error_message(err: JsError) -> String {
+    js_value_message(JsValue::from(err))
+}
+
 #[cfg(test)]
 mod tests {
     //! The exported surface's own pins (Node runner): the failed-reset
-    //! parking contract, and the classify export's ADR-0773 invariants.
-    //! The reset handle is assembled on a fake-slot OPFS pool — the real
-    //! JS prepare is stubbed out of unit tests.
+    //! parking contract, the classify export's ADR-0773 invariants, and
+    //! the explicit-transaction methods' ADR-0775 invariants. The reset
+    //! handle is assembled on a fake-slot OPFS pool — the real JS prepare
+    //! is stubbed out of unit tests.
 
     use std::sync::Arc;
 
-    use relate::{Connection, Database, OpenOptions};
+    use relate::{Database, OpenOptions};
     use relate_storage::Vfs;
+    use wasm_bindgen::JsError;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::{Backing, RelateDb};
+    use super::{js_error_message, Backing, RelateDb};
     use crate::opfs::tests::Pool;
     use crate::opfs::OpfsVfs;
 
@@ -330,6 +383,18 @@ mod tests {
     /// not serde's generic one.
     fn envelope_of(text: &str) -> serde_json::Value {
         serde_json::from_str(text).expect("the surface's envelope is JSON")
+    }
+
+    /// One refusal pin, stated once for the transaction lifecycle's
+    /// authored refusals (ADR-0028 §2/§4/§5): the call refuses, crossing
+    /// as a thrown JS error whose message names the engine's text — the
+    /// `semantic error: …` rendering the page sees on `err.message`.
+    fn refusal_names<T>(result: Result<T, JsError>, needle: &str) {
+        let refusal = result.err().expect("the refusal crosses as a thrown error");
+        assert!(
+            js_error_message(refusal).contains(needle),
+            "the refusal names the authored text"
+        );
     }
 
     #[wasm_bindgen_test]
@@ -418,5 +483,106 @@ mod tests {
         ));
         assert_eq!(envelope["queryType"], "r");
         assert!(envelope["error"].is_null(), "parameters bound: {envelope}");
+    }
+
+    #[wasm_bindgen_test]
+    fn a_rollback_discards_the_writes_the_page_read_in_between() {
+        // The what-if ADR-0775 exists for: set a value, read it back,
+        // put it back — one transaction, no compensating write
+        // (ADR-0028 §3: the connection sees its own uncommitted writes).
+        let mut handle = memory_handle(OpenOptions::default());
+        handle.execute("CREATE (:I {id: 1, closed: false})", None);
+        handle.begin().unwrap();
+        handle.execute("MATCH (i:I) SET i.closed = true", None);
+        let seen = envelope_of(&handle.execute("MATCH (i:I) RETURN i.closed AS closed", None));
+        assert_eq!(
+            seen["rows"][0]["closed"], true,
+            "the set is visible inside the transaction"
+        );
+        handle.rollback().unwrap();
+        let after = envelope_of(&handle.execute("MATCH (i:I) RETURN i.closed AS closed", None));
+        assert_eq!(
+            after["rows"][0]["closed"], false,
+            "the rollback discarded the write"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn a_commit_returns_the_bookmark_and_keeps_the_writes() {
+        // ADR-0502 §7: the committed transaction's bookmark is the
+        // `relate:<n>` commit sequence, and an empty transaction
+        // fabricates none.
+        let mut handle = memory_handle(OpenOptions::default());
+        handle.begin().unwrap();
+        handle.execute("CREATE (:Kept)", None);
+        let bookmark = handle.commit().unwrap().expect("the transaction wrote");
+        assert!(
+            bookmark.starts_with("relate:"),
+            "the bookmark is the commit sequence: {bookmark}"
+        );
+        let kept = envelope_of(&handle.execute("MATCH (n:Kept) RETURN count(n) AS c", None));
+        assert_eq!(kept["rows"][0]["c"], 1, "the commit kept the write");
+
+        handle.begin().unwrap();
+        assert!(
+            handle.commit().unwrap().is_none(),
+            "an empty transaction commits nothing: no bookmark"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn the_transaction_refusals_cross_as_thrown_errors() {
+        // ADR-0028 §2/§4/§5: nested begin, and commit/rollback without a
+        // transaction, refuse with the engine's authored text. The
+        // surface's non-envelope failure channel is the thrown JS
+        // error, so each pin reads the message the page would see on
+        // `err.message` — the engine's `semantic error: …` rendering.
+        let mut handle = memory_handle(OpenOptions::default());
+        refusal_names(handle.commit(), "no transaction");
+        refusal_names(handle.rollback(), "no transaction");
+        handle.begin().unwrap();
+        refusal_names(handle.begin(), "already in a transaction");
+    }
+
+    #[wasm_bindgen_test]
+    fn a_reset_discards_an_open_transaction() {
+        // Connection drop is the implicit rollback (ADR-0028 §5), and
+        // reset() drops the connection: the open transaction's writes
+        // never reach the fresh store.
+        let mut handle = memory_handle(OpenOptions::default());
+        handle.begin().unwrap();
+        handle.execute("CREATE (:Gone)", None);
+        handle.reset().unwrap();
+        let count = envelope_of(&handle.execute("MATCH (n:Gone) RETURN count(n) AS c", None));
+        assert_eq!(
+            count["rows"][0]["c"], 0,
+            "the transaction died with the connection"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn an_execute_script_runs_inside_the_open_transaction() {
+        // A script between begin and the end is that transaction's
+        // statements (ADR-0775) — its per-statement auto-commit is the
+        // no-transaction path, not a second commit channel. The
+        // envelopes are asserted first, so the pin cannot pass by the
+        // script never having run.
+        let mut handle = memory_handle(OpenOptions::default());
+        handle.begin().unwrap();
+        let envelopes = handle.execute_script("CREATE (:A); CREATE (:B)", None);
+        assert_eq!(envelopes.len(), 2, "both statements ran");
+        for (n, envelope) in envelopes.iter().enumerate() {
+            let envelope = envelope_of(envelope);
+            assert!(
+                envelope["error"].is_null(),
+                "statement {n} ran clean: {envelope}"
+            );
+        }
+        handle.rollback().unwrap();
+        let count = envelope_of(&handle.execute("MATCH (n) RETURN count(n) AS c", None));
+        assert_eq!(
+            count["rows"][0]["c"], 0,
+            "the script's statements joined the transaction"
+        );
     }
 }

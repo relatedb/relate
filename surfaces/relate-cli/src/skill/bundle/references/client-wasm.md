@@ -32,7 +32,14 @@ const result = JSON.parse(db.execute("RETURN 1 AS n", null));
 object string, or `null`/blank for none. A statement that references a
 parameter missing from it fails with `ParameterMissing: Expected
 parameter(s): <names>` (no `null` binding). `executeScript(script, paramsJson)`
-runs several and returns one envelope per statement.
+runs several and returns one envelope per statement. `begin()` /
+`commit()` / `rollback()` expose the connection's explicit transaction
+(ADR-0028, ADR-0775): statements between `begin()` and the end —
+including a whole `executeScript` — run inside it, see their own
+uncommitted writes, and stay non-durable until `commit()`, which
+returns the store's bookmark (`relate:<n>`) or `undefined` when it
+committed nothing. `reset()` discards an open transaction (connection
+drop is the implicit rollback).
 
 ## Gotchas
 
@@ -84,3 +91,4 @@ runs several and returns one envelope per statement.
 Full contract: `docs/api/wasm/spec.md` (API, build pipeline, wire envelope).
 - **Classification without execution (ADR-0773):** `db.classify(query, paramsJson)` plans the statement **as sent** and never executes it; the envelope is `execute`'s shape plus `queryType` (`"r"`/`"w"`/`"rw"`/`"s"`), with `plan`/`notifications` populated and no rows — the access gate's classifier. A syntax error's `error` echoes the caller's own statement (no `EXPLAIN` prefix); `renderResult` renders the envelope like any other.
 - **No statement timeout (ADR-0692):** the browser build has no timer thread, so the engine's statement deadline never fires; run the engine in a Web Worker and terminate it to bound a statement.
+- **Transactions are methods, not Cypher (ADR-0028 §8, ADR-0775):** `BEGIN` / `COMMIT` / `ROLLBACK` as statements are parse errors — use `db.begin()` / `db.commit()` / `db.rollback()`. Nested `begin()` throws `already in a transaction`; `commit()` / `rollback()` without one throw `no transaction`; after a failed statement the transaction stays failed until `rollback()` (`transaction failed; rollback required`).

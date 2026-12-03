@@ -16,7 +16,13 @@ filesystem paths are not a wasm store.
 
 `execute` runs one statement; `executeScript` runs a script of several
 with the engine's own runner (ADR-0131), which splits with the same
-scanner as the CLI and stops at the first error. `classify` (ADR-0773)
+scanner as the CLI and stops at the first error. `begin` / `commit` /
+`rollback` expose the connection's explicit transaction (ADR-0028,
+ADR-0775): a page can set a value, read it back, and undo it as one
+unit — the writes are visible to its own reads and durable only at
+`commit`, whose bookmark it returns — instead of a second compensating
+write that a closed tab or a failed call would leave behind.
+`classify` (ADR-0773)
 plans one statement as sent and never executes it: its envelope is
 `execute`'s shape plus `queryType`, the plan-derived classification an
 access gate reads. `renderResult` turns a

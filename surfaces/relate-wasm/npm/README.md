@@ -28,6 +28,24 @@ standard Relate wire envelope as a JSON string. `paramsJson` is a JSON
 object string, or `null`/blank for none. Engine errors (parse, planning,
 execution) flow through `error` in the envelope; they do not throw.
 
+### Transactions
+
+`begin()` / `commit()` / `rollback()` expose the connection's explicit
+transaction. Statements between `begin()` and the end — including a
+whole `executeScript` — run inside it: they see their own uncommitted
+writes and stay non-durable until `commit()`, which returns the store's
+bookmark (`relate:<n>`) or `undefined` when the transaction committed
+nothing. `rollback()` discards the writes; dropping the handle
+(including `reset()`) discards an open transaction. `BEGIN` / `COMMIT` /
+`ROLLBACK` as Cypher are parse errors — the methods are the surface.
+
+```js
+db.begin();
+db.execute("MATCH (i:I) SET i.closed = true", null);
+// the transaction's own write is visible to the next read
+db.rollback();
+```
+
 ### TypeScript
 
 The generated `relate.d.ts` declares `Symbol.dispose` (wasm-bindgen's
