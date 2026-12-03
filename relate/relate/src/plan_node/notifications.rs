@@ -388,6 +388,7 @@ mod tests {
         let group = |max: Option<u32>| PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             elements: vec![PatternElement::Quantified(
                 relate_ir::QuantifiedPathPattern {
                     subpath_variable: None,

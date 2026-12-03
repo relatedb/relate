@@ -156,7 +156,15 @@ pub(super) fn forced_pivot_expansion(
             continue;
         }
         let mut row2 = row.clone();
-        if !bind_pattern_node(graph, &mut row2, np, id, k, path.has_path_name(), node_rung) {
+        if !bind_pattern_node(
+            graph,
+            &mut row2,
+            np,
+            id,
+            k,
+            path.binds_path_value(),
+            node_rung,
+        ) {
             continue;
         }
         if !super::pushdown::conjuncts_hold(graph, &row2, &ready, params)? {
@@ -489,7 +497,7 @@ fn backward_candidate(
         std::slice::from_ref(&rid),
         graph,
         rel_idx,
-        path.has_path_name(),
+        path.binds_path_value(),
         rel_rung,
     ) {
         return Ok(());
@@ -528,7 +536,7 @@ fn backward_continue(
         np,
         prev,
         rel_idx,
-        path.has_path_name(),
+        path.binds_path_value(),
         node_rung,
     ) {
         return Ok(());
@@ -537,7 +545,7 @@ fn backward_continue(
         return Ok(());
     }
     if rel_idx == 0 {
-        match_node(pm, pivot, row2, used2, None, sink)
+        match_node(pm, pivot, row2, used2, None, pivot as u32, sink)
     } else {
         match_backward(pm, rel_idx, pivot, prev, row2, used2, sink)
     }

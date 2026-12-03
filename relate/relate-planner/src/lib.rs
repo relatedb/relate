@@ -47,6 +47,7 @@ mod literal;
 mod names;
 mod namespaces;
 mod order;
+mod path_length;
 mod pattern;
 mod plan;
 mod query_type;

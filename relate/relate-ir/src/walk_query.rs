@@ -409,6 +409,9 @@ fn walk_pattern_full<'a>(
     for name in pattern.path_names() {
         on_binding(name);
     }
+    if let Some(name) = pattern.length_variable.as_deref() {
+        on_binding(name);
+    }
     walk_pattern_payloads(pattern, &mut |payload| {
         for_each_payload_field(
             payload,
@@ -554,6 +557,7 @@ mod tests {
         let pattern = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             nodes: Vec::new(),
             rels: Vec::new(),
             elements: vec![
@@ -625,6 +629,7 @@ mod tests {
         let pattern = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             nodes: vec![node.clone()],
             rels: Vec::new(),
             elements: vec![PatternElement::Node(node)],
@@ -717,6 +722,7 @@ mod tests {
         let path = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             elements: vec![],
             nodes: vec![node(
                 Some("n"),
@@ -744,6 +750,7 @@ mod tests {
         let path = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             elements: vec![PatternElement::Quantified(crate::QuantifiedPathPattern {
                 subpath_variable: Some("q".into()),
                 elements: vec![PatternElement::Node(node(None, None, None, None))],

@@ -34,12 +34,20 @@ pub(crate) struct SinkProjection<'a> {
     /// aggregate item, so it only ever sees the implicit-grouping decision.
     order: OrderKeys<'a>,
     names: RowNames,
+    /// Shared schema for the projected items alone, used as the `ORDER BY`
+    /// evaluation scope when [`Self::keys_read_projected_only`] holds.
+    item_row_names: RowNames,
     /// Whether every order key reads only the incoming row's bindings: none
     /// names a projected column, so a key evaluated against the incoming row
     /// answers what the projected scope would (a verbatim key's item is the
     /// same expression, evaluated on the same incoming row). Decided once
     /// here; with it the window path keys a candidate before projecting it.
     keys_read_incoming: bool,
+    /// Whether every order key only references projected item aliases (or
+    /// resolves verbatim to a projected item), or `ORDER BY` is absent. When
+    /// true, [`finish_match_row`] evaluates order keys directly against the
+    /// small projected row without cloning the incoming row.
+    keys_read_projected_only: bool,
     /// The variable the clause orders by, ascending, as its one key
     /// `id(var)` — the order an id-ascending scan of `var` already
     /// delivers, so a full window can stop it.
@@ -64,11 +72,14 @@ impl<'a> SinkProjection<'a> {
             names.push(order.name(index).to_string());
         }
         let item_names = projection_names(items);
+        let item_name_set: HashSet<String> = item_names.iter().cloned().collect();
+        let keys_read_projected_only = order.all_keys_within(&item_name_set);
+        let item_row_names = RowNames::new(&item_names);
         let keys_read_incoming = !order.is_empty()
             && order.exprs().all(|expr| {
                 let mut vars = HashSet::new();
                 relate_ir::expr_vars(expr, &mut vars);
-                vars.iter().all(|var| !item_names.contains(var))
+                vars.iter().all(|var| !item_name_set.contains(var))
             });
         // Only when every item and the key read nothing but that node (or a
         // literal): the scan stops reading rows past the page, so an
@@ -87,7 +98,9 @@ impl<'a> SinkProjection<'a> {
             fields,
             order,
             names: RowNames::new(&names),
+            item_row_names,
             keys_read_incoming,
+            keys_read_projected_only,
             ascending_id_of,
         }
     }
@@ -231,16 +244,22 @@ pub(crate) fn finish_match_row(
     // is no scope row to build — the parked values follow the items, and
     // the output schema already carries their columns.
     if !projection.order.is_empty() {
-        // shortcut: the scope schema depends on the incoming row's, so this
-        // path still appends (and interns) per row; cache a per-sink scope
-        // schema if ORDER BY lands on a hot expansion.
-        let mut scope = row.clone();
-        for (name, value) in projection.item_names().iter().zip(&values) {
-            scope.insert(name.clone(), value.clone());
-        }
-        let parked = parked_values(&projection.order, &scope, |expr, scope| {
-            eval(graph, scope, expr, params)
-        })?;
+        let parked = if projection.keys_read_projected_only {
+            let scope = Row::from_names(&projection.item_row_names, values);
+            let parked = parked_values(&projection.order, &scope, |expr, scope| {
+                eval(graph, scope, expr, params)
+            })?;
+            values = scope.into_values();
+            parked
+        } else {
+            let mut scope = row.clone();
+            for (name, value) in projection.item_names().iter().zip(&values) {
+                scope.insert(name.clone(), value.clone());
+            }
+            parked_values(&projection.order, &scope, |expr, scope| {
+                eval(graph, scope, expr, params)
+            })?
+        };
         values.extend(parked);
     }
     Ok(Row::from_names(&projection.names, values))
@@ -405,6 +424,29 @@ mod tests {
         assert!(
             interned <= 1,
             "the ordered scope row's schema is served by the append link, interned {interned}"
+        );
+    }
+
+    #[test]
+    fn an_ordered_projection_reading_only_projected_aliases_interns_no_schema() {
+        let query = parse_and_lower("RETURN n.a AS a, n.b AS b ORDER BY a, b").unwrap();
+        let projection = projection_of(&query);
+        assert!(projection.keys_read_projected_only);
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        let row = row_with_n(&[("a", Value::Int(1)), ("b", Value::Int(2))]);
+        let before = interned_schema_calls();
+        for _ in 0..1_000 {
+            let out = finish_match_row(&view, &row, &projection, &BTreeMap::new()).unwrap();
+            assert_eq!(
+                out.values(),
+                [Value::Int(1), Value::Int(2), Value::Int(1), Value::Int(2)]
+            );
+        }
+        assert_eq!(
+            interned_schema_calls() - before,
+            0,
+            "projected-only ORDER BY must not intern schemas per row"
         );
     }
 

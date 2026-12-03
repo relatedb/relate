@@ -702,6 +702,7 @@ mod tests {
         PathPattern {
             variable: variable.map(SmallName::from_name),
             subpath_variable: subpath_variable.map(SmallName::from_name),
+            length_variable: None,
             elements: vec![],
             nodes: vec![],
             rels: vec![],

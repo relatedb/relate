@@ -507,7 +507,7 @@ fn walk_rel(
             filter,
         },
     );
-    let mut descend = |row: Row, used: UsedRels, current: NodeId| {
+    let mut descend = |row: Row, used: UsedRels, current: NodeId, _hops: u32| {
         walk_pattern(
             ctx,
             path,

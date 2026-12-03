@@ -64,6 +64,7 @@ pub(super) fn lower_path(p: &cl::PatternPath) -> Result<mdb::PathPattern> {
     Ok(mdb::PathPattern {
         variable: p.variable.clone(),
         subpath_variable: p.subpath_variable.clone(),
+        length_variable: None,
         elements,
         nodes,
         rels,

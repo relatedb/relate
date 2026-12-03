@@ -527,6 +527,7 @@ mod tests {
         let quantified = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             elements: vec![PatternElement::Quantified(
                 relate_ir::QuantifiedPathPattern {
                     subpath_variable: None,
@@ -559,6 +560,7 @@ mod tests {
         let quantified = PathPattern {
             variable: Some(SmallName::from_name("p")),
             subpath_variable: None,
+            length_variable: None,
             elements: vec![
                 PatternElement::Node(node(Some("a"), &["A"])),
                 PatternElement::Quantified(relate_ir::QuantifiedPathPattern {

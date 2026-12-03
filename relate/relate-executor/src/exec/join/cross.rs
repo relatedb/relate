@@ -396,6 +396,7 @@ pub(crate) fn try_cross_clause_hash_join(
             empty_row.clone(),
             UsedRels::default(),
             Some(cand),
+            0,
             &mut build_sink,
         )?;
     }

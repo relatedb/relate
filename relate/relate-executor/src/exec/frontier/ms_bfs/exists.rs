@@ -280,8 +280,7 @@ pub(crate) fn try_match_exists_batch(
         return Ok(false);
     };
     if pattern.selector.is_some()
-        || pattern.variable.is_some()
-        || pattern.subpath_variable.is_some()
+        || pattern.has_path_name()
         || pattern.where_clause.is_some()
         || pattern.is_shortest_path_function
     {

@@ -89,7 +89,7 @@ impl WalkLadder {
     ///
     /// `named` is the node-named policy: whether an anonymous node
     /// element's bind carries the [`super::binds::anon_node_name`]
-    /// stub. The classic walker passes `path.has_path_name()`; the
+    /// stub. The classic walker passes `path.binds_path_value()`; the
     /// eval walker passes `false` — it binds no anonymous
     /// `__node{idx}` stubs, so an anonymous node binds nothing in its
     /// rows. The rel rungs always follow the path's own namedness —
@@ -149,8 +149,11 @@ impl WalkLadder {
             }
         }
         // The finished row: the walk's last schema plus the pattern's
-        // fresh path names.
+        // fresh path names (or length-only synthetic variable).
         for name in path.path_names() {
+            name.with_str(|text| push_bind_name(&mut names, Some(text)));
+        }
+        if let Some(name) = path.length_variable.as_deref() {
             name.with_str(|text| push_bind_name(&mut names, Some(text)));
         }
         let complete = RowRung::from_names(&names);
@@ -175,7 +178,7 @@ fn backward_prefix(
     named: bool,
     k: usize,
 ) {
-    let rel_named = path.has_path_name();
+    let rel_named = path.binds_path_value();
     let mut back_rel = Vec::with_capacity(k);
     let mut back_node = Vec::with_capacity(k);
     for j in (0..k).rev() {
@@ -212,7 +215,7 @@ fn forward_suffix(
     named: bool,
     k: usize,
 ) {
-    let rel_named = path.has_path_name();
+    let rel_named = path.binds_path_value();
     for j in k..path.rels.len() {
         push_bind_name(
             names,

@@ -39,6 +39,11 @@ pub struct PathPattern {
     /// is a named parenthesized group (`MATCH p = ANY SHORTEST
     /// (q = (a)-[]->(b))`). The executor binds it beside [`Self::variable`].
     pub subpath_variable: Option<SmallName>,
+    /// Synthetic integer variable bound to the path's traversed hop count when
+    /// the planner proves only `length(p)` / `size(relationships(p))` /
+    /// `size(nodes(p))` is ever read from the path. Boxed to keep `PathPattern`
+    /// (and `Expr` variants carrying it) compact.
+    pub length_variable: Option<Box<SmallName>>,
     /// Lossless GPM element sequence. Empty only for legacy callers that
     /// construct the compact `nodes`/`rels` representation directly.
     pub elements: Vec<PatternElement>,
@@ -109,10 +114,16 @@ impl PathPattern {
         names.into_iter()
     }
 
-    /// Whether the pattern binds a path value under any of its names (the
-    /// outer path variable or a named parenthesized subpath).
-    pub fn has_path_name(&self) -> bool {
+    /// Whether the pattern binds a full path value under any of its names
+    /// (the outer path variable or a named parenthesized subpath).
+    pub fn binds_path_value(&self) -> bool {
         self.path_names().next().is_some()
+    }
+
+    /// Whether the pattern binds a path-level variable (a full path value
+    /// or a length-only variable).
+    pub fn has_path_name(&self) -> bool {
+        self.binds_path_value() || self.length_variable.is_some()
     }
 
     /// Whether `nodes`/`rels` and `elements` are in 1-to-1 alternating

@@ -431,6 +431,7 @@ pub(crate) fn plan_checked(
     let mut query = query;
     for part in &mut query.parts {
         crate::const_with::propagate_and_elide_leading_const_with(&mut part.clauses);
+        crate::path_length::rewrite_length_only_paths(&mut part.clauses);
         crate::scan_order::drop_id_order_over_node_scan(&mut part.clauses);
     }
     Ok(plan_stages(query, stats))

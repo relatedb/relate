@@ -319,6 +319,10 @@ impl Row {
         &self.values
     }
 
+    pub(crate) fn into_values(self) -> Vec<Value> {
+        self.values
+    }
+
     /// Capacity of the value buffer. The sink reserves exactly the column
     /// count; a test pins that so a size-hint-less collect cannot grow it
     /// back to the four-slot minimum.

@@ -162,6 +162,7 @@ mod tests {
         PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             elements: Vec::new(),
             nodes: vec![node],
             rels: Vec::new(),

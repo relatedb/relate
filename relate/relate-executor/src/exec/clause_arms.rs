@@ -404,21 +404,13 @@ mod tests {
         );
     }
 
-    /// ADR-0463 round 3: when UNWIND materializes (its follower is a
-    /// state-holder, here an unlimited `ORDER BY`), it materializes one
-    /// clone of the carried row per list element, so its charge is
-    /// `elements × (row width + 1)` slots, not one slot per element. A wide
-    /// row (200 bindings) over a 30k list must hit the typed per-allocation
-    /// refusal; the old element-only charge stayed far under the 256 MiB cap
-    /// while the row clones allocated hundreds of MiB. (A pass-through
-    /// follower streams the same generator instead — ADR-0660 — so it is the
-    /// state-holder below that pins the materializing charge.)
-    ///
-    /// The 200-term `+` chain is a 200-deep expression tree: the evaluator
-    /// recurses once per level, and how much stack that takes depends on
-    /// the frame sizes of the day (it overflowed the default 2 MiB test
-    /// stack until the pattern-comprehension lowering shrank a frame), so
-    /// the body runs on the shared big-stack harness (REL8-2276).
+    /// ADR-0463 round 3: when UNWIND materializes (its follower cannot fold a
+    /// generated feed, here `Aggregate { star: true }` — `RETURN *, count(*)`),
+    /// it materializes one clone of the carried row per list element, so its
+    /// charge is `elements × (row width + 1)` slots, not one slot per element.
+    /// A wide row (200 bindings) over a 30k list must hit the typed
+    /// per-allocation refusal; the old element-only charge stayed far under
+    /// the 256 MiB cap while the row clones allocated hundreds of MiB.
     #[test]
     fn unwinding_a_wide_row_charges_the_row_clone() {
         relate_test_support::run_with_big_stack(unwinding_a_wide_row_body);
@@ -433,14 +425,7 @@ mod tests {
             }
             query.push_str(&format!("seed + {i} AS a{i}"));
         }
-        query.push_str(" UNWIND range(1, 30000) AS x RETURN ");
-        query.push_str(
-            &(0..width)
-                .map(|i| format!("a{i}"))
-                .collect::<Vec<_>>()
-                .join(" + "),
-        );
-        query.push_str(" + x AS s ORDER BY s");
+        query.push_str(" UNWIND range(1, 30000) AS x RETURN *, count(*) AS c");
         let error = try_exec_cypher(&Graph::default(), &query)
             .err()
             .expect("a wide-row UNWIND must be refused");

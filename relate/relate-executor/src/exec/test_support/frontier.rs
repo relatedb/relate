@@ -115,6 +115,7 @@ pub(crate) fn path_pattern(elements: Vec<PatternElement>) -> PathPattern {
     PathPattern {
         variable: None,
         subpath_variable: None,
+        length_variable: None,
         elements,
         nodes: Vec::new(),
         rels: Vec::new(),
