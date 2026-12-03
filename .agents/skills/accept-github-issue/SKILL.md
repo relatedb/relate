@@ -2,10 +2,10 @@
 name: accept-github-issue
 description: |
   WHEN: deliberately invoked to accept a public GitHub issue into the internal Linear tracker — one issue in, one card filed, one public acknowledgment
-  WHAT: read the gh issue → resolve the Linear team (from PR/issue cross-references, else ask the invoker) → file the Linear card with the issue contents copied + a source-of-truth note → reply on the gh issue, warm and appreciating, that we'll track it and get on it
+  WHAT: read the gh issue → resolve the Linear team (from PR/issue cross-references, else ask the invoker) → file the Linear card with the issue contents copied + a source-of-truth note → reply on the gh issue, warm and specific, that we'll take it from there
   WHEN NOT: a question that wants an answer, not work (answer it instead); an issue already tracked in Linear (say which card); an issue the invoker never asked to accept
 metadata:
-  version: "1.0"
+  version: "1.1"
 ---
 
 # Accept GitHub Issue
@@ -84,15 +84,25 @@ Write the reply to a file and post it with `gh issue comment <n>
 reporter text, and untrusted content never rides inside a shell string
 (the PR-description template's body-file rule, for the same reason).
 
-The repo's existing replies are the voice: warm, appreciating, specific,
-short. Thank them, name one concrete thing in their report that helped
-("the clean repro", "the per-type error sweep"), and say we'll track it
-and get on it. 2–4 sentences; 🙏 fits the house style.
+The repo's older replies got the warmth right but drifted samey — one
+shape and one emoji recycled issue after issue — so they are reference,
+not template: take the warmth, not the wording. Each reply is written
+fresh for the issue in front of it, and all it has to land is the thanks
+and that we'll take it from here. No fixed opener, no fixed closer, no
+phrase that survives three replies in a row. Naming one concrete thing
+in the report that helped ("the clean repro", "the per-type error
+sweep") keeps it specific, and so does being plainly glad the bug
+exists. 1–3 sentences, two often enough. Cheeky and nerdy fits when the
+issue invites it — a playful report, a title that practically puns, a
+delightfully strange failure — aimed at the bug, never the reporter. A
+plain report gets a plain warm reply.
 
 Style and disclosure:
 
 - No em-dashes anywhere in the reply; commas, periods, and colons carry
   the same pauses without the stiffness.
+- No emoji anywhere in the reply, not even the 🙏 the older replies
+  carry; the warmth lives in the words.
 - The reply ends with the disclosure footer as its own last line,
   verbatim: `_(this message was automated)_` (italic, parenthesized). The
   comment is agent-written in the project's voice; CONTRIBUTING.md's
@@ -100,7 +110,7 @@ Style and disclosure:
 
 Never in the public comment: Linear or ticket ids or any internal
 reference — the card is internal, the comment is public. No timelines or
-promises beyond "we'll get on it" unless the invoker said otherwise. If
+promises beyond taking it from here unless the invoker said otherwise. If
 the reporter offered a diff, credit lands in the eventual PR's
 `Co-authored-by`, not here.
 
@@ -122,6 +132,6 @@ glance shows the acceptance is complete.
 3. The card carries the issue contents verbatim, attribution, and the
    source-of-truth note; from acceptance on, Linear is the truth and
    GitHub is the record of the acceptance.
-4. The public reply is warm, specific, and internal-reference-free: no
-   em-dashes, and it closes with the disclosure footer
-   _(this message was automated)_.
+4. The public reply is warm, specific, and freshly worded every time:
+   no em-dashes, no emoji, no internal references, and it closes with
+   the disclosure footer _(this message was automated)_.
