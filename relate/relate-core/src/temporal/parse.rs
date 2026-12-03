@@ -1,6 +1,6 @@
 //! Parsing of temporal values: ISO-8601 forms, CIP-228 patterns, and durations.
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
 
 use crate::{Error, Result, Value};
 
@@ -269,7 +269,7 @@ fn parse_ordinal_date(s: &str) -> Option<NaiveDate> {
     None
 }
 
-/// A civil wall clock — the far-year fields `parse_civil_body` reads and
+/// A civil wall clock — the far-year fields `civil_wall` reads and
 /// `civil_zoned_dt` completes (ADR-0683): one named shape, so the wall
 /// clock is decoded once at construction and never re-packed by position
 /// at a use site.
@@ -288,16 +288,43 @@ struct CivilWall {
 enum Wall {
     Chrono(NaiveDateTime),
     Civil(CivilWall),
+    /// The decode of a body naming second-of-minute 60 — the leap second
+    /// the reference engine rejects everywhere. Its own arm, so every
+    /// `Wall` consumer answers the rejection ([`second_of_minute`]) and
+    /// none can silently build the invalid `:60` time.
+    LeapSecond,
 }
 
 fn parse_wall(body: &str) -> Result<Wall> {
-    let chrono_err = match parse_naive_dt(body) {
-        Ok(dt) => return Ok(Wall::Chrono(dt)),
-        Err(err) => err,
-    };
-    match parse_civil_body(body) {
-        Some(wall) => Ok(Wall::Civil(wall)),
-        None => Err(chrono_err),
+    // The one chrono-then-civil decision: the chrono parse's rejection is
+    // preserved when the civil body declines (ADR-0683's ladder), and each
+    // decode hands its clock to the seam's own leap-second classification.
+    match parse_naive_dt(body) {
+        Ok(dt) => Ok(wall_of_chrono(dt)),
+        Err(chrono_err) => civil_wall(body).map(wall_of_civil).ok_or(chrono_err),
+    }
+}
+
+/// The chrono ladder's decode as a [`Wall`]: a wall clock naming
+/// second-of-minute 60 ([`is_second_sixty`]) is the [`Wall::LeapSecond`]
+/// rejection, so the check rides the shared decode and no consumer can
+/// skip it.
+fn wall_of_chrono(dt: NaiveDateTime) -> Wall {
+    if is_second_sixty(dt.time()) {
+        Wall::LeapSecond
+    } else {
+        Wall::Chrono(dt)
+    }
+}
+
+/// [`wall_of_chrono`]'s civil sibling: the same classification for the
+/// far-year civil decode, so both wall-clock decodes answer the one
+/// leap-second channel.
+fn wall_of_civil(wall: CivilWall) -> Wall {
+    if is_second_sixty(wall.time) {
+        Wall::LeapSecond
+    } else {
+        Wall::Civil(wall)
     }
 }
 
@@ -313,9 +340,11 @@ fn parse_localdatetime_str(s: &str) -> Result<Temporal> {
         return Err(Error::ty(format!("cannot parse localdatetime '{s}'")));
     }
     // The unit's own rejection names the whole literal, not the split
-    // body the ladder parsed.
+    // body the ladder parsed — except the leap second, which carries the
+    // reference engine's component message.
     match parse_wall(body) {
         Ok(Wall::Chrono(dt)) => Ok(Temporal::LocalDateTime(dt)),
+        Ok(Wall::LeapSecond) => Err(second_of_minute()),
         Ok(Wall::Civil(CivilWall {
             year,
             month,
@@ -334,8 +363,38 @@ fn parse_localdatetime_str(s: &str) -> Result<Temporal> {
 fn parse_naive_time(input: &str) -> Result<NaiveTime> {
     // The literal-entry trim is [`parse_iso`]'s — every caller here
     // already carries trimmed text.
+    let time = decode_time_of_day(input)?;
+    if is_second_sixty(time) {
+        return Err(second_of_minute());
+    }
+    Ok(time)
+}
+
+/// The time-of-day ladder's decode, before the second-of-minute policy:
+/// the one spelling every time-text reader shares — the time kinds'
+/// funnel ([`parse_naive_time`], which rejects a decoded second 60) and
+/// the wall-clock decodes ([`parse_naive_dt`]'s fallback arm and
+/// [`civil_wall`]), which hand the decoded clock to the wall seam, where
+/// one classification per decode ([`wall_of_chrono`], [`wall_of_civil`])
+/// answers it.
+fn decode_time_of_day(input: &str) -> Result<NaiveTime> {
     compact_time_text(input)
         .and_then(|text| parse_time_formats(&text).ok_or_else(|| cannot_parse_time(input)))
+}
+
+/// Whether a decoded clock names a text second 60: chrono's decode models
+/// the leap second as second 59 with a nanosecond count at or past one
+/// second, for any minute — the marker is the nanosecond count alone.
+fn is_second_sixty(time: NaiveTime) -> bool {
+    time.nanosecond() >= 1_000_000_000
+}
+
+/// The one second-of-minute rejection, the reference engine's own
+/// message: its second-of-minute range is 0 - 59, and the text names 60 —
+/// the only out-of-range second the decode admits (61 is not a modeled
+/// leap second and fails the ladder as unparseable text).
+fn second_of_minute() -> Error {
+    Error::ty("Invalid value for SecondOfMinute (valid values 0 - 59): 60")
 }
 
 /// The text the time-of-day ladder parses: the literal with its decimal
@@ -430,10 +489,15 @@ fn parse_naive_dt(s: &str) -> Result<NaiveDateTime> {
     let (date_s, time_s) = unsigned.split_once('T').unwrap_or((unsigned, ""));
     let date = parse_date_flexible(date_s)
         .ok_or_else(|| Error::ty(format!("cannot parse localdatetime '{s}'")))?;
+    // The unchecked decode: a time part naming second 60 stays a decoded
+    // clock here, so the wall ladder's one leap-second channel
+    // ([`wall_of_chrono`]) classifies it — this fallback's own rejection
+    // would be a second channel, one the local kind re-words into its
+    // whole-literal message.
     let time = if time_s.is_empty() {
         NaiveTime::MIN
     } else {
-        parse_naive_time(time_s)?
+        decode_time_of_day(time_s)?
     };
     Ok(date.and_time(time))
 }
@@ -519,6 +583,7 @@ fn parse_zoned_dt(s: &str) -> Result<Temporal> {
     // offset or `Z` zone spec.
     let local = match parse_wall(body) {
         Ok(Wall::Chrono(dt)) => dt,
+        Ok(Wall::LeapSecond) => return Err(second_of_minute()),
         Ok(Wall::Civil(wall)) => return civil_zoned_dt(s, zone_part, body_offset, wall),
         Err(chrono_err) => return Err(chrono_err),
     };
@@ -557,17 +622,17 @@ fn parse_zoned_dt(s: &str) -> Result<Temporal> {
     })
 }
 
-/// The far-year civil body of a zoned literal (ADR-0683): a wall clock
-/// whose year is outside chrono's range, or `None` — an in-range body
-/// never reaches the caller (the chrono parse took it), and a malformed
-/// one stays with the chrono parse's own error.
-/// The far-year civil wall clock one `Y-M-D` body names — the one body
-/// parse the localdatetime and zoned-literal paths share (ADR-0683):
-/// `None` unless the year is outside chrono's range (an in-range body
-/// reached a civil fallback only because the chrono parse rejected it,
-/// and its rejection stands), an absent or empty time part is midnight,
-/// and a present malformed time declines — never a midnight substitution.
-fn parse_civil_body(body: &str) -> Option<CivilWall> {
+/// The far-year civil body of a zoned literal (ADR-0683): the wall clock
+/// a `Y-M-D` body whose year is outside chrono's range names — the one
+/// body parse the localdatetime and zoned-literal paths share — or
+/// `None`, when the chrono parse's own error stands. `None` unless the
+/// year is outside chrono's range (an in-range body reached a civil
+/// fallback only because the chrono parse rejected it, and its
+/// rejection stands); an absent or empty time part is midnight; and a
+/// present malformed time declines — never a midnight substitution. The
+/// second-of-minute classification is not this decode's: it happens
+/// once at the wall seam ([`wall_of_civil`]), where both decodes meet.
+fn civil_wall(body: &str) -> Option<CivilWall> {
     // A date-alone body is midnight, the chrono parse's own rule.
     let (date_s, time_s) = body.split_once('T').unwrap_or((body, ""));
     let (year, month, day) = parse_civil_ymd(date_s)?;
@@ -580,10 +645,13 @@ fn parse_civil_body(body: &str) -> Option<CivilWall> {
     if !is_civil_date(year, month, day) {
         return None;
     }
+    // A malformed time part declines — the chrono parse's rejection
+    // stands, as every other decline here does. The decoded clock is
+    // handed to the seam unchecked: a second 60 is classified there.
     let time = if time_s.is_empty() {
         NaiveTime::MIN
     } else {
-        parse_naive_time(time_s).ok()?
+        decode_time_of_day(time_s).ok()?
     };
     Some(CivilWall {
         year,

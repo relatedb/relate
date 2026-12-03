@@ -1,8 +1,10 @@
 //! The component-field map policy's boundary inputs (W4b): the epoch
 //! spelling families, the presence notion the validator and the reader share,
 //! an unreadable source field, the zero-offset rendering, the DST fall-back
-//! literal resolution, and the temporal fixes round 2's short-zone/epoch/
-//! civil-source cases. Each expected value
+//! literal resolution, the temporal fixes round 2's short-zone/epoch/
+//! civil-source cases, and the literal-rejection cluster (the REL8-2577
+//! offset/zone refusal and the REL8-2575 leap second — temporal string
+//! literals the reference engine refuses). Each expected value
 //! was verified against live
 //! Neo4j 2026.09 where the reference engine defines one; the two deliberate
 //! divergences (a null form/epoch sibling is ignored rather than selected)
@@ -407,5 +409,45 @@ fn a_dst_fall_back_literal_resolves_the_earlier_occurrence() {
             "RETURN toString(datetime('2024-10-27T00:30[Europe/London]')) AS x"
         ),
         "2024-10-27T00:30:00+01:00[Europe/London]"
+    );
+}
+
+/// REL8-2575: a leap second — second-of-minute 60 — is rejected in every
+/// temporal literal kind with the reference engine's message (its
+/// `SecondOfMinute` range is 0 - 59; the engine used to decode the text
+/// and keep the invalid `:60` time, printing `00:00:60`). A static
+/// literal carries the compile-time syntax-error class — the reference
+/// engine's own class for the fault — and a value-time spelling rejects
+/// at run time with the same detail. The `:59` control keeps its value.
+#[test]
+fn a_leap_second_literal_is_rejected_with_the_reference_message() {
+    let mut c = connection();
+    for expr in [
+        "localtime('00:00:60')",
+        "time('00:00:60')",
+        "localdatetime('2024-02-29T23:59:60')",
+        "datetime('2024-02-29T23:59:60')",
+    ] {
+        let err = err_text(c.query(&format!("RETURN {expr} AS x")));
+        assert!(
+            err.contains("Invalid value for SecondOfMinute (valid values 0 - 59): 60"),
+            "{expr}: {err}"
+        );
+    }
+    // The static literal fails the front end's class: the compile-time
+    // syntax error the reference engine reports for the same fault.
+    let err = err_text(c.query("RETURN localtime('00:00:60') AS x"));
+    assert!(err.starts_with("syntax error"), "{err}");
+    // A run-time spelling — the text arriving by a variable — still
+    // rejects, with the same detail.
+    let err = err_text(c.query("WITH '00:00:60' AS s RETURN localtime(s) AS x"));
+    assert!(
+        err.contains("Invalid value for SecondOfMinute (valid values 0 - 59): 60"),
+        "{err}"
+    );
+    // The in-range control keeps its value.
+    assert_eq!(
+        text(&mut c, "RETURN toString(localtime('00:00:59')) AS x"),
+        "00:00:59"
     );
 }
