@@ -103,6 +103,29 @@ impl ExprScope {
         Ok(())
     }
 
+    /// The kinds-only body walk, from an empty carrier: per clause, bind
+    /// its pattern variables ([`Self::bind_clause`]), hand `visit` the
+    /// clause with the carrier its expressions read, then commit a
+    /// `WITH`'s projection ([`Self::projected`]). The one progression for
+    /// a rule that reads only the classification; the constraints walk
+    /// keeps its own interleaving, because its arms extend the name set
+    /// mid-clause and its `WITH … WHERE` reads the pre-commit view
+    /// ([`Self::with_projection`]).
+    pub(crate) fn classify_body(
+        clauses: &[Clause],
+        mut visit: impl FnMut(&Clause, &ExprScope) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut scope = ExprScope::default();
+        for clause in clauses {
+            scope.bind_clause(clause)?;
+            visit(clause, &scope)?;
+            if let Clause::With(wc) = clause {
+                scope = scope.projected(&wc.items);
+            }
+        }
+        Ok(())
+    }
+
     /// What a clause's own expressions — its WHEREs, and the subquery
     /// bodies inside them — see: the input scope, the clause's own
     /// bindings ([`Self::bind_clause`]'s names, already bound by the

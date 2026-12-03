@@ -194,3 +194,33 @@ fn write_clause_patterns_run_the_juxtaposition_gate() {
     }
     accepted("CREATE (a), (b)");
 }
+
+/// The map-form SET source rule reaches the planner's entry through the
+/// front end's validation: a statically non-map source (a literal-typed
+/// expression, or a property read off an entity — live's `'ANY'`) is the
+/// compile-time 22NB1 rejection, while a source that can be a map plans.
+/// The wider spelling family is pinned front-side, beside the rule
+/// (`validate/set_map_source/tests.rs`).
+#[test]
+fn a_statically_non_map_set_source_is_rejected() {
+    for (src, kind) in [
+        ("MATCH (n) SET n = 1/0", "INTEGER"),
+        ("MATCH (n) SET n += 'x'", "STRING"),
+        ("MATCH (h:Holder) MATCH (n) SET n = h.lbl", "ANY"),
+    ] {
+        let err = rejection(src);
+        assert!(
+            err.contains(&format!(
+                "InvalidArgumentType: Type mismatch: expected to be MAP, NODE or RELATIONSHIP but was '{kind}'"
+            )),
+            "{src}: {err}"
+        );
+    }
+    for src in [
+        "MATCH (n) SET n = $map",
+        "MATCH (n), (m) SET n = properties(m)",
+        "UNWIND $rows AS row MATCH (n) SET n += row.props",
+    ] {
+        accepted(src);
+    }
+}

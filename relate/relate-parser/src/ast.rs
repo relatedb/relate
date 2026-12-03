@@ -374,6 +374,18 @@ impl Clause {
         }
     }
 
+    /// The clause's SET items — a `SET` clause's own items, a `MERGE`'s
+    /// `ON CREATE SET` then `ON MATCH SET` items; empty for every other
+    /// clause.
+    pub fn set_items(&self) -> impl Iterator<Item = &SetItem> {
+        let (first, second): (&[SetItem], &[SetItem]) = match self {
+            Clause::Set(s) => (&s.items, &[]),
+            Clause::Merge(m) => (&m.on_create, &m.on_match),
+            _ => (&[], &[]),
+        };
+        first.iter().chain(second)
+    }
+
     /// The Cypher clause keyword(s) for this clause — e.g. `"MATCH"`,
     /// `"SHOW INDEXES"`, `"LOAD CSV"`. Exhaustive over the enum, so a new
     /// clause cannot ship without a renderable name; the planner's

@@ -90,3 +90,61 @@ fn a_variable_rooted_non_entity_write_target_is_a_runtime_type_error() {
         "a general target expression keeps the pinned SyntaxError class"
     );
 }
+
+/// A statically non-map map-form SET source is the compile-time
+/// rejection live Neo4j 2026.10 reports (22NB1, `Type mismatch: expected
+/// to be MAP, NODE or RELATIONSHIP but was 'INTEGER'`), whatever the
+/// rows: a present target, a null target whose item payload the runtime
+/// would skip, and a property read off an entity (`'ANY'`: a stored value
+/// is never a map). Each query runs twice so the plan-cache spelling (its
+/// literals replaced by placeholders) answers the same, and nothing is
+/// written. A source that can be a map keeps its runtime admission.
+#[test]
+fn a_statically_non_map_set_source_is_a_compile_time_error() {
+    let mut conn = connection();
+    run(
+        &mut conn,
+        "CREATE (:Person {name: 'x'}), (:Holder {lbl: 1})",
+    );
+    for (query, kind) in [
+        ("MATCH (n:Person) SET n = 1/0", "INTEGER"),
+        ("MATCH (n:Person) SET n += 'x'", "STRING"),
+        ("OPTIONAL MATCH (n:Nobody) SET n = 1 RETURN n", "INTEGER"),
+        ("MATCH (h:Holder) MATCH (n:Person) SET n = h.lbl", "ANY"),
+        (
+            "MATCH (h:Holder) OPTIONAL MATCH (n:Nobody) SET n = h.lbl RETURN n",
+            "ANY",
+        ),
+    ] {
+        for _ in 0..2 {
+            assert_rejected(
+                &mut conn,
+                query,
+                &format!("expected to be MAP, NODE or RELATIONSHIP but was '{kind}'"),
+            );
+            assert_eq!(
+                error_class_literal(&mut conn, query),
+                "SyntaxError",
+                "{query}"
+            );
+        }
+    }
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n:Person) RETURN n.name"),
+        Value::String("x".into())
+    );
+    // A possibly-map source still applies at runtime.
+    run(
+        &mut conn,
+        "MATCH (n:Person), (h:Holder) SET n = properties(h)",
+    );
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n:Person) RETURN n.lbl"),
+        Value::Int(1)
+    );
+    // A null source keeps its per-row runtime admission on a present target.
+    assert_eq!(
+        error_class_literal(&mut conn, "MATCH (n:Person) SET n += null"),
+        "TypeError"
+    );
+}

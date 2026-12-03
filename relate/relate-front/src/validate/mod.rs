@@ -89,6 +89,7 @@ mod safe_mode;
 mod scope;
 mod search;
 mod self_reference;
+mod set_map_source;
 mod show;
 mod static_arithmetic;
 mod static_calls;
@@ -119,6 +120,7 @@ pub(crate) use self::safe_mode::validate_statement_shape;
 pub use self::scope::validate_variable_types;
 pub(crate) use self::search::validate_search_clauses;
 pub(crate) use self::self_reference::validate_create_self_reference_conservative;
+use self::set_map_source::validate_set_map_sources;
 pub use self::show::{
     validate_show_column_names, validate_show_composability, validate_show_output_uniqueness,
     validate_show_requires_yield_before_return, validate_show_system_graph_reads,
@@ -625,6 +627,10 @@ fn validate_statement_node(stmt: StmtRef<'_>, policy: StatementPolicy) -> Result
     // until REL8-2596's null-target payload skip made its per-row home
     // data-dependent.
     validate_set_remove_label_no_any(clauses)?;
+    // The map-form SET source rule (live 2026.10: a plan-time 22NB1
+    // rejection regardless of rows or target nullity), appended last so
+    // every earlier validator keeps its first-error precedence.
+    validate_set_map_sources(clauses)?;
     Ok(())
 }
 
