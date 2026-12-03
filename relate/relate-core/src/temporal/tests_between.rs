@@ -452,3 +452,59 @@ fn civil_rows_match_the_chrono_range() {
         ),
     ]);
 }
+
+/// An offset time against a datetime borrows the datetime's wall date at
+/// its own offset and compares instants (the reference engine's rule: a
+/// missing date takes the other argument's): `10:00Z` against
+/// `1999-12-31T23:59:59-05:00` is `PT18H59M59S`, where the time-of-day
+/// reading answered `PT-5H-1S`. The span stays all nanoseconds — the time
+/// side has no date to decompose — and the reverse direction negates it.
+#[test]
+fn offset_time_against_datetime_borrows_its_date() {
+    let t = |s: &str| parse_iso("time", s).unwrap();
+    let dt = |s: &str| parse_iso("datetime", s).unwrap();
+    let lt = |s: &str| parse_iso("localtime", s).unwrap();
+    let minus5 = dt("1999-12-31T23:59:59-05:00");
+    let new_york = dt("1999-12-31T23:59:59[America/New_York]");
+    use BetweenUnit::*;
+    assert_between_table(&[
+        // The repro shapes, both directions.
+        (t("10:00Z"), minus5.clone(), Full, "PT18H59M59S"),
+        (t("10:00Z"), minus5.clone(), Seconds, "PT18H59M59S"),
+        (minus5.clone(), t("10:00Z"), Full, "PT-18H-59M-59S"),
+        (minus5.clone(), t("10:00Z"), Seconds, "PT-18H-59M-59S"),
+        // An offset shift crossing midnight: whole hours, never `P1D…`;
+        // `inDays` counts the covered day, `inMonths` none.
+        (t("02:00Z"), minus5.clone(), Full, "PT26H59M59S"),
+        (t("02:00Z"), minus5.clone(), Days, "P1D"),
+        (t("02:00Z"), minus5.clone(), Months, "PT0S"),
+        (minus5.clone(), t("02:00Z"), Days, "P-1D"),
+        (t("10:00Z"), minus5.clone(), Days, "PT0S"),
+        (t("10:00Z"), minus5.clone(), Months, "PT0S"),
+        // Same-zone pairs read like their times of day.
+        (t("10:00Z"), dt("1999-12-31T23:59:59Z"), Full, "PT13H59M59S"),
+        (t("10:00-05:00"), minus5.clone(), Full, "PT13H59M59S"),
+        // A named-zone datetime: the time keeps its own offset.
+        (t("10:00Z"), new_york.clone(), Full, "PT18H59M59S"),
+        (t("02:00Z"), new_york.clone(), Full, "PT26H59M59S"),
+        (new_york.clone(), t("02:00Z"), Seconds, "PT-26H-59M-59S"),
+        // Unchanged controls: a local time reads the datetime's wall clock,
+        // and two offset times compare at UTC.
+        (
+            lt("10:00"),
+            dt("1999-12-31T23:59:59Z"),
+            Seconds,
+            "PT13H59M59S",
+        ),
+        (lt("10:00"), minus5.clone(), Full, "PT13H59M59S"),
+        (lt("10:00"), new_york, Full, "PT13H59M59S"),
+        (t("10:00+02:00"), t("09:00Z"), Full, "PT1H"),
+        // A date reads as midnight against a time.
+        (
+            parse_iso("date", "1999-12-31").unwrap(),
+            t("10:00Z"),
+            Full,
+            "PT10H",
+        ),
+    ]);
+}

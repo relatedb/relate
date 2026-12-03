@@ -26,25 +26,49 @@ fn utc_in_zone(local: NaiveDateTime, zone: &str) -> Option<NaiveDateTime> {
     sub_offset(local, offset).ok()
 }
 
+/// The time of day `tm` on `ctx`'s wall date: the date a time of day
+/// borrows from the dated side of its pair.
+fn on_ctx_date(tm: NaiveTime, ctx: &Temporal) -> Option<NaiveDateTime> {
+    Some(wall_dt(ctx)?.date().and_time(tm))
+}
+
 /// `t` read at the zone the pair classified (`zone`), anchored to `ctx`'s
-/// wall date when `t` is a bare time of day.
+/// wall date when `t` is a local time of day. An offset time never reaches
+/// this reader: [`PairDomain::TimeInstant`] owns it ([`offset_instant`]).
 fn as_utc_instant(t: &Temporal, ctx: &Temporal, zone: &str) -> Option<NaiveDateTime> {
     match t {
-        Temporal::DateTime { utc, .. } => Some(*utc),
         Temporal::Date(d) => utc_in_zone(d.and_time(NaiveTime::MIN), zone),
         Temporal::LocalDateTime(dt) => utc_in_zone(*dt, zone),
-        Temporal::LocalTime(tm) => utc_in_zone(wall_dt(ctx)?.date().and_time(*tm), zone),
+        Temporal::LocalTime(tm) => utc_in_zone(on_ctx_date(*tm, ctx)?, zone),
+        Temporal::DateTime { utc, .. } => Some(*utc),
+        Temporal::Time { .. }
+        | Temporal::Duration { .. }
+        | Temporal::CivilDate { .. }
+        | Temporal::CivilDateTime { .. }
+        | Temporal::CivilZoned(_) => None,
+    }
+}
+
+/// The UTC instant of an offset-carrying operand: a datetime's own, or an
+/// offset time read at its own offset on `ctx`'s wall date
+/// ([`on_ctx_date`]).
+fn offset_instant(t: &Temporal, ctx: &Temporal) -> Option<NaiveDateTime> {
+    match t {
+        Temporal::DateTime { utc, .. } => Some(*utc),
         Temporal::Time { time, offset } => {
-            let local = wall_dt(ctx)?.date().and_time(*time);
+            let local = on_ctx_date(*time, ctx)?;
             // checked_neg: a user-parsed offset can be exactly i32::MIN, and
             // that reading stays a typed no-reading error (pinned by
             // `temporal_arith_out_of_range_errors_not_panics`).
             add_offset(local, offset.checked_neg()?).ok()
         }
-        Temporal::Duration { .. }
+        Temporal::Date(_)
+        | Temporal::LocalDateTime(_)
+        | Temporal::LocalTime(_)
         | Temporal::CivilDate { .. }
         | Temporal::CivilDateTime { .. }
-        | Temporal::CivilZoned(_) => None,
+        | Temporal::CivilZoned(_)
+        | Temporal::Duration { .. } => None,
     }
 }
 
@@ -120,14 +144,15 @@ struct BetweenFields {
 }
 
 impl BetweenFields {
-    /// A difference that is entirely sub-day nanoseconds (the time-of-day
-    /// domain): no months, no whole days.
+    /// A difference that is entirely nanoseconds (a pair with a time-of-day
+    /// side): no calendar months or days in the decomposition; the `Days`
+    /// unit reads the whole days the span covers, truncated toward zero.
     fn from_nanos(nanos: i128) -> Self {
         Self {
             months: 0,
             days: 0,
             nanos,
-            span_days: 0,
+            span_days: nanos / NANOS_PER_DAY,
             span_nanos: nanos,
         }
     }
@@ -344,6 +369,11 @@ enum PairDomain<'a> {
     /// pair with no date at all, whose month- and day-sized units are
     /// undefined.
     TimeOnly { as_utc: bool, both_times: bool },
+    /// An offset time against a datetime: the time borrows the datetime's
+    /// wall date (`ctx`) at its own offset, and the instant span between
+    /// the two is the difference, all nanoseconds — the time side has no
+    /// date to decompose months or days from.
+    TimeInstant { ctx: &'a Temporal },
     /// Compare at `zone`, the pair's first IANA region, anchored to `ctx`'s
     /// wall date for a bare time of day.
     Zoned { zone: &'a str, ctx: &'a Temporal },
@@ -395,15 +425,18 @@ fn pair_domain<'a>(a: &'a Temporal, b: &'a Temporal) -> PairDomain<'a> {
             as_utc: za && zb,
             both_times: true,
         },
-        // A time of day against a non-IANA datetime: the nanos are read at
-        // UTC when the time side is `Temporal::Time` (the datetime side is
-        // always zoned).
-        (Time { zoned }, DateTime { zone: None }) | (DateTime { zone: None }, Time { zoned }) => {
-            PairDomain::TimeOnly {
-                as_utc: zoned,
-                both_times: false,
-            }
-        }
+        // An offset time against any datetime: the time takes the
+        // datetime's date, keeping its own offset, and the pair compares
+        // instants — never times of day, which drop the date the offset
+        // shift can cross.
+        (Time { zoned: true }, DateTime { .. }) => PairDomain::TimeInstant { ctx: b },
+        (DateTime { .. }, Time { zoned: true }) => PairDomain::TimeInstant { ctx: a },
+        // A local time against a non-IANA datetime: wall-clock nanos.
+        (Time { zoned: false }, DateTime { zone: None })
+        | (DateTime { zone: None }, Time { zoned: false }) => PairDomain::TimeOnly {
+            as_utc: false,
+            both_times: false,
+        },
         // A time of day against a date-like value: never at UTC.
         (Time { .. }, Other) | (Other, Time { .. }) => PairDomain::TimeOnly {
             as_utc: false,
@@ -464,6 +497,11 @@ pub fn duration_between_unit(a: &Temporal, b: &Temporal, unit: BetweenUnit) -> R
                 BetweenFields::from_nanos(i128::from(b_nanos) - i128::from(a_nanos)),
                 unit,
             )
+        }
+        PairDomain::TimeInstant { ctx } => {
+            let (da, db) = map_pair(a, b, |t| offset_instant(t, ctx))?;
+            let span = (db - da).num_nanoseconds().ok_or_else(range_err)?;
+            shaped_duration(BetweenFields::from_nanos(i128::from(span)), unit)
         }
         PairDomain::Zoned { zone, ctx } => {
             let (da, db) = map_pair(a, b, |t| as_utc_instant(t, ctx, zone))?;
