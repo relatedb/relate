@@ -14,6 +14,7 @@ REFERENCES:
   - "[[adr/0374-plan-artifacts-on-query-result]]"
   - "[[adr/0535-hint-notification-category]]"
   - "[[adr/0606-label-less-scan-warning-carries-no-index]]"
+  - "[[adr/0773-classify-statement-as-sent-for-access-gates]]"
 ---
 
 # ADR-0363: Query notifications: vocabulary and transport
@@ -358,3 +359,6 @@ The facts the design starts from:
   object now serializes in the entries' order, which is decision 11's
   Bolt order (`code`, `title`, `description`, `severity`, `category`).
   The five-key set and the no-`position` rule are unchanged.
+- [ADR-0773](./0773-classify-statement-as-sent-for-access-gates.md): decision 10's classification runs on the
+  statement as sent (`Connection::classify`) instead of a wrapped
+  `EXPLAIN`; the list the MCP envelope carries is unchanged.

@@ -282,15 +282,17 @@ mod tests {
     /// MATCH classifies `r` — OPTIONAL MATCH mutates nothing, so it
     /// contributes exactly the read its plain MATCH counterpart does, at
     /// every nesting position the fold walks (top level, a UNION arm, a
-    /// NEXT stage, a WHEN branch). The EXPLAIN-wrapped form is the exact
-    /// input the MCP/extension `read_cypher` gate classifies, so it is
-    /// pinned too. A read with no RETURN is the FINISH-terminated form: a
+    /// NEXT stage, a WHEN branch). The EXPLAIN-wrapped form keeps pinning
+    /// the parser's wrapped-statement lowering (the MCP/extension
+    /// `read_cypher` gate classifies the bare statement through
+    /// `Connection::classify`, whose own tests pin the gate). A read with
+    /// no RETURN is the FINISH-terminated form: a
     /// MATCH-concluding statement is a composition rejection (below), so
     /// "no RETURN" reaches the classifier only via FINISH.
     #[test]
     fn optional_match_reads_classify_as_r() {
         for cypher in [
-            // The LABS-888 repro, bare and as the read gate sees it.
+            // The LABS-888 repro, bare and EXPLAIN-wrapped.
             "MATCH (a:Room) OPTIONAL MATCH (a)-[:NORTH]->(b) RETURN a.name, b.name",
             "EXPLAIN MATCH (a:Room) OPTIONAL MATCH (a)-[:NORTH]->(b) RETURN a.name, b.name",
             // The plain-MATCH control: same class, no OPTIONAL.

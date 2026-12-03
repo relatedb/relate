@@ -17,6 +17,7 @@ mod admission;
 mod cache;
 mod columns;
 mod outcome;
+mod plan;
 mod render;
 mod reservation;
 mod staged;
@@ -25,7 +26,6 @@ mod stream;
 mod txn;
 mod worker;
 
-use cache::CacheUse;
 pub use outcome::{Executed, ExecutionFailure};
 pub use stream::StreamEvent;
 use txn::OpenTxn;
@@ -453,51 +453,11 @@ impl Connection {
         Ok(())
     }
 
-    /// Plan a statement and return its plan tree (ADR-0344) without
-    /// executing it — the `EXPLAIN` plan as a structured `PlanNode`, for
-    /// callers that render it themselves: the CLI's terminal-width
-    /// rendering, tooling, and the later `PROFILE` phases. Admission runs
-    /// exactly as every statement's does — the health and
-    /// failed-transaction gates, parse, lower, plan, and the compile-time
-    /// gates of [`Self::admit_statement`], on the connection's 64 MiB
-    /// worker (ADR-0259), never the caller's stack — so a statement that
-    /// cannot be planned fails with the same typed error `EXPLAIN`
-    /// reports, and a planned write leaves the graph untouched. No
-    /// parameters are bound: a statement referencing one fails with the
-    /// same typed error as a plain [`Self::query`] without parameters.
-    pub fn explain_plan(&mut self, cypher: &str) -> Result<crate::PlanNode> {
-        let result = self.dispatch_plan(cypher);
-        if result.is_err() {
-            // Same epilogue as `run_cancellable`: a panicking worker may
-            // have left an explicit transaction's scratch in an unknown
-            // state; fail it like any other query error.
-            self.fail_txn();
-        }
-        // Planning admits no read, so the health check always applies.
-        self.inner.check_healthy()?;
-        result
-    }
-
-    /// Spawn the connection worker on first use, then plan there (the
-    /// `dispatch_query` shape: parse/lower/plan recurse proportionally to
-    /// input nesting, so they run on the 64 MiB worker).
-    #[cfg(not(target_arch = "wasm32"))]
-    fn dispatch_plan(&mut self, cypher: &str) -> Result<crate::PlanNode> {
-        // Planning admits no read and reports no progress: the wait is
-        // untimed (ADR-0312), so no heartbeat is armed.
-        Self::run_on_worker(self.worker_slot(), || self.plan_body(cypher), None)?
-    }
-
-    /// wasm32 has no threads. The host stack is whatever the environment gave us.
-    #[cfg(target_arch = "wasm32")]
-    fn dispatch_plan(&mut self, cypher: &str) -> Result<crate::PlanNode> {
-        self.plan_body(cypher)
-    }
-
     /// wasm32 has no worker to dispatch to: the statement runs on this
     /// thread through the one `run_query` body, so there is nothing to
     /// wait for and a heartbeat can never be due (ADR-0312) — the twin of
-    /// `dispatch_plan`'s wasm arm, and the target the mode-free
+    /// `dispatch_plan_only`'s wasm arm (plan.rs), and the target the
+    /// mode-free
     /// `run_cancellable` calls on every architecture.
     #[cfg(target_arch = "wasm32")]
     fn dispatch_query(
@@ -510,22 +470,6 @@ impl Connection {
     ) -> QueryOutcome {
         drop(heartbeat);
         self.run_query(cypher, params, token, stream)
-    }
-
-    /// The plan body, run on the connection's worker thread (ADR-0259):
-    /// the one admission sequence, then the tree build — the estimates
-    /// (ADR-0218) read from the store under a read guard, like the
-    /// admission's own planning above. ADR-0503: this path bypasses the
-    /// plan cache (no lookup, no insert) so the tree keeps spelling the
-    /// statement as written — a cached, auto-parameterized plan would
-    /// render `$__AUTO_*__` in its seek lines.
-    fn plan_body(&mut self, cypher: &str) -> Result<crate::PlanNode> {
-        let params = BTreeMap::new();
-        let admission =
-            self.admit_statement(cypher, &params, CacheUse::Bypass, web_time::Instant::now())?;
-        let _read = self.inner.read_guard()?;
-        let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, &params);
-        Ok(crate::plan_node::plan_tree(&admission.logical, &stats).root)
     }
 
     pub fn query_with_params(

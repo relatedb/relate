@@ -160,6 +160,24 @@ fn read_cypher_rejects_a_writing_statement() {
     assert_eq!(node_count(&outcome.db), 0);
 }
 
+/// The gate classifies the statement as sent (`Connection::classify`): a
+/// PROFILE-prefixed write is refused as the write it wraps — a wrapped
+/// `EXPLAIN` never parsed it — and classification never executes.
+#[test]
+fn read_cypher_rejects_a_profiled_write() {
+    let mut input = opened();
+    input.push(call(
+        2,
+        mcp::READ_CYPHER,
+        json!({"statement": "PROFILE CREATE (n:Greet)"}),
+    ));
+    let outcome = run_with(input, "per-batch", caps());
+    let (code, message) = refusal(&outcome.responses[1]);
+    assert_eq!(code, mcp::INVALID_PARAMS);
+    assert_eq!(message, READ_ONLY_REJECTION);
+    assert_eq!(node_count(&outcome.db), 0);
+}
+
 /// LABS-888: the mount's `read_cypher` — the shared wire table's read tool
 /// — admits an OPTIONAL MATCH read. The repro classifies `r` (the access
 /// fold reads OPTIONAL MATCH as the read its plain MATCH counterpart is),

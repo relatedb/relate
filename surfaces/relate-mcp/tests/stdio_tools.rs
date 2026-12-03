@@ -373,6 +373,26 @@ fn stdio_read_cypher_rejects_a_write_statement() {
     );
 }
 
+/// The issue #1196 repro: a syntax error over MCP quotes the statement as
+/// sent — the caller's own echo and caret column, never the
+/// `EXPLAIN`-wrapped text the gate used to plan. The asserted text is what
+/// `relate "MATCH (n RETURN n"` prints on stderr, modulo the tool layer's
+/// `Error: ` framing.
+#[test]
+fn stdio_read_cypher_reports_a_syntax_error_against_the_statement_as_sent() {
+    let mut session = StdioSession::spawn();
+    session.initialize();
+
+    let response = session.call_tool(2, "read_cypher", json!({"statement": "MATCH (n RETURN n"}));
+    assert_eq!(response["result"]["isError"], json!(true));
+    let text = tool_text(&response);
+    assert_eq!(
+        text,
+        "Error: syntax error: parse error: expected RightParen, got \"RETURN\" (RETURN)\n  MATCH (n RETURN n\n           ^"
+    );
+    assert!(!text.contains("EXPLAIN"), "{text}");
+}
+
 /// LABS-888: the read gate admits an OPTIONAL MATCH read end to end. The
 /// repro — `MATCH (a:Room) OPTIONAL MATCH (a)-[:NORTH]->(b) RETURN a.name,
 /// b.name` — classifies `r` (the planner's access fold reads OPTIONAL MATCH

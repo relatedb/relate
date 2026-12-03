@@ -439,7 +439,16 @@ the wrapped statement's type, a caller can route read-only from writing
 statements from `EXPLAIN` without executing anything; over Bolt the same
 code rides the `type` key of the SUCCESS that ends the result, which Neo4j
 drivers read as the summary's query type (ADR-0309).
-See the [runnable query-type example](examples/query_type.md).
+A surface that gates statement access — the MCP tools' read/write split,
+the HTTP `READ` transaction guard — classifies through
+`Connection::classify`: the `EXPLAIN` run's result shape (query type, plan
+tree, plan-time notifications) for the statement as sent, with the call's
+parameters bound and no `EXPLAIN` keyword wrapped around the caller's text,
+so a gate syntax error echoes the caller's own statement with the caller's
+own caret column, and a `PROFILE`-prefixed statement classifies as the
+statement it wraps without ever executing. See the
+[runnable query-type example](examples/query_type.md) and the
+[runnable classification example](examples/classify.md).
 
 Parameters and result cells are `relate::Value`s. Strings, lists, maps
 and vectors keep their payload behind a shared, immutable `Arc` (ADR-0154,

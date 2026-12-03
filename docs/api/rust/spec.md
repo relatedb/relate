@@ -1529,6 +1529,20 @@ The plan representation is the `PlanNode` tree:
   the parts' pipelines as children, `Next` above chained `NEXT` stages.
   A planned write leaves the graph untouched, like `EXPLAIN`; a statement
   that cannot be planned fails with the planner's typed error.
+- `Connection::classify(cypher, params) -> Result<QueryResult>` — the
+  access gate's classifier (ADR-0773): the `EXPLAIN` run's result shape (no columns,
+  no rows; the plan-derived `header.query_type` of ADR-0162/ADR-0332, the
+  structured plan tree and the plan-time notifications of ADR-0363) for
+  the statement **as sent**, with `params` bound so the plan is exactly
+  the run's. No `EXPLAIN` keyword is wrapped around the caller's text, so
+  a syntax error echoes the caller's own statement with the caret at the
+  caller's own column — the same text `query` reports for it. Every
+  parsed preamble plans and never executes: a caller-typed `EXPLAIN`
+  plans its inner statement, and a caller-typed `PROFILE` takes the same
+  plan-only path, so classifying `PROFILE CREATE (n)` leaves the graph
+  untouched. Admission is the one every statement path shares (the query
+  worker's stack included, ADR-0259). The MCP tools' read/write gate and
+  the HTTP `READ` transaction guard classify through it.
 - `PlanNode { operator, details, identifiers, children, estimate, id, metrics }` —
   operator names follow the Neo4j vocabulary where the mechanism has an
   analog (`ProduceResults`, `Expand`, `EagerAggregation`, `Union`), this

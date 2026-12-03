@@ -25,9 +25,9 @@
 //! "parse_ms": <f64>, "plan_ms": <f64>, "execute_ms": <f64>, "plan":
 //! {…}|null, "error": null}`) with the engine-stamped per-column types
 //! (ADR-0224), the engine-reported statement elapsed (ADR-0221) and its
-//! PARSE / PLAN / EXECUTE phase split (ADR-0491), the classification
-//! `EXPLAIN`'s plan-time notifications (ADR-0363) and its structured plan
-//! (LABS-418, ADR-0381); `get_schema` returns the serialized **schema
+//! PARSE / PLAN / EXECUTE phase split (ADR-0491), the classification's
+//! plan-time notifications (ADR-0363) and its structured plan (LABS-418,
+//! ADR-0381); `get_schema` returns the serialized **schema
 //! map** (see [`crate::schema`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,15 +157,15 @@ impl std::fmt::Display for ToolError {
 }
 
 /// One executed cypher statement and the classification plan that admitted
-/// it: `explained` is the `EXPLAIN` result the gate read, so a surface that
-/// renders plan metadata (the product server's envelope) has it without a
-/// second plan.
+/// it: `classified` is the `Connection::classify` result the gate read, so
+/// a surface that renders plan metadata (the product server's envelope)
+/// has it without a second plan.
 #[derive(Debug)]
 pub struct QueryOutcome {
     /// The executed statement's result.
     pub result: QueryResult,
-    /// The classification `EXPLAIN`'s result.
-    pub explained: QueryResult,
+    /// The classification result.
+    pub classified: QueryResult,
 }
 
 /// What one tool call produced, before the surface renders it. The query
@@ -419,38 +419,41 @@ impl<'a> Tools<'a> {
         Ok((statement, params_map(parameters)?))
     }
 
-    /// The one gated execution: classify through `EXPLAIN` (bound with the
-    /// call's own parameters, so the plan is exactly the run's), apply the
-    /// gate, then run.
+    /// The one gated execution: classify the statement as sent (bound
+    /// with the call's own parameters, so the plan is exactly the run's),
+    /// apply the gate, then run.
     fn run(
         &mut self,
         statement: &str,
         params: BTreeMap<String, Value>,
         gate: Gate,
     ) -> Result<QueryOutcome, ToolError> {
-        let explained = self.gate(statement, params.clone(), gate)?;
+        let classified = self.gate(statement, params.clone(), gate)?;
         let result = self
             .conn
             .query_with_params(statement, params)
             .map_err(|e| engine_error(&e))?;
-        Ok(QueryOutcome { result, explained })
+        Ok(QueryOutcome { result, classified })
     }
 
     /// The plan-derived query type (ADR-0162) of `statement`, gated by
-    /// `gate` — the classification `EXPLAIN` gives without running the
-    /// statement.
+    /// `gate` — classified on the statement as sent
+    /// (`Connection::classify`, ADR-0773), never executed, so a syntax error quotes
+    /// the caller's own text with the caller's own caret column, and a
+    /// `PROFILE`-prefixed write is refused as the write it wraps instead
+    /// of failing to parse behind a wrapped `EXPLAIN`.
     fn gate(
         &mut self,
         statement: &str,
         params: BTreeMap<String, Value>,
         gate: Gate,
     ) -> Result<QueryResult, ToolError> {
-        let explained = self
+        let classified = self
             .conn
-            .query_with_params(&format!("EXPLAIN {statement}"), params)
+            .classify(statement, params)
             .map_err(|e| engine_error(&e))?;
-        gate.check(explained.header.query_type)?;
-        Ok(explained)
+        gate.check(classified.header.query_type)?;
+        Ok(classified)
     }
 
     /// The `statement` argument, cap-checked before it reaches the engine.
@@ -650,10 +653,10 @@ impl Access {
 
 impl ResponseShape {
     /// The tool envelope for `outcome`, shaped by the access that admitted
-    /// it. `explained` is the classification EXPLAIN's result: its
-    /// notifications are the one list the response carries (ADR-0363
-    /// decision 10), and its plan tree is the statement's structured plan
-    /// (LABS-418, ADR-0381) — the executed result carries no plan of its own.
+    /// it. `classified` is the classification result: its notifications are
+    /// the one list the response carries (ADR-0363 decision 10), and its
+    /// plan tree is the statement's structured plan (LABS-418, ADR-0381) —
+    /// the executed result carries no plan of its own.
     fn envelope(self, outcome: &QueryOutcome) -> Result<String, ToolError> {
         let rows = match self {
             ResponseShape::Rows => {
@@ -662,7 +665,7 @@ impl ResponseShape {
             }
             ResponseShape::Counters => Vec::new(),
         };
-        result_envelope_json(&outcome.result, &outcome.explained, rows)
+        result_envelope_json(&outcome.result, &outcome.classified, rows)
     }
 }
 
@@ -745,30 +748,30 @@ fn tool_error_text(error: ToolError) -> String {
 /// `elapsed_ms` / `error`), so the MCP surface carries the same result
 /// metadata as the CLI, FFI and the other surfaces, plus the statement's
 /// ADR-0491 phase split (`parse_ms` / `plan_ms` / `execute_ms`) beside
-/// `elapsed_ms`. `notifications` is the classification EXPLAIN's list
+/// `elapsed_ms`. `notifications` is the classification result's list
 /// (ADR-0363 decision 10), not the executed statement's. A serialization
 /// failure is a tool error, never a silent empty result.
 fn result_envelope_json(
     result: &QueryResult,
-    explained: &QueryResult,
+    classified: &QueryResult,
     rows: Vec<Json>,
 ) -> Result<String, ToolError> {
     let stats = relate::query_stats_to_wire(&result.stats);
     // ADR-0491: the phase split rides the canonical builder beside
     // `elapsed_ms`, re-sourced from the EXECUTED result's own accessors
-    // (not the classification EXPLAIN's) through the one Duration→ms
+    // (not the classification's) through the one Duration→ms
     // conversion behind each — the one projection
     // (`relate::timing_stamp_ms`) every envelope-building surface
     // calls, so the split keys have one emission point.
     let timings = relate::timing_stamp_ms(result);
     // The structured plan document (LABS-418, ADR-0381) rides the tool
-    // result as `plan` — the classification EXPLAIN's tree, so an agent
+    // result as `plan` — the classification's tree, so an agent
     // reads the plan structurally, never as text it must parse. The
     // canonical builder owns the key. A plan past the plan-wire budget
     // (ADR-0628) is a tool error carrying the typed refusal's text, which
     // states the scope: the statement itself executed; only its plan
     // document is refused.
-    let plan = relate::plan_wire_json(explained).map_err(|e| ToolError::Engine {
+    let plan = relate::plan_wire_json(classified).map_err(|e| ToolError::Engine {
         detail: e.to_string(),
     })?;
     let envelope = relate_model::wire::response_envelope(
@@ -776,7 +779,7 @@ fn result_envelope_json(
         &result.header.column_types,
         rows,
         relate_model::wire::stats_to_wire_json(&stats),
-        explained.notifications(),
+        classified.notifications(),
         timings,
         plan,
     );

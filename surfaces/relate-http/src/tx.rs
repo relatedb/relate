@@ -110,8 +110,12 @@ fn expires_at(last_activity: Instant, idle_timeout: Duration) -> String {
 }
 
 /// Run the tx body's optional statement under its access-mode guard. A
-/// `READ` transaction runs read statements only (classified through
-/// EXPLAIN, like the MCP tools); anything else is a failure envelope and
+/// `READ` transaction runs read statements only (classified on the
+/// statement as sent through `Connection::classify` (ADR-0773), like the
+/// MCP tools —
+/// never executed, so a syntax error quotes the caller's own text and a
+/// `PROFILE`-prefixed write is refused as the write it wraps); anything
+/// else is a failure envelope and
 /// the transaction stays open for the client to roll back. The outcome is
 /// `run_on`'s own `Ok`/`Err` — the success/failure fact is never
 /// re-derived from a wire status by a consumer.
@@ -143,11 +147,19 @@ fn run_tx_statement(
         return Ok(bookmarks_only_reply(success_status, media_type));
     };
     if matches!(entry.mode, AccessMode::Read) {
-        let explained = match entry.conn.query(&format!("EXPLAIN {statement}")) {
-            Ok(explained) => explained,
+        // Classified with the statement's own parameters bound — the one
+        // gate policy both READ-gating surfaces share (the MCP tools bind
+        // the call's params the same way), so the plan is exactly the
+        // run's. The fold runs twice for a READ statement (once here, once
+        // in `run_on`) — the one dialect helper both times, and a fold
+        // failure answers the same 400 either way.
+        let params = crate::typed_params::request_params(dialect, parameters.as_ref())
+            .map_err(|message| crate::reply::bad_request(&message))?;
+        let classified = match entry.conn.classify(&statement, params) {
+            Ok(classified) => classified,
             Err(e) => return Err(run_error(&e)),
         };
-        if explained.header.query_type != relate::QueryType::Read {
+        if classified.header.query_type != relate::QueryType::Read {
             return Err(crate::reply::bad_request(
                 "writing is not allowed in a READ transaction",
             ));

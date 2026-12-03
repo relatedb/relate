@@ -44,7 +44,7 @@ Expected output, one response per request (the notification gets none):
 {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"Person\":{\"type\":\"node\",\"count\":1,…}}"}],"isError":false}}
 ```
 
-The write's `notifications` is the classification `EXPLAIN`'s list, and a
+The write's `notifications` is the classification's list (ADR-0773), and a
 write's own target names are not read-side evidence (ADR-0363 decision
 13): `CREATE (:Person {name: 'Ada'})` brings `Person` and `name` into
 existence, so the fresh store raises no 01N50/01N52 for them and the array

@@ -424,7 +424,7 @@ impl Connection {
         // bundle — the facts it consumes, never the whole admission
         // (REL8-1946; ADR-0504's shared tail).
         let mut outcome = if let Some(metrics) = metrics {
-            let facts = RenderFacts::new(logical, admin, &stamp, started, timing);
+            let facts = RenderFacts::new(logical, admin, &stamp, started, timing, preamble);
             self.profile_epilogue(outcome, &facts, params, cypher, &metrics)
         } else {
             outcome

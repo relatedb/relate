@@ -293,9 +293,15 @@ Transactions are the engine's real explicit transactions (ADR-0028) —
 commit persists, rollback discards. There is no cross-server affinity
 (`tx_host` is omitted).
 `accessMode: "READ"` is honored on tx routes: write and schema
-statements are rejected (classified through `EXPLAIN`) and the
+statements are rejected (classified through `Connection::classify`
+(ADR-0773) on the
+statement as sent, its parameters bound, never executed by the guard — a
+`PROFILE`-prefixed
+write is rejected as the write it wraps) and the
 transaction stays open for the client to close; it is still ignored on
-the auto-commit route (a documented charter exclusion). A failing begin
+the auto-commit route (a documented charter exclusion). A syntax error
+quotes the statement as sent, with the caret at the caller's own column —
+the same text the CLI reports for it. A failing begin
 statement rolls the fresh transaction back instead of leaking it.
 
 ### Statement timeout (ADR-0692)

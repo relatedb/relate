@@ -1,5 +1,7 @@
 //! The managed-transaction expiry flow: the honest `expires` deadline, the
-//! typed first-observer expiry, and the sweep's pin release. Split from the
+//! typed first-observer expiry, and the sweep's pin release — plus the
+//! tx-level access-mode guard (the `READ` classification) that rides the
+//! same fixtures. Split from the
 //! single `tx_tests.rs` by concern; the shared fixtures (the registry
 //! builder, the reply helpers, `expires`, and the first-observer assertion)
 //! live in `query_api::tests`.
@@ -20,6 +22,94 @@ fn a_registry_defaults_to_the_adr_0435_limits_and_takes_configured_ones() {
     let configured = TxLimits::new(std::time::Duration::from_secs(5), 3)
         .expect("the fixture limits are renderable");
     assert_eq!(TxRegistry::with_limits(configured).limits(), configured);
+}
+
+/// The READ guard classifies the statement as sent
+/// (`Connection::classify`): a syntactically bad begin statement is the
+/// 400 envelope quoting the caller's own text — never the
+/// `EXPLAIN`-wrapped form the gate used to plan — and a PROFILEd write is
+/// refused as the write it wraps, never executed.
+#[test]
+fn a_read_tx_classifies_the_statement_as_sent() {
+    let db = db();
+    let txs = TxRegistry::new();
+    let reply = dispatch(
+        &db,
+        &tx_post(
+            "/db/neo4j/query/v2/tx",
+            r#"{"accessMode":"READ","statement":"MATCH (n RETURN n"}"#,
+        ),
+        OPEN,
+        &txs,
+    );
+    assert_eq!(reply.status, 400);
+    let message = body_json(&reply)["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(message.contains("MATCH (n RETURN n"), "{message}");
+    assert!(!message.contains("EXPLAIN"), "{message}");
+
+    // A PROFILE-prefixed write classifies as the write it wraps (a wrapped
+    // `EXPLAIN` never parsed it) — refused, and never executed.
+    let reply = dispatch(
+        &db,
+        &tx_post(
+            "/db/neo4j/query/v2/tx",
+            r#"{"accessMode":"READ","statement":"PROFILE CREATE (:Profiled)"}"#,
+        ),
+        OPEN,
+        &txs,
+    );
+    assert_eq!(reply.status, 400);
+    let body = body_json(&reply);
+    assert!(
+        body["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("READ transaction"),
+        "{body}"
+    );
+    let check = dispatch(
+        &db,
+        &post(
+            "neo4j",
+            r#"{"statement": "MATCH (n:Profiled) RETURN count(n) AS c"}"#,
+        ),
+        OPEN,
+        &TxRegistry::new(),
+    );
+    assert_eq!(body_json(&check)["data"]["values"], json!([[0]]));
+
+    // A PROFILEd read classifies `r` and is served.
+    let begin = begin_tx_reply(
+        &db,
+        &txs,
+        "/db/neo4j/query/v2/tx",
+        r#"{"accessMode":"READ","statement":"PROFILE MATCH (n) RETURN n"}"#,
+    );
+    assert_eq!(begin.status, 201, "{}", body_json(&begin));
+
+    // The gate binds the statement's own parameters (the one policy the
+    // MCP tools share): a parameter-typed dynamic label validates against
+    // the bound value at classification (LABS-709).
+    let bad = dispatch(
+        &db,
+        &tx_post(
+            "/db/neo4j/query/v2/tx",
+            r#"{"accessMode":"READ","statement":"MATCH (n:$($label)) RETURN n","parameters":{"label":1}}"#,
+        ),
+        OPEN,
+        &txs,
+    );
+    assert_eq!(bad.status, 400, "{}", body_json(&bad));
+    let good = begin_tx_reply(
+        &db,
+        &txs,
+        "/db/neo4j/query/v2/tx",
+        r#"{"accessMode":"READ","statement":"MATCH (n:$($label)) RETURN n","parameters":{"label":"Foo"}}"#,
+    );
+    assert_eq!(good.status, 201, "{}", body_json(&good));
 }
 
 #[test]

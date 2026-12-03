@@ -23,12 +23,13 @@ use relate_planner::LogicalPlan;
 /// the connection module's stage hand-off convention (`DispatchCtx`,
 /// `AdmitClocks`, `TxnRun`) — so no render signature grows a loose fact
 /// clump or an argument-count suppression, and the stage has one shape
-/// end to end. The render mode is deliberately NOT a field: each path is
-/// reached under exactly one preamble (`Explain` here, `Profile` in the
-/// epilogue), so each names its own constant and the mode cannot arrive
-/// wrong. [`RenderFacts::new`] is the one projection body — the
-/// destructured parts of a by-value admission — and `From<&Admission>`
-/// is its borrowed form.
+/// end to end. The echo's preamble mode rides the carrier from the
+/// admission's own parsed preamble — one fact, one source, so it cannot
+/// arrive wrong: the dispatch's EXPLAIN branch is guarded by it, the
+/// PROFILE epilogue runs only under it, and `Connection::classify` hands
+/// it whatever preamble the bare statement parsed to. [`RenderFacts::new`]
+/// is the one projection body — the destructured parts of a by-value
+/// admission — and `From<&Admission>` is its borrowed form.
 pub(super) struct RenderFacts<'a> {
     pub(super) logical: &'a LogicalPlan,
     pub(super) admin: bool,
@@ -40,6 +41,11 @@ pub(super) struct RenderFacts<'a> {
     /// The stamp's plan-derived query type (ADR-0162), for the render's
     /// header.
     pub(super) qtype: crate::QueryType,
+    /// The preamble keyword the statement echo strips (ADR-0359): the
+    /// admission's parsed preamble, so a bare statement keeps its text
+    /// whole and a caller-typed `EXPLAIN`/`PROFILE` strips its own
+    /// keyword.
+    pub(super) echo: relate_parser::PreambleMode,
 }
 
 impl<'a> RenderFacts<'a> {
@@ -51,6 +57,7 @@ impl<'a> RenderFacts<'a> {
         stamp: &crate::gate::ResultStamp,
         started: Instant,
         timing: crate::phase_timing::AdmissionTiming,
+        echo: relate_parser::PreambleMode,
     ) -> Self {
         Self {
             logical,
@@ -59,6 +66,7 @@ impl<'a> RenderFacts<'a> {
             started,
             timing,
             qtype: stamp.qtype,
+            echo,
         }
     }
 }
@@ -71,6 +79,7 @@ impl<'a> From<&'a Admission> for RenderFacts<'a> {
             &admission.stamp,
             admission.started,
             admission.timing,
+            admission.preamble,
         )
     }
 }
@@ -79,7 +88,8 @@ impl Connection {
     /// The EXPLAIN stage: plan, compile-time validate and render the wrapped
     /// statement without executing it. The notification facts read the same
     /// view the statement would run against (ADR-0363 decision 5) — an
-    /// explicit transaction's scratch writes included.
+    /// explicit transaction's scratch writes included. The echo strips the
+    /// admission's own parsed preamble keyword (`facts.echo`).
     pub(super) fn explain_run(
         &self,
         cypher: &str,
@@ -132,7 +142,7 @@ impl Connection {
             facts.qtype,
             timing,
             &stats,
-            explain::statement_echo(cypher, relate_parser::PreambleMode::Explain),
+            explain::statement_echo(cypher, facts.echo),
             statement,
         ))
     }
@@ -206,11 +216,9 @@ impl Connection {
             metrics,
             result,
             &stats,
-            // This path is reached only under the PROFILE epilogue, so its
-            // echo strips the PROFILE keyword — the one mode it can run
-            // under (the render carrier deliberately holds no mode field;
-            // each path names its own constant).
-            explain::statement_echo(cypher, relate_parser::PreambleMode::Profile),
+            // This path is reached only under the PROFILE epilogue, so the
+            // carrier's echo mode is the PROFILE keyword it strips here.
+            explain::statement_echo(cypher, facts.echo),
             statement,
         )
     }

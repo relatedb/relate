@@ -36,6 +36,7 @@ mod cip_240_search_filters;
 mod cip_subqueries;
 mod cip_value_operators;
 mod civil_zoned_datetimes;
+mod classify;
 mod clause_projection_streams;
 mod clone;
 mod collect_list_concat;
