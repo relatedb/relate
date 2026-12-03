@@ -52,8 +52,9 @@ A PROFILE operator's `actual` carries a `memo` dict — `probes`, `hits`,
 `inserts`, `refused`, `bytes`, `disabled_count` (and `kinds` on the root) —
 only when an expression memo was probed on it (ADR-0654); `bytes` is the
 memo tables' allocation, never part of `memory_bytes`. A vector `SEARCH`'s
-scan operator carries `vector_scan` — `{matrix, value_scan}` — saying which
-path served it (`value_scan: 1` means the packed matrix declined, ADR-0705);
+scan operator carries `vector_scan` — `{matrix, value_scan, companion}` — saying
+which path served it (`value_scan: 1` means the packed matrix declined, ADR-0705;
+`companion: 1` is the experimental binary companion, ADR-0424);
 `expand_into` and `hash_join` appear the same way, only when that operator ran.
 
 ## Gotchas

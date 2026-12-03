@@ -91,13 +91,13 @@ def test_profile_names_the_path_that_served_a_vector_search(native_db):
     _vector_store(native_db)
 
     doc = native_db.execute(_VECTOR_SEARCH).plan
-    assert _vector_scan(doc) == {"matrix": 1, "value_scan": 0}
+    assert _vector_scan(doc) == {"matrix": 1, "value_scan": 0, "companion": 0}
 
     native_db.begin_transaction()
     native_db.execute("CREATE (:Scratch)")
     pending = native_db.execute(_VECTOR_SEARCH).plan
     native_db.rollback_transaction()
-    assert _vector_scan(pending) == {"matrix": 0, "value_scan": 1}
+    assert _vector_scan(pending) == {"matrix": 0, "value_scan": 1, "companion": 0}
 
 
 def test_an_operator_that_ran_no_vector_scan_carries_no_group(native_db):

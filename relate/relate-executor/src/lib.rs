@@ -91,8 +91,8 @@ mod tiered_set_tests;
 // validation and the stored read share — split from the similarity
 // kernels in `vector_similarity` so the two concerns stop sharing a file.
 mod vector_config;
-#[cfg_attr(not(test), allow(dead_code))] // consumed by the companion scan (ADR-0424)
 mod vector_popcount;
+mod vector_rabitq;
 mod vector_similarity;
 
 pub use catalog_meta::{DeprecatedBy, DeprecationForm};
@@ -151,7 +151,13 @@ pub use graph::take_index_rebuilds;
 // differential test to prove the matrix side of the comparison ran.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
+pub use graph::take_vector_companion_serves;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
 pub use graph::take_vector_matrix_serves;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use vector_config::set_vector_companion_labels_for_tests;
 // The adjacency side the `test-hooks` sealed-chunk count takes — the storage
 // open tests' wiring surface across the crate boundary.
 #[cfg(feature = "test-hooks")]

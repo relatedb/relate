@@ -17,6 +17,7 @@
 
 pub mod ce_errors;
 pub mod checkpoint;
+pub mod companion;
 pub mod env_seam;
 pub mod fulltext;
 pub mod ontology;

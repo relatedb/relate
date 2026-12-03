@@ -1,0 +1,549 @@
+//! The RaBitQ binary companion's quantizer and estimator (ADR-0424; Gao and
+//! Long, SIGMOD 2024, arXiv 2405.12497). Pure arithmetic over `f32`/`f64`
+//! slices: the per-index state is a centroid and a seeded rotation, the
+//! per-vector state is the sign bits of the rotated, centered, unit vector
+//! plus four `f32` scalars, and a search quantizes its query to 4 bits and
+//! estimates every vector's inner product with the query by AND-and-popcount
+//! over the bits ([`crate::vector_popcount`]). The estimate is unbiased with
+//! a stated error bound; callers prune with it and rerank the survivors
+//! exactly, so no returned score is an estimate.
+//!
+//! Deviation from the paper, validated in the tests below: the rotation is a
+//! seeded structured one (sign flips and Walsh-Hadamard blocks over the
+//! padded dimension, two rounds with a permutation between), not a dense
+//! random orthogonal matrix, which would be `D x D` per index.
+
+use crate::vector_popcount::and_popcount;
+
+/// Bits of the quantized query (the paper's `B_q`).
+const QUERY_BITS: usize = 4;
+/// The paper's confidence parameter: the bound fails with probability
+/// `2 exp(-c0 eps0^2)`; the paper fixes `eps0 = 1.9`.
+const EPS0: f64 = 1.9;
+/// Safety multiplier on the stated bound. Measured on this implementation
+/// (structured rotation, 4-bit query) the paper's bound at `eps0 = 1.9` was
+/// exceeded by 1.5% of (row, query) pairs on isotropic data at 384
+/// dimensions, with a worst miss of 1.4x the bound and no bias, so the bound
+/// the scan uses is widened until the tests' violation rate is negligible.
+const BOUND_MARGIN: f64 = 1.6;
+
+/// `splitmix64`: the seeded stream every deterministic choice here draws
+/// from (rotation signs, the permutation, the query's rounding dither).
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The padded dimension: the next multiple of 64, so the bits fill whole
+/// `u64` words.
+pub(crate) fn padded_dim(dim: usize) -> usize {
+    dim.div_ceil(64) * 64
+}
+
+/// The seeded structured orthogonal rotation of the padded space.
+#[derive(Debug)]
+pub(crate) struct Rotation {
+    dp: usize,
+    signs: [Vec<f32>; 2],
+    perm: Vec<u32>,
+    /// Power-of-two block sizes summing to `dp`, largest first.
+    blocks: Vec<usize>,
+}
+
+impl Rotation {
+    pub(crate) fn new(dim: usize, seed: u64) -> Self {
+        let dp = padded_dim(dim);
+        let mut state = seed ^ 0x05ee_dc0d_e0dd_ba11_u64;
+        let mut signs = || -> Vec<f32> {
+            (0..dp)
+                .map(|_| {
+                    if splitmix(&mut state) & 1 == 0 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                })
+                .collect()
+        };
+        let signs = [signs(), signs()];
+        let mut perm: Vec<u32> = (0..dp as u32).collect();
+        for i in (1..dp).rev() {
+            let j = (splitmix(&mut state) % (i as u64 + 1)) as usize;
+            perm.swap(i, j);
+        }
+        let mut blocks = Vec::new();
+        let mut left = dp;
+        while left > 0 {
+            let b = 1usize << (usize::BITS - 1 - left.leading_zeros());
+            blocks.push(b);
+            left -= b;
+        }
+        Self {
+            dp,
+            signs,
+            perm,
+            blocks,
+        }
+    }
+
+    /// Rotate `x` (length `dp`, zero padded) in place; `tmp` is scratch of
+    /// the same length.
+    fn apply(&self, x: &mut [f32], tmp: &mut [f32]) {
+        for round in 0..2 {
+            for (v, s) in x.iter_mut().zip(&self.signs[round]) {
+                *v *= s;
+            }
+            let mut at = 0;
+            for &b in &self.blocks {
+                fwht(&mut x[at..at + b]);
+                let scale = 1.0 / (b as f32).sqrt();
+                for v in &mut x[at..at + b] {
+                    *v *= scale;
+                }
+                at += b;
+            }
+            if round == 0 {
+                for (t, &p) in tmp.iter_mut().zip(&self.perm) {
+                    *t = x[p as usize];
+                }
+                x.copy_from_slice(tmp);
+            }
+        }
+    }
+}
+
+/// In-place unnormalized Walsh-Hadamard transform of a power-of-two block.
+fn fwht(x: &mut [f32]) {
+    let n = x.len();
+    let mut h = 1;
+    while h < n {
+        for chunk in x.chunks_exact_mut(h * 2) {
+            let (lo, hi) = chunk.split_at_mut(h);
+            for (a, b) in lo.iter_mut().zip(hi) {
+                let (p, q) = (*a, *b);
+                *a = p + q;
+                *b = p - q;
+            }
+        }
+        h *= 2;
+    }
+}
+
+/// Reusable per-thread buffers for quantizing and rotating one vector.
+pub(crate) struct Scratch {
+    buf: Vec<f32>,
+    tmp: Vec<f32>,
+}
+
+impl Scratch {
+    pub(crate) fn new(dp: usize) -> Self {
+        Self {
+            buf: vec![0.0; dp],
+            tmp: vec![0.0; dp],
+        }
+    }
+}
+
+/// The per-vector scalars next to the sign bits (4 x `f32`, 16 B).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RowScalars {
+    /// `||o - c||`: the distance to the centroid.
+    pub(crate) norm_a: f32,
+    /// `<o_bar, o>`: the code's correction factor (the paper's value
+    /// concentrates near 0.8).
+    pub(crate) factor: f32,
+    /// `<o - c, c>`, for cosine and dot.
+    pub(crate) a_dot_c: f32,
+    /// `||o||`, for cosine.
+    pub(crate) raw_norm: f32,
+}
+
+/// Quantize one vector against the centroid: write its sign bits and return
+/// its scalars. `None` when the vector cannot be coded — it equals the
+/// centroid, is the zero vector, or has a non-finite norm — and the scan then
+/// scores it with the exact kernel.
+pub(crate) fn quantize_row(
+    rot: &Rotation,
+    centroid: &[f32],
+    x: &[f32],
+    bits: &mut [u64],
+    scratch: &mut Scratch,
+) -> Option<RowScalars> {
+    let dim = x.len();
+    let (mut norm_a2, mut raw2, mut a_dot_c) = (0.0f64, 0.0f64, 0.0f64);
+    for (&xi, &ci) in x.iter().zip(centroid) {
+        let a = f64::from(xi) - f64::from(ci);
+        norm_a2 += a * a;
+        raw2 += f64::from(xi) * f64::from(xi);
+        a_dot_c += a * f64::from(ci);
+    }
+    let (norm_a, raw_norm) = (norm_a2.sqrt(), raw2.sqrt());
+    if !norm_a.is_finite() || norm_a == 0.0 || !raw_norm.is_finite() || raw_norm == 0.0 {
+        return None;
+    }
+    let inv = 1.0 / norm_a;
+    for (i, slot) in scratch.buf.iter_mut().enumerate() {
+        *slot = if i < dim {
+            ((f64::from(x[i]) - f64::from(centroid[i])) * inv) as f32
+        } else {
+            0.0
+        };
+    }
+    rot.apply(&mut scratch.buf, &mut scratch.tmp);
+    bits.fill(0);
+    let mut sum_abs = 0.0f64;
+    for (i, &v) in scratch.buf.iter().enumerate() {
+        if v > 0.0 {
+            bits[i / 64] |= 1u64 << (i % 64);
+        }
+        sum_abs += f64::from(v.abs());
+    }
+    let factor = sum_abs / (rot.dp as f64).sqrt();
+    if factor <= 0.0 || !factor.is_finite() {
+        return None;
+    }
+    Some(RowScalars {
+        norm_a: norm_a as f32,
+        factor: factor as f32,
+        a_dot_c: a_dot_c as f32,
+        raw_norm: raw_norm as f32,
+    })
+}
+
+/// One search's prepared query: the centered, rotated vector quantized to
+/// 4 bits as four bit planes, with the constants the estimator needs.
+pub(crate) struct CompanionQuery {
+    dp: usize,
+    words: usize,
+    /// `QUERY_BITS` planes of `words` words, plane `j` first at `j * words`.
+    planes: Vec<u64>,
+    v_l: f64,
+    delta: f64,
+    sum_qu: f64,
+    norm_qa: f64,
+    q_dot_c: f64,
+    q_norm: f64,
+}
+
+/// The estimator's output for one row, in the ranking's units (higher is
+/// better): the estimated rank score and the error it can be off by.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Estimate {
+    pub(crate) rank: f64,
+    pub(crate) err: f64,
+}
+
+impl CompanionQuery {
+    /// `None` when the query cannot be coded (it equals the centroid, or a
+    /// non-finite value): the caller scans exactly.
+    pub(crate) fn new(rot: &Rotation, centroid: &[f32], query: &[f64], seed: u64) -> Option<Self> {
+        let dp = rot.dp;
+        let (mut norm_qa2, mut q2, mut q_dot_c) = (0.0f64, 0.0f64, 0.0f64);
+        for (&qi, &ci) in query.iter().zip(centroid) {
+            let a = qi - f64::from(ci);
+            norm_qa2 += a * a;
+            q2 += qi * qi;
+            q_dot_c += qi * f64::from(ci);
+        }
+        let (norm_qa, q_norm) = (norm_qa2.sqrt(), q2.sqrt());
+        if !norm_qa.is_finite() || norm_qa == 0.0 || !q_norm.is_finite() {
+            return None;
+        }
+        let mut scratch = Scratch::new(dp);
+        for (i, slot) in scratch.buf.iter_mut().enumerate() {
+            *slot = if i < query.len() {
+                ((query[i] - f64::from(centroid[i])) / norm_qa) as f32
+            } else {
+                0.0
+            };
+        }
+        let Scratch { buf, tmp } = &mut scratch;
+        rot.apply(buf, tmp);
+        let (mut v_l, mut v_r) = (f32::MAX, f32::MIN);
+        for &v in buf.iter() {
+            v_l = v_l.min(v);
+            v_r = v_r.max(v);
+        }
+        let (v_l, v_r) = (f64::from(v_l), f64::from(v_r));
+        let levels = f64::from((1u32 << QUERY_BITS) - 1);
+        let delta = (v_r - v_l) / levels;
+        let words = dp / 64;
+        let mut planes = vec![0u64; QUERY_BITS * words];
+        let mut state = seed ^ 0xd17e_4a11u64;
+        let mut sum_qu = 0.0f64;
+        for (i, &v) in buf.iter().enumerate() {
+            // Randomized rounding (the paper's): an unbiased quantizer.
+            let dither = (splitmix(&mut state) >> 11) as f64 / (1u64 << 53) as f64;
+            let scaled = if delta > 0.0 {
+                (f64::from(v) - v_l) / delta
+            } else {
+                0.0
+            };
+            let qu = ((scaled + dither).floor()).clamp(0.0, levels) as u64;
+            sum_qu += qu as f64;
+            for j in 0..QUERY_BITS {
+                if (qu >> j) & 1 == 1 {
+                    planes[j * words + i / 64] |= 1u64 << (i % 64);
+                }
+            }
+        }
+        Some(Self {
+            dp,
+            words,
+            planes,
+            v_l,
+            delta,
+            sum_qu,
+            norm_qa,
+            q_dot_c,
+            q_norm,
+        })
+    }
+
+    /// The estimate of the unit inner product `<o, q>` (centered, unit
+    /// vectors) from one row's bits and correction factor.
+    fn unit_inner_product(&self, bits: &[u64], factor: f32) -> f64 {
+        let ones = f64::from(and_popcount(bits, bits));
+        let mut weighted = 0.0f64;
+        for j in 0..QUERY_BITS {
+            let plane = &self.planes[j * self.words..(j + 1) * self.words];
+            weighted += f64::from(and_popcount(bits, plane)) * f64::from(1u32 << j);
+        }
+        let sum_signed = 2.0 * (self.v_l * ones + self.delta * weighted)
+            - (self.dp as f64 * self.v_l + self.delta * self.sum_qu);
+        sum_signed / ((self.dp as f64).sqrt() * f64::from(factor))
+    }
+
+    /// The error bound on the unit inner product estimate: the paper's
+    /// `sqrt((1 - f^2) / f^2) * eps0 / sqrt(D - 1)` plus the query
+    /// quantization's contribution.
+    fn unit_error(&self, factor: f32) -> f64 {
+        let f = f64::from(factor);
+        let paper =
+            ((1.0 - f * f).max(0.0) / (f * f)).sqrt() * EPS0 / ((self.dp - 1) as f64).sqrt();
+        BOUND_MARGIN * (paper + EPS0 * self.delta / (2.0 * f))
+    }
+
+    /// Estimated cosine of one row with the query (the ranking unit for the
+    /// cosine metric) and its error.
+    pub(crate) fn cosine(&self, bits: &[u64], s: &RowScalars) -> Estimate {
+        let ip = self.unit_inner_product(bits, s.factor);
+        let na = f64::from(s.norm_a);
+        let denom = f64::from(s.raw_norm) * self.q_norm;
+        let dot = na * self.norm_qa * ip + f64::from(s.a_dot_c) + self.q_dot_c;
+        Estimate {
+            rank: dot / denom,
+            err: na * self.norm_qa * self.unit_error(s.factor) / denom,
+        }
+    }
+
+    /// Negated estimated squared distance of one row (higher is better) and
+    /// its error.
+    pub(crate) fn neg_squared_distance(&self, bits: &[u64], s: &RowScalars) -> Estimate {
+        let ip = self.unit_inner_product(bits, s.factor);
+        let na = f64::from(s.norm_a);
+        let d2 = na * na + self.norm_qa * self.norm_qa - 2.0 * na * self.norm_qa * ip;
+        Estimate {
+            rank: -d2,
+            err: 2.0 * na * self.norm_qa * self.unit_error(s.factor),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gaussian(state: &mut u64) -> f64 {
+        let mut next = || (splitmix(state) >> 11) as f64 / (1u64 << 53) as f64;
+        let (u1, u2) = (next().max(1e-12), next());
+        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+    }
+
+    /// Random data with a per-coordinate scale and offset, so the centroid is
+    /// not at the origin and the coordinates are anisotropic.
+    fn corpus(n: usize, dim: usize, seed: u64, anisotropic: bool) -> Vec<Vec<f32>> {
+        let mut state = seed;
+        let scales: Vec<f64> = (0..dim)
+            .map(|i| {
+                if anisotropic {
+                    0.1 + 2.0 * ((i * 7919) % 97) as f64 / 97.0
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let offsets: Vec<f64> = (0..dim)
+            .map(|i| {
+                if anisotropic {
+                    ((i * 31) % 11) as f64 - 5.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        (0..n)
+            .map(|_| {
+                (0..dim)
+                    .map(|i| (offsets[i] + scales[i] * gaussian(&mut state)) as f32)
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn centroid(rows: &[Vec<f32>]) -> Vec<f32> {
+        let dim = rows[0].len();
+        let mut sum = vec![0.0f64; dim];
+        for r in rows {
+            for (s, &v) in sum.iter_mut().zip(r) {
+                *s += f64::from(v);
+            }
+        }
+        sum.iter().map(|s| (s / rows.len() as f64) as f32).collect()
+    }
+
+    fn cosine_exact(a: &[f32], q: &[f64]) -> f64 {
+        let (mut dot, mut na, mut nq) = (0.0, 0.0, 0.0);
+        for (&x, &y) in a.iter().zip(q) {
+            dot += f64::from(x) * y;
+            na += f64::from(x) * f64::from(x);
+            nq += y * y;
+        }
+        dot / (na.sqrt() * nq.sqrt())
+    }
+
+    /// The rotation is orthogonal: it preserves the norm of any vector, for
+    /// dimensions that are and are not powers of two.
+    #[test]
+    fn the_rotation_preserves_norms() {
+        for dim in [64, 100, 384, 768, 1024, 1536] {
+            let rot = Rotation::new(dim, 7);
+            let mut state = 99u64;
+            let mut x: Vec<f32> = (0..rot.dp)
+                .map(|i| {
+                    if i < dim {
+                        gaussian(&mut state) as f32
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let before: f64 = x.iter().map(|&v| f64::from(v).powi(2)).sum();
+            let mut tmp = vec![0.0; rot.dp];
+            rot.apply(&mut x, &mut tmp);
+            let after: f64 = x.iter().map(|&v| f64::from(v).powi(2)).sum();
+            assert!(
+                (before - after).abs() / before < 1e-4,
+                "dim={dim}: {before} vs {after}"
+            );
+        }
+    }
+
+    /// The rotation and the codes are a function of the seed and the data
+    /// alone.
+    #[test]
+    fn quantization_is_deterministic_from_the_seed() {
+        let rows = corpus(20, 384, 5, true);
+        let c = centroid(&rows);
+        let words = padded_dim(384) / 64;
+        let run = |seed: u64| {
+            let rot = Rotation::new(384, seed);
+            let mut scratch = Scratch::new(rot.dp);
+            rows.iter()
+                .map(|r| {
+                    let mut bits = vec![0u64; words];
+                    let s = quantize_row(&rot, &c, r, &mut bits, &mut scratch).expect("codable");
+                    (bits, s)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(11), run(11));
+        assert_ne!(run(11), run(12));
+    }
+
+    /// The estimator against the truth on random and anisotropic data: the
+    /// cosine estimate stays inside its stated error bound for at least
+    /// 99.8% of (row, query) pairs, and is unbiased within the bound's scale.
+    /// This is the validation the structured rotation owes the paper's proof.
+    #[test]
+    fn the_estimate_stays_inside_the_stated_bound() {
+        let mut results = Vec::new();
+        for (dim, anisotropic) in [(384, false), (384, true), (1024, false), (1024, true)] {
+            let rows = corpus(300, dim, 17 + dim as u64, anisotropic);
+            let queries = corpus(12, dim, 71 + dim as u64, anisotropic);
+            let c = centroid(&rows);
+            let rot = Rotation::new(dim, 3);
+            let words = rot.dp / 64;
+            let mut scratch = Scratch::new(rot.dp);
+            let coded: Vec<(Vec<u64>, RowScalars)> = rows
+                .iter()
+                .map(|r| {
+                    let mut bits = vec![0u64; words];
+                    let s = quantize_row(&rot, &c, r, &mut bits, &mut scratch).expect("codable");
+                    (bits, s)
+                })
+                .collect();
+            let (mut pairs, mut outside, mut bias, mut worst) = (0usize, 0usize, 0.0f64, 0.0f64);
+            for (qi, q32) in queries.iter().enumerate() {
+                let q: Vec<f64> = q32.iter().map(|&v| f64::from(v)).collect();
+                let query = CompanionQuery::new(&rot, &c, &q, qi as u64).expect("codable");
+                for (row, (bits, s)) in rows.iter().zip(&coded) {
+                    let truth = cosine_exact(row, &q);
+                    let est = query.cosine(bits, s);
+                    let miss = (est.rank - truth).abs();
+                    pairs += 1;
+                    bias += est.rank - truth;
+                    worst = worst.max(miss / est.err);
+                    if miss > est.err {
+                        outside += 1;
+                    }
+                }
+            }
+            let rate = outside as f64 / pairs as f64;
+            let mean_bias = bias / pairs as f64;
+            println!("dim={dim} aniso={anisotropic}: outside {rate:.5}, mean bias {mean_bias:+.2e}, worst miss/err {worst:.2}");
+            results.push((dim, anisotropic, rate, mean_bias));
+        }
+        for (dim, anisotropic, rate, mean_bias) in results {
+            assert!(
+                rate <= 0.002,
+                "dim={dim} aniso={anisotropic}: {rate} of pairs outside the bound"
+            );
+            assert!(
+                mean_bias.abs() < 0.01,
+                "dim={dim} aniso={anisotropic}: bias {mean_bias}"
+            );
+        }
+    }
+
+    /// A vector equal to the centroid, the zero vector, and a non-finite one
+    /// are not coded; the query equal to the centroid is not coded.
+    #[test]
+    fn uncodable_vectors_and_queries_decline() {
+        let rot = Rotation::new(8, 1);
+        let c = vec![1.0f32; 8];
+        let mut scratch = Scratch::new(rot.dp);
+        let mut bits = vec![0u64; rot.dp / 64];
+        assert!(
+            quantize_row(&rot, &c, &c, &mut bits, &mut scratch).is_none(),
+            "equals the centroid"
+        );
+        assert!(
+            quantize_row(&rot, &c, &[0.0; 8], &mut bits, &mut scratch).is_none(),
+            "zero vector"
+        );
+        let mut nan = [1.0f32; 8];
+        nan[3] = f32::NAN;
+        assert!(
+            quantize_row(&rot, &c, &nan, &mut bits, &mut scratch).is_none(),
+            "non-finite"
+        );
+        assert!(
+            CompanionQuery::new(&rot, &c, &[1.0; 8], 0).is_none(),
+            "query equals the centroid"
+        );
+    }
+}

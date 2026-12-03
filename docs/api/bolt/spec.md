@@ -169,8 +169,9 @@ when admission produced a receipt the same args also carry `PeakLogicalBytes`
 also carries `KernelRung` — `chain` (with `KernelHops`), `hub-star`,
 `frontier-nfa`, or `walker` — the ADR-0538 traversal-rung fact; and on an
 operator that ran a vector similarity scan, `VectorScanMatrix` +
-`VectorScanValue` together — the scans the packed matrix and the `Value`
-sweep each served, ADR-0705),
+`VectorScanValue` + `VectorScanCompanion` together — the scans the packed
+matrix, the `Value` sweep and the binary companion's prune-and-rerank each
+served, ADR-0705, ADR-0424),
 `identifiers` (list of strings, possibly empty), `children` (list of child
 dicts, absent when the operator has none), and `warnings` (list of warning
 names — `EstimationMiss`, `CartesianProduct`, `AllNodesScan`,

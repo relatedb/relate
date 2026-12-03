@@ -37,13 +37,14 @@
 //! so concurrent searches of one pair never serialize behind a builder.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use relate_core::{NodeId, Value};
 
 use super::access::visible_version;
 #[cfg(feature = "test-hooks")]
 use super::build_counter::SharedCounter;
+use super::vector_dirty::DirtyWrites;
 use super::Graph;
 use crate::vector_similarity::value_coords;
 use relate_model::VectorCoordKind;
@@ -77,23 +78,15 @@ fn note_served(_label: &str) {}
 /// One `(label, property)` pair's matrix and the writes it has not seen.
 #[derive(Debug, Default)]
 pub(super) struct VectorMatrixSlot {
-    /// Carrier id → `(oldest, newest)` commit timestamps of the writes to
-    /// it that its row does not reflect yet. Writes arrive in commit order
-    /// (one writer), so a row refreshed at `ts` reflects every write
-    /// `<= ts`; a newer write keeps the entry, conservatively narrowed to
-    /// `ts + 1`.
-    dirty: Mutex<HashMap<NodeId, (u64, u64)>>,
+    /// The writes the matrix does not reflect yet.
+    dirty: DirtyWrites,
     matrix: RwLock<Option<VectorMatrix>>,
 }
 
 impl VectorMatrixSlot {
     /// Whether a write the snapshot `ts` can see is still unapplied.
     fn has_pending_at(&self, ts: u64) -> bool {
-        self.dirty
-            .lock()
-            .expect("vector matrix dirty lock poisoned")
-            .values()
-            .any(|&(oldest, _)| oldest <= ts)
+        self.dirty.has_pending_at(ts)
     }
 
     /// Whether a reader at `ts` may use `m` for a `dim`-length query: the
@@ -106,36 +99,14 @@ impl VectorMatrixSlot {
         m.serves(dim, ts) && !self.has_pending_at(ts)
     }
 
-    /// Remove and return the ids with a write `<= ts`; an id that also has
-    /// a newer write stays, narrowed to start at `ts + 1`.
+    /// Remove and return the ids with a write `<= ts` (see
+    /// [`DirtyWrites::take_pending_at`]).
     fn take_pending_at(&self, ts: u64) -> Vec<NodeId> {
-        let mut dirty = self
-            .dirty
-            .lock()
-            .expect("vector matrix dirty lock poisoned");
-        let mut taken = Vec::new();
-        dirty.retain(|&id, (oldest, newest)| {
-            if *oldest > ts {
-                return true;
-            }
-            taken.push(id);
-            if *newest > ts {
-                *oldest = ts + 1;
-                return true;
-            }
-            false
-        });
-        taken
+        self.dirty.take_pending_at(ts)
     }
 
     fn note_write(&self, id: NodeId, ts: u64) {
-        let mut dirty = self
-            .dirty
-            .lock()
-            .expect("vector matrix dirty lock poisoned");
-        let entry = dirty.entry(id).or_insert((ts, ts));
-        entry.0 = entry.0.min(ts);
-        entry.1 = entry.1.max(ts);
+        self.dirty.note_write(id, ts);
     }
 }
 

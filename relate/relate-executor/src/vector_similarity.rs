@@ -386,6 +386,16 @@ impl PreparedQuery<'_> {
         }
     }
 
+    /// The query's coordinates.
+    pub(crate) fn coords(&self) -> &[f64] {
+        self.coords
+    }
+
+    /// Whether the query is all zeros (a zero query has no cosine).
+    pub(crate) fn is_zero(&self) -> bool {
+        self.zero
+    }
+
     /// The query's dimension: the one spelling of the length every scan's
     /// length guard and the packed rows' dimension derive from (ADR-0705).
     pub(crate) fn dimension(&self) -> usize {

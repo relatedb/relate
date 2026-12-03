@@ -312,9 +312,10 @@ are stamped at the end of execution):
   peak_output_rows_bytes, peak_scratch_bytes, peak_wal_bytes}` — the batch
   counters and per-batch peaks), and the operator-specific counter groups,
   each only when its operator ran on the node: `vector_scan`
-  (`{matrix, value_scan}`: the vector scans by the path that served each —
-  the packed matrix of ADR-0705 or the value sweep it declined to, so
-  `{matrix: 0, value_scan: 1}` says the matrix declined), `expand_into`
+  (`{matrix, value_scan, companion}`: the vector scans by the path that served
+  each — the packed matrix of ADR-0705, the binary companion of ADR-0424, or
+  the value sweep they decline to, so `{matrix: 0, value_scan: 1, companion: 0}`
+  says the matrix declined), `expand_into`
   (`{probes, reversed}`) and `hash_join`
   (`{build_rows, probe_rows, semi_mask_rejected}`)
   (`batched` says whether the operator ran the ADR-0468 batch

@@ -2231,12 +2231,13 @@ The plan table's `Details` cell marks the executed rung
 `[kernel chain hops=3]`, `[kernel hub-star]`, `[kernel frontier-nfa]`,
 or `[kernel walker]`.
 
-`VectorScanMatrix` and `VectorScanValue` (ADR-0705) count the vector
-similarity scans a clause ran, by the path that served each: the packed
-matrix, or the `Value` sweep it declines to (a view with uncommitted
+`VectorScanMatrix`, `VectorScanValue` and `VectorScanCompanion` (ADR-0705,
+ADR-0424) count the vector similarity scans a clause ran, by the path that
+served each: the packed matrix, the binary companion's prune and exact
+rerank, or the `Value` sweep they decline to (a view with uncommitted
 writes, a relationship or multi-label index, a vector the matrix cannot
-pack exactly). Both keys are emitted together, with the metric set, on an
-operator that ran at least one scan — a zero names the path that did not
+pack exactly). The three keys are emitted together, with the metric set, on
+an operator that ran at least one scan — a zero names a path that did not
 serve — and are absent otherwise. The two paths return identical answers;
 this is the one place the choice is visible.
 

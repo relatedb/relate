@@ -182,6 +182,10 @@ enum KeyRule {
     /// value is kept, to map onto the type when the `.type` row is absent
     /// (true → SCALAR, false → NONE, REL8-1062).
     LegacyQuantization,
+    /// `vector.default_search_expansion_factor`: a number admitted by the
+    /// [`KeyShape::Number`] rule and kept, as the rerank-width multiplier of
+    /// the binary companion (ADR-0424).
+    Expansion,
     Shape(KeyShape),
 }
 
@@ -201,7 +205,7 @@ const CONFIG_KEYS: [(&str, KeyRule); 7] = [
     (KEY_QUANTIZATION_TYPE, KeyRule::Quantization),
     (KEY_HNSW_M, KeyRule::Shape(KeyShape::Int)),
     (KEY_HNSW_EF, KeyRule::Shape(KeyShape::Int)),
-    (KEY_SEARCH_EXPANSION, KeyRule::Shape(KeyShape::Number)),
+    (KEY_SEARCH_EXPANSION, KeyRule::Expansion),
 ];
 
 /// The DDL bound on `vector.dimensions` and a `vector()` call's dimension,
@@ -252,6 +256,7 @@ pub(crate) fn parse_config(config: &BTreeMap<String, Value>) -> Result<StoredVec
     // the newer `.type` spelling wins when both are present (the
     // admission of both keys together is unchanged).
     let mut legacy: Option<QuantizationType> = None;
+    let mut expansion: Option<f64> = None;
     for (name, rule) in CONFIG_KEYS {
         let Some(value) = config.get(name) else {
             continue;
@@ -311,6 +316,16 @@ pub(crate) fn parse_config(config: &BTreeMap<String, Value>) -> Result<StoredVec
                     return Err(Error::argument_error("InvalidInputValue"));
                 }
             }
+            KeyRule::Expansion => {
+                if !KeyShape::Number.admits(value) {
+                    return Err(Error::argument_error("InvalidInputValue"));
+                }
+                expansion = match value {
+                    Value::Int(n) => Some(*n as f64),
+                    Value::Float(x) => Some(*x),
+                    _ => None,
+                };
+            }
         }
     }
     // The type resolves from the `.type` row, else from the legacy
@@ -321,6 +336,7 @@ pub(crate) fn parse_config(config: &BTreeMap<String, Value>) -> Result<StoredVec
         dimension,
         metric,
         quantization,
+        expansion,
     })
 }
 
@@ -338,6 +354,9 @@ pub(crate) struct StoredVectorConfig {
     /// carried typed, the [`StorableMetric`] sibling, so no consumer can
     /// hold a value the vocabulary does not contain.
     pub quantization: QuantizationType,
+    /// The stored `vector.default_search_expansion_factor`, when present: the
+    /// rerank-width multiplier of the binary companion (ADR-0424).
+    pub expansion: Option<f64>,
 }
 
 /// The stored read's parse — the one vocabulary parse
@@ -625,4 +644,45 @@ mod default_tests {
         let parsed = parse_config(&both).expect("both keys are admitted together");
         assert_eq!(parsed.quantization, QuantizationType::Binary);
     }
+}
+
+/// Whether the binary companion (ADR-0424) may serve vector SEARCH over an
+/// index on `labels`: the diagnostic engine switch `RELATE_VECTOR_COMPANION`
+/// (`on`, `1` or `true`; unset or anything else is off). Every vector index
+/// stores `vector.quantization.type = 'BINARY'` by default (the
+/// Neo4j-compatible DDL default), so the index option alone cannot be the
+/// opt-in; the switch keeps every index on the exact paths until the ADR's
+/// recall gate passes. Never Cypher syntax; read per search (a cheap
+/// environment read). The `test-hooks` seam below replaces the environment
+/// with a label allow-list, so a test enables the companion for its own
+/// label without touching concurrently running tests.
+pub(crate) fn companion_enabled(labels: &[String]) -> bool {
+    #[cfg(feature = "test-hooks")]
+    {
+        let allowed = COMPANION_TEST_LABELS
+            .lock()
+            .expect("companion test labels poisoned");
+        if !allowed.is_empty() {
+            return labels.iter().any(|l| allowed.contains(l));
+        }
+    }
+    let _ = labels;
+    std::env::var("RELATE_VECTOR_COMPANION")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+}
+
+#[cfg(feature = "test-hooks")]
+static COMPANION_TEST_LABELS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Enable the companion for the vector indexes on `labels` only, replacing
+/// the environment switch (an empty list restores it): a test seam behind the
+/// off-by-default `test-hooks` feature. The facade answers queries on a
+/// spawned worker thread, so the list is process-wide.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn set_vector_companion_labels_for_tests(labels: &[&str]) {
+    *COMPANION_TEST_LABELS
+        .lock()
+        .expect("companion test labels poisoned") =
+        labels.iter().map(|l| (*l).to_string()).collect();
 }

@@ -73,6 +73,11 @@ pub(super) struct Indexes {
     /// (ADR-0705, `graph/vector_matrix`). Built by the first search over the
     /// pair; node writes dirty-mark it.
     pub(super) vector_matrices: CoreMap<(u32, u32), Arc<super::vector_matrix::VectorMatrixSlot>>,
+    /// `(label_id, key_id)` → the 1-bit companion for vector SEARCH (ADR-0424,
+    /// `graph/vector_companion`); built by the first companion search over the
+    /// pair, dirty-marked by node writes like the matrix.
+    pub(super) vector_companions:
+        CoreMap<(u32, u32), Arc<super::vector_companion::VectorCompanionSlot>>,
 }
 
 /// One label-posting reclamation candidate's fate at a drain
@@ -103,6 +108,7 @@ impl Indexes {
             key_stats: super::key_stats::KeyStatsState::default(),
             charge_cache: Mutex::new(Arc::new(crate::memory::IndexCharge::default())),
             vector_matrices: CoreMap::default(),
+            vector_companions: CoreMap::default(),
         }
     }
 
@@ -122,6 +128,7 @@ impl Indexes {
         self.point_pairs.clear();
         self.key_stats.clear();
         self.vector_matrices.clear();
+        self.vector_companions.clear();
     }
 }
 
@@ -184,6 +191,7 @@ impl Graph {
     pub(super) fn suspect_postings(&self, id: NodeId, dying: &[u32]) {
         self.key_stats_note_write(dying);
         self.vector_matrix_note_write(dying, id);
+        self.vector_companion_note_write(dying, id);
         for &lid in self.label_buckets(dying) {
             self.indexes
                 .label_suspects
@@ -295,6 +303,7 @@ impl Graph {
         self.label_index_insert(id, &live.labels);
         self.key_stats_note_write(&live.labels);
         self.vector_matrix_note_write(&live.labels, id);
+        self.vector_companion_note_write(&live.labels, id);
         // Equality postings are lazy (ADR-0063 contract): dirty-mark only the
         // `(label, key)` pairs already materialized by a seek. A pair nobody
         // seeks costs nothing on the write path.

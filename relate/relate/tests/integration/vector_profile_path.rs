@@ -13,12 +13,14 @@ use relate_model::wire::plan_keys;
 
 use crate::common;
 
-/// `(matrix, value_scan)` summed over every operator of a PROFILE tree.
-fn scans(result: &relate::QueryResult) -> (u64, u64) {
+/// `(matrix, value_scan, companion)` summed over every operator of a PROFILE
+/// tree.
+fn scans(result: &relate::QueryResult) -> (u64, u64, u64) {
     let plan = common::plan::plan(result);
     (
         common::plan::tree_metric(plan, |m| m.vector_scan.matrix),
         common::plan::tree_metric(plan, |m| m.vector_scan.value_scan),
+        common::plan::tree_metric(plan, |m| m.vector_scan.companion),
     )
 }
 
@@ -57,7 +59,7 @@ fn search(label: &str) -> String {
 fn an_unpended_float32_search_reports_the_matrix() {
     let mut c = store("PathMatrixDoc");
     let result = c.query(&search("PathMatrixDoc")).unwrap();
-    assert_eq!(scans(&result), (1, 0));
+    assert_eq!(scans(&result), (1, 0, 0));
     let node = scanning_node(&result);
     assert_eq!(
         common::wire_arg(node, plan_keys::VECTOR_SCAN_MATRIX),
@@ -66,7 +68,11 @@ fn an_unpended_float32_search_reports_the_matrix() {
     assert_eq!(
         common::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
         Some(Value::Int(0)),
-        "the group names both paths, a zero included"
+        "the group names every path, a zero included"
+    );
+    assert_eq!(
+        common::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
+        Some(Value::Int(0))
     );
 }
 
@@ -77,7 +83,7 @@ fn an_uncommitted_write_in_the_view_reports_the_value_scan() {
     c.query("CREATE (:Scratch)").unwrap();
     let result = c.query(&search("PathPendingDoc")).unwrap();
     c.rollback().unwrap();
-    assert_eq!(scans(&result), (0, 1));
+    assert_eq!(scans(&result), (0, 1, 0));
     assert_eq!(
         common::wire_arg(scanning_node(&result), plan_keys::VECTOR_SCAN_VALUE),
         Some(Value::Int(1))
@@ -105,7 +111,7 @@ fn a_multi_label_index_reports_the_value_scan() {
         .unwrap();
     // The label-restricted window may widen and scan again; every scan is
     // a `Value` sweep, none the matrix's.
-    let (matrix, value_scan) = scans(&result);
+    let (matrix, value_scan, _) = scans(&result);
     assert_eq!(matrix, 0);
     assert!(value_scan >= 1, "the index scanned: {value_scan}");
 }
@@ -129,7 +135,7 @@ fn a_relationship_index_reports_the_value_scan() {
              LIMIT 2) RETURN r",
         )
         .unwrap();
-    assert_eq!(scans(&result), (0, 1));
+    assert_eq!(scans(&result), (0, 1, 0));
 }
 
 #[test]
@@ -142,7 +148,7 @@ fn a_vector_the_matrix_cannot_pack_exactly_reports_the_value_scan() {
     ))
     .unwrap();
     let result = c.query(&search(label)).unwrap();
-    assert_eq!(scans(&result), (0, 1));
+    assert_eq!(scans(&result), (0, 1, 0));
 }
 
 /// One search's spellings land on one path: the plain form, a `$param`
@@ -169,12 +175,12 @@ fn syntactic_perturbations_of_one_search_report_the_same_path() {
             .unwrap()
     };
     for statement in &spellings {
-        assert_eq!(scans(&run(&mut c, statement)), (1, 0), "{statement}");
+        assert_eq!(scans(&run(&mut c, statement)), (1, 0, 0), "{statement}");
     }
     c.begin().unwrap();
     c.query("CREATE (:Scratch)").unwrap();
     for statement in &spellings {
-        assert_eq!(scans(&run(&mut c, statement)), (0, 1), "{statement}");
+        assert_eq!(scans(&run(&mut c, statement)), (0, 1, 0), "{statement}");
     }
     c.rollback().unwrap();
 }
@@ -185,10 +191,10 @@ fn a_plan_without_a_vector_scan_emits_no_group() {
     let mut c = common::connection();
     c.query("CREATE (:Plain {id: 1})").unwrap();
     let result = c.query("PROFILE MATCH (n:Plain) RETURN n.id").unwrap();
-    // The summed (0, 0) is the presence rule (the wire emits the
+    // The summed (0, 0, 0) is the presence rule (the wire emits the
     // group's keys only when a counter holds), and the group's key
     // set is read from its one home: no operator carries any of it.
-    assert_eq!(scans(&result), (0, 0));
+    assert_eq!(scans(&result), (0, 0, 0));
     assert!(
         common::plan::find_node_where(common::plan::plan(&result), |node| {
             plan_keys::VECTOR_SCAN_GROUP_KEYS
@@ -215,7 +221,7 @@ fn the_plan_document_names_the_path_under_actual() {
     let doc = relate::plan_wire_json(&served).unwrap().expect("a plan");
     assert_eq!(
         group(&doc["root"]),
-        Some(serde_json::json!({"matrix": 1, "value_scan": 0}))
+        Some(serde_json::json!({"matrix": 1, "value_scan": 0, "companion": 0}))
     );
 
     c.begin().unwrap();
@@ -225,6 +231,63 @@ fn the_plan_document_names_the_path_under_actual() {
     let doc = relate::plan_wire_json(&declined).unwrap().expect("a plan");
     assert_eq!(
         group(&doc["root"]),
-        Some(serde_json::json!({"matrix": 0, "value_scan": 1}))
+        Some(serde_json::json!({"matrix": 0, "value_scan": 1, "companion": 0}))
     );
+
+    // A companion-served search names the third path in the same group.
+    common::companion::enable();
+    let mut c = store("PathCompanionDoc");
+    let served = c.query(&search("PathCompanionDoc")).unwrap();
+    let doc = relate::plan_wire_json(&served).unwrap().expect("a plan");
+    assert_eq!(
+        group(&doc["root"]),
+        Some(serde_json::json!({"matrix": 0, "value_scan": 0, "companion": 1}))
+    );
+}
+
+/// A BINARY-quantized index on a companion-enabled label (the engine switch,
+/// ADR-0424) is served by the companion: `companion` counts it, the matrix and
+/// the sweep do not, and the wire names all three. The syntactic perturbations
+/// of one search (plain, `$param`, filtered) land on the same path, and a view
+/// with an uncommitted write declines to the `Value` sweep.
+#[test]
+fn a_companion_search_reports_the_companion_under_perturbations() {
+    common::companion::enable();
+    let label = "PathCompanionPerturbDoc";
+    let mut c = store(label);
+    let spellings = [
+        search(label),
+        format!(
+            "PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} FOR $q LIMIT 5) \
+             SCORE AS s RETURN n.id AS id, s"
+        ),
+        format!(
+            "PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
+             FOR [1.0, 0.5, 0.0, 0.25] WHERE n.grp = 1 LIMIT 5) SCORE AS s RETURN n.id AS id, s"
+        ),
+    ];
+    let q = Value::List([1.0, 0.5, 0.0, 0.25].map(Value::Float).to_vec().into());
+    let run = |c: &mut Connection, statement: &str| {
+        c.query_with_params(statement, common::params(&[("q", q.clone())]))
+            .unwrap()
+    };
+    for statement in &spellings {
+        let result = run(&mut c, statement);
+        assert_eq!(scans(&result), (0, 0, 1), "{statement}");
+        let node = scanning_node(&result);
+        assert_eq!(
+            common::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
+            Some(Value::Int(1))
+        );
+        assert_eq!(
+            common::wire_arg(node, plan_keys::VECTOR_SCAN_MATRIX),
+            Some(Value::Int(0))
+        );
+    }
+    c.begin().unwrap();
+    c.query("CREATE (:Scratch)").unwrap();
+    for statement in &spellings {
+        assert_eq!(scans(&run(&mut c, statement)), (0, 1, 0), "{statement}");
+    }
+    c.rollback().unwrap();
 }

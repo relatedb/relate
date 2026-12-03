@@ -1,6 +1,8 @@
-//! PROFILE names the path that served a vector `SEARCH` (ADR-0705): the
-//! packed matrix, or the `Value` sweep it declines to. The two return
-//! identical answers, so the plan is the one place the choice is visible.
+//! PROFILE names the path that served a vector `SEARCH` (ADR-0705,
+//! ADR-0424): the packed matrix, the binary companion (opt-in, not enabled
+//! here), or the `Value` sweep they decline to. The matrix and the sweep
+//! return identical answers, so the plan is the one place the choice is
+//! visible.
 //!
 //! Run with `cargo run -p relate --example profile_vector_scan`.
 
@@ -10,16 +12,19 @@ const SEARCH: &str = "PROFILE MATCH (d:Doc) \
      SEARCH d IN (VECTOR INDEX doc_emb FOR [1.0, 0.0] LIMIT 2) SCORE AS s \
      RETURN d.id AS id, s";
 
-/// `(matrix, value_scan)` over every operator of a PROFILE tree.
-fn scans(node: &PlanNode) -> (u64, u64) {
-    let own = node
-        .metrics
-        .as_ref()
-        .map_or((0, 0), |m| (m.vector_scan.matrix, m.vector_scan.value_scan));
+/// `(matrix, value_scan, companion)` over every operator of a PROFILE tree.
+fn scans(node: &PlanNode) -> (u64, u64, u64) {
+    let own = node.metrics.as_ref().map_or((0, 0, 0), |m| {
+        (
+            m.vector_scan.matrix,
+            m.vector_scan.value_scan,
+            m.vector_scan.companion,
+        )
+    });
     node.children
         .iter()
         .map(scans)
-        .fold(own, |a, b| (a.0 + b.0, a.1 + b.1))
+        .fold(own, |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
 }
 
 fn main() -> Result<()> {
@@ -37,7 +42,7 @@ fn main() -> Result<()> {
     // A committed, FLOAT32 store: the matrix answers.
     let served = conn.query(SEARCH)?;
     let root = served.plan_root().expect("PROFILE stamps the plan");
-    assert_eq!(scans(root), (1, 0));
+    assert_eq!(scans(root), (1, 0, 0));
 
     // An uncommitted write in the view makes the matrix decline: the same
     // statement is now a `Value` sweep, with the same rows.
@@ -47,7 +52,7 @@ fn main() -> Result<()> {
     conn.rollback()?;
     assert_eq!(declined.rows, served.rows);
     let root = declined.plan_root().expect("PROFILE stamps the plan");
-    assert_eq!(scans(root), (0, 1));
+    assert_eq!(scans(root), (0, 1, 0));
 
     Ok(())
 }

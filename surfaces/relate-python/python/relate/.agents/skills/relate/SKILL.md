@@ -77,8 +77,9 @@ provably replaced with the correct empty survivor set via the chunk's
 derived per-column min/max zone, and — only when a memo was probed —
 `memo`: `{probes, hits, inserts, refused, bytes, disabled_count}`, the
 expression-memo counters, `kinds` on the root; and, each only when its
-operator ran, `vector_scan` — `{matrix, value_scan}`, which path served a
-vector search, so `value_scan: 1` means the packed matrix declined —
+operator ran, `vector_scan` — `{matrix, value_scan, companion}`, which path
+served a vector search, so `value_scan: 1` means the packed matrix declined and
+`companion: 1` the experimental binary companion —
 `expand_into` and `hash_join`) and the
 operator's remedy-bearing warnings. Reach for `summary.plan` when a query is slow:
 the `actual` numbers and the warnings name the operator to fix.

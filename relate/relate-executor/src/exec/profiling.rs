@@ -300,6 +300,7 @@ thread_local! {
         Cell::new(crate::metrics::VectorScanCounters {
             matrix: 0,
             value_scan: 0,
+            companion: 0,
         })
     };
 }

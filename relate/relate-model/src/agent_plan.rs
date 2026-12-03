@@ -371,7 +371,8 @@ fn actual_in_tx(metrics: &PlanMetricsWire) -> Option<Value> {
 
 /// The operator-specific counter groups, each present only when its
 /// operator ran on the node (the memo and `in_tx` presence rule, one
-/// `ran()` per wire group): the vector scans by serving path (ADR-0705),
+/// `ran()` per wire group): the vector scans by serving path (ADR-0705,
+/// ADR-0424),
 /// the bound-both-ends ExpandInto probes, and the HashJoin / SemiMasker
 /// SIP facts. A node that ran none carries none of the three keys.
 fn insert_operator_counters(out: &mut Map<String, Value>, metrics: &PlanMetricsWire) {
@@ -380,7 +381,11 @@ fn insert_operator_counters(out: &mut Map<String, Value>, metrics: &PlanMetricsW
         (
             "vector_scan",
             scan.ran(),
-            json!({"matrix": scan.matrix, "value_scan": scan.value_scan}),
+            json!({
+                "matrix": scan.matrix,
+                "value_scan": scan.value_scan,
+                "companion": scan.companion,
+            }),
         ),
         (
             "expand_into",
@@ -468,6 +473,7 @@ mod tests {
             vector_scan: PlanVectorScanWire {
                 matrix: 6,
                 value_scan: 7,
+                companion: 8,
             },
             ..PlanMetricsWire::default()
         };
@@ -527,7 +533,10 @@ mod tests {
         ];
         expected.sort_unstable();
         assert_eq!(keys, expected);
-        assert_eq!(actual["vector_scan"], json!({"matrix": 6, "value_scan": 7}));
+        assert_eq!(
+            actual["vector_scan"],
+            json!({"matrix": 6, "value_scan": 7, "companion": 8})
+        );
         assert_eq!(actual["expand_into"], json!({"probes": 2, "reversed": 1}));
         assert_eq!(
             actual["hash_join"],

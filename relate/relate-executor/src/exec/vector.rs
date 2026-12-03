@@ -25,7 +25,10 @@ use crate::exec::search_filters::{
 use crate::metrics::VectorScanCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
-use crate::vector_config::{StorableMetric, StoredVectorConfig};
+use crate::vector_config::{
+    companion_enabled, QuantizationType, StorableMetric, StoredVectorConfig,
+};
+use crate::vector_rabitq::{CompanionQuery, Estimate};
 use crate::vector_similarity::{similarity_row, value_coords, PreparedQuery};
 
 pub(crate) fn vector_operand(value: &Value) -> Result<Option<Vec<f64>>> {
@@ -51,6 +54,12 @@ pub(crate) fn vector_operand(value: &Value) -> Result<Option<Vec<f64>>> {
     }
     Ok(Some(values))
 }
+
+/// The smallest rerank-width multiplier the binary companion uses (ADR-0424):
+/// recall@10 on real embeddings was 1.0 at 6 and 0.995 at 3 on 1,000,000
+/// vectors, and the stored default of 3.0 (written on every index) would pass
+/// without margin.
+const COMPANION_MIN_EXPANSION: f64 = 6.0;
 
 /// One drift contract for every invalid stored index option: the
 /// create-time validation (`super::ddl_options::create_config`)
@@ -116,10 +125,22 @@ pub(crate) fn resolve_vector_index(
         )));
     }
     let property = detail.properties[0].clone();
+    // The companion serves a BINARY-quantized index while the engine switch is
+    // on; its rerank width is the stored expansion factor, floored at
+    // [`COMPANION_MIN_EXPANSION`] (the measured default, ADR-0424).
+    let companion_expansion = (config.quantization == QuantizationType::Binary
+        && companion_enabled(&detail.labels))
+    .then(|| {
+        config
+            .expansion
+            .filter(|f| f.is_finite())
+            .map_or(COMPANION_MIN_EXPANSION, |f| f.max(COMPANION_MIN_EXPANSION))
+    });
     Ok(VectorScan {
         detail,
         property,
         metric,
+        companion_expansion,
     })
 }
 
@@ -133,6 +154,10 @@ pub(crate) struct VectorScan {
     pub(crate) detail: crate::redo::IndexDetailSpec,
     pub(crate) property: String,
     pub(crate) metric: StorableMetric,
+    /// The binary companion's rerank-width multiplier, when this search may
+    /// use the companion: the index is BINARY-quantized and the engine switch
+    /// is on (ADR-0424). `None` keeps the exact paths.
+    pub(crate) companion_expansion: Option<f64>,
 }
 
 /// The SEARCH clause's vector candidate generation — the fulltext
@@ -179,21 +204,31 @@ pub(crate) fn scan_candidates(
     // exactly; otherwise the `Value` sweep runs unchanged.
     // The serving path is recorded against the clause (PROFILE's vector-scan
     // counters), so the matrix's decline is observable, not inferred.
-    let (top, served) = match matrix_window(graph, scan, &prepared, limit, filters).transpose()? {
+    let companion = companion_window(graph, scan, &prepared, limit, filters).transpose()?;
+    let (top, served) = match companion {
         Some(top) => (
             top,
             VectorScanCounters {
-                matrix: 1,
-                value_scan: 0,
+                companion: 1,
+                ..VectorScanCounters::default()
             },
         ),
-        None => (
-            value_window(graph, scan, &prepared, limit, filters)?,
-            VectorScanCounters {
-                matrix: 0,
-                value_scan: 1,
-            },
-        ),
+        None => match matrix_window(graph, scan, &prepared, limit, filters).transpose()? {
+            Some(top) => (
+                top,
+                VectorScanCounters {
+                    matrix: 1,
+                    ..VectorScanCounters::default()
+                },
+            ),
+            None => (
+                value_window(graph, scan, &prepared, limit, filters)?,
+                VectorScanCounters {
+                    value_scan: 1,
+                    ..VectorScanCounters::default()
+                },
+            ),
+        },
     };
     count_vector_scan(served);
     // The survivors materialize through the one ranked composition
@@ -220,6 +255,7 @@ fn value_window(
         detail,
         property,
         metric,
+        ..
     } = scan;
     // The one per-candidate scan body: coordinate parse and score of the
     // indexed property the arm fetched; the arms differ only in how they
@@ -290,6 +326,7 @@ fn matrix_window(
         detail,
         property,
         metric,
+        ..
     } = scan;
     let [label] = detail.labels.as_slice() else {
         return None;
@@ -312,6 +349,141 @@ fn matrix_window(
             }
             Ok(top)
         })
+}
+
+/// The binary-companion scan (ADR-0424): stage 1 estimates every coded row's
+/// score by AND-and-popcount and keeps the best `expansion x limit` by estimate
+/// (filters keep their pre-ranking semantics: a row's filters are read only
+/// when the window would retain it); stage 2 rescores those survivors, and
+/// every carrier the companion could not code, with the exact kernel from
+/// the stored coordinates; a closing pass rescores any row whose estimate's
+/// upper bound still reaches the exact window's worst score. No returned
+/// score is an estimate. `None` when the companion cannot serve this search
+/// exactly (it is off for the index, a relationship or multi-label index, a
+/// view with uncommitted writes, a zero cosine query, a query it cannot
+/// code, or a declined build); the caller then takes the matrix or the
+/// `Value` scan.
+fn companion_window(
+    graph: &ExecGraph<'_>,
+    scan: &VectorScan,
+    prepared: &PreparedQuery<'_>,
+    limit: usize,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Option<Result<TopWindow>> {
+    let VectorScan {
+        detail,
+        property,
+        metric,
+        companion_expansion,
+    } = scan;
+    let expansion = (*companion_expansion)?;
+    let [label] = detail.labels.as_slice() else {
+        return None;
+    };
+    if detail.relationship || !graph.has_no_pending_writes() {
+        return None;
+    }
+    if *metric == StorableMetric::Cosine && prepared.is_zero() {
+        return None;
+    }
+    let dim = prepared.dimension();
+    graph
+        .base()
+        .with_vector_companion(label, property, graph.snapshot_ts(), dim, |c| {
+            let query =
+                CompanionQuery::new(c.rotation(), c.centroid(), prepared.coords(), c.seed())?;
+            Some(companion_scan(
+                graph, c, &query, scan, prepared, limit, expansion, filters,
+            ))
+        })
+        .flatten()
+}
+
+/// The two stages over one served companion; see [`companion_window`].
+#[allow(clippy::too_many_arguments)]
+fn companion_scan(
+    graph: &ExecGraph<'_>,
+    companion: &crate::graph::VectorCompanion,
+    query: &CompanionQuery,
+    scan: &VectorScan,
+    prepared: &PreparedQuery<'_>,
+    limit: usize,
+    expansion: f64,
+    filters: &[PreparedSearchFilter<'_>],
+) -> Result<TopWindow> {
+    let VectorScan {
+        property, metric, ..
+    } = scan;
+    let estimate = |bits: &[u64], s: &crate::vector_rabitq::RowScalars| -> Estimate {
+        match metric {
+            StorableMetric::Cosine => query.cosine(bits, s),
+            StorableMetric::Euclidean => query.neg_squared_distance(bits, s),
+        }
+    };
+    // Stage 1: the estimated window, and every row's estimate for the closing pass.
+    let width = ((expansion * limit as f64).ceil() as usize).max(limit);
+    let mut survivors = TopWindow::vector_window(width);
+    let mut estimates: Vec<Estimate> = Vec::new();
+    for (id, bits, scalars) in companion.rows() {
+        let e = estimate(bits, scalars);
+        estimates.push(e);
+        survivors.push_if_passes(e.rank, id, || node_filters_pass(graph, id, filters))?;
+    }
+    // Stage 2: the exact scores of the survivors and of the uncodable carriers.
+    let mut top = TopWindow::vector_window(limit);
+    let mut reranked = std::collections::HashSet::new();
+    let rerank = |top: &mut TopWindow,
+                  reranked: &mut std::collections::HashSet<i64>,
+                  id: i64|
+     -> Result<()> {
+        if !reranked.insert(id) {
+            return Ok(());
+        }
+        let value = enumerated_node_prop(graph, id, property);
+        let Some(score) = value
+            .as_ref()
+            .and_then(value_coords)
+            .and_then(|coords| coords.score(*metric, prepared))
+        else {
+            return Ok(());
+        };
+        top.push_if_passes(score, id, || node_filters_pass(graph, id, filters))
+    };
+    for (id, _) in survivors.into_sorted_rows() {
+        rerank(&mut top, &mut reranked, id)?;
+    }
+    for id in companion.exact_ids() {
+        rerank(&mut top, &mut reranked, id)?;
+    }
+    // Closing pass, bounded: a row outside the survivors whose estimate's upper
+    // bound still reaches the exact window's worst score could belong. At most
+    // `width` such rows are reranked, the ones with the highest upper bound, so
+    // the exact work is two rerank widths whatever the data (an unbounded pass
+    // reranks thousands of rows when the top scores sit close to the bulk).
+    let bar = top.worst_score().map(|s| rank_bar(*metric, s));
+    let mut near = TopWindow::vector_window(width);
+    for ((id, _, _), e) in companion.rows().zip(&estimates) {
+        let upper = e.rank + e.err;
+        if !reranked.contains(&id) && bar.is_none_or(|bar| upper >= bar) {
+            near.push(upper, id);
+        }
+    }
+    for (id, _) in near.into_sorted_rows() {
+        rerank(&mut top, &mut reranked, id)?;
+    }
+    Ok(top)
+}
+
+/// The estimator's ranking unit at which an exact score `score` (the user
+/// scores of ADR-0256) sits, with a slack covering the float32 rounding
+/// chain: cosine ranks by the raw cosine (`score = (cosine + 1) / 2`),
+/// euclidean by the negated squared distance (`score = 1 / (1 + d^2)`).
+fn rank_bar(metric: StorableMetric, score: f64) -> f64 {
+    const SLACK: f64 = 1e-6;
+    match metric {
+        StorableMetric::Cosine => 2.0 * score - 1.0 - SLACK,
+        StorableMetric::Euclidean => -(1.0 / score - 1.0) * (1.0 + SLACK) - SLACK,
+    }
 }
 
 #[cfg(test)]

@@ -40,7 +40,9 @@ fn and_popcount_tier(a: &[u64], b: &[u64]) -> u32 {
     and_popcount_scalar(a, b)
 }
 
-/// The oracle: every tier is tested against it.
+/// The oracle: every tier is tested against it. aarch64 dispatches to NEON
+/// unconditionally, so there it is test-only.
+#[cfg(any(test, not(target_arch = "aarch64")))]
 pub(crate) fn and_popcount_scalar(a: &[u64], b: &[u64]) -> u32 {
     a.iter().zip(b).map(|(x, y)| (x & y).count_ones()).sum()
 }

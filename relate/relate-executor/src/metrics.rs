@@ -220,6 +220,9 @@ delta_counters! {
         matrix,
         /// Scans the `Value` sweep answered (the matrix declined or is off).
         value_scan,
+        /// Scans the binary companion pruned and an exact rerank answered
+        /// (ADR-0424).
+        companion,
     }
 }
 
@@ -228,7 +231,7 @@ impl VectorScanCounters {
     /// wire emits its keys only when it holds, and the thread-local merge
     /// skips an empty delta by it.
     pub fn ran(&self) -> bool {
-        self.matrix + self.value_scan > 0
+        self.matrix + self.value_scan + self.companion > 0
     }
 }
 
