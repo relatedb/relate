@@ -210,6 +210,69 @@ pub(super) struct KeyedEqualities {
     pub(super) conjunct_keys: Vec<String>,
 }
 
+/// The non-equality range-seekable WHERE conjunct keys [`keyed_range_keys`]
+/// answers: `var.key IN <bound>` (point/membership lookup) and comparison
+/// windows (`var.key <op> <bound>` for `<`, `<=`, `>`, `>=`), split so
+/// `keyed_label_seek` narrates `NodeByLabelSeek` for `IN` and
+/// `NodeIndexSeekByRange` for range comparisons.
+pub(super) struct KeyedRanges {
+    /// `var.key IN <bound>` keys whose bound does not read `pattern_vars`.
+    pub(super) in_keys: Vec<String>,
+    /// `var.key <op> <bound>` comparison keys whose bound does not read
+    /// `pattern_vars`.
+    pub(super) cmp_keys: Vec<String>,
+}
+
+/// The node pattern's range-seekable WHERE conjunct keys beyond equality:
+/// `var.key IN <bound>` and operand-oriented comparisons (`<`, `<=`, `>`,
+/// `>=`) whose bound does not read any variable introduced by the clause's
+/// own patterns — matching the runtime funnel's readiness gate so plan
+/// narration stays aligned with execution.
+pub(super) fn keyed_range_keys(
+    node: &NodePattern,
+    where_clause: Option<&Expr>,
+    pattern_vars: &[SmallName],
+) -> KeyedRanges {
+    let mut in_keys = Vec::new();
+    let mut cmp_keys = Vec::new();
+    let Some(var) = node.variable.as_ref() else {
+        return KeyedRanges { in_keys, cmp_keys };
+    };
+    for conjunct in where_conjuncts_of(where_clause) {
+        let Expr::Binary { op, left, right } = conjunct else {
+            continue;
+        };
+        if !matches!(
+            op,
+            BinaryOp::In | BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte
+        ) {
+            continue;
+        }
+        let Some((key, bound, oriented_op)) =
+            relate_ir::orient(|e| relate_ir::key_of(e, var), left, right, *op)
+        else {
+            continue;
+        };
+        if bound_reads_pattern_var(bound, pattern_vars) {
+            continue;
+        }
+        match oriented_op {
+            BinaryOp::In => in_keys.push(key.to_string()),
+            // Statically-priceable bounds (literals and parameters) are
+            // already evaluated — and possibly crossover-declined
+            // (ADR-0493) — by `counted_seek`; do not re-admit them here
+            // as an unpriced range seek.
+            BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte
+                if !bound.is_seek_const() && !matches!(bound, Expr::RuntimeValue(_)) =>
+            {
+                cmp_keys.push(key.to_string());
+            }
+            _ => {}
+        }
+    }
+    KeyedRanges { in_keys, cmp_keys }
+}
+
 /// Whether an equality's bound side reads a variable the clause's own
 /// patterns introduce — a bound the keyed lookup cannot evaluate at the
 /// start element, however the funnel spells the decline.

@@ -219,9 +219,16 @@ fn served(
 fn index_leaf(var: &SmallName, expr: &Expr, ctx: &OrCtx<'_>) -> IndexArm {
     let mut vars = HashSet::new();
     expr_vars(expr, &mut vars);
-    // The expr_vars walk's String sink is probed through the free
-    // text bridge.
-    if vars.len() != 1 || !var.with_str(|text| vars.contains(text)) {
+    // Admit the target variable together with any variables already bound in
+    // the entering row (e.g. UNWIND scalars or outer-MATCH properties); an
+    // unbound peer variable still declines the union.
+    let eligible = var.with_str(|text| {
+        vars.contains(text)
+            && vars
+                .iter()
+                .all(|v| v.as_str() == text || ctx.row.contains_key(v))
+    });
+    if !eligible {
         return IndexArm::Decline;
     }
     // ENDS WITH has no reverse-key index. `string_seek_expr` maps it to
