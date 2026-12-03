@@ -124,6 +124,7 @@ mod pattern_comprehension_path_shadowing;
 mod pattern_predicate_param_map;
 mod pattern_predicates;
 mod pattern_prop_policy;
+mod percentile_argument_empty_input;
 mod pipelined_write_batch;
 mod plan_cache_subscript_literals;
 mod point_distance_parity;
