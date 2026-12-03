@@ -9,7 +9,10 @@
 //! equality/range comparison, an `IN`, a string predicate, `IS NOT NULL`
 //! (served from a RANGE index, so not under a `TEXT INDEX` hint), or a
 //! `point.withinBBox(<var>.<prop>, …)` bounding box (the point seek, a
-//! plain `USING INDEX` hint only). `id(v)`/`elementId(v)` as the
+//! plain `USING INDEX` hint only). The predicate must sit in the WHERE
+//! clause's top-level boolean structure — reachable through `AND`, `OR`,
+//! `NOT` and parentheses only; under `XOR` or any other expression it does
+//! not count (live Neo4j 2026.11). `id(v)`/`elementId(v)` as the
 //! compared value is not a constant an index can serve, and `IS NULL`,
 //! `NOT v.p IS NULL` and `<>` are not index predicates either (all
 //! live-verified, 2026.10.1). Every rule here is live-verified against
@@ -24,19 +27,26 @@
 //! predicate. The kind-specific rules are `IS NOT NULL`
 //! (`IndexHintKind::serves_is_not_null`: plain and RANGE hints are served
 //! by it, a TEXT hint is not) and the point bounding box
-//! (`IndexHintKind::serves_point_seek`: the plain hint only). Otherwise the
-//! kinds differ only in the spelling the 42N76 text renders.
+//! (`IndexHintKind::serves_point_seek`: the plain hint only), and the
+//! compared value (`IndexHintKind::serves_only_strings`: a TEXT hint is not
+//! served by a comparison or `IN` whose value is known not to be a string,
+//! such as `n.age = 30` or `n.name IN ['a', null]` — live Neo4j 2026.11).
+//! Otherwise the kinds differ only in the spelling the 42N76 text renders.
 //!
 //! Label and property identity is exact (labels are case-sensitive
 //! everywhere else in the engine; only function names are matched
 //! case-insensitively).
 
+use crate::ast::tree::keeps_operand_predicates;
 use crate::ident_hash::IdentHashMap;
 use relate_model::identifier::quote_identifier_shaped;
 use relate_names::SmallName;
 
+use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, IndexHint, LabelExpr, MatchClause, PatternElement};
+
+use super::static_literal::{outside, static_list_element_kinds, static_type_outside};
 
 /// The hint battery, one pass per `MATCH` clause.
 pub fn validate_index_hints(clauses: &[Clause]) -> Result<(), EngineError> {
@@ -217,18 +227,22 @@ fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
         },
         _ => false,
     };
-    let usable_value = |e: &Expr| match e {
-        Expr::FunctionCall(fc) => {
-            let name = fc.name.with_str(str::to_ascii_lowercase);
-            name != "id" && name != "elementid"
-        }
-        _ => true,
+    let usable_value = |e: &Expr| {
+        !(hint.kind.serves_only_strings() && is_known_non_string(e))
+            && match e {
+                Expr::FunctionCall(fc) => {
+                    let name = fc.name.with_str(str::to_ascii_lowercase);
+                    name != "id" && name != "elementid"
+                }
+                _ => true,
+            }
     };
-    // Subquery bodies stay opaque (`children()` does not enter them): an
+    // Only the top-level boolean structure is searched (see
+    // `descends_to_servable_operand`); subquery bodies stay opaque: an
     // index predicate lives in this clause's own WHERE.
     crate::ast::tree::expr_contains(
         expr,
-        |_, _| true,
+        |parent, _| descends_to_servable_operand(parent),
         |node| match node {
             Expr::Comparison(cmp) => {
                 let op = cmp.op;
@@ -236,7 +250,11 @@ fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
                     && ((target(&cmp.left) && usable_value(&cmp.right))
                         || (target(&cmp.right) && usable_value(&cmp.left)))
             }
-            Expr::In(in_expr) => target(&in_expr.expr),
+            Expr::In(in_expr) => {
+                target(&in_expr.expr)
+                    && !(hint.kind.serves_only_strings()
+                        && list_holds_known_non_string(&in_expr.list))
+            }
             Expr::StringMatch(m) => target(&m.left),
             // A RANGE index serves `IS NOT NULL` (live 2026.10.1); a TEXT
             // index hint does not, and `IS NULL` / `NOT x IS NULL` stay
@@ -253,6 +271,44 @@ fn where_has_index_predicate(expr: Option<&Expr>, hint: &IndexHint) -> bool {
         },
         crate::ast::tree::SubqueryDescent::Opaque,
     )
+}
+
+/// Whether the hint search descends from `parent` into its operands: the
+/// WHERE clause's boolean structure — `AND`, `OR`, `NOT` and parentheses —
+/// carries a servable predicate in its operands, while every other
+/// expression is a leaf. An exclusive `XOR` hides its operands (Neo4j
+/// rejects a hint whose property occurs only under `XOR`), and so does any
+/// non-boolean wrapper (a `CASE`, a comprehension, a comparison of a
+/// predicate).
+fn descends_to_servable_operand(parent: &Expr) -> bool {
+    let op = match parent {
+        Expr::Paren(_) => return true,
+        Expr::Binary(binary) => binary.op,
+        Expr::Unary(unary) => unary.op,
+        _ => return false,
+    };
+    keeps_operand_predicates(op)
+}
+
+/// Whether `value` is statically known not to be a STRING: its static type
+/// (a literal, or the plan-cache placeholder standing for one, ADR-0503) is
+/// decided and is not `STRING`. A value of undecided type (a caller's
+/// parameter, a variable, a property, a function result) may be a string at
+/// run time, so a TEXT index hint over it stays fulfillable.
+fn is_known_non_string(value: &Expr) -> bool {
+    static_type_outside(value, &[LiteralValueKind::String]).is_some()
+}
+
+/// Whether an `IN` list holds an element statically known not to be a
+/// STRING — a list literal or the plan-cache placeholder standing for one,
+/// read through the shared list-element derivation; any other list spelling
+/// is undecided.
+fn list_holds_known_non_string(list: &Expr) -> bool {
+    static_list_element_kinds(list).is_some_and(|kinds| {
+        kinds
+            .into_iter()
+            .any(|kind| outside(kind, &[LiteralValueKind::String]).is_some())
+    })
 }
 
 #[cfg(test)]
@@ -308,6 +364,27 @@ mod tests {
             "MATCH (n:User) USING TEXT INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
             // A disjunctive label predicate asserts no single label.
             "MATCH (n) USING INDEX n:A(p) WHERE n:A|B AND n.p = 1 RETURN n",
+            // The property occurs only under `XOR` or inside a non-boolean
+            // expression: not a top-level predicate (live 2026.11).
+            "MATCH (n:Movie) USING INDEX n:Movie(title) \
+             WHERE (false XOR n.title = 'Heat') RETURN n",
+            "MATCH (n:Movie) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' XOR n.title = 'Alien' RETURN n",
+            "MATCH (n:Movie) USING INDEX n:Movie(title) \
+             WHERE CASE WHEN n.title = 'Heat' THEN true ELSE false END RETURN n",
+            "MATCH (n:Movie) USING INDEX n:Movie(title) WHERE (n.title = 'Heat') = true RETURN n",
+            // A TEXT hint compared against a value known not to be a string
+            // (live 2026.11): a number, a signed number, a list holding a
+            // non-string, a null.
+            "MATCH (n:Person) USING TEXT INDEX n:Person(age) WHERE n.age = 30 RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(age) WHERE 30 = n.age RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(age) WHERE n.age = -30 RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(age) WHERE n.age > 30 RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name = null RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) \
+             WHERE n.name IN ['Alice', null] RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name IN [null] RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name IN [1, 2] RETURN n",
         ] {
             let err = validate(query).unwrap_err();
             assert!(err.contains("cannot be fulfilled"), "{query}: {err}");
@@ -344,10 +421,21 @@ mod tests {
             "MATCH (n:L1) USING RANGE INDEX n:L1(p1) WHERE n.p1 = 1 RETURN n",
             "MATCH (n:Person) USING RANGE INDEX n:Person(age) WHERE n.age > 30 RETURN n",
             // The text-typed spelling: the LABS-1608 repro's CONTAINS
-            // shape, and an equality predicate — no kind-specific
-            // narrowing exists.
+            // shape, and an equality or `IN` against a string (or a value
+            // that may be one at run time).
             "MATCH (n:L1) USING TEXT INDEX n:L1(p1) WHERE n.p1 CONTAINS 'a' RETURN n",
-            "MATCH (n:Person) USING TEXT INDEX n:Person(age) WHERE n.age = 30 RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name = 'Alice' RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name = $name RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) \
+             WHERE n.name IN ['Alice', 'Bob'] RETURN n",
+            "MATCH (n:Person) USING TEXT INDEX n:Person(name) WHERE n.name IN $names RETURN n",
+            // The predicate reached through `AND`, `OR`, `NOT` and
+            // parentheses is top-level (live 2026.11).
+            "MATCH (n:Movie) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' OR n.title = 'Alien' RETURN n",
+            "MATCH (n:Movie) USING INDEX n:Movie(title) WHERE NOT (n.title = 'Heat') RETURN n",
+            "MATCH (n:Movie) USING INDEX n:Movie(title) \
+             WHERE (n.released > 1990 AND (n.title = 'Heat' OR false)) RETURN n",
         ] {
             assert!(validate(query).is_ok(), "{query}: {:?}", validate(query));
         }

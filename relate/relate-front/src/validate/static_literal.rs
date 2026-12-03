@@ -132,8 +132,13 @@ pub(super) fn static_string_value(expr: &Expr) -> Option<String> {
 }
 
 /// The one membership predicate: `Some(ty)` when `ty` is known and outside
-/// `allowed`; an undecided type is deferred to the runtime.
-fn outside(ty: Option<LiteralValueKind>, allowed: &[LiteralValueKind]) -> Option<LiteralValueKind> {
+/// `allowed`; an undecided type is deferred to the runtime. Read per
+/// expression by [`static_type_outside`] and per list element by the
+/// index-hint rule.
+pub(super) fn outside(
+    ty: Option<LiteralValueKind>,
+    allowed: &[LiteralValueKind],
+) -> Option<LiteralValueKind> {
     ty.filter(|ty| !allowed.contains(ty))
 }
 
