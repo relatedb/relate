@@ -9,7 +9,7 @@ pub(super) const EPOCH_REF_MILLIS: i64 = 469_020_674_645;
 /// The same reference instant in whole seconds.
 pub(super) const EPOCH_REF_SECONDS: i64 = 469_020_674;
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
 use super::Temporal;
 use crate::Value;
@@ -27,6 +27,16 @@ pub(super) fn naive_utc(
     NaiveDate::from_ymd_opt(year, month, day)
         .and_then(|date| date.and_hms_opt(hour, minute, second))
         .expect("a valid test instant")
+}
+
+/// The truncation tests' reference date, 2017-11-11.
+pub(super) fn ref_date() -> Temporal {
+    Temporal::Date(NaiveDate::from_ymd_opt(2017, 11, 11).expect("a valid test date"))
+}
+
+/// The truncation tests' reference time of day, 12:31:14 (local).
+pub(super) fn ref_time() -> Temporal {
+    Temporal::LocalTime(NaiveTime::from_hms_opt(12, 31, 14).expect("a valid test time"))
 }
 
 /// A `Value::Map` from `(key, value)` pairs — the one component-map builder

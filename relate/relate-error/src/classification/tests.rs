@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::nested_class::{
-    ENTITY_NOT_FOUND_CODE, GQLSTATUS_UNSUPPORTED_ADMINISTRATION_COMMAND,
-    GQLSTATUS_WRITE_ON_READ_ONLY,
+    ENTITY_NOT_FOUND_CODE, GQLSTATUS_EXECUTION_FAILED,
+    GQLSTATUS_UNSUPPORTED_ADMINISTRATION_COMMAND, GQLSTATUS_WRITE_ON_READ_ONLY,
 };
 use relate_core::ErrorKind;
 use ErrorStage::{Compile, Internal, Runtime};
@@ -263,6 +263,12 @@ fn a_nested_class_token_carries_its_own_gql_status() {
             Error::execution("ConstraintVerificationFailed: duplicate"),
             GQLSTATUS_GENERAL,
         ),
+        // A temporal truncation unit outside the reference vocabulary is
+        // live's statement execution failure.
+        (
+            Error::execution("UnsupportedTemporalUnit: Unsupported unit: nanosecond"),
+            GQLSTATUS_EXECUTION_FAILED,
+        ),
         // A recognized class without a class-specific code carries the
         // general code, never the variant's own.
         (Error::syntax("ArgumentError: x"), GQLSTATUS_GENERAL),
@@ -334,7 +340,7 @@ fn schema_condition_tokens_carry_their_documented_gql_status() {
         ),
         (
             Error::execution("ElementIdUnexpectedFormat: Element ID has an unexpected format"),
-            "50N00",
+            GQLSTATUS_EXECUTION_FAILED,
         ),
         (
             Error::execution("EntityNotFound: Database corresponding to element id not found: x"),

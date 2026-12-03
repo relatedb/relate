@@ -472,7 +472,7 @@ fn a_leap_second_literal_is_rejected_with_the_reference_message() {
 /// groups at its own granularity while a finer extras field refines
 /// below them (Neo4j: `{truncate: 'millisecond', microsecond: 5}` over
 /// `.123456789` is `.123005`), and a group at or above the unit replaces
-/// the whole part (Neo4j: `{truncate: 'nanosecond', millisecond: 5}` is
+/// the whole part (Neo4j: `{truncate: 'microsecond', millisecond: 5}` is
 /// `.005`).
 #[test]
 fn subsecond_map_fields_replace_the_base_subsecond_part() {
@@ -530,7 +530,7 @@ fn subsecond_map_fields_replace_the_base_subsecond_part() {
         text(
             &mut c,
             &format!(
-                "RETURN toString(datetime.truncate('nanosecond', {dt}, {{millisecond: 5}})) AS x"
+                "RETURN toString(datetime.truncate('microsecond', {dt}, {{millisecond: 5}})) AS x"
             )
         ),
         "2020-01-01T12:30:30.005+01:00"

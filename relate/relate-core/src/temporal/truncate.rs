@@ -53,46 +53,57 @@ fn apply_date_extras(d: NaiveDate, m: &BTreeMap<String, Value>) -> Result<NaiveD
     Ok(out)
 }
 
-/// Truncation unit vocabulary, parsed once at the `truncate` entry so the
-/// date/time helpers match on a typed unit instead of re-classifying names.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TruncUnit {
-    Millennium,
-    Century,
-    Decade,
-    Year,
-    WeekYear,
-    Quarter,
-    Month,
-    Week,
-    Day,
-    Hour,
-    Minute,
-    Second,
-    Millisecond,
-    Microsecond,
-    Nanosecond,
+/// Generates [`TruncUnit`] and its [`TruncUnit::TABLE`] — every unit with
+/// its one spelling — from the one variant list, so the vocabulary and the
+/// table [`TruncUnit::parse`] reads cannot drift apart.
+macro_rules! trunc_units {
+    ($($variant:ident => $name:literal,)+) => {
+        /// Truncation unit vocabulary, parsed once at the `truncate` entry so
+        /// the date/time helpers match on a typed unit instead of
+        /// re-classifying names.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum TruncUnit {
+            $($variant,)+
+        }
+
+        impl TruncUnit {
+            /// The canonical unit table: every unit with its spelling, in
+            /// vocabulary order — generated from the variant list.
+            const TABLE: &'static [(&'static str, TruncUnit)] =
+                &[$(($name, TruncUnit::$variant),)+];
+        }
+    };
+}
+
+// The reference engine's truncation vocabulary, spelled exactly: the names
+// match case-sensitively (`weekYear`, never `weekyear` or `Year`), and there
+// is no `nanosecond` unit — a nanosecond-precise value has nothing finer to
+// drop.
+trunc_units! {
+    Millennium => "millennium",
+    Century => "century",
+    Decade => "decade",
+    Year => "year",
+    WeekYear => "weekYear",
+    Quarter => "quarter",
+    Month => "month",
+    Week => "week",
+    Day => "day",
+    Hour => "hour",
+    Minute => "minute",
+    Second => "second",
+    Millisecond => "millisecond",
+    Microsecond => "microsecond",
 }
 
 impl TruncUnit {
+    /// The unit [`TruncUnit::TABLE`] spells as `unit`, through the
+    /// canonical keyed lookup. Any other name is the reference engine's
+    /// execution failure (`50N00`, `Unsupported unit: <name>`), raised
+    /// before the unit is checked against the temporal kind.
     fn parse(unit: &str) -> Result<TruncUnit> {
-        Ok(match unit {
-            "millennium" => TruncUnit::Millennium,
-            "century" => TruncUnit::Century,
-            "decade" => TruncUnit::Decade,
-            "year" => TruncUnit::Year,
-            "weekyear" => TruncUnit::WeekYear,
-            "quarter" => TruncUnit::Quarter,
-            "month" => TruncUnit::Month,
-            "week" => TruncUnit::Week,
-            "day" => TruncUnit::Day,
-            "hour" => TruncUnit::Hour,
-            "minute" => TruncUnit::Minute,
-            "second" => TruncUnit::Second,
-            "millisecond" => TruncUnit::Millisecond,
-            "microsecond" => TruncUnit::Microsecond,
-            "nanosecond" => TruncUnit::Nanosecond,
-            _ => return Err(Error::ty("unknown truncate unit")),
+        super::lookup(TruncUnit::TABLE, unit).ok_or_else(|| {
+            Error::execution(format!("UnsupportedTemporalUnit: Unsupported unit: {unit}"))
         })
     }
 
@@ -107,7 +118,6 @@ impl TruncUnit {
             TruncUnit::Second => NANOS_PER_SECOND,
             TruncUnit::Millisecond => NANOS_PER_MILLI,
             TruncUnit::Microsecond => NANOS_PER_MICRO,
-            TruncUnit::Nanosecond => 1,
             TruncUnit::Millennium
             | TruncUnit::Century
             | TruncUnit::Decade
@@ -135,10 +145,8 @@ impl TruncUnit {
     /// with the map keys the merge consumed, both facts from the one
     /// match. `None` when the extras name nothing finer than the unit,
     /// so the merge does not run: a coarser unit has already zeroed the
-    /// whole subsecond part, and `nanosecond` keeps no group for an
-    /// extras field to refine below — a group at or above the unit
-    /// replaces the whole part through the one construction policy
-    /// instead. (A leap-second-encoded base — chrono's second-60
+    /// whole subsecond part — a group at or above the unit replaces the
+    /// whole part through the one construction policy instead. (A leap-second-encoded base — chrono's second-60
     /// fraction, which the reference engine never represents — has no
     /// in-range group at the unit, so the merge is the typed range
     /// rejection of the one bounds table, never a silently re-derived
@@ -204,7 +212,7 @@ pub fn truncate(
     };
     // `Value::Map` shares its map behind an `Arc`; the helpers take the map.
     let extra = extra.map(|m| &**m);
-    let unit = TruncUnit::parse(&unit.to_ascii_lowercase())?;
+    let unit = TruncUnit::parse(unit)?;
     check_unit(kind, unit, value)?;
     match kind {
         ClockKind::Date => {
@@ -408,6 +416,7 @@ fn truncate_time(t: NaiveTime, unit: TruncUnit) -> NaiveTime {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{ref_date, ref_time};
     use super::*;
     use chrono::{NaiveDate, NaiveTime};
 
@@ -430,5 +439,89 @@ mod tests {
         assert!(truncate(ClockKind::DateTime, "minute", &date, None).is_err());
         assert!(truncate(ClockKind::LocalDateTime, "hour", &date, None).is_err());
         assert!(truncate(ClockKind::LocalDateTime, "day", &date, None).is_ok());
+    }
+
+    /// The unit vocabulary is the reference engine's, spelled exactly: the
+    /// table is the fourteen names live Neo4j accepts, every name parses to
+    /// its unit, and no other spelling parses — `nanosecond`, case variants
+    /// and unknown names are the `Unsupported unit` execution failure on
+    /// every kind, ahead of the per-kind granularity check (a date input to
+    /// `datetime` included).
+    #[test]
+    fn truncation_unit_vocabulary_is_exact() {
+        let names: Vec<&str> = TruncUnit::TABLE.iter().map(|(name, _)| *name).collect();
+        let admitted: Vec<&str> = ADMITTED.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, admitted);
+        for &(name, unit) in TruncUnit::TABLE {
+            assert_eq!(TruncUnit::parse(name), Ok(unit));
+        }
+
+        let (date, time) = (ref_date(), ref_time());
+        let kinds = [
+            (ClockKind::Date, &date),
+            (ClockKind::DateTime, &date),
+            (ClockKind::LocalDateTime, &date),
+            (ClockKind::Time, &time),
+            (ClockKind::LocalTime, &time),
+        ];
+        for unit in ["nanosecond", "NANOSECOND", "weekyear", "Year", "years", ""] {
+            for (kind, value) in kinds {
+                assert_eq!(
+                    truncate(kind, unit, value, None),
+                    Err(Error::execution(format!(
+                        "UnsupportedTemporalUnit: Unsupported unit: {unit}"
+                    ))),
+                    "{unit:?} on {kind:?}"
+                );
+            }
+        }
+    }
+
+    /// Which side of the date/time split a unit truncates on; `day` is on
+    /// both.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Side {
+        Date,
+        Day,
+        Time,
+    }
+
+    /// The reference engine's units (live Neo4j 2026.10.2) with the side
+    /// each truncates on — the stated partition the per-kind sweep checks
+    /// against, never re-derived from the code under test.
+    const ADMITTED: [(&str, Side); 14] = [
+        ("millennium", Side::Date),
+        ("century", Side::Date),
+        ("decade", Side::Date),
+        ("year", Side::Date),
+        ("weekYear", Side::Date),
+        ("quarter", Side::Date),
+        ("month", Side::Date),
+        ("week", Side::Date),
+        ("day", Side::Day),
+        ("hour", Side::Time),
+        ("minute", Side::Time),
+        ("second", Side::Time),
+        ("millisecond", Side::Time),
+        ("microsecond", Side::Time),
+    ];
+
+    /// A date takes the date-side units and `day`; a time-of-day takes the
+    /// time-side units and `day`; every other pairing is refused.
+    #[test]
+    fn each_kind_admits_its_stated_units() {
+        let (date, time) = (ref_date(), ref_time());
+        for (name, side) in ADMITTED {
+            assert_eq!(
+                truncate(ClockKind::Date, name, &date, None).is_ok(),
+                matches!(side, Side::Date | Side::Day),
+                "{name} on a date"
+            );
+            assert_eq!(
+                truncate(ClockKind::LocalTime, name, &time, None).is_ok(),
+                matches!(side, Side::Time | Side::Day),
+                "{name} on a time"
+            );
+        }
     }
 }

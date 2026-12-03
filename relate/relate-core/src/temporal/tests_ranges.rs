@@ -362,7 +362,7 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             Box::new(|| {
                 truncate(
                     ClockKind::Date,
-                    "weekyear",
+                    "weekYear",
                     &Temporal::Date(NaiveDate::MIN),
                     None,
                 )
@@ -654,7 +654,7 @@ fn truncation_at_the_chrono_bounds_still_works() {
         "century",
         "decade",
         "year",
-        "weekyear",
+        "weekYear",
         "quarter",
         "month",
         "week",

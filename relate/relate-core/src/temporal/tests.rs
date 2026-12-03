@@ -60,8 +60,11 @@ fn truncate_time_preserves_leap_second_encoding() {
         }
     );
     assert_eq!(
-        truncate(ClockKind::Time, "nanosecond", &leap, None).unwrap(),
-        leap
+        truncate(ClockKind::Time, "microsecond", &leap, None).unwrap(),
+        Temporal::Time {
+            time: NaiveTime::from_hms_nano_opt(23, 59, 59, 1_234_567_000).unwrap(),
+            offset: 0,
+        }
     );
 }
 
@@ -70,10 +73,10 @@ fn truncate_time_preserves_leap_second_encoding() {
 /// them, and a group at or above the unit replaces the whole part. The
 /// reference engine merges the finer groups into the truncated value and
 /// drops them from the map before its one-step sub-second assignment runs
-/// (live Neo4j 2026.11 over `2020-01-01T12:30:30.123456789+01:00`:
+/// (live Neo4j 2026.10.2 over `2020-01-01T12:30:30.123456789+01:00`:
 /// `{truncate: 'millisecond', microsecond: 5}` answers `.123005` — the
 /// truncated milliseconds kept — while `{truncate: 'microsecond',
-/// microsecond: 5}` answers `.000005` and `{truncate: 'nanosecond',
+/// microsecond: 5}` answers `.000005` and `{truncate: 'microsecond',
 /// millisecond: 5}` answers `.005`, the group replacing the whole part).
 #[test]
 fn truncation_subsecond_extras_merge_below_the_unit() {
@@ -104,8 +107,8 @@ fn truncation_subsecond_extras_merge_below_the_unit() {
         "2020-01-01T12:30:30.123456002+01:00"
     );
     // A group at or above the unit replaces the whole part — an extras
-    // `millisecond` under `millisecond`, an extras `microsecond` under
-    // `microsecond`, and any group under `nanosecond`.
+    // `millisecond` under `millisecond`, an extras `microsecond` or
+    // `millisecond` under `microsecond`.
     assert_eq!(
         trunc("millisecond", &[("millisecond", Value::Int(7))]),
         "2020-01-01T12:30:30.007+01:00"
@@ -115,7 +118,7 @@ fn truncation_subsecond_extras_merge_below_the_unit() {
         "2020-01-01T12:30:30.000005+01:00"
     );
     assert_eq!(
-        trunc("nanosecond", &[("millisecond", Value::Int(5))]),
+        trunc("microsecond", &[("millisecond", Value::Int(5))]),
         "2020-01-01T12:30:30.005+01:00"
     );
     // A surviving at-or-above group replaces what the merge built, too:

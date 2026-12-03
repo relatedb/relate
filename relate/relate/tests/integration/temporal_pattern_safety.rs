@@ -114,7 +114,7 @@ const OVERFLOW_QUERIES: &[&str] = &[
     r#"RETURN datetime.truncate('week', datetime('-262143-01-01T00:00Z'))"#,
     // weekyear sibling: ISO week-1 Monday of year -262143 precedes
     // NaiveDate::MIN.
-    r#"RETURN date.truncate('weekyear', date('-262143-01-01'))"#,
+    r#"RETURN date.truncate('weekYear', date('-262143-01-01'))"#,
     // Repair round 2, reviewer repro 2: unary minus on a duration whose
     // months == i64::MIN (civil duration.between) and on the extracted
     // i64::MIN integer component — both eval.rs unary-minus arms.
