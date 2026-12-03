@@ -424,36 +424,6 @@ fn instant_pattern_optional_section() {
     );
 }
 
-/// ISO-string parsing checks the calendar for in-range years: an impossible
-/// leap day is a typed error, while out-of-chrono-range years keep the civil
-/// representation — with the same calendar check applied to their month and
-/// day before that representation is chosen.
-#[test]
-fn iso_date_rejects_impossible_calendar_dates() {
-    assert!(parse_iso("date", "1983-02-29").is_err());
-    assert!(parse_iso("localdatetime", "1983-02-29T01:01:01").is_err());
-    assert!(parse_iso("date", "1990-02-30").is_err());
-    assert_eq!(
-        parse_iso("date", "999999999-01-01").unwrap().iso_string(),
-        "+999999999-01-01"
-    );
-    // Civil-range years get the same month/day check, not a free pass.
-    for civil in [
-        "999999999-13-45",
-        "999999999-00-10",
-        "999999999-02-30",
-        "999999999-04-31",
-        "-999999999-13-01",
-        "-999999999-02-29",
-    ] {
-        assert!(parse_iso("date", civil).is_err(), "{civil}");
-    }
-    // The proleptic leap rule holds on both sides of year zero.
-    assert!(parse_iso("date", "999999996-02-29").is_ok());
-    assert!(parse_iso("date", "-999999996-02-29").is_ok());
-    assert!(parse_iso("date", "-999999998-02-29").is_err());
-}
-
 // ---------------------------------------------------------------------------
 // Durations
 // ---------------------------------------------------------------------------

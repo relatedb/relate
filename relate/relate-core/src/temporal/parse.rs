@@ -173,11 +173,18 @@ fn parse_civil_ymd(s: &str) -> Option<(i64, u32, u32)> {
     // The part trim is [`wall_body_clock`]'s, at the split a
     // `T`-separated body hands this ladder; the whole-literal entry has
     // no surrounding whitespace to trim ([`parse_iso`]'s rule rejected
-    // it).
+    // it). An unsigned year is at most four digits: a year past 9999 is
+    // ISO 8601's expanded form, which carries its sign (`+10000-01-01`),
+    // so `10000-01-01` is not a year — the width rule chrono's `%Y` row
+    // applies on the in-range ladder, stated here for the civil walk.
     let mut parts = s.rsplitn(3, '-');
     let day = parts.next()?.parse().ok()?;
     let month = parts.next()?.parse().ok()?;
-    let year = parts.next()?.parse::<i64>().ok()?;
+    let year_part = parts.next()?;
+    if year_part.len() > 4 && !year_part.starts_with(['+', '-']) {
+        return None;
+    }
+    let year = year_part.parse::<i64>().ok()?;
     Some((year, month, day))
 }
 

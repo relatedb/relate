@@ -217,11 +217,11 @@ fn temporal_boundary_values_still_work() {
         // Week truncation at the upper bound: 262142-12-31 (NaiveDate::MAX)
         // is itself a Monday.
         (
-            "RETURN date.truncate('week', date('262142-12-31'))",
+            "RETURN date.truncate('week', date('+262142-12-31'))",
             "+262142-12-31",
         ),
         (
-            "RETURN date.truncate('week', date('262142-12-30'))",
+            "RETURN date.truncate('week', date('+262142-12-30'))",
             "+262142-12-24",
         ),
         // duration.inSeconds across the full chrono span: previously a
@@ -230,21 +230,22 @@ fn temporal_boundary_values_still_work() {
             "RETURN duration.inSeconds(datetime('-262143-01-01T00:00Z'), datetime({year: 262142, month: 12, day: 31, hour: 23, minute: 59, second: 59, nanosecond: 999999999}))",
             "PT4595796695H59M59.999999999S",
         ),
-        // Small-duration components stay exact.
-        ("RETURN duration({seconds: 3661}).minutes", "61"),
     ];
     for &(query, expected) in controls {
         let result = conn
             .query(query)
             .unwrap_or_else(|e| panic!("{query} must succeed: {e}"));
         let value = &result.rows[0][0];
-        let shown = value
+        let temporal = value
             .as_temporal()
-            .map(|t| t.iso_string())
-            .or_else(|| value.as_int().map(|i| i.to_string()))
-            .unwrap_or_else(|| panic!("expected temporal/int for {query}, got {value:?}"));
-        assert_eq!(shown, expected, "for {query}");
+            .unwrap_or_else(|| panic!("expected a temporal for {query}, got {value:?}"));
+        assert_eq!(temporal.iso_string(), expected, "for {query}");
     }
+    // Small-duration components stay exact.
+    let minutes = conn
+        .query("RETURN duration({seconds: 3661}).minutes")
+        .expect("duration component read must succeed");
+    assert_eq!(minutes.rows[0][0].as_int(), Some(61));
     // The weekday selector's modulo mapping is total, but the field policy
     // rejects an out-of-range `dayOfWeek` before it runs — Neo4j 2026.09
     // answers 22N11 for both extremes — so the i64 bounds are typed

@@ -168,19 +168,19 @@ fn a_civil_datetime_source_supplies_its_time_but_not_a_date() {
     assert_eq!(
         scalar_one(
             &mut c,
-            "RETURN time(localdatetime('4294967397-01-01T12:30')).hour AS x",
+            "RETURN time(localdatetime('+4294967397-01-01T12:30')).hour AS x",
         ),
         Value::Int(12)
     );
     assert_eq!(
         text(
             &mut c,
-            "RETURN toString(localtime({time: localdatetime('4294967397-01-01T12:30')})) AS x"
+            "RETURN toString(localtime({time: localdatetime('+4294967397-01-01T12:30')})) AS x"
         ),
         "12:30:00"
     );
     let err =
-        err_text(c.query("RETURN date({date: localdatetime('4294967397-01-01T12:30')}) AS x"));
+        err_text(c.query("RETURN date({date: localdatetime('+4294967397-01-01T12:30')}) AS x"));
     assert!(err.contains("Cannot get the date of: +4294967397"), "{err}");
 }
 

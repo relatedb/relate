@@ -451,7 +451,7 @@ mod tests {
     // LocalDateTime instead of the ISO-string fallback.
     #[test]
     fn a_civil_year_past_i32_keeps_its_iso_string() {
-        let t = crate::temporal::parse_iso("localdatetime", "4294967397-01-01T12:00").unwrap();
+        let t = crate::temporal::parse_iso("localdatetime", "+4294967397-01-01T12:00").unwrap();
         match value_to_cypher(&Value::Temporal(t)) {
             CypherValue::Str(s) => {
                 assert!(s.contains("4294967397"), "{s}");

@@ -116,7 +116,7 @@ fn a_far_year_date_reads_the_calendar_accessors() {
 /// rejects the zone parts it lacks.
 #[test]
 fn a_far_year_localdatetime_reads_calendar_and_clock() {
-    let local = crate::temporal::parse_iso("localdatetime", "999999999-12-31T23:59:58.5").unwrap();
+    let local = crate::temporal::parse_iso("localdatetime", "+999999999-12-31T23:59:58.5").unwrap();
     assert!(matches!(local, Temporal::CivilDateTime { .. }));
     assert_eq!(read(&local, "year").unwrap(), Value::Int(999_999_999));
     assert_eq!(read(&local, "month").unwrap(), Value::Int(12));

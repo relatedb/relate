@@ -115,49 +115,96 @@ fn one_p_node() -> Graph {
     g
 }
 
+/// One differential case: a statement and the parameters it runs with
+/// (empty for every shape but the parameter-resolved ones).
+struct DifferentialCase {
+    query: &'static str,
+    params: BTreeMap<String, Value>,
+}
+
+impl DifferentialCase {
+    /// A case that runs without parameters.
+    fn plain(query: &'static str) -> Self {
+        Self {
+            query,
+            params: BTreeMap::new(),
+        }
+    }
+}
+
 /// The query shapes the compiled predicates cover, each answered twice —
 /// the specialized walk, and the generic one under
 /// [`with_spec_disabled`] — over the same randomized graph.
-fn differential_cases(nodes: &[NodeCase]) -> Vec<String> {
-    let _ = nodes;
+fn differential_cases() -> Vec<DifferentialCase> {
     vec![
         // The property comparison form.
-        "MATCH (x:P) WHERE x.n > 3 RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain("MATCH (x:P) WHERE x.n > 3 RETURN x.id AS id ORDER BY id"),
         // The equality and CONTAINS forms, with a needle the alphabet
         // actually produces.
-        "MATCH (x:P) WHERE x.s CONTAINS 'ab' RETURN x.id AS id ORDER BY id".into(),
-        "MATCH (x:P) WHERE x.s = 'a' RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain(
+            "MATCH (x:P) WHERE x.s CONTAINS 'ab' RETURN x.id AS id ORDER BY id",
+        ),
+        DifferentialCase::plain("MATCH (x:P) WHERE x.s = 'a' RETURN x.id AS id ORDER BY id"),
         // The regex form (whole-string match), over the same alphabet.
-        "MATCH (x:P) WHERE x.s =~ 'a|ab' RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain("MATCH (x:P) WHERE x.s =~ 'a|ab' RETURN x.id AS id ORDER BY id"),
         // The temporal form: a padded-ISO bound (folded at lowering), the
         // property carrying padded, compact, month-only, civil, and
         // missing shapes.
-        "MATCH (x:P) WHERE date(x.b) > date('1985-06-15') RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain(
+            "MATCH (x:P) WHERE date(x.b) > date('1985-06-15') RETURN x.id AS id ORDER BY id",
+        ),
         // A bound outside the padded range keeps the typed comparison.
-        "MATCH (x:P) WHERE date(x.b) < date('10000-01-01') RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain(
+            "MATCH (x:P) WHERE date(x.b) < date('+10000-01-01') RETURN x.id AS id ORDER BY id",
+        ),
         // All-or-nothing: the second conjunct does not compile, so the
         // whole variable takes the generic path.
-        "MATCH (x:P) WHERE x.n > 3 AND toString(x.n) = '7' RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain(
+            "MATCH (x:P) WHERE x.n > 3 AND toString(x.n) = '7' RETURN x.id AS id ORDER BY id",
+        ),
         // A multi-conjunct variable where every conjunct compiles.
-        "MATCH (x:P) WHERE x.n >= -5 AND x.s CONTAINS 'b' RETURN x.id AS id ORDER BY id".into(),
+        DifferentialCase::plain(
+            "MATCH (x:P) WHERE x.n >= -5 AND x.s CONTAINS 'b' RETURN x.id AS id ORDER BY id",
+        ),
         // The hop shapes: both endpoints carry compiled predicates, so
         // the start gate and the far-node gate both run — directed and
         // undirected, so the backward walker's gate is covered too.
-        "MATCH (a:P)-[:R]->(b:Q) WHERE a.n > 3 AND b.s CONTAINS 'ab' \
-         RETURN a.id AS aid, b.id AS bid ORDER BY aid, bid"
-            .into(),
-        "MATCH (a:P)-[:R]-(b:Q) WHERE date(a.b) > date('1985-06-15') AND b.n < 0 \
-         RETURN a.id AS aid, b.id AS bid ORDER BY aid, bid"
-            .into(),
+        DifferentialCase::plain(
+            "MATCH (a:P)-[:R]->(b:Q) WHERE a.n > 3 AND b.s CONTAINS 'ab' \
+         RETURN a.id AS aid, b.id AS bid ORDER BY aid, bid",
+        ),
+        DifferentialCase::plain(
+            "MATCH (a:P)-[:R]-(b:Q) WHERE date(a.b) > date('1985-06-15') AND b.n < 0 \
+         RETURN a.id AS aid, b.id AS bid ORDER BY aid, bid",
+        ),
         // The order-safety shape (the third compile rule): a
         // cross-variable conjunct written BEFORE an erroring
         // single-variable one. The generic walk short-circuits on the
         // cross-variable conjunct at the far node's bind, so the
         // malformed `b` never constructs there — the gate must not hoist
         // the construction ahead of that short-circuit.
-        "MATCH (a:P)-[:R]->(b:Q) WHERE a.n < b.n AND date(b.b) > date('1985-06-15') \
-         RETURN a.id AS aid, b.id AS bid ORDER BY aid, bid"
-            .into(),
+        DifferentialCase::plain(
+            "MATCH (a:P)-[:R]->(b:Q) WHERE a.n < b.n AND date(b.b) > date('1985-06-15') \
+         RETURN a.id AS aid, b.id AS bid ORDER BY aid, bid",
+        ),
+        // The IN form: the bound is a parameter-resolved list (the one
+        // canonical constant policy, `Expr::seek_value`, folds scalars
+        // only), with a type-mismatched Int member so the membership's
+        // non-match verdicts are covered too.
+        DifferentialCase {
+            query: "MATCH (x:P) WHERE x.s IN $tags RETURN x.id AS id ORDER BY id",
+            params: BTreeMap::from([(
+                "tags".to_string(),
+                Value::List(
+                    vec![
+                        Value::String("a".into()),
+                        Value::String("ab".into()),
+                        Value::Int(7),
+                    ]
+                    .into(),
+                ),
+            )]),
+        },
     ]
 }
 
@@ -178,31 +225,12 @@ proptest! {
         nodes in proptest::collection::vec(node_case(), 0..40),
     ) {
         let g = spec_graph(&nodes);
-        for query in differential_cases(&nodes) {
-            let specialized = comparable(try_exec_cypher(&g, &query));
-            let generic = comparable(with_spec_disabled(|| try_exec_cypher(&g, &query)));
-            prop_assert_eq!(specialized, generic, "for {}", query);
+        for case in differential_cases() {
+            let run = || try_exec_cypher_params(&g, case.query, &case.params);
+            let specialized = comparable(run());
+            let generic = comparable(with_spec_disabled(run));
+            prop_assert_eq!(specialized, generic, "for {}", case.query);
         }
-        // The IN form: the bound is a parameter-resolved list (the one
-        // canonical constant policy, `Expr::seek_value`, folds scalars
-        // only), with a type-mismatched Int member so the membership's
-        // non-match verdicts are covered too.
-        let params = BTreeMap::from([(
-            "tags".to_string(),
-            Value::List(
-                vec![
-                    Value::String("a".into()),
-                    Value::String("ab".into()),
-                    Value::Int(7),
-                ]
-                .into(),
-            ),
-        )]);
-        let query = "MATCH (x:P) WHERE x.s IN $tags RETURN x.id AS id ORDER BY id";
-        let specialized = comparable(try_exec_cypher_params(&g, query, &params));
-        let generic =
-            comparable(with_spec_disabled(|| try_exec_cypher_params(&g, query, &params)));
-        prop_assert_eq!(specialized, generic, "for {}", query);
     }
 }
 

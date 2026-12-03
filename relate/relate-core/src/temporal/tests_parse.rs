@@ -433,6 +433,123 @@ fn a_fourth_dash_field_is_not_dropped() {
     );
 }
 
+/// ISO-string parsing checks the calendar for in-range years: an impossible
+/// leap day is a typed error, while out-of-chrono-range years keep the civil
+/// representation — with the same calendar check applied to their month and
+/// day before that representation is chosen.
+#[test]
+fn iso_date_rejects_impossible_calendar_dates() {
+    assert!(parse_iso("date", "1983-02-29").is_err());
+    assert!(parse_iso("localdatetime", "1983-02-29T01:01:01").is_err());
+    assert!(parse_iso("date", "1990-02-30").is_err());
+    assert_eq!(
+        parse_iso("date", "+999999999-01-01").unwrap().iso_string(),
+        "+999999999-01-01"
+    );
+    // Civil-range years get the same month/day check, not a free pass.
+    for civil in [
+        "+999999999-13-45",
+        "+999999999-00-10",
+        "+999999999-02-30",
+        "+999999999-04-31",
+        "-999999999-13-01",
+        "-999999999-02-29",
+    ] {
+        assert!(parse_iso("date", civil).is_err(), "{civil}");
+    }
+    // The proleptic leap rule holds on both sides of year zero.
+    assert!(parse_iso("date", "+999999996-02-29").is_ok());
+    assert!(parse_iso("date", "-999999996-02-29").is_ok());
+    assert!(parse_iso("date", "-999999998-02-29").is_err());
+}
+
+/// An unsigned year is at most four digits: a year past 9999 is ISO
+/// 8601's expanded form, which carries its sign. `date('10000-01-01')`
+/// answered `+10000-01-01` (the civil walk read any digit run as the
+/// year), where the reference engine rejects the text; the far-year
+/// datetime bodies share the walk, so an unsigned far year there is the
+/// same rejection — where a five-digit one already was (chrono's `%Y` row
+/// caps an unsigned year at four digits and the civil walk claims only
+/// years outside chrono's range) and a nine-digit one was not.
+#[test]
+fn an_unsigned_year_past_four_digits_is_unparseable() {
+    for (kind, text, rejection) in [
+        (
+            "date",
+            "10000-01-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "99999-12-31",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "010000-01-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "999999999-01-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "localdatetime",
+            "10000-01-01T00:00:00",
+            "type error: Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "localdatetime",
+            "999999999-01-01T00:00:00",
+            "type error: Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "datetime",
+            "10000-01-01T00:00:00Z",
+            "type error: Text cannot be parsed to a DateTime",
+        ),
+        (
+            "datetime",
+            "999999999-01-01T00:00:00Z",
+            "type error: Text cannot be parsed to a DateTime",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            rejection,
+            "{kind}('{text}')"
+        );
+    }
+    // The signed expanded form keeps parsing on either side of chrono's
+    // range, and the four-digit years keep their readings.
+    for (kind, text, expected) in [
+        ("date", "+10000-01-01", "+10000-01-01"),
+        ("date", "-10000-01-01", "-10000-01-01"),
+        ("date", "+999999999-01-01", "+999999999-01-01"),
+        ("date", "9999-12-31", "9999-12-31"),
+        ("date", "0001-01-01", "0001-01-01"),
+        ("date", "+2024-01-01", "2024-01-01"),
+        ("localdatetime", "+10000-01-01T00:00", "+10000-01-01T00:00"),
+        (
+            "localdatetime",
+            "+999999999-01-01T00:00",
+            "+999999999-01-01T00:00",
+        ),
+        (
+            "datetime",
+            "+999999999-01-01T00:00Z",
+            "+999999999-01-01T00:00Z",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap().iso_string(),
+            expected,
+            "{kind}('{text}')"
+        );
+    }
+}
+
 /// REL8-2575: a leap second — second-of-minute 60 — is rejected in every
 /// temporal literal spelling, never decoded into the invalid `:60` value
 /// the engine kept and printed (`localtime('00:00:60')` answered
