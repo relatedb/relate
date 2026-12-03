@@ -133,11 +133,11 @@ pub(super) fn single_label_node(pattern: &PathPattern) -> Option<(&SmallName, &S
 /// `None` every other expression — the one spelling every count-shaped
 /// consumer (`is_node_count`, the count-only recognizer) derives from.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Count<'a> {
+pub(crate) enum Count<'a> {
     Star,
     Of(&'a SmallName),
 }
-pub(super) fn count_of(expr: &Expr) -> Option<Count<'_>> {
+pub(crate) fn count_of(expr: &Expr) -> Option<Count<'_>> {
     match expr {
         Expr::CountStar => Some(Count::Star),
         Expr::Function {

@@ -71,9 +71,7 @@ mod memo_wiring_tests;
 pub(crate) use chain_tally::try_fold_two_hop_tally;
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{
-    classify_aggregate, AggregateKind, Clause, Expr, MatchMode, PathPattern, Projection,
-};
+use relate_ir::{Clause, Expr, MatchMode, PathPattern, Projection};
 use relate_planner::{endpoint_estimate, seed_rows};
 
 use crate::ctx::ExecCtx;
@@ -88,10 +86,31 @@ use super::agg_fold::FoldedReturn;
 use super::graph_stats::GraphStats;
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::record_walk_start;
+use super::shortcut_common::{count_of, Count};
 
 use crate::exec::frontier::frontier_match::{boundary, boundary_vars};
 use matcher::Contract;
 use program::{NodePred, NodeTarget};
+
+/// The one projection item and its count shape when `clause` is an ungrouped,
+/// unordered, unpaged `RETURN count(*)` or `RETURN count(var)`.
+pub(crate) fn count_return<'c>(clause: &'c Clause) -> Option<(&'c Projection, Count<'c>)> {
+    let Clause::Return {
+        distinct: false,
+        group_by: None,
+        items,
+        order,
+        skip: None,
+        limit: None,
+    } = clause
+    else {
+        return None;
+    };
+    let ([item], true) = (items.as_slice(), order.is_empty()) else {
+        return None;
+    };
+    Some((item, count_of(&item.expr)?))
+}
 
 /// The one projection item when the suffix is exactly `RETURN count(*)`
 /// / `RETURN count(<boundary var>)` — non-DISTINCT, one item, no
@@ -102,30 +121,10 @@ pub(crate) fn counted_return<'c>(
     clause: Option<&'c Clause>,
     pattern: &PathPattern,
 ) -> Option<&'c Projection> {
-    let Some(Clause::Return {
-        distinct: false,
-        group_by: None,
-        items,
-        order,
-        skip: None,
-        limit: None,
-    }) = clause
-    else {
-        return None;
-    };
-    let ([item], true) = (items.as_slice(), order.is_empty()) else {
-        return None;
-    };
-    match &item.expr {
-        Expr::CountStar => Some(item),
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } if name.with_str(classify_aggregate) == Some(AggregateKind::Count) => {
-            let [Expr::Variable(var)] = args.as_slice() else {
-                return None;
-            };
+    let (item, count) = count_return(clause?)?;
+    match count {
+        Count::Star => Some(item),
+        Count::Of(var) => {
             let (start, target) = boundary(pattern)?;
             boundary_vars(start, target)
                 .into_iter()
@@ -133,7 +132,6 @@ pub(crate) fn counted_return<'c>(
                 .any(|name| name == var)
                 .then_some(item)
         }
-        _ => None,
     }
 }
 

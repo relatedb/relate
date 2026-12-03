@@ -525,6 +525,30 @@ pub(crate) fn charge_and_fold(
     rows.into_iter().try_for_each(|row| fold.offer(graph, row))
 }
 
+/// Per-driving-row emission tracker for streaming `OPTIONAL MATCH`: wraps
+/// `fold` so the walker knows whether the current driving row emitted at
+/// least one matched row into the consumer, and pads with pattern nulls
+/// when `optional && !emitted`.
+struct TrackedFold<'a> {
+    inner: &'a dyn RowFold,
+    emitted: Cell<bool>,
+}
+
+impl RowFold for TrackedFold<'_> {
+    fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {
+        self.emitted.set(true);
+        self.inner.offer(graph, row)
+    }
+
+    fn is_id_ordered_window(&self, var: &SmallName) -> bool {
+        self.inner.is_id_ordered_window(var)
+    }
+
+    fn id_order_saturated(&self, var: &SmallName) -> bool {
+        self.inner.id_order_saturated(var)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn match_clause(
     ctx: ExecCtx<'_>,
@@ -555,30 +579,6 @@ pub(crate) fn match_clause(
     // the plain cap's count is exact only because the two ends agree.
     let sink_filters =
         super::match_cap::sink_filters_clause(projection, cap.as_deref(), where_clause);
-    /// Per-driving-row emission tracker for streaming `OPTIONAL MATCH`: wraps
-    /// `fold` so the walker knows whether the current driving row emitted at
-    /// least one matched row into the consumer, and pads with pattern nulls
-    /// when `optional && !emitted`.
-    struct TrackedFold<'a> {
-        inner: &'a dyn RowFold,
-        emitted: Cell<bool>,
-    }
-
-    impl RowFold for TrackedFold<'_> {
-        fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {
-            self.emitted.set(true);
-            self.inner.offer(graph, row)
-        }
-
-        fn is_id_ordered_window(&self, var: &SmallName) -> bool {
-            self.inner.is_id_ordered_window(var)
-        }
-
-        fn id_order_saturated(&self, var: &SmallName) -> bool {
-            self.inner.id_order_saturated(var)
-        }
-    }
-
     let tracked = fold.map(|inner| TrackedFold {
         inner,
         emitted: Cell::new(false),

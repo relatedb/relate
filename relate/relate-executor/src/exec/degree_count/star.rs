@@ -1,5 +1,5 @@
 //! General N-arm star and optional-star `O(V)` degree-product folding
-//! (ADR-0739 follow-up: `LSQB Q4` & `Q7`).
+//! (ADR-0769: `LSQB Q4` & `Q7`).
 //!
 //! Invoked directly from [`crate::exec::morsel_pipeline::try_fold_morsel_count`]
 //! — zero new top-level rungs in `match_folds.rs`.
@@ -8,8 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{NodeId, Result};
 use relate_ir::{
-    classify_aggregate, single_var_of, AggregateKind, Clause, Direction, Expr, MatchMode,
-    NodePattern, PathPattern, Projection, RelPattern,
+    single_var_of, Clause, Direction, Expr, MatchMode, NodePattern, PathPattern, RelPattern,
 };
 use relate_names::SmallName;
 
@@ -17,9 +16,12 @@ use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::kernels::matcher;
 use crate::exec::kernels::program::{compile_node, NodeTarget, Prog};
-use crate::exec::kernels::{count_fold_tail_consuming, kernels_stood_down, scan_segment};
+use crate::exec::kernels::{
+    count_fold_tail_consuming, count_return, kernels_stood_down, scan_segment,
+};
 use crate::exec::match_folds::FoldCtx;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
+use crate::exec::shortcut_common::Count;
 use crate::exec::{record_walk_start, WalkTallies};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
@@ -33,13 +35,88 @@ struct RawArm<'a> {
     leaf: &'a NodePattern,
 }
 
+/// The shared hub identity across a star query's patterns.
+#[derive(Clone, Copy)]
+enum HubVar<'a> {
+    /// A single 2-hop pattern whose middle node carries no variable name.
+    AnonymousMiddle,
+    /// A named hub variable shared by all patterns.
+    Named(&'a SmallName),
+}
+
+impl<'a> HubVar<'a> {
+    fn name(self) -> Option<&'a SmallName> {
+        match self {
+            Self::AnonymousMiddle => None,
+            Self::Named(v) => Some(v),
+        }
+    }
+}
+
+/// Multiply the exact degrees of `arms` on `hub`, returning `Some(0)` on any
+/// zero-degree arm and `None` on `u128` overflow.
+fn checked_product(
+    graph: &ExecGraph<'_>,
+    hub: NodeId,
+    arms: &[ProvenHop],
+    tallies: &WalkTallies,
+) -> Option<u128> {
+    let mut prod: u128 = 1;
+    for arm in arms {
+        let deg = arm.degree(graph, hub, tallies);
+        if deg == 0 {
+            return Some(0);
+        }
+        prod = prod.checked_mul(u128::from(deg))?;
+    }
+    Some(prod)
+}
+
 /// Proven N-arm star + optional-star degree-product plan.
 pub(crate) struct StarDegreePlan {
     req_arms: Vec<ProvenHop>,
     opt_groups: Vec<Vec<ProvenHop>>,
+    write_epoch: u64,
 }
 
 impl StarDegreePlan {
+    /// Build a plan after verifying that all required and optional arms share
+    /// a single consistency `write_epoch`.
+    fn new(req_arms: Vec<ProvenHop>, opt_groups: Vec<Vec<ProvenHop>>) -> Option<Self> {
+        let write_epoch = req_arms.first()?.write_epoch;
+        if req_arms.iter().any(|arm| arm.write_epoch != write_epoch)
+            || opt_groups
+                .iter()
+                .flatten()
+                .any(|arm| arm.write_epoch != write_epoch)
+        {
+            return None;
+        }
+        Some(Self {
+            req_arms,
+            opt_groups,
+            write_epoch,
+        })
+    }
+
+    /// Exact number of paths for one admitted hub `h`, or `None` on `u128` overflow.
+    fn hub_path_count(
+        &self,
+        graph: &ExecGraph<'_>,
+        h: NodeId,
+        tallies: &WalkTallies,
+    ) -> Option<u128> {
+        let mut count = checked_product(graph, h, &self.req_arms, tallies)?;
+        if count == 0 {
+            return Some(0);
+        }
+        for group in &self.opt_groups {
+            let group_prod = checked_product(graph, h, group, tallies)?;
+            count = count.checked_mul(group_prod.max(1))?;
+        }
+        Some(count)
+    }
+
     /// Evaluate the `O(V)` degree-product fold over `hub_candidates`,
     /// returning `Ok(Some(total))` when the consistency proof stayed valid
     /// and arithmetic did not overflow `u128`, or `Ok(None)` to fall back.
@@ -62,48 +139,10 @@ impl StarDegreePlan {
             if overflowed {
                 return Ok(());
             }
-            let mut req_prod: u128 = 1;
-            for arm in &self.req_arms {
-                let deg = arm.degree(graph, h, &tallies);
-                if deg == 0 {
-                    return Ok(());
-                }
-                match req_prod.checked_mul(u128::from(deg)) {
-                    Some(p) => req_prod = p,
-                    None => {
-                        overflowed = true;
-                        return Ok(());
-                    }
-                }
-            }
-
-            let mut row_prod = req_prod;
-            for group in &self.opt_groups {
-                let mut group_prod: u128 = 1;
-                for arm in group {
-                    let deg = arm.degree(graph, h, &tallies);
-                    if deg == 0 {
-                        group_prod = 0;
-                        break;
-                    }
-                    match group_prod.checked_mul(u128::from(deg)) {
-                        Some(p) => group_prod = p,
-                        None => {
-                            overflowed = true;
-                            return Ok(());
-                        }
-                    }
-                }
-                match row_prod.checked_mul(group_prod.max(1)) {
-                    Some(p) => row_prod = p,
-                    None => {
-                        overflowed = true;
-                        return Ok(());
-                    }
-                }
-            }
-
-            match total.checked_add(row_prod) {
+            match self
+                .hub_path_count(graph, h, &tallies)
+                .and_then(|c| total.checked_add(c))
+            {
                 Some(t) => total = t,
                 None => overflowed = true,
             }
@@ -118,39 +157,7 @@ impl StarDegreePlan {
 
     #[inline]
     fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
-        self.req_arms[0].is_still_valid(graph)
-    }
-}
-
-/// Parse a terminal `RETURN` clause accepting `count(*)` or `count(var)`.
-fn parse_star_return(clause: Option<&Clause>) -> Option<(&Projection, Option<&SmallName>)> {
-    let Some(Clause::Return {
-        distinct: false,
-        group_by: None,
-        items,
-        order,
-        skip: None,
-        limit: None,
-    }) = clause
-    else {
-        return None;
-    };
-    let ([item], true) = (items.as_slice(), order.is_empty()) else {
-        return None;
-    };
-    match &item.expr {
-        Expr::CountStar => Some((item, None)),
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } if name.with_str(classify_aggregate) == Some(AggregateKind::Count) => {
-            let [Expr::Variable(var)] = args.as_slice() else {
-                return None;
-            };
-            Some((item, Some(var)))
-        }
-        _ => None,
+        graph.exact_degree_still_valid(self.write_epoch)
     }
 }
 
@@ -162,18 +169,16 @@ fn is_plain_star_pattern(p: &PathPattern) -> bool {
         && ((p.rels.len() == 1 && p.nodes.len() == 2) || (p.rels.len() == 2 && p.nodes.len() == 3))
 }
 
-/// Identify the single hub variable shared by all patterns across the required
-/// `MATCH` and every `OPTIONAL MATCH`. Returns `Some(None)` only for a single
-/// 2-hop pattern whose middle node is anonymous; returns `None` if no unique
-/// shared hub exists.
+/// Identify the single hub shared by all patterns across the required `MATCH`
+/// and every `OPTIONAL MATCH`, or `None` if no unique shared hub exists.
 fn resolve_hub_var<'a>(
     req_patterns: &'a [PathPattern],
     opt_clauses: &[&'a [PathPattern]],
-) -> Option<Option<&'a SmallName>> {
-    if req_patterns.is_empty() {
+) -> Option<HubVar<'a>> {
+    let total_patterns = req_patterns.len() + opt_clauses.iter().map(|c| c.len()).sum::<usize>();
+    if total_patterns == 0 {
         return None;
     }
-    let total_patterns = req_patterns.len() + opt_clauses.iter().map(|c| c.len()).sum::<usize>();
     let all_patterns = req_patterns
         .iter()
         .chain(opt_clauses.iter().flat_map(|c| c.iter()));
@@ -187,7 +192,10 @@ fn resolve_hub_var<'a>(
         if p.rels.len() != 2 {
             return None;
         }
-        return Some(p.nodes[1].variable.as_ref());
+        return Some(match p.nodes[1].variable.as_ref() {
+            Some(v) => HubVar::Named(v),
+            None => HubVar::AnonymousMiddle,
+        });
     }
 
     let mut candidates: Option<Vec<&'a SmallName>> = None;
@@ -223,25 +231,26 @@ fn resolve_hub_var<'a>(
     if acc.len() != 1 {
         return None;
     }
-    Some(Some(acc[0]))
+    Some(HubVar::Named(acc[0]))
 }
 
 /// Decompose one clause's patterns into `(hub_occurrences, arms)` radiating
 /// from `hub_var`.
 fn decompose_clause<'a>(
     patterns: &'a [PathPattern],
-    hub_var: Option<&'a SmallName>,
+    hub_var: HubVar<'a>,
 ) -> Option<(Vec<&'a NodePattern>, Vec<RawArm<'a>>)> {
+    let hub_name = hub_var.name();
     let mut hubs = Vec::with_capacity(patterns.len());
     let mut arms = Vec::with_capacity(patterns.len() * 2);
     for p in patterns {
         if p.rels.len() == 2 {
-            if p.nodes[1].variable.as_ref() != hub_var {
+            if p.nodes[1].variable.as_ref() != hub_name {
                 return None;
             }
-            if hub_var.is_some()
-                && (p.nodes[0].variable.as_ref() == hub_var
-                    || p.nodes[2].variable.as_ref() == hub_var)
+            if hub_name.is_some()
+                && (p.nodes[0].variable.as_ref() == hub_name
+                    || p.nodes[2].variable.as_ref() == hub_name)
             {
                 return None;
             }
@@ -257,7 +266,7 @@ fn decompose_clause<'a>(
                 leaf: &p.nodes[2],
             });
         } else {
-            let hv = hub_var?;
+            let hv = hub_name?;
             let at_0 = p.nodes[0].variable.as_ref() == Some(hv);
             let at_1 = p.nodes[1].variable.as_ref() == Some(hv);
             if !(at_0 ^ at_1) {
@@ -285,43 +294,40 @@ fn decompose_clause<'a>(
 
 /// Validate a clause's raw arms: plain fixed-hop rels with complete type
 /// filters, distinct unfiltered leaves, and non-repeating rel variables.
+/// Returns the validated leaf and relationship variable names bound by `arms`.
 fn validate_arms<'a>(
     arms: &[RawArm<'a>],
     seen_node_vars: &mut HashSet<&'a SmallName>,
     all_rel_vars: &mut HashSet<&'a SmallName>,
-    mut record_req: Option<&mut HashSet<&'a SmallName>>,
-) -> bool {
+) -> Option<Vec<&'a SmallName>> {
+    let mut bound = Vec::with_capacity(arms.len() * 2);
     for arm in arms {
         if !matcher::rel_plain(arm.rel)
             || !arm.rel.is_single_fixed_hop()
             || !arm.rel.types_are_complete_filter()
         {
-            return false;
+            return None;
         }
         if arm.leaf.properties.is_some()
             || arm.leaf.where_clause.is_some()
             || !arm.leaf.labels_serve_by_name()
         {
-            return false;
+            return None;
         }
         if let Some(v) = arm.leaf.variable.as_ref() {
             if !seen_node_vars.insert(v) {
-                return false;
+                return None;
             }
-            if let Some(req) = record_req.as_mut() {
-                req.insert(v);
-            }
+            bound.push(v);
         }
         if let Some(rv) = arm.rel.variable.as_ref() {
             if !all_rel_vars.insert(rv) {
-                return false;
+                return None;
             }
-            if let Some(req) = record_req.as_mut() {
-                req.insert(rv);
-            }
+            bound.push(rv);
         }
     }
-    true
+    Some(bound)
 }
 
 /// Whether every arm in `arms` has pairwise disjoint `type_ids`.
@@ -405,7 +411,7 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
     if ret_idx + 1 != ctx.clauses.len() {
         return Ok(None);
     }
-    let Some((item, counted_var)) = parse_star_return(ctx.clauses.get(ret_idx)) else {
+    let Some((item, count_shape)) = ctx.clauses.get(ret_idx).and_then(count_return) else {
         return Ok(None);
     };
 
@@ -441,30 +447,27 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
     let mut seen_node_vars: HashSet<&SmallName> = HashSet::new();
     let mut req_bound_vars: HashSet<&SmallName> = HashSet::new();
     let mut all_rel_vars: HashSet<&SmallName> = HashSet::new();
-    if let Some(hv) = hub_var {
+    if let Some(hv) = hub_var.name() {
         seen_node_vars.insert(hv);
         req_bound_vars.insert(hv);
     }
-    if !validate_arms(
-        &req_raw_arms,
-        &mut seen_node_vars,
-        &mut all_rel_vars,
-        Some(&mut req_bound_vars),
-    ) {
+    let Some(req_vars) = validate_arms(&req_raw_arms, &mut seen_node_vars, &mut all_rel_vars)
+    else {
         return Ok(None);
-    }
+    };
+    req_bound_vars.extend(req_vars);
     for group in &opt_raw_groups {
-        if !validate_arms(group, &mut seen_node_vars, &mut all_rel_vars, None) {
+        if validate_arms(group, &mut seen_node_vars, &mut all_rel_vars).is_none() {
             return Ok(None);
         }
     }
     if all_rel_vars.iter().any(|rv| seen_node_vars.contains(rv)) {
         return Ok(None);
     }
-    if let Some(var) = counted_var {
-        if !req_bound_vars.contains(var) {
-            return Ok(None);
-        }
+    match count_shape {
+        Count::Star => {}
+        Count::Of(var) if req_bound_vars.contains(var) => {}
+        Count::Of(_) => return Ok(None),
     }
 
     let mut merged_hub = req_hubs[0].clone();
@@ -501,7 +504,7 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
         .unwrap_or_default();
     let mut grouped: BTreeMap<SmallName, Vec<&Expr>> = BTreeMap::new();
     if !conjuncts.is_empty() {
-        let Some(hv) = hub_var else {
+        let Some(hv) = hub_var.name() else {
             return Ok(None);
         };
         for c in &conjuncts {
@@ -519,26 +522,17 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
     let Some(req_arms) = prove_clause_arms(exec, &req_raw_arms) else {
         return Ok(None);
     };
-    let epoch = req_arms[0].write_epoch;
-    if req_arms.iter().any(|arm| arm.write_epoch != epoch) {
-        return Ok(None);
-    }
-
     let mut opt_groups = Vec::with_capacity(opt_raw_groups.len());
     for raw_group in &opt_raw_groups {
         let Some(proven_group) = prove_clause_arms(exec, raw_group) else {
             return Ok(None);
         };
-        if proven_group.iter().any(|arm| arm.write_epoch != epoch) {
-            return Ok(None);
-        }
         opt_groups.push(proven_group);
     }
-
-    let plan = StarDegreePlan {
-        req_arms,
-        opt_groups,
+    let Some(plan) = StarDegreePlan::new(req_arms, opt_groups) else {
+        return Ok(None);
     };
+
     let scope = match_scope(exec.graph, entering, req_patterns);
     let residual = Residual {
         conjuncts: &conjuncts,
@@ -549,12 +543,13 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
         return Ok(None);
     };
 
-    let Some(folded) = count_fold_tail_consuming(exec.graph, total, item, opt_clauses.len() + 1)
-    else {
-        return Ok(None);
-    };
     #[cfg(test)]
     crate::exec::kernels::kernel_engaged();
     record_walk_start(WalkStart::seed_side_forward());
-    Ok(Some(folded))
+    Ok(count_fold_tail_consuming(
+        exec.graph,
+        total,
+        item,
+        opt_clauses.len() + 1,
+    ))
 }
