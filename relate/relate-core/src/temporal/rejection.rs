@@ -43,6 +43,20 @@ pub(super) fn unparseable_duration_text() -> Error {
     unparseable_temporal_text(TemporalKind::Duration)
 }
 
+/// The one spelling of the reference engine's bracketed zone-name
+/// rejection: the bracket's content passes the zone-name character
+/// grammar but names no zone region — a `GMT`/`UTC` prefix carrying an
+/// offset tail (`GMT+2`) leaves the region parse's remainder unparsed at
+/// the prefix's end. The clock kinds' parse-fault class ([`Error::ty`] —
+/// a literal's compile-time construction re-classes it to the
+/// `SyntaxError` class), like every unparseable temporal text.
+pub(super) fn invalid_timezone_value(zone: &str, unparsed_at: usize) -> Error {
+    Error::ty(format!(
+        "Invalid value for TimeZone: Text '{zone}' could not be parsed, \
+         unparsed text found at index {unparsed_at}"
+    ))
+}
+
 /// The rejection classes a decoded clock can name, in the one precedence
 /// order [`classify_clock_rejection`] reads: the leap second first — a
 /// body naming both a `:60` second and an over-wide fraction stays a

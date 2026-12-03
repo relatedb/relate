@@ -216,7 +216,7 @@ fn zoned_literal_dst_fall_back_resolves_the_earlier_occurrence() {
     );
 }
 
-/// REL8-2615: a `GMT`/`UTC`-prefixed bracketed zone is a *named* zone id —
+/// REL8-2615: a bare `GMT`/`UTC` bracketed zone is a *named* zone id —
 /// the reference engine's `ZoneId.of("UTC")` family, a zone region with
 /// fixed rules there, never a `ZoneOffset`. The value keeps the id (live
 /// reference: `datetime('2024-02-29T10:15[UTC]')` renders
@@ -246,16 +246,12 @@ fn utc_bracketed_zone_is_a_named_zone_id() {
             .full_seconds_string(),
         "2024-02-29T10:15:00+01:00[Europe/Stockholm]"
     );
-    // The whole prefixed family keeps its id; `GMT` and `UTC` name
-    // different zones, each never equal to the offset it denotes.
+    // The bare prefixed spellings keep their id; `GMT` and `UTC` name
+    // different zones, each never equal to the offset it denotes. (A
+    // prefix carrying an offset tail names no region and is rejected —
+    // [`prefixed_zone_tails_are_rejected_in_literal_brackets`].)
     let gmt = parse_iso("datetime", "2024-02-29T10:15[GMT]").unwrap();
     assert_eq!(gmt.full_seconds_string(), "2024-02-29T10:15:00Z[GMT]");
-    assert_eq!(
-        parse_iso("datetime", "2024-02-29T13:15[UTC+03:00]")
-            .unwrap()
-            .full_seconds_string(),
-        "2024-02-29T13:15:00+03:00[UTC+03:00]"
-    );
     // The same instant, spelled offset-only: `Z` and `+00:00` are each
     // other's equal, never the named zone's.
     let z = parse_iso("datetime", "2024-02-29T10:15Z").unwrap();
@@ -285,24 +281,10 @@ fn utc_bracketed_zone_is_a_named_zone_id() {
     assert_eq!(zone_offset_at_utc("GMT+03:00", wall), Ok(10800));
     assert_eq!(zone_offset_at("Z", wall), Err(ZoneError::UnknownZone));
     assert_eq!(zone_offset_at("+01:00", wall), Err(ZoneError::UnknownZone));
-    // A mixed-case spelling canonicalizes — the prefix upper-cased, the
-    // tail the one canonical offset rendering, a zero tail the bare
-    // prefix — the reference engine's `ZoneId.ofOffset` form, so the id
-    // that renders and travels is the id a peer decodes.
+    // A mixed-case bare spelling canonicalizes — the prefix upper-cased —
+    // so the id that renders and travels is the id a peer decodes.
     assert_eq!(
         parse_iso("datetime", "2024-02-29T10:15[utc]")
-            .unwrap()
-            .full_seconds_string(),
-        "2024-02-29T10:15:00Z[UTC]"
-    );
-    assert_eq!(
-        parse_iso("datetime", "2024-02-29T13:15[gmt+3]")
-            .unwrap()
-            .full_seconds_string(),
-        "2024-02-29T13:15:00+03:00[GMT+03:00]"
-    );
-    assert_eq!(
-        parse_iso("datetime", "2024-02-29T10:15[UTC+00:00]")
             .unwrap()
             .full_seconds_string(),
         "2024-02-29T10:15:00Z[UTC]"
@@ -315,6 +297,89 @@ fn utc_bracketed_zone_is_a_named_zone_id() {
         .unwrap()
         .iso_string(),
         "2024-01-01T00:00Z[UTC]"
+    );
+}
+
+/// A bracketed `GMT`/`UTC` prefix carrying an offset tail names no zone
+/// region — the reference engine parses the bracket as a region id, so
+/// `datetime('2024-02-29T10:15[GMT+2]')` and
+/// `datetime('2024-02-29T10:15[UTC+02:00]')` are rejected. A tail inside
+/// the zone-name character grammar leaves the region parse's remainder
+/// unparsed at the prefix's end (the `Invalid value for TimeZone`
+/// spelling); a tail carrying a character the grammar never admits (a
+/// colon) fails the literal's whole-text match. The bare prefix in any
+/// casing, an IANA region, a tz-database prefixed link (`GMT0`) and a
+/// written offset stay accepted, and the seams that carry a prefixed
+/// zone id — the map constructor and the exported resolvers — are
+/// untouched. The unit-level class is the clock kinds' parse-fault class
+/// (`Error::ty`); a literal's compile-time construction re-classes it to
+/// the `SyntaxError` class the query level answers with.
+#[test]
+fn prefixed_zone_tails_are_rejected_in_literal_brackets() {
+    for (text, message) in [
+        (
+            "2024-02-29T10:15[GMT+2]",
+            "Invalid value for TimeZone: Text 'GMT+2' could not be parsed, \
+             unparsed text found at index 3",
+        ),
+        (
+            "2024-02-29T10:15[UTC+02:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T13:15[UTC+03:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T13:15[gmt+3]",
+            "Invalid value for TimeZone: Text 'gmt+3' could not be parsed, \
+             unparsed text found at index 3",
+        ),
+        (
+            "2024-02-29T10:15[UTC+00:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15[GMT-5]",
+            "Invalid value for TimeZone: Text 'GMT-5' could not be parsed, \
+             unparsed text found at index 3",
+        ),
+        // A supplied offset beside the bracket does not rescue the tail.
+        (
+            "2024-02-29T10:15+02:00[GMT+2]",
+            "Invalid value for TimeZone: Text 'GMT+2' could not be parsed, \
+             unparsed text found at index 3",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso("datetime", text).unwrap_err().to_string(),
+            format!("type error: {message}"),
+            "{text}"
+        );
+    }
+    // The accepted set: the bare prefix in any casing, an IANA region, a
+    // tz-database prefixed link, a written offset.
+    for text in [
+        "2024-02-29T10:15[UTC]",
+        "2024-02-29T10:15[GMT]",
+        "2024-02-29T10:15[utc]",
+        "2024-02-29T10:15[GMT0]",
+        "2024-02-29T10:15[Europe/Stockholm]",
+        "2024-02-29T10:15+02:00",
+    ] {
+        assert!(parse_iso("datetime", text).is_ok(), "{text}");
+    }
+    // The seams a prefixed zone id travels keep resolving it.
+    let wall = naive_utc(2024, 2, 29, 10, 15, 0);
+    assert_eq!(zone_offset_at("GMT+03:00", wall), Ok(10800));
+    assert_eq!(
+        construct_datetime(Some(&component_map(&[
+            ("year", Value::Int(2025)),
+            ("timezone", Value::String("GMT+03:00".into())),
+        ])))
+        .unwrap()
+        .iso_string(),
+        "2025-01-01T00:00+03:00[GMT+03:00]"
     );
 }
 

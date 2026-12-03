@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use relate_core::temporal::parse_iso;
+use relate_core::temporal::{parse_stored_iso, TemporalKind};
 use relate_core::{pack_decoded_values, uuid_parse, VectorCoordKind};
 use relate_model::point::parse_ewkt;
 use relate_model::value::parse_non_finite_float_text;
@@ -212,14 +212,14 @@ fn tagged_value(
         "Integer" => integer(tag, payload),
         "Float" => float(tag, payload),
         "String" => expect_str(tag, payload).map(|s| Value::String(s.into())),
-        "Date" => temporal(tag, "date", payload),
-        "Time" => temporal(tag, "time", payload),
-        "LocalTime" => temporal(tag, "localtime", payload),
-        "LocalDateTime" => temporal(tag, "localdatetime", payload),
+        "Date" => temporal(tag, TemporalKind::Date, payload),
+        "Time" => temporal(tag, TemporalKind::Time, payload),
+        "LocalTime" => temporal(tag, TemporalKind::LocalTime, payload),
+        "LocalDateTime" => temporal(tag, TemporalKind::LocalDateTime, payload),
         // The engine has one `datetime` kind; the tag split is the
         // wire's (ADR-0181 item 3).
-        "OffsetDateTime" | "ZonedDateTime" => temporal(tag, "datetime", payload),
-        "Duration" => temporal(tag, "duration", payload),
+        "OffsetDateTime" | "ZonedDateTime" => temporal(tag, TemporalKind::DateTime, payload),
+        "Duration" => temporal(tag, TemporalKind::Duration, payload),
         "Point" => point(tag, payload),
         "UUID" => uuid(tag, payload),
         "Vector" => vector(tag, payload),
@@ -313,10 +313,13 @@ fn float(tag: &str, payload: &Json) -> Result<Value, TypedValueError> {
 }
 
 /// The six temporal tags share one payload shape: an ISO-8601 string
-/// fed to the engine's `parse_iso` under the ADR-0181 kind.
-fn temporal(tag: &str, kind: &str, payload: &Json) -> Result<Value, TypedValueError> {
+/// fed to the engine's value-decode entry ([`parse_stored_iso`]) under
+/// the ADR-0181 kind — the wire replays a value a peer engine accepted,
+/// never re-applies the Cypher literal's acceptance gate (a `GMT+03:00`
+/// zone id a peer renders decodes).
+fn temporal(tag: &str, kind: TemporalKind, payload: &Json) -> Result<Value, TypedValueError> {
     let s = expect_str(tag, payload)?;
-    parse_iso(kind, s)
+    parse_stored_iso(kind, s)
         .map(Value::Temporal)
         .map_err(|e| TypedValueError::malformed(tag, format!("{s:?}: {e}")))
 }

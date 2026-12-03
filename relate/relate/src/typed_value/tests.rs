@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::Temporal;
 
 /// The envelope the request fold's tests wrap payloads in.
 fn tagged(tag: &str, value: Json) -> Json {
@@ -67,6 +68,30 @@ fn the_table_binds_the_engine_value_each_tag_names() {
         assert_eq!(
             request_tag(tag, payload.clone()).unwrap(),
             response_tag(tag, payload).unwrap(),
+            "{tag}"
+        );
+    }
+}
+
+/// A wire datetime whose zone id is a `GMT`/`UTC`-prefixed fixed-offset
+/// spelling (`GMT+03:00` — the zone id a peer engine renders) decodes in
+/// both folds: the typed-value codec is a value-decode seam, never the
+/// Cypher literal's acceptance gate (`datetime('…[GMT+03:00]')` the
+/// literal is rejected; the wire value is not). The decoded value keeps
+/// its zone id and renders it back.
+#[test]
+fn a_prefixed_zone_wire_datetime_decodes_in_both_folds() {
+    let payload = json!("2025-03-10T00:00:00+03:00[GMT+03:00]");
+    for tag in ["ZonedDateTime", "OffsetDateTime"] {
+        let decoded = request_tag(tag, payload.clone()).unwrap();
+        let Value::Temporal(Temporal::DateTime { offset, zone, .. }) = &decoded else {
+            panic!("expected a datetime for tag {tag}");
+        };
+        assert_eq!(*offset, 10_800, "{tag}");
+        assert_eq!(zone.as_deref(), Some("GMT+03:00"), "{tag}");
+        assert_eq!(
+            response_tag(tag, payload.clone()).unwrap(),
+            decoded,
             "{tag}"
         );
     }

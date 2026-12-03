@@ -804,6 +804,8 @@ mod depth_tests;
 #[cfg(test)]
 mod expansion_tests;
 #[cfg(test)]
+mod json_tests;
+#[cfg(test)]
 mod point_tests;
 #[cfg(test)]
 mod pretty_tests;

@@ -150,13 +150,6 @@ impl Value {
                 }
                 Value::Map(map.into())
             }
-            "date" | "time" | "localtime" | "datetime" | "localdatetime" | "duration" => {
-                let s = obj
-                    .get("v")
-                    .and_then(|x| x.as_str())
-                    .ok_or_else(|| crate::Error::storage("missing temporal value"))?;
-                Value::Temporal(crate::temporal::parse_iso(t, s)?)
-            }
             "point" => {
                 let p = obj
                     .get("v")
@@ -183,7 +176,23 @@ impl Value {
                 };
                 decode_tagged_vector(obj, next)?
             }
-            other => return Err(crate::Error::storage(format!("unknown type tag {other:?}"))),
+            // The temporal tags dispatch through the kind table's own
+            // inverse ([`TemporalKind::from_name`]) — the tag set is
+            // stated once, beside the encoder's `kind_name` spellings;
+            // every other tag is the codec's own unknown-tag error.
+            other => {
+                let Some(kind) = crate::temporal::TemporalKind::from_name(other) else {
+                    return Err(crate::Error::storage(format!("unknown type tag {other:?}")));
+                };
+                let s = obj
+                    .get("v")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| crate::Error::storage("missing temporal value"))?;
+                // The stored-value decode entry: replays what a write seam
+                // accepted, never re-applies the Cypher literal's
+                // acceptance gate (a stored prefixed zone id reads back).
+                Value::Temporal(crate::temporal::parse_stored_iso(kind, s)?)
+            }
         })
     }
 

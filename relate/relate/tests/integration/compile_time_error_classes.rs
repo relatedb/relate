@@ -106,12 +106,20 @@ fn static_statement_shape_rejections_are_syntax_errors() {
 
 /// A literal temporal construction failure takes the *construction error's*
 /// class: a text that cannot be parsed is the compile-time SyntaxError, while
-/// an out-of-range zone offset is live Neo4j's ArgumentError.
+/// an out-of-range zone offset is live Neo4j's ArgumentError. A bracketed
+/// `GMT`/`UTC` zone carrying an offset tail names no zone region and rejects
+/// as the SyntaxError class, whether the failure is the region parse's
+/// unparsed remainder or the literal's whole-text match.
 #[test]
 fn literal_temporal_failures_keep_their_class() {
     let mut conn = connection();
     for (query, class) in [
         ("RETURN date('2022-1') AS x", SYNTAX),
+        ("RETURN datetime('2024-02-29T10:15[GMT+2]') AS x", SYNTAX),
+        (
+            "RETURN datetime('2024-02-29T10:15[UTC+02:00]') AS x",
+            SYNTAX,
+        ),
         (
             "RETURN datetime('2018-04-01T12:45:45+45') AS x",
             "ArgumentError",

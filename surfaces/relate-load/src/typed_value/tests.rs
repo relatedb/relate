@@ -354,6 +354,27 @@ fn temporal_tags_match_their_cypher_constructors() {
     }
 }
 
+/// A wire datetime whose zone id is a `GMT`/`UTC`-prefixed fixed-offset
+/// spelling (`GMT+03:00` — a zone id the reference engine renders)
+/// decodes on the pull path: the typed-value codec is a value-decode
+/// seam, never the Cypher literal's acceptance gate (the
+/// `datetime('…[GMT+03:00]')` literal is rejected; the wire value is
+/// not). The decoded value equals the map constructor's.
+#[test]
+fn a_prefixed_zone_wire_datetime_decodes_on_the_pull_path() {
+    let decoded = decode(
+        "ZonedDateTime",
+        json!("2025-03-10T00:00:00+03:00[GMT+03:00]"),
+    )
+    .unwrap_or_else(|e| panic!("ZonedDateTime: {e}"));
+    let db = Database::open(":memory:").expect("in-memory database");
+    let mut conn = db.connect().expect("connection");
+    let result = conn
+        .query("RETURN datetime({year: 2025, month: 3, day: 10, timezone: 'GMT+03:00'}) AS v")
+        .expect("map constructor");
+    assert_eq!(decoded, result.rows[0][0]);
+}
+
 /// `Null` and `Map` are armed defensively (ADR-0181 item 8): the wire
 /// cannot carry them as properties, but the tag table is total.
 #[test]

@@ -13,13 +13,9 @@ use super::duration_pattern::parse_duration_pattern;
 use super::field::first_month_of_quarter;
 use super::pattern::{invalid_value, parse_instant_pattern};
 use super::rejection::{checked_clock, unparseable_temporal_text};
-use super::zone::{
-    parse_offset, prefixed_zone_id, resolve_wall_forward, sub_offset, zone_kind,
-    zone_offset_mismatch, OverlapPolicy, WrittenZone,
-};
-use super::{
-    decimal_comma_as_dot, range_err, weekday_from_i, CivilZonedFields, Temporal, TemporalKind,
-};
+use super::zone::parse_offset;
+use super::zoned::ZoneTailRule;
+use super::{decimal_comma_as_dot, range_err, weekday_from_i, Temporal, TemporalKind};
 
 pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
     // The one kind classification: the constructor vocabulary's own
@@ -31,6 +27,19 @@ pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
     let Some(known) = constructor_kind(kind) else {
         return Err(Error::ty(format!("unknown temporal kind {kind}")));
     };
+    parse_iso_typed(known, s, ZoneTailRule::Reject)
+}
+
+/// The value-decode entry (the WAL's tagged-JSON value form, the Query
+/// API v2 typed-value codec): [`parse_iso`]'s grammar on the codec's
+/// already-typed kind, but a decoded zone id is never re-rejected — the
+/// decode replays what a write seam or a peer engine already accepted,
+/// it is not the Cypher literal's acceptance gate.
+pub fn parse_stored_iso(kind: TemporalKind, s: &str) -> Result<Temporal> {
+    parse_iso_typed(kind, s, ZoneTailRule::Admit)
+}
+
+fn parse_iso_typed(kind: TemporalKind, s: &str, zone_tail: ZoneTailRule) -> Result<Temporal> {
     // The one literal-entry whitespace rule, in the classified kind's
     // own spelling: the ISO temporal grammar admits no surrounding
     // whitespace, where the entry trim this replaces silently removed
@@ -40,14 +49,14 @@ pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
     // grammar (chrono's between-field leniency, the split date part's
     // trim in [`parse_date_flexible`]).
     if s != s.trim() {
-        return Err(unparseable_temporal_text(known));
+        return Err(unparseable_temporal_text(kind));
     }
-    match known {
+    match kind {
         TemporalKind::Date => parse_date_str(s),
         TemporalKind::LocalTime => parse_local_time(s),
         TemporalKind::Time => parse_zoned_time(s),
         TemporalKind::LocalDateTime => parse_localdatetime_str(s),
-        TemporalKind::DateTime => parse_zoned_dt(s),
+        TemporalKind::DateTime => super::zoned::parse_zoned_dt(s, zone_tail),
         TemporalKind::Duration => parse_duration_iso(s),
     }
 }
@@ -138,12 +147,12 @@ pub fn parse_pattern(kind: &str, value: &str, pattern: &str) -> Result<Temporal>
 /// named-zone rejection's message names. (A `const` cannot read
 /// chrono's bound — `year()` is not const — so the one home is this
 /// fn pair, and no reader re-derives the pair from `NaiveDate`.)
-fn chrono_year_min() -> i32 {
+pub(super) fn chrono_year_min() -> i32 {
     NaiveDate::MIN.year()
 }
 
 /// Chrono's maximum representable year — the pair's other bound.
-fn chrono_year_max() -> i32 {
+pub(super) fn chrono_year_max() -> i32 {
     NaiveDate::MAX.year()
 }
 
@@ -339,11 +348,11 @@ fn parse_ordinal_date(s: &str) -> Option<NaiveDate> {
 /// `civil_zoned_dt` completes (ADR-0683): one named shape, so the wall
 /// clock is decoded once at construction and never re-packed by position
 /// at a use site.
-struct CivilWall {
-    year: i64,
-    month: u32,
-    day: u32,
-    time: NaiveTime,
+pub(super) struct CivilWall {
+    pub(super) year: i64,
+    pub(super) month: u32,
+    pub(super) day: u32,
+    pub(super) time: NaiveTime,
 }
 
 /// The wall clock a datetime body names — the one chrono-then-civil
@@ -351,7 +360,7 @@ struct CivilWall {
 /// chrono first, the civil body claiming only a year outside chrono's
 /// range, both declining meaning the unparseable body, which
 /// [`parse_wall`] words on the consumer's kind.
-enum Wall {
+pub(super) enum Wall {
     Chrono(NaiveDateTime),
     Civil(CivilWall),
 }
@@ -368,7 +377,7 @@ enum Wall {
 /// the precedence between the two rejections lives in the classifier
 /// alone, and every rejection — the decline and the classified alike —
 /// rides the seam's one error channel.
-fn parse_wall(kind: TemporalKind, body: &str) -> Result<Wall> {
+pub(super) fn parse_wall(kind: TemporalKind, body: &str) -> Result<Wall> {
     let (clock, wall) = match parse_naive_dt(body) {
         Some(dt) => (dt.time(), Wall::Chrono(dt)),
         None => {
@@ -533,7 +542,7 @@ fn parse_naive_dt(body: &str) -> Option<NaiveDateTime> {
 /// compact-dash rule — a body with neither `T` nor `:` can still be a
 /// compact time-of-day whose tail is its offset — is
 /// [`split_time_offset`]'s own, on top of this split.
-fn split_offset(s: &str) -> (&str, Option<&str>) {
+pub(super) fn split_offset(s: &str) -> (&str, Option<&str>) {
     if let Some(i) = s.find('Z') {
         return (&s[..i], Some("Z"));
     }
@@ -572,116 +581,6 @@ fn split_time_offset(s: &str) -> (&str, Option<&str>) {
     split_offset(s)
 }
 
-/// The one spelling of a named zone contradicted by a supplied offset.
-/// A supplied offset must name the zone's own offset at that wall clock; a
-/// contradicting offset is rejected, never silently replaced by the zone's.
-/// The one check every non-overlap zone arm shares.
-fn check_matching_offset(zone: &str, want: Option<i32>, actual: i32) -> Result<()> {
-    if want.is_some_and(|want| want != actual) {
-        return Err(zone_offset_mismatch(zone));
-    }
-    Ok(())
-}
-
-/// The zone spec a zoned literal names — the one typed fact the
-/// bracket/offset split produces: the zone spelling (`Z`, an offset, a
-/// bracketed name) beside the offset the body supplied with it, the
-/// DST-overlap disambiguator (`None` unless the split found a bracket:
-/// a written spelling is its own spec, nothing to disambiguate). A
-/// literal naming no zone at all carries the explicit `Z` spelling —
-/// the written-`Z` completion answers the UTC reading by construction,
-/// so the spec has no absent mode. The spelling's own written/named
-/// split is the shared classification step's ([`written_zone`]) to
-/// answer. Named for its fact — the literal's zone spec — beside
-/// `zone.rs`'s own `ZoneSpec` spelling classification, a different
-/// vocabulary.
-struct LiteralZoneSpec<'a> {
-    zone: &'a str,
-    supplied_offset: Option<&'a str>,
-}
-
-fn parse_zoned_dt(s: &str) -> Result<Temporal> {
-    // The bracket, when present, ends the body: the core is split once,
-    // and the bracket decides what the offset that split finds is —
-    // beside a bracket it disambiguates the wall clock inside a DST
-    // overlap (`datetime('2020-10-25T02:30+01:00[Europe/Stockholm]')` is
-    // the post-transition 02:30, not an error), without one it is itself
-    // the zone spec. Neither split finding anything is the literal's
-    // own `Z` — the UTC reading through the written-`Z` completion.
-    let (core, bracket) = s
-        .split_once('[')
-        .map_or((s, None), |(c, z)| (c, Some(z.trim_end_matches(']'))));
-    let (body, off) = split_offset(core);
-    let spec = LiteralZoneSpec {
-        zone: bracket.or(off).unwrap_or("Z"),
-        supplied_offset: bracket.and(off),
-    };
-    // The wall-clock ladder the localdatetime path shares (ADR-0683):
-    // chrono first, the civil fallback claiming only a far year — every
-    // rejection worded on the datetime kind inside the seam — and the
-    // civil completion runs only under an offset or `Z` zone spec. The
-    // classified rejection answers before any zone completion, so no
-    // resolution or offset error can mask it; each decoded
-    // representation completes through its own delegation.
-    match parse_wall(TemporalKind::DateTime, body)? {
-        Wall::Chrono(dt) => chrono_zoned_dt(dt, spec),
-        Wall::Civil(wall) => civil_zoned_dt(s, spec, wall),
-    }
-}
-
-/// Complete a chrono-decoded zoned datetime — the chrono tail of
-/// [`parse_zoned_dt`], the sibling its far-year civil decode
-/// ([`civil_zoned_dt`]) mirrors: the zone spec's resolution and the
-/// [`Temporal::DateTime`] build, on the wall clock the ladder decoded.
-/// Every arm answers the same three facts — the (possibly gap-shifted)
-/// wall clock, its offset, and the zone spelling to keep — and the
-/// value is built once at the tail; the written-`Z` spec answers the
-/// UTC reading through the same completion (`sub_offset(local, 0)` is
-/// `local`).
-fn chrono_zoned_dt(local: NaiveDateTime, spec: LiteralZoneSpec<'_>) -> Result<Temporal> {
-    let LiteralZoneSpec {
-        zone,
-        supplied_offset,
-    } = spec;
-    let (written, want) = written_zone(zone, supplied_offset)?;
-    let (local, offset, zone_spelling) = match written {
-        Some(written) => {
-            let (offset, zone_spelling) = resolve_written_zone(written, zone, want)?;
-            (local, offset, zone_spelling)
-        }
-        // A named zone resolves the wall clock's own occurrence, under
-        // the literal's own policy.
-        None => {
-            let (local, offset) =
-                resolve_wall_forward(zone, local, OverlapPolicy::for_literal(want))?;
-            (local, offset, Some(zone.to_string()))
-        }
-    };
-    Ok(Temporal::DateTime {
-        utc: sub_offset(local, offset)?,
-        offset,
-        zone: zone_spelling,
-    })
-}
-
-/// The shared step of a present zone spec's completion, called after
-/// the wall decode (the decode's own rejections keep their precedence):
-/// the offset the body supplied is parsed — its own rejection answers
-/// before any zone classification — and the spelling is classified.
-/// Both facts ride back to the completion, which keeps only its own
-/// named-zone arm: a written spelling is `Some` (the completion's
-/// uniform written arm completes it through [`resolve_written_zone`],
-/// on the parsed supplied offset), a named zone is `None` (the chrono
-/// path resolves it under [`OverlapPolicy::for_literal`], the far-year
-/// civil path rejects it).
-fn written_zone(
-    z: &str,
-    supplied_offset: Option<&str>,
-) -> Result<(Option<WrittenZone>, Option<i32>)> {
-    let want = supplied_offset.map(parse_offset).transpose()?;
-    Ok((zone_kind(z).written(), want))
-}
-
 /// The far-year civil body of a zoned literal (ADR-0683): the wall clock
 /// a `Y-M-D` body whose year is outside chrono's range names — the one
 /// body parse the localdatetime and zoned-literal paths share — or
@@ -714,67 +613,4 @@ fn civil_wall(body: &str) -> Option<CivilWall> {
         day,
         time,
     })
-}
-
-/// Complete a far-year zoned datetime (ADR-0683): the civil wall clock
-/// plus an offset or `Z` zone spec — the two spellings whose completion
-/// never runs a zone-calendar resolution. A named zone at a far year keeps
-/// the rejection; the resolver is chrono-bound there.
-fn civil_zoned_dt(s: &str, spec: LiteralZoneSpec<'_>, wall: CivilWall) -> Result<Temporal> {
-    let CivilWall {
-        year,
-        month,
-        day,
-        time,
-    } = wall;
-    let LiteralZoneSpec {
-        zone,
-        supplied_offset,
-    } = spec;
-    let (written, want) = written_zone(zone, supplied_offset)?;
-    let (offset, zone_spelling) = match written {
-        Some(written) => resolve_written_zone(written, zone, want)?,
-        // A named zone at a far year keeps the rejection — the
-        // resolver is chrono-bound there, and the civil wall
-        // clock never reaches it.
-        None => {
-            return Err(Error::ty(format!(
-                "cannot parse datetime '{s}': a named time zone needs a year within \
-                 {}..={}",
-                chrono_year_min(),
-                chrono_year_max()
-            )))
-        }
-    };
-    Ok(Temporal::CivilZoned(Box::new(CivilZonedFields {
-        year,
-        month,
-        day,
-        time,
-        offset,
-        zone: zone_spelling,
-    })))
-}
-
-/// The `(offset, zone spelling)` a written-offset zone spec completes to
-/// — the one policy the chrono path and the far-year civil fallback
-/// share: every written spelling resolves through the one offset grammar
-/// with the supplied-offset check, and each variant keeps its own zone —
-/// `Z` the canonical UTC spelling, a numeric offset nothing, a
-/// `GMT`/`UTC`-prefixed one its canonical id.
-fn resolve_written_zone(
-    written: WrittenZone,
-    z: &str,
-    want: Option<i32>,
-) -> Result<(i32, Option<String>)> {
-    let offset = parse_offset(z)?;
-    check_matching_offset(z, want, offset)?;
-    Ok((
-        offset,
-        match written {
-            WrittenZone::Utc => Some("Z".to_string()),
-            WrittenZone::Fixed => None,
-            WrittenZone::Prefixed => Some(prefixed_zone_id(z)),
-        },
-    ))
 }

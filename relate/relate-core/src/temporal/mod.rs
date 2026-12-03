@@ -57,6 +57,7 @@ mod tests_ranges;
 mod tests_zone;
 mod truncate;
 mod zone;
+mod zoned;
 
 use format::format_zone_offset;
 
@@ -79,7 +80,7 @@ pub use constructor_name::{accepts_pattern, clock_kind, constructor_kind, is_con
 pub use format::format_pattern;
 pub use parse::{
     datetime_from_epoch, datetime_from_epoch_millis, padded_iso_date_value, parse_iso,
-    parse_pattern,
+    parse_pattern, parse_stored_iso,
 };
 pub use truncate::{truncate, truncate_now};
 pub use zone::{
@@ -241,6 +242,16 @@ impl TemporalKind {
     /// reader is the inverse, [`Self::from_wire_name`].
     pub(crate) fn wire_name(self) -> &'static str {
         self.spellings().2
+    }
+
+    /// The kind the lowercase name spelling names — the inverse of
+    /// [`Self::name`], the durable codec's tag dispatch (the WAL's
+    /// tagged-JSON value form), so the tag→kind direction reads the one
+    /// spelling table instead of re-stating the tags; `None` for every
+    /// other string. Case-sensitive like [`Self::from_wire_name`]: the
+    /// tag is the encoder's own spelling, not a user call name.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        EVERY_KIND.iter().copied().find(|kind| kind.name() == name)
     }
 
     /// The kind the `valueType()` UPPER wire name names — the inverse of
