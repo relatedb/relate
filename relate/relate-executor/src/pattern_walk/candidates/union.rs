@@ -94,7 +94,7 @@ pub(super) fn seek_union(
 
     if let Some(want) = plain_want {
         if relate_planner::plain_limit_declines_mixed_union(
-            want,
+            want as u64,
             declined_rows,
             graph.base().approx_node_count(),
         ) {

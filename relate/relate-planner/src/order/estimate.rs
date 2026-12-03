@@ -77,17 +77,16 @@ const PLAIN_LIMIT_FALLBACK_FACTOR: u64 = 4;
 
 /// Whether a plain `SKIP+LIMIT` bound (`want`, no `ORDER BY` / `DISTINCT`)
 /// should decline a mixed-crossover disjunction union upfront rather than
-/// materializing and sorting it. Fires only when at least one arm is
-/// crossover-declined (`declined_rows > 0`), halting at `want` saves at least
-/// `ADR_0493_CROSSOVER_FACTOR`x work, and the store is not dominated by
-/// unrelated labels (`approx_store_nodes <= PLAIN_LIMIT_FALLBACK_FACTOR * declined_rows`).
+/// materializing and sorting it. Fires only when halting at `want` saves at
+/// least `ADR_0493_CROSSOVER_FACTOR`x work (which implies `declined_rows > 0`)
+/// and the store is not dominated by unrelated labels
+/// (`approx_store_nodes <= PLAIN_LIMIT_FALLBACK_FACTOR * declined_rows`).
 pub fn plain_limit_declines_mixed_union(
-    want: usize,
+    want: u64,
     declined_rows: u64,
     approx_store_nodes: u64,
 ) -> bool {
-    declined_rows > 0
-        && (want as u64).saturating_mul(ADR_0493_CROSSOVER_FACTOR) < declined_rows
+    want.saturating_mul(ADR_0493_CROSSOVER_FACTOR) < declined_rows
         && approx_store_nodes <= declined_rows.saturating_mul(PLAIN_LIMIT_FALLBACK_FACTOR)
 }
 
