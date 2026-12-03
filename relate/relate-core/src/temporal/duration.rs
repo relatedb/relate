@@ -5,26 +5,12 @@
 use crate::{Error, Result};
 
 use super::exact::{DurationTiers, ExactAccumulator};
+use super::rejection::unparseable_duration_text;
 use super::zone::split_leading_sign;
 use super::{
-    decimal_comma_as_dot, range_err, DurationField, Temporal, MONTHS_PER_YEAR, NANOS_PER_SECOND,
+    decimal_comma_as_dot, range_err, seconds_fraction_over_budget, DurationField, Temporal,
+    MONTHS_PER_YEAR,
 };
-
-/// The one spelling of the reference engine's duration-text rejection:
-/// every malformed ISO duration text — a missing designator, a dangling
-/// or malformed component, a repeat or reorder, an over-wide seconds
-/// fraction, the surrounding whitespace [`parse_iso`](super::parse) rules
-/// out at the literal entry — answers it (the decimal rule keeps its
-/// own, more specific suffix on the same base).
-pub(super) fn unparseable_duration_text() -> Error {
-    Error::argument_error("Text cannot be parsed to a Duration")
-}
-
-/// The seconds fraction's digit budget: the decimal width of the
-/// nanosecond resolution ([`NANOS_PER_SECOND`]). A wider fraction names a
-/// sub-nanosecond value, which the reference engine refuses to parse —
-/// never a silent truncation to the nanosecond tier.
-const SECONDS_FRACTION_DIGITS: usize = NANOS_PER_SECOND.ilog10() as usize;
 
 pub(super) fn parse_duration_iso(input: &str) -> Result<Temporal> {
     // The parsed text carries the normalized separator: a `,` fraction is
@@ -307,14 +293,15 @@ fn decimal_outside_last_component() -> Error {
 }
 
 /// The seconds fraction's digit budget, the one precision policy both
-/// duration spellings' seconds fields answer — the numeral form's `S`
-/// component and the datetime-style seconds field alike. The field is
-/// named the same typed way for both spellings; a wider fraction names a
-/// sub-nanosecond value, which the reference engine refuses to parse —
-/// never a silent truncation to the nanosecond tier.
+/// duration spellings' seconds fields answer through the one predicate
+/// — the numeral form's `S` component and the datetime-style seconds
+/// field alike. The field is named the same typed way for both
+/// spellings; a wider fraction names a sub-nanosecond value, which the
+/// reference engine refuses to parse — never a silent truncation to the
+/// nanosecond tier.
 fn seconds_fraction_within_budget(field: DurationField, frac_digits: Option<usize>) -> Result<()> {
     if matches!(field, DurationField::Seconds)
-        && frac_digits.is_some_and(|digits| digits > SECONDS_FRACTION_DIGITS)
+        && frac_digits.is_some_and(seconds_fraction_over_budget)
     {
         return Err(unparseable_duration_text());
     }

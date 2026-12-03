@@ -249,6 +249,17 @@ impl OverlapPolicy {
             Self::Require(_) => None,
         }
     }
+
+    /// The policy a zoned literal's named-zone resolution takes, from the
+    /// offset the body supplied beside its bracket: a supplied one
+    /// requires the zone's own occurrence of the wall clock (never
+    /// silently replaced), none supplied resolves an overlap at its
+    /// earliest (pre-transition) occurrence — and a gap shifts forward
+    /// only when none was written ([`Self::shifts_gap`]). The selection
+    /// lives beside the policy set it chooses from, not at the literal.
+    pub(super) fn for_literal(supplied: Option<i32>) -> Self {
+        supplied.map_or(Self::Earliest, Self::Require)
+    }
 }
 
 /// The offset at a UTC instant, without the wall-clock resolution policy.

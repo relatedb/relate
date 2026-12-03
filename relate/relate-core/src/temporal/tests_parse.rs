@@ -450,3 +450,155 @@ fn second_of_minute_60_is_rejected_in_every_literal_spelling() {
         assert!(parse_iso(kind, text).is_ok(), "{kind}('{text}') rejected");
     }
 }
+
+/// REL8-2609: a seconds fraction wider than nine digits — the nanosecond
+/// resolution's decimal width, the documented maximum — is the reference
+/// engine's per-type parse rejection, never a silently truncated
+/// nanosecond value (`localdatetime('…T10:15:30.1234567891')` answered
+/// `…T10:15:30.123456789`). Every time-bearing string kind answers it:
+/// both datetime kinds in every zone spelling (offset, `Z`, bracket),
+/// the far-year civil body and the week-date fallback body, both time
+/// kinds in colon and compact spellings, the decimal comma, and the
+/// trailing-zero tenth digit — the budget counts digits, not value.
+/// The unit-level rendering is the clock kinds' own parse-fault class
+/// (`Error::ty`); a literal's compile-time construction re-classes it
+/// to the `SyntaxError` class the query level answers with — the same
+/// split every unparseable temporal text carries.
+#[test]
+fn an_over_wide_seconds_fraction_is_rejected_per_kind() {
+    for (kind, text, ty) in [
+        (
+            "localdatetime",
+            "2024-02-29T10:15:30.1234567891",
+            "LocalDateTime",
+        ),
+        ("datetime", "2024-02-29T10:15:30.1234567891", "DateTime"),
+        ("datetime", "2024-02-29T10:15:30.1234567891Z", "DateTime"),
+        (
+            "datetime",
+            "2024-02-29T10:15:30.1234567891+05:30",
+            "DateTime",
+        ),
+        (
+            "datetime",
+            "2024-02-29T10:15:30.1234567891[Asia/Tokyo]",
+            "DateTime",
+        ),
+        // The far-year civil body completes through its own arm, the
+        // week-date body through the fallback arm of the body parse —
+        // every decode that accepted the text answers the budget.
+        (
+            "localdatetime",
+            "+999999999-12-31T10:15:30.1234567891",
+            "LocalDateTime",
+        ),
+        ("datetime", "+275760-09-13T10:15:30.1234567891Z", "DateTime"),
+        (
+            "localdatetime",
+            "2024-W09-7T10:15:30.1234567891",
+            "LocalDateTime",
+        ),
+        (
+            "localdatetime",
+            "2024-02-29T10:15:30,1234567891",
+            "LocalDateTime",
+        ),
+        ("time", "10:15:30.1234567891", "Time"),
+        ("time", "10:15:30.1234567891-05:00", "Time"),
+        ("time", "101530.1234567891", "Time"),
+        ("time", "101530,1234567891", "Time"),
+        ("localtime", "10:15:30.1234567891", "LocalTime"),
+        ("localtime", "101530.1234567891", "LocalTime"),
+        // The budget counts digits: a tenth digit rejects even when it
+        // names no more value (a trailing zero).
+        ("localtime", "10:15:30.1234567890", "LocalTime"),
+        ("datetime", "2024-02-29T10:15:30.1234567890Z", "DateTime"),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            format!("type error: Text cannot be parsed to a {ty}"),
+            "{kind}('{text}')"
+        );
+    }
+}
+
+/// REL8-2609: the nine-digit-or-fewer fractions keep parsing — the
+/// budget's floor is the documented maximum, not a smaller one — and the
+/// rejections the over-wide fraction must not disturb keep their own
+/// texts: a leap second its component message, a malformed or
+/// minute-fraction body its whole-literal one.
+#[test]
+fn nine_digit_and_shorter_fractions_parse_and_neighbor_rejections_keep_their_texts() {
+    for (kind, text, expected) in [
+        (
+            "localdatetime",
+            "2024-02-29T10:15:30.123456789",
+            "2024-02-29T10:15:30.123456789",
+        ),
+        (
+            "datetime",
+            "2024-02-29T10:15:30.123456789Z",
+            "2024-02-29T10:15:30.123456789Z",
+        ),
+        ("time", "10:15:30.123456789", "10:15:30.123456789Z"),
+        ("localtime", "10:15:30.123456789", "10:15:30.123456789"),
+        (
+            "localdatetime",
+            "2024-02-29T10:15:30,1234",
+            "2024-02-29T10:15:30.1234",
+        ),
+        (
+            "datetime",
+            "2024-02-29T10:15:30.5[Europe/Stockholm]",
+            "2024-02-29T10:15:30.5+01:00[Europe/Stockholm]",
+        ),
+        ("time", "101530.5", "10:15:30.5Z"),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap().iso_string(),
+            expected,
+            "{kind}('{text}')"
+        );
+    }
+    // The leap second keeps its component message — the budget is owed
+    // only by a decoded clock, and the decode classifies `:60` first.
+    for (kind, text) in [
+        ("localtime", "10:15:60.1234567891"),
+        ("localdatetime", "2024-02-29T10:15:60.1234567891"),
+        ("datetime", "2024-02-29T10:15:60.1234567891Z"),
+    ] {
+        let err = parse_iso(kind, text).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Invalid value for SecondOfMinute (valid values 0 - 59): 60"),
+            "{kind}('{text}'): {err}"
+        );
+    }
+    // A body the decode never accepted keeps the kind's own
+    // unparseable-text rejection: an impossible calendar date, and a
+    // fraction after the minute field — never decoded, so never
+    // truncated.
+    for (kind, text, fragment) in [
+        (
+            "localdatetime",
+            "2024-02-99T10:15:30.1234567891",
+            "Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "localdatetime",
+            "2024-02-29T10:15.1234567891",
+            "Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "time",
+            "10:15.1234567891",
+            "Text cannot be parsed to a Time",
+        ),
+    ] {
+        let err = parse_iso(kind, text).unwrap_err();
+        assert!(
+            err.to_string().contains(fragment),
+            "{kind}('{text}'): {err}"
+        );
+    }
+}

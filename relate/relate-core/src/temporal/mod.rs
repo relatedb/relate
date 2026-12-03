@@ -21,6 +21,7 @@ mod field_rules;
 mod format;
 mod parse;
 mod pattern;
+mod rejection;
 mod relations;
 #[cfg(test)]
 mod test_support;
@@ -199,6 +200,16 @@ impl TemporalKind {
     /// layer's operand-mismatch sentences read.
     pub fn camel_name(self) -> &'static str {
         self.spellings().1
+    }
+
+    /// The reference engine's per-type temporal-text rejection sentence —
+    /// the one spelling of the text every temporal parse rejection
+    /// answers, on this kind's own CamelCase name. The two rejection
+    /// classes (`rejection.rs`'s constructors) wrap this one sentence in
+    /// their own `Error` class; the kind→class routing stays the
+    /// constructors' single match.
+    pub(super) fn text_cannot_be_parsed_to(self) -> String {
+        format!("Text cannot be parsed to a {}", self.camel_name())
     }
 }
 
@@ -397,6 +408,21 @@ pub(super) fn decimal_comma_as_dot(s: &str) -> std::borrow::Cow<'_, str> {
     } else {
         std::borrow::Cow::Borrowed(s)
     }
+}
+
+/// The seconds fraction's digit budget — the width the one published
+/// predicate ([`seconds_fraction_over_budget`]) compares against: the
+/// decimal width of the nanosecond resolution ([`NANOS_PER_SECOND`]).
+const SECONDS_FRACTION_DIGITS: usize = NANOS_PER_SECOND.ilog10() as usize;
+
+/// Whether a seconds fraction of `digits` digits is wider than the
+/// nanosecond tier's decimal width ([`SECONDS_FRACTION_DIGITS`]) — the
+/// one published budget predicate every temporal grammar's fraction
+/// policy reads: the duration text's seconds fields (their digit count
+/// from the numeral split) and the string kinds' classified rejection
+/// (derived from the literal's text) alike.
+pub(super) fn seconds_fraction_over_budget(digits: usize) -> bool {
+    digits > SECONDS_FRACTION_DIGITS
 }
 
 /// Nanoseconds of the UTC clock time a `Time` denotes. Deliberately *not*
