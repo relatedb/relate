@@ -1,15 +1,12 @@
 //! `CREATE`/`MERGE` pattern materialization and property sanitization.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use relate_core::{Error, ErrorKind, NodeId, Path, RelId, Result, Value};
-use relate_ir::{
-    Direction, DynamicLabelQuantifier, Expr, LabelExpr, NodePattern, PathPattern, PatternElement,
-    RelPattern,
-};
+use relate_ir::{Direction, Expr, LabelExpr, NodePattern, PathPattern, PatternElement, RelPattern};
 use relate_names::{NamedToken, SmallName};
 
-use crate::eval::{dynamic_label_names, eval};
+use crate::eval::{eval, resolve_label_list, WriteLabelForm};
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::PatternMapRole;
 use crate::row::Row;
@@ -139,49 +136,18 @@ pub(crate) fn expr_graph_sensitive(expr: &Expr) -> bool {
     expr.any(&mut |e| e.is_scope_bearing())
 }
 
+/// A CREATE/MERGE pattern's label expression, resolved through the one
+/// shared label-list resolver ([`resolve_label_list`]) — the
+/// conjunctions-allowed position. The `$any()` arm is the backstop: the
+/// front's battery (`validate_dynamic_label_no_any`) owns the
+/// row-independent rule.
 pub(crate) fn resolve_creation_labels(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
     expr: Option<&LabelExpr>,
 ) -> Result<Vec<String>> {
-    fn append(
-        graph: &ExecGraph<'_>,
-        row: &Row,
-        params: &BTreeMap<String, Value>,
-        expr: &LabelExpr,
-        out: &mut Vec<String>,
-    ) -> Result<()> {
-        match expr {
-            LabelExpr::Label(name) => out.push(name.to_string()),
-            LabelExpr::And(items) => {
-                for item in items {
-                    append(graph, row, params, item, out)?;
-                }
-            }
-            LabelExpr::Dynamic { expr, quantifier } => {
-                if *quantifier == DynamicLabelQuantifier::Any {
-                    return Err(Error::semantic(
-                        "InvalidLabelExpression: $any() is not allowed in CREATE/MERGE",
-                    ));
-                }
-                out.extend(dynamic_label_names(graph, row, params, expr)?);
-            }
-            _ => {
-                return Err(Error::semantic(
-                    "InvalidLabelExpression: CREATE/MERGE only supports conjunctions",
-                ))
-            }
-        }
-        Ok(())
-    }
-    let mut labels = Vec::new();
-    if let Some(expr) = expr {
-        append(graph, row, params, expr, &mut labels)?;
-    }
-    let mut seen = HashSet::new();
-    labels.retain(|label| seen.insert(label.clone()));
-    Ok(labels)
+    resolve_label_list(graph, row, params, expr, WriteLabelForm::CreateMerge)
 }
 
 /// The pattern MERGE matches (and null-checks) against: a property-map

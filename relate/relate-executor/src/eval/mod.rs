@@ -54,7 +54,8 @@ pub(crate) use aggregate::{
 pub(crate) use fold::{extreme_offer, fold_extreme, fold_quantifier, Extreme};
 pub(crate) use items::{into_items, iterated, open_source, Elements};
 pub(crate) use labels::{
-    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_write_labels,
+    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_label_list,
+    resolve_write_labels, WriteLabelForm,
 };
 pub(crate) use membership_index::member_of;
 // The expression walkers live in `relate-ir` next to `Expr::children`
