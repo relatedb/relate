@@ -401,7 +401,7 @@ pub struct ReadAdmission<'a> {
     pub ontology_document: Option<&'a str>,
 }
 
-/// The first step of every write boundary: the `DeleteConnectedNode`
+/// The delete step of every write boundary: the `DeleteConnectedNode`
 /// check of each node deleted while still related (ADR-0760). Its own home
 /// so an entry that defers the rest of the boundary
 /// ([`execute_unvalidated`]) still closes the statement's delete
@@ -410,12 +410,15 @@ fn close_delete_boundary(graph: &ExecGraph<'_>) -> Result<()> {
     graph.check_connected_deletes()
 }
 
-/// The write boundary a batch of writes closes with, in order: the delete
+/// The write boundary a batch of writes closes with, in order: the
+/// uniqueness violation a write recorded when it landed (ADR-0765 — the
+/// write-time check, so it outranks every commit-time check), the delete
 /// boundary ([`close_delete_boundary`]), the graph type's property default
 /// values, then the constraint validation. One home beside the write
 /// pipeline — the statement boundary ([`execute`]) and the `CALL { … } IN
 /// TRANSACTIONS` batch attempt both call it, so the two cannot drift.
 pub(crate) fn close_write_boundary(graph: &ExecGraph<'_>) -> Result<()> {
+    graph.check_unique_writes()?;
     close_delete_boundary(graph)?;
     property_defaults::apply_property_defaults(graph)?;
     validate_constraints(graph)

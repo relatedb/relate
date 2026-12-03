@@ -192,6 +192,7 @@ mod type_error_classes;
 mod typed_ir_exprs;
 mod undefined_variable;
 mod unicode_identifiers;
+mod unique_constraint_write_time;
 mod unit_body_concluding_call;
 mod untyped_var_length_label_target;
 mod unwind_drain_charge;

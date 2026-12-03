@@ -219,6 +219,18 @@ pub(crate) enum ResolvedWrite {
     LabelsFunction(NodeId, Vec<String>, LabelsFunctionOp),
 }
 
+impl ResolvedWrite {
+    /// The entity a property item writes; `None` for a label item.
+    fn property_target(&self) -> Option<EntityId> {
+        match self {
+            ResolvedWrite::ReplaceAllProps(entity, _)
+            | ResolvedWrite::Prop(entity, _, _)
+            | ResolvedWrite::MergeMap(entity, _) => Some(*entity),
+            ResolvedWrite::LabelsFunction(..) => None,
+        }
+    }
+}
+
 /// Resolve a write item's target expression to the entity id it names,
 /// raising the non-entity rejection *here*, where the target's shape is
 /// still visible — so the class is decided once, by the shape
@@ -504,16 +516,33 @@ pub(crate) fn resolve_sets(
 /// label target, a virtual or deleted node, a non-entity property target
 /// are all rejected there — so every arm here calls an infallible graph
 /// verb and the whole function cannot fail (stellar F-3-5/F-3-6).
+///
+/// Consecutive property items on one entity are one change of it
+/// ([`ExecGraph::with_grouped_writes`], ADR-0765): `SET n.k1 = a, n.k2 = b`
+/// is judged by the write-time uniqueness check once, after both land.
 pub(crate) fn apply_resolved_writes(graph: &ExecGraph<'_>, resolved: Vec<ResolvedWrite>) {
-    for item in resolved {
-        match item {
-            ResolvedWrite::ReplaceAllProps(entity, map) => graph.replace_properties(entity, map),
-            ResolvedWrite::Prop(entity, key, val) => graph.set_property(entity, &key, val),
-            ResolvedWrite::MergeMap(entity, map) => graph.merge_properties(entity, &map),
-            ResolvedWrite::LabelsFunction(id, labels, op) => {
-                apply_label_verb(graph, id, op, labels)
-            }
+    let mut items = resolved.into_iter().peekable();
+    while let Some(item) = items.next() {
+        match item.property_target() {
+            Some(entity) => graph.with_grouped_writes(entity, || {
+                apply_resolved_write(graph, item);
+                while let Some(next) = items.next_if(|next| next.property_target() == Some(entity))
+                {
+                    apply_resolved_write(graph, next);
+                }
+            }),
+            None => apply_resolved_write(graph, item),
         }
+    }
+}
+
+/// Apply one resolved SET or REMOVE item.
+fn apply_resolved_write(graph: &ExecGraph<'_>, item: ResolvedWrite) {
+    match item {
+        ResolvedWrite::ReplaceAllProps(entity, map) => graph.replace_properties(entity, map),
+        ResolvedWrite::Prop(entity, key, val) => graph.set_property(entity, &key, val),
+        ResolvedWrite::MergeMap(entity, map) => graph.merge_properties(entity, &map),
+        ResolvedWrite::LabelsFunction(id, labels, op) => apply_label_verb(graph, id, op, labels),
     }
 }
 

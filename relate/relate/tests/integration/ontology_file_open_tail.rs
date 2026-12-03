@@ -643,7 +643,7 @@ fn a_multi_pair_relationship_type_defines_no_graph_type() {
         Value::Int(0)
     );
     // The singly-declared type beside it still enforces both endpoints.
-    let refused = err_text(conn.query("CREATE (:Odd)-[:KNOWS]->(:Source {title: 's1'})"));
+    let refused = err_text(conn.query("CREATE (:Odd)-[:KNOWS]->(:Source {title: 's2'})"));
     assert!(
         refused.starts_with("ConstraintValidationFailed: endpoint label presence verification"),
         "the singly-declared type still enforces: {refused}"
