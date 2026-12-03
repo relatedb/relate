@@ -31,13 +31,16 @@ const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
 /// `SET n['x']=n.y, n['y']=n.x` on {x:0, y:1} yields x=1, y=0).
 ///
 /// Within one item, the *target* resolves before the item's payload —
-/// the RHS value, dynamic key, map source, or label list — and a null
-/// target drops the item without evaluating any of it (REL8-2596):
-/// Neo4j skips the whole right-hand side of a SET on a null entity
-/// (`OPTIONAL MATCH (n:Person {name:'nobody'}) SET n.age = 1/0`
-/// returns, it does not divide by zero), so the payload's own errors
-/// never surface for that row. A *present* target still evaluates the
-/// payload exactly as before.
+/// the RHS value, map source, or label list — and a null target drops
+/// the item without evaluating any of it: Neo4j skips the whole
+/// right-hand side of a SET on a null entity (`OPTIONAL MATCH
+/// (n:Person {name:'nobody'}) SET n.age = 1/0` returns, it does not
+/// divide by zero), so the payload's own errors never surface for that
+/// row. A *present* target still evaluates the payload exactly as
+/// before. The dynamic property key is the one payload-position
+/// exception: it belongs to the target, so it resolves even on a null
+/// entity and a wrong-typed key raises its type error there exactly as
+/// on a present one (REL8-2780).
 ///
 /// The resolve and apply halves are separate (and `pub(crate)`) so a
 /// composing arm can patch between them — REMOVE's own resolve half
@@ -276,12 +279,14 @@ fn resolve_entity(
 
 /// Resolve one write item's `n.k` / `n[expr]` property target against the
 /// pre-clause state (CIP-241). The entity is evaluated first; a null
-/// entity yields no target (`None`) and the key expression is never
-/// evaluated for it, so a null target cannot raise the dynamic-key type
-/// error. The key is the static name for `n.k`, the validated runtime
-/// value for `n[expr]`. Any other target shape fails with the caller's
-/// own expected-property error. Shared by SET and REMOVE so both clauses
-/// observe identical target semantics.
+/// entity yields no target (`None`) and the item's payload is dropped
+/// with it — but the *dynamic key* still resolves: the key belongs to
+/// the target, not to the skipped right-hand side, so a wrong-typed key
+/// raises its type error on a null target exactly as on a present one
+/// (REL8-2780, the reference engine's order). The key is the static name
+/// for `n.k`, the validated runtime value for `n[expr]`. Any other target
+/// shape fails with the caller's own expected-property error. Shared by
+/// SET and REMOVE so both clauses observe identical target semantics.
 fn resolve_property_target(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -300,23 +305,23 @@ fn resolve_property_target(
         Expr::DynamicProperty { expr, key } => (expr, KeySource::Dynamic(key)),
         _ => return Err(Error::ty(err)),
     };
-    let Some(entity) = resolve_entity(
+    let entity = resolve_entity(
         graph,
         row,
         expr,
         err,
         TargetReject::classify(target),
         params,
-    )?
-    else {
-        return Ok(None);
-    };
+    )?;
     let key = match key {
-        // The property key renders once, at the write it names.
+        // The property key renders once, at the write it names. A
+        // dynamic key renders even when the entity resolved to null:
+        // the null-entity skip drops the item's payload, never the
+        // target's own key (REL8-2780).
         KeySource::Static(key) => key.to_string(),
         KeySource::Dynamic(key) => dynamic_property_key(eval(graph, row, key, params)?)?,
     };
-    Ok(Some((entity, key)))
+    Ok(entity.map(|entity| (entity, key)))
 }
 
 /// An entity value's current properties: refreshed from the graph when the

@@ -3,7 +3,8 @@
 //! runtime-resolved empty or NUL-containing property key and a
 //! wrong-typed dynamic label; non-entity write targets fall into the
 //! static and runtime error classes by the target's shape; a null SET
-//! target skips the item's whole right-hand side (REL8-2596); DELETE
+//! target skips the item's whole right-hand side while the target's own
+//! dynamic key still resolves (REL8-2780); DELETE
 //! admits lists, paths and path sets through the one DeleteConnectedNode
 //! policy — judged at the end of the statement (ADR-0760) — and a
 //! deleted-but-bound relationship tombstones like a node.
@@ -80,18 +81,15 @@ fn set_property_rejects_a_list_holding_null() {
 }
 
 /// The one Holder fixture the null-skip tests share: a node carrying a
-/// wrong-typed dynamic label (`lbl`, an INTEGER) and a wrong-typed
-/// dynamic property key (`k`, an INTEGER), so neither payload is a
-/// plan-time constant. Returned as the [`Builder`] itself — the base
+/// wrong-typed dynamic label (`lbl`, an INTEGER) and a dynamic property
+/// key of the caller's choosing (`k` — an INTEGER for the wrong-typed-key
+/// rejections, a STRING for the valid-key no-op pin), so neither payload
+/// is a plan-time constant. Returned as the [`Builder`] itself — the base
 /// graph plus whatever the one case needs (a present `Person` target)
 /// is composed at the call site, no mode flag.
-fn holder_builder() -> Builder {
+fn holder_builder(key: Value) -> Builder {
     let builder = Builder::new();
-    builder.prop_node(
-        "holder",
-        &["Holder"],
-        &[("lbl", Value::Int(1)), ("k", Value::Int(5))],
-    );
+    builder.prop_node("holder", &["Holder"], &[("lbl", Value::Int(1)), ("k", key)]);
     builder
 }
 
@@ -119,9 +117,11 @@ fn set_on_a_null_entity_skips_the_whole_right_hand_side() {
 /// its source — so `+= null`'s admission failure cannot surface for a
 /// null target either — and a runtime dynamic label list (`SET n:$(lbl)`,
 /// live-verified) never resolves. REMOVE's dynamic label list rides the
-/// identical target-first order through the one shared resolver, and a
-/// runtime dynamic property key with a valid value beside the skipped
-/// RHS stays unevaluated with it.
+/// identical target-first order through the one shared resolver. A
+/// runtime dynamic property *key* is not payload — it belongs to the
+/// target, so it resolves even on the null entity (REL8-2780): the
+/// valid string key below resolves silently and the item still drops
+/// with its skipped right-hand side.
 #[test]
 fn set_on_a_null_entity_skips_the_map_label_and_key_payloads() {
     // `+= null` on a null target: the source is never evaluated, so its
@@ -146,21 +146,57 @@ fn set_on_a_null_entity_skips_the_map_label_and_key_payloads() {
         "MATCH (h:Holder) WITH h, h.lbl AS lbl \
          OPTIONAL MATCH (n:Person {name:'nobody'}) SET labels(n) += lbl",
     ] {
-        let result = exec_write_uncommitted(&holder_builder().done(), query);
+        let result = exec_write_uncommitted(&holder_builder(Value::Int(5)).done(), query);
         assert_eq!(result.stats.labels_added, 0, "{query}");
         assert_eq!(result.stats.labels_removed, 0, "{query}");
     }
-    // A valid runtime string key beside a failing RHS: the whole item
-    // skips, key and right-hand side together.
-    let builder = Builder::new();
-    builder.prop_node("holder", &["Holder"], &[("k", Value::String("age".into()))]);
-    let g = builder.done();
+    // A valid runtime string key beside a failing RHS: the key resolves
+    // (it belongs to the target, REL8-2780), the right-hand side stays
+    // skipped, and the item drops. This case is the family's one
+    // valid-key no-op pin.
+    let g = holder_builder(Value::String("age".into())).done();
     let result = exec_write_uncommitted(
         &g,
         "MATCH (h:Holder) WITH h, h.k AS k \
          OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[k] = 1/0",
     );
     assert_eq!(result.stats.properties_set, 0);
+}
+
+/// The null-entity skip drops the item's *payload*, never the target's
+/// own dynamic key (REL8-2780, found by differential testing against the
+/// reference engine): a wrong-typed runtime key on a null target raises
+/// the same runtime type error it raises on a present target, for SET
+/// and REMOVE alike, and a NULL key is the wrong type it is on a present
+/// target. Only the right-hand side value stays skipped; the valid-key
+/// no-op on a null target is the sibling test's one pin
+/// ([`set_on_a_null_entity_skips_the_map_label_and_key_payloads`]).
+#[test]
+fn set_on_a_null_entity_still_evaluates_the_dynamic_key() {
+    let g = holder_builder(Value::Int(5)).done();
+    for query in [
+        // The wrong-typed key through a WITH-projected variable…
+        "MATCH (h:Holder) WITH h, h.k AS k \
+         OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[k] = 1",
+        // …and inline at the target, for SET and REMOVE alike.
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[h.k] = 1",
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Person {name:'nobody'}) REMOVE n[h.k]",
+        // A NULL key is wrong-typed on a null target exactly as on a
+        // present one (`h.missing` reads back null).
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[h.missing] = 1",
+    ] {
+        let error = expect_write_error(&g, query);
+        assert!(
+            matches!(error, Error::InvalidArgumentType(_)),
+            "{query}: expected the InvalidArgumentType class, got: {error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("for node or relationship property key"),
+            "{query}: {error}"
+        );
+    }
 }
 
 /// The skip never weakens a present target (REL8-2596's other half):
@@ -201,7 +237,7 @@ fn set_on_a_present_entity_still_evaluates_the_right_hand_side() {
         "InvalidPropertyType",
     );
     // Wrong-typed runtime dynamic label and key, on a present target.
-    let builder = holder_builder();
+    let builder = holder_builder(Value::Int(5));
     builder.anon(&["Person"]);
     let g = builder.done();
     for (query, expected) in [
