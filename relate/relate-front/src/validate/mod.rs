@@ -109,7 +109,7 @@ pub use self::expressions::validate_expression_constraints;
 pub(crate) use self::functions::validate_function_admission;
 pub use self::functions::{
     every_name_gate, function_passes_name_gate, gated_function_names, is_known_function,
-    KNOWN_FUNCTIONS,
+    KNOWN_FUNCTIONS, SYNTAX_FORM_FUNCTIONS,
 };
 pub use self::index_hint::validate_index_hints;
 pub use self::match_shape::validate_match_shape;

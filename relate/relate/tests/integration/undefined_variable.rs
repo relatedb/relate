@@ -134,10 +134,10 @@ fn the_positions_the_binder_alone_served_resolve_the_folded_operand_too() {
         // A map projection's bound selector and its non-variable
         // selectors keep their answers, and a comprehension binder
         // shadows the selector's read inside its body.
-        "WITH 1 AS x UNWIND [1] AS p RETURN x{p} AS r",
+        "WITH {a: 1} AS x UNWIND [1] AS p RETURN x{p} AS r",
         "MATCH (n {a: 1}) RETURN n {.a} AS r",
         "MATCH (n {a: 1}) RETURN n {n} AS r",
-        "WITH 1 AS x RETURN [y IN [1] | x{y}] AS l",
+        "WITH {a: 1} AS x RETURN [y IN [1] | x{y}] AS l",
         // A SHOW clause's subquery bodies see the yield scope — the
         // source and the output names alike — exactly as the SHOW's own
         // WHERE does (a YIELD rename reaches an imported variable inside

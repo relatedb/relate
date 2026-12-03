@@ -260,6 +260,10 @@ impl Connection {
         // namespace.
         namespace.require_visible(self.inner.graph.preview())?;
         validate_calls(&self.inner.graph, logical, params)?;
+        // Every builtin call resolves against the executor's registry
+        // here, not first when a row evaluates it: a call the statement
+        // never evaluates is refused like one it does.
+        relate_executor::validate_function_calls(logical)?;
         passes(self.transaction_gate_error(logical))?;
         // ADR-0116 §2 (2026-11-04): the 42N79 auto-routing gate — after
         // CALL validation (a doubly-invalid statement reports the

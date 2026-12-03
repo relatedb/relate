@@ -15,7 +15,7 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::arithmetic::{add, concat, div, mod_op, mul, pow, sub};
-use super::function::entity::virtual_own_prop;
+use super::map_source::virtual_own_prop;
 use super::regex_cache::regex_is_match;
 use super::string::char_range;
 use super::{bool_operand, eval, predicate_value_holds};

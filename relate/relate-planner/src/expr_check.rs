@@ -123,17 +123,20 @@ pub(crate) fn is_delete_target(expr: &Expr) -> bool {
 
 /// The one property-access-on-non-map rejection: a variable bound to a
 /// path, scalar, or list has no properties to read. Shared by the
-/// `Expr::Property` arm and the map projection's `.key` shorthand (which
-/// reads a property of the projection target), so "what is not map-like"
-/// is decided once.
-fn reject_property_on_non_map(env: &Env, v: &SmallName) -> Result<()> {
+/// `Expr::Property` arm and the map projection's target (which the
+/// projection reads as a map), so "what is not map-like" is decided once;
+/// any other operand's kind is the runtime's to judge.
+fn reject_property_on_non_map(env: &Env, operand: &Expr) -> Result<()> {
+    let Expr::Variable(v) = operand else {
+        return Ok(());
+    };
     if matches!(
         env.get_name(v),
         Some(&Binding::Path | &Binding::Scalar | &Binding::List)
     ) {
-        return Err(Error::syntax(
-            "InvalidArgumentType: property access on a non-map value",
-        ));
+        return Err(
+            Error::invalid_argument_type("property access on a non-map value").into_syntax(),
+        );
     }
     Ok(())
 }
@@ -244,9 +247,7 @@ fn check_expr_ctx(
             check_call(env, is_write_procedure, name, args)?;
         }
         Expr::Property { expr: inner, .. } => {
-            if let Expr::Variable(v) = inner.as_ref() {
-                reject_property_on_non_map(env, v)?;
-            }
+            reject_property_on_non_map(env, inner)?;
             expr.try_each_child(&mut |child| check_expr(env, &mut *is_write_procedure, child))?;
         }
         Expr::Unary { op, expr: operand } => {
@@ -392,19 +393,18 @@ fn check_expr_ctx(
                     MapProjectionItem::KeyValue { value, .. } => {
                         check_expr(env, is_write_procedure, value)?
                     }
-                    MapProjectionItem::Property { .. } => {
-                        // The `.key` shorthand reads a property of the
-                        // projection target: same check as `Expr::Property`.
-                        if let Expr::Variable(v) = target.as_ref() {
-                            reject_property_on_non_map(env, v)?;
-                        }
-                    }
                     MapProjectionItem::Variable { name } => {
                         require_bound(env, name)?;
                     }
-                    MapProjectionItem::AllProperties => {}
+                    MapProjectionItem::Property { .. } | MapProjectionItem::AllProperties => {}
                 }
             }
+            // A projection reads its target as a map whatever its items
+            // (`u{}` and `u{k: v}` included): same check as
+            // `Expr::Property`, so a statically non-map target is refused
+            // before any row — after the items' name resolution, so an
+            // undefined name inside the projection keeps its own error.
+            reject_property_on_non_map(env, target)?;
         }
         Expr::ExistsSubquery { query } | Expr::CountSubquery { query } => {
             check_subquery_expression(

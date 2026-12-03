@@ -1,10 +1,12 @@
 //! The canonical known-function registry: every function name the engine
 //! accepts on lowered IR, advertised (`KNOWN_FUNCTIONS`, the `SHOW
 //! FUNCTIONS` source) or unadvertised (`UNADVERTISED_FUNCTIONS`, e.g. the
-//! lowering's internal renames). The planner binds against
-//! [`is_known_function`], so a name `SHOW FUNCTIONS` advertises can no
-//! longer be rejected by the binder (and vice versa). Unknown calls are
-//! rejected by the planner on the lowered IR (`UnknownFunction`).
+//! lowering's internal renames), plus the advertised grammar-form rows
+//! (`SYNTAX_FORM_FUNCTIONS`) `SHOW FUNCTIONS` also lists but no plain call
+//! reaches. The planner binds against [`is_known_function`], so a callable
+//! name `SHOW FUNCTIONS` advertises can no longer be rejected by the binder
+//! (and vice versa). Unknown calls are rejected by the planner on the
+//! lowered IR (`UnknownFunction`).
 //!
 //! Six registry names are additionally gated behind an ADR-0371 preview
 //! feature ([`PREVIEW_FUNCTIONS`], ADR-0497): they stay in the registry so
@@ -29,7 +31,7 @@ fn unknown_function_error(name: &str) -> EngineError {
     )
 }
 
-/// Known built-in function names.
+/// Known built-in function names: the advertised callable rows.
 ///
 /// Entries must be lowercase: `is_known_function` lowercases the call name
 /// before the lookup, so a mixed-case entry can never match a real call (it
@@ -160,13 +162,6 @@ pub const KNOWN_FUNCTIONS: &[&str] = &[
     "duration.inseconds",
     "pi",
     "e",
-    "none",
-    "any",
-    "all",
-    "single", // quantifiers parsed as functions sometimes
-    "reduce",
-    "shortestpath",
-    "allshortestpaths",
     "tobooleanornull",
     "tofloatornull",
     "tointegerornull",
@@ -209,11 +204,6 @@ pub const KNOWN_FUNCTIONS: &[&str] = &[
     // GQL compliance (CIP-263, CIP-247)
     "cardinality",
     "property_exists",
-    // The two adds (ADR-0497): CIP-217's `allReduce` parses to its own AST
-    // node, and the corpus's `toBooleanList` row (ShowFunctions.feature:231)
-    // converts element-wise — so each needs its catalogue row plus, for the
-    // latter, its dispatch.
-    "allreduce",
 ];
 
 /// Function names the binder accepts on lowered IR but which are *not* part
@@ -250,6 +240,25 @@ pub(crate) const UNADVERTISED_FUNCTIONS: &[&str] = &[
     "trim_spec",
     "trim_leading",
     "trim_trailing",
+];
+
+/// Advertised catalogue rows whose only call shape is their own grammar
+/// form — the list-predicate quantifiers (`any(x IN list WHERE p)`),
+/// `reduce`, `allReduce` (ADR-0497's add: CIP-217's form parses to its own
+/// AST node) and the shortest-path pair. `SHOW FUNCTIONS` lists them beside
+/// [`KNOWN_FUNCTIONS`], but they are not callable names: a plain call
+/// spelling (`any(1)`, which the parser leaves a function call when no
+/// `x IN` follows) names no function, so the binder refuses it as unknown.
+/// Each name sits in exactly one of the two tables.
+pub const SYNTAX_FORM_FUNCTIONS: &[&str] = &[
+    "all",
+    "allreduce",
+    "allshortestpaths",
+    "any",
+    "none",
+    "reduce",
+    "shortestpath",
+    "single",
 ];
 
 /// Every function-name gate enabled, derived from [`PREVIEW_FUNCTIONS`]
@@ -380,7 +389,8 @@ pub(crate) fn validate_function_admission(
 /// True when `name` (any casing) is a function the engine accepts: every
 /// advertised built-in (`KNOWN_FUNCTIONS`, which includes the aggregate
 /// names and their CIP-128 aliases) plus the unadvertised lowered-internal
-/// names (`UNADVERTISED_FUNCTIONS`). This is the single known-function
+/// names (`UNADVERTISED_FUNCTIONS`). The advertised grammar-form rows
+/// (`SYNTAX_FORM_FUNCTIONS`) are not callable names, so they are not here. This is the single known-function
 /// registry the planner binds against, so `SHOW FUNCTIONS` can no longer
 /// advertise a name the binder rejects.
 ///
@@ -478,10 +488,21 @@ mod tests {
         ] {
             assert!(KNOWN_FUNCTIONS.contains(&canonical), "{canonical} lost");
         }
-        // The two additions.
-        for added in ["tobooleanlist", "allreduce"] {
-            assert!(is_known_function(added), "{added} must be callable");
-            assert!(KNOWN_FUNCTIONS.contains(&added), "{added} is unadvertised");
+        // The two additions: `toBooleanList` is a callable row,
+        // `allReduce` an advertised grammar form.
+        assert!(KNOWN_FUNCTIONS.contains(&"tobooleanlist"));
+        assert!(is_known_function("tobooleanlist"));
+        assert!(SYNTAX_FORM_FUNCTIONS.contains(&"allreduce"));
+    }
+
+    /// The grammar-form rows never bind as a plain call, in any casing,
+    /// and no name sits in both tables.
+    #[test]
+    fn grammar_form_rows_are_not_callable_names() {
+        for name in SYNTAX_FORM_FUNCTIONS {
+            assert!(!KNOWN_FUNCTIONS.contains(name), "{name} is in both tables");
+            assert!(!is_known_function(name), "{name} binds as a plain call");
+            assert!(!is_known_function(&name.to_ascii_uppercase()), "{name}");
         }
     }
 

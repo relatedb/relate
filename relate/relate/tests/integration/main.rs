@@ -112,6 +112,7 @@ mod labs801_reltype_ids;
 mod labs832_phase_envelope;
 mod load_csv;
 mod map_literal_string_key;
+mod map_projection_target;
 mod markdown_vault_e2e;
 mod match_mode_bindings;
 mod match_shape_validation;

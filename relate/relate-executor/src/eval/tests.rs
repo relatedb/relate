@@ -7,6 +7,7 @@
 use super::*;
 use crate::graph::Graph;
 use relate_core::VectorCoordKind;
+use relate_ir::MapProjectionItem;
 use relate_model::VectorCoords;
 use std::sync::Arc;
 

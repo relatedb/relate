@@ -139,6 +139,23 @@ pub(crate) fn walk_plan_exprs<'a>(plan: &'a LogicalPlan, on_expr: &mut impl FnMu
     walk_plan(plan, &mut |_| {}, on_expr);
 }
 
+/// The fallible form of [`walk_plan_exprs`]: `on_expr` judges each
+/// expression of the plan, and the first error is the walk's answer (the
+/// later expressions are not judged). The executor's compile-time
+/// builtin-call check reads it.
+pub fn try_walk_plan_exprs<'a>(
+    plan: &'a LogicalPlan,
+    on_expr: &mut impl FnMut(&'a Expr) -> Result<()>,
+) -> Result<()> {
+    let mut result = Ok(());
+    walk_plan_exprs(plan, &mut |expr| {
+        if result.is_ok() {
+            result = on_expr(expr);
+        }
+    });
+    result
+}
+
 /// [`walk_plan_clauses`]' full-descent walk, seeing every expression of
 /// the plan as well as every clause. Rides [`LogicalPlan::parts`], the one
 /// stage→parts flatten.

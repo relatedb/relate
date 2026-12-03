@@ -28,7 +28,6 @@ mod string;
 mod temporal;
 mod vector;
 
-pub(super) use entity::entity_backing_map;
 pub(crate) use registry::is_row_unstable_node;
 use registry::{arity_rejection, lookup_builtin, Applied, BuiltinImplementation, BuiltinRow};
 
@@ -46,6 +45,15 @@ fn resolve_call(n: &str, args: &[Expr]) -> Result<Option<&'static BuiltinRow>> {
         return Err(Error::syntax(arity_rejection(n, requirement, args.len())));
     }
     Ok(Some(builtin))
+}
+
+/// The compile-time half of [`function`]'s resolution for one call: a call
+/// outside its builtin row's arity contract is the error the evaluated
+/// call reports, decided before any argument exists. A name without a
+/// builtin row (an aggregate, a `graph.*` selector) has no row contract
+/// here — whether a name exists is the planner's binder's question.
+pub(crate) fn check_call_arity(name: &str, args: &[Expr]) -> Result<()> {
+    resolve_call(&lowercase_name(name), args).map(|_| ())
 }
 
 /// The lower-cased call name, borrowed when it already is lower case (the

@@ -23,7 +23,7 @@ use web_time::Instant;
 pub use lower::{
     lower_expr, lower_order, lower_statement, lower_statement_with_limits, lower_type_expr,
 };
-pub use validate::{is_known_function, KNOWN_FUNCTIONS};
+pub use validate::{is_known_function, KNOWN_FUNCTIONS, SYNTAX_FORM_FUNCTIONS};
 
 // `StatementPolicy` is reached through its home module, `validate`, so the
 // type has one public path rather than a second re-export alias (LABS-311).

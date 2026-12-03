@@ -354,6 +354,14 @@ impl Error {
         Self::invalid_argument_type(expected_type_detail(expected, actual))
     }
 
+    /// A map-entity operand of another type — the shared
+    /// [`map_entity_mismatch_detail`] sentence under the
+    /// `InvalidArgumentType:` token, the one constructor of that runtime
+    /// rejection (`keys()`, the map projection's target).
+    pub fn map_entity_mismatch(actual: &str) -> Self {
+        Self::invalid_argument_type(map_entity_mismatch_detail(actual))
+    }
+
     /// A value outside an argument's domain, with the detail text after the
     /// pinned `InvalidArgumentValue:` token — the typed counterpart of the
     /// legacy `Type("InvalidArgumentValue: <detail>")` string, composing

@@ -1,6 +1,8 @@
 // The sealed adjacency tier (ADR-0551): compressed chunks, versioned
 // tombstones, and the delta merge beside the live store.
 mod adjacency;
+// The compile-time builtin-call gate over a planned statement.
+mod call_gate;
 mod catalog_meta;
 // The terminal batch consumer (ADR-0682): private module, root re-exports
 // only (one public path).
@@ -95,6 +97,7 @@ mod vector_config;
 mod vector_popcount;
 mod vector_similarity;
 
+pub use call_gate::validate_function_calls;
 pub use catalog_meta::{DeprecatedBy, DeprecationForm};
 pub use consumer::{BatchFlow, RowConsumer, StreamSink, BATCH_ROWS};
 pub use csv::{CsvPolicy, CsvRemote, RemoteFailure};
