@@ -38,14 +38,14 @@ impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_exists_subquery(&mut self) -> ParseResult<Expr> {
         self.next_token(); // consume {
         self.exists_subquery_depth += 1;
-        let result = self.parse_exists_subquery_body();
+        let result = self.with_subquery_body_isolated(Self::parse_exists_subquery_body);
         self.exists_subquery_depth -= 1;
         result
     }
 
     /// The body of [`Parser::parse_exists_subquery`] (the `{` consumed and
     /// the existence-probe depth already counted).
-    pub(super) fn parse_exists_subquery_body(&mut self) -> ParseResult<Expr> {
+    fn parse_exists_subquery_body(&mut self) -> ParseResult<Expr> {
         let peek = self.peek().clone();
         if peek.ty == TokenType::LeftParen {
             // Simple pattern: EXISTS { pattern }
@@ -83,10 +83,16 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     pub(in crate::parser) fn parse_count_subquery(&mut self) -> ParseResult<Expr> {
         self.next_token(); // consume {
+        self.with_subquery_body_isolated(Self::parse_count_subquery_body)
+    }
+
+    /// The body of [`Parser::parse_count_subquery`] (the `{` consumed,
+    /// running isolated from the enclosing clause's paren-group flag).
+    fn parse_count_subquery_body(&mut self) -> ParseResult<Expr> {
         if self.peek_type() == TokenType::RightBrace {
-            // `COUNT { }` is a compile-time
-            // syntax error, not a valid (empty) subquery -- unlike EXISTS
-            // and COLLECT, which this batch leaves alone (out of scope).
+            // `COUNT { }` is a compile-time syntax error, not a valid
+            // (empty) subquery -- unlike `EXISTS { }` and
+            // `COLLECT { }`.
             return Err(
                 self.error("InvalidCountExpression: COUNT {} must contain a pattern or a query")
             );
@@ -224,6 +230,12 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     pub(in crate::parser) fn parse_collect_subquery(&mut self) -> ParseResult<Expr> {
         self.next_token(); // consume {
+        self.with_subquery_body_isolated(Self::parse_collect_subquery_body)
+    }
+
+    /// The body of [`Parser::parse_collect_subquery`] (the `{` consumed,
+    /// running isolated from the enclosing clause's paren-group flag).
+    fn parse_collect_subquery_body(&mut self) -> ParseResult<Expr> {
         if self.peek_type() == TokenType::RightBrace {
             return Err(self.error("A COLLECT subquery must end with a single return column"));
         }

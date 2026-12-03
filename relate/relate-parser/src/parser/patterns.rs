@@ -508,7 +508,7 @@ impl<'a> Parser<'a> {
     /// validation (upper bound > 0 if present, lower bound <= upper
     /// bound).
     pub(super) fn parse_quantifier(&mut self) -> ParseResult<PathQuantifier> {
-        self.side_effects.quantifiers.gpm_form = true;
+        self.side_effects.clause_local.quantifiers.gpm_form = true;
         match self.peek_type() {
             TokenType::Star => {
                 self.next_token();
@@ -683,6 +683,7 @@ impl<'a> Parser<'a> {
             // a dead end here (see `chain_tail_ends_where`). The scoped
             // guard keeps the depth balanced across the `?`.
             let spec = self.with_pattern_element_depth(|p| p.parse_label_spec(false))?;
+            self.note_pattern_spec_clause_local(&spec);
             node.label_expr = Some(spec.expr);
         }
 
@@ -708,7 +709,7 @@ impl<'a> Parser<'a> {
     /// quantifier-mixing check.
     fn parse_legacy_hop_bounds(&mut self) -> ParseResult<(u32, Option<u32>)> {
         debug_assert_eq!(self.peek_type(), TokenType::Star);
-        self.side_effects.quantifiers.legacy_bracket = true;
+        self.side_effects.clause_local.quantifiers.legacy_bracket = true;
         self.next_token();
         let lower = if self.peek_type() == TokenType::Integer {
             let tok = self.next_token();

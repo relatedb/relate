@@ -65,12 +65,13 @@ impl<'a> Parser<'a> {
             self.side_effects = PatternSideEffectFlags::default();
         } else {
             // Label-mixing state bubbles up out of subquery bodies (see the
-            // `parse_clause` doc comment); only the clause-local flags and
-            // the quantifier-mixing flags reset per literal clause
-            // regardless of nesting.
-            self.side_effects.clause_labels = LabelMixFlags::default();
-            self.side_effects.quantifiers = QuantifierForms::default();
-            self.side_effects.comprehension_quantifiers = QuantifierForms::default();
+            // `parse_clause` doc comment); the clause-local fields --
+            // including the paren-group flag, whose reader (`parse_insert`)
+            // decides on one clause's own pattern -- and the
+            // quantifier-mixing flags reset per literal clause regardless
+            // of nesting. `reset_clause_local` is the one home of that
+            // set, beside the field definitions.
+            self.side_effects.reset_clause_local();
         }
         // The clause decides which label-mixing accumulator its forms feed;
         // a nested body's clauses set their own and restore this one.
@@ -96,16 +97,13 @@ impl<'a> Parser<'a> {
     }
 
     /// The clause-level quantifier-mixing rejection, shared in shape with
-    /// [`Self::check_label_mixing`].
+    /// [`Self::check_label_mixing`]: the rejection policy itself lives
+    /// on the clause-local group
+    /// ([`ClauseLocalState::quantifier_mixing`]), the label twin's
+    /// `LabelMixFlags::mixing` shape.
     fn check_quantifier_mixing(&self) -> ParseResult<()> {
-        let flags = &self.side_effects;
-        if [flags.quantifiers, flags.comprehension_quantifiers]
-            .iter()
-            .any(|forms| forms.mixed())
-        {
-            return Err(self.error(
-                "MixedQuantifiers: cannot mix the legacy bracket-syntax variable-length quantifier with a GPM postfix/QPP quantifier within the same clause",
-            ));
+        if let Some(message) = self.side_effects.clause_local.quantifier_mixing() {
+            return Err(self.error(message));
         }
         Ok(())
     }
@@ -328,16 +326,17 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_insert(&mut self) -> ParseResult<Clause> {
         self.next_token(); // consume INSERT
         let pattern = self.parse_pattern()?;
-        if self.side_effects.clause_labels.legacy_conjunction {
-            return Err(self.error(
-                "42I54: Colon ':' conjunction is not allowed in INSERT. Use CREATE or conjunction with ampersand '&' instead.",
-            ));
-        }
-        // CIP-114: parenthesized label expressions (`(A:B):C`) are a CREATE-
-        // only grouping form -- INSERT's grammar doesn't accept `(` in
-        // label-expression position at all.
-        if self.side_effects.label_saw_paren_group {
-            return Err(self.error("42I06: Invalid input '(', expected an identifier."));
+        // One rule -- only a pattern's own label/type specs carry the
+        // CREATE-only forms (the legacy colon-conjunction and the
+        // parenthesised grouping) -- through one fact: the clause-local
+        // group, which only this clause's own pattern can set (an
+        // earlier clause of the same subquery scope is reset away, and
+        // a subquery expression or comprehension inside the property map
+        // runs isolated -- see `ClauseLocalState`). The property-map and
+        // WHERE expressions run the shared expression grammar, whose
+        // label predicates (`{active: n1:(Movie)}`) keep the forms.
+        if let Some(message) = self.side_effects.clause_local.insert_spec_rejection() {
+            return Err(self.error(message));
         }
         // CIP-114: named path patterns (`INSERT p = (a)-[r]->(b)`) are not
         // allowed in INSERT -- only in CREATE.

@@ -1,15 +1,61 @@
 use super::*;
 
-/// A parsed label/type specification: the expression, plus whether its `|`
-/// separator used the legacy repeated-colon spelling (`[:A|:B]`). The fact
-/// is returned from the parse rather than carried in clause-scoped
-/// side-effect flags: `parse_label_spec`/`parse_label_expr_body` also serve
-/// node patterns, `HasLabel` predicates and generalized-CASE label
-/// predicates, and those callers never restore a flag — a flag left set by
-/// them would make `parse_rel_pattern`'s rejection fail open.
+/// The clause-local facts one label/type spec's grammar reports, all
+/// threaded through the chain's sub-parse return values (rollback-safe
+/// by construction: a rolled-back speculative sub-parse — the
+/// comprehension-WHERE pipe ambiguity — dies with its output):
+///
+/// - `saw_paren_group`: the grammar saw a `(`/`[` group — a CREATE-only
+///   form in pattern position, which INSERT rejects there.
+/// - `saw_legacy_conjunction`: the grammar used the legacy colon-conjunction
+///   shorthand (`:A:B`, or the mixed-label-syntax `:` operator) — the
+///   other CREATE-only-in-pattern-position spelling INSERT rejects.
+/// - `saw_gql_symbol`: the grammar used a GQL-only symbol (`|`, `&`, `!`,
+///   `%`, a group) — the within-one-expression mixing half of the
+///   `mixed-label-syntax` opt-in's check; only committed symbols fold
+///   it (a rolled-back pipe is not part of the expression).
+///
+/// Only the pattern-position call sites promote the first two into the
+/// clause-local group `parse_insert`'s single rejection reads; the
+/// expression-grammar callers (the `HasLabel` predicates) ignore them,
+/// keeping a grouped predicate like `{active: n1:(Movie)}` legal in
+/// INSERT.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LabelSpecFacts {
+    pub(super) saw_paren_group: bool,
+    pub(super) saw_legacy_conjunction: bool,
+    pub(super) saw_gql_symbol: bool,
+}
+
+impl LabelSpecFacts {
+    /// Folds another sub-parse's facts into these (the chain's
+    /// accumulator step).
+    pub(super) fn fold(&mut self, other: Self) {
+        self.saw_paren_group |= other.saw_paren_group;
+        self.saw_legacy_conjunction |= other.saw_legacy_conjunction;
+        self.saw_gql_symbol |= other.saw_gql_symbol;
+    }
+
+    /// The within-one-expression rule (the `mixed-label-syntax`
+    /// opt-in's check): colon-conjunction beside a GQL symbol.
+    pub(super) fn within_expression_mixing(&self) -> bool {
+        self.saw_legacy_conjunction && self.saw_gql_symbol
+    }
+}
+
+/// A parsed label/type specification: the expression, the facts its
+/// grammar reported (see [`LabelSpecFacts`]), and whether its `|`
+/// separator used the legacy repeated-colon spelling (`[:A|:B]`). All
+/// facts are returned from the parse — never carried in parser-global
+/// state: `parse_label_spec`/`parse_label_expr_body` also serve node
+/// patterns, `HasLabel` predicates and generalized-CASE label
+/// predicates, and a flag those callers never restored made
+/// `parse_rel_pattern`'s rejection fail open and `parse_insert`'s
+/// spec rejections fire on predicates that are legal there.
 pub(super) struct LabelSpec {
     pub(super) expr: LabelExpr,
     pub(super) saw_legacy_pipe_colon: bool,
+    pub(super) facts: LabelSpecFacts,
 }
 
 /// One label-expression form whose mixing Neo4j rejects within a clause
@@ -68,25 +114,25 @@ impl<'a> Parser<'a> {
     }
 
     /// Notes a GQL-only label-expression symbol (`|` between labels, `&`,
-    /// `!`, `%`, or a grouping paren) in the clause-local and read/write
-    /// flags and in the one-expression flag `parse_label_expr_body` checks
-    /// under the `mixed-label-syntax` opt-in.
+    /// `!`, `%`, or a grouping paren) in the clause-scoped read/write
+    /// accumulators. The within-one-expression half of the fact rides
+    /// the spec parse's returned [`LabelSpecFacts`] instead (set at each
+    /// symbol site below, folded on commit) — never this parser-global
+    /// accumulator.
     fn note_gql_label_symbol(&mut self) {
         self.note_label_form(LabelForm::Gql);
-        self.side_effects.expression_labels.gql_symbol = true;
     }
 
-    /// Notes a legacy colon-conjunction (`:A:B`) in the clause-local and
-    /// read/write flags and in the one-expression flag; see
+    /// Notes a legacy colon-conjunction (`:A:B`) in the clause-scoped
+    /// read/write accumulators; the within-one-expression half rides the
+    /// returned [`LabelSpecFacts`] like the GQL symbols do. See
     /// [`Self::note_gql_label_symbol`].
     fn note_legacy_label_conjunction(&mut self) {
         self.note_label_form(LabelForm::Legacy);
-        self.side_effects.expression_labels.legacy_conjunction = true;
     }
 
-    /// Records one label-mixing form in the clause-local set and in the
-    /// accumulator(s) the clause being parsed feeds (see
-    /// [`LabelMixTarget`]).
+    /// Records one label-mixing form in the accumulator(s) the clause
+    /// being parsed feeds (see [`LabelMixTarget`]).
     fn note_label_form(&mut self, form: LabelForm) {
         fn set(flags: &mut LabelMixFlags, form: LabelForm) {
             match form {
@@ -95,7 +141,6 @@ impl<'a> Parser<'a> {
                 LabelForm::Is => flags.is_introducer = true,
             }
         }
-        set(&mut self.side_effects.clause_labels, form);
         match self.label_mix_target {
             LabelMixTarget::None => {}
             LabelMixTarget::Read => set(&mut self.side_effects.read_labels, form),
@@ -107,21 +152,39 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Promotes one pattern-position label/type spec's clause-local facts
+    /// (the paren-group form and the legacy colon-conjunction shorthand)
+    /// into the clause-local group `parse_insert`'s single rejection
+    /// reads: both spellings are CREATE-only forms in a pattern's own
+    /// spec, and INSERT rejects them there. Only the pattern-position
+    /// call sites call this — the node pattern's label spec and the
+    /// relationship bracket's type spec; a label predicate parsed
+    /// through the expression grammar (a property map's `n1:(Movie)`
+    /// value, an element `WHERE`) is not a specification, and its forms
+    /// stay legal in INSERT, matching the reference engine.
+    pub(super) fn note_pattern_spec_clause_local(&mut self, spec: &LabelSpec) {
+        let group = &mut self.side_effects.clause_local;
+        group.saw_paren_group |= spec.facts.saw_paren_group;
+        group.saw_legacy_conjunction |= spec.facts.saw_legacy_conjunction;
+    }
+
     /// Parses one segment of a legacy colon-chain label list (`:A:B:C`, or
     /// the CIP-114 CREATE baseline `(A:B):C`) -- a parenthesized label
     /// expression (whose labels are flattened into the chain), or a label
     /// atom (`parse_label_atom`: a label name, or a CIP-156 dynamic atom).
+    /// Returns whether the segment's own grammar saw a `(` group (the
+    /// parenthesized-segment form; the group fact folds into the whole
+    /// spec's returned `LabelSpec::saw_paren_group`).
     pub(super) fn parse_colon_chain_segment(
         &mut self,
         segments: &mut Vec<LabelExpr>,
-    ) -> ParseResult<()> {
+    ) -> ParseResult<bool> {
         if self.peek_type() == TokenType::LeftParen {
-            self.side_effects.label_saw_paren_group = true;
             self.next_token(); // consume (
             let inner = self.parse_label_expr_body(false, false)?.expr;
             self.expect(TokenType::RightParen)?;
             self.flatten_and_segments(&inner, segments)?;
-            return Ok(());
+            return Ok(true);
         }
         // ADR-0169: a keyword is a label name here too (`:A:Order`).
         if !self.peek_starts_label_atom() {
@@ -130,7 +193,7 @@ impl<'a> Parser<'a> {
             ));
         }
         segments.push(self.parse_label_atom()?);
-        Ok(())
+        Ok(false)
     }
 
     /// Parses a full label/type spec introduced by `:` or `IS` (the
@@ -157,92 +220,105 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses the body of a label/type expression (after the introducer has
-    /// already been consumed). The clause-level mixing flags are set
-    /// directly at each symbol-consumption site:
-    /// `label_saw_legacy_conjunction` here on the legacy colon-chain path
-    /// (a chain always has more than one segment), `label_saw_gql_symbol`
-    /// in `parse_label_or`/`parse_label_and`/`parse_label_unary`/
+    /// already been consumed): the legacy colon-chain when its grammar
+    /// applies (`starts_colon_chain`, never under the `mixed-label-syntax`
+    /// opt-in or the `IS` introducer), else the shared
+    /// `parse_label_or` grammar -- which the opt-in then checks through
+    /// the returned per-expression facts. The clause-level mixing flags
+    /// are set directly at each symbol-consumption site: the
+    /// `legacy_conjunction` bit (`note_legacy_label_conjunction`) on the
+    /// colon-chain path (a chain always has more than one segment), the
+    /// `gql_symbol` bit (`note_gql_label_symbol`) in
+    /// `parse_label_or`/`parse_label_and`/`parse_label_unary`/
     /// `parse_label_primary` at each GQL-only operator symbol.
     pub(super) fn parse_label_expr_body(
         &mut self,
         via_is: bool,
         pipe_is_legacy: bool,
     ) -> ParseResult<LabelSpec> {
-        // Legacy colon-chain: `:A:B:C`, or (CIP-114's CREATE baseline)
-        // `:(A:B):C` -- a parenthesized label expression may itself be one
-        // segment of the chain, flattened into the resulting flat label set
-        // (`(A:B):C` produces {A, B, C}, matching Neo4j). Only entered via
-        // the ':' introducer, when the first segment is immediately
-        // followed by another ':' -- a keyword first segment included
-        // (`:Order:A`, ADR-0169). Under the `mixed-label-syntax` preview
-        // opt-in the chain path is bypassed entirely: every `:` flows
-        // through `parse_label_and` as an `&`-level conjunction operator,
-        // which also admits the mixed forms the chain path rejects
-        // (`:A|B:C`, `IS S:R`, `:A:B&C`).
+        if !via_is && !self.options.mixed_label_syntax && self.starts_colon_chain() {
+            return self.parse_legacy_colon_chain(pipe_is_legacy);
+        }
+        // Under the opt-in `:` is an `&`-level operator, so syntax alone no
+        // longer separates the forms; the returned per-expression facts
+        // do. Neo4j admits mixing across the separate label expressions
+        // of a clause (`(m:(A&B)|C)` beside `:A:B`) but not *within* one
+        // expression (GpmSyntaxMixingAllowedAcceptance "Mixing :
+        // conjunction with GPM-only label/type expression operators":
+        // `(n:A|B:C)`, `CREATE (n:A:B&C)`).
+        let spec = self.parse_label_or(pipe_is_legacy)?;
+        if self.options.mixed_label_syntax && spec.facts.within_expression_mixing() {
+            return Err(self.error(
+                "InvalidLabelExpression: cannot mix colon-conjunction with label expression symbols within one label expression",
+            ));
+        }
+        Ok(spec)
+    }
+
+    /// True when the tokens at the current position begin the legacy
+    /// colon-chain grammar: a label name (a keyword spelling included,
+    /// `:Order:A`, ADR-0169), a parenthesized label expression, or a
+    /// dynamic atom (`$(...)`, CIP-156) immediately followed by the `:`
+    /// that continues the chain -- the one lookahead that separates the
+    /// chain grammar from the shared or/and grammar.
+    fn starts_colon_chain(&self) -> bool {
         let starts_ident_colon_chain =
             self.peek_type().is_schema_name() && self.peek_at(1).ty == TokenType::Colon;
         let starts_paren_colon_chain = self.peek_type() == TokenType::LeftParen
             && self.peek_type_after_balanced_parens(0) == TokenType::Colon;
-        // CIP-156: `:$(a):$(b)` -- a dynamic label/type atom may itself be a
-        // colon-chain segment, mixed freely with plain labels. The atom
-        // opens at the current token (the `$` Parameter token, with its
-        // `(` one token ahead), so the token after its balanced `(...)`
-        // group is `peek_type_after_balanced_parens(1)`.
+        // The dynamic atom opens at the current token (the `$` Parameter
+        // token, with its `(` one token ahead), so the token after its
+        // balanced `(...)` group is `peek_type_after_balanced_parens(1)`.
         let starts_dynamic_colon_chain = self.dynamic_label_quantifier().is_some()
             && self.peek_type_after_balanced_parens(1) == TokenType::Colon;
-        if !via_is
-            && !self.options.mixed_label_syntax
-            && (starts_ident_colon_chain || starts_paren_colon_chain || starts_dynamic_colon_chain)
+        starts_ident_colon_chain || starts_paren_colon_chain || starts_dynamic_colon_chain
+    }
+
+    /// The legacy colon-chain grammar (`:A:B:C`, or the `(A:B):C`
+    /// baseline where a parenthesized label expression is itself one
+    /// segment of the chain, flattened into the resulting flat label set
+    /// -- `(A:B):C` produces {A, B, C}, matching Neo4j): the chain loop
+    /// over `parse_colon_chain_segment`, the mixing rejection for a GQL
+    /// symbol beside it, and the spec construction. Entered only via
+    /// the `:` introducer (never `IS`), on the grammar floor (never
+    /// under `mixed-label-syntax`, where every `:` flows through
+    /// `parse_label_and` as an `&`-level conjunction operator, which
+    /// also admits the mixed forms the chain path rejects:
+    /// `:A|B:C`, `IS S:R`, `:A:B&C`).
+    fn parse_legacy_colon_chain(&mut self, pipe_is_legacy: bool) -> ParseResult<LabelSpec> {
+        let mut segments = Vec::new();
+        let mut saw_paren_group = self.parse_colon_chain_segment(&mut segments)?;
+        while self.peek_type() == TokenType::Colon {
+            self.next_token();
+            saw_paren_group |= self.parse_colon_chain_segment(&mut segments)?;
+        }
+        if matches!(
+            self.peek_type(),
+            TokenType::Ampersand | TokenType::Bang | TokenType::Percent
+        ) || (self.peek_type() == TokenType::Pipe && !pipe_is_legacy)
         {
-            let mut segments = Vec::new();
-            self.parse_colon_chain_segment(&mut segments)?;
-            while self.peek_type() == TokenType::Colon {
-                self.next_token();
-                self.parse_colon_chain_segment(&mut segments)?;
-            }
-            if matches!(
-                self.peek_type(),
-                TokenType::Ampersand | TokenType::Bang | TokenType::Percent
-            ) || (self.peek_type() == TokenType::Pipe && !pipe_is_legacy)
-            {
-                return Err(self.error(
-                    "InvalidLabelExpression: cannot mix colon-conjunction with label expression symbols",
-                ));
-            }
-            if segments.len() > 1 {
-                self.note_legacy_label_conjunction();
-            }
-            return Ok(LabelSpec {
-                expr: LabelExpr::And(segments),
-                saw_legacy_pipe_colon: false,
-            });
+            return Err(self.error(
+                "InvalidLabelExpression: cannot mix colon-conjunction with label expression symbols",
+            ));
         }
-        // Under the opt-in `:` is an `&`-level operator, so syntax alone no
-        // longer separates the forms; the one-expression flags do. Neo4j
-        // admits mixing across the separate label expressions of a clause
-        // (`(m:(A&B)|C)` beside `:A:B`) but not *within* one expression
-        // (GpmSyntaxMixingAllowedAcceptance "Mixing : conjunction with
-        // GPM-only label/type expression operators": `(n:A|B:C)`,
-        // `CREATE (n:A:B&C)`).
-        if self.options.mixed_label_syntax {
-            self.side_effects.expression_labels = LabelMixFlags::default();
-            let spec = self.parse_label_or(pipe_is_legacy)?;
-            if self
-                .side_effects
-                .expression_labels
-                .within_expression_mixing()
-            {
-                return Err(self.error(
-                    "InvalidLabelExpression: cannot mix colon-conjunction with label expression symbols within one label expression",
-                ));
-            }
-            return Ok(spec);
+        let saw_legacy_conjunction = segments.len() > 1;
+        if saw_legacy_conjunction {
+            self.note_legacy_label_conjunction();
         }
-        self.parse_label_or(pipe_is_legacy)
+        Ok(LabelSpec {
+            expr: LabelExpr::And(segments),
+            saw_legacy_pipe_colon: false,
+            facts: LabelSpecFacts {
+                saw_paren_group,
+                saw_legacy_conjunction,
+                saw_gql_symbol: false,
+            },
+        })
     }
 
     pub(super) fn parse_label_or(&mut self, pipe_is_legacy: bool) -> ParseResult<LabelSpec> {
-        let mut parts = vec![self.parse_label_and()?];
+        let (first, mut facts) = self.parse_label_and()?;
+        let mut parts = vec![first];
         // The legacy repeated-colon spelling is a fact about *this* type
         // list's top level: a `|` inside a grouped sub-expression
         // (`parse_label_primary` calls back with `pipe_is_legacy = false`)
@@ -254,15 +330,16 @@ impl<'a> Parser<'a> {
             // mechanism's snapshot — it records that a pipe was seen in
             // this label expression (the plain disjunction grammar, where
             // every seen `|` is a real GQL symbol, always notes it) into
-            // both trackers (the within-expression flag and the
-            // clause/read accumulators), not that a continuation
+            // the clause/read accumulators, not that a continuation
             // committed, so it survives a rollback together with the
             // post-note state the snapshot was taken over. Pinned by
             // `a_rolled_back_pipe_keeps_its_gql_symbol_note`: the
             // surviving note can 42I10 a rolled-back pipe beside a legal
             // legacy colon-chain in the same clause — a pre-existing
             // (origin/main) edge kept here as a decision and deferred
-            // for its own compat round.
+            // for its own compat round. The spec's OWN returned facts
+            // (below) fold only committed continuations, so the
+            // within-one-expression check is unaffected by a rollback.
             if !pipe_is_legacy {
                 self.note_gql_label_symbol();
             }
@@ -274,9 +351,9 @@ impl<'a> Parser<'a> {
             // `chain_tail_ends_where` below — see
             // [`Parser::ambiguous_pipe_continuation`] for the contract.
             // The closure's only output is the committed value (the chain
-            // plus its own `|:` fact): a rollback discards both with the
+            // plus its own facts): a rollback discards it all with the
             // tokens, so the revertible region owns nothing outside the
-            // mechanism's snapshot — the fact folds in below, only once
+            // mechanism's snapshot — each fact folds in below, only once
             // the continuation has committed.
             let chain = self.ambiguous_pipe_continuation(
                 |parser| {
@@ -292,7 +369,7 @@ impl<'a> Parser<'a> {
                     }
                     parser
                         .parse_label_and()
-                        .map(|expr| (expr, legacy_pipe_colon))
+                        .map(|(expr, chain_facts)| (expr, chain_facts, legacy_pipe_colon))
                 },
                 Self::chain_tail_ends_where,
                 // The legacy `|:` spelling is this grammar's fact: the
@@ -300,10 +377,15 @@ impl<'a> Parser<'a> {
                 // skip the same optional colon.
                 pipe_is_legacy.then_some(TokenType::Colon),
             )?;
-            let Some((chain, legacy_pipe_colon)) = chain else {
+            let Some((chain, chain_facts, legacy_pipe_colon)) = chain else {
                 break; // the `|` is the comprehension's map separator
             };
             saw_legacy_pipe_colon |= legacy_pipe_colon;
+            facts.fold(chain_facts);
+            // A committed pipe on the plain disjunction grammar is itself
+            // a GQL symbol of this expression; a legacy type-list `|`
+            // predates the GQL forms and is not one.
+            facts.saw_gql_symbol |= !pipe_is_legacy;
             parts.push(chain);
         }
         let expr = match <[LabelExpr; 1]>::try_from(parts) {
@@ -313,6 +395,7 @@ impl<'a> Parser<'a> {
         Ok(LabelSpec {
             expr,
             saw_legacy_pipe_colon,
+            facts,
         })
     }
 
@@ -364,13 +447,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn parse_label_and(&mut self) -> ParseResult<LabelExpr> {
-        let mut parts = vec![self.parse_label_unary()?];
+    /// Parses one `&`-level conjunction chain of the label grammar.
+    /// Returns the expression with the facts its grammar reported (the
+    /// [`LabelSpecFacts`] threaded out of `parse_label_primary`, folded
+    /// across the chain's parts and set at each symbol arm).
+    pub(super) fn parse_label_and(&mut self) -> ParseResult<(LabelExpr, LabelSpecFacts)> {
+        let (first, mut facts) = self.parse_label_unary()?;
+        let mut parts = vec![first];
         loop {
             match self.peek_type() {
                 TokenType::Ampersand => {
                     self.note_gql_label_symbol();
                     self.next_token();
+                    facts.saw_gql_symbol = true;
                 }
                 // The `mixed-label-syntax` preview opt-in parses `:` as an
                 // `&`-level conjunction operator (Neo4j's
@@ -381,36 +470,55 @@ impl<'a> Parser<'a> {
                 TokenType::Colon if self.options.mixed_label_syntax => {
                     self.note_legacy_label_conjunction();
                     self.next_token();
+                    facts.saw_legacy_conjunction = true;
                 }
                 _ => break,
             }
-            parts.push(self.parse_label_unary()?);
+            let (part, part_facts) = self.parse_label_unary()?;
+            facts.fold(part_facts);
+            parts.push(part);
         }
-        Ok(match <[LabelExpr; 1]>::try_from(parts) {
+        let expr = match <[LabelExpr; 1]>::try_from(parts) {
             Ok([only]) => only,
             Err(parts) => LabelExpr::And(parts),
-        })
+        };
+        Ok((expr, facts))
     }
 
-    pub(super) fn parse_label_unary(&mut self) -> ParseResult<LabelExpr> {
+    /// Parses one unary step of the label grammar (`!` negation or a
+    /// primary), returning the expression with the facts its grammar
+    /// reported.
+    pub(super) fn parse_label_unary(&mut self) -> ParseResult<(LabelExpr, LabelSpecFacts)> {
         if self.peek_type() == TokenType::Bang {
             self.note_gql_label_symbol();
             self.next_token();
             // ADR-0257: `!` chains recurse here directly, bypassing
             // `parse_expression`, so each step must count separately
             // (LABS-69).
-            let inner = self.with_expr_depth(|p| p.parse_label_unary())?;
-            return Ok(LabelExpr::Not(Box::new(inner)));
+            let (inner, mut facts) = self.with_expr_depth(|p| p.parse_label_unary())?;
+            facts.saw_gql_symbol = true;
+            return Ok((LabelExpr::Not(Box::new(inner)), facts));
         }
         self.parse_label_primary()
     }
 
-    pub(super) fn parse_label_primary(&mut self) -> ParseResult<LabelExpr> {
+    /// Parses one primary of the label grammar: the `%` wildcard, a
+    /// `(`/`[` group (a CREATE-only form in pattern position — the fact
+    /// rides this return value up to the spec the caller folds it into),
+    /// or a label name / dynamic atom. Every GQL-only symbol arm reports
+    /// its facts.
+    pub(super) fn parse_label_primary(&mut self) -> ParseResult<(LabelExpr, LabelSpecFacts)> {
         match self.peek_type() {
             TokenType::Percent => {
                 self.note_gql_label_symbol();
                 self.next_token();
-                Ok(LabelExpr::Wildcard)
+                Ok((
+                    LabelExpr::Wildcard,
+                    LabelSpecFacts {
+                        saw_gql_symbol: true,
+                        ..LabelSpecFacts::default()
+                    },
+                ))
             }
             opener @ (TokenType::LeftParen | TokenType::LeftBracket) => {
                 let closer = if opener == TokenType::LeftParen {
@@ -419,20 +527,24 @@ impl<'a> Parser<'a> {
                     TokenType::RightBracket
                 };
                 self.note_gql_label_symbol();
-                self.side_effects.label_saw_paren_group = true;
                 self.next_token();
                 // ADR-0257: nested label groups recurse through
                 // `parse_label_or` -> ... -> `parse_label_primary` without
                 // passing through `parse_expression`; count each level
                 // (LABS-69).
-                let inner = self.with_expr_depth(|p| p.parse_label_or(false))?.expr;
+                let inner = self.with_expr_depth(|p| p.parse_label_or(false))?;
                 self.expect(closer)?;
-                Ok(inner)
+                let mut facts = inner.facts;
+                facts.saw_paren_group = true;
+                facts.saw_gql_symbol = true;
+                Ok((inner.expr, facts))
             }
             // A label name, or a CIP-249/156/221 dynamic atom -- which, not
-            // being a CIP-14 mixing symbol, doesn't set
-            // `label_saw_gql_symbol`.
-            _ => self.parse_label_atom(),
+            // being a GQL mixing symbol, doesn't set the `gql_symbol`
+            // mixing form (`note_gql_label_symbol`).
+            _ => self
+                .parse_label_atom()
+                .map(|atom| (atom, LabelSpecFacts::default())),
         }
     }
 

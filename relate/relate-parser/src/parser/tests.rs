@@ -10,6 +10,7 @@ mod expressions;
 mod gql_for;
 mod graph_types;
 mod hybrid_search;
+mod insert;
 mod keyword_aliases;
 mod keyword_label_names;
 mod keyword_map_keys;

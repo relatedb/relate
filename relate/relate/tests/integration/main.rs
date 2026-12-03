@@ -164,6 +164,7 @@ mod rel8_2570_grouped_label_conjunction;
 mod rel8_2594_trailing_call_subquery;
 mod rel8_2598_union_nothing_nullability;
 mod rel8_2624_call_yield_updating_tail;
+mod rel8_2625_insert_label_predicate;
 mod return_item_column_names;
 mod return_sharing;
 mod round_precision;

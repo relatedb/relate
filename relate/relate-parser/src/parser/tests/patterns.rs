@@ -566,8 +566,8 @@ fn test_pattern_comprehension_quantifiers_isolated_from_clause_forms() {
 #[test]
 fn test_tree_cache_replay_keeps_a_comprehensions_quantifier_scope() {
     // The tree cache's take must not replay the parking context's
-    // quantifier state into a comprehension body: `quantifiers` is
-    // `mem::take`n at the body's entry (the isolation the test above
+    // quantifier state into a comprehension body: the clause-local
+    // group is reset at the body's entry (the isolation the test above
     // pins), so the body's own form-mixing rejection — a legacy bracket
     // quantifier beside a GPM postfix form inside the comprehension —
     // fires whatever quantifier the enclosing clause carries. Both

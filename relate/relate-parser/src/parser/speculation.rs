@@ -142,13 +142,14 @@ impl<'a> Parser<'a> {
         let saved_pos = self.save_pos();
         let saved_flags = self.side_effects;
         // Parked footprints must be context-free: a probe can run at a
-        // position whose committing re-parse enters a nested accumulator
-        // scope (the comprehension body's `mem::take` of `quantifiers`),
-        // so a footprint taken as a difference against the enclosing
-        // state lets ambient bits mask the parse's own. Starting the
-        // whole accumulator group fresh — the same reset a clause start
+        // position whose committing re-parse enters a nested pattern
+        // context (the clause-local group's isolation around a
+        // subquery body or a comprehension's inner pattern), so a
+        // footprint taken as a difference against the enclosing state
+        // lets ambient bits mask the parse's own. Starting the whole
+        // accumulator group fresh — the same reset a clause start
         // performs — makes every parked footprint the parse's own forms
-        // absolutely, and the take's replay exact in any scope. Verdicts
+        // exactly, and the take's replay exact in any scope. Verdicts
         // are unaffected: parse success never reads these fields.
         self.side_effects = PatternSideEffectFlags::default();
         self.speculation.depth += 1;
@@ -214,8 +215,8 @@ impl<'a> Parser<'a> {
     /// probe is active — the end position and the side-effect footprint
     /// (the difference past `before`: the take context holds the same
     /// prefix's forms, so the replay reproduces the real end state
-    /// exactly; the scope-reset accumulators carry their absolute value
-    /// because probes start them fresh). No tree is parked — see
+    /// exactly; every clause-local member carries its difference (probes start
+    /// the group fresh, so the difference is exactly the parse's own)). No tree is parked — see
     /// [`CachedNodePattern`].
     pub(super) fn park_node_pattern(&mut self, start: usize, before: PatternSideEffectFlags) {
         if self.speculation.depth == 0 {

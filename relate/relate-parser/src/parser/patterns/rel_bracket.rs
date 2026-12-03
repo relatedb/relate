@@ -46,6 +46,7 @@ impl<'a> Parser<'a> {
             // `{` of an inline rel property map is not a projection.
             // The scoped guard keeps the depth balanced across the `?`.
             let spec = self.with_pattern_element_depth(|p| p.parse_label_spec(true))?;
+            self.note_pattern_spec_clause_local(&spec);
             rel.type_expr = Some(spec.expr);
             legacy_pipe_colon = spec.saw_legacy_pipe_colon;
         }

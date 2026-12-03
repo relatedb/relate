@@ -209,19 +209,19 @@ impl<'a> Parser<'a> {
         opener: usize,
     ) -> ParseResult<Expr> {
         // A pattern comprehension's inner pattern is its own pattern
-        // context for the quantifier-mixing check: its quantifier forms
-        // accumulate into the clause's comprehension-scoped flags instead
-        // of combining with the clause's own forms (a legacy `[:R*1..2]`
-        // inside a comprehension nested in a quantified path pattern's
-        // WHERE is legal -- Neo4j QuantifiedPathPatternAcceptance -- while
-        // two comprehensions' forms still combine with each other through
+        // context for the clause-local group: its label facts never
+        // reach the enclosing clause's INSERT rejections, and its
+        // quantifier forms accumulate into the clause's
+        // comprehension-scoped flags instead of combining with the
+        // clause's own forms (a legacy `[:R*1..2]` inside a
+        // comprehension nested in a quantified path pattern's WHERE is
+        // legal -- Neo4j QuantifiedPathPatternAcceptance -- while two
+        // comprehensions' forms still combine with each other through
         // the shared accumulators). See
-        // `comprehension_quantifiers`.
-        let saved = std::mem::take(&mut self.side_effects.quantifiers);
-        let pattern = self.parse_pattern_comprehension_path();
-        let inner = std::mem::replace(&mut self.side_effects.quantifiers, saved);
-        self.side_effects.comprehension_quantifiers.absorb(inner);
-        let pattern = pattern?;
+        // `ClauseLocalState::fold_pattern_context` (via
+        // `with_pattern_comprehension_body`).
+        let pattern =
+            self.with_pattern_comprehension_body(Self::parse_pattern_comprehension_path)?;
 
         // A pattern comprehension always needs `| <map>`, so a `]` right
         // after the scanned label chain proves `|` was the separator.

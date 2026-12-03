@@ -8,7 +8,7 @@ mod side_effects;
 mod speculation;
 
 use comprehension_where::{ComprehensionWhereContext, PipeScan};
-use side_effects::{LabelMixFlags, LabelMixTarget, PatternSideEffectFlags, QuantifierForms};
+use side_effects::{LabelMixFlags, LabelMixTarget, PatternSideEffectFlags};
 use speculation::{ProbeGate, Speculation};
 
 // `pub(crate)` beyond the parser module for the statement normalizer

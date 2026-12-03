@@ -2,18 +2,6 @@ use super::*;
 use relate_names::SmallName;
 
 #[test]
-fn test_parse_create() {
-    let stmt = parse("CREATE (n:Person {name: 'Bob'})").unwrap();
-    assert_eq!(stmt.clauses.len(), 1);
-    match &stmt.clauses[0] {
-        Clause::Create(c) => {
-            assert_eq!(c.pattern.len(), 1);
-        }
-        _ => panic!("expected create"),
-    }
-}
-
-#[test]
 fn test_parse_delete() {
     let stmt = parse("MATCH (n) DELETE n").unwrap();
     assert_eq!(stmt.clauses.len(), 2);
@@ -86,44 +74,6 @@ fn test_parse_detach_nodetach_combo_is_error() {
 #[test]
 fn test_parse_nodetach_without_delete_is_error() {
     assert!(parse("MATCH (n) NODETACH RETURN n").is_err());
-}
-
-#[test]
-fn test_parse_insert_basic() {
-    // CIP-114: INSERT parses to the same Clause::Create AST as CREATE,
-    // tagged `is_insert` for the engine's differing `+labels` stats.
-    let stmt = parse("INSERT (n:A&B {x: 1})").unwrap();
-    match &stmt.clauses[0] {
-        Clause::Create(cc) => assert!(cc.is_insert),
-        _ => panic!("expected create"),
-    }
-    let stmt = parse("CREATE (n:A)").unwrap();
-    match &stmt.clauses[0] {
-        Clause::Create(cc) => assert!(!cc.is_insert),
-        _ => panic!("expected create"),
-    }
-}
-
-#[test]
-fn test_parse_insert_rejects_colon_conjunction() {
-    assert!(parse("INSERT (n :A:B)").is_err());
-}
-
-#[test]
-fn test_parse_insert_rejects_named_path() {
-    assert!(parse("INSERT p = (a)-[r:R]->(b)").is_err());
-}
-
-#[test]
-fn test_parse_insert_rejects_parenthesized_label_expr() {
-    assert!(parse("INSERT (n:(A:B):C)").is_err());
-}
-
-#[test]
-fn test_parse_create_still_allows_named_path_and_parens() {
-    // Unaffected CREATE baselines, contrasted with INSERT's rejections.
-    assert!(parse("CREATE p = (a)-[r:R]->(b)").is_ok());
-    assert!(parse("CREATE (n:(A:B):C)").is_ok());
 }
 
 #[test]
