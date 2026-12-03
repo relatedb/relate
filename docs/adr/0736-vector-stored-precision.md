@@ -3,7 +3,7 @@ type: adr
 area: storage
 claim: 4b9f772ed8b2c7874e12081a4736a5b4185dba50
 name: 0736-vector-stored-precision
-status: proposed
+status: accepted
 tags:
   - perf
   - storage

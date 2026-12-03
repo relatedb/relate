@@ -134,6 +134,7 @@ pub use self::structure::{
 };
 pub(crate) use self::writes::{
     validate_expr_param_property_shorthand, validate_param_property_shorthand,
+    validate_set_remove_label_no_any,
 };
 
 /// The store's resolved preview set, carried into lowering so the gates
@@ -617,6 +618,12 @@ fn validate_statement_node(stmt: StmtRef<'_>, policy: StatementPolicy) -> Result
     if let StmtRef::Body(foreach_clauses) = stmt {
         validate_foreach_body(foreach_clauses)?;
     }
+    // CIP-156's no-`$any()` rule for SET/REMOVE label lists (live 2026.10:
+    // a parse-time 42I06 rejection regardless of rows), appended after the
+    // battery's documented last validator — the rule fired at execution
+    // until REL8-2596's null-target payload skip made its per-row home
+    // data-dependent.
+    validate_set_remove_label_no_any(clauses)?;
     Ok(())
 }
 

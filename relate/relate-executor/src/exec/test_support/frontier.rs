@@ -115,6 +115,7 @@ pub(crate) fn path_pattern(elements: Vec<PatternElement>) -> PathPattern {
     PathPattern {
         variable: None,
         subpath_variable: None,
+        length_variable: None,
         elements,
         nodes: Vec::new(),
         rels: Vec::new(),
@@ -273,7 +274,9 @@ pub(crate) fn decide<R>(
     let stats = GraphStats::new(graph, &params);
     let consumer = if probe {
         // The probe arm's wiring constructs the verdict shape directly.
-        Consumer::Exists
+        Consumer::Exists {
+            pair: crate::exec::frontier::frontier_match::BoundaryPair::Unconstrained,
+        }
     } else {
         match decode_consumer(suffix, &patterns[0], &view, &params) {
             Ok(consumer) => consumer,

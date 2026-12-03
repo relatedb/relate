@@ -10,16 +10,21 @@ pub use relate_model::{Coord, VectorCoords};
 use relate_model::identifier::quote_identifier_shaped;
 
 use crate::temporal::Temporal;
-use crate::{Error, NodeId, RelId};
+use crate::{NodeId, RelId};
 
 mod depth;
 mod json;
 mod ordering;
+mod point;
 mod pretty;
 mod props;
-pub use depth::{crosses_uuid, next_depth, value_depth_exceeded, MAX_VALUE_DEPTH};
+pub use depth::{
+    crosses_uuid, next_depth, value_depth_exceeded, SharedDepthScope, MAX_VALUE_DEPTH,
+};
 pub(crate) use depth::{descends, DEPTH_LIMIT_MARKER};
 pub use json::{pack_decoded_values, tagged_str, TaggedStr};
+use point::point_display;
+pub use point::{point_component, point_to_string_text};
 pub use props::PropertyMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -538,95 +543,6 @@ impl Value {
                 vector_text(coords, *coord)
             }
         }
-    }
-}
-
-/// One component accessor of a point (`p.x`, `p.longitude`, `p.crs`, …) —
-/// the one point-accessor vocabulary, the data-model sibling of the
-/// temporal accessor ([`crate::temporal::Temporal::component`]): a key no
-/// component names is the same typed rejection the temporal reader answers,
-/// never a silently null read. The coordinate aliases (`x` is `longitude`)
-/// are the shared axis vocabulary beside [`PointValue`].
-///
-/// Which axis spellings a point exposes is live Neo4j 2026.10.1's rule
-/// (probed 2026-11-11): a cartesian point has only the cartesian
-/// spellings (`x`/`y`/`z`), a geographic point accepts both (`x` and
-/// `longitude`, …), and the third axis exists only on a 3D point. An
-/// unavailable spelling is `ArgumentError` "Field: <key> is not
-/// available", not a null read.
-pub fn point_component(p: &PointValue, key: &str) -> Result<Value, Error> {
-    let name = key.to_ascii_lowercase();
-    Ok(match name.as_str() {
-        "srid" => Value::Int(i64::from(p.srid)),
-        // The canonical CRS spelling; a decoder-supplied srid/dimensionality
-        // pair outside the four canonical codes keeps the srid table's
-        // spelling rather than claiming no CRS.
-        "crs" => Value::String(
-            p.crs_name()
-                .unwrap_or_else(|| relate_model::wire::crs_name(p.srid))
-                .into(),
-        ),
-        _ => {
-            let Some(axis) = relate_model::point::point_axis(&name) else {
-                // 22G03 invalid argument, not a runtime TypeError.
-                return Err(Error::argument_error(format!(
-                    "no such component '{key}' on a point value"
-                )));
-            };
-            // A cartesian point has no geographic spelling; any point has
-            // the third axis only when it is 3D (`p.z` is its presence).
-            let cartesian = !relate_model::point::is_geographic(p.srid);
-            let unavailable =
-                (cartesian && axis.key(true) == name) || (axis.index == 2 && p.z.is_none());
-            if unavailable {
-                return Err(Error::argument_error(format!(
-                    "Field: {key} is not available on a point value"
-                )));
-            }
-            match axis.index {
-                0 => Value::Float(p.x),
-                1 => Value::Float(p.y),
-                _ => Value::Float(p.z.expect("the 3D check admitted only a present z")),
-            }
-        }
-    })
-}
-
-/// The Neo4j text form of a point (the CIP-271 display policy `toString()`
-/// and string concatenation use): `point({x: 1.0, y: 2.0, crs:
-/// 'cartesian'})`. Coordinates render through the float-literal policy (so
-/// an integral coordinate keeps its `.0`), a 3D point adds `z`, and the CRS
-/// name comes from [`PointValue::crs_name`]. A srid/dimensionality pair
-/// outside the four `point()` codes — only reachable from a decoder, never
-/// from `point()` — renders the srid spelling rather than claiming a CRS
-/// the value does not have.
-fn point_display(p: &PointValue) -> String {
-    let coord = |value: f64| Value::Float(value).to_cypher_literal();
-    match (p.crs_name(), p.z) {
-        (Some(crs), Some(z)) => format!(
-            "point({{x: {}, y: {}, z: {}, crs: '{crs}'}})",
-            coord(p.x),
-            coord(p.y),
-            coord(z)
-        ),
-        (Some(crs), None) => format!(
-            "point({{x: {}, y: {}, crs: '{crs}'}})",
-            coord(p.x),
-            coord(p.y)
-        ),
-        (None, Some(z)) => format!(
-            "point({{srid: {}, x: {}, y: {}, z: {}}})",
-            p.srid,
-            coord(p.x),
-            coord(p.y),
-            coord(z)
-        ),
-        (None, None) => format!(
-            "point({{srid: {}, x: {}, y: {}}})",
-            p.srid,
-            coord(p.x),
-            coord(p.y)
-        ),
     }
 }
 

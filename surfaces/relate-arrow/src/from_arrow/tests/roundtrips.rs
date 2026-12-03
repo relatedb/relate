@@ -3,6 +3,15 @@ use super::fixtures::*;
 use crate::record_batch::{result_to_record_batch, result_to_string_batch};
 use chrono::TimeZone;
 use relate_model::value::{GeometryValue, IsoDuration, PointValue};
+use relate_model::Coord;
+
+/// `[0.5, -2.0]` packed for `kind`: exact in every float kind, so
+/// `from_coords` picks the kind's own family (the 16-bit ones hold two bytes,
+/// ADR-0736). The one two-coordinate fixture of this file.
+fn exact_float_coords(kind: VectorCoordKind) -> VectorCoords {
+    let tokens = [Coord::F(0.5), Coord::F(-2.0)].into_iter();
+    VectorCoords::from_coords(kind, tokens).expect("0.5 and -2.0 are exact in every float kind")
+}
 
 #[test]
 fn test_record_batch_to_rows_basic() {
@@ -105,15 +114,15 @@ fn vector_roundtrips() {
 #[test]
 fn every_vector_kind_roundtrips_with_its_declared_kind() {
     let int = |k| CypherValue::vector(k, VectorCoords::from_int(vec![1, -2]));
-    let f32s = |k| CypherValue::vector(k, VectorCoords::from_f32(vec![0.5, -2.0]));
+    let floats = |k| CypherValue::vector(k, exact_float_coords(k));
     for v in [
         int(VectorCoordKind::Int8),
         int(VectorCoordKind::Int16),
         int(VectorCoordKind::Int32),
         int(VectorCoordKind::Int64),
-        f32s(VectorCoordKind::Float16),
-        f32s(VectorCoordKind::BFloat16),
-        f32s(VectorCoordKind::Float32),
+        floats(VectorCoordKind::Float16),
+        floats(VectorCoordKind::BFloat16),
+        floats(VectorCoordKind::Float32),
         CypherValue::vector(
             VectorCoordKind::Float64,
             VectorCoords::from_f64(vec![0.1, 2.0]),
@@ -143,7 +152,7 @@ fn legacy_unkinded_vector_marker_still_infers_from_dtype() {
         "x",
         vec![CypherValue::vector(
             VectorCoordKind::Float16,
-            VectorCoords::from_f32(vec![0.5]),
+            VectorCoords::from_f16_bits(vec![0x3800u16]),
         )],
     );
     let kinded = result_to_record_batch(&cols, &rows).unwrap();
@@ -393,7 +402,7 @@ fn writer_output_for_half_float_kinds_always_decodes() {
     for kind in [VectorCoordKind::Float16, VectorCoordKind::BFloat16] {
         // (coordinates, whether the writer must accept them)
         let cases = [
-            (VectorCoords::from_f32(vec![0.5, -2.0]), true),
+            (exact_float_coords(kind), true),
             (VectorCoords::from_int(vec![3, -4]), true),
             (VectorCoords::from_int(vec![100_000]), false),
             (VectorCoords::from_int(vec![16_777_217]), false),

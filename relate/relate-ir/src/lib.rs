@@ -17,9 +17,11 @@ pub use ast::*;
 pub use recognize::{flip_cmp, key_of, orient, orient_side, var_key_side};
 pub use search::*;
 pub use walk::{
-    all_vars_satisfy, correlated_reads, exists_outer_vars, expr_row_vars, expr_vars,
-    label_expr_vars, map_projection_shorthand_names, path_pattern_vars, references_any,
-    root_variable, single_var_of, walk_scope_children, ChildScope,
+    all_vars_satisfy, correlated_reads, each_element_binding_name, each_group_binding_name,
+    exists_outer_vars, expr_row_vars, expr_vars, label_expr_vars, map_projection_shorthand_names,
+    path_defers_qpp_predicates, path_pattern_vars, qpp_predicate_split, qpp_predicates,
+    references_any, root_variable, single_var_of, try_map_scope_children, walk_scope_children,
+    ChildScope, QppPredicateSplit,
 };
 pub use walk_query::{
     any_pattern_payload, clause_read_vars, path_pattern_mentions, pattern_anchor_variables,

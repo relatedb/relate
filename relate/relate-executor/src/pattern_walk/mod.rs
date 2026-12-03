@@ -117,13 +117,14 @@ pub(crate) use admit::{
     static_rel_type_ok, walk_exact_trail, walk_var_length, PatternMapRole, RelFilter, RelHop,
 };
 pub(crate) use binds::{
-    bind_node_stub, bind_path_names, bind_pattern_node, bind_reconstructed_path, bind_rel_stub,
-    bind_rel_stub_list, bind_rung_name, bind_trail, commit_trail, memoized_path_rung,
-    node_bind_name, SeatPrefixes,
+    bind_node_stub, bind_path_length, bind_path_names, bind_pattern_node, bind_reconstructed_path,
+    bind_rel_stub, bind_rel_stub_list, bind_rung_name, bind_trail, commit_trail,
+    memoized_path_rung, node_bind_name, SeatPrefixes,
 };
 pub(crate) use candidates::{
-    admitted, id_fn_conversion, leaf_seek, node_candidates, node_candidates_capped,
-    point_candidates_capped, Admitted, Capped, IdConversion, Seek, ServedIds,
+    admitted, id_fn_conversion, leaf_seek, node_candidate_stream, node_candidates,
+    node_candidates_capped, point_candidates_capped, Admitted, CandidateStream, Capped,
+    IdConversion, Seek, ServedIds,
 };
 pub(crate) use ladder::{LadderArm, Selection, WalkLadder};
 pub(crate) use probe::resolved_endpoints_exist;

@@ -179,6 +179,9 @@ pub fn pattern_node_anchor_variables(pattern: &PathPattern) -> Vec<SmallName> {
 /// promised here.
 pub fn pattern_anchor_variables(pattern: &PathPattern) -> Vec<SmallName> {
     let mut variables: Vec<SmallName> = pattern.path_names().cloned().collect();
+    if let Some(name) = pattern.length_variable.as_deref() {
+        variables.push(name.clone());
+    }
     walk_pattern_payloads(pattern, &mut |payload| {
         if let Some(name) = payload.variable() {
             variables.push(name.clone());
@@ -248,6 +251,7 @@ mod tests {
         PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             nodes: vec![node(variable, "L")],
             rels: Vec::new(),
             elements: Vec::new(),
@@ -288,6 +292,7 @@ mod tests {
         let mut folded = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             nodes: vec![node("compact", "Compact")],
             rels: Vec::new(),
             elements: vec![PatternElement::Node(element_only.clone())],

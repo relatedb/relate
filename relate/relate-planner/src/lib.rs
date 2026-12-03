@@ -39,6 +39,7 @@ mod access;
 mod agg;
 mod binding;
 mod clause_kind;
+mod const_with;
 mod expr_check;
 mod expr_text;
 mod inline;
@@ -46,11 +47,13 @@ mod literal;
 mod names;
 mod namespaces;
 mod order;
+mod path_length;
 mod pattern;
 mod plan;
 mod query_type;
 mod resolve;
 mod rewrite;
+mod rewrite_exprs;
 mod scan_order;
 mod stats;
 mod use_target;
@@ -71,10 +74,11 @@ pub use crate::namespaces::{
 pub use crate::order::{
     apply_degree, apply_hop_bound, apply_path_degree, best_seek, can_reverse_path,
     can_reverse_varlen_leg, detect_junction_split, endpoint_estimate, evaluate_cross_clause_cost,
-    junction_legs_have_cross_inline_refs, plan_wcoj, reverse_path, reverse_varlen_leg,
-    seed_on_rel_start, seed_rows, split_junction_legs, walk_cost, where_conjuncts_of, Basis, Bound,
-    CrossClauseCost, CrossClauseSearchEnd, Estimate, Hop, JunctionSplitPoint, MatchStrategy,
-    SeekPick, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan, HASH_JOIN_MIN_SIDE_ROWS,
+    junction_legs_have_cross_inline_refs, plan_value_buckets, plan_wcoj, reverse_path,
+    reverse_varlen_leg, seed_on_rel_start, seed_rows, split_junction_legs, walk_cost,
+    where_conjuncts_of, Basis, Bound, CrossClauseCost, CrossClauseSearchEnd, Estimate, Hop,
+    JunctionSplitPoint, MatchStrategy, SeekPick, SelectivityBucket, WcojBackEdge, WcojEdgeRef,
+    WcojPlan, WcojVertexPlan, HASH_JOIN_MIN_SIDE_ROWS,
 };
 /// ADR-0493's range-seek crossover policy — `pub` for the executor
 /// funnel, the policy's second consumer (the ladder is the first).
@@ -119,7 +123,7 @@ pub(crate) fn part_error(query: &relate_ir::Query) -> String {
     };
     validate::validate_clauses_with_env(
         &part.clauses,
-        validate::Scope::stage(binding::Env::new()),
+        validate::Scope::stage(binding::Env::new(), crate::agg::Imports::new()),
         validate::write::WriteHistory::empty(),
         &mut |_| false,
     )

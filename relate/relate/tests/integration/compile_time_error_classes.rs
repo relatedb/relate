@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{connection, error_class_literal, scalar};
+use common::{assert_ce_rejection, connection, error_class_literal, scalar};
 
 const SYNTAX: &str = "SyntaxError";
 
@@ -206,6 +206,128 @@ fn list_and_null_in_right_operands_stay_answers() {
         (
             "RETURN 1 IN [date('2024-01-01')] AS c",
             relate::Value::Bool(false),
+        ),
+    ] {
+        assert_eq!(scalar(&mut conn, query), expected, "`{query}`");
+    }
+}
+
+/// A temporal constructor in a boolean-operator operand position is the
+/// compile-time type mismatch — the boolean-operator half of the same
+/// declared-result-domain fact the `IN` rows above read: one temporal
+/// value or null is never a boolean, so live Neo4j 2026.11 (Cypher 25)
+/// rejects `date('2024-02-29') OR true` during semantic analysis
+/// (`expected Boolean but was Date`). Either operand order — the
+/// absorbing-constant fold cannot swallow a compile-time mismatch — and
+/// every boolean operator; the shapes that failed at runtime before the
+/// rule existed (`OR false`, `AND true`, `NOT`, `XOR`) fail one phase
+/// earlier now, under the compile-time class live reports for all of
+/// them.
+#[test]
+fn temporal_boolean_operator_operands_are_syntax_errors() {
+    let mut conn = connection();
+    for (query, family) in [
+        ("RETURN date('2024-02-29') OR true AS c", "date or-true"),
+        ("RETURN true OR date('2024-02-29') AS c", "true-or date"),
+        ("RETURN date('2024-02-29') OR false AS c", "date or-false"),
+        ("RETURN false OR date('2024-02-29') AS c", "false-or date"),
+        ("RETURN date('2024-02-29') AND true AS c", "and"),
+        ("RETURN date('2024-02-29') XOR true AS c", "xor"),
+        ("RETURN NOT date('2024-02-29') AS c", "not"),
+        ("RETURN duration('P1D') OR true AS c", "duration"),
+        ("RETURN (date('2024-02-29')) OR true AS c", "parenthesised"),
+        ("RETURN date(null) OR true AS c", "null argument"),
+        (
+            "RETURN date({timezone: 'UTC'}) OR true AS c",
+            "clock-map argument",
+        ),
+        (
+            "WITH 1 AS x WHERE true OR date('2024-01-01') RETURN x",
+            "where operand",
+        ),
+        // The bare WHERE root: the same compile-time class its nested
+        // forms get (the pre-fix engine's runtime TypeError moved here).
+        ("MATCH (n) WHERE date('2024-01-01') RETURN n", "where root"),
+        (
+            "WITH 1 AS x WHERE date('2024-01-01') RETURN x",
+            "with where root",
+        ),
+        (
+            "CREATE (n {flag: date('2024-01-01') OR true})",
+            "write-clause map",
+        ),
+    ] {
+        assert_eq!(
+            error_class_literal(&mut conn, query),
+            SYNTAX,
+            "{family}: `{query}`"
+        );
+    }
+}
+
+/// The rule's per-row half: a temporal value that reaches a boolean
+/// operator through a *variable* keeps the runtime TypeError — the type
+/// is only decided per row, so the deprecated fold may still skip it
+/// next to the absorbing constant, but a shape that must evaluate the
+/// operand keeps the executor's runtime rejection.
+#[test]
+fn variable_bound_temporal_boolean_operands_keep_the_runtime_class() {
+    let mut conn = connection();
+    assert_eq!(
+        error_class_literal(
+            &mut conn,
+            "UNWIND [date('2024-01-01')] AS d RETURN d OR false AS c"
+        ),
+        "TypeError",
+        "the operand must be evaluated, so the rejection is the runtime one"
+    );
+}
+
+/// A statically-known STRING operand under a range subscript is the
+/// compile-time list requirement: live Neo4j 2026.11 (Cypher 25) rejects
+/// `'abc'[1..]` during semantic analysis (`Type mismatch: expected List<T>
+/// but was String`), where Relate's runtime evaluator answered the
+/// substring. The single-index form keeps its runtime rejection — one
+/// detail, two phases.
+#[test]
+fn string_range_subscript_operands_are_syntax_errors() {
+    let mut conn = connection();
+    // One execution per row, both facets — the class the statement reports
+    // and the text it ends with: the shared detail under its kind token,
+    // composed from the one home, never a re-spelled copy. The
+    // single-index row rides the same table — one detail, two phases.
+    let subscript = format!(
+        "{}: {}",
+        relate_core::ErrorKind::InvalidArgumentType.as_str(),
+        relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL
+    );
+    for (query, class) in [
+        ("RETURN 'abc'[1..] AS c", SYNTAX),
+        ("RETURN 'abc'[1..2] AS c", SYNTAX),
+        ("RETURN 'abc'[..1] AS c", SYNTAX),
+        ("RETURN ('a' + 'bc')[1..] AS c", SYNTAX),
+        ("RETURN coalesce('abc'[1..], 'x') AS c", SYNTAX),
+        ("EXPLAIN RETURN 'abc'[1..] AS c", SYNTAX),
+        ("RETURN 'abc'[1] AS c", "TypeError"),
+    ] {
+        assert_ce_rejection(&mut conn, query, &subscript, class);
+    }
+}
+
+/// The string rule's negative boundary: the operands it must leave
+/// answering — lists and null keep their slice answers, a row-decided
+/// STRING keeps today's substring (its type is only known per row; the
+/// single-index form's runtime rejection rides the rejection table above).
+#[test]
+fn list_null_and_row_decided_range_subscripts_stay_answers() {
+    let mut conn = connection();
+    for (query, expected) in [
+        ("RETURN [1, 2, 3][1..] AS c", common::ints(&[2, 3])),
+        ("RETURN [1, 2, 3][..1] AS c", common::ints(&[1])),
+        ("RETURN null[1..] AS c", relate::Value::Null),
+        (
+            "WITH head(['hello', 'x']) AS s RETURN s[1..] AS c",
+            relate::Value::String("ello".into()),
         ),
     ] {
         assert_eq!(scalar(&mut conn, query), expected, "`{query}`");

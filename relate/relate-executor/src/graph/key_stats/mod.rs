@@ -358,12 +358,10 @@ impl Graph {
     /// made on its behalf would scan the label to benefit a build that has
     /// already happened; the build uses statistics only when an earlier
     /// consult had them built, and never waits for or asks for a build.
-    /// `None` while the label is unbuilt, stale, or the key was declined,
-    /// and for the unsupported any-label bucket.
+    /// `None` while the label is unbuilt, stale, or the key was declined.
+    /// The unsupported any-label bucket is never in the published map (a
+    /// request for it is refused before any build), so it needs no case.
     pub(super) fn published_distinct(&self, label: u32, key: u32) -> Option<u64> {
-        if label == self.indexes.star_label_id {
-            return None;
-        }
         self.indexes.key_stats.peek(label, key).map(|s| s.distinct)
     }
 

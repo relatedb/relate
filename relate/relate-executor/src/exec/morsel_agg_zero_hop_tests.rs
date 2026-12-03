@@ -6,9 +6,10 @@ use relate_core::{CancelToken, Value};
 
 use crate::exec::kernels::{take_kernel_engagements, with_kernels_disabled};
 use crate::exec::test_support::{
-    error_of, exec_autocommit, exec_cypher_on, exec_write, seed_id_nodes, try_exec_cypher_on,
+    error_of, exec_autocommit, exec_cypher_on, exec_write, try_exec_cypher_on,
     try_exec_cypher_params, write_scratch,
 };
+use crate::graph::test_support::seed_id_nodes;
 use crate::graph::Graph;
 use crate::overlay::ExecGraph;
 use crate::QueryResult;
@@ -110,13 +111,17 @@ fn cancelled_token_stops_range_count_walk() {
     g.commit_write();
     exec_autocommit(&g, "CREATE RANGE INDEX person_id FOR (n:Person) ON (n.id)").unwrap();
 
+    // Keep the window under ADR-0493's 25% crossover (400 / 2048 = 19.5%) and
+    // verify the uncancelled query engages the range-count fold first.
+    let cypher = "MATCH (n:Person) WHERE n.id < 400 RETURN count(*) AS n";
+    let _ = take_kernel_engagements();
+    assert_eq!(count_scalar(&g, cypher, &BTreeMap::new()), 400);
+    assert_eq!(take_kernel_engagements(), 1);
+
     let token = CancelToken::new();
     token.cancel();
     let eg = ExecGraph::read(&g).with_cancel(Some(&token));
-    let err = error_of(try_exec_cypher_on(
-        &eg,
-        "MATCH (n:Person) WHERE n.id < 2048 RETURN count(*) AS n",
-    ));
+    let err = error_of(try_exec_cypher_on(&eg, cypher));
     assert!(
         err.contains("query cancelled"),
         "expected cancellation error, got {err}"

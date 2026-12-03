@@ -92,11 +92,13 @@ impl fmt::Display for DurableError {
 impl std::error::Error for DurableError {}
 
 impl VectorCoords {
-    /// The buffer's little-endian bytes, `len × family width`. The
-    /// `Arc<[f32]>` is never reinterpreted (native endianness, alignment):
-    /// each element is written explicitly.
-    fn to_le_bytes_vec(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.len() * self.family().width());
+    /// Append the buffer's little-endian bytes, `len × family width`, to
+    /// `out`. The `Arc<[f32]>` is never reinterpreted (native endianness,
+    /// alignment): each element is written explicitly. The byte layer's
+    /// encode half; [`VectorCoords::from_le_bytes`] is its decode half, so the
+    /// family→buffer table has one home.
+    fn write_le_bytes(&self, out: &mut Vec<u8>) {
+        out.reserve(self.len() * self.family().width());
         match self {
             VectorCoords::F32(xs) => xs
                 .iter()
@@ -107,14 +109,80 @@ impl VectorCoords {
             VectorCoords::Int(xs) => xs
                 .iter()
                 .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
+            // The half-width families write their 16-bit patterns as held
+            // (ADR-0736): two bytes per coordinate, the width table's value.
+            VectorCoords::F16(xs) | VectorCoords::Bf16(xs) => xs
+                .iter()
+                .for_each(|x| out.extend_from_slice(&x.to_le_bytes())),
         }
-        out
+    }
+
+    /// The buffer of `family` read from `bytes`, which the caller checked is
+    /// exactly `dim × family width` long (no remainder). The byte layer's
+    /// decode half, beside [`VectorCoords::write_le_bytes`].
+    fn from_le_bytes(family: VectorFamily, bytes: &[u8]) -> VectorCoords {
+        match family {
+            VectorFamily::F32 => {
+                VectorCoords::from_f32(chunks::<4, f32>(bytes, f32::from_le_bytes))
+            }
+            VectorFamily::F64 => {
+                VectorCoords::from_f64(chunks::<8, f64>(bytes, f64::from_le_bytes))
+            }
+            VectorFamily::I64 => {
+                VectorCoords::from_int(chunks::<8, i64>(bytes, i64::from_le_bytes))
+            }
+            VectorFamily::F16 => {
+                VectorCoords::from_f16_bits(chunks::<2, u16>(bytes, u16::from_le_bytes))
+            }
+            VectorFamily::Bf16 => {
+                VectorCoords::from_bf16_bits(chunks::<2, u16>(bytes, u16::from_le_bytes))
+            }
+        }
+    }
+
+    /// Append the durable bytes to `out` and return the family's wire tag —
+    /// the caller-buffer form of [`VectorCoords::to_durable_bytes`], for a
+    /// writer that reuses one scratch buffer (the importer's spill) and
+    /// would otherwise allocate the whole coordinate buffer twice.
+    ///
+    /// ```
+    /// use relate_model::VectorCoords;
+    ///
+    /// let mut scratch = vec![0xAAu8];
+    /// let family = VectorCoords::from_bf16_bits(vec![0x3f80u16]).write_durable_bytes(&mut scratch);
+    /// // Appended after what the buffer already held.
+    /// assert_eq!((family, scratch), ("bf16", vec![0xAA, 0x80, 0x3f]));
+    /// ```
+    pub fn write_durable_bytes(&self, out: &mut Vec<u8>) -> &'static str {
+        self.write_le_bytes(out);
+        self.family().tag()
+    }
+
+    /// The durable pair in bytes: the family's wire tag and the buffer's
+    /// little-endian bytes, `len × family width` — the codec's byte layer,
+    /// before any transport spelling (base64 for the JSON forms, raw for the
+    /// importer's spill). [`decode_durable_bytes`] is its inverse.
+    ///
+    /// ```
+    /// use relate_model::{decode_durable_bytes, VectorCoordKind, VectorCoords};
+    ///
+    /// let coords = VectorCoords::from_f16_bits(vec![0x3c00u16, 0xc000]);
+    /// let (family, bytes) = coords.to_durable_bytes();
+    /// assert_eq!((family, bytes.len()), ("f16", 4));
+    /// let back = decode_durable_bytes(VectorCoordKind::Float16, family, 2, &bytes).unwrap();
+    /// assert_eq!(back, coords);
+    /// ```
+    pub fn to_durable_bytes(&self) -> (&'static str, Vec<u8>) {
+        let mut bytes = Vec::new();
+        let tag = self.write_durable_bytes(&mut bytes);
+        (tag, bytes)
     }
 
     /// The durable pair: the family's wire tag and the base64 of its
     /// little-endian bytes.
     pub fn to_durable(&self) -> (&'static str, String) {
-        (self.family().tag(), STANDARD.encode(self.to_le_bytes_vec()))
+        let (tag, bytes) = self.to_durable_bytes();
+        (tag, STANDARD.encode(bytes))
     }
 }
 
@@ -122,18 +190,35 @@ impl VectorCoords {
 /// `kind`. Every malformed shape is a typed [`DurableError`] — not
 /// base64, a payload that is not `dim` whole coordinates of the family, a
 /// coordinate the kind cannot hold, a non-finite coordinate — never a
-/// fabricated value. The half-width families widen exactly into the `F32`
-/// buffer.
+/// fabricated value. The half-width families decode into their own 2-byte
+/// buffers (ADR-0736); an `f32` buffer under a half-width kind (what a store
+/// written before the half-width families held) is narrowed exactly into the
+/// kind's family, a coordinate the kind cannot hold failing closed.
 pub fn decode_durable(
     kind: VectorCoordKind,
     family: &str,
     dim: usize,
     b64: &str,
 ) -> Result<VectorCoords, DurableError> {
-    let family = family_from_tag(family)?;
+    // Validate the family before touching the text, so an unknown tag is
+    // never reported as a base64 fault.
+    family_from_tag(family)?;
     let bytes = STANDARD
         .decode(b64)
         .map_err(|e| DurableError::NotBase64(e.to_string()))?;
+    decode_durable_bytes(kind, family, dim, &bytes)
+}
+
+/// [`decode_durable`] over the raw little-endian bytes — the codec's byte
+/// layer, shared by the JSON forms (after their base64) and the importer's
+/// spill. Every malformed shape is the same typed [`DurableError`].
+pub fn decode_durable_bytes(
+    kind: VectorCoordKind,
+    family: &str,
+    dim: usize,
+    bytes: &[u8],
+) -> Result<VectorCoords, DurableError> {
+    let family = family_from_tag(family)?;
     let width = family.width();
     if dim.checked_mul(width) != Some(bytes.len()) {
         return Err(DurableError::Length {
@@ -143,17 +228,8 @@ pub fn decode_durable(
             width,
         });
     }
-    let coords = match family {
-        VectorFamily::F32 => VectorCoords::from_f32(chunks::<4, f32>(&bytes, f32::from_le_bytes)),
-        VectorFamily::F64 => VectorCoords::from_f64(chunks::<8, f64>(&bytes, f64::from_le_bytes)),
-        VectorFamily::I64 => VectorCoords::from_int(chunks::<8, i64>(&bytes, i64::from_le_bytes)),
-        VectorFamily::F16 => VectorCoords::from_f32(chunks::<2, f32>(&bytes, |b| {
-            crate::vector::float16::f16_bits_to_f32(u16::from_le_bytes(b))
-        })),
-        VectorFamily::Bf16 => VectorCoords::from_f32(chunks::<2, f32>(&bytes, |b| {
-            f32::from_bits(u32::from(u16::from_le_bytes(b)) << 16)
-        })),
-    };
+    let coords = VectorCoords::from_le_bytes(family, bytes);
+    let coords = narrow_legacy_f32(kind, coords)?;
     // The family/kind pairing is its own verdict (the caller blames the
     // family tag); the canonical invariant then checks every coordinate
     // (exactness, range, finiteness) exactly as for every other decode, so
@@ -169,6 +245,23 @@ pub fn decode_durable(
         .invariant_violation(kind)
         .map_err(DurableError::Invalid)?;
     Ok(coords)
+}
+
+/// A store written before the half-width families held a FLOAT16/BFLOAT16
+/// vector as an `f32` buffer (ADR-0735's first tag table). Re-pack such a
+/// buffer into the kind's own family through the one constructor policy, which
+/// checks every coordinate against the kind (finite, exactly representable)
+/// and reports the first violation, so a crafted buffer fails closed with the
+/// canonical message.
+fn narrow_legacy_f32(
+    kind: VectorCoordKind,
+    coords: VectorCoords,
+) -> Result<VectorCoords, DurableError> {
+    if !kind.is_half_width() || coords.family() != VectorFamily::F32 {
+        return Ok(coords);
+    }
+    VectorCoords::try_from_coords(kind, coords.iter())
+        .map_err(|e| DurableError::Invalid(e.to_string()))
 }
 
 fn chunks<const N: usize, T>(bytes: &[u8], read: impl Fn([u8; N]) -> T) -> Vec<T> {
@@ -210,7 +303,7 @@ mod tests {
             assert_eq!(coords.family(), family);
             let back = round_trip(kind, coords);
             // Bit-exact, not merely numerically equal.
-            assert_eq!(back.to_le_bytes_vec(), coords.to_le_bytes_vec());
+            assert_eq!(back.to_durable_bytes(), coords.to_durable_bytes());
             assert_eq!(&back, coords);
         }
     }
@@ -246,29 +339,96 @@ mod tests {
     }
 
     #[test]
-    fn the_reserved_half_width_tags_decode_by_exact_bit_pattern() {
+    fn the_half_width_tags_decode_into_their_own_two_byte_families() {
         // binary16: 1.0 = 0x3c00, -2.5 = 0xc100, smallest subnormal 0x0001.
         let f16 = [0x3c00u16, 0xc100, 0x0001]
             .iter()
             .flat_map(|h| h.to_le_bytes())
             .collect::<Vec<u8>>();
         let got = decode_durable(VectorCoordKind::Float16, "f16", 3, &b64(&f16)).unwrap();
-        let VectorCoords::F32(xs) = got else {
-            panic!("half widths land in the f32 buffer")
+        let VectorCoords::F16(bits) = &got else {
+            panic!("f16 decodes into the 16-bit family")
         };
-        assert_eq!(xs[0], 1.0);
-        assert_eq!(xs[1], -2.5);
-        assert_eq!(xs[2], 2.0f32.powi(-24));
+        assert_eq!(&bits[..], &[0x3c00u16, 0xc100, 0x0001]);
+        assert_eq!(got.coord_f64(0), 1.0);
+        assert_eq!(got.coord_f64(1), -2.5);
+        assert_eq!(got.coord_f64(2), 2.0f64.powi(-24));
+        assert_eq!(got.byte_len(), 6);
         // bfloat16 is the top half of the binary32 pattern: 1.0 = 0x3f80.
         let bf16 = [0x3f80u16, 0xc020]
             .iter()
             .flat_map(|h| h.to_le_bytes())
             .collect::<Vec<u8>>();
         let got = decode_durable(VectorCoordKind::BFloat16, "bf16", 2, &b64(&bf16)).unwrap();
-        let VectorCoords::F32(xs) = got else {
-            panic!("half widths land in the f32 buffer")
+        let VectorCoords::Bf16(bits) = &got else {
+            panic!("bf16 decodes into the 16-bit family")
         };
-        assert_eq!(&xs[..], &[1.0f32, -2.5]);
+        assert_eq!(&bits[..], &[0x3f80u16, 0xc020]);
+        assert_eq!(got.coord_f64(0), 1.0);
+        assert_eq!(got.coord_f64(1), -2.5);
+    }
+
+    #[test]
+    fn a_half_width_vector_round_trips_through_its_own_tag() {
+        for (kind, family, values) in [
+            (
+                VectorCoordKind::Float16,
+                VectorFamily::F16,
+                [0.5, -1.25, 65504.0],
+            ),
+            (
+                VectorCoordKind::BFloat16,
+                VectorFamily::Bf16,
+                [0.5, -1.25, 256.0],
+            ),
+        ] {
+            let tokens = values.iter().map(|&v| crate::Coord::F(v));
+            let coords = VectorCoords::from_coords(kind, tokens).unwrap();
+            assert_eq!(coords.family(), family);
+            // Two bytes per coordinate, in memory and on the wire.
+            assert_eq!(coords.byte_len(), 6);
+            let (tag, text) = coords.to_durable();
+            assert_eq!(tag, family.tag());
+            assert_eq!(text.len(), 8);
+            let back = decode_durable(kind, tag, 3, &text).unwrap();
+            assert_eq!(back, coords);
+            assert_eq!(back.to_f64_vec(), values.to_vec());
+        }
+    }
+
+    #[test]
+    fn an_f32_buffer_under_a_half_width_kind_narrows_exactly_or_fails_closed() {
+        // What a store written before the half-width families held: the f32
+        // tag under FLOAT16/BFLOAT16. It reads back into the kind's family.
+        let exact = [0.5f32, -2.0]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<u8>>();
+        for (kind, family) in [
+            (VectorCoordKind::Float16, VectorFamily::F16),
+            (VectorCoordKind::BFloat16, VectorFamily::Bf16),
+        ] {
+            let got = decode_durable(kind, "f32", 2, &b64(&exact)).unwrap();
+            assert_eq!(got.family(), family);
+            assert_eq!(got.to_f64_vec(), vec![0.5, -2.0]);
+        }
+        // 1e5 is an f32 but not a FLOAT16: the legacy buffer cannot smuggle
+        // an out-of-range value past the kind.
+        let big = 1.0e5f32.to_le_bytes();
+        let err = decode_durable(VectorCoordKind::Float16, "f32", 1, &b64(&big)).unwrap_err();
+        assert!(matches!(err, DurableError::Invalid(_)), "{err}");
+        // A third of a value is not exact in either half-width kind.
+        let third = (1.0f32 / 3.0).to_le_bytes();
+        assert!(decode_durable(VectorCoordKind::BFloat16, "f32", 1, &b64(&third)).is_err());
+    }
+
+    #[test]
+    fn a_half_width_family_under_a_wider_kind_is_a_family_mismatch() {
+        let two = 0x3c00u16.to_le_bytes();
+        let err = decode_durable(VectorCoordKind::Float32, "f16", 1, &b64(&two)).unwrap_err();
+        assert!(matches!(err, DurableError::FamilyMismatch { .. }), "{err}");
+        let err = decode_durable(VectorCoordKind::BFloat16, "f16", 1, &b64(&two)).unwrap_err();
+        assert!(matches!(err, DurableError::FamilyMismatch { .. }), "{err}");
     }
 
     #[test]

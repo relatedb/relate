@@ -521,10 +521,11 @@ impl<'a> Parser<'a> {
     /// - a leading `IS` is the variable only when the next token cannot
     ///   start a label spec; otherwise the variable-less GPM
     ///   label-introducer meaning wins, so `(IS)`/`[IS]` read `IS` as the
-    ///   variable while `(IS A&B)`/`-[IS R]->` keep `IS` as the introducer.
-    ///   The label-spec test is the shared offset-aware
-    ///   `peek_can_start_label_expr_at`, so this lookahead and the
-    ///   expression-level label reader cannot drift apart.
+    ///   variable while `(IS A&B)`/`-[IS R]->` keep `IS` as the introducer
+    ///   (a doubled `IS` included: `[ IS IS !R]` binds the first `IS` as
+    ///   the variable, `[ IS IS]` keeps the introducer reading). The one
+    ///   home of that policy, shared with the expression-level label
+    ///   reader, is `peek_is_binds_pattern_name_at` in the label grammar.
     ///
     /// Also used by the pattern-comprehension/predicate lookahead
     /// (`node_pattern_precedes_relationship`), which must skip exactly the
@@ -546,7 +547,7 @@ impl<'a> Parser<'a> {
                     | TokenType::ArrowLeft
                     | TokenType::WHERE
             ),
-            TokenType::IS => !self.peek_can_start_label_expr_at(offset + 1),
+            TokenType::IS => self.peek_is_binds_pattern_name_at(offset),
             _ => true,
         }
     }
@@ -558,7 +559,10 @@ impl<'a> Parser<'a> {
         let mut tail = ElementTail::default();
         if self.peek_type() == TokenType::LeftBrace {
             tail.has_properties = true;
-            let pairs = self.parse_map_literal()?;
+            // Pattern property maps keep Relate's wider key grammar: a
+            // quoted string-literal key (`{'a': 1}`) stays accepted here
+            // (see `MapKeyGrammar`).
+            let pairs = self.parse_map_literal(MapKeyGrammar::NameOrString)?;
             tail.properties = pairs.into_iter().map(|p| (p.key, p.value)).collect();
         } else if self.peek_type() == TokenType::Parameter {
             tail.has_properties = true;

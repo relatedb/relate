@@ -346,12 +346,11 @@ fn apply_call_subquery(
 
     // `REPORT STATUS AS <var>` must bind a
     // NEW variable name -- one not already in scope when the
-    // CALL clause is reached.
-    if let Some(cit) = &csq.in_transactions {
-        if let Some(var) = &cit.report_status {
-            declare_new_name(var, |name| bound_vars.contains(name), |_| false, false)?;
-            bound_vars.insert(var.clone());
-        }
+    // CALL clause is reached. The extraction is the one shared
+    // `status_binding` (call_scope), the new-name policy this walk's.
+    if let Some(var) = crate::call_scope::status_binding(csq) {
+        declare_new_name(var, |name| bound_vars.contains(name), |_| false, false)?;
+        bound_vars.insert(var.clone());
     }
     Ok(())
 }

@@ -141,22 +141,38 @@ pub(crate) fn clause_cannot_join_union(clause: &relate_ir::Clause) -> bool {
     clause_is_ddl_command(clause) || matches!(clause, Ir::ShowIndexes)
 }
 
-/// The family that cannot conclude a part: the read pipeline's feeding
-/// clauses — the interior `MATCH`/`WITH`/`UNWIND` and the routing
-/// `USE`, the clauses that carry the row stream forward without
-/// producing a statement result of their own or mutating the store.
-/// Membership has one home: the create-only gate's role table spells
-/// this family as its `Neutral` arm ([`clause_create_only_role`] — the
-/// same derivation shape [`clause_mutates_store`] takes from
-/// [`clause_class`]), compile-forced when the IR grows a variant, so no
-/// consumer re-lists the members. A part must end in a `RETURN`,
-/// `FINISH`, an update, or a nested body (`CALL { … }` / `WHEN`) whose
-/// own concluding clause the row-production classification judges
-/// ([`clause_projects_rows`] and the shared body-descent skeleton,
-/// ADR-0740); the stage validator's concluding-composition rule reads
-/// this one answer instead of assembling the family at its use site.
-pub(crate) fn clause_cannot_conclude_part(clause: &relate_ir::Clause) -> bool {
+/// Whether the clause only feeds the row stream forward — the interior
+/// `MATCH`/`WITH`/`UNWIND` and the routing `USE`: no statement result of
+/// its own, no store mutation. The one NAME of the feeding family: the
+/// membership itself is spelled once, as the create-only gate's
+/// `Neutral` arm ([`clause_create_only_role`], compile-forced when the
+/// IR grows a variant), and this classification is the reading every
+/// other consumer of the family uses — the conclude rule's per-part
+/// check (a part ending in a feeding clause is refused wherever it
+/// sits) — so the list is never re-derived at a use site.
+pub(crate) fn clause_feeds_stream(clause: &relate_ir::Clause) -> bool {
     clause_create_only_role(clause) == CreateOnlyRole::Neutral
+}
+
+/// Whether the clause is a result-returning, unbatched `CALL { … }` —
+/// the one body-dependent clause fact, on the IR kit's unit answer
+/// ([`relate_ir::Query::projects_columns`], ADR-0740's naming verdict)
+/// and the crate's one batched spelling ([`clause_is_in_transactions`];
+/// ADR-0210 §2 gives the concluding batched call its own projection
+/// semantics, so it is never this shape). The conclude rule reads it for
+/// a query's own conclusion only — the statement's final clause
+/// (REL8-2594: live Neo4j refuses "Query cannot conclude with CALL … a
+/// unit subquery call …") and a `WHEN`/`ELSE` arm body's (the arm's
+/// return/update discipline, live-probed); upstream's acceptance corpus
+/// pins the opposite for every other position — a `UNION` arm and a
+/// nested `CALL { … }` body may end in an exporting call — so the
+/// chain driver scopes the refusal, never this predicate's consumer.
+pub(crate) fn clause_is_result_subquery(clause: &relate_ir::Clause) -> bool {
+    matches!(
+        clause,
+        relate_ir::Clause::CallSubquery { query, .. }
+            if !clause_is_in_transactions(clause) && query.projects_columns()
+    )
 }
 
 /// Classify one parser catalog command — the `Ir::Catalog` arm of
@@ -471,8 +487,9 @@ pub(crate) fn clause_create_only_role(clause: &relate_ir::Clause) -> CreateOnlyR
     use relate_ir::Clause as Ir;
     match clause {
         Ir::Create { .. } => CreateOnlyRole::Create,
-        // The feeding family — the one home of its membership
-        // ([`clause_cannot_conclude_part`] reads this arm).
+        // The feeding family — the one home of its membership, read
+        // through the [`clause_feeds_stream`] classification by every
+        // other consumer (the conclude rule's per-part check).
         Ir::Match { .. } | Ir::With { .. } | Ir::Unwind { .. } | Ir::Use { .. } => {
             CreateOnlyRole::Neutral
         }

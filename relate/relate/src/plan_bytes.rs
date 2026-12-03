@@ -350,6 +350,7 @@ mod tests {
             rel_types: vec![(TokenId(1), Some(8))],
             prop_keys: vec![TokenId(2)],
             seeks: vec![seek(3, 1), seek(5, 2)],
+            buckets: Vec::new(),
             absent: false,
         };
         let charged = entry_bytes("t", &query, &plan, "RETURN 1 AS one", &[], &[], &footprint);

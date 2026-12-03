@@ -1,6 +1,8 @@
 //! Endpoint-label homogeneity and clean-adjacency proof helpers over
 //! `Graph::count_stats` (ADR-0739).
 
+use std::collections::HashMap;
+
 use relate_ir::Direction;
 
 use super::count_state::{CountDelta, RelCounts};
@@ -55,8 +57,8 @@ impl Graph {
     /// Consistency-windowed check proving that `typed_adj_len` is exact and
     /// every reached endpoint of `type_ids` in `dir` carries all `req_labels`
     /// (ADR-0739). Returns `None` if `exact()` fails, any type has dirty
-    /// adjacency, `dir` is `Both`, or any type is non-homogeneous for any
-    /// required label.
+    /// adjacency, `dir` is `Both` with any live self-loop, or any type is
+    /// non-homogeneous for any required label.
     pub(crate) fn windowed_homogeneity_proof(
         &self,
         exact: impl FnOnce() -> bool,
@@ -64,30 +66,39 @@ impl Graph {
         type_ids: &[u32],
         req_labels: &[u32],
     ) -> Option<HomogeneityProof> {
-        if matches!(dir, Direction::Both) {
-            return None;
-        }
         self.windowed_read(exact, |stats| {
-            let side = match dir {
-                Direction::Outgoing => &stats.rel.end_label_counts,
-                Direction::Incoming => &stats.rel.start_label_counts,
-                Direction::Both => return None,
-            };
             let mut has_self_loops = false;
             for &tid in type_ids {
                 if stats.rel.dirty_adj_types.contains(&tid) {
                     return None;
                 }
+                if stats.rel.self_loop_counts.get(&tid).copied().unwrap_or(0) > 0 {
+                    if matches!(dir, Direction::Both) {
+                        // `typed_adj_len_ids(..., Both, ...)` sums `out + in`,
+                        // double-counting self-loops compared to openCypher's
+                        // single undirected traversal of a self-loop.
+                        return None;
+                    }
+                    has_self_loops = true;
+                }
                 let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
                 if total > 0 && !req_labels.is_empty() {
                     for &lid in req_labels {
-                        if side.get(&(tid, lid)).copied().unwrap_or(0) != total {
+                        let side_ok = |counts: &HashMap<(u32, u32), u64>| {
+                            counts.get(&(tid, lid)).copied().unwrap_or(0) == total
+                        };
+                        let ok = match dir {
+                            Direction::Outgoing => side_ok(&stats.rel.end_label_counts),
+                            Direction::Incoming => side_ok(&stats.rel.start_label_counts),
+                            Direction::Both => {
+                                side_ok(&stats.rel.end_label_counts)
+                                    && side_ok(&stats.rel.start_label_counts)
+                            }
+                        };
+                        if !ok {
                             return None;
                         }
                     }
-                }
-                if stats.rel.self_loop_counts.get(&tid).copied().unwrap_or(0) > 0 {
-                    has_self_loops = true;
                 }
             }
             Some(HomogeneityProof {

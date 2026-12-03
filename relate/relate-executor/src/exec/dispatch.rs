@@ -1,7 +1,6 @@
 //! Clause dispatchers: `run_clauses` (write path) and
 //! `execute_part_read_seeded` (read path).
 
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
@@ -23,7 +22,6 @@ use super::call::{
 };
 use super::catalog::{catalog_result, execute_catalog};
 use super::catalog_show::show_indexes_result;
-use super::classification::ProjectionClass;
 use super::clause_arms::{create_from_stream, exec_delete, exec_merge, exec_remove, exec_set};
 use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
@@ -31,6 +29,7 @@ use super::feed::{RowStream, StreamedFeed};
 use super::foreach::exec_foreach;
 use super::load_csv::{exec_load_csv, load_csv_feed, LoadCsvSpec};
 use super::match_arm::exec_match_arm;
+use super::match_chain::ClassSlots;
 use super::match_clause::LadderFacts;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, ProfileTick};
@@ -226,13 +225,7 @@ fn run_clauses_mode(
     // fold. The `MATCH` consumer's `ORDER BY` plan is borrowed for as long
     // as the fold lives, so the slot sits after the cell that holds it
     // (dropped last).
-    let fold_class: OnceCell<ProjectionClass<'_>> = OnceCell::new();
-    // The bounded sink's own classification slot. It is separate from the
-    // fold's on purpose: a sink that claimed the fold's cell would make a
-    // later `MATCH`'s aggregation fold decline to the held path (the
-    // folding-consumer-stops-folding class), so the two consumers each own
-    // the cell their plan borrows from.
-    let sink_class: OnceCell<ProjectionClass<'_>> = OnceCell::new();
+    let slots = ClassSlots::default();
     let mut folded: Option<Aggregation<'_>> = None;
     // The one input the clause arms are threaded with (ADR-0660). The held
     // container is the common producer form: each arm drains it through the
@@ -441,16 +434,8 @@ fn run_clauses_mode(
             }
             Clause::Use { .. } => stream,
             Clause::Match { .. } => {
-                let mut arm = exec_match_arm(
-                    ctx,
-                    stream.drain()?,
-                    clauses,
-                    i,
-                    &fold_class,
-                    &sink_class,
-                    scope,
-                    profile,
-                )?;
+                let mut arm =
+                    exec_match_arm(ctx, stream.drain()?, clauses, i, &slots, scope, profile)?;
                 last_result = arm.last_result.or(last_result);
                 skip = arm.skip;
                 clause_ladder = arm.ladder;

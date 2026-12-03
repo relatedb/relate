@@ -22,14 +22,15 @@ mod strategy_tests;
 mod wcoj;
 
 pub use estimate::{
-    best_seek, crossover_scan_rows, endpoint_estimate, range_seek_gated, where_conjuncts_of, Basis,
-    Bound, Estimate, SeekPick,
+    best_seek, crossover_scan_rows, endpoint_estimate, plan_value_buckets, range_seek_gated,
+    where_conjuncts_of, Basis, Bound, Estimate, SeekPick,
 };
 use estimate::{endpoint_bound, label_hits, RANK_BARE};
 pub use junction::{
     can_reverse_varlen_leg, detect_junction_split, junction_legs_have_cross_inline_refs,
     reverse_varlen_leg, split_junction_legs, JunctionSplitPoint,
 };
+pub use selectivity::SelectivityBucket;
 pub(crate) use strategy::plan_match_strategies;
 pub use strategy::{
     evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
@@ -47,6 +48,9 @@ pub use wcoj::{plan_wcoj, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan};
 fn orientation_locked(path: &PathPattern) -> bool {
     path.has_path_name()
         || !path.has_compact_alternating_elements()
+        // a quantified predicate over a later-declared name is decided
+        // against that name's final binding, in the written order
+        || relate_ir::path_defers_qpp_predicates(path)
         || path.nodes.len() < 2
         || path
             .rels

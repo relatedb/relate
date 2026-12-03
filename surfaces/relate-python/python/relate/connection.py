@@ -1,6 +1,6 @@
 """DB-API 2.0 Connection for Relate."""
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from relate._native import RelateNativeError, Database
 from relate.cursor import Cursor
@@ -86,6 +86,14 @@ def _capture_native_error(op: Callable[[], Any]) -> Optional[Exception]:
     except Error as e:
         return e
     return None
+
+
+class MemoryUsage(NamedTuple):
+    """``Connection.memory_usage()`` -- the logical memory charge in bytes
+    (ADR-0042) and the configured cap (``None`` = unlimited)."""
+
+    used: int
+    limit: Optional[int]
 
 
 class Connection:
@@ -296,6 +304,27 @@ class Connection:
         cursor = self.cursor()
         cursor.executemany(query, params_list)
         return cursor
+
+    # --- Memory charge (ADR-0042) -----------------------------------------
+
+    def memory_usage(self) -> "MemoryUsage":
+        """The store's logical memory charge and its cap, as a
+        :class:`MemoryUsage` ``(used, limit)`` named tuple.
+
+        ``used`` is the engine's documented logical size of the live graph
+        and its indexes across every namespace (ADR-0042) -- per string or
+        vector payload, a 16-byte header plus its bytes -- *not* process
+        RSS: it excludes allocator slack, transient load peaks and the
+        scan accelerators. ``limit`` is the configured
+        ``logical_graph_size_limit``, or ``None`` when unlimited.
+
+        Raises:
+            ProgrammingError: If the connection is closed.
+            OperationalError: If the store is poisoned or fenced.
+        """
+        self._check_closed()
+        used, limit = _native(self._db.memory_usage)
+        return MemoryUsage(used, limit)
 
     # --- Lifecycle -------------------------------------------------------
 

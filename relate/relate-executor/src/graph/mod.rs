@@ -33,6 +33,8 @@ pub(crate) enum EntityId {
 }
 
 mod access;
+#[allow(unused_imports)]
+pub(crate) use access::{NodeScanRange, DEFAULT_SCAN_CHUNK};
 mod accounting;
 #[cfg(any(test, feature = "test-hooks"))]
 mod build_counter;

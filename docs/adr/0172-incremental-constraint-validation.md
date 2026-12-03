@@ -22,6 +22,7 @@ REFERENCES:
   - "[[adr/0184-composite-key-smallest-bucket-probe]]"
   - "[[adr/0185-relationship-equality-postings]]"
   - "[[adr/0439-commit-time-uniqueness]]"
+  - "[[adr/0765-uniqueness-checked-at-the-write]]"
 ---
 
 # 0172. Incremental constraint validation
@@ -648,3 +649,10 @@ miss.
   id)`, plus a scratch-side twin, and probes each touched relationship
  tuple the way §3 probes a node, choosing the property per [ADR-0184](./0184-composite-key-smallest-bucket-probe.md). §5
   is unchanged.
+- [ADR-0765](./0765-uniqueness-checked-at-the-write.md) moves the
+  uniqueness half of this ADR's checks to the write: each write that gives
+  an entity a constrained tuple is probed when it lands, and its violation
+  is raised at the statement boundary ahead of every other check, so a
+  later clause can no longer repair a duplicate and §6's error selection
+  now applies to the boundary's own checks only. This ADR's incremental
+  validation is unchanged and still runs at the boundary.

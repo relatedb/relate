@@ -14,13 +14,14 @@ use relate_ir::{Clause, Expr, MatchMode, PathPattern, Projection};
 use crate::ctx::ExecCtx;
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::CandidateStream;
 use crate::row::Row;
 
-use super::super::graph_stats::GraphStats;
 use super::super::match_folds::FoldCtx;
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::matcher::{self, Chain, Contract};
-use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment};
+use super::program::NodeTarget;
+use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment, scan_stream};
 
 /// A clause the count folds may take: a plain default-mode `MATCH` of one
 /// pattern entered with exactly one row, followed by a counted `RETURN`.
@@ -104,28 +105,56 @@ impl<'a> CountEntry<'a> {
         }
     }
 
-    /// The flattened `WHERE` conjuncts, for the cost gate's estimate.
-    pub(crate) fn conjuncts(&self) -> &[Expr] {
-        &self.conjuncts
+    /// The execution context for this entry.
+    pub(crate) fn exec_ctx(&self) -> ExecCtx<'a> {
+        ExecCtx::new(self.graph, self.params)
     }
 
-    /// The planner's statistics over this clause's graph and parameters.
-    pub(crate) fn stats(&self) -> GraphStats<'_> {
-        GraphStats::new(self.graph.base(), self.params)
+    /// Build the clause's [`Residual`] once and pass it with [`ExecCtx`] to `f`.
+    fn with_residual<R>(&self, f: impl FnOnce(ExecCtx<'a>, &Residual<'_>) -> R) -> R {
+        let ctx = self.exec_ctx();
+        let scope = match_scope(self.graph, self.entering, &self.compiled);
+        let residual = Residual {
+            conjuncts: &self.conjuncts,
+            scope: &scope,
+        };
+        f(ctx, &residual)
+    }
+
+    /// Scan `target` through the clause's residual without marking engagement yet
+    /// (used by both-end folding, which scans slot 1 and falls back if a
+    /// concurrent write invalidates the consistency proof).
+    pub(crate) fn scan_target(&self, target: &NodeTarget<'_>) -> Result<Vec<NodeId>> {
+        self.with_residual(|ctx, residual| scan_segment(ctx, target, residual))
+    }
+
+    /// Streaming counterpart of [`Self::scan_target`]: returns
+    /// [`CandidateStream::AllNodes`] instead of materializing `all_node_ids()`.
+    pub(crate) fn scan_target_stream(&self, target: &NodeTarget<'_>) -> Result<CandidateStream> {
+        self.with_residual(|ctx, residual| scan_stream(ctx, target, residual))
+    }
+
+    /// Record test engagement and walk-start once a fold commits to its answer.
+    pub(crate) fn mark_engaged(&self) {
+        #[cfg(test)]
+        super::kernel_engaged();
+        record_walk_start(WalkStart::seed_side_forward());
     }
 
     /// Engage: count the engagement (tests), record the walk start and scan
     /// the admitted start candidates. Called once every gate has passed.
     pub(crate) fn scan(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, Vec<NodeId>)> {
-        #[cfg(test)]
-        super::kernel_engaged();
-        let ctx = ExecCtx::new(self.graph, self.params);
-        let residual = Residual {
-            conjuncts: &self.conjuncts,
-            scope: &match_scope(self.graph, self.entering, &self.compiled),
-        };
-        record_walk_start(WalkStart::seed_side_forward());
-        let starts = scan_segment(ctx, &chain.start, &residual)?;
+        self.mark_engaged();
+        let ctx = self.exec_ctx();
+        let starts = self.scan_target(&chain.start)?;
+        Ok((ctx, starts))
+    }
+
+    /// Streaming counterpart of [`Self::scan`] for the morsel count fold.
+    pub(crate) fn scan_stream(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, CandidateStream)> {
+        self.mark_engaged();
+        let ctx = self.exec_ctx();
+        let starts = self.scan_target_stream(&chain.start)?;
         Ok((ctx, starts))
     }
 
@@ -133,19 +162,13 @@ impl<'a> CountEntry<'a> {
     /// when both outer endpoints are unfiltered and label-homogeneous
     /// (ADR-0739).
     pub(crate) fn try_two_hop_degree_count(&self, chain: &Chain<'_>) -> Result<Option<u128>> {
-        let ctx = ExecCtx::new(self.graph, self.params);
-        let residual = Residual {
-            conjuncts: &self.conjuncts,
-            scope: &match_scope(self.graph, self.entering, &self.compiled),
-        };
-        let Some(total) =
-            crate::exec::degree_count::try_two_hop_ungrouped_count(ctx, chain, &residual)?
+        let Some(total) = self.with_residual(|ctx, residual| {
+            crate::exec::degree_count::try_two_hop_ungrouped_count(ctx, chain, residual)
+        })?
         else {
             return Ok(None);
         };
-        #[cfg(test)]
-        super::kernel_engaged();
-        record_walk_start(WalkStart::seed_side_forward());
+        self.mark_engaged();
         Ok(Some(total))
     }
 }

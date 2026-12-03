@@ -293,7 +293,10 @@ impl InTransactionsRows<'_> {
         // constraint validation.
         // The write boundary of this batch — the same stage the
         // statement boundary closes with, named once in `exec/`.
-        crate::exec::close_write_boundary(self.graph)?;
+        crate::exec::write_boundary::close_boundary(
+            self.graph,
+            crate::exec::write_boundary::Boundary::Statement,
+        )?;
         // The output-size check runs inside the attempt, before the
         // commit: a capacity refusal must take the same per-batch
         // failure path as a body or constraint error — the batch is

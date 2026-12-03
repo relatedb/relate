@@ -210,6 +210,96 @@ pub(super) struct KeyedEqualities {
     pub(super) conjunct_keys: Vec<String>,
 }
 
+/// Whether a keyed-seek candidate is a point/membership lookup (`=`, `IN`,
+/// narrating `NodeByLabelSeek`) or a range comparison (`<`, `<=`, `>`, `>=`,
+/// narrating `NodeIndexSeekByRange`).
+pub(super) enum KeyedSeekKind {
+    Point,
+    Range,
+}
+
+/// One keyed-seek candidate in priority order: every key in `keys` must be
+/// served by a RANGE index on every label arm (a multi-key unit for the
+/// pattern's property map; a single key for each WHERE conjunct), with
+/// `keys[0]` narrated in the details line.
+pub(super) struct KeyedSeekCandidate {
+    pub(super) keys: Vec<String>,
+    pub(super) kind: KeyedSeekKind,
+}
+
+/// Ordered keyed-seek candidates for `keyed_label_seek`: pattern-map
+/// equalities (as one all-or-nothing unit), then WHERE equality conjuncts,
+/// then WHERE `IN` conjuncts, then non-constant WHERE comparison conjuncts
+/// (`<`, `<=`, `>`, `>=`). Bounds that read any variable introduced by the
+/// clause's own patterns are skipped, matching the runtime funnel's
+/// readiness gate.
+pub(super) fn keyed_seek_candidates(
+    node: &NodePattern,
+    where_clause: Option<&Expr>,
+    pattern_vars: &[SmallName],
+) -> Vec<KeyedSeekCandidate> {
+    let eq = keyed_equalities(node, where_clause, pattern_vars);
+    let mut out = Vec::new();
+    if !eq.map_keys.is_empty() {
+        out.push(KeyedSeekCandidate {
+            keys: eq.map_keys,
+            kind: KeyedSeekKind::Point,
+        });
+    }
+    for key in eq.conjunct_keys {
+        out.push(KeyedSeekCandidate {
+            keys: vec![key],
+            kind: KeyedSeekKind::Point,
+        });
+    }
+    let Some(var) = node.variable.as_ref() else {
+        return out;
+    };
+    let mut cmp_keys = Vec::new();
+    for conjunct in where_conjuncts_of(where_clause) {
+        let Expr::Binary { op, left, right } = conjunct else {
+            continue;
+        };
+        if !matches!(
+            op,
+            BinaryOp::In | BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte
+        ) {
+            continue;
+        }
+        let Some((key, bound, oriented_op)) =
+            relate_ir::orient(|e| relate_ir::key_of(e, var), left, right, *op)
+        else {
+            continue;
+        };
+        if bound_reads_pattern_var(bound, pattern_vars) {
+            continue;
+        }
+        match oriented_op {
+            BinaryOp::In => out.push(KeyedSeekCandidate {
+                keys: vec![key.to_string()],
+                kind: KeyedSeekKind::Point,
+            }),
+            // Statically-priceable bounds (literals and parameters) are
+            // already evaluated — and possibly crossover-declined
+            // (ADR-0493) — by `counted_seek`; do not re-admit them here
+            // as an unpriced range seek.
+            BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte
+                if !bound.is_seek_const() && !matches!(bound, Expr::RuntimeValue(_)) =>
+            {
+                cmp_keys.push(key.to_string());
+            }
+            _ => {}
+        }
+    }
+    for key in cmp_keys {
+        out.push(KeyedSeekCandidate {
+            keys: vec![key],
+            kind: KeyedSeekKind::Range,
+        });
+    }
+    out
+}
+
 /// Whether an equality's bound side reads a variable the clause's own
 /// patterns introduce — a bound the keyed lookup cannot evaluate at the
 /// start element, however the funnel spells the decline.
@@ -527,6 +617,7 @@ mod tests {
         let quantified = PathPattern {
             variable: None,
             subpath_variable: None,
+            length_variable: None,
             elements: vec![PatternElement::Quantified(
                 relate_ir::QuantifiedPathPattern {
                     subpath_variable: None,
@@ -559,6 +650,7 @@ mod tests {
         let quantified = PathPattern {
             variable: Some(SmallName::from_name("p")),
             subpath_variable: None,
+            length_variable: None,
             elements: vec![
                 PatternElement::Node(node(Some("a"), &["A"])),
                 PatternElement::Quantified(relate_ir::QuantifiedPathPattern {

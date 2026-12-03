@@ -127,7 +127,7 @@ fn check_page_value_domain(expr: &Expr, what: &str) -> Result<(), EngineError> {
 /// placeholder for one) — the standalone page statement's compile-time rule,
 /// and half of the `RETURN`/`WITH` value-domain tier. The wording is
 /// `relate-core`'s one detail; this layer decides only the class.
-fn check_page_negative(expr: &Expr) -> Result<(), EngineError> {
+pub(super) fn check_page_negative(expr: &Expr) -> Result<(), EngineError> {
     if static_int_value(expr).is_some_and(|value| value < 0) {
         return Err(EngineError::semantic(
             ErrorKind::NegativeIntegerArgument,

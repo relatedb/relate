@@ -16,7 +16,9 @@ use relate_front::validate::{function_passes_name_gate, gated_function_names};
 use crate::Database;
 
 /// An open store with no `RELATE_PREVIEW` opt-in gates every preview
-/// feature closed with the authored disabled-feature error.
+/// feature closed — a listed row with the authored disabled-feature
+/// error that teaches its opt-in, a hidden row with the row's own
+/// sentence, which teaches nothing (ADR-0756).
 #[test]
 fn gate_fails_closed_without_the_opt_in() {
     // The precondition the whole fixture rests on: a dev shell exporting
@@ -34,16 +36,30 @@ fn gate_fails_closed_without_the_opt_in() {
     drop(read);
     assert_eq!(preview, PreviewFeatures::none());
     for feature in PREVIEW_FEATURES {
+        // The one text source: the expected message derives from the
+        // engine's single spelling, never re-spelled here.
         let error = preview.require(*feature).unwrap_err();
         let display = error.to_string();
-        let name = feature.kebab_name();
+        let expected = relate_core::preview_feature_disabled_text(*feature);
         assert!(
-            display.contains(&format!(
-                "preview feature '{name}' is not enabled: \
-                 set RELATE_PREVIEW={name}"
-            )),
-            "{name}: {display}"
+            display.contains(&expected),
+            "{}: {display}",
+            feature.kebab_name()
         );
+        if feature.is_hidden() {
+            // ADR-0756: the closed form names the construct, never the
+            // scope or the opt-in spelling.
+            assert!(
+                !display.contains("RELATE_PREVIEW"),
+                "{}: {display}",
+                feature.kebab_name()
+            );
+            assert!(
+                !display.contains(feature.kebab_name()),
+                "{}: {display}",
+                feature.kebab_name()
+            );
+        }
     }
 }
 

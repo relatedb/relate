@@ -435,7 +435,8 @@ mod tests {
             construct(list(&[1.0, 0.1]), 2, "FLOAT16").unwrap(),
             Value::vector(
                 VectorCoordKind::Float16,
-                VectorCoords::from_f32(vec![1.0, 0.099975586]),
+                // 1.0 and 0.1 rounded to binary16 (0.0999755859375).
+                VectorCoords::from_f16_bits(vec![0x3c00u16, 0x2e66]),
             )
         );
         assert!(construct(list(&[65520.0]), 1, "FLOAT16").is_err());
@@ -444,7 +445,7 @@ mod tests {
             construct(list(&[257.0]), 1, "BFLOAT16").unwrap(),
             Value::vector(
                 VectorCoordKind::BFloat16,
-                VectorCoords::from_f32(vec![256.0])
+                VectorCoords::from_bf16_bits(vec![0x4380u16])
             )
         );
         assert!(construct(list(&[1e39]), 1, "BFLOAT16").is_err());

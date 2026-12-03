@@ -14,6 +14,7 @@ use crate::overlay::ExecGraph;
 use crate::procedure_registry::ProcSignature;
 
 mod dbms;
+pub(crate) use dbms::DBMS_INFO_ID;
 mod graph_counts;
 mod schema;
 mod stats;

@@ -1049,7 +1049,15 @@ or HTTP advertises its listener, an embedded store reports null), `role` `'prima
 `true`, and `default`/`home` `true` for `neo4j` and `false` for `system`.
 The remaining values are fixed constants, not live status — Relate is a single-node
 embedded engine — and they exist so Neo4j Desktop's record codec accepts the
-rows and lets its embedded Browser connect.
+rows and lets its embedded Browser connect. The `YIELD`-only verbose
+columns follow the same policy: `databaseID` is the `db.info()` id (the
+namespace name), `serverID` the `dbms.info()` id (`'relate'`),
+`lastCommittedTxn` `null`, `replicationLag` `0`, `currentPrimariesCount` `1`,
+`currentSecondariesCount` `0`, and `requestedPrimariesCount`/
+`requestedSecondariesCount` `null` (no requested topology). A statically
+negative `SKIP`/`LIMIT` after `YIELD` is a `SyntaxError`
+(`NegativeIntegerArgument`), and a non-string `SHOW DATABASE $name`
+parameter an `ArgumentError`.
 
 The four remaining `dbms.*` procedures the browser calls during or after
 connect are implemented engine-side (ADR-0143); all but

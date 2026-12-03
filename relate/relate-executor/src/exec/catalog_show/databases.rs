@@ -59,7 +59,13 @@ pub(crate) fn show_databases_rows(
                 None => return Err(Error::parameters_missing([p.as_str()])),
                 Some(Value::String(name)) => NamespaceFilter::named(name),
                 Some(Value::Null) => NamespaceFilter::NoMatch,
-                _ => return Err(Error::invalid_argument_type("database name must be STRING")),
+                // Neo4j's `ArgumentError` class, not a runtime type error.
+                Some(other) => {
+                    return Err(Error::argument_error(format!(
+                        "Expected parameter ${p} to have type String but was {}",
+                        other.pretty_print()
+                    )))
+                }
             },
         };
         // ADR-0116 §1/§6: the fixed namespaces, an unknown name returning
@@ -126,6 +132,11 @@ pub(crate) fn show_databases_rows(
                     ("default", Value::Bool(is_neo4j)),
                     ("home", Value::Bool(is_neo4j)),
                     ("constituents", Value::List(Vec::new().into())),
+                    ("databaseID", Value::String(name.into())),
+                    (
+                        "serverID",
+                        Value::String(crate::exec::procedure_rows::DBMS_INFO_ID.into()),
+                    ),
                     (
                         "creationTime",
                         Value::Temporal(relate_core::Temporal::DateTime {
@@ -144,6 +155,20 @@ pub(crate) fn show_databases_rows(
                     ),
                     ("lastStopTime", Value::Null),
                     ("store", Value::String("relate-native-1.0".into())),
+                    // The verbose id and polled columns (ADR-0142's
+                    // constant-column policy): the engine has no instance
+                    // identity or replication, so `databaseID` is the
+                    // `db.info().id` value (the namespace name), `serverID`
+                    // the `dbms.info().id` value, and the polled columns
+                    // the single-primary standalone truth — no lag, no
+                    // tracked transaction id, one primary, no secondaries,
+                    // no requested topology.
+                    ("lastCommittedTxn", Value::Null),
+                    ("replicationLag", Value::Int(0)),
+                    ("currentPrimariesCount", Value::Int(1)),
+                    ("currentSecondariesCount", Value::Int(0)),
+                    ("requestedPrimariesCount", Value::Null),
+                    ("requestedSecondariesCount", Value::Null),
                     (
                         "defaultLanguage",
                         Value::String(format!("CYPHER {language}").into()),

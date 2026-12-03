@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use relate_core::{integer_args, temporal, Error, Result, Value};
+use relate_core::{integer_args, temporal, Error, Result, Value, SUBSCRIPT_LIST_OR_MAP_DETAIL};
 use relate_ir::{BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
@@ -20,11 +20,11 @@ use super::{bool_operand, eval, predicate_value_holds};
 
 pub(crate) fn reject_deleted_access(graph: &ExecGraph<'_>, v: &Value) -> Result<()> {
     match v {
-        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::execution(
-            "DeletedEntityAccess: cannot access properties of a deleted node",
+        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::deleted_entity_access(
+            "cannot access properties of a deleted node",
         )),
-        Value::Relationship(r) if graph.is_deleted_rel(r.id) => Err(Error::execution(
-            "DeletedEntityAccess: cannot access properties of a deleted relationship",
+        Value::Relationship(r) if graph.is_deleted_rel(r.id) => Err(Error::deleted_entity_access(
+            "cannot access properties of a deleted relationship",
         )),
         _ => Ok(()),
     }
@@ -416,15 +416,9 @@ pub(crate) fn subscript(graph: &ExecGraph<'_>, v: &Value, index: Value) -> Resul
             ))
         }
         (Value::Map(_), _) | (Value::Node(_), _) | (Value::Relationship(_), _) => {
-            return Err(Error::ty(
-                "MapElementAccessByNonString: map index must be a string",
-            ))
+            return Err(Error::map_element_access_by_non_string())
         }
-        _ => {
-            return Err(Error::invalid_argument_type(
-                "subscript requires a list or map",
-            ))
-        }
+        _ => return Err(Error::invalid_argument_type(SUBSCRIPT_LIST_OR_MAP_DETAIL)),
     })
 }
 

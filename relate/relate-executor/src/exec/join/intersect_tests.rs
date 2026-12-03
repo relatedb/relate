@@ -521,3 +521,59 @@ fn rel_type_expressions_disjunction_engages_and_conjunction_declines_with_parity
     assert!(same_rows(&res, &baseline));
     assert!(res.rows.is_empty());
 }
+
+#[test]
+fn leading_const_with_pokec_q35_verbatim_engages_wcoj_with_walker_parity() {
+    use crate::metrics::KernelRung;
+
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let target_region = "kosicky kraj, roznava";
+    let mut users = Vec::new();
+    for i in 0..6i64 {
+        let region = if i < 4 { target_region } else { "other" };
+        let id = g
+            .create_node(
+                vec!["User".into()],
+                BTreeMap::from([
+                    ("id".into(), Value::Int(i)),
+                    ("region".into(), Value::String(region.into())),
+                ]),
+            )
+            .unwrap();
+        users.push(id);
+    }
+    // Two directed triangles in target_region: (0->1->2->0) and (0->2->3->0),
+    // plus an edge into the "other" region (3->4->5->3) that must be excluded.
+    for (u, v) in [
+        (0, 1),
+        (1, 2),
+        (2, 0),
+        (0, 2),
+        (2, 3),
+        (3, 0),
+        (3, 4),
+        (4, 5),
+        (5, 3),
+    ] {
+        g.create_rel(users[u], users[v], "KNOWS".into(), BTreeMap::new())
+            .unwrap();
+    }
+    g.commit_write();
+
+    let query = r#"WITH "kosicky kraj, roznava" AS r
+        MATCH (a:User {region: r})-[:KNOWS]->(b:User {region: r})-[:KNOWS]->(c:User {region: r})-[:KNOWS]->(a)
+        RETURN count(*) AS closed_walks"#;
+
+    assert_wcoj_parity(&g, query);
+    let res = exec_cypher(&g, query);
+    assert_eq!(res.rows, vec![vec![Value::Int(6)]]);
+
+    let records = profiled(&g, query);
+    assert!(
+        !records
+            .iter()
+            .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
+        "Pokec Q35 verbatim must not fall back to Walker"
+    );
+}

@@ -1,8 +1,8 @@
 //! The temporal literal-grammar tests: the ISO spellings each constructor
 //! accepts and rejects — year-month and compact forms, offsets and zones
 //! on the local kinds, the comma separator, the padded date fast path,
-//! and the space separator (the pattern grammar's tests live in
-//! `tests_pattern.rs`, the accessors' in the sibling files).
+//! the space separator, and the leap second (the pattern grammar's tests
+//! live in `tests_pattern.rs`, the accessors' in the sibling files).
 
 use super::*;
 
@@ -228,5 +228,57 @@ fn a_space_separator_is_rejected_for_datetime_kinds() {
             parse_iso(kind, "2024-01-02T03:04:05").is_ok(),
             "{kind} rejected the T separator"
         );
+    }
+}
+
+/// REL8-2575: a leap second — second-of-minute 60 — is rejected in every
+/// temporal literal spelling, never decoded into the invalid `:60` value
+/// the engine kept and printed (`localtime('00:00:60')` answered
+/// `00:00:60`). The reference engine's second-of-minute range is 0 - 59
+/// and its message names it; chrono's decode models a leap second, which
+/// the text funnels now refuse — the time-of-day funnel by rejecting, the
+/// wall-clock decodes by classifying into one rejection arm. The `:59`
+/// controls keep parsing, and 61 stays the funnel's own
+/// unparseable-text rejection.
+#[test]
+fn second_of_minute_60_is_rejected_in_every_literal_spelling() {
+    for (kind, text) in [
+        ("localtime", "00:00:60"),
+        ("time", "00:00:60"),
+        ("localtime", "235960"),
+        ("time", "235960.000000000"),
+        ("localdatetime", "2024-02-29T23:59:60"),
+        ("datetime", "2024-02-29T23:59:60"),
+        ("datetime", "2024-02-29T23:59:60.5Z"),
+        ("datetime", "2024-02-29T23:59:60+01:00[Europe/Stockholm]"),
+        // A far-year civil body classifies the same way, so the component
+        // message survives the local kind's whole-literal re-wording.
+        ("localdatetime", "+999999999-12-31T23:59:60"),
+        ("datetime", "+999999999-12-31T23:59:60+01:00"),
+        // A week-date body reaches the fallback arm of the body parse,
+        // not the chrono format ladder — the one leap-second channel
+        // classifies it too.
+        ("localdatetime", "2024-W09-7T23:59:60"),
+        ("datetime", "2024-W09-7T23:59:60"),
+    ] {
+        let err = parse_iso(kind, text).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Invalid value for SecondOfMinute (valid values 0 - 59): 60"),
+            "{kind}('{text}'): {err}"
+        );
+    }
+    // 61 is not a modeled leap second: the funnel's own rejection.
+    let err = parse_iso("localtime", "00:00:61").unwrap_err();
+    assert!(err.to_string().contains("cannot parse time"), "{err}");
+    // The in-range second-of-minute controls keep parsing on every kind.
+    for (kind, text) in [
+        ("localtime", "00:00:59"),
+        ("time", "00:00:59"),
+        ("localdatetime", "2024-02-29T23:59:59"),
+        ("datetime", "2024-02-29T23:59:59.5Z"),
+        ("localdatetime", "+999999999-12-31T23:59:59"),
+    ] {
+        assert!(parse_iso(kind, text).is_ok(), "{kind}('{text}') rejected");
     }
 }

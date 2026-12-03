@@ -126,7 +126,7 @@ impl WalkPlans {
             row,
             path,
             arm,
-            path.has_path_name(),
+            path.binds_path_value(),
         ));
         ladders.insert(LadderEntry {
             schema: row.schema_key(),

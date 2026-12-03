@@ -8,7 +8,7 @@
 //! an unbounded `Vec<Row>`.
 
 pub(crate) mod cross;
-mod csr_intersect;
+pub(crate) mod csr_intersect;
 pub(crate) mod fanout;
 pub(crate) mod index;
 pub(crate) mod intersect;
@@ -443,7 +443,7 @@ pub(crate) fn try_hash_join_with_reduce<'a: 'r, 'r>(
         row,
         &patterns[1],
         arm,
-        patterns[1].has_path_name(),
+        patterns[1].binds_path_value(),
     );
     let entry_bound = crate::row::row_bound(row);
     let spec = predicate_spec::WalkSpec::compile(

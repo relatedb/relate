@@ -182,8 +182,14 @@ const tv = metaConn
 assert.strictEqual(tv.s, "a\u0000b");
 // A map key with an interior NUL is refused: map_get reads keys
 // NUL-terminated, so 'a\0b' would otherwise resolve to the 'a' entry's value.
+// The key rides in through a pattern property map — a string-literal key is
+// a syntax error in a map-literal *expression* (as in Neo4j), while a
+// pattern property map still accepts one.
 assert.throws(
-  () => metaConn.query("RETURN {'a\\u0000b': 1, a: 2} AS m").single(),
+  () =>
+    metaConn
+      .query("CREATE (n {'a\\u0000b': 1, a: 2}) RETURN properties(n) AS m")
+      .single(),
   /interior NUL/
 );
 // An integer-valued Number beyond int64 is refused, not wrapped (the BigInt

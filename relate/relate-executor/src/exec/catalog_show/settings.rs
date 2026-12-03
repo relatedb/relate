@@ -324,19 +324,24 @@ pub(crate) fn show_settings_rows(
 /// decision 6): one `(name, description)` per ENABLED feature, named
 /// `relate.preview.<kebab-name>` — a gated feature that is off is named
 /// by nothing (ADR-0593's rule: discovery agrees with callability), so a
-/// store with none enabled adds no rows. The description carries the
+/// store with none enabled adds no rows. A hidden row is named by
+/// nothing either, even when the typed carrier enables it (ADR-0756:
+/// the fixture path is sanctioned for the enabled behavior, not for the
+/// listing — the same listed-rows-only filter the fail-closed
+/// known-names error renders through). The description carries the
 /// provenance — which of the three additive sources enabled the
 /// feature, every real open attributing each feature to at least one
 /// (the union derives from exactly these parts).
 fn preview_setting_text(sources: &relate_core::PreviewSources) -> Vec<PreviewSettingText> {
     let union = sources.union();
-    relate_core::PREVIEW_FEATURES
-        .iter()
-        .filter(|feature| union.enabled(**feature))
+    // The registry's own listed partition (ADR-0756) — the same
+    // derivation the fail-closed known-names list renders through.
+    relate_core::PreviewFeature::iter_listed()
+        .filter(|feature| union.enabled(*feature))
         .map(|feature| {
             // The provenance, joined for the multi-source case.
             let enabled_by = sources
-                .carriers(*feature)
+                .carriers(feature)
                 .map(provenance_label)
                 .collect::<Vec<_>>()
                 .join(" + ");
@@ -553,7 +558,7 @@ mod settings_tests {
         // The provenance names the enabling source.
         let description = rows[0]
             .get("description")
-            .and_then(Value::as_string)
+            .and_then(crate::exec::test_support::string_cell)
             .expect("the description column");
         assert_eq!(
             description,
@@ -562,15 +567,52 @@ mod settings_tests {
         );
     }
 
+    /// A hidden row stays unnamed even when the typed carrier enables it
+    /// (ADR-0756): the fixture path serves the enabled behavior, never
+    /// the listing — a connected client reading `SHOW SETTINGS` must not
+    /// learn a scope no preview source can name.
+    #[test]
+    fn a_typed_enabled_hidden_row_adds_no_settings_row() {
+        let mut graph = Graph::default();
+        graph.configure_preview(relate_core::PreviewSources {
+            option: relate_core::PreviewFeatures::none()
+                .with_feature(relate_core::PreviewFeature::GraphTypeShowVariants)
+                .with_feature(relate_core::PreviewFeature::Ontology),
+            ..relate_core::PreviewSources::default()
+        });
+        let rows = crate::exec::test_support::show_catalog_rows(
+            &graph,
+            "SHOW SETTINGS YIELD name WHERE name STARTS WITH 'relate.preview.' RETURN name",
+        );
+        let names: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                row.get("name")
+                    .and_then(crate::exec::test_support::string_cell)
+                    .expect("name")
+            })
+            .collect();
+        assert_eq!(names, vec!["relate.preview.ontology".to_string()]);
+    }
+
     /// A multi-source open attributes each feature to its own carriers —
     /// and a feature two sources carry names both, in order.
     #[test]
     fn a_stacked_feature_names_every_carrier_in_order() {
         let mut stacked = Graph::default();
+        // Each carrier in its own shape: the variable parses its comma
+        // grammar, the store-committed list arrives as names, the typed
+        // option as an already-resolved set — and the name-resolved
+        // carriers carry listed rows only (ADR-0756).
         stacked.configure_preview(relate_core::PreviewSources {
             env: relate_core::PreviewFeatures::parse("ontology").unwrap(),
-            config: relate_core::PreviewFeatures::parse("path-construction").unwrap(),
-            option: relate_core::PreviewFeatures::parse("ontology").unwrap(),
+            config: relate_core::PreviewFeatures::from_names(
+                relate_core::STORE_CONFIG_FILE,
+                ["mixed-label-syntax"],
+            )
+            .unwrap(),
+            option: relate_core::PreviewFeatures::none()
+                .with_feature(relate_core::PreviewFeature::Ontology),
         });
         let rows = crate::exec::test_support::show_catalog_rows(
             &stacked,
@@ -582,19 +624,17 @@ mod settings_tests {
             .map(|row| {
                 (
                     row.get("name")
-                        .and_then(Value::as_string)
-                        .map(str::to_string)
+                        .and_then(crate::exec::test_support::string_cell)
                         .expect("name"),
                     row.get("description")
-                        .and_then(Value::as_string)
-                        .map(str::to_string)
+                        .and_then(crate::exec::test_support::string_cell)
                         .expect("description"),
                 )
             })
             .collect();
         assert_eq!(
             by_name
-                .get("relate.preview.path-construction")
+                .get("relate.preview.mixed-label-syntax")
                 .map(String::as_str),
             Some(
                 "The preview feature opt-in resolved at open; \

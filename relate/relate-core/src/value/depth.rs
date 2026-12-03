@@ -7,6 +7,7 @@
 //! children the depth walk enumerates, answering a kind question instead
 //! of a depth one.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -240,12 +241,130 @@ fn is_uuid(value: &Value) -> bool {
 enum Frame<'a> {
     /// Visit a value: a scalar completes with depth 0, a container with its
     /// memoized relative depth, or — on its first visit — schedules its
-    /// children and the matching [`Frame::Exit`].
-    Enter(&'a Value),
+    /// children and the matching [`Frame::Exit`]. The flag is whether the
+    /// value may be remembered by a [`SharedDepthScope`] (false for the
+    /// walk's root).
+    Enter(&'a Value, bool),
     /// A container's children have each pushed exactly one result on top of
     /// `results`; fold those results (from `base`) into the container's
     /// relative depth and memoize it.
-    Exit { key: PayloadKey, base: usize },
+    Exit {
+        key: PayloadKey,
+        base: usize,
+        /// A large non-root list whose depth the shared-depth scope may
+        /// remember once folded.
+        remember: Option<&'a Arc<Vec<Value>>>,
+    },
+}
+
+/// A list this long is worth remembering across depth walks inside a
+/// [`SharedDepthScope`]; shorter ones re-walk faster than they look up.
+const SHARED_DEPTH_MIN_LEN: usize = 256;
+/// Entries one scope keeps: the few large values a fold carries unchanged.
+const SHARED_DEPTH_CAPACITY: usize = 4;
+
+/// One remembered list: the strong clone that keeps its address meaningful,
+/// and its depth.
+struct Remembered {
+    list: Arc<Vec<Value>>,
+    depth: u32,
+}
+
+/// The thread's depth-scope state: how many [`SharedDepthScope`]s are open
+/// and what the outermost one remembers.
+#[derive(Default)]
+struct ScopeState {
+    nesting: u32,
+    remembered: Vec<Remembered>,
+}
+
+impl ScopeState {
+    fn is_active(&self) -> bool {
+        self.nesting > 0
+    }
+}
+
+thread_local! {
+    static SCOPE: RefCell<ScopeState> = RefCell::new(ScopeState::default());
+}
+
+/// A scope inside which the depth walk remembers the depth of large lists it
+/// meets *below* the walk's root (REL8-2745): a `reduce` that carries a
+/// big list unchanged in its state (`[st[0], st[1] + 1]`) builds a fresh
+/// outer list each step, and the ADR-0462 depth check would otherwise
+/// re-walk every element of the carried list each time. A remembered list
+/// is immutable while shared, so its depth cannot go stale; the scope holds
+/// at most [`SHARED_DEPTH_CAPACITY`] strong clones and drops them all when
+/// the outermost scope ends. A walk's root is never remembered, so a fold's
+/// own growing accumulator is never kept alive by it.
+///
+/// Thread-affine (the state is thread-local), so the guard is neither
+/// `Send` nor `Sync`. Evaluator-internal: the accumulator fold owns one.
+#[doc(hidden)]
+pub struct SharedDepthScope(std::marker::PhantomData<*const ()>);
+
+impl SharedDepthScope {
+    #[doc(hidden)]
+    pub fn enter() -> Self {
+        SCOPE.with(|s| s.borrow_mut().nesting += 1);
+        Self(std::marker::PhantomData)
+    }
+}
+
+/// A copy of a fold (a branching driver clones its folds) holds its own
+/// scope, so either copy outliving the other keeps the memo alive.
+impl Clone for SharedDepthScope {
+    fn clone(&self) -> Self {
+        Self::enter()
+    }
+}
+
+impl Drop for SharedDepthScope {
+    fn drop(&mut self) {
+        let released = with_scope(|s| {
+            s.nesting = s
+                .nesting
+                .checked_sub(1)
+                .expect("a depth scope is dropped on the thread that entered it");
+            (!s.is_active()).then(|| std::mem::take(&mut s.remembered))
+        });
+        drop(released);
+    }
+}
+
+/// Run `f` on the thread's scope state and return its result with the borrow
+/// already released: a dropped payload runs arbitrary `Value` drops, which
+/// must not re-enter the borrow, so callers drop what `f` hands back. The
+/// one spelling of that policy.
+fn with_scope<R>(f: impl FnOnce(&mut ScopeState) -> R) -> R {
+    SCOPE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// The active scope's remembered depths, keyed like the walk's own memo, to
+/// seed it — so a remembered list is an ordinary memo hit.
+fn remembered_memo() -> HashMap<PayloadKey, u32> {
+    SCOPE.with(|s| {
+        s.borrow()
+            .remembered
+            .iter()
+            .map(|r| (payload_key(&r.list), r.depth))
+            .collect()
+    })
+}
+
+fn remember_depth(list: &Arc<Vec<Value>>, depth: u32) {
+    let evicted = with_scope(|s| {
+        if !s.is_active() {
+            return None;
+        }
+        let evicted = (s.remembered.len() >= SHARED_DEPTH_CAPACITY).then(|| s.remembered.remove(0));
+        s.remembered.push(Remembered {
+            list: Arc::clone(list),
+            depth,
+        });
+        evicted
+    });
+    drop(evicted);
 }
 
 /// The one owner of the level arithmetic (ADR-0462): the level one container
@@ -308,9 +427,9 @@ impl Value {
     /// exceeds [`MAX_DEPTH_WALK_STEPS`], which every caller treats as
     /// over-cap.
     fn depth_capped(&self) -> Option<u32> {
-        let mut memo: HashMap<PayloadKey, u32> = HashMap::new();
+        let mut memo = remembered_memo();
         let mut results: Vec<u32> = Vec::new();
-        let mut stack: Vec<Frame<'_>> = vec![Frame::Enter(self)];
+        let mut stack: Vec<Frame<'_>> = vec![Frame::Enter(self, false)];
         let mut steps: u64 = 0;
         while let Some(frame) = stack.pop() {
             steps += 1;
@@ -318,7 +437,13 @@ impl Value {
                 return None;
             }
             match frame {
-                Frame::Enter(value) => {
+                Frame::Enter(value, retainable) => {
+                    let big_list = match value {
+                        Value::List(xs) if retainable && xs.len() >= SHARED_DEPTH_MIN_LEN => {
+                            Some(xs)
+                        }
+                        _ => None,
+                    };
                     let Some((key, children)) = container(value) else {
                         results.push(0);
                         continue;
@@ -332,16 +457,27 @@ impl Value {
                     // Record where this container's children's results begin,
                     // then push the children on top of the Exit frame.
                     let base = results.len();
-                    stack.push(Frame::Exit { key, base });
-                    stack.extend(children.map(Frame::Enter));
+                    stack.push(Frame::Exit {
+                        key,
+                        base,
+                        remember: big_list,
+                    });
+                    stack.extend(children.map(|child| Frame::Enter(child, true)));
                 }
-                Frame::Exit { key, base } => {
+                Frame::Exit {
+                    key,
+                    base,
+                    remember,
+                } => {
                     // Every child of this container pushed exactly one result
                     // after `base` was recorded; fold them into `1 + max`.
                     let max = results[base..].iter().copied().max().unwrap_or(0);
                     results.truncate(base);
                     let rel = child_level(max);
                     memo.insert(key, rel);
+                    if let Some(xs) = remember {
+                        remember_depth(xs, rel);
+                    }
                     results.push(rel);
                 }
             }

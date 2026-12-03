@@ -201,3 +201,11 @@ later decision if a third speaker appears.
 - ADR-0181's decoder text and ADR-0425's "today's decoder, unchanged"
   note are superseded by this decision's shared table (see their Later
   references notes).
+
+## Later references
+
+[ADR-0759](./0759-tostring-float-java-double-text.md) gives `toString()`
+of a float, and of a point's coordinates, a second renderer beside
+`float_text` in the same module — Java's `Double.toString` form, for
+Neo4j parity. Item 5's spellings are unchanged, and `float_text` keeps
+"never scientific notation" for every surface this decision names.

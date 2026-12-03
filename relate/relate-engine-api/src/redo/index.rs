@@ -325,6 +325,10 @@ pub fn holds_index_pair(row: &IndexDef, label: &str, property: &str) -> bool {
 /// chain, so a new detail field lands in every rendering at once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexFacts {
+    /// The index's (or owning constraint's) catalog name — the one spelling
+    /// every name-bearing reader of the resolved facts reports, so a reader
+    /// never re-joins `named_indexes` to recover it.
+    pub name: String,
     pub kind: IndexKindSpec,
     pub relationship: bool,
     pub labels: Vec<String>,
@@ -345,32 +349,38 @@ impl IndexFacts {
         backing: Option<&ConstraintDef>,
     ) -> Self {
         let kind = IndexKindSpec::resolve(detail, &index.property);
-        let relationship = detail.is_some_and(|detail| detail.relationship)
-            || backing.is_some_and(|constraint| constraint.relationship);
-        if let Some(detail) = detail {
-            return Self {
-                kind,
-                relationship,
-                labels: detail.labels.clone(),
-                properties: detail.properties.clone(),
-                with_properties: detail.with_properties.clone(),
-            };
-        }
-        if let Some(constraint) = backing {
-            return Self {
-                kind,
-                relationship,
-                labels: vec![constraint.label.clone()],
-                properties: constraint.properties.clone(),
-                with_properties: Vec::new(),
-            };
-        }
+        // The one selected source answers every field — the detail, else
+        // the owning constraint, else the legacy row's encoding — so one
+        // fact never mixes two sources' answers.
+        let (relationship, labels, properties, with_properties) = if let Some(detail) = detail {
+            (
+                detail.relationship,
+                detail.labels.clone(),
+                detail.properties.clone(),
+                detail.with_properties.clone(),
+            )
+        } else if let Some(constraint) = backing {
+            (
+                constraint.relationship,
+                vec![constraint.label.clone()],
+                constraint.properties.clone(),
+                Vec::new(),
+            )
+        } else {
+            (
+                false,
+                vec![index.label.clone()],
+                legacy_property_names(&index.property),
+                Vec::new(),
+            )
+        };
         Self {
+            name: index.name.clone(),
             kind,
             relationship,
-            labels: vec![index.label.clone()],
-            properties: legacy_property_names(&index.property),
-            with_properties: Vec::new(),
+            labels,
+            properties,
+            with_properties,
         }
     }
 }

@@ -18,7 +18,7 @@ use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::{
-    binary_pure, bound_is_row_invariant, eval, flip_cmp, predicate_value_holds, unary,
+    binary_pure, bound_is_row_invariant, eval, flip_cmp, left_decides, predicate_value_holds, unary,
 };
 use crate::row::Row;
 
@@ -41,6 +41,13 @@ enum Op {
     Binary(BinaryOp),
     /// Pop `v` and push `unary(op, v)?`.
     Unary(UnaryOp),
+    /// `AND`/`OR` short-circuit: when the left operand on top of the stack
+    /// decides the result (false for `AND`, true for `OR` — never null),
+    /// replace it with that boolean and jump to the instruction at the
+    /// target index (at most `ops.len()`, the compiler's invariant),
+    /// skipping the right operand and the combining `Binary`; otherwise
+    /// leave it for the right operand to combine with.
+    JumpIfDecided { decisive: bool, target: u16 },
 }
 
 /// A compiled single-node predicate program over one variable.
@@ -99,17 +106,14 @@ impl NodeBytecode {
             keys: Vec::new(),
             consts: Vec::new(),
         };
-        let mut count = 0usize;
         for (key, value) in entries {
-            code.emit_prop_cmp(key, BinaryOp::Eq, value)?;
-            code.chain_and(&mut count)?;
+            code.emit_conjunct(|c| c.emit_prop_cmp(key, BinaryOp::Eq, value))?;
         }
         for expr in conjuncts {
             let var = var?;
-            code.emit_bool(var, expr, 0)?;
-            code.chain_and(&mut count)?;
+            code.emit_conjunct(|c| c.emit_bool(var, expr, 0))?;
         }
-        (count > 0).then_some(code)
+        (!code.ops.is_empty()).then_some(code)
     }
 
     /// Compile a single comparison predicate into bytecode.
@@ -183,11 +187,36 @@ impl NodeBytecode {
         Some(())
     }
 
-    fn chain_and(&mut self, count: &mut usize) -> Option<()> {
-        if *count > 0 {
-            self.push_op(Op::Binary(BinaryOp::And))?;
+    /// Emit one conjunct of a flattened `AND` chain: the first stands alone,
+    /// each later one is guarded like the right operand of an explicit
+    /// `AND` (ADR-0761), so the guarantee does not depend on whether the
+    /// query spelled the conjuncts as one expression or as separate terms.
+    fn emit_conjunct(&mut self, conjunct: impl FnOnce(&mut Self) -> Option<()>) -> Option<()> {
+        if self.ops.is_empty() {
+            conjunct(self)
+        } else {
+            self.emit_short_circuit(BinaryOp::And, conjunct)
         }
-        *count += 1;
+    }
+
+    /// With the left operand on the stack, emit `right` and the combining
+    /// `AND`/`OR`, behind a `JumpIfDecided` that skips both once the left
+    /// decides; the jump is patched to land just past the combining `Binary`.
+    fn emit_short_circuit(
+        &mut self,
+        op: BinaryOp,
+        right: impl FnOnce(&mut Self) -> Option<()>,
+    ) -> Option<()> {
+        let decisive = op.decisive_value()?;
+        let at = self.ops.len();
+        self.push_op(Op::JumpIfDecided {
+            decisive,
+            target: 0,
+        })?;
+        right(self)?;
+        self.push_op(Op::Binary(op))?;
+        let target = u16::try_from(self.ops.len()).ok()?;
+        self.ops[at] = Op::JumpIfDecided { decisive, target };
         Some(())
     }
 
@@ -228,8 +257,7 @@ impl NodeBytecode {
                 right,
             } => {
                 self.emit_bool(var, left, depth + 1)?;
-                self.emit_bool(var, right, depth + 1)?;
-                self.push_op(Op::Binary(*op))
+                self.emit_short_circuit(*op, |c| c.emit_bool(var, right, depth + 1))
             }
             Expr::Unary {
                 op: UnaryOp::Not,
@@ -280,7 +308,9 @@ impl PreparedBytecode<'_> {
         mut load_prop: impl FnMut(u16) -> Value,
     ) -> Result<bool> {
         stack.clear();
-        for &op in ops {
+        let mut pc = 0;
+        while let Some(&op) = ops.get(pc) {
+            pc += 1;
             match op {
                 Op::LoadProp(idx) => {
                     stack.push(load_prop(idx));
@@ -296,6 +326,13 @@ impl PreparedBytecode<'_> {
                 Op::Unary(un_op) => {
                     let v = stack.pop().expect("bytecode stack underflow (unary)");
                     stack.push(unary(un_op, v)?);
+                }
+                Op::JumpIfDecided { decisive, target } => {
+                    let left = stack.last_mut().expect("bytecode stack underflow (jump)");
+                    if left_decides(decisive, left)? {
+                        *left = Value::Bool(decisive);
+                        pc = usize::from(target);
+                    }
                 }
             }
         }

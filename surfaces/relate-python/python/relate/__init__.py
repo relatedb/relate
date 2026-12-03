@@ -49,7 +49,7 @@ from relate._native import (
     Temporal,
     Vector,
 )
-from relate.connection import Connection
+from relate.connection import Connection, MemoryUsage
 from relate.cursor import Cursor
 from relate.record import Record
 from relate.result_graph import ResultGraph
@@ -118,6 +118,7 @@ __all__ = [
     # Module API
     "connect",
     "Connection",
+    "MemoryUsage",
     "Cursor",
     "Database",
     "QueryResult",

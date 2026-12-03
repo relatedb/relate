@@ -31,22 +31,15 @@ transaction. `--read-only` is the fence for that.
   list — additive, resolved once at open. Unset and absent means the
   pinned dialect floor, no preview syntax; an unknown feature name
   fails closed naming the known features instead of being silently
-  ignored; `SHOW SETTINGS` reports the resolved rows
+  ignored — the known-features listing is the complete set of togglable
+  scopes, because a registry row may also be hidden (ADR-0756): its
+  constructs fail closed with plain not-supported errors and no preview
+  source names it; `SHOW SETTINGS` reports the resolved rows
   (`relate.preview.<name>`, enabled features only, each row's
   description naming the sources that enabled it). Live gates:
-  `hybrid-search` (CIP-278 `COMBINE`), `local-callables` (CIP-231
-  `DEFINE PROCEDURE`/`DEFINE FUNCTION`), the CIP graph-type trio
-  (`graph-type-opt-props`, `graph-type-default-values`,
-  `graph-type-implied-labels`), `graph-type-show-variants` (`SHOW CURRENT
-  GRAPH TYPE AS CONSOLIDATED` / `AS FLATTENED` — ADR-0638), `obfuscated-literals` (the `******` dummy literal, lexer-gated —
-  ADR-0454), `mixed-label-syntax` (colon-conjunction, GQL label symbols and
-  `IS` may mix within a clause's label expressions — ADR-0456),
-  `float16-coordinate-types` (FLOAT16/BFLOAT16 vector coordinates —
-  ADR-0464), `chronological-comparisons` (the four chronological operators —
-  `IS [NOT] BEFORE`, `AFTER`, `SAME INSTANT`, `SAME REPRESENTATION` —
-  ADR-0467),
-  `cypher-annotations` (CIP-281 clause-level `@name(params)` annotations, parsed
-  and discarded; lexer-gated, so the disabled form is a syntax error), and
+  `local-callables` (`DEFINE PROCEDURE`/`DEFINE FUNCTION`),
+  `mixed-label-syntax` (colon-conjunction, GQL label symbols and
+  `IS` may mix within a clause's label expressions — ADR-0456), and
   `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
   disabled they fail with
   `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits

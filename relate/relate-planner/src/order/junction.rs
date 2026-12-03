@@ -445,14 +445,20 @@ fn fixed_leg_walk_from_junction(
 }
 
 /// Return `true` when any inline element `WHERE` clause or property map on one
-/// leg references a non-junction variable owned by the opposite leg.
+/// leg references a non-junction variable owned by the opposite leg, or a leg
+/// carries a deferred quantified predicate (`relate_ir::qpp_predicate_split`).
 pub fn junction_legs_have_cross_inline_refs(
     fixed_leg: &PathPattern,
     var_leg: &PathPattern,
     fixed_vars: &HashSet<String>,
     var_vars: &HashSet<String>,
 ) -> bool {
-    leg_inline_refs_any(fixed_leg, var_vars) || leg_inline_refs_any(var_leg, fixed_vars)
+    leg_inline_refs_any(fixed_leg, var_vars)
+        || leg_inline_refs_any(var_leg, fixed_vars)
+        // a leg's quantified predicate over a later-declared name needs
+        // the whole path's final binding, which a split leg never has
+        || relate_ir::path_defers_qpp_predicates(fixed_leg)
+        || relate_ir::path_defers_qpp_predicates(var_leg)
 }
 
 fn leg_inline_refs_any(leg: &PathPattern, forbidden: &HashSet<String>) -> bool {

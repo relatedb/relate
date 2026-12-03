@@ -324,7 +324,7 @@ fn eval_batch_respects_uncommitted_write_overlay() {
     write_graph.set_property_node(ids[0], "age", Value::Int(5));
 
     // Node 1 deleted in write overlay
-    write_graph.delete_node(ids[1], false).unwrap();
+    write_graph.delete_node(ids[1], false);
 
     // Node 6 created in write overlay: age 50 (> 20)
     let mut p6 = BTreeMap::new();
@@ -371,4 +371,96 @@ fn eval_batch_respects_uncommitted_write_overlay() {
     assert!(!mask.is_set(1));
     // id 6 (created with age 50 in overlay) SHOULD match > 20
     assert!(mask.is_set(ids.len() - 1));
+}
+
+/// Two nodes for the short-circuit tests: `bad` (ok = false) holds a map
+/// where `x IN v` needs a list, so evaluating that `IN` raises; `good`
+/// (ok = true) holds a list containing `x`.
+fn guarded_graph() -> (Graph, NodeId, NodeId) {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    let node = |ok: bool, v: Value| {
+        let mut p = BTreeMap::new();
+        p.insert("ok".into(), Value::Bool(ok));
+        p.insert("x".into(), Value::Int(1));
+        p.insert("v".into(), v);
+        g.create_node(vec!["P".into()], p).unwrap()
+    };
+    let bad = node(false, Value::Map(Default::default()));
+    let good = node(true, Value::List(vec![Value::Int(1)].into()));
+    g.commit_write();
+    (g, bad, good)
+}
+
+/// `n.x IN n.v`: the right operand that raises on the `bad` node.
+fn x_in_v() -> Expr {
+    Expr::Binary {
+        op: BinaryOp::In,
+        left: Box::new(var_prop("n", "x")),
+        right: Box::new(var_prop("n", "v")),
+    }
+}
+
+/// `AND`/`OR` short-circuit in the compiled program: a decided left operand
+/// skips the right, so the `IN` over a non-list never runs for the rows its
+/// guard decides.
+#[test]
+fn and_or_jump_past_a_right_operand_the_left_decides() {
+    let (g, bad_id, good_id) = guarded_graph();
+    let v = var_tok("n");
+    let params = BTreeMap::new();
+    let graph = ExecGraph::read(&g);
+    let ctx = ExecCtx::new(&graph, &params);
+    for op in [BinaryOp::And, BinaryOp::Or] {
+        // The guard decides on the `bad` node: false AND <error> is false,
+        // true OR <error> is true.
+        let decisive = op.decisive_value().unwrap();
+        let pred = Expr::Binary {
+            op,
+            left: Box::new(flag_is("n", !decisive)),
+            right: Box::new(x_in_v()),
+        };
+        let code = NodeBytecode::compile_entries_and_exprs(
+            Some(&v),
+            std::iter::empty(),
+            std::slice::from_ref(&pred),
+        )
+        .unwrap();
+        let mut prepared = code.prepare(ctx).unwrap();
+        assert_eq!(prepared.admits(ctx, bad_id).unwrap(), decisive);
+        // The undecided row still evaluates the right operand: it holds.
+        assert!(prepared.admits(ctx, good_id).unwrap());
+        check_differential(&g, &[bad_id, good_id], &code, &params);
+    }
+}
+
+/// A flattened conjunct chain — property-map entries then `WHERE` terms —
+/// guards its later conjuncts the way an explicit `AND` does.
+#[test]
+fn a_conjunct_chain_skips_later_conjuncts_once_one_is_false() {
+    let (g, bad_id, good_id) = guarded_graph();
+    let v = var_tok("n");
+    let params = BTreeMap::new();
+    let graph = ExecGraph::read(&g);
+    let ctx = ExecCtx::new(&graph, &params);
+    let ok = Expr::Bool(true);
+    let conjuncts = [x_in_v()];
+    let code = NodeBytecode::compile_entries_and_exprs(
+        Some(&v),
+        [(named_tok("ok"), &ok)],
+        conjuncts.iter(),
+    )
+    .unwrap();
+    let mut prepared = code.prepare(ctx).unwrap();
+    assert!(!prepared.admits(ctx, bad_id).unwrap());
+    assert!(prepared.admits(ctx, good_id).unwrap());
+    check_differential(&g, &[bad_id, good_id], &code, &params);
+}
+
+fn flag_is(var: &str, want: bool) -> Expr {
+    Expr::Binary {
+        op: BinaryOp::Eq,
+        left: Box::new(var_prop(var, "ok")),
+        right: Box::new(Expr::Bool(want)),
+    }
 }

@@ -142,9 +142,8 @@ fn double_scientific(f: f64) -> String {
     }
     // Shortest scientific digits: `1.5e0`, `-2.25e0`, `1e20`, `4.9e-324`.
     let rendered = format!("{f:e}");
-    let (mantissa, exponent) = rendered
-        .split_once('e')
-        .expect("LowerExp always carries an exponent");
+    let (mantissa, exponent) = relate_model::value::split_scientific(&rendered)
+        .expect("LowerExp text of a finite f64 carries an exponent");
     let exponent: i64 = exponent.parse().expect("a LowerExp exponent is an integer");
     let (mantissa, exponent) = round_half_up_at_six(mantissa, exponent);
     format!("{mantissa}e{exponent:+03}")

@@ -69,6 +69,15 @@ pub fn err_text<T>(result: relate::Result<T>) -> String {
     result.err().expect("expected an error").to_string()
 }
 
+/// The statement-side expression for a string of `n` ASCII characters —
+/// the big-string idiom the index-key-size tests build their repros from
+/// (ADR-0764). One home for every relate-crate test that needs it; the
+/// executor crate's own tests keep a local spelling (a cross-crate
+/// helper for one `format!` line is more machinery than duplication).
+pub fn chars(n: usize) -> String {
+    format!("reduce(s = '', i IN range(1, {n}) | s + 'x')")
+}
+
 /// The shared opt-in of the gated-connection fixtures, delegating to the
 /// one workspace home (the `Once` keeps the set_var + open pair atomic
 /// against sibling threads -- a per-connection `set_var` races a sibling
@@ -80,12 +89,18 @@ pub fn set_preview_once(features: &str) {
 
 /// Assert that `query` fails closed with the authored preview-gate error for
 /// `feature` (ADR-0371) — the one closed-side assertion every gated-feature
-/// test binary shares. The expected text comes from
-/// [`relate_core::preview_feature_disabled_text`], the engine's single
-/// source of the message, so no fixture re-spells it.
-pub fn assert_preview_closed(feature: relate_core::PreviewFeature, query: &str) {
+/// test binary shares, over a caller-owned connection: the expected text
+/// comes from [`relate_core::preview_feature_disabled_text`], the engine's
+/// single source of the message, so no fixture re-spells it. Returns the
+/// rendered error, so a caller pins further properties of the same run
+/// instead of re-running the query.
+pub fn assert_preview_closed_on(
+    connection: &mut relate::Connection,
+    feature: relate_core::PreviewFeature,
+    query: &str,
+) -> String {
     let expected = relate_core::preview_feature_disabled_text(feature);
-    let error = connection()
+    let error = connection
         .query(query)
         .expect_err("a gated feature must fail closed without the opt-in");
     let rendered = error.to_string();
@@ -93,6 +108,12 @@ pub fn assert_preview_closed(feature: relate_core::PreviewFeature, query: &str) 
         rendered.contains(&expected),
         "{query}: expected the authored preview error {expected:?}, got {rendered}"
     );
+    rendered
+}
+
+/// [`assert_preview_closed_on`] on a fresh connection — the common case.
+pub fn assert_preview_closed(feature: relate_core::PreviewFeature, query: &str) {
+    assert_preview_closed_on(&mut connection(), feature, query);
 }
 
 /// A fresh connection on a fresh in-memory store, its session namespace set
@@ -116,6 +137,30 @@ pub fn connection() -> relate::Connection {
 /// so the one documented test-store open path stays the only one.
 pub fn connection_with(options: relate::OpenOptions) -> relate::Connection {
     env_seam::open(":memory:", options).connect().unwrap()
+}
+
+/// The gated suites' typed opt-in (ADR-0756): `OpenOptions` carrying
+/// `features`, built from the registry's own fixture constructor — the
+/// one construction every gated fixture shares, so a suite opts in by
+/// naming only its feature list. A hidden scope's enabled path is opted
+/// in the same way as a listed one's: through the typed option, never a
+/// name-resolved source.
+pub fn preview_options(features: &[relate::PreviewFeature]) -> relate::OpenOptions {
+    let preview = features
+        .iter()
+        .fold(relate::PreviewFeatures::none(), |set, feature| {
+            set.with_feature(*feature)
+        });
+    relate::OpenOptions {
+        preview,
+        ..Default::default()
+    }
+}
+
+/// [`connection_with`] on [`preview_options`] — the gated suite's
+/// connection in one call.
+pub fn gated_connection(features: &[relate::PreviewFeature]) -> relate::Connection {
+    connection_with(preview_options(features))
 }
 
 /// A fresh `Database` handle on a fresh in-memory store, for the tests
@@ -429,6 +474,14 @@ pub fn params(entries: &[(&str, relate::Value)]) -> BTreeMap<String, relate::Val
         .iter()
         .map(|(name, value)| ((*name).to_string(), value.clone()))
         .collect()
+}
+
+/// A temporal DATE value built from its ISO text — the bound-parameter
+/// fixture the boolean-operand and `keys()` suites share, so the
+/// constructor spelling and its `expect` live once.
+pub fn date_value(text: &str) -> relate::Value {
+    relate_core::temporal::construct_named("date", &[relate::Value::String(text.into())])
+        .expect("the fixture text parses")
 }
 
 /// The `file://` URL of a local path, as the `LOAD CSV` local-file policy

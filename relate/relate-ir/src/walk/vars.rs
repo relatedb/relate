@@ -45,160 +45,152 @@ enum ElementBodies {
     Skip,
 }
 
-/// The one fold over the scope model ([`walk_scope_children`]) both
-/// own-scope read walkers ([`references_any`], [`expr_row_vars`]) are:
-/// every unbound name `expr` reads from *its own* scope — a bare variable
-/// and a map projection's shorthand items — is handed to `read`, which
-/// answers whether to stop. A scope-bearing variant
-/// ([`Expr::is_scope_bearing`]) is opaque (its body opens its own scope);
-/// `elements` decides the per-element bodies. The two walkers differ only
-/// in that policy and in the leaf they feed.
+/// What a fold over an expression's own-scope reads does at a
+/// payload-bearing variant ([`Expr::bearing`]: a subquery body, a pattern
+/// form).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestedForms {
+    /// Opaque: the body opens its own scope and reads no name of this one.
+    Opaque,
+    /// The documented over-approximation: every name the subquery body or
+    /// pattern mentions is read, collected once per such form.
+    Mentions,
+}
+
+/// The policy of one own-scope read fold: the two axes on which its
+/// consumers differ.
+#[derive(Clone, Copy)]
+struct ReadPolicy {
+    elements: ElementBodies,
+    nested: NestedForms,
+}
+
+/// The one fold over the scope model ([`walk_scope_children`]) every
+/// read-set walker ([`references_any`], [`expr_row_vars`], [`expr_vars`],
+/// [`all_vars_satisfy`], [`single_var_of`]) is: every unbound name `expr`
+/// reads from *its own* scope — a bare variable and a map projection's
+/// shorthand items — is handed to `read`, which answers whether to stop.
+/// `policy` decides the per-element bodies and the payload-bearing
+/// variants; the walkers differ only in that policy and in the leaf they
+/// feed.
 fn own_scope_reads(
     expr: &Expr,
     bound: &mut Vec<SmallName>,
-    elements: ElementBodies,
+    policy: ReadPolicy,
     read: &mut impl FnMut(&SmallName) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    match expr {
-        Expr::Variable(name) => {
+    if let Expr::Variable(name) = expr {
+        if reads(name, bound) {
+            read(name)?;
+        }
+        return ControlFlow::Continue(());
+    }
+    // A payload-bearing variant's names come from its payload, through the
+    // one classification every payload-bearing walker reads.
+    match (expr.bearing(), policy.nested) {
+        (None, _) => {}
+        (Some(_), NestedForms::Opaque) => return ControlFlow::Continue(()),
+        (Some(Bearing::Subquery(query)), NestedForms::Mentions) => {
+            let mut names = BTreeSet::new();
+            exists_outer_vars(query, &mut names);
+            for name in &names {
+                read(name)?;
+            }
+            return ControlFlow::Continue(());
+        }
+        (Some(Bearing::Pattern(path)), NestedForms::Mentions) => {
+            let mut names = HashSet::new();
+            path_pattern_mentions(path, &mut names);
+            for name in &names {
+                read(&SmallName::from_name(name))?;
+            }
+            return ControlFlow::Continue(());
+        }
+    }
+    // A map projection's shorthand items are reads the children walk cannot
+    // see (`MapProjectionItem::Variable` is a name, not an expression): fed
+    // through the one shared policy, then the value expressions descend as
+    // usual.
+    if let Expr::MapProjection { items, .. } = expr {
+        for name in map_projection_shorthand_names(items) {
             if reads(name, bound) {
                 read(name)?;
             }
-            ControlFlow::Continue(())
-        }
-        other if other.is_scope_bearing() => ControlFlow::Continue(()),
-        other => {
-            // A map projection's shorthand items are reads the children walk
-            // cannot see (`MapProjectionItem::Variable` is a name, not an
-            // expression): fed through the one shared policy, then the value
-            // expressions descend as usual.
-            if let Expr::MapProjection { items, .. } = other {
-                for name in map_projection_shorthand_names(items) {
-                    if reads(name, bound) {
-                        read(name)?;
-                    }
-                }
-            }
-            let mut flow = ControlFlow::Continue(());
-            walk_scope_children(other, &mut |child, scope| {
-                if flow.is_break() {
-                    return;
-                }
-                flow = match scope {
-                    ChildScope::Enclosing => own_scope_reads(child, bound, elements, read),
-                    ChildScope::Element(_) if elements == ElementBodies::Skip => {
-                        ControlFlow::Continue(())
-                    }
-                    ChildScope::Element(bound_names) => {
-                        let mark = bound.len();
-                        bound.extend(bound_names);
-                        let flow = own_scope_reads(child, bound, elements, read);
-                        bound.truncate(mark);
-                        flow
-                    }
-                };
-            });
-            flow
         }
     }
+    let mut flow = ControlFlow::Continue(());
+    walk_scope_children(expr, &mut |child, scope| {
+        if flow.is_break() {
+            return;
+        }
+        flow = match scope {
+            ChildScope::Enclosing => own_scope_reads(child, bound, policy, read),
+            ChildScope::Element(_) if policy.elements == ElementBodies::Skip => {
+                ControlFlow::Continue(())
+            }
+            ChildScope::Element(bound_names) => {
+                let mark = bound.len();
+                bound.extend(bound_names);
+                let flow = own_scope_reads(child, bound, policy, read);
+                bound.truncate(mark);
+                flow
+            }
+        };
+    });
+    flow
 }
+
+/// The policy of the walkers over the whole expression
+/// ([`expr_vars`], [`all_vars_satisfy`], [`single_var_of`]): element
+/// bodies entered, nested forms over-approximated by their mentions.
+const WHOLE_EXPR: ReadPolicy = ReadPolicy {
+    elements: ElementBodies::Enter,
+    nested: NestedForms::Mentions,
+};
 
 /// Whether `expr` references any of `names` from *its own* scope.
 ///
-/// [`own_scope_reads`] with the per-element bodies entered: an identifier a
-/// comprehension/quantifier/`reduce` binds ([`Expr::binds_identifiers`]) is
-/// not a reference to an outer name — only the variant's *source*
-/// expression is evaluated outside that binding. The one predicate the
-/// CALL-subquery importing-WITH rule uses to decide whether a projection
-/// reads the enclosing scope.
+/// [`own_scope_reads`] with the per-element bodies entered and nested
+/// forms opaque: an identifier a comprehension/quantifier/`reduce` binds
+/// ([`Expr::binds_identifiers`]) is not a reference to an outer name —
+/// only the variant's *source* expression is evaluated outside that
+/// binding. The one predicate the CALL-subquery importing-WITH rule uses
+/// to decide whether a projection reads the enclosing scope.
 pub fn references_any(expr: &Expr, names: &HashSet<String>) -> bool {
     // The String-keyed read set is probed through the allocation-free text
     // bridge (with_str), never a per-lookup to_string.
-    own_scope_reads(expr, &mut Vec::new(), ElementBodies::Enter, &mut |name| {
-        if name.with_str(|text| names.contains(text)) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    })
+    own_scope_reads(
+        expr,
+        &mut Vec::new(),
+        ReadPolicy {
+            elements: ElementBodies::Enter,
+            nested: NestedForms::Opaque,
+        },
+        &mut |name| {
+            if name.with_str(|text| names.contains(text)) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    )
     .is_break()
 }
 
 /// Whether every variable `expr` reads satisfies `ok` — [`expr_vars`]'s
-/// read set tested in place through the one walker ([`each_read`]), with no
-/// collected set and no per-name `String`, stopping at the first name that
-/// fails. The readiness predicates run this per candidate, where the
-/// collecting form's allocations dominated.
+/// read set tested in place through the one fold ([`own_scope_reads`]),
+/// with no collected set and no per-name `String`, stopping at the first
+/// name that fails. The readiness predicates run this per candidate, where
+/// the collecting form's allocations dominated.
 pub fn all_vars_satisfy(expr: &Expr, ok: impl Fn(&str) -> bool) -> bool {
-    each_read(expr, &mut Vec::new(), &mut |name| ok(name))
-}
-
-/// The one unbound-read feed: `name` goes to `sink` unless an enclosing
-/// comprehension binds it. Both the bare-variable arm and a map projection's
-/// shorthand items read through it.
-fn feed_read(name: &SmallName, bound: &[SmallName], sink: &mut impl FnMut(&str) -> bool) -> bool {
-    !reads(name, bound) || name.with_str(sink)
-}
-
-/// The one read-set walk [`expr_vars`] and [`all_vars_satisfy`] share: feeds
-/// every name `expr` reads to `sink`, comprehension- and reduce-bound
-/// identifiers excluded, and stops (returning `false`) when the sink
-/// answers `false`. A subquery body or pattern form contributes the
-/// documented over-approximation (every name it mentions), collected once
-/// per such form.
-fn each_read(expr: &Expr, bound: &mut Vec<SmallName>, sink: &mut impl FnMut(&str) -> bool) -> bool {
-    fn feed(names: HashSet<String>, sink: &mut impl FnMut(&str) -> bool) -> bool {
-        names.iter().all(|name| sink(name))
-    }
-    // A payload-bearing variant's names come from its payload — a
-    // subquery body contributes every name it mentions (the documented
-    // over-approximation), a pattern's are mentions — through the one
-    // classification every payload-bearing walker reads, instead of a
-    // per-walker variant list.
-    match expr.bearing() {
-        Some(Bearing::Subquery(query)) => {
-            let mut names = BTreeSet::new();
-            exists_outer_vars(query, &mut names);
-            return names.iter().all(|name| name.with_str(&mut *sink));
+    own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
+        if name.with_str(&ok) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
         }
-        Some(Bearing::Pattern(path)) => {
-            let mut names = HashSet::new();
-            path_pattern_mentions(path, &mut names);
-            return feed(names, sink);
-        }
-        None => {}
-    }
-    // A map projection's shorthand items are reads the children walk cannot
-    // see, tested through the same unbound-read predicate as the
-    // bare-variable arm — a shorthand name an enclosing comprehension binds
-    // is excluded exactly like a bound variable — before its value
-    // expressions descend as children.
-    if let Expr::MapProjection { items, .. } = expr {
-        if !map_projection_shorthand_names(items).all(|name| feed_read(name, bound, sink)) {
-            return false;
-        }
-    }
-    match expr {
-        Expr::Variable(v) => feed_read(v, bound, sink),
-        other => {
-            let mut going = true;
-            walk_scope_children(other, &mut |child, scope| {
-                if !going {
-                    return;
-                }
-                match scope {
-                    ChildScope::Enclosing => going = each_read(child, bound, sink),
-                    ChildScope::Element(names) => {
-                        let mark = bound.len();
-                        bound.extend(names);
-                        going = each_read(child, bound, sink);
-                        bound.truncate(mark);
-                    }
-                }
-            });
-            going
-        }
-    }
+    })
+    .is_continue()
 }
 
 /// Collect the variable names an expression references, comprehension- and
@@ -210,17 +202,16 @@ fn each_read(expr: &Expr, bound: &mut Vec<SmallName>, sink: &mut impl FnMut(&str
 /// name mentioned in the subquery (an over-approximation of the outer
 /// references, matching the historical executor behaviour).
 ///
-/// This is [`references_any`]'s scope model over a collecting leaf policy
-/// (the two documented differences: scope-bearing variants are descended
-/// here rather than treated as opaque, and a map projection's shorthand
-/// items count as reads).
+/// This is [`references_any`]'s scope model over a collecting leaf, with
+/// the one policy difference that payload-bearing variants contribute
+/// their mentions instead of being opaque ([`WHOLE_EXPR`]).
 pub fn expr_vars(expr: &Expr, out: &mut HashSet<String>) {
     // Map-bridge: the String-keyed variable sink stays until the typed
     // expr_vars sink (LABS-936) lands; the text render happens once per
     // collected name, at this feed.
-    each_read(expr, &mut Vec::new(), &mut |name| {
+    let _ = own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
         out.insert(name.to_string());
-        true
+        ControlFlow::Continue(())
     });
 }
 
@@ -229,15 +220,20 @@ pub fn expr_vars(expr: &Expr, out: &mut HashSet<String>) {
 /// second distinct variable without allocating a set.
 pub fn single_var_of(expr: &Expr) -> Option<SmallName> {
     let mut found: Option<SmallName> = None;
-    let single = each_read(expr, &mut Vec::new(), &mut |name| match &found {
-        None => {
-            found = Some(SmallName::from_name(name));
-            true
-        }
-        Some(existing) if existing == name => true,
-        Some(_) => false,
-    });
-    if single {
+    let single = own_scope_reads(
+        expr,
+        &mut Vec::new(),
+        WHOLE_EXPR,
+        &mut |name| match &found {
+            None => {
+                found = Some(name.clone());
+                ControlFlow::Continue(())
+            }
+            Some(existing) if existing == name => ControlFlow::Continue(()),
+            Some(_) => ControlFlow::Break(()),
+        },
+    );
+    if single.is_continue() {
         found
     } else {
         None
@@ -260,10 +256,18 @@ pub fn single_var_of(expr: &Expr) -> Option<SmallName> {
 pub fn expr_row_vars(expr: &Expr, out: &mut HashSet<String>) {
     // Collecting, never stopping: [`own_scope_reads`] with the per-element
     // bodies left out.
-    let _ = own_scope_reads(expr, &mut Vec::new(), ElementBodies::Skip, &mut |name| {
-        out.insert(name.to_string());
-        ControlFlow::Continue(())
-    });
+    let _ = own_scope_reads(
+        expr,
+        &mut Vec::new(),
+        ReadPolicy {
+            elements: ElementBodies::Skip,
+            nested: NestedForms::Opaque,
+        },
+        &mut |name| {
+            out.insert(name.to_string());
+            ControlFlow::Continue(())
+        },
+    );
 }
 
 /// Variables referenced by the dynamic (`$(…)`) parts of a label

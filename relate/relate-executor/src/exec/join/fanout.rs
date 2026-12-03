@@ -274,6 +274,7 @@ impl HashFanOut<'_, '_> {
                 self.base_row.clone(),
                 UsedRels::default(),
                 Some(cand),
+                0,
                 &mut sink,
             )
         } else {

@@ -24,7 +24,8 @@ enum Coordinates {
     /// float kind too — its equality with the float spelling is the exact
     /// numeric rule, ADR-0706).
     Ints(Vec<i64>),
-    /// The packed float families (`F32`/`F64`): one `f64` per coordinate.
+    /// Every packed float family (`F32`/`F64` and the half-width `F16`/`Bf16`):
+    /// one `f64` per coordinate.
     Floats(Vec<f64>),
 }
 
@@ -38,9 +39,12 @@ impl Coordinates {
     fn from_engine(coords: &VectorCoords) -> Self {
         match coords {
             VectorCoords::Int(xs) => Self::Ints(xs.to_vec()),
-            // The F32 family's coordinates widen to the floats Python reads.
-            VectorCoords::F32(xs) => Self::Floats(xs.iter().map(|&x| f64::from(x)).collect()),
-            VectorCoords::F64(xs) => Self::Floats(xs.to_vec()),
+            // Every float family widens to the floats Python reads through
+            // the one widening loop.
+            VectorCoords::F32(_)
+            | VectorCoords::F64(_)
+            | VectorCoords::F16(_)
+            | VectorCoords::Bf16(_) => Self::Floats(coords.to_f64_vec()),
         }
     }
 

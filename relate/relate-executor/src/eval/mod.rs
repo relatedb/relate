@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Error, Result, Value};
-use relate_ir::{Expr, MapProjectionItem};
+use relate_ir::{BinaryOp, Expr, MapProjectionItem};
 use relate_names::SmallName;
 
 use crate::ctx::EvalCtx;
@@ -39,6 +39,7 @@ mod path_value;
 mod predicates;
 mod quantifier;
 mod regex_cache;
+mod regex_dialect;
 mod string;
 mod temporal;
 #[cfg(test)]
@@ -53,7 +54,8 @@ pub(crate) use aggregate::{
 pub(crate) use fold::{extreme_offer, fold_extreme, fold_quantifier, Extreme};
 pub(crate) use items::{into_items, iterated, open_source, Elements};
 pub(crate) use labels::{
-    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_write_labels,
+    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_label_list,
+    resolve_write_labels, WriteLabelForm,
 };
 pub(crate) use membership_index::member_of;
 // The expression walkers live in `relate-ir` next to `Expr::children`
@@ -105,14 +107,17 @@ pub(crate) fn bound_ready(expr: &Expr, row: &Row) -> bool {
     all_vars_satisfy(expr, row_bound(row)) && row_stable(expr)
 }
 
-/// The seek recognizers' one bound-side evaluation: [`bound_ready`] first,
-/// then the eval — the single site that pairs the proof with the eval, so
-/// a recognizer cannot evaluate a bound the proof has not cleared (the
+/// The one bound-side evaluation: [`bound_ready`] first, then the eval —
+/// the single spelling that pairs the proof with the eval, so a caller
+/// cannot evaluate a bound the proof has not cleared (the
 /// wrong-constant-seek regression this pairing exists to prevent has no
-/// compile-time signal — only this one spelling to review). A not-ready
-/// bound, or an eval that errors or yields nothing, answers `None`: the
-/// recognizer declines, and the residual re-applies the predicate per
-/// candidate row.
+/// compile-time signal — only this one spelling to review). The seek
+/// recognizers read it against their entry row; the aggregate site's
+/// eager percentile-argument check reads the fallible row-invariant
+/// sibling [`eval_row_invariant`] (REL8-2617). A not-ready bound, or an
+/// eval that errors or yields nothing, answers `None`: the recognizer
+/// declines, and the residual re-applies the predicate per candidate
+/// row, which is the same answer, correctly reached.
 pub(crate) fn eval_bound(
     expr: &Expr,
     graph: &ExecGraph<'_>,
@@ -123,6 +128,26 @@ pub(crate) fn eval_bound(
         return None;
     }
     eval(graph, row, expr, params).ok()
+}
+
+/// The fallible row-invariant form of [`eval_bound`]: the same proof —
+/// [`bound_is_row_invariant`], no variable and nothing row-unstable —
+/// but the eval's error propagates instead of declining. The aggregate
+/// site's eager percentile-argument check reads this form (REL8-2617):
+/// a row-invariant argument is the same value for every group, so its
+/// evaluation error is the statement's error even over an empty input,
+/// where no group exists to re-raise it per row. `Ok(None)` is the
+/// proof's decline — the expression needs a row, and the per-group
+/// finish owns it.
+pub(crate) fn eval_row_invariant(
+    expr: &Expr,
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<Value>> {
+    if !bound_is_row_invariant(expr) {
+        return Ok(None);
+    }
+    eval(graph, &Row::new(), expr, params).map(Some)
 }
 
 pub(crate) use function::is_row_unstable_node;
@@ -174,6 +199,35 @@ pub(crate) fn bool_operand(v: &Value, ctx: &str) -> Result<Option<bool>> {
         Value::Path(_) => Ok(Some(true)),
         _ => bool_or_null(v, ctx),
     }
+}
+
+/// The connective whose decisive left value is `decisive` — the inverse of
+/// [`BinaryOp::decisive_value`], so the compiled predicate program stores the decision
+/// and still names the operator in a boolean-operand error.
+pub(crate) fn connective_for(decisive: bool) -> BinaryOp {
+    if decisive {
+        BinaryOp::Or
+    } else {
+        BinaryOp::And
+    }
+}
+
+/// Whether `left` decides the connective whose decisive value is `decisive`.
+/// A null never decides (`null AND false` is false, `null OR true` is true),
+/// and a non-boolean left raises as before — the left is read through
+/// [`bool_operand`]. The one rule the scalar evaluator and the compiled
+/// predicate program share.
+pub(crate) fn left_decides(decisive: bool, left: &Value) -> Result<bool> {
+    Ok(bool_operand(left, connective_for(decisive).as_str())? == Some(decisive))
+}
+
+/// The result `AND`/`OR` return without evaluating their right operand, or
+/// `None` for any other operator or an undecided left.
+pub(crate) fn short_circuit(op: BinaryOp, left: &Value) -> Result<Option<bool>> {
+    let Some(decisive) = op.decisive_value() else {
+        return Ok(None);
+    };
+    Ok(left_decides(decisive, left)?.then_some(decisive))
 }
 
 /// Whether an evaluated boolean-context predicate holds: the same runtime
@@ -420,7 +474,26 @@ pub fn eval(
             unary(*op, v)
         }
         Expr::Binary { op, left, right } => {
+            // The absorbing-constant fold (`x OR true`, `x AND false`)
+            // runs here, at evaluation, not at lowering: REL8-2583 moved
+            // variable resolution to run over both operands unconditionally
+            // (`true OR zz` must still raise `UndefinedVariable`), so the
+            // fold can no longer discard the dead operand before that
+            // check sees it. Folding here instead keeps the dead operand's
+            // *runtime value* unevaluated, matching live Neo4j: `count(*)
+            // OR true` still returns `true` without ever evaluating
+            // `count(*)`. `absorbing_constant` only fires on a literal
+            // `true`/`false` operand; a dynamic left operand that decides
+            // (`n.flag OR (1 / 0 = 1)` with a true flag) is stopped by the
+            // runtime short-circuit below instead (ADR-0761).
+            if let Some(folded) = op.absorbing_constant(left, right) {
+                return Ok(Value::Bool(folded));
+            }
             let l = eval(graph, row, left, params)?;
+            // `AND`/`OR` stop once the left operand decides (ADR-0761).
+            if let Some(decided) = short_circuit(*op, &l)? {
+                return Ok(Value::Bool(decided));
+            }
             let r = eval(graph, row, right, params)?;
             binary(graph, *op, l, r)
         }

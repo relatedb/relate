@@ -1,5 +1,5 @@
 use crate::vector::coords::VectorCoords;
-use crate::vector::float16::{bfloat16_bits, f16_bits_to_f32, f32_to_f16_bits};
+use crate::vector::float16::{bf16_to_f64, f16_to_f64, f32_to_bf16_bits, f32_to_f16_bits};
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use indexmap::IndexMap;
 use std::fmt;
@@ -7,7 +7,10 @@ use std::fmt;
 // The float-text vocabulary's own module (ADR-0743 item 5), re-exported
 // once — the one public path the engine's text forms already name.
 mod float_text;
-pub use float_text::{float_text, non_finite_float_text_of, parse_non_finite_float_text};
+pub use float_text::{
+    float_text, java_double_text, non_finite_float_text_of, parse_non_finite_float_text,
+    split_scientific,
+};
 
 /// ISO 8601 duration with separate month, day, second, and nanosecond components.
 /// chrono::Duration does not support months/years, so we need a custom type.
@@ -152,7 +155,8 @@ impl PointValue {
     /// srid/dimensionality pair is outside the four `point()` codes (a
     /// decoder can produce such a value; `point()` cannot). The names come
     /// from [`crate::wire::crs_name`], the canonical mapping every surface
-    /// shares.
+    /// shares. Describing surfaces read [`PointValue::frame`] (in
+    /// `point.rs`), the CRS-or-srid decision built on this.
     pub fn crs_name(&self) -> Option<&'static str> {
         let canonical_3d = crate::point::srid_dimension(self.srid)? == 3;
         (canonical_3d == self.is_3d()).then(|| crate::wire::crs_name(self.srid))
@@ -349,8 +353,8 @@ impl VectorCoordKind {
         let narrowed = match self {
             VectorCoordKind::Float64 => f,
             VectorCoordKind::Float32 => f as f32 as f64,
-            VectorCoordKind::Float16 => f16_bits_to_f32(f32_to_f16_bits(f as f32)) as f64,
-            VectorCoordKind::BFloat16 => f32::from_bits(bfloat16_bits(f as f32)) as f64,
+            VectorCoordKind::Float16 => f16_to_f64(f32_to_f16_bits(f as f32)),
+            VectorCoordKind::BFloat16 => bf16_to_f64(f32_to_bf16_bits(f as f32)),
             VectorCoordKind::Int8
             | VectorCoordKind::Int16
             | VectorCoordKind::Int32
@@ -399,13 +403,11 @@ impl VectorCoordKind {
         }
     }
 
-    /// Whether this kind lives in the packed `f32` family — the one
-    /// predicate every f32-membership test reads (ADR-0706).
-    pub fn is_f32_family(self) -> bool {
-        matches!(
-            self,
-            VectorCoordKind::Float16 | VectorCoordKind::BFloat16 | VectorCoordKind::Float32
-        )
+    /// Whether this kind is stored as a 2-byte family (FLOAT16, BFLOAT16;
+    /// ADR-0736) — the one predicate for the half-width kind pair, beside
+    /// [`Self::is_integer`].
+    pub fn is_half_width(self) -> bool {
+        matches!(self, VectorCoordKind::Float16 | VectorCoordKind::BFloat16)
     }
 
     /// Whether the integer `n` is a coordinate this kind holds — within

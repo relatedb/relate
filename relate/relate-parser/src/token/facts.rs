@@ -50,11 +50,12 @@ fn token_facts(ty: TokenType) -> TokenFact {
         | TokenType::NAN
         | TokenType::END => TokenFact::EndsExpression,
         // Introduces an operand: property access, the grouping openers
-        // and separators, the arithmetic/string/pipe operators, the
-        // comparison family, the operand-requiring keywords. The
-        // exception here: `-` is a binary subtraction (its pattern-head
-        // half is [`TokenType::is_relationship_start`]'s, consulted
-        // directly by the classification).
+        // and separators, the arithmetic/string/pipe operators, the six
+        // chainable simple comparisons, the operand-requiring keywords
+        // (the advanced comparison operators among them). The exception
+        // here: `-` is a binary subtraction (its pattern-head half is
+        // [`TokenType::is_relationship_start`]'s, consulted directly by
+        // the classification).
         TokenType::Dot
         | TokenType::LeftParen
         | TokenType::LeftBracket
@@ -64,16 +65,16 @@ fn token_facts(ty: TokenType) -> TokenFact {
         | TokenType::FatArrow
         | TokenType::Dash
         // The comparison family (equality included — assignment's `=` is
-        // one of them): the seven variants of the one set-and-spelling
-        // table, [`TokenType::comparison_spelling`]; the pin iterates
-        // that table, so the set cannot drift from the spellings.
+        // one of them): the six chainable simple variants of the one
+        // set-and-spelling table, [`TokenType::comparison_spelling`];
+        // the pin iterates that table, so the set cannot drift from the
+        // spellings.
         | TokenType::Equals
         | TokenType::NotEquals
         | TokenType::LessThan
         | TokenType::GreaterThan
         | TokenType::LessEqual
         | TokenType::GreaterEqual
-        | TokenType::RegexMatch
         | TokenType::Plus
         | TokenType::Star
         | TokenType::Slash
@@ -90,6 +91,11 @@ fn token_facts(ty: TokenType) -> TokenFact {
         | TokenType::STARTS
         | TokenType::ENDS
         | TokenType::CONTAINS
+        // `=~` is an advanced comparison operator like the
+        // `IN`/`STARTS`/`ENDS`/`CONTAINS` spellings above it, not one of
+        // the six chainable simple comparisons — its spelling lives in
+        // the parser's operator table with theirs.
+        | TokenType::RegexMatch
         | TokenType::CASE
         | TokenType::WHEN
         | TokenType::THEN

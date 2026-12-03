@@ -461,13 +461,18 @@ fn complex_reference_requires_grouping_or_distinct() {
 }
 
 /// A scope-less call's legacy leading `WITH` imports bare variables and
-/// the `*` star — one set per UNION arm.
+/// the `*` star — one set per UNION arm. The call is embedded in a
+/// statement binding the outer names, so the front's item check resolves
+/// the arm's `WITH *, a` against a real outer scope.
 #[test]
 fn call_imports_read_each_arms_leading_with() {
-    let query = relate_front::parse_and_lower("CALL { WITH *, a RETURN a AS x } RETURN x").unwrap();
+    let query = relate_front::parse_and_lower(
+        "WITH 1 AS a, 2 AS b CALL { WITH *, a RETURN a AS x } RETURN x",
+    )
+    .unwrap();
     let Clause::CallSubquery {
         query: body, scope, ..
-    } = &query.parts[0].clauses[0]
+    } = &query.parts[0].clauses[1]
     else {
         panic!("expected a CALL subquery");
     };

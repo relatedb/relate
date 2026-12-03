@@ -610,6 +610,18 @@ impl Database {
         true
     }
 
+    /// The store's logical memory charge and its cap (ADR-0042): live graph
+    /// plus index logical bytes across every namespace — the meter the
+    /// `logical_graph_size_limit` is enforced on, never OS RSS — and the
+    /// configured limit (`None` when unlimited). A closed or poisoned
+    /// store is a typed error.
+    fn memory_usage(&self, py: Python<'_>) -> PyResult<(u64, Option<u64>)> {
+        self.engine(py)?
+            .db
+            .memory_usage()
+            .map_err(|e| relate_err_to_py(py, &e))
+    }
+
     /// Whether a transaction is currently active on the backing store.
     fn transaction_active(&self, py: Python<'_>) -> PyResult<bool> {
         Ok(self.lock_conn(py)?.in_transaction())

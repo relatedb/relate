@@ -3,10 +3,13 @@
 //! sentinels, and the seek picks the plan tree narrates from the same
 //! derivation.
 
-use relate_ir::{orient, pattern_prop_key, var_prop_named, BinaryOp, Expr, NodePattern};
-use relate_names::{NamedToken, SmallName};
+use relate_ir::{
+    orient, pattern_prop_key, var_prop, walk_clauses, BinaryOp, Clause, Expr, NodePattern,
+};
+use relate_names::{NamedToken, SmallName, Token};
 
-use super::selectivity;
+use super::selectivity::{self, SelectivityBucket};
+use crate::plan::{walk_plan_parts, LogicalPlan};
 use crate::stats::{ContainsCount, PatternStats, Provenance};
 
 /// Synthetic row counts for the rank fallback. A higher rank is cheaper,
@@ -445,17 +448,8 @@ fn label_rung<'a>(
     where_conjuncts: impl Iterator<Item = &'a Expr>,
     stats: &dyn PatternStats,
 ) -> Option<Estimate> {
-    let label_rows = label_hits(node, stats)?;
-    let scan = u128::from(label_rows);
-    // A conjunct the stats price is a measurement the label count already
-    // answers for (a window the crossover gate declined); only the rest
-    // reaches the pricing.
-    let unpriced = where_conjuncts.filter(|expr| !priced_by_stats(expr, node, stats));
-    let ctx = selectivity::Context {
-        node,
-        label_rows,
-        stats,
-    };
+    let (ctx, unpriced) = pricing_setup(node, where_conjuncts, stats)?;
+    let scan = u128::from(ctx.label_rows);
     Some(match selectivity::price(&ctx, unpriced) {
         Some(priced) => {
             let rows = selectivity::scale_rows(scan, priced.selectivity);
@@ -469,11 +463,94 @@ fn label_rung<'a>(
     })
 }
 
+/// What the label level prices a node with: the label's row count (the
+/// population a selectivity scales) and the conjuncts no measured level
+/// answered — a conjunct the stats price is a measurement the label count
+/// already answers for (a window the crossover gate declined). `None`
+/// without a label count. The one setup [`label_rung`] and the plan cache's
+/// bucket record share, so the record and the pricing cannot disagree.
+fn pricing_setup<'a, 's>(
+    node: &'s NodePattern,
+    where_conjuncts: impl Iterator<Item = &'a Expr> + 's,
+    stats: &'s dyn PatternStats,
+) -> Option<(
+    selectivity::Context<'s>,
+    impl Iterator<Item = &'a Expr> + 's,
+)> {
+    let label_rows = label_hits(node, stats)?;
+    let unpriced = where_conjuncts.filter(move |expr| !priced_by_stats(expr, node, stats));
+    Some((
+        selectivity::Context {
+            node,
+            label_rows,
+            stats,
+        },
+        unpriced,
+    ))
+}
+
+/// The buckets of the node's value-priced terms (ADR-0712 decision 1).
+fn node_value_buckets<'a>(
+    node: &NodePattern,
+    where_conjuncts: impl Iterator<Item = &'a Expr>,
+    stats: &dyn PatternStats,
+) -> Vec<Option<SelectivityBucket>> {
+    match pricing_setup(node, where_conjuncts, stats) {
+        Some((ctx, unpriced)) => selectivity::value_buckets(&ctx, unpriced),
+        None => Vec::new(),
+    }
+}
+
+/// The value-priced selectivity buckets of every MATCH pattern node of
+/// `plan`, in the clause walk's order, read through `stats`: what a cached
+/// plan records when it is compiled (ADR-0712 decision 1) and what a hit
+/// recomputes for its own parameter values (decision 2) — one function, so
+/// the two sides price identically. One slot per priced term; a node whose
+/// label has no count contributes none, so a changed length is a change.
+pub fn plan_value_buckets(
+    plan: &LogicalPlan,
+    stats: &dyn PatternStats,
+) -> Vec<Option<SelectivityBucket>> {
+    let mut buckets = Vec::new();
+    walk_plan_parts(plan, &mut |part| {
+        walk_clauses(
+            part,
+            &mut |clause| {
+                let Clause::Match {
+                    patterns,
+                    where_clause,
+                    ..
+                } = clause
+                else {
+                    return;
+                };
+                let conjuncts = where_conjuncts_of(where_clause.as_ref());
+                for pattern in patterns {
+                    for node in &pattern.nodes {
+                        buckets.extend(node_value_buckets(node, conjuncts.iter().copied(), stats));
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+    });
+    buckets
+}
+
 pub(super) fn label_hits(node: &NodePattern, stats: &dyn PatternStats) -> Option<u64> {
-    node.labels
-        .iter()
-        .filter_map(|label| stats.label_rows(label))
-        .min()
+    min_over_labels(node, |label| stats.label_rows(label), |rows| *rows)
+}
+
+/// The answer ranked lowest by `rank` among the labels of `node` that
+/// answer at all (a multi-label node is the conjunction, so its smallest
+/// per-label answer is the tightest); `None` when no label answers. The
+/// one spelling of the "minimum over answered labels" fold.
+pub(super) fn min_over_labels<T, K: Ord>(
+    node: &NodePattern,
+    answer: impl FnMut(&NamedToken) -> Option<T>,
+    rank: impl FnMut(&T) -> K,
+) -> Option<T> {
+    node.labels.iter().filter_map(answer).min_by_key(rank)
 }
 
 fn each_conjunct<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
@@ -490,11 +567,21 @@ fn each_conjunct<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
     }
 }
 
+/// The one `var.key` recognizer of the order module: the key's borrowed
+/// name beside its plan-resolved token when `expr` reads a property of
+/// `var`. [`key_named`] and the selectivity pricing's `targeted_property`
+/// both derive from it.
+pub(super) fn var_key<'a>(expr: &'a Expr, var: &SmallName) -> Option<(&'a SmallName, Token)> {
+    let Expr::Property { key_id, .. } = expr else {
+        return None;
+    };
+    let (name, key) = var_prop(expr)?;
+    (name == var).then_some((key, *key_id))
+}
+
 /// `key_of` with the key beside its plan-resolved token.
 fn key_named(expr: &Expr, var: &SmallName) -> Option<NamedToken> {
-    var_prop_named(expr)
-        .filter(|(name, _)| *name == var)
-        .map(|(_, key)| key)
+    var_key(expr, var).map(|(key, token)| (key.clone(), token))
 }
 
 fn contains_prop<'a>(expr: &'a Expr, var: &SmallName) -> Option<(NamedToken, &'a Expr)> {

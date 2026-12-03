@@ -524,6 +524,9 @@ fn check_conditional_arm(
         query,
         super::chain::StageSeed::branch(env.clone()),
         is_write_procedure,
+        // The arm body's final clause is the arm's own conclusion — its
+        // return/update discipline — so the conclude rule judges it.
+        super::chain::ConcludingScope::Judged,
     )
 }
 

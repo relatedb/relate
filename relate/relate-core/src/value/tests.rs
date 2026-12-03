@@ -108,7 +108,7 @@ fn vector_literal_is_a_value_constructor() {
     assert_eq!(
         vector(
             VectorCoordKind::BFloat16,
-            VectorCoords::from_f32(vec![256.0])
+            VectorCoords::from_bf16_bits(vec![0x4380u16])
         )
         .to_cypher_literal(),
         "vector([256.0], 1, BFLOAT16)"
@@ -418,6 +418,22 @@ fn logical_bytes_cases() -> Vec<(Value, u64)> {
                 VectorCoords::from_f32(vec![1.0, 2.0]),
             ),
             16 + 8,
+        ),
+        // ADR-0736: a half-width vector charges 2 B per coord, the real
+        // footprint — half of the FLOAT32 pin above, for either kind.
+        (
+            Value::vector(
+                VectorCoordKind::Float16,
+                VectorCoords::from_f16_bits(vec![0x3c00u16, 0x4000]),
+            ),
+            16 + 4,
+        ),
+        (
+            Value::vector(
+                VectorCoordKind::BFloat16,
+                VectorCoords::from_bf16_bits(vec![0x3f80u16, 0x4000]),
+            ),
+            16 + 4,
         ),
     ]
 }

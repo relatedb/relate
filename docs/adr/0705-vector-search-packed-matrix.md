@@ -155,3 +155,11 @@ on `Graph`'s `Indexes` beside the lazy postings
   new carrier — the first-build staleness regression. Removing the row
   refresh, or the first-build decline, fails the tests.
 - The existing vector, `SEARCH` and CIP-eval suites pass unchanged.
+
+## Later references
+
+[ADR-0424](./0424-vector-binary-companion.md) reframes the vector scan as two
+stages (a cheap prune, then an exact rerank) and sets the rule for this
+matrix: after the slice-kernel step it is measured against the scan without
+it, and deleted if its advantage falls to about 1.1x or less; it is not
+extended in the meantime.

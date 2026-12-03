@@ -156,13 +156,16 @@ fn every_other_shape_keeps_the_conjunct_decline() {
     let declines = |cypher: &str| declines_with(cypher, &graph, FrontierDecline::Conjunct);
     // The capped consumer declines the comparison.
     declines("MATCH (x:Person)-[:KNOWS*1..3]-(y:Person) WHERE x <> y RETURN x, y LIMIT 3");
-    // So does the EXISTS verdict, whose consumer the wiring constructs.
+    // The EXISTS verdict accepts `x <> y` as `BoundaryPair::Distinct`.
     decide(
         "MATCH (x:Person)-[:KNOWS*1..3]-(y:Person) WHERE x <> y RETURN y",
         &graph,
         true,
         &Row::new(),
-        |decision| assert_eq!(decision.err(), Some(FrontierDecline::Conjunct)),
+        |decision| {
+            let contract = decision.unwrap_or_else(|e| panic!("EXISTS accepts x <> y: {e:?}"));
+            assert_eq!(contract.consumer.pair(), BoundaryPair::Distinct);
+        },
     );
     // Not `<>`: equality keeps only the self pair.
     declines("MATCH (x:Person)-[:KNOWS*1..3]-(y:Person) WHERE x = y RETURN DISTINCT x, y");
@@ -467,11 +470,15 @@ const ENGAGING: &[&str] = &[
 
 /// The shapes outside the engine's reach (the path-multiset consumers
 /// decline the answer shape): the answers are the walker's under every
+/// Shapes the frontier and morsel rungs intentionally decline: every
+/// statement still matches the walker, forced routing equals natural
 /// routing, and the rung never engages. The untyped hop used to sit here
-/// for the NFA compile's empty-type-list decline; it now compiles
-/// (LABS-1434) and moved to [`ENGAGING`].
+/// for the NFA compile's empty-type-list decline; it now compiles and moved
+/// to [`ENGAGING`]. Node-identity `a <> b` at `k == 1` now engages the
+/// morsel cross-slot filter, so this uses a two-variable property comparison
+/// (`a.id <> b.id`) that neither rung compiles.
 const DECLINING: &[&str] =
-    &["MATCH (a:File)-[:T*1..{k}]-(b:File) WHERE a <> b RETURN count(*) AS paths"];
+    &["MATCH (a:File)-[:T*1..{k}]-(b:File) WHERE a.id <> b.id RETURN count(*) AS paths"];
 
 proptest! {
     #![proptest_config(config_with_floor(192))]

@@ -65,6 +65,93 @@ fn truncate_time_preserves_leap_second_encoding() {
     );
 }
 
+/// REL8-2573's truncation twin: a truncation unit keeps the sub-second
+/// groups at its own granularity — the extras' finer groups refine below
+/// them, and a group at or above the unit replaces the whole part. The
+/// reference engine merges the finer groups into the truncated value and
+/// drops them from the map before its one-step sub-second assignment runs
+/// (live Neo4j 2026.11 over `2020-01-01T12:30:30.123456789+01:00`:
+/// `{truncate: 'millisecond', microsecond: 5}` answers `.123005` — the
+/// truncated milliseconds kept — while `{truncate: 'microsecond',
+/// microsecond: 5}` answers `.000005` and `{truncate: 'nanosecond',
+/// millisecond: 5}` answers `.005`, the group replacing the whole part).
+#[test]
+fn truncation_subsecond_extras_merge_below_the_unit() {
+    let dt = || parse_iso("datetime", "2020-01-01T12:30:30.123456789+01:00").unwrap();
+    let trunc = |unit: &str, entries: &[(&str, Value)]| {
+        truncate(
+            ClockKind::DateTime,
+            unit,
+            &dt(),
+            Some(&component_map(entries)),
+        )
+        .unwrap()
+        .iso_string()
+    };
+    // A finer group under `millisecond` merges below the kept milliseconds.
+    assert_eq!(
+        trunc("millisecond", &[("microsecond", Value::Int(5))]),
+        "2020-01-01T12:30:30.123005+01:00"
+    );
+    assert_eq!(
+        trunc("millisecond", &[("nanosecond", Value::Int(2))]),
+        "2020-01-01T12:30:30.123000002+01:00"
+    );
+    // `nanosecond` under `microsecond` merges below the kept
+    // microsecond-of-second.
+    assert_eq!(
+        trunc("microsecond", &[("nanosecond", Value::Int(2))]),
+        "2020-01-01T12:30:30.123456002+01:00"
+    );
+    // A group at or above the unit replaces the whole part — an extras
+    // `millisecond` under `millisecond`, an extras `microsecond` under
+    // `microsecond`, and any group under `nanosecond`.
+    assert_eq!(
+        trunc("millisecond", &[("millisecond", Value::Int(7))]),
+        "2020-01-01T12:30:30.007+01:00"
+    );
+    assert_eq!(
+        trunc("microsecond", &[("microsecond", Value::Int(5))]),
+        "2020-01-01T12:30:30.000005+01:00"
+    );
+    assert_eq!(
+        trunc("nanosecond", &[("millisecond", Value::Int(5))]),
+        "2020-01-01T12:30:30.005+01:00"
+    );
+    // A surviving at-or-above group replaces what the merge built, too:
+    // the millisecond the unit kept does not survive an extras one.
+    assert_eq!(
+        trunc(
+            "millisecond",
+            &[
+                ("millisecond", Value::Int(7)),
+                ("nanosecond", Value::Int(3))
+            ]
+        ),
+        "2020-01-01T12:30:30.007+01:00"
+    );
+    // The merge narrows the finer bounds exactly as a map `millisecond`
+    // would: a microsecond above 999 under `millisecond` is the typed
+    // 22N03 rejection, not a wrapped contribution.
+    let err = truncate(
+        ClockKind::DateTime,
+        "millisecond",
+        &dt(),
+        Some(&component_map(&[("microsecond", Value::Int(1_000))])),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("expected microsecond in the range 0 to 999"),
+        "{err}"
+    );
+    // No sub-second extras: the truncated part carries.
+    assert_eq!(
+        trunc("millisecond", &[("hour", Value::Int(11))]),
+        "2020-01-01T11:30:30.123+01:00"
+    );
+}
+
 #[test]
 fn duration_component_table() {
     let d = construct_duration(Some(&Value::Map(
@@ -367,6 +454,71 @@ fn temporal_equality_is_offset_and_zone_sensitive() {
     assert!(d.equals(&d));
     assert_eq!(d.compare(&d), None);
     assert_eq!(ZoneId::of(Some("Z"), 0), ZoneId::Offset(0));
+}
+
+/// REL8-2574: `ORDER BY`/`min`/`max` rank durations by the Cypher manual's
+/// fixed approximate-length conversion (year = 365.2425 days, month =
+/// 30.436875 days, day = 24h) — never the stored `(months, days, nanos)`
+/// triple lexicographically, which `PT12H < PT36H < P1D < P1M` (months
+/// first) gets backwards against live Neo4j's by-length
+/// `PT12H < P1D < PT36H < P1M`. `<`/`>`/`<=`/`>=` stay undefined
+/// ([`temporal_equality_is_offset_and_zone_sensitive`]'s `d.compare(&d) ==
+/// None`), and `=` stays component-wise (checked below): only the
+/// `total_cmp` ranking changes.
+#[test]
+fn duration_total_cmp_ranks_by_approximate_length() {
+    let dur = |months, days, hours: i64| Temporal::Duration {
+        months,
+        days,
+        nanos: i128::from(hours) * NANOS_PER_HOUR,
+    };
+    let p1d = dur(0, 1, 0);
+    let pt36h = dur(0, 0, 36);
+    let pt12h = dur(0, 0, 12);
+    let p1m = dur(1, 0, 0);
+
+    // The reported repro: live Neo4j 2026.11.0 orders
+    // `PT12H < P1D < PT36H < P1M`; the stored triple's lexicographic
+    // (months, days, nanos) order would put `P1D` and `PT36H` the other
+    // way around because it never reads their actual lengths.
+    assert_eq!(pt12h.total_cmp(&p1d), Ordering::Less);
+    assert_eq!(p1d.total_cmp(&pt36h), Ordering::Less);
+    assert_eq!(pt36h.total_cmp(&p1m), Ordering::Less);
+
+    // Control: two durations already in length order under the old
+    // lexicographic triple rank must stay in that order (the regression
+    // this fix must not flip).
+    assert_eq!(pt12h.total_cmp(&pt36h), Ordering::Less);
+
+    // Equal-length near-ties resolve by the documented conversion, not by
+    // a float rounding error: `P1M` (30.436875 days) is shorter than
+    // `P31D` (31 days); `P1Y` (12 months = 365.2425 days) is longer than
+    // `P365D`; `PT8765H` (8765 h = 365.2083(3) days) is shorter than
+    // `P1Y` (365.2425 days).
+    assert_eq!(dur(1, 0, 0).total_cmp(&dur(0, 31, 0)), Ordering::Less);
+    assert_eq!(dur(12, 0, 0).total_cmp(&dur(0, 365, 0)), Ordering::Greater);
+    assert_eq!(dur(0, 0, 8765).total_cmp(&dur(12, 0, 0)), Ordering::Less);
+
+    // Two distinct triples landing on the exact same approximate length
+    // (`P1D` and `PT24H`, unequal under `=`) must not collapse to `Equal`:
+    // a proper `Ord` ranks `Equal` only when nothing else distinguishes a
+    // pair, and an `Equal` here would make `min`/`max`'s fold
+    // (`fold::extreme_offer`) answer whichever of the two the executor
+    // visited first — order-dependent, not value-dependent. The stored
+    // triple is the deterministic tiebreak: `(0, 0, 24h)` < `(0, 1, 0)`.
+    let pt24h = dur(0, 0, 24);
+    assert_ne!(p1d.total_cmp(&pt24h), Ordering::Equal);
+    assert_eq!(pt24h.total_cmp(&p1d), Ordering::Less);
+    assert_eq!(p1d.total_cmp(&pt24h), Ordering::Greater);
+
+    // A duration still ties with itself.
+    assert_eq!(p1d.total_cmp(&p1d), Ordering::Equal);
+
+    // The ranking change never touches `<`/`>`/`<=`/`>=` (still null) or
+    // `=` (still component-wise): `P1D` and `PT24H` are the same length
+    // but stay unequal.
+    assert_eq!(p1d.compare(&pt36h), None);
+    assert!(!p1d.equals(&pt24h));
 }
 
 #[test]

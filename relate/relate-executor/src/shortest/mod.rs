@@ -18,8 +18,9 @@
 //!
 //! Searches take the graph and the pattern's direction, types and hop
 //! bounds, and return relationship-id trails; callers build paths with
-//! [`path_from_trail`]. Every node entry is one cancellation check
-//! (ADR-0111) and every followed relationship one counted expansion.
+//! [`path_from_trail`]. Every node entry and every followed relationship
+//! is one cancellation check (ADR-0111, ADR-0757), and every followed
+//! relationship one counted expansion.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -191,9 +192,13 @@ impl Search<'_, '_> {
 
     /// Call `f` once per batch of at most `HOP_BATCH` relationships
     /// followed out of `node` along `dir`, each with the node it reaches,
-    /// resolved at the snapshot. This is the one place a node entry is
-    /// polled for cancellation: the sampled tick runs once per entry, never
-    /// per relationship, so callers do not tick again before calling it.
+    /// resolved at the snapshot. This is the one place a node entry and
+    /// the relationships it follows are polled for cancellation
+    /// (ADR-0757): the entry ticks once, and each batch ticks once per
+    /// relationship it hands out, so callers do not tick again around a
+    /// call. The window therefore counts relationships, not entries — a
+    /// hub's one entry can follow thousands of relationships, and the
+    /// kill latency stays bounded by one window of them.
     fn each_hop_batch_along(
         &self,
         dir: Direction,
@@ -207,6 +212,7 @@ impl Search<'_, '_> {
         let result = self
             .graph
             .try_for_each_hop_batch(node, dir, &self.types, &mut buf, |hops| {
+                self.graph.cancel_ticks_n(hops.len())?;
                 note_expands(hops.len());
                 f(hops)
             });

@@ -14,16 +14,18 @@ use crate::exec::graph_stats::GraphStats;
 use crate::exec::kernels::memo::Memoized;
 use crate::exec::kernels::program::NodePred;
 use crate::exec::pattern_policies::{reduce_row, MatchReduce, ReduceSink, RowFold};
-use crate::exec::pushdown::flatten_and_owned;
+use crate::exec::pushdown::{and_conjuncts, flatten_and_owned};
 use crate::exec::sink::SinkProjection;
 use crate::pattern_walk::node_candidates;
 use crate::row::Row;
 
-use super::super::frontier_match::{boundary, compile_frontier, Consumer, FrontierContract};
-use super::super::frontier_run::single_quantified;
+use super::super::frontier_match::{
+    boundary, compile_frontier, BoundaryPair, Consumer, FrontierContract,
+};
+use super::super::frontier_run::{single_quantified, target_statically_empty};
 use super::super::frontier_tables::arms;
 use super::super::nfa::Pool;
-use super::{eligible, sweep_chunk, ChunkLanes, MsBfsWorkspace, LANES};
+use super::{eligible, sweep_chunk, ChunkLanes, MsBfsWorkspace, SeedLookup, LANES};
 
 /// Reusable-workspace 64-lane correlated `EXISTS` evaluator.
 ///
@@ -36,7 +38,7 @@ pub(super) fn exists_batch_with_ws(
     sources: &[NodeId],
 ) -> Result<Vec<bool>> {
     let mut results = vec![false; sources.len()];
-    if sources.is_empty() {
+    if sources.is_empty() || target_statically_empty(ctx, &contract.target) {
         return Ok(results);
     }
     #[cfg(test)]
@@ -48,8 +50,10 @@ pub(super) fn exists_batch_with_ws(
     let mut start_prepared = None;
     let target_pred = Memoized(&contract.target);
     let mut target_prepared = None;
+    let pair = contract.consumer.pair();
 
-    let needs_undirected_self = contract.nfa.min_hops == 1
+    let needs_undirected_self = pair == BoundaryPair::Unconstrained
+        && contract.nfa.min_hops == 1
         && contract.nfa.transitions[0].direction == Direction::Both
         && contract.pool == Pool::Default
         && contract.nfa.max_hops.unwrap_or(u32::MAX) >= 1;
@@ -80,6 +84,8 @@ pub(super) fn exists_batch_with_ws(
                 }
             }
         }
+        let lookup =
+            (pair == BoundaryPair::Distinct).then(|| SeedLookup::from_seeds(&chunk.unique));
         let mut hit_mask = 0u64;
         let _ = sweep_chunk(
             ws,
@@ -96,7 +102,10 @@ pub(super) fn exists_batch_with_ws(
                 Ok((seed_target_mask & (1u64 << lane)) != 0)
             },
             |node, arrived_lanes, active| {
-                let live = arrived_lanes & *active;
+                let mut live = arrived_lanes & *active;
+                if let Some(ref lookup) = lookup {
+                    live &= !lookup.self_bit(node);
+                }
                 if live == 0 {
                     return Ok(ControlFlow::Continue(()));
                 }
@@ -145,7 +154,7 @@ fn extract_batch_exists<'a>(
     required_var: Option<&SmallName>,
 ) -> Option<BatchExistsConjunct<'a>> {
     let mut flat_refs: Vec<&'a Expr> = Vec::new();
-    collect_and_refs(where_expr, &mut flat_refs);
+    and_conjuncts(where_expr, &mut flat_refs);
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
 
     for (idx, &expr) in flat_refs.iter().enumerate() {
@@ -201,7 +210,9 @@ fn extract_batch_exists<'a>(
             *match_mode,
             &sub_conjuncts,
             &[Row::new()],
-            Consumer::Exists,
+            Consumer::Exists {
+                pair: BoundaryPair::Unconstrained,
+            },
             &stats,
             ctx.params,
         ) else {
@@ -239,20 +250,6 @@ fn row_correlates_other_sub_var(
 ) -> bool {
     row.keys()
         .any(|name| seed_var != name.as_str() && sub_vars.iter().any(|v| v == name.as_str()))
-}
-
-fn collect_and_refs<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
-    if let Expr::Binary {
-        op: relate_ir::BinaryOp::And,
-        left,
-        right,
-    } = expr
-    {
-        collect_and_refs(left, out);
-        collect_and_refs(right, out);
-    } else {
-        out.push(expr);
-    }
 }
 
 /// Evaluate all `other_conjuncts` on `row`, returning `true` iff every conjunct holds.
@@ -294,8 +291,7 @@ pub(crate) fn try_match_exists_batch(
         return Ok(false);
     };
     if pattern.selector.is_some()
-        || pattern.variable.is_some()
-        || pattern.subpath_variable.is_some()
+        || pattern.has_path_name()
         || pattern.where_clause.is_some()
         || pattern.is_shortest_path_function
     {

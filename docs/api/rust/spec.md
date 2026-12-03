@@ -78,9 +78,11 @@ Must be the only clause in the query part. Durable via WAL + `manifest.json` `in
 ### `SHOW CURRENT GRAPH TYPE` display variants (ADR-0638)
 
 `SHOW CURRENT GRAPH TYPE [AS CONSOLIDATED | AS FLATTENED] [AS GRAPH [SINGLE | SEPARATE]] [YIELD … [WHERE …]]`
-(CIP-275). Both variants sit behind the `graph-type-show-variants` preview
-feature (ADR-0371); the result columns are the plain ones (`specification`,
-or `nodes` and `relationships` with `AS GRAPH`). The variants are written
+(ADR-0638). Both variants are registered but not supported in this build
+(hidden, ADR-0756: no preview source names the row, and either variant
+fails closed with the row's own not-supported error); the result columns
+are the plain ones (`specification`, or `nodes` and `relationships` with
+`AS GRAPH`). The variants are written
 before `AS GRAPH`, are mutually exclusive, and `CONSOLIDATED` / `FLATTENED`
 are contextual words (identifiers everywhere else); both words, or a
 repeated variant, is a parse error.
@@ -94,11 +96,13 @@ repeated variant, is a parse error.
 Both are display transforms of the stored body and the constraints created
 outside it: nothing is altered, created or persisted, and the plain `SHOW`
 is identical before and after. The result may be a graph type `ALTER CURRENT
-GRAPH TYPE SET` would reject (conflicting inlined rules). Ungated, either
-variant fails with `Error::Semantic` ending `SemanticError: preview feature
-'graph-type-show-variants' is not enabled: set
-RELATE_PREVIEW=graph-type-show-variants`. See the [runnable
-example](examples/graph_type_show_variants.md).
+GRAPH TYPE SET` would reject (conflicting inlined rules). Either variant
+fails with `Error::Semantic` ending `SemanticError: the `SHOW CURRENT
+GRAPH TYPE` display variants (`AS CONSOLIDATED` / `AS FLATTENED`) are
+not supported`. See the [runnable
+example](examples/graph_type_show_variants.md) — it opts in through the
+typed `OpenOptions.preview` field, the one path a hidden row's enabled
+behavior stays reachable on.
 
 ## Types
 
@@ -486,7 +490,7 @@ offending element's element id). There is no privilege check
 
 ## `Value`
 
-`Null`, `Bool`, `Int(i64)`, `Float(f64)`, `String(Arc<str>)`, `List(Arc<Vec<Value>>)`, `Map(Arc<BTreeMap<String, Value>>)`, `Node`, `Relationship`, `Path`, `Temporal` (openCypher date/time/localtime/datetime/localdatetime/duration; ADR-0021), `Point`, `Uuid(u128)` (CIP-246), `Vector { coord: VectorCoordKind, coords: VectorCoords }` (packed per coordinate family — `Arc<[f32]>` for FLOAT16/BFLOAT16/FLOAT32, `Arc<[f64]>` for FLOAT, `Arc<[i64]>` for the integer kinds; ADR-0706), `Bytes(Arc<[u8]>)`. Core `Value` has no `Geometry` variant.
+`Null`, `Bool`, `Int(i64)`, `Float(f64)`, `String(Arc<str>)`, `List(Arc<Vec<Value>>)`, `Map(Arc<BTreeMap<String, Value>>)`, `Node`, `Relationship`, `Path`, `Temporal` (openCypher date/time/localtime/datetime/localdatetime/duration; ADR-0021), `Point`, `Uuid(u128)` (CIP-246), `Vector { coord: VectorCoordKind, coords: VectorCoords }` (packed per coordinate family — `Arc<[u16]>` binary16 / bfloat16 bit patterns for FLOAT16 / BFLOAT16 at two bytes per coordinate, `Arc<[f32]>` for FLOAT32, `Arc<[f64]>` for FLOAT, `Arc<[i64]>` for the integer kinds; ADR-0706, ADR-0736), `Bytes(Arc<[u8]>)`. Core `Value` has no `Geometry` variant.
 
 `Bytes` is a statement-scoped byte array ([ADR-0327](../../adr/0327-engine-statement-scoped-bytes-value.md)).
 No Cypher expression creates one: it enters as a parameter (`Value::Bytes`
@@ -590,6 +594,12 @@ The decoder takes a borrowed `serde_json::Value`; decoding does not mutate it.
 | `props_to_json(&IndexMap<String, CypherValue>) -> Result<serde_json::Map<String, serde_json::Value>, EncodeError>` | Encode every property with the same fallible persistence writer; errors include the property key in `path` (for example, `$.place.y`). |
 | `float32_exact(f64) -> bool` | Retained public FLOAT32 convenience alias for `VectorCoordKind::Float32.is_exact` — it owns no second rule; persistence and Arrow call `is_exact` directly. Accepts finite input only, exactly when the f32 round-trip changes nothing (the `to_bits()`s of `(f as f32) as f64` and `f` match, so both signs of zero keep their own bits); `0.1`, overflow and non-finite inputs return `false`. |
 | `VectorCoordKind::is_exact(f64) -> bool` | Whether the value survives that coordinate kind's narrowing unchanged (`is_finite() && narrow_float(f) == Some(f)`), the one exactness rule persistence vector reads/writes and Arrow float-vector writes share: FLOAT16/BFLOAT16 (widened into Arrow Float32), FLOAT32 and FLOAT64 all reject an inexact coordinate instead of silently rounding it. Always `false` for the integer kinds, whose coordinates take their own integer path. |
+| `VectorCoords::from_f16_bits(impl Into<Arc<[u16]>>)`, `VectorCoords::from_bf16_bits(…)` | Build the half-width families of a FLOAT16 / BFLOAT16 vector from their 16-bit patterns: two bytes per coordinate in memory and in the durable form (ADR-0736). Every consumer that reads a coordinate (`coord_f64`, `to_f64_vec`, the scan kernels) converts in place, losslessly to `f32`/`f64`. Normal construction is `Value::vector` over `VectorCoords::from_coords`, which picks the family from the kind. |
+| `VectorCoords::try_from_coords(kind, impl Iterator<Item = Coord>) -> Result<VectorCoords, PackError>` | The one packing policy with its reason: every coordinate is checked against the kind (finite, exactly representable, within the integer width), then packed into the kind's own family (FLOAT16 / BFLOAT16 as 16-bit patterns). `Err` is a typed `PackError` — `Coordinate { index, reason }` (the first violated per-coordinate message) or `MixedFamilies`; `VectorCoords::from_coords` is the same policy answering `Option`. |
+| `VectorCoords::to_durable_bytes() -> (&'static str, Vec<u8>)`, `VectorCoords::write_durable_bytes(&mut Vec<u8>) -> &'static str` (the caller-buffer form: appends the bytes, returns the tag), `decode_durable_bytes(kind, family, dim, &[u8]) -> Result<VectorCoords, DurableError>` | The vector codec's byte layer (ADR-0735, ADR-0736): the family tag (`f32`, `f64`, `i64`, `f16`, `bf16`) and the little-endian coordinate bytes, before any transport spelling. The JSON forms wrap it in base64 (`to_durable` / `decode_durable`); the importer's spill writes it raw. Every malformed shape — unknown or reserved tag, a payload that is not `dim` whole coordinates, a family the kind cannot hold, a coordinate the kind cannot hold — is a typed `DurableError`, never a fabricated value. |
+| `VectorCoords::as_f32() -> Option<&[f32]>` | The `F32` family's packed slice, the one buffer the scan's slice kernel runs over without widening per coordinate; `None` for every other family (`F64`, integer, `F16`, `Bf16`), which widen each coordinate through `coord_f64`. |
+| `VectorCoords::is_half_width() -> bool` | Whether the buffer is a 2-byte family (`F16`/`Bf16`). The packed `f32` matrix (ADR-0705) asks it and declines such a vector instead of holding a four-byte copy, so the scan serves it from its own 16-bit rows. |
+| `DEFAULT_STORED_VECTOR_KIND` | The coordinate kind a vector is stored under when its producer declares none (ADR-0736). FLOAT32 until the ADR's recall gate passes (FLOAT16 is the decided default); a declared kind is never replaced by it. No producer omits the kind today, so nothing reads it yet. |
 | `parse_numeric_offset(&str) -> Option<chrono::FixedOffset>` (owned by `relate_model::offset`, re-exported here for the documented path) | Parse exactly six ASCII bytes in `[+-]HH:MM` form: explicit sign, two decimal hour digits, colon, two decimal minute digits (`00..59`). Checked arithmetic and chrono's `FixedOffset` range determine representability. `Some` contains the signed offset (e.g. `+02:30` is +9,000 seconds); `None` means malformed or out of range, including missing sign, wrong width, non-ASCII/multibyte text, non-digits, invalid minutes (`+00:60`), `+99:00`, or `Z`. Pure and stateless: no database/resource lifecycle, and malformed input returns `None` without panicking. |
 | `try_json_to_props_v2`, `try_json_to_props_legacy`, `try_json_to_props` | Each accepts `&serde_json::Map<String, serde_json::Value>` and returns `Result<IndexMap<String, CypherValue>, DecodeError>`; the unqualified form uses v2. Property errors include the key in their path. |
 | `try_json_to_param_value(&serde_json::Value) -> Result<CypherValue, DecodeError>` | Decode user query JSON recursively: **every object is an ordinary Map**, including complete/incomplete `__type` lookalikes and nested maps. Reject unrepresentable numbers (e.g. a `u64` above `i64::MAX` or non-finite float) with a path-bearing error. Rust callers using `Connection::query_with_params` can also pass typed `Value`s directly; JSON parameters needing typed values can use `point($coords)` / `date($iso)` in Cypher. |
@@ -2125,7 +2135,7 @@ so cargo compiles and runs them in CI (`cargo run -p relate --example <name>`):
 | `storage_lock.rs` | exclusive persistent open, typed contention error and reopen after drop; run `cargo run -p relate --example storage_lock` |
 | `adopt_legacy_wal.rs` | offline operator-verified default-WAL adoption, reopen and reset; run `cargo run -p relate --example adopt_legacy_wal` |
 | `decoder_snapshot.rs` | checkpoint and reopen Point/Vector and valid temporals, verify a failed temporal checkpoint preserves the previous JSON checkpoint, decode a v2 escaped map, reject direct/nested Geometry on v1/v2 snapshot open with contextual `Error::Storage`, and reject a malformed point |
-| `graph_type_show_variants.rs` | `SHOW CURRENT GRAPH TYPE AS CONSOLIDATED` / `AS FLATTENED` under the `graph-type-show-variants` opt-in (ADR-0638); run `cargo run -p relate --example graph_type_show_variants` |
+| `graph_type_show_variants.rs` | `SHOW CURRENT GRAPH TYPE AS CONSOLIDATED` / `AS FLATTENED` under the display-variants row's typed opt-in (ADR-0638; the row is hidden, ADR-0756, so the typed field is the one opt-in); run `cargo run -p relate --example graph_type_show_variants` |
 | `value_sharing.rs` | clones of String/List/Map/Vector results share their `Arc` payload; `.into()` / `Arc::new` parameters, `Arc::unwrap_or_clone` (ADR-0170); run `cargo run -p relate --example value_sharing` ([walkthrough](examples/value_sharing.md)) |
 
 The [persistence writer and decoder examples](examples/decoder_formats.md) are

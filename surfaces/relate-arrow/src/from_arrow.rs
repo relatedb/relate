@@ -755,37 +755,39 @@ fn fixed_size_list_to_vector(
             )))
         }
     };
-    // Reconcile the declared kind with the one the child dtype implies: no
-    // declaration keeps the inferred kind (legacy marker), the same kind is
-    // trivially consistent, FLOAT16/BFLOAT16 refine a FLOAT32 child (each
-    // coordinate must be exact in the kind, the writer's rule), and any other
-    // pairing is a typed error.
-    let coord = match (declared, coord) {
-        (None, inferred) => inferred,
-        (Some(kind), inferred) if kind == inferred => kind,
-        (
-            Some(kind @ (VectorCoordKind::Float16 | VectorCoordKind::BFloat16)),
-            VectorCoordKind::Float32,
-        ) => {
-            let a = downcast_array::<arrow_array::Float32Array>(child)?;
-            if let Some(i) = (0..dim).find(|&i| !kind.is_exact(f64::from(a.value(i)))) {
-                return Err(ArrowError::ParseError(format!(
-                    "vector coordinate {} at {i} is not exact in {}",
-                    a.value(i),
-                    kind.canonical_name()
-                )));
-            }
-            kind
-        }
-        (Some(kind), inferred) => {
-            return Err(ArrowError::CastError(format!(
-                "vector marker declares {} but the child dtype implies {}",
-                kind.canonical_name(),
-                inferred.canonical_name()
-            )))
-        }
-    };
+    let (coord, coords) = reconcile_declared_kind(declared, coord, coords)?;
     Ok(CypherValue::vector(coord, coords))
+}
+
+/// Reconcile the marker's declared kind with the one the child dtype implies:
+/// no declaration keeps the inferred kind (legacy marker), the same kind is
+/// trivially consistent, FLOAT16/BFLOAT16 refine a FLOAT32 child, and any
+/// other pairing is a typed error. The refinement is the one validating pack
+/// (ADR-0736): `VectorCoords::try_from_coords` re-packs the binary32 child
+/// into the kind's 2-byte family and reports the first coordinate the kind
+/// cannot hold exactly (the writer's rule), so nothing is checked twice.
+fn reconcile_declared_kind(
+    declared: Option<VectorCoordKind>,
+    inferred: VectorCoordKind,
+    coords: VectorCoords,
+) -> Result<(VectorCoordKind, VectorCoords), ArrowError> {
+    match (declared, inferred) {
+        (None, inferred) => Ok((inferred, coords)),
+        (Some(kind), inferred) if kind == inferred => Ok((kind, coords)),
+        (Some(kind), VectorCoordKind::Float32) if kind.is_half_width() => {
+            VectorCoords::try_from_coords(kind, coords.iter())
+                .map(|packed| (kind, packed))
+                .map_err(|why| {
+                    // The packing error names the coordinate index and the kind.
+                    ArrowError::ParseError(format!("vector child: {why}"))
+                })
+        }
+        (Some(kind), inferred) => Err(ArrowError::CastError(format!(
+            "vector marker declares {} but the child dtype implies {}",
+            kind.canonical_name(),
+            inferred.canonical_name()
+        ))),
+    }
 }
 
 /// The integer families' one collect: downcast to the column's Arrow

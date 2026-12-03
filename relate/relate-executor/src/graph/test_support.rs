@@ -22,6 +22,22 @@ pub(crate) fn labelled_node(g: &Graph, labels: &[&str]) -> NodeId {
     .unwrap()
 }
 
+/// Seed nodes carrying `labels`, an `id` property for each item in `ids`, and
+/// any `extra` properties inside the caller's open write.
+pub(crate) fn seed_id_nodes(
+    g: &Graph,
+    labels: &[&str],
+    ids: impl IntoIterator<Item = i64>,
+    extra: &[(&str, Value)],
+) {
+    let label_vec: Vec<String> = labels.iter().map(|l| (*l).into()).collect();
+    for id in ids {
+        let mut props = crate::test_support::map(extra);
+        props.insert("id".into(), Value::Int(id));
+        g.create_node(label_vec.clone(), props).unwrap();
+    }
+}
+
 /// Two committed `:N` endpoint nodes, shared by the relationship tests.
 pub(crate) fn endpoints(g: &Graph) -> (NodeId, NodeId) {
     g.begin_write().unwrap();

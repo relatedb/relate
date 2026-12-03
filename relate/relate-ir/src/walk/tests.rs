@@ -13,6 +13,7 @@ fn scope_bearing_variants_read_the_graph_and_match_children_skip_set() {
     let path = crate::PathPattern {
         variable: None,
         subpath_variable: None,
+        length_variable: None,
         elements: vec![],
         nodes: vec![],
         rels: vec![],
@@ -171,6 +172,7 @@ fn children_do_not_descend_into_patterns_or_subqueries() {
     let path = PathPattern {
         variable: None,
         subpath_variable: None,
+        length_variable: None,
         elements: vec![
             PatternElement::Node(node("a", Some(var("p")))),
             PatternElement::Relationship(rel()),
@@ -281,6 +283,7 @@ fn needs_gpm_is_the_single_shared_predicate() {
     let compact = PathPattern {
         variable: None,
         subpath_variable: None,
+        length_variable: None,
         elements: vec![
             PatternElement::Node(node()),
             PatternElement::Relationship(rel()),

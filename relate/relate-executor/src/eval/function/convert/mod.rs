@@ -8,13 +8,15 @@
 
 use std::borrow::Cow;
 
-use relate_core::{Error, Result, Value};
+use relate_core::{point_to_string_text, Error, Result, Value};
+use relate_model::value::java_double_text;
 
 use crate::eval::numeric::float_to_i64;
 use crate::overlay::ExecGraph;
 
-use string::{float_from_string, integer_from_string, IntegerString};
+use string::{float_from_string, integer_from_string, DecimalInteger};
 
+mod java_digits;
 mod string;
 
 pub(super) fn bi_tostring(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -201,16 +203,17 @@ fn to_string_value(v: Option<&Value>) -> Result<Value> {
         | Value::Relationship(_)
         | Value::Path(_)
         | Value::Vector { .. } => Ok(Value::String(v.to_display_string().into())),
-        // Every accepted scalar — a STRING included, shared payload and
-        // all — renders through the one policy (temporals at full
+        // A FLOAT, and a POINT's coordinates, take Java's
+        // `Double.toString` form — Neo4j's `toString()` text — not the
+        // display form (ADR-0759).
+        Value::Float(f) => Ok(Value::String(java_double_text(*f).into())),
+        Value::Point(p) => Ok(Value::String(point_to_string_text(p).into())),
+        // Every other accepted scalar — a STRING included, shared payload
+        // and all — renders through the one policy (temporals at full
         // precision, ADR-0448).
-        Value::Bool(_)
-        | Value::Int(_)
-        | Value::Float(_)
-        | Value::String(_)
-        | Value::Temporal(_)
-        | Value::Point(_)
-        | Value::Uuid(_) => Ok(Value::String(super::render_accepted_scalar(v))),
+        Value::Bool(_) | Value::Int(_) | Value::String(_) | Value::Temporal(_) | Value::Uuid(_) => {
+            Ok(Value::String(super::render_accepted_scalar(v)))
+        }
     }
 }
 
@@ -242,8 +245,8 @@ fn to_integer_value(v: Option<&Value>) -> Result<Value> {
         // is 1); the list projection already does the same for elements.
         Some(Value::Bool(b)) => Value::Int(i64::from(*b)),
         Some(Value::String(s)) => match integer_from_string(s) {
-            IntegerString::InRange(i) => Value::Int(i),
-            IntegerString::OutOfRange => {
+            Some(DecimalInteger::InRange(i)) => Value::Int(i),
+            Some(DecimalInteger::OutOfRange) => {
                 // Live Neo4j 2026.10.1 raises CypherTypeException here —
                 // 22003 under the TypeError class (ADR-0565) — unlike the
                 // integer-argument range sites, whose 22N03 is the
@@ -256,7 +259,7 @@ fn to_integer_value(v: Option<&Value>) -> Result<Value> {
                     string::trim_java(s)
                 )));
             }
-            IntegerString::NotANumber => Value::Null,
+            None => Value::Null,
         },
         Some(Value::Null) | None => Value::Null,
         _ => return Err(Error::invalid_argument_value("toInteger()")),

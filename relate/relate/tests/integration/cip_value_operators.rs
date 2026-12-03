@@ -146,9 +146,11 @@ fn string_interpolation() {
     // Walker regression guard: an embed is a full expression, so the
     // compile-time aggregation passes must see inside it. Before
     // interpolation walker support this escaped the NestedAggregation
-    // check and only failed at runtime with a coercion error.
+    // check and only failed at runtime with a coercion error. `n` is
+    // carried by the WITH so the undefined-variable check does not
+    // answer first.
     let err = c
-        .query("CREATE (n) WITH collect(n.name) AS c RETURN count(s'{collect(n)}') AS r")
+        .query("CREATE (n) WITH collect(n.name) AS c, n RETURN count(s'{collect(n)}') AS r")
         .unwrap_err();
     assert!(
         err.to_string().contains("NestedAggregation"),

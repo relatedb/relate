@@ -862,11 +862,11 @@ fn a_repeated_preview_flag_accumulates() {
         "--preview",
         "ontology",
         "--preview",
-        "coll-zip",
+        "local-callables",
     ]))
     .unwrap();
     assert_eq!(
         cmd.preview,
-        relate::PreviewFeatures::parse("ontology,coll-zip").unwrap()
+        relate::PreviewFeatures::parse("ontology,local-callables").unwrap()
     );
 }

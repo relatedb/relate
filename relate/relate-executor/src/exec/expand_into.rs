@@ -94,7 +94,7 @@ pub(super) fn expand_into_hop(
             std::slice::from_ref(&rid),
             graph,
             rel_idx,
-            path.has_path_name(),
+            path.binds_path_value(),
             rel_rung,
         ) {
             return Ok(false);

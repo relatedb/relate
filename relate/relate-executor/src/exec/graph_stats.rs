@@ -15,6 +15,8 @@ use relate_planner::{
 };
 
 use crate::graph::{key_heavy_count, key_value_admitted, Graph};
+use crate::overlay::ExecGraph;
+use crate::row::Row;
 
 /// A start's walked row estimate with the trust of the figure it was
 /// walked from (ADR-0694's provenance): the rows are what strategies
@@ -46,18 +48,51 @@ impl StartEstimate {
 }
 
 /// Construction goes through [`GraphStats::new`] (the ADR-0218 one-
-/// construction idiom the sibling plan-time stats impls use), so an
-/// inline build cannot drift from it.
+/// construction idiom the sibling plan-time stats impls use), or
+/// [`GraphStats::with_row`] when per-row entering bindings are available,
+/// so an inline build cannot drift from it.
 pub struct GraphStats<'a> {
     graph: &'a Graph,
     params: &'a BTreeMap<String, Value>,
+    row_ctx: Option<(&'a ExecGraph<'a>, &'a Row)>,
 }
 
 impl<'a> GraphStats<'a> {
     /// The one construction: the connection's graph and the statement's
     /// parameters.
     pub fn new(graph: &'a Graph, params: &'a BTreeMap<String, Value>) -> GraphStats<'a> {
-        GraphStats { graph, params }
+        GraphStats {
+            graph,
+            params,
+            row_ctx: None,
+        }
+    }
+
+    /// Row-aware construction: resolves entering-row expressions (such as
+    /// `UNWIND` scalars or outer-match properties) alongside literals and
+    /// parameters when pricing equality, range, and contains bounds.
+    pub(crate) fn with_row(
+        graph: &'a ExecGraph<'a>,
+        row: &'a Row,
+        params: &'a BTreeMap<String, Value>,
+    ) -> GraphStats<'a> {
+        GraphStats {
+            graph: graph.base(),
+            params,
+            row_ctx: (!row.is_empty()).then_some((graph, row)),
+        }
+    }
+
+    /// Resolve a seek bound: literals and parameters first, then (when a
+    /// row context is attached) entering-row expressions via `eval_bound`.
+    /// `Value::Null` returns `None` because null never matches a seek
+    /// predicate.
+    fn resolve_seek_value(&self, expr: &Expr) -> Option<Value> {
+        let value = expr.seek_value(self.params).or_else(|| {
+            let (exec_graph, row) = self.row_ctx?;
+            crate::eval::eval_bound(expr, exec_graph, row, self.params)
+        })?;
+        (!value.is_null()).then_some(value)
     }
 
     /// One element's compound start estimate (LABS-351): the planner's
@@ -253,7 +288,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         property: &NamedToken,
         value: &Expr,
     ) -> Option<u64> {
-        let value = value.seek_value(self.params)?;
+        let value = self.resolve_seek_value(value)?;
         let lid = self.id_of(label, *label_token)?;
         let kid = self.id_of(&property.0, property.1)?;
         self.graph.pattern_equality_rows_by_id(lid, kid, &value)
@@ -262,11 +297,9 @@ impl relate_planner::PatternStats for GraphStats<'_> {
     /// ADR-0486: the range window's posting-length count, delegated to
     /// [`Graph::pattern_range_rows`] — the same `range_seek_cardinality`
     /// the executor's own seek cardinality reads, so the ladder's price
-    /// and the runtime funnel decline together. The bound resolves the
-    /// `equality_rows` way: literals and parameters only, `None` for
-    /// anything else (a temporal literal's function call included — the
-    /// funnel's `eval`-resolved bound is the runtime's, not the
-    /// plan-time estimate's).
+    /// and the runtime funnel decline together. The bound resolves via
+    /// [`GraphStats::resolve_seek_value`]: literals and parameters at plan
+    /// time, plus entering-row expressions when a row context is attached.
     fn range_rows(
         &self,
         label: &NamedToken,
@@ -274,7 +307,7 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         op: BinaryOp,
         bound: &Expr,
     ) -> Option<u64> {
-        let bound = bound.seek_value(self.params)?;
+        let bound = self.resolve_seek_value(bound)?;
         // The one by-name fallback: the range seek's owned forms are
         // names, so a resolved label still reads through the name-keyed
         // store path; an `Absent` label declines before any store read.
@@ -285,22 +318,21 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         .flatten()
     }
 
-    /// LABS-643: the count is always measurable — the TEXT index's exact
-    /// answer, or without one the sampled estimate
-    /// ([`Graph::pattern_contains_rows`]) — so only a non-string needle
-    /// stays unmeasured (`None`, the ladder's fallback). The provenance
-    /// stays typed in [`ContainsCount`]; the planner compounds the
-    /// sampled form's scan floor on its one scale (ADR-0474). The sample
-    /// rides the name-keyed store path like `range_rows`; an `Absent`
-    /// label is the measurable zero the by-name path answers for a label
-    /// never interned.
+    /// The count is always measurable — the TEXT index's exact answer, or
+    /// without one the sampled estimate ([`Graph::pattern_contains_rows`])
+    /// — so only a non-string needle stays unmeasured (`None`, the ladder's
+    /// fallback). The provenance stays typed in [`ContainsCount`]; the
+    /// planner compounds the sampled form's scan floor on its one scale
+    /// (ADR-0474). The sample rides the name-keyed store path like
+    /// `range_rows`; an `Absent` label is the measurable zero the by-name
+    /// path answers for a label never interned.
     fn contains_rows(
         &self,
         label: &NamedToken,
         property: &NamedToken,
         needle: &Expr,
     ) -> Option<ContainsCount> {
-        let needle = needle.seek_value(self.params)?;
+        let needle = self.resolve_seek_value(needle)?;
         let Value::String(needle) = needle else {
             return None;
         };
@@ -321,17 +353,22 @@ impl relate_planner::PatternStats for GraphStats<'_> {
         self.graph.key_stats(lid, kid)
     }
 
-    /// An equality's row estimate with provenance, resolved the
-    /// `equality_rows` way (literals and parameters only). The sources
-    /// are ordered here and nowhere else: a declared index's postings
-    /// first, then the key's sketches.
+    /// A range bound's value, resolved via [`GraphStats::resolve_seek_value`].
+    fn bound_value(&self, bound: &Expr) -> Option<Value> {
+        self.resolve_seek_value(bound)
+    }
+
+    /// An equality's row estimate with provenance, resolved via
+    /// [`GraphStats::resolve_seek_value`]. The sources are ordered here
+    /// and nowhere else: a declared index's postings first, then the key's
+    /// sketches.
     fn equality_estimate(
         &self,
         label: &NamedToken,
         property: &NamedToken,
         value: &Expr,
     ) -> Option<RowEstimate> {
-        let value = value.seek_value(self.params)?;
+        let value = self.resolve_seek_value(value)?;
         let (lid, kid) = self.pair_ids(label, property)?;
         self.index_estimate(lid, kid, &value)
             .or_else(|| self.sketch_estimate(lid, kid, &value))

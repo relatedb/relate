@@ -145,18 +145,65 @@ fn zoned_literal_offset_disambiguates_a_dst_overlap() {
     );
     assert!(first.equals(&second));
     assert_eq!(first.compare(&second), Some(Ordering::Less));
-    // A still-ambiguous wall clock (no offset) stays an error, while a DST
-    // gap shifts the clock forward (Neo4j's `ZonedDateTime` rule).
+    // A wall clock that writes no offset resolves at its earliest
+    // (pre-transition) occurrence — the same half the `+02:00` literal
+    // names — while a DST gap shifts the clock forward (Neo4j's
+    // `ZonedDateTime` rule).
+    let no_offset = parse_iso("datetime", "2020-10-25T02:30[Europe/Stockholm]").unwrap();
     assert_eq!(
-        parse_iso("datetime", "2020-10-25T02:30[Europe/Stockholm]"),
-        Err(Error::ty("ambiguous datetime"))
+        no_offset.iso_string(),
+        "2020-10-25T02:30+02:00[Europe/Stockholm]"
     );
+    assert_eq!(first.compare(&no_offset), Some(Ordering::Equal));
     let gap = parse_iso("datetime", "2021-03-28T02:30[Europe/Stockholm]").unwrap();
     assert_eq!(gap.iso_string(), "2021-03-28T03:30+02:00[Europe/Stockholm]");
     // An explicit offset cannot name a wall clock the zone never produces.
     assert_eq!(
         parse_iso("datetime", "2021-03-28T02:30+01:00[Europe/Stockholm]"),
         Err(Error::ty("ambiguous datetime"))
+    );
+}
+
+/// A zoned literal whose wall clock occurs twice on a DST fall-back night
+/// resolves at the earlier, pre-transition occurrence when it writes no
+/// offset — the java.time rule the reference engine answers
+/// (`2024-10-27T01:30[Europe/London]` is the `+01:00` half,
+/// `2024-11-03T01:30[America/New_York]` the `-04:00` half); an explicit
+/// offset still selects its own half, a spring-forward gap keeps its
+/// forward shift, and an unambiguous wall clock on the same night keeps
+/// its single offset.
+#[test]
+fn zoned_literal_dst_fall_back_resolves_the_earlier_occurrence() {
+    let london = parse_iso("datetime", "2024-10-27T01:30[Europe/London]").unwrap();
+    assert_eq!(
+        london.full_seconds_string(),
+        "2024-10-27T01:30:00+01:00[Europe/London]"
+    );
+    let new_york = parse_iso("datetime", "2024-11-03T01:30[America/New_York]").unwrap();
+    assert_eq!(
+        new_york.full_seconds_string(),
+        "2024-11-03T01:30:00-04:00[America/New_York]"
+    );
+    // The offset naming the later occurrence still selects it, and the
+    // half hour before the fall-back is unambiguous at the summer offset.
+    assert_eq!(
+        parse_iso("datetime", "2024-10-27T01:30+00:00[Europe/London]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-10-27T01:30:00Z[Europe/London]"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-10-27T00:30[Europe/London]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-10-27T00:30:00+01:00[Europe/London]"
+    );
+    // A spring-forward gap keeps its forward shift.
+    assert_eq!(
+        parse_iso("datetime", "2024-03-31T02:30[Europe/Stockholm]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-03-31T03:30:00+02:00[Europe/Stockholm]"
     );
 }
 
@@ -225,7 +272,6 @@ fn overlap_policy_picks_the_occurrence_it_names() {
         Some(later)
     );
     assert_eq!(OverlapPolicy::Require(0).pick(earlier, later), None);
-    assert_eq!(OverlapPolicy::Reject.pick(earlier, later), None);
 }
 
 /// A supplied offset is `Require`d by the one resolver: it must name the
@@ -244,7 +290,7 @@ fn resolve_wall_forward_requires_a_supplied_offset() {
         resolve_wall_forward(zone, summer, OverlapPolicy::Require(3600)),
         Err(zone_offset_mismatch(zone))
     );
-    // Overlap: `Require` picks the named occurrence, `Reject` refuses.
+    // Overlap: `Require` picks the named occurrence, `Earliest` the first.
     let overlap = at(10, 25, 2);
     assert_eq!(
         resolve_wall_forward(zone, overlap, OverlapPolicy::Require(3600))
@@ -252,12 +298,15 @@ fn resolve_wall_forward_requires_a_supplied_offset() {
             .1,
         3600
     );
-    assert!(resolve_wall_forward(zone, overlap, OverlapPolicy::Reject).is_err());
+    assert_eq!(
+        resolve_wall_forward(zone, overlap, OverlapPolicy::Earliest).unwrap(),
+        (overlap, 7200)
+    );
     // Gap: an explicit offset is ambiguous; without one the clock shifts.
     let gap = at(3, 29, 2);
     assert!(resolve_wall_forward(zone, gap, OverlapPolicy::Require(3600)).is_err());
     assert_eq!(
-        resolve_wall_forward(zone, gap, OverlapPolicy::Reject).unwrap(),
+        resolve_wall_forward(zone, gap, OverlapPolicy::Earliest).unwrap(),
         (at(3, 29, 3), 7200)
     );
 }

@@ -192,6 +192,29 @@ opt-in, connecting to it or switching to it fails with the same
   `Cannot change the namespace while a transaction is open.`
   (`OperationalError`).
 
+## Memory charge (ADR-0042)
+
+- `Connection.memory_usage() -> MemoryUsage` — the engine's logical memory
+  charge, a `(used, limit)` named tuple of `int` bytes and `Optional[int]`.
+  `used` is the live graph plus index logical size across every namespace
+  (ADR-0042: a string or vector payload is a 16-byte header plus its
+  bytes, so a FLOAT32 vector of `d` coordinates is `16 + 4·d`, FLOAT16 is
+  `16 + 2·d`); it is the meter `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` is enforced
+  on, not process RSS — it leaves out allocator slack, the transient load
+  peak and scan accelerators. `limit` is that configured cap, `None` when
+  unlimited.
+- A closed connection raises `ProgrammingError`; a poisoned or fenced store
+  raises `OperationalError`. The value is the same number as the Rust
+  `Database::memory_usage`.
+
+```python
+conn = relate.connect(":memory:")
+before = conn.memory_usage().used
+conn.execute("CREATE (:Doc {e: vector([1.0, 2.0, 3.0, 4.0], 4, FLOAT32)})")
+used, limit = conn.memory_usage()
+assert used > before and limit is None
+```
+
 ## Statement timeout (ADR-0692)
 
 - `Connection.statement_timeout` — the per-statement budget in seconds
@@ -590,6 +613,7 @@ typed cross-thread refusal, per-thread connections, foreign-thread drop),
 [`result_metadata.py`](examples/result_metadata.py) (QueryResult `namespace` /
 `query_type` and the query `notifications` list),
 [`result_graph.py`](examples/result_graph.py) (`cursor.graph()` extraction),
+[`memory_usage.py`](examples/memory_usage.py) (the logical memory charge),
 [`engine_facts.py`](examples/engine_facts.py) (error classification,
 bookmarks, lossless `Duration`, typed `Vector`, `elementId()` element ids),
 [`temporal_fidelity.py`](examples/temporal_fidelity.py) (nanoseconds and
