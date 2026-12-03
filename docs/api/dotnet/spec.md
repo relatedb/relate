@@ -92,7 +92,7 @@ requires preserved properties; trimmed/NativeAOT applications are not validated.
 | `DateOnly`, `TimeOnly` | DATE, LOCAL TIME |
 | UTC `DateTime`, `DateTimeOffset` | DATETIME with offset |
 | Local/unspecified `DateTime` | LOCAL DATETIME |
-| `CypherZonedDateTime`, `CypherOffsetTime` | DATETIME with IANA zone, TIME with offset |
+| `CypherZonedDateTime`, `CypherOffsetTime` | DATETIME with a named zone id (IANA region or `UTC`), TIME with offset |
 | `TimeSpan`, `CypherDuration` | DURATION; TimeSpan uses seconds and nanoseconds |
 | `CypherPoint`, `CypherVector` | POINT, typed VECTOR |
 | `System.Guid` | UUID — result values hydrate as `Guid` (ADR-0747); a `Guid` parameter keeps its pre-existing binding as the hyphenated STRING |

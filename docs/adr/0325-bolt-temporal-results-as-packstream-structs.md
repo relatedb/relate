@@ -119,3 +119,29 @@ Bolt 4.4 PackStream structures, at any nesting depth, never as strings:
   are superseded for temporals; both get a Later references note.
 - The compat script `tests/compat/scripts/values/temporal-structs.bolt`
   and unit tests in `value_structs_tests.rs` pin every row above.
+
+## Later references
+
+- **2026-12-03 — a `UTC`/`GMT`-prefixed zone id is a region id on the wire
+ .** Decision 1's region set — "every other zone … is offset
+  only" — was written under the engine's old rendering, which dropped the
+  `UTC` family's zone id from the ISO form; the reference engine's own
+  writer does not drop it. `ZoneId.of("UTC")` (and `GMT`,
+  `UTC+03:00`, …) is a zone *region* with fixed rules there, never a
+  `ZoneOffset`, so Neo4j encodes such a value as DateTimeZoneId `0x66`
+  with tz id `"UTC"` and renders `datetime('2024-02-29T10:15[UTC]')` as
+  `2024-02-29T10:15:00Z[UTC]` (live Neo4j). `zone_region` — the one
+  classifier this ADR names — now answers `Some` for that family: the id
+  brackets in the ISO rendering, keys the `=` zone identity (a `[UTC]`
+  value never equals the `Z` it prints beside, and orders after it) and
+  travels as `0x66`'s `tz_id`; the decoder resolves the family's constant
+  offset, so a `tz_id` of `"UTC"` or `"GMT+03:00"` round-trips. A
+  mixed-case spelling canonicalizes to the reference engine's
+  `ZoneId.ofOffset` form (`utc` keeps `UTC`, `gmt+3` keeps
+  `GMT+03:00`), so the id that renders and travels is the id a peer
+  decodes; the bare written spellings (`Z`, a numeric offset) stay
+  non-ids on the wire, as ADR-0177 item 4 records. This is
+  the rejected "encode a region datetime as `0x46`" alternative's
+  reasoning applied to the family: the id would be lost exactly where the
+  reference engine sends it. The database's single-word names (`Iran`)
+  stay offset-only on the wire, as decision 1 already records.

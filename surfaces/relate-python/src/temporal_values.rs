@@ -103,10 +103,10 @@ impl Temporal {
         }
     }
 
-    /// The IANA zone name the engine kept (e.g. `"Europe/Stockholm"`), or
-    /// `None` when the value has only an offset. The engine's classifier
-    /// answers, so an offset-only spelling (`Z`, `UTC`) never surfaces here as
-    /// a name.
+    /// The named-zone id the engine kept (e.g. `"Europe/Stockholm"`,
+    /// `"UTC"`), or `None` when the value has only an offset. The engine's
+    /// classifier answers, so an offset-only spelling (`Z`, `+00:00`)
+    /// never surfaces here as a name.
     #[getter]
     fn zone_name(&self) -> Option<&str> {
         match &self.parts {

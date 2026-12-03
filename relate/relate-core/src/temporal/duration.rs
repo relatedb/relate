@@ -6,7 +6,7 @@ use crate::{Error, Result};
 
 use super::exact::{DurationTiers, ExactAccumulator};
 use super::rejection::unparseable_duration_text;
-use super::zone::split_leading_sign;
+use super::split_leading_sign;
 use super::{
     decimal_comma_as_dot, range_err, seconds_fraction_over_budget, DurationField, Temporal,
     MONTHS_PER_YEAR,

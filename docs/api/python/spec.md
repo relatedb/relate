@@ -126,15 +126,16 @@ type whenever that type carries it losslessly:
 | `DURATION` | `relate.Duration`, always (see above) |
 
 Otherwise — sub-microsecond nanoseconds (stdlib temporals hold whole
-microseconds), or an IANA zone name (stdlib `datetime` holds a fixed offset
-only) — the value arrives as `relate.Temporal`:
+microseconds), or a named zone id, an IANA region or a `UTC`/`GMT`-prefixed
+zone such as `UTC` (stdlib `datetime` holds a fixed offset only) — the
+value arrives as `relate.Temporal`:
 
 | Member | Meaning |
 | --- | --- |
 | `.text` | the engine's canonical ISO-8601 rendering, verbatim; also what `str()` returns |
 | `.kind` | the engine's kind name: `"datetime"`, `"localdatetime"` or `"time"` |
 | `.nanosecond` | sub-second nanoseconds, 0–999 999 999 |
-| `.zone_name` | the IANA zone name (e.g. `"Europe/Stockholm"`), or `None` |
+| `.zone_name` | the named-zone id (e.g. `"Europe/Stockholm"`, `"UTC"`), or `None` |
 | `.offset_seconds` | the UTC offset in seconds, or `None` for an offset-free value |
 | `.to_native()` | the stdlib value, floored to microseconds and (for a named zone) reduced to its offset — the lossy projection this type exists to avoid |
 

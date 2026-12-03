@@ -433,26 +433,32 @@ fn every_kind_encodes_to_the_query_api_dialect() {
     }
 }
 
-/// A zoned datetime whose zone is not an IANA region — `datetime()`
-/// resolves through UTC, and so does any `[UTC]`/`Z` spelling —
-/// travels as `OffsetDateTime` with the offset-only `_value` that tag
-/// demands, mirroring the server's own emission (its typed response
-/// for `RETURN datetime()` is `OffsetDateTime …Z`; a
-/// `ZonedDateTime` envelope with an offset-only `_value` answers
-/// HTTP 400 — verified against 2026.10, the REL8-2530 report). The
-/// wire collapses the zone spelling to its offset, so these are
-/// pinned as envelopes rather than round-trips.
+/// The wire tag always matches the payload's shape: a `Z` spelling
+/// renders offset-only and travels as `OffsetDateTime` with the
+/// offset-only `_value` that tag demands, mirroring the server's own
+/// emission (its typed response for `RETURN datetime()` is
+/// `OffsetDateTime …Z`; a `ZonedDateTime` envelope with an offset-only
+/// `_value` answers HTTP 400 — verified against 2026.10, the REL8-2530
+/// report), while a `[UTC]` zoned value keeps its named-zone id in the
+/// rendering (`…Z[UTC]`) and travels as the `ZonedDateTime` that
+/// bracketed payload demands. These are pinned as envelopes rather than
+/// round-trips.
 #[test]
-fn non_iana_zoned_datetimes_travel_as_offset_datetime() {
-    for iso in ["2026-01-15T12:34:56Z", "2026-01-15T12:34:56[UTC]"] {
-        let value = Value::Temporal(temporal("datetime", iso));
-        let (encoded, _) = encoded(&value);
-        assert_eq!(
-            encoded,
-            serde_json::json!({"$type": "OffsetDateTime", "_value": "2026-01-15T12:34:56Z"}),
-            "{iso}"
-        );
-    }
+fn zoned_datetime_envelopes_match_the_payload_shape() {
+    let offset_only = Value::Temporal(temporal("datetime", "2026-01-15T12:34:56Z"));
+    let (envelope, _) = encoded(&offset_only);
+    assert_eq!(
+        envelope,
+        serde_json::json!({"$type": "OffsetDateTime", "_value": "2026-01-15T12:34:56Z"}),
+        "an offset-only spelling stays OffsetDateTime"
+    );
+    let utc_named = Value::Temporal(temporal("datetime", "2026-01-15T12:34:56[UTC]"));
+    let (envelope, _) = encoded(&utc_named);
+    assert_eq!(
+        envelope,
+        serde_json::json!({"$type": "ZonedDateTime", "_value": "2026-01-15T12:34:56Z[UTC]"}),
+        "a named zone id travels bracketed"
+    );
 }
 
 /// The two half-precision vector kinds have no Query API

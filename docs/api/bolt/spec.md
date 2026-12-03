@@ -617,9 +617,9 @@ results keep their string encodings (ADR-0272, CIP-246).
 | LocalTime | `0x74` | `[nanoseconds: Int]` — nanoseconds since midnight |
 | LocalDateTime | `0x64` | `[seconds: Int, nanoseconds: Int]` — epoch seconds of the wall clock read as UTC (floored), sub-second nanoseconds `0..=999_999_999` |
 | DateTime (legacy, 4.4 without the utc patch) | `0x46` | `[seconds: Int, nanoseconds: Int, tz_offset_seconds: Int]` — UTC epoch seconds plus the offset (the local wall clock), for a datetime whose zone is an offset (no zone, `Z`, `+01:00`, …) |
-| DateTimeZoneId (legacy, 4.4 without the utc patch) | `0x66` | `[seconds: Int, nanoseconds: Int, tz_id: String]` — UTC epoch seconds plus the offset, for a datetime whose zone is an IANA region |
+| DateTimeZoneId (legacy, 4.4 without the utc patch) | `0x66` | `[seconds: Int, nanoseconds: Int, tz_id: String]` — UTC epoch seconds plus the offset, for a datetime whose zone is a named zone id (an IANA region or a `UTC`/`GMT`-prefixed zone) |
 | DateTime (utc patch at 4.4, every 5.x connection) | `0x49` | `[seconds: Int, nanoseconds: Int, tz_offset_seconds: Int]` — UTC epoch seconds, offset zones |
-| DateTimeZoneId (utc patch at 4.4, every 5.x connection) | `0x69` | `[seconds: Int, nanoseconds: Int, tz_id: String]` — UTC epoch seconds, IANA regions |
+| DateTimeZoneId (utc patch at 4.4, every 5.x connection) | `0x69` | `[seconds: Int, nanoseconds: Int, tz_id: String]` — UTC epoch seconds, named zone ids |
 | Duration | `0x45` | `[months: Int, days: Int, seconds: Int, nanoseconds: Int]` — `seconds` = total nanoseconds `div_euclid` 10^9, `nanoseconds` = `rem_euclid` 10^9 |
 | Point2D | `0x58` | `[srid: Int, x: Float, y: Float]` — coordinates always Float (`13.0`, never `13`) |
 | Point3D | `0x59` | `[srid: Int, x: Float, y: Float, z: Float]` |

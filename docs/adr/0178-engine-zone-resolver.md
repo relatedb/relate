@@ -211,3 +211,18 @@ only), a different rule recorded in [ADR-0177](./0177-bolt-parameter-conversion.
   overlap, and the 2026-11-02 gap shift above stands. `zone_offset_at` — the
   exported resolver this ADR defines — is unchanged, and its
   Bolt/arithmetic callers keep their pinned outcomes.
+- **2026-12-03 — the exported resolvers accept the `UTC`/`GMT`-prefixed
+  family as its constant offset.** `zone_offset_at` and
+  `zone_offset_at_utc` resolve a `UTC`/`GMT`-prefixed zone spelling
+  (`UTC`, `GMT+03:00`, …) through the one offset grammar instead of the
+  tz database: the family is the reference engine's `ZoneId.of("UTC")`
+  class, a zone *region* with fixed rules there, whose offset never
+  depends on the wall clock or the instant — chrono-tz cannot parse the
+  prefixed tails, and the constant offset is the family's exact rules.
+  This refines the 2026-12-02 note above ("the exported resolver is
+  unchanged"): the resolver's IANA calendar path is unchanged, and the
+  family arm is an accepted-spelling widening, not a new policy — the
+  Bolt DateTimeZoneId decoder's `tz_id` of `"GMT+03:00"` (a real Neo4j
+  value) resolved to an unknown-zone refusal before it. A wall clock in
+  such a zone is never in a gap or an overlap, so the typed outcomes
+  stand.

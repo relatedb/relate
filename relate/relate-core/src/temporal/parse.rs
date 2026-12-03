@@ -14,8 +14,8 @@ use super::field::first_month_of_quarter;
 use super::pattern::{invalid_value, parse_instant_pattern};
 use super::rejection::{checked_clock, unparseable_temporal_text};
 use super::zone::{
-    parse_offset, resolve_wall_forward, sub_offset, zone_kind, zone_offset_mismatch, OverlapPolicy,
-    WrittenZone,
+    parse_offset, prefixed_zone_id, resolve_wall_forward, sub_offset, zone_kind,
+    zone_offset_mismatch, OverlapPolicy, WrittenZone,
 };
 use super::{
     decimal_comma_as_dot, range_err, weekday_from_i, CivilZonedFields, Temporal, TemporalKind,
@@ -747,24 +747,23 @@ fn civil_zoned_dt(s: &str, spec: LiteralZoneSpec<'_>, wall: CivilWall) -> Result
 
 /// The `(offset, zone spelling)` a written-offset zone spec completes to
 /// — the one policy the chrono path and the far-year civil fallback
-/// share: `Z` and a numeric offset stay offset-only, a `GMT`/`UTC`
-/// prefixed one keeps its spelling as the value's zone, and a supplied
-/// offset must match the zone's own (never silently replaced).
+/// share: every written spelling resolves through the one offset grammar
+/// with the supplied-offset check, and each variant keeps its own zone —
+/// `Z` the canonical UTC spelling, a numeric offset nothing, a
+/// `GMT`/`UTC`-prefixed one its canonical id.
 fn resolve_written_zone(
     written: WrittenZone,
     z: &str,
     want: Option<i32>,
 ) -> Result<(i32, Option<String>)> {
-    match written {
-        WrittenZone::Utc => {
-            check_matching_offset(z, want, 0)?;
-            Ok((0, Some("Z".to_string())))
-        }
-        WrittenZone::Fixed | WrittenZone::Prefixed => {
-            let offset = parse_offset(z)?;
-            check_matching_offset(z, want, offset)?;
-            let zone = matches!(written, WrittenZone::Prefixed).then(|| z.to_string());
-            Ok((offset, zone))
-        }
-    }
+    let offset = parse_offset(z)?;
+    check_matching_offset(z, want, offset)?;
+    Ok((
+        offset,
+        match written {
+            WrittenZone::Utc => Some("Z".to_string()),
+            WrittenZone::Fixed => None,
+            WrittenZone::Prefixed => Some(prefixed_zone_id(z)),
+        },
+    ))
 }

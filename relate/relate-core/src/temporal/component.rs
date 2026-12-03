@@ -316,7 +316,7 @@ fn timezone_part(t: &Temporal) -> Option<String> {
     // value with no named zone renders its offset.
     Some(match named_zone.map(zone_kind) {
         Some(ZoneSpec::Iana(name)) | Some(ZoneSpec::Prefixed(name)) => name.into(),
-        Some(ZoneSpec::Utc) | Some(ZoneSpec::Fixed) | Some(ZoneSpec::Other(_)) | None => {
+        Some(ZoneSpec::Utc) | Some(ZoneSpec::Fixed(_)) | Some(ZoneSpec::Other(_)) | None => {
             format_zone_offset(offset)
         }
     })

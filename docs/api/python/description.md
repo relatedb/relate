@@ -71,7 +71,8 @@ every depth, both binding back as parameters without loss.
 Temporal results keep the engine's precision. Values that a stdlib type carries
 losslessly still arrive as one (`datetime.date`, naive/aware `datetime`); a
 value with sub-microsecond
-nanoseconds or an IANA zone name arrives as `relate.Temporal`, which
+nanoseconds or a named zone id (an IANA region or `UTC`) arrives as
+`relate.Temporal`, which
 carries the engine's canonical rendering (`.text`, also `str()`), the
 `.nanosecond`, `.zone_name` and `.offset_seconds` the stdlib type drops, and a
 `.to_native()` escape hatch that returns the lossy stdlib equivalent. So a

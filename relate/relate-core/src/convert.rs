@@ -18,7 +18,7 @@ use crate::convert_walk::{value_to_cypher_walk, DepthPolicy};
 // The budget const's one public path runs through this module (the plan
 // front end below is its consumer); the walk owns its definition.
 pub use crate::convert_walk::MAX_PLAN_WIRE_DEPTH;
-use crate::temporal::Temporal;
+use crate::temporal::{canonical_stored_zone, Temporal};
 use crate::value::{Node, Path, Relationship, Value};
 
 pub fn value_to_cypher(v: &Value) -> CypherValue {
@@ -185,10 +185,14 @@ pub fn cypher_to_value(v: &CypherValue) -> Value {
         CypherValue::DateTime(dt, zone) => {
             let offset = dt.offset().local_minus_utc();
             let utc = dt.naive_utc();
+            // The model side carries whatever spelling a wire, a reader or
+            // a JSON document held — the engine's own canonical id is what
+            // the value keeps (`canonical_stored_zone`), so the id renders,
+            // compares and re-encodes as the engine's constructors keep it.
             Value::Temporal(Temporal::DateTime {
                 utc,
                 offset,
-                zone: zone.clone(),
+                zone: zone.as_deref().map(canonical_stored_zone),
             })
         }
         CypherValue::Duration(d) => Value::Temporal(Temporal::Duration {
@@ -324,10 +328,10 @@ pub(crate) fn temporal_to_cypher(t: &Temporal) -> CypherValue {
                 return CypherValue::Str(t.iso_string());
             };
             let dt = off.from_utc_datetime(utc);
-            // The model's second field is the IANA region name it brackets
-            // in `Display`; a fixed-offset spelling (`Z`, `+01:00`,
-            // `GMT+03:00`) is already carried by the offset and must not
-            // render as a second zone suffix.
+            // The model's second field is the named-zone id it brackets in
+            // `Display` (an IANA region or a `UTC`/`GMT`-prefixed zone); a
+            // fixed-offset spelling (`Z`, `+01:00`) is already carried by
+            // the offset and must not render as a second zone suffix.
             CypherValue::DateTime(
                 dt,
                 crate::temporal::zone_region(zone.as_deref()).map(String::from),

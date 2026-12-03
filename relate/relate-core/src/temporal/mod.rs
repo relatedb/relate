@@ -80,7 +80,10 @@ pub use parse::{
     parse_pattern,
 };
 pub use truncate::{truncate, truncate_now};
-pub use zone::{zone_offset_at, zone_offset_at_utc, zone_region, ZoneError, MAX_OFFSET_SECONDS};
+pub use zone::{
+    canonical_stored_zone, canonical_zone_id, zone_offset_at, zone_offset_at_utc, zone_region,
+    ZoneError, MAX_OFFSET_SECONDS,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Temporal {
@@ -111,8 +114,9 @@ pub enum Temporal {
     /// Out-of-range zoned datetime (TCK ±999999999): the wall clock as
     /// proleptic civil fields — [`CivilZonedFields`], [`Temporal::CivilDateTime`]'s
     /// payload plus the offset and optional zone spelling
-    /// [`Temporal::DateTime`] carries. Only an offset or `Z` zone spec
-    /// constructs one (ADR-0683); the instant is the wall clock minus the
+    /// [`Temporal::DateTime`] carries. Only a written-offset zone spec (`Z`,
+    /// a numeric offset, a `GMT`/`UTC`-prefixed one) constructs one
+    /// (ADR-0683); the instant is the wall clock minus the
     /// offset, computed over the wide day arithmetic and never a chrono
     /// conversion. The payload is boxed: unboxed it is 56 bytes against
     /// the chrono `DateTime` variant's 48, and `Temporal` growing past 48
@@ -237,30 +241,45 @@ impl Temporal {
 /// The zoned facts of a `DateTime` in either representation (ADR-0683) —
 /// the shape [`Temporal::zoned_parts`] publishes and the one the temporal
 /// relations and the Bolt encoder read: the wide UTC instant in epoch
-/// nanoseconds, the offset, and the already-classified IANA region (`None`
-/// for a plain offset spelling). Named fields, so a consumer never has to
-/// know a positional order to read the three facts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// nanoseconds, the offset, and the already-classified named-zone id
+/// (`None` for a plain offset spelling). Named fields, so a consumer never
+/// has to know a positional order to read the three facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ZonedParts<'a> {
     /// The UTC instant in epoch nanoseconds — the value the ordering
     /// relations rank by and the executor's group/index key keys on. Wide
     /// `i128` throughout (never `timestamp_nanos`, an `i64` that
     /// overflows far inside chrono's range).
+    ///
+    /// The derived `Ord` is the zoned ordering itself — instant, then
+    /// offset, then the named-zone id with the offset-only spellings first
+    /// (`None < Some(_)`): the field order below is that chain, and the
+    /// ordering relations' kind-key comparison is its one consumer, never
+    /// a re-derived copy.
     pub instant: i128,
     pub offset: i32,
-    /// The IANA region name, `None` for a plain offset spelling.
+    /// The named-zone id (an IANA region, or a `GMT`/`UTC`-prefixed
+    /// fixed-offset zone), `None` for a plain offset spelling.
     pub region: Option<&'a str>,
 }
 
 /// The zone half of a `DateTime`'s equality identity (TCK TemporalCompare):
-/// an IANA zone is identified by its name — so the two halves of a DST
-/// fall-back overlap stay equal — and every other spelling (`Z`, `+00:00`,
-/// `UTC`, …) by the UTC offset it denotes, so `Z` equals `+00:00` while a
-/// named zone never equals the offset it happens to denote.
+/// a named zone — an IANA region *or* a `GMT`/`UTC`-prefixed fixed-offset
+/// zone, the reference engine's `ZoneId.of("UTC")` family — is identified
+/// by its name, so the two halves of a DST fall-back overlap stay equal and
+/// `datetime('…[UTC]')` never equals the `Z` it prints beside; every other
+/// spelling (`Z`, `+00:00`, …) by the UTC offset it denotes, so `Z` equals
+/// `+00:00` while a named zone never equals the offset it happens to
+/// denote.
+///
+/// The variant order carries the ordering the reference engine gives the
+/// two identities — an offset-only zone sorts before every named one — so
+/// the derived `Ord` agrees with [`ZonedParts`]'s zoned ordering instead of
+/// contradicting it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ZoneId {
-    Named(String),
     Offset(i32),
+    Named(String),
 }
 
 impl ZoneId {
@@ -427,6 +446,14 @@ const SECONDS_FRACTION_DIGITS: usize = NANOS_PER_SECOND.ilog10() as usize;
 /// (derived from the literal's text) alike.
 pub(super) fn seconds_fraction_over_budget(digits: usize) -> bool {
     digits > SECONDS_FRACTION_DIGITS
+}
+
+/// The one leading-sign rule, shared by the offset grammar
+/// ([`zone::grammar::parse_offset`]) and the ISO duration grammar: whether
+/// `s` negates (`-`), and `s` with exactly one sign character stripped
+/// (`+` or `-`; an unsigned spelling keeps its body).
+pub(in crate::temporal) fn split_leading_sign(s: &str) -> (bool, &str) {
+    (s.starts_with('-'), s.strip_prefix(['+', '-']).unwrap_or(s))
 }
 
 /// Nanoseconds of the UTC clock time a `Time` denotes. Deliberately *not*

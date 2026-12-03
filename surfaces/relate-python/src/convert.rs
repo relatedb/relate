@@ -174,12 +174,14 @@ fn temporal_to_py(py: Python<'_>, val: &CypherValue) -> PyResult<Py<PyAny>> {
             }
         }
         // A stdlib `datetime.datetime` has a fixed offset but no place for
-        // an IANA zone name — the engine's own classifier decides: `zone_region`
-        // answers `Some` only for an IANA region, so the offset-only spellings
-        // the engine also stores (`Z`, `UTC`, `+01:00`, and nothing at all)
-        // stay lossless, exactly as the engine's renderer treats them. The
-        // decision is read off the value's own fields, never off its rendered
-        // text.
+        // a named-zone id — the engine's own classifier decides:
+        // `zone_region` answers `Some` for a named zone (an IANA region
+        // or a `UTC`/`GMT`-prefixed zone), so the value keeps its id and
+        // crosses as the rich `Temporal`; the offset-only spellings the
+        // engine also stores (`Z`, `+01:00`, and nothing at all) stay
+        // lossless stdlib values, exactly as the engine's renderer treats
+        // them. The decision is read off the value's own fields, never off
+        // its rendered text.
         CypherValue::DateTime(dt, zone) => {
             if stdlib_lossless(dt.nanosecond()) && zone_region(zone.as_deref()).is_none() {
                 datetime_to_py(py, dt)

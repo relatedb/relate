@@ -5,13 +5,13 @@ use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use crate::{Error, Result};
 
 use super::pattern::FieldKind;
-use super::zone::{add_offset, zone_display};
+use super::zone::add_offset;
 use super::{time_to_nanos, Temporal};
 
 mod duration;
 mod iso;
 
-use iso::format_offset;
+use super::zone::{format_offset, zone_display};
 pub(in crate::temporal) use iso::{format_zone_offset, render};
 
 use duration::format_duration_pattern;

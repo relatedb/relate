@@ -220,8 +220,9 @@ fn text_of(v: &CypherValue) -> Option<Box<[u8]>> {
         CypherValue::Relationship { rel_type, .. } => rel_type.into(),
         // A TIME carries only an offset: its zone id is always "".
         CypherValue::Time(_, Some(_)) => "".into(),
-        // The engine's classifier answers whether the kept zone names an
-        // IANA region; an offset-only zone (`Z`, `+01:00`) reads "".
+        // The engine's classifier answers whether the kept zone names a
+        // named-zone id (an IANA region or a `UTC`/`GMT`-prefixed zone);
+        // an offset-only zone (`Z`, `+01:00`) reads "".
         CypherValue::DateTime(_, zone) => zone_region(zone.as_deref()).unwrap_or("").into(),
         CypherValue::Vector { coord, .. } => coord.canonical_name().into(),
         CypherValue::Uuid(u) => uuid_hyphenated(*u).into(),

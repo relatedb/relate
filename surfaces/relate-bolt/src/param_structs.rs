@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration as ChronoDur, NaiveDateTime, NaiveTime};
 use relate::{Temporal, Value};
-use relate_core::temporal::{zone_offset_at, zone_offset_at_utc, ZoneError};
+use relate_core::temporal::{canonical_zone_id, zone_offset_at, zone_offset_at_utc, ZoneError};
 use relate_core::PointValue;
 
 use crate::dialect::Dialect;
@@ -440,7 +440,10 @@ fn datetime_to_value<'a, 'p>(fields: &'a [Pack], path: &'a ParamPath<'p>) -> Res
 // 0x66 legacy DateTimeZoneId: [seconds: Int, nanoseconds: Int, tz_id: String].
 // The wire carries the wall clock in `tz_id`; resolve it through the engine's
 // one IANA rule — unique offset, else the earliest on an overlap, and a DST
-// gap is rejected (ADR-0177 item 4, ADR-0178).
+// gap is rejected (ADR-0177 item 4, ADR-0178). The kept zone id is the
+// canonical spelling (`canonical_zone_id`), so a mixed-case `tz_id` still
+// yields one zone identity that renders and re-encodes as the id a peer
+// decodes.
 fn datetime_zone_id_to_value<'a, 'p>(
     fields: &'a [Pack],
     path: &'a ParamPath<'p>,
@@ -455,10 +458,12 @@ fn datetime_zone_id_to_value<'a, 'p>(
     let utc = wall
         .checked_sub_signed(ChronoDur::seconds(i64::from(offset)))
         .ok_or_else(|| f.out_of_range(0, seconds))?;
+    // The resolver proved the named set, so the canonicalizer answers.
+    let zone = canonical_zone_id(zone_id).expect("the resolver proved a named zone");
     Ok(Value::Temporal(Temporal::DateTime {
         utc,
         offset,
-        zone: Some(zone_id.to_string()),
+        zone: Some(zone),
     }))
 }
 
@@ -485,7 +490,8 @@ fn datetime_utc_to_value<'a, 'p>(
 // 0x69 DateTimeZoneIdUTC (utc patch or a 5.x connection, ADR-0329,
 // ADR-0484 decision 7): [seconds: Int, nanoseconds: Int, tz_id: String]. The
 // wire carries the UTC instant, so the zone's offset at that instant is
-// unambiguous; only an unknown zone fails.
+// unambiguous; only an unknown zone fails. The kept zone id is the
+// canonical spelling (`canonical_zone_id`), as the legacy decoder keeps it.
 fn datetime_zone_id_utc_to_value<'a, 'p>(
     fields: &'a [Pack],
     path: &'a ParamPath<'p>,
@@ -497,10 +503,12 @@ fn datetime_zone_id_utc_to_value<'a, 'p>(
     let utc = f.epoch_to_naive(seconds, nanos)?;
     let offset = zone_offset_at_utc(zone_id, utc)
         .map_err(|e| zone_resolution_error(path, zone_id, utc, e))?;
+    // The resolver proved the named set, so the canonicalizer answers.
+    let zone = canonical_zone_id(zone_id).expect("the resolver proved a named zone");
     Ok(Value::Temporal(Temporal::DateTime {
         utc,
         offset,
-        zone: Some(zone_id.to_string()),
+        zone: Some(zone),
     }))
 }
 

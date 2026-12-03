@@ -96,6 +96,63 @@ fn datetimes_at_the_same_instant_with_different_offsets_do_not_conflict() {
     assert_eq!(scalar(&mut c, COUNT_X), Value::Int(3));
 }
 
+/// REL8-2615: a `UTC`-zoned datetime is a *named* zone — the reference
+/// engine's `ZoneId.of("UTC")` family — so it renders its zone id
+/// (`…Z[UTC]`, live reference: `datetime('2024-02-29T10:15[UTC]')` is
+/// `2024-02-29T10:15:00Z[UTC]`; an IANA bracket is unchanged), never
+/// equals the `Z` it prints beside, and stays a second equivalence class
+/// beside it — the same three-relation split the DST overlap pair carries.
+#[test]
+fn utc_zoned_datetimes_keep_their_zone_id_across_the_three_relations() {
+    let mut c = connection();
+    // The rendering keeps the named id: the bracket, offset-only beside it.
+    assert_eq!(
+        scalar(
+            &mut c,
+            "RETURN toString(datetime('2024-02-29T10:15[UTC]')) AS s"
+        ),
+        Value::String("2024-02-29T10:15:00Z[UTC]".into())
+    );
+    assert_eq!(
+        scalar(
+            &mut c,
+            "RETURN toString(datetime('2024-02-29T10:15[Europe/Stockholm]')) AS s"
+        ),
+        Value::String("2024-02-29T10:15:00+01:00[Europe/Stockholm]".into())
+    );
+    // Same instant, three spellings: `Z` and `+00:00` are one class and one
+    // value; the named zone never joins them, and orders after them.
+    assert_comparison_cases(
+        &mut c,
+        &[
+            (
+                "datetime('2024-02-29T10:15[UTC]')",
+                "datetime('2024-02-29T10:15Z')",
+                false,
+                false,
+                true,
+                2,
+            ),
+            (
+                "datetime('2024-02-29T10:15Z')",
+                "datetime('2024-02-29T10:15+00:00')",
+                true,
+                false,
+                false,
+                1,
+            ),
+            (
+                "datetime('2024-02-29T10:15[UTC]')",
+                "datetime('2024-02-29T10:15[UTC]')",
+                true,
+                false,
+                false,
+                1,
+            ),
+        ],
+    );
+}
+
 /// `Temporal::equals` and the equivalence key both compare a time by its
 /// local time **and** offset: 12:00+01:00 and 13:00+02:00 share an instant
 /// but are different times.

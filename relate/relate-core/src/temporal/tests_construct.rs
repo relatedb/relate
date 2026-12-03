@@ -283,7 +283,7 @@ fn datetime_from_a_datetime_source_keeps_its_offset() {
         ])))
         .unwrap()
         .iso_string(),
-        "2025-10-26T01:30Z"
+        "2025-10-26T01:30Z[UTC]"
     );
     // An override that moves the wall clock off the overlap resolves the
     // zone's own offset for that date.

@@ -4,7 +4,7 @@
 
 use chrono::{NaiveDateTime, NaiveTime, Timelike};
 
-use super::super::zone::{add_offset, zone_region};
+use super::super::zone::{add_offset, format_offset, zone_region};
 use super::super::Temporal;
 
 /// The one ISO renderer both public forms delegate to: identical
@@ -110,26 +110,12 @@ pub(in crate::temporal) fn format_local_dt(dt: NaiveDateTime, full_seconds: bool
     )
 }
 
-pub(in crate::temporal) fn format_offset(secs: i32) -> String {
-    let sign = if secs >= 0 { '+' } else { '-' };
-    let abs = secs.unsigned_abs();
-    let h = abs / 3600;
-    let m = (abs % 3600) / 60;
-    let s = abs % 60;
-    if s != 0 {
-        format!("{sign}{h:02}:{m:02}:{s:02}")
-    } else if m == 0 {
-        format!("{sign}{h:02}:00")
-    } else {
-        format!("{sign}{h:02}:{m:02}")
-    }
-}
-
 pub(in crate::temporal) fn format_zone_suffix(offset: i32, zone: Option<&str>) -> String {
-    // One classification, one rule: an IANA region (the one fact
-    // [`zone_region`] extracts) brackets its name over the offset-only
-    // spelling; every other zone — `Z` included, whose values are offset 0
-    // by construction — renders through the one zero-offset rule.
+    // One classification, one rule: a named-zone id (the one fact
+    // [`zone_region`] extracts — an IANA region or a `GMT`/`UTC`-prefixed
+    // zone) brackets its id over the offset; every other zone — `Z`
+    // included, whose values are offset 0 by construction — renders
+    // through the one zero-offset rule.
     match zone_region(zone) {
         Some(name) => format!("{}[{name}]", format_zone_offset(offset)),
         None => format_zone_offset(offset),

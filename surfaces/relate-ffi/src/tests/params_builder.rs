@@ -172,6 +172,57 @@ fn ffi_params_typed_values_round_trip_inside_a_list() {
     }
 }
 
+/// REL8-2615: the builder's zone argument takes the whole named-zone set —
+/// an IANA region or a `UTC`/`GMT`-prefixed zone — and a bound `[UTC]`
+/// datetime keeps its zone id through the walker, equals the engine's own
+/// `[UTC]` literal and never the `Z` literal it prints beside.
+#[test]
+fn ffi_params_utc_zoned_datetime_keeps_its_zone_id() {
+    // SAFETY: test drives the FFI with handles, strings and out-params it
+    // owns.
+    unsafe {
+        let session = Session::open();
+        let (_, conn) = session.handles();
+        let params = relate_params_new();
+        let utc = c("UTC");
+        ok(relate_params_put_datetime(
+            params,
+            c("at").as_ptr(),
+            2024,
+            2,
+            29,
+            10,
+            15,
+            0,
+            0,
+            0,
+            utc.as_ptr(),
+            ptr::null_mut(),
+        ));
+        let result = run_query(
+            conn,
+            "RETURN $at AS at, $at = datetime('2024-02-29T10:15[UTC]') AS same_zone, \
+             $at = datetime('2024-02-29T10:15Z') AS same_offset",
+            params,
+        );
+        let dt = cell(result, 0, 0);
+        assert_eq!(relate_value_kind(dt), RELATE_V_DATETIME as i32);
+        assert_eq!(component(relate_value_offset_seconds, dt), 0);
+        assert_eq!(text(relate_value_zone(dt)), "UTC");
+        let mut same = 0;
+        ok(relate_value_bool(cell(result, 0, 1), &mut same));
+        assert_eq!(same, 1, "the bound value equals the [UTC] literal");
+        ok(relate_value_bool(cell(result, 0, 2), &mut same));
+        assert_eq!(
+            same, 0,
+            "the named zone never equals the Z it prints beside"
+        );
+
+        relate_destroy_result(result);
+        relate_params_free(params);
+    }
+}
+
 /// Scalars, local temporals, integer vectors and nested maps bind by name
 /// on the root; a string with an interior NUL crosses whole; the builder
 /// is reusable across statements.
@@ -617,7 +668,7 @@ fn ffi_params_malformed_temporal_puts_are_defined_refusals() {
                 e,
             )
         });
-        refused("not an IANA region id", |e| {
+        refused("not a named zone id", |e| {
             relate_params_put_datetime(
                 p,
                 c("dt").as_ptr(),

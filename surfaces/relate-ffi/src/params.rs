@@ -39,7 +39,7 @@ use std::rc::Rc;
 
 use chrono::{TimeZone, Utc};
 use relate::{cypher_to_value, Value, MAX_VALUE_DEPTH};
-use relate_core::temporal::{zone_offset_at, zone_offset_at_utc};
+use relate_core::temporal::{canonical_zone_id, zone_offset_at, zone_offset_at_utc};
 use relate_model::value::{IsoDuration, PointValue, VectorCoordKind};
 use relate_model::{CypherValue, IndexMap, VectorCoords};
 
@@ -544,6 +544,11 @@ pub unsafe extern "C" fn relate_params_put_datetime(
                 .from_local_datetime(&local)
                 .single()
                 .ok_or_else(|| "datetime out of range".to_string())?;
+            // The stored zone id is the canonical spelling — the gate
+            // proved the named set, so the canonicalizer answers — so a
+            // mixed-case argument renders and travels as the id a peer
+            // decodes.
+            let zone = zone.map(|z| canonical_zone_id(&z).expect("the gate proved a named zone"));
             value(CypherValue::DateTime(instant, zone))
         })
     }

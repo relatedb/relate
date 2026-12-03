@@ -328,9 +328,10 @@ fn zoned_civil_step(
 /// wall time across a DST change and takes the offset the zone has on the
 /// new day; `PT24H` keeps the instant and the wall time moves with the
 /// offset change; a sub-day shift that crosses a transition resolves at
-/// the instant, never through a wall clock the zone does not have. An
-/// offset-only spelling (`Z`, `+01:00`, `GMT+03:00`) carries no calendar
-/// to re-resolve against, so the offset never moves.
+/// the instant, never through a wall clock the zone does not have. A zone
+/// without a calendar to re-resolve against — an offset-only spelling
+/// (`Z`, `+01:00`) or a fixed-rules named one (the `UTC`/`GMT`-prefixed
+/// family) — keeps its offset; the family's rules never move it.
 fn add_zoned_duration(
     utc: NaiveDateTime,
     offset: i32,

@@ -81,6 +81,20 @@ fn temporal_results_are_the_neo4j_structures() {
                 ],
             },
         ),
+        // A `UTC`-zoned value is a named zone over the wire exactly as an
+        // IANA region is (REL8-2615): the DateTimeZoneId `tz_id` carries
+        // the zone id, never the offset alone.
+        (
+            "datetime('2024-01-02T03:04:05[UTC]')",
+            Pack::Struct {
+                tag: DATE_TIME_ZONE_ID,
+                fields: vec![
+                    Pack::Int(1704164645),
+                    Pack::Int(0),
+                    Pack::String("UTC".into()),
+                ],
+            },
+        ),
         (
             "localdatetime('2024-01-02T03:04:05.123456789')",
             Pack::Struct {

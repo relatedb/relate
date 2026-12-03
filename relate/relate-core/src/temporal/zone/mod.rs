@@ -1,7 +1,22 @@
 //! Zone resolution: classifying a zone string, resolving an IANA zone to
 //! its UTC offset at a wall clock or at a UTC instant, and the
 //! [`ResolvedZone`] a `timezone` field names (ADR-0178; extracted from
-//! `construct.rs` per ADR-0340).
+//! `construct.rs` per ADR-0340). The offset grammar lives in
+//! [`grammar`], the zone-name vocabulary in [`names`]; this module keeps
+//! the classification, the resolvers and the map inheritance, and
+//! re-exports the siblings' items so the consumers' one `zone::` path
+//! never changed.
+
+mod grammar;
+mod names;
+
+#[cfg(test)]
+pub(in crate::temporal) use grammar::invalid_offset;
+pub use grammar::MAX_OFFSET_SECONDS;
+pub(in crate::temporal) use grammar::{
+    format_offset, parse_offset, prefixed_zone_id, strip_zone_prefix,
+};
+pub(in crate::temporal) use names::{zone_display, zone_from_short_name};
 
 use chrono::{DateTime, NaiveDateTime, Offset, TimeZone};
 use chrono_tz::Tz;
@@ -19,15 +34,16 @@ pub(super) enum ZoneSpec<'a> {
     Iana(&'a str),
     /// `Z` / `z`: UTC.
     Utc,
-    /// A numeric fixed-offset spelling (`+01:00`, `-0500`, …) — classified
-    /// by kind; the caller's own spelling is the text the one offset
-    /// grammar reads.
-    Fixed,
-    /// A `GMT`/`UTC` prefixed fixed offset (`GMT+03:00`, `UTC`), carrying
-    /// the spelling the value keeps verbatim as its zone (the reference
-    /// engine renders it back). Split from [`ZoneSpec::Fixed`] so a
-    /// consumer reads the classification instead of re-probing the leading
-    /// sign.
+    /// A numeric fixed-offset spelling (`+01:00`, `-0500`, …), carrying
+    /// the spelling the one offset grammar reads.
+    Fixed(&'a str),
+    /// A `GMT`/`UTC` prefixed fixed-offset zone (`GMT+03:00`, `UTC`): a
+    /// *named* zone with constant rules — the reference engine's
+    /// `ZoneId.of("UTC")` family, a region id, not an offset — so the value
+    /// keeps the spelling verbatim as its zone id, renders it in brackets
+    /// and never identifies by the offset it denotes. Split from
+    /// [`ZoneSpec::Fixed`] so a consumer reads the classification instead
+    /// of re-probing the leading sign.
     Prefixed(&'a str),
     /// Any other string. The formatting path falls back to the stored
     /// numeric offset for it.
@@ -37,7 +53,9 @@ pub(super) enum ZoneSpec<'a> {
 /// The zone specs that complete through a written offset — never a zone
 /// calendar: `Z`, a numeric offset, and a `GMT`/`UTC`-prefixed one. The
 /// one statement of the offset-completable subset, so the two completion
-/// sites and the resolver cannot drift on which spellings they take.
+/// sites and the resolver cannot drift on which spellings they take. A
+/// prefixed spelling is *named* as well (it answers [`ZoneSpec::zone_id`]):
+/// the written offset is how it resolves, not how it identifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WrittenZone {
     Utc,
@@ -52,7 +70,7 @@ impl<'a> ZoneSpec<'a> {
     pub(super) fn written(self) -> Option<WrittenZone> {
         match self {
             ZoneSpec::Utc => Some(WrittenZone::Utc),
-            ZoneSpec::Fixed => Some(WrittenZone::Fixed),
+            ZoneSpec::Fixed(_) => Some(WrittenZone::Fixed),
             ZoneSpec::Prefixed(_) => Some(WrittenZone::Prefixed),
             ZoneSpec::Iana(_) | ZoneSpec::Other(_) => None,
         }
@@ -70,38 +88,32 @@ impl<'a> ZoneSpec<'a> {
         }
     }
 
-    /// The IANA region this spelling names — the transport-only
-    /// classification the Bolt DateTimeZoneId struct choice reads
-    /// (ADR-0325): the database's single-word names are not transport
-    /// regions, so unlike [`Self::tz_name`] they answer `None`.
-    pub(super) fn iana_name(self) -> Option<&'a str> {
+    /// The named-zone id this spelling carries — the value's zone identity,
+    /// the id the ISO rendering brackets and Bolt transports as the
+    /// DateTimeZoneId `tz_id`: an IANA region, or a `GMT`/`UTC`-prefixed
+    /// fixed-offset zone (the reference engine's `ZoneId.of("UTC")`
+    /// family — a region id there, never a `ZoneOffset`), which the
+    /// construction seams keep in their canonical spelling
+    /// ([`prefixed_zone_id`]). The offset-only spellings — no zone, `Z`,
+    /// a numeric offset — answer `None`, and so does the database's
+    /// single-word set (`Iran`), which the transport rule (ADR-0325)
+    /// keeps offset-only.
+    pub(super) fn zone_id(self) -> Option<&'a str> {
         match self {
             ZoneSpec::Iana(name) => Some(name),
+            // The prefixed family is named when its tail parses — the
+            // proof the canonical id and the wire need; a malformed tail
+            // (`UTC+-01:00`, `GMT+x`) stays offset-only (inert beside the
+            // offset, exactly as it was before the family became named),
+            // and the constructor's own parse gives its typed rejection.
+            ZoneSpec::Prefixed(name) if parse_offset(name).is_ok() => Some(name),
             _ => None,
         }
     }
 }
 
-/// The numeric tail of a `GMT`/`UTC` prefixed fixed-offset spelling, or
-/// `None` when `z` carries no such prefix. The one prefix rule: the zone
-/// classifier and [`parse_offset`] both read it, so the accepted prefix set
-/// cannot drift. The probe is ASCII-case-insensitive (`Gmt+01:00`, `uTc`),
-/// never a hand-enumerated casing table.
-pub(super) fn strip_zone_prefix(z: &str) -> Option<&str> {
-    let (prefix, rest) = z.split_at_checked(3)?;
-    (prefix.eq_ignore_ascii_case("GMT") || prefix.eq_ignore_ascii_case("UTC")).then_some(rest)
-}
-
-/// The one leading-sign rule, shared by the offset grammar
-/// ([`parse_offset`]) and the ISO duration grammar: whether `s` negates
-/// (`-`), and `s` with exactly one sign character stripped (`+` or `-`; an
-/// unsigned spelling keeps its body).
-pub(super) fn split_leading_sign(s: &str) -> (bool, &str) {
-    (s.starts_with('-'), s.strip_prefix(['+', '-']).unwrap_or(s))
-}
-
-/// A `GMT`/`UTC` prefixed fixed-offset spelling (`GMT`, `UTC`, `GMT+03:00`,
-/// `UTC-05:30`).
+/// A `GMT`/`UTC` prefixed fixed-offset spelling (`GMT`, `UTC`,
+/// `GMT+03:00`, `UTC-05:30`).
 fn is_prefixed_fixed_offset(z: &str) -> bool {
     strip_zone_prefix(z)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('+') || rest.starts_with('-'))
@@ -113,7 +125,7 @@ pub(super) fn zone_kind(z: &str) -> ZoneSpec<'_> {
     } else if z.eq_ignore_ascii_case("Z") {
         ZoneSpec::Utc
     } else if z.starts_with('+') || z.starts_with('-') {
-        ZoneSpec::Fixed
+        ZoneSpec::Fixed(z)
     } else if is_prefixed_fixed_offset(z) {
         ZoneSpec::Prefixed(z)
     } else {
@@ -174,18 +186,72 @@ pub(super) fn resolve_local(tz: Tz, local: NaiveDateTime) -> LocalResolution {
     }
 }
 
-/// Resolve the IANA wall clock `local` in `zone` to its UTC offset in
+/// How a zone string resolves: through its tz-database calendar, or — the
+/// `GMT`/`UTC`-prefixed family only — as the constant offset the one
+/// offset grammar reads. The reference engine's `ZoneId.of("UTC")` family
+/// has fixed rules, so its offset never depends on the wall clock or the
+/// instant. The one classification preamble both exported resolvers
+/// share, so the accepted spelling set cannot drift between the
+/// wall-clock and instant readings.
+enum ZoneRules {
+    Calendar(Tz),
+    Fixed(i32),
+}
+
+impl ZoneRules {
+    /// The offset at one reading — the one spelling of the `Fixed`/`Calendar`
+    /// policy, so the two exported resolvers answer through it and never
+    /// re-split the pair.
+    fn offset_at(self, at: IanaAt) -> std::result::Result<i32, ZoneError> {
+        match self {
+            // A fixed-rules zone has no gap and no overlap; its offset is
+            // the wall clock's at every reading.
+            ZoneRules::Fixed(offset) => Ok(offset),
+            ZoneRules::Calendar(tz) => match at {
+                IanaAt::Local(local) => resolve_local(tz, local)
+                    .earliest()
+                    .ok_or(ZoneError::NonexistentWallTime)
+                    .map(|dt| dt.offset().fix().local_minus_utc()),
+                IanaAt::Utc(utc) => Ok(offset_at_utc(tz, utc)),
+            },
+        }
+    }
+}
+
+fn zone_rules(zone: &str) -> std::result::Result<ZoneRules, ZoneError> {
+    match zone_kind(zone) {
+        // The `GMT`/`UTC`-prefixed family — a named zone with fixed rules —
+        // resolves as its constant offset through the one offset grammar,
+        // exactly as [`resolved_zone`] reads it: a `tz_id` of `"UTC"` or
+        // `"GMT+03:00"` (a real reference-engine value) decodes, where the
+        // bare written spellings below are not zone ids. The prefix probe
+        // is case-insensitive, so a mixed-case `tz_id` resolves too — the
+        // lenient side of the reference decoder's case-sensitive
+        // `ZoneId.of`.
+        ZoneSpec::Prefixed(_) => parse_offset(zone)
+            .map(ZoneRules::Fixed)
+            .map_err(|_| ZoneError::UnknownZone),
+        // The tz-database names — IANA regions and the single-word
+        // spellings — resolve through their calendar.
+        ZoneSpec::Iana(_) | ZoneSpec::Other(_) => zone
+            .parse::<Tz>()
+            .map(ZoneRules::Calendar)
+            .map_err(|_| ZoneError::UnknownZone),
+        // `Z` and a numeric offset are not zone ids: a wire `tz_id` names
+        // a zone (ADR-0177 item 4), and the offset-only spellings travel
+        // as the DateTime structure's own offset field.
+        ZoneSpec::Utc | ZoneSpec::Fixed(_) => Err(ZoneError::UnknownZone),
+    }
+}
+
+/// Resolve the wall clock `local` in `zone` to its UTC offset in
 /// seconds (ADR-0178).
 ///
 /// A unique wall time yields its offset; a DST overlap yields the earliest
 /// (pre-transition) occurrence's offset. An unknown `zone` name and a wall
 /// time inside a DST gap are the two error outcomes.
 pub fn zone_offset_at(zone: &str, local: NaiveDateTime) -> std::result::Result<i32, ZoneError> {
-    let tz: Tz = zone.parse().map_err(|_| ZoneError::UnknownZone)?;
-    let dt = resolve_local(tz, local)
-        .earliest()
-        .ok_or(ZoneError::NonexistentWallTime)?;
-    Ok(dt.offset().fix().local_minus_utc())
+    zone_rules(zone)?.offset_at(IanaAt::Local(local))
 }
 
 /// How a wall clock stands in an IANA zone, before a caller applies its
@@ -345,111 +411,68 @@ pub(super) fn resolve_wall_forward(
     }
 }
 
-/// Resolve the IANA zone `zone` at the UTC instant `utc` to its UTC offset
+/// Resolve the named zone `zone` at the UTC instant `utc` to its UTC offset
 /// in seconds (ADR-0329, ADR-0340). Unlike a wall clock
 /// ([`zone_offset_at`]), an instant is never ambiguous, so an unknown zone
 /// is the only failure (`ZoneError::NonexistentWallTime` is unreachable
 /// here). The Bolt DateTimeZoneIdUTC decoder and UTC-instant zone
 /// conversion share this rule.
 pub fn zone_offset_at_utc(zone: &str, utc: NaiveDateTime) -> std::result::Result<i32, ZoneError> {
-    let tz: Tz = zone.parse().map_err(|_| ZoneError::UnknownZone)?;
-    Ok(tz.from_utc_datetime(&utc).offset().fix().local_minus_utc())
+    zone_rules(zone)?.offset_at(IanaAt::Utc(utc))
 }
 
-/// The IANA zone a short zone name (a `z` pattern field, e.g. `CEST`)
-/// denotes. Java resolves these through its built-in `ZoneName` table; the
-/// engine carries the subset its acceptance suite exercises, and an
-/// unrecognized spelling is a typed error at the call site — never a silent
-/// zero offset. Day-saving names map to the region whose rules decide the
-/// offset (the `CEST` spelling is Europe/Paris summer time).
-pub(super) fn zone_from_short_name(name: &str) -> Option<&'static str> {
-    ZONE_NAMES
-        .iter()
-        .find(|row| row.short_names.iter().any(|n| n.eq_ignore_ascii_case(name)))
-        .map(|row| row.zone)
-}
-
-/// How the formatter spells a zone in a `z`/`v` pattern field, for the
-/// zones the engine carries display names for.
-pub(super) struct ZoneDisplay {
-    /// `z`..`zzz`: the abbreviation.
-    pub(super) short_summer: &'static str,
-    /// `v`: the generic abbreviation.
-    pub(super) short_generic: &'static str,
-    /// `zzzz`: the long daylight-saving name.
-    pub(super) long_summer: &'static str,
-    /// `vvvv`: the long generic name.
-    pub(super) long_generic: &'static str,
-}
-
-/// One row of the zone-name vocabulary: the short names that denote `zone`
-/// (the parse direction, [`zone_from_short_name`]) and, where carried, the
-/// display spellings the formatter renders back ([`zone_display`]).
-struct ZoneNameRow {
-    short_names: &'static [&'static str],
-    zone: &'static str,
-    display: Option<ZoneDisplay>,
-}
-
-const ZONE_NAMES: [ZoneNameRow; 5] = [
-    ZoneNameRow {
-        short_names: &["CET", "CEST"],
-        zone: "Europe/Paris",
-        display: Some(ZoneDisplay {
-            short_summer: "CEST",
-            short_generic: "CET",
-            long_summer: "Central European Summer Time",
-            long_generic: "Central European Time",
-        }),
-    },
-    ZoneNameRow {
-        short_names: &["UTC"],
-        zone: "UTC",
-        display: None,
-    },
-    ZoneNameRow {
-        short_names: &["EST", "EDT"],
-        zone: "America/New_York",
-        display: None,
-    },
-    ZoneNameRow {
-        short_names: &["PST", "PDT"],
-        zone: "America/Los_Angeles",
-        display: None,
-    },
-    ZoneNameRow {
-        short_names: &["JST"],
-        zone: "Asia/Tokyo",
-        display: None,
-    },
-];
-
-/// The display spellings for `zone`, if the vocabulary carries any.
-pub(super) fn zone_display(zone: &str) -> Option<&'static ZoneDisplay> {
-    ZONE_NAMES
-        .iter()
-        .find(|row| row.zone == zone)
-        .and_then(|row| row.display.as_ref())
-}
-
-/// The IANA region a `Temporal::DateTime` zone names, or `None` for an
+/// The named-zone id a `Temporal::DateTime` zone carries, or `None` for an
 /// offset-only zone (no zone, `Z`, a numeric offset, any other spelling).
 /// The typed classification behind the Bolt DateTime vs DateTimeZoneId
-/// struct choice (ADR-0325), on the same [`zone_kind`] rule the formatter
-/// uses — [`ZoneSpec::iana_name`]'s Option-reading, the transport set,
-/// which unlike the resolution set ([`ZoneSpec::tz_name`]) excludes the
-/// database's single-word names.
+/// struct choice (ADR-0325), the ISO suffix's bracket (the reference engine
+/// renders a named zone id back: `…Z[UTC]`, `…+01:00[Europe/Stockholm]`)
+/// and the `=` zone identity ([`ZoneId`]) — on the same [`zone_kind`] rule
+/// every consumer reads — [`ZoneSpec::zone_id`]'s Option-reading, the
+/// transport set, which unlike the resolution set ([`ZoneSpec::tz_name`])
+/// excludes the database's single-word names.
 pub fn zone_region(zone: Option<&str>) -> Option<&str> {
-    zone.map(zone_kind).and_then(ZoneSpec::iana_name)
+    zone.map(zone_kind).and_then(ZoneSpec::zone_id)
+}
+
+/// The canonical named-zone id a zone spelling names — the
+/// `GMT`/`UTC`-prefixed family in its canonical spelling
+/// ([`prefixed_zone_id`]), a tz-database name verbatim — or `None` for an
+/// offset-only spelling. The decode-side seams — Bolt's DateTimeZoneId
+/// `tz_id`, the FFI zone argument — store this id, so one zone keeps one
+/// identity whatever casing the wire carried: a value built from a
+/// mixed-case spelling renders, compares and re-encodes as the canonical
+/// id, the form the reference engine's `ZoneId.of` decodes.
+pub fn canonical_zone_id(zone: &str) -> Option<String> {
+    match zone_kind(zone) {
+        ZoneSpec::Iana(_) | ZoneSpec::Other(_) => Some(zone.to_string()),
+        ZoneSpec::Prefixed(spelling) => Some(prefixed_zone_id(spelling)),
+        ZoneSpec::Utc | ZoneSpec::Fixed(_) => None,
+    }
+}
+
+/// The canonical spelling of a **stored** zone id — the prefixed family
+/// through [`prefixed_zone_id`], every other spelling verbatim (an IANA
+/// region, a numeric offset the pattern formatter's zone-id fields read,
+/// `Z`): the one canonicalization the value-entry seams
+/// (`convert::cypher_to_value`, the Arrow named-zone arm) apply, so a
+/// zone string reaching the engine's values from a model, a wire or a
+/// reader renders, compares and re-encodes as the id the engine's own
+/// constructors would have kept.
+pub fn canonical_stored_zone(zone: &str) -> String {
+    match zone_kind(zone) {
+        ZoneSpec::Prefixed(spelling) => prefixed_zone_id(spelling),
+        _ => zone.to_string(),
+    }
 }
 
 /// The tz-database region a zone spelling names — the spellings that
 /// resolve through [`iana_offset_at`] and so carry a zone calendar a
 /// consumer re-resolves against (`Europe/Stockholm`, and the database's
 /// single-word names like `Iran`). Every offset-only spelling — no zone,
-/// `Z`, a numeric offset, a `GMT`/`UTC`-prefixed one — answers `None`:
-/// it has a constant offset and no calendar. [`ZoneSpec::tz_name`]'s
-/// Option-reading, for the values that carry their zone as a string.
+/// `Z`, a numeric offset — and every `GMT`/`UTC`-prefixed one answers
+/// `None`: it has a constant offset and no calendar.
+/// [`ZoneSpec::tz_name`]'s Option-reading, for the values that carry their
+/// zone as a string.
 pub(super) fn calendar_zone(zone: Option<&str>) -> Option<&str> {
     zone.map(zone_kind).and_then(ZoneSpec::tz_name)
 }
@@ -513,102 +536,33 @@ impl ResolvedZone {
     }
 }
 
-/// The largest UTC offset the offset grammar accepts (`±18:00`), the bound
-/// the reference engine enforces on a zone offset. Public so a surface that
-/// builds a zoned value from components (the C ABI's params builder,
-/// ADR-0502 §4) applies the same bound instead of re-deriving it.
-pub const MAX_OFFSET_SECONDS: i64 = 18 * 3600;
-
-/// The one spelling of an invalid offset (`+45`, a non-numeric field, an
-/// out-of-range value).
-pub(super) fn invalid_offset(s: &str) -> Error {
-    Error::argument_error(format!("invalid timezone offset '{s}'"))
-}
-
-/// The UTC offset in seconds a zone spelling denotes: `Z`, a signed
-/// numeric spelling — an hour run with optional minute and second fields,
-/// compact (`-0130`) or colon-separated (`+01:30`) — or a `GMT`/`UTC`
-/// prefixed one (`GMT+03:00`, bare `UTC`). The one offset grammar, beside
-/// the classifier it shares [`strip_zone_prefix`] with. The grammar
-/// carries at most one leading sign — the sign is optional, so a pattern
-/// field reading an unsigned digit run takes it as positive — and the
-/// digit-or-colon tail check is the typed rejection that answers a second
-/// sign character, never a sign silently folded away.
-///
-/// The sum is checked through `unsigned_abs`: a user-controlled field can
-/// saturate the signed total to `i64::MIN`, whose `abs()` panics in debug
-/// builds, so the magnitude — never the signed value — is what the bound
-/// compares.
-pub(super) fn parse_offset(s: &str) -> Result<i32> {
-    if s == "Z" || s == "z" {
-        return Ok(0);
-    }
-    // A `GMT`/`UTC` prefixed fixed offset (`GMT+03:00`, `UTC`) is the same
-    // offset as its numeric tail; the prefix is the zone spelling the value
-    // renders, not part of the arithmetic.
-    let numeric = strip_zone_prefix(s).unwrap_or(s);
-    if numeric.is_empty() {
-        return Ok(0);
-    }
-    // One optional sign, through the one leading-sign rule
-    // ([`split_leading_sign`]); the digit-or-colon tail check below is the
-    // typed rejection that answers a second sign character.
-    let (neg, rest) = split_leading_sign(numeric);
-    let sign: i64 = if neg { -1 } else { 1 };
-    if !rest.chars().all(|c| c.is_ascii_digit() || c == ':') {
-        return Err(invalid_offset(s));
-    }
-    // Fields are user-controlled digit runs; a field that is not a number is
-    // a typed rejection, never a silent zero.
-    let field = |value: &str| -> Result<i64> { value.parse().map_err(|_| invalid_offset(s)) };
-    let (h, m, sec): (i64, i64, i64) = if rest.contains(':') {
-        // The split spells the optional minute/second defaulting once:
-        // a shorter arm's missing fields are 0, a longer one is the typed
-        // rejection — no per-field collect-then-index pair.
-        match rest.split(':').collect::<Vec<_>>().as_slice() {
-            [h] => (field(h)?, 0, 0),
-            [h, m] => (field(h)?, field(m)?, 0),
-            [h, m, sec] => (field(h)?, field(m)?, field(sec)?),
-            _ => return Err(invalid_offset(s)),
-        }
-    } else {
-        // The digit check above already proved the run is ASCII digits, so
-        // the byte-sliced fields below are whole numerals.
-        match rest.len() {
-            0..=2 => (field(rest)?, 0, 0),
-            4 => (field(&rest[..2])?, field(&rest[2..])?, 0),
-            6 => (field(&rest[..2])?, field(&rest[2..4])?, field(&rest[4..])?),
-            _ => return Err(invalid_offset(s)),
-        }
-    };
-    let total = sign
-        * h.saturating_mul(3600)
-            .saturating_add(m.saturating_mul(60))
-            .saturating_add(sec);
-    if total.unsigned_abs() > MAX_OFFSET_SECONDS as u64 {
-        return Err(invalid_offset(s));
-    }
-    i32::try_from(total).map_err(|_| invalid_offset(s))
-}
-
 /// The [`ResolvedZone`] a classified zone spelling names at `at` — the one
 /// zone-resolution seam: the tz-database specs ([`ZoneSpec::tz_name`]'s
 /// set) resolve through the tz database, and every written spelling
 /// ([`ZoneSpec::written`]'s set, the exact complement) is a constant
-/// offset — `Z` keeps the canonical UTC spelling, a numeric or
-/// `GMT`/`UTC`-prefixed one its own, read by the one offset grammar. A
+/// offset — `Z` keeps the canonical UTC spelling, a numeric one is
+/// offset-only, and a `GMT`/`UTC`-prefixed one keeps its canonical
+/// id, each read by the one offset grammar. A
 /// consumer with a wall clock reads [`offset_from_map_local`]; this seam
 /// itself never shifts one.
-fn resolved_zone(spec: ZoneSpec<'_>, spelling: &str, at: IanaAt) -> Result<ResolvedZone> {
+fn resolved_zone(spec: ZoneSpec<'_>, at: IanaAt) -> Result<ResolvedZone> {
     Ok(match spec {
         ZoneSpec::Iana(name) | ZoneSpec::Other(name) => ResolvedZone {
             offset: iana_offset_at(name, at)?,
-            zone: Some(String::from(spelling)),
+            zone: Some(String::from(name)),
         },
         ZoneSpec::Utc => ResolvedZone::utc(),
-        ZoneSpec::Fixed | ZoneSpec::Prefixed(_) => ResolvedZone {
+        // A numeric spelling keeps its text as the stored zone: the
+        // identity, the ISO suffix and the wire classify it offset-only
+        // (`zone_id` answers `None`), while the pattern formatter's
+        // zone-id fields read the spelling it wrote.
+        ZoneSpec::Fixed(spelling) => ResolvedZone {
             offset: parse_offset(spelling)?,
             zone: Some(String::from(spelling)),
+        },
+        ZoneSpec::Prefixed(spelling) => ResolvedZone {
+            offset: parse_offset(spelling)?,
+            zone: Some(prefixed_zone_id(spelling)),
         },
     })
 }
@@ -616,7 +570,7 @@ fn resolved_zone(spec: ZoneSpec<'_>, spelling: &str, at: IanaAt) -> Result<Resol
 /// The [`ResolvedZone`] a `timezone` string names, resolved at `at`: the
 /// single `zone_kind` match behind [`offset_from_map`].
 pub(super) fn offset_for_zone(z: &str, at: IanaAt) -> Result<ResolvedZone> {
-    resolved_zone(zone_kind(z), z, at)
+    resolved_zone(zone_kind(z), at)
 }
 
 /// The [`ResolvedZone`] a map's `timezone` field names, resolved at `at`
@@ -774,7 +728,7 @@ pub(super) fn offset_from_map_local(
                         },
                     )
                 }
-                _ => (local, resolved_zone(spec, z, IanaAt::Local(local))?),
+                _ => (local, resolved_zone(spec, IanaAt::Local(local))?),
             })
         }
         Some(_) => Err(Error::argument_error("timezone must be STRING")),

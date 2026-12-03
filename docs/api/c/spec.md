@@ -257,7 +257,7 @@ stays usable:
 | `relate_value_year/_month/_day(v, int64_t *out)` | DATE, DATETIME, LOCAL_DATETIME | month 1-12, day 1-31 |
 | `relate_value_hour/_minute/_second/_nanosecond(v, int64_t *out)` | TIME, LOCAL_TIME, DATETIME, LOCAL_DATETIME | nanosecond is sub-second, 0-999999999 |
 | `relate_value_offset_seconds(v, int64_t *out)` | TIME, DATETIME | the UTC offset |
-| `relate_value_zone(v)` | TIME, DATETIME | the IANA zone id (`"Europe/Stockholm"`), or `""` when the value carries only an offset (always `""` for TIME); result-owned |
+| `relate_value_zone(v)` | TIME, DATETIME | the named-zone id (`"Europe/Stockholm"`, `"UTC"`), or `""` when the value carries only an offset (always `""` for TIME); result-owned |
 | `relate_value_duration(v, int64_t *months, *days, *seconds, *nanos)` | DURATION | the four lossless components; `PT36H` ≠ `P1DT12H` |
 | `relate_value_point(v, int32_t *srid, int32_t *dim, double *x, *y, *z)` | POINT | dim 2 or 3; x/y = longitude/latitude for a geographic srid; `z` written only when `*dim` is 3; every out-param must be non-NULL |
 | `relate_value_vector_dtype(v)` | VECTOR | the engine's canonical coordinate-type name — `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER`, `FLOAT16`, `BFLOAT16`, `FLOAT32` or `FLOAT`; result-owned |
@@ -340,7 +340,7 @@ are read as C strings; an interior NUL in a name is a defined refusal).
 | `relate_params_put_local_time(p, name, hour, minute, second, nanosecond, &err)` | wall clock only |
 | `relate_params_put_time(p, name, hour, minute, second, nanosecond, offset_seconds, zone, &err)` | wall clock + offset; a non-NULL zone supplies the offset, resolved at the current instant as Cypher's `time({timezone: …})` does — a TIME keeps no zone id |
 | `relate_params_put_local_datetime(p, name, y, mo, d, h, mi, s, ns, &err)` | wall clock only |
-| `relate_params_put_datetime(p, name, y, mo, d, h, mi, s, ns, offset_seconds, zone, &err)` | NULL zone: offset-only. Non-NULL IANA zone: the value keeps the zone (the walker reads it back); the offset is resolved from it at that wall clock, `offset_seconds` ignored; a DST overlap takes the earlier offset (ADR-0178), a gap refuses |
+| `relate_params_put_datetime(p, name, y, mo, d, h, mi, s, ns, offset_seconds, zone, &err)` | NULL zone: offset-only. Non-NULL named zone (an IANA region or a `UTC`/`GMT`-prefixed zone like `"UTC"`): the value keeps the zone in its canonical spelling (`utc` keeps `UTC`, `gmt+3` keeps `GMT+03:00`; the walker reads it back); the offset is resolved from it at that wall clock, `offset_seconds` ignored; a DST overlap takes the earlier offset (ADR-0178), a gap refuses |
 | `relate_params_put_duration(p, name, months, days, seconds, nanos, &err)` | any int64 values; the walker reads back the engine's normalized split |
 | `relate_params_put_point(p, name, int32_t srid, x, y, const double *z, &err)` | 7203/4326 with `z` NULL; 9157/4979 with `z` pointing at the third coordinate; any other pairing refuses |
 | `relate_params_put_vector_float(p, name, const char *dtype, const double *values, size_t dim, &err)` | the four `FLOAT*` dtypes; each coordinate exactly representable |

@@ -110,12 +110,21 @@ fn time_truncate_resolves_timezone_at_the_pinned_utc_instant() {
 }
 
 #[test]
-fn zone_region_classifies_iana_names_only() {
+fn zone_region_classifies_the_named_zone_ids() {
     assert_eq!(
         zone_region(Some("Europe/Stockholm")),
         Some("Europe/Stockholm")
     );
-    for offset_only in [None, Some("Z"), Some("+01:00"), Some("UTC")] {
+    // The `GMT`/`UTC`-prefixed family is a named zone id — the reference
+    // engine's `ZoneId.of("UTC")` family, a region there, never a
+    // `ZoneOffset`: `datetime('…[UTC]')` renders `…Z[UTC]` and never
+    // equals the `Z` it prints beside.
+    for named in ["UTC", "GMT", "GMT+03:00", "UTC-05:30"] {
+        assert_eq!(zone_region(Some(named)), Some(named), "{named}");
+    }
+    // Offset-only spellings stay offset-only, and the database's
+    // single-word names are not transport regions (ADR-0325).
+    for offset_only in [None, Some("Z"), Some("+01:00"), Some("Iran")] {
         assert_eq!(zone_region(offset_only), None, "{offset_only:?}");
     }
 }
@@ -207,6 +216,108 @@ fn zoned_literal_dst_fall_back_resolves_the_earlier_occurrence() {
     );
 }
 
+/// REL8-2615: a `GMT`/`UTC`-prefixed bracketed zone is a *named* zone id —
+/// the reference engine's `ZoneId.of("UTC")` family, a zone region with
+/// fixed rules there, never a `ZoneOffset`. The value keeps the id (live
+/// reference: `datetime('2024-02-29T10:15[UTC]')` renders
+/// `2024-02-29T10:15:00Z[UTC]`, an IANA bracket unchanged beside it),
+/// identifies by it — so it never equals the `Z` it prints beside, while
+/// two `[UTC]` spellings of one instant stay equal — and orders after
+/// every offset-only spelling of the same instant (the
+/// offset-zone-before-named-zone tiebreak: `Z` < `[UTC]`).
+#[test]
+fn utc_bracketed_zone_is_a_named_zone_id() {
+    let utc = parse_iso("datetime", "2024-02-29T10:15[UTC]").unwrap();
+    let utc_again = parse_iso("datetime", "2024-02-29T10:15[UTC]").unwrap();
+    // The zone id renders in brackets beside the zero offset's `Z`, both
+    // with and without a written matching offset, and an IANA bracket is
+    // unchanged — the engines-agree guard.
+    assert_eq!(utc.iso_string(), "2024-02-29T10:15Z[UTC]");
+    assert_eq!(utc.full_seconds_string(), "2024-02-29T10:15:00Z[UTC]");
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29T10:15+00:00[UTC]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-02-29T10:15:00Z[UTC]"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29T10:15[Europe/Stockholm]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-02-29T10:15:00+01:00[Europe/Stockholm]"
+    );
+    // The whole prefixed family keeps its id; `GMT` and `UTC` name
+    // different zones, each never equal to the offset it denotes.
+    let gmt = parse_iso("datetime", "2024-02-29T10:15[GMT]").unwrap();
+    assert_eq!(gmt.full_seconds_string(), "2024-02-29T10:15:00Z[GMT]");
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29T13:15[UTC+03:00]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-02-29T13:15:00+03:00[UTC+03:00]"
+    );
+    // The same instant, spelled offset-only: `Z` and `+00:00` are each
+    // other's equal, never the named zone's.
+    let z = parse_iso("datetime", "2024-02-29T10:15Z").unwrap();
+    let zero = parse_iso("datetime", "2024-02-29T10:15+00:00").unwrap();
+    assert!(z.equals(&zero));
+    assert!(!utc.equals(&z));
+    assert!(!utc.equals(&zero));
+    assert!(utc.equals(&utc_again));
+    assert!(!utc.equals(&gmt));
+    assert!(!gmt.equals(&z));
+    // Ordering ranks the instant first, then the offset, then the zone —
+    // so the same instant's offset-only spellings order before its named
+    // ones, and two named ids of one instant order by name.
+    assert_eq!(z.compare(&utc), Some(Ordering::Less));
+    assert_eq!(utc.compare(&z), Some(Ordering::Greater));
+    assert_eq!(utc.compare(&utc_again), Some(Ordering::Equal));
+    assert_eq!(utc.compare(&gmt), Some(Ordering::Greater));
+    // The exported resolvers read the written-offset family through the
+    // one offset grammar at either reading — fixed rules, so no wall clock
+    // or instant moves it. The bare written spellings (`Z`, a numeric
+    // offset) are not zone ids: a wire `tz_id` names a zone
+    // (ADR-0177 item 4).
+    let wall = naive_utc(2024, 2, 29, 10, 15, 0);
+    assert_eq!(zone_offset_at("UTC", wall), Ok(0));
+    assert_eq!(zone_offset_at("GMT+03:00", wall), Ok(10800));
+    assert_eq!(zone_offset_at_utc("UTC", wall), Ok(0));
+    assert_eq!(zone_offset_at_utc("GMT+03:00", wall), Ok(10800));
+    assert_eq!(zone_offset_at("Z", wall), Err(ZoneError::UnknownZone));
+    assert_eq!(zone_offset_at("+01:00", wall), Err(ZoneError::UnknownZone));
+    // A mixed-case spelling canonicalizes — the prefix upper-cased, the
+    // tail the one canonical offset rendering, a zero tail the bare
+    // prefix — the reference engine's `ZoneId.ofOffset` form, so the id
+    // that renders and travels is the id a peer decodes.
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29T10:15[utc]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-02-29T10:15:00Z[UTC]"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29T13:15[gmt+3]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-02-29T13:15:00+03:00[GMT+03:00]"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29T10:15[UTC+00:00]")
+            .unwrap()
+            .full_seconds_string(),
+        "2024-02-29T10:15:00Z[UTC]"
+    );
+    assert_eq!(
+        construct_datetime(Some(&component_map(&[
+            ("year", Value::Int(2024)),
+            ("timezone", Value::String("utc".into())),
+        ])))
+        .unwrap()
+        .iso_string(),
+        "2024-01-01T00:00Z[UTC]"
+    );
+}
+
 /// A bracketed named zone must agree with a supplied offset: the zone's own
 /// offset is authoritative, so a contradicting offset is rejected instead of
 /// being silently replaced.
@@ -235,10 +346,12 @@ fn offsets_are_bounded_and_time_literals_reject_named_zones() {
     assert!(parse_iso("time", "12:34:56[Europe/Stockholm]").is_err());
 }
 
-/// A `GMT`/`UTC` prefixed offset keeps its spelling as the value's time zone
-/// while the arithmetic uses the numeric tail.
+/// A `GMT`/`UTC` prefixed zone keeps its spelling as the value's zone id
+/// while the arithmetic uses the numeric tail — and the id is named, so the
+/// ISO rendering brackets it exactly as the reference engine renders the
+/// `ZoneId.of("GMT+03:00")` family back.
 #[test]
-fn gmt_prefixed_offsets_keep_their_spelling() {
+fn gmt_prefixed_zones_keep_their_spelling() {
     let dt = construct_datetime(Some(&component_map(&[
         ("year", Value::Int(2025)),
         ("timezone", Value::String("GMT+03:00".into())),
@@ -253,7 +366,52 @@ fn gmt_prefixed_offsets_keep_their_spelling() {
         Value::String("+03:00".into())
     );
     assert_eq!(dt.component("offsetMinutes").unwrap(), Value::Int(180));
-    assert_eq!(dt.iso_string(), "2025-01-01T00:00+03:00");
+    assert_eq!(dt.iso_string(), "2025-01-01T00:00+03:00[GMT+03:00]");
+}
+
+/// A numeric `timezone` spelling keeps its text as the stored zone: the
+/// `=` identity, the ISO suffix and the wire read it as offset-only, while
+/// the pattern formatter's zone-id fields (`VV`, `z`) read the spelling it
+/// wrote.
+#[test]
+fn numeric_timezone_spellings_keep_their_text() {
+    let dt = construct_datetime(Some(&component_map(&[
+        ("year", Value::Int(2024)),
+        ("timezone", Value::String("+01:00".into())),
+    ])))
+    .unwrap();
+    assert_eq!(dt.iso_string(), "2024-01-01T00:00+01:00");
+    assert_eq!(format_pattern(&dt, "VV").unwrap(), "+01:00");
+    assert_eq!(format_pattern(&dt, "z").unwrap(), "+01:00");
+}
+
+/// The canonical spelling of a stored zone id: the prefixed family
+/// canonicalized from its own tail, every other spelling verbatim — the
+/// one rule the value-entry seams (`convert::cypher_to_value`) apply, so
+/// a zone string a model, wire or reader carried keeps the id the
+/// engine's own constructors would have kept.
+#[test]
+fn canonical_stored_zone_spellings() {
+    assert_eq!(canonical_stored_zone("utc"), "UTC");
+    assert_eq!(canonical_stored_zone("gmt+3"), "GMT+03:00");
+    assert_eq!(canonical_stored_zone("UTC+00:00"), "UTC");
+    for verbatim in ["Europe/Stockholm", "+01:00", "Z", "Iran"] {
+        assert_eq!(canonical_stored_zone(verbatim), verbatim, "{verbatim}");
+    }
+}
+
+/// A malformed `GMT`/`UTC` tail never joins the named family: the
+/// classifier's gate proves the tail parses, so `GMT+x` stays
+/// offset-only — inert beside the offset, exactly as it was before the
+/// family became named — and never renders a contradictory bracket or
+/// travels as a `tz_id` the resolvers reject.
+#[test]
+fn malformed_prefixed_tails_stay_offset_only() {
+    assert_eq!(zone_region(Some("GMT+x")), None);
+    assert_eq!(zone_region(Some("UTC+abc")), None);
+    assert_eq!(canonical_stored_zone("GMT+x"), "GMT+x");
+    let wall = naive_utc(2024, 2, 29, 10, 15, 0);
+    assert_eq!(zone_offset_at("GMT+x", wall), Err(ZoneError::UnknownZone));
 }
 
 /// The one overlap policy: each variant keeps or rejects its own

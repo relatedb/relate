@@ -63,8 +63,10 @@ pub(super) fn fixed_offset(offset_seconds: i64) -> Result<FixedOffset, String> {
 }
 
 /// The zone argument of a zoned putter: NULL selects the offset; otherwise
-/// an IANA region id (`Europe/Stockholm`) — the zones a DATETIME keeps and
-/// the walker reports back. Offset-only spellings pass as the offset.
+/// a named-zone id — an IANA region (`Europe/Stockholm`) or a
+/// `UTC`/`GMT`-prefixed fixed-offset zone (`UTC`, `GMT+03:00`) — the zones
+/// a DATETIME keeps and the walker reports back. Offset-only spellings
+/// pass as the offset.
 ///
 /// # Safety
 /// `zone` must be null or a NUL-terminated string.
@@ -77,7 +79,7 @@ pub(super) unsafe fn zone_arg(zone: *const c_char) -> Result<Option<String>, Str
     let zone = unsafe { read_cstr_bounded(zone, MAX_PARAM_NAME_BYTES, "zone name") }?;
     if zone_region(Some(&zone)).is_none() {
         return Err(format!(
-            "zone '{zone}' is not an IANA region id; pass an offset-only zone as offset_seconds"
+            "zone '{zone}' is not a named zone id; pass an offset-only zone as offset_seconds"
         ));
     }
     Ok(Some(zone))

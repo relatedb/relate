@@ -530,8 +530,9 @@ relate_value relate_value_map_get(relate_value v, const char *key);
  *   hour, minute, second, nanosecond (sub-second, 0-999999999):
  *     TIME, LOCAL_TIME, DATETIME, LOCAL_DATETIME
  *   offset_seconds (UTC offset): TIME, DATETIME
- *   zone: TIME, DATETIME — the IANA zone id ("Europe/Stockholm"), or ""
- *     when the value carries only an offset (always "" for TIME).
+ *   zone: TIME, DATETIME — the named-zone id ("Europe/Stockholm",
+ *     "UTC"), or "" when the value carries only an offset (always ""
+ *     for TIME).
  *     Result-owned.
  */
 relate_status relate_value_year(relate_value v, int64_t *out);
@@ -633,12 +634,13 @@ relate_status relate_params_put_string(relate_params p, const char *name, const 
 /*
  * Temporals from components.
  *   DATE, LOCAL_TIME, LOCAL_DATETIME: the wall clock only.
- *   TIME: the wall clock and offset_seconds. A non-NULL zone (an IANA
- *     region id, "America/New_York") supplies the offset instead, resolved
- *     at the current instant as Cypher's time({timezone: ...}) does; a
- *     TIME keeps no zone id (the walker's zone reads "").
+ *   TIME: the wall clock and offset_seconds. A non-NULL zone (a named
+ *     zone id, "America/New_York" or "UTC") supplies the offset instead,
+ *     resolved at the current instant as Cypher's time({timezone: ...})
+ *     does; a TIME keeps no zone id (the walker's zone reads "").
  *   DATETIME: the local wall clock and offset_seconds — or, with a
- *     non-NULL zone (an IANA region id, "Europe/Stockholm"), the zone,
+ *     non-NULL zone (a named zone id: an IANA region "Europe/Stockholm",
+ *     or a UTC/GMT-prefixed zone "UTC", "GMT+03:00"), the zone,
  *     which the value keeps (relate_value_zone reads it back). The
  *     offset is then resolved from the zone at that wall clock and
  *     offset_seconds is ignored: a DST overlap takes the earlier offset

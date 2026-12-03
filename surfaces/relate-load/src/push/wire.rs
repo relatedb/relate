@@ -455,13 +455,14 @@ fn query_api_coordinates_type(kind: VectorCoordKind) -> Result<&'static str, Loa
 /// `OffsetDateTime` — both decode back into the engine's one `datetime`
 /// kind. The named/offset split is [`zone_region`], the one classification
 /// the renderer's bracket rule and Bolt's DateTime vs DateTimeZoneId
-/// struct choice already consult (ADR-0325): only an IANA region name
-/// renders — and therefore travels — bracketed. Every other zone spelling
-/// (`none`, `Z`/`UTC`, a numeric or prefixed fixed offset) renders
-/// offset-only and must travel as `OffsetDateTime`, mirroring the server's
-/// own emission — its typed response for `RETURN datetime()` (a UTC zone)
-/// is `OffsetDateTime …Z` (verified against 2026.10: `ZonedDateTime` with
-/// an offset-only `_value` answers HTTP 400).
+/// struct choice already consult (ADR-0325): only a named-zone id — an
+/// IANA region or a `UTC`/`GMT`-prefixed zone — renders — and therefore
+/// travels — bracketed. Every other zone spelling (`none`, `Z`, a numeric
+/// offset) renders offset-only and must travel as `OffsetDateTime`,
+/// mirroring the server's own emission — its typed response for
+/// `RETURN datetime()` (a `Z` zone) is `OffsetDateTime …Z` (verified
+/// against 2026.10: `ZonedDateTime` with an offset-only `_value` answers
+/// HTTP 400).
 fn temporal_tag(t: &Temporal) -> WireTag {
     match t {
         Temporal::Date(_) | Temporal::CivilDate { .. } => WireTag::Date,
@@ -475,9 +476,10 @@ fn temporal_tag(t: &Temporal) -> WireTag {
 }
 
 /// The wire tag of one zoned datetime's zone spelling: `ZonedDateTime`
-/// for a named IANA region (the payload that tag demands —
-/// `±HH:MM[Zone]` — is exactly what the renderer emits for one),
-/// `OffsetDateTime` for every other spelling (see [`temporal_tag`]).
+/// for a named-zone id (an IANA region or a `UTC`/`GMT`-prefixed zone —
+/// the payload that tag demands — `±HH:MM[Zone]` — is exactly what the
+/// renderer emits for one), `OffsetDateTime` for every other spelling
+/// (see [`temporal_tag`]).
 fn zoned_tag(zone: Option<&str>) -> WireTag {
     match zone_region(zone) {
         Some(_) => WireTag::ZonedDateTime,

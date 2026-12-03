@@ -30,7 +30,8 @@ use super::{
 /// The one view over the zoned partition (ADR-0683) — the facts the
 /// zoned relations read, matched out of either representation by
 /// [`kind_key`]: the UTC instant (wide `i128` epoch nanoseconds), the
-/// offset, the IANA region (`None` for a plain offset spelling) and the
+/// offset, the named-zone id (an IANA region or a `UTC`/`GMT`-prefixed
+/// zone; `None` for a plain offset spelling) and the
 /// matched-out source, from which the local wall clock
 /// ([`ZonedView::wall`]) is derived on demand — the ordering relations
 /// and the group key never read it, so their comparisons skip the offset
@@ -182,17 +183,10 @@ fn compare_keys(a: KindKey<'_>, b: KindKey<'_>) -> Option<Ordering> {
                 offset: ob,
             },
         ) => Some(a.cmp(&b).then_with(|| oa.cmp(&ob))),
-        // A zoned pair — both representations — orders by the one instant
-        // both representations share (ADR-0683), then offset, then zone.
-        (KindKey::Zoned(a), KindKey::Zoned(b)) => Some(
-            a.parts
-                .instant
-                .cmp(&b.parts.instant)
-                .then_with(|| a.parts.offset.cmp(&b.parts.offset))
-                // A named (IANA) zone sorts after the plain offset it
-                // equals, by name: `None < Some(_)`.
-                .then_with(|| a.parts.region.cmp(&b.parts.region)),
-        ),
+        // A zoned pair — both representations — orders by the one zoned
+        // ordering [`ZonedParts`] derives: instant, then offset, then the
+        // named-zone id with the offset-only spellings first.
+        (KindKey::Zoned(a), KindKey::Zoned(b)) => Some(a.parts.cmp(&b.parts)),
         // Unlike kinds, and durations (not orderable at all — only `=`
         // is defined for them), answer the null result.
         _ => None,

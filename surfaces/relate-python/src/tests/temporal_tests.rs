@@ -154,19 +154,47 @@ fn test_microsecond_time_result_is_stdlib_time() {
 fn test_offset_only_zone_spellings_stay_stdlib() {
     with_py(|py| {
         // The engine stores offset-only datetimes with a zone *spelling*
-        // (`Z`, the map constructor's default; `UTC`), not a name. A stdlib
-        // datetime keeps the offset those spellings denote, so nothing is lost
-        // and the type must stay stdlib — a named zone is the only zone a
-        // stdlib datetime cannot carry.
+        // (`Z`, the map constructor's default), not a name. A stdlib
+        // datetime keeps the offset those spellings denote, so nothing is
+        // lost and the type must stay stdlib — a named zone is the only
+        // zone a stdlib datetime cannot carry.
         for expr in [
             "datetime({year: 2024, month: 1, day: 2})",
             "datetime({year: 2024, month: 1, day: 2, timezone: 'Z'})",
-            "datetime({year: 2024, month: 1, day: 2, timezone: 'UTC'})",
         ] {
             let (value, type_name) = temporal_result(py, expr);
             assert_eq!(type_name, "datetime", "{expr}");
             assert_eq!(temporal_attr::<u32>(&value, "microsecond"), 0, "{expr}");
         }
+    });
+}
+
+#[test]
+fn test_named_utc_zone_result_is_temporal() {
+    with_py(|py| {
+        // A `UTC`-zoned value carries a named-zone id (`Z[UTC]`), exactly
+        // like an IANA region — the one zone a stdlib datetime cannot
+        // carry — so it crosses as the rich `Temporal`, its text and
+        // `zone_name` carrying the id the engine kept.
+        let (value, type_name) = temporal_result(
+            py,
+            "datetime({year: 2024, month: 1, day: 2, timezone: 'UTC'})",
+        );
+        assert_eq!(type_name, "Temporal");
+        assert_eq!(temporal_attr::<String>(&value, "kind"), "datetime");
+        assert_eq!(
+            temporal_attr::<String>(&value, "text"),
+            "2024-01-02T00:00Z[UTC]"
+        );
+        assert_eq!(temporal_attr::<u32>(&value, "nanosecond"), 0);
+        assert_eq!(
+            temporal_attr::<Option<i32>>(&value, "offset_seconds"),
+            Some(0)
+        );
+        assert_eq!(
+            temporal_attr::<Option<String>>(&value, "zone_name"),
+            Some("UTC".to_string())
+        );
     });
 }
 
