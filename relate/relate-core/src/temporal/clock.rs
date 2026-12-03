@@ -124,11 +124,10 @@ impl ClockKind {
         self.has_date() && self.has_time()
     }
 
-    /// Every clock kind, in table order — the enumeration the tests iterate
-    /// over the kind vocabulary; a kind's spelling always comes from
-    /// [`ClockKind::name`], never a second copy.
-    #[cfg(test)]
-    pub(super) fn all() -> impl Iterator<Item = ClockKind> {
+    /// Every clock kind, in table order — the one enumeration of the kind
+    /// vocabulary; a kind's spelling always comes from [`ClockKind::name`],
+    /// never a second copy.
+    pub fn all() -> impl Iterator<Item = ClockKind> {
         Self::TABLE.iter().map(|(_, kind)| *kind)
     }
 }

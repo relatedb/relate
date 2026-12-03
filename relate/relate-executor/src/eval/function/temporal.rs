@@ -119,7 +119,10 @@ pub(super) fn truncate_call(kind: temporal::ClockKind, vals: Vec<Value>) -> Resu
     };
     match value {
         Value::Temporal(value) => Ok(Value::Temporal(temporal::truncate(kind, unit, value, map)?)),
-        Value::Null => Ok(Value::Null),
+        // Live rejects a null value argument as the call's own failure —
+        // ProcedureCallFailed under 42001 (probed 2026-12-03 on
+        // 2026.10.2, every kind), not a null propagation.
+        Value::Null => Err(Error::procedure_call("Invalid call signature for Truncate")),
         // Live rejects the non-temporal value as the call's own failure —
         // ProcedureCallFailed under 42001 (probed 2026-11-20 on 2026.10.1
         // for both truncate spellings), not a syntax rejection.
@@ -238,6 +241,38 @@ mod tests {
             panic!("timestamp() must return an INTEGER, got {result:?}");
         };
         assert_eq!(ms, temporal::now_epoch_millis());
+    }
+
+    /// A null value argument is the call's own failure on every kind —
+    /// live's `ProcedureCallFailed` class under 42001 with the `Truncate`
+    /// signature name (probed 2026-12-03 on 2026.10.2), never a null
+    /// propagation — in both the two- and three-argument forms.
+    #[test]
+    fn truncate_call_null_value_fails_the_call() {
+        for kind in temporal::ClockKind::all() {
+            for args in [
+                vec![Value::String("day".into()), Value::Null],
+                vec![
+                    Value::String("day".into()),
+                    Value::Null,
+                    Value::Map(Default::default()),
+                ],
+                // The signature failure is raised before the procedure
+                // body runs, so it precedes unit validation: an unknown
+                // unit beside a null value is the same call failure, never
+                // the unsupported-unit one.
+                vec![Value::String("bogus".into()), Value::Null],
+            ] {
+                let err = truncate_call(kind, args)
+                    .expect_err("a null value argument must fail the call");
+                assert!(matches!(err, Error::ProcedureCall(_)), "{kind:?}: {err}");
+                assert_eq!(
+                    err.to_string(),
+                    "ProcedureError: Invalid call signature for Truncate",
+                    "{kind:?}"
+                );
+            }
+        }
     }
 
     /// A non-temporal operand is the call's own failure — live's

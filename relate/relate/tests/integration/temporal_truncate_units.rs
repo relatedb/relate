@@ -9,7 +9,7 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::{connection, refused_literal, text};
 
 /// What a builtin's value carries, and so which units it takes and how its
 /// truncation renders.
@@ -171,6 +171,45 @@ fn unsupported_units_are_the_execution_failure_on_every_builtin() {
         "RETURN datetime.truncate('nanosecond', date('2017-11-11')) AS r",
         "nanosecond",
     );
+}
+
+/// The null-value call failure: the reference engine's `Truncate`
+/// signature rejection, message and `ProcedureCallFailed`/`42001`
+/// classification pinned.
+fn assert_truncate_call_failure(c: &mut relate::Connection, query: &str) {
+    let error = refused_literal(c, query);
+    assert_eq!(
+        error.to_string(),
+        "ProcedureError: Invalid call signature for Truncate",
+        "{query}"
+    );
+    let info = relate::error_info(&error);
+    assert_eq!(
+        info.neo4j_code, "Neo.ClientError.Procedure.ProcedureCallFailed",
+        "{query}: {error}"
+    );
+    assert_eq!(info.gql_status, "42001", "{query}: {error}");
+}
+
+/// A null value argument is the reference engine's call failure on every
+/// builtin — `ProcedureCallFailed` under GQLSTATUS `42001`, the `Truncate`
+/// signature name (live Neo4j Enterprise 2026.10.2, probed 2026-12-03) —
+/// never a null propagation; a fields map does not rescue it. The
+/// signature failure is raised before the procedure body runs, so it
+/// precedes unit validation: an unknown unit beside a null value is the
+/// same call failure, never the unsupported-unit one.
+#[test]
+fn null_value_argument_is_the_procedure_call_failure_on_every_builtin() {
+    let mut c = connection();
+    for (builtin, _, _) in BUILTINS {
+        for query in [
+            format!("RETURN {builtin}.truncate('day', null) AS r"),
+            format!("RETURN {builtin}.truncate('day', null, {{millisecond: 5}}) AS r"),
+            format!("RETURN {builtin}.truncate('bogus', null) AS r"),
+        ] {
+            assert_truncate_call_failure(&mut c, &query);
+        }
+    }
 }
 
 /// The supported units keep truncating exactly as before on every builtin
