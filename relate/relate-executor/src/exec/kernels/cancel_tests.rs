@@ -164,6 +164,7 @@ fn the_hash_join_observes_a_cancel_inside_its_pairing_loop() {
             None,
             None,
             None,
+            None,
         )
     });
     assert!(matches!(res, Err(relate_core::Error::Cancelled)));

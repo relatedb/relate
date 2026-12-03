@@ -50,6 +50,7 @@ pub(super) fn deferred_search_rows(
         None,
         None,
         None,
+        None,
     )?;
     // The clause's window, stated once from the input row (the window
     // expressions never read a pattern binding — the front rejects that

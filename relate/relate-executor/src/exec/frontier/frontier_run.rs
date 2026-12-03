@@ -69,7 +69,19 @@ use crate::exec::kernels::program::NodePred;
 /// onto the enclosing clause's record.
 pub(crate) enum FrontierRows {
     Served(Vec<Row>),
-    Declined(Option<FrontierDeclineReason>),
+    Declined {
+        reason: Option<FrontierDeclineReason>,
+        /// True when the decline depends only on clause structure (not on
+        /// entering rows or test stand-down flags), so later batches of the
+        /// same streaming stage can skip re-probing.
+        structural: bool,
+    },
+}
+
+impl FrontierRows {
+    fn declined(reason: Option<FrontierDeclineReason>, structural: bool) -> Self {
+        FrontierRows::Declined { reason, structural }
+    }
 }
 
 #[cfg(test)]
@@ -79,7 +91,7 @@ impl FrontierRows {
     pub(crate) fn served(self) -> Option<Vec<Row>> {
         match self {
             FrontierRows::Served(rows) => Some(rows),
-            FrontierRows::Declined(_) => None,
+            FrontierRows::Declined { .. } => None,
         }
     }
 }
@@ -112,11 +124,15 @@ pub(crate) fn try_frontier_rows(
     // the trail-enumerating DFS; a row binding exactly the seed-side
     // variable is the one legal carry (`CarryingRow`, proved per row by
     // the compile below).
-    if optional || rows.is_empty() {
-        return Ok(FrontierRows::Declined(None));
+    if optional {
+        return Ok(FrontierRows::declined(None, true));
+    }
+    if rows.is_empty() {
+        return Ok(FrontierRows::declined(None, false));
     }
     let Some(pattern) = single_quantified(ctx.graph.base(), patterns) else {
-        return Ok(FrontierRows::Declined(None));
+        let structural = !super::frontier_stood_down(ctx.graph.base());
+        return Ok(FrontierRows::declined(None, structural));
     };
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     // The answer-shape gate (ADR-0478 Decision 2): the suffix's consumer
@@ -124,12 +140,12 @@ pub(crate) fn try_frontier_rows(
     // exactly the two row-shaped consumers; the Exists and WalkCount
     // consumers are other entries' own constructions, never this rung's
     // (the consumer match below keeps the walker for either).
-    // The plan-time decline rides the return value (LABS-1437), past the
+    // The plan-time decline rides the return value, past the
     // single-quantified gate — a clause the frontier family never
     // considers (no quantified pattern, the stood-down switch) names
     // nothing.
     let consumer = match decode_consumer(suffix, pattern, ctx.graph, ctx.params) {
-        Err(reason) => return Ok(FrontierRows::Declined(Some(reason.into()))),
+        Err(reason) => return Ok(FrontierRows::declined(Some(reason.into()), true)),
         Ok(consumer) => consumer,
     };
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
@@ -148,7 +164,7 @@ pub(crate) fn try_frontier_rows(
         ctx.params,
     ) {
         Ok(contract) => contract,
-        Err(reason) => return Ok(FrontierRows::Declined(Some(reason.into()))),
+        Err(reason) => return Ok(FrontierRows::declined(Some(reason.into()), false)),
     };
     let reduce = (projection.is_some() || fold.is_some()).then_some(MatchReduce {
         sink: ReduceSink::select(projection, fold),
@@ -189,10 +205,12 @@ pub(crate) fn try_frontier_rows(
         Consumer::DistinctEndpoints { .. } => serve_distinct_endpoints(&mut serving, rows)?,
         // Not this rung's consumers (the decoder never yields them): the
         // clause was never the frontier family's, so it names no decline.
-        Consumer::Exists { .. } | Consumer::WalkCount => return Ok(FrontierRows::Declined(None)),
+        Consumer::Exists { .. } | Consumer::WalkCount => {
+            return Ok(FrontierRows::declined(None, true))
+        }
     };
     if let Some(reason) = declined {
-        return Ok(FrontierRows::Declined(Some(reason)));
+        return Ok(FrontierRows::declined(Some(reason), false));
     }
     // The test counter's engagement tick (the production rung is the
     // ladder's own return value now, LABS-1117; the exists entry's own

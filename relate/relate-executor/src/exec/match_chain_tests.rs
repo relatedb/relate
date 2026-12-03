@@ -535,6 +535,7 @@ fn a_finished_container_is_charged_only_when_the_fold_asks() {
             &clauses[1..],
             Some(fold),
             None,
+            None,
         )
         .map(|_| ())
     };
@@ -736,4 +737,103 @@ fn optional_match_streams_into_aggregation_with_parity_and_bounded_memory() {
     );
     let streamed = try_exec_cypher(&g, q).expect("streamed OPTIONAL MATCH must fit under 512 KiB");
     assert_eq!(streamed.rows, got.rows);
+}
+
+#[test]
+fn multi_batch_match_chain_reuses_stage_cache_and_matches_held() {
+    use super::match_stage_cache::MatchStageCache;
+    use super::one_path::PathFilters;
+    use super::test_support::Builder;
+
+    let n_a = 3 * CHAIN_BATCH + 40;
+    let b = Builder::new();
+    let mut a_ids = Vec::with_capacity(n_a);
+    let mut b_ids = Vec::with_capacity(2);
+    for j in 0..2 {
+        b_ids.push(b.prop_node(&format!("b{j}"), &["B"], &[("id", Value::Int(j as i64))]));
+    }
+    for i in 0..n_a {
+        let a = b.prop_node(&format!("a{i}"), &["A"], &[("id", Value::Int(i as i64))]);
+        a_ids.push(a);
+        for &bn in &b_ids {
+            b.rel(a, bn, "R", &[]);
+        }
+    }
+    let g = b.done();
+
+    // 1. End-to-end multi-batch streaming parity against held execution.
+    let streamed_q = "MATCH (a:A) MATCH (a)-[:R]->(b:B) RETURN count(b) AS c";
+    let held_q = "MATCH (a:A) WITH a ORDER BY id(a) MATCH (a)-[:R]->(b:B) RETURN count(b) AS c";
+    let streamed = exec_cypher(&g, streamed_q);
+    let held = exec_cypher(&g, held_q);
+    assert_eq!(streamed.rows, held.rows);
+    assert_eq!(streamed.rows, vec![vec![Value::Int((n_a * 2) as i64)]]);
+
+    // 2. Direct MatchStageCache persistence across >3 streaming batches:
+    //    WalkPlans inside ResolvedPatterns stays alive across batches, recording
+    //    1 start-plan miss and (n_a - 1) hits across all batches.
+    let query = parse_and_lower("MATCH (b:B)<-[:R]-(a:A) RETURN b").unwrap();
+    let plan = relate_planner::plan(query, &mut |_| false).unwrap();
+    let clauses = &plan.parts[0];
+    let Clause::Match {
+        match_mode,
+        patterns,
+        where_clause,
+        ..
+    } = &clauses[0]
+    else {
+        panic!("expected MATCH");
+    };
+    let view = ExecGraph::read(&g);
+    let params = BTreeMap::new();
+    let ctx = ExecCtx::new(&view, &params);
+    let cache = MatchStageCache::new(&view, patterns, *match_mode, where_clause.as_ref());
+
+    let mut all_entering: Vec<Row> = a_ids
+        .iter()
+        .map(|&id| {
+            let mut r = Row::new();
+            r.insert("a".to_string(), Value::from_node(view.node(id).unwrap()));
+            r
+        })
+        .collect();
+    Row::share_schemas(&mut all_entering);
+
+    let mut total_matched = 0usize;
+    for chunk in all_entering.chunks(CHAIN_BATCH) {
+        let run = run_match_operator_ladder(
+            ctx,
+            chunk.to_vec(),
+            MatchClauseInputs {
+                optional: false,
+                match_mode: *match_mode,
+                patterns,
+                where_clause: where_clause.as_ref(),
+            },
+            None,
+            None,
+            &clauses[1..],
+            None,
+            None,
+            Some(&cache),
+        )
+        .unwrap();
+        total_matched += run.rows.len();
+    }
+    assert_eq!(total_matched, n_a * 2);
+
+    let (_, filters) = cache.resolved.iter().next().expect("one pattern");
+    let PathFilters::Classic { plans, .. } = filters else {
+        panic!("expected Classic PathFilters");
+    };
+    let (hits, misses) = plans.start_cache_stats();
+    assert_eq!(
+        misses, 1,
+        "start plan should compute once across all batches"
+    );
+    assert_eq!(
+        hits,
+        (n_a - 1) as u64,
+        "every subsequent row across all batches should hit the cached StartPlan"
+    );
 }

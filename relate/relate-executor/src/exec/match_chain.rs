@@ -74,6 +74,7 @@ use super::match_clause::{
 };
 use super::match_consumer::{open_sink, Sink};
 use super::match_folds::fold_would_take;
+use super::match_stage_cache::MatchStageCache;
 use super::pattern_policies::{MatchFold, RowFold};
 use super::profile_chain::{CountingFold, StageStats};
 use super::project::{
@@ -111,6 +112,10 @@ enum Transform<'a> {
         /// The statement's clauses after this one: the operator ladder
         /// reads the suffix to prove answer shapes, as for the held clause.
         tail: &'a [Clause],
+        /// Per-stage hoisted setup (flattened conjuncts, resolved patterns with
+        /// `WalkPlans`/`RouteCaches`, schema-keyed scopes, sticky structural
+        /// declines) shared across all streaming batches of this read-only stage.
+        cache: Box<MatchStageCache<'a>>,
     },
     /// A projection-only `WITH`.
     With {
@@ -285,6 +290,12 @@ fn stage_transform<'a>(
                 projection: None,
                 live_in: live_from(clauses),
                 tail: &clauses[1..],
+                cache: Box::new(MatchStageCache::new(
+                    graph,
+                    patterns,
+                    MatchMode::DifferentRelationships,
+                    where_clause.as_ref(),
+                )),
             }))
         }
         Clause::With { .. } => {
@@ -468,6 +479,7 @@ impl<'a> Stage<'a> {
                 projection,
                 live_in,
                 tail,
+                cache,
             } => {
                 if let Some(live) = live_in {
                     trim_rows(graph, &mut batch, live);
@@ -491,6 +503,7 @@ impl<'a> Stage<'a> {
                     tail,
                     fold,
                     None,
+                    Some(cache.as_ref()),
                 )?;
                 if let Some(stats) = stats {
                     stats.note_facts(facts);

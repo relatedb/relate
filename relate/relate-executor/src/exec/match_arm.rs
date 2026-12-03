@@ -261,6 +261,7 @@ pub(super) fn exec_match_arm<'a>(
                     &clauses[i + 1..],
                     consumer.as_ref().map(MatchConsumer::as_fold),
                     planned_strategy,
+                    None,
                 )?;
                 rows = ladder_rows;
                 let streamed = consumer.is_some();

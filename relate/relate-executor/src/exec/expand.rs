@@ -34,7 +34,7 @@ use crate::row::Row;
 
 use super::far_probe::FarProbe;
 use super::named_path::bind_named_path;
-use super::pivot::{self, cheapest_start_expansion, choose_start, match_backward};
+use super::pivot::{self, cheapest_start_expansion, choose_start_cached, match_backward};
 use super::predicate_spec;
 use super::pushdown::Residual;
 use super::rel_seek::{first_rel_seek, RelSeek};
@@ -198,7 +198,8 @@ pub(crate) fn match_resolved_path(
     // gate, and the cheapest-start fallback — in one place
     // (exec/pivot.rs, beside the two selections it orchestrates):
     // `None` is the index-0 forward walk.
-    let selection = choose_start(graph, path, &row, params, residual.conjuncts, &seek);
+    let selection =
+        choose_start_cached(graph, path, &row, params, residual.conjuncts, &seek, plans);
     // LABS-369: record the start this walk chose (the clause's first walk
     // wins; `pivot::walk_start` owns the metric-vocabulary mapping).
     super::record_walk_start(pivot::walk_start(selection.as_ref(), &seek));

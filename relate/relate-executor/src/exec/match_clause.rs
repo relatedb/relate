@@ -28,12 +28,14 @@ use crate::UsedSet;
 use super::batch::try_scan_filter_batch;
 use super::expr_safety::is_bare_node_scan_of;
 use super::frontier::frontier_run::{try_frontier_rows, FrontierRows};
+use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
+use super::match_stage_cache::{MatchStageCache, ScopeCache};
 use super::one_path::{match_one_path, ResolvedPatterns};
 use super::pattern_policies::binds_a_null_in_any;
 use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink, RowFold};
-use super::pushdown::{flatten_and_owned, match_scope, MatchCap, Residual};
+use super::pushdown::{flatten_and_owned, MatchCap, Residual};
 use super::rider::Rider;
 use super::sink::{finish_match_row, SinkProjection};
 
@@ -154,6 +156,7 @@ pub(crate) fn run_match_operator_ladder(
     suffix: &[Clause],
     fold: Option<&dyn RowFold>,
     planned_strategy: Option<MatchStrategy>,
+    cache: Option<&MatchStageCache<'_>>,
 ) -> Result<LadderRun> {
     let MatchClauseInputs {
         optional,
@@ -209,34 +212,49 @@ pub(crate) fn run_match_operator_ladder(
     // distinct-endpoint answer — over the BFS that collapses the trail
     // enumeration. Every decline falls through to the ladder below with
     // the cap and projection untouched.
-    let frontier_decline = match try_frontier_rows(
-        ctx,
-        &rows,
-        optional,
-        match_mode,
-        patterns,
-        where_clause,
-        suffix,
-        projection,
-        fold,
-    )? {
-        FrontierRows::Served(rows) => {
-            return Ok(LadderRun {
-                rows,
-                facts: LadderFacts {
-                    operator: MatchOperator::Rung(KernelRung::FrontierNfa),
-                    frontier_decline: None,
-                },
-            })
-        }
-        FrontierRows::Declined(reason) => reason,
-    };
+    let frontier_stood_down = super::frontier::frontier_stood_down(ctx.graph.base());
+    let frontier_decline =
+        if let Some(c) = cache.filter(|c| !frontier_stood_down && c.frontier_declined.get()) {
+            c.frontier_reason.get()
+        } else {
+            match try_frontier_rows(
+                ctx,
+                &rows,
+                optional,
+                match_mode,
+                patterns,
+                where_clause,
+                suffix,
+                projection,
+                fold,
+            )? {
+                FrontierRows::Served(rows) => {
+                    return Ok(LadderRun {
+                        rows,
+                        facts: LadderFacts {
+                            operator: MatchOperator::Rung(KernelRung::FrontierNfa),
+                            frontier_decline: None,
+                        },
+                    })
+                }
+                FrontierRows::Declined { reason, structural } => {
+                    if structural && !frontier_stood_down {
+                        if let Some(c) = cache {
+                            c.frontier_declined.set(true);
+                            c.frontier_reason.set(reason);
+                        }
+                    }
+                    reason
+                }
+            }
+        };
     // Batched correlated `EXISTS` / `NOT EXISTS` over a single-node `MATCH`
     // via 64-lane MS-BFS, streaming directly into `projection` / `fold`.
-    {
+    let ms_bfs_stood_down = frontier_stood_down || super::frontier::ms_bfs::ms_bfs_stood_down();
+    if !cache.is_some_and(|c| !ms_bfs_stood_down && c.ms_bfs_declined.get()) {
         let mut batched_out = Vec::new();
         let mut batched_retained = ctx.graph.retain_bytes(0)?;
-        if super::frontier::ms_bfs::try_match_exists_batch(
+        match super::frontier::ms_bfs::try_match_exists_batch(
             ctx,
             &rows,
             optional,
@@ -251,14 +269,24 @@ pub(crate) fn run_match_operator_ladder(
                 Ok(())
             },
         )? {
-            Row::share_schemas(&mut batched_out);
-            return Ok(LadderRun {
-                rows: batched_out,
-                facts: LadderFacts {
-                    operator: MatchOperator::Rung(KernelRung::FrontierNfa),
-                    frontier_decline,
-                },
-            });
+            BatchExistsOutcome::Served => {
+                Row::share_schemas(&mut batched_out);
+                return Ok(LadderRun {
+                    rows: batched_out,
+                    facts: LadderFacts {
+                        operator: MatchOperator::Rung(KernelRung::FrontierNfa),
+                        frontier_decline,
+                    },
+                });
+            }
+            BatchExistsOutcome::StructuralDecline => {
+                if !ms_bfs_stood_down {
+                    if let Some(c) = cache {
+                        c.ms_bfs_declined.set(true);
+                    }
+                }
+            }
+            BatchExistsOutcome::RowDecline => {}
         }
     }
     // The one cap classification both rungs below read: the plain cap's
@@ -365,6 +393,7 @@ pub(crate) fn run_match_operator_ladder(
             cap.as_mut(),
             projection,
             fold,
+            cache,
         )?,
         facts: LadderFacts {
             operator: MatchOperator::Rung(KernelRung::Walker),
@@ -560,23 +589,19 @@ pub(crate) fn match_clause(
     mut cap: Option<&mut MatchCap<'_>>,
     projection: Option<&SinkProjection<'_>>,
     fold: Option<&dyn RowFold>,
+    cache: Option<&MatchStageCache<'_>>,
 ) -> Result<Vec<Row>> {
     let ExecCtx { graph, params, .. } = ctx;
     let mut out = Vec::new();
-    // ADR-0463 (LABS-781, OPLANE_REQ-00345609): the walker's output
-    // container is a retaining container — each row charges the
-    // expression budget through the one `add_row` spelling as it
-    // lands, ahead of the landing. The frontier row rung charges its
-    // own emission points the same way (frontier_run.rs); the batch
-    // chain and the contracted kernels hand the dispatch layer a
-    // finished container, which charges there (see dispatch.rs).
     let mut out_retained = graph.retain_bytes(0)?;
-    let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-    // The clause filter runs in the walk's sink — once per row, ahead
-    // of any cap's count — when the sink projects, and when a cap rides
-    // a `WHERE`-bearing walk (LABS-853). The placement is the cap
-    // module's one policy (`sink_filters_clause`), not a local boolean:
-    // the plain cap's count is exact only because the two ends agree.
+    let owned_conjuncts;
+    let conjuncts: &[Expr] = match cache {
+        Some(c) => &c.conjuncts,
+        None => {
+            owned_conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+            &owned_conjuncts
+        }
+    };
     let sink_filters =
         super::match_cap::sink_filters_clause(projection, cap.as_deref(), where_clause);
     let tracked = fold.map(|inner| TrackedFold {
@@ -585,8 +610,6 @@ pub(crate) fn match_clause(
     });
     let active_fold: Option<&dyn RowFold> = tracked.as_ref().map(|t| t as &dyn RowFold);
 
-    // A fold takes the rows after the same checks, so it rides the reduce
-    // whether or not the sink projects.
     let reduce = (sink_filters || active_fold.is_some()).then_some(MatchReduce {
         sink: ReduceSink::select(projection, active_fold),
         patterns,
@@ -594,15 +617,37 @@ pub(crate) fn match_clause(
         params,
         single_input: rows.len() == 1,
     });
-    // LABS-801: the patterns' resolved filters, built once per clause
-    // evaluation, not per row — each pattern carries its tier state too,
-    // which the shortest-path route shares between rows (its reach cache).
-    // The graph is read-only for the whole loop.
-    let resolved = ResolvedPatterns::resolve(graph, patterns, match_mode);
-    let batch_exists = reduce
-        .is_none()
-        .then(|| super::frontier::ms_bfs::prepare_batch_exists(ctx, where_clause))
-        .flatten();
+    let owned_resolved;
+    let resolved: &ResolvedPatterns<'_> = match cache {
+        Some(c) => &c.resolved,
+        None => {
+            owned_resolved = ResolvedPatterns::resolve(graph, patterns, match_mode);
+            &owned_resolved
+        }
+    };
+    let local_scopes;
+    let scopes: &ScopeCache = match cache {
+        Some(c) => &c.scopes,
+        None => {
+            local_scopes = ScopeCache::default();
+            &local_scopes
+        }
+    };
+    let ms_bfs_stood_down = super::frontier::frontier_stood_down(graph.base())
+        || super::frontier::ms_bfs::ms_bfs_stood_down();
+    let batch_exists = if reduce.is_some()
+        || cache.is_some_and(|c| !ms_bfs_stood_down && c.batch_exists_declined.get())
+    {
+        None
+    } else {
+        let prepared = super::frontier::ms_bfs::prepare_batch_exists(ctx, where_clause);
+        if prepared.is_none() && !ms_bfs_stood_down {
+            if let Some(c) = cache {
+                c.batch_exists_declined.set(true);
+            }
+        }
+        prepared
+    };
 
     for row in rows {
         graph.cancel_tick()?;
@@ -612,26 +657,17 @@ pub(crate) fn match_clause(
         if let Some(tracked) = &tracked {
             tracked.emitted.set(false);
         }
-        let scope = match_scope(graph, &row, patterns);
+        let scope = scopes.get_or_insert(graph, &row, patterns);
         let residual = Residual {
-            conjuncts: &conjuncts,
+            conjuncts,
             scope: &scope,
         };
-        // A name an earlier clause bound to null matches nothing
-        // (REL8-2023 issue 34; `pattern_policies::binds_a_null`): the row is
-        // answered with no match here, at the walker's own per-row entry —
-        // where a clause-produced row is the only thing in hand — so the
-        // `OPTIONAL` pad below emits its null-extended row and a plain
-        // clause drops it. Deliberately not in the per-path fork: an
-        // enclosing quantification's predicate hands that fork a row that
-        // already carries its own element names as null placeholders
-        // (ADR-0335 §5), which are not clause bindings.
         let mut matched = if binds_a_null_in_any(patterns, &row) {
             Vec::new()
         } else {
             match_paths(
                 ctx,
-                &resolved,
+                resolved,
                 match_mode,
                 row.clone(),
                 &residual,
