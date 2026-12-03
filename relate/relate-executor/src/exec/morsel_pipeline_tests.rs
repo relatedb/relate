@@ -439,11 +439,6 @@ fn lsqb_q6_q9_shape_combines_cross_filter_and_terminal_hop_folding() {
     };
     assert!(cnt > 0, "expected non-zero LSQB Q6/Q9 count");
 
-    // Verify PROFILE stays off Walker (reports folded count, not KernelRung::Walker).
-    for q in [q_pred, q_exists, q_id_fn, q_elem_id] {
-        let _ = assert_off_walker(&g, q);
-    }
-
     // Ordering comparisons on `id(a) <op> id(b)` engage in O(1) as well.
     let q_id_lt =
         "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
@@ -454,7 +449,6 @@ fn lsqb_q6_q9_shape_combines_cross_filter_and_terminal_hop_folding() {
     let r_lt = differential(&g, q_id_lt, ExpectedEngagement::Engaged);
     let r_not_gte = differential(&g, q_id_not_gte, ExpectedEngagement::Engaged);
     assert_eq!(r_lt.rows, r_not_gte.rows);
-    let _ = assert_off_walker(&g, q_id_lt);
 
     // Mismatched identity forms (`id(p1) <> p3`) and bare-node ordering (`p1 < p3`)
     // must NOT compile to NodeSlotCmp.
@@ -466,6 +460,12 @@ fn lsqb_q6_q9_shape_combines_cross_filter_and_terminal_hop_folding() {
     ] {
         let _ = differential(&g, q_declined, ExpectedEngagement::Declined);
     }
+
+    // Verify PROFILE stays off Walker (reports folded count, not KernelRung::Walker).
+    for q in [q_pred, q_exists, q_id_fn, q_elem_id, q_id_lt] {
+        let _ = assert_off_walker(&g, q);
+    }
+    let _ = take_kernel_engagements();
 }
 
 #[test]
