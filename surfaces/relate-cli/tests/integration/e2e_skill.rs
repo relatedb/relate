@@ -590,13 +590,21 @@ fn test_skill_check_clean_then_drifted() {
 fn test_skill_list_check_reject_force_and_unknown_agents() {
     let home = fake_home_with(&[".claude"]);
     for action in ["list", "check"] {
-        let (status, _out, _stderr) =
+        let (status, _out, stderr) =
             run_cli(Opts::new(&["skill", action, "--force"]).in_home(home.path()));
         assert_eq!(
             status.code(),
             Some(2),
             "{action} --force must be a usage error"
         );
+        // `--force` is in the skill flag table (install and remove take it),
+        // so the exact rejected spelling must not come back as its own
+        // suggestion: a "Did you mean" naming the flag just refused is noise.
+        assert!(
+            stderr.contains("unexpected argument to skill: --force"),
+            "{action}: {stderr}"
+        );
+        assert!(!stderr.contains("Did you mean"), "{action}: {stderr}");
         let (status, _out, stderr) =
             run_cli(Opts::new(&["skill", action, "--agent", "bogus"]).in_home(home.path()));
         assert_eq!(status.code(), Some(2), "{action} --agent bogus must exit 2");

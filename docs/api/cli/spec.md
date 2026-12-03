@@ -2612,7 +2612,10 @@ When an unknown flag is a close match for a real one of the same scope — the
 query run or the command (dashes, underscores and case ignored, small edit
 distance; ADR-0192) — a `Did you mean '<flag>'?` line follows the `Error:`
 line. No close match, no line; a rejected positional or subcommand word never
-gets one:
+gets one; and a flag spelled exactly like the rejected one never does either
+— the suggestion must differ from what was typed, so a flag that belongs to
+a sibling action of the same command does not come back as its own fix
+(`skill list --force`: only `install` and `remove` take `--force`):
 
 ```text
 Error: unknown flag: --readonly
@@ -2626,6 +2629,12 @@ Error: unexpected argument to clone: --wal-dri
 Did you mean '--wal-dir'?
 Usage: relate clone [--wal-dir DIR] [--to-snapshot-format F] SOURCE DEST
 Run 'relate clone --help' for more information.
+```
+
+```text
+Error: unexpected argument to skill: --force
+Usage: relate skill install|remove|list|check [--agent NAME] [--force]
+Run 'relate skill --help' for more information.
 ```
 
 Errors that already print no usage are unchanged: an invalid `--mode`,
