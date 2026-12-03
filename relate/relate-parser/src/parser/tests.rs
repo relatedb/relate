@@ -27,6 +27,7 @@ mod statements;
 mod strings;
 mod subqueries;
 mod type_predicates;
+mod type_union_nullability;
 mod unicode_identifiers;
 
 // ADR-0116 §2: every database administration command outside CE's

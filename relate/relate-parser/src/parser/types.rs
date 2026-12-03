@@ -44,11 +44,14 @@ impl<'a> Parser<'a> {
             };
             components.push(term);
         }
+        let mut components = Self::flatten_union_components(components);
         self.validate_union_nullability(&components)?;
-        // A single term — whether no pipe followed it or the
-        // disambiguation broke out leaving only it — is returned as-is,
-        // the promise on `parse_value_type`, never wrapped in a
-        // one-element `Union`. This one exit owns both cases.
+        // A single term -- whether no pipe followed it, the
+        // disambiguation broke out leaving only it, or a bracket
+        // carried one member -- is returned as-is, the promise on
+        // `parse_value_type`, never wrapped in a one-element `Union`.
+        // This one exit owns all three cases, and is the one place a
+        // component list becomes a `Union`.
         Ok(if components.len() == 1 {
             components
                 .pop()
@@ -56,6 +59,26 @@ impl<'a> Parser<'a> {
         } else {
             TypeExpr::Union(components)
         })
+    }
+
+    /// Splices a bracketed `ANY<...>` term's members into the outer
+    /// component list: a multi-member bracket arrives as its own
+    /// bracket parse's `Union` -- built by the single-vs-`Union` exit,
+    /// the one place a component list becomes a `Union` -- and a
+    /// single-member bracket is already its one member. The outer list
+    /// stays one level of leaves (the same flattening CIP-100's
+    /// normalizer applies to nested unions, done at parse), so the
+    /// nullability rule votes over members directly, never over an
+    /// opaque nested union.
+    fn flatten_union_components(components: Vec<TypeExpr>) -> Vec<TypeExpr> {
+        let mut flat = Vec::with_capacity(components.len());
+        for term in components {
+            match term {
+                TypeExpr::Union(members) => flat.extend(members),
+                leaf => flat.push(leaf),
+            }
+        }
+        flat
     }
 
     /// The value-type side's tail classification for the shared pipe
@@ -121,9 +144,19 @@ impl<'a> Parser<'a> {
     /// Per CIP-86's "Not Null Uses" section: within a closed dynamic
     /// union's component list, either every component must be `NOT NULL`
     /// or none may be -- mixed nullability is a compile-time syntax error.
+    /// The bottom type casts no vote: `NOTHING` holds no values at all --
+    /// not even null -- so its nullability is vacuous, and the reference
+    /// engine exempts it. Every spelling that simplifies to the bottom
+    /// type is exempt alike -- `NOTHING NOT NULL` and `NULL NOT NULL` are
+    /// `NOTHING` once simplified -- and a list of only bottom-type
+    /// components is vacuously uniform.
     fn validate_union_nullability(&self, components: &[TypeExpr]) -> ParseResult<()> {
-        let not_null = components[0].direct_not_null();
-        if components.iter().all(|c| c.direct_not_null() == not_null) {
+        let mut voting = components
+            .iter()
+            .filter(|c| !c.simplifies_to_nothing())
+            .map(TypeExpr::direct_not_null);
+        let first = voting.next();
+        if voting.all(|not_null| Some(not_null) == first) {
             Ok(())
         } else {
             Err(self.error(
@@ -533,10 +566,13 @@ impl<'a> Parser<'a> {
             // No [NOT NULL] production exists for a closed union: a
             // trailing NOT NULL is left unconsumed here and becomes a
             // syntax error further up (CIP-86 "Not Null Uses" > invalid).
-            return Ok(TypeExpr::Union(match inner {
-                TypeExpr::Union(components) => components,
-                single => vec![single],
-            }));
+            // The bracket is transparent: a multi-member bracket is its
+            // members' union -- the bracket parse's own single-vs-Union
+            // exit built it, the one place a component list becomes a
+            // `Union` -- and a single-member bracket is that member, so
+            // this arm constructs nothing; the collecting list splices
+            // the members in place.
+            return Ok(inner);
         }
 
         let not_null = self.maybe_consume_not_null();

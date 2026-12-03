@@ -277,6 +277,26 @@ impl TypeExpr {
         }
     }
 
+    /// Whether this type simplifies to the bottom type `NOTHING` under
+    /// CIP-100's simplification rules (the same two rules
+    /// `CanonType::predefined` applies in `type_normalize`): `NOTHING`
+    /// in any nullability spelling, and `NULL NOT NULL` (whose one
+    /// value the `NOT NULL` excludes). The bottom type holds no values
+    /// at all -- not even null -- so a closed union's all-or-none `NOT
+    /// NULL` rule (CIP-86) gives it no vote.
+    pub(crate) fn simplifies_to_nothing(&self) -> bool {
+        matches!(
+            self,
+            TypeExpr::Predefined {
+                kind: PredefinedKind::Nothing,
+                ..
+            } | TypeExpr::Predefined {
+                kind: PredefinedKind::Null,
+                not_null: true,
+            }
+        )
+    }
+
     /// The same type with `NOT NULL` applied. A closed union has no
     /// `NOT NULL` of its own (nullability is per member), so each member
     /// takes it.
