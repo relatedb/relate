@@ -2,7 +2,9 @@
 //! seam's executor-level pins. The dynamic-access rules reject a
 //! runtime-resolved empty or NUL-containing property key and a
 //! wrong-typed dynamic label; non-entity write targets fall into the
-//! static and runtime error classes by the target's shape; DELETE
+//! static and runtime error classes by the target's shape; a null SET
+//! target skips the item's whole right-hand side while the target's own
+//! dynamic key still resolves (REL8-2780); DELETE
 //! admits lists, paths and path sets through the one DeleteConnectedNode
 //! policy — judged at the end of the statement (ADR-0760) — and a
 //! deleted-but-bound relationship tombstones like a node.
@@ -11,7 +13,7 @@ use relate_core::{Error, Value};
 
 use crate::exec::test_support::{
     commit_scratch, exec_autocommit, exec_cypher, exec_write, exec_write_uncommitted,
-    write_scratch, Builder,
+    expect_write_error, write_scratch, Builder,
 };
 use crate::graph::Graph;
 
@@ -78,52 +80,263 @@ fn set_property_rejects_a_list_holding_null() {
     assert!(error.to_string().contains("InvalidPropertyType"), "{error}");
 }
 
-/// A write target whose value is not an entity is rejected by the one
-/// shared helper, classed by the target's *shape* (REL8-1813): a
-/// general target expression is the pinned compile-time
-/// SyntaxError-class type mismatch (`Set.feature` "An assignment
-/// target expression that is an integer is a semantic error"), while a
-/// variable-rooted target — including the label arms, which stay
-/// static — carries the runtime type error. Asserted on the typed
-/// variant, never on the rendered prefix.
+/// The one Holder fixture the null-skip tests share: a node carrying a
+/// wrong-typed dynamic label (`lbl`, an INTEGER) and a dynamic property
+/// key of the caller's choosing (`k` — an INTEGER for the wrong-typed-key
+/// rejections, a STRING for the valid-key no-op pin), so neither payload
+/// is a plan-time constant. Returned as the [`Builder`] itself — the base
+/// graph plus whatever the one case needs (a present `Person` target)
+/// is composed at the call site, no mode flag.
+fn holder_builder(key: Value) -> Builder {
+    let builder = Builder::new();
+    builder.prop_node("holder", &["Holder"], &[("lbl", Value::Int(1)), ("k", key)]);
+    builder
+}
+
+/// REL8-2596: SET on a null entity skips the item's whole right-hand
+/// side, exactly as Neo4j does — `OPTIONAL MATCH (n:Person {name:
+/// 'nobody'}) SET n.age = 1/0` returns there instead of dividing by
+/// zero. Both ticket shapes (an arithmetic RHS failure and a
+/// list-holding-null RHS failure) plus the benign boundary the engines
+/// already agreed on (`SET n.age = 1` on a null entity is a silent
+/// no-op) succeed and write nothing.
 #[test]
-fn non_entity_write_targets_are_classed_by_the_target_shape() {
-    let graph = Graph::default();
-    let cases: [(&str, bool); 7] = [
-        // A general target expression: the pinned static class.
-        ("SET (CASE WHEN true THEN 42 END).name = 'neo4j'", true),
-        // Variable-rooted property targets: the runtime class
-        // (`n[x][y]` is CIP-131 [15]/[16]).
-        ("UNWIND [42] AS x SET x.p = 1", false),
-        ("UNWIND [42] AS x REMOVE x.p", false),
-        (
-            "UNWIND [{a: 1}] AS n UNWIND ['a'] AS x UNWIND ['b'] AS y SET n[x][y] = 1",
-            false,
-        ),
-        // The label arms keep the static class: the fault is the
-        // target's shape, not a runtime index value.
-        ("UNWIND [42] AS x SET x:Label", true),
-        ("UNWIND [42] AS x REMOVE x:Label", true),
-        // A literal target is not variable-rooted either.
-        ("SET (1).p = 2", true),
-    ];
-    for (query, is_static) in cases {
-        let error = match exec_write(&graph, &write_scratch(&graph), query) {
-            Err(error) => error,
-            Ok(_) => panic!("{query}: a non-entity write target must be rejected"),
-        };
-        let expected = if is_static {
-            "the static SyntaxError class"
-        } else {
-            "the runtime type-error class"
-        };
-        assert_eq!(
-            matches!(error, Error::Syntax(_)),
-            is_static,
-            "{query}: expected {expected}, got: {error}"
+fn set_on_a_null_entity_skips_the_whole_right_hand_side() {
+    for query in [
+        "OPTIONAL MATCH (n:Person {name:'nobody'}) SET n.age = 1/0",
+        "OPTIONAL MATCH (n:Person {name:'nobody'}) SET n.tags = ['a', n.name]",
+        "OPTIONAL MATCH (n:Person {name:'nobody'}) SET n.age = 1",
+    ] {
+        let result = exec_write_uncommitted(&Graph::default(), query);
+        assert_eq!(result.stats.properties_set, 0, "{query}");
+    }
+}
+
+/// The whole-RHS skip is one order for every SET form, not just the
+/// plain property assignment (REL8-2596): the `+=` form never evaluates
+/// its source — so `+= null`'s admission failure cannot surface for a
+/// null target either — and a runtime dynamic label list (`SET n:$(lbl)`,
+/// live-verified) never resolves. REMOVE's dynamic label list rides the
+/// identical target-first order through the one shared resolver. A
+/// runtime dynamic property *key* is not payload — it belongs to the
+/// target, so it resolves even on the null entity (REL8-2780): the
+/// valid string key below resolves silently and the item still drops
+/// with its skipped right-hand side.
+#[test]
+fn set_on_a_null_entity_skips_the_map_label_and_key_payloads() {
+    // `+= null` on a null target: the source is never evaluated, so its
+    // admission failure cannot surface (live agrees: no error).
+    let result = exec_write_uncommitted(
+        &Graph::default(),
+        "OPTIONAL MATCH (n:Person {name:'nobody'}) SET n += null",
+    );
+    assert_eq!(result.stats.properties_set, 0);
+    // A wrong-typed runtime dynamic label list stays unresolved on the
+    // null target, for SET and REMOVE alike; each row is watched by both
+    // label counters (a REMOVE moves `labels_removed`, never
+    // `labels_added`).
+    for query in [
+        "MATCH (h:Holder) WITH h, h.lbl AS lbl \
+         OPTIONAL MATCH (n:Person {name:'nobody'}) SET n:$(lbl)",
+        "MATCH (h:Holder) WITH h, h.lbl AS lbl \
+         OPTIONAL MATCH (n:Person {name:'nobody'}) REMOVE n:$(lbl)",
+        // The `labels(n)` operator family is this engine's own (live
+        // rejects its syntax); its operand rides the same shared
+        // resolver, so the null-target skip holds for it too.
+        "MATCH (h:Holder) WITH h, h.lbl AS lbl \
+         OPTIONAL MATCH (n:Person {name:'nobody'}) SET labels(n) += lbl",
+    ] {
+        let result = exec_write_uncommitted(&holder_builder(Value::Int(5)).done(), query);
+        assert_eq!(result.stats.labels_added, 0, "{query}");
+        assert_eq!(result.stats.labels_removed, 0, "{query}");
+    }
+    // A valid runtime string key beside a failing RHS: the key resolves
+    // (it belongs to the target, REL8-2780), the right-hand side stays
+    // skipped, and the item drops. This case is the family's one
+    // valid-key no-op pin.
+    let g = holder_builder(Value::String("age".into())).done();
+    let result = exec_write_uncommitted(
+        &g,
+        "MATCH (h:Holder) WITH h, h.k AS k \
+         OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[k] = 1/0",
+    );
+    assert_eq!(result.stats.properties_set, 0);
+}
+
+/// The null-entity skip drops the item's *payload*, never the target's
+/// own dynamic key (REL8-2780, found by differential testing against the
+/// reference engine): a wrong-typed runtime key on a null target raises
+/// the same runtime type error it raises on a present target, for SET
+/// and REMOVE alike, and a NULL key is the wrong type it is on a present
+/// target. Only the right-hand side value stays skipped; the valid-key
+/// no-op on a null target is the sibling test's one pin
+/// ([`set_on_a_null_entity_skips_the_map_label_and_key_payloads`]).
+#[test]
+fn set_on_a_null_entity_still_evaluates_the_dynamic_key() {
+    let g = holder_builder(Value::Int(5)).done();
+    for query in [
+        // The wrong-typed key through a WITH-projected variable…
+        "MATCH (h:Holder) WITH h, h.k AS k \
+         OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[k] = 1",
+        // …and inline at the target, for SET and REMOVE alike.
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[h.k] = 1",
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Person {name:'nobody'}) REMOVE n[h.k]",
+        // A NULL key is wrong-typed on a null target exactly as on a
+        // present one (`h.missing` reads back null).
+        "MATCH (h:Holder) OPTIONAL MATCH (n:Person {name:'nobody'}) SET n[h.missing] = 1",
+    ] {
+        let error = expect_write_error(&g, query);
+        assert!(
+            matches!(error, Error::InvalidArgumentType(_)),
+            "{query}: expected the InvalidArgumentType class, got: {error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("for node or relationship property key"),
+            "{query}: {error}"
         );
     }
 }
+
+/// The skip never weakens a present target (REL8-2596's other half):
+/// every payload failure the null-target tests skip still fails the
+/// statement when the target entity exists — the arithmetic failure,
+/// the list holding null (a present node whose `name` reads back null),
+/// the `+=` form's null source, and the wrong-typed runtime dynamic
+/// label and property key.
+#[test]
+fn set_on_a_present_entity_still_evaluates_the_right_hand_side() {
+    fn rejects(graph: &Graph, query: &str, expected: &str) {
+        let error = expect_write_error(graph, query);
+        assert!(
+            error.to_string().contains(expected),
+            "{query}: expected {expected:?} in {error}"
+        );
+    }
+    let named = || {
+        let builder = Builder::new();
+        builder.prop_node("p", &["Person"], &[("name", Value::String("x".into()))]);
+        builder.done()
+    };
+    for (query, expected) in [
+        ("MATCH (n:Person) SET n.age = 1/0", "/ by zero"),
+        ("MATCH (n:Person) SET n += null", "+= requires a map"),
+    ] {
+        let g = named();
+        rejects(&g, query, expected);
+    }
+    // A present node without a `name`: the RHS list reads a real null
+    // back, exactly the second ticket shape with the target present.
+    let builder = Builder::new();
+    builder.anon(&["Person"]);
+    let g = builder.done();
+    rejects(
+        &g,
+        "MATCH (n:Person) SET n.tags = ['a', n.name]",
+        "InvalidPropertyType",
+    );
+    // Wrong-typed runtime dynamic label and key, on a present target.
+    let builder = holder_builder(Value::Int(5));
+    builder.anon(&["Person"]);
+    let g = builder.done();
+    for (query, expected) in [
+        (
+            "MATCH (h:Holder) MATCH (n:Person) SET n:$(h.lbl)",
+            "Expected to be STRING or LIST<STRING>.",
+        ),
+        (
+            "MATCH (h:Holder) MATCH (n:Person) SET n[h.k] = 1",
+            "for node or relationship property key",
+        ),
+    ] {
+        rejects(&g, query, expected);
+    }
+}
+
+/// The skip is per item, not per clause (REL8-2596): in one SET clause a
+/// null-target item is dropped — before its right-hand side runs —
+/// while a sibling item on a present entity still applies, in either
+/// item order.
+#[test]
+fn a_null_target_item_is_skipped_while_a_sibling_item_still_applies() {
+    for query in [
+        "CREATE (p:P) WITH p OPTIONAL MATCH (m:Person {name:'nobody'}) \
+         SET m.age = 1/0, p.age = 7 RETURN p.age AS v",
+        "CREATE (p:P) WITH p OPTIONAL MATCH (m:Person {name:'nobody'}) \
+         SET p.age = 7, m.age = 1/0 RETURN p.age AS v",
+    ] {
+        let result = exec_write_uncommitted(&Graph::default(), query);
+        assert_eq!(result.rows, vec![vec![Value::Int(7)]], "{query}");
+        assert_eq!(result.stats.properties_set, 1, "{query}");
+    }
+}
+
+/// A write target whose value is not an entity is rejected by the one
+/// shared helper, classed by the target's *shape* (REL8-1813): a
+/// general target expression is the pinned compile-time
+/// SyntaxError-class type mismatch (`Set.feature` "An assignment target
+/// expression that is an integer is a semantic error"), while a
+/// variable-rooted target — including the map arms' target (live
+/// 2026.10: `UNWIND [42] AS x SET x = {a:1}` fails per row, 22N27) and
+/// the label arms, which stay static — carries the runtime type error.
+/// The expected class rides the row as a typed column and the assertion
+/// matches the variant, never a re-derived bool.
+#[test]
+fn non_entity_write_targets_are_classed_by_the_target_shape() {
+    /// The class a case's rejection must carry — the typed column, so
+    /// the assert matches the error variant instead of re-deriving a
+    /// name from a bool.
+    #[derive(Clone, Copy, Debug)]
+    enum ExpectedClass {
+        Static,
+        Runtime,
+    }
+    let graph = Graph::default();
+    let cases: [(&str, ExpectedClass); 9] = [
+        // A general target expression: the pinned static class.
+        (
+            "SET (CASE WHEN true THEN 42 END).name = 'neo4j'",
+            ExpectedClass::Static,
+        ),
+        // Variable-rooted property targets: the runtime class
+        // (`n[x][y]` is CIP-131 [15]/[16]).
+        ("UNWIND [42] AS x SET x.p = 1", ExpectedClass::Runtime),
+        ("UNWIND [42] AS x REMOVE x.p", ExpectedClass::Runtime),
+        (
+            "UNWIND [{a: 1}] AS n UNWIND ['a'] AS x UNWIND ['b'] AS y SET n[x][y] = 1",
+            ExpectedClass::Runtime,
+        ),
+        // The map arms' target is variable-rooted and runtime-classed
+        // like the property arms (live 22N27, 2026.10).
+        ("UNWIND [42] AS x SET x = {a: 1}", ExpectedClass::Runtime),
+        ("UNWIND [42] AS x SET x += {a: 1}", ExpectedClass::Runtime),
+        // The label arms keep the static class: the fault is the
+        // target's shape, not a runtime index value.
+        ("UNWIND [42] AS x SET x:Label", ExpectedClass::Static),
+        ("UNWIND [42] AS x REMOVE x:Label", ExpectedClass::Static),
+        // A literal target is not variable-rooted either.
+        ("SET (1).p = 2", ExpectedClass::Static),
+    ];
+    for (query, class) in cases {
+        let error = expect_write_error(&graph, query);
+        let class_matches = match class {
+            ExpectedClass::Static => matches!(error, Error::Syntax(_)),
+            ExpectedClass::Runtime => matches!(error, Error::Type(_)),
+        };
+        assert!(
+            class_matches,
+            "{query}: expected {class:?} class, got: {error}"
+        );
+    }
+}
+
+// The no-`$any()` rule for SET/REMOVE label lists is the front's own:
+// its battery test (relate-front's `validate::writes`) pins the
+// row-independent rejection — a null-target row, a zero-row MATCH, a
+// present target, and both MERGE arms. The executor's arm is the
+// shared resolver's backstop, never a second authority, so it carries
+// no executor-level pin of its own.
 
 /// The runtime label rule (STRING or LIST<STRING>) names the offending
 /// input type, and list elements are checked individually.

@@ -229,6 +229,21 @@ fn slice_of_null_or_a_non_sequence() {
     );
 }
 
+/// The map-indexed-by-non-string rejection composes its token through the
+/// one `MapElementAccessByNonString` kind (the named constructor), never a
+/// hand-spelled prefix — the display stays byte-identical to the stringly
+/// arm it replaced.
+#[test]
+fn a_map_indexed_by_a_non_string_key_composes_its_token_from_the_kind() {
+    let g = crate::graph::Graph::default();
+    let graph = ExecGraph::read(&g);
+    let map = Value::Map(std::collections::BTreeMap::from([("a".to_string(), int(1))]).into());
+    assert_eq!(
+        subscript(&graph, &map, int(0)).unwrap_err().to_string(),
+        ty_err("MapElementAccessByNonString: map index must be a string")
+    );
+}
+
 /// A non-null non-string regex operand is a type error (22NB1), and an
 /// invalid pattern is an argument error (22N11) — neither is a null
 /// result.

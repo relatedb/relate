@@ -19,11 +19,13 @@ use crate::exec::sink::SinkProjection;
 use crate::pattern_walk::node_candidates;
 use crate::row::Row;
 
-use super::super::frontier_match::{boundary, compile_frontier, Consumer, FrontierContract};
-use super::super::frontier_run::single_quantified;
+use super::super::frontier_match::{
+    boundary, compile_frontier, BoundaryPair, Consumer, FrontierContract,
+};
+use super::super::frontier_run::{single_quantified, target_statically_empty};
 use super::super::frontier_tables::arms;
 use super::super::nfa::Pool;
-use super::{eligible, sweep_chunk, ChunkLanes, MsBfsWorkspace, LANES};
+use super::{eligible, sweep_chunk, ChunkLanes, MsBfsWorkspace, SeedLookup, LANES};
 
 /// Reusable-workspace 64-lane correlated `EXISTS` evaluator.
 ///
@@ -36,7 +38,7 @@ pub(super) fn exists_batch_with_ws(
     sources: &[NodeId],
 ) -> Result<Vec<bool>> {
     let mut results = vec![false; sources.len()];
-    if sources.is_empty() {
+    if sources.is_empty() || target_statically_empty(ctx, &contract.target) {
         return Ok(results);
     }
     #[cfg(test)]
@@ -48,8 +50,10 @@ pub(super) fn exists_batch_with_ws(
     let mut start_prepared = None;
     let target_pred = Memoized(&contract.target);
     let mut target_prepared = None;
+    let pair = contract.consumer.pair();
 
-    let needs_undirected_self = contract.nfa.min_hops == 1
+    let needs_undirected_self = pair == BoundaryPair::Unconstrained
+        && contract.nfa.min_hops == 1
         && contract.nfa.transitions[0].direction == Direction::Both
         && contract.pool == Pool::Default
         && contract.nfa.max_hops.unwrap_or(u32::MAX) >= 1;
@@ -80,6 +84,8 @@ pub(super) fn exists_batch_with_ws(
                 }
             }
         }
+        let lookup =
+            (pair == BoundaryPair::Distinct).then(|| SeedLookup::from_seeds(&chunk.unique));
         let mut hit_mask = 0u64;
         let _ = sweep_chunk(
             ws,
@@ -96,7 +102,10 @@ pub(super) fn exists_batch_with_ws(
                 Ok((seed_target_mask & (1u64 << lane)) != 0)
             },
             |node, arrived_lanes, active| {
-                let live = arrived_lanes & *active;
+                let mut live = arrived_lanes & *active;
+                if let Some(ref lookup) = lookup {
+                    live &= !lookup.self_bit(node);
+                }
                 if live == 0 {
                     return Ok(ControlFlow::Continue(()));
                 }
@@ -201,7 +210,9 @@ fn extract_batch_exists<'a>(
             *match_mode,
             &sub_conjuncts,
             &[Row::new()],
-            Consumer::Exists,
+            Consumer::Exists {
+                pair: BoundaryPair::Unconstrained,
+            },
             &stats,
             ctx.params,
         ) else {

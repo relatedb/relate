@@ -10,8 +10,11 @@
 //! binder ([`super::named_path::bind_named_path`]) lives beside its one
 //! caller in `named_path`, so this driver's reads stay strictly downward.
 
+use std::cell::Cell;
+
 use relate_core::Result;
 use relate_ir::{Clause, Expr, MatchMode, PathPattern};
+use relate_names::SmallName;
 use relate_planner::MatchStrategy;
 
 use crate::ctx::ExecCtx;
@@ -522,6 +525,30 @@ pub(crate) fn charge_and_fold(
     rows.into_iter().try_for_each(|row| fold.offer(graph, row))
 }
 
+/// Per-driving-row emission tracker for streaming `OPTIONAL MATCH`: wraps
+/// `fold` so the walker knows whether the current driving row emitted at
+/// least one matched row into the consumer, and pads with pattern nulls
+/// when `optional && !emitted`.
+struct TrackedFold<'a> {
+    inner: &'a dyn RowFold,
+    emitted: Cell<bool>,
+}
+
+impl RowFold for TrackedFold<'_> {
+    fn offer(&self, graph: &ExecGraph<'_>, row: Row) -> Result<()> {
+        self.emitted.set(true);
+        self.inner.offer(graph, row)
+    }
+
+    fn is_id_ordered_window(&self, var: &SmallName) -> bool {
+        self.inner.is_id_ordered_window(var)
+    }
+
+    fn id_order_saturated(&self, var: &SmallName) -> bool {
+        self.inner.id_order_saturated(var)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn match_clause(
     ctx: ExecCtx<'_>,
@@ -552,10 +579,16 @@ pub(crate) fn match_clause(
     // the plain cap's count is exact only because the two ends agree.
     let sink_filters =
         super::match_cap::sink_filters_clause(projection, cap.as_deref(), where_clause);
+    let tracked = fold.map(|inner| TrackedFold {
+        inner,
+        emitted: Cell::new(false),
+    });
+    let active_fold: Option<&dyn RowFold> = tracked.as_ref().map(|t| t as &dyn RowFold);
+
     // A fold takes the rows after the same checks, so it rides the reduce
     // whether or not the sink projects.
-    let reduce = (sink_filters || fold.is_some()).then_some(MatchReduce {
-        sink: ReduceSink::select(projection, fold),
+    let reduce = (sink_filters || active_fold.is_some()).then_some(MatchReduce {
+        sink: ReduceSink::select(projection, active_fold),
         patterns,
         where_clause,
         params,
@@ -575,6 +608,9 @@ pub(crate) fn match_clause(
         graph.cancel_tick()?;
         if cap.as_ref().is_some_and(|c| c.full()) {
             break;
+        }
+        if let Some(tracked) = &tracked {
+            tracked.emitted.set(false);
         }
         let scope = match_scope(graph, &row, patterns);
         let residual = Residual {
@@ -629,6 +665,21 @@ pub(crate) fn match_clause(
                 }
             }
             matched = filtered;
+        }
+        // When streaming into a fold, matched rows were already offered inside
+        // `match_paths` (without sink projection); an unmatched OPTIONAL row is
+        // null-bound and offered directly here so no row is held.
+        if let Some(tracked) = &tracked {
+            debug_assert!(
+                projection.is_none(),
+                "folded MATCH/OPTIONAL MATCH offers raw rows without a sink projection"
+            );
+            if optional && !tracked.emitted.get() {
+                let mut r = row;
+                bind_pattern_nulls(&mut r, patterns);
+                tracked.inner.offer(graph, r)?;
+            }
+            continue;
         }
         // Pick the rows first, land them once: the unmatched OPTIONAL
         // row (null-bound, projected when the clause carries a

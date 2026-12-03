@@ -14,13 +14,14 @@ use relate_ir::{Clause, Expr, MatchMode, PathPattern, Projection};
 use crate::ctx::ExecCtx;
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::CandidateStream;
 use crate::row::Row;
 
 use super::super::match_folds::FoldCtx;
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::matcher::{self, Chain, Contract};
 use super::program::NodeTarget;
-use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment};
+use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment, scan_stream};
 
 /// A clause the count folds may take: a plain default-mode `MATCH` of one
 /// pattern entered with exactly one row, followed by a counted `RETURN`.
@@ -127,6 +128,12 @@ impl<'a> CountEntry<'a> {
         self.with_residual(|ctx, residual| scan_segment(ctx, target, residual))
     }
 
+    /// Streaming counterpart of [`Self::scan_target`]: returns
+    /// [`CandidateStream::AllNodes`] instead of materializing `all_node_ids()`.
+    pub(crate) fn scan_target_stream(&self, target: &NodeTarget<'_>) -> Result<CandidateStream> {
+        self.with_residual(|ctx, residual| scan_stream(ctx, target, residual))
+    }
+
     /// Record test engagement and walk-start once a fold commits to its answer.
     pub(crate) fn mark_engaged(&self) {
         #[cfg(test)]
@@ -140,6 +147,14 @@ impl<'a> CountEntry<'a> {
         self.mark_engaged();
         let ctx = self.exec_ctx();
         let starts = self.scan_target(&chain.start)?;
+        Ok((ctx, starts))
+    }
+
+    /// Streaming counterpart of [`Self::scan`] for the morsel count fold.
+    pub(crate) fn scan_stream(&self, chain: &Chain<'_>) -> Result<(ExecCtx<'a>, CandidateStream)> {
+        self.mark_engaged();
+        let ctx = self.exec_ctx();
+        let starts = self.scan_target_stream(&chain.start)?;
         Ok((ctx, starts))
     }
 

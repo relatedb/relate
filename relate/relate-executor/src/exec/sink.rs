@@ -278,12 +278,19 @@ mod tests {
 
     use super::*;
 
-    /// The sink projection a lone `RETURN` clause yields — the shape the
-    /// match sink finishes each row with.
+    /// The sink projection the statement's trailing `RETURN` clause
+    /// yields — the shape the match sink finishes each row with. The
+    /// tests' queries declare `n` through a leading `WITH null AS n`
+    /// (the row-injection pattern binds `n` only at runtime, and the
+    /// front end resolves every projection item against the statement's
+    /// own scope), so the `RETURN` is selected, not assumed first.
     fn projection_of(query: &Query) -> SinkProjection<'_> {
         let g = Graph::default();
-        sinkable_projection(&ExecGraph::read(&g), query.parts[0].clauses.last().unwrap())
-            .expect("the RETURN clause is sinkable")
+        let ret = query.parts[0]
+            .clauses
+            .last()
+            .expect("the statement ends in its RETURN");
+        sinkable_projection(&ExecGraph::read(&g), ret).expect("the RETURN clause is sinkable")
     }
 
     /// A row binding `n` to a map with the given properties.
@@ -315,13 +322,19 @@ mod tests {
         // item must read the incoming `n.age`, never the column it writes.
         let mut row = row_with_n(&[("age", Value::Int(3))]);
         row.insert("age".to_string(), Value::Int(99));
-        let row = finish("RETURN n.age + 1 AS age, n.age AS other", &row);
+        let row = finish(
+            "WITH null AS n RETURN n.age + 1 AS age, n.age AS other",
+            &row,
+        );
         assert_eq!(row.values(), [Value::Int(4), Value::Int(3)]);
     }
 
     #[test]
     fn an_alias_shadows_the_incoming_binding_of_that_name() {
-        let row = finish("RETURN n.name AS n", &row_with_n(&[("name", text("x"))]));
+        let row = finish(
+            "WITH null AS n RETURN n.name AS n",
+            &row_with_n(&[("name", text("x"))]),
+        );
         assert_eq!(row.values(), [text("x")]);
         assert_eq!(row.get("n"), Some(&text("x")));
     }
@@ -330,7 +343,7 @@ mod tests {
     fn an_order_key_reads_bindings_outside_the_projection() {
         // `n` is not a projected column, so the key needs the scope row.
         let row = finish(
-            "RETURN n.name AS name ORDER BY n.age",
+            "WITH null AS n RETURN n.name AS name ORDER BY n.age",
             &row_with_n(&[("name", text("x")), ("age", Value::Int(7))]),
         );
         assert_eq!(row.values(), [text("x"), Value::Int(7)]);
@@ -342,7 +355,7 @@ mod tests {
         // `age` is a bare variable naming a projected column, so the key is
         // alias-scoped: it reads the projected value, not the item.
         let row = finish(
-            "RETURN n.age AS age ORDER BY age",
+            "WITH null AS n RETURN n.age AS age ORDER BY age",
             &row_with_n(&[("age", Value::Int(3))]),
         );
         assert_eq!(row.values(), [Value::Int(3), Value::Int(3)]);
@@ -354,7 +367,7 @@ mod tests {
         // `ORDER BY n.age` is verbatim the item, so the implicit-grouping
         // resolution answers it from that item's column.
         let row = finish(
-            "RETURN n.age AS k ORDER BY n.age",
+            "WITH null AS n RETURN n.age AS k ORDER BY n.age",
             &row_with_n(&[("age", Value::Int(3))]),
         );
         assert_eq!(row.values(), [Value::Int(3), Value::Int(3)]);
@@ -380,11 +393,14 @@ mod tests {
     /// not take the four-slot first allocation of an unhinted collect.
     #[test]
     fn a_keyless_one_column_row_reserves_its_column_count() {
-        let row = finish("RETURN n.a AS a", &row_with_n(&[("a", Value::Int(1))]));
+        let row = finish(
+            "WITH null AS n RETURN n.a AS a",
+            &row_with_n(&[("a", Value::Int(1))]),
+        );
         assert_eq!(row.values().len(), 1);
         assert_eq!(row.values_capacity(), 1);
         let wide = finish(
-            "RETURN n.a AS a, n.b AS b",
+            "WITH null AS n RETURN n.a AS a, n.b AS b",
             &row_with_n(&[("a", Value::Int(1)), ("b", Value::Int(2))]),
         );
         assert_eq!(wide.values_capacity(), 2);
@@ -394,7 +410,7 @@ mod tests {
     #[test]
     fn an_ordered_projection_row_reserves_its_columns_and_key() {
         let row = finish(
-            "RETURN n.a AS a ORDER BY n.b",
+            "WITH null AS n RETURN n.a AS a ORDER BY n.b",
             &row_with_n(&[("a", Value::Int(1)), ("b", Value::Int(2))]),
         );
         assert_eq!(row.values().len(), 2);
@@ -408,7 +424,7 @@ mod tests {
     #[test]
     fn a_keyless_projection_row_interns_no_schema() {
         assert_eq!(
-            interning_rows("RETURN n.a AS a, n.b AS b", 1_000),
+            interning_rows("WITH null AS n RETURN n.a AS a, n.b AS b", 1_000),
             0,
             "a keyless projection row interns a schema per row"
         );
@@ -420,7 +436,7 @@ mod tests {
     /// at most once — it was once per row per new-name item.
     #[test]
     fn an_ordered_projection_row_interns_its_scope_schema_once() {
-        let interned = interning_rows("RETURN n.a AS a ORDER BY n.b", 1_000);
+        let interned = interning_rows("WITH null AS n RETURN n.a AS a ORDER BY n.b", 1_000);
         assert!(
             interned <= 1,
             "the ordered scope row's schema is served by the append link, interned {interned}"
@@ -462,10 +478,11 @@ mod tests {
     /// column name twice") no longer arises from the grammar.
     #[test]
     fn two_spellings_of_one_property_are_two_columns() {
-        let query = parse_and_lower("RETURN n.name, n.`name`").unwrap();
+        let query = parse_and_lower("WITH null AS n RETURN n.name, n.`name`").unwrap();
         let g = Graph::default();
         assert!(
-            sinkable_projection(&ExecGraph::read(&g), &query.parts[0].clauses[0]).is_some(),
+            sinkable_projection(&ExecGraph::read(&g), query.parts[0].clauses.last().unwrap())
+                .is_some(),
             "two verbatim names are two columns: an ordinary sinkable projection"
         );
 

@@ -23,10 +23,10 @@ use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDesc
 
 use super::static_arithmetic::expr_is_bare_var;
 use super::static_literal::{
-    boolean_operand_check, list_returning_builtin_error, non_numeric_leaf_class,
-    reject_temporal_list_operand, require_integer_argument, require_list_operand,
-    require_static_type, static_int_value, static_literal_type, static_string_value,
-    BooleanOperandCheck, INTEGER_ONLY, INTEGER_OR_NULL, LIST_OR_NULL, MAP_OR_NULL, STRING_OR_NULL,
+    boolean_operand_check, non_numeric_leaf_class, reject_temporal_list_operand,
+    require_integer_argument, require_list_operand, require_static_type, static_int_value,
+    static_literal_type, static_string_value, LiteralRule, INTEGER_ONLY, INTEGER_OR_NULL,
+    LIST_OR_NULL, MAP_OR_NULL, STRING_OR_NULL,
 };
 
 /// Apply this module's static argument checks to one statement node's
@@ -371,18 +371,17 @@ fn check_all_reduce(r: &relate_parser::AllReduceExpr) -> Result<(), EngineError>
         &r.predicate
     };
     // The boolean-position policy, the same classifier the operator arms
-    // and the predicate roots read; a gated name defers to the admission
-    // gate. Each rule keeps its sentence: the literal rule this
-    // position's own, the list rule ADR-0715's shared coercion
-    // rejection — one sentence per rule across every boolean position.
-    match boolean_operand_check(effective_predicate) {
-        BooleanOperandCheck::NonBooleanLiteral(_) => Err(EngineError::semantic(
+    // and the predicate roots read; the dispatcher binds this position's
+    // own operand-mismatch sentence (the literal and temporal rules
+    // share it) and ADR-0715's shared coercion sentence for the list
+    // rule — one sentence per rule across every boolean position, no
+    // arm-by-arm restatement.
+    boolean_operand_check(effective_predicate).reject(LiteralRule::Reject, |_| {
+        EngineError::semantic(
             ErrorKind::InvalidArgumentType,
             "allReduce() predicate must be boolean".to_string(),
-        )),
-        BooleanOperandCheck::ListReturning => Err(list_returning_builtin_error()),
-        BooleanOperandCheck::DeferredToAdmission | BooleanOperandCheck::Admitted => Ok(()),
-    }
+        )
+    })
 }
 
 #[cfg(test)]
@@ -547,13 +546,6 @@ mod tests {
         assert_rejected(&[
             "RETURN any(x IN 5 WHERE x > 0) AS result",
             "RETURN allReduce(acc = 0, x IN 5 | acc + x, acc < 5) AS result",
-            // The predicate is the accumulator itself, whose static type is
-            // the integer init expression.
-            "RETURN allReduce(acc = 0, x IN [1, 2, 3] | acc + x, acc) AS result",
-            // ADR-0715's builtin rule reaches this position too: a
-            // list-returning call as the predicate is the same knowable
-            // violation, under this position's own sentence.
-            "RETURN allReduce(acc = true, x IN [1, 2] | acc, tail([1])) AS result",
         ]);
         assert_accepted(&[
             "RETURN any(x IN [1, 2] WHERE x > 0) AS result",
@@ -562,27 +554,41 @@ mod tests {
         ]);
     }
 
-    /// The boolean-position rules' sentences at this position: the
-    /// literal rule keeps `allReduce()`'s own rejection, the list rule
-    /// reads ADR-0715's shared coercion sentence — one sentence per rule
-    /// across every boolean position.
+    /// The boolean-position rules at the `allReduce()` predicate: one
+    /// row per rule, the rejection and its own sentence asserted
+    /// together — the literal and temporal operand-mismatch rules this
+    /// position's own sentence, the list rule ADR-0715's shared
+    /// coercion sentence. One sentence per rule across every boolean
+    /// position, and no query executed twice.
     #[test]
-    fn all_reduce_predicate_sentences_split_per_rule() {
-        let literal = parse_and_check_static_calls(
-            "RETURN allReduce(acc = 0, x IN [1, 2, 3] | acc + x, acc) AS result",
-        )
-        .expect_err("a statically non-boolean predicate is rejected");
-        let text = literal.to_string();
-        assert!(
-            text.contains("allReduce() predicate must be boolean"),
-            "{text}"
-        );
-        let list = parse_and_check_static_calls(
-            "RETURN allReduce(acc = true, x IN [1, 2] | acc, tail([1])) AS result",
-        )
-        .expect_err("a list-returning builtin predicate is rejected");
-        let text = list.to_string();
-        assert!(text.contains("Cannot coerce LIST to BOOLEAN"), "{text}");
+    fn all_reduce_predicate_shapes_reject_with_their_rules_sentences() {
+        for (query, sentence) in [
+            // The predicate is the accumulator itself, whose static type
+            // is the integer init expression — the literal rule.
+            (
+                "RETURN allReduce(acc = 0, x IN [1, 2, 3] | acc + x, acc) AS result",
+                "allReduce() predicate must be boolean",
+            ),
+            // ADR-0715's builtin rule reaches this position too: a
+            // list-returning call as the predicate is the same knowable
+            // violation, under the shared coercion sentence.
+            (
+                "RETURN allReduce(acc = true, x IN [1, 2] | acc, tail([1])) AS result",
+                "Cannot coerce LIST to BOOLEAN",
+            ),
+            // The temporal constructor's declared result domain is never
+            // a boolean either — the third rule, back at this position's
+            // own sentence.
+            (
+                "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, date('2024-01-01')) AS result",
+                "allReduce() predicate must be boolean",
+            ),
+        ] {
+            let err = parse_and_check_static_calls(query)
+                .expect_err(&format!("`{query}` must be rejected at compile time"));
+            let text = err.to_string();
+            assert!(text.contains(sentence), "`{query}`: {text}");
+        }
     }
 
     #[test]

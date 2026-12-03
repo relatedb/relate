@@ -15,14 +15,14 @@
 //! row and never builds the batch's output.
 //!
 //! **Stages** (stream; hold at most a batch per stage):
-//! - a plain `MATCH` (default match mode, not `OPTIONAL`, not `SEARCH`);
+//! - a plain or `OPTIONAL` `MATCH` (default match mode, not `SEARCH`);
 //! - a projection-only `WITH`: no aggregation, `DISTINCT`, `ORDER BY`,
 //!   `SKIP` or `LIMIT` (the `WHERE` filter is per-row and streams).
 //!
 //! **Barriers** (the pipeline ends before them; the held path takes the
 //! rows): the breakers — aggregation, `DISTINCT`, `ORDER BY`, `SKIP`,
-//! `LIMIT` — and every clause kind not listed as a stage (`OPTIONAL MATCH`,
-//! `SEARCH`, `UNWIND`, `CALL`, subqueries, writes). An aggregating
+//! `LIMIT` — and every clause kind not listed as a stage (`SEARCH`,
+//! `UNWIND`, `CALL`, subqueries, writes). An aggregating
 //! `WITH`/`RETURN` right after the run is the one barrier the pipeline
 //! feeds directly: the run's last stage folds into it as rows are emitted
 //! (the #110 mechanism), so the breaker holds its own group state and
@@ -98,8 +98,9 @@ const MAX_STAGES: usize = 16;
 /// What a stage does to a batch of rows, with everything only that kind of
 /// stage reads.
 enum Transform<'a> {
-    /// A plain `MATCH`.
+    /// A plain or `OPTIONAL` `MATCH`.
     Match {
+        optional: bool,
         patterns: &'a [PathPattern],
         where_clause: Option<&'a Expr>,
         /// The sink projection of the clause after the run, set on the
@@ -235,7 +236,7 @@ fn stage_transform<'a>(
 ) -> Result<Option<Transform<'a>>> {
     match &clauses[0] {
         Clause::Match {
-            optional: false,
+            optional,
             match_mode: MatchMode::DifferentRelationships,
             patterns,
             where_clause,
@@ -243,36 +244,42 @@ fn stage_transform<'a>(
             using_index: _,
             using_join: _,
         } => {
+            let optional = *optional;
             let ExecCtx { graph, params, .. } = ctx;
             // A MATCH planned as HashJoinCrossClause builds a hash table /
             // SemiMask over the whole entering row set; chopping it into
             // CHAIN_BATCH streaming batches would re-scan the unshared probe
             // side once per batch instead of once for the whole clause.
-            if ctx.strategy(0) == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled()
+            if !optional
+                && ctx.strategy(0) == Some(MatchStrategy::HashJoinCrossClause)
+                && !hash_join_disabled()
             {
                 return Ok(None);
             }
-            // The widest cap arming (one entering row) is the conservative
-            // question.
-            if match_limit_cap(
-                &clauses[1..],
-                patterns,
-                where_clause.as_ref(),
-                graph,
-                params,
-                1,
-            )?
-            .is_some()
-            {
-                return Ok(None);
-            }
-            // The fold family answers a `MATCH` plus its aggregate in one
-            // pass over the whole entering row set; a rung that would take
-            // this clause keeps it out of the streaming stages.
-            if fold_would_take(graph, clauses, params)? {
-                return Ok(None);
+            if !optional {
+                // The widest cap arming (one entering row) is the conservative
+                // question.
+                if match_limit_cap(
+                    &clauses[1..],
+                    patterns,
+                    where_clause.as_ref(),
+                    graph,
+                    params,
+                    1,
+                )?
+                .is_some()
+                {
+                    return Ok(None);
+                }
+                // The fold family answers a `MATCH` plus its aggregate in one
+                // pass over the whole entering row set; a rung that would take
+                // this clause keeps it out of the streaming stages.
+                if fold_would_take(graph, clauses, params)? {
+                    return Ok(None);
+                }
             }
             Ok(Some(Transform::Match {
+                optional,
                 patterns,
                 where_clause: where_clause.as_ref(),
                 projection: None,
@@ -337,9 +344,9 @@ pub(crate) struct ClassSlots<'a> {
 /// report at `head clause + 1 + position`), `None` for an untimed run.
 /// `None` when no clause after the
 /// head streams. The caller has already decided the head streams to no
-/// other consumer (no cap or fold) and is neither `OPTIONAL` nor a
-/// `SEARCH`. `slots` is the part's classification slots; the aggregation slot is
-/// claimed only once every other check has passed.
+/// other consumer (no cap or fold) and is not a `SEARCH` (`MATCH` and
+/// `OPTIONAL MATCH` both stream). `slots` is the part's classification slots;
+/// the aggregation slot is claimed only once every other check has passed.
 pub(crate) fn open_match_chain<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
@@ -455,6 +462,7 @@ impl<'a> Stage<'a> {
         };
         let rows = match &self.transform {
             Transform::Match {
+                optional,
                 patterns,
                 where_clause,
                 projection,
@@ -473,7 +481,7 @@ impl<'a> Stage<'a> {
                     self.ctx,
                     batch,
                     MatchClauseInputs {
-                        optional: false,
+                        optional: *optional,
                         match_mode: MatchMode::DifferentRelationships,
                         patterns,
                         where_clause: *where_clause,
@@ -680,7 +688,7 @@ pub(crate) enum LandingKind<'a> {
     Rows { rows: Vec<Row>, source: RowSource },
 }
 
-/// The consumer for the uncapped, non-`OPTIONAL` `MATCH` at `clauses[0]`,
+/// The consumer for the uncapped `MATCH` or `OPTIONAL MATCH` at `clauses[0]`,
 /// or `None` when its rows are collected. An aggregating clause right after
 /// takes them directly; otherwise the stages after it do — under PROFILE
 /// too. PROFILE observes the streamed run instead of holding the path —

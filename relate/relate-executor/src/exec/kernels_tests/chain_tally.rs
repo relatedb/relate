@@ -92,11 +92,19 @@ fn opposite_directions_and_undirected_hops_keep_their_rungs() {
         "MATCH (a:U)<-[:F]-(m)-[:F]->(b) RETURN count(*)",
         // an undirected hop keeps the lineage the walker settles
         "MATCH (a:U)-[:F]-(m)-[:F]-(b) RETURN count(*)",
-        // a disjunctive type list is outside the static type proof
-        "MATCH (a:U)-[:F|G]->(m)-[:F|G]->(b) RETURN count(*)",
     ] {
         differential(&g, q, ExpectedEngagement::Declined);
     }
+}
+
+#[test]
+fn disjunctive_rel_types_engage_tally_and_match_the_walker() {
+    let g = adversarial_graph();
+    differential(
+        &g,
+        "MATCH (a:U)-[:F|G]->(m)-[:F|G]->(b) RETURN count(*)",
+        ExpectedEngagement::Engaged,
+    );
 }
 
 #[test]

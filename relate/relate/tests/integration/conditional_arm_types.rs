@@ -15,11 +15,13 @@
 //! `WITH` tail) is refused by the conclude rule the arm bodies' own stage
 //! validation carries — the same verdict live Neo4j gives those shapes.
 //! Every expectation is the live Neo4j answer (Enterprise 2026.10.1 over
-//! Bolt, probed 2026-12-01), except the exporting-subquery leniency the
-//! last test marks.
+//! Bolt, probed 2026-12-01); the exporting-subquery arm, which live Neo4j
+//! refuses with its cannot-conclude error, is refused the same way
+//! (`rel8_2594_trailing_call_subquery` pins that rule).
 
 use crate::common;
 
+use common::ce_errors::MUST_CONCLUDE_SUFFIX;
 use common::{
     assert_ce_rejection, assert_syntax_error, column_ints, connection, count, refused_literal,
     rows, run,
@@ -208,16 +210,34 @@ fn a_bodyless_then_arm_is_refused_as_an_empty_part() {
 }
 
 /// The wrapsub arm beside a reading call: same class (the reading
-/// family), so the class rule is silent and the column rule refuses the
-/// mismatched exports — the pair is refused either way. Its own test:
-/// the boundary case is the column rule's, not the class rule's.
+/// family), so the class rule is silent — and the pair dies on the
+/// conclude rule, not the column rule: the arm body ends in a
+/// result-returning subquery call, which may no more conclude an arm
+/// than a statement (REL8-2594 — the live probe's own order, the class
+/// doc's fourth pair: beside a reading call it passes 42N3A and dies on
+/// the conclude rules). The column rule's boundary keeps its own pin
+/// below, on returning arms that reach it.
 #[test]
-fn the_column_rule_refuses_a_wrapsub_arm_beside_a_reading_call() {
+fn a_wrapsub_arm_beside_a_reading_call_dies_on_the_conclude_rule() {
     let mut c = connection();
     assert_ce_rejection(
         &mut c,
         "WHEN false THEN { CALL () { CREATE (:C) RETURN 1 AS x } } \
          ELSE { CALL db.labels() YIELD label }",
+        MUST_CONCLUDE_SUFFIX,
+        "SyntaxError",
+    );
+}
+
+/// The column rule's boundary, on the shapes that reach it: two
+/// returning arms of mismatched exports — the class rule is silent (both
+/// returning), the columns refuse.
+#[test]
+fn the_column_rule_refuses_mismatched_returning_arms() {
+    let mut c = connection();
+    assert_ce_rejection(
+        &mut c,
+        "WHEN false THEN { MATCH (n) RETURN 1 AS x } ELSE { MATCH (m) RETURN 2 AS y }",
         "ColumnNameConflict: conditional branches must return the same columns",
         "SyntaxError",
     );
@@ -278,12 +298,14 @@ fn a_registered_read_procedure_arm_rides_the_conservative_write_gate() {
     );
 }
 
-/// A feed-tailed arm — a `MATCH` or `WITH` tail, alone or beside a
-/// same-class arm — is refused by the conclude rule (the charter above
-/// states it); the implicit-FINISH leniency these shapes had is closed
-/// by the full-stage arm validation.
+/// An arm that cannot conclude is refused by the conclude rule (the
+/// charter above states it): the feed-tailed shapes — a `MATCH` or `WITH`
+/// tail, alone or beside a same-class arm — and the exporting-subquery
+/// arm (REL8-2594), whose body concludes with a result-returning
+/// subquery call instead of a `RETURN` of its own; the implicit-FINISH
+/// leniency these shapes had is closed by the full-stage arm validation.
 #[test]
-fn a_feed_tailed_arm_is_refused_by_the_conclude_rule() {
+fn an_arm_that_cannot_conclude_is_refused() {
     let mut c = connection();
     for statement in [
         "WHEN true THEN { MATCH (n) }",
@@ -297,13 +319,12 @@ fn a_feed_tailed_arm_is_refused_by_the_conclude_rule() {
         // message-order divergence, the verdict and class identical).
         "WHEN true THEN { MATCH (n) NEXT WHEN true THEN { CREATE (:C) } ELSE { CREATE (:D) } }",
         "WHEN true THEN { MATCH (n) NEXT WHEN true THEN { CREATE (:C) } ELSE { RETURN 1 AS x } }",
+        // The exporting-subquery arm: live Neo4j's cannot-conclude
+        // refusal — the arm body concludes with a result-returning
+        // subquery call, not a RETURN of its own.
+        "WHEN true THEN { CALL () { RETURN 1 AS x } }",
     ] {
-        assert_ce_rejection(
-            &mut c,
-            statement,
-            "InvalidClauseComposition: query must conclude with RETURN, FINISH, an update, or a unit subquery",
-            "SyntaxError",
-        );
+        assert_ce_rejection(&mut c, statement, MUST_CONCLUDE_SUFFIX, "SyntaxError");
     }
 }
 
@@ -312,12 +333,9 @@ fn a_lone_arm_of_any_class_is_admitted() {
     // The rule is homogeneity, not admission: a conditional with one arm
     // and no ELSE runs whatever the arm's class. The unit and read-only
     // answers are the live Neo4j ones (a unit arm passes no outer row
-    // through, a lone reading call returns none of its own). The
-    // feed-tailed arms are refused by the arm bodies' stage validation
-    // (the conclude rule — the last test); the returning-subquery arm
-    // stays the engine's column-export leniency (live Neo4j refuses it
-    // with its own cannot-conclude error — a recorded divergence, not
-    // this rule's).
+    // through, a lone reading call returns none of its own). The arms
+    // that cannot conclude are refused by the arm bodies' stage
+    // validation (`an_arm_that_cannot_conclude_is_refused` above).
     let mut c = connection();
     for statement in [
         "WHEN true THEN { CALL db.labels() YIELD label }",
@@ -327,14 +345,14 @@ fn a_lone_arm_of_any_class_is_admitted() {
     ] {
         assert!(rows(&mut c, statement).is_empty(), "{statement}");
     }
-    // A lone returning arm answers its rows — `RETURN`, and the
-    // engine's exporting-subquery arm (the one live Neo4j refuses).
+    // A lone returning arm answers its rows: a lone `RETURN` arm, and a
+    // lone arm that updates and then returns.
     assert_eq!(
         column_ints(&mut c, "WHEN true THEN { RETURN 1 AS x }"),
         vec![1]
     );
     assert_eq!(
-        column_ints(&mut c, "WHEN true THEN { CALL () { RETURN 1 AS x } }"),
+        column_ints(&mut c, "WHEN true THEN { CREATE (:C) RETURN 1 AS x }"),
         vec![1]
     );
 }

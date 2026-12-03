@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: 51ef0840692a8347043affd20595e8f6392c5bd9
 name: 0424-vector-binary-companion
-status: proposed
+status: accepted
 tags:
   - perf
   - search

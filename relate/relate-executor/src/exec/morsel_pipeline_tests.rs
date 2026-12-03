@@ -847,3 +847,123 @@ fn leading_const_with_pokec_q35_tuned_engages_morsel_pipeline_and_preserves_opti
     assert_eq!(bare.columns, vec!["r"]);
     assert_eq!(bare.rows, vec![vec![Value::String("x".into())]]);
 }
+
+#[test]
+fn lsqb_q5_and_q8_disjunctive_rel_types_match_walker_and_stay_off_walker() {
+    let build = || {
+        let b = Builder::new();
+        let t1 = b.prop_node("t1", &["Tag"], &[("id", Value::Int(1))]);
+        let t2 = b.prop_node("t2", &["Tag"], &[("id", Value::Int(2))]);
+        let t3 = b.prop_node("t3", &["Tag"], &[("id", Value::Int(3))]);
+        // Multi-label :Comment:Post message plus plain :Post and :Comment messages
+        let m_both = b.prop_node("m1", &["Comment", "Post"], &[("id", Value::Int(10))]);
+        let m_post = b.prop_node("m2", &["Post"], &[("id", Value::Int(11))]);
+        let c1 = b.prop_node("c1", &["Comment"], &[("id", Value::Int(20))]);
+        let c2 = b.prop_node("c2", &["Comment"], &[("id", Value::Int(21))]);
+        let c3 = b.prop_node("c3", &["Comment"], &[("id", Value::Int(22))]);
+
+        b.rel(m_both, t1, "Comment_hasTag_Tag", &[]);
+        b.rel(m_both, t2, "Post_hasTag_Tag", &[]);
+        b.rel(m_post, t1, "Post_hasTag_Tag", &[]);
+
+        b.rel(c1, m_both, "Comment_replyOf_Comment", &[]);
+        b.rel(c2, m_both, "Comment_replyOf_Post", &[]);
+        b.rel(c3, m_post, "Comment_replyOf_Post", &[]);
+
+        b.rel(c1, t2, "Comment_hasTag_Tag", &[]);
+        b.rel(c1, t1, "Comment_hasTag_Tag", &[]);
+        b.rel(c2, t3, "Comment_hasTag_Tag", &[]);
+        b.rel(c3, t2, "Comment_hasTag_Tag", &[]);
+        b.done()
+    };
+    let g = build();
+    let g_walk = walk_only(build());
+
+    // Exact LSQB Q5: disjunctive rel types + multi-label :Comment:Post + id(tag1) <> id(tag2)
+    let q5 = "MATCH (tag1:Tag)<-[:Comment_hasTag_Tag|Post_hasTag_Tag]-(message:Comment:Post)\
+              <-[:Comment_replyOf_Comment|Comment_replyOf_Post]-(comment:Comment)\
+              -[:Comment_hasTag_Tag]->(tag2:Tag) \
+              WHERE id(tag1) <> id(tag2) \
+              RETURN count(*)";
+    let q5_got = exec_cypher(&g, q5);
+    let q5_walk = exec_cypher(&g_walk, q5);
+    assert!(
+        same_rows(&q5_got, &q5_walk),
+        "LSQB Q5 parity mismatch: got={:?} walk={:?}",
+        q5_got.rows,
+        q5_walk.rows
+    );
+    assert!(
+        matches!(q5_got.rows.first().and_then(|r| r.first()), Some(Value::Int(n)) if *n > 0),
+        "LSQB Q5 must produce non-zero count: {:?}",
+        q5_got.rows
+    );
+    assert_off_walker(&g, q5);
+
+    // Exact LSQB Q8: disjunctive rel types + NOT EXISTS anti-probe + id(tag1) <> id(tag2)
+    let q8 = "MATCH (tag1:Tag)<-[:Comment_hasTag_Tag|Post_hasTag_Tag]-(message)\
+              <-[:Comment_replyOf_Comment|Comment_replyOf_Post]-(comment:Comment)\
+              -[:Comment_hasTag_Tag]->(tag2:Tag) \
+              WHERE NOT EXISTS { MATCH (comment)-[:Comment_hasTag_Tag]->(tag1) } \
+                AND id(tag1) <> id(tag2) \
+              RETURN count(*)";
+    let q8_got = exec_cypher(&g, q8);
+    let q8_walk = exec_cypher(&g_walk, q8);
+    assert!(
+        same_rows(&q8_got, &q8_walk),
+        "LSQB Q8 parity mismatch: got={:?} walk={:?}",
+        q8_got.rows,
+        q8_walk.rows
+    );
+    assert!(
+        matches!(q8_got.rows.first().and_then(|r| r.first()), Some(Value::Int(n)) if *n > 0),
+        "LSQB Q8 must produce non-zero count: {:?}",
+        q8_got.rows
+    );
+    assert_off_walker(&g, q8);
+}
+
+#[test]
+fn streaming_all_nodes_scan_bounds_limit_db_hits_and_matches_walker() {
+    let build = || {
+        let b = Builder::new();
+        let ids: Vec<_> = (0..3000)
+            .map(|i| b.prop_node(&format!("n{i}"), &[], &[("v", Value::Int(i))]))
+            .collect();
+        for i in 0..3000 {
+            b.rel(ids[i], ids[(i + 1) % 3000], "NEXT", &[]);
+        }
+        b.done()
+    };
+    let g = build();
+    let g_walk = walk_only(build());
+
+    // Unlabeled start with LIMIT 5 must stream at most one BATCH_ROWS chunk (1024),
+    // never materializing all 3000 nodes.
+    let q_limit = "MATCH (n)-[r]->(m) RETURN n, m LIMIT 5";
+    let res_limit = exec_cypher(&g, q_limit);
+    assert_eq!(res_limit.rows.len(), 5);
+    let rec_limit = profiled(&g, q_limit);
+    let match_rec = rec_limit
+        .iter()
+        .find(|r| matches!(r.kernel, Some(KernelRung::Chain { hops: 1 })))
+        .expect("LIMIT 5 unlabeled MATCH must engage Chain { hops: 1 }");
+    assert!(
+        match_rec.reads.node_reads <= crate::eval::bytecode::BATCH_ROWS as u64,
+        "streaming AllNodesScan must bound node_reads on LIMIT 5, got {}",
+        match_rec.reads.node_reads
+    );
+
+    // Unlabeled start with count(*) must match walker and report exact node reads.
+    let q_count = "MATCH (n)-[r]->(m) RETURN count(*)";
+    let got_count = exec_cypher(&g, q_count);
+    let walk_count = exec_cypher(&g_walk, q_count);
+    assert!(
+        same_rows(&got_count, &walk_count),
+        "count(*) parity mismatch: got={:?} walk={:?}",
+        got_count.rows,
+        walk_count.rows
+    );
+    assert_eq!(got_count.rows, vec![vec![Value::Int(3000)]]);
+    assert_off_walker(&g, q_count);
+}

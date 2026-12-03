@@ -71,9 +71,7 @@ mod memo_wiring_tests;
 pub(crate) use chain_tally::try_fold_two_hop_tally;
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::{
-    classify_aggregate, AggregateKind, Clause, Expr, MatchMode, PathPattern, Projection,
-};
+use relate_ir::{Clause, Expr, MatchMode, PathPattern, Projection};
 use relate_planner::{endpoint_estimate, seed_rows};
 
 use crate::ctx::ExecCtx;
@@ -81,17 +79,38 @@ use crate::graph::Graph;
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_engine::PatternEngine;
-use crate::pattern_walk::node_candidates;
+use crate::pattern_walk::{node_candidate_stream, node_candidates, CandidateStream};
 use crate::row::Row;
 
 use super::agg_fold::FoldedReturn;
 use super::graph_stats::GraphStats;
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::record_walk_start;
+use super::shortcut_common::{count_of, Count};
 
 use crate::exec::frontier::frontier_match::{boundary, boundary_vars};
 use matcher::Contract;
 use program::{NodePred, NodeTarget};
+
+/// The one projection item and its count shape when `clause` is an ungrouped,
+/// unordered, unpaged `RETURN count(*)` or `RETURN count(var)`.
+pub(crate) fn count_return<'c>(clause: &'c Clause) -> Option<(&'c Projection, Count<'c>)> {
+    let Clause::Return {
+        distinct: false,
+        group_by: None,
+        items,
+        order,
+        skip: None,
+        limit: None,
+    } = clause
+    else {
+        return None;
+    };
+    let ([item], true) = (items.as_slice(), order.is_empty()) else {
+        return None;
+    };
+    Some((item, count_of(&item.expr)?))
+}
 
 /// The one projection item when the suffix is exactly `RETURN count(*)`
 /// / `RETURN count(<boundary var>)` — non-DISTINCT, one item, no
@@ -102,30 +121,10 @@ pub(crate) fn counted_return<'c>(
     clause: Option<&'c Clause>,
     pattern: &PathPattern,
 ) -> Option<&'c Projection> {
-    let Some(Clause::Return {
-        distinct: false,
-        group_by: None,
-        items,
-        order,
-        skip: None,
-        limit: None,
-    }) = clause
-    else {
-        return None;
-    };
-    let ([item], true) = (items.as_slice(), order.is_empty()) else {
-        return None;
-    };
-    match &item.expr {
-        Expr::CountStar => Some(item),
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } if name.with_str(classify_aggregate) == Some(AggregateKind::Count) => {
-            let [Expr::Variable(var)] = args.as_slice() else {
-                return None;
-            };
+    let (item, count) = count_return(clause?)?;
+    match count {
+        Count::Star => Some(item),
+        Count::Of(var) => {
             let (start, target) = boundary(pattern)?;
             boundary_vars(start, target)
                 .into_iter()
@@ -133,7 +132,6 @@ pub(crate) fn counted_return<'c>(
                 .any(|name| name == var)
                 .then_some(item)
         }
-        _ => None,
     }
 }
 
@@ -145,6 +143,18 @@ pub(crate) fn count_fold_tail(
     count: u128,
     item: &Projection,
 ) -> Option<FoldedReturn> {
+    count_fold_tail_consuming(graph, count, item, 1)
+}
+
+/// [`count_fold_tail`] with an explicit count of trailing clauses consumed
+/// after the head `MATCH` (e.g. `opt_clauses.len() + 1` when optional star
+/// clauses are folded together with the terminal `RETURN`).
+pub(crate) fn count_fold_tail_consuming(
+    graph: &ExecGraph<'_>,
+    count: u128,
+    item: &Projection,
+    consumed_after: usize,
+) -> Option<FoldedReturn> {
     let Ok(count) = i64::try_from(count) else {
         return None;
     };
@@ -155,7 +165,7 @@ pub(crate) fn count_fold_tail(
     Some(FoldedReturn {
         result: super::QueryResult::intermediate(vec![name], vec![vec![cell]], graph.stats()),
         rows: vec![out],
-        consumed_after: 1,
+        consumed_after,
     })
 }
 
@@ -227,7 +237,7 @@ pub(crate) fn try_match_kernel(
         return Ok(None);
     };
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    if !engages(&stats, &conjuncts, &contract, false) {
+    if !capped_fits_chain(&contract, cap_want) && !engages(&stats, &conjuncts, &contract, false) {
         return Ok(None);
     }
     let rung = contract.rung();
@@ -337,8 +347,25 @@ fn run(
     // the recorded default (the kernel ignores the start ladder;
     // the cost gate is what decided the plan).
     record_walk_start(WalkStart::seed_side_forward());
-    let starts = scan_segment(ctx, &chain_contract.start, residual)?;
+    let starts = scan_stream(ctx, &chain_contract.start, residual)?;
     super::morsel_pipeline::try_morsel_match(ctx, chain_contract, starts, mode)
+}
+
+/// Streaming candidate source from the funnel without materializing an
+/// `O(|V|)` all-nodes vector or pre-filtering `target` twice (the morsel
+/// pipeline runs `start_filter.filter_batch` per chunk).
+pub(crate) fn scan_stream(
+    ctx: ExecCtx<'_>,
+    target: &NodeTarget<'_>,
+    residual: &Residual<'_>,
+) -> Result<CandidateStream> {
+    node_candidate_stream(
+        ctx.graph,
+        target.pattern,
+        &Row::new(),
+        ctx.params,
+        residual.conjuncts,
+    )
 }
 
 /// The scan segment: candidates from the one funnel — index seeks, the
@@ -450,6 +477,21 @@ fn engages(
 ) -> bool {
     let Contract::Chain(chain) = contract;
     chain_stages_fit(stats, conjuncts, chain, &chain.hops)
+}
+
+/// A bounded-LIMIT chain can stream through the morsel pipeline without
+/// materializing intermediate stages, except when an unfiltered start precedes
+/// a selective interior/end hop (in which case the cost gate stays
+/// authoritative so the walker can start from the selective node).
+fn capped_fits_chain(contract: &Contract<'_>, cap_want: Option<usize>) -> bool {
+    let Some(want) = cap_want else {
+        return false;
+    };
+    if (want as u128) > MAX_ESTIMATED_STAGE_ROWS {
+        return false;
+    }
+    let Contract::Chain(chain) = contract;
+    !(chain.start.unfiltered() && chain.hops.iter().any(|h| !h.target.unfiltered()))
 }
 
 #[cfg(test)]

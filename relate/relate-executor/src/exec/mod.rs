@@ -820,6 +820,8 @@ pub(crate) fn next_seeds<'p>(
 }
 
 #[cfg(test)]
+mod aggregate_avg_tests;
+#[cfg(test)]
 mod aggregate_charge_tests;
 #[cfg(test)]
 mod aggregate_footprint_tests;

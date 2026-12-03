@@ -24,6 +24,7 @@ mod frontier_emit_tests;
 #[cfg(test)]
 mod frontier_charge_tests;
 
+mod frontier_exists;
 #[cfg(test)]
 pub(crate) mod frontier_rider_tests;
 pub(crate) mod frontier_run;
@@ -47,6 +48,8 @@ mod frontier_decline_tests;
 pub(crate) mod guard_memo;
 
 pub(crate) mod ms_bfs;
+#[cfg(test)]
+mod ms_bfs_distinct_tests;
 #[cfg(test)]
 mod ms_bfs_tests;
 

@@ -13,7 +13,7 @@ use crate::order::{plan_match_strategies, MatchStrategy};
 use crate::pattern::{label_expr_contains_dynamic, pattern_contains_dynamic_operands};
 use crate::rewrite;
 use crate::stats::{NoPatternStats, PatternStats, StatsMemo};
-use crate::validate::chain::{validate_query_with_env, StageSeed};
+use crate::validate::chain::{validate_query_with_env, ConcludingScope, StageSeed};
 
 /// Logical plan is a pipeline of clauses (plus UNION).
 ///
@@ -423,7 +423,12 @@ pub(crate) fn plan_checked(
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     stats: &dyn PatternStats,
 ) -> Result<LogicalPlan> {
-    validate_query_with_env(&query, StageSeed::statement(), is_write_procedure)?;
+    validate_query_with_env(
+        &query,
+        StageSeed::statement(),
+        is_write_procedure,
+        ConcludingScope::Judged,
+    )?;
     // Both rewrites read no incoming scope, so they run on the statement's
     // first stage only: a `NEXT` stage can import a bound variable, which
     // turns its `MATCH (n)` from a scan into a lookup and gives a leading

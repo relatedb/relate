@@ -91,6 +91,8 @@ mod tiered_set_tests;
 // validation and the stored read share — split from the similarity
 // kernels in `vector_similarity` so the two concerns stop sharing a file.
 mod vector_config;
+#[cfg_attr(not(test), allow(dead_code))] // consumed by the companion scan (ADR-0424)
+mod vector_popcount;
 mod vector_similarity;
 
 pub use catalog_meta::{DeprecatedBy, DeprecationForm};

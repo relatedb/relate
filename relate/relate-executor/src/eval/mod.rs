@@ -54,7 +54,8 @@ pub(crate) use aggregate::{
 pub(crate) use fold::{extreme_offer, fold_extreme, fold_quantifier, Extreme};
 pub(crate) use items::{into_items, iterated, open_source, Elements};
 pub(crate) use labels::{
-    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_write_labels,
+    dynamic_label_names, dynamic_property_key, label_expr_matches, resolve_label_list,
+    resolve_write_labels, WriteLabelForm,
 };
 pub(crate) use membership_index::member_of;
 // The expression walkers live in `relate-ir` next to `Expr::children`
@@ -106,14 +107,17 @@ pub(crate) fn bound_ready(expr: &Expr, row: &Row) -> bool {
     all_vars_satisfy(expr, row_bound(row)) && row_stable(expr)
 }
 
-/// The seek recognizers' one bound-side evaluation: [`bound_ready`] first,
-/// then the eval — the single site that pairs the proof with the eval, so
-/// a recognizer cannot evaluate a bound the proof has not cleared (the
+/// The one bound-side evaluation: [`bound_ready`] first, then the eval —
+/// the single spelling that pairs the proof with the eval, so a caller
+/// cannot evaluate a bound the proof has not cleared (the
 /// wrong-constant-seek regression this pairing exists to prevent has no
-/// compile-time signal — only this one spelling to review). A not-ready
-/// bound, or an eval that errors or yields nothing, answers `None`: the
-/// recognizer declines, and the residual re-applies the predicate per
-/// candidate row.
+/// compile-time signal — only this one spelling to review). The seek
+/// recognizers read it against their entry row; the aggregate site's
+/// eager percentile-argument check reads the fallible row-invariant
+/// sibling [`eval_row_invariant`] (REL8-2617). A not-ready bound, or an
+/// eval that errors or yields nothing, answers `None`: the recognizer
+/// declines, and the residual re-applies the predicate per candidate
+/// row, which is the same answer, correctly reached.
 pub(crate) fn eval_bound(
     expr: &Expr,
     graph: &ExecGraph<'_>,
@@ -124,6 +128,26 @@ pub(crate) fn eval_bound(
         return None;
     }
     eval(graph, row, expr, params).ok()
+}
+
+/// The fallible row-invariant form of [`eval_bound`]: the same proof —
+/// [`bound_is_row_invariant`], no variable and nothing row-unstable —
+/// but the eval's error propagates instead of declining. The aggregate
+/// site's eager percentile-argument check reads this form (REL8-2617):
+/// a row-invariant argument is the same value for every group, so its
+/// evaluation error is the statement's error even over an empty input,
+/// where no group exists to re-raise it per row. `Ok(None)` is the
+/// proof's decline — the expression needs a row, and the per-group
+/// finish owns it.
+pub(crate) fn eval_row_invariant(
+    expr: &Expr,
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<Value>> {
+    if !bound_is_row_invariant(expr) {
+        return Ok(None);
+    }
+    eval(graph, &Row::new(), expr, params).map(Some)
 }
 
 pub(crate) use function::is_row_unstable_node;

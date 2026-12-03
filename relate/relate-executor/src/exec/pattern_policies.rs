@@ -607,6 +607,12 @@ pub(crate) enum MatchTail<'a> {
 }
 
 impl MatchTail<'_> {
+    /// Whether this tail's reduce sink takes rows irrevocably (a streamed
+    /// aggregation fold that consumes each row without materializing it).
+    pub(crate) fn is_irrevocable_fold(&self) -> bool {
+        matches!(self, MatchTail::Finish { reduce: Some(r) } if r.sink.irrevocable())
+    }
+
     /// Whether the clause's fold is an id-ordered window over `var` that is
     /// full, for a clause whose one pattern's start-node scan is its whole
     /// stream — the walk may stop enumerating candidates.

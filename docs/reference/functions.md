@@ -276,7 +276,14 @@ a range fault (`[1,2,3][head([1.5, 'x'])..head([2.9, 'x'])]` → `[2]`,
 `[1,2,3][head([2147483648.0, 'x'])..]` → `[]`); negative bounds keep the
 usual negative-index semantics. A float *literal* in an index or slice
 bound is rejected before execution (`[1,2,3][1.0]` → error
-`InvalidArgumentType: list index must be an integer`).
+`InvalidArgumentType: list index must be an integer`). Slicing a STRING
+with a range subscript is a type error wherever the operand type is
+statically known — a string literal, or a constant string the type
+resolver decides (a `+` concatenation: `('a' + 'bc')[1..]`) —
+(`'abc'[1..]` →
+error `InvalidArgumentType: subscript requires a list or map`), the same
+rejection the single-index form (`'abc'[1]`) raises at runtime; a value
+whose type is only known per row keeps its runtime slice.
 
 ### UUID functions
 

@@ -12,9 +12,10 @@ use relate::{Database, Namespace, Procedure, Value};
 
 mod common;
 
+use common::assert_ce_rejection;
 use common::ce_errors::{
-    CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX, NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN,
-    NOT_QUERYABLE_SUFFIX, SYSTEM_CLAUSES_SUFFIX,
+    CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX, MUST_CONCLUDE_SUFFIX,
+    NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN, NOT_QUERYABLE_SUFFIX, SYSTEM_CLAUSES_SUFFIX,
 };
 use common::err_text;
 use common::ontology::preview_ontology;
@@ -335,8 +336,6 @@ fn system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs() {
         "WHEN false THEN { RETURN 1 AS x } ELSE { CALL db.createLabel('X') RETURN 1 AS x }",
         "CALL { CALL db.createLabel('X') }",
         "RETURN 1 AS x NEXT CALL db.createLabel('X')",
-        "CALL { RETURN 1 AS x }",
-        "CALL { MATCH (n) RETURN n }",
         "CALL { CREATE (n) }",
         "MATCH (n) REMOVE n:$(COUNT { CALL db.createLabel('X') }) RETURN n",
         "MATCH ((n:$(COUNT { CALL db.createLabel('X') }))-->(x))+ RETURN n",
@@ -355,6 +354,22 @@ fn system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs() {
     ] {
         conn.query(statement)
             .unwrap_or_else(|e| panic!("{statement}: {e}"));
+    }
+}
+
+/// A result-returning subquery call concluding the statement never
+/// reaches the ADR-0229 gate: the stage validation's conclude rule
+/// (REL8-2594) refuses it first — the order every other conclude
+/// violation already had (a bare `MATCH (n)` tail), and the order CE
+/// itself gives read-only servers (the semantic check's 42N71 fires
+/// before read-only enforcement, the ce-errors fixture's capture). The
+/// unit-call shapes of the test above keep their 42N17 answer.
+#[test]
+fn a_result_returning_call_subquery_is_refused_before_the_gate() {
+    preview_ontology();
+    let mut conn = common::connection_in("system_ontologies");
+    for statement in ["CALL { RETURN 1 AS x }", "CALL { MATCH (n) RETURN n }"] {
+        assert_ce_rejection(&mut conn, statement, MUST_CONCLUDE_SUFFIX, "SyntaxError");
     }
 }
 

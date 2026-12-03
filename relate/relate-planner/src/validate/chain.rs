@@ -13,6 +13,32 @@ use super::subquery::validate_stage_star_rule;
 use super::write::WriteHistory;
 use super::Scope;
 
+/// The conclude rule's CE text — one spelling for both of the rule's
+/// halves (the per-part feeding check, the concluding-subquery check),
+/// so a correction can never leave one arm behind.
+const CONCLUDE_REFUSAL: &str =
+    "InvalidClauseComposition: query must conclude with RETURN, FINISH, an update, or a unit subquery";
+
+/// Whether the conclude rule's subquery arm (REL8-2594) judges the
+/// conclusion of the chain a [`validate_query_with_env`] walk validates
+/// — stated once by each entry, never re-derived mid-chain:
+///
+/// - [`ConcludingScope::Judged`] — a planned statement's chain (its
+///   final clause is the query's own conclusion; live Neo4j refuses
+///   "Query cannot conclude with CALL … a unit subquery call …") and a
+///   `WHEN`/`ELSE` arm body's (its return/update discipline, the
+///   arm-class round's live probes);
+/// - [`ConcludingScope::Body`] — a `CALL { … }` body's chain:
+///   upstream's acceptance corpus pins the opposite there — an
+///   exporting call ending a body, and ending a `UNION` arm another
+///   arm's `RETURN` follows — so the arm stands down for the body's
+///   whole chain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConcludingScope {
+    Judged,
+    Body,
+}
+
 /// The seed one whole `NEXT` chain (a planned statement, or a `CALL { … }`
 /// body's own chain) validates from — the one spelling of it, shared by
 /// the planner's entry ([`crate::plan::plan_checked`]) and the validate
@@ -215,14 +241,16 @@ fn validate_stage_with_env(
             seed.write_history,
             is_write_procedure,
         )?);
+        // The conclude rule's clause-shaped half: a feeding clause
+        // (`clause_feeds_stream`) cannot end a part wherever the part
+        // sits. The rule's subquery arm is NOT this check's — it is the
+        // chain driver's, scoped to the conclusions live Neo4j judges.
         if part
             .clauses
             .last()
-            .is_some_and(crate::clause_kind::clause_cannot_conclude_part)
+            .is_some_and(crate::clause_kind::clause_feeds_stream)
         {
-            return Err(Error::syntax(
-                "InvalidClauseComposition: query must conclude with RETURN, FINISH, an update, or a unit subquery",
-            ));
+            return Err(Error::syntax(CONCLUDE_REFUSAL));
         }
     }
     // This stage's output columns, computed from the unrewritten parts. The
@@ -249,8 +277,10 @@ fn validate_stage_with_env(
 /// seeding policy for a chain, shared by the planner's entry
 /// ([`crate::plan::plan_checked`]) and by a `CALL { … }` body's own walk
 /// (the caller that holds a query it will not plan, so validation never
-/// re-enters the planner). Returns the final stage's output columns —
-/// the query's export set.
+/// re-enters the planner). `concluding` states, once per chain, whether
+/// the conclude rule's subquery arm judges this chain's final clause
+/// ([`ConcludingScope`]'s vocabulary). Returns the final stage's output
+/// columns — the query's export set.
 ///
 /// The seed's `names` and `excluded_imports` are different facts (the
 /// struct's doc): `names` is what the body's own scope sees, so it is what
@@ -264,6 +294,7 @@ pub(crate) fn validate_query_with_env(
     query: &Query,
     seed: StageSeed,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
+    concluding: ConcludingScope,
 ) -> Result<Vec<String>> {
     let StageValidation {
         output_names,
@@ -295,8 +326,31 @@ pub(crate) fn validate_query_with_env(
                 next,
                 seed.successor(&output_names, write_behind),
                 is_write_procedure,
+                concluding,
             )
         }
-        None => Ok(output_names),
+        // The conclude rule's subquery arm, at the chain's own final
+        // stage (this driver is where that is known) and only where the
+        // caller's [`ConcludingScope`] says the conclusion is judged.
+        None => {
+            if concluding == ConcludingScope::Judged {
+                refuse_concluding_result_subquery(query)?;
+            }
+            Ok(output_names)
+        }
     }
+}
+
+/// The conclude rule's subquery arm: the final stage's last part — the
+/// query's own last clause — may not be a result-returning, unbatched
+/// `CALL { … }` ([`clause_is_result_subquery`]'s one body-dependent
+/// fact); a unit subquery call, a batched call, a procedure call and
+/// every clause another clause follows stay legal, the feeding family
+/// having been refused by the per-part check already.
+fn refuse_concluding_result_subquery(query: &Query) -> Result<()> {
+    let concluding = query.final_stage_concluding_clauses().last();
+    if concluding.is_some_and(crate::clause_kind::clause_is_result_subquery) {
+        return Err(Error::syntax(CONCLUDE_REFUSAL));
+    }
+    Ok(())
 }

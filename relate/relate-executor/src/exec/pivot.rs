@@ -238,7 +238,7 @@ pub(super) fn choose_start(
     // once per row and are shared by both — the estimate can descend
     // indexes, so a dead derivation per row is not a small cost
     // (stellar F-8-x; q19 measured the unconditional form at 2x).
-    let stats = crate::exec::graph_stats::GraphStats::new(graph.base(), params);
+    let stats = crate::exec::graph_stats::GraphStats::with_row(graph, row, params);
     let bound = row_bound(row);
     select_start(path, row, &stats, &bound, conjuncts)
 }

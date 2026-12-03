@@ -30,6 +30,18 @@ const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
 /// assignment in the same SET clause (verified on Neo4j 2026.09.0:
 /// `SET n['x']=n.y, n['y']=n.x` on {x:0, y:1} yields x=1, y=0).
 ///
+/// Within one item, the *target* resolves before the item's payload —
+/// the RHS value, map source, or label list — and a null target drops
+/// the item without evaluating any of it: Neo4j skips the whole
+/// right-hand side of a SET on a null entity (`OPTIONAL MATCH
+/// (n:Person {name:'nobody'}) SET n.age = 1/0` returns, it does not
+/// divide by zero), so the payload's own errors never surface for that
+/// row. A *present* target still evaluates the payload exactly as
+/// before. The dynamic property key is the one payload-position
+/// exception: it belongs to the target, so it resolves even on a null
+/// entity and a wrong-typed key raises its type error there exactly as
+/// on a present one (REL8-2780).
+///
 /// The resolve and apply halves are separate (and `pub(crate)`) so a
 /// composing arm can patch between them — REMOVE's own resolve half
 /// (`resolve_removes`) is the other producer of [`ResolvedWrite`], sharing
@@ -113,19 +125,23 @@ fn resolve_label_target(
 /// Resolve one label write item's target into its [`ResolvedWrite`] item,
 /// spelled once for the four label arms (`SET n:L`, `SET LABEL(n) = …`,
 /// `REMOVE n:L`) across [`resolve_sets`] and [`resolve_removes`] (stellar
-/// F-3-3): a null target drops the item, same as every other write
-/// target, so the caller's push is conditional on `Some`.
+/// F-3-3): a null target drops the item — and *before* the label payload
+/// resolves (`labels` runs only on a resolved target, the whole-RHS skip
+/// every SET arm shares, REL8-2596) — so the caller's `extend` over the
+/// `Option` is the whole push: a skipped item contributes nothing.
 fn resolve_label_write(
     graph: &ExecGraph<'_>,
     row: &Row,
     target: &Expr,
     err: &'static str,
     params: &BTreeMap<String, Value>,
-    labels: Vec<String>,
+    labels: impl FnOnce() -> Result<Vec<String>>,
     op: LabelsFunctionOp,
 ) -> Result<Option<ResolvedWrite>> {
-    let id = resolve_label_target(graph, row, target, err, params)?;
-    Ok(id.map(|id| ResolvedWrite::LabelsFunction(id, labels, op)))
+    let Some(id) = resolve_label_target(graph, row, target, err, params)? else {
+        return Ok(None);
+    };
+    Ok(Some(ResolvedWrite::LabelsFunction(id, labels()?, op)))
 }
 
 /// The one label-write verb dispatch, spelled once for every
@@ -163,16 +179,23 @@ fn non_entity_target(err: &'static str, reject: TargetReject) -> Error {
     }
 }
 
-/// How a property-shaped write target's non-entity rejection is classed
-/// (REL8-1813). Live splits the two shapes: a *general target expression*
-/// (`SET (CASE … END).p`) is the pinned compile-time SyntaxError-class
-/// mismatch (`Set.feature` "An assignment target expression that is an
-/// integer is a semantic error"), while a *variable-rooted* target — a
-/// bare variable, `n.k`, or a container-index chain like `n[x][y]` whose
-/// inner index evaluates to a non-entity — is the runtime 22G03-family
-/// type error. The shape is visible only at resolution, so
-/// [`resolve_entity`] raises the rejection there and the apply step
-/// receives a typed entity.
+/// How a property- or map-shaped write target's non-entity rejection is
+/// classed (REL8-1813). Live splits the two shapes: a *general target
+/// expression* (`SET (CASE … END).p`) is the pinned compile-time
+/// SyntaxError-class mismatch (`Set.feature` "An assignment target
+/// expression that is an integer is a semantic error"), while a
+/// *variable-rooted* target — a bare variable, `n.k`, or a container-index
+/// chain like `n[x][y]` whose inner index evaluates to a non-entity — is
+/// the runtime 22G03-family type error (live 2026.10: `UNWIND [42] AS x
+/// SET x = {a:1}` fails per row with the 22N27 runtime family, the same
+/// firing a property target gets). The shape is visible only at
+/// resolution, so [`resolve_entity`] raises the rejection there and the
+/// apply step receives a typed entity. The property arm
+/// ([`resolve_property_target`]) and the map arms ([`resolve_map_write`])
+/// read the class from the target's shape; the label arms keep the
+/// static class — their own pinned decision
+/// (`non_entity_write_targets_are_classed_by_the_target_shape`'s label
+/// cases), never this classification.
 #[derive(Clone, Copy)]
 pub(crate) enum TargetReject {
     /// A general target expression: the pinned SyntaxError class.
@@ -256,12 +279,14 @@ fn resolve_entity(
 
 /// Resolve one write item's `n.k` / `n[expr]` property target against the
 /// pre-clause state (CIP-241). The entity is evaluated first; a null
-/// entity yields no target (`None`) and the key expression is never
-/// evaluated for it, so a null target cannot raise the dynamic-key type
-/// error. The key is the static name for `n.k`, the validated runtime
-/// value for `n[expr]`. Any other target shape fails with the caller's
-/// own expected-property error. Shared by SET and REMOVE so both clauses
-/// observe identical target semantics.
+/// entity yields no target (`None`) and the item's payload is dropped
+/// with it — but the *dynamic key* still resolves: the key belongs to
+/// the target, not to the skipped right-hand side, so a wrong-typed key
+/// raises its type error on a null target exactly as on a present one
+/// (REL8-2780, the reference engine's order). The key is the static name
+/// for `n.k`, the validated runtime value for `n[expr]`. Any other target
+/// shape fails with the caller's own expected-property error. Shared by
+/// SET and REMOVE so both clauses observe identical target semantics.
 fn resolve_property_target(
     graph: &ExecGraph<'_>,
     row: &Row,
@@ -280,23 +305,23 @@ fn resolve_property_target(
         Expr::DynamicProperty { expr, key } => (expr, KeySource::Dynamic(key)),
         _ => return Err(Error::ty(err)),
     };
-    let Some(entity) = resolve_entity(
+    let entity = resolve_entity(
         graph,
         row,
         expr,
         err,
         TargetReject::classify(target),
         params,
-    )?
-    else {
-        return Ok(None);
-    };
+    )?;
     let key = match key {
-        // The property key renders once, at the write it names.
+        // The property key renders once, at the write it names. A
+        // dynamic key renders even when the entity resolved to null:
+        // the null-entity skip drops the item's payload, never the
+        // target's own key (REL8-2780).
         KeySource::Static(key) => key.to_string(),
         KeySource::Dynamic(key) => dynamic_property_key(eval(graph, row, key, params)?)?,
     };
-    Ok(Some((entity, key)))
+    Ok(entity.map(|entity| (entity, key)))
 }
 
 /// An entity value's current properties: refreshed from the graph when the
@@ -408,8 +433,10 @@ fn set_map_source(
 }
 
 /// Resolve one SET map item (`SET n = <map>` / `SET n += <map>`) to its
-/// [`ResolvedWrite`]: evaluate the source, admit it through the form's
-/// rules ([`set_map_source`]), resolve the target, and pair them through
+/// [`ResolvedWrite`]: resolve the target (a null target drops the item
+/// before the map expression runs — the whole-RHS skip every SET arm
+/// shares, REL8-2596), evaluate the source, admit it through the form's
+/// rules ([`set_map_source`]), and pair them through
 /// [`SetMapForm::resolved`] — the one body [`resolve_sets`]'s
 /// `ReplaceAll`/`MergeMap` arms both drove by hand (stellar F-5-2). A null
 /// target yields `None`, same as every other write target.
@@ -421,20 +448,47 @@ fn resolve_map_write(
     value: &Expr,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<ResolvedWrite>> {
-    let val = eval(graph, row, value, params)?;
-    let map = set_map_source(graph, val, form)?;
     let Some(entity) = resolve_entity(
         graph,
         row,
         target,
         form.rules().target_error,
-        TargetReject::Static,
+        TargetReject::classify(target),
         params,
     )?
     else {
         return Ok(None);
     };
+    let val = eval(graph, row, value, params)?;
+    let map = set_map_source(graph, val, form)?;
     Ok(Some(form.resolved(entity, map)))
+}
+
+/// Resolve one `SET n.k = v` / `SET n[expr] = v` property item — the
+/// property arm's own resolver, the sibling of [`resolve_map_write`] and
+/// [`resolve_label_write`]: the target resolves first (entity, then key —
+/// a null target drops the item before the right-hand side runs, the
+/// whole-RHS skip every SET arm shares, REL8-2596), then the value is
+/// evaluated, validated and normalized, and the pair wraps into the
+/// [`ResolvedWrite::Prop`] the one apply half applies. The caller's
+/// `extend` over the `Option` is the whole push.
+fn resolve_property_write(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    target: &Expr,
+    err: &'static str,
+    value: &Expr,
+    params: &BTreeMap<String, Value>,
+) -> Result<Option<ResolvedWrite>> {
+    let Some((entity, key)) = resolve_property_target(graph, row, target, err, params)? else {
+        return Ok(None);
+    };
+    // Every property target stores the single value (validated and
+    // normalized — a mixed int/float list stores as floats). Null
+    // transparency is the callee's contract (ADR-0339), so no per-site
+    // null guard.
+    let val = prepare_property_value(eval(graph, row, value, params)?)?;
+    Ok(Some(ResolvedWrite::Prop(entity, key, val)))
 }
 
 pub(crate) fn resolve_sets(
@@ -447,64 +501,68 @@ pub(crate) fn resolve_sets(
     for item in items {
         match item {
             SetItem::Property { target, value } => {
-                // Every property target stores the single value (validated
-                // and normalized — a mixed int/float list stores as
-                // floats). Null transparency is the callee's contract
-                // (ADR-0339), so no per-site null guard.
-                let val = prepare_property_value(eval(graph, row, value, params)?)?;
-                let resolved_target =
-                    resolve_property_target(graph, row, target, "SET expected property", params)?;
-                if let Some((entity, key)) = resolved_target {
-                    resolved.push(ResolvedWrite::Prop(entity, key, val));
-                }
+                resolved.extend(resolve_property_write(
+                    graph,
+                    row,
+                    target,
+                    "SET expected property",
+                    value,
+                    params,
+                )?);
             }
             SetItem::ReplaceAll { target, value } => {
                 // `SET n = <map>` (the front minted the variant where the
                 // parser keeps the fact): a map replaces every property,
                 // null clears them, any other entity-shaped value re-reads
                 // its current properties as the replacement map.
-                if let Some(item) =
-                    resolve_map_write(graph, row, target, SetMapForm::Replace, value, params)?
-                {
-                    resolved.push(item);
-                }
+                resolved.extend(resolve_map_write(
+                    graph,
+                    row,
+                    target,
+                    SetMapForm::Replace,
+                    value,
+                    params,
+                )?);
             }
             SetItem::MergeMap { target, value } => {
                 // `+=`: a null entry survives admission and records the
                 // key's removal (see [`SetMapRules::nulls`]).
-                if let Some(item) =
-                    resolve_map_write(graph, row, target, SetMapForm::Merge, value, params)?
-                {
-                    resolved.push(item);
-                }
+                resolved.extend(resolve_map_write(
+                    graph,
+                    row,
+                    target,
+                    SetMapForm::Merge,
+                    value,
+                    params,
+                )?);
             }
             SetItem::Labels { target, labels } => {
-                let labels = resolve_write_labels(graph, row, params, labels)?;
                 // `SET n :Label` is exactly LabelsFunction(Extend) — one
-                // apply arm instead of two (round-3 review).
-                let item = resolve_label_write(
+                // apply arm instead of two (round-3 review). The label
+                // list resolves only on a non-null target (the one
+                // whole-RHS order every SET arm shares, REL8-2596).
+                resolved.extend(resolve_label_write(
                     graph,
                     row,
                     target,
                     SET_LABEL_TARGET_ERR,
                     params,
-                    labels,
+                    || resolve_write_labels(graph, row, params, labels),
                     LabelsFunctionOp::Extend,
-                )?;
-                resolved.extend(item);
+                )?);
             }
             SetItem::LabelsFunction { target, value, op } => {
-                let labels = dynamic_label_names(graph, row, params, value)?;
-                let item = resolve_label_write(
+                // The dynamic label list is this arm's right-hand side:
+                // it resolves only on a non-null target (REL8-2596).
+                resolved.extend(resolve_label_write(
                     graph,
                     row,
                     target,
                     SET_LABEL_TARGET_ERR,
                     params,
-                    labels,
+                    || dynamic_label_names(graph, row, params, value),
                     *op,
-                )?;
-                resolved.extend(item);
+                )?);
             }
         }
     }
@@ -574,17 +632,18 @@ pub(super) fn resolve_removes(
                 }
             }
             RemoveItem::Labels { target, labels } => {
-                let labels = resolve_write_labels(graph, row, params, labels)?;
-                let item = resolve_label_write(
+                // The same whole-RHS order the SET label arms keep
+                // (REL8-2596): the label list resolves only on a
+                // non-null target, through the one shared resolver.
+                resolved.extend(resolve_label_write(
                     graph,
                     row,
                     target,
                     REMOVE_LABEL_TARGET_ERR,
                     params,
-                    labels,
+                    || resolve_write_labels(graph, row, params, labels),
                     LabelsFunctionOp::Remove,
-                )?;
-                resolved.extend(item);
+                )?);
             }
         }
     }

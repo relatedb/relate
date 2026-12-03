@@ -22,6 +22,7 @@
 //!   `MAX_CHAIN_HOPS = 4` limitations.
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, NodeId, RelId, Result, Value};
@@ -42,7 +43,7 @@ use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::WalkTallies;
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::{bind_node_stub, bind_rel_stub};
+use crate::pattern_walk::{bind_node_stub, bind_rel_stub, CandidateStream};
 use crate::row::Row;
 use crate::store::RelTypes;
 
@@ -698,54 +699,81 @@ impl<'a> PipelineRunner<'a> {
         start_target: &'a NodeTarget<'a>,
         sink: &mut dyn MorselSink,
     ) -> Result<()> {
-        self.execute_internal(starts, start_target, None, sink)
-    }
-
-    /// Scan `starts`, optionally attaching `head_proven.degree` as each row's
-    /// multiplicity weight (skipping zero-degree starts) before entering the
-    /// pipeline hops.
-    fn execute_internal(
-        &mut self,
-        starts: &[NodeId],
-        start_target: &'a NodeTarget<'a>,
-        head_proven: Option<&ProvenHop>,
-        sink: &mut dyn MorselSink,
-    ) -> Result<()> {
+        if sink.halted() {
+            return Ok(());
+        }
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
-
-        // Scan in chunks of BATCH_ROWS:
         for batch in starts.chunks(BATCH_ROWS) {
             self.ctx.graph.cancel_tick()?;
             if sink.halted() {
                 break;
             }
-
-            let mut mask = SelectionMask::all_set(batch.len());
-            start_filter.filter_batch(self.ctx, batch, &mut mask)?;
-            if mask.count_ones(batch.len()) == 0 {
-                continue;
-            }
-
-            self.stage_chunks[0].clear();
-            for idx in mask.iter_set(batch.len()) {
-                let node = batch[idx];
-                if let Some(head) = head_proven {
-                    let weight = head.degree(self.ctx.graph, node, &self.core.tallies);
-                    if weight == 0 {
-                        continue;
-                    }
-                    self.stage_chunks[0].weights.push(weight);
-                }
-                self.stage_chunks[0].nodes[0].push(node);
-            }
-            if self.stage_chunks[0].is_empty() || !self.apply_start_cross_filters()? {
-                continue;
-            }
-
-            self.core
-                .expand_stage(self.ctx, &mut self.stage_chunks, 0, sink)?;
+            self.execute_batch(batch, &mut start_filter, None, sink)?;
         }
         Ok(())
+    }
+
+    /// Filter one bounded chunk of start nodes, optionally attach `head_proven`
+    /// multiplicity weights, and drive the chunk through the hop stages.
+    fn execute_batch(
+        &mut self,
+        batch: &[NodeId],
+        start_filter: &mut PreparedNodeFilter<'a>,
+        head_proven: Option<&ProvenHop>,
+        sink: &mut dyn MorselSink,
+    ) -> Result<()> {
+        let mut mask = SelectionMask::all_set(batch.len());
+        start_filter.filter_batch(self.ctx, batch, &mut mask)?;
+        if mask.count_ones(batch.len()) == 0 {
+            return Ok(());
+        }
+
+        self.stage_chunks[0].clear();
+        for idx in mask.iter_set(batch.len()) {
+            let node = batch[idx];
+            if let Some(head) = head_proven {
+                let weight = head.degree(self.ctx.graph, node, &self.core.tallies);
+                if weight == 0 {
+                    continue;
+                }
+                self.stage_chunks[0].weights.push(weight);
+            }
+            self.stage_chunks[0].nodes[0].push(node);
+        }
+        if self.stage_chunks[0].is_empty() || !self.apply_start_cross_filters()? {
+            return Ok(());
+        }
+
+        self.core
+            .expand_stage(self.ctx, &mut self.stage_chunks, 0, sink)
+    }
+
+    /// Stream `starts` (either chunked `IdVec` `AllNodes` or pre-selected `Ids`),
+    /// optionally attaching `head_proven.degree` as each row's multiplicity
+    /// weight before entering the pipeline hops.
+    pub(crate) fn execute_stream(
+        &mut self,
+        starts: &CandidateStream,
+        start_target: &'a NodeTarget<'a>,
+        head_proven: Option<&ProvenHop>,
+        sink: &mut dyn MorselSink,
+    ) -> Result<()> {
+        if sink.halted() {
+            return Ok(());
+        }
+        let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
+        starts.for_each_batch(self.ctx.graph, BATCH_ROWS, |batch| {
+            self.ctx.graph.cancel_tick()?;
+            if sink.halted() {
+                return Ok(ControlFlow::Break(()));
+            }
+            self.execute_batch(batch, &mut start_filter, head_proven, sink)?;
+            if sink.halted() {
+                Ok(ControlFlow::Break(()))
+            } else {
+                Ok(ControlFlow::Continue(()))
+            }
+        })
     }
 }
 
@@ -753,7 +781,7 @@ impl<'a> PipelineRunner<'a> {
 pub(crate) fn try_morsel_match(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
-    starts: Vec<NodeId>,
+    starts: CandidateStream,
     mode: KernelMode<'_>,
 ) -> Result<KernelOutput> {
     let mut runner = PipelineRunner::new(ctx, chain)?;
@@ -767,7 +795,7 @@ pub(crate) fn try_morsel_match(
                 bindings,
                 rows: Vec::new(),
             };
-            runner.execute(&starts, &chain.start, &mut sink)?;
+            runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
             if let SinkMode::Rows { rows, .. } = sink {
                 Ok(KernelOutput::Rows(rows))
             } else {
@@ -800,7 +828,7 @@ pub(crate) fn try_morsel_match(
                 counted: counted_slot,
                 hit: false,
             };
-            runner.execute(&starts, &chain.start, &mut sink)?;
+            runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
             if let SinkMode::Exists { hit, .. } = sink {
                 Ok(KernelOutput::Exists(hit))
             } else {
@@ -847,7 +875,7 @@ fn morsel_both_end_count(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
     plan: &BothEndDegreePlan,
-    slot1_starts: &[NodeId],
+    slot1_starts: &CandidateStream,
 ) -> Result<Option<u128>> {
     if slot1_starts.is_empty() {
         return Ok(plan.is_still_valid(ctx.graph).then_some(0));
@@ -861,7 +889,7 @@ fn morsel_both_end_count(
         tallies: WalkTallies::default(),
         tally: 0,
     };
-    runner.execute_internal(
+    runner.execute_stream(
         slot1_starts,
         &chain.hops[0].target,
         Some(&plan.head),
@@ -874,7 +902,7 @@ fn morsel_both_end_count(
 pub(crate) fn morsel_count(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
-    starts: Vec<NodeId>,
+    starts: CandidateStream,
 ) -> Result<u128> {
     // ADR-0739: short-circuit an unfiltered, label-homogeneous terminal hop in O(1).
     if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
@@ -887,14 +915,14 @@ pub(crate) fn morsel_count(
             tallies: WalkTallies::default(),
             tally: 0,
         };
-        runner.execute(&starts, &chain.start, &mut sink)?;
+        runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
         if terminal.is_still_valid(ctx.graph) {
             return Ok(sink.tally);
         }
     }
     let mut runner = PipelineRunner::new(ctx, chain)?;
     let mut sink = SinkMode::Count { tally: 0 };
-    runner.execute(&starts, &chain.start, &mut sink)?;
+    runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
     if let SinkMode::Count { tally } = sink {
         Ok(tally)
     } else {
@@ -904,6 +932,9 @@ pub(crate) fn morsel_count(
 
 /// The fold entry: `clauses` starts at the `MATCH`, its `RETURN count(...)` follows.
 pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
+    if let Some(folded) = crate::exec::degree_count::try_fold_star_degree_count(ctx)? {
+        return Ok(Some(folded));
+    }
     let Some(entry) = CountEntry::open(ctx) else {
         return Ok(None);
     };
@@ -912,13 +943,13 @@ pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRe
     };
     let exec = entry.exec_ctx();
     if let Some(plan) = BothEndDegreePlan::prove(exec, &contract) {
-        let slot1_starts = entry.scan_target(&contract.hops[0].target)?;
+        let slot1_starts = entry.scan_target_stream(&contract.hops[0].target)?;
         if let Some(count) = morsel_both_end_count(exec, &contract, &plan, &slot1_starts)? {
             entry.mark_engaged();
             return Ok(count_fold_tail(exec.graph, count, entry.item));
         }
     }
-    let (exec, starts) = entry.scan(&contract)?;
+    let (exec, starts) = entry.scan_stream(&contract)?;
     let count = morsel_count(exec, &contract, starts)?;
     Ok(count_fold_tail(exec.graph, count, entry.item))
 }

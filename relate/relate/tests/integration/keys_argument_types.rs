@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use common::{connection, first_column, list, params, refused, refused_literal, run};
+use common::{connection, date_value, first_column, list, params, refused, refused_literal, run};
 use relate::Value;
 
 /// Every runtime-typed operand family `keys()` refuses with live's
@@ -53,10 +53,10 @@ fn keys_refuses_runtime_typed_operands_naming_their_type() {
     }
     // A bound parameter is the other per-row shape: the Date the finding
     // reported, and a scalar beside it.
-    let date =
-        relate_core::temporal::construct_named("date", &[Value::String("2024-02-29".into())])
-            .expect("the fixture text parses");
-    for (value, kind) in [(date, "Date"), (Value::String("s".into()), "String")] {
+    for (value, kind) in [
+        (date_value("2024-02-29"), "Date"),
+        (Value::String("s".into()), "String"),
+    ] {
         let err = refused(&mut conn, "RETURN keys($x) AS k", params(&[("x", value)])).to_string();
         let want = pinned(kind);
         assert!(

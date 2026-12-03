@@ -11,6 +11,7 @@ mod between;
 mod clock;
 mod component;
 mod construct;
+mod constructor_name;
 mod duration;
 mod duration_pattern;
 mod duration_tokens;
@@ -64,10 +65,10 @@ pub use clock::{
     now_epoch_millis, now_utc_dt, ClockKind, ClockMode, QueryClockGuard, TransactionClock,
 };
 pub use construct::{
-    accepts_pattern, clock_kind, construct_date, construct_datetime, construct_duration,
-    construct_localdatetime, construct_localtime, construct_named, construct_time, is_constructor,
-    samples_clock,
+    construct_date, construct_datetime, construct_duration, construct_localdatetime,
+    construct_localtime, construct_named, construct_time, samples_clock,
 };
+pub use constructor_name::{accepts_pattern, clock_kind, constructor_kind, is_constructor};
 pub use format::format_pattern;
 pub use parse::{
     datetime_from_epoch, datetime_from_epoch_millis, padded_iso_date_value, parse_iso,
@@ -194,8 +195,9 @@ impl TemporalKind {
 
     /// The kind's CamelCase sentence name — the spelling live's
     /// `Type mismatch: … but was <Type>` sentences render for the kind,
-    /// which `typename.rs::camel_value_name` reads.
-    pub(crate) fn camel_name(self) -> &'static str {
+    /// which `typename.rs::camel_value_name` and the static validation
+    /// layer's operand-mismatch sentences read.
+    pub fn camel_name(self) -> &'static str {
         self.spellings().1
     }
 }

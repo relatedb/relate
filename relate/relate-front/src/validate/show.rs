@@ -97,8 +97,12 @@ fn validate_show_row_expressions(
 /// projection: `YIELD *` makes the full column set referenceable, and every
 /// other mode both each source (raw) name and its output (alias-resolved)
 /// name (`show::where_probe` makes both resolvable at runtime). Composed-
-/// SHOW outer bindings are the caller's addition.
-fn show_where_scope(info: &crate::show_columns::CatalogInfo<'_>) -> IdentHashSet<SmallName> {
+/// SHOW outer bindings are the caller's addition. Read by the clause's own
+/// row-expression checks and by the scope carrier's expression view (a
+/// subquery body nested in a SHOW `WHERE` seeds from the same policy).
+pub(crate) fn show_where_scope(
+    info: &crate::show_columns::CatalogInfo<'_>,
+) -> IdentHashSet<SmallName> {
     match info.projection() {
         // The catalog descriptor's column vocabulary is text; this is the
         // one point the WHERE scope classifies it into the name domain.
