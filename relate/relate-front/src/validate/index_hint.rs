@@ -3,8 +3,12 @@
 //!
 //! A hint `USING INDEX <var>:<Label>(<prop>)` is fulfillable exactly when
 //! the MATCH's graph pattern binds `<var>` as a *node* carrying `<Label>`
-//! (in the pattern or a label predicate) or as a *relationship* of type
-//! `<Label>` (in the pattern's type expression), and the WHERE clause
+//! (in the pattern — a label disjunction counts through its arms:
+//! `(n:Movie|Genre)` fulfils a hint on `:Movie`, live Neo4j 2026.11 — or
+//! in a label predicate, which must *assert* the label: a disjunctive
+//! label predicate asserts no single label, live 2026.09) or as a
+//! *relationship* of type `<Label>` (in the pattern's type expression),
+//! and the WHERE clause
 //! contains a compatible predicate on `<var>.<prop>` — an
 //! equality/range comparison, an `IN`, a string predicate, `IS NOT NULL`
 //! (served from a RANGE index, so not under a `TEXT INDEX` hint), or a
@@ -38,7 +42,7 @@
 //! case-insensitively).
 
 use crate::ast::tree::keeps_operand_predicates;
-use crate::ident_hash::IdentHashMap;
+use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_model::identifier::quote_identifier_shaped;
 use relate_names::SmallName;
 
@@ -67,9 +71,10 @@ fn reject_unfulfillable_index_hints(mc: &MatchClause) -> Result<(), EngineError>
         let Some(binding) = pattern.get(&hint.variable) else {
             return Err(hint.variable.with_str(EngineError::undefined_variable));
         };
-        // A node hint needs its label asserted by the pattern or a WHERE
-        // label predicate; a relationship hint (`USING INDEX r:REL(p)`)
-        // needs the type in the relationship pattern's type expression.
+        // A node hint needs its label servable from the pattern (asserted,
+        // or an arm of a label disjunction) or asserted by a WHERE label
+        // predicate; a relationship hint (`USING INDEX r:REL(p)`) needs
+        // the type in the relationship pattern's type expression.
         let labelled = match binding {
             Binding::Node(labels) => {
                 labels.contains(&hint.label)
@@ -101,22 +106,25 @@ fn unfulfillable_hint(hint: &IndexHint) -> EngineError {
     )
 }
 
-/// How one pattern variable is bound, with the labels or types its
-/// pattern asserts.
+/// How one pattern variable is bound: a node with the labels an index
+/// hint can be served through (asserted, or a disjunction arm), a
+/// relationship with the types its pattern asserts.
 enum Binding<'a> {
-    Node(&'a [SmallName]),
-    Relationship(&'a [SmallName]),
+    Node(&'a IdentHashSet<SmallName>),
+    Relationship(&'a IdentHashSet<SmallName>),
 }
 
-/// The graph pattern's variable bindings: the labels asserted per node
-/// variable and the types asserted per relationship variable. A name bound
-/// as a node anywhere in the graph pattern is a node binding; only
-/// relationship-only names are relationships (the type-conflict rule
-/// reports the mixed case; the hint only needs the label set).
+/// The graph pattern's variable bindings: per node variable the labels an
+/// index hint can be served through (the pattern's asserted labels plus
+/// its label disjunctions' arms), per relationship variable the asserted
+/// types. A name bound as a node anywhere in the graph pattern is a node
+/// binding; only relationship-only names are relationships (the
+/// type-conflict rule reports the mixed case; the hint only needs the
+/// label set).
 #[derive(Default)]
 struct PatternBindings {
-    nodes: IdentHashMap<SmallName, Vec<SmallName>>,
-    relationships: IdentHashMap<SmallName, Vec<SmallName>>,
+    nodes: IdentHashMap<SmallName, IdentHashSet<SmallName>>,
+    relationships: IdentHashMap<SmallName, IdentHashSet<SmallName>>,
 }
 
 impl PatternBindings {
@@ -138,7 +146,7 @@ impl PatternBindings {
                 if let Some(name) = &node.variable {
                     let labels = self.nodes.entry(name.clone()).or_default();
                     if let Some(label_expr) = &node.label_expr {
-                        collect_asserted_labels(label_expr, labels);
+                        collect_servable_labels(label_expr, labels);
                     }
                 }
             }
@@ -162,32 +170,69 @@ impl PatternBindings {
     fn get(&self, name: &SmallName) -> Option<Binding<'_>> {
         self.nodes
             .get(name)
-            .map(|labels| Binding::Node(labels))
-            .or_else(|| {
-                self.relationships
-                    .get(name)
-                    .map(|types| Binding::Relationship(types))
-            })
+            .map(Binding::Node)
+            .or_else(|| self.relationships.get(name).map(Binding::Relationship))
+    }
+}
+
+/// What one label-expression collection counts: only the names the
+/// expression *asserts* — a disjunction asserts none of its arms (any one
+/// may hold) — or the names an index hint can be *served* through, where
+/// a pattern label disjunction offers each arm (an index on an arm's
+/// label serves that arm's rows, so `(n:Movie|Genre)` fulfils a hint on
+/// `:Movie`, live Neo4j 2026.11). The one [`collect_labels`] match reads
+/// this; the two named collectors below are its two entry points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelMode {
+    Asserted,
+    Servable,
+}
+
+/// The label names a label expression asserts or serves, per `mode` — the
+/// one match over the [`LabelExpr`] vocabulary both policies share (not
+/// the canonical [`crate::ast::tree::walk_label_expr`], which visits
+/// every node: these policies prune subtrees — under `Not` in both, a
+/// disjunction's arms under `Asserted` — so the fold lives here).
+fn collect_labels(expr: &LabelExpr, out: &mut IdentHashSet<SmallName>, mode: LabelMode) {
+    match expr {
+        LabelExpr::Label(name) => {
+            out.insert(name.clone());
+        }
+        LabelExpr::And(parts) => {
+            for part in parts {
+                collect_labels(part, out, mode);
+            }
+        }
+        // A conjunction asserts each conjunct under both policies; a
+        // disjunction offers each arm only when arms serve.
+        LabelExpr::Or(parts) => {
+            if mode == LabelMode::Servable {
+                for part in parts {
+                    collect_labels(part, out, mode);
+                }
+            }
+        }
+        LabelExpr::Not(_) | LabelExpr::Wildcard | LabelExpr::Dynamic(_) => {}
     }
 }
 
 /// The label names a label expression *asserts*: a conjunction asserts each
 /// conjunct, a disjunction asserts none of them (any one may hold), and a
-/// negated or dynamic label asserts nothing usable for a hint.
-fn collect_asserted_labels(expr: &LabelExpr, out: &mut Vec<SmallName>) {
-    match expr {
-        LabelExpr::Label(name) => {
-            if !out.contains(name) {
-                out.push(name.clone());
-            }
-        }
-        LabelExpr::And(parts) => {
-            for part in parts {
-                collect_asserted_labels(part, out);
-            }
-        }
-        LabelExpr::Or(_) | LabelExpr::Not(_) | LabelExpr::Wildcard | LabelExpr::Dynamic(_) => {}
-    }
+/// negated or dynamic label asserts nothing usable for a hint. Read by the
+/// relationship-type collector and the WHERE label-predicate check; the
+/// node pattern collector reads [`collect_servable_labels`], the arm-aware
+/// form, instead.
+fn collect_asserted_labels(expr: &LabelExpr, out: &mut IdentHashSet<SmallName>) {
+    collect_labels(expr, out, LabelMode::Asserted);
+}
+
+/// The label names a node pattern's label expression can serve an index
+/// hint on: every name [`collect_asserted_labels`] would take, plus every
+/// name inside a disjunction arm — an index on one arm's label serves that
+/// arm's rows. A negated, wildcard or dynamic label serves nothing,
+/// wherever it sits.
+fn collect_servable_labels(expr: &LabelExpr, out: &mut IdentHashSet<SmallName>) {
+    collect_labels(expr, out, LabelMode::Servable);
 }
 
 /// Whether the WHERE clause asserts `<var>:<label>` (Neo4j accepts a hint
@@ -204,9 +249,9 @@ fn where_has_label(expr: Option<&Expr>, variable: &SmallName, label: &SmallName)
                 {
                     return false;
                 }
-                let mut labels = Vec::new();
+                let mut labels = IdentHashSet::default();
                 collect_asserted_labels(&has_label.label_expr, &mut labels);
-                labels.iter().any(|asserted| asserted == label)
+                labels.contains(label)
             }
             _ => false,
         },
@@ -362,8 +407,20 @@ mod tests {
             "MATCH (n:User) USING INDEX n:User(email) WHERE NOT n.email IS NULL RETURN n",
             // A TEXT index hint is not served by `IS NOT NULL` (live).
             "MATCH (n:User) USING TEXT INDEX n:User(email) WHERE n.email IS NOT NULL RETURN n",
-            // A disjunctive label predicate asserts no single label.
+            // A disjunctive label *predicate* asserts no single label (the
+            // pattern's own disjunction is the accepted arm form, in the
+            // accepted table below).
             "MATCH (n) USING INDEX n:A(p) WHERE n:A|B AND n.p = 1 RETURN n",
+            // A pattern label disjunction serves only its arms' labels: the
+            // hinted label is not an arm, or is only case-insensitively
+            // equal to one, or sits under a negation or a wildcard.
+            "MATCH (n:Person|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN n",
+            "MATCH (n:movie|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN n",
+            "MATCH (n:!Movie|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN n",
+            "MATCH (n:%) USING INDEX n:Movie(title) WHERE n.title = 'Heat' RETURN n",
             // The property occurs only under `XOR` or inside a non-boolean
             // expression: not a top-level predicate (live 2026.11).
             "MATCH (n:Movie) USING INDEX n:Movie(title) \
@@ -417,6 +474,18 @@ mod tests {
              WHERE point.withinBBox(p.prop, point({x:1, y:1}), point({x:2, y:2})) RETURN p",
             // A conjunctive label expression asserts both labels.
             "MATCH (n:A&B) USING INDEX n:A(p) WHERE n.p = 1 RETURN n",
+            // A pattern label disjunction serves a hint on an arm's label
+            // (live 2026.11): the plain and RANGE spellings, the
+            // composition with the `IS NOT NULL` predicate, and an arm's
+            // own conjunct (the arm rule's reach, not a live shape).
+            "MATCH (n:Movie|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN n",
+            "MATCH (n:Movie|Genre) USING RANGE INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN n",
+            "MATCH (n:Movie|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title IS NOT NULL RETURN n",
+            "MATCH (n:(Movie&Action)|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN n",
             // The range-typed spelling: the LABS-1600 repro's shape.
             "MATCH (n:L1) USING RANGE INDEX n:L1(p1) WHERE n.p1 = 1 RETURN n",
             "MATCH (n:Person) USING RANGE INDEX n:Person(age) WHERE n.age > 30 RETURN n",

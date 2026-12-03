@@ -1,8 +1,10 @@
 //! Index-hint fulfillability end to end: the hints Neo4j refuses at compile
 //! time — a `USING TEXT INDEX` hint compared against a value known not to be
-//! a string, and a hint whose property occurs only under `XOR` — fail with
-//! the unfulfillable-hint error, while the hinted queries Neo4j serves keep
-//! their answers and their plans (live Neo4j 2026.11).
+//! a string, a hint whose property occurs only under `XOR`, and a hint whose
+//! label no disjunction arm carries — fail with the unfulfillable-hint
+//! error, while the hinted queries Neo4j serves keep their answers and
+//! their plans — a hint on one arm of a pattern label disjunction among
+//! them (live Neo4j 2026.11).
 
 use crate::common;
 
@@ -19,6 +21,7 @@ fn hinted_store() -> relate::Connection {
         "CREATE RANGE INDEX FOR (n:Person) ON (n.age)",
         "CREATE TEXT INDEX FOR (n:Person) ON (n.name)",
         "CREATE TEXT INDEX FOR (n:Movie) ON (n.title)",
+        "CREATE RANGE INDEX FOR (n:Movie) ON (n.title)",
     ] {
         run(&mut conn, statement);
     }
@@ -27,10 +30,11 @@ fn hinted_store() -> relate::Connection {
 
 /// A TEXT hint compared against a non-string, a TEXT hint over an `IN` list
 /// holding a non-string, a plain hint whose property occurs only under
-/// `XOR`, and a plain hint on a label disjunction are each refused, naming
-/// the hint as written. Each statement runs twice — the second run takes
-/// the plan cache's template path — and the integer statement is followed by
-/// another integer sharing its template.
+/// `XOR`, and a plain hint whose label no pattern disjunction arm carries
+/// (a foreign label, a case-mismatched one, or one under a negation) are
+/// each refused, naming the hint as written. Each statement runs twice —
+/// the second run takes the plan cache's template path — and the integer
+/// statement is followed by another integer sharing its template.
 #[test]
 fn unservable_hints_are_refused() {
     let mut conn = hinted_store();
@@ -56,7 +60,17 @@ fn unservable_hints_are_refused() {
             "USING INDEX n:Movie(title)",
         ),
         (
-            "MATCH (n:Movie|Genre) USING INDEX n:Movie(title) WHERE n.title = 'Heat' \
+            "MATCH (n:Person|Genre) USING INDEX n:Movie(title) WHERE n.title = 'Heat' \
+             RETURN count(*) AS c",
+            "USING INDEX n:Movie(title)",
+        ),
+        (
+            "MATCH (n:movie|Genre) USING INDEX n:Movie(title) WHERE n.title = 'Heat' \
+             RETURN count(*) AS c",
+            "USING INDEX n:Movie(title)",
+        ),
+        (
+            "MATCH (n:!Movie|Genre) USING INDEX n:Movie(title) WHERE n.title = 'Heat' \
              RETURN count(*) AS c",
             "USING INDEX n:Movie(title)",
         ),
@@ -73,8 +87,10 @@ fn unservable_hints_are_refused() {
 }
 
 /// The servable neighbours keep their answers: a TEXT hint against a string
-/// (literal or parameter), a plain hint reached through `OR` or `NOT`, and
-/// a plain hint served by `IS NOT NULL` alone.
+/// (literal or parameter), a plain hint reached through `OR` or `NOT`, a
+/// plain hint served by `IS NOT NULL` alone, and a hint on one arm of a
+/// pattern label disjunction (the plain, RANGE and TEXT spellings, and the
+/// `IS NOT NULL` composition) — each answers what its unhinted twin does.
 #[test]
 fn servable_hints_keep_their_answers() {
     let mut conn = hinted_store();
@@ -109,6 +125,26 @@ fn servable_hints_keep_their_answers() {
              RETURN count(*) AS c",
             2,
         ),
+        (
+            "MATCH (n:Movie|Genre) USING INDEX n:Movie(title) WHERE n.title = 'Heat' \
+             RETURN count(*) AS c",
+            2,
+        ),
+        (
+            "MATCH (n:Movie|Genre) USING RANGE INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN count(*) AS c",
+            2,
+        ),
+        (
+            "MATCH (n:Movie|Genre) USING TEXT INDEX n:Movie(title) \
+             WHERE n.title CONTAINS 'e' RETURN count(*) AS c",
+            3,
+        ),
+        (
+            "MATCH (n:Movie|Genre) USING INDEX n:Movie(title) WHERE n.title IS NOT NULL \
+             RETURN count(*) AS c",
+            3,
+        ),
     ] {
         assert_eq!(
             scalar_one(&mut conn, statement),
@@ -137,11 +173,14 @@ fn operator_names(profiled: &relate::QueryResult) -> Vec<String> {
 /// operators its unhinted twin plans, across the syntactic perturbations
 /// (hint spelling, mirrored comparison, parentheses, `$param` vs literal,
 /// `OR`/`NOT` wrapping) — the range-index equality on the index seek, the
-/// text-index shapes on the plan the unhinted query takes.
+/// text-index shapes on the plan the unhinted query takes, and the
+/// disjunction-arm hint on its twin's plan (plain and RANGE spellings).
 #[test]
 fn a_servable_hint_keeps_the_unhinted_plan() {
     let mut conn = hinted_store();
     let range_seek = "PROFILE MATCH (n:Person) WHERE n.age = 30 RETURN count(*) AS c";
+    let disjunction_seek =
+        "PROFILE MATCH (n:Movie|Genre) WHERE n.title = 'Heat' RETURN count(*) AS c";
     let profiled = run(&mut conn, range_seek);
     assert!(
         find_node(plan(&profiled), "NodeIndexSeek").is_some(),
@@ -194,6 +233,16 @@ fn a_servable_hint_keeps_the_unhinted_plan() {
             "PROFILE MATCH (n:Movie) WHERE NOT (n.title = 'Heat') RETURN count(*) AS c",
             "PROFILE MATCH (n:Movie) USING INDEX n:Movie(title) WHERE NOT (n.title = 'Heat') \
              RETURN count(*) AS c",
+        ),
+        (
+            disjunction_seek,
+            "PROFILE MATCH (n:Movie|Genre) USING INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN count(*) AS c",
+        ),
+        (
+            disjunction_seek,
+            "PROFILE MATCH (n:Movie|Genre) USING RANGE INDEX n:Movie(title) \
+             WHERE n.title = 'Heat' RETURN count(*) AS c",
         ),
     ] {
         assert_eq!(
