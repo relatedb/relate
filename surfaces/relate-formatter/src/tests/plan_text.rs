@@ -617,10 +617,10 @@ fn a_past_cap_plan_tree_renders_through_the_presentation() {
 
     let result = conn.query(&statement).unwrap();
     let tree = result.plan_root().expect("EXPLAIN stamps the plan");
-    let presentation = PlanPresentation::of(tree, result.notifications())
-        .expect("the chain sits far under the budget");
-    let view = presentation.as_view();
-    let lines = plan_text_lines(view.tree, tree.statement_echo());
+    let presentation = PlanPresentation::of(&result)
+        .expect("the chain sits far under the budget")
+        .expect("EXPLAIN stamps the plan");
+    let lines = plan_text_lines(&presentation.tree, tree.statement_echo());
 
     assert!(
         lines.iter().any(|l| l.contains("ProduceResults")),
@@ -646,7 +646,7 @@ fn a_past_cap_plan_tree_renders_through_the_presentation() {
     // The decorated `wire` form carries the same chain (the "both its
     // forms" claim, made true): the same single-child walk over the wire
     // value, exactly as deep, landing on the same leaf operator.
-    let mut node = view.wire;
+    let mut node = &presentation.wire;
     let mut wire_operators = 1usize;
     loop {
         let CypherValue::Map(map) = node else {

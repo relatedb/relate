@@ -46,19 +46,25 @@ pub(super) fn parse_count(flag: &str, value: &str) -> Result<u64, ParseError> {
         .map_err(|_| expects_value(flag, "a non-negative integer", value).into())
 }
 
-/// `--max-traversal-depth`'s value (LABS-610): an integer in
-/// `1..=MAX_TRAVERSAL_DEPTH_CEILING`, with the same named-parser message
-/// policy as [`parse_count`].
+/// `--max-traversal-depth`'s value (LABS-610): an integer, with the range
+/// decision delegated to the engine's one enforcer
+/// (`require_traversal_depth`) and the module's named-parser message
+/// policy kept, like [`parse_count`].
 pub(super) fn parse_traversal_depth(flag: &str, value: &str) -> Result<u32, ParseError> {
     let n = value
         .parse::<u32>()
         .map_err(|_| expects_value(flag, "a non-negative integer", value))?;
-    if (1..=relate::MAX_TRAVERSAL_DEPTH_CEILING).contains(&n) {
-        Ok(n)
-    } else {
-        let range = format!("1 through {}", relate::MAX_TRAVERSAL_DEPTH_CEILING);
-        Err(expects_value(flag, &range, value).into())
-    }
+    // The engine's enforcer authors the full rejection; keep its reason
+    // (it already names the bound) minus its own `invalid <flag>: `
+    // prefix, which this module's frame supplies, instead of re-authoring
+    // the sentence.
+    relate::require_traversal_depth(flag, n).map_err(|e| {
+        let reason = crate::env::semantic_message(e);
+        let reason = reason
+            .strip_prefix(&format!("invalid {flag}: "))
+            .unwrap_or(&reason);
+        expects(flag, "a hop count", value, reason).into()
+    })
 }
 
 /// `--durability-mode`'s value (ADR-0470): the engine's mode grammar

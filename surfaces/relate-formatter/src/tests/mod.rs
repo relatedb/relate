@@ -43,17 +43,12 @@ fn render_with_plan(
     // form and the Neo4j-facing form coincide here, so the typed walk
     // and the serializing modes see the same fixture — the degenerate
     // form of [`render_with_plan_roles`], built through the one
-    // degenerate-view constructor (`notified_view`). The plan-less
+    // degenerate-bundle constructor (`notified_presentation`). The plan-less
     // fixtures carry no notifications, matching the engine's rule that
     // the list derives with the tree.
-    render_with_meta(
-        f,
-        cols,
-        rows,
-        plan.map(|fixture| notified_view(&fixture.value, header, &[], fixture.profiled)),
-        None,
-        None,
-    )
+    let plan =
+        plan.map(|fixture| notified_presentation(&fixture.value, header, &[], fixture.profiled));
+    render_with_meta(f, cols, rows, plan.as_ref(), None, None)
 }
 
 /// The roles form of the scaffold: run `f` over a single column-ordered
@@ -70,30 +65,25 @@ fn render_with_plan_roles(
     fixture: &PlanFixture,
     header: &[String],
 ) -> String {
-    render_with_meta(
-        f,
-        cols,
-        rows,
-        Some(PlanView {
-            wire,
-            tree: &fixture.value,
-            header,
-            notifications: &[],
-            profiled: fixture.profiled,
-        }),
-        None,
-        None,
-    )
+    let plan = notified_presentation_roles(
+        wire,
+        &fixture.value,
+        header,
+        &[],
+        fixture.profiled,
+        relate::QueryType::Read,
+    );
+    render_with_meta(f, cols, rows, Some(&plan), None, None)
 }
 
 /// The common core of the scaffolds: run `f` over a single column-ordered
-/// fixture, carrying the plan view (with its notification list) and the
+/// fixture, carrying the plan bundle (with its notification list) and the
 /// LABS-1120 timing stamp.
 fn render_with_meta(
     f: Formatter,
     cols: &[String],
     rows: &[Vec<CypherValue>],
-    plan: Option<PlanView<'_>>,
+    plan: Option<&PlanPresentation<'_>>,
     row_cap: Option<RowCap>,
     timings: Option<wire::TimingStampMs>,
 ) -> String {
@@ -246,21 +236,47 @@ fn profile_fixture() -> PlanFixture {
     )
 }
 
-/// The degenerate plan view the notified fixtures carry: one value in both
-/// roles (the engine form and the Neo4j-facing form coincide), the table
-/// header, and the engine-derived notification list.
-fn notified_view<'a>(
-    plan: &'a CypherValue,
-    header: &'a [String],
+/// The degenerate plan bundle the notified fixtures carry: one value in
+/// both roles (the engine form and the Neo4j-facing form coincide), the
+/// table header, and the engine-derived notification list — the test kit's
+/// one constructor, so the six-field inventory is spelled once (production
+/// construction is `PlanPresentation::of`'s alone).
+fn notified_presentation<'a>(
+    plan: &CypherValue,
+    header: &[String],
     notifications: &'a [wire::Notification],
     profiled: bool,
-) -> PlanView<'a> {
-    PlanView {
-        wire: plan,
-        tree: plan,
+) -> PlanPresentation<'a> {
+    notified_presentation_roles(
+        plan,
+        plan,
         header,
         notifications,
         profiled,
+        relate::QueryType::Read,
+    )
+}
+
+/// [`notified_presentation`]'s two-role form (ADR-0357): `wire`, the
+/// Neo4j-facing decorated value the serializing modes emit, beside `tree`,
+/// the engine's own wire form the typed table/speedscope walk reads —
+/// with the classification carried (the fixture's own fact), so a
+/// machine-mode emit test can pin a non-`Read` rendering.
+fn notified_presentation_roles<'a>(
+    wire: &CypherValue,
+    tree: &CypherValue,
+    header: &[String],
+    notifications: &'a [wire::Notification],
+    profiled: bool,
+    query_type: relate::QueryType,
+) -> PlanPresentation<'a> {
+    PlanPresentation {
+        wire: wire.clone(),
+        tree: tree.clone(),
+        header: header.to_vec(),
+        notifications,
+        profiled,
+        query_type,
     }
 }
 
@@ -276,19 +292,8 @@ fn render_plan_notified(
     header: &[String],
     notifications: &[wire::Notification],
 ) -> String {
-    render_with_meta(
-        Formatter::new(mode),
-        cols,
-        rows,
-        Some(notified_view(
-            &plan.value,
-            header,
-            notifications,
-            plan.profiled,
-        )),
-        None,
-        None,
-    )
+    let plan = notified_presentation(&plan.value, header, notifications, plan.profiled);
+    render_with_meta(Formatter::new(mode), cols, rows, Some(&plan), None, None)
 }
 
 /// CSV output for a single-column fixture: `header` is the column name and

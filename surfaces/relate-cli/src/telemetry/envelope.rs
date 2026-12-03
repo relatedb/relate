@@ -76,11 +76,7 @@ impl BaseContext {
     /// Build from the process environment (invoker detection reads `CI` and
     /// the agent marker vars).
     pub(crate) fn detect(token: String, distinct_id: String) -> Self {
-        Self::with_invoker(
-            token,
-            distinct_id,
-            detect_invoker(&|k| std::env::var(k).ok()),
-        )
+        Self::with_invoker(token, distinct_id, detect_invoker(&crate::env::real_env))
     }
 
     /// Build with an explicit invoker, for tests.

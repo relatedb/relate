@@ -65,7 +65,7 @@ pub(super) fn unknown_flag_suggestion(
     query: Option<&str>,
 ) -> Option<UsageSuggestion> {
     statement_usage_suggestion(query).or_else(|| {
-        suggest::suggest_flag(arg, scope.known_flags(), crate::help::FLAG_ALIASES)
+        suggest::suggest_flag(arg, &scope.known_flags(), crate::help::FLAG_ALIASES)
             .map(|flag| UsageSuggestion::Flag(flag.into()))
     })
 }
@@ -150,6 +150,6 @@ pub(crate) fn command_usage_error(topic: HelpTopic, err: &ParseError) -> ! {
     usage_error(
         scope,
         &err.to_string(),
-        UsageSuggestion::from_parse_error(err, scope.known_flags()),
+        UsageSuggestion::from_parse_error(err, &scope.known_flags()),
     )
 }

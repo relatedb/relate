@@ -4,7 +4,7 @@
 
 use crate::support;
 
-use support::{run_cli, tempdir, CliRunOptions as Opts};
+use support::{json_of, run_cli, tempdir, CliRunOptions as Opts};
 
 /// The Cartesian-product message — the plan table's shared vocabulary text
 /// (ADR-0363 decision 1), and the description the notification carries.
@@ -104,8 +104,7 @@ fn explain_envelope_carries_the_complete_notification_list() {
         "EXPLAIN MATCH (a:Person), (b:City) RETURN a, b",
     ]));
     assert!(status.success(), "EXPLAIN failed: {stderr}");
-    let envelope: serde_json::Value =
-        serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"));
+    let envelope = json_of(&stdout);
     assert_eq!(envelope["plan"]["operatorType"], "ProduceResults");
     let list = envelope["notifications"]
         .as_array()
@@ -145,7 +144,6 @@ fn a_plain_query_envelope_carries_an_empty_notification_array() {
         "MATCH (n:Nope) RETURN n",
     ]));
     assert!(status.success(), "{stderr}");
-    let envelope: serde_json::Value =
-        serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"));
+    let envelope = json_of(&stdout);
     assert_eq!(envelope["notifications"], serde_json::json!([]));
 }

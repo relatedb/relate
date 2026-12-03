@@ -535,10 +535,51 @@ fn json_mode_emits_the_structured_plan_object() {
     assert_eq!(json["plan"]["operatorType"], "ProduceResults");
     // The text rows are not emitted beside the tree: the plan IS the
     // machine-native output. ADR-0363 decision 9 adds the complete (here
-    // empty) notification list beside it, the plan object's second key.
+    // empty) notification list beside it, and REL8-2806 the plan-derived
+    // query type (ADR-0162/ADR-0332) — the plan object's three keys.
     assert!(json.get("rows").is_none());
     assert_eq!(json["notifications"], serde_json::json!([]));
-    assert_eq!(json.as_object().unwrap().len(), 2);
+    assert_eq!(json["queryType"], "r");
+    assert_eq!(json.as_object().unwrap().len(), 3);
+}
+
+/// REL8-2806: the `queryType` emit reads the bundle's classification, not
+/// a constant — a write-classified fixture renders `w` in the machine
+/// modes (the engine-level classes are the planner's own tests; the CLI's
+/// end-to-end `--classify` pins ride the real engine in e2e_classify).
+#[test]
+fn machine_modes_render_the_bundles_own_query_type() {
+    let header = vec!["Query: CREATE (n)".to_string(), "Plan:".to_string()];
+    let fixture = plan_fixture();
+    let presentation = notified_presentation_roles(
+        &fixture.value,
+        &fixture.value,
+        &header,
+        &[],
+        false,
+        relate::QueryType::Write,
+    );
+    let cols: &[String] = &[];
+    let rows: &[Vec<CypherValue>] = &[];
+    let json = render_with_meta(
+        Formatter::new(Mode::Json),
+        cols,
+        rows,
+        Some(&presentation),
+        None,
+        None,
+    );
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["queryType"], "w", "{json}");
+    let toon = render_with_meta(
+        Formatter::new(Mode::Toon),
+        cols,
+        rows,
+        Some(&presentation),
+        None,
+        None,
+    );
+    assert!(toon.contains("queryType:\n  w\n"), "{toon}");
 }
 
 #[test]
@@ -576,7 +617,10 @@ fn toon_mode_renders_the_structured_plan_tree() {
             "  {\"args\":{\"Details\":\"1 item(s)\",\"Id\":0},\"identifiers\":[],\"operatorType\":\"ProduceResults\"}\n",
             // ADR-0363 decision 9: the complete list beside `plan:`.
             "notifications:\n",
-            "  []\n")
+            "  []\n",
+            // REL8-2806: the plan-derived query type as a bare token.
+            "queryType:\n",
+            "  r\n")
     );
 }
 

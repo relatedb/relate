@@ -377,54 +377,28 @@ impl Admission {
 /// built options directly.
 fn store_options(cmd: &ServeCmd) -> Result<relate::OpenOptions, i32> {
     let mut options = relate::OpenOptions::with_mode(cmd.access);
-    // ADR-0452: the workspace pool is the query path's flag, resolved the
-    // same way as the live-graph cap below — flag over env over off — so
-    // a bad value fails here (exit 2) rather than as a failed open.
-    options.concurrent_logical_workspace_limit = or_report_as(
+    // The six env-backed knobs resolve together through the one owner
+    // (`flags::env::resolve_open_knobs`), so serve and the query session cannot
+    // drift on the same store: `--…` over `RELATE_…` over the engine
+    // default/off, a bad value (flag or env) a usage error here (exit 2,
+    // via `or_report_as`) rather than a failed open. The storage flags the
+    // memory-shape loadtest's bolt cases (LABS-424) and the Jepsen matrix
+    // (LABS-653) pass ride the same ladder.
+    let knobs = or_report_as(
         2,
-        crate::flags::concurrent_logical_workspace_limit_from_env_checked(
-            cmd.concurrent_logical_workspace_limit,
-        ),
+        crate::flags::env::resolve_open_knobs(&crate::flags::env::OpenKnobFlags {
+            logical_graph_size_limit: cmd.logical_graph_size_limit,
+            expression_memory_limit: cmd.expression_memory_limit,
+            concurrent_logical_workspace_limit: cmd.concurrent_logical_workspace_limit,
+            max_traversal_depth: cmd.max_traversal_depth,
+            safe: cmd.safe,
+            durability_mode: cmd.durability_mode,
+        }),
     )?;
-    // ADR-0390 (the ADR-0368 follow-up): the served store takes the query
-    // path's logical-graph-size-limit flag with its shared resolution —
-    // `--logical-graph-size-limit` over `RELATE_LOGICAL_GRAPH_SIZE_LIMIT`
-    // over unlimited. The storage flag the memory-shape loadtest's bolt
-    // cases pass (LABS-424).
-    options.logical_graph_size_limit = or_report_as(
-        2,
-        crate::flags::logical_graph_size_limit_from_env_checked(cmd.logical_graph_size_limit),
-    )?;
-    // LABS-610: the traversal-depth admission limit resolves the same way
-    // (`--max-traversal-depth` over `RELATE_MAX_TRAVERSAL_DEPTH` over
-    // the engine default 500), so a bad value is a usage error here rather
-    // than a failed open.
-    options.max_traversal_depth = or_report_as(
-        2,
-        crate::flags::max_traversal_depth_from_env_checked(cmd.max_traversal_depth),
-    )?;
-    // ADR-0463: the per-allocation expression cap, the same open knob ladder
-    // as the live-graph limit (flag, then env, then the engine default).
-    options.expression_memory_limit = or_report_as(
-        2,
-        crate::flags::expression_memory_limit_from_env_checked(cmd.expression_memory_limit),
-    )?;
-    // LABS-680 (ADR-0477): safe mode resolves with the same ladder
-    // (`--safe`/`--no-safe` over `RELATE_SAFE_MODE` over off), so a bad
-    // environment value is a usage error here rather than a failed open.
-    options.safe_mode = or_report_as(2, crate::flags::safe_mode_from_env_checked(cmd.safe))?;
+    knobs.apply(&mut options);
     // ADR-0703: the experimental store's opt-in — the serve open's one
     // flag-set field (the arm exists only in feature builds).
     options.vortex_store = cmd.vortex_store;
-    // ADR-0470: the commit durability policy resolves the same way
-    // (`--durability-mode` over `RELATE_DURABILITY_MODE` over the
-    // engine default `full`), so a bad value is a usage error here rather
-    // than a failed open — the storage flag the Jepsen matrix passes
-    // (LABS-653).
-    options.durability_mode = or_report_as(
-        2,
-        crate::flags::durability_mode_from_env_checked(cmd.durability_mode),
-    )?;
     // ADR-0163: the served store's snapshot format — the same grammar
     // the query session's flag parses, resolved onto the one open the
     // served surfaces share. `None` leaves the engine's own resolution

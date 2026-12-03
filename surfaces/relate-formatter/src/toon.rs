@@ -49,25 +49,31 @@ impl Formatter {
             }
         }
         if let Some(view) = meta.plan {
-            writeln!(w, "plan:")?;
-            writeln!(w, "  {}", toon_value(view.wire)?)?;
-            writeln!(w, "notifications:")?;
-            writeln!(
+            entry(w, crate::PLAN_KEY, toon_value(&view.wire))?;
+            entry(
                 w,
-                "  {}",
+                wire::notification_keys::NOTIFICATIONS,
                 serde_json::to_string(&wire::notifications_to_wire_json(view.notifications))
-                    .map_err(io::Error::other)?
+                    .map_err(io::Error::other),
+            )?;
+            // REL8-2806: the plan-derived query type (ADR-0162's wire
+            // string) as one bare-token entry — a `--classify` run's
+            // classification — beside the tree, like the json family's
+            // `queryType` key.
+            entry(
+                w,
+                crate::QUERY_TYPE_KEY,
+                toon_token(view.query_type.as_str()),
             )?;
         }
         // ADR-0403: the cut's terminal entry — `rowCap:` with the counts
         // as one inline compact JSON value, TOON's nested-value rule, so
         // a capped result never reads as complete.
         if let Some(cap) = meta.row_cap {
-            writeln!(w, "{}:", RowCap::WIRE_KEY)?;
-            writeln!(
+            entry(
                 w,
-                "  {}",
-                serde_json::to_string(&cap.to_wire_json(rows.len())).map_err(io::Error::other)?
+                RowCap::WIRE_KEY,
+                serde_json::to_string(&cap.to_wire_json(rows.len())).map_err(io::Error::other),
             )?;
         }
         // LABS-1120: the timing block as terminal entries — `timings:`
@@ -75,17 +81,26 @@ impl Formatter {
         // nested-value rule: inline compact JSON), and the plan-cache
         // outcome beside it as a bare TOON token.
         if let Some(timings) = meta.timings {
-            writeln!(w, "timings:")?;
-            writeln!(
+            entry(
                 w,
-                "  {}",
-                serde_json::to_string(&timings.to_timings_json()).map_err(io::Error::other)?
+                crate::TIMINGS_KEY,
+                serde_json::to_string(&timings.to_timings_json()).map_err(io::Error::other),
             )?;
-            writeln!(w, "planCache:")?;
-            writeln!(w, "  {}", toon_token(timings.plan_cache)?)?;
+            entry(w, crate::PLAN_CACHE_KEY, toon_token(timings.plan_cache))?;
         }
         Ok(())
     }
+}
+
+/// One TOON entry — the `key:` line plus its two-space-indented value
+/// line, the emit pair this module's six entries share (the
+/// `write_json_line` shape of the json family), spelled once so no entry
+/// can drift on indentation or error mapping. The value resolves first: a
+/// failed serialization emits no half-written `key:` line.
+fn entry(w: &mut dyn Write, key: &str, value: io::Result<String>) -> io::Result<()> {
+    let value = value?;
+    writeln!(w, "{key}:")?;
+    writeln!(w, "  {value}")
 }
 
 /// One TOON cell (ADR-0239): scalars bare, nested values inline compact JSON

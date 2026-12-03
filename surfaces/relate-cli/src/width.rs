@@ -71,7 +71,7 @@ struct Size {
 /// redirected stdout. One zero policy for every source and both axes: a
 /// zero or unparsable answer is "cannot tell" (`None`), never a size.
 fn probe() -> Size {
-    size_from(ioctl_size(), &|k| std::env::var(k).ok())
+    size_from(ioctl_size(), &crate::env::real_env)
 }
 
 /// The policy half of [`probe`], pure: per axis, the terminal's answer

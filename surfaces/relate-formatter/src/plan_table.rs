@@ -19,7 +19,7 @@ use relate_model::CypherValue;
 use crate::escape::escape_control;
 use crate::layout::{compute_layout, separator_line, write_row_lines};
 use crate::notifications::format_notifications;
-use crate::PlanView;
+use crate::PlanPresentation;
 
 /// The plan-presentation path of [`Formatter::format_table`]
 /// (ADR-0344/0345): the `Query:` echo and the `Plan:` marker (the
@@ -794,13 +794,13 @@ pub fn plan_text_lines(tree: &CypherValue, echo: &str) -> Vec<String> {
 
 /// The one composed writer behind the table renderer's plan arm: the plan
 /// table, then the filtered `Notifications:` block, both read from the one
-/// [`PlanView`] bundle.
+/// [`PlanPresentation`] bundle.
 pub(crate) fn write_plan_presentation(
     w: &mut dyn Write,
-    view: &PlanView<'_>,
+    view: &PlanPresentation<'_>,
     width: Option<usize>,
 ) -> std::io::Result<()> {
-    format_plan(w, view.tree, view.header, width)?;
+    format_plan(w, &view.tree, &view.header, width)?;
     format_notifications(w, view.notifications)
 }
 

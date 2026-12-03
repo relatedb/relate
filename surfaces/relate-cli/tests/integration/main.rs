@@ -15,6 +15,7 @@ mod support;
 mod e2e_agent_context;
 mod e2e_agent_mode;
 mod e2e_bundles;
+mod e2e_classify;
 mod e2e_cli;
 mod e2e_clone;
 mod e2e_cold_start;

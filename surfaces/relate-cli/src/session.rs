@@ -208,6 +208,9 @@ pub(crate) struct RunOpts<'a> {
     pub(crate) width: Option<usize>,
     /// ADR-0241 per-statement timeout; `None` is no bound.
     pub(crate) timeout: Option<std::time::Duration>,
+    /// `--classify` (ADR-0773): classify each statement through
+    /// `Connection::classify` instead of executing it.
+    pub(crate) classify: bool,
     /// The engine open configuration, bundled as the type
     /// `Database::open_with` takes rather than carried field-by-field.
     pub(crate) open: relate::OpenOptions,
@@ -243,12 +246,11 @@ struct Exec<'a> {
     db_path: &'a str,
     params: std::collections::BTreeMap<String, relate::Value>,
     formatter: Formatter,
-    /// The row cap for statement output (ADR-0196); `None` is unlimited.
-    max_rows: Option<usize>,
-    /// The per-statement timeout (ADR-0241); `None` is no bound.
-    timeout: Option<std::time::Duration>,
-    /// The `.timer` display state; default OFF (SQLite behavior).
-    timer: bool,
+    /// The per-run render knobs (row cap, timeout, classify, timer), set
+    /// once at construction and mutated by the `.timer`/`.timeout` verbs —
+    /// one bundle, handed to `run_query` per statement with only the batch
+    /// progress stamped.
+    render: exec_query::RenderOpts,
     telemetry: &'a mut telemetry::Telemetry,
     query_ctx: QueryContext,
     /// The engine effect of every successful statement run since the last
@@ -267,9 +269,36 @@ struct Exec<'a> {
 }
 
 impl Exec<'_> {
+    /// The one constructor for the shared shape: the engine handles, the
+    /// store path, telemetry and the query context, with the inert
+    /// defaults set once (no row cap, no timeout, no classify, timer off,
+    /// empty ledger and book). Callers override what their session carries
+    /// (struct-update), never re-spell the inert half.
+    fn new<'a>(
+        db: &'a relate::Database,
+        conn: relate::Connection,
+        db_path: &'a str,
+        telemetry: &'a mut telemetry::Telemetry,
+        query_ctx: QueryContext,
+    ) -> Exec<'a> {
+        Exec {
+            db,
+            conn,
+            db_path,
+            params: std::collections::BTreeMap::new(),
+            formatter: Formatter::new(Mode::Table),
+            render: exec_query::RenderOpts::default(),
+            telemetry,
+            query_ctx,
+            txn_ledger: StatementEffect::None,
+            txn_book: TxnBook::new(),
+        }
+    }
+
     /// Interactive-shell bootstrap for the import handoffs (ADR-0279,
     /// ADR-0430 §7): no parameters, table output, REPL telemetry source.
-    /// The plain shell builds its `Exec` inline instead.
+    /// The plain shell builds through [`Exec::new`]'s struct-update form;
+    /// this hands it the REPL query context.
     #[cfg(feature = "extensions")]
     fn interactive<'a>(
         db: &'a relate::Database,
@@ -278,17 +307,12 @@ impl Exec<'_> {
         storage: telemetry::StorageKind,
         telemetry: &'a mut telemetry::Telemetry,
     ) -> Exec<'a> {
-        Exec {
+        Exec::new(
             db,
             conn,
             db_path,
-            params: std::collections::BTreeMap::new(),
-            formatter: Formatter::new(Mode::Table),
-            max_rows: None,
-            timeout: None,
-            timer: false,
             telemetry,
-            query_ctx: QueryContext {
+            QueryContext {
                 source: telemetry::QuerySource::Repl,
                 storage,
                 // The extension host has no agent-mode flag of its own; the
@@ -297,9 +321,7 @@ impl Exec<'_> {
                 agent_mode: crate::agent_mode::effective_agent_mode_from_env(None, true)
                     .map_or(true, |m| m.is_on()),
             },
-            txn_ledger: StatementEffect::None,
-            txn_book: TxnBook::new(),
-        }
+        )
     }
 
     /// Emit `RELATE-CLI_QUERY` for one executed statement. `&mut self`:
@@ -372,20 +394,15 @@ pub(crate) fn run_relate(opts: RunOpts<'_>) -> ! {
     // invocation-mode trichotomy `main` already classified as a
     // `telemetry::QuerySource`.
     let mut exec = Exec {
-        db: &db,
-        conn,
-        db_path: opts.db_path,
         params: mapped,
         formatter,
-        max_rows: opts.max_rows,
-        timeout: opts.timeout,
-        // `.timer` display state; default OFF (SQLite behavior, and the pre-merge
-        // shell's default in relate-repl/src/terminal.rs).
-        timer: false,
-        telemetry,
-        query_ctx: opts.query_ctx,
-        txn_ledger: StatementEffect::None,
-        txn_book: TxnBook::new(),
+        render: exec_query::RenderOpts {
+            max_rows: opts.max_rows,
+            timeout: opts.timeout,
+            classify: opts.classify,
+            ..exec_query::RenderOpts::default()
+        },
+        ..Exec::new(&db, conn, opts.db_path, telemetry, opts.query_ctx)
     };
 
     // The session kind was classified once in `main`; dispatch on it
@@ -462,11 +479,11 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
         ".timer" => {
             match stmt.split_whitespace().nth(1) {
                 Some("on") => {
-                    exec.timer = true;
+                    exec.render.timer = true;
                     println!("Timer: on");
                 }
                 Some("off") => {
-                    exec.timer = false;
+                    exec.render.timer = false;
                     println!("Timer: off");
                 }
                 _ => println!("Usage: .timer on|off"),
@@ -477,21 +494,21 @@ fn exec_relate_stmt(exec: &mut Exec<'_>, stmt: &str, at: Option<Position>) -> i3
             // ADR-0692: show, set or clear the per-statement budget, with
             // the same value grammar as `--timeout`.
             match stmt.split_whitespace().nth(1) {
-                None => match exec.timeout.filter(|limit| !limit.is_zero()) {
+                None => match exec.render.timeout.filter(|limit| !limit.is_zero()) {
                     Some(limit) => println!("Timeout: {limit:?}"),
                     None => println!("Timeout: off"),
                 },
                 Some("off") => {
-                    exec.timeout = None;
+                    exec.render.timeout = None;
                     println!("Timeout: off");
                 }
                 Some(value) => match crate::timeout::parse_timeout(value) {
                     Ok(limit) if limit.is_zero() => {
-                        exec.timeout = None;
+                        exec.render.timeout = None;
                         println!("Timeout: off");
                     }
                     Ok(limit) => {
-                        exec.timeout = Some(limit);
+                        exec.render.timeout = Some(limit);
                         println!("Timeout: {limit:?}");
                     }
                     Err(message) => println!("Usage: .timeout [DURATION|off] ({message})"),
@@ -613,10 +630,8 @@ impl Exec<'_> {
             &self.params,
             &self.formatter,
             RenderOpts {
-                max_rows: self.max_rows,
-                timeout: self.timeout,
                 progress,
-                timer: self.timer,
+                ..self.render
             },
         );
         let code = run.code;

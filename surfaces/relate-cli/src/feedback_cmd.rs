@@ -18,7 +18,7 @@ use relate_feedback::authorization::{Authorization, FeedbackConsent, DEFAULT_AUT
 use relate_feedback::report::Category;
 use relate_feedback::sender;
 
-use crate::config_dir::env_var as env;
+use crate::env::non_empty_env as env;
 use crate::parse_error::{flag_value, set_once, ParseError};
 
 /// The command word, also the config-dir error's command prefix.

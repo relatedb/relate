@@ -99,12 +99,19 @@ fn bad_bulk_batch_setting_fails_open() {
 
 #[test]
 fn bad_memory_limit_setting_is_the_parse_error() {
-    let err = memory_limit_from_setting(Some("1tb")).unwrap_err();
+    // The pub seam's flow (triage, parse, the invalid_named wrap): the bad
+    // size names the variable, unset is None (unlimited).
+    let err = logical_graph_size_limit_from_setting(Ok("1tb".to_string())).unwrap_err();
     assert_eq!(
         err,
-        Error::semantic("invalid memory limit unit 'tb'; use bytes, mb, mib, gb, or gib")
+        Error::semantic(
+            "invalid RELATE_LOGICAL_GRAPH_SIZE_LIMIT: invalid memory limit unit 'tb'; use bytes, mb, mib, gb, or gib"
+        )
     );
-    assert_eq!(memory_limit_from_setting(None).unwrap(), 0);
+    assert_eq!(
+        logical_graph_size_limit_from_setting(Err(std::env::VarError::NotPresent)).unwrap(),
+        None
+    );
     let ignored = renamed_env_error(
         "RELATE_MEMORY_LIMIT",
         "RELATE_LOGICAL_GRAPH_SIZE_LIMIT",
@@ -123,7 +130,10 @@ fn bad_memory_limit_setting_is_the_parse_error() {
         Err(std::env::VarError::NotPresent),
     )
     .is_ok());
-    assert_eq!(memory_limit_from_setting(Some("2mb")).unwrap(), 2_000_000);
+    assert_eq!(
+        logical_graph_size_limit_from_setting(Ok("2mb".to_string())).unwrap(),
+        Some(2_000_000)
+    );
     // An explicit OpenOptions value wins; the env string is not consulted.
     let opts = OpenOptions {
         logical_graph_size_limit: Some(1),
@@ -269,15 +279,28 @@ fn workspace_limit_setting_enables_only_when_positive() {
 #[test]
 fn traversal_depth_resolves_default_flag_and_env_contract() {
     assert_eq!(
-        max_traversal_depth_from_setting(None).unwrap(),
-        relate_core::MAX_TRAVERSAL_DEPTH
+        max_traversal_depth_from_setting(Err(std::env::VarError::NotPresent)).unwrap(),
+        None
     );
     assert_eq!(
-        max_traversal_depth_from_setting(Some("2000")).unwrap(),
-        2000
+        max_traversal_depth_from_setting(Ok("2000".to_string())).unwrap(),
+        Some(2000)
+    );
+    // A blank value is unset; a present-but-unreadable one fails open.
+    assert_eq!(
+        max_traversal_depth_from_setting(Ok("  ".to_string())).unwrap(),
+        None
+    );
+    assert!(
+        max_traversal_depth_from_setting(Err(std::env::VarError::NotUnicode(
+            std::ffi::OsString::new(),
+        )))
+        .unwrap_err()
+        .to_string()
+        .contains("RELATE_MAX_TRAVERSAL_DEPTH")
     );
     for bad in ["0", "2001", "nope"] {
-        let err = max_traversal_depth_from_setting(Some(bad)).unwrap_err();
+        let err = max_traversal_depth_from_setting(Ok(bad.to_string())).unwrap_err();
         assert!(
             err.to_string().contains("RELATE_MAX_TRAVERSAL_DEPTH"),
             "{bad}: {err}"

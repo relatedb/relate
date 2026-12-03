@@ -25,7 +25,10 @@ use crate::{errors, progress, row_cap, write_error, write_report};
 /// The per-statement render/execution controls of [`exec_relate_query`]
 /// (keeps it under the clippy argument limit). Every field defaults to the
 /// unrestricted policy, so a `.info` catalog readout is `RenderOpts::default()`.
-#[derive(Default)]
+/// `Copy`: the session holds one bundle (`Exec::render`), set once and
+/// mutated by the `.timer`/`.timeout` verbs; `progress` stays the per-call
+/// field the dispatcher stamps.
+#[derive(Default, Clone, Copy)]
 pub(crate) struct RenderOpts {
     /// The row cap (ADR-0196); `None` is unlimited.
     pub(crate) max_rows: Option<usize>,
@@ -35,6 +38,11 @@ pub(crate) struct RenderOpts {
     pub(crate) progress: Option<progress::Progress>,
     /// The session's `.timer` flag.
     pub(crate) timer: bool,
+    /// `--classify` (ADR-0773): route the statement to
+    /// [`relate::Connection::classify`] instead of executing it — the
+    /// plan-only classification result, the `EXPLAIN` run's shape, so the
+    /// render path below is unchanged.
+    pub(crate) classify: bool,
 }
 
 /// One executed statement's exit code plus the two facts the ADR-0402 note
@@ -134,12 +142,23 @@ fn exec_relate_query_to(
         timeout,
         progress,
         timer,
+        classify,
     } = opts;
     // ADR-0241, ADR-0692: the statement deadline is the engine's — the
     // connection carries the budget and answers `Error::TimedOut`, the
     // structural classification (no token-state guessing here).
     conn.set_statement_timeout(timeout.filter(|limit| !limit.is_zero()));
-    let result = conn.query_with_params(query, params.clone());
+    // ADR-0773: a classify run plans the statement as typed and never
+    // executes it; the result is the EXPLAIN run's shape (no columns or
+    // rows, the plan-derived query type, the plan tree and the plan-time
+    // notifications), so everything below — the plan presentation, the
+    // formatter modes, the error report — is the plain run's own path.
+    let params = params.clone();
+    let result = if classify {
+        conn.classify(query, params)
+    } else {
+        conn.query_with_params(query, params)
+    };
     if let (Err(relate::Error::TimedOut { .. }), Some(limit)) = (&result, timeout) {
         return StatementRun::failed_with_code(
             Some(errors::timeout_code_name()),
@@ -193,11 +212,8 @@ fn exec_relate_query_to(
             // while every other mode ignores that writer and keeps its
             // payload on the output stream.
             let mut plan_refused = false;
-            let presentation = match r
-                .plan_root()
-                .map(|tree| PlanPresentation::of(tree, r.notifications()))
-            {
-                Some(Ok(presentation)) => Some(presentation),
+            let presentation = match PlanPresentation::of(&r) {
+                Ok(some) => some,
                 // ADR-0628's plan-wire budget: the statement executed; only
                 // its plan document is refused — the typed error goes to the
                 // diagnostic writer and the data rows still render, the
@@ -205,19 +221,15 @@ fn exec_relate_query_to(
                 // IS the payload, so a script reading the exit status can
                 // tell a refused plan from a rendered one (the
                 // render-failure arm's contract below).
-                Some(Err(e)) => {
+                Err(e) => {
                     write_error(diagnostics, e);
                     plan_refused = true;
                     None
                 }
-                // A plain run carries no plan (and no presentation).
-                None => None,
             };
             // One read of the plan fact for both `StatementRun` arms below.
             let plan_produced = presentation.is_some();
-            let plan = presentation
-                .as_ref()
-                .map(|presentation| presentation.as_view());
+            let plan = presentation.as_ref();
             if let Err(e) = formatter.format_with(
                 out,
                 diagnostics,

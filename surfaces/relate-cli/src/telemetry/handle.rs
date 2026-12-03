@@ -170,7 +170,7 @@ impl Telemetry {
     /// stderr warning when a cleartext non-loopback endpoint override is
     /// rejected.
     pub fn new() -> Self {
-        let env = crate::config_dir::env_var;
+        let env = crate::env::non_empty_env;
         let dir = crate::config_dir::config_dir();
         let config_telemetry = match dir.as_deref() {
             Some(dir) => state::load_config_telemetry(dir),

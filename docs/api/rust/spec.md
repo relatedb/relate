@@ -2029,8 +2029,10 @@ rendered through the one plan layout, followed by the `Notifications:`
 block — is what `Formatter::format_with(data, diagnostics, columns, rows,
 meta)` writes: the data table goes to `data`, the plan table and its block
 go to `diagnostics`, so the block follows the table it annotates. `meta`
-carries the `PlanView` bundle the surface already owns (Neo4j-facing wire
-value, engine-form tree, prebuilt header lines, notification list), so the
+carries the borrowed `PlanPresentation` the surface already owns
+(Neo4j-facing wire
+value, engine-form tree, prebuilt header lines, notification list, the
+result header's plan-derived query type), so the
 table header comes from the bundle rather than a re-derived echo. Every
 other mode ignores `diagnostics`; `Formatter::format(w, columns, rows, meta)`
 is the one-writer form whose diagnostics are `w` itself.

@@ -189,6 +189,30 @@ and no command word opens the interactive shell when stdin is a terminal —
 `--database PATH` still selects the store — and prints the top-level help
 with exit code 0 when stdin is piped or redirected.
 
+### Classifying a statement without running it — `--classify` (ADR-0773)
+
+`--classify` is a `query`-verb flag (the bare path-first form rejects it as
+an unknown flag, exit **2**). With it, every statement of the session is
+classified through `Connection::classify` instead of executed: the
+plan-derived query type (`r` / `w` / `rw` / `s`, ADR-0162/ADR-0332), the
+structured plan tree and the plan-time notifications of the statement **as
+typed** — the `EXPLAIN` run's result shape with no `EXPLAIN` keyword wrapped
+around it, so a `PROFILE`-prefixed statement classifies as what it wraps
+(`relate query --classify "PROFILE CREATE (n)"` reports `w`) and a planned
+write leaves the graph untouched. A statement that cannot be planned fails
+with the same text and exit code a plain run reports — the statement as
+typed, the caret at the caller's column.
+
+The result renders exactly like an `EXPLAIN` statement's ([EXPLAIN and
+PROFILE output](#explain-and-profile-output-adr-03440345)): the plan table
+in `table` mode, and the plan object carrying the classification under
+`queryType` in the `json` / `jsonl` / `envelope` / `toon` modes.
+
+```bash
+relate query --classify "RETURN 2"
+relate query --classify --mode envelope "PROFILE CREATE (n)"
+```
+
 ### Loading a store from a source — `--load` (ADR-0500)
 
 `--database` names the store **target** — a local path or `:memory:`
@@ -1900,13 +1924,16 @@ boxed operator table as `-mode table` — `version`, the `planner*`/`runtime*`
 identity args (named honestly `relate`) and — on a `PROFILE` tree —
 `Memory`; child nodes keep the engine's own args.
 
-`-mode json` emits the object form: one `{"plan": ..., "notifications": [...]}`
-object for an `EXPLAIN` statement, `{"data": [...], "plan": ...,
-"notifications": [...]}` for a `PROFILE` statement (the wrapped statement's
-own rows beside the plan). `-mode jsonl` emits one line per data row, then
-one final plan line (`{"plan": ..., "notifications": [...]}`; an `EXPLAIN`
+`-mode json` emits the object form: one `{"plan": ..., "queryType": ...,
+"notifications": [...]}` object for an `EXPLAIN` statement, `{"data": [...],
+"plan": ..., "queryType": ..., "notifications": [...]}` for a `PROFILE`
+statement (the wrapped statement's own rows beside the plan). `queryType` is
+the plan-derived query type (`r` / `w` / `rw` / `s`, ADR-0162/ADR-0332) — the
+classification a `relate query --classify` run reports (ADR-0773). `-mode
+jsonl` emits one line per data row, then
+one final plan line (`{"plan": ..., "queryType": ..., "notifications": [...]}`; an `EXPLAIN`
 statement has no rows, so the plan line is the whole output). `-mode
-envelope` carries the same `"plan"` and `"notifications"` keys beside
+envelope` carries the same `"plan"`, `"queryType"` and `"notifications"` keys beside
 `columns`, `columnTypes`, `rows` and `truncated` — an `EXPLAIN` envelope
 has empty `columns`/`rows`. The `notifications` list is the complete
 engine-native notification shape (ADR-0363 decision 9; see
@@ -1919,17 +1946,19 @@ so objects appear in the encoder's construction order (`"plan"` before
 
 ```
 $ relate --database demo.cypherl -mode json "EXPLAIN MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who"
-{"plan":{"args":{"Details":"1 item(s)","Id":0,"planner":"relate","planner-impl":"relate","planner-version":"1.2.1","runtime":"relate","runtime-impl":"relate","runtime-version":"1.2.1","string-representation":"Cypher 5\n\nPlanner relate\n\nRuntime relate\n\nRuntime version 1.2.1\n\nQuery: MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who\nPlan:\n+------------------+----+----------------------------------+\n| Operator         | Id | Details                          |\n+------------------+----+----------------------------------+\n| + ProduceResults | 0  | 1 item(s)                        |\n+------------------+----+----------------------------------+\n| | + Expand       | 1  | (p:Person)-[k:KNOWS]->(f:Person) |\n+------------------+----+----------------------------------+","version":"5"},"children":[{"args":{"Details":"(p:Person)-[k:KNOWS]->(f:Person)","Id":1,"PatternEngine":"auto"},"identifiers":[],"operatorType":"Expand"}],"identifiers":[],"operatorType":"ProduceResults"},"notifications":[],"timings":{"elapsed_ms":1.313,"parse_ms":0.971,"plan_ms":0.0095,"execute_ms":0.331333,"lex_parse_ms":0.010125,"rewrite_ms":0.001291,"lower_ms":0.01275,"result_generation_ms":0.0},"planCache":"miss"}
+{"plan":{"args":{"Details":"1 item(s)","Id":0,"planner":"relate","planner-impl":"relate","planner-version":"1.2.1","runtime":"relate","runtime-impl":"relate","runtime-version":"1.2.1","string-representation":"Cypher 5\n\nPlanner relate\n\nRuntime relate\n\nRuntime version 1.2.1\n\nQuery: MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who\nPlan:\n+------------------+----+----------------------------------+\n| Operator         | Id | Details                          |\n+------------------+----+----------------------------------+\n| + ProduceResults | 0  | 1 item(s)                        |\n+------------------+----+----------------------------------+\n| | + Expand       | 1  | (p:Person)-[k:KNOWS]->(f:Person) |\n+------------------+----+----------------------------------+","version":"5"},"children":[{"args":{"Details":"(p:Person)-[k:KNOWS]->(f:Person)","Id":1,"PatternEngine":"auto"},"identifiers":[],"operatorType":"Expand"}],"identifiers":[],"operatorType":"ProduceResults"},"queryType":"r","notifications":[],"timings":{"elapsed_ms":1.313,"parse_ms":0.971,"plan_ms":0.0095,"execute_ms":0.331333,"lex_parse_ms":0.010125,"rewrite_ms":0.001291,"lower_ms":0.01275,"result_generation_ms":0.0},"planCache":"miss"}
 ```
 
 ```
 $ relate --database demo.cypherl -mode envelope "EXPLAIN MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who"
-{"columns":[],"columnTypes":[],"rows":[],"truncated":false,"plan":{"args":{"Details":"1 item(s)","Id":0,"planner":"relate","planner-impl":"relate","planner-version":"1.2.1","runtime":"relate","runtime-impl":"relate","runtime-version":"1.2.1","string-representation":"Cypher 5\n\nPlanner relate\n\nRuntime relate\n\nRuntime version 1.2.1\n\nQuery: MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who\nPlan:\n+------------------+----+----------------------------------+\n| Operator         | Id | Details                          |\n+------------------+----+----------------------------------+\n| + ProduceResults | 0  | 1 item(s)                        |\n+------------------+----+----------------------------------+\n| | + Expand       | 1  | (p:Person)-[k:KNOWS]->(f:Person) |\n+------------------+----+----------------------------------+","version":"5"},"children":[{"args":{"Details":"(p:Person)-[k:KNOWS]->(f:Person)","Id":1,"PatternEngine":"auto"},"identifiers":[],"operatorType":"Expand"}],"identifiers":[],"operatorType":"ProduceResults"},"notifications":[],"timings":{"elapsed_ms":0.341,"parse_ms":0.272,"plan_ms":0.0087,"execute_ms":0.059,"lex_parse_ms":0.0078,"rewrite_ms":0.0006,"lower_ms":0.0093,"result_generation_ms":0.0},"planCache":"miss"}
+{"columns":[],"columnTypes":[],"rows":[],"truncated":false,"plan":{"args":{"Details":"1 item(s)","Id":0,"planner":"relate","planner-impl":"relate","planner-version":"1.2.1","runtime":"relate","runtime-impl":"relate","runtime-version":"1.2.1","string-representation":"Cypher 5\n\nPlanner relate\n\nRuntime relate\n\nRuntime version 1.2.1\n\nQuery: MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who\nPlan:\n+------------------+----+----------------------------------+\n| Operator         | Id | Details                          |\n+------------------+----+----------------------------------+\n| + ProduceResults | 0  | 1 item(s)                        |\n+------------------+----+----------------------------------+\n| | + Expand       | 1  | (p:Person)-[k:KNOWS]->(f:Person) |\n+------------------+----+----------------------------------+","version":"5"},"children":[{"args":{"Details":"(p:Person)-[k:KNOWS]->(f:Person)","Id":1,"PatternEngine":"auto"},"identifiers":[],"operatorType":"Expand"}],"identifiers":[],"operatorType":"ProduceResults"},"queryType":"r","notifications":[],"timings":{"elapsed_ms":0.341,"parse_ms":0.272,"plan_ms":0.0087,"execute_ms":0.059,"lex_parse_ms":0.0078,"rewrite_ms":0.0006,"lower_ms":0.0093,"result_generation_ms":0.0},"planCache":"miss"}
 ```
 
 `-mode toon` emits the terse structural form — one `plan:` entry with the
 tree beneath it, then one `notifications:` entry with the complete
-notification list, then the `timings:` and `planCache:` entries, all
+notification list, then one `queryType:` entry with the plan-derived query
+type as a bare token (`r` / `w` / `rw` / `s`), then the `timings:` and
+`planCache:` entries, all
 rendered by toon's nested-value rule (inline compact JSON); a `PROFILE`
 statement emits its `rows[...]` block first, then those blocks:
 
@@ -1939,6 +1968,8 @@ plan:
   {"args":{"Details":"1 item(s)","Id":0,"planner":"relate","planner-impl":"relate","planner-version":"1.2.1","runtime":"relate","runtime-impl":"relate","runtime-version":"1.2.1","string-representation":"Cypher 5\n\nPlanner relate\n\nRuntime relate\n\nRuntime version 1.2.1\n\nQuery: MATCH (p:Person)-[k:KNOWS]->(f:Person) RETURN p.name AS who\nPlan:\n+------------------+----+----------------------------------+\n| Operator         | Id | Details                          |\n+------------------+----+----------------------------------+\n| + ProduceResults | 0  | 1 item(s)                        |\n+------------------+----+----------------------------------+\n| | + Expand       | 1  | (p:Person)-[k:KNOWS]->(f:Person) |\n+------------------+----+----------------------------------+","version":"5"},"children":[{"args":{"Details":"(p:Person)-[k:KNOWS]->(f:Person)","Id":1,"PatternEngine":"auto"},"identifiers":[],"operatorType":"Expand"}],"identifiers":[],"operatorType":"ProduceResults"}
 notifications:
   []
+queryType:
+  r
 timings:
   {"elapsed_ms":0.544,"parse_ms":0.437,"plan_ms":0.016,"execute_ms":0.09,"lex_parse_ms":0.016,"rewrite_ms":0.0015,"lower_ms":0.024,"result_generation_ms":0.0}
 planCache:
@@ -2531,6 +2562,7 @@ one line, so a multi-statement run is JSON Lines of envelopes:
 | `rowCap` | object | present only when the [row cap](#row-cap) cut the rows (ADR-0403): `{"kept": N, "total": M}` — the rows printed and the rows the statement returned |
 | `notifications` | array of objects | the complete query notification list (ADR-0363 decision 9), always present and `[]` on a plain run; entries carry `code`, `gql_status`, `severity`, `category`, `title`, `description`, `remedy` and `operator_id` on operator-scoped kinds. See [Query notifications](#query-notifications-adr-0363) |
 | `plan` | object | present only on an `EXPLAIN`/`PROFILE` result: the structured plan tree ([EXPLAIN and PROFILE output](#explain-and-profile-output-adr-03440345)) |
+| `queryType` | string | present exactly when `plan` is: the plan-derived query type `r` / `w` / `rw` / `s` (ADR-0162/ADR-0332) — the classification a `relate query --classify` run reports (ADR-0773) |
 | `timings` | object | the statement's timing block (LABS-1120), always present: `elapsed_ms` (the ADR-0221 wall-clock total) with its always-on `parse_ms` / `plan_ms` / `execute_ms` split (ADR-0491) and the fine sub-split — `lex_parse_ms` (lexing + AST build), `rewrite_ms` (the CIP-231 resolver pass), `lower_ms` (validation + lowering, fused), all sub-windows of `parse_ms`, and `result_generation_ms` (the result build), a sub-window of `execute_ms`. All non-negative milliseconds; every fine window never exceeds its coarse phase. On a plan-cache hit the fine parse windows are `0` — nothing was parsed — which `planCache` explains |
 | `planCache` | string | the plan-cache outcome (LABS-1120, ADR-0687, ADR-0700): `miss` (no cached plan served — the first run of a template, or a hit whose cached plan was rejected for literal-shape safety), `hit-raw-fastpath` (stage 1: the raw statement text matched), `hit-template` (stage 2: the auto-parameterized template matched), `replan` (a hit whose cached lowered AST was rebuilt into a fresh plan before serving — the store-wide epoch moved on schema DDL or graph replacement, the per-key value statistics the plan read changed (ADR-0700; a plan that read none is never compared), an entry that recorded an absent name saw a commit, or the plan's own grade degraded past its re-plan threshold), `bypassed` (the cache was not consulted — a caller parameter map carrying the reserved `__AUTO_*__` prefix, or a statement the normalizer refuses). Invalidation is per token footprint, not per commit (ADR-0687): a cached plan survives commits outside the labels, relationship types and property keys it reads; drift within 2x re-stamps the entry and serves a clean hit; at or past 2x the entry is marked dirty and still serves, re-planning only once the plan's own grade degrades |
 
@@ -2550,7 +2582,8 @@ terminal `timings:` and
 as a bare token). The strict text formats (`csv`, `cypher`) and the human
 `table` mode carry none of it — the interactive session's `.timer` line
 remains the human rendering. An `EXPLAIN`/`PROFILE` result is one
-`{"plan": ..., "notifications": [...]}` object in `--json`/`--jsonl`, with
+`{"plan": ..., "queryType": ..., "notifications": [...]}` object in
+`--json`/`--jsonl`, with
 the complete list. A failure prints the [error
 envelope](#query-run-errors) as in the other JSON modes. New fields may be
 added; existing ones are never renamed.
@@ -2674,7 +2707,7 @@ See the [executable help example](examples/help.md).
 | `RELATE_LOAD_THREADS` | (none) | The most threads an open's load phase (snapshot decode, adjacency rebuild) may use (ADR-0664). Unset or blank uses the machine's `available_parallelism()`. A positive integer sets the count. `0` or a value that is not a positive integer fails the open with `Error::Semantic` naming the variable, exit 2, before the store is leased, so no store directory is left behind. A still-set pre-rename spelling of the variable is rejected the same way as every retired name (ADR-0517), naming `RELATE_LOAD_THREADS` |
 | `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT` | `--concurrent-logical-workspace-limit` | Default concurrent logical-workspace pool (ADR-0452). Unset or blank leaves admission off. A positive `SIZE` (bytes or mb/mib/gb/gib) turns admission on. `0` exits 2 with `Error: invalid RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT: must be positive`; a value that does not parse exits 2 with `Error: invalid RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT: …` (no usage dump). The flag overrides it. `--help` and `--version` still win. A set `RELATE_TOKEN_ADMISSION` fails open: that variable is ignored; set this one |
 | `RELATE_MAX_TRAVERSAL_DEPTH` | `--max-traversal-depth` | Default traversal-depth admission limit (LABS-610, ADR-0466). Unset or blank uses 500. Values are 1 through 2000; `0`, a value over the ceiling, and a non-integer exit 2 with `Error: invalid RELATE_MAX_TRAVERSAL_DEPTH: …` (no usage dump). The flag overrides it. `--help` and `--version` still win |
-| `RELATE_SAFE_MODE` | `--safe` / `--no-safe` | Default safe mode (LABS-680, ADR-0477): `1` turns it on, `0` off; unset or blank is off. Any other value exits 2 with `Error: invalid RELATE_SAFE_MODE: '<v>' is not 1 or 0` (no usage dump). The flags override it, and `--no-safe` beats an enabled environment default. `--help` and `--version` still win |
+| `RELATE_SAFE_MODE` | `--safe` / `--no-safe` | Default safe mode (LABS-680, ADR-0477): `1` turns it on, `0` off; unset or blank is off. Any other value exits 2 with `Error: invalid RELATE_SAFE_MODE: '<v>' is neither 1 nor 0` (no usage dump). The flags override it, and `--no-safe` beats an enabled environment default. `--help` and `--version` still win |
 | `RELATE_LOAD_CSV_DIR` | `--load-csv-dir` | Explicit fallback CSV directory when the flag is absent; neither set means local files are denied (ADR-0081) |
 | `RELATE_TELEMETRY` | usage metrics | `0`/`false`/`off` disable, `1`/`true`/`on` enable anonymous usage metrics (ADR-0079); unrecognized values fall through to the config file |
 | `DO_NOT_TRACK` | usage metrics | `1`/`true` disable anonymous usage metrics; beats every other layer (ADR-0079) |
@@ -2699,6 +2732,7 @@ See the [executable help example](examples/help.md).
 | `-d`, `--database PATH` | `:memory:` | Directory (WAL + snapshot), a `.rl` single-file bundle, or `:memory:` (ADR-0200). `-d` is the short form |
 | `QUERY` | unset | One-shot Cypher on the path-first form. Omit it on a terminal and the interactive shell opens (ADR-0231); piped or redirected, the process prints help. A stdin script is `query` with no `STATEMENT` |
 | `-c, --command <CYPHER>` | unset | Same as positional `QUERY` (cannot combine with both) |
+| `--classify` | off | `query` verb only (the bare path-first form rejects it as an unknown flag, exit 2): classify each statement instead of executing it (ADR-0773) — the plan-derived query type, plan tree and plan-time notifications of the statement as typed, rendered like an `EXPLAIN` result (`queryType` in the machine modes). See [`--classify`](#classifying-a-statement-without-running-it----classify-adr-0773) |
 | `--json` / `--csv` / `--jsonl` / `--markdown` / `--toon` | auto: `table` on a terminal, `jsonl` otherwise (ADR-0107), `toon` when agent mode is in effect ([ADR-0426](#agent-mode-adr-0407)) | Output format shortcuts; an explicit shortcut always overrides the default. `json` renders indented on a terminal and compact (one line) when stdout is piped or redirected (ADR-0240) |
 | `--pretty` | off | Force indented `json` output even when stdout is not a terminal (ADR-0240); ignored by the other modes |
 | `--timings` | off | Append the per-statement terminal timing line to `--jsonl` output (ADR-0581): one keyed `{"timings": {...}, "planCache": "..."}` line after any plan and `rowCap` lines — a zero-row statement emits exactly that line. Without it the jsonl stream is pure rows. Ignored by the other modes: `--json` and `--mode envelope` always carry the timing rider, `--toon` its terminal entries |

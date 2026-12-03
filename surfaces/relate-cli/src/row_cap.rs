@@ -51,7 +51,7 @@ pub(crate) fn effective_max_rows_from_env(
     flag: Option<usize>,
     agent_on: bool,
 ) -> Result<Option<usize>, String> {
-    effective_max_rows(flag, &|k| std::env::var(k).ok(), agent_on)
+    effective_max_rows(flag, &crate::env::real_env, agent_on)
 }
 
 /// The stderr warning for a capped result (ADR-0196): it names both counts

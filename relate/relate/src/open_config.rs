@@ -92,17 +92,6 @@ fn markdown_bodies_from_setting(
     Ok(Some(relate_storage::MarkdownBodyProperties::parse(&spec)?))
 }
 
-/// Bytes from an already-read `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` value.
-/// `None` (unset or blank) is unlimited. A present value uses
-/// [`parse_memory_limit`]; a bad value is that error, the same rejection
-/// as `--logical-graph-size-limit`.
-pub(crate) fn memory_limit_from_setting(raw: Option<&str>) -> Result<u64> {
-    match raw {
-        Some(s) => parse_memory_limit(s),
-        None => Ok(0),
-    }
-}
-
 /// A renamed limit variable must not resolve as unset. Unset is unlimited,
 /// so a deployment still using the old name would open uncapped.
 fn reject_renamed_env(old: &str, new: &str) -> Result<()> {
@@ -179,10 +168,25 @@ pub(crate) fn resolve_memory_limit(opts: &OpenOptions) -> Result<u64> {
     reject_renamed_env("RELATE_MEMORY_LIMIT", "RELATE_LOGICAL_GRAPH_SIZE_LIMIT")?;
     match opts.logical_graph_size_limit {
         Some(n) => Ok(n),
-        None => {
-            memory_limit_from_setting(env_setting("RELATE_LOGICAL_GRAPH_SIZE_LIMIT").as_deref())
-        }
+        None => Ok(logical_graph_size_limit_from_setting(std::env::var(
+            "RELATE_LOGICAL_GRAPH_SIZE_LIMIT",
+        ))?
+        .unwrap_or(0)),
     }
+}
+
+/// The live graph + index cap from an already-read
+/// `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` value (ADR-0390). Unset, blank, and
+/// whitespace are `None` (unlimited); a present value uses
+/// [`parse_memory_limit`] — a bad value is that error, the same rejection
+/// as `--logical-graph-size-limit`, and a value that is not valid UTF-8
+/// fails open naming the variable, the sibling resolvers' contract
+/// ([`present_env_value`]). Pure in the raw result, so tests never touch
+/// the process environment.
+pub fn logical_graph_size_limit_from_setting(
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<u64>> {
+    from_setting("RELATE_LOGICAL_GRAPH_SIZE_LIMIT", raw, parse_memory_limit)
 }
 
 /// The load thread count: the option's `Some` value wins, then
@@ -193,23 +197,27 @@ pub(crate) fn resolve_load_threads(opts: &OpenOptions) -> Result<relate_core::Lo
 }
 
 /// The traversal-depth admission limit from an already-read
-/// `RELATE_MAX_TRAVERSAL_DEPTH` value (LABS-610). Unset or blank is the
-/// default ([`MAX_TRAVERSAL_DEPTH`]). A present value must parse as an
-/// integer and pass [`require_traversal_depth`]; a bad value fails open
-/// naming the variable, the same contract as the memory limit. Pure in the
-/// raw value, so tests never touch the process environment.
-pub(crate) fn max_traversal_depth_from_setting(raw: Option<&str>) -> Result<u32> {
-    match raw {
-        Some(raw) => {
-            let n = raw.trim().parse::<u32>().map_err(|_| {
-                crate::Error::semantic(format!(
-                    "invalid RELATE_MAX_TRAVERSAL_DEPTH: '{raw}' is not a number"
-                ))
-            })?;
-            require_traversal_depth("RELATE_MAX_TRAVERSAL_DEPTH", n)
-        }
-        None => Ok(MAX_TRAVERSAL_DEPTH),
-    }
+/// `RELATE_MAX_TRAVERSAL_DEPTH` value (LABS-610). Unset, blank, and
+/// whitespace are `None` (the caller applies [`MAX_TRAVERSAL_DEPTH`]). A
+/// present value must parse as an integer and pass
+/// [`require_traversal_depth`]; a bad value — or one that is not valid
+/// UTF-8 — fails open naming the variable, the same contract as the other
+/// setting-seam resolvers ([`present_env_value`]). Pure in the raw result,
+/// so tests never touch the process environment.
+pub fn max_traversal_depth_from_setting(
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<u32>> {
+    const NAME: &str = "RELATE_MAX_TRAVERSAL_DEPTH";
+    let Some(raw) = present_env_value(NAME, raw)? else {
+        return Ok(None);
+    };
+    // The reason only; the `invalid <name>:` prefix is the shared wrap's.
+    let n = raw
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| crate::Error::semantic(format!("'{raw}' is not a number")))
+        .map_err(|e| invalid_named(NAME, e))?;
+    require_traversal_depth(NAME, n).map(Some)
 }
 
 /// The traversal-depth admission limit (LABS-610, ADR-0466): the flag's
@@ -219,9 +227,10 @@ pub(crate) fn max_traversal_depth_from_setting(raw: Option<&str>) -> Result<u32>
 pub(crate) fn resolve_max_traversal_depth(opts: &OpenOptions) -> Result<u32> {
     match opts.max_traversal_depth {
         Some(n) => require_traversal_depth("max_traversal_depth", n),
-        None => {
-            max_traversal_depth_from_setting(env_setting("RELATE_MAX_TRAVERSAL_DEPTH").as_deref())
-        }
+        None => Ok(
+            max_traversal_depth_from_setting(std::env::var("RELATE_MAX_TRAVERSAL_DEPTH"))?
+                .unwrap_or(MAX_TRAVERSAL_DEPTH),
+        ),
     }
 }
 
@@ -290,23 +299,43 @@ fn require_memo_budget(name: &str, mib: u64) -> Result<u64> {
 pub fn expression_limit_from_setting(
     raw: std::result::Result<String, std::env::VarError>,
 ) -> Result<Option<u64>> {
-    match present_env_value("RELATE_EXPRESSION_MEMORY_LIMIT", raw)? {
-        Some(raw) => parse_expression_memory_limit(&raw)
-            .map(Some)
-            .map_err(|e| match e {
-                crate::Error::Semantic(msg) => {
-                    crate::Error::semantic(format!("invalid RELATE_EXPRESSION_MEMORY_LIMIT: {msg}"))
-                }
-                other => other,
-            }),
-        None => Ok(None),
+    from_setting(
+        "RELATE_EXPRESSION_MEMORY_LIMIT",
+        raw,
+        parse_expression_memory_limit,
+    )
+}
+
+/// The one present→parse→wrap flow the named setting seams share:
+/// [`present_env_value`]'s triage, the knob's parse, the [`invalid_named`]
+/// wrap. A seam with a post-parse gate (the traversal depth's range
+/// enforcer) keeps its own body — the gate's error is already authored.
+fn from_setting<T>(
+    name: &'static str,
+    raw: std::result::Result<String, std::env::VarError>,
+    parse: impl FnOnce(&str) -> Result<T>,
+) -> Result<Option<T>> {
+    let Some(raw) = present_env_value(name, raw)? else {
+        return Ok(None);
+    };
+    parse(raw.trim())
+        .map(Some)
+        .map_err(|e| invalid_named(name, e))
+}
+
+/// The `invalid <name>: <reason>` wrap the named setting seams share —
+/// one spelling, so two knobs' bad-value errors cannot drift.
+fn invalid_named(name: &str, e: Error) -> Error {
+    match e {
+        crate::Error::Semantic(msg) => crate::Error::semantic(format!("invalid {name}: {msg}")),
+        other => other,
     }
 }
 
 /// A positive u64 env knob with the memory limit's contract: a set value
 /// that does not parse fails open with the same semantic error; zero is
 /// rejected (these knobs gate on `>= threshold`, where 0 would batch
-/// everything). Pure in the raw value, like [`memory_limit_from_setting`],
+/// everything). Pure in the raw value, like [`parse_memory_limit`],
 /// so tests never touch the process environment.
 fn positive_u64_setting(name: &str, raw: Option<&str>, default: u64) -> Result<u64> {
     match raw {

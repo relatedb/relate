@@ -220,7 +220,6 @@ impl RowCap {
     /// terminal line's, the `json` wrapper's, toon's entry header: one
     /// spelling beside the value it names, consulted at every emit site.
     pub(crate) const WIRE_KEY: &str = "rowCap";
-
     /// The record's one wire shape (ADR-0403): `{"kept": N, "total": M}`,
     /// built from the cut's own total and the caller's kept count (its
     /// rendered rows) — one spelling for the `envelope` mode's
@@ -231,6 +230,26 @@ impl RowCap {
         serde_json::json!({ "kept": kept, "total": self.total })
     }
 }
+
+/// The plan-derived query type's wire key (ADR-0162/ADR-0332, REL8-2806):
+/// the `json`/`jsonl` plan object's, the `envelope` key, toon's entry
+/// header — one spelling consulted at every emit site, the
+/// [`RowCap::WIRE_KEY`] pattern, so a rename can never diverge between
+/// modes.
+pub(crate) const QUERY_TYPE_KEY: &str = "queryType";
+
+/// The structured plan tree's wire key (ADR-0345): [`QUERY_TYPE_KEY`]'s
+/// sibling — the one spelling every machine mode's plan emit site
+/// consults (the json family's plan object, toon's entry header).
+pub(crate) const PLAN_KEY: &str = "plan";
+
+/// The timing rider's two keys (LABS-1120, ADR-0581): one spelling each,
+/// consulted by the json family's [`timing_members`] helper and toon's
+/// terminal entries, so the rider can never diverge between modes.
+/// (The e2e suites' literal pins are the golden contract, by design.)
+pub(crate) const TIMINGS_KEY: &str = "timings";
+/// [`TIMINGS_KEY`]'s sibling: the plan-cache outcome's key.
+pub(crate) const PLAN_CACHE_KEY: &str = "planCache";
 
 /// The per-statement metadata [`Formatter::format`] carries beside columns
 /// and rows: one bundle, so new engine-stamped metadata extends the struct
@@ -253,16 +272,16 @@ pub struct StatementMeta<'a> {
     /// mode keep the CLI's stderr warning; `markdown` adds a footer line).
     pub row_cap: Option<RowCap>,
     /// The bundled plan-presentation facts of an `EXPLAIN`/`PROFILE`
-    /// statement (ADR-0344/0345, ADR-0357) — a borrowed
-    /// [`PlanPresentation`] view, `None` on plain runs. The bundle's
+    /// statement (ADR-0344/0345, ADR-0357) — a shared borrow of the owned
+    /// [`PlanPresentation`], `None` on plain runs. The bundle's
     /// inventory, its invariants, and which renderer reads which field are
     /// spelled once, on the presentation's own field docs — never
-    /// re-spelled here. In `table` mode the view's presence is the
+    /// re-spelled here. In `table` mode the bundle's presence is the
     /// explicit marker that selects the plan presentation — never the
-    /// result's data shape. The view owns the engine-derived notification
-    /// list (ADR-0363), so a non-empty list without its plan view is
+    /// result's data shape. The bundle owns the engine-derived notification
+    /// list (ADR-0363), so a non-empty list without its plan is
     /// unrepresentable.
-    pub plan: Option<PlanView<'a>>,
+    pub plan: Option<&'a PlanPresentation<'a>>,
     /// The statement's timing stamp (LABS-1120): the ADR-0221 total, its
     /// PARSE / PLAN / EXECUTE split, the fine sub-split, and the
     /// plan-cache outcome — the one projection (`relate::timing_stamp_ms`)
@@ -279,70 +298,39 @@ pub struct StatementMeta<'a> {
 }
 
 impl<'a> StatementMeta<'a> {
-    /// The statement's notification list (ADR-0363): the plan view's list,
-    /// or the empty slice on a plain run. The list lives inside
-    /// [`PlanView`] because the engine derives it with the plan tree, so
-    /// the one place a list can come from is the view that owns it — no
-    /// mode can be handed a list without the plan it belongs to, and the
-    /// empty-on-a-plain-run rule is derived here, never re-spelled per
-    /// renderer. Crate-internal: the renderers read it, a surface reads
-    /// `PlanView::notifications` (or the statement's own result list).
+    /// The statement's notification list (ADR-0363): the plan bundle's
+    /// list, or the empty slice on a plain run. The list lives inside
+    /// [`PlanPresentation`] because the engine derives it with the plan
+    /// tree, so the one place a list can come from is the bundle that owns
+    /// it — no mode can be handed a list without the plan it belongs to,
+    /// and the empty-on-a-plain-run rule is derived here, never re-spelled
+    /// per renderer. Crate-internal: the renderers read it; a surface reads
+    /// the statement's own result list ([`relate::QueryResult::notifications`])
+    /// and hands the bundle to [`StatementMeta::plan`].
     pub(crate) fn notifications(&self) -> &'a [Notification] {
-        self.plan.map_or(&[], |view| view.notifications)
+        self.plan.map_or(&[], |p| p.notifications)
     }
-}
-
-/// The bundled plan-presentation facts on [`StatementMeta`] — the
-/// renderer-facing **borrowed view** of every [`PlanPresentation`]
-/// fact, mirrored by [`PlanPresentation::as_view`]. What the bundle
-/// holds and the invariants that hold it together are spelled once, on
-/// the bundle's own doc (the sealed field list is the inventory); this
-/// view carries them, it never re-spells them — including which renderer
-/// reads which field, whose one home is the presentation's field docs.
-#[derive(Debug, Clone, Copy)]
-pub struct PlanView<'a> {
-    /// The Neo4j-facing plan value (ADR-0357), already in wire form —
-    /// crossed once by the boundary's one plan-wire composition
-    /// ([`plan_wire_forms`], ADR-0628): the root decorated with the
-    /// Neo4j-facing args.
-    pub wire: &'a CypherValue,
-    /// The engine's own wire form (`PlanNode::to_value`), crossed once by
-    /// the same composition — its `EstimatedRows` stays an integer, so
-    /// the decorated `wire` form's float mirror never reaches the
-    /// engine-form accessors.
-    pub tree: &'a CypherValue,
-    /// The table presentation's header lines (`Query:` echo + `Plan:`
-    /// marker) — this crate's one header rendering
-    /// ([`plan_header_lines`], ADR-0359: the engine emits the tree only).
-    pub header: &'a [String],
-    /// The engine-derived query notifications (ADR-0363), one flat list
-    /// derived with this plan tree; empty when the statement raised none.
-    /// The list derives with the plan tree, so it is one fact with this
-    /// view.
-    pub notifications: &'a [Notification],
-    /// The typed classification ([`relate::PlanNode::is_profiled`], ADR-0344):
-    /// `true` for a `PROFILE` statement, `false` for `EXPLAIN` — stamped
-    /// once at the boundary where the typed tree lives, never re-derived
-    /// here from the result's shape.
-    pub profiled: bool,
 }
 
 /// The plan presentation of one result (ADR-0345, ADR-0357, ADR-0359): the
 /// Neo4j-facing value the serializing modes emit, the engine's own wire form
 /// the typed table/speedscope walk reads (its `EstimatedRows` stays an Int),
-/// the table header lines, the engine-derived notification list, and the
-/// typed EXPLAIN/PROFILE classification — one owned bundle so the five
+/// the table header lines, the engine-derived notification list, the typed
+/// EXPLAIN/PROFILE classification, and the result header's plan-derived
+/// query type — one owned bundle so the six
 /// cannot desync, constructed once at the boundary that holds the typed
 /// `PlanNode`. The header and the plan text the Neo4j-facing
 /// `string-representation` carries are this crate's one rendering
 /// (ADR-0359: the engine emits the tree only).
-/// The fields are sealed (`pub(crate)`): [`PlanPresentation::of`] and
-/// [`PlanPresentation::as_view`] are the only paths, so the
+/// The fields are sealed (`pub(crate)`): [`PlanPresentation::of`] is the
+/// only production construction path (the crate's test kit builds fixtures
+/// through its own one constructor), so the
 /// cannot-desync claim in the doc above holds by compiler enforcement,
 /// never by review. The per-field mode routing — which renderer reads
-/// which field — lives on the fields below, its one home: the view
-/// ([`PlanView`]) and [`StatementMeta::plan`] carry the facts, never the
+/// which field — lives on the fields below, its one home: the
+/// [`StatementMeta::plan`] borrow carries the facts, never the
 /// routing.
+#[derive(Debug)]
 pub struct PlanPresentation<'a> {
     /// The Neo4j-facing wire value, crossed once by the boundary's one
     /// plan-wire composition ([`plan_wire_forms`]): the root decorated
@@ -373,20 +361,25 @@ pub struct PlanPresentation<'a> {
     /// renders the complete list. `csv` and `cypher` render only the
     /// rows.
     pub(crate) notifications: &'a [Notification],
-    /// The typed classification ([`PlanView::profiled`]'s source), stamped
-    /// from the typed tree — never re-derived from the result's shape.
+    /// The typed classification, stamped from the typed tree — never
+    /// re-derived from the result's shape.
     /// The serializing modes' plan-only arm and the row-cap invariant
     /// both consult it.
     pub(crate) profiled: bool,
+    /// The result header's plan-derived query type (ADR-0162/ADR-0332),
+    /// carried typed (it's `Copy`); the wire string is the emit sites'
+    /// `.as_str()`, never a stored erasure.
+    pub(crate) query_type: relate::QueryType,
 }
 
 impl<'a> PlanPresentation<'a> {
-    /// Build the presentation for a result's plan and its notification list,
-    /// `None` on a plain run. A PROFILE result's rows are the wrapped
-    /// statement's own data rows, so the header comes from the tree, not the
-    /// rows. The notification list is the engine's (derived with the same
-    /// tree), stored on the bundle so the view never takes facts beside it.
-    /// Both wire forms come from the boundary's one plan-wire composition
+    /// Build the presentation for a result, `None` on a plain run (no
+    /// plan). The one construction path: the tree, the notification list
+    /// and the query type all derive from the same `QueryResult`, so a
+    /// caller can never pair the bundle with another result's facts. A
+    /// PROFILE result's rows are the wrapped statement's own data rows, so
+    /// the header comes from the tree, not the rows. Both wire forms come
+    /// from the boundary's one plan-wire composition
     /// ([`plan_wire_forms`], ADR-0628) — crossed once inside it, never
     /// re-derived here.
     ///
@@ -396,31 +389,19 @@ impl<'a> PlanPresentation<'a> {
     /// levels — ADR-0628's stack-safe budget — fails with the typed
     /// capacity refusal whose text states the scope: the statement itself
     /// executed; only its plan document is refused.
-    pub fn of(
-        tree: &relate::PlanNode,
-        notifications: &'a [Notification],
-    ) -> relate::Result<PlanPresentation<'a>> {
+    pub fn of(result: &'a relate::QueryResult) -> relate::Result<Option<PlanPresentation<'a>>> {
+        let Some(tree) = result.plan_root() else {
+            return Ok(None);
+        };
         let forms = plan_wire_forms(tree)?;
-        Ok(PlanPresentation {
+        Ok(Some(PlanPresentation {
             wire: forms.wire,
             tree: forms.tree,
             header: plan_header_lines(tree.statement_echo()),
-            notifications,
+            notifications: result.notifications(),
             profiled: tree.is_profiled(),
-        })
-    }
-
-    /// The formatter's view of this bundle: every presentation fact comes
-    /// from `self`, so the table renderer's diagnostic (stderr) path prints
-    /// the header built here rather than re-deriving one from an echo.
-    pub fn as_view(&self) -> PlanView<'_> {
-        PlanView {
-            wire: &self.wire,
-            tree: &self.tree,
-            header: self.header.as_slice(),
-            notifications: self.notifications,
-            profiled: self.profiled,
-        }
+            query_type: result.header.query_type,
+        }))
     }
 }
 

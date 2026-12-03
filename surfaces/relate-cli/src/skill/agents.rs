@@ -168,7 +168,7 @@ fn split_token<'a>(path: &'a str, token: &str) -> Option<&'a str> {
 /// Resolves a path containing `~` or `$XDG_CONFIG_HOME` against the real
 /// environment; see [`expand_path_with`].
 fn expand_path(path: &str) -> Option<PathBuf> {
-    expand_path_with(path, &|k| std::env::var(k).ok())
+    expand_path_with(path, &crate::env::real_env)
 }
 
 /// Resolves a path containing `~` or `$XDG_CONFIG_HOME`, reading the

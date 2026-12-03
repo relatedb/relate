@@ -194,6 +194,7 @@ fn table_routes_the_plan_and_its_block_to_the_diagnostic_writer() {
     let plan = profile_fixture();
     let notifications = notifications_fixture();
     let header = explain_header();
+    let presentation = notified_presentation(&plan.value, &header, &notifications, plan.profiled);
     let mut data = Vec::new();
     let mut diagnostics = Vec::new();
     Formatter::new(Mode::Table)
@@ -205,12 +206,7 @@ fn table_routes_the_plan_and_its_block_to_the_diagnostic_writer() {
             StatementMeta {
                 column_types: &[],
                 row_cap: None,
-                plan: Some(notified_view(
-                    &plan.value,
-                    &header,
-                    &notifications,
-                    plan.profiled,
-                )),
+                plan: Some(&presentation),
                 timings: None,
             },
         )
@@ -334,11 +330,15 @@ fn toon_renders_a_notifications_section_beside_plan() {
     let plan = plan_fixture();
     let notifications = notifications_fixture();
     let out = render_explain(Mode::Toon, &plan, &notifications);
-    let (plan_section, notification_section) = out
+    let (plan_section, rest) = out
         .split_once("\nnotifications:\n")
         .unwrap_or_else(|| panic!("plan then notifications sections: {out}"));
     assert!(plan_section.starts_with("plan:\n  {"), "{out}");
-    let list: serde_json::Value = serde_json::from_str(notification_section.trim()).unwrap();
+    // `entry` writes the list as one indented inline-JSON line: the first
+    // trimmed line of the rest is the list; the queryType entry's own pin
+    // is the formats suite's toon block test, not this one.
+    let list: serde_json::Value = serde_json::from_str(rest.lines().next().unwrap().trim())
+        .unwrap_or_else(|e| panic!("the list line is JSON ({e}): {out}"));
     assert_eq!(list.as_array().unwrap().len(), 3, "complete list: {out}");
     assert_eq!(
         list[0]["code"],
@@ -350,7 +350,10 @@ fn toon_renders_a_notifications_section_beside_plan() {
 fn toon_keeps_the_empty_notifications_section_beside_plan() {
     let plan = plan_fixture();
     let out = render_explain(Mode::Toon, &plan, &[]);
-    assert!(out.ends_with("notifications:\n  []\n"), "{out}");
+    assert!(
+        out.ends_with("notifications:\n  []\nqueryType:\n  r\n"),
+        "{out}"
+    );
 }
 
 #[test]

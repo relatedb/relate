@@ -55,7 +55,7 @@ impl Formatter {
     ) -> io::Result<()> {
         let plan = meta
             .plan
-            .map(|view| view.tree)
+            .map(|view| &view.tree)
             .ok_or_else(|| no_profile_times("the statement carries no plan tree"))?;
         let doc = speedscope_document(plan)?;
         // Compact one-line JSON, like `jsonl`/`envelope`: the document is

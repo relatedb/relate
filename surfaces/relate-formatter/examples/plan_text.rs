@@ -44,19 +44,14 @@ fn main() -> relate::Result<()> {
     // surface through the formatter's two-writer entry point: `format_with`
     // sends the data table to the first writer and the plan table plus its
     // one `Notifications:` block to the diagnostic writer, so the block
-    // follows the table it annotates. `PlanView` is the one presentation
+    // follows the table it annotates. `PlanPresentation` is the one
     // bundle; its prebuilt header means the renderer never re-derives it
     // from the echo.
     let result = conn.query("EXPLAIN MATCH (p:Persn) RETURN p")?;
     // The one-call composition (ADR-0359): the owned presentation converts
     // the typed tree's forms and stamps its EXPLAIN/PROFILE class once —
-    // a surface never hand-assembles the view's fields.
-    let presentation = result
-        .plan_root()
-        .map(|tree| PlanPresentation::of(tree, result.notifications()))
-        .transpose()?
-        .expect("EXPLAIN stamps the plan");
-    let view = presentation.as_view();
+    // a surface never hand-assembles the bundle's fields.
+    let presentation = PlanPresentation::of(&result)?.expect("EXPLAIN stamps the plan");
     let formatter = Formatter::new(Mode::Table);
     let mut data = Vec::new();
     let mut diagnostics = Vec::new();
@@ -66,16 +61,16 @@ fn main() -> relate::Result<()> {
         &result.header.columns,
         &[],
         StatementMeta {
-            plan: Some(view),
+            plan: Some(&presentation),
             ..Default::default()
         },
     )?;
-    let presentation = String::from_utf8(diagnostics).expect("the formatter writes UTF-8");
-    assert!(presentation.lines().any(|line| line == "Notifications:"));
-    assert!(presentation
+    let rendered = String::from_utf8(diagnostics).expect("the formatter writes UTF-8");
+    assert!(rendered.lines().any(|line| line == "Notifications:"));
+    assert!(rendered
         .lines()
         .any(|line| line.contains("The label `Persn` does not exist in this database.")));
 
-    println!("\n{presentation}");
+    println!("\n{rendered}");
     Ok(())
 }

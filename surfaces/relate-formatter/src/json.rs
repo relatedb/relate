@@ -37,7 +37,7 @@ impl Formatter {
         let data = serde_json::Value::Array(wire::rows_for_result(columns, rows));
         let mut riders = serde_json::Map::new();
         if let Some(view) = meta.plan {
-            riders.extend(plan_json(view.wire, view.notifications));
+            riders.extend(plan_json(view));
         }
         if let Some(cap) = meta.row_cap {
             riders.insert(RowCap::WIRE_KEY.to_string(), cap.to_wire_json(rows.len()));
@@ -100,10 +100,7 @@ impl Formatter {
         // indistinguishable from a data row that happens to carry an
         // `operatorType` key.
         if let Some(view) = meta.plan {
-            write_json_line(
-                w,
-                &serde_json::Value::Object(plan_json(view.wire, view.notifications)),
-            )?;
+            write_json_line(w, &serde_json::Value::Object(plan_json(view)))?;
         }
         // ADR-0403: the cut's terminal record, keyed the same way — the
         // last line of the statement's stream names both counts, so a
@@ -174,15 +171,19 @@ impl Formatter {
         if let Some(cap) = meta.row_cap {
             envelope.insert(RowCap::WIRE_KEY.to_string(), cap.to_wire_json(rows.len()));
         }
+        // ADR-0363 decision 9: the complete list, always present, one
+        // writer: a plan arm's extend carries it inside the plan object
+        // (the one helper); a plain run's empty array lands here — the
+        // entry form keeps the key always-present without a second insert.
         if let Some(view) = meta.plan {
-            envelope.insert("plan".to_string(), wire::value_to_wire_json(view.wire));
+            // The one plan-object helper feeds the envelope too, so its
+            // keys (`plan`, `queryType`, `notifications`) cannot drift
+            // from the json/jsonl arms'.
+            envelope.extend(plan_json(view));
         }
-        // ADR-0363 decision 9: the complete list, always present — empty on
-        // a plain run — under the native keys.
-        envelope.insert(
-            wire::notification_keys::NOTIFICATIONS.to_string(),
-            wire::notifications_to_wire_json(meta.notifications()),
-        );
+        envelope
+            .entry(wire::notification_keys::NOTIFICATIONS.to_string())
+            .or_insert_with(|| wire::notifications_to_wire_json(meta.notifications()));
         // LABS-1120: the statement's timing block — the same members
         // every JSON-family mode carries: the machine consumer's answer
         // to "where did the time go, and did the plan cache serve it".
@@ -209,27 +210,34 @@ fn timing_members(
     timings: &relate_model::wire::TimingStampMs,
 ) -> [(&'static str, serde_json::Value); 2] {
     [
-        ("timings", timings.to_timings_json()),
-        ("planCache", serde_json::json!(timings.plan_cache)),
+        (crate::TIMINGS_KEY, timings.to_timings_json()),
+        (crate::PLAN_CACHE_KEY, serde_json::json!(timings.plan_cache)),
     ]
 }
 
 /// The machine-native plan object's keys (ADR-0345): the structured tree
-/// under the `"plan"` key in wire form, with the complete notification list
-/// (ADR-0363 decision 9) under `"notifications"` — the plan convention is
-/// already one own object, so the list rides there rather than reshaping
-/// the bare row array. One helper feeds every JSON-family arm that carries
-/// a plan (EXPLAIN's whole output, PROFILE's `data` object, jsonl's final
-/// line), so the keys cannot drift between them.
-fn plan_json(
-    plan: &CypherValue,
-    notifications: &[wire::Notification],
-) -> serde_json::Map<String, serde_json::Value> {
+/// under the `"plan"` key in wire form, the plan-derived query type under
+/// `"queryType"` (ADR-0162/ADR-0332 — a `--classify` run's
+/// classification, REL8-2806), and the complete notification list
+/// (ADR-0363 decision 9) under `"notifications"` — all three read off the
+/// one [`PlanPresentation`] bundle, so no call site can pair a plan with a
+/// foreign list or classification. One helper feeds every
+/// JSON-family arm that carries a plan (EXPLAIN's whole output, PROFILE's
+/// `data` object, jsonl's final line, the envelope's plan arm), so the
+/// keys cannot drift between them.
+fn plan_json(view: &crate::PlanPresentation<'_>) -> serde_json::Map<String, serde_json::Value> {
     let mut object = serde_json::Map::new();
-    object.insert("plan".to_string(), wire::value_to_wire_json(plan));
+    object.insert(
+        crate::PLAN_KEY.to_string(),
+        wire::value_to_wire_json(&view.wire),
+    );
+    object.insert(
+        crate::QUERY_TYPE_KEY.to_string(),
+        serde_json::Value::String(view.query_type.as_str().to_string()),
+    );
     object.insert(
         wire::notification_keys::NOTIFICATIONS.to_string(),
-        wire::notifications_to_wire_json(notifications),
+        wire::notifications_to_wire_json(view.notifications),
     );
     object
 }

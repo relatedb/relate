@@ -45,7 +45,7 @@ impl Formatter {
                     Some(diagnostics) => diagnostics,
                     None => w,
                 };
-                write_plan_presentation(plan_w, &view, self.width)
+                write_plan_presentation(plan_w, view, self.width)
             }
             None => {
                 if columns.is_empty() {

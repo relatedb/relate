@@ -37,13 +37,9 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-/// One environment read's shared half: set and non-empty. An empty value
-/// never names a base — it is how shells and CI runners spell "cleared".
-/// The CLI's every real-env read goes through it (`config_dir::env_var`),
-/// not just the base resolution.
-pub(crate) fn non_empty(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
-    env(key).filter(|v| !v.is_empty())
-}
+// One environment read's shared half (set and non-empty) is
+// `crate::env::non_empty`'s, the crate-root env module's — home_dir
+// keeps only the path-base rules.
 
 /// The traversal rule every base shares: no `..` component. One check, so
 /// the `$HOME` tier and the absolute tiers cannot disagree on it.
@@ -65,7 +61,7 @@ fn free_of_traversal(path: &Path) -> bool {
 /// demand.
 pub(crate) fn absolute_base(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
     let passes = |path: &Path| path.is_absolute() && free_of_traversal(path);
-    let path = PathBuf::from(non_empty(env, key)?);
+    let path = PathBuf::from(crate::env::non_empty(env, key)?);
     if !passes(&path) {
         return None;
     }

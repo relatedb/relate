@@ -130,7 +130,8 @@ pub use relate_executor::HeapCensus;
 // The ADR-0463 default per-allocation expression cap, for the surfaces that
 // render or calibrate against it (`serve --help`, the budget fixtures).
 pub use open_config::{
-    durability_mode_from_setting, expression_limit_from_setting, reject_cypherlite_env,
+    durability_mode_from_setting, expression_limit_from_setting,
+    logical_graph_size_limit_from_setting, max_traversal_depth_from_setting, reject_cypherlite_env,
     workspace_limit_from_setting,
 };
 /// The inline fast path's panic guard, visible to the crate's own

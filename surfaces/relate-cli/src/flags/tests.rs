@@ -179,6 +179,26 @@ fn query_accepts_command_flag_and_session_flags() {
 }
 
 #[test]
+fn classify_parses_only_in_the_query_verbs_scope() {
+    // ADR-0773: `--classify` rides the `query` statement-session verb, in
+    // either argument order, with or without a statement.
+    for args in [
+        argv(&["query", "--classify", "RETURN 2"]),
+        argv(&["query", "RETURN 2", "--classify"]),
+        argv(&["query", "--classify"]),
+    ] {
+        let flags = parse(&args);
+        assert!(flags.classify, "{args:?}");
+        assert!(flags.explicit_query, "{args:?}");
+    }
+    // The bare path-first form never sets it (its rejection is the
+    // unknown-flag exit, pinned by the e2e suite — `usage_error` exits
+    // the process, so no unit form exists).
+    let bare = parse(&argv(&["RETURN 2"]));
+    assert!(!bare.classify);
+}
+
+#[test]
 fn markdown_body_properties_flag_parses_the_one_grammar() {
     // ADR-0460: the same SPEC grammar the env variable and the clone
     // flag use — bare entries as the ordered default, Label= overrides.
@@ -361,11 +381,11 @@ fn help_or_prescans_the_rest_for_both_help_spellings() {
 #[test]
 fn expression_memory_limit_flag_parses_size_and_none() {
     let flags = parse(&argv(&["--expression-memory-limit", "128mib", "RETURN 1"]));
-    assert_eq!(flags.expression_memory_limit, Some(128 << 20));
+    assert_eq!(flags.knobs.expression_memory_limit, Some(128 << 20));
     let flags = parse(&argv(&["--expression-memory-limit", "none", "RETURN 1"]));
-    assert_eq!(flags.expression_memory_limit, Some(0));
+    assert_eq!(flags.knobs.expression_memory_limit, Some(0));
     let flags = parse(&argv(&["--expression-memory-limit", "0", "RETURN 1"]));
-    assert_eq!(flags.expression_memory_limit, Some(0));
+    assert_eq!(flags.knobs.expression_memory_limit, Some(0));
 }
 
 /// LABS-903 (ADR-0500): the `--load` source parses (value-taking,

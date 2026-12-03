@@ -67,11 +67,16 @@ All flags also accept a double-dash form (`--json`, `--csv`, etc.).
 session (ADR-0200), built into every bundle. `-d` / `--database` sets the
 store (default `:memory:`) on `query`, on the path-first form, on `pull`,
 and on `info`. Session flags (`--json`, `--param`, `--read-only`, …) apply
-the same way on `query` and on the path-first form.
+the same way on `query` and on the path-first form. The one verb-scoped
+flag is `--classify` (ADR-0773): classify each statement instead of running
+it — the plan-derived query type (`queryType` in the machine modes), plan
+tree and plan-time notifications, rendered like an `EXPLAIN` result, nothing
+executed. The bare path-first form rejects `--classify` as an unknown flag.
 
 ```bash
 relate query "RETURN 2" --database /tmp/triha/my-db
 relate query --database ./friends "MATCH (p:Person) RETURN p.name"
+relate query --classify "PROFILE CREATE (n)"
 ```
 
 ### Clone

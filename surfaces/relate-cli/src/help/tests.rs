@@ -11,7 +11,7 @@ fn each_options_entry_renders_whole_and_in_table_order() {
     // this pins), and no entry can vanish.
     let help = top_level_with(crate::agent_mode::FeedbackSurface::Human, true);
     let mut cursor = 0;
-    for entry in options::OPTION_ENTRIES {
+    for entry in options::entries(&[]) {
         let block = options::entry_text(entry, "QUERY");
         // The entry's flag column carries the names its `flags` list
         // documents (the reverse is not derivable: `--format`'s
@@ -36,7 +36,7 @@ fn every_placeholder_in_the_table_is_substituted() {
     // nothing tying the table to the substituter: run each line through the
     // canonical `substitute` and require no brace survives (no provider can
     // emit one).
-    for entry in options::OPTION_ENTRIES {
+    for entry in options::entries(&[]) {
         for line in options::entry_lines(entry) {
             let filled = options::substitute(line, "QUERY");
             assert!(

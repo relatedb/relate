@@ -18,7 +18,10 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+pub(crate) use options::query_flags;
+pub(crate) use options::query_scoped;
 pub(crate) use options::session_flags;
+pub(crate) use options::QueryScoped;
 
 #[cfg(feature = "agent-context")]
 mod agent_context;
@@ -167,7 +170,7 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         usage: query::QUERY_USAGE.into(),
         blurb: "Run a statement session (oneshot, stdin, or shell)",
         riders: RiderPolicy::Accepted,
-        flags: Cow::Borrowed(session_flags()),
+        flags: Cow::Borrowed(query_flags()),
         examples: &[(
             "Run one statement against a store",
             "relate query \"RETURN 1 AS n\" --database ./my-db",
@@ -511,11 +514,14 @@ impl HelpScope {
 
     /// The flag vocabulary "did you mean" suggests from at this scope: the
     /// top-level run's flags, or the command's own spec — the `query` spec
-    /// borrows the same session list.
-    pub(crate) fn known_flags(self) -> &'static [&'static str] {
+    /// borrows the same session list. Long spellings only at every scope
+    /// (the one [`options::long_only`] projection): a suggestion names the
+    /// documented form; the short forms stay the parser's aliases. Owned
+    /// because the command rows project per call.
+    pub(crate) fn known_flags(self) -> Vec<&'static str> {
         match self {
-            Self::TopLevel => session_flags(),
-            Self::Command(topic) => topic.spec().flags.as_ref(),
+            Self::TopLevel => session_flags().to_vec(),
+            Self::Command(topic) => options::long_only(topic.spec().flags.as_ref()),
         }
     }
 
@@ -660,7 +666,7 @@ fn top_level_with(surface: crate::agent_mode::FeedbackSurface, examples: bool) -
         s.push('\n');
     }
     s.push('\n');
-    s.push_str(&session_options_text("QUERY"));
+    s.push_str(&session_options_text("QUERY", &[]));
     s.push('\n');
     s.push_str(
         "--database is a directory (WAL + snapshot), a .rl bundle, or :memory: (the default).\n",

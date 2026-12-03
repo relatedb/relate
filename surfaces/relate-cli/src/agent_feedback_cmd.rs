@@ -16,7 +16,7 @@ use relate_feedback::report::{Category, Context, Input, Invoker};
 use relate_feedback::sender::FeedbackSender;
 use relate_feedback::submit::{self, Request};
 
-use crate::config_dir::env_var as env;
+use crate::env::non_empty_env as env;
 use crate::parse_error::{flag_value, set_once, ParseError};
 
 /// The command word, also the value a report's `command_id` filter

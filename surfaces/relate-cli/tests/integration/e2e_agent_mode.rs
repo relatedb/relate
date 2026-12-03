@@ -56,6 +56,10 @@ fn test_the_agent_override_ladder() {
         stderr.contains("invalid RELATE_AGENT_MODE"),
         "stderr: {stderr}"
     );
+    // ...but a decided flag never reads the variable: the explicit act
+    // stands beside a bad value (the sibling knobs' lazy rung).
+    let (status, _, stderr) = run_row_cap(&["--agent-mode"], &[("RELATE_AGENT_MODE", "yes")]);
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
 }
 
 /// The generic cross-harness markers count as detection (ADR-0407): the

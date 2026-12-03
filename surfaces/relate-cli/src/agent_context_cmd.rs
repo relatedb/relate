@@ -109,8 +109,8 @@ fn print_feedback() {
 fn print_detail(spec: &CommandSpec) {
     println!("{} — {}", spec.word, spec.blurb);
     println!("{}", spec.usage);
-    // `query`'s spec.flags is the shared QUERY_FLAGS session list, so one
-    // loop covers every command.
+    // `query`'s spec.flags is the shared session list plus its verb-scoped
+    // `--classify` (ADR-0773), so one loop covers every command.
     if !spec.flags.is_empty() {
         println!("Flags:");
         for flag in spec.flags.iter() {

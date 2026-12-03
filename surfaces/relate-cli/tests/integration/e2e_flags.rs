@@ -682,7 +682,7 @@ fn test_safe_mode_flag_env_ladder_and_bad_env() {
         run_cli(Opts::new(&["RETURN 1 AS n"]).with_envs(&[("RELATE_SAFE_MODE", "2")]));
     assert_eq!(bad_status.code(), Some(2), "{bad_stderr}");
     assert!(
-        bad_stderr.contains("Error: invalid RELATE_SAFE_MODE: '2' is not 1 or 0"),
+        bad_stderr.contains("Error: invalid RELATE_SAFE_MODE: '2' is neither 1 nor 0"),
         "{bad_stderr}"
     );
     assert!(!bad_stderr.contains("Usage:"), "{bad_stderr}");

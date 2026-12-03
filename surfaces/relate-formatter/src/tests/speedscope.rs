@@ -228,6 +228,8 @@ fn speedscope_error(plan: Option<&PlanFixture>) -> String {
     let f = Formatter::new(Mode::Speedscope);
     let rows: Vec<IndexMap<String, CypherValue>> = Vec::new();
     let mut out = Vec::new();
+    let plan =
+        plan.map(|fixture| notified_presentation(&fixture.value, &[], &[], fixture.profiled));
     match f.format(
         &mut out,
         &["plan".to_string()],
@@ -235,7 +237,7 @@ fn speedscope_error(plan: Option<&PlanFixture>) -> String {
         StatementMeta {
             column_types: &[],
             row_cap: None,
-            plan: plan.map(|fixture| notified_view(&fixture.value, &[], &[], fixture.profiled)),
+            plan: plan.as_ref(),
             timings: None,
         },
     ) {

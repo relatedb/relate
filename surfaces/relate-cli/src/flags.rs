@@ -16,6 +16,12 @@ use crate::print_error;
 mod lifecycle;
 pub(crate) use lifecycle::LifecycleCommand;
 
+// The env-var default resolvers (one fail-open convention per knob):
+// extracted beside `lifecycle`/`snapshot_format`/`usage` so this file
+// stays under the repo's 1k-line budget; the re-exports keep the
+// `flags::…` call sites in `main` unchanged.
+pub(crate) mod env;
+
 // The --snapshot-format value: the grammar and the accepted-value list
 // (ADR-0163).
 mod snapshot_format;
@@ -77,26 +83,10 @@ pub(crate) struct Flags {
     pub markdown_body_properties: Option<relate::MarkdownBodyProperties>,
     pub wal_dir: Option<std::path::PathBuf>,
     pub checkpoint_interval_secs: Option<u64>,
-    /// `--durability-mode`. `None` defers to `RELATE_DURABILITY_MODE`,
-    /// then the engine default (`full`) — the shared resolution (ADR-0470).
-    pub durability_mode: Option<relate::DurabilityMode>,
-    pub logical_graph_size_limit: Option<u64>,
-    /// `--expression-memory-limit`. `None` defers to
-    /// `RELATE_EXPRESSION_MEMORY_LIMIT`; unset keeps the engine default;
-    /// `Some(0)` (the flag spelled `none` or `0`) disables the cap (ADR-0463).
-    pub expression_memory_limit: Option<u64>,
-    /// `--concurrent-logical-workspace-limit`. `None` defers to
-    /// `RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT`; unset leaves
-    /// admission off (ADR-0452).
-    pub concurrent_logical_workspace_limit: Option<u64>,
-    /// `--max-traversal-depth`. `None` defers to
-    /// `RELATE_MAX_TRAVERSAL_DEPTH`, then the engine default (LABS-610).
-    pub max_traversal_depth: Option<u32>,
-    /// The safe-mode override (LABS-680, ADR-0477): `Some(true)` for
-    /// `--safe`, `Some(false)` for `--no-safe`, `None` when neither was
-    /// given — the ladder (flag, then `RELATE_SAFE_MODE`, then off)
-    /// resolves after the no-side-effect exits.
-    pub safe: Option<bool>,
+    /// The six env-backed open knobs' flag slots, one embedded carrier —
+    /// the vocabulary is declared once (here), resolved once
+    /// (`resolve_open_knobs`), applied once (`OpenKnobs::apply`).
+    pub knobs: env::OpenKnobFlags,
     /// `--vortex-store` (ADR-0703): the experimental columnar property
     /// store's opt-in — `false` unless the flag was given. The arm that
     /// parses it exists only in `vortex-store` feature builds, so the
@@ -146,6 +136,12 @@ pub(crate) struct Flags {
     /// Parses in every build (the remote fetch fails closed without the
     /// `remote-database` feature).
     pub load: Option<String>,
+    /// `--classify` (ADR-0773): classify each statement instead of running
+    /// it — `Connection::classify`'s plan-only result, rendered exactly
+    /// like an `EXPLAIN` run's. Verb-scoped to `query` (the bare
+    /// path-first form never sees it: the parse arm matches only in the
+    /// `query` scope, so the flag is an unknown flag there).
+    pub classify: bool,
 }
 
 impl Default for Flags {
@@ -167,12 +163,7 @@ impl Default for Flags {
             preview: relate::PreviewFeatures::none(),
             wal_dir: None,
             checkpoint_interval_secs: None,
-            durability_mode: None,
-            logical_graph_size_limit: None,
-            expression_memory_limit: None,
-            concurrent_logical_workspace_limit: None,
-            max_traversal_depth: None,
-            safe: None,
+            knobs: env::OpenKnobFlags::default(),
             vortex_store: false,
             max_rows: None,
             agent: None,
@@ -183,6 +174,7 @@ impl Default for Flags {
             access: None,
             namespace: None,
             load: None,
+            classify: false,
         }
     }
 }
@@ -232,179 +224,6 @@ fn set_query(query: &mut Option<String>, value: &str) {
         std::process::exit(2);
     }
     *query = Some(value.to_string());
-}
-
-/// The env-var default for `--logical-graph-size-limit`, the fallible core
-/// (ADR-0390): reads `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` when
-/// `--logical-graph-size-limit` was omitted; a bad value is the caller's
-/// error (`invalid RELATE_LOGICAL_GRAPH_SIZE_LIMIT: …`), so the query
-/// path prints and exits 2 through [`parse_value`]'s message shape while
-/// `serve`'s setup fails through its own `Err(code)` contract (never a bare
-/// `process::exit` that bypasses the command's telemetry flush). Call this
-/// only after help, version, and lifecycle commands have exited, so those
-/// paths do not read the variable.
-pub(crate) fn logical_graph_size_limit_from_env_checked(
-    logical_graph_size_limit: Option<u64>,
-) -> Result<Option<u64>, String> {
-    if logical_graph_size_limit.is_some() {
-        return Ok(logical_graph_size_limit);
-    }
-    // Every malformed env state surfaces through the Result channel (round
-    // 2, F-2-2): NotPresent is the unset default (Ok(None)), NotUnicode — a
-    // present-but-malformed value — is the same Err class as a parse
-    // failure, never a silent fall-through to unlimited.
-    let raw = match std::env::var("RELATE_LOGICAL_GRAPH_SIZE_LIMIT") {
-        Ok(raw) => raw,
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            return Err("invalid RELATE_LOGICAL_GRAPH_SIZE_LIMIT: value is not valid UTF-8".into());
-        }
-    };
-    if raw.trim().is_empty() {
-        return Ok(None);
-    }
-    relate::parse_memory_limit(&raw)
-        .map(Some)
-        .map_err(|e| format!("invalid RELATE_LOGICAL_GRAPH_SIZE_LIMIT: {e}"))
-}
-
-/// The env-var default for `--expression-memory-limit` (ADR-0463): reads
-/// `RELATE_EXPRESSION_MEMORY_LIMIT` when the flag was omitted. Unset or
-/// blank keeps the engine default (handled by the engine's resolver); a bad
-/// value is the caller's error. Call this only after help, version, and
-/// lifecycle commands have exited.
-pub(crate) fn expression_memory_limit_from_env_checked(
-    expression_memory_limit: Option<u64>,
-) -> Result<Option<u64>, String> {
-    if expression_memory_limit.is_some() {
-        return Ok(expression_memory_limit);
-    }
-    // The engine owns the env contract: blank is unset, and a present but
-    // unusable value (bad UTF-8 or a bad size) fails open, never silently
-    // falling back to the default. This runs after help/version/lifecycle
-    // commands have exited, so those paths do not read the variable.
-    relate::expression_limit_from_setting(std::env::var("RELATE_EXPRESSION_MEMORY_LIMIT"))
-        .map_err(semantic_message)
-}
-
-/// The env-var default for `--concurrent-logical-workspace-limit`
-/// (ADR-0452), the sibling of [`logical_graph_size_limit_from_env_checked`].
-/// A positive value turns admission on. Unset or blank leaves it off.
-/// `0` and a value that does not parse are the caller's error. Call this
-/// only after help, version, and lifecycle commands have exited.
-pub(crate) fn concurrent_logical_workspace_limit_from_env_checked(
-    concurrent_logical_workspace_limit: Option<u64>,
-) -> Result<Option<u64>, String> {
-    if let Some(n) = concurrent_logical_workspace_limit {
-        return relate::require_positive_memory_limit("--concurrent-logical-workspace-limit", n)
-            .map(Some)
-            .map_err(semantic_message);
-    }
-    // The engine owns the env contract (blank is off, a bad or non-UTF-8
-    // value fails open). This runs only after help, version, and lifecycle
-    // commands have exited, so those paths do not read the variable.
-    relate::workspace_limit_from_setting(std::env::var("RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT"))
-        .map_err(semantic_message)
-}
-
-/// The env-var default for `--max-traversal-depth` (LABS-610), the sibling
-/// of the two limit resolvers above. The flag's value wins; otherwise
-/// `RELATE_MAX_TRAVERSAL_DEPTH`; otherwise the engine default. A value
-/// outside 1 through `MAX_TRAVERSAL_DEPTH_CEILING` (2000) is the caller's
-/// error, as is a value that does not parse. Unset or blank is the default.
-/// Call this only after help, version, and lifecycle commands have exited.
-pub(crate) fn max_traversal_depth_from_env_checked(
-    max_traversal_depth: Option<u32>,
-) -> Result<Option<u32>, String> {
-    if let Some(n) = max_traversal_depth {
-        return relate::require_traversal_depth("--max-traversal-depth", n)
-            .map(Some)
-            .map_err(semantic_message);
-    }
-    match std::env::var("RELATE_MAX_TRAVERSAL_DEPTH") {
-        Ok(raw) if raw.trim().is_empty() => Ok(None),
-        Ok(raw) => {
-            let n = raw.trim().parse::<u32>().map_err(|_| {
-                format!("invalid RELATE_MAX_TRAVERSAL_DEPTH: '{raw}' is not a number")
-            })?;
-            relate::require_traversal_depth("RELATE_MAX_TRAVERSAL_DEPTH", n)
-                .map(Some)
-                .map_err(semantic_message)
-        }
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err("invalid RELATE_MAX_TRAVERSAL_DEPTH: value is not valid UTF-8".to_string())
-        }
-    }
-}
-
-/// The safe-mode ladder (LABS-680, ADR-0477): the explicit `--safe` /
-/// `--no-safe` wins, then `RELATE_SAFE_MODE` (`1` or `0`), then off.
-/// Unset or blank is off; any other value is a usage error naming the
-/// variable, the same contract as the sibling limit resolvers. Call this
-/// only after help, version, and lifecycle commands have exited.
-pub(crate) fn safe_mode_from_env_checked(safe: Option<bool>) -> Result<bool, String> {
-    if let Some(on) = safe {
-        return Ok(on);
-    }
-    match std::env::var("RELATE_SAFE_MODE") {
-        Ok(raw) if raw.trim().is_empty() => Ok(false),
-        Ok(raw) => match raw.trim() {
-            "1" => Ok(true),
-            "0" => Ok(false),
-            other => Err(format!("invalid RELATE_SAFE_MODE: '{other}' is not 1 or 0")),
-        },
-        Err(std::env::VarError::NotPresent) => Ok(false),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err("invalid RELATE_SAFE_MODE: value is not valid UTF-8".to_string())
-        }
-    }
-}
-
-/// The env-var default for `--durability-mode` (ADR-0470), the sibling of
-/// [`max_traversal_depth_from_env_checked`]: the flag's value wins;
-/// otherwise `RELATE_DURABILITY_MODE`; otherwise the option stays
-/// `None` and the engine's own resolution applies the default (`full`) at
-/// the open. The engine owns the setting contract (blank is unset, a bad
-/// or non-UTF-8 value fails open naming the variable) —
-/// [`relate::durability_mode_from_setting`] is that one parse, so the
-/// CLI wrapper never re-states the mode vocabulary. Call this only after
-/// help, version, and lifecycle commands have exited, so those paths do
-/// not read the variable.
-pub(crate) fn durability_mode_from_env_checked(
-    durability_mode: Option<relate::DurabilityMode>,
-) -> Result<Option<relate::DurabilityMode>, String> {
-    if durability_mode.is_some() {
-        return Ok(durability_mode);
-    }
-    relate::durability_mode_from_setting(std::env::var("RELATE_DURABILITY_MODE"))
-        .map_err(semantic_message)
-}
-
-/// The engine's [`relate::Error::Semantic`] payload, without the
-/// `semantic error:` display prefix the CLI's `Error:` line would repeat.
-fn semantic_message(err: relate::Error) -> String {
-    match err {
-        relate::Error::Semantic(msg) => msg,
-        other => other.to_string(),
-    }
-}
-
-/// `--max-traversal-depth`'s value parse (LABS-610): an integer in
-/// `1..=MAX_TRAVERSAL_DEPTH_CEILING`. The message is the `parse_value`
-/// reason only, which prefixes `invalid --max-traversal-depth:`.
-fn parse_traversal_depth(value: &str) -> Result<u32, String> {
-    let n = value
-        .parse::<u32>()
-        .map_err(|_| format!("'{value}' is not a number"))?;
-    if (1..=relate::MAX_TRAVERSAL_DEPTH_CEILING).contains(&n) {
-        Ok(n)
-    } else {
-        Err(format!(
-            "must be between 1 and {}",
-            relate::MAX_TRAVERSAL_DEPTH_CEILING
-        ))
-    }
 }
 
 /// `take_value`'s sibling epilogue: parse a flag's value or die with the
@@ -520,7 +339,7 @@ fn apply_session_flag(
                 scope,
                 "a value (full, everysecond, or snapshot)",
             );
-            state.durability_mode = Some(parse_value(arg, value, |v| {
+            state.knobs.durability_mode = Some(parse_value(arg, value, |v| {
                 v.parse::<relate::DurabilityMode>()
             }));
             true
@@ -541,7 +360,7 @@ fn apply_session_flag(
         }
         "--logical-graph-size-limit" => {
             let value = take_value(args, i, arg, scope, "a SIZE (bytes or mb/mib/gb/gib)");
-            state.logical_graph_size_limit =
+            state.knobs.logical_graph_size_limit =
                 Some(parse_value(arg, value, relate::parse_memory_limit));
             true
         }
@@ -553,7 +372,7 @@ fn apply_session_flag(
                 scope,
                 "a SIZE (bytes, mb/mib/gb/gib, or none)",
             );
-            state.expression_memory_limit = Some(parse_value(
+            state.knobs.expression_memory_limit = Some(parse_value(
                 arg,
                 value,
                 relate::parse_expression_memory_limit,
@@ -562,13 +381,29 @@ fn apply_session_flag(
         }
         "--concurrent-logical-workspace-limit" => {
             let value = take_value(args, i, arg, scope, "a SIZE (bytes or mb/mib/gb/gib)");
-            state.concurrent_logical_workspace_limit =
+            state.knobs.concurrent_logical_workspace_limit =
                 Some(parse_value(arg, value, relate::parse_memory_limit));
             true
         }
         "--max-traversal-depth" => {
             let value = take_value(args, i, arg, scope, "a hop count (1 through 2000)");
-            state.max_traversal_depth = Some(parse_value(arg, value, parse_traversal_depth));
+            // The range decision is the engine's one enforcer; its typed
+            // error already carries the full authored line, so this arm
+            // prints it directly (the `--namespace` arm's shape), never
+            // re-spelled through `parse_value`'s prefix.
+            let parsed = value
+                .parse::<u32>()
+                .map_err(|_| format!("invalid {arg}: '{value}' is not a number"))
+                .and_then(|n| {
+                    relate::require_traversal_depth(arg, n).map_err(env::semantic_message)
+                });
+            match parsed {
+                Ok(n) => state.knobs.max_traversal_depth = Some(n),
+                Err(reason) => {
+                    print_error(format!("Error: {reason}"));
+                    std::process::exit(2);
+                }
+            }
             true
         }
         "--load" => {
@@ -593,7 +428,7 @@ fn apply_session_flag(
         "--safe" | "--no-safe" => {
             // LABS-680 (ADR-0477): value-less, last one wins, resolved with
             // the environment after the no-side-effect exits.
-            state.safe = Some(arg == "--safe");
+            state.knobs.safe = Some(arg == "--safe");
             true
         }
         #[cfg(feature = "vortex-store")]
@@ -754,6 +589,22 @@ fn apply_session_flag(
                 }
             }
             true
+        }
+        // ADR-0773: the plan-only classification run — a flag on the
+        // `query` statement-session verb (ADR-0069/ADR-0200: it configures
+        // the query-engine run), never the bare path-first form. The
+        // verb-scope membership's one home is the help table
+        // (`QUERY_OPTION_ENTRIES`); this arm — last, so every literal flag
+        // was tried above — consults it and applies the typed action; a
+        // non-scoped flag falls to the unknown-flag error.
+        flag if matches!(scope, HelpScope::Command(HelpTopic::Query)) => {
+            match crate::help::query_scoped(flag) {
+                Some(crate::help::QueryScoped::Classify) => {
+                    state.classify = true;
+                    true
+                }
+                None => false,
+            }
         }
         _ => false,
     }

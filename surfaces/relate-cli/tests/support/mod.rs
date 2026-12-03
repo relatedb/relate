@@ -477,6 +477,15 @@ pub fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir().expect("tempdir")
 }
 
+/// Parse the one JSON object a machine mode printed — the shared spelling
+/// for the suites that read single-object output (e2e_classify,
+/// e2e_notifications so far; the older per-suite inline parses can fold in
+/// as they are touched).
+#[allow(dead_code)] // Each test binary uses a subset of the helpers.
+pub fn json_of(stdout: &str) -> serde_json::Value {
+    serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {stdout}"))
+}
+
 /// How many nodes the store at `db` holds, read through the CLI's JSONL
 /// count: the one helper for the suites that check a report against the
 /// state it claims (ADR-0199's `committed`, ADR-0402's "changed nothing"). It

@@ -47,7 +47,7 @@ pub(crate) const CONFIG_DIR_NAME: &str = "relate";
 /// feedback verbs (ADR-0588) and the registry's real-env entry
 /// (`ActionRegistry::load` in `extensions::registry`, ADR-0429 §6).
 pub(crate) fn config_dir() -> Option<PathBuf> {
-    config_dir_with(&real_env)
+    config_dir_with(&crate::env::real_env)
 }
 
 /// The user-facing hint for the unresolved-base error, stated once
@@ -82,18 +82,6 @@ pub(crate) fn with_config_dir(command: &str, run: impl FnOnce(&std::path::Path) 
         Some(dir) => run(&dir),
         None => no_base(command),
     }
-}
-
-/// The process environment, unfiltered — [`env_var`] and [`config_dir_with`]
-/// apply the set-and-non-empty rule to it.
-fn real_env(key: &str) -> Option<String> {
-    std::env::var(key).ok()
-}
-
-/// [`home_dir::non_empty`] over the process environment: the telemetry
-/// handle's and the feedback verbs' one real-env read.
-pub(crate) fn env_var(key: &str) -> Option<String> {
-    crate::home_dir::non_empty(&real_env, key)
 }
 
 /// Injectable-env variant of [`config_dir`]: the same resolution with

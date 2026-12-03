@@ -73,7 +73,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
     OptionEntry {
         headline: "  -h, --help    Show this help and exit",
         continuation: &[],
-        flags: &["--help"],
+        flags: &["-h", "--help"],
     },
     OptionEntry {
         headline: "  --version     Show version and license and exit (with --json: one JSON object)",
@@ -84,7 +84,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         headline:
             "  -d, --database PATH  Database directory, .rl bundle, or :memory: (default :memory:)",
         continuation: DATABASE_TARGET_LINES,
-        flags: &["--database"],
+        flags: &["-d", "--database"],
     },
     OptionEntry {
         headline: "  --json        Output as JSON (indented on a terminal, compact when piped)",
@@ -332,8 +332,16 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
     OptionEntry {
         headline: "  -c, --command Q      One-shot statement or `;`-separated list (same as positional {slot})",
         continuation: &[],
-        flags: &["--command"],
+        flags: &["-c", "--command"],
     },
+];
+
+/// The options block's non-flag tail (ADR-0200): the `--` separator row
+/// and the REPL prose note, split from [`OPTION_ENTRIES`] so
+/// [`session_options_text`] has an explicit boundary to render verb-scoped
+/// entries at — ahead of this tail, inside the flag run, exactly once
+/// (never re-tested per row: two rows here carry no flags).
+pub(crate) const OPTION_TAIL: &[OptionEntry] = &[
     OptionEntry {
         headline: "  --            Treat all following arguments as positional",
         continuation: &[],
@@ -347,19 +355,86 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
     },
 ];
 
+/// The `query` verb's scoped entries (ADR-0773): flags the bare path-first
+/// form rejects, so they cannot live in [`OPTION_ENTRIES`] (the top-level
+/// page's and its parser's table). Same entry contract — rendered through
+/// [`entry_text`] on the query page, feeding [`query_flags`] — so a new
+/// verb-scoped flag is one row here, never a hand-spelled block beside the
+/// table.
+pub(crate) const QUERY_OPTION_ENTRIES: &[OptionEntry] = &[OptionEntry {
+    headline: "  --classify     Classify each statement without executing it: the plan-derived",
+    continuation: &[
+        "                 query type (r/w/rw/s), the plan tree and the plan-time",
+        "                 notifications, rendered like an EXPLAIN run's result — the",
+        "                 machine modes carry it as the queryType key beside the plan.",
+        "                 A statement that cannot be planned fails with the same error",
+        "                 a plain run reports",
+    ],
+    flags: &["--classify"],
+}];
+
+/// The one derivation behind both vocabularies: every flag the given
+/// entries document, in table order.
+fn collect_flags<'a>(entries: impl Iterator<Item = &'a OptionEntry>) -> Vec<&'static str> {
+    entries.flat_map(|entry| entry.flags).copied().collect()
+}
+
+/// The verb-scoped flags' effects, one variant per flag — the table row
+/// carries its spelling AND its action, so a new row can never be
+/// silently admitted onto the wrong field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueryScoped {
+    /// `--classify` (ADR-0773): the plan-only classification run.
+    Classify,
+}
+
+/// Whether the flag is verb-scoped to `query` (ADR-0773): membership reads
+/// [`QUERY_OPTION_ENTRIES`] (the scope's one home), the action maps the
+/// flag's identity — a new scoped flag adds its row AND its variant arm
+/// here, so it can never be silently admitted onto the wrong field.
+pub(crate) fn query_scoped(flag: &str) -> Option<QueryScoped> {
+    let member = QUERY_OPTION_ENTRIES
+        .iter()
+        .any(|entry| entry.flags.contains(&flag));
+    if !member {
+        return None;
+    }
+    match flag {
+        "--classify" => Some(QueryScoped::Classify),
+        _ => None,
+    }
+}
+
+/// The long-only projection (`--` spellings) — the suggestion lists' one
+/// filter: a suggestion names the documented long form; the short forms
+/// stay the parser's aliases.
+pub(crate) fn long_only(flags: &[&'static str]) -> Vec<&'static str> {
+    flags
+        .iter()
+        .copied()
+        .filter(|f| f.starts_with("--"))
+        .collect()
+}
+
 /// Every long flag the query session documents, for "did you mean"
 /// suggestions on an unknown flag — derived from [`OPTION_ENTRIES`], the one
-/// table the help page renders from. A test pins it against the help page and
+/// table the help page renders from, [`long_only`]. A
+/// test pins it against the help page and
 /// `tests/e2e_help.rs` feeds each entry to the real parser.
 pub(crate) fn session_flags() -> &'static [&'static str] {
     static FLAGS: OnceLock<Vec<&'static str>> = OnceLock::new();
-    FLAGS.get_or_init(|| {
-        OPTION_ENTRIES
-            .iter()
-            .flat_map(|entry| entry.flags)
-            .copied()
-            .collect()
-    })
+    FLAGS.get_or_init(|| long_only(&collect_flags(OPTION_ENTRIES.iter())))
+}
+
+/// The `query` verb's own flag vocabulary (its `CommandSpec::flags` row,
+/// rendered as the command's `Flags:` block by `agent-context`): every
+/// spelling the parser accepts, short forms included — derived from the
+/// same two tables ([`OPTION_ENTRIES`] ∪
+/// [`QUERY_OPTION_ENTRIES`]) through the one derivation, never a hand-typed
+/// literal, so the help page and the command's flag table cannot drift.
+pub(crate) fn query_flags() -> &'static [&'static str] {
+    static FLAGS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    FLAGS.get_or_init(|| collect_flags(OPTION_ENTRIES.iter().chain(QUERY_OPTION_ENTRIES.iter())))
 }
 
 /// A placeholder's replacement-text provider, called with the command slot
@@ -409,12 +484,24 @@ pub(crate) fn entry_text(entry: &OptionEntry, command_slot: &str) -> String {
     s
 }
 
+/// The one ordered traversal of the options table: flag entries, then the
+/// caller's verb-scoped extras, then the non-flag tail — the section order
+/// lives here, so every consumer (the renderer, the guard tests) walks the
+/// same chain instead of chaining its own subset.
+pub(crate) fn entries(extra: &[OptionEntry]) -> impl Iterator<Item = &OptionEntry> {
+    OPTION_ENTRIES.iter().chain(extra).chain(OPTION_TAIL)
+}
+
 /// Shared query-run options block for top-level `--help` and `query --help`
 /// (ADR-0200), rendered from [`OPTION_ENTRIES`]. `command_slot` names the
-/// statement slot in the `-c` line.
-pub(crate) fn session_options_text(command_slot: &str) -> String {
+/// statement slot in the `-c` line. `extra` carries verb-scoped entries
+/// (the query page's [`QUERY_OPTION_ENTRIES`], empty at the top level):
+/// they render ahead of the `--` separator row — the first entry
+/// documenting no flag — so a verb-scoped flag sits with the flag run,
+/// never detached below the trailing prose.
+pub(crate) fn session_options_text(command_slot: &str, extra: &[OptionEntry]) -> String {
     let mut s = String::from("Options:\n");
-    for entry in OPTION_ENTRIES {
+    for entry in entries(extra) {
         s.push_str(&entry_text(entry, command_slot));
     }
     s

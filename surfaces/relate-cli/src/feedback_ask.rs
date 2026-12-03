@@ -191,7 +191,7 @@ pub(crate) fn ask_after_command(exit_code: i32, surface: FeedbackSurface, asking
     let stdin = std::io::stdin();
     let tty = stdin.is_terminal();
     let mut lock = stdin.lock();
-    ask_grant_windowed(&dir, &crate::config_dir::env_var, tty, &mut lock);
+    ask_grant_windowed(&dir, &crate::env::non_empty_env, tty, &mut lock);
 }
 
 /// Stamp the ask record, reporting a stamp failure through the shared
