@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import enum
 import json
-import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -81,18 +80,6 @@ def read_document(path: Path, what: str, missing: str | None = None) -> object:
         return json.loads(data.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as err:
         raise ShapeError(f"the {what} is not valid JSON ({err})")
-
-
-def append_step_summary(text: str) -> None:
-    """The one Actions step-summary append, shared by the readers: in
-    GitHub Actions the report table and the gate verdict land in the
-    job's step summary through this door, and nowhere else. The write is
-    an append, never a truncate — a lane that runs both scripts keeps
-    both tables."""
-    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if step_summary:
-        with open(step_summary, "a", encoding="utf-8") as f:
-            f.write(text + "\n\n")
 
 
 def short_sha(sha: str) -> str:

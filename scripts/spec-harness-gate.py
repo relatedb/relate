@@ -40,6 +40,11 @@ from pathlib import Path
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
+_LIB_DIR = str(Path(_SCRIPTS_DIR) / "lib")
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+from step_summary import append_step_summary  # noqa: E402 — the one Actions summary append (scripts/lib/step_summary.py)
 
 from spec_harness_baseline import (  # noqa: E402
     Baseline,
@@ -52,7 +57,6 @@ from spec_harness_common import (  # noqa: E402
     SHA1_HEX,
     MissingDocument,
     ShapeError,
-    append_step_summary,
     category_counts,
     parse_summary,
     read_document,

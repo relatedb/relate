@@ -162,15 +162,32 @@ def nul_split(text: str) -> list[str]:
     return [field for field in text.split("\0") if field]
 
 
+def adr_path_number(path: str) -> str | None:
+    """The ADR number a full path carries under ADR_DIR, or None when the
+    path is not an ADR — the one membership decision, returning the parse
+    so callers never re-parse: `is_adr_path` derives from it and
+    `adr_entries` appends the value it read."""
+    if not path.startswith(ADR_DIR):
+        return None
+    return adr_number(path)
+
+
+def is_adr_path(path: str) -> bool:
+    """One path acceptance: an ADR path iff `adr_path_number` finds its
+    number — derived, never a second parse."""
+    return adr_path_number(path) is not None
+
+
 def adr_entries(paths: list[str]) -> list[tuple[str, str]]:
     """(number, path) pairs for the ADR files in a NUL-split git path list.
 
-    Applies `adr_number` to each path's basename and drops non-matches, so
-    the parse-and-filter policy exists exactly once for every caller.
+    Consults `adr_path_number` once per path — the one membership
+    decision, the parse kept — so the policy exists exactly once for
+    every caller.
     """
     pairs = []
     for path in paths:
-        number = adr_number(path)
+        number = adr_path_number(path)
         if number is not None:
             pairs.append((number, path))
     return pairs

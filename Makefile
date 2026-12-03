@@ -660,6 +660,15 @@ test-front-bench-scripts:
 test-opencode-review-post:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_opencode_review_post.py
 
+## test-pr-classify: Unit-test the PR classifier — the pure policy, the
+##   diff cut, the state-document layer, and the pinned contract, one
+##   test module per source module (scripts/pr_classify*.py)
+test-pr-classify:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_diff.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_state.py
+	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_contract.py
+
 ## test-install-sh: Offline stub-curl harness for distribution/install.sh
 test-install-sh:
 	sh $(CURDIR)/scripts/tests/test_install_sh.sh
@@ -746,7 +755,7 @@ test-scripts: test-compare-loadtest test-install-sh test-sign-repo-metadata \
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check \
-	test-load-perf-scripts
+	test-load-perf-scripts test-pr-classify
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 
