@@ -904,6 +904,9 @@ pub(crate) fn morsel_count(
 
 /// The fold entry: `clauses` starts at the `MATCH`, its `RETURN count(...)` follows.
 pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
+    if let Some(folded) = crate::exec::degree_count::try_fold_star_degree_count(ctx)? {
+        return Ok(Some(folded));
+    }
     let Some(entry) = CountEntry::open(ctx) else {
         return Ok(None);
     };

@@ -215,7 +215,7 @@ pub(super) fn exec_match_arm<'a>(
                 // aggregation of a following aggregating clause,
                 // or the stages after this MATCH that map rows
                 // to rows (ADR-0555, `match_chain.rs`).
-                let consumer = if cap.is_none() && !optional {
+                let consumer = if cap.is_none() {
                     open_match_consumer(
                         ctx.at_clause_offset(i),
                         &clauses[i..],

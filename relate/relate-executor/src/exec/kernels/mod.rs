@@ -145,6 +145,18 @@ pub(crate) fn count_fold_tail(
     count: u128,
     item: &Projection,
 ) -> Option<FoldedReturn> {
+    count_fold_tail_consuming(graph, count, item, 1)
+}
+
+/// [`count_fold_tail`] with an explicit count of trailing clauses consumed
+/// after the head `MATCH` (e.g. `opt_clauses.len() + 1` when optional star
+/// clauses are folded together with the terminal `RETURN`).
+pub(crate) fn count_fold_tail_consuming(
+    graph: &ExecGraph<'_>,
+    count: u128,
+    item: &Projection,
+    consumed_after: usize,
+) -> Option<FoldedReturn> {
     let Ok(count) = i64::try_from(count) else {
         return None;
     };
@@ -155,7 +167,7 @@ pub(crate) fn count_fold_tail(
     Some(FoldedReturn {
         result: super::QueryResult::intermediate(vec![name], vec![vec![cell]], graph.stats()),
         rows: vec![out],
-        consumed_after: 1,
+        consumed_after,
     })
 }
 

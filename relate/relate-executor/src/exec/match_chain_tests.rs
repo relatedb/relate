@@ -661,3 +661,79 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
     let error = chain.offer(&view, Row::new()).unwrap_err();
     assert!(error.to_string().contains("query cancelled"), "{error}");
 }
+
+/// Streaming `OPTIONAL MATCH` into aggregation: differential parity (including
+/// rows whose `OPTIONAL MATCH` matches are all rejected by `WHERE b.x > 0`
+/// and rows with zero edges) and O(1) memory under a tight expression budget.
+#[test]
+fn optional_match_streams_into_aggregation_with_parity_and_bounded_memory() {
+    use super::test_support::{walk_only, Builder};
+
+    // Build a graph where 300 `:A` nodes fan out into 50 `:B` nodes each
+    // (some with `b.x > 0`, some with `b.x <= 0`, plus 20 unmatched `:A` nodes
+    // and 20 `:A` nodes whose only `:B` neighbors have `b.x <= 0`).
+    let build_graph = || {
+        let b = Builder::new();
+        let b_pos: Vec<_> = (1..=50)
+            .map(|i| b.prop_node(&format!("bp{i}"), &["B"], &[("x", Value::Int(i))]))
+            .collect();
+        let b_neg = b.prop_node("bn0", &["B"], &[("x", Value::Int(-5))]);
+        for i in 0..300 {
+            let a = b.prop_node(&format!("a{i}"), &["A"], &[("id", Value::Int(i))]);
+            for &bn in &b_pos {
+                b.rel(a, bn, "R", &[]);
+            }
+            b.rel(a, b_neg, "R", &[]);
+        }
+        // 20 :A nodes with only negative-x :B neighbors (WHERE filters all -> 1 null row each)
+        for i in 300..320 {
+            let a = b.prop_node(&format!("a{i}"), &["A"], &[("id", Value::Int(i))]);
+            b.rel(a, b_neg, "R", &[]);
+        }
+        // 20 :A nodes with no :R edges at all (1 null row each)
+        for i in 320..340 {
+            b.prop_node(&format!("a{i}"), &["A"], &[("id", Value::Int(i))]);
+        }
+        b.done()
+    };
+
+    let q = "MATCH (a:A) OPTIONAL MATCH (a)-[:R]->(b:B) WHERE b.x > 0 RETURN count(*) AS c, sum(b.x) AS s";
+    let held = "MATCH (a:A) OPTIONAL MATCH (a)-[:R]->(b:B) WHERE b.x > 0 UNWIND [0] AS held RETURN count(*) AS c, sum(b.x) AS s";
+
+    // 1. Differential parity against walker and exact expected values:
+    //    300 * 50 matched rows + 20 filtered-out null rows + 20 edgeless null rows = 15,040 rows
+    //    sum(b.x) = 300 * (50 * 51 / 2) = 382,500.
+    let mut g = build_graph();
+    let g_walk = walk_only(build_graph());
+    let got = exec_cypher(&g, q);
+    let walker = exec_cypher(&g_walk, q);
+    assert!(
+        same_rows(&got, &walker),
+        "streamed OPTIONAL MATCH vs walker"
+    );
+    assert_eq!(
+        got.rows,
+        vec![vec![Value::Int(15_040), Value::Int(382_500)]]
+    );
+
+    // Also verify head OPTIONAL MATCH with no matches streams its null row.
+    let head_opt = "OPTIONAL MATCH (z:NoSuchLabel) RETURN count(*) AS c, count(z) AS non_null";
+    assert!(same_rows(
+        &exec_cypher(&g, head_opt),
+        &exec_cypher(&g_walk, head_opt)
+    ));
+    assert_eq!(
+        exec_cypher(&g, head_opt).rows,
+        vec![vec![Value::Int(1), Value::Int(0)]]
+    );
+
+    // 2. Tight expression memory budget: 15,040 retained rows easily exceed 512 KiB
+    //    on the held path, while the streamed OPTIONAL MATCH folds in O(1) memory.
+    g.configure_expression_memory_limit(Some(512 * 1024));
+    assert!(
+        refusal(try_exec_cypher(&g, held)),
+        "the held OPTIONAL MATCH form must cross the 512 KiB expression cap"
+    );
+    let streamed = try_exec_cypher(&g, q).expect("streamed OPTIONAL MATCH must fit under 512 KiB");
+    assert_eq!(streamed.rows, got.rows);
+}

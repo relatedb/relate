@@ -4,6 +4,11 @@
 //! Invoked directly inside `morsel_agg`, `morsel_pipeline`, and
 //! `kernels/chain_tally` — no separate top-level executor rung.
 
+mod star;
+#[cfg(test)]
+mod star_tests;
+pub(crate) use star::try_fold_star_degree_count;
+
 use relate_core::{Error, NodeId, Result};
 use relate_ir::{Direction, LabelExpr, NodePattern, RelPattern};
 

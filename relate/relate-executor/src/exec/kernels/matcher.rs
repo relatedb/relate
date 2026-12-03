@@ -639,7 +639,7 @@ fn push_missing<T: PartialEq + Clone>(dst: &mut Vec<T>, src: &[T]) {
     }
 }
 
-fn merge_nodes(
+pub(crate) fn merge_nodes(
     n0: &relate_ir::NodePattern,
     n1: &relate_ir::NodePattern,
 ) -> Option<relate_ir::NodePattern> {
