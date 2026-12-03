@@ -16,8 +16,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use relate_ir::{
-    Clause, Expr, LabelExpr, MapProjectionItem, NodePattern, PathPattern, PatternElement,
-    QuantifiedPathPattern, Query, RelPattern, RemoveItem, SetItem, UnaryOp, WithOrigin,
+    ChildScope, Clause, Expr, LabelExpr, MapProjectionItem, NodePattern, PathPattern,
+    PatternElement, Projection, QuantifiedPathPattern, Query, RelPattern, RemoveItem, SetItem,
+    UnaryOp, WithOrigin,
 };
 use relate_names::SmallName;
 
@@ -137,38 +138,32 @@ fn extract_leading_const_with(
 /// numeric literals (`+1`, `-1`, `-3.5`), and list/map literals recursively
 /// composed solely of pure constants.
 fn const_expr_size(expr: &Expr) -> Option<usize> {
-    let size = if expr.is_seek_const() {
-        1
-    } else {
-        match expr {
-            Expr::Unary {
-                op: UnaryOp::Plus | UnaryOp::Minus,
-                expr: inner,
-            } if matches!(inner.as_ref(), Expr::Int(_) | Expr::Float(_)) => 2,
-            Expr::List(items) => {
-                let mut total = 1usize;
-                for item in items {
-                    total = total.checked_add(const_expr_size(item)?)?;
-                    if total > MAX_CONST_EXPR_NODES {
-                        return None;
-                    }
-                }
-                total
-            }
-            Expr::Map(entries) => {
-                let mut total = 1usize;
-                for (_, value) in entries {
-                    total = total.checked_add(const_expr_size(value)?)?;
-                    if total > MAX_CONST_EXPR_NODES {
-                        return None;
-                    }
-                }
-                total
-            }
-            _ => return None,
+    if expr.is_seek_const() {
+        return Some(1);
+    }
+    match expr {
+        Expr::Unary {
+            op: UnaryOp::Plus | UnaryOp::Minus,
+            expr: inner,
+        } if matches!(inner.as_ref(), Expr::Int(_) | Expr::Float(_)) => Some(2),
+        Expr::List(items) => sum_const_sizes(items.iter()),
+        Expr::Map(entries) => sum_const_sizes(entries.iter().map(|(_, value)| value)),
+        _ => None,
+    }
+}
+
+/// Accumulate the AST node size of a container (`List` or `Map`) plus its
+/// children, returning `None` if any child is non-constant or the running
+/// total exceeds [`MAX_CONST_EXPR_NODES`].
+fn sum_const_sizes<'a>(items: impl Iterator<Item = &'a Expr>) -> Option<usize> {
+    let mut total = 1usize;
+    for item in items {
+        total = total.checked_add(const_expr_size(item)?)?;
+        if total > MAX_CONST_EXPR_NODES {
+            return None;
         }
-    };
-    (size <= MAX_CONST_EXPR_NODES).then_some(size)
+    }
+    Some(total)
 }
 
 /// Substitute `active` constants into one downstream clause. Returns `false`
@@ -185,36 +180,17 @@ fn rewrite_clause(
             search,
             ..
         } => {
-            if search.is_some()
-                || patterns
-                    .iter()
-                    .any(|pattern| pattern_binds_any(pattern, active))
-            {
-                return false;
-            }
-            patterns
-                .iter_mut()
-                .all(|pattern| subst_pattern(pattern, active, state))
+            search.is_none()
+                && subst_patterns(patterns, active, state)
                 && subst_opt_expr(where_clause, active, state)
         }
-        Clause::Create { patterns } => {
-            if patterns
-                .iter()
-                .any(|pattern| pattern_binds_any(pattern, active))
-            {
-                return false;
-            }
-            patterns
-                .iter_mut()
-                .all(|pattern| subst_pattern(pattern, active, state))
-        }
+        Clause::Create { patterns } => subst_patterns(patterns, active, state),
         Clause::Merge {
             pattern,
             on_create,
             on_match,
         } => {
-            !pattern_binds_any(pattern, active)
-                && subst_pattern(pattern, active, state)
+            subst_patterns(std::slice::from_mut(pattern), active, state)
                 && on_create
                     .iter_mut()
                     .all(|item| subst_set_item(item, active, state))
@@ -247,13 +223,9 @@ fn rewrite_clause(
             // Wildcard carries the elided names forward; unaliased items or
             // post-projection ORDER BY / WHERE / SKIP / LIMIT referencing an
             // active variable decline cleanly.
-            if items.iter().any(|item| matches!(item.expr, Expr::Star))
-                || items
-                    .iter()
-                    .any(|item| item.alias.is_none() && expr_mentions_active(&item.expr, active))
-                || order
-                    .iter()
-                    .any(|item| expr_mentions_active(&item.expr, active))
+            if order
+                .iter()
+                .any(|item| expr_mentions_active(&item.expr, active))
                 || skip
                     .as_ref()
                     .is_some_and(|expr| expr_mentions_active(expr, active))
@@ -263,19 +235,9 @@ fn rewrite_clause(
                 || where_clause
                     .as_ref()
                     .is_some_and(|expr| expr_mentions_active(expr, active))
+                || !subst_projection(items, group_by, active, state)
             {
                 return false;
-            }
-            if !items
-                .iter_mut()
-                .all(|item| subst_expr_in_place(&mut item.expr, active, state))
-            {
-                return false;
-            }
-            if let Some(keys) = group_by {
-                if !subst_expr_slice(keys, active, state) {
-                    return false;
-                }
             }
             // A non-wildcard WITH replaces the entire scope: every leading
             // constant is now either dropped or re-bound by this WITH.
@@ -290,33 +252,15 @@ fn rewrite_clause(
             limit,
             ..
         } => {
-            // Wildcard would expose the elided columns; unaliased items
-            // referencing an active variable would change their output column
-            // name if substituted.
-            if items.iter().any(|item| matches!(item.expr, Expr::Star))
-                || items
-                    .iter()
-                    .any(|item| item.alias.is_none() && expr_mentions_active(&item.expr, active))
-            {
-                return false;
-            }
             let return_names: HashSet<String> = items
                 .iter()
                 .enumerate()
                 .map(|(index, item)| item.output_name(index))
                 .collect();
-            if !items
-                .iter_mut()
-                .all(|item| subst_expr_in_place(&mut item.expr, active, state))
+            if !subst_projection(items, group_by, active, state)
+                || !subst_opt_expr(skip, active, state)
+                || !subst_opt_expr(limit, active, state)
             {
-                return false;
-            }
-            if let Some(keys) = group_by {
-                if !subst_expr_slice(keys, active, state) {
-                    return false;
-                }
-            }
-            if !subst_opt_expr(skip, active, state) || !subst_opt_expr(limit, active, state) {
                 return false;
             }
             if !order.is_empty() {
@@ -348,6 +292,46 @@ fn rewrite_clause(
         | Clause::ShowIndexes
         | Clause::Use { .. } => false,
     }
+}
+
+/// Guard and substitute the projection list and optional `GROUP BY` keys of a
+/// `WITH` or `RETURN` clause. Declines on projection wildcards (`*`) or any
+/// unaliased item referencing an active variable (preserving output column
+/// names).
+fn subst_projection(
+    items: &mut [Projection],
+    group_by: &mut Option<Vec<Expr>>,
+    active: &HashMap<SmallName, ConstBinding>,
+    state: &mut SubstState,
+) -> bool {
+    if items.iter().any(|item| matches!(item.expr, Expr::Star))
+        || items
+            .iter()
+            .any(|item| item.alias.is_none() && expr_mentions_active(&item.expr, active))
+    {
+        return false;
+    }
+    items
+        .iter_mut()
+        .all(|item| subst_expr_in_place(&mut item.expr, active, state))
+        && group_by
+            .as_deref_mut()
+            .is_none_or(|keys| subst_expr_slice(keys, active, state))
+}
+
+/// Guard against pattern-variable shadowing and substitute `active` into every
+/// pattern in `patterns`.
+fn subst_patterns(
+    patterns: &mut [PathPattern],
+    active: &HashMap<SmallName, ConstBinding>,
+    state: &mut SubstState,
+) -> bool {
+    !patterns
+        .iter()
+        .any(|pattern| pattern_binds_any(pattern, active))
+        && patterns
+            .iter_mut()
+            .all(|pattern| subst_pattern(pattern, active, state))
 }
 
 fn subst_expr_in_place(
@@ -469,19 +453,27 @@ fn subst_pattern(
     active: &HashMap<SmallName, ConstBinding>,
     state: &mut SubstState,
 ) -> bool {
-    pattern
+    let compact = pattern.has_compact_alternating_elements();
+    if !pattern
         .nodes
         .iter_mut()
         .all(|node| subst_node_pattern(node, active, state))
-        && pattern
+        || !pattern
             .rels
             .iter_mut()
             .all(|rel| subst_rel_pattern(rel, active, state))
-        && subst_elements(&mut pattern.elements, active, state)
-        && pattern
-            .where_clause
-            .as_deref_mut()
-            .is_none_or(|expr| subst_expr_in_place(expr, active, state))
+    {
+        return false;
+    }
+    if compact {
+        pattern.rebuild_elements();
+    } else if !subst_elements(&mut pattern.elements, active, state) {
+        return false;
+    }
+    pattern
+        .where_clause
+        .as_deref_mut()
+        .is_none_or(|expr| subst_expr_in_place(expr, active, state))
 }
 
 fn subst_elements(
@@ -544,9 +536,9 @@ fn subst_label_expr(
     }
 }
 
-/// Scope-respecting expression substitution. Reuses [`Expr::map_children`] for
-/// all non-binding, non-scope-bearing variants so new expression variants stay
-/// covered automatically.
+/// Scope-respecting expression substitution. Delegates identifier-binding and
+/// ordinary expression variants to [`relate_ir::try_map_scope_children`] so
+/// bound-identifier classification lives in one place in `relate-ir`.
 fn subst_expr(
     expr: &Expr,
     active: &HashMap<SmallName, ConstBinding>,
@@ -585,103 +577,6 @@ fn subst_expr(
             }
             Some(Expr::MapProjection { expr, items: out })
         }
-        Expr::ListComp {
-            ident,
-            list,
-            predicate,
-            projection,
-        } => {
-            let list = Box::new(subst_expr(list, active, state)?);
-            let inner = without_bindings(active, [ident]);
-            let predicate = subst_opt_boxed_expr(predicate.as_deref(), &inner, state)?;
-            let projection = Box::new(subst_expr(projection, &inner, state)?);
-            Some(Expr::ListComp {
-                ident: ident.clone(),
-                list,
-                predicate,
-                projection,
-            })
-        }
-        Expr::MapComp {
-            key_ident,
-            value_ident,
-            source,
-            predicate,
-            key_expr,
-            value_expr,
-        } => {
-            let source = Box::new(subst_expr(source, active, state)?);
-            let inner =
-                without_bindings(active, key_ident.iter().chain(std::iter::once(value_ident)));
-            let predicate = subst_opt_boxed_expr(predicate.as_deref(), &inner, state)?;
-            let key_expr = Box::new(subst_expr(key_expr, &inner, state)?);
-            let value_expr = Box::new(subst_expr(value_expr, &inner, state)?);
-            Some(Expr::MapComp {
-                key_ident: key_ident.clone(),
-                value_ident: value_ident.clone(),
-                source,
-                predicate,
-                key_expr,
-                value_expr,
-            })
-        }
-        Expr::Quantifier {
-            kind,
-            ident,
-            list,
-            predicate,
-        } => {
-            let list = Box::new(subst_expr(list, active, state)?);
-            let inner = without_bindings(active, [ident]);
-            let predicate = Box::new(subst_expr(predicate, &inner, state)?);
-            Some(Expr::Quantifier {
-                kind: *kind,
-                ident: ident.clone(),
-                list,
-                predicate,
-            })
-        }
-        Expr::Reduce {
-            accumulator,
-            initial,
-            ident,
-            list,
-            expression,
-        } => {
-            let initial = Box::new(subst_expr(initial, active, state)?);
-            let list = Box::new(subst_expr(list, active, state)?);
-            let inner = without_bindings(active, [accumulator, ident]);
-            let expression = Box::new(subst_expr(expression, &inner, state)?);
-            Some(Expr::Reduce {
-                accumulator: accumulator.clone(),
-                initial,
-                ident: ident.clone(),
-                list,
-                expression,
-            })
-        }
-        Expr::AllReduce {
-            accumulator,
-            initial,
-            ident,
-            list,
-            expression,
-            predicate,
-        } => {
-            let initial = Box::new(subst_expr(initial, active, state)?);
-            let list = Box::new(subst_expr(list, active, state)?);
-            let inner = without_bindings(active, [accumulator, ident]);
-            let expression = Box::new(subst_expr(expression, &inner, state)?);
-            let predicate = Box::new(subst_expr(predicate, &inner, state)?);
-            Some(Expr::AllReduce {
-                accumulator: accumulator.clone(),
-                initial,
-                ident: ident.clone(),
-                list,
-                expression,
-                predicate,
-            })
-        }
         Expr::PatternPred { path } => Some(Expr::PatternPred {
             path: subst_path_clone(path, active, state)?,
         }),
@@ -699,24 +594,21 @@ fn subst_expr(
         }
         other => {
             debug_assert!(
-                !other.binds_identifiers() && !other.is_scope_bearing(),
-                "unhandled binding or scope-bearing variant in const_with::subst_expr: {other:?}"
+                !other.is_scope_bearing(),
+                "unhandled scope-bearing variant in const_with::subst_expr: {other:?}"
             );
-            other
-                .map_children(&mut |child| subst_expr(child, active, state).ok_or(()))
-                .ok()
+            relate_ir::try_map_scope_children(other, &mut |child, scope| {
+                match scope {
+                    ChildScope::Enclosing => subst_expr(child, active, state),
+                    ChildScope::Element(bound) => {
+                        let inner = without_bindings(active, &bound);
+                        subst_expr(child, &inner, state)
+                    }
+                }
+                .ok_or(())
+            })
+            .ok()
         }
-    }
-}
-
-fn subst_opt_boxed_expr(
-    expr: Option<&Expr>,
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> Option<Option<Box<Expr>>> {
-    match expr {
-        None => Some(None),
-        Some(inner) => subst_expr(inner, active, state).map(|e| Some(Box::new(e))),
     }
 }
 

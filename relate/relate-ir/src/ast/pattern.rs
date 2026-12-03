@@ -126,6 +126,23 @@ impl PathPattern {
         !f.path_level_gpm && f.compact_alternating
     }
 
+    /// Rebuild `self.elements` from `self.nodes` and `self.rels` when the
+    /// pattern carries an alternating element list.
+    pub fn rebuild_elements(&mut self) {
+        if self.elements.is_empty() {
+            return;
+        }
+        let mut elements = Vec::with_capacity(self.nodes.len() + self.rels.len());
+        let mut rels = self.rels.iter().cloned();
+        for node in &self.nodes {
+            elements.push(PatternElement::Node(node.clone()));
+            if let Some(rel) = rels.next() {
+                elements.push(PatternElement::Relationship(rel));
+            }
+        }
+        self.elements = elements;
+    }
+
     /// Whether this path must be matched by the GPM engine rather than the
     /// compact node/rel walker: either the compact `nodes`/`rels`
     /// representation was cleared at lowering (non-alternating or quantified

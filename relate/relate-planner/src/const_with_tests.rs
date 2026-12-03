@@ -110,18 +110,22 @@ fn leading_parameter_is_propagated_when_used_and_preserved_when_unused() {
     assert_eq!(plan_parameter_names(&unused), vec!["unused"]);
 }
 
-#[test]
-fn declines_return_star_and_with_star() {
-    for cypher in [
-        r#"WITH "x" AS r MATCH (a) RETURN *"#,
-        r#"WITH "x" AS r MATCH (a) WITH * RETURN a"#,
-    ] {
+fn assert_leading_with_kept(cases: &[&str]) {
+    for cypher in cases {
         let plan = plan_of(cypher);
         assert!(
             matches!(plan.parts[0][0], Clause::With { .. }),
             "expected leading WITH preserved for: {cypher}"
         );
     }
+}
+
+#[test]
+fn declines_return_star_and_with_star() {
+    assert_leading_with_kept(&[
+        r#"WITH "x" AS r MATCH (a) RETURN *"#,
+        r#"WITH "x" AS r MATCH (a) WITH * RETURN a"#,
+    ]);
 }
 
 #[test]
@@ -137,7 +141,7 @@ fn declines_unaliased_return_referencing_bound_var_and_preserves_column_names() 
 
 #[test]
 fn declines_impure_functions_and_with_modifiers() {
-    for cypher in [
+    assert_leading_with_kept(&[
         "WITH rand() AS r MATCH (a) RETURN count(*) AS c",
         "WITH timestamp() AS t MATCH (a) RETURN count(*) AS c",
         "WITH 1 AS x WHERE x > 0 MATCH (a) RETURN count(*) AS c",
@@ -145,27 +149,15 @@ fn declines_impure_functions_and_with_modifiers() {
         "WITH 1 AS x LIMIT 0 MATCH (a) RETURN count(*) AS c",
         "WITH 1 AS x SKIP 0 MATCH (a) RETURN count(*) AS c",
         "WITH 1 AS x ORDER BY x MATCH (a) RETURN count(*) AS c",
-    ] {
-        let plan = plan_of(cypher);
-        assert!(
-            matches!(plan.parts[0][0], Clause::With { .. }),
-            "expected leading WITH preserved for: {cypher}"
-        );
-    }
+    ]);
 }
 
 #[test]
 fn declines_call_subqueries() {
-    for cypher in [
+    assert_leading_with_kept(&[
         "WITH 1 AS x CALL { WITH x RETURN x AS y } RETURN y",
         "WITH 1 AS x CALL (x) { RETURN x AS y } RETURN y",
-    ] {
-        let plan = plan_of(cypher);
-        assert!(
-            matches!(plan.parts[0][0], Clause::With { .. }),
-            "expected leading WITH preserved for: {cypher}"
-        );
-    }
+    ]);
 }
 
 #[test]

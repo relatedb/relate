@@ -70,7 +70,7 @@ fn hoist_match_inline_where(clauses: &mut [Clause]) {
                         }
                     }
                     if changed {
-                        rebuild_elements(p);
+                        p.rebuild_elements();
                     }
                 }
                 if !hoisted.is_empty() {
@@ -504,7 +504,7 @@ fn try_fold_element(
             if node.variable.as_ref() == Some(var) {
                 if let Some(updated) = on_node(node) {
                     *node = updated;
-                    rebuild_elements(p);
+                    p.rebuild_elements();
                     return true;
                 }
             }
@@ -513,30 +513,13 @@ fn try_fold_element(
             if rel.variable.as_ref() == Some(var) {
                 if let Some(updated) = on_rel(rel) {
                     *rel = updated;
-                    rebuild_elements(p);
+                    p.rebuild_elements();
                     return true;
                 }
             }
         }
     }
     false
-}
-
-/// Rebuild `p.elements` from `p.nodes` and `p.rels` when the pattern carries
-/// an alternating element list.
-fn rebuild_elements(p: &mut PathPattern) {
-    if p.elements.is_empty() {
-        return;
-    }
-    let mut elements = Vec::with_capacity(p.nodes.len() + p.rels.len());
-    let mut rels = p.rels.iter().cloned();
-    for node in &p.nodes {
-        elements.push(relate_ir::PatternElement::Node(node.clone()));
-        if let Some(rel) = rels.next() {
-            elements.push(relate_ir::PatternElement::Relationship(rel));
-        }
-    }
-    p.elements = elements;
 }
 
 fn try_fold_node(
