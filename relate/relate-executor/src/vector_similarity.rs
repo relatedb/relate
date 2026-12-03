@@ -676,4 +676,46 @@ mod tests {
             Some(1)
         );
     }
+
+    /// ADR-0772: a vector stored under the no-declaration kind is FLOAT16.
+    /// When every coordinate is exactly representable in binary16, the stored
+    /// value widens back to the same `f64` the FLOAT32 spelling holds, so the
+    /// score — and the ranking it orders — is bit-identical. The default costs
+    /// no recall on f16-exact embeddings.
+    #[test]
+    fn the_default_stored_kind_scores_identically_to_float32_when_exact() {
+        use relate_model::{Coord, VectorCoordKind, VectorCoords, DEFAULT_STORED_VECTOR_KIND};
+        assert_eq!(DEFAULT_STORED_VECTOR_KIND, VectorCoordKind::Float16);
+        // Multiples of 1/16 in [-1, 1): exact in both binary16 and binary32.
+        let exact = |seed: i64, d: usize| -> Vec<f64> {
+            (0..d)
+                .map(|i| ((seed + i as i64).rem_euclid(32) as f64 - 16.0) / 16.0)
+                .collect()
+        };
+        let build = |kind, xs: &[f64]| {
+            Value::vector(
+                kind,
+                VectorCoords::from_coords(kind, xs.iter().map(|&x| Coord::F(x)))
+                    .expect("exact in both kinds"),
+            )
+        };
+        let query = exact(3, 8);
+        let prepared = PreparedQuery::prepare(&query);
+        // A per-seed bit-identical score orders every candidate identically, so
+        // the score equality is the whole recall-neutral proof.
+        for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+            for seed in 0..24 {
+                let xs = exact(seed, 8);
+                let s32 = value_coords(&build(VectorCoordKind::Float32, &xs))
+                    .unwrap()
+                    .score(metric, &prepared)
+                    .unwrap();
+                let s16 = value_coords(&build(DEFAULT_STORED_VECTOR_KIND, &xs))
+                    .unwrap()
+                    .score(metric, &prepared)
+                    .unwrap();
+                assert_eq!(s32.to_bits(), s16.to_bits(), "{metric:?} seed={seed}");
+            }
+        }
+    }
 }
