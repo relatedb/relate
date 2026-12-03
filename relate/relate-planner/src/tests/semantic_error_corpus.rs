@@ -224,3 +224,43 @@ fn a_statically_non_map_set_source_is_rejected() {
         accepted(src);
     }
 }
+
+/// REL8-2590: an aggregate nested inside an aggregate rejects wherever
+/// the nesting hides — a `CASE` arm or a scalar wrapper's arguments
+/// around the inner call, and the clause-level nested statement bodies
+/// (a `CALL { … }` subquery body, a UNION arm beyond the head) the
+/// scope driver's clause loop cannot see — with the same
+/// `NestedAggregation` the direct `count(count(*))` raises, instead of
+/// silently answering a value (`max(CASE … count(*) …)` answered null,
+/// `size(collect(sum(0.5)))` answered 0). The nesting-free neighbours
+/// plan: a scalar wrapper over one aggregate, a CASE over plain values
+/// inside an aggregate, and clean aggregations inside a nested body.
+#[test]
+fn aggregates_nested_in_aggregates_reject_through_every_spelling() {
+    for src in [
+        "MATCH (n:Person) RETURN max(CASE WHEN false THEN count(*) ELSE 25 END) AS x",
+        "UNWIND [] AS u RETURN size(collect(sum(0.5))) AS x",
+        "CALL () { MATCH (n:Person {name:'nobody'}) RETURN count(count(*)) AS k } RETURN k",
+        "UNWIND [1, 2] AS u RETURN max(CASE u WHEN 1 THEN count(*) ELSE 0 END) AS x",
+        "UNWIND [1, 2] AS u RETURN head(collect(collect(u))) AS x",
+        "CALL { CALL { RETURN count(count(*)) AS k } RETURN k } RETURN k",
+        "MATCH (n) RETURN 1 AS x UNION MATCH (m) RETURN count(count(*)) AS x",
+        "MATCH (n) RETURN EXISTS { MATCH (m) RETURN count(count(*)) } AS e",
+        "MATCH (n) RETURN COUNT { MATCH (m) RETURN count(count(*)) } AS c",
+    ] {
+        let err = rejection(src);
+        assert!(err.contains("NestedAggregation"), "{src}: {err}");
+    }
+    for src in [
+        "UNWIND [1, 2] AS u RETURN size(collect(u)) AS s",
+        "UNWIND [1, 2] AS u RETURN max(CASE WHEN u > 1 THEN u ELSE 0 END) AS x",
+        "UNWIND [1, 2] AS u RETURN CASE WHEN true THEN count(*) ELSE 0 END AS x",
+        "CALL { MATCH (n) WITH count(n) AS c RETURN c } RETURN c",
+        // Two aggregates beside each other inside a body, not nested.
+        "CALL { MATCH (n) WITH count(n) + count(*) AS x RETURN x } RETURN x",
+        "MATCH (n:Person) CALL (n) { MATCH (m:Movie) RETURN count(m) AS c } RETURN n, c",
+        "MATCH (n) RETURN EXISTS { MATCH (m) RETURN m } AS e",
+    ] {
+        accepted(src);
+    }
+}

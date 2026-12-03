@@ -372,3 +372,90 @@ fn scalar_call_mixed_parts_keep_the_grouping_coverage_boundary() {
         assert!(validate_semantics(query).is_ok(), "{query}");
     }
 }
+// REL8-2590: an aggregate nested inside an aggregate rejects wherever
+// the nesting hides. The direct `count(count(*))` always rejected; the
+// nesting now also rejects through a `CASE` arm (the per-argument test
+// reads the full reach) and through a scalar wrapper's arguments (the
+// walk itself descends there, so the hidden `collect(…)` is visited and
+// its own arguments checked) — the two spellings that used to answer a
+// value.
+#[test]
+fn nested_aggregation_rejects_through_case_arms_and_scalar_wrappers() {
+    for query in [
+        // A CASE arm hides the inner aggregate from the historical reach.
+        "MATCH (n:Person) RETURN max(CASE WHEN false THEN count(*) ELSE 25 END) AS x",
+        "UNWIND [1, 2] AS u RETURN max(CASE u WHEN 1 THEN count(*) ELSE 0 END) AS x",
+        // A scalar wrapper hides the aggregating call from the walk.
+        "UNWIND [] AS u RETURN size(collect(sum(0.5))) AS x",
+        "UNWIND [1, 2] AS u RETURN head(collect(collect(u))) AS x",
+        // The direct and one-level spellings keep rejecting.
+        "MATCH (n) RETURN count(count(*)) AS k",
+        "UNWIND [1, 2] AS u RETURN max(size(collect(u))) AS x",
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NestedAggregation, "{query}: {err:?}");
+    }
+}
+
+// The nesting-free neighbours of the rejection shapes stay legal: a
+// scalar wrapper over one aggregate, a CASE over plain values inside an
+// aggregate's arguments, a CASE over a clean aggregate at item top
+// level, and a comprehension's aggregation-transparent iteration source.
+#[test]
+fn clean_aggregations_through_case_and_wrappers_still_validate() {
+    for query in [
+        "UNWIND [1, 2] AS u RETURN size(collect(u)) AS s",
+        "UNWIND [1, 2] AS u RETURN size(collect([u])) AS s",
+        "UNWIND [1, 2] AS u RETURN max(CASE WHEN u > 1 THEN u ELSE 0 END) AS x",
+        "UNWIND [1, 2] AS u RETURN count(CASE WHEN true THEN 1 ELSE 2 END) AS x",
+        "UNWIND [1, 2] AS u RETURN CASE WHEN true THEN count(*) ELSE 0 END AS x",
+        "WITH [1] AS l RETURN [x IN collect(l) | x] AS r",
+        // Two aggregates beside each other, not nested.
+        "UNWIND [1, 2] AS u RETURN count(u) + count(*) AS x",
+    ] {
+        let ok = validate_semantics(query);
+        assert!(ok.is_ok(), "{query}: {ok:?}");
+    }
+}
+
+// The nested-aggregation rule crosses the statement-body boundary: a
+// `CALL { … }` subquery body (scoped or naked, at any depth), a UNION
+// arm beyond the head, a `WHEN`/`ELSE` arm, and the expression-embedded
+// `EXISTS`/`COUNT`/`COLLECT { … }` bodies each answer it in their own
+// right — the whole-tree pass the driver's tail carries, where the
+// scope-sensitive projection checks stay top-level-only.
+#[test]
+fn nested_aggregation_rejects_inside_nested_statement_bodies() {
+    for query in [
+        "CALL () { MATCH (n:Person {name:'nobody'}) RETURN count(count(*)) AS k } RETURN k",
+        "CALL { MATCH (n) RETURN count(count(*)) AS k } RETURN k",
+        "CALL { MATCH (n) RETURN max(CASE WHEN false THEN count(*) ELSE 25 END) AS x } RETURN x",
+        "CALL { CALL { RETURN count(count(*)) AS k } RETURN k } RETURN k",
+        "MATCH (n) RETURN 1 AS x UNION MATCH (m) RETURN count(count(*)) AS x",
+        "WHEN true THEN { MATCH (x) RETURN count(count(*)) AS n } ELSE { RETURN 1 AS n }",
+        "MATCH (n) RETURN EXISTS { MATCH (m) RETURN count(count(*)) } AS e",
+        "MATCH (n) RETURN COUNT { MATCH (m) RETURN count(count(*)) } AS c",
+        "MATCH (n) RETURN COLLECT { MATCH (m) RETURN count(count(*)) } AS l",
+    ] {
+        let err = validate_semantics(query).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NestedAggregation, "{query}: {err:?}");
+    }
+}
+
+// A nested statement body that aggregates without nesting stays legal —
+// correlated and naked CALL bodies, a UNION arm beyond the head, and the
+// expression-embedded subquery bodies.
+#[test]
+fn clean_aggregations_inside_nested_bodies_still_validate() {
+    for query in [
+        "MATCH (n:Person) CALL (n) { MATCH (m:Movie) RETURN count(m) AS c } RETURN n, c",
+        "CALL { MATCH (n) WITH count(n) AS c RETURN c } RETURN c",
+        "CALL { MATCH (n) RETURN count(n) AS c UNION MATCH (m) RETURN count(m) AS c } RETURN c",
+        "CALL { MATCH (n) WITH count(n) + count(*) AS x RETURN x } RETURN x",
+        "MATCH (n) RETURN EXISTS { MATCH (m) RETURN m } AS e",
+        "MATCH (n) RETURN COUNT { MATCH (m) RETURN m } AS c",
+    ] {
+        let ok = validate_semantics(query);
+        assert!(ok.is_ok(), "{query}: {ok:?}");
+    }
+}

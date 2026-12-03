@@ -123,6 +123,7 @@ mod match_shape_validation;
 mod match_strategy_explain;
 mod merge_on_action_clauses;
 mod misc_tail_forms;
+mod nested_aggregate_validation;
 mod not_parenthesized_operand;
 mod notifications;
 mod ontology_file_open_tail;
