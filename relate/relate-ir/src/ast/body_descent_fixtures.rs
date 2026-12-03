@@ -12,8 +12,8 @@
 use relate_names::SmallName;
 
 use super::{
-    CallArgs, CallScope, Clause, Concurrency, DisjointBy, Expr, InTransactions, OnError, Query,
-    SingleQuery, YieldItems,
+    CallArgs, CallScope, Clause, Concurrency, DisjointBy, Expr, InTransactions, OnError,
+    Projection, Query, SingleQuery, YieldItems,
 };
 
 /// The one `CALL { … }` constructor: both spellings of the clause —
@@ -38,12 +38,15 @@ pub fn body(clauses: Vec<Clause>) -> Query {
     }
 }
 
-/// A concluding `RETURN` — the projecting concluding clause.
-pub fn return_clause() -> Clause {
+/// A concluding `RETURN` projecting `items` — the projecting concluding
+/// clause; the empty case is the bare column-less `RETURN` (as
+/// `when_clause` takes its varying payload, the one `Clause::Return`
+/// field-set spelling serves every user).
+pub fn return_clause(items: Vec<Projection>) -> Clause {
     Clause::Return {
         distinct: false,
         group_by: None,
-        items: Vec::new(),
+        items,
         order: Vec::new(),
         skip: None,
         limit: None,
@@ -149,5 +152,20 @@ pub fn when_clause(branches: Vec<Query>, else_query: Option<Query>) -> Clause {
             .map(|query| (Expr::Bool(true), query))
             .collect(),
         else_query: else_query.map(Box::new),
+    }
+}
+
+/// An expression-`COUNT` subquery over a one-item `RETURN` projecting
+/// `inner` — the scope-bearing expression shape the deep readers' tests
+/// nest a read under (`COUNT { RETURN … }`), spelled once so the IR
+/// walk's suite and a dependent's deep-read pins (the planner's
+/// grouping walks) cannot drift apart.
+pub fn count_subquery(inner: Expr) -> Expr {
+    Expr::CountSubquery {
+        query: body(vec![return_clause(vec![Projection {
+            expr: inner,
+            alias: Some(SmallName::from_name("xs")),
+            source_text: None,
+        }])]),
     }
 }

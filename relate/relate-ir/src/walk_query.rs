@@ -6,10 +6,16 @@
 //! pattern/subquery variants [`Expr::children`] skips) with exhaustive
 //! matches, so a new clause or expression variant fails compilation here
 //! instead of silently skipping a subtree.
+//!
+//! The internal walks thread [`ControlFlow`] through the expression
+//! callback: a [`Break`](ControlFlow::Break) stops the whole descent at
+//! the first expression that answers, so an early-exit probe
+//! (`Expr::any_deep`) never walks past its hit. The public entries keep
+//! their `()`-returning callbacks — they adapt, continuing through every
+//! expression, and discard the flow.
 
 use std::collections::HashSet;
-
-use relate_names::SmallName;
+use std::ops::ControlFlow;
 
 use crate::search::SearchSpec;
 use crate::walk::each_label_expr_child;
@@ -42,6 +48,24 @@ pub enum ExprRole {
     WriteTarget,
 }
 
+/// The one early-exit policy's fold: run `enumerate`'s visit callback
+/// for every item until `step` answers [`Break`](ControlFlow::Break) —
+/// one spelling for the "invoke each child until one answers" pattern
+/// every guarded descent in this module rides, so no call site
+/// re-decides how to carry the accumulated flow.
+fn until_break<T>(
+    enumerate: impl FnOnce(&mut dyn FnMut(T)),
+    mut step: impl FnMut(T) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let mut flow = ControlFlow::Continue(());
+    enumerate(&mut |item| {
+        if flow.is_continue() {
+            flow = step(item);
+        }
+    });
+    flow
+}
+
 /// Pre-order walk over a statement's clause tree.
 ///
 /// `on_clause` sees every clause and `on_expr` every expression in the
@@ -49,8 +73,8 @@ pub enum ExprRole {
 /// `WHEN` branches, `FOREACH` bodies and the queries inside expression
 /// subqueries (`EXISTS`/`COUNT`/`COLLECT { … }`) are all descended into.
 /// The matches are exhaustive over [`Clause`], [`crate::PatternElement`] and the
-/// item enums, so a new variant fails compilation here instead of silently
-/// skipping a subtree the way an [`Expr::children`] fold skips the
+/// item enums, so a new variant fails compilation here instead of
+/// silently skipping a subtree the way an [`Expr::children`] fold skips the
 /// pattern/subquery variants.
 pub fn walk_query<'a>(
     query: &'a Query,
@@ -67,11 +91,14 @@ pub(crate) fn walk_query_with_roles<'a>(
     on_clause: &mut impl FnMut(&'a Clause),
     on_expr: &mut impl FnMut(&'a Expr, ExprRole),
 ) {
-    walk_query_at(
+    let _ = walk_query_at(
         query,
         false,
         &mut |clause, _nested| on_clause(clause),
-        on_expr,
+        &mut |expr, role| {
+            on_expr(expr, role);
+            ControlFlow::Continue(())
+        },
     );
 }
 
@@ -83,15 +110,16 @@ fn walk_query_at<'a>(
     query: &'a Query,
     nested: bool,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     for part in &query.parts {
-        walk_clauses_at(&part.clauses, nested, on_clause, on_expr);
+        walk_clauses_at(&part.clauses, nested, on_clause, on_expr)?;
     }
     if let Some(next) = query.next.as_deref() {
         // `NEXT` is a statement stage, not a nested body.
-        walk_query_at(next, nested, on_clause, on_expr);
+        walk_query_at(next, nested, on_clause, on_expr)?;
     }
+    ControlFlow::Continue(())
 }
 
 /// [`walk_query`] over a clause list, for plan shapes that store clauses
@@ -101,11 +129,14 @@ pub fn walk_clauses<'a>(
     on_clause: &mut impl FnMut(&'a Clause),
     on_expr: &mut impl FnMut(&'a Expr),
 ) {
-    walk_clauses_at(
+    let _ = walk_clauses_at(
         clauses,
         false,
         &mut |clause, _nested| on_clause(clause),
-        &mut |expr, _role| on_expr(expr),
+        &mut |expr, _role| {
+            on_expr(expr);
+            ControlFlow::Continue(())
+        },
     );
 }
 
@@ -118,7 +149,10 @@ pub fn walk_clauses_with_roles<'a>(
     on_clause: &mut impl FnMut(&'a Clause, bool),
     on_expr: &mut impl FnMut(&'a Expr, ExprRole),
 ) {
-    walk_clauses_at(clauses, false, on_clause, on_expr);
+    let _ = walk_clauses_at(clauses, false, on_clause, &mut |expr, role| {
+        on_expr(expr, role);
+        ControlFlow::Continue(())
+    });
 }
 
 /// The one clause-list walk: `nested` is the list's own context, and the
@@ -127,8 +161,8 @@ fn walk_clauses_at<'a>(
     clauses: &'a [Clause],
     nested: bool,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     for clause in clauses {
         on_clause(clause, nested);
         match clause {
@@ -139,10 +173,10 @@ fn walk_clauses_at<'a>(
                 ..
             } => {
                 for pattern in patterns {
-                    walk_pattern(pattern, ExprRole::Read, on_clause, on_expr);
+                    walk_pattern(pattern, ExprRole::Read, on_clause, on_expr)?;
                 }
                 if let Some(where_clause) = where_clause {
-                    walk_expr(where_clause, ExprRole::Read, on_clause, on_expr);
+                    walk_expr(where_clause, ExprRole::Read, on_clause, on_expr)?;
                 }
                 if let Some(search) = search {
                     // The window split's score half rides the SEARCH
@@ -151,16 +185,16 @@ fn walk_clauses_at<'a>(
                     // bounds, variable collection, notifications — sees
                     // both, never the entity side alone.
                     if let Some(post_where) = &search.post_where {
-                        walk_expr(post_where, ExprRole::Read, on_clause, on_expr);
+                        walk_expr(post_where, ExprRole::Read, on_clause, on_expr)?;
                     }
-                    walk_search_spec(&search.spec, on_clause, on_expr);
+                    walk_search_spec(&search.spec, on_clause, on_expr)?;
                 }
             }
             // A write target's own payload names what the statement brings
             // into existence, so it is a write target, not read evidence.
             Clause::Create { patterns } => {
                 for pattern in patterns {
-                    walk_pattern(pattern, ExprRole::WriteTarget, on_clause, on_expr);
+                    walk_pattern(pattern, ExprRole::WriteTarget, on_clause, on_expr)?;
                 }
             }
             Clause::Merge {
@@ -168,34 +202,34 @@ fn walk_clauses_at<'a>(
                 on_create,
                 on_match,
             } => {
-                walk_pattern(pattern, ExprRole::WriteTarget, on_clause, on_expr);
+                walk_pattern(pattern, ExprRole::WriteTarget, on_clause, on_expr)?;
                 for item in on_create.iter().chain(on_match) {
-                    walk_set_item(item, on_clause, on_expr);
+                    walk_set_item(item, on_clause, on_expr)?;
                 }
             }
             Clause::Call {
                 args, where_clause, ..
             } => {
                 for arg in args.args() {
-                    walk_expr(arg, ExprRole::Read, on_clause, on_expr);
+                    walk_expr(arg, ExprRole::Read, on_clause, on_expr)?;
                 }
                 if let Some(where_clause) = where_clause {
-                    walk_expr(where_clause, ExprRole::Read, on_clause, on_expr);
+                    walk_expr(where_clause, ExprRole::Read, on_clause, on_expr)?;
                 }
             }
             Clause::Delete { expressions, .. } => {
                 for expr in expressions {
-                    walk_expr(expr, ExprRole::Read, on_clause, on_expr);
+                    walk_expr(expr, ExprRole::Read, on_clause, on_expr)?;
                 }
             }
             Clause::Set { items } => {
                 for item in items {
-                    walk_set_item(item, on_clause, on_expr);
+                    walk_set_item(item, on_clause, on_expr)?;
                 }
             }
             Clause::Remove { items } => {
                 for item in items {
-                    walk_remove_item(item, on_clause, on_expr);
+                    walk_remove_item(item, on_clause, on_expr)?;
                 }
             }
             Clause::With {
@@ -207,9 +241,9 @@ fn walk_clauses_at<'a>(
                 group_by,
                 ..
             } => {
-                walk_projection(items, order, skip, limit, group_by, on_clause, on_expr);
+                walk_projection(items, order, skip, limit, group_by, on_clause, on_expr)?;
                 if let Some(where_clause) = where_clause {
-                    walk_expr(where_clause, ExprRole::Read, on_clause, on_expr);
+                    walk_expr(where_clause, ExprRole::Read, on_clause, on_expr)?;
                 }
             }
             Clause::Return {
@@ -220,24 +254,24 @@ fn walk_clauses_at<'a>(
                 group_by,
                 ..
             } => {
-                walk_projection(items, order, skip, limit, group_by, on_clause, on_expr);
+                walk_projection(items, order, skip, limit, group_by, on_clause, on_expr)?;
             }
             Clause::Unwind { expression, .. } => {
-                walk_expr(expression, ExprRole::Read, on_clause, on_expr)
+                walk_expr(expression, ExprRole::Read, on_clause, on_expr)?
             }
-            Clause::LoadCsv { url, .. } => walk_expr(url, ExprRole::Read, on_clause, on_expr),
+            Clause::LoadCsv { url, .. } => walk_expr(url, ExprRole::Read, on_clause, on_expr)?,
             Clause::CallSubquery {
                 query,
                 in_transactions,
                 ..
             } => {
-                walk_query_at(query, true, on_clause, on_expr);
+                walk_query_at(query, true, on_clause, on_expr)?;
                 if let Some(tx) = in_transactions {
                     // The one slot enumeration lives in
                     // `InTransactions::exprs`, so the walker cannot drift
                     // from the planner's modifier checks.
                     for expr in tx.exprs() {
-                        walk_expr(expr, ExprRole::Read, on_clause, on_expr);
+                        walk_expr(expr, ExprRole::Read, on_clause, on_expr)?;
                     }
                 }
             }
@@ -247,16 +281,16 @@ fn walk_clauses_at<'a>(
             } => {
                 for (predicate, query) in conditional_arm_bodies(branches, else_query.as_deref()) {
                     if let Some(predicate) = predicate {
-                        walk_expr(predicate, ExprRole::Read, on_clause, on_expr);
+                        walk_expr(predicate, ExprRole::Read, on_clause, on_expr)?;
                     }
-                    walk_query_at(query, true, on_clause, on_expr);
+                    walk_query_at(query, true, on_clause, on_expr)?;
                 }
             }
             Clause::Foreach { list, clauses, .. } => {
-                walk_expr(list, ExprRole::Read, on_clause, on_expr);
-                walk_clauses_at(clauses, true, on_clause, on_expr);
+                walk_expr(list, ExprRole::Read, on_clause, on_expr)?;
+                walk_clauses_at(clauses, true, on_clause, on_expr)?;
             }
-            Clause::Use { graph } => walk_expr(graph, ExprRole::Read, on_clause, on_expr),
+            Clause::Use { graph } => walk_expr(graph, ExprRole::Read, on_clause, on_expr)?,
             Clause::Catalog(_)
             | Clause::CreateIndex { .. }
             | Clause::DropIndex { .. }
@@ -264,6 +298,7 @@ fn walk_clauses_at<'a>(
             | Clause::Finish => {}
         }
     }
+    ControlFlow::Continue(())
 }
 
 /// Walk every expression of a `<source specification clause>`.
@@ -274,42 +309,46 @@ fn walk_clauses_at<'a>(
 fn walk_search_spec<'a>(
     spec: &'a SearchSpec,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     for expr in spec.exprs() {
-        walk_expr(expr, ExprRole::Read, on_clause, on_expr);
+        walk_expr(expr, ExprRole::Read, on_clause, on_expr)?;
     }
+    ControlFlow::Continue(())
 }
 
 /// Pre-order expression walk used by [`walk_query`]: unlike
 /// [`Expr::visit`], descends into the pattern- and subquery-bearing
 /// variants that [`Expr::children`] deliberately skips. The enclosing
 /// [`ExprRole`] is handed to the callback and inherited by every child.
+/// The callback answers with [`ControlFlow`]: a [`Break`](ControlFlow::Break)
+/// stops the whole descent — this walk and every clause walk above it —
+/// at the first expression that answers, the early-exit seam
+/// [`Expr::any_deep`](crate::Expr::any_deep) rides.
 pub(crate) fn walk_expr<'a>(
     expr: &'a Expr,
     role: ExprRole,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
-    on_expr(expr, role);
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    on_expr(expr, role)?;
     // An expression-subquery body is walked as a nested query instead of
     // the generic child descent — the one accessor decides which
     // expressions open one (a new variant extends it, not every walk).
     match expr.bearing() {
-        Some(Bearing::Subquery(query)) => {
-            walk_query_at(query, true, on_clause, on_expr);
-            return;
+        Some(Bearing::Subquery(query)) => walk_query_at(query, true, on_clause, on_expr),
+        Some(Bearing::Pattern(path)) => walk_pattern(path, role, on_clause, on_expr),
+        None => {
+            // Every scope-bearing variant is matched above (the
+            // classification and the match read the same `bearing`
+            // answer), so what remains is the flat child walk, folded
+            // through the one early-exit policy.
+            until_break(
+                |visit| expr.each_child(&mut |child| visit(child)),
+                |child| walk_expr(child, role, &mut *on_clause, &mut *on_expr),
+            )
         }
-        Some(Bearing::Pattern(path)) => {
-            walk_pattern(path, role, on_clause, on_expr);
-            return;
-        }
-        None => {}
     }
-    // Every scope-bearing variant is matched above (the classification
-    // and the match read the same `bearing` answer), so what remains is
-    // the flat child walk.
-    expr.each_child(&mut |child| walk_expr(child, role, &mut *on_clause, &mut *on_expr));
 }
 
 /// The shared projection shape of `WITH` and `RETURN`; every position is a
@@ -321,22 +360,23 @@ fn walk_projection<'a>(
     limit: &'a Option<Expr>,
     group_by: &'a Option<Vec<Expr>>,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     for item in items {
-        walk_expr(&item.expr, ExprRole::Read, on_clause, on_expr);
+        walk_expr(&item.expr, ExprRole::Read, on_clause, on_expr)?;
     }
     for item in order {
-        walk_expr(&item.expr, ExprRole::Read, on_clause, on_expr);
+        walk_expr(&item.expr, ExprRole::Read, on_clause, on_expr)?;
     }
     for expr in skip.iter().chain(limit) {
-        walk_expr(expr, ExprRole::Read, on_clause, on_expr);
+        walk_expr(expr, ExprRole::Read, on_clause, on_expr)?;
     }
     if let Some(group_by) = group_by {
         for expr in group_by {
-            walk_expr(expr, ExprRole::Read, on_clause, on_expr);
+            walk_expr(expr, ExprRole::Read, on_clause, on_expr)?;
         }
     }
+    ControlFlow::Continue(())
 }
 
 /// A `SET` item: the target is a write target, the value a read (so
@@ -344,21 +384,22 @@ fn walk_projection<'a>(
 fn walk_set_item<'a>(
     item: &'a SetItem,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     match item {
         SetItem::Property { target, value }
         | SetItem::ReplaceAll { target, value }
         | SetItem::MergeMap { target, value }
         | SetItem::LabelsFunction { target, value, .. } => {
-            walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr);
-            walk_expr(value, ExprRole::Read, on_clause, on_expr);
+            walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr)?;
+            walk_expr(value, ExprRole::Read, on_clause, on_expr)
         }
         SetItem::Labels { target, labels } => {
-            walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr);
+            walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr)?;
             for label in labels {
-                walk_label_expr(label, ExprRole::WriteTarget, on_clause, on_expr);
+                walk_label_expr(label, ExprRole::WriteTarget, on_clause, on_expr)?;
             }
+            ControlFlow::Continue(())
         }
     }
 }
@@ -367,17 +408,18 @@ fn walk_set_item<'a>(
 fn walk_remove_item<'a>(
     item: &'a RemoveItem,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     match item {
         RemoveItem::Property { target } => {
             walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr)
         }
         RemoveItem::Labels { target, labels } => {
-            walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr);
+            walk_expr(target, ExprRole::WriteTarget, on_clause, on_expr)?;
             for label in labels {
-                walk_label_expr(label, ExprRole::WriteTarget, on_clause, on_expr);
+                walk_label_expr(label, ExprRole::WriteTarget, on_clause, on_expr)?;
             }
+            ControlFlow::Continue(())
         }
     }
 }
@@ -386,64 +428,48 @@ fn walk_pattern<'a>(
     pattern: &'a PathPattern,
     role: ExprRole,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
-    walk_pattern_full(pattern, role, on_clause, on_expr, &mut |_| {});
-}
-
-/// [`walk_pattern`] plus the pattern's *binding* positions: `on_binding`
-/// sees every variable a pattern binds (path variable, node/relationship
-/// variables, quantified subpath variables) at the same exclusive
-/// [`walk_pattern_payloads`] dispatch, so a caller needing "every name a
-/// pattern mentions" does not re-enumerate the payload fields.
-fn walk_pattern_full<'a>(
-    pattern: &'a PathPattern,
-    role: ExprRole,
-    on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-    on_binding: &mut impl FnMut(&'a SmallName),
-) {
-    // The pattern's own names: the path variable and a named subpath — the
-    // one enumeration (`path_names`), the same the executor's bound-name
-    // walk reads.
-    for name in pattern.path_names() {
-        on_binding(name);
-    }
-    if let Some(name) = pattern.length_variable.as_deref() {
-        on_binding(name);
-    }
-    walk_pattern_payloads(pattern, &mut |payload| {
-        for_each_payload_field(
-            payload,
-            &mut |expr| walk_expr(expr, role, on_clause, on_expr),
-            on_binding,
-        );
-    });
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    // Every payload field's expression, then the pattern's own WHERE —
+    // each level folded through the one early-exit policy. The pattern's
+    // *binding* positions are not walked here: the canonical anchor list
+    // ([`pattern_anchor_variables`]) owns them, so this walk streams
+    // expressions only and a reader needing "every name a pattern
+    // mentions" reads that list beside this walk
+    // ([`path_pattern_mentions`]).
+    until_break(
+        |visit| walk_pattern_payloads(pattern, &mut |payload| visit(payload)),
+        |payload| {
+            until_break(
+                |visit| for_each_payload_field(payload, &mut |expr| visit(expr)),
+                |expr| walk_expr(expr, role, &mut *on_clause, &mut *on_expr),
+            )
+        },
+    )?;
     if let Some(where_clause) = pattern.where_clause.as_deref() {
-        walk_expr(where_clause, role, on_clause, on_expr);
+        return walk_expr(where_clause, role, on_clause, on_expr);
     }
+    ControlFlow::Continue(())
 }
 
 /// Every variable name a path pattern *mentions*: each bound variable
 /// (path, node, relationship, quantified subpath — a bound name equal to
 /// an already-bound outer name is a correlation predicate, not a fresh
-/// binding) plus every variable its expressions reference (property maps,
-/// dynamic label/type expressions, element and path predicates). Built on
-/// the canonical [`walk_pattern_payloads`] payload walk so the
-/// elements-vs-compact dispatch and the per-field enumeration live exactly
-/// once.
+/// binding — the canonical [`pattern_anchor_variables`] list, the one
+/// home of the binding set) plus every variable its expressions
+/// reference (property maps, dynamic label/type expressions, element and
+/// path predicates — [`walk_pattern`]'s expression feed over the
+/// canonical [`walk_pattern_payloads`] dispatch).
 pub fn path_pattern_mentions(path: &PathPattern, out: &mut HashSet<String>) {
-    let mut bindings = HashSet::new();
-    walk_pattern_full(
-        path,
-        ExprRole::Read,
-        &mut |_, _| {},
-        &mut |expr, _role| crate::expr_vars(expr, out),
-        &mut |name| {
-            bindings.insert(name.to_string());
-        },
+    out.extend(
+        pattern_anchor_variables(path)
+            .into_iter()
+            .map(|name| name.to_string()),
     );
-    out.extend(bindings);
+    let _ = walk_pattern(path, ExprRole::Read, &mut |_, _| {}, &mut |expr, _role| {
+        crate::expr_vars(expr, out);
+        ControlFlow::Continue(())
+    });
 }
 
 /// The expressions inside a label expression's dynamic (`$(…)`) forms.
@@ -451,11 +477,12 @@ fn walk_label_expr<'a>(
     label_expr: &'a LabelExpr,
     role: ExprRole,
     on_clause: &mut impl FnMut(&'a Clause, bool),
-    on_expr: &mut impl FnMut(&'a Expr, ExprRole),
-) {
-    each_label_expr_child(label_expr, &mut |child| {
-        walk_expr(child, role, &mut *on_clause, &mut *on_expr)
-    });
+    on_expr: &mut impl FnMut(&'a Expr, ExprRole) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    until_break(
+        |visit| each_label_expr_child(label_expr, &mut |child| visit(child)),
+        |child| walk_expr(child, role, &mut *on_clause, &mut *on_expr),
+    )
 }
 
 #[cfg(test)]

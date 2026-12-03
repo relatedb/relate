@@ -193,6 +193,19 @@ pub fn all_vars_satisfy(expr: &Expr, ok: impl Fn(&str) -> bool) -> bool {
     .is_continue()
 }
 
+/// Whether `expr` mentions a client parameter anywhere under it —
+/// including inside the pattern- and subquery-bearing payloads the
+/// shallow child walk skips — through [`Expr::any_deep`](Expr::any_deep),
+/// the predicate form of the crate's one deep pre-order descent. The
+/// parameter twin of the variable reads above: a scope-input test that
+/// answers its two halves through different reaches reads different
+/// expressions, so consumers needing the deep reach on both sides (the
+/// planner's grouping walks) consult this beside
+/// [`all_vars_satisfy`].
+pub fn mentions_parameter(expr: &Expr) -> bool {
+    expr.any_deep(&mut |node| matches!(node, Expr::Parameter(_)))
+}
+
 /// Collect the variable names an expression references, comprehension- and
 /// reduce-bound identifiers excluded.
 ///

@@ -20,15 +20,21 @@ use super::{
 
 /// Whether a builtin samples the clock or entropy on each call, so two
 /// evaluations in one statement can return different values. This is the
-/// one classification site: it reads the same rows the dispatch does,
-/// case-insensitively, and callers must not re-derive the list. The clock
-/// and truncate shapes sample the clock whatever their argument is (the
-/// one-argument truncate truncates the current value), so their determinism
-/// is derived from the shape; the callers treat a false positive as "no
-/// fast path", never as an error.
+/// one classification site: the statement-entropy half is core's one
+/// answer ([`relate_core::is_statement_volatile`] — `rand`,
+/// `randomUUID`, `uuid`, `timestamp`; the rows below carry no flag for
+/// them),
+/// and the row half reads the same rows the dispatch does,
+/// case-insensitively, and callers must not re-derive either list. The
+/// clock and truncate shapes sample the clock whatever their argument
+/// is (the one-argument truncate truncates the current value), so their
+/// determinism is derived from the shape — a conservative superset of
+/// core's realtime-only clock split; the callers treat a false positive
+/// as "no fast path", never as an error.
 pub(crate) fn is_nondeterministic(name: &str) -> bool {
-    lookup_builtin(&name.to_ascii_lowercase())
-        .is_some_and(|row| row.nondeterministic || row.implementation.samples_clock())
+    relate_core::is_statement_volatile(name)
+        || lookup_builtin(&name.to_ascii_lowercase())
+            .is_some_and(|row| row.nondeterministic || row.implementation.samples_clock())
 }
 
 /// Whether `expr` itself (not its children) makes an expression unsafe to
@@ -636,8 +642,11 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
         ARITY_EXACTLY_TWO_FORMS,
     ),
     row("radians", math::bi_radians, false, ARITY_AT_LEAST_ONE),
-    row("rand", math::bi_rand, true, ARITY_EXACT_ZERO),
-    row("randomuuid", entity::bi_randomuuid, true, ARITY_EXACT_ZERO),
+    // No entropy flag: the statement-entropy trio (rand, randomUUID,
+    // timestamp) is core's one answer (`is_statement_volatile`), which
+    // `is_nondeterministic` consults beside the row flags.
+    row("rand", math::bi_rand, false, ARITY_EXACT_ZERO),
+    row("randomuuid", entity::bi_randomuuid, false, ARITY_EXACT_ZERO),
     row("range", list::bi_range, false, ARITY_TWO_TO_THREE),
     row(
         "relationships",
@@ -687,7 +696,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     row("tanh", math::bi_tanh, false, ARITY_AT_LEAST_ONE),
     row("time", temporal::bi_date, true, ARITY_AT_MOST_TWO_TEMPORAL),
     truncate_row("time.truncate", ClockKind::Time),
-    row("timestamp", temporal::bi_timestamp, true, ARITY_EXACT_ZERO),
+    row("timestamp", temporal::bi_timestamp, false, ARITY_EXACT_ZERO),
     row("tobool", convert::bi_tobool, false, ARITY_AT_LEAST_ONE),
     row("toboolean", convert::bi_tobool, false, ARITY_AT_LEAST_ONE),
     // ADR-0497's `toBooleanList` add: the corpus's element-wise list
@@ -762,7 +771,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     ),
     row("type", entity::bi_type, false, ARITY_AT_LEAST_ONE),
     row("upper", string::bi_upper, false, ARITY_AT_LEAST_ONE),
-    row("uuid", entity::bi_uuid, true, ARITY_AT_MOST_TWO),
+    row("uuid", entity::bi_uuid, false, ARITY_AT_MOST_TWO),
     row(
         "uuid.leastsignificantbits",
         entity::bi_uuid_leastsignificantbits,

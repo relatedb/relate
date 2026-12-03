@@ -34,7 +34,9 @@ use relate_parser::{
 use crate::agg::contains_aggregation;
 use crate::ast::collect::collect_expr_variables;
 use crate::ast::naming::effective_expr;
-use crate::ast::tree::{unparen, var_property, walk_expr_with, SubqueryDescent};
+use crate::ast::tree::{
+    contains_call_matching, unparen, var_property, walk_expr_with, SubqueryDescent,
+};
 
 use crate::agg::SINGLE_INPUT_AGGREGATES;
 
@@ -140,7 +142,7 @@ fn check_nested_aggregation(expr: &Expr) -> Result<(), EngineError> {
 fn check_non_constant_in_aggregation(expr: &Expr) -> Result<(), EngineError> {
     check_agg_args(
         expr,
-        contains_non_deterministic,
+        contains_aggregate_nondeterministic_call,
         ErrorKind::NonConstantExpression,
         "non-constant expression used inside aggregation",
     )
@@ -208,35 +210,24 @@ fn check_clause_aggregate_arity(
         .try_for_each(check_aggregate_arity)
 }
 
-/// Check if an expression contains a non-deterministic function call like
-/// rand(). Rides the shared walker with an edge filter that reproduces the
-/// historical reach exactly: any function call's arguments, plus the
-/// module's [`agg_enter_child`] vocabulary — everything else (subscripts,
-/// list literals, comprehensions, …) hides its contents from this check,
-/// as it always has. `pub(super)`: the CALL subquery's `DISJOINT BY` keys
-/// reuse it (CIP-260 determinism rule).
-pub(super) fn contains_non_deterministic(expr: &Expr) -> bool {
-    let mut found = false;
-    let mut visit = |node: &Expr| {
-        found |= matches!(node, Expr::FunctionCall(fc)
-            if matches!(fc.name.with_str(str::to_lowercase).as_str(), "rand" | "randomuuid"));
-        Ok(())
-    };
-    // Delta over [`agg_enter_child`]: this check also descends into any
-    // function call's arguments; everything else is the shared vocabulary.
-    let enter_child = |parent: &Expr, child: &Expr| match parent {
-        Expr::FunctionCall(_) => true,
-        _ => agg_enter_child(parent, child),
-    };
-    // Infallible here: the visitor never fails, and every caller runs after
-    // the whole-tree depth cap, so the walker's own cap cannot fire on
-    // these trees (the hand-rolled recursion would have overflowed instead).
-    let result = walk_expr_with(expr, &mut visit, enter_child, SubqueryDescent::Opaque);
-    debug_assert!(
-        result.is_ok(),
-        "contains_non_deterministic walked a tree that already passed the depth cap"
-    );
-    found
+/// The aggregate-argument nondeterminism probe — this module's
+/// specialization of the shared call-find walk
+/// ([`crate::ast::tree::contains_call_matching`]): the module's child
+/// vocabulary ([`agg_enter_child`]) plus every function call's arguments
+/// (a nondeterministic call hidden in an argument is as rejected as a
+/// bare one — the historical delta), over core's aggregate-argument pair
+/// ([`is_aggregate_nondeterministic`](relate_core::is_aggregate_nondeterministic)
+/// — the reference engine's `rand`/`randomUUID` pair, probed live
+/// 2026-12-03: its `count(timestamp())` and `count(uuid())` answer 1, so
+/// the pair stays narrower than the statement-volatile row). Rides the
+/// one `expr_contains` scaffolding — the visited-flag find-walk and the
+/// depth-cap invariant are the walker's, never spelled here.
+fn contains_aggregate_nondeterministic_call(expr: &Expr) -> bool {
+    contains_call_matching(
+        expr,
+        |parent, child| matches!(parent, Expr::FunctionCall(_)) || agg_enter_child(parent, child),
+        relate_core::is_aggregate_nondeterministic,
+    )
 }
 
 /// Collect variables from the non-aggregation parts of an expression.

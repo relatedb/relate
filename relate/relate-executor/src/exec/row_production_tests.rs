@@ -23,7 +23,9 @@ fn a_body_ending_in_a_nested_unit_call_spills_no_rows() {
     // concluding clause, through unbounded nesting.
     let nested_unit = call_clause(body(vec![call_clause(body(vec![create_clause()]))]));
     assert!(!body_projects_rows(&body(vec![nested_unit])));
-    let nested_projecting = call_clause(body(vec![call_clause(body(vec![return_clause()]))]));
+    let nested_projecting = call_clause(body(vec![call_clause(body(vec![return_clause(
+        Vec::new(),
+    )]))]));
     assert!(body_projects_rows(&body(vec![nested_projecting])));
 }
 
@@ -38,14 +40,17 @@ fn a_conditional_spills_rows_when_any_branch_or_the_else_does() {
     assert!(!body_projects_rows(&body(vec![all_unit])));
 
     let one_branch = when_clause(
-        vec![body(vec![create_clause()]), body(vec![return_clause()])],
+        vec![
+            body(vec![create_clause()]),
+            body(vec![return_clause(Vec::new())]),
+        ],
         Some(body(vec![create_clause()])),
     );
     assert!(body_projects_rows(&body(vec![one_branch])));
 
     let else_only = when_clause(
         vec![body(vec![create_clause()]), body(vec![create_clause()])],
-        Some(body(vec![return_clause()])),
+        Some(body(vec![return_clause(Vec::new())])),
     );
     assert!(body_projects_rows(&body(vec![else_only])));
 }
@@ -63,10 +68,10 @@ fn a_batched_call_spills_rows_whatever_its_body() {
 fn the_final_stage_cursor_and_any_arm_fold_carry_over_from_the_skeleton() {
     // The structure facts the verdict no longer re-spells: a NEXT chain
     // is judged by its final stage, a stage's arms by any projecting one.
-    let unit_then_projecting = next_chain(create_clause(), body(vec![return_clause()]));
+    let unit_then_projecting = next_chain(create_clause(), body(vec![return_clause(Vec::new())]));
     assert!(body_projects_rows(&unit_then_projecting));
 
-    let arms = union_arms(create_clause(), return_clause());
+    let arms = union_arms(create_clause(), return_clause(Vec::new()));
     assert!(stage_projects_rows(&arms.parts));
     let unit_arms = union_arms(create_clause(), create_clause());
     assert!(!stage_projects_rows(&unit_arms.parts));
@@ -82,8 +87,10 @@ fn a_call_concluding_part_is_unit_output_for_the_next_seeding() {
         let part = [concluding];
         parts_have_unit_output(std::iter::once(&part[..]))
     };
-    assert!(unit_output(call_clause(body(vec![return_clause()]))));
-    assert!(!unit_output(return_clause()));
+    assert!(unit_output(call_clause(body(vec![return_clause(
+        Vec::new()
+    )]))));
+    assert!(!unit_output(return_clause(Vec::new())));
     assert!(unit_output(create_clause()));
     // A stage concluding in a void procedure call seeds one row too; a
     // `YIELD` call's rows are the stage's own, so an empty one seeds none.
@@ -101,7 +108,7 @@ fn a_call_concluding_part_is_unit_output_for_the_next_seeding() {
 /// verdict keeps answering "no columns".
 #[test]
 fn the_verdicts_agree_over_the_nested_body_vocabulary() {
-    let ret = || body(vec![return_clause()]);
+    let ret = || body(vec![return_clause(Vec::new())]);
     let unit = || body(vec![create_clause()]);
     let cases: Vec<(Query, bool, bool)> = vec![
         // (body, projects_columns, spills rows)

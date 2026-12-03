@@ -84,11 +84,7 @@ pub fn walk_pattern_payloads<'a>(
 pub(crate) fn for_each_payload_field<'a>(
     payload: PatternPayload<'a>,
     on_expr: &mut impl FnMut(&'a Expr),
-    on_binding: &mut impl FnMut(&'a SmallName),
 ) {
-    if let Some(variable) = payload.variable() {
-        on_binding(variable);
-    }
     match payload {
         PatternPayload::Node(node) => {
             if let Some(labels) = &node.label_expr {

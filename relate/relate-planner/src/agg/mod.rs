@@ -397,9 +397,10 @@ fn nested_scope_leaves(
 }
 
 /// The atomic-leaf classification the grouping walks share: a bare
-/// variable, a static property whose target carries no aggregation
-/// (chains stay whole — `a.p.q` is one leaf), or a dynamic property
-/// whose target is a bare variable AND whose key is a per-row constant
+/// variable, a static property whose target carries no aggregation and
+/// mentions no scope input ([`mentions_scope_input`]; chains stay
+/// whole — `a.p.q` is one leaf), or a dynamic property whose target is
+/// a bare variable AND whose key is a per-row constant
 /// (`is_seek_const`'s literal-and-parameter set, the one home of that
 /// vocabulary). The dynamic arm's variable-target gate is the
 /// resolution contract: a dynamic leaf resolves through its base
@@ -409,20 +410,56 @@ fn nested_scope_leaves(
 /// allowance exactly as it did before the dynamic shape landed. A
 /// property whose target carries an aggregation is not a row leaf
 /// either — its value comes from the aggregate's own result
-/// (`max(a.p).q`, `collect(n)[0].q`) — and a dynamic property with a
-/// row-expression key is not one: the key is a row read the grouping
-/// discipline must see as its own leaf (`a[k]` under `GROUP BY a` with
-/// a per-row `k` stays rejected, so the base-variable allowance can
-/// never admit a group-varying key).
+/// (`max(a.p).q`, `collect(n)[0].q`) — and neither is one whose target
+/// mentions no scope input: it reads nothing the statement does not
+/// spell, so the walk descends into the target and finds its leaves,
+/// exactly as it already does through the call and indexing shapes
+/// (`{a: 1}.a` and `date('2024-01-01').year` beside an aggregate are
+/// constants, like `size('abc')` and `[1, 2][0]`). A dynamic property
+/// with a row-expression key is not a row leaf: the key is a row read
+/// the grouping discipline must see as its own leaf (`a[k]` under
+/// `GROUP BY a` with a per-row `k` stays rejected, so the
+/// base-variable allowance can never admit a group-varying key).
 fn is_row_leaf(expr: &Expr) -> bool {
     match expr {
         Expr::Variable(_) => true,
-        Expr::Property { expr: target, .. } => !is_agg_expr(target),
+        Expr::Property { expr: target, .. } => !is_agg_expr(target) && mentions_scope_input(target),
         Expr::DynamicProperty { expr: target, key } => {
             matches!(target.as_ref(), Expr::Variable(_)) && key.is_seek_const()
         }
         _ => false,
     }
+}
+
+/// The property arm's one question, stated negatively: whether `expr`
+/// mentions anything the statement itself does not spell — a variable
+/// of the row's scope, answered by the IR's own variable walk
+/// (`all_vars_satisfy` over an always-false predicate: a mention is
+/// that walk's failure) or a client parameter anywhere under it
+/// (`mentions_parameter`), both halves answered with the same deep
+/// reach — the parameter probe rides the same descent into the
+/// pattern- and subquery-bearing payloads the variable walk takes, so
+/// a target nesting a parameter under either (`COUNT { RETURN $k }`,
+/// a pattern's property map) reads as an input like a bare one. No
+/// expression vocabulary is listed here — the two walks answer it — so
+/// every no-input spelling falls out at once: a constructor's
+/// argument, arithmetic inside a container (`{a: 1 + 2}.a`), a
+/// chained component of a constant (`{a: {b: 2}}.a.b`), the lowering's
+/// folded value.
+///
+/// The parameter is the one subtraction from the crate's
+/// statement-constant notion (`literal::is_statement_constant` admits
+/// parameters; a parameter property (`$p.x`) and a constructor of one
+/// (`date($d).year`) stay row leaves under the grouping discipline).
+/// Volatile call sites are deliberately not inputs here: the reference
+/// engine's aggregation gate reads inputs only and admits
+/// `count(*) * rand()` and `count(*) * rand().x` — the latter
+/// answering the evaluator's property-on-float type error, not a
+/// grouping rejection — so the statement-constant notion's volatile
+/// exclusion (core's `is_statement_volatile`) stays a filter-policy
+/// fact, never a grouping one.
+fn mentions_scope_input(expr: &Expr) -> bool {
+    !relate_ir::all_vars_satisfy(expr, |_| false) || relate_ir::mentions_parameter(expr)
 }
 
 fn collect_non_agg_leaves(expr: &Expr, out: &mut Vec<Expr>) {

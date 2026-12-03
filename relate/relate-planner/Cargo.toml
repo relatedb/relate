@@ -16,3 +16,10 @@ relate-ir = { workspace = true }
 relate-model = { workspace = true }
 relate-front = { workspace = true }
 relate-catalog = { workspace = true }
+
+[dev-dependencies]
+# The grouping pins nest a read under an expression-`COUNT` subquery
+# through the shared body-descent fixture kit (`count_subquery`):
+# test-only, the feature rides this dev-dep edge, never the normal
+# one — the relate-executor `test-hooks` precedent.
+relate-ir = { workspace = true, features = ["test-hooks"] }

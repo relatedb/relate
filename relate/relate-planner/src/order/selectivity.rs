@@ -16,6 +16,7 @@ use relate_ir::{orient, pattern_prop_key, BinaryOp, Expr, NodePattern};
 use relate_names::{NamedToken, SmallName, Token};
 
 use super::estimate::{min_over_labels, var_key, Basis};
+use crate::literal::is_statement_constant;
 use crate::literal::static_arg_value;
 use crate::stats::{PatternStats, Provenance};
 
@@ -121,7 +122,7 @@ fn comparison<'a>(expr: &'a Expr, var: &SmallName) -> Option<(Property<'a>, Bina
         return None;
     };
     let (property, constant, op) = orient(|e| targeted_property(e, var), left, right, *op)?;
-    is_constant(constant).then_some((property, op, constant))
+    is_statement_constant(constant).then_some((property, op, constant))
 }
 
 /// The property a comparison targets: its key beside the plan-resolved
@@ -280,7 +281,10 @@ fn collect_terms<'a>(
     if let Some(Expr::Map(pairs)) = node.properties.as_ref() {
         // like the where path, only a constant value is a filter: a map
         // value that reads another variable is a join key, not a narrowing
-        for (key, value) in pairs.iter().filter(|(_, value)| is_constant(value)) {
+        for (key, value) in pairs
+            .iter()
+            .filter(|(_, value)| is_statement_constant(value))
+        {
             let (key, token) = pattern_prop_key(&node.prop_keys, key);
             let property = Property::plain(&key, token);
             push(equality_term(ctx, &property, value));
@@ -585,7 +589,7 @@ fn targeted_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<Property<'a>
         return None;
     };
     let (first, rest) = args.split_first()?;
-    rest.iter().all(is_constant).then(|| {
+    rest.iter().all(is_statement_constant).then(|| {
         targeted_property(first, var).map(|property| Property {
             wrapped: true,
             ..property
@@ -593,25 +597,8 @@ fn targeted_property<'a>(expr: &'a Expr, var: &SmallName) -> Option<Property<'a>
     })?
 }
 
-/// Functions whose value changes between rows or calls (the engine's
-/// registry marks `e()` and `pi()` deterministic and these not): a
-/// comparison against one is not a fixed-value filter.
-const VOLATILE_FUNCTIONS: [&str; 3] = ["rand", "randomUUID", "timestamp"];
-
-/// A value fixed before the statement runs: a literal, a parameter, or a
-/// function / list / negation of such.
-fn is_constant(expr: &Expr) -> bool {
-    match expr {
-        leaf if leaf.is_seek_const() || matches!(leaf, Expr::RuntimeValue(_)) => true,
-        Expr::List(items) => items.iter().all(is_constant),
-        // a volatile call varies per row, so it never fixes a value; every
-        // other function of constants is a fixed value for the statement
-        Expr::Function { name, args, .. } => {
-            !name.with_str(|n| VOLATILE_FUNCTIONS.iter().any(|v| n.eq_ignore_ascii_case(v)))
-                && args.iter().all(is_constant)
-        }
-        // every unary operator distributes over a constant operand
-        Expr::Unary { expr, .. } => is_constant(expr),
-        _ => false,
-    }
-}
+// The fixed-value notion lives in the crate's constants home
+// (`literal::is_statement_constant`, excluding core's one
+// statement-volatile set): this module consumes it for its filters — a
+// comparison against a volatile call is not a fixed-value filter — and
+// spells no constant vocabulary of its own (the import above).

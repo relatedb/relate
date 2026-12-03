@@ -4,11 +4,12 @@
 //! `super` re-exports both items.
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use relate_names::SmallName;
 
 use super::{path_pattern_mentions, walk_remove_item, walk_set_item};
-use crate::{CallScope, Clause, Expr, PathPattern};
+use crate::{CallScope, Clause, Expr, PathPattern, RemoveItem, SetItem};
 
 /// The patterns one clause carries — the one per-clause selection of the
 /// pattern vocabulary, exhaustive over [`Clause`] so a new pattern-carrying
@@ -49,7 +50,6 @@ pub fn clause_read_vars(clause: &Clause, out: &mut HashSet<String>) {
     for path in clause_patterns(clause) {
         path_pattern_mentions(path, out);
     }
-    let mut no_clause = |_: &Clause, _: bool| {};
     let read_item = |item: Option<&Expr>, out: &mut HashSet<String>| {
         if let Some(expr) = item {
             crate::expr_vars(expr, out);
@@ -79,9 +79,7 @@ pub fn clause_read_vars(clause: &Clause, out: &mut HashSet<String>) {
             ..
         } => {
             for item in on_create.iter().chain(on_match) {
-                walk_set_item(item, &mut no_clause, &mut |expr, _| {
-                    crate::expr_vars(expr, out)
-                });
+                set_item_vars(item, out);
             }
         }
         Clause::Call {
@@ -99,16 +97,12 @@ pub fn clause_read_vars(clause: &Clause, out: &mut HashSet<String>) {
         }
         Clause::Set { items } => {
             for item in items {
-                walk_set_item(item, &mut no_clause, &mut |expr, _| {
-                    crate::expr_vars(expr, out)
-                });
+                set_item_vars(item, out);
             }
         }
         Clause::Remove { items } => {
             for item in items {
-                walk_remove_item(item, &mut no_clause, &mut |expr, _| {
-                    crate::expr_vars(expr, out)
-                });
+                remove_item_vars(item, out);
             }
         }
         Clause::Unwind { expression, .. } => crate::expr_vars(expression, out),
@@ -146,4 +140,25 @@ pub fn clause_read_vars(clause: &Clause, out: &mut HashSet<String>) {
         | Clause::ShowIndexes
         | Clause::Finish => {}
     }
+}
+
+/// One SET item's read set, through the shared item walker: the
+/// no-clause and continue-through-expressions adapters spelled once —
+/// the Merge/Set/Remove arms all fold their items through these, so the
+/// ControlFlow plumbing of the item walk is not re-fabricated per arm.
+fn set_item_vars(item: &SetItem, out: &mut HashSet<String>) {
+    let mut no_clause = |_: &Clause, _: bool| {};
+    let _ = walk_set_item(item, &mut no_clause, &mut |expr, _| {
+        crate::expr_vars(expr, out);
+        ControlFlow::Continue(())
+    });
+}
+
+/// One REMOVE item's read set — [`set_item_vars`]'s Remove twin.
+fn remove_item_vars(item: &RemoveItem, out: &mut HashSet<String>) {
+    let mut no_clause = |_: &Clause, _: bool| {};
+    let _ = walk_remove_item(item, &mut no_clause, &mut |expr, _| {
+        crate::expr_vars(expr, out);
+        ControlFlow::Continue(())
+    });
 }

@@ -1,4 +1,9 @@
-//! The agg module's tests (split out of `agg.rs`, LABS-311 size gate).
+//! The agg module's tests (split out of `agg.rs`, LABS-311 size gate):
+//! the grouping-key and star/discipline batteries live here; the
+//! atomic-leaf classification's own pins moved to
+//! [`leaf_classification`] when this file crossed the size gate again.
+mod leaf_classification;
+
 use super::subclause::{check_post_projection_leaves, is_projected_item, SubclauseScope};
 use super::*;
 /// Every scope-name test entry: the aggregation checks read only the
@@ -38,15 +43,22 @@ fn list_comp(list: Expr, predicate: Option<Expr>) -> Expr {
     }
 }
 
-/// One constructor for a single-argument aggregate call — the
-/// `Expr::Function` literal exists once; every aggregate-named helper
-/// delegates.
-fn agg_fn(name: &str, arg: Expr) -> Expr {
+/// One constructor for a function call — the `Expr::Function` literal
+/// exists once, here (the shape every function, scalar or aggregate,
+/// lowers to; the temporal and point constructors among them).
+fn scalar_call(name: &str, args: &[Expr]) -> Expr {
     Expr::Function {
         name: name.into(),
         distinct: false,
-        args: vec![arg],
+        args: args.to_vec(),
     }
+}
+
+/// One constructor for a single-argument aggregate call — the
+/// aggregate-named helpers' base, delegating to [`scalar_call`] so the
+/// function-call literal is built in one place.
+fn agg_fn(name: &str, arg: Expr) -> Expr {
+    scalar_call(name, &[arg])
 }
 
 fn collect(arg: Expr) -> Expr {
@@ -55,6 +67,17 @@ fn collect(arg: Expr) -> Expr {
 
 fn max(arg: Expr) -> Expr {
     agg_fn("max", arg)
+}
+
+/// One map-literal constructor: entries in written order, the parser's
+/// `Expr::Map` shape.
+fn map_expr(entries: &[(&str, Expr)]) -> Expr {
+    Expr::Map(
+        entries
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect(),
+    )
 }
 
 fn plus(left: Expr, right: Expr) -> Expr {
@@ -99,40 +122,6 @@ fn non_aggregating_items_must_be_grouping_keys() {
     // `GROUP BY ()` has no keys, so every non-constant item is rejected.
     let err = check_agg_projections(&items(), Some(&[]), &Imports::new(), &Default::default())
         .unwrap_err();
-    assert!(err.to_string().contains("`a`"), "got: {err}");
-}
-
-/// A rejected leaf whose shape names no variable must still raise: the
-/// rejection is decided by the leaf, the *name* in the message is
-/// best-effort. Chained properties (`a.p.q`), parameter properties
-/// (`$p.x`) and map-projection shorthand on a non-variable target have no
-/// bare-variable root, and gating the error on the extracted name let
-/// them pass silently.
-#[test]
-fn a_rejected_leaf_without_a_nameable_variable_still_raises() {
-    let chained = Expr::Property {
-        key_id: Default::default(),
-        expr: Box::new(prop("a", "p")),
-        key: "q".into(),
-    };
-    let parameter_prop = Expr::Property {
-        key_id: Default::default(),
-        expr: Box::new(Expr::Parameter("p".into())),
-        key: "x".into(),
-    };
-    for leaf in [chained, parameter_prop] {
-        let err = check_item_grouping(&leaf, &[], &Imports::new(), &Default::default())
-            .expect_err("a non-grouping leaf must be rejected");
-        // The rejection fires; with no nameable variable the message
-        // carries no `…sub-expression `x`` clause.
-        assert!(
-            err.to_string().contains("must be a grouping key"),
-            "got: {err}"
-        );
-    }
-    // A nameable leaf still names the variable.
-    let err = check_item_grouping(&var("a"), &[], &Imports::new(), &Default::default())
-        .expect_err("a bare non-grouping variable is rejected");
     assert!(err.to_string().contains("`a`"), "got: {err}");
 }
 
@@ -359,131 +348,6 @@ fn star_with_covering_keys_and_no_aggregate_rejected() {
     );
 }
 
-/// A property whose target carries an aggregation is an aggregating
-/// expression, not a row leaf: `max(a.p).q` and `collect(n)[0].q` carry
-/// no variable reference outside their aggregate calls, so the grouping
-/// discipline admits them (Neo4j plans both). A mixed target surfaces
-/// its own non-aggregated leaf, and a chained property of a row
-/// expression stays one atomic leaf the key match compares whole.
-#[test]
-fn property_over_an_aggregate_is_aggregating() {
-    // `max(a.p).q` under implicit grouping: fully aggregated, admitted.
-    check_agg_projections(
-        &[item(Expr::property(max(prop("a", "p")), "q".into()))],
-        None,
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect("a property over an aggregate carries no row leaf");
-    // A mixed target surfaces its non-aggregated leaf: `b.q` is read
-    // outside the aggregate.
-    let err = check_agg_projections(
-        &[item(Expr::property(
-            plus(prop("b", "q"), collect(var("x"))),
-            "p".into(),
-        ))],
-        None,
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect_err("the target's non-aggregated leaf must surface");
-    assert!(err.to_string().contains("`b`"), "got: {err}");
-    // A chained property of a row expression stays atomic: `a.p.q` under
-    // `GROUP BY a.p` is not the key (the leaf names no variable — a
-    // chained property's best-effort name is empty by design).
-    let chained = Expr::property(prop("a", "p"), "q".into());
-    let err = check_agg_projections(
-        &[item(chained.clone()), item(collect(var("c")))],
-        Some(&[prop("a", "p")]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect_err("a chained property of a row expression stays one leaf");
-    assert!(
-        err.to_string().contains("must be a grouping key"),
-        "got: {err}"
-    );
-    // ...and under `GROUP BY a.p.q` the verbatim key is admitted.
-    check_agg_projections(
-        &[item(chained), item(collect(var("c")))],
-        Some(&[Expr::property(prop("a", "p"), "q".into())]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect("the verbatim chained key is its own grouping key");
-    // The dynamic property spelling rides the same arms: over an
-    // aggregate it is aggregating (`max(a.p)[$k]` — a parameter key, a
-    // per-row constant that is no grouping candidate), and of a row
-    // variable it is the atomic leaf — verbatim as its own key (`a[k]`
-    // under `GROUP BY a[k]`) or, with a constant key, through the
-    // base-variable allowance (`a[$k]` under `GROUP BY a`).
-    check_agg_projections(
-        &[item(dyn_prop(
-            max(prop("a", "p")),
-            Expr::Parameter("k".into()),
-        ))],
-        None,
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect("a dynamic property over an aggregate carries no row leaf");
-    let dynamic_key = dyn_prop(var("a"), var("k"));
-    check_agg_projections(
-        &[item(dynamic_key.clone()), item(collect(var("c")))],
-        Some(&[dynamic_key]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect("the verbatim dynamic key is its own grouping key");
-    // A constant key rides the base-variable allowance: `a[$k]` under
-    // `GROUP BY a` resolves like the key. A row-expression key does not
-    // — it surfaces as its own non-grouping leaf, so a group-varying key
-    // is rejected exactly as an ungrouped variable would be.
-    check_agg_projections(
-        &[
-            item(dyn_prop(var("a"), Expr::Parameter("k".into()))),
-            item(collect(var("c"))),
-        ],
-        Some(&[var("a")]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect("a constant-keyed dynamic property of a bare-variable key resolves like the key");
-    let err = check_agg_projections(
-        &[item(dyn_prop(var("a"), var("k"))), item(collect(var("c")))],
-        Some(&[var("a")]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .expect_err("a row-varying dynamic key is a non-grouping leaf");
-    assert!(
-        err.to_string().contains("`k`"),
-        "the varying key is the named leaf: {err}"
-    );
-}
-
-#[test]
-fn a_chained_dynamic_target_descends_to_its_resolving_base_leaf() {
-    // A dynamic property of a non-variable target is not an atomic leaf
-    // (its base name is unresolvable whole): it descends, and the base
-    // leaf resolves through the base-variable allowance — under
-    // `GROUP BY a` via the allowance, under `GROUP BY a.meta` as the
-    // exact key. Both were accepted before the dynamic leaf shape
-    // landed and stay accepted after the variable-target gate.
-    for keys in [var("a"), prop("a", "meta")] {
-        check_agg_projections(
-            &[
-                item(dyn_prop(prop("a", "meta"), Expr::Parameter("k".into()))),
-                item(collect(var("c"))),
-            ],
-            Some(std::slice::from_ref(&keys)),
-            &Imports::new(),
-            &Default::default(),
-        )
-        .unwrap_or_else(|e| panic!("GROUP BY {keys:?}: the base leaf resolves: {e}"));
-    }
-}
-
 #[test]
 fn a_dynamic_grouping_key_does_not_exempt_its_base_variable() {
     // `GROUP BY a[$k]` groups the keyed property's value, not the base:
@@ -503,43 +367,4 @@ fn a_dynamic_grouping_key_does_not_exempt_its_base_variable() {
         err.to_string().contains("`a`") || err.to_string().contains("grouping"),
         "the base read is named: {err}"
     );
-}
-
-#[test]
-fn a_row_varying_dynamic_key_in_a_nested_scope_is_its_own_read() {
-    // The nested-scope walker mirrors `is_row_leaf`: a dynamic property
-    // whose key is a row read is not an atomic leaf, so the key surfaces
-    // as its own read — `a[k]` inside a comprehension's WHERE under
-    // `GROUP BY a` (a per-row `k`) is rejected naming `k`, instead of
-    // being swallowed by the base-variable allowance on `a`.
-    let items = vec![item(var("a")), item(collect(var("c")))];
-    let outer: crate::binding::Env = ["a", "c", "k"].into_iter().map(scope_binding).collect();
-    let check = |expr: &Expr| {
-        let imports = Imports::new();
-        let keys = [var("a")];
-        let scope = SubclauseScope::new(&items, Some(&keys), false, &imports, &outer);
-        check_post_projection_leaves(&scope, expr, "ORDER BY")
-    };
-    let varying = list_comp(
-        collect(var("c")),
-        Some(plus(dyn_prop(var("a"), var("k")), Expr::Int(1))),
-    );
-    let err = check(&varying)
-        .expect_err("a row-varying dynamic key in a nested scope is a non-grouping read");
-    assert!(
-        err.to_string()
-            .contains("ORDER BY refers to a non-projecting variable"),
-        "the varying key is the rejected read: {err}"
-    );
-    // A constant key keeps the base variable's leaf shape: admitted
-    // through the grouped `a`.
-    let constant = list_comp(
-        collect(var("c")),
-        Some(plus(
-            dyn_prop(var("a"), Expr::Parameter("k".into())),
-            Expr::Int(1),
-        )),
-    );
-    check(&constant)
-        .expect("a constant-keyed dynamic property in a nested scope resolves through its base");
 }

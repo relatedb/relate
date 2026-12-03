@@ -18,6 +18,8 @@
 //! The name-collection folds live in [`vars`](self::vars); this module
 //! keeps the `Expr` traversal core and the scope model.
 
+use std::ops::ControlFlow;
+
 use relate_names::SmallName;
 
 use crate::{Expr, LabelExpr, MapProjectionItem};
@@ -34,8 +36,8 @@ pub use qpp::{
 };
 pub use vars::{
     all_vars_satisfy, correlated_reads, exists_outer_vars, expr_row_vars, expr_vars,
-    label_expr_vars, map_projection_shorthand_names, path_pattern_vars, references_any,
-    single_var_of,
+    label_expr_vars, map_projection_shorthand_names, mentions_parameter, path_pattern_vars,
+    references_any, single_var_of,
 };
 
 impl Expr {
@@ -508,22 +510,41 @@ impl Expr {
         hit
     }
 
-    /// Whether `self` contains `needle` as itself or as a subexpression —
-    /// an equality test over the crate's one deep pre-order descent
-    /// (`walk_query`'s `walk_expr`), which reaches the pattern- and
-    /// subquery-bearing variants [`each_child`](Expr::each_child) skips
-    /// because they carry their own structure (`COUNT { RETURN a.p + 1 }`
-    /// holds the read of `a`). No private second descent: the reach and
-    /// its scope model live in the walker every deep reader rides.
-    pub fn contains_deep(&self, needle: &Expr) -> bool {
-        let mut hit = false;
+    /// Whether `pred` holds for this expression or any descendant in
+    /// the crate's one deep pre-order descent (`walk_query`'s
+    /// `walk_expr`), which reaches the pattern- and subquery-bearing
+    /// variants [`each_child`](Expr::each_child) skips because they
+    /// carry their own structure (`COUNT { RETURN a.p + 1 }` holds the
+    /// read of `a`). [`any`](Expr::any)'s deep twin, short-circuit and
+    /// all — the descent's [`ControlFlow`] seam stops the whole walk at
+    /// the first expression that answers — and the predicate form every
+    /// deep reader rides ([`contains_deep`](Expr::contains_deep) is its
+    /// equality specialization), so a probe over the descent never
+    /// re-spells its scaffolding. Crate-internal: the public shape is
+    /// the consumers (`contains_deep`, `mentions_parameter`).
+    pub(crate) fn any_deep(&self, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
         crate::walk_query::walk_expr(
             self,
             crate::walk_query::ExprRole::Read,
             &mut |_, _| {},
-            &mut |expr, _| hit |= expr == needle,
-        );
-        hit
+            &mut |expr, _| {
+                if pred(expr) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        )
+        .is_break()
+    }
+
+    /// Whether `self` contains `needle` as itself or as a subexpression
+    /// — [`any_deep`](Expr::any_deep)'s equality specialization, over
+    /// the same deep descent and its scope model. No private second
+    /// descent: the reach and its scope model live in the walker every
+    /// deep reader rides.
+    pub fn contains_deep(&self, needle: &Expr) -> bool {
+        self.any_deep(&mut |expr| expr == needle)
     }
 }
 

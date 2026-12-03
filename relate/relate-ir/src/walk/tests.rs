@@ -623,26 +623,7 @@ fn deeply_nested_subquery_bodies_contain_in_one_pass() {
     // cancel token is polled. 40 levels deep, driven through
     // `Expr::contains_deep` itself: the recursive form would still be
     // expanding long after these asserts.
-    let count_subquery = |body: Expr| Expr::CountSubquery {
-        query: crate::Query {
-            parts: vec![crate::SingleQuery {
-                clauses: vec![crate::Clause::Return {
-                    distinct: false,
-                    group_by: None,
-                    items: vec![crate::Projection {
-                        expr: body,
-                        alias: Some("xs".into()),
-                        source_text: None,
-                    }],
-                    order: vec![],
-                    skip: None,
-                    limit: None,
-                }],
-            }],
-            union_all: vec![],
-            next: None,
-        },
-    };
+    use crate::body_descent_fixtures::count_subquery;
     let mut body = var("x");
     for _ in 0..40 {
         body = count_subquery(body);

@@ -14,10 +14,10 @@ use super::SingleQuery;
 fn projects_columns_judges_the_next_chain_by_its_final_stage() {
     // The FINAL-stage cursor: the first stage's answer never reaches
     // the verdict, in either direction.
-    let projecting_then_unit = next_chain(return_clause(), body(vec![create_clause()]));
+    let projecting_then_unit = next_chain(return_clause(Vec::new()), body(vec![create_clause()]));
     assert!(!projecting_then_unit.projects_columns());
 
-    let unit_then_projecting = next_chain(create_clause(), body(vec![return_clause()]));
+    let unit_then_projecting = next_chain(create_clause(), body(vec![return_clause(Vec::new())]));
     assert!(unit_then_projecting.projects_columns());
 }
 
@@ -25,8 +25,8 @@ fn projects_columns_judges_the_next_chain_by_its_final_stage() {
 fn only_the_concluding_clause_of_an_arm_decides() {
     // The skeleton hands the verdict the arm's LAST clause only — a
     // projecting clause mid-arm is not the arm's answer.
-    assert!(body(vec![create_clause(), return_clause()]).projects_columns());
-    assert!(!body(vec![return_clause(), create_clause()]).projects_columns());
+    assert!(body(vec![create_clause(), return_clause(Vec::new())]).projects_columns());
+    assert!(!body(vec![return_clause(Vec::new()), create_clause()]).projects_columns());
 }
 
 #[test]
@@ -35,8 +35,8 @@ fn the_skeleton_folds_any_union_arm() {
     // On a validated body every arm agrees (`UNION requires same
     // columns`), so this pins the skeleton's breadth for the
     // representative-disagreement shape validation refuses.
-    assert!(union_arms(create_clause(), return_clause()).projects_columns());
-    assert!(union_arms(return_clause(), create_clause()).projects_columns());
+    assert!(union_arms(create_clause(), return_clause(Vec::new())).projects_columns());
+    assert!(union_arms(return_clause(Vec::new()), create_clause()).projects_columns());
     assert!(!union_arms(create_clause(), create_clause()).projects_columns());
 }
 
@@ -46,13 +46,19 @@ fn the_naming_verdict_stands_on_the_first_branch() {
     // branch set's order decides, where the executor's any-branch fold
     // would answer `true` on both shapes (its tests pin that side).
     let first_unit = body(vec![when_clause(
-        vec![body(vec![create_clause()]), body(vec![return_clause()])],
+        vec![
+            body(vec![create_clause()]),
+            body(vec![return_clause(Vec::new())]),
+        ],
         None,
     )]);
     assert!(!first_unit.projects_columns());
 
     let first_projecting = body(vec![when_clause(
-        vec![body(vec![return_clause()]), body(vec![create_clause()])],
+        vec![
+            body(vec![return_clause(Vec::new())]),
+            body(vec![create_clause()]),
+        ],
         None,
     )]);
     assert!(first_projecting.projects_columns());
@@ -60,7 +66,7 @@ fn the_naming_verdict_stands_on_the_first_branch() {
 
 #[test]
 fn nested_call_bodies_descend_under_the_naming_verdict() {
-    assert!(body(vec![call_clause(body(vec![return_clause()]))]).projects_columns());
+    assert!(body(vec![call_clause(body(vec![return_clause(Vec::new())]))]).projects_columns());
     assert!(!body(vec![call_clause(body(vec![create_clause()]))]).projects_columns());
     // The descent is unbounded through nesting: a body ending in a
     // call whose body ends in a call still answers by the innermost

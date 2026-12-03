@@ -20,7 +20,9 @@ use crate::ast::collect::{
     check_expr_vars_defined, check_name_defined, clause_introduced_names, interp_embeds,
     union_chain, walk_expr_scoped, BinderStack, ScopedExprVisitor,
 };
-use crate::ast::tree::{walk_clause_expr_roots, walk_expr, walk_with_expr_positions};
+use crate::ast::tree::{
+    contains_call_matching, walk_clause_expr_roots, walk_expr, walk_with_expr_positions,
+};
 
 /// Validate expression-position constraints:
 /// - Pattern predicates in WHERE must not introduce new (unbound) variables for relationships
@@ -539,10 +541,14 @@ fn validate_callsubquery_clause(
         .as_ref()
         .and_then(|cit| cit.disjoint.as_ref())
     {
-        if keys
-            .iter()
-            .any(super::aggregation::contains_non_deterministic)
-        {
+        // The rule's own policy, stated here: the key is read whole —
+        // every child edge, wherever the call hides — and the names are
+        // the per-call entropy pair (the two samplers whose value
+        // differs between two calls in one statement — `randomUUID()`
+        // puts every row in its own partition).
+        if keys.iter().any(|key| {
+            contains_call_matching(key, |_, _| true, relate_core::is_aggregate_nondeterministic)
+        }) {
             return Err(EngineError::semantic(
                 ErrorKind::NonDeterministicDisjointBy,
                 "'DISJOINT BY' expressions must be deterministic",
