@@ -69,6 +69,15 @@ pub fn err_text<T>(result: relate::Result<T>) -> String {
     result.err().expect("expected an error").to_string()
 }
 
+/// The statement-side expression for a string of `n` ASCII characters —
+/// the big-string idiom the index-key-size tests build their repros from
+/// (ADR-0764). One home for every relate-crate test that needs it; the
+/// executor crate's own tests keep a local spelling (a cross-crate
+/// helper for one `format!` line is more machinery than duplication).
+pub fn chars(n: usize) -> String {
+    format!("reduce(s = '', i IN range(1, {n}) | s + 'x')")
+}
+
 /// The shared opt-in of the gated-connection fixtures, delegating to the
 /// one workspace home (the `Once` keeps the set_var + open pair atomic
 /// against sibling threads -- a per-connection `set_var` races a sibling

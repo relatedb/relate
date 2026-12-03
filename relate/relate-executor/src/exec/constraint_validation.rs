@@ -8,7 +8,7 @@
 //! sample the statement's cancellation token per entity (ADR-0111).
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use relate_catalog::ConstraintDef;
@@ -16,9 +16,9 @@ use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{Direction, TypeExpr};
 use relate_model::{ConstraintType, EnforcedLabelSite, EntityKind};
 
+use super::redo_slice::ValidationSlice;
 use crate::group_key::GroupKey;
 use crate::overlay::{tuples_equal, ExecGraph, UniqueKey, ValidatedCatalog};
-use crate::redo::RedoOp;
 
 thread_local! {
     /// Entities constraint validation inspected (ADR-0172 Tests): each
@@ -39,7 +39,9 @@ fn note_inspect() {
 /// Post-statement constraint validation, incremental per ADR-0172.
 ///
 /// Runs after every write statement and every `CALL { … } IN TRANSACTIONS`
-/// batch. It re-checks only what the redo ops appended since the previous
+/// batch, over the redo slice the write boundary classified once for both
+/// of its validators (ADR-0764's key-size check reads the same slice). It
+/// re-checks only what the redo ops appended since the previous
 /// validation (the *slice*, §1) could have broken, plus a full re-check of
 /// every constraint created or re-derived in the slice (§5) and of every
 /// constraint the committed catalog gained or changed since this scratch
@@ -63,12 +65,25 @@ fn note_inspect() {
 ///
 /// The slice is marked validated, and the catalog fingerprint remembered,
 /// only after the validation returned `Ok` (ADR-0173, ADR-0174): a failure
-/// leaves both untouched, so validating again fails again.
-pub(crate) fn validate_constraints(graph: &ExecGraph<'_>) -> Result<()> {
-    let (slice, end) = graph.unvalidated_redo(ValidationSlice::classify);
-    validate_slice(graph, &slice)?;
+/// leaves both untouched, so validating again fails again. `end` is the
+/// slice's log position the boundary's one classification returned.
+pub(super) fn validate_constraints(
+    graph: &ExecGraph<'_>,
+    slice: &ValidationSlice,
+    end: usize,
+) -> Result<()> {
+    validate_slice(graph, slice)?;
     graph.mark_redo_validated(end);
     Ok(())
+}
+
+/// Whether the slice's created-constraint facts re-check `check`: the
+/// constraint-specific reading of the shared slice (ADR-0172 §1) — a
+/// constraint the slice created (or re-derived), or every enforced-label
+/// kind after a `SetCurrentGraphType` re-derived them all.
+fn rechecks(slice: &ValidationSlice, check: &ConstraintCheck<'_>) -> bool {
+    slice.recheck.contains(&check.def.name)
+        || (slice.recheck_enforced_label_kinds && check.kind.is_enforced_label_kind())
 }
 
 fn validate_slice(graph: &ExecGraph<'_>, slice: &ValidationSlice) -> Result<()> {
@@ -117,7 +132,7 @@ fn validate_slice(graph: &ExecGraph<'_>, slice: &ValidationSlice) -> Result<()> 
         // data check is a creation failure, not a write-time violation:
         // live reports `50N11` here and the violation's own code for a write.
         let created_here = slice.recheck.contains(&def.name);
-        if drifted.contains(&def.name) || slice.rechecks(&check) {
+        if drifted.contains(&def.name) || rechecks(slice, &check) {
             check.recheck(graph).map_err(|error| {
                 if created_here {
                     constraint_creation_failure(&error)
@@ -153,77 +168,6 @@ pub(crate) fn validate_derived_constraints(
         check.recheck_naming_elements(graph)?;
     }
     Ok(())
-}
-
-/// The redo ops one validation re-checks, classified (ADR-0172 §1).
-#[derive(Default)]
-struct ValidationSlice {
-    /// Number of ops in the slice; zero means nothing to validate.
-    ops: usize,
-    nodes: BTreeSet<NodeId>,
-    rels: BTreeSet<RelId>,
-    /// Nodes that lost a label: the start/end of relationships whose
-    /// endpoint-label constraint they may now break.
-    label_loss: BTreeSet<NodeId>,
-    /// Constraints created (or given an enforced label) in the slice.
-    recheck: HashSet<String>,
-    /// A `SetCurrentGraphType` re-derived every enforced label.
-    recheck_enforced_label_kinds: bool,
-}
-
-impl ValidationSlice {
-    fn classify(ops: &[RedoOp]) -> Self {
-        let mut slice = Self {
-            ops: ops.len(),
-            ..Self::default()
-        };
-        for op in ops {
-            match op {
-                RedoOp::CreateNode { id, .. }
-                | RedoOp::AddLabels { id, .. }
-                | RedoOp::SetNodeProp { id, .. }
-                | RedoOp::RemoveNodeProp { id, .. } => {
-                    slice.nodes.insert(*id);
-                }
-                RedoOp::RemoveLabels { id, .. } => {
-                    slice.nodes.insert(*id);
-                    slice.label_loss.insert(*id);
-                }
-                RedoOp::CreateRel { id, .. }
-                | RedoOp::SetRelProp { id, .. }
-                | RedoOp::RemoveRelProp { id, .. } => {
-                    slice.rels.insert(*id);
-                }
-                RedoOp::CreateConstraint { name, .. } => {
-                    slice.recheck.insert(name.clone());
-                }
-                RedoOp::CatalogDerivedConstraint { constraint } => {
-                    slice.recheck.insert(constraint.name.clone());
-                }
-                RedoOp::SetCurrentGraphType { .. } => slice.recheck_enforced_label_kinds = true,
-                // A deletion can never introduce a violation; the other
-                // catalog ops and pull identities touch no entity.
-                RedoOp::DeleteNode { .. }
-                | RedoOp::DeleteRel { .. }
-                | RedoOp::CreateIndex { .. }
-                | RedoOp::DropIndex { .. }
-                | RedoOp::DropConstraint { .. }
-                | RedoOp::CatalogIndexDetail { .. }
-                | RedoOp::PutDatabase { .. }
-                | RedoOp::DropDatabase { .. }
-                | RedoOp::PutGraphType { .. }
-                | RedoOp::PullIdentityPut { .. }
-                | RedoOp::OntologySet { .. }
-                | RedoOp::OntologyDrop { .. } => {}
-            }
-        }
-        slice
-    }
-
-    fn rechecks(&self, check: &ConstraintCheck<'_>) -> bool {
-        self.recheck.contains(&check.def.name)
-            || (self.recheck_enforced_label_kinds && check.kind.is_enforced_label_kind())
-    }
 }
 
 /// What one constraint checks, decided once from its entity kind and its

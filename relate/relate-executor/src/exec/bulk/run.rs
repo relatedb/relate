@@ -13,6 +13,7 @@ use crate::row::Row;
 
 use super::super::create::create_patterns;
 use super::super::write::{apply_removes, apply_sets};
+use super::super::write_boundary::{close_boundary, Boundary};
 use super::{BulkKind, BulkWrite, FactorSource};
 
 /// Cancellation-check cadence of the budgeted loop: the token is polled
@@ -35,6 +36,23 @@ impl BulkEntity {
             Self::Rel { .. } => 1,
         }
     }
+
+    /// Delete this entity on `view` (`detach` for a node) and return the
+    /// work the delete consumed — the entity's own operation and its
+    /// price in one match over the two kinds, so a new variant cannot
+    /// grow one without the other.
+    fn delete(&self, view: &ExecGraph<'_>, detach: bool) -> u64 {
+        match self {
+            Self::Node { id, work } => {
+                view.delete_node(*id, detach);
+                *work
+            }
+            Self::Rel { id } => {
+                view.delete_rel(*id);
+                1
+            }
+        }
+    }
 }
 
 /// The snapshotted target space plus the write payload it drives. Each
@@ -48,22 +66,25 @@ pub(super) enum TargetsInner {
         detach: bool,
         entities: Vec<BulkEntity>,
     },
-    /// `SET`: one sorted id vector per factor; the row space is their
-    /// cartesian product (never materialized).
-    Set {
-        items: Vec<relate_ir::SetItem>,
+    /// The row-driven writes (`SET`, `REMOVE`, `CREATE`): one sorted id
+    /// vector per factor whose cartesian product is the row space (never
+    /// materialized), beside the payload that applies one row.
+    Rows {
         factors: Vec<Vec<i64>>,
+        payload: RowPayload,
     },
-    /// `REMOVE`: same row space as `SET`.
-    Remove {
-        items: Vec<relate_ir::RemoveItem>,
-        factors: Vec<Vec<i64>>,
-    },
-    /// `CREATE`: same row space as `SET`.
-    Create {
-        patterns: Vec<relate_ir::PathPattern>,
-        factors: Vec<Vec<i64>>,
-    },
+}
+
+/// The per-row write a row-driven bulk flavor applies to one row of its
+/// factor product.
+#[derive(Debug)]
+pub(super) enum RowPayload {
+    /// `SET`.
+    Set(Vec<relate_ir::SetItem>),
+    /// `REMOVE`.
+    Remove(Vec<relate_ir::RemoveItem>),
+    /// `CREATE`.
+    Create(Vec<relate_ir::PathPattern>),
 }
 
 /// The snapshotted target identity space of a [`BulkWrite`] (phase 1).
@@ -81,25 +102,11 @@ fn factor_space_len(factor_ids: &[Vec<i64>]) -> u64 {
         .fold(1u64, u64::saturating_mul)
 }
 
-impl TargetsInner {
-    /// The row-space factor sets of a row-driven variant — the one owner
-    /// of the `Set | Remove | Create` subset ([`BulkTargets::total_work`]
-    /// reads it instead of restating the or-pattern, stellar F-5-3).
-    /// `None` for `Delete`, whose space is its own entity index.
-    fn factors(&self) -> Option<&[Vec<i64>]> {
-        match self {
-            TargetsInner::Delete { .. } => None,
-            TargetsInner::Set { factors, .. }
-            | TargetsInner::Remove { factors, .. }
-            | TargetsInner::Create { factors, .. } => Some(factors),
-        }
-    }
-
+impl RowPayload {
     /// Apply one row-driven variant's write to `row` — the one payload
     /// [`BulkWrite::execute_chunk`]'s row-space arm runs through
-    /// [`BulkWrite::run_row_space`] regardless of which variant it is
-    /// (stellar F-5-3). Never called on `Delete`, which has no row to
-    /// write (its own entity-indexed arm handles it directly).
+    /// [`BulkWrite::run_row_space`] regardless of which flavor it is
+    /// (stellar F-5-3).
     fn apply_row(
         &self,
         view: &ExecGraph<'_>,
@@ -107,12 +114,9 @@ impl TargetsInner {
         params: &BTreeMap<String, Value>,
     ) -> Result<()> {
         match self {
-            TargetsInner::Delete { .. } => {
-                unreachable!("Delete has no row-space; its arm never calls apply_row")
-            }
-            TargetsInner::Set { items, .. } => apply_sets(view, row, items, params),
-            TargetsInner::Remove { items, .. } => apply_removes(view, row, items, params),
-            TargetsInner::Create { patterns, .. } => create_patterns(view, row, patterns, params),
+            RowPayload::Set(items) => apply_sets(view, row, items, params),
+            RowPayload::Remove(items) => apply_removes(view, row, items, params),
+            RowPayload::Create(patterns) => create_patterns(view, row, patterns, params),
         }
     }
 }
@@ -127,7 +131,7 @@ impl BulkTargets {
                 .iter()
                 .map(BulkEntity::work)
                 .fold(0u64, u64::saturating_add),
-            inner => factor_space_len(inner.factors().expect("non-Delete variant has factors")),
+            TargetsInner::Rows { factors, .. } => factor_space_len(factors),
         }
     }
 }
@@ -219,17 +223,17 @@ impl BulkWrite {
             BulkKind::Delete { detach, targets } => {
                 self.collect_delete_targets(&view, *detach, targets, &factors)?
             }
-            BulkKind::Set { items } => TargetsInner::Set {
-                items: items.clone(),
+            BulkKind::Set { items } => TargetsInner::Rows {
                 factors,
+                payload: RowPayload::Set(items.clone()),
             },
-            BulkKind::Remove { items } => TargetsInner::Remove {
-                items: items.clone(),
+            BulkKind::Remove { items } => TargetsInner::Rows {
                 factors,
+                payload: RowPayload::Remove(items.clone()),
             },
-            BulkKind::Create { patterns } => TargetsInner::Create {
-                patterns: patterns.clone(),
+            BulkKind::Create { patterns } => TargetsInner::Rows {
                 factors,
+                payload: RowPayload::Create(patterns.clone()),
             },
         };
         Ok(Some(BulkTargets(inner)))
@@ -320,31 +324,24 @@ impl BulkWrite {
         budget: u64,
         params: &BTreeMap<String, Value>,
     ) -> Result<bool> {
-        match &targets.0 {
+        let done = match &targets.0 {
             TargetsInner::Delete { detach, entities } => {
                 let detach = *detach;
-                let done = run_budgeted(view, cursor, entities.len() as u64, budget, |i| {
-                    let entity = entities[i as usize];
-                    match entity {
-                        BulkEntity::Node { id, .. } => view.delete_node(id, detach),
-                        BulkEntity::Rel { id } => view.delete_rel(id),
-                    }
-                    Ok(entity.work())
-                })?;
-                // Each chunk commits on its own, so it closes the
-                // commit-time check (ADR-0760) before it does: a
-                // relationship a concurrent writer added after the
-                // preflight fails here, mid-run, as ADR-0209 documents.
-                view.check_connected_deletes()?;
-                Ok(done)
+                run_budgeted(view, cursor, entities.len() as u64, budget, |i| {
+                    Ok(entities[i as usize].delete(view, detach))
+                })?
             }
-            inner => {
-                let factors = inner.factors().expect("non-Delete variant has factors");
-                self.run_row_space(view, targets, factors, cursor, budget, |view, row| {
-                    inner.apply_row(view, row, params)
-                })
+            TargetsInner::Rows { factors, payload } => {
+                self.run_row_space(view, factors, cursor, budget, |view, row| {
+                    payload.apply_row(view, row, params)
+                })?
             }
-        }
+        };
+        // Each chunk commits on its own and takes no statement boundary,
+        // so it closes the write boundary at its chunk scope here, over
+        // its own redo slice — the boundary family's one ordered home.
+        close_boundary(view, Boundary::Chunk)?;
+        Ok(done)
     }
 
     /// The scaffold every row-driven write flavor shares: budgeted walk of
@@ -353,13 +350,15 @@ impl BulkWrite {
     fn run_row_space(
         &self,
         view: &ExecGraph<'_>,
-        targets: &BulkTargets,
         factors: &[Vec<i64>],
         cursor: &mut BulkCursor,
         budget: u64,
         write: impl Fn(&ExecGraph<'_>, &mut Row) -> Result<()>,
     ) -> Result<bool> {
-        run_budgeted(view, cursor, targets.total_work(), budget, |combo| {
+        // The row space it iterates is the factor product — the same
+        // canonical length `BulkTargets::total_work` charges for the
+        // `Rows` variant.
+        run_budgeted(view, cursor, factor_space_len(factors), budget, |combo| {
             self.execute_combo(view, factors, combo, &write)?;
             Ok(1)
         })

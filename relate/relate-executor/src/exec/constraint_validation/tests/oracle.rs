@@ -10,6 +10,7 @@ use relate_model::ConstraintType;
 
 use super::super::{parse_constraint_type, validate_constraints};
 use super::harness::*;
+use crate::exec::redo_slice::ValidationSlice;
 use crate::exec::test_support::{
     exec_autocommit, exec_write, exec_write_unvalidated, write_scratch,
 };
@@ -746,7 +747,8 @@ fn incremental_validation_agrees_with_the_full_scan() {
         // statement created with the creation condition; the state-reading
         // oracle does not. Only those cases strip it — so a case that
         // should carry the condition and does not fails here.
-        let incremental = validate_constraints(&view).map_err(|e| {
+        let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+        let incremental = validate_constraints(&view, &slice, end).map_err(|e| {
             if case.creates_constraint() {
                 unwrap_creation_failure(&e)
             } else {

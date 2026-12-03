@@ -234,3 +234,35 @@ fn relationship_uniqueness_holds_across_one_match_when_batching_is_forced() {
         relate::Value::Int(60 * 59)
     );
 }
+
+/// ADR-0764 under forced batching: a batched bulk `SET` writing an
+/// over-cap value onto a range-indexed property fails in the first chunk,
+/// before its commit, so the statement stays atomic — the per-chunk
+/// boundary the row-space arm closes is the only write boundary a bulk
+/// run takes.
+#[test]
+fn a_bulk_set_over_the_range_index_cap_fails_before_the_first_commit() {
+    let _env = BatchEnv::forced();
+    let db = common::env_seam::open(":memory:", relate::OpenOptions::default());
+    let mut conn = db.connect().unwrap();
+    run(&mut conn, "CREATE RANGE INDEX n_big FOR (n:N) ON (n.big)");
+    run(&mut conn, "UNWIND range(1, 120) AS i CREATE (:N {id: i})");
+    let before = committed_records(&db);
+    // The big-string idiom through `common::chars`, the one home of it.
+    let statement = format!("MATCH (n:N) SET n.big = {}", common::chars(10_000));
+    let error = common::err_text(conn.query(&statement));
+    assert!(
+        error.contains("ArgumentError: The property value size: 10011 is too large"),
+        "unexpected error: {error}"
+    );
+    // The first chunk failed its own boundary before committing, so the
+    // statement wrote nothing at all.
+    assert_eq!(committed_records(&db), before);
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (n:N) WHERE n.big IS NOT NULL RETURN count(n)"
+        ),
+        relate::Value::Int(0)
+    );
+}

@@ -68,6 +68,7 @@ pub(crate) mod feed;
 pub(crate) mod fulltext;
 pub(crate) mod gpm;
 pub(crate) mod graph_type_schema;
+pub(crate) mod index_key_validation;
 mod load_csv;
 mod match_arm;
 // The plan-grade probe (ADR-0687 decision 6): private module, its two
@@ -115,6 +116,7 @@ pub(crate) mod procedures;
 pub(crate) mod project;
 pub(crate) mod property_defaults;
 pub(crate) mod pushdown;
+pub(crate) mod redo_slice;
 pub(crate) mod rel_seek;
 pub(crate) mod rider;
 mod row_production;
@@ -136,6 +138,7 @@ pub(crate) mod unwind;
 pub(crate) mod vector;
 pub(crate) mod walk_plans;
 pub(crate) mod write;
+pub(crate) mod write_boundary;
 
 pub use catalog_show::catalog_create_statements;
 pub use plan_grade::GradeProbe;
@@ -230,7 +233,6 @@ pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
 }
 
 use crate::ctx::PartStrategies;
-use constraint_validation::validate_constraints;
 use dispatch::run_clauses;
 use scope::visible_keys;
 pub(crate) use shortest_eval::{eval_shortest, ShortestWant};
@@ -401,42 +403,11 @@ pub struct ReadAdmission<'a> {
     pub ontology_document: Option<&'a str>,
 }
 
-/// The delete step of every write boundary: the `DeleteConnectedNode`
-/// check of each node deleted while still related (ADR-0760). Its own home
-/// so an entry that defers the rest of the boundary
-/// ([`execute_unvalidated`]) still closes the statement's delete
-/// semantics, without restating the boundary's step order.
-fn close_delete_boundary(graph: &ExecGraph<'_>) -> Result<()> {
-    graph.check_connected_deletes()
-}
-
-/// The write boundary a batch of writes closes with, in order: the
-/// uniqueness violation a write recorded when it landed (ADR-0765 — the
-/// write-time check, so it outranks every commit-time check), the delete
-/// boundary ([`close_delete_boundary`]), the graph type's property default
-/// values, then the constraint validation. One home beside the write
-/// pipeline — the statement boundary ([`execute`]) and the `CALL { … } IN
-/// TRANSACTIONS` batch attempt both call it, so the two cannot drift.
-pub(crate) fn close_write_boundary(graph: &ExecGraph<'_>) -> Result<()> {
-    graph.check_unique_writes()?;
-    close_delete_boundary(graph)?;
-    property_defaults::apply_property_defaults(graph)?;
-    validate_constraints(graph)
-}
-
-/// Execute a write-capable plan, then validate the constraints against what
-/// it wrote (ADR-0172). Each call starts a fresh CSV memo even when `graph`
-/// is reused across statements.
+/// Execute a write-capable plan, then close the write boundary at the
+/// statement scope (ADR-0172). Each call starts a fresh CSV memo even
+/// when `graph` is reused across statements.
 pub fn execute(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<QueryResult> {
-    let (result, attempted) = run_statement(graph, request)?;
-    // CIP-262: the statement is this engine's transaction, so the graph
-    // type's property default values land at its boundary -- after the
-    // writes (the statement's own RETURN already saw null, CE1), before
-    // the post-statement constraint validation sees the defaulted
-    // properties like any other write. They are writes, so they land
-    // before the effect's applied fact is read (below).
-    close_write_boundary(graph)?;
-    finish_statement(result, graph, attempted)
+    execute_at(graph, request, write_boundary::Boundary::Statement)
 }
 
 /// [`execute`] without the constraint validation: the statement's writes
@@ -452,8 +423,25 @@ pub(crate) fn execute_unvalidated(
     graph: &ExecGraph<'_>,
     request: &ExecRequest<'_>,
 ) -> Result<QueryResult> {
+    execute_at(graph, request, write_boundary::Boundary::Unvalidated)
+}
+
+/// The statement entry sequence every write entry shares: run the plan,
+/// close the write boundary at `scope`, then name the effect — `execute`
+/// and [`execute_unvalidated`] are the two scope-selecting spellings.
+/// The statement is this engine's transaction, so the graph type's
+/// property default values land at its boundary — after the writes (the
+/// statement's own RETURN already saw null, CE1), before the
+/// post-statement constraint validation sees the defaulted properties
+/// like any other write. They are writes, so they land before the
+/// effect's applied fact is read (`finish_statement`).
+fn execute_at(
+    graph: &ExecGraph<'_>,
+    request: &ExecRequest<'_>,
+    scope: write_boundary::Boundary,
+) -> Result<QueryResult> {
     let (result, attempted) = run_statement(graph, request)?;
-    close_delete_boundary(graph)?;
+    write_boundary::close_boundary(graph, scope)?;
     finish_statement(result, graph, attempted)
 }
 

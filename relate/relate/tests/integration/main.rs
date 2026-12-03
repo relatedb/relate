@@ -75,6 +75,7 @@ mod having_filters_the_page;
 mod hybrid_search;
 mod index_constraint_coexistence;
 mod index_hint_validation;
+mod index_key_size_limit;
 mod inf_nan_keywords;
 mod inline_where_index_seek;
 mod integer_argument_error_classes;

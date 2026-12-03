@@ -9,6 +9,7 @@ use super::super::{
     parse_constraint_type, take_constraint_inspects, validate_constraints, ConstraintCheck,
 };
 use super::harness::{inspections, seed_node, U};
+use crate::exec::redo_slice::ValidationSlice;
 use crate::exec::test_support::{
     exec_autocommit, exec_write, exec_write_unvalidated, write_scratch,
 };
@@ -81,16 +82,23 @@ fn a_failed_validation_leaves_its_slice_unvalidated() {
     let view = ExecGraph::write(&g, &scratch);
     let uniqueness = "semantic error: ConstraintValidationFailed: `p_id` uniqueness";
     for attempt in 1..=2 {
-        let error = validate_constraints(&view).unwrap_err();
+        let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+        let error = validate_constraints(&view, &slice, end).unwrap_err();
         assert_eq!(error.to_string(), uniqueness, "attempt {attempt}");
     }
     // A passing slice is marked: the next validation has nothing to check.
     let scratch = write_scratch(&g);
     exec_write_unvalidated(&g, &scratch, "CREATE (:P {id: 2})").unwrap();
     let view = ExecGraph::write(&g, &scratch);
-    validate_constraints(&view).unwrap();
+    {
+        let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+        validate_constraints(&view, &slice, end).unwrap();
+    }
     take_constraint_inspects();
-    validate_constraints(&view).unwrap();
+    {
+        let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+        validate_constraints(&view, &slice, end).unwrap();
+    }
     assert_eq!(take_constraint_inspects(), 0);
 }
 
@@ -149,8 +157,9 @@ fn a_committed_catalog_change_is_rechecked_without_new_writes() {
     exec_write(&g, &scratch, "CREATE (:P {id: 1}), (:P {id: 1})").unwrap();
     exec_autocommit(&g, U).unwrap();
     let view = ExecGraph::write(&g, &scratch);
-    let error =
-        validate_constraints(&view).expect_err("an empty slice still re-checks a new constraint");
+    let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+    let error = validate_constraints(&view, &slice, end)
+        .expect_err("an empty slice still re-checks a new constraint");
     assert_eq!(
         error.to_string(),
         "semantic error: ConstraintValidationFailed: `p_id` uniqueness"
@@ -167,7 +176,10 @@ fn an_unchanged_catalog_rechecks_nothing() {
     exec_write(&g, &scratch, "CREATE (:P {id: 1})").unwrap();
     let view = ExecGraph::write(&g, &scratch);
     take_constraint_inspects();
-    validate_constraints(&view).unwrap();
+    {
+        let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+        validate_constraints(&view, &slice, end).unwrap();
+    }
     assert_eq!(take_constraint_inspects(), 0);
 }
 
@@ -187,7 +199,8 @@ fn a_cancelled_recheck_surfaces_query_cancelled() {
     let token = relate_core::CancelToken::new();
     token.cancel();
     let view = ExecGraph::write(&g, &scratch).with_cancel(Some(&token));
-    let error = validate_constraints(&view).unwrap_err();
+    let (slice, end) = view.unvalidated_redo(ValidationSlice::classify);
+    let error = validate_constraints(&view, &slice, end).unwrap_err();
     assert!(
         error.to_string().contains("query cancelled"),
         "expected the cancellation error, got {error}"
