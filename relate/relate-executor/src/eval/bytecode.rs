@@ -12,7 +12,7 @@
 
 use std::borrow::Cow;
 
-use relate_core::{NodeId, Result, Value};
+use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
@@ -305,6 +305,7 @@ impl PreparedBytecode<'_> {
         ops: &[Op],
         consts: &[Value],
         stack: &mut Vec<Value>,
+        cancel: Option<&CancelToken>,
         mut load_prop: impl FnMut(u16) -> Value,
     ) -> Result<bool> {
         stack.clear();
@@ -321,7 +322,7 @@ impl PreparedBytecode<'_> {
                 Op::Binary(bin_op) => {
                     let rhs = stack.pop().expect("bytecode stack underflow (rhs)");
                     let lhs = stack.pop().expect("bytecode stack underflow (lhs)");
-                    stack.push(binary_pure(bin_op, lhs, rhs)?);
+                    stack.push(binary_pure(cancel, bin_op, lhs, rhs)?);
                 }
                 Op::Unary(un_op) => {
                     let v = stack.pop().expect("bytecode stack underflow (unary)");
@@ -346,12 +347,19 @@ impl PreparedBytecode<'_> {
     /// the three-valued result holds under [`predicate_value_holds`].
     pub(crate) fn admits(&mut self, ctx: ExecCtx<'_>, node: NodeId) -> Result<bool> {
         let keys = &self.code.keys;
-        Self::eval_program(&self.code.ops, &self.consts, &mut self.stack, |idx| {
-            let key = &keys[idx as usize];
-            ctx.graph
-                .node_prop_resolved(node, key)
-                .unwrap_or(Value::Null)
-        })
+        let cancel = ctx.graph.cancel_token();
+        Self::eval_program(
+            &self.code.ops,
+            &self.consts,
+            &mut self.stack,
+            cancel,
+            |idx| {
+                let key = &keys[idx as usize];
+                ctx.graph
+                    .node_prop_resolved(node, key)
+                    .unwrap_or(Value::Null)
+            },
+        )
     }
 
     /// Evaluate the compiled predicate across candidate `ids` using `mask` to track active rows.
@@ -398,14 +406,20 @@ impl PreparedBytecode<'_> {
         }
 
         // Evaluate bytecode program per candidate row
+        let cancel = ctx.graph.cancel_token();
         let snapshot = *mask;
         for idx in snapshot.iter_set(ids.len()) {
-            let passed =
-                Self::eval_program(&self.code.ops, &self.consts, &mut self.stack, |k_idx| {
+            let passed = Self::eval_program(
+                &self.code.ops,
+                &self.consts,
+                &mut self.stack,
+                cancel,
+                |k_idx| {
                     self.prop_buffers[k_idx as usize][idx]
                         .clone()
                         .unwrap_or(Value::Null)
-                })?;
+                },
+            )?;
             if !passed {
                 mask.clear(idx);
             }

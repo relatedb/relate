@@ -263,6 +263,40 @@ fn regex_rejections_carry_the_neo4j_classes() {
     assert_eq!(run(Value::Null, int(42)).unwrap(), Value::Null);
 }
 
+/// ADR-0763: every `=~` entry funnels through the binary dispatcher's
+/// one cancellation poll — the general evaluator's view carries the
+/// handle, the comparison-only entries are handed the bare token — so
+/// a cancelled statement refuses the match before any bounded
+/// backtracking attempt runs, whichever entry the predicate reached.
+#[test]
+fn a_cancelled_statement_refuses_the_regex_before_the_match() {
+    let token = relate_core::CancelToken::new();
+    token.cancel();
+    // The comparison-only entry: the bare handle.
+    let error = binary_pure(
+        Some(&token),
+        BinaryOp::Regex,
+        s("aaaa"),
+        s(r"(?:(a+)(?=\1))+"),
+    )
+    .unwrap_err();
+    assert!(matches!(error, Error::Cancelled), "{error}");
+    // The general entry: the view carries the same handle.
+    let g = crate::graph::Graph::default();
+    let graph = crate::overlay::ExecGraph::read(&g).with_cancel(Some(&token));
+    let error = binary(&graph, BinaryOp::Regex, s("aaaa"), s(r"(?:(a+)(?=\1))+")).unwrap_err();
+    assert!(matches!(error, Error::Cancelled), "{error}");
+    // The controls: the same entries on a live statement answer the
+    // match — the poll is the only thing that differs — and a
+    // handle-less comparison (a test view, or the zone bounds) answers
+    // too: no token, no refusal.
+    let live = crate::overlay::ExecGraph::read(&g);
+    let matched = binary(&live, BinaryOp::Regex, s("a"), s(r"(?=a)a")).unwrap();
+    assert_eq!(matched, Value::Bool(true));
+    let matched = binary_pure(None, BinaryOp::Regex, s("a"), s(r"(?=a)a")).unwrap();
+    assert_eq!(matched, Value::Bool(true));
+}
+
 // `=~` is a whole-string match, not a substring search.
 #[test]
 fn regex_anchors_at_both_ends() {

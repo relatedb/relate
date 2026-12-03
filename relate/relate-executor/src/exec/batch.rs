@@ -64,7 +64,7 @@
 
 use std::cmp::Ordering;
 
-use relate_core::{NodeId, Result, Value};
+use relate_core::{CancelToken, NodeId, Result, Value};
 use relate_ir::{
     is_pred_op, var_prop_named, BinaryOp, Expr, MatchMode, NodePattern, PathPattern, UnaryOp,
 };
@@ -395,7 +395,13 @@ fn filter_chunk(
                     survivors.clear();
                     continue;
                 }
-                survivors = apply_cmp(chunk.column(*slot), *op, &bound_value, survivors)?;
+                survivors = apply_cmp(
+                    graph.cancel_token(),
+                    chunk.column(*slot),
+                    *op,
+                    &bound_value,
+                    survivors,
+                )?;
             }
             BatchPred::Bytecode(code) => {
                 survivors = apply_bytecode(ctx, code, batch, survivors)?;
@@ -431,20 +437,24 @@ fn zone_proves_no_match(op: BinaryOp, zone: &ColumnZone, bound: &Value) -> Resul
     let Some((min, max)) = zone.min_max() else {
         return Ok(false);
     };
+    // The zone bounds are the constant-time ordering and equality
+    // comparisons only — `=~` (and every string predicate) takes the
+    // `_ => false` arm above before a bound is evaluated, so no poll is
+    // needed here: nothing this fn can run costs more than a compare.
     Ok(match op {
         BinaryOp::Lt | BinaryOp::Lte => {
-            binary_pure(op, min.clone(), bound.clone())?.truthy() != Some(true)
+            binary_pure(None, op, min.clone(), bound.clone())?.truthy() != Some(true)
         }
         BinaryOp::Gt | BinaryOp::Gte => {
-            binary_pure(op, max.clone(), bound.clone())?.truthy() != Some(true)
+            binary_pure(None, op, max.clone(), bound.clone())?.truthy() != Some(true)
         }
         BinaryOp::Eq => {
             !(min.compare(bound).is_some_and(|o| o != Ordering::Greater)
                 && max.compare(bound).is_some_and(|o| o != Ordering::Less))
         }
         BinaryOp::Neq => {
-            binary_pure(op, min.clone(), bound.clone())?.truthy() != Some(true)
-                && binary_pure(op, max.clone(), bound.clone())?.truthy() != Some(true)
+            binary_pure(None, op, min.clone(), bound.clone())?.truthy() != Some(true)
+                && binary_pure(None, op, max.clone(), bound.clone())?.truthy() != Some(true)
         }
         _ => false,
     })
@@ -455,6 +465,7 @@ fn zone_proves_no_match(op: BinaryOp, zone: &ColumnZone, bound: &Value) -> Resul
 /// over-approximation once an earlier conjunct selected rows — so a skip
 /// stays a proof and a non-skip falls through to the row loop.
 fn apply_cmp(
+    cancel: Option<&CancelToken>,
     column: &Column,
     op: BinaryOp,
     bound: &Value,
@@ -476,7 +487,11 @@ fn apply_cmp(
             continue;
         }
         let value = column.value_at(row);
-        if binary_pure(op, value, bound.clone())?.truthy() == Some(true) {
+        // The handle threads the one regex poll (ADR-0763) into this row
+        // walk: a `=~` conjunct's match is a bounded backtracking
+        // attempt, and the survivor loop cannot wait for the batch's own
+        // cadence to observe a cancellation.
+        if binary_pure(cancel, op, value, bound.clone())?.truthy() == Some(true) {
             kept.push(row);
         }
     }
@@ -692,7 +707,7 @@ mod tests {
             .enumerate()
             .filter(|(_, value)| {
                 !(*value).is_null()
-                    && binary_pure(op, (*value).clone(), bound.clone())
+                    && binary_pure(None, op, (*value).clone(), bound.clone())
                         .expect("comparison operators cannot error")
                         .truthy()
                         == Some(true)
@@ -714,7 +729,7 @@ mod tests {
             (values, op, bound) in (typed_column(), pred_op(), bound()),
         ) {
             let column = Column::from_values(&values);
-            let zoned = apply_cmp(&column, op, &bound, (0..values.len()).collect())
+            let zoned = apply_cmp(None, &column, op, &bound, (0..values.len()).collect())
                 .expect("comparison operators cannot error");
             prop_assert_eq!(zoned, full_filter(&values, op, &bound));
         }

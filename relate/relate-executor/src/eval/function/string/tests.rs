@@ -343,6 +343,54 @@ fn regex_replace_expands_java_style_replacements() {
     assert_eq!(replace("abc", "(?<a>a)|(?<x>x)", "${x}").unwrap(), s("bc"));
 }
 
+/// The Java-dialect constructs the engines had to learn (ADR-0763):
+/// lookaround and backreference patterns now compile for
+/// `string.regexReplace` too — on the backtracking engine — and
+/// `\R`/`\Q…\E` translate onto whichever engine serves the pattern.
+/// Every expected string is the reference engine's `replaceAll`
+/// answer.
+#[test]
+fn regex_replace_accepts_javas_lookaround_backrefs_r_and_q() {
+    let g = Graph::default();
+    let graph = ExecGraph::read(&g);
+    let s = |v: &str| Value::String(v.into());
+    let replace = |input: &str, pattern: &str, replacement: &str| {
+        bi_string_regexreplace(
+            &graph,
+            "string.regexReplace",
+            vec![s(input), s(pattern), s(replacement)],
+        )
+    };
+    // A backreference capture feeds `$1` (the reference engine answers
+    // `"x[aaa]y"` for this one).
+    assert_eq!(replace("xaaay", r"(a+)", "[$1]").unwrap(), s("x[aaa]y"));
+    // A lookbehind capture, on the backtracking engine: the reference
+    // engine answers `"xa[a]cy"`.
+    assert_eq!(
+        replace("xabcy", r"(?<=(a))b", "[$1]").unwrap(),
+        s("xa[a]cy")
+    );
+    // A lookahead, with the replaced span chosen by it — the reference
+    // engine's own answers.
+    assert_eq!(replace("a1b2", r"\d(?=b)", "-").unwrap(), s("a-b2"));
+    assert_eq!(replace("a1b2", r"(?=b).", "!").unwrap(), s("a1!2"));
+    // A negative lookahead leaves the earlier run alone.
+    assert_eq!(replace("aab", r"a(?!a)", "-").unwrap(), s("a-b"));
+    // `\Q…\E` is a literal quote: the reference engine replaces the
+    // literal `.*` only.
+    assert_eq!(replace("x.*y.*", r"\Q.*\E", "!").unwrap(), s("x!y!"));
+    // `\R` matches the linebreak pair as one unit.
+    assert_eq!(replace("a\r\nb\rc", r"\R", "|").unwrap(), s("a|b|c"));
+    // The class-internal escapes Java refuses stay refused here too.
+    let error = replace("ab", r"(?=a)[\R]", "-").unwrap_err();
+    assert!(error.to_string().contains("InvalidRegex"));
+    let error = replace("ab", r"(a)[\1]", "-").unwrap_err();
+    assert!(error.to_string().contains("InvalidRegex"));
+    // A named backreference pattern, with the name addressed in the
+    // replacement (the reference engine answers `"[a]"`).
+    assert_eq!(replace("aa", r"(?<n>a)\k<n>", "[${n}]").unwrap(), s("[a]"));
+}
+
 /// The rejection taxonomy: every malformed reference is its own branch,
 /// asserted by its reason text so the branches cannot swap without
 /// failing.
@@ -521,218 +569,4 @@ fn split_with_the_wrong_argument_count_is_an_arity_error() {
     }
 }
 
-/// ADR-0463 round 2: the `regexReplace` pre-bound covers empty-matching
-/// patterns and empty inputs. A tiny configured cap (10 bytes) makes
-/// both incidences refuse; the old `input.len() * (replacement.len()+1)`
-/// bound charged 0 for an empty pattern or empty input and would have
-/// let the replacement allocation through.
-#[test]
-fn regex_replace_bound_covers_empty_pattern_and_empty_input() {
-    let mut g = Graph::default();
-    g.configure_expression_memory_limit(Some(10));
-    let graph = ExecGraph::read(&g);
-    let s = |v: &str| Value::String(v.into());
-    let replacement = "01234567890123456789"; // 20 bytes
-                                              // Empty pattern on a one-byte input: (1+1) * (20+1) = 42 > 10.
-    let error = bi_string_regexreplace(
-        &graph,
-        "string.regexReplace",
-        vec![s("x"), s(""), s(replacement)],
-    )
-    .expect_err("the empty-pattern bound must refuse");
-    assert!(
-        matches!(
-            error,
-            Error::Capacity {
-                limit: 10,
-                kind: relate_core::CapacityKind::Expression,
-                ..
-            }
-        ),
-        "{error}"
-    );
-    // Empty input: (0+1) * (20+1) = 21 > 10 (the old bound charged 0).
-    let error = bi_string_regexreplace(
-        &graph,
-        "string.regexReplace",
-        vec![s(""), s("x"), s(replacement)],
-    )
-    .expect_err("the empty-input bound must refuse");
-    assert!(
-        matches!(
-            error,
-            Error::Capacity {
-                limit: 10,
-                kind: relate_core::CapacityKind::Expression,
-                ..
-            }
-        ),
-        "{error}"
-    );
-}
-
-/// ADR-0463: every string builtin charges its projected allocation
-/// before producing it. With the statement budget already spent, even a
-/// tiny input is refused with the typed capacity error — the pin that
-/// each site charges at all (and before, not after, its allocation).
-/// `split`'s bound charges every part's own `Arc<str>` header: with a cap
-/// sized to the payload alone, a wide split refuses — the bound the
-/// reviewer's finding asked for (parts × header + payload + buffer).
-#[test]
-fn split_bound_charges_every_parts_string_header() {
-    let mut g = Graph::default();
-    // 100 bytes: enough for the payload+buffer figure of a 60-byte source
-    // (~60 + 61 slots x 24 = ~1.5 KB would refuse at any small cap, so use a
-    // cap just above the payload-free bound but below the per-part-header
-    // total). The empty delimiter yields one part per character.
-    g.configure_expression_memory_limit(Some(1_500));
-    let graph = ExecGraph::read(&g);
-    let source = "x".repeat(60);
-    let err = super::bi_split(
-        &graph,
-        "split",
-        vec![Value::String(source.into()), Value::String("".into())],
-    )
-    .expect_err("the per-part headers must push the split over the cap");
-    assert!(
-        matches!(err, Error::Capacity { .. }),
-        "expected a typed capacity refusal, got {err}"
-    );
-}
-
-/// S1/X1 (availability): the delimiter scan tests every delimiter byte at
-/// every source position — O(source × Σ delimiter lengths) — so the bound
-/// charges that. With a cap that comfortably fits the payload and a short
-/// delimiter, a list of long delimiters is refused instead of pinning a
-/// core in an uncharged per-position scan.
-#[test]
-fn split_bound_charges_the_delimiter_scan() {
-    let mut g = Graph::default();
-    g.configure_expression_memory_limit(Some(12_000));
-    let graph = ExecGraph::read(&g);
-    let source = "x".repeat(100);
-    let s = |v: &str| Value::String(v.into());
-    // Control: the payload plus a 2-byte delimiter fits.
-    bi_split(&graph, "split", vec![s(&source), s("d0")])
-        .expect("the payload with one short delimiter must fit");
-    // A 100 × 8-byte delimiter list adds 100 × 800 scan bytes over the same
-    // payload.
-    let delimiters: Vec<Value> = (0..100).map(|i| s(&format!("d{i:07}"))).collect();
-    let err = bi_split(
-        &graph,
-        "split",
-        vec![s(&source), Value::List(delimiters.into())],
-    )
-    .expect_err("the delimiter byte scan must be charged");
-    assert!(
-        matches!(err, Error::Capacity { .. }),
-        "expected a typed capacity refusal, got {err}"
-    );
-}
-
-/// S1 (availability): the delimiter scan samples the statement's
-/// cancellation token per examined position, so a cancelled statement stops
-/// inside the split instead of finishing the scan.
-#[test]
-fn a_cancelled_split_stops_inside_the_scan() {
-    let g = Graph::default();
-    let token = relate_core::CancelToken::new();
-    token.cancel();
-    let graph = ExecGraph::read(&g).with_cancel(Some(&token));
-    // More positions than the cancellation sampling window (1024).
-    let source = "a".repeat(2_048);
-    let err = bi_split(
-        &graph,
-        "split",
-        vec![Value::String(source.into()), Value::String(",".into())],
-    )
-    .expect_err("the split must observe the cancelled statement");
-    assert!(
-        err.to_string().contains("query cancelled"),
-        "expected the cancellation error, got {err}"
-    );
-}
-
-#[test]
-fn expression_budget_refuses_string_builtin_allocations() {
-    let mut g = Graph::default();
-    g.configure_expression_memory_limit(Some(1));
-    let graph = ExecGraph::read(&g);
-    let s = |v: &str| Value::String(v.into());
-    let cases: Vec<(&str, Result<Value>)> = vec![
-        (
-            "string.join",
-            bi_string_join(
-                &graph,
-                "string.join",
-                vec![Value::List(vec![s("ab"), s("cd")].into()), s(",")],
-            ),
-        ),
-        (
-            "replace",
-            bi_replace(&graph, "replace", vec![s("aaaa"), s("a"), s("bb")]),
-        ),
-        ("split", bi_split(&graph, "split", vec![s("a,b,c"), s(",")])),
-        (
-            "string.regexReplace",
-            bi_string_regexreplace(
-                &graph,
-                "string.regexReplace",
-                vec![s("abc"), s("b"), s("xx")],
-            ),
-        ),
-        (
-            "string.interp",
-            bi_string_interp(&graph, "string.interp", vec![s("a"), Value::Int(1)]),
-        ),
-    ];
-    for (name, result) in cases {
-        let error = result.expect_err(name);
-        assert!(
-            matches!(
-                error,
-                Error::Capacity {
-                    limit: 1,
-                    kind: relate_core::CapacityKind::Expression,
-                    ..
-                }
-            ),
-            "{name}: {error}"
-        );
-    }
-}
-
-/// ADR-0463 round 6 (security): Unicode normalization and case mapping can
-/// expand their input several-fold, so they charge a conservative
-/// `len × 12` bound through the seam before allocating. A 23 MB parameter —
-/// well under the 256 MiB cap itself — crosses the bound (276 MB) and must
-/// be refused typed, not handed to the allocator.
-#[test]
-fn unicode_expansion_charges_a_sound_bound_before_allocating() {
-    const LEN: usize = 23_000_000;
-    let g = Graph::default();
-    let params = std::collections::BTreeMap::from([(
-        "s".to_string(),
-        Value::String("a".repeat(LEN).into()),
-    )]);
-    for query in [
-        "RETURN normalize($s, NFKC) AS v",
-        "RETURN toUpper($s) AS v",
-        "RETURN toLower($s) AS v",
-    ] {
-        let error = crate::exec::test_support::try_exec_cypher_params(&g, query, &params)
-            .err()
-            .unwrap_or_else(|| panic!("{query} must be refused before allocating"));
-        assert!(
-            matches!(
-                error,
-                Error::Capacity {
-                    limit,
-                    kind: relate_core::CapacityKind::Expression,
-                    ..
-                } if limit == crate::memory::EXPRESSION_BUDGET_BYTES
-            ),
-            "{query}: {error}"
-        );
-    }
-}
+mod charges;

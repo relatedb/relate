@@ -308,6 +308,69 @@ fn eval_batch_differential_against_scalar_admits() {
     )
     .unwrap();
     check_differential(&g, &ids, &code9, &params);
+
+    // 10. Regex (ADR-0763): `=~` declines the store's vectorized filter —
+    // its per-value evaluation can run a bounded backtracking match, and
+    // the store's row loop has no cancellation cadence — so the batch
+    // path evaluates it per row through the bytecode, and the
+    // differential pins that the per-row answers equal the scalar ones.
+    let pred10 = Expr::Binary {
+        op: BinaryOp::Regex,
+        left: Box::new(var_prop("n", "tag")),
+        right: Box::new(Expr::String("al.*|be.*".into())),
+    };
+    let code10 = NodeBytecode::compile_entries_and_exprs(
+        Some(&v),
+        std::iter::empty(),
+        std::slice::from_ref(&pred10),
+    )
+    .unwrap();
+    check_differential(&g, &ids, &code10, &params);
+}
+
+/// ADR-0763: a cancelled statement refuses a batch regex predicate
+/// before any match attempt runs — the per-row bytecode carries the
+/// statement's bare cancel handle, and each row's `=~` polls it, so the
+/// batch's row loop observes a cancellation at its first candidate
+/// instead of after the whole survivor set (one bounded backtracking
+/// attempt per row would otherwise amortize any sampled cadence into a
+/// late observation).
+#[test]
+fn a_cancelled_batch_regex_refuses_before_the_match() {
+    let (g, ids) = make_test_graph();
+    let v = var_tok("n");
+    let pred = Expr::Binary {
+        op: BinaryOp::Regex,
+        left: Box::new(var_prop("n", "tag")),
+        right: Box::new(Expr::String("(?=a)al.*".into())),
+    };
+    let code = NodeBytecode::compile_entries_and_exprs(
+        Some(&v),
+        std::iter::empty(),
+        std::slice::from_ref(&pred),
+    )
+    .unwrap();
+    let token = relate_core::CancelToken::new();
+    token.cancel();
+    let graph = ExecGraph::read(&g).with_cancel(Some(&token));
+    let no_params = BTreeMap::new();
+    let ctx = ExecCtx::new(&graph, &no_params);
+    let mut prepared = code.prepare(ctx).unwrap();
+    let mut mask = SelectionMask::all_set(ids.len());
+    let error = prepared.eval_batch(ctx, &ids, &mut mask).unwrap_err();
+    assert!(matches!(error, relate_core::Error::Cancelled), "{error}");
+    // The single-candidate path polls the same handle.
+    let error = prepared.admits(ctx, ids[0]).unwrap_err();
+    assert!(matches!(error, relate_core::Error::Cancelled), "{error}");
+    // The control: the same program on a live statement answers — the
+    // first node's tag (`alpha`) matches the lookahead pattern.
+    let live = ExecGraph::read(&g);
+    let no_params = BTreeMap::new();
+    let ctx = ExecCtx::new(&live, &no_params);
+    let mut prepared = code.prepare(ctx).unwrap();
+    let mut mask = SelectionMask::all_set(ids.len());
+    prepared.eval_batch(ctx, &ids, &mut mask).unwrap();
+    assert!(mask.is_set(0), "alpha matches (?=a)al.*");
 }
 
 #[test]

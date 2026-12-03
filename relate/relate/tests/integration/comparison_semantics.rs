@@ -72,6 +72,86 @@ fn regex_match_does_not_chain() {
     );
 }
 
+// The Java regular-expression dialect's lookaround, backreference,
+// `\R` and `\Q…\E` constructs (ADR-0763): every value below is the
+// reference engine's, through the whole statement path — parse, plan,
+// evaluate — not just the compile cache.
+#[test]
+fn regex_match_accepts_javas_lookaround_backrefs_r_and_q() {
+    let mut c = connection();
+    // The finding's own five scenarios.
+    let r = row(
+        &mut c,
+        "RETURN 'a' =~ '(?=a)a' AS c1, 'a' =~ 'a(?!b)' AS c2, \
+                'aa' =~ '(a)\\1' AS c3, 'a' =~ '\\R' AS c4, \
+                '.*' =~ '\\Q.*\\E' AS c5",
+    );
+    assert_eq!(
+        r,
+        vec![
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Bool(true)
+        ]
+    );
+    // The near variants, also the reference engine's answers: negative
+    // lookahead fails, lookbehind at position 0 has nothing behind it,
+    // a consumed character first makes it hold, and a named
+    // backreference matches.
+    let r = row(
+        &mut c,
+        "RETURN 'ab' =~ 'a(?!b)' AS n1, 'ab' =~ '(?<=a)b' AS n2, \
+                'ab' =~ 'a(?<=a)b' AS n3, 'aa' =~ '(?<n>a)\\k<n>' AS n4, \
+                'ab' =~ '(a)\\1' AS n5, 'a\\nb' =~ 'a\\Rb' AS n6",
+    );
+    assert_eq!(
+        r,
+        vec![
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Bool(true)
+        ]
+    );
+    // The controls the finding reports as already agreeing still agree.
+    let r = row(
+        &mut c,
+        "RETURN 'a' =~ '(?i)A' AS k1, 'ab' =~ 'a|b' AS k2, \
+                'a' =~ '(?<n>a)' AS k3",
+    );
+    assert_eq!(
+        r,
+        vec![Value::Bool(true), Value::Bool(false), Value::Bool(true)]
+    );
+    // A stored predicate runs the same constructs over rows: the
+    // pattern compiles once for the statement and matches every row.
+    c.query("UNWIND ['aa', 'ab', 'ba'] AS w CREATE (:W {s: w})")
+        .unwrap();
+    let matched = row(
+        &mut c,
+        "MATCH (w:W) WHERE w.s =~ '(a)\\1' RETURN w.s AS s ORDER BY s",
+    );
+    assert_eq!(matched, vec![Value::String("aa".into())]);
+    // The escapes Java refuses inside a character class are errors
+    // here too, and a malformed lookaround is the ordinary invalid
+    // pattern.
+    for query in [
+        "RETURN 'a' =~ '[\\R]' AS c",
+        "RETURN 'a' =~ '[a\\1]' AS c",
+        "RETURN 'a' =~ '(?=a' AS c",
+    ] {
+        let text = common::err_text(c.execute(query));
+        assert!(
+            text.contains("invalid regular expression"),
+            "{query}: {text}"
+        );
+    }
+}
+
 // Maps compare by size, then sorted keys, then values; a null value under a
 // shared key makes the whole comparison null.
 #[test]

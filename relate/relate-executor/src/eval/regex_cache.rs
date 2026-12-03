@@ -1,5 +1,6 @@
 //! The compiled-pattern cache behind `=~` (LABS-1478) and
-//! `string.regexReplace` (REL8-618).
+//! `string.regexReplace` (REL8-618), and the engine choice beside it
+//! (ADR-0763).
 //!
 //! A regex compile costs microseconds to tens of microseconds; the match it
 //! feeds costs tens of nanoseconds. `WHERE n.name =~ $p` used to compile on
@@ -14,12 +15,19 @@
 //! fails exactly as before. A pattern whose program is past the cached
 //! budget is remembered as such (no program retained), so it skips the
 //! failed budgeted compile and pays only the one default-limit compile.
+//!
+//! Two engines serve the one Java dialect (ADR-0763): the `regex`
+//! crate's automata for every pattern without lookaround or
+//! backreferences, and a bounded backtracking engine for the ones with
+//! — the choice a pure function of the pattern text, so the cache key
+//! never changes.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::fmt;
 use std::num::NonZeroUsize;
 
-use crate::eval::regex_dialect::java_defaults;
+use crate::eval::regex_dialect::{java_defaults, ClassEscape, Dialect, Engine};
 use crate::recency::RecencySlots;
 
 use regex::{Regex, RegexBuilder};
@@ -33,10 +41,23 @@ const MAX_CACHED_PATTERN_BYTES: usize = 1024;
 /// statement stay within a few MiB.
 const MAX_CACHED_PROGRAM_BYTES: usize = 256 * 1024;
 
+/// The backtracking engine's budget, on every compile it serves —
+/// cached or not, a refusal is a property of the match, never of the
+/// cache. One million is the engine's own default: its worst-case
+/// single attempt is roughly 20–80 ms of release work, so the
+/// per-match cancellation sample in the replace loop bounds a
+/// statement's overshoot past its deadline to one negligible attempt
+/// (ADR-0763) — a smaller budget would refuse workaday patterns, a
+/// larger one would hold a worker past the deadline between samples.
+const BACKTRACK_LIMIT: usize = 1_000_000;
+
 /// Patterns kept per thread. A statement binds a handful of `=~` patterns;
 /// past this the oldest is dropped, so a stream of distinct dynamic
 /// patterns costs one compile each, as before, and never grows the table.
 const CACHED_PATTERNS: usize = 8;
+
+#[cfg(test)]
+mod tests;
 
 /// The compiled-pattern table: one bounded-recency [`RecencySlots`]
 /// over the repo's shared policy — the back holds the recently used
@@ -60,7 +81,7 @@ impl Slot {
     }
 }
 
-/// How a cached pattern is spelled to the regex crate: the same pattern
+/// How a cached pattern is spelled to its engine: the same pattern
 /// text compiles to two different programs, so the mode is part of the key.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::eval) enum Mode {
@@ -80,7 +101,7 @@ impl Mode {
 /// What the table knows about a pattern.
 enum Entry {
     /// The compiled program, within the cached budget.
-    Compiled(Regex),
+    Compiled(Program),
     /// Valid, but past the cached budget: answered by an uncached
     /// default-limit compile, remembered so the budgeted attempt is not
     /// repeated on every evaluation.
@@ -120,27 +141,342 @@ thread_local! {
 }
 
 /// The one authored rejection an invalid `=~` pattern reports — 22N11, an
-/// invalid-argument data exception — spelled once so the crate's own error
-/// type never crosses this module's seam.
+/// invalid-argument data exception — spelled once so the crates' own error
+/// types never cross this module's seam.
 fn invalid_regex() -> Error {
     Error::argument_error("invalid regular expression")
 }
 
+/// The one authored refusal for a match the backtracking engine's budget
+/// will not finish (ADR-0763): the pattern is valid — this is an
+/// execution refusal, never the invalid-pattern error.
+pub(in crate::eval) fn backtrack_refused(error: fancy_regex::Error) -> Error {
+    match &error {
+        fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::BacktrackLimitExceeded) => {
+            Error::execution(format!(
+                "regex backtracking limit exceeded: limit={BACKTRACK_LIMIT}"
+            ))
+        }
+        fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::StackOverflow) => {
+            Error::execution("regex backtracking stack exceeded")
+        }
+        // The engine's error enum is open; a future runtime refusal keeps
+        // this channel and carries its own text.
+        _ => Error::execution(format!("regex backtracking engine refused: {error}")),
+    }
+}
+
+/// One compiled pattern, on whichever engine its constructs need
+/// (ADR-0763). Both engines serve both modes from this one type; the
+/// choice is a pure function of the pattern text, so the cache key
+/// never changes.
+pub(in crate::eval) enum Program {
+    /// The `regex` crate: linear-time automata, the engine every
+    /// pattern without lookaround or backreferences keeps.
+    Automata(Regex),
+    /// The bounded backtracking engine: the same dialect, the
+    /// constructs the automata cannot express, and a backtracking
+    /// budget whose refusal is a typed error.
+    Backtrack(fancy_regex::Regex),
+}
+
+impl Program {
+    /// Whether `text` matches, the one match question `=~` asks — the
+    /// seam that owns the refusal mapping (a mid-match budget refusal
+    /// is an execution error here, never the invalid-pattern error the
+    /// compile channel reports). The automata engine cannot fail
+    /// mid-match; the backtracking engine can.
+    fn is_match(&self, text: &str) -> Result<bool> {
+        match self {
+            Program::Automata(re) => Ok(re.is_match(text)),
+            Program::Backtrack(re) => re.is_match(text).map_err(backtrack_refused),
+        }
+    }
+
+    /// Every match's captures over `input`, in match order — the seam
+    /// that owns the engines' iteration difference (ADR-0763): the
+    /// automata engine's iteration cannot fail, the backtracking
+    /// engine's can refuse at its budget mid-stream, and that refusal
+    /// reaches the caller as the authored execution error, never a
+    /// silent stop.
+    pub(in crate::eval) fn captures<'t>(&self, input: &'t str) -> MatchIter<'_, 't> {
+        match self {
+            Program::Automata(re) => MatchIter::Automata(re.captures_iter(input)),
+            Program::Backtrack(re) => MatchIter::Backtrack(re.captures_iter(input)),
+        }
+    }
+
+    /// Whether the pattern declared a group under `name` — the one
+    /// match over the engine union, the replacement grammar's name
+    /// table.
+    pub(in crate::eval) fn declares(&self, name: &str) -> bool {
+        match self {
+            Program::Automata(re) => re.capture_names().any(|declared| declared == Some(name)),
+            Program::Backtrack(re) => re.capture_names().any(|declared| declared == Some(name)),
+        }
+    }
+
+    /// The pattern's group count, group 0 included.
+    pub(in crate::eval) fn group_count(&self) -> usize {
+        match self {
+            Program::Automata(re) => re.captures_len(),
+            Program::Backtrack(re) => re.captures_len(),
+        }
+    }
+}
+
+/// The two engines' capture sets behind one type, the item
+/// [`MatchIter`] yields — and the one match over that union: the
+/// whole-match span and group text are answered here, never re-split
+/// at the grammar's side.
+pub(in crate::eval) enum EngineCaptures<'t> {
+    /// The automata engine's captures.
+    Automata(regex::Captures<'t>),
+    /// The backtracking engine's captures.
+    Backtrack(fancy_regex::Captures<'t, str>),
+}
+
+impl<'t> EngineCaptures<'t> {
+    /// The whole match's byte span — the emission cursor advances on
+    /// it.
+    pub(in crate::eval) fn whole_span(&self) -> (usize, usize) {
+        let span = match self {
+            EngineCaptures::Automata(captures) => captures
+                .get(0)
+                .map(|matched| (matched.start(), matched.end())),
+            EngineCaptures::Backtrack(captures) => captures
+                .get(0)
+                .map(|matched| (matched.start(), matched.end())),
+        };
+        span.expect("a match always has capture group 0")
+    }
+
+    /// The text of group `index`, `None` when it did not participate.
+    pub(in crate::eval) fn group(&self, index: usize) -> Option<&'t str> {
+        match self {
+            EngineCaptures::Automata(captures) => {
+                captures.get(index).map(|matched| matched.as_str())
+            }
+            EngineCaptures::Backtrack(captures) => {
+                captures.get(index).map(|matched| matched.as_str())
+            }
+        }
+    }
+
+    /// The text of the group declared under `name`, `None` when it did
+    /// not participate.
+    pub(in crate::eval) fn named(&self, name: &str) -> Option<&'t str> {
+        match self {
+            EngineCaptures::Automata(captures) => {
+                captures.name(name).map(|matched| matched.as_str())
+            }
+            EngineCaptures::Backtrack(captures) => {
+                captures.name(name).map(|matched| matched.as_str())
+            }
+        }
+    }
+}
+
+/// The two engines' capture iterators behind one item type: the
+/// match's captures, or the backtracking engine's mid-stream refusal —
+/// already the authored execution error.
+pub(in crate::eval) enum MatchIter<'p, 't> {
+    /// The automata engine's iterator.
+    Automata(regex::CaptureMatches<'p, 't>),
+    /// The backtracking engine's iterator.
+    Backtrack(fancy_regex::CaptureMatches<'p, 't, str>),
+}
+
+impl<'p, 't> Iterator for MatchIter<'p, 't> {
+    type Item = Result<EngineCaptures<'t>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            MatchIter::Automata(iter) => iter
+                .next()
+                .map(|captures| Ok(EngineCaptures::Automata(captures))),
+            MatchIter::Backtrack(iter) => iter.next().map(|captures| {
+                captures
+                    .map(EngineCaptures::Backtrack)
+                    .map_err(backtrack_refused)
+            }),
+        }
+    }
+}
+
+/// Why a pattern cannot compile: the dialect rejected a spelling Java
+/// refuses, or an engine refused the build. The display text keeps the
+/// callers' existing messages their shape — `InvalidRegex: <engine's
+/// own text>` for the replace path.
+#[derive(Debug)]
+pub(in crate::eval) enum PatternError {
+    /// A spelling the Java dialect itself refuses (ADR-0763): an
+    /// escape that is legal at the top of a pattern but not inside a
+    /// character class.
+    Dialect(ClassEscape),
+    /// The automata engine refused the build.
+    Automata(regex::Error),
+    /// The backtracking engine refused the build.
+    Backtrack(fancy_regex::Error),
+}
+
+impl fmt::Display for PatternError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PatternError::Dialect(escape) => escape.fmt(f),
+            PatternError::Automata(error) => error.fmt(f),
+            PatternError::Backtrack(error) => error.fmt(f),
+        }
+    }
+}
+
+/// What running a program can fail with, one channel so each caller
+/// unwraps once and maps by variant: the pattern never compiled, or
+/// the use refused at match time.
+#[derive(Debug)]
+pub(in crate::eval) enum UseError {
+    /// The pattern is invalid — the callers' invalid-regex class, the
+    /// reason carried for the caller that names it.
+    Invalid(PatternError),
+    /// The use refused at runtime: a backtracking budget refusal or a
+    /// cancellation, already the authored execution error.
+    Use(Error),
+}
+
+impl UseError {
+    /// The one invalid-pattern mapping (ADR-0763): the 22N11 class
+    /// every caller reports, the runtime refusal passing through
+    /// untouched. The replace path's `InvalidRegex:` channel is the
+    /// deliberate second spelling — stated here so the two can never
+    /// drift silently apart.
+    pub(in crate::eval) fn into_error(self) -> Error {
+        match self {
+            UseError::Invalid(_) => invalid_regex(),
+            UseError::Use(error) => error,
+        }
+    }
+}
+
 /// The one anchored spelling of a pattern: `=~` is a whole-string match
-/// (Neo4j's `Pattern.matches`), not a substring search — `'21_val' =~
-/// '1_.*'` is false. The non-capturing group keeps an alternation (`a|b`)
+/// (the reference engine's `Pattern.matches`), not a substring search —
+/// `'21_val' =~ '1_.*'` is false. The non-capturing group keeps an alternation (`a|b`)
 /// inside the anchors.
 fn anchored(pattern: &str) -> String {
     format!("^(?:{pattern})$")
 }
 
-/// The regex source a pattern compiles from under `mode`: the Java
-/// dialect's reading of the pattern, in the spelling `mode` needs.
-fn source(pattern: &str, mode: Mode) -> Cow<'_, str> {
-    let pattern = java_defaults(pattern);
-    match mode {
-        Mode::Anchored => Cow::Owned(anchored(&pattern)),
-        Mode::Search => pattern,
+/// The source a pattern compiles from under `mode`, with the engine its
+/// constructs need: the Java dialect's reading of the pattern — its
+/// own rejection surfaced as the invalid-pattern error — in the
+/// spelling `mode` needs.
+fn dialect(pattern: &str, mode: Mode) -> std::result::Result<Dialect<'_>, PatternError> {
+    let read = java_defaults(pattern).map_err(PatternError::Dialect)?;
+    let source = match mode {
+        Mode::Anchored => Cow::Owned(anchored(&read.source)),
+        Mode::Search => read.source,
+    };
+    Ok(Dialect {
+        source,
+        engine: read.engine,
+    })
+}
+
+/// Why a build refused: the pattern is invalid (never cached), or its
+/// program is past the budget it ran under — a budget is retryable at
+/// the engines' default limits, so the pattern may still be valid
+/// there.
+enum Refusal {
+    Invalid(PatternError),
+    PastLimits(PatternError),
+}
+
+impl Refusal {
+    /// The refusal's own error — the default limits' last word, and
+    /// the invalid case's reason everywhere.
+    fn into_error(self) -> PatternError {
+        match self {
+            Refusal::Invalid(error) | Refusal::PastLimits(error) => error,
+        }
+    }
+}
+
+/// Whether a backtracking-engine build error is a size refusal the
+/// default limits could recover from — one half of the ladder's one
+/// size question, the automata half spelled by
+/// [`compiled_too_big`]. The engine's error type does not separate a
+/// delegate size refusal from its other build refusals (the inner
+/// build error's kind is private to `regex-automata`), so this
+/// predicate takes the broader class — safe, because a budgeted
+/// build's retry at the default limits is what decides: a non-size
+/// refusal fails there the same way and is reported invalid, never
+/// cached. A parse error never reaches either predicate — it is an
+/// invalid pattern whatever the budget.
+fn over_budget(error: &fancy_regex::Error) -> bool {
+    matches!(
+        error,
+        fancy_regex::Error::CompileError(compiled)
+            if matches!(
+                &**compiled,
+                fancy_regex::CompileError::InnerError(_)
+                    | fancy_regex::CompileError::PatternTooComplex
+            )
+    )
+}
+
+/// Whether an automata-engine build error is a size refusal: the exact
+/// `CompiledTooBig` variant — this engine's error type does separate
+/// the size refusal, so the predicate takes exactly it.
+fn compiled_too_big(error: &regex::Error) -> bool {
+    matches!(error, regex::Error::CompiledTooBig(_))
+}
+
+/// The one compile ladder (ADR-0763): route on the dialect's engine,
+/// build on it under `budget` — the cached program budget bounding
+/// what a cached pattern retains, or `None` for the engines' own
+/// defaults. The routing and both builders exist exactly here — the
+/// callers choose a budget, never engines. The backtracking budget
+/// applies to every build it serves, cached or not: a refusal is a
+/// property of the match, never of the cache.
+fn build(dialect: &Dialect<'_>, budget: Option<usize>) -> std::result::Result<Program, Refusal> {
+    // Whether a size refusal is retryable: a budget's presence is that
+    // fact, asked once — the default limits are the last word, so a
+    // size refusal there is an invalid pattern.
+    let retryable = budget.is_some();
+    match dialect.engine {
+        Engine::Backtrack => {
+            let mut builder = fancy_regex::RegexBuilder::new(&dialect.source);
+            builder.backtrack_limit(BACKTRACK_LIMIT);
+            if let Some(budget) = budget {
+                builder
+                    .delegate_size_limit(budget)
+                    .delegate_dfa_size_limit(budget);
+            }
+            match builder.build() {
+                Ok(re) => Ok(Program::Backtrack(re)),
+                Err(error) if retryable && over_budget(&error) => {
+                    Err(Refusal::PastLimits(PatternError::Backtrack(error)))
+                }
+                Err(error) => Err(Refusal::Invalid(PatternError::Backtrack(error))),
+            }
+        }
+        Engine::Automata => {
+            let mut builder = RegexBuilder::new(&dialect.source);
+            if let Some(budget) = budget {
+                // The matcher's lazy-DFA cache would otherwise default to
+                // 2 MiB per cached pattern; bounded here so a cached program's
+                // total retention matches the budget above. A cache that
+                // outgrows it falls back to the slower NFA engine — never a
+                // wrong answer, never a build failure.
+                builder.size_limit(budget).dfa_size_limit(budget);
+            }
+            match builder.build() {
+                Ok(re) => Ok(Program::Automata(re)),
+                Err(error) if retryable && compiled_too_big(&error) => {
+                    Err(Refusal::PastLimits(PatternError::Automata(error)))
+                }
+                Err(error) => Err(Refusal::Invalid(PatternError::Automata(error))),
+            }
+        }
     }
 }
 
@@ -150,303 +486,62 @@ fn source(pattern: &str, mode: Mode) -> Cow<'_, str> {
 fn uncached<R>(
     pattern: &str,
     mode: Mode,
-    use_regex: impl FnOnce(&Regex) -> R,
-) -> std::result::Result<R, regex::Error> {
-    Regex::new(&source(pattern, mode)).map(|re| use_regex(&re))
+    use_program: impl FnOnce(&Program) -> Result<R>,
+) -> std::result::Result<R, UseError> {
+    let read = dialect(pattern, mode).map_err(UseError::Invalid)?;
+    let program = build(&read, None).map_err(|refusal| UseError::Invalid(refusal.into_error()))?;
+    use_program(&program).map_err(UseError::Use)
 }
 
-/// Runs `use_regex` on the compiled program for `pattern` under `mode`,
+/// Runs `use_program` on the compiled program for `pattern` under `mode`,
 /// compiling it once into the per-thread table when it fits the budget.
-/// An invalid pattern's compile error is returned, never cached.
-pub(in crate::eval) fn with_regex<R>(
+/// A fallible use is flattened into the one error channel, so each
+/// caller unwraps once and maps by variant.
+pub(in crate::eval) fn with_program<R>(
     pattern: &str,
     mode: Mode,
-    use_regex: impl FnOnce(&Regex) -> R,
-) -> std::result::Result<R, regex::Error> {
+    use_program: impl FnOnce(&Program) -> Result<R>,
+) -> std::result::Result<R, UseError> {
     // The admission rule first: a pattern too long to keep never consults
     // the table (it can never be in it).
     if pattern.len() > MAX_CACHED_PATTERN_BYTES {
-        return uncached(pattern, mode, use_regex);
+        return uncached(pattern, mode, use_program);
     }
     COMPILED.with(|cache| {
         match cache.borrow_mut().hit(pattern, mode) {
-            Some(Entry::Compiled(re)) => return Ok(use_regex(re)),
-            Some(Entry::OverBudget) => return uncached(pattern, mode, use_regex),
+            Some(Entry::Compiled(program)) => return use_program(program).map_err(UseError::Use),
+            Some(Entry::OverBudget) => return uncached(pattern, mode, use_program),
             None => {}
         }
-        let re = match RegexBuilder::new(&source(pattern, mode))
-            .size_limit(MAX_CACHED_PROGRAM_BYTES)
-            // The matcher's lazy-DFA cache would otherwise default to
-            // 2 MiB per cached pattern; bounded here so a cached program's
-            // total retention matches the budget above. A cache that
-            // outgrows it falls back to the slower NFA engine — never a
-            // wrong answer, never a build failure.
-            .dfa_size_limit(MAX_CACHED_PROGRAM_BYTES)
-            .build()
-        {
-            Ok(re) => re,
-            Err(regex::Error::CompiledTooBig(_)) => {
-                cache.borrow_mut().insert(pattern, mode, Entry::OverBudget);
-                return uncached(pattern, mode, use_regex);
+        let read = dialect(pattern, mode).map_err(UseError::Invalid)?;
+        match build(&read, Some(MAX_CACHED_PROGRAM_BYTES)) {
+            Ok(program) => {
+                let used = use_program(&program).map_err(UseError::Use);
+                cache
+                    .borrow_mut()
+                    .insert(pattern, mode, Entry::Compiled(program));
+                used
             }
+            // Past the cached budget: the default limits decide first —
+            // only a pattern they can build is remembered over budget,
+            // so one they refuse stays out of the table like any
+            // invalid pattern, and the budgeted attempt is not
+            // repeated either way.
+            Err(Refusal::PastLimits(_)) => match build(&read, None) {
+                Ok(program) => {
+                    cache.borrow_mut().insert(pattern, mode, Entry::OverBudget);
+                    use_program(&program).map_err(UseError::Use)
+                }
+                Err(refusal) => Err(UseError::Invalid(refusal.into_error())),
+            },
             // An invalid pattern fails exactly as before, never cached.
-            Err(error) => return Err(error),
-        };
-        let used = use_regex(&re);
-        cache
-            .borrow_mut()
-            .insert(pattern, mode, Entry::Compiled(re));
-        Ok(used)
+            Err(Refusal::Invalid(error)) => Err(UseError::Invalid(error)),
+        }
     })
 }
 
 /// Whether `text` matches `pattern` as a whole string.
-pub(super) fn regex_is_match(text: &str, pattern: &str) -> Result<bool> {
-    with_regex(pattern, Mode::Anchored, |re| re.is_match(text)).map_err(|_| invalid_regex())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matches_the_whole_string_and_keeps_alternation_anchored() {
-        assert!(regex_is_match("abc", "a.c").unwrap());
-        assert!(!regex_is_match("21_val", "1_.*").unwrap());
-        assert!(regex_is_match("b", "a|b").unwrap());
-        assert!(!regex_is_match("bx", "a|b").unwrap());
-    }
-
-    #[test]
-    fn the_search_mode_is_keyed_apart_from_the_anchored_one() {
-        // The same text is two programs: whole-string for `=~`, anywhere
-        // for `string.regexReplace`; each is cached under its own mode.
-        assert!(!regex_is_match("xabcx", "abc").unwrap());
-        for _ in 0..2 {
-            assert!(with_regex("abc", Mode::Search, |re| re.is_match("xabcx")).unwrap());
-        }
-        assert!(!regex_is_match("xabcx", "abc").unwrap());
-        COMPILED.with(|c| {
-            let table = &c.borrow().0;
-            assert_eq!(
-                table.iter().filter(|slot| &*slot.pattern == "abc").count(),
-                2
-            );
-        });
-    }
-
-    #[test]
-    fn a_cached_pattern_answers_like_a_fresh_one() {
-        for _ in 0..3 {
-            assert!(regex_is_match("hello", "h.*o").unwrap());
-            assert!(!regex_is_match("help", "h.*o").unwrap());
-        }
-    }
-
-    #[test]
-    fn an_invalid_pattern_is_never_cached() {
-        for _ in 0..3 {
-            assert!(regex_is_match("x", "(").is_err());
-        }
-        // A trailing lone backslash is one the dialect rewrite leaves to
-        // the compile, which rejects it as before.
-        assert!(regex_is_match("a", r"a\").is_err());
-        COMPILED.with(|c| assert!(c.borrow().0.iter().all(|slot| &*slot.pattern != "(")));
-    }
-
-    #[test]
-    fn an_over_budget_program_answers_uncached_from_the_default_limits() {
-        // `a{100000}`'s compiled program is past the cached budget but
-        // under the crate default, so it answers exactly as before; the
-        // table remembers it as over budget, never as a program.
-        let pattern = "a{100000}";
-        let text = "a".repeat(100_000);
-        for _ in 0..2 {
-            assert!(regex_is_match(&text, pattern).unwrap());
-        }
-        COMPILED.with(|c| {
-            let table = &c.borrow().0;
-            assert!(table
-                .iter()
-                .filter(|slot| &*slot.pattern == pattern)
-                .all(|slot| matches!(slot.entry, Entry::OverBudget)));
-            assert_eq!(
-                table
-                    .iter()
-                    .filter(|slot| &*slot.pattern == pattern)
-                    .count(),
-                1
-            );
-        });
-    }
-
-    #[test]
-    fn a_long_pattern_matches_but_is_never_cached() {
-        let long = format!("{}x", "a".repeat(MAX_CACHED_PATTERN_BYTES));
-        let text = format!("{}x", "a".repeat(MAX_CACHED_PATTERN_BYTES));
-        for _ in 0..3 {
-            assert!(regex_is_match(&text, &long).unwrap());
-        }
-        COMPILED.with(|c| {
-            assert!(c
-                .borrow()
-                .0
-                .iter()
-                .all(|slot| slot.pattern.len() <= MAX_CACHED_PATTERN_BYTES))
-        });
-    }
-
-    #[test]
-    fn a_hit_pattern_is_not_the_next_eviction_victim() {
-        // Prime a full table with "a|b" sunk to the front: the next
-        // eviction victim. The hit that follows refreshes it to the back,
-        // so the one distinct insert evicts the oldest primed pattern
-        // instead — without the refresh, "a|b" itself would be gone.
-        assert!(regex_is_match("b", "a|b").unwrap());
-        for i in 0..(CACHED_PATTERNS - 1) {
-            assert!(regex_is_match("a", &format!("a|p{i}")).unwrap());
-        }
-        assert!(regex_is_match("b", "a|b").unwrap());
-        assert!(regex_is_match("a", "a|q").unwrap());
-        COMPILED.with(|c| {
-            let table = &c.borrow().0;
-            assert!(table.iter().any(|slot| &*slot.pattern == "a|b"));
-            assert!(table.iter().all(|slot| &*slot.pattern != "a|p0"));
-            assert_eq!(table.len(), CACHED_PATTERNS);
-        });
-    }
-
-    /// Every assertion below is the answer `java.util.regex.Pattern`
-    /// gives, which is the dialect `=~` documents.
-    #[test]
-    fn the_class_escapes_are_ascii_as_in_java() {
-        // The Unicode letters a Unicode-aware `\w` would take.
-        assert!(!regex_is_match("é", r"\w+").unwrap());
-        assert!(!regex_is_match("日本語", r"\w+").unwrap());
-        assert!(!regex_is_match("١", r"\w").unwrap());
-        // ASCII word characters still match: `[a-zA-Z_0-9]`.
-        assert!(regex_is_match("a", r"\w+").unwrap());
-        assert!(regex_is_match("_", r"\w").unwrap());
-        assert!(regex_is_match("5", r"\w").unwrap());
-        // `\s` is the six ASCII whitespace characters, so U+00A0 is out
-        // and U+000B is in.
-        assert!(!regex_is_match("\u{a0}", r"\s").unwrap());
-        assert!(regex_is_match(" ", r"\s").unwrap());
-        assert!(regex_is_match("\u{b}", r"\s").unwrap());
-        assert!(!regex_is_match("\u{1c}", r"\s").unwrap());
-        // `\d` is `[0-9]`, not every Unicode decimal digit.
-        assert!(regex_is_match("1", r"\d").unwrap());
-        assert!(!regex_is_match("١", r"\d").unwrap());
-        // The negations are the exact complements, so a Unicode letter is
-        // `\W`, `\S` and `\D` at once.
-        assert!(regex_is_match("é", r"\W").unwrap());
-        assert!(!regex_is_match("a", r"\W").unwrap());
-        assert!(regex_is_match("é", r"\S").unwrap());
-        assert!(!regex_is_match(" ", r"\S").unwrap());
-        assert!(regex_is_match("é", r"\D").unwrap());
-        assert!(!regex_is_match("0", r"\D").unwrap());
-    }
-
-    #[test]
-    fn a_class_escape_reads_the_same_inside_a_character_class() {
-        // The ASCII set is spliced, so it carries into a class, a negated
-        // class and an intersection exactly as Java's does.
-        assert!(!regex_is_match("é", r"[\w]").unwrap());
-        assert!(regex_is_match("a", r"[\w]").unwrap());
-        assert!(regex_is_match("é", r"[^\w]").unwrap());
-        assert!(!regex_is_match("a", r"[^\w]").unwrap());
-        assert!(regex_is_match("é", r"[\W]").unwrap());
-        assert!(!regex_is_match("é", r"[^\W]").unwrap());
-        assert!(!regex_is_match("é", r"[\w\s]").unwrap());
-        assert!(regex_is_match("é", r"[\S]").unwrap());
-        assert!(regex_is_match("é", r"[\D]").unwrap());
-        assert!(regex_is_match("é", r"[^\wx]").unwrap());
-        assert!(!regex_is_match("x", r"[^\wx]").unwrap());
-        assert!(regex_is_match("b", r"[\w&&[^ac]]").unwrap());
-        assert!(!regex_is_match("a", r"[\w&&[^ac]]").unwrap());
-        // A quantified or alternated escape keeps its shape: the splice is
-        // one class, never a bare sequence an operator could split.
-        assert!(regex_is_match("a_9", r"\w{3}").unwrap());
-        assert!(regex_is_match("é", r"\w|\W").unwrap());
-    }
-
-    #[test]
-    fn a_posix_bracket_class_is_the_literal_set_java_reads() {
-        // Java has no POSIX bracket classes: `[[:alpha:]]` is a nested set
-        // of `:`, `a`, `l`, `p`, `h`.
-        assert!(!regex_is_match("A", "[[:alpha:]]").unwrap());
-        assert!(!regex_is_match("x", "[[:alpha:]]").unwrap());
-        assert!(regex_is_match("a", "[[:alpha:]]").unwrap());
-        assert!(regex_is_match("h", "[[:alpha:]]").unwrap());
-        assert!(regex_is_match(":", "[[:alpha:]]").unwrap());
-        // Same for a name the regex crate would otherwise take, and for
-        // one it would reject outright.
-        assert!(!regex_is_match("0", "[[:digit:]]").unwrap());
-        assert!(regex_is_match("d", "[[:digit:]]").unwrap());
-        assert!(regex_is_match("b", "[[:bogus:]]").unwrap());
-        assert!(!regex_is_match("a", "[[:bogus:]]").unwrap());
-        // Negated, nested deeper, or beside another member — still the
-        // literal reading.
-        assert!(regex_is_match("^", "[[:^alpha:]]").unwrap());
-        assert!(!regex_is_match("x", "[[:^alpha:]]").unwrap());
-        assert!(regex_is_match("a", "[[[:alpha:]]]").unwrap());
-        assert!(!regex_is_match("x", "[[[:alpha:]]]").unwrap());
-        assert!(regex_is_match("x", "[[:alpha:]x]").unwrap());
-        // A single bracket pair is the same set without the nesting.
-        assert!(regex_is_match("a", "[:alpha:]").unwrap());
-        assert!(!regex_is_match("A", "[:alpha:]").unwrap());
-    }
-
-    #[test]
-    fn everything_outside_the_rewrite_keeps_its_unicode_behavior() {
-        // Java's `.`, negated classes and `\p{…}` are Unicode-aware, and
-        // non-ASCII literals match themselves — none of it is rewritten.
-        assert!(regex_is_match("é", ".").unwrap());
-        assert!(regex_is_match("é", "[^a]").unwrap());
-        assert!(regex_is_match("é", r"\p{L}").unwrap());
-        assert!(regex_is_match("é", "é").unwrap());
-        assert!(regex_is_match("日本語", "日本語").unwrap());
-        assert!(!regex_is_match("é", "[^é]").unwrap());
-        // Java's `\b` is Unicode-aware even beside the ASCII class
-        // escapes, so it is left exactly as the regex crate spells it.
-        assert!(regex_is_match("é", r"\bé\b").unwrap());
-        assert!(regex_is_match("aé", r"a\Bé").unwrap());
-        assert!(!regex_is_match("aé", r"a\bé").unwrap());
-        // Inline flags and groups keep working.
-        assert!(regex_is_match("a", "(?i)A").unwrap());
-        assert!(regex_is_match("a", "(?<n>a)").unwrap());
-        assert!(!regex_is_match("ab", "a|b").unwrap());
-        // An escaped backslash is a literal `\`, so the `w` after it is an
-        // ordinary character, never a class escape.
-        assert!(regex_is_match(r"\w", r"\\w").unwrap());
-        assert!(!regex_is_match("a", r"\\w").unwrap());
-        // The ASCII sets survive an inline `(?x)`, which strips literal
-        // whitespace from a pattern.
-        assert!(regex_is_match(" ", r"(?x)\s").unwrap());
-    }
-
-    #[test]
-    fn every_mode_carries_the_same_defaults() {
-        // The dialect is applied at the seam both modes compile through,
-        // so `string.regexReplace`'s `\w` is as ASCII as `=~`'s, and its
-        // POSIX-looking brackets as literal. Stated over the enum's own
-        // table, so a new mode is covered here the moment it is declared.
-        for mode in Mode::ALL {
-            assert!(with_regex("é", mode, |re| re.is_match("é")).unwrap());
-            assert!(with_regex(r"\w+", mode, |re| re.is_match("abc")).unwrap());
-            assert!(!with_regex(r"\w+", mode, |re| re.is_match("é")).unwrap());
-            assert!(!with_regex("[[:alpha:]]", mode, |re| re.is_match("A")).unwrap());
-            assert!(with_regex("[[:alpha:]]", mode, |re| re.is_match("a")).unwrap());
-        }
-    }
-
-    #[test]
-    fn the_table_stays_bounded_under_distinct_patterns() {
-        for i in 0..(CACHED_PATTERNS * 4) {
-            assert!(regex_is_match("a", &format!("a|b{i}")).unwrap());
-        }
-        COMPILED.with(|c| assert_eq!(c.borrow().0.len(), CACHED_PATTERNS));
-        // The first pattern was evicted and still answers correctly.
-        assert!(regex_is_match("a", "a|b0").unwrap());
-    }
+pub(in crate::eval) fn regex_is_match(text: &str, pattern: &str) -> Result<bool> {
+    with_program(pattern, Mode::Anchored, |program| program.is_match(text))
+        .map_err(UseError::into_error)
 }

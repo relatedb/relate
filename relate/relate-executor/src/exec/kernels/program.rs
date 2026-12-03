@@ -242,7 +242,15 @@ impl PropCheck for CmpCheck<'_> {
         if have.is_null() {
             return Ok(false);
         }
-        predicate_value_holds(&binary_pure(self.op, have, self.value.clone())?)
+        // The kernel holds the statement's view, so its comparison
+        // carries the bare cancel handle — the one regex poll (ADR-0763)
+        // reaches this contracted program like every other `=~` entry.
+        predicate_value_holds(&binary_pure(
+            ctx.graph.cancel_token(),
+            self.op,
+            have,
+            self.value.clone(),
+        )?)
     }
 }
 

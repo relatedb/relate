@@ -564,6 +564,15 @@ impl PropStore for VortexStore {
         if !relate_ir::is_pred_op(op) {
             return None;
         }
+        // `=~` declines here, at the seam its row loop would violate: a
+        // backtracking match attempt costs long-loop time (ADR-0763) and
+        // this loop has no statement context to poll between attempts —
+        // the caller falls back to its per-row evaluation, which carries
+        // the cancel handle. The invariant lives with the loop, never
+        // with a caller-side carve-out.
+        if matches!(op, BinaryOp::Regex) {
+            return None;
+        }
         if lit.is_null() {
             let full_words = ids.len() / 64;
             for item in mask.iter_mut().take(full_words) {
@@ -612,7 +621,14 @@ impl PropStore for VortexStore {
             };
             let matches = match val {
                 Some(v) => {
-                    let result = crate::eval::binary_pure(op, v.clone(), lit.clone()).ok()?;
+                    // No cancel handle here: the store's row loop is a
+                    // trait method with no statement context, so its one
+                    // driver (`node_filter_range`, from the bytecode
+                    // batch evaluator) declines `=~` before reaching it —
+                    // only the constant-time comparisons this filter can
+                    // serve ever run (ADR-0763's poll lives with the
+                    // per-row loop the driver falls back to).
+                    let result = crate::eval::binary_pure(None, op, v.clone(), lit.clone()).ok()?;
                     crate::eval::predicate_value_holds(&result).ok()?
                 }
                 None => false,

@@ -62,6 +62,20 @@ impl CancelToken {
     pub fn timed_out(&self) -> bool {
         self.timed_out.load(Ordering::Acquire)
     }
+
+    /// The one canonical cancellation poll (ADR-0111): `Ok(())` while the
+    /// statement runs, the typed cancellation error once a caller (or the
+    /// statement deadline) cancelled. Every evaluation site that can run
+    /// slow work reads this — the view's `check_cancelled`, the
+    /// comparison-only regex entries that hold no view but carry the
+    /// bare handle — so the read has one spelling and one home.
+    pub fn check(&self) -> crate::Result<()> {
+        if self.is_cancelled() {
+            Err(crate::Error::cancelled())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -383,13 +383,27 @@ impl<'a> ExecGraph<'a> {
     /// Check the attached [`CancelToken`], returning
     /// `Error::Cancelled` (`query cancelled`) once it is cancelled. Called at
     /// row-production points and inside long loops; a view without a token is
-    /// never cancelled. See ADR-0111.
+    /// never cancelled. See ADR-0111. The read itself is
+    /// [`CancelToken::check`], the one canonical poll — the same read the
+    /// comparison-only evaluation entries take through
+    /// [`Self::cancel_token`].
     #[inline]
     pub(crate) fn check_cancelled(&self) -> Result<()> {
         match self.cancel {
-            Some(token) if token.is_cancelled() => Err(relate_core::Error::cancelled()),
-            _ => Ok(()),
+            Some(token) => token.check(),
+            None => Ok(()),
         }
+    }
+
+    /// The statement's bare [`CancelToken`] handle — the cancellation
+    /// capability the comparison-only evaluation entries carry (they hold
+    /// no view, so they cannot charge, but a regex match must still poll:
+    /// ADR-0763 bounds one backtracking attempt, not the row batch
+    /// around it). `None` for views that do not participate in
+    /// cancellation (tests, diagnostics, the same set as
+    /// [`Self::check_cancelled`]'s `None`).
+    pub(crate) fn cancel_token(&self) -> Option<&CancelToken> {
+        self.cancel
     }
 
     /// Sample one hot-loop iteration against the statement-wide cancellation

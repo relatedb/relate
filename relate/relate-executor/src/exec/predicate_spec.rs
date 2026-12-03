@@ -57,7 +57,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use relate_core::{temporal, NodeId, Result, Value};
+use relate_core::{temporal, CancelToken, NodeId, Result, Value};
 use relate_ir::{is_pred_op, BinaryOp, Expr, NodePattern, PathPattern};
 use relate_names::SmallName;
 use relate_planner::Bound;
@@ -126,14 +126,18 @@ impl InlinePred {
     /// Evaluate against one candidate's record. The comparison is the
     /// shared `binary` over the same operands the generic evaluation
     /// produces, so truthiness, null handling, and errors are identical.
-    fn ok(&self, node: &ScanNode<'_>) -> Result<bool> {
+    /// `cancel` is the statement's bare handle — a `=~` conjunct's match
+    /// is a bounded backtracking attempt (ADR-0763), and the candidate
+    /// gate runs per node with no row-production cadence of its own to
+    /// observe a cancellation between attempts.
+    fn ok(&self, cancel: Option<&CancelToken>, node: &ScanNode<'_>) -> Result<bool> {
         let value = match self {
             Self::Prop {
                 key,
                 kid,
                 op,
                 bound,
-            } => binary_pure(*op, node.prop(key, *kid), bound.clone())?,
+            } => binary_pure(cancel, *op, node.prop(key, *kid), bound.clone())?,
             Self::Temporal {
                 ctor,
                 key,
@@ -162,7 +166,7 @@ impl InlinePred {
                     },
                     _ => construct()?,
                 };
-                binary_pure(*op, left, bound.clone())?
+                binary_pure(cancel, *op, left, bound.clone())?
             }
         };
         Ok(matches!(value, Value::Bool(true)))
@@ -259,7 +263,7 @@ impl VarSpec {
     /// the caller opened. The label-first order is `node_ok`'s — a
     /// predicate that errors must not run for a candidate the label
     /// check would have rejected.
-    fn ok(&self, node: &ScanNode<'_>) -> Result<bool> {
+    fn ok(&self, cancel: Option<&CancelToken>, node: &ScanNode<'_>) -> Result<bool> {
         if !self
             .labels
             .iter()
@@ -268,7 +272,7 @@ impl VarSpec {
             return Ok(false);
         }
         for pred in &self.preds {
-            if !pred.ok(node)? {
+            if !pred.ok(cancel, node)? {
                 return Ok(false);
             }
         }
@@ -584,7 +588,7 @@ pub(crate) fn candidate_ok(
         Some(spec) => {
             #[cfg(test)]
             SPEC_GATES.with(|count| count.set(count.get() + 1));
-            graph.node_scan_check(id, |node| spec.ok(&node))
+            graph.node_scan_check(id, |node| spec.ok(graph.cancel_token(), &node))
         }
         None => Ok(true),
     }

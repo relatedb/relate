@@ -17,7 +17,7 @@ use super::super::string::{
     trim_spec_function, TrimMode,
 };
 use super::render_scalar;
-use crate::eval::regex_cache::{with_regex, Mode};
+use crate::eval::regex_cache::{with_program, Mode, UseError};
 
 mod regex_replace;
 
@@ -486,31 +486,44 @@ pub(super) fn bi_string_regexreplace(
             Some(Value::String(pattern)),
             Some(Value::String(replacement)),
         ) => {
-            // ADR-0463: the replacement allocation happens inside the
-            // regex crate and has no interception point, so charge a
-            // conservative pre-bound before the call. `(input.len() + 1)`
-            // covers an empty-matching pattern (`""`, `a*`), which can
-            // match at the end of every input position (n + 1 matches);
-            // `(replacement.len() + 1)` covers the inserted text and a
-            // separator. The product is saturating, so an extreme pair
-            // saturates to the refusal instead of wrapping. This is an
-            // upper bound, not an exact size: a pattern that matches
-            // nothing still pays it (documented imprecision, ADR-0463).
-            graph.charge_expression(
-                (input.len() as u64)
-                    .saturating_add(1)
-                    .saturating_mul((replacement.len() as u64).saturating_add(1)),
-            )?;
+            charge_replace_bound(graph, input, replacement)?;
             // The compiled program comes from the per-thread pattern cache
-            // (REL8-618): a constant pattern over many rows compiles once.
-            let replaced = with_regex(pattern, Mode::Search, |re| {
-                replace_all_java(re, input, replacement)
+            // (REL8-618), on whichever engine the pattern's constructs
+            // need (ADR-0763): a constant pattern over many rows compiles
+            // once.
+            let replaced = with_program(pattern, Mode::Search, |program| {
+                replace_all_java(graph, program, input, replacement)
             })
-            .map_err(|error| Error::execution(format!("InvalidRegex: {error}")))??;
+            .map_err(|failure| match failure {
+                UseError::Invalid(error) => Error::execution(format!("InvalidRegex: {error}")),
+                UseError::Use(error) => error,
+            })?;
             Value::String(replaced.into())
         }
         _ => return Err(Error::invalid_argument_type("string.regexReplace")),
     })
+}
+/// The replace call's pre-allocation charge (ADR-0463): the common
+/// amplification up front — `(input.len() + 1)` covers an empty-matching
+/// pattern (`""`, `a*`), which can match at the end of every input
+/// position (n + 1 matches), and `(replacement.len() + 1)` covers the
+/// inserted text and a separator. The product is saturating, so an
+/// extreme pair saturates to the refusal instead of wrapping. This is
+/// an upper bound for match-contained captures, not an exact size: the
+/// loop in `regex_replace` charges each match's actual emission — a
+/// lookaround capture can hold text its match does not span
+/// (ADR-0763) — and a pattern that matches nothing still pays this
+/// pre-bound (documented imprecision, ADR-0463).
+fn charge_replace_bound(graph: &ExecGraph<'_>, input: &str, replacement: &str) -> Result<()> {
+    // The header term is `str_logical_bytes("")` for the one result
+    // string; the payload composition mirrors `charge_split_bound`.
+    graph.charge_expression(
+        relate_core::str_logical_bytes("").saturating_add(
+            (input.len() as u64)
+                .saturating_add(1)
+                .saturating_mul((replacement.len() as u64).saturating_add(1)),
+        ),
+    )
 }
 /// ADR-0175: a `substring()` / `left()` / `right()` start/length argument
 /// (Neo4j's `asIntExact(allowFloats=true)`, CypherFunctions.java L1748):

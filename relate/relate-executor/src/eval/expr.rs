@@ -5,7 +5,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use relate_core::{integer_args, temporal, Error, Result, Value, SUBSCRIPT_LIST_OR_MAP_DETAIL};
+use relate_core::{
+    integer_args, temporal, CancelToken, Error, Result, Value, SUBSCRIPT_LIST_OR_MAP_DETAIL,
+};
 use relate_ir::{BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
@@ -103,19 +105,33 @@ pub(crate) fn unary(op: UnaryOp, v: Value) -> Result<Value> {
 }
 
 pub(crate) fn binary(graph: &ExecGraph<'_>, op: BinaryOp, l: Value, r: Value) -> Result<Value> {
-    binary_inner(Some(graph), op, l, r)
+    binary_inner(Some(graph), graph.cancel_token(), op, l, r)
 }
 
 /// The comparison-only entry: the batch/kernel/predicate-spec sites compare
-/// already-evaluated values and have no graph in scope, so they cannot charge
-/// an allocating `+`/`||`. Those operators are refused here rather than
-/// silently bypassing the ADR-0463 seam; every comparison op dispatches
-/// exactly as [`binary`] does.
-pub(crate) fn binary_pure(op: BinaryOp, l: Value, r: Value) -> Result<Value> {
-    binary_inner(None, op, l, r)
+/// already-evaluated values and hold no view, so they cannot charge an
+/// allocating `+`/`||` (refused here rather than silently bypassing the
+/// ADR-0463 seam) — but they carry the statement's bare cancel handle,
+/// because a `=~` comparison can run a bounded backtracking match
+/// (ADR-0763) whose one attempt costs long-loop time, and the poll
+/// cannot wait for the driving loop's own row cadence. Every comparison
+/// op dispatches exactly as [`binary`] does.
+pub(crate) fn binary_pure(
+    cancel: Option<&CancelToken>,
+    op: BinaryOp,
+    l: Value,
+    r: Value,
+) -> Result<Value> {
+    binary_inner(None, cancel, op, l, r)
 }
 
-fn binary_inner(charge: Option<&ExecGraph<'_>>, op: BinaryOp, l: Value, r: Value) -> Result<Value> {
+fn binary_inner(
+    charge: Option<&ExecGraph<'_>>,
+    cancel: Option<&CancelToken>,
+    op: BinaryOp,
+    l: Value,
+    r: Value,
+) -> Result<Value> {
     Ok(match op {
         BinaryOp::Eq => l.cypher_eq(&r),
         BinaryOp::Neq => match l.cypher_eq(&r) {
@@ -182,19 +198,19 @@ fn binary_inner(charge: Option<&ExecGraph<'_>>, op: BinaryOp, l: Value, r: Value
         BinaryOp::StartsWith => str_pred(l, r, |a, b| a.starts_with(b)),
         BinaryOp::EndsWith => str_pred(l, r, |a, b| a.ends_with(b)),
         BinaryOp::Contains => str_pred(l, r, |a, b| a.contains(b)),
-        BinaryOp::Regex => match (&l, &r) {
-            (Value::Null, _) | (_, Value::Null) => Value::Null,
-            // 22N11 is an invalid-argument (data exception) rejection,
-            // mapped where the cache module's seam ends.
-            (Value::String(a), Value::String(b)) => Value::Bool(regex_is_match(a, b)?),
-            // A non-null non-string operand is 22NB1, a type mismatch
-            // (Neo4j), not a null result.
-            _ => {
-                return Err(Error::invalid_argument_type(
-                    "the regex operator requires string operands",
-                ))
+        BinaryOp::Regex => {
+            // The one cancellation poll for every `=~` entry: the handle
+            // is the same token whichever side brought it — the general
+            // evaluator's view carries it, the comparison-only entries
+            // are handed it — because one backtracking attempt can cost
+            // long-loop time (ADR-0763's budget bounds an attempt, not
+            // the row batch around it) and the poll cannot wait for the
+            // driving loop's own cadence.
+            if let Some(token) = cancel {
+                token.check()?;
             }
-        },
+            regex_pred(&l, &r)?
+        }
     })
 }
 
@@ -378,6 +394,24 @@ pub(crate) fn str_pred(l: Value, r: Value, f: impl Fn(&str, &str) -> bool) -> Va
         (Value::String(a), Value::String(b)) => Value::Bool(f(a, b)),
         _ => Value::Null,
     }
+}
+
+/// The `=~` predicate's three policies in one place: null propagates,
+/// non-string operands are the 22NB1 type mismatch, and a string match
+/// runs whole-string against the Java dialect (the cache seam's
+/// invalid-pattern mapping, 22N11). The cancellation poll is the
+/// caller's (the binary dispatcher's Regex arm) — the one site every
+/// entry funnels through, so the match policies here stay pure.
+pub(crate) fn regex_pred(l: &Value, r: &Value) -> Result<Value> {
+    Ok(match (l, r) {
+        (Value::Null, _) | (_, Value::Null) => Value::Null,
+        (Value::String(a), Value::String(b)) => Value::Bool(regex_is_match(a, b)?),
+        _ => {
+            return Err(Error::invalid_argument_type(
+                "the regex operator requires string operands",
+            ))
+        }
+    })
 }
 
 pub(crate) fn subscript(graph: &ExecGraph<'_>, v: &Value, index: Value) -> Result<Value> {

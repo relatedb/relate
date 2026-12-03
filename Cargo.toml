@@ -125,6 +125,12 @@ chrono-tz = "0.10"
 indexmap = { version = "2", features = ["serde"] }
 unicode-normalization = "0.1"
 regex = "1"
+# The Java-dialect lookaround/backreference engine behind `=~` (ADR-0763):
+# a bounded backtracking VM over the same regex-automata machinery the
+# `regex` crate uses. The tree already carried fancy-regex 0.14 (a dev
+# closure's dependency) with bit-set; this adds the 0.20 copy the
+# engine links, for its variable-length lookbehind and capture APIs.
+fancy-regex = "0.20"
 thiserror = "2"
 
 # Spatial
