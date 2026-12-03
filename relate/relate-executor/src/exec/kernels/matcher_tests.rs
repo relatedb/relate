@@ -92,19 +92,26 @@ fn matched_plan_shapes() {
         "MATCH (a)-[:x]->(b)-[:y]->(c) WHERE b.k = 1 OR NOT b.j IS NULL RETURN a",
         "chain",
     );
-    // 1-hop, 5+ hops, and cyclic patterns match the composable morsel pipeline:
+    // 1-hop, 5+ hops, cyclic patterns, and disjunctive static rel types
+    // match the composable morsel pipeline:
     matched("MATCH (a)-[:x]->(b) RETURN a", "chain");
     matched(
         "MATCH (a)-[:x]->(b)-[:y]->(c)-[:z]->(d)-[:w]->(e)-[:v]->(f) RETURN a",
         "chain",
     );
     matched("MATCH (a)-[:x]->(a)-[:y]->(c) RETURN a", "chain");
+    matched("MATCH (a)-[:x|:y]->(b)-[:z]->(c) RETURN a", "chain");
 }
 
 // Acceptance 1: the unmatched plan shapes — every structural proof's
 // decline, each keeping the per-row walker.
 #[test]
 fn unmatched_plan_shapes() {
+    // Non-disjunctive relationship type expressions keep the walker's
+    // `type_expr` evaluation (`types_are_complete_filter` is false).
+    declined("MATCH (a)-[:!x]->(b)-[:z]->(c) RETURN a");
+    declined("MATCH (a)-[:x&y]->(b)-[:z]->(c) RETURN a");
+    declined("MATCH (a)-[:%]->(b)-[:z]->(c) RETURN a");
     // Scan segment only: the batch chain's family, not a traversal.
     declined("MATCH (c:Comment) WHERE c.k > 1 RETURN c");
     // Var-length past the unroll bound MAX_UNROLL_HOPS (32) keeps the recursive walker / frontier.

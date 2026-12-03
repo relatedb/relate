@@ -261,15 +261,15 @@ fn plain_pattern(path: &PathPattern) -> Option<()> {
         // Var-length and quantified hops keep the recursive walker; a
         // rel property map keeps the walker's `rel_edge_ok`; a non-1
         // bound is a quantified spelling; a type expression the
-        // retained `types` list cannot serve alone — anything but a
-        // single static type — keeps the walker's own `type_expr`
-        // evaluation (the single-type bound is also what the degree
-        // estimator prices).
+        // retained `types` list cannot serve alone — negated,
+        // conjunctive, or wildcard type expressions — keeps the
+        // walker's own `type_expr` evaluation. Disjunctive static
+        // type lists (`[:A|B]`) are served directly by `rel.types`.
         // The quantifier invariant is the predicate's one spelling
         // (`is_single_fixed_hop` declines var-length and non-1 bounds
         // alike); `rel_plain` carries the property-map and inline-WHERE
         // facts, the type predicate the rest.
-        if !rel_plain(rel) || !rel.type_expr_is_single_static_type() || !rel.is_single_fixed_hop() {
+        if !rel_plain(rel) || !rel.types_are_complete_filter() || !rel.is_single_fixed_hop() {
             return None;
         }
     }

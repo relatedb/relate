@@ -847,3 +847,78 @@ fn leading_const_with_pokec_q35_tuned_engages_morsel_pipeline_and_preserves_opti
     assert_eq!(bare.columns, vec!["r"]);
     assert_eq!(bare.rows, vec![vec![Value::String("x".into())]]);
 }
+
+#[test]
+fn lsqb_q5_and_q8_disjunctive_rel_types_match_walker_and_stay_off_walker() {
+    let build = || {
+        let b = Builder::new();
+        let t1 = b.prop_node("t1", &["Tag"], &[("id", Value::Int(1))]);
+        let t2 = b.prop_node("t2", &["Tag"], &[("id", Value::Int(2))]);
+        let t3 = b.prop_node("t3", &["Tag"], &[("id", Value::Int(3))]);
+        // Multi-label :Comment:Post message plus plain :Post and :Comment messages
+        let m_both = b.prop_node("m1", &["Comment", "Post"], &[("id", Value::Int(10))]);
+        let m_post = b.prop_node("m2", &["Post"], &[("id", Value::Int(11))]);
+        let c1 = b.prop_node("c1", &["Comment"], &[("id", Value::Int(20))]);
+        let c2 = b.prop_node("c2", &["Comment"], &[("id", Value::Int(21))]);
+        let c3 = b.prop_node("c3", &["Comment"], &[("id", Value::Int(22))]);
+
+        b.rel(m_both, t1, "Comment_hasTag_Tag", &[]);
+        b.rel(m_both, t2, "Post_hasTag_Tag", &[]);
+        b.rel(m_post, t1, "Post_hasTag_Tag", &[]);
+
+        b.rel(c1, m_both, "Comment_replyOf_Comment", &[]);
+        b.rel(c2, m_both, "Comment_replyOf_Post", &[]);
+        b.rel(c3, m_post, "Comment_replyOf_Post", &[]);
+
+        b.rel(c1, t2, "Comment_hasTag_Tag", &[]);
+        b.rel(c1, t1, "Comment_hasTag_Tag", &[]);
+        b.rel(c2, t3, "Comment_hasTag_Tag", &[]);
+        b.rel(c3, t2, "Comment_hasTag_Tag", &[]);
+        b.done()
+    };
+    let g = build();
+    let g_walk = walk_only(build());
+
+    // Exact LSQB Q5: disjunctive rel types + multi-label :Comment:Post + id(tag1) <> id(tag2)
+    let q5 = "MATCH (tag1:Tag)<-[:Comment_hasTag_Tag|Post_hasTag_Tag]-(message:Comment:Post)\
+              <-[:Comment_replyOf_Comment|Comment_replyOf_Post]-(comment:Comment)\
+              -[:Comment_hasTag_Tag]->(tag2:Tag) \
+              WHERE id(tag1) <> id(tag2) \
+              RETURN count(*)";
+    let q5_got = exec_cypher(&g, q5);
+    let q5_walk = exec_cypher(&g_walk, q5);
+    assert!(
+        same_rows(&q5_got, &q5_walk),
+        "LSQB Q5 parity mismatch: got={:?} walk={:?}",
+        q5_got.rows,
+        q5_walk.rows
+    );
+    assert!(
+        matches!(q5_got.rows.first().and_then(|r| r.first()), Some(Value::Int(n)) if *n > 0),
+        "LSQB Q5 must produce non-zero count: {:?}",
+        q5_got.rows
+    );
+    assert_off_walker(&g, q5);
+
+    // Exact LSQB Q8: disjunctive rel types + NOT EXISTS anti-probe + id(tag1) <> id(tag2)
+    let q8 = "MATCH (tag1:Tag)<-[:Comment_hasTag_Tag|Post_hasTag_Tag]-(message)\
+              <-[:Comment_replyOf_Comment|Comment_replyOf_Post]-(comment:Comment)\
+              -[:Comment_hasTag_Tag]->(tag2:Tag) \
+              WHERE NOT EXISTS { MATCH (comment)-[:Comment_hasTag_Tag]->(tag1) } \
+                AND id(tag1) <> id(tag2) \
+              RETURN count(*)";
+    let q8_got = exec_cypher(&g, q8);
+    let q8_walk = exec_cypher(&g_walk, q8);
+    assert!(
+        same_rows(&q8_got, &q8_walk),
+        "LSQB Q8 parity mismatch: got={:?} walk={:?}",
+        q8_got.rows,
+        q8_walk.rows
+    );
+    assert!(
+        matches!(q8_got.rows.first().and_then(|r| r.first()), Some(Value::Int(n)) if *n > 0),
+        "LSQB Q8 must produce non-zero count: {:?}",
+        q8_got.rows
+    );
+    assert_off_walker(&g, q8);
+}

@@ -83,14 +83,14 @@ const UNDIRECTED: Step = Step {
     tally_shape: false,
 };
 
-/// A disjunctive type list: not the static conjunction the compile's type
-/// proof requires, so every rung declines it, spelled or starred.
+/// A disjunctive static type list: `rel.types` is the complete filter, so
+/// the chain count fold and two-hop tally fold both engage on it.
 const DISJUNCTIVE: Step = Step {
     hop: "-[:F|G]->",
     star: "-[:F|G*{k}]->",
-    star_engages: ExpectedEngagement::Declined,
-    spelled_engages_from: None,
-    tally_shape: false,
+    star_engages: ExpectedEngagement::Engaged,
+    spelled_engages_from: Some(3),
+    tally_shape: true,
 };
 
 /// Every step class the sweep spells, one population.
