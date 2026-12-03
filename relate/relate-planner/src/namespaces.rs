@@ -714,7 +714,7 @@ mod tests {
         // The `NEXT` condition is defensive — the front-end NEXT-chain rule
         // rejects that combination before planning — so it is pinned on a
         // spliced plan, the way the sibling `NEXT` classifier's test does.
-        let mut chained = plan_of("RETURN 1 AS x NEXT RETURN x");
+        let mut chained = plan_of("CREATE (n) NEXT RETURN 1 AS x");
         chained.parts[0] = vec![show_databases_clause()];
         assert_eq!(composed_show_databases(&chained), Some("SHOW DATABASES"));
     }
@@ -722,12 +722,12 @@ mod tests {
     #[test]
     fn show_databases_with_next_classifies_the_chain() {
         // The command in the head stage.
-        let mut head = plan_of("RETURN 1 AS x NEXT RETURN x");
+        let mut head = plan_of("CREATE (n) NEXT RETURN 1 AS x");
         head.parts[0] = vec![show_databases_clause()];
         assert!(is_show_databases_with_next(&head));
 
         // The command in a NEXT stage: `parts()` spans every stage.
-        let mut tail = plan_of("RETURN 1 AS x NEXT RETURN x");
+        let mut tail = plan_of("CREATE (n) NEXT RETURN 1 AS x");
         tail.next.as_mut().unwrap().parts[0] = vec![show_databases_clause()];
         assert!(is_show_databases_with_next(&tail));
 

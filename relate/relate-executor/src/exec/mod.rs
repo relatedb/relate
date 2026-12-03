@@ -877,6 +877,8 @@ mod morsel_pipeline_tests;
 #[cfg(test)]
 mod nested_eval_tests;
 #[cfg(test)]
+mod next_handoff_tests;
+#[cfg(test)]
 mod one_hop_fold_tests;
 #[cfg(test)]
 mod path_fold_lookup_tests;

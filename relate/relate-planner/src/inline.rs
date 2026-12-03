@@ -562,9 +562,8 @@ mod tests {
         // A NEXT-chained AST declines structurally: the chain is
         // loop-built in the parser, outside the nesting cap, and the
         // depth-measuring walk recurses one frame per stage.
-        let chained = crate::query_of(
-            "MATCH (a:User {id: $i}) RETURN a AS n NEXT MATCH (b:City) RETURN b AS m",
-        );
+        let chained =
+            crate::query_of("MATCH (a:User {id: $i}) RETURN a AS n UNION ALL MATCH (c:User {id: $i}) RETURN c AS n NEXT MATCH (b:City) RETURN b AS m");
         assert!(
             !query_is_shallow(&chained),
             "a NEXT chain declines structurally"
@@ -607,7 +606,7 @@ mod tests {
             // A NEXT stage is seeded with the earlier stage's exported
             // rows: a fresh MATCH sharing no exported name products
             // against the seed.
-            "MATCH (a:User {id: $i}) RETURN a AS n NEXT MATCH (b:City) RETURN b AS m",
+            "MATCH (a:User {id: $i}) RETURN a AS n UNION ALL MATCH (c:User {id: $i}) RETURN c AS n NEXT MATCH (b:City) RETURN b AS m",
             // An aliased-away name does not flow: stage 2's `a` is a
             // fresh binding, so the product is real even though stage 1
             // bound `a`.

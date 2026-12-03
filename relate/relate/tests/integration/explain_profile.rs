@@ -113,15 +113,28 @@ fn explain_alternate_parameter_name_spellings_plan() {
 
 #[test]
 fn explain_next_chain_plans_every_stage() {
+    // A stage without a `RETURN` keeps its own boundary (ADR-0287 unit
+    // output seeding), so the chain plans both stages.
     let result = connection()
-        .query("EXPLAIN RETURN 1 AS x NEXT MATCH (n) RETURN x, n")
+        .query("EXPLAIN CREATE (:Z) NEXT MATCH (n) RETURN n")
         .unwrap();
     let tree = plan(&result);
     // Every stage plans: the root pipeline plus the chained NEXT stage
     // (the `Next` node names it), nothing dropped by the tree.
-    assert_eq!(tree.operator, "ProduceResults");
     let next = find_node(tree, "Next").expect("the stage link");
     assert!(next.details.contains("stage 2"), "{tree:?}");
+}
+
+/// REL8-2651: a `RETURN … NEXT` boundary is a `WITH`, so the chain plans as
+/// one pipeline with no stage link.
+#[test]
+fn explain_next_over_a_return_has_no_stage_link() {
+    let result = connection()
+        .query("EXPLAIN RETURN 1 AS x NEXT MATCH (n) RETURN x, n")
+        .unwrap();
+    let tree = plan(&result);
+    assert_eq!(tree.operator, "ProduceResults");
+    assert!(find_node(tree, "Next").is_none(), "{tree:?}");
 }
 
 #[test]

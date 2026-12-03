@@ -249,15 +249,24 @@ fn the_counting_rule_ticks_each_event_once() {
         ),
         // A conditional's taken branch body is one nested pass.
         ("WHEN true THEN { RETURN 1 AS x } ELSE { RETURN 2 AS x }", 1),
-        // A nested body plus its NEXT-stage recursion: two passes.
+        // A body whose `RETURN … NEXT` boundary fuses into a `WITH`
+        // (REL8-2651) is one pass, not a pass per stage.
         (
             "CALL { RETURN 1 AS a NEXT RETURN a + 1 AS b } RETURN b",
-            2,
+            1,
         ),
-        // The COLLECT expression-subquery engine plus its NEXT stage.
+        // The COLLECT expression-subquery engine plus its NEXT stage: a
+        // subquery-expression body keeps its stage boundary (ADR-0766),
+        // so two passes.
         (
             "RETURN COLLECT { RETURN 1 AS a NEXT RETURN a + 1 AS b } AS c",
             2,
+        ),
+        // A stage that cannot fuse (a UNION arm) keeps its NEXT-stage
+        // recursion: one pass per UNION part plus the NEXT stage.
+        (
+            "CALL { RETURN 1 AS a UNION ALL RETURN 2 AS a NEXT RETURN a + 1 AS b } RETURN b",
+            3,
         ),
         // The EXISTS clause-engine path compounds across nesting levels:
         // 1 + 4 + 16 + 64 = 85 passes at depth 3 (four candidates per

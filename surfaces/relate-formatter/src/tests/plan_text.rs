@@ -75,10 +75,7 @@ fn operator_table_names_each_operator_with_its_subject() {
         "{lines:?}"
     );
     // The next-chain stage link names its stage.
-    let chained = text_of(
-        &mut conn,
-        "EXPLAIN RETURN 1 AS x NEXT MATCH (n) RETURN x, n",
-    );
+    let chained = text_of(&mut conn, "EXPLAIN CREATE (:Z) NEXT MATCH (n) RETURN n");
     assert!(
         chained
             .iter()

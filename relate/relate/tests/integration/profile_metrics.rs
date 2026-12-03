@@ -58,7 +58,9 @@ fn profile_of_a_next_chain_carries_each_stages_own_metrics() {
     // earlier stage's same-keyed ones, and stage 1's tree node would
     // report stage 2's counts (ADR-0344 phase 2).
     let result = conn
-        .query("PROFILE UNWIND [1, 2] AS i RETURN i AS x NEXT RETURN count(x) AS c")
+        .query(
+            "PROFILE UNWIND [1, 2] AS i CREATE (:P {i: i}) NEXT MATCH (p:P) RETURN count(p) AS c",
+        )
         .unwrap();
     let tree = plan(&result);
     let stage1 = tree.metrics.expect("stage 1 root metrics");

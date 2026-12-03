@@ -229,7 +229,7 @@ fn stops_substituting_after_subsequent_with_shadows_variable() {
 
 #[test]
 fn next_stage_leading_with_is_not_elided() {
-    let plan = plan_of("RETURN 1 AS a NEXT WITH 2 AS b MATCH (n) RETURN b AS out");
+    let plan = plan_of("CREATE (:Z) NEXT WITH 2 AS b MATCH (n) RETURN b AS out");
     let next = plan.next.as_deref().expect("expected NEXT stage");
     assert!(
         matches!(next.parts[0][0], Clause::With { .. }),

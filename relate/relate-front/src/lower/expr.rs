@@ -275,7 +275,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             else_expr: lower_boxed(c.else_expr.as_ref(), lower_expr)?,
         },
         cl::Expr::ExistsSubquery(s) => mdb::Expr::ExistsSubquery {
-            query: lower_statement_impl(&s.statement)?,
+            query: lower_statement_stages(&s.statement)?,
         },
         cl::Expr::ListComprehension(l) => mdb::Expr::ListComp {
             ident: l.variable.clone(),
@@ -364,10 +364,10 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             mdb::Expr::PatternPred { path }
         }
         cl::Expr::CountSubquery(s) => mdb::Expr::CountSubquery {
-            query: lower_statement_impl(&s.statement)?,
+            query: lower_statement_stages(&s.statement)?,
         },
         cl::Expr::CollectSubquery(s) => mdb::Expr::CollectSubquery {
-            query: lower_statement_impl(&s.statement)?,
+            query: lower_statement_stages(&s.statement)?,
             // A user-written `collect { … }` shadows nothing: rebinding
             // an outer name in its body is the ordinary
             // `VariableAlreadyBound` rejection.

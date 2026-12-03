@@ -160,7 +160,18 @@ pub(crate) fn validate_statement_for_test(stmt: &cl::Statement) -> Result<()> {
     )
 }
 
+/// A statement lowered with its `RETURN … NEXT` boundaries fused into
+/// `WITH`s (ADR-0766): what every statement, `CALL` body and `WHEN` branch
+/// runs.
 fn lower_statement_impl(stmt: &cl::Statement) -> Result<mdb::Query> {
+    lower_statement_stages(stmt).map(next_fuse::fuse_next_returns)
+}
+
+/// A statement lowered with every `NEXT` stage kept as its own stage. A
+/// subquery-expression body (`EXISTS`/`COUNT`/`COLLECT`) reads this form:
+/// the planner's mid-chain shadowing rule (42N07) inspects each stage's
+/// export, which a fused boundary would no longer show.
+fn lower_statement_stages(stmt: &cl::Statement) -> Result<mdb::Query> {
     // The `EXPLAIN`/`PROFILE` preamble (`stmt.preamble`) is not lowered:
     // it rides out of band on `LoweredStatement`
     // (`crate::parse_and_lower_statement`) and is honored by the connection
@@ -180,7 +191,7 @@ fn lower_statement_impl(stmt: &cl::Statement) -> Result<mdb::Query> {
     Ok(mdb::Query {
         parts,
         union_all,
-        next: lower_boxed(stmt.next.as_deref(), lower_statement_impl)?,
+        next: lower_boxed(stmt.next.as_deref(), lower_statement_stages)?,
     })
 }
 
@@ -308,6 +319,7 @@ mod clause;
 mod existence;
 mod expr;
 mod literal_chain;
+mod next_fuse;
 mod pattern;
 mod search_filter;
 
