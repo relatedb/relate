@@ -149,52 +149,25 @@ fn keyed_label_seek(
         None => DisjunctionArms::single(single_static_label(node)?),
     };
     let var = node.variable.as_ref().map(|v| v.to_string());
-    let keys = super::subject::keyed_equalities(node, where_clause, pattern_vars);
-    // The map's anchored equalities serve as one per-arm lookup: EVERY
-    // map key must be index-served on every arm before the narration
-    // claims the seek — one unserved key falls to the scan. A WHERE
-    // conjunct is its own `Seek`: any one served key narrates.
+    // Every key in a candidate group must be index-served on every arm
+    // (the pattern map's anchored equalities serve as one unit; each WHERE
+    // conjunct is its own single-key candidate).
     let every_arm_serves = |key: &str| {
         arms.arms()
             .all(|mut arm| arm.any(|label| label.with_str(|l| stats.range_index_serves(l, key))))
     };
-    if !keys.map_keys.is_empty() && keys.map_keys.iter().all(|key| every_arm_serves(key)) {
-        let key = &keys.map_keys[0];
-        return Some(IndexSeek {
-            operator: NODE_BY_LABEL_SEEK,
-            line: keyed_seek_line(var.as_deref(), &arms, key),
-            rows: None,
-        });
-    }
-    for key in &keys.conjunct_keys {
-        if every_arm_serves(key) {
-            return Some(IndexSeek {
-                operator: NODE_BY_LABEL_SEEK,
-                line: keyed_seek_line(var.as_deref(), &arms, key),
-                rows: None,
-            });
-        }
-    }
-    let ranges = super::subject::keyed_range_keys(node, where_clause, pattern_vars);
-    for key in &ranges.in_keys {
-        if every_arm_serves(key) {
-            return Some(IndexSeek {
-                operator: NODE_BY_LABEL_SEEK,
-                line: keyed_seek_line(var.as_deref(), &arms, key),
-                rows: None,
-            });
-        }
-    }
-    for key in &ranges.cmp_keys {
-        if every_arm_serves(key) {
-            return Some(IndexSeek {
-                operator: NODE_INDEX_SEEK_BY_RANGE,
-                line: keyed_seek_line(var.as_deref(), &arms, key),
-                rows: None,
-            });
-        }
-    }
-    None
+    let winner = super::subject::keyed_seek_candidates(node, where_clause, pattern_vars)
+        .into_iter()
+        .find(|cand| cand.keys.iter().all(|key| every_arm_serves(key)))?;
+    let operator = match winner.kind {
+        super::subject::KeyedSeekKind::Point => NODE_BY_LABEL_SEEK,
+        super::subject::KeyedSeekKind::Range => NODE_INDEX_SEEK_BY_RANGE,
+    };
+    Some(IndexSeek {
+        operator,
+        line: keyed_seek_line(var.as_deref(), &arms, &winner.keys[0]),
+        rows: None,
+    })
 }
 
 /// The keyed lookup's details line: `RANGE INDEX
