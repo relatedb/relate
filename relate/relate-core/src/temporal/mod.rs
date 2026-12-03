@@ -199,16 +199,23 @@ impl TemporalKind {
     /// `valueType()` UPPER wire name [`Self::wire_name`] answers (the
     /// spelling `typename.rs::value_type_name` renders and the
     /// signature registry's declared-return-type reader parses through
-    /// [`Self::from_wire_name`]) — from one table, so a variant is
-    /// named once and the three vocabularies cannot drift apart.
-    fn spellings(self) -> (&'static str, &'static str, &'static str) {
+    /// [`Self::from_wire_name`]) — plus the ISO 8601 `T` designator
+    /// spellings [`Self::designator_spellings`] answers (the `time`
+    /// kind's pattern compiles case-insensitive, the `localtime` kind's
+    /// uppercase only, the other kinds' literals carry none: a datetime
+    /// body's `T` is the date-time separator, never a prefix) — from one
+    /// table, so a variant is named once and the vocabularies cannot
+    /// drift apart.
+    fn spellings(self) -> (&'static str, &'static str, &'static str, &'static [char]) {
         match self {
-            TemporalKind::DateTime => ("datetime", "DateTime", "ZONED DATETIME"),
-            TemporalKind::LocalDateTime => ("localdatetime", "LocalDateTime", "LOCAL DATETIME"),
-            TemporalKind::Date => ("date", "Date", "DATE"),
-            TemporalKind::Time => ("time", "Time", "ZONED TIME"),
-            TemporalKind::LocalTime => ("localtime", "LocalTime", "LOCAL TIME"),
-            TemporalKind::Duration => ("duration", "Duration", "DURATION"),
+            TemporalKind::DateTime => ("datetime", "DateTime", "ZONED DATETIME", &[]),
+            TemporalKind::LocalDateTime => {
+                ("localdatetime", "LocalDateTime", "LOCAL DATETIME", &[])
+            }
+            TemporalKind::Date => ("date", "Date", "DATE", &[]),
+            TemporalKind::Time => ("time", "Time", "ZONED TIME", &['T', 't']),
+            TemporalKind::LocalTime => ("localtime", "LocalTime", "LOCAL TIME", &['T']),
+            TemporalKind::Duration => ("duration", "Duration", "DURATION", &[]),
         }
     }
 
@@ -247,6 +254,13 @@ impl TemporalKind {
             .iter()
             .copied()
             .find(|kind| kind.wire_name() == name)
+    }
+
+    /// The ISO 8601 `T` designator spellings the kind's string literal may
+    /// carry — read from the kind's one [`Self::spellings`] row, so the
+    /// accepted set derives from the kind and cannot drift from it.
+    pub(super) fn designator_spellings(self) -> &'static [char] {
+        self.spellings().3
     }
 
     /// The reference engine's per-type temporal-text rejection sentence —

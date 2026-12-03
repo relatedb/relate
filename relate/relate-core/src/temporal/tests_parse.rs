@@ -29,6 +29,46 @@ fn parse_iso_year_month_and_compact_time_offset() {
     );
 }
 
+/// The ISO 8601 `T` designator on a time string: the reference engine's
+/// time patterns admit it — the `time` pattern case-insensitively, the
+/// `localtime` pattern uppercase only (live Neo4j 2026.11.0:
+/// `localtime('T10:15')` → `10:15`, `time('T101530')` → `10:15:30Z`).
+/// The designator rides the offset-carrying spellings too, and one
+/// designator is the whole rule: a doubled or bare designator stays the
+/// unparseable text.
+#[test]
+fn a_time_string_may_carry_the_t_designator() {
+    assert_eq!(
+        parse_iso("localtime", "T10:15").unwrap().iso_string(),
+        "10:15"
+    );
+    assert_eq!(
+        parse_iso("time", "T101530").unwrap().iso_string(),
+        "10:15:30Z"
+    );
+    assert_eq!(parse_iso("time", "T10:15").unwrap().iso_string(), "10:15Z");
+    assert_eq!(parse_iso("time", "T10:15Z").unwrap().iso_string(), "10:15Z");
+    // The `time` pattern is case-insensitive; the `localtime` one is not.
+    assert_eq!(
+        parse_iso("time", "t101530").unwrap().iso_string(),
+        "10:15:30Z"
+    );
+    assert!(parse_iso("localtime", "t10:15").is_err());
+    // The designator rides an offset-carrying spelling too.
+    assert_eq!(
+        parse_iso("time", "T10:15+01:00").unwrap().iso_string(),
+        "10:15+01:00"
+    );
+    assert_eq!(
+        parse_iso("time", "T2140-02").unwrap().iso_string(),
+        "21:40-02:00"
+    );
+    // One designator, never two, and never alone.
+    assert!(parse_iso("time", "TT10:15").is_err());
+    assert!(parse_iso("time", "T").is_err());
+    assert!(parse_iso("localtime", "TT10:15").is_err());
+}
+
 /// REL8-2571: a year-month-only datetime body is year and month, not a
 /// year with the month read as its offset — `datetime('2024-02')` was
 /// `2024-01-01T00:00-02:00` (the `-02` consumed as a zone offset, the

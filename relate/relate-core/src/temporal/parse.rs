@@ -81,6 +81,17 @@ fn time_component(kind: TemporalKind, text: &str) -> Result<NaiveTime> {
     checked_clock(kind, time, text)
 }
 
+/// The ISO 8601 `T` designator a time-kind literal may carry, stripped
+/// at the kind's own parser before the offset split and the time-of-day
+/// ladder read the text. The accepted spellings are the kind's own row
+/// ([`TemporalKind::designator_spellings`]), so the parser names its
+/// kind once and the charset cannot drift from it. One strip per kind,
+/// so neither the split nor the ladder re-reads the designator, and a
+/// datetime body's `T`-split time part (never prefixed) is untouched.
+fn strip_time_designator(s: &str, kind: TemporalKind) -> &str {
+    s.strip_prefix(kind.designator_spellings()).unwrap_or(s)
+}
+
 /// A `time` literal: the bracketed-zone rejection and the offset split
 /// are the kind's whole grammar — a literal carrying no offset marker
 /// reads as the offset-zero wall clock. A `time` literal has no date, so
@@ -92,7 +103,7 @@ fn parse_zoned_time(s: &str) -> Result<Temporal> {
             "Using a named time zone is not valid for a time without a date.",
         ));
     }
-    let (body, off) = split_time_offset(s);
+    let (body, off) = split_time_offset(strip_time_designator(s, TemporalKind::Time));
     let time = time_component(TemporalKind::Time, body)?;
     let offset = off.map(parse_offset).transpose()?.unwrap_or(0);
     Ok(Temporal::Time { time, offset })
@@ -106,7 +117,7 @@ fn parse_zoned_time(s: &str) -> Result<Temporal> {
 fn parse_local_time(s: &str) -> Result<Temporal> {
     Ok(Temporal::LocalTime(time_component(
         TemporalKind::LocalTime,
-        s,
+        strip_time_designator(s, TemporalKind::LocalTime),
     )?))
 }
 
