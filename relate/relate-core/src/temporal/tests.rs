@@ -1,10 +1,11 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::panic::catch_unwind;
 
 use super::clock::now_dt;
 use super::construct::date_from_week;
-use super::test_support::{component_map, EPOCH_REF_MILLIS, EPOCH_REF_SECONDS};
+use super::test_support::{
+    assert_each_errs_without_unwinding, component_map, EPOCH_REF_MILLIS, EPOCH_REF_SECONDS,
+};
 use super::*;
 
 #[test]
@@ -344,14 +345,12 @@ fn parse_pattern_never_panics_on_malformed_input() {
         ("date", "2015W5\u{e5}5", "yyyy"),
         ("date", "not-a-date", "yyyy"),
     ];
-    for &(kind, value, pattern) in cases {
-        let outcome = catch_unwind(|| parse_pattern(kind, value, pattern))
-            .unwrap_or_else(|_| panic!("parse_pattern({kind:?}, {value:?}, {pattern:?}) panicked"));
-        assert!(
-            outcome.is_err(),
-            "parse_pattern({kind:?}, {value:?}, {pattern:?}) must fail, got {outcome:?}"
-        );
-    }
+    assert_each_errs_without_unwinding(cases.iter().map(|&(kind, value, pattern)| {
+        (
+            format!("parse_pattern({kind:?}, {value:?}, {pattern:?})"),
+            move || parse_pattern(kind, value, pattern),
+        )
+    }));
 }
 
 /// `timestamp()` must read the pinned statement instant, not the wall clock:

@@ -1,6 +1,8 @@
 //! Shared builders for the temporal unit tests.
 
 use std::collections::BTreeMap;
+use std::fmt::{Debug, Display};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The reference instant the epoch-map constructor tests and the epoch
 /// accessor tests round-trip through each other: 469020674645 ms =
@@ -14,8 +16,10 @@ use chrono::{NaiveDate, NaiveDateTime};
 use super::Temporal;
 use crate::Value;
 
-/// A UTC naive datetime from its components — the clock tests' instant
-/// builder, so the pin block is written once.
+/// A naive datetime from its components — the one naive-instant builder
+/// the temporal tests share (a UTC instant for the clock and zone tests,
+/// a wall clock for the civil arithmetic fixtures), so the
+/// `from_ymd_opt`/`and_hms_opt` block is written once.
 pub(super) fn naive_utc(
     year: i32,
     month: u32,
@@ -60,4 +64,22 @@ pub(super) fn padded_forms(sample: &str) -> [String; 5] {
         format!("\t{sample}"),
         format!("{sample}\n"),
     ]
+}
+
+/// The one errors-not-panics driver: every labeled case must return
+/// `Err`, never unwind — the out-of-range sweeps, the pattern-parse sweep
+/// and the duration-component sweep all run through it. Generic over the
+/// success type, so a sweep over `Temporal` producers and one over
+/// component `Value`s share the label, the catch and the assertion.
+pub(super) fn assert_each_errs_without_unwinding<L, T, F>(cases: impl IntoIterator<Item = (L, F)>)
+where
+    L: Display,
+    T: Debug,
+    F: FnOnce() -> crate::Result<T>,
+{
+    for (label, case) in cases {
+        let outcome =
+            catch_unwind(AssertUnwindSafe(case)).unwrap_or_else(|_| panic!("{label} panicked"));
+        assert!(outcome.is_err(), "{label} must fail, got {outcome:?}");
+    }
 }

@@ -17,7 +17,7 @@ use super::zone::{
     add_offset, calendar_zone, iana_offset_at, resolve_wall_forward, sub_offset, IanaAt,
     OverlapPolicy,
 };
-use super::{nanos_to_time, range_err, time_to_nanos, Temporal, NANOS_PER_DAY};
+use super::{nanos_to_time, range_err, split_seconds, time_to_nanos, Temporal, NANOS_PER_DAY};
 
 /// Days from 1970-01-01 to `year-month-day` in the proleptic Gregorian
 /// calendar (days-from-civil over i128, so civil years — i64, parsed
@@ -253,9 +253,18 @@ pub fn negate_duration(t: &Temporal) -> Result<Temporal> {
 /// user-controlled nanosecond count moves a datetime by whole nanoseconds,
 /// erroring instead of panicking past chrono's range — the one spelling of
 /// the nanos-fits-`ChronoDur` policy, shared by the civil and zoned arms.
+///
+/// The count is split into whole seconds and the sub-second remainder
+/// before it reaches chrono, never narrowed to an i64 nanosecond total:
+/// i64 nanoseconds end near 292 years, well inside the datetime range,
+/// so a total over that span (`duration({seconds: -63800000000})`) must
+/// still move the value. Only a result past the datetime range errors.
 fn checked_add_nanos(dt: NaiveDateTime, nanos: i128) -> Result<NaiveDateTime> {
-    let nanos64 = i64::try_from(nanos).map_err(|_| range_err())?;
-    checked_add_dur(dt, Some(ChronoDur::nanoseconds(nanos64)))
+    let (secs, sub_second) = split_seconds(nanos);
+    let secs = i64::try_from(secs).map_err(|_| range_err())?;
+    let sub_second =
+        u32::try_from(sub_second).expect("split_seconds bounds a sub-second nanos count");
+    checked_add_dur(dt, ChronoDur::new(secs, sub_second))
 }
 
 /// `duration + duration`: the componentwise sum through the one assembly

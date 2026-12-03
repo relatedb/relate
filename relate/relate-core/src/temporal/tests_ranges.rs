@@ -1,36 +1,28 @@
 use std::collections::BTreeMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use super::test_support::{assert_each_errs_without_unwinding, naive_utc};
 use super::*;
 
 /// One out-of-range case: a label plus the thunk exercising an arithmetic
 /// path that must return `Err`, never unwind. The alias keeps the `Vec`
-/// binding in the test below readable (clippy::type_complexity); the
-/// lifetime parameter lets thunks borrow the test's local fixtures.
+/// bindings in the family sweeps below readable
+/// (clippy::type_complexity); the lifetime parameter lets thunks borrow
+/// a sweep's local fixtures.
 type OutOfRangeCase<'a> = (
     &'static str,
     Box<dyn FnOnce() -> std::result::Result<Temporal, Error> + 'a>,
 );
 
 /// Out-of-range temporal arithmetic must surface as `Err`, never unwind
-/// (memdb-merge/03-temporal-parse-safety repair). Covers the three reviewer-
-/// reproduced panics (`add_months` unwrap on out-of-chrono-range year,
-/// `ChronoDur` overflow in `add_duration`, i64 overflow in the civil branch of
-/// `duration_between_unit`) plus the sign/variant siblings found in the
-/// whole-module re-sweep. Every case here panicked in debug before the repair.
+/// (memdb-merge/03-temporal-parse-safety repair) — the duration add,
+/// subtract and scale family of the sweep: the reviewer-reproduced
+/// `add_months` unwrap on an out-of-chrono-range year and `ChronoDur`
+/// overflow in `add_duration`, plus their sign/variant siblings found in
+/// the whole-module re-sweep. Every case here panicked in debug before
+/// the repair.
 #[test]
 fn temporal_arith_out_of_range_errors_not_panics() {
     let date = Temporal::Date(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap());
-    let civil_far = Temporal::CivilDate {
-        year: 9_000_000_000_000_000_000,
-        month: 1,
-        day: 1,
-    };
-    let civil_near = Temporal::CivilDate {
-        year: -9_000_000_000_000_000_000,
-        month: 1,
-        day: 1,
-    };
     let cases: Vec<OutOfRangeCase<'_>> = vec![
         // date + duration({months: 1e12}): add_months out-of-range year, both signs.
         (
@@ -123,23 +115,6 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             }),
         ),
         (
-            "add_duration nanos beyond i64",
-            Box::new(|| {
-                add_duration(
-                    &Temporal::LocalDateTime(
-                        NaiveDate::from_ymd_opt(2024, 1, 1)
-                            .unwrap()
-                            .and_time(NaiveTime::MIN),
-                    ),
-                    &Temporal::Duration {
-                        months: 0,
-                        days: 0,
-                        nanos: i128::from(i64::MAX) + 1,
-                    },
-                )
-            }),
-        ),
-        (
             "duration + duration months overflow",
             Box::new(|| {
                 add_duration(
@@ -173,6 +148,55 @@ fn temporal_arith_out_of_range_errors_not_panics() {
                 )
             }),
         ),
+        // Repair round 2: the Date arm of add_duration truncated the i128
+        // day-equivalent of nanos through `as i64`; beyond-i64 day counts
+        // must error honestly instead of wrapping to a small day count.
+        (
+            "date + duration with beyond-i64 day-equivalent nanos",
+            Box::new(|| {
+                add_duration(
+                    &date,
+                    &Temporal::Duration {
+                        months: 0,
+                        days: 0,
+                        nanos: i128::from(i64::MAX) * 86_400_000_000_000 * 2,
+                    },
+                )
+            }),
+        ),
+        (
+            "scale duration huge factor",
+            Box::new(|| {
+                scale_duration(
+                    &Temporal::Duration {
+                        months: 5,
+                        days: 0,
+                        nanos: 0,
+                    },
+                    1e300,
+                )
+            }),
+        ),
+    ];
+    assert_each_errs_without_unwinding(cases);
+}
+
+/// The `duration.between` family of the sweep: the reviewer-reproduced
+/// i64 overflow in the civil branch of `duration_between_unit`, for every
+/// unit, and the extreme-offset siblings.
+#[test]
+fn duration_between_out_of_range_errors_not_panics() {
+    let civil_far = Temporal::CivilDate {
+        year: 9_000_000_000_000_000_000,
+        month: 1,
+        day: 1,
+    };
+    let civil_near = Temporal::CivilDate {
+        year: -9_000_000_000_000_000_000,
+        month: 1,
+        day: 1,
+    };
+    let cases: Vec<OutOfRangeCase<'_>> = vec![
         // duration.between on civil dates with ±9e18 years: i64 overflow in
         // `(yb - ya) * 12`; checked in i128 now, for every unit.
         (
@@ -195,77 +219,40 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             "inseconds civil huge years",
             Box::new(|| duration_between_unit(&civil_near, &civil_far, BetweenUnit::Seconds)),
         ),
-        // ISO duration accumulation overflow (months * 12, days +=, nanos +=).
+        // Repair round 2 sweep finds in the negation/cast-of-extreme class.
         (
-            "iso duration huge years",
-            Box::new(|| parse_iso("duration", "P1000000000000000000000000Y")),
-        ),
-        (
-            "iso duration huge repeated days",
-            Box::new(|| parse_iso("duration", "P9000000000000000000D9000000000000000000D")),
-        ),
-        (
-            "iso duration datetime-style huge year",
-            Box::new(|| parse_iso("duration", "P9000000000000000000-01-01")),
-        ),
-        (
-            "iso duration huge hours+minutes",
+            "duration.between with i32::MIN time offset",
             Box::new(|| {
-                parse_iso(
-                    "duration",
-                    "PT90000000000000000000000000H90000000000000000000000000M",
-                )
+                let t = Temporal::Time {
+                    time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+                    offset: i32::MIN,
+                };
+                let dt = parse_iso("datetime", "2015-01-01T00:00[Europe/Stockholm]").unwrap();
+                duration_between(&t, &dt)
             }),
         ),
         (
-            "iso duration negation of min",
-            Box::new(|| parse_iso("duration", "-P9000000000000000000Y")),
-        ),
-        // Timezone offset fields parsed into i32 arithmetic.
-        (
-            "time offset hour overflow",
-            Box::new(|| parse_iso("time", "12:00+2147483647:00")),
-        ),
-        // Map-driven magnitude overflows in construction/truncation.
-        (
-            "duration map huge years",
+            "duration.between with i32::MIN time offset reversed",
             Box::new(|| {
-                construct_duration(Some(&Value::Map(
-                    [("years".into(), Value::Float(1e300))]
-                        .into_iter()
-                        .collect::<BTreeMap<_, _>>()
-                        .into(),
-                )))
+                let t = Temporal::Time {
+                    time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+                    offset: i32::MIN,
+                };
+                let dt = parse_iso("datetime", "2015-01-01T00:00[Europe/Stockholm]").unwrap();
+                duration_between(&dt, &t)
             }),
         ),
-        (
-            "time map millisecond u32 overflow",
-            Box::new(|| {
-                construct_time(Some(&Value::Map(
-                    [
-                        ("hour".into(), Value::Int(1)),
-                        ("millisecond".into(), Value::Int(5_000_000_000)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>()
-                    .into(),
-                )))
-            }),
-        ),
-        (
-            "date map quarter u32 overflow",
-            Box::new(|| {
-                construct_date(Some(&Value::Map(
-                    [
-                        ("year".into(), Value::Int(2024)),
-                        ("quarter".into(), Value::Int(2_000_000_000)),
-                    ]
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>()
-                    .into(),
-                )))
-            }),
-        ),
+    ];
+    assert_each_errs_without_unwinding(cases);
+}
+
+/// The truncate family of the sweep: week and weekyear truncation at
+/// chrono's lower bound, and the magnitudes the truncation's map extras
+/// and civil years carry.
+#[test]
+fn truncate_out_of_range_errors_not_panics() {
+    let date = Temporal::Date(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap());
+    let cases: Vec<OutOfRangeCase<'_>> = vec![
         (
             "truncate dayOfWeek huge",
             Box::new(|| {
@@ -368,6 +355,119 @@ fn temporal_arith_out_of_range_errors_not_panics() {
                 )
             }),
         ),
+        // Civil years beyond i32 wrapped into chrono range through `as i32`.
+        (
+            "truncate day on civil year wrapping into range",
+            Box::new(|| {
+                truncate(
+                    ClockKind::Date,
+                    "day",
+                    &Temporal::CivilDate {
+                        year: 4_294_967_297,
+                        month: 1,
+                        day: 1,
+                    },
+                    None,
+                )
+            }),
+        ),
+        (
+            "truncate extras day wraps into range",
+            Box::new(|| {
+                truncate(
+                    ClockKind::Date,
+                    "day",
+                    &date,
+                    Some(&Value::Map(
+                        [("day".into(), Value::Int(4_294_967_297))]
+                            .into_iter()
+                            .collect::<BTreeMap<_, _>>()
+                            .into(),
+                    )),
+                )
+            }),
+        ),
+    ];
+    assert_each_errs_without_unwinding(cases);
+}
+
+/// The construction and parse family of the sweep: ISO duration
+/// accumulation, offset and map-field magnitudes, and the `as`-cast
+/// wraps of map fields, week dates and pattern fields.
+#[test]
+fn construct_and_parse_out_of_range_errors_not_panics() {
+    let cases: Vec<OutOfRangeCase<'_>> = vec![
+        // ISO duration accumulation overflow (months * 12, days +=, nanos +=).
+        (
+            "iso duration huge years",
+            Box::new(|| parse_iso("duration", "P1000000000000000000000000Y")),
+        ),
+        (
+            "iso duration huge repeated days",
+            Box::new(|| parse_iso("duration", "P9000000000000000000D9000000000000000000D")),
+        ),
+        (
+            "iso duration datetime-style huge year",
+            Box::new(|| parse_iso("duration", "P9000000000000000000-01-01")),
+        ),
+        (
+            "iso duration huge hours+minutes",
+            Box::new(|| {
+                parse_iso(
+                    "duration",
+                    "PT90000000000000000000000000H90000000000000000000000000M",
+                )
+            }),
+        ),
+        (
+            "iso duration negation of min",
+            Box::new(|| parse_iso("duration", "-P9000000000000000000Y")),
+        ),
+        // Timezone offset fields parsed into i32 arithmetic.
+        (
+            "time offset hour overflow",
+            Box::new(|| parse_iso("time", "12:00+2147483647:00")),
+        ),
+        // Map-driven magnitude overflows in construction/truncation.
+        (
+            "duration map huge years",
+            Box::new(|| {
+                construct_duration(Some(&Value::Map(
+                    [("years".into(), Value::Float(1e300))]
+                        .into_iter()
+                        .collect::<BTreeMap<_, _>>()
+                        .into(),
+                )))
+            }),
+        ),
+        (
+            "time map millisecond u32 overflow",
+            Box::new(|| {
+                construct_time(Some(&Value::Map(
+                    [
+                        ("hour".into(), Value::Int(1)),
+                        ("millisecond".into(), Value::Int(5_000_000_000)),
+                    ]
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>()
+                    .into(),
+                )))
+            }),
+        ),
+        (
+            "date map quarter u32 overflow",
+            Box::new(|| {
+                construct_date(Some(&Value::Map(
+                    [
+                        ("year".into(), Value::Int(2024)),
+                        ("quarter".into(), Value::Int(2_000_000_000)),
+                    ]
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>()
+                    .into(),
+                )))
+            }),
+        ),
         // Repair round 2 sweep find: chrono's from_isoywd_opt computes
         // `year ± 1` internally *before* its range guard, so i32-extreme
         // years (reachable via the truncating `as i32` map casts) panicked
@@ -413,61 +513,6 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             "week date pattern huge year",
             Box::new(|| parse_pattern("datetime", "2147483647-W52-6", "YYYY-'W'ww-e")),
         ),
-        // Repair round 2: the Date arm of add_duration truncated the i128
-        // day-equivalent of nanos through `as i64`; beyond-i64 day counts
-        // must error honestly instead of wrapping to a small day count.
-        (
-            "date + duration with beyond-i64 day-equivalent nanos",
-            Box::new(|| {
-                add_duration(
-                    &date,
-                    &Temporal::Duration {
-                        months: 0,
-                        days: 0,
-                        nanos: i128::from(i64::MAX) * 86_400_000_000_000 * 2,
-                    },
-                )
-            }),
-        ),
-        // Repair round 2 sweep finds in the negation/cast-of-extreme class.
-        (
-            "duration.between with i32::MIN time offset",
-            Box::new(|| {
-                let t = Temporal::Time {
-                    time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
-                    offset: i32::MIN,
-                };
-                let dt = parse_iso("datetime", "2015-01-01T00:00[Europe/Stockholm]").unwrap();
-                duration_between(&t, &dt)
-            }),
-        ),
-        (
-            "duration.between with i32::MIN time offset reversed",
-            Box::new(|| {
-                let t = Temporal::Time {
-                    time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
-                    offset: i32::MIN,
-                };
-                let dt = parse_iso("datetime", "2015-01-01T00:00[Europe/Stockholm]").unwrap();
-                duration_between(&dt, &t)
-            }),
-        ),
-        // Civil years beyond i32 wrapped into chrono range through `as i32`.
-        (
-            "truncate day on civil year wrapping into range",
-            Box::new(|| {
-                truncate(
-                    ClockKind::Date,
-                    "day",
-                    &Temporal::CivilDate {
-                        year: 4_294_967_297,
-                        month: 1,
-                        day: 1,
-                    },
-                    None,
-                )
-            }),
-        ),
         // Map fields beyond u32/i32 wrapped into range through `as` casts.
         (
             "date map year wraps into range",
@@ -506,22 +551,6 @@ fn temporal_arith_out_of_range_errors_not_panics() {
             }),
         ),
         (
-            "truncate extras day wraps into range",
-            Box::new(|| {
-                truncate(
-                    ClockKind::Date,
-                    "day",
-                    &date,
-                    Some(&Value::Map(
-                        [("day".into(), Value::Int(4_294_967_297))]
-                            .into_iter()
-                            .collect::<BTreeMap<_, _>>()
-                            .into(),
-                    )),
-                )
-            }),
-        ),
-        (
             "datetime map offset underflow at chrono min",
             Box::new(|| {
                 construct_datetime(Some(&Value::Map(
@@ -547,25 +576,36 @@ fn temporal_arith_out_of_range_errors_not_panics() {
                 )
             }),
         ),
-        (
-            "scale duration huge factor",
-            Box::new(|| {
-                scale_duration(
-                    &Temporal::Duration {
-                        months: 5,
-                        days: 0,
-                        nanos: 0,
-                    },
-                    1e300,
-                )
-            }),
-        ),
     ];
-    for (name, f) in cases {
-        let outcome = catch_unwind(std::panic::AssertUnwindSafe(f))
-            .unwrap_or_else(|_| panic!("{name} panicked"));
-        assert!(outcome.is_err(), "{name} must fail, got {outcome:?}");
-    }
+    assert_each_errs_without_unwinding(cases);
+}
+
+/// The duration's sub-day tail moves an instant by whole seconds plus the
+/// sub-second remainder, so only a magnitude whose result leaves the
+/// datetime range errors — a seconds count past chrono's span, and one
+/// past i64 itself — never a total that merely passes i64 nanoseconds.
+#[test]
+fn duration_tail_past_the_datetime_range_errors_not_panics() {
+    let at = |nanos: i128| {
+        add_duration(
+            &Temporal::LocalDateTime(naive_utc(2024, 1, 1, 0, 0, 0)),
+            &Temporal::Duration {
+                months: 0,
+                days: 0,
+                nanos,
+            },
+        )
+    };
+    assert_each_errs_without_unwinding(
+        [
+            (
+                "add_duration seconds beyond the datetime range",
+                i128::from(i64::MAX) * NANOS_PER_SECOND,
+            ),
+            ("add_duration seconds beyond i64", i128::MAX),
+        ]
+        .map(|(label, nanos)| (label, move || at(nanos))),
+    );
 }
 
 /// Duration components derived from the i128 nanosecond count must error
@@ -586,23 +626,20 @@ fn duration_component_out_of_range_errors_not_garbage() {
         days: 0,
         nanos: -10_000_000_000_000_000_000_000_000_000_000_000_000i128,
     };
-    for k in [
-        "hours",
-        "minutes",
-        "seconds",
-        "nanoseconds",
-        "milliseconds",
-        "microseconds",
-    ] {
-        for d in [&huge, &huge_neg] {
-            let outcome = catch_unwind(AssertUnwindSafe(|| d.component(k)))
-                .unwrap_or_else(|_| panic!("component({k}) panicked"));
-            assert!(
-                outcome.is_err(),
-                "component({k}) on {d:?} must fail, got {outcome:?}"
-            );
-        }
-    }
+    assert_each_errs_without_unwinding(
+        [
+            "hours",
+            "minutes",
+            "seconds",
+            "nanoseconds",
+            "milliseconds",
+            "microseconds",
+        ]
+        .into_iter()
+        .flat_map(|k| {
+            [&huge, &huge_neg].map(|d| (format!("component({k}) on {d:?}"), move || d.component(k)))
+        }),
+    );
     // In-range splits of the same value are unaffected.
     assert!(huge.component("minutesOfHour").is_ok());
     assert!(huge.component("secondsOfMinute").is_ok());

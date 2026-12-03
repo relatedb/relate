@@ -241,19 +241,27 @@ fn clock_only_duration_addition_drops_the_calendar_components() {
     );
 }
 
-/// The `datetime + duration` answer these zoned tests pin, spelled once,
-/// at the full-precision rendering every string surface carries.
+/// The `kind` value `value` plus `dur`, spelled once, at the
+/// full-precision rendering every string surface carries — the one add
+/// seam the fixtures below differ from only in how they build the
+/// duration operand.
+fn shifted(kind: &str, value: &str, dur: &Temporal) -> crate::Result<String> {
+    add_duration(&parse_iso(kind, value)?, dur).map(|t| t.full_seconds_string())
+}
+
+/// [`shifted`]'s subtract twin.
+fn shifted_back(kind: &str, value: &str, dur: &Temporal) -> crate::Result<String> {
+    sub_duration(&parse_iso(kind, value)?, dur).map(|t| t.full_seconds_string())
+}
+
+/// The `datetime + duration` answer these zoned tests pin.
 fn zoned_sum(dt: &str, dur: &str) -> crate::Result<String> {
-    let dt = parse_iso("datetime", dt)?;
-    let dur = parse_iso("duration", dur)?;
-    add_duration(&dt, &dur).map(|t| t.full_seconds_string())
+    shifted("datetime", dt, &parse_iso("duration", dur)?)
 }
 
 /// The `datetime - duration` answer — [`zoned_sum`]'s subtract twin.
 fn zoned_diff(dt: &str, dur: &str) -> crate::Result<String> {
-    let dt = parse_iso("datetime", dt)?;
-    let dur = parse_iso("duration", dur)?;
-    sub_duration(&dt, &dur).map(|t| t.full_seconds_string())
+    shifted_back("datetime", dt, &parse_iso("duration", dur)?)
 }
 
 /// A duration's calendar components move a zoned datetime's wall clock
@@ -367,5 +375,101 @@ fn zoned_datetime_calendar_step_into_an_overlap_prefers_the_current_offset() {
     assert_eq!(
         zoned_diff("2024-11-27T02:30+01:00[Europe/Stockholm]", "P1M").unwrap(),
         "2024-10-27T02:30:00+01:00[Europe/Stockholm]"
+    );
+}
+
+/// `t + duration({seconds: s})` — the seconds-only operand the
+/// large-seconds tests below share, through the one add seam.
+fn plus_seconds(kind: &str, value: &str, seconds: i64) -> crate::Result<String> {
+    shifted(
+        kind,
+        value,
+        &construct_duration(Some(&dur_map(&[("seconds", seconds)])))?,
+    )
+}
+
+/// A seconds total past the i64 nanosecond range (about 292 years) still
+/// moves a datetime — the reference engine's answers: the same ~2022-year
+/// span spelled in seconds lands where the day spelling's neighbourhood
+/// does, never "out of range".
+#[test]
+fn seconds_past_the_i64_nanosecond_range_move_a_datetime() {
+    let dt = "2024-02-29T10:15:30+02:00";
+    assert_eq!(
+        plus_seconds("datetime", dt, -63_800_000_000).unwrap(),
+        "0002-06-03T12:02:10+02:00"
+    );
+    // The whole-days span back to 0001-01-01 in seconds — the count
+    // `duration.inSeconds(date('2024-02-29'), date('0001-01-01'))` holds.
+    assert_eq!(
+        plus_seconds("datetime", dt, -63_844_761_600).unwrap(),
+        "0001-01-01T10:15:30+02:00"
+    );
+    // Subtraction runs the same tail with the negated components.
+    let forward = construct_duration(Some(&dur_map(&[("seconds", 63_800_000_000)]))).unwrap();
+    assert_eq!(
+        shifted_back("datetime", dt, &forward).unwrap(),
+        "0002-06-03T12:02:10+02:00"
+    );
+    // The sub-second remainder floors with the seconds, as stored.
+    let tail = construct_duration(Some(&dur_map(&[
+        ("seconds", -63_800_000_000),
+        ("nanoseconds", 1),
+    ])))
+    .unwrap();
+    assert_eq!(
+        shifted("datetime", dt, &tail).unwrap(),
+        "0002-06-03T12:02:10.000000001+02:00"
+    );
+}
+
+/// The civil and calendar-zoned datetime arms share the seconds tail, so
+/// both carry a large seconds total too.
+#[test]
+fn seconds_past_the_i64_nanosecond_range_move_every_instant_kind() {
+    assert_eq!(
+        plus_seconds("localdatetime", "2024-02-29T10:15:30", -63_800_000_000).unwrap(),
+        "0002-06-03T12:02:10"
+    );
+    assert_eq!(
+        plus_seconds("datetime", "2024-02-29T10:15:30Z", 251_000_000_000).unwrap(),
+        "9978-01-14T00:28:50Z"
+    );
+    assert!(plus_seconds(
+        "datetime",
+        "2024-02-29T10:15:30[Europe/Stockholm]",
+        -63_800_000_000
+    )
+    .unwrap()
+    .starts_with("0002-06-03T"));
+}
+
+/// A large seconds total reaches exactly the range edge a day total
+/// already reached, and one second past it is still the range error —
+/// the representable datetime range bounds the result, not the duration's
+/// nanosecond width.
+#[test]
+fn large_seconds_still_reject_past_the_datetime_range() {
+    let base = "2024-02-29T10:15:30Z";
+    assert_eq!(
+        plus_seconds("datetime", base, 8_208_557_675_069).unwrap(),
+        "+262142-12-31T23:59:59Z"
+    );
+    assert_eq!(
+        plus_seconds("datetime", base, 8_208_557_675_070),
+        Err(range_err())
+    );
+    assert_eq!(
+        plus_seconds("datetime", base, -8_336_310_430_530).unwrap(),
+        "-262143-01-01T00:00:00Z"
+    );
+    assert_eq!(
+        plus_seconds("datetime", base, -8_336_310_430_531),
+        Err(range_err())
+    );
+    assert_eq!(plus_seconds("datetime", base, i64::MAX), Err(range_err()));
+    assert_eq!(
+        plus_seconds("localdatetime", "2024-02-29T10:15:30", i64::MIN),
+        Err(range_err())
     );
 }
