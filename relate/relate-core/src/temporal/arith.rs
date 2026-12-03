@@ -12,7 +12,7 @@ use chrono::{Datelike, Duration as ChronoDur, NaiveDate, NaiveDateTime, NaiveTim
 
 use crate::{Error, Result};
 
-use super::exact::{DurationFields, DurationTiers};
+use super::exact::DurationFields;
 use super::zone::{
     add_offset, calendar_zone, iana_offset_at, resolve_wall_forward, sub_offset, IanaAt,
     OverlapPolicy,
@@ -214,6 +214,14 @@ impl DurationFields {
     pub(super) fn to_temporal_exact(self) -> Result<Temporal> {
         Temporal::duration_checked_exact(self.months, self.days, self.nanos)
     }
+
+    /// [`Self::to_temporal_exact`]'s approximate twin: the close-back for
+    /// the `f64` producers (scaling's fold, avg's), whose rounded image
+    /// the shared seam's inclusive bound accepts — so no approximate
+    /// producer hand-unpacks the triple either.
+    pub(super) fn to_temporal(self) -> Result<Temporal> {
+        Temporal::duration_checked(self.months, self.days, self.nanos)
+    }
 }
 
 /// The one duration-extraction boundary: the components of a duration
@@ -410,19 +418,17 @@ pub fn sub_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
 
 /// Scale a duration by a number (openCypher `duration * n` / `duration / n`).
 pub fn scale_duration(t: &Temporal, factor: f64) -> Result<Temporal> {
-    let f = duration_fields(t)?;
     if !factor.is_finite() {
         return Err(Error::ty("duration scale factor"));
     }
-    // The scaled tiers go through the one fold ([`DurationTiers::finish`]),
-    // not a second hand-rolled months→days→nanos cascade — the same
-    // approximate chain Neo4j's float `mul`/`div` uses.
-    let mut tiers = DurationTiers::default();
-    tiers.months.add_float(f.months as f64 * factor)?;
-    tiers.days.add_float(f.days as f64 * factor)?;
-    tiers.sub_second.add_float(f.nanos as f64 * factor)?;
-    // Scaling is approximate (Neo4j's float `mul`/`div` chain), so the
-    // loose-triple seam at the approximate bound stays.
-    let f = tiers.finish()?;
-    Temporal::duration_checked(f.months, f.days, f.nanos)
+    // The reference engine's float `mul`/`div` scales each stored
+    // component as one `double` and folds the result through its
+    // `approximate` cascade. The lane read (`DurationFields::lanes`)
+    // splits the stored nanosecond total into its floored seconds and
+    // non-negative sub-second pair (the reference's stored fields), so a
+    // large factor scales seconds in seconds — one nanosecond `double`
+    // would round the total above 2^53 nanoseconds
+    // (`duration('PT1H') * 1.0E15` is exactly `PT1000000000000000H`).
+    let lanes = duration_fields(t)?.lanes().map(|lane| lane * factor);
+    lanes.approximate()?.to_temporal()
 }

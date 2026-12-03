@@ -104,6 +104,69 @@ fn scale_duration_half() {
     assert_eq!(half.iso_string(), "P6Y2M22DT13H21M8S");
 }
 
+/// Float scaling runs the reference engine's `DurationValue.approximate`
+/// chain: each stored component scaled as one `double`, the fraction of
+/// each tier cascaded into the next smaller one, every whole part
+/// truncated by the `long` cast. The stored nanosecond total is split
+/// into its floored seconds and sub-second pair first, so a large factor
+/// scales seconds in seconds — one nanosecond `double` rounds the total
+/// above 2^53 nanoseconds (`duration('PT1H') * 1.0E15` answered
+/// `PT999999999999999H57M7.932872704S`; the reference engine answers
+/// `PT1000000000000000H`). The first four rows are live-pinned against
+/// Neo4j 2026.11; the rest pin the chain's sign, carry and truncation
+/// behavior.
+#[test]
+fn scale_duration_float_matches_the_reference_chain() {
+    for (spelling, factor, expected) in [
+        // The reference engine's answers, live-pinned (Neo4j 2026.11):
+        // the month-fraction cascade perturbs the last nanosecond…
+        (
+            "P-54Y-1M-28DT-10H-15M-30.5S",
+            1.5,
+            "P-81Y-1M-57DT-20H-37M-48.750000001S",
+        ),
+        // …or lands exactly, by the same chain.
+        (
+            "P-81Y-1M-57DT-20H-37M-48.5S",
+            1.5,
+            "P-121Y-7M-100DT-48H-11M-15.75S",
+        ),
+        // Seconds scale in seconds: the exact 3.6e18, never a rounded
+        // 3.6e27-nanosecond total.
+        ("PT1H", 1.0e15, "PT1000000000000000H"),
+        ("PT-8H-15M-30S", 1.0e10, "PT-82583333333H-20M"),
+        // Agreed-on shapes from the same report.
+        ("PT1S", 3.5, "PT3.5S"),
+        ("PT1M", 0.1, "PT6S"),
+        ("PT1H", 10000000000.0, "PT10000000000H"),
+        // Sign and carry behavior of the cascade: the month fraction
+        // carries 15.2184375 average days down, each tier truncating.
+        ("P1M", 0.5, "P15DT5H14M33S"),
+        ("P-1M", 0.5, "P-15DT-5H-14M-33S"),
+        ("P1D", 1.5, "P1DT12H"),
+        // A negative factor flips every component; the floored stored
+        // pair (seconds -2, nanos 5e8) scales to exactly -3 seconds.
+        ("PT1.5S", -2.0, "PT-3S"),
+        // A negative fractional seconds spelling carries the floor.
+        ("PT-30.5S", 2.0, "PT-1M-1S"),
+        // Zero and identity factors.
+        ("P1Y1DT1S", 0.0, "PT0S"),
+        // A sub-nanosecond remainder drops at the final cast.
+        ("PT0.5S", 0.5, "PT0.25S"),
+        ("PT1S", 0.0000000001, "PT0S"),
+        // Division routes through the reciprocal factor.
+        ("PT2H", 0.25, "PT30M"),
+        ("PT1H", 1.0 / 3.0, "PT20M"),
+    ] {
+        let d = parse_iso("duration", spelling).unwrap();
+        assert_eq!(
+            scale_duration(&d, factor).unwrap().iso_string(),
+            expected,
+            "duration('{spelling}') * {factor}"
+        );
+    }
+}
+
 /// A scaled duration whose seconds field leaves the `i64` range is
 /// Neo4j's interval-field overflow (22N28), not a silently larger
 /// duration: `duration({seconds: i64::MAX}) * 2.0` stays inside the

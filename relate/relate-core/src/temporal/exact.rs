@@ -1,9 +1,11 @@
 //! The duration-component arithmetic shared by the ISO numeral parser
-//! ([`super::duration`]), the map constructor ([`super::construct`]), the
-//! duration-pattern parser ([`super::duration_pattern`]) and duration
-//! scaling ([`super::arith`]): a checked `i128` integer sum plus an `f64`
-//! fractional remainder, folded into the stored triple by
-//! [`DurationTiers::finish`] (Neo4j's `DurationValue.approximate` chain).
+//! ([`super::duration`]), the map constructor ([`super::construct`]) and
+//! the duration-pattern parser ([`super::duration_pattern`]): a checked
+//! `i128` integer sum plus an `f64` fractional remainder, folded into the
+//! stored triple by [`DurationTiers::finish`] (Neo4j's
+//! `DurationValue.approximate` chain over exact integer lanes). Duration
+//! scaling ([`super::arith::scale_duration`]) runs the stored triple
+//! through [`approximate`], the same chain over four `double` components.
 //!
 //! The integer sum keeps components above 2^53 exact; the fold's `long`
 //! casts truncate, dropping a sub-nanosecond remainder instead of rounding
@@ -12,8 +14,8 @@
 use crate::{Error, Result, Value};
 
 use super::{
-    f64_to_i128_range, f64_to_i64_range, range_err, saturating_trunc_i64, AVG_NANOS_PER_MONTH,
-    NANOS_PER_DAY, NANOS_PER_SECOND,
+    f64_to_i128_range, f64_to_i64_range, range_err, saturating_trunc_i64, split_seconds,
+    AVG_NANOS_PER_MONTH, NANOS_PER_DAY, NANOS_PER_SECOND,
 };
 
 /// One duration field's number, keeping an integer exact: `as_number`
@@ -231,6 +233,106 @@ impl DurationTiers {
         let second_nanos = NANOS_PER_SECOND as f64 * (seconds - seconds_whole as f64);
         let nanos = self.sub_second.whole as f64 + self.sub_second.frac + second_nanos;
         join_seconds_and_nanos(seconds_whole, nanos)
+    }
+}
+
+/// The four-`f64` lane image of a stored duration triple: months, days,
+/// seconds and sub-second nanoseconds as the reference engine reads them
+/// (its `get(ChronoUnit.MONTHS/DAYS/SECONDS/NANOS)` casts to `double`).
+/// The one lane-image spelling: [`DurationFields::lanes`] reads it off
+/// the stored triple, [`DurationLanes::approximate`] folds it back, and
+/// lane-wise policies ([`DurationLanes::map`], [`DurationLanes::zip`]) go
+/// through its methods, so the lane set is never re-spelled field by
+/// field. avg's executor-facing accumulator
+/// ([`super::avg::DurationAverages`]) is a newtype over it.
+/// Fields are named at every construction site — never a positional
+/// literal — so there is no lane-order spelling to drift.
+#[derive(Clone, Copy, Default)]
+pub(super) struct DurationLanes {
+    pub(super) months: f64,
+    pub(super) days: f64,
+    pub(super) seconds: f64,
+    pub(super) nanos: f64,
+}
+
+impl DurationLanes {
+    /// The one-sided lane-wise primitive: `f` applied to each lane —
+    /// scaling's `lane * factor` and any later per-lane policy share it.
+    pub(super) fn map(self, f: impl Fn(f64) -> f64) -> Self {
+        Self {
+            months: f(self.months),
+            days: f(self.days),
+            seconds: f(self.seconds),
+            nanos: f(self.nanos),
+        }
+    }
+
+    /// The two-sided lane-wise seam: `f` applied to each lane of `self`
+    /// and `other` — avg's offer and merge recurrences run through it
+    /// (via [`super::avg::DurationAverages`]), so the lane set is never
+    /// re-spelled field by field.
+    pub(super) fn zip(self, other: Self, f: impl Fn(f64, f64) -> f64) -> Self {
+        Self {
+            months: f(self.months, other.months),
+            days: f(self.days, other.days),
+            seconds: f(self.seconds, other.seconds),
+            nanos: f(self.nanos, other.nanos),
+        }
+    }
+
+    /// Neo4j's `DurationValue.approximate` chain, op for op: each lane
+    /// arrives as one `double`, its whole part takes the truncating
+    /// `safeDoubleToLong` cast ([`saturating_trunc_i64`]), and the
+    /// fractional remainder cascades into the next smaller unit — months
+    /// → days → seconds → nanos — with the sub-nanosecond remainder
+    /// dropped by the final cast. Duration scaling
+    /// ([`super::arith::scale_duration`]) folds the stored triple through
+    /// it; the parsers keep [`DurationTiers`]'s exact integer lanes
+    /// instead, so a parsed numeral above 2^53 stays exact — a luxury a
+    /// scaling factor never has, every scaled component being a `double`
+    /// in the reference engine.
+    ///
+    /// Distinct from [`DurationTiers::finish`]'s fractional path on
+    /// purpose: that fold keeps the exact-lane sum in one nanosecond
+    /// `double`, while this one carries seconds in seconds — the unit the
+    /// reference engine's `mul`/`div` scales in, so a large factor never
+    /// rounds a nanosecond total above 2^53.
+    pub(super) fn approximate(self) -> Result<DurationFields> {
+        let months_whole = saturating_trunc_i64(self.months)?;
+        let month_nanos = AVG_NANOS_PER_MONTH * (self.months - months_whole as f64);
+        let days = self.days + month_nanos / NANOS_PER_DAY as f64;
+        let days_whole = saturating_trunc_i64(days)?;
+        let day_nanos = NANOS_PER_DAY as f64 * (days - days_whole as f64);
+        let seconds = self.seconds + day_nanos / NANOS_PER_SECOND as f64;
+        let seconds_whole = saturating_trunc_i64(seconds)?;
+        let second_nanos = NANOS_PER_SECOND as f64 * (seconds - seconds_whole as f64);
+        let nanos_whole = saturating_trunc_i64(self.nanos + second_nanos)?;
+        // `seconds * 1e9 + nanos` cannot leave `i128` (both lanes are
+        // `i64`), and the Euclidean split the readers share re-normalizes
+        // a nanos count past one second — the reference engine's
+        // `newDuration` fold.
+        Ok(DurationFields {
+            months: months_whole,
+            days: days_whole,
+            nanos: i128::from(seconds_whole) * NANOS_PER_SECOND + i128::from(nanos_whole),
+        })
+    }
+}
+
+impl DurationFields {
+    /// The stored triple as its four-`f64` lane image: the total
+    /// nanoseconds through the one floored seconds split
+    /// ([`split_seconds`]) — the reference engine's seconds/sub-second
+    /// field pair — each component cast to `f64` the way the reference
+    /// engine casts its `long` fields.
+    pub(super) fn lanes(self) -> DurationLanes {
+        let (seconds, nanos) = split_seconds(self.nanos);
+        DurationLanes {
+            months: self.months as f64,
+            days: self.days as f64,
+            seconds: seconds as f64,
+            nanos: nanos as f64,
+        }
     }
 }
 
