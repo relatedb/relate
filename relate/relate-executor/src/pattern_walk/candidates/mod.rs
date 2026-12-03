@@ -28,14 +28,16 @@ use crate::overlay::{intersect_ids, union_ids, ExecGraph};
 use crate::pattern_walk::PatternMapRole;
 use crate::pattern_walk::{binding, pattern_props, Binding, NodeBinding};
 use crate::row::Row;
-use crate::tiered_set::{id_word, TieredWordSet, WordHash};
 
 mod seek;
 #[cfg(test)]
 mod tests;
+mod union;
+#[cfg(test)]
+mod union_tests;
 
-use seek::ServeOutcome;
 pub(crate) use seek::{id_fn_conversion, leaf_seek, IdConversion, Seek, ServedIds};
+use union::{materialize_union, seek_union, union_dedup, ArmSource, UnionAttempt};
 
 /// Whether the funnel's scan answers `node` with its exact matches: a
 /// static label conjunction or a disjunction fold both key the label
@@ -45,105 +47,6 @@ pub(crate) use seek::{id_fn_conversion, leaf_seek, IdConversion, Seek, ServedIds
 /// match, so a capped caller must not read it as a match count.
 fn scan_answers_exactly(node: &NodePattern) -> bool {
     !matches!(node.label_scan(), LabelScanShape::All)
-}
-
-/// Per-arm source for a disjunction union serve: either an index-served id list
-/// or a label list deferred to a label scan on a crossover-declined arm.
-enum ArmSource {
-    Served(Vec<NodeId>),
-    Scan(Vec<String>),
-}
-
-/// Result of attempting a per-arm disjunction union for one seek:
-/// - `Full`: every arm was index-served (no label scan needed).
-/// - `Partial`: at least one arm was index-served while at least one sibling
-///   arm exceeded ADR-0493's crossover gate; its label scans stay deferred so
-///   [`Prepared::first_answered`] can prefer a later fully-served seek first.
-enum UnionAttempt {
-    Full(Vec<NodeId>),
-    Partial(Vec<ArmSource>),
-}
-
-/// The disjunction fold's union serve (LABS-1083): every arm's label set
-/// is a static conjunction, so the seek answers as the union of the
-/// per-arm keyed postings — consult each disjunct arm's index in turn,
-/// accumulate into one id set deduplicated by `NodeId` through
-/// [`union_dedup`] (a node carrying two disjunct labels yields ONE
-/// candidate; the `Or` predicate yields each node once). An arm with no
-/// serving index (`ServeOutcome::Unserved`) declines the whole union, as
-/// does a union where every arm exceeds ADR-0493's crossover threshold;
-/// when at least one arm is index-served, crossover-declined sibling arms
-/// are returned as [`UnionAttempt::Partial`] with their label scans deferred
-/// until [`Prepared::first_answered`] confirms no later seek serves in full.
-/// The union is a superset exactly as each arm's serve is (an indexed serve
-/// can over-answer, and a label-scanned arm carries unfiltered members); the
-/// per-candidate check — the label expression and every predicate
-/// re-applied — stays the exactness net, so the union arm bypasses
-/// [`ServedIds::narrowed`] whose label/property narrowing would key
-/// against the pattern's own (empty) label list and scan every node.
-fn seek_union(
-    graph: &ExecGraph<'_>,
-    seek: &Seek,
-    arms: &DisjunctionArms<'_>,
-) -> Result<Option<UnionAttempt>> {
-    let mut plan: Vec<ArmSource> = Vec::with_capacity(arms.disjuncts().len());
-    for arm in arms.arms() {
-        // Map-bridge: the graph's label lookups stay String-keyed; one
-        // arm's labels render once per candidate selection, at the graph
-        // call itself — the arms stay the classifier's borrowed views.
-        let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
-        match seek.try_serve_conjunction(graph, &labels, None) {
-            ServeOutcome::Served(ids) => plan.push(ArmSource::Served(ids.into_ids())),
-            ServeOutcome::CrossoverDeclined => plan.push(ArmSource::Scan(labels)),
-            ServeOutcome::Unserved => return Ok(None),
-        }
-    }
-    if !plan
-        .iter()
-        .any(|source| matches!(source, ArmSource::Served(_)))
-    {
-        return Ok(None);
-    }
-    if plan
-        .iter()
-        .any(|source| matches!(source, ArmSource::Scan(_)))
-    {
-        return Ok(Some(UnionAttempt::Partial(plan)));
-    }
-    materialize_union(graph, plan).map(|ids| Some(UnionAttempt::Full(ids)))
-}
-
-/// Materialize a prepared disjunction union plan, running deferred per-arm
-/// label scans only when the plan is actually chosen.
-fn materialize_union(graph: &ExecGraph<'_>, plan: Vec<ArmSource>) -> Result<Vec<NodeId>> {
-    let empty_props = BTreeMap::new();
-    let per_arm = plan.into_iter().map(|source| match source {
-        ArmSource::Served(ids) => ids,
-        ArmSource::Scan(labels) => graph
-            .lookup_nodes_upto(&labels, &empty_props, None)
-            .expect("an arm's labels are non-empty: lookup_nodes always serves"),
-    });
-    union_dedup(per_arm)
-}
-
-/// The union of the per-arm served answers, deduplicated by node id and
-/// ascending — the one per-arm union spelling every disjunction serve
-/// reads (the keyed seek union and the scan tail's per-arm property
-/// lookup alike). The dedup set is the tiered word set (ADR-0522): its
-/// inline tier holds the common keyed case's handful of ids
-/// allocation-free; ids enter it as [`id_word`]s.
-fn union_dedup(served: impl Iterator<Item = Vec<NodeId>>) -> Result<Vec<NodeId>> {
-    let mut seen = TieredWordSet::new(WordHash::Id);
-    let mut ids = Vec::new();
-    for arm_ids in served {
-        for id in arm_ids {
-            if seen.insert(id_word(id), "union")? {
-                ids.push(id);
-            }
-        }
-    }
-    ids.sort_unstable();
-    Ok(ids)
 }
 
 /// Outcome of trying to answer one boolean node with indexes.
@@ -360,11 +263,15 @@ impl Prepared<'_> {
     /// answers as the union of the per-arm postings; a partially label-scanned
     /// union is held as a fallback so a later fully-served seek wins without
     /// paying the deferred label scan.
-    fn first_answered(&self, graph: &ExecGraph<'_>) -> Result<Option<Answered>> {
+    fn first_answered(
+        &self,
+        graph: &ExecGraph<'_>,
+        plain_want: Option<usize>,
+    ) -> Result<Option<Answered>> {
         let mut partial_fallback: Option<Vec<ArmSource>> = None;
         for seek in &self.seeks {
             if let Some(arms) = self.union_step(seek) {
-                match seek_union(graph, seek, arms)? {
+                match seek_union(graph, seek, arms, plain_want)? {
                     Some(UnionAttempt::Full(ids)) => return Ok(Some(Answered::Union(ids))),
                     Some(UnionAttempt::Partial(plan)) => {
                         partial_fallback.get_or_insert(plan);
@@ -468,6 +375,20 @@ pub(crate) fn node_candidates(
     params: &BTreeMap<String, Value>,
     conjuncts: &[Expr],
 ) -> Result<Vec<NodeId>> {
+    node_candidates_for_want(graph, np, row, params, conjuncts, None)
+}
+
+/// [`node_candidates`] carrying a plain `SKIP+LIMIT` row bound (`plain_want`,
+/// no `ORDER BY` / `DISTINCT`) for 0-hop start-node scans so mixed-crossover
+/// disjunction unions can decline upfront when the walker will halt early.
+pub(crate) fn node_candidates_for_want(
+    graph: &ExecGraph<'_>,
+    np: &NodePattern,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+    conjuncts: &[Expr],
+    plain_want: Option<usize>,
+) -> Result<Vec<NodeId>> {
     funnel(
         graph,
         np,
@@ -476,6 +397,7 @@ pub(crate) fn node_candidates(
         Ask {
             conjuncts,
             cap: None,
+            plain_want,
         },
     )
 }
@@ -500,6 +422,7 @@ pub(crate) fn node_candidate_stream(
                 Ask {
                     conjuncts,
                     cap: None,
+                    plain_want: None,
                 },
                 graph,
                 row,
@@ -514,14 +437,13 @@ pub(crate) fn node_candidate_stream(
 }
 
 /// What one funnel call asks of its seek strategy: the residual's bare
-/// conjuncts and the most candidates the caller will use (`None`: all).
-/// Whether the ask is point-only is not a knob — it is the other entry
-/// ([`point_candidates_capped`]'s [`point_arm`]): the plain funnel has no
-/// point mode, and no arm of it declines.
+/// conjuncts, the exact-scan cap (`cap`), and an optional plain `SKIP+LIMIT`
+/// row bound (`plain_want`) for 0-hop scans.
 #[derive(Clone, Copy)]
 struct Ask<'a> {
     conjuncts: &'a [Expr],
     cap: Option<usize>,
+    plain_want: Option<usize>,
 }
 
 /// A capped funnel answer: the complete candidate list when at most
@@ -564,6 +486,7 @@ pub(crate) fn node_candidates_capped(
             Ask {
                 conjuncts,
                 cap: Some(cap),
+                plain_want: None,
             },
         )?,
         cap,
@@ -724,7 +647,11 @@ fn binding_arm_stream(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Result<CandidateStream> {
-    let Ask { conjuncts, cap } = ask;
+    let Ask {
+        conjuncts,
+        cap,
+        plain_want,
+    } = ask;
     // The pattern's property map, lazily and exactly once per arm that
     // needs it (binding the thunk itself derives nothing).
     let props = map_thunk(graph, row, np, params);
@@ -748,7 +675,7 @@ fn binding_arm_stream(
         // index seek (instant plus zone) does not.
         return scan_stream(graph, np, || Ok(BTreeMap::new()), cap);
     };
-    match p.first_answered(graph)? {
+    match p.first_answered(graph, plain_want)? {
         Some(Answered::Union(ids)) => return Ok(CandidateStream::Ids(ids)),
         Some(Answered::Serve { ids }) => {
             return ids

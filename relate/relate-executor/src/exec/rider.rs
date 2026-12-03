@@ -46,6 +46,12 @@ pub(crate) trait BindingSink {
     fn id_order_saturated(&self, _var: &relate_names::SmallName) -> bool {
         false
     }
+
+    /// Plain `SKIP+LIMIT` row bound (no `ORDER BY`, no `DISTINCT`), or `None`
+    /// when unbounded or ordered.
+    fn plain_want(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Collect bindings, optionally stopping once a [`MatchCap`] is full.
@@ -104,6 +110,10 @@ impl BindingSink for CollectSink<'_, '_, '_, '_> {
 
     fn id_order_saturated(&self, var: &relate_names::SmallName) -> bool {
         self.tail.id_order_saturated(var)
+    }
+
+    fn plain_want(&self) -> Option<usize> {
+        self.cap.as_ref().and_then(|cap| cap.plain_want())
     }
 }
 
@@ -210,6 +220,10 @@ impl BindingSink for &PathProbe<'_> {
     fn halted(&self) -> bool {
         self.halt.get()
     }
+
+    fn plain_want(&self) -> Option<usize> {
+        Some(1)
+    }
 }
 
 /// The rider a one-path match carries beside its tail — one enum, one
@@ -308,6 +322,14 @@ impl BindingSink for PathSink<'_, '_, '_, '_> {
         match self {
             PathSink::Probe(_) | PathSink::Stream { .. } => false,
             PathSink::Collect(sink) => sink.id_order_saturated(var),
+        }
+    }
+
+    fn plain_want(&self) -> Option<usize> {
+        match self {
+            PathSink::Probe(_) => Some(1),
+            PathSink::Collect(sink) => sink.plain_want(),
+            PathSink::Stream { .. } => None,
         }
     }
 }

@@ -27,8 +27,8 @@ use relate_ir::{Direction, NodePattern, PathPattern};
 use crate::ctx::ExecCtx;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{
-    bind_path_length, bind_pattern_node, node_candidates, rel_list_binding, Binding, PathRow,
-    RelFilter, RelHop, Selection, UsedRels, VarWalk, WalkLadder,
+    bind_path_length, bind_pattern_node, node_candidates_for_want, rel_list_binding, Binding,
+    PathRow, RelFilter, RelHop, Selection, UsedRels, VarWalk, WalkLadder,
 };
 use crate::row::Row;
 
@@ -328,7 +328,12 @@ pub(crate) fn match_node(
             Some(ids) => ids,
             None => return Ok(()),
         },
-        None => node_candidates(graph, np, &row, params, residual.conjuncts)?,
+        None => {
+            let plain_want = (idx == 0 && path.rels.is_empty())
+                .then(|| sink.plain_want())
+                .flatten();
+            node_candidates_for_want(graph, np, &row, params, residual.conjuncts, plain_want)?
+        }
     };
     // The residual's ready conjuncts, derived once for the whole candidate
     // loop (every candidate binds the same names before the residual

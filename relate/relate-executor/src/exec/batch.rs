@@ -75,7 +75,7 @@ use crate::eval::bytecode::{NodeBytecode, SelectionMask};
 use crate::eval::{binary_pure, bound_is_row_invariant, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::node_candidates;
+use crate::pattern_walk::node_candidates_for_want;
 use crate::row::Row;
 
 use super::candidates::node_ok;
@@ -134,13 +134,13 @@ pub(crate) fn try_scan_filter_batch(
     // single driving row records it once.
     super::record_walk_start(WalkStart::seed_side_forward());
     let seed = &rows[0];
-    let candidates = node_candidates(graph, plan.node, seed, params, &conjuncts)?;
     // LABS-1452: the plain cap's want bounds the output, so the chain stops
     // once that many kept rows exist; no cap is `None` and the chain runs
     // to the end, as before. The test hook below stands the pushdown down
     // so a differential can compare it against the unbounded chain.
     #[cfg(test)]
     let want = if pushdown_disabled() { None } else { want };
+    let candidates = node_candidates_for_want(graph, plan.node, seed, params, &conjuncts, want)?;
     // Admission is the walker's own per-candidate check, unchanged: the
     // same `node_ok` call the per-row path makes per candidate, outside
     // the seek phase like it is there. It runs one batch ahead of the

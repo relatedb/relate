@@ -848,6 +848,13 @@ impl Graph {
         self.all_node_ids().len()
     }
 
+    /// O(1) approximate total node count (node table entries; mirrors
+    /// [`Self::label_count`] as a plan/cost-gate population estimate without
+    /// scanning or allocating).
+    pub(crate) fn approx_node_count(&self) -> u64 {
+        self.nodes.len() as u64
+    }
+
     /// True inside a write that records redo; replay (`apply_redo_inner`) does not.
     fn recording(&self) -> bool {
         self.in_write.load(Ordering::Acquire) && self.record_redo.load(Ordering::Acquire)

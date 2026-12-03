@@ -910,6 +910,8 @@ mod rel_seek_tests;
 #[cfg(test)]
 mod seek_readiness_tests;
 #[cfg(test)]
+mod seek_union_limit_tests;
+#[cfg(test)]
 mod set_labels_function_tests;
 mod shortcut_common;
 #[cfg(test)]

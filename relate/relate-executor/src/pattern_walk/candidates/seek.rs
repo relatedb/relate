@@ -136,24 +136,6 @@ impl Seek {
         }
     }
 
-    /// Outcome of attempting to serve a seek against a static label conjunction:
-    /// checks [`Self::servable`] once so callers can distinguish a crossover
-    /// decline from a missing index without re-running the crossover probe.
-    pub(super) fn try_serve_conjunction(
-        &self,
-        graph: &ExecGraph<'_>,
-        labels: &[String],
-        cap: Option<usize>,
-    ) -> ServeOutcome {
-        if !self.servable(graph, labels, true) {
-            return ServeOutcome::CrossoverDeclined;
-        }
-        match self.serve(graph, labels, cap) {
-            Some(ids) => ServeOutcome::Served(ids),
-            None => ServeOutcome::Unserved,
-        }
-    }
-
     /// Count distinct visible nodes matching this range comparison seek across
     /// static label-conjunction `arms`, declining (`Ok(None)`) when this seek
     /// is not a range comparison, when every arm exceeds ADR-0493's crossover
@@ -173,6 +155,33 @@ impl Seek {
         graph.count_range_arms(arms, key, *op, bound)
     }
 
+    /// Returns the arm's scan population (`Some(scan_rows)`) when ADR-0493's
+    /// crossover declines a range seek, or `None` when the seek is not
+    /// crossover-declined.
+    pub(super) fn crossover_declined_rows(
+        &self,
+        graph: &ExecGraph<'_>,
+        labels: &[String],
+    ) -> Option<u64> {
+        let Seek::Range(..) = self else {
+            return None;
+        };
+        let window = self.cardinality(graph, labels)?;
+        // The planner's one population fold and gate (every label is
+        // measured here — an absent label sizes 0).
+        let scan_rows = relate_planner::crossover_scan_rows(
+            // The planner's fold rides the name representation; the label
+            // rows probe reads through the free text bridge.
+            labels
+                .iter()
+                .map(|label| SmallName::from_name(label.as_str())),
+            |l| l.with_str(|text| Some(graph.base().pattern_label_rows(text))),
+        );
+        relate_planner::range_seek_gated(window as u64, scan_rows)
+            .then_some(scan_rows)
+            .flatten()
+    }
+
     /// ADR-0493's crossover, this seek's own arm: a range window at or
     /// above a quarter of the scan population it replaces — the
     /// smallest label the pattern names (the label conjunction the
@@ -185,32 +194,8 @@ impl Seek {
     /// label set, keeps the seek (no measurement, no gate). Every
     /// other seek kind never declines here.
     fn crossover_declines(&self, graph: &ExecGraph<'_>, labels: &[String]) -> bool {
-        let Seek::Range(..) = self else {
-            return false;
-        };
-        let Some(window) = self.cardinality(graph, labels) else {
-            return false;
-        };
-        // The planner's one population fold and gate (every label is
-        // measured here — an absent label sizes 0).
-        let scan_rows = relate_planner::crossover_scan_rows(
-            // The planner's fold rides the name representation; the label
-            // rows probe reads through the free text bridge.
-            labels
-                .iter()
-                .map(|label| SmallName::from_name(label.as_str())),
-            |l| l.with_str(|text| Some(graph.base().pattern_label_rows(text))),
-        );
-        relate_planner::range_seek_gated(window as u64, scan_rows)
+        self.crossover_declined_rows(graph, labels).is_some()
     }
-}
-
-/// Typed outcome of attempting to serve one seek against a static label
-/// conjunction (`try_serve_conjunction`).
-pub(super) enum ServeOutcome {
-    Served(ServedIds),
-    CrossoverDeclined,
-    Unserved,
 }
 
 /// One served seek answer, tagged by exactness — the tag the funnel's
