@@ -706,42 +706,68 @@ fn null_pad_call_row(
 }
 
 /// Result columns for a part that concludes with a CALL instead of a
-/// RETURN (ADR-0210): a concluding `CALL proc()` projects the rows'
-/// visible keys (historical behavior); a concluding `CALL { … }`
-/// subquery projects exactly the body's exported columns — its terminal
-/// RETURN's output names. A unit/write-only body exports nothing and
-/// the result is empty. Returns `None` when the part does not conclude
-/// with a CALL (or a RETURN already produced the result). A `REPORT
-/// STATUS AS <var>` column never appears here: the planner rejects
-/// REPORT STATUS without a following RETURN, so the status column only
-/// surfaces through that trailing RETURN.
+/// RETURN (ADR-0210): a concluding `CALL proc()` with an explicit `YIELD`
+/// list projects the list's effective (post-alias) names; the
+/// no-`YIELD`/`YIELD *` standalone form projects its own output rows'
+/// visible keys (historical behavior) — the rows a lone concluding call
+/// leaves are the call's output rows, so their keys are the declared
+/// default columns. A concluding `CALL { … }` subquery projects exactly
+/// the body's exported columns — its terminal RETURN's output names. A
+/// unit/write-only body exports nothing and the result is empty. Returns
+/// `None` when the part does not conclude with a CALL (or a RETURN
+/// already produced the result). A `REPORT STATUS AS <var>` column never
+/// appears here: the planner rejects REPORT STATUS without a following
+/// RETURN, so the status column only surfaces through that trailing
+/// RETURN.
 fn concluding_call_columns(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
     rows: &[Row],
 ) -> Option<Vec<String>> {
-    if clauses.iter().any(|c| matches!(c, Clause::Return { .. })) {
-        return None;
+    // One dispatch on the part's concluding clause — a `RETURN` ends its
+    // part by construction, so the last clause is the only position the
+    // conclusion rule ever reads.
+    match clauses.last() {
+        // A `RETURN` already produced the result.
+        Some(Clause::Return { .. }) => None,
+        Some(Clause::CallSubquery { query, scope, .. }) => {
+            let columns = call_export_columns(graph, query, scope, rows.first());
+            // A unit/write-only body exports nothing: the statement result
+            // is empty (no columns, no rows), matching the pre-ADR-0210
+            // behavior for concluding subqueries — pass-through outer rows
+            // must not leak as column-less result rows. (A concluding
+            // `REPORT STATUS` column never reaches here: the planner
+            // rejects REPORT STATUS without a following RETURN.)
+            (!columns.is_empty()).then_some(columns)
+        }
+        Some(Clause::Call { yield_items, .. }) => {
+            // The procedure call must CONCLUDE the part: a call an update
+            // follows (`CALL db.ping() YIELD success CREATE (:Z)`) has no
+            // statement result — its yielded columns never leak out
+            // through the update's surviving rows.
+            //
+            // The columns are the call's DECLARED shape, never a row
+            // accident: an explicit `YIELD` list's effective (post-alias)
+            // names are the columns, in source order; the no-`YIELD` /
+            // `YIELD *` standalone form's rows are the call's own output
+            // rows, so their visible keys are the declared defaults
+            // (historical order: the row's own visible key order,
+            // unsorted). Both concluding arms decline with `None` on no
+            // columns — the one encoding, shared with the subquery arm.
+            let columns = match yield_items {
+                relate_ir::YieldItems::Named(_) => yield_items
+                    .effective_names()
+                    .map(SmallName::to_string)
+                    .collect(),
+                relate_ir::YieldItems::Default | relate_ir::YieldItems::Star => rows
+                    .first()
+                    .map(|row| visible_keys(graph, row))
+                    .unwrap_or_default(),
+            };
+            (!columns.is_empty()).then_some(columns)
+        }
+        _ => None,
     }
-    if let Some(Clause::CallSubquery { query, scope, .. }) = clauses.last() {
-        let columns = call_export_columns(graph, query, scope, rows.first());
-        // A unit/write-only body exports nothing: the statement result is
-        // empty (no columns, no rows), matching the pre-ADR-0210 behavior
-        // for concluding subqueries — pass-through outer rows must not
-        // leak as column-less result rows. (A concluding `REPORT STATUS`
-        // column never reaches here: the planner rejects REPORT STATUS
-        // without a following RETURN.)
-        return (!columns.is_empty()).then_some(columns);
-    }
-    if clauses.iter().any(|c| matches!(c, Clause::Call { .. })) {
-        // Historical order: the row's own visible key order, unsorted.
-        return Some(
-            rows.first()
-                .map(|row| visible_keys(graph, row))
-                .unwrap_or_default(),
-        );
-    }
-    None
 }
 
 /// The one concluding-CALL finisher (ADR-0210): when no clause produced a

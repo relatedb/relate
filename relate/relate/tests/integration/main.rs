@@ -155,6 +155,7 @@ mod rel8_2030_value_ordering;
 mod rel8_2076_row_bound_rel_fold;
 mod rel8_2570_grouped_label_conjunction;
 mod rel8_2594_trailing_call_subquery;
+mod rel8_2624_call_yield_updating_tail;
 mod return_item_column_names;
 mod return_sharing;
 mod round_precision;
