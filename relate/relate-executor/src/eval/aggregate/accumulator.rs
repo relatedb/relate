@@ -11,7 +11,7 @@ use relate_ir::AggregateKind;
 use crate::eval::{extreme_offer, Extreme};
 
 use super::needs_numbers;
-use super::sum::SumAcc;
+use super::sum::{Aggregate, SumAcc};
 
 /// The one strict numeric extraction for the number-only aggregates
 /// (`stDev`, `stDevP`, `percentileCont`, `percentileDisc`): nulls are
@@ -257,8 +257,8 @@ impl StreamFold {
     pub(crate) fn for_kind(kind: AggregateKind) -> Option<Self> {
         match kind {
             AggregateKind::Count => Some(Self::Count(0)),
-            AggregateKind::Sum => Some(Self::Sum(SumAcc::new())),
-            AggregateKind::Avg => Some(Self::Avg(SumAcc::new())),
+            AggregateKind::Sum => Some(Self::Sum(SumAcc::new(Aggregate::Sum))),
+            AggregateKind::Avg => Some(Self::Avg(SumAcc::new(Aggregate::Avg))),
             AggregateKind::Min => Some(Self::extreme(Extreme::Min)),
             AggregateKind::Max => Some(Self::extreme(Extreme::Max)),
             AggregateKind::StDev => Some(Self::deviation(DeviationKind::Sample)),
@@ -337,7 +337,7 @@ impl StreamFold {
     pub(crate) fn finish(self) -> Result<Value> {
         match self {
             Self::Count(n) => Ok(Value::Int(n)),
-            Self::Sum(acc) => Ok(acc.finish_sum()),
+            Self::Sum(acc) => acc.finish_sum(),
             Self::Avg(acc) => acc.finish_avg(),
             Self::Extreme { best, .. } => Ok(best.unwrap_or(Value::Null)),
             Self::Deviation { n: 0, .. } => Ok(Value::Null),

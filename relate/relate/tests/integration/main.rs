@@ -19,6 +19,7 @@ mod aggregate_in_pattern_comprehension;
 mod aggregate_postfix;
 mod aggregate_transparent_positions;
 mod argument_error_classes;
+mod avg_duration_split;
 mod avg_float_running_mean;
 mod bar_function;
 mod batch_consumer;

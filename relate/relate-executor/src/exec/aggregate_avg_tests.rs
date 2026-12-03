@@ -6,8 +6,15 @@
 
 use super::aggregate_tests::run;
 use super::test_support::{agg_fn, group_with_vals};
-use crate::eval::SumAcc;
+use crate::eval::{Aggregate, SumAcc};
+use relate_core::temporal::Temporal;
 use relate_core::Value;
+
+/// A second in the total-nanosecond lane of the duration fixtures.
+const SEC: i128 = 1_000_000_000;
+
+/// One stored-duration fixture row: months, days and total nanoseconds.
+type DurRow = (i64, i64, i128);
 
 /// The one avg() answer assertion: destructure the answer as a float
 /// (panicking on anything else) and compare NaN-tolerantly — equal bits,
@@ -40,12 +47,13 @@ fn int_values(values: &[i64]) -> Vec<Value> {
     values.iter().map(|v| Value::Int(*v)).collect()
 }
 
-/// The mean's accumulator over a run of floats — each half of a split
-/// sample builds one, through the canonical operand values.
-fn running_mean(values: &[f64]) -> SumAcc {
-    let mut acc = SumAcc::new();
-    for value in float_values(values) {
-        acc.offer(&value, "avg").unwrap();
+/// The mean's accumulator over a run of operand values — each half of a
+/// split sample builds one, through the canonical operand values (the
+/// float and the duration merge tests alike).
+fn running_mean(values: &[Value]) -> SumAcc {
+    let mut acc = SumAcc::new(Aggregate::Avg);
+    for value in values {
+        acc.offer(value, "avg").unwrap();
     }
     acc
 }
@@ -53,7 +61,7 @@ fn running_mean(values: &[f64]) -> SumAcc {
 /// The avg() of `values` folded as two partial accumulators split at
 /// `split` and merged — the morsel merge's path over the sample,
 /// answering through [`assert_value`] like the group folds.
-fn merged_avg(values: &[f64], split: usize) -> Value {
+fn merged_avg(values: &[Value], split: usize) -> Value {
     let mut acc = running_mean(&values[..split]);
     acc.merge(running_mean(&values[split..]), "avg").unwrap();
     acc.finish_avg().unwrap()
@@ -223,6 +231,115 @@ fn merged_partial_means_answer_the_sequential_recurrence() {
     .iter()
     .enumerate()
     {
-        assert_value(row, merged_avg(values, *split), *expected);
+        assert_value(row, merged_avg(&float_values(values), *split), *expected);
+    }
+}
+
+/// One stored-duration fixture: months, days and total nanoseconds as
+/// the operand values the duration rows share.
+fn dur_values(rows: &[DurRow]) -> Vec<Value> {
+    rows.iter()
+        .map(|(months, days, nanos)| {
+            Value::Temporal(Temporal::Duration {
+                months: *months,
+                days: *days,
+                nanos: *nanos,
+            })
+        })
+        .collect()
+}
+
+/// The one avg()-over-durations assertion: the answer must be a duration
+/// and equal the expected ISO form.
+fn assert_dur(row: usize, value: Value, expected: &str) {
+    let Value::Temporal(actual) = value else {
+        panic!("row {row}: avg did not answer a duration");
+    };
+    assert_eq!(actual.iso_string(), expected, "row {row}");
+}
+
+/// avg() over durations is the reference engine's component running
+/// average — months, days, seconds and sub-second nanoseconds averaged
+/// separately, folded through the approximate chain with avg's own
+/// whole-days normalize — so the days/seconds split survives:
+/// `[P1D, PT36H]` answers `P1DT6H` (not the `PT30H` the same total
+/// reaches as a scaled sum), the manual example's fractional seconds
+/// stay (`P1DT2H22.5S`), a single `PT24H` folds to `P1D`, month+day
+/// inputs keep the month lane whole (`P1M7DT12H`), and a negative
+/// average keeps its seconds lane (`PT-30H` — the fold is positive-only,
+/// as the reference engine's is).
+#[test]
+fn avg_of_durations_averages_the_components_and_keeps_the_split() {
+    let cases: [(&[DurRow], &str); 6] = [
+        (&[(0, 1, 0), (0, 0, 129_600 * SEC)], "P1DT6H"),
+        (&[(0, 2, 10_800 * SEC), (0, 0, 3_645 * SEC)], "P1DT2H22.5S"),
+        (&[(0, 0, 86_400 * SEC)], "P1D"),
+        (&[(1, 15, 0), (1, 0, 0)], "P1M7DT12H"),
+        (&[(0, -1, 0), (0, 0, -129_600 * SEC)], "PT-30H"),
+        (
+            &[
+                (0, 0, 3_600 * SEC),
+                (0, 0, 3_600 * SEC),
+                (0, 0, 3_600 * SEC),
+            ],
+            "PT1H",
+        ),
+    ];
+    for (row, (rows, expected)) in cases.iter().enumerate() {
+        assert_dur(
+            row,
+            run(&group_with_vals(&dur_values(rows)), &agg_fn("avg")),
+            expected,
+        );
+    }
+}
+
+/// sum() over the same durations stays the component-wise sum — both
+/// engines agree on it, and the avg fix must not move it: `[P1D, PT36H]`
+/// sums to `P1DT36H`, the manual pair to `P2DT4H45S`.
+#[test]
+fn sum_of_durations_stays_the_componentwise_sum() {
+    for (row, (rows, expected)) in [
+        (&[(0, 1, 0), (0, 0, 129_600 * SEC)][..], "P1DT36H"),
+        (
+            &[(0, 2, 10_800 * SEC), (0, 0, 3_645 * SEC)][..],
+            "P2DT4H45S",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let answer = run(&group_with_vals(&dur_values(rows)), &agg_fn("sum"));
+        let Value::Temporal(actual) = answer else {
+            panic!("row {row}: sum did not answer a duration");
+        };
+        assert_eq!(actual.iso_string(), *expected, "row {row}");
+    }
+}
+
+/// The morsel merge's duration lanes: two partial accumulators over a
+/// split duration sample answer what the sequential fold answers — every
+/// lane merges through the same one-shift mean form the numeric arm
+/// uses, so a split sample cannot land on a different days/seconds
+/// split than the in-order one.
+#[test]
+fn merged_partial_duration_means_answer_the_sequential_fold() {
+    let pair = dur_values(&[(0, 1, 0), (0, 0, 129_600 * SEC)]);
+    let mixed = dur_values(&[
+        (0, 0, 3_600 * SEC),
+        (0, 0, 3_600 * SEC),
+        (0, 0, 3_600 * SEC),
+        (0, 0, 7_200 * SEC),
+    ]);
+    for (row, (values, expected)) in [(&pair[..], "P1DT6H"), (&mixed[..], "PT1H15M")]
+        .iter()
+        .enumerate()
+    {
+        // 0 and len keep one partial empty, exercising the empty-state
+        // adoption and no-op arms of the merge alongside the pairwise
+        // ones.
+        for split in 0..=values.len() {
+            assert_dur(row, merged_avg(values, split), expected);
+        }
     }
 }

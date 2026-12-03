@@ -14,7 +14,7 @@ use relate_core::Error;
 
 pub(crate) use accumulator::{fold_aggregate, FoldInput, Percentile, PercentileSample, StreamFold};
 pub(crate) use horizontal::rewrite_horizontal_aggregates;
-pub(crate) use sum::SumAcc;
+pub(crate) use sum::{Aggregate, SumAcc};
 
 /// The one wrong-type sentence both number-only paths emit — the strict
 /// sum()/avg() offer (in [`sum`]) and the strict numeric extraction (in

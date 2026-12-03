@@ -56,6 +56,7 @@ pub(super) const NANOS_PER_MICRO: i128 = 1_000;
 pub(super) const SECONDS_PER_MINUTE: i128 = NANOS_PER_MINUTE / NANOS_PER_SECOND;
 pub(super) const MINUTES_PER_HOUR: i128 = NANOS_PER_HOUR / NANOS_PER_MINUTE;
 pub(super) const SECONDS_PER_HOUR: i128 = NANOS_PER_HOUR / NANOS_PER_SECOND;
+pub(super) const SECONDS_PER_DAY: i128 = NANOS_PER_DAY / NANOS_PER_SECOND;
 
 /// Neo4j's average month length in nanoseconds, the constant its
 /// `DurationValue.approximate` fold turns a fractional month into

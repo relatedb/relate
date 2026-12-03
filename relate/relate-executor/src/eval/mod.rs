@@ -50,7 +50,7 @@ mod typematch;
 mod vector;
 
 pub(crate) use aggregate::{
-    fold_aggregate, needs_numbers, rewrite_horizontal_aggregates, FoldInput, Percentile,
+    fold_aggregate, needs_numbers, rewrite_horizontal_aggregates, Aggregate, FoldInput, Percentile,
     PercentileSample, StreamFold, SumAcc,
 };
 pub(crate) use fold::{extreme_offer, fold_extreme, fold_quantifier, Extreme};

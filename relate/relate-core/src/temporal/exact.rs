@@ -12,8 +12,8 @@
 use crate::{Error, Result, Value};
 
 use super::{
-    f64_to_i128_range, f64_to_i64_range, range_err, AVG_NANOS_PER_MONTH, NANOS_PER_DAY,
-    NANOS_PER_SECOND,
+    f64_to_i128_range, f64_to_i64_range, range_err, saturating_trunc_i64, AVG_NANOS_PER_MONTH,
+    NANOS_PER_DAY, NANOS_PER_SECOND,
 };
 
 /// One duration field's number, keeping an integer exact: `as_number`
@@ -160,10 +160,6 @@ pub(super) struct DurationTiers {
 /// arithmetic is mirrored.
 const LANE_MANTISSA_SECONDS: i128 = 1 << 53;
 
-/// `2^63` as an `f64`: the value `i64::MAX` rounds to, which Java's
-/// saturating `(long)` cast sends back to `i64::MAX`.
-const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
-
 impl DurationTiers {
     /// The stored `(months, days, nanos)` triple, through Neo4j's
     /// `DurationValue.approximate` fold: the month fraction becomes
@@ -222,7 +218,8 @@ impl DurationTiers {
     /// The total nanoseconds with the seconds lane folded as one `double`
     /// (`day_seconds` is the day fraction's seconds), the way Neo4j's
     /// `approximate` does: the lane's whole seconds are rounded to the
-    /// nearest representable `double` before the `long` cast, and the
+    /// nearest representable `double` before the whole-part cast — the
+    /// one saturating-trunc seam, shared with the avg fold — and the
     /// sub-second lane's nanoseconds are cast on their own.
     fn fold_lanes_apart(&self, day_seconds: f64) -> Result<i128> {
         let lane_seconds = self.seconds.whole / NANOS_PER_SECOND;
@@ -230,14 +227,9 @@ impl DurationTiers {
         let seconds = lane_seconds as f64
             + (lane_rest as f64 + self.seconds.frac) / NANOS_PER_SECOND as f64
             + day_seconds;
-        let seconds_whole = seconds.trunc();
-        let second_nanos = NANOS_PER_SECOND as f64 * (seconds - seconds_whole);
+        let seconds_whole = i128::from(saturating_trunc_i64(seconds)?);
+        let second_nanos = NANOS_PER_SECOND as f64 * (seconds - seconds_whole as f64);
         let nanos = self.sub_second.whole as f64 + self.sub_second.frac + second_nanos;
-        let seconds_whole = if seconds_whole == TWO_POW_63 {
-            i128::from(i64::MAX)
-        } else {
-            f64_to_i128_range(seconds_whole)?
-        };
         join_seconds_and_nanos(seconds_whole, nanos)
     }
 }

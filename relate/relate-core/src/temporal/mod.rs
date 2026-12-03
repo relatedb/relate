@@ -7,6 +7,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
 use crate::{Error, Value};
 
 mod arith;
+mod avg;
 mod between;
 mod clock;
 mod component;
@@ -29,6 +30,8 @@ mod test_support;
 mod tests;
 #[cfg(test)]
 mod tests_arith;
+#[cfg(test)]
+mod tests_avg;
 #[cfg(test)]
 mod tests_between;
 #[cfg(test)]
@@ -60,6 +63,7 @@ pub use arith::{
     add_duration, civil_epoch_days, civil_epoch_seconds, civil_from_days, negate_duration,
     scale_duration, sub_duration,
 };
+pub use avg::{average_duration, DurationAverages};
 pub use between::{duration_between, duration_between_unit, BetweenUnit};
 pub use clock::{
     clock_access, clock_spelling, clock_spelling_rows, clock_spellings, construct_clock,
@@ -527,6 +531,26 @@ pub(super) fn f64_to_i64_range(v: f64) -> Result<i64, Error> {
     i64::try_from(f64_to_i128_range(v)?).map_err(|_| range_err())
 }
 
+/// `2^63` as an `f64`: the value `i64::MAX` rounds to, which Java's
+/// saturating `(long)` cast sends back to `i64::MAX` — the bound the
+/// approximate chain's whole-part casts share.
+pub(super) const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+
+/// The truncating whole-part cast the approximate chain's lanes take —
+/// Neo4j's `(long)` cast under `DurationValue.safeDoubleToLong`:
+/// truncate toward zero, the `2^63` double (the `f64` image of
+/// `i64::MAX`) saturating back to `i64::MAX`, anything beyond a typed
+/// range error. The one spelling both the avg fold (`avg`) and the
+/// lanes-apart fold (`exact`) call, so the saturating special case is
+/// stated once.
+pub(super) fn saturating_trunc_i64(v: f64) -> Result<i64, Error> {
+    let whole = v.trunc();
+    if whole == TWO_POW_63 {
+        return Ok(i64::MAX);
+    }
+    f64_to_i64_range(whole)
+}
+
 fn weekday_from_i(i: i64) -> Weekday {
     // `i.rem_euclid(7)` is total (unlike `(i - 1).rem_euclid(7)`, which
     // overflows at i64::MIN) and selects the same weekday for every input:
@@ -549,5 +573,5 @@ use field::{
     average_length_seconds, DurationField, AVG_NANOS_PER_MONTH, DAYS_PER_WEEK,
     MAX_DURATION_SECONDS, MINUTES_PER_HOUR, MONTHS_PER_QUARTER, MONTHS_PER_YEAR, NANOS_PER_DAY,
     NANOS_PER_HOUR, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_MINUTE, NANOS_PER_SECOND,
-    SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+    SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };

@@ -1,6 +1,6 @@
 //! Temporal arithmetic: duration add/subtract and scaling, plus the civil-day
 //! count pair. The difference family (`duration.between`) lives in
-//! [`super::between`].
+//! [`super::between`], avg()'s duration fold in [`super::avg`].
 //!
 //! Every computation that touches a user-controlled magnitude (duration
 //! components, civil-date years, offsets) goes through checked arithmetic or
@@ -218,9 +218,10 @@ impl DurationFields {
 
 /// The one duration-extraction boundary: the components of a duration
 /// operand, with the family's single type error ("expected duration") —
-/// negate/add/sub/scale all route through here, so a fifth duration
-/// operation cannot grow a second spelling.
-fn duration_fields(t: &Temporal) -> Result<DurationFields> {
+/// negate/add/sub/scale, and avg's lane read ([`super::avg`]), all
+/// route through here, so a later duration operation cannot grow a
+/// second spelling.
+pub(super) fn duration_fields(t: &Temporal) -> Result<DurationFields> {
     let Temporal::Duration {
         months,
         days,

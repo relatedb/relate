@@ -2,21 +2,38 @@
 //! duration state behind both aggregates, the reference engine's
 //! incremental average that answers avg(), and the pairwise combine the
 //! morsel merge reduces it with. Nulls are skipped, numbers accumulate
-//! through the one [`NumSum`] encoding, durations accumulate
-//! component-wise, and mixing numbers with durations is a type error;
-//! the strict `offer`/`mix` contract is the one thing every caller
-//! (the grouped path, the horizontal rewrite, the one-hop fold, the
-//! morsel sink) shares, so their behaviors cannot drift.
+//! through the one [`NumSum`] encoding (both aggregates read the
+//! numeric payload — avg()'s answer ladder needs the sum beside the
+//! running mean), and a duration sample carries only the payload its
+//! aggregate reads: the component-wise sum for `sum()`, the four
+//! component running averages ([`DurationAverages`]) for `avg()`,
+//! selected at construction where the aggregate kind is already known.
+//! Mixing numbers with durations is a type error; the strict
+//! `offer`/`mix` contract is the one thing every caller (the grouped
+//! path, the horizontal rewrite, the one-hop fold, the morsel sink)
+//! shares, so their behaviors cannot drift.
 
 use std::num::NonZeroUsize;
 
 use super::needs_numbers;
-use relate_core::temporal::{self, Temporal};
+use relate_core::temporal::{self, DurationAverages, Temporal};
 use relate_core::{Error, Result, Value};
+
+/// Which of the two aggregates an accumulator serves — carried once, in
+/// the empty state, where it seeds the duration payload that aggregate
+/// reads.
+#[derive(Clone, Copy)]
+pub(crate) enum Aggregate {
+    Sum,
+    Avg,
+}
 
 #[derive(Clone)]
 enum SumState {
-    Empty,
+    /// No payload yet — the only place the served aggregate is named,
+    /// so the first duration offer seeds the payload that aggregate
+    /// reads and nothing else ever restates the fact.
+    Empty(Aggregate),
     Num {
         /// The numeric sum's one encoding ([`NumSum`]): `Exact` while
         /// only integers have been offered and their sum fits `i64`,
@@ -37,9 +54,20 @@ enum SumState {
         /// counts up.
         n: NonZeroUsize,
     },
-    Dur {
-        acc: Temporal,
-        /// Non-null duration values seen (avg needs the divisor);
+    /// sum()'s duration payload: the component-wise accumulated
+    /// duration.
+    DurSum { acc: Temporal },
+    /// avg()'s duration payload: the four component running averages —
+    /// the months, days, seconds and sub-second nanosecond means the
+    /// reference engine's own `AvgFunction` keeps — advanced per offer
+    /// through [`incremental_average`] and merged through
+    /// [`combine_means`], so ordinary duration lists match it exactly;
+    /// answered through [`temporal::average_duration`], whose
+    /// whole-days normalize keeps the days/seconds split a scaled sum
+    /// would lose.
+    DurAvg {
+        avg: DurationAverages,
+        /// Non-null duration values seen (the divisor);
         /// non-zero by construction, like the numeric arm's.
         n: NonZeroUsize,
     },
@@ -123,9 +151,9 @@ pub(crate) struct SumAcc {
 }
 
 impl SumAcc {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(aggregate: Aggregate) -> Self {
         Self {
-            state: SumState::Empty,
+            state: SumState::Empty(aggregate),
         }
     }
 
@@ -151,14 +179,13 @@ impl SumAcc {
         self.offer_number(NumSum::Folded { int: 0, float: f }, name)
     }
 
-    /// The one numeric offer transition, shared by the integer and float
-    /// spellings: `seed` is the offered value as a one-value sum (and
-    /// how it accumulates — `NumSum::merge` runs both ladders), its
-    /// float image driving the running mean.
+    /// offer()'s numeric arm: the shared `Num` payload — both aggregates
+    /// read it (sum() answers the sum, avg() the mean with the sum as
+    /// its divergence ladder's fallback).
     fn offer_number(&mut self, seed: NumSum, name: &str) -> Result<()> {
         let value = seed.as_float();
         match &mut self.state {
-            state @ SumState::Empty => {
+            state @ SumState::Empty(_) => {
                 *state = SumState::Num {
                     sum: seed,
                     mean: incremental_average(0.0, value, NonZeroUsize::MIN),
@@ -170,27 +197,53 @@ impl SumAcc {
                 *n = n.saturating_add(1);
                 *mean = incremental_average(*mean, value, *n);
             }
-            SumState::Dur { .. } => return Err(Self::mix(name)),
+            SumState::DurSum { .. } | SumState::DurAvg { .. } => return Err(Self::mix(name)),
         }
         Ok(())
     }
 
-    /// A duration value: one accumulation arm for both offers (F-1-11/12/16:
-    /// the strict and lenient offers shared one copy of this arm each; the
-    /// take-add-replace dance would drift the way the three
-    /// pre-consolidation copies did).
+    /// A duration value: the payload arms are shaped by the state alone —
+    /// the sum accumulates component-wise, the average advances its four
+    /// running lanes through the one lane-wise seam
+    /// ([`DurationAverages::zip`]) with the reference `AvgFunction`'s
+    /// own per-component recurrence (`avg += (value - avg) / count`).
     fn offer_duration(&mut self, t: &Temporal, name: &str) -> Result<()> {
+        // `offer` matched the Duration variant before forwarding here;
+        // the one destructure this arm family needs, so the lane reads
+        // below are total on the fields — no variant re-check between
+        // the mutations.
+        let Temporal::Duration {
+            months,
+            days,
+            nanos,
+        } = t
+        else {
+            return Err(Error::internal("offer forwards only duration values"));
+        };
+        let (months, days, nanos) = (*months, *days, *nanos);
         match &mut self.state {
-            state @ SumState::Empty => {
-                *state = SumState::Dur {
-                    acc: t.clone(),
-                    n: NonZeroUsize::MIN,
+            SumState::Empty(aggregate) => {
+                // The n=1 running average is the offered value's own
+                // component images.
+                let seeded = match *aggregate {
+                    Aggregate::Sum => SumState::DurSum { acc: t.clone() },
+                    Aggregate::Avg => SumState::DurAvg {
+                        avg: DurationAverages::from_fields(months, days, nanos),
+                        n: NonZeroUsize::MIN,
+                    },
                 };
+                self.state = seeded;
             }
-            SumState::Dur { acc, n } => {
+            SumState::DurSum { acc } => {
                 *acc = temporal::add_duration(acc, t)?;
-                *n = n.saturating_add(1);
             }
+            SumState::DurAvg { avg, n } => {
+                let offered = DurationAverages::from_fields(months, days, nanos);
+                *n = n.saturating_add(1);
+                *avg = avg.zip(offered, |mean, value| incremental_average(mean, value, *n));
+            }
+            // A number payload is the user's mix — numbers and durations
+            // do not aggregate together, whichever aggregate runs.
             SumState::Num { .. } => return Err(Self::mix(name)),
         }
         Ok(())
@@ -200,42 +253,49 @@ impl SumAcc {
         Error::invalid_argument_type(format!("{name}() cannot mix numbers and durations"))
     }
 
-    /// sum(): durations accumulate component-wise; over zero non-null
-    /// values the result is 0, matching the reference engine.
-    pub(crate) fn finish_sum(self) -> Value {
+    /// sum(): durations answer the component-wise accumulated duration;
+    /// over zero non-null values the result is 0, matching the reference
+    /// engine. An avg() accumulator's state carries no sum payload —
+    /// reaching this finish with one is the caller's contract
+    /// violation, reported typed like every sibling guard.
+    pub(crate) fn finish_sum(self) -> Result<Value> {
         match self.state {
-            SumState::Dur { acc, .. } => Value::Temporal(acc),
-            SumState::Empty => Value::Int(0),
+            SumState::DurSum { acc } => Ok(Value::Temporal(acc)),
+            SumState::Empty(_) => Ok(Value::Int(0)),
             SumState::Num {
                 sum: NumSum::Exact(int),
                 ..
-            } => Value::Int(int),
+            } => Ok(Value::Int(int)),
             SumState::Num {
                 sum: folded @ NumSum::Folded { .. },
                 ..
-            } => Value::Float(folded.as_float()),
+            } => Ok(Value::Float(folded.as_float())),
+            SumState::DurAvg { .. } => Err(Error::internal(
+                "an avg() accumulator carries no sum payload",
+            )),
         }
     }
 
-    /// avg(): durations average via the accumulated duration scaled by
-    /// 1/n; numbers average as a float; over zero non-null values the
-    /// result is null. An all-`INTEGER` sample keeps the exact divided
-    /// integer sum — integer averages stay exact-when-exact. Once a
-    /// float has entered the sample (or the integer sum has left the
-    /// `i64` range) the running [`SumState::Num`]'s mean — the reference
-    /// engine's own incremental average — is the answer. The one
-    /// divergence: a non-finite mean defers to the divided sum while
-    /// that is finite (the pinned `[±max, ∓max] → 0.0` form, see the
-    /// mean's field docs) and otherwise stands, ±Infinity and NaN
-    /// included — `[1e308, 1e308, -1e308]` is -Infinity, as in the
-    /// reference engine.
+    /// avg(): durations answer through the four component running
+    /// averages, folded by [`temporal::average_duration`] — the reference
+    /// engine's approximate chain plus its avg-only whole-days normalize,
+    /// which keeps the days/seconds split (the same total a scaled sum
+    /// reaches, split the way the reference engine does); numbers average
+    /// as a float; over zero non-null values the result is null. An
+    /// all-`INTEGER` sample keeps the exact divided integer sum — integer
+    /// averages stay exact-when-exact. Once a float has entered the
+    /// sample (or the integer sum has left the `i64` range) the running
+    /// [`SumState::Num`]'s mean — the reference engine's own incremental
+    /// average — is the answer. The one divergence: a non-finite mean
+    /// defers to the divided sum while that is finite (the pinned
+    /// `[±max, ∓max] → 0.0` form, see the mean's field docs) and
+    /// otherwise stands, ±Infinity and NaN included —
+    /// `[1e308, 1e308, -1e308]` is -Infinity, as in the reference
+    /// engine.
     pub(crate) fn finish_avg(self) -> Result<Value> {
         match self.state {
-            SumState::Dur { acc, n } => Ok(Value::Temporal(temporal::scale_duration(
-                &acc,
-                1.0 / n.get() as f64,
-            )?)),
-            SumState::Empty => Ok(Value::Null),
+            SumState::DurAvg { avg, .. } => Ok(Value::Temporal(temporal::average_duration(avg)?)),
+            SumState::Empty(_) => Ok(Value::Null),
             // The exact integer arm: no float ever entered and the
             // integer sum never left the i64 range, so the division is
             // the exact average.
@@ -252,17 +312,38 @@ impl SumAcc {
                 mean,
                 folded.as_float() / n.get() as f64,
             ))),
+            // A sum() accumulator never reaches here, for the symmetric
+            // reason of finish_sum's guard: its state carries no running
+            // averages.
+            SumState::DurSum { .. } => Err(Error::internal(
+                "a sum() accumulator carries no avg payload",
+            )),
         }
     }
 
-    /// Merge another `SumAcc` accumulator into `self`.
+    /// Merge another `SumAcc` accumulator into `self` — both partials of
+    /// one aggregate: an empty state adopts the other's payload when its
+    /// own aggregate serves it, and the payload arms merge by shape.
     pub(crate) fn merge(&mut self, other: Self, name: &str) -> Result<()> {
         match (&mut self.state, other.state) {
-            (_, SumState::Empty) => Ok(()),
-            (state @ SumState::Empty, other_state) => {
+            (_, SumState::Empty(_)) => Ok(()),
+            (
+                state @ SumState::Empty(Aggregate::Sum),
+                other_state @ (SumState::Num { .. } | SumState::DurSum { .. }),
+            )
+            | (
+                state @ SumState::Empty(Aggregate::Avg),
+                other_state @ (SumState::Num { .. } | SumState::DurAvg { .. }),
+            ) => {
                 *state = other_state;
                 Ok(())
             }
+            // A duration payload this aggregate does not serve — merging
+            // two different aggregates — is the merge caller's contract
+            // violation, reported typed.
+            (SumState::Empty(_), SumState::DurSum { .. } | SumState::DurAvg { .. }) => Err(
+                Error::internal("sum()/avg() partials disagree on their aggregate"),
+            ),
             (
                 SumState::Num {
                     sum: self_sum,
@@ -281,22 +362,42 @@ impl SumAcc {
                 *self_n = total;
                 Ok(())
             }
+            (SumState::DurSum { acc: self_acc }, SumState::DurSum { acc: other_acc }) => {
+                *self_acc = temporal::add_duration(self_acc, &other_acc)?;
+                Ok(())
+            }
             (
-                SumState::Dur {
-                    acc: self_acc,
+                SumState::DurAvg {
+                    avg: self_avg,
                     n: self_n,
                 },
-                SumState::Dur {
-                    acc: other_acc,
+                SumState::DurAvg {
+                    avg: other_avg,
                     n: other_n,
                 },
             ) => {
-                *self_acc = temporal::add_duration(self_acc, &other_acc)?;
-                *self_n = self_n.saturating_add(other_n.get());
+                let total = self_n.saturating_add(other_n.get());
+                // Every lane merges as the numeric arm's mean does — one
+                // shift of the whole difference ([`combine_means`]) —
+                // through the one lane-wise seam ([`DurationAverages::zip`]).
+                *self_avg = self_avg.zip(other_avg, |mean, other_mean| {
+                    combine_means(mean, other_mean, other_n, total)
+                });
+                *self_n = total;
                 Ok(())
             }
-            (SumState::Num { .. }, SumState::Dur { .. })
-            | (SumState::Dur { .. }, SumState::Num { .. }) => Err(Self::mix(name)),
+            (SumState::Num { .. }, SumState::DurSum { .. } | SumState::DurAvg { .. })
+            | (SumState::DurSum { .. } | SumState::DurAvg { .. }, SumState::Num { .. }) => {
+                Err(Self::mix(name))
+            }
+            // A sum partial merging into an average accumulator, or the
+            // reverse — the payload shapes disagree, which only merging
+            // two different aggregates produces: the caller's contract
+            // violation, reported typed.
+            (SumState::DurSum { .. }, SumState::DurAvg { .. })
+            | (SumState::DurAvg { .. }, SumState::DurSum { .. }) => Err(Error::internal(
+                "sum()/avg() duration partials disagree on their aggregate",
+            )),
         }
     }
 }

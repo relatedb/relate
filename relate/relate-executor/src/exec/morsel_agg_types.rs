@@ -7,7 +7,7 @@ use relate_ir::{classify_aggregate, var_prop_named, AggregateKind, Expr};
 use relate_names::{NamedToken, SmallName};
 
 use crate::distinct_set::DistinctSet;
-use crate::eval::{expr_vars, extreme_offer, Extreme, SumAcc};
+use crate::eval::{expr_vars, extreme_offer, Aggregate, Extreme, SumAcc};
 use crate::overlay::{ExecGraph, RetainedTotal};
 
 use super::kernels::matcher::Chain;
@@ -262,6 +262,20 @@ pub(super) struct DistinctAcc {
     pub(super) set: DistinctSet,
 }
 
+impl DistinctAcc {
+    /// The one `bool` → optional-distinct-seed mapping the aggregate
+    /// specs share — a `DISTINCT` spelling seeds the seen-set, a plain
+    /// call keeps none — so the Sum, Avg and Collect constructions
+    /// cannot drift apart on it.
+    fn maybe(distinct: bool) -> Option<Self> {
+        if distinct {
+            Some(Self::default())
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) enum AggAccum {
     CountStar(i64),
     Count(i64),
@@ -323,20 +337,12 @@ impl AggAccum {
                 distinct: false, ..
             } => Self::Count(0),
             AggSpec::SumNodeProp { distinct, .. } => Self::Sum {
-                acc: SumAcc::new(),
-                distinct: if *distinct {
-                    Some(DistinctAcc::default())
-                } else {
-                    None
-                },
+                acc: SumAcc::new(Aggregate::Sum),
+                distinct: DistinctAcc::maybe(*distinct),
             },
             AggSpec::AvgNodeProp { distinct, .. } => Self::Avg {
-                acc: SumAcc::new(),
-                distinct: if *distinct {
-                    Some(DistinctAcc::default())
-                } else {
-                    None
-                },
+                acc: SumAcc::new(Aggregate::Avg),
+                distinct: DistinctAcc::maybe(*distinct),
             },
             AggSpec::MinNodeProp { .. } => Self::Extreme {
                 kind: Extreme::Min,
@@ -349,11 +355,7 @@ impl AggAccum {
             AggSpec::CollectNode { distinct, .. } | AggSpec::CollectNodeProp { distinct, .. } => {
                 Self::Collect {
                     vals: Vec::new(),
-                    distinct: if *distinct {
-                        Some(DistinctAcc::default())
-                    } else {
-                        None
-                    },
+                    distinct: DistinctAcc::maybe(*distinct),
                 }
             }
         }
@@ -461,7 +463,7 @@ impl AggAccum {
             Self::CountDistinctNode(set) => Ok(Value::Int(set.len() as i64)),
             Self::CountDistinctRel(set) => Ok(Value::Int(set.len() as i64)),
             Self::CountDistinctVal(acc) => Ok(Value::Int(acc.set.len() as i64)),
-            Self::Sum { acc, .. } => Ok(acc.finish_sum()),
+            Self::Sum { acc, .. } => acc.finish_sum(),
             Self::Avg { acc, .. } => acc.finish_avg(),
             Self::Extreme { best, .. } => Ok(best.unwrap_or(Value::Null)),
             Self::Collect { vals, .. } => Value::checked_list(vals),
