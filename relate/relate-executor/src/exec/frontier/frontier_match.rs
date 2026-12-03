@@ -79,8 +79,10 @@ use crate::exec::kernels::program::{compile_node, NodeTarget};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Consumer {
     /// An EXISTS probe (or boolean-count fold) arm: a verdict, nothing
-    /// consumed — a pair reaching an accepting state is a witness.
-    Exists,
+    /// consumed — a pair reaching an accepting state is a witness. Carries
+    /// the clause's [`BoundaryPair`] so `EXISTS { (s)-[:R*]->(t) WHERE s <> t }`
+    /// stays on the frontier path.
+    Exists { pair: BoundaryPair },
     /// A distinct-endpoint answer: `count(DISTINCT y)`, `RETURN DISTINCT
     /// y`, `collect(DISTINCT y)`, `min`/`max` over the endpoint — one row
     /// per accepting arrival over the boundary variables, running to
@@ -147,10 +149,8 @@ impl Consumer {
     /// for every consumer that cannot carry one.
     pub(crate) fn pair(self) -> BoundaryPair {
         match self {
-            Consumer::DistinctEndpoints { pair } => pair,
-            Consumer::Exists | Consumer::WalkCount | Consumer::Capped { .. } => {
-                BoundaryPair::Unconstrained
-            }
+            Consumer::DistinctEndpoints { pair } | Consumer::Exists { pair } => pair,
+            Consumer::WalkCount | Consumer::Capped { .. } => BoundaryPair::Unconstrained,
         }
     }
 }
@@ -201,14 +201,23 @@ pub(crate) fn frontier_row_gate(
     pattern: &PathPattern,
     row: &Row,
     conjuncts: &[Expr],
+    consumer: Consumer,
 ) -> Result<(), FrontierDecline> {
-    // The entering row may bind exactly the seed-side variable — the
-    // single-seed frontier's premise. Anything else is a prebound pin
-    // (the legacy exact-trail rule binds a group name to a list) or a
-    // mid-statement clause's outer binding.
+    // Non-`EXISTS` consumers require the entering row to bind at most the
+    // seed-side variable. `EXISTS` probes additionally permit prebound target
+    // endpoints and unrelated outer variables — rejecting only bindings that
+    // collide with the pattern's non-boundary variables (interior nodes, rels,
+    // path/subpath vars, QPP group vars).
     let (start_node, _) = boundary(pattern).ok_or(FrontierDecline::NfaShape)?;
     let seed_var = start_node.variable.as_ref();
-    if row
+    if matches!(consumer, Consumer::Exists { .. }) {
+        if row
+            .keys()
+            .any(|name| pattern_binds_non_boundary(pattern, name.as_str()))
+        {
+            return Err(FrontierDecline::CarryingRow);
+        }
+    } else if row
         .keys()
         .any(|name| seed_var.is_none_or(|var| var != name.as_str()))
     {
@@ -223,6 +232,39 @@ pub(crate) fn frontier_row_gate(
         return Err(FrontierDecline::AllReduceGroup);
     }
     Ok(())
+}
+
+/// Whether `name` is bound by any non-boundary element of `pattern` (interior
+/// node, relationship, path/subpath variable, or quantified group vocabulary).
+fn pattern_binds_non_boundary(pattern: &PathPattern, name: &str) -> bool {
+    if pattern.path_names().any(|v| v == name) {
+        return true;
+    }
+    let last_idx = pattern.elements.len().saturating_sub(1);
+    let mut vocab = Vec::new();
+    for (idx, elem) in pattern.elements.iter().enumerate() {
+        match elem {
+            PatternElement::Node(node) if idx > 0 && idx < last_idx => {
+                if node.variable.as_ref().is_some_and(|v| v == name) {
+                    return true;
+                }
+            }
+            PatternElement::Relationship(rel) => {
+                if rel.variable.as_ref().is_some_and(|v| v == name) {
+                    return true;
+                }
+            }
+            PatternElement::Quantified(qpp) => {
+                vocab.clear();
+                gpm_group_vocabulary(qpp, &mut vocab);
+                if vocab.iter().any(|v| v == name) {
+                    return true;
+                }
+            }
+            PatternElement::Node(_) => {}
+        }
+    }
+    false
 }
 
 /// The frontier family's matcher arm: the plan-time proofs that decide
@@ -258,7 +300,7 @@ pub(crate) fn compile_frontier<'a>(
     // clause — every row falls to the walker together, exactly as the
     // walker serves them.
     for row in rows {
-        frontier_row_gate(pattern, row, conjuncts)?;
+        frontier_row_gate(pattern, row, conjuncts, consumer)?;
     }
     let (start_node, target_node) = boundary(pattern).ok_or(FrontierDecline::NfaShape)?;
     // The mode proofs. The default pool's per-witness mode checks are
@@ -335,13 +377,17 @@ pub(crate) fn compile_frontier<'a>(
     let mut consumer = consumer;
     for conjunct in conjuncts {
         if is_boundary_pair_neq(conjunct, start_node, target_node) {
-            // The pair comparison rides only the consumer whose answer is
-            // the pair set; the others keep their old decline.
-            let Consumer::DistinctEndpoints { pair } = &mut consumer else {
-                return Err(FrontierDecline::Conjunct);
-            };
-            *pair = BoundaryPair::Distinct;
-            continue;
+            // The pair comparison rides the consumers whose answer is a
+            // function of the endpoint pair (`DistinctEndpoints` and `Exists`).
+            match &mut consumer {
+                Consumer::DistinctEndpoints { pair } | Consumer::Exists { pair } => {
+                    *pair = BoundaryPair::Distinct;
+                    continue;
+                }
+                Consumer::WalkCount | Consumer::Capped { .. } => {
+                    return Err(FrontierDecline::Conjunct);
+                }
+            }
         }
         let Some(var) = relate_ir::single_var_of(conjunct) else {
             return Err(FrontierDecline::Conjunct);

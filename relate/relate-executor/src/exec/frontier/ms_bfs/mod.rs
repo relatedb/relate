@@ -10,6 +10,7 @@
 //! allocation, and dense tables are reset in O(touched) between chunks so
 //! sparse multi-chunk runs never re-zero untouched slots.
 
+mod distinct_fold;
 mod exists;
 
 use std::collections::{HashMap, VecDeque};
@@ -31,6 +32,7 @@ use super::frontier_run::record_run;
 use super::frontier_tables::arms;
 use super::nfa::Pool;
 
+pub(crate) use distinct_fold::try_fold_ms_bfs_distinct;
 pub(crate) use exists::{
     prepare_batch_exists, try_filter_rows_exists_batch, try_match_exists_batch,
 };
@@ -75,15 +77,29 @@ pub(super) fn record_engagement() {
     MS_BFS_ENGAGED.with(|c| c.set(c.get().saturating_add(1)));
 }
 
+/// Whether `graph`'s node-id span fits inside the dense MS-BFS table ceiling
+/// and table budget (and MS-BFS is not disabled in tests).
+pub(super) fn span_fits(graph: &ExecGraph<'_>) -> bool {
+    #[cfg(test)]
+    if ms_bfs_disabled() {
+        return false;
+    }
+    usize::try_from(graph.node_id_bound()).is_ok_and(|span| {
+        span <= MAX_SPAN
+            && super::frontier_tables::within_table_budget(
+                span.saturating_mul(BYTES_PER_ID as usize),
+            )
+    })
+}
+
 /// Whether `contract` over `graph` is eligible for 64-lane bit-parallel MS-BFS:
 /// - flat 1-state self-loop NFA with no epsilon edges, no state guards, and no
 ///   transition predicates;
 /// - `min_hops <= 1` (guarantees exact trail semantics on first arrival without
 ///   re-arrival search);
-/// - node-id span within [`MAX_SPAN`].
+/// - node-id span within [`MAX_SPAN`] and table budget.
 pub(crate) fn eligible(contract: &FrontierContract<'_>, graph: &ExecGraph<'_>) -> bool {
-    #[cfg(test)]
-    if ms_bfs_disabled() {
+    if !span_fits(graph) {
         return false;
     }
     let nfa = &contract.nfa;
@@ -98,15 +114,7 @@ pub(crate) fn eligible(contract: &FrontierContract<'_>, graph: &ExecGraph<'_>) -
         return false;
     }
     let t = &nfa.transitions[0];
-    if t.from != 0 || t.to != 0 || !t.accepts || !nfa.accepting.first().copied().unwrap_or(false) {
-        return false;
-    }
-    usize::try_from(graph.node_id_bound()).is_ok_and(|span| {
-        span <= MAX_SPAN
-            && super::frontier_tables::within_table_budget(
-                span.saturating_mul(BYTES_PER_ID as usize),
-            )
-    })
+    t.from == 0 && t.to == 0 && t.accepts && nfa.accepting.first().copied().unwrap_or(false)
 }
 
 /// Reusable, memory-charged dense arrays and sparse active-node lists for
@@ -547,6 +555,46 @@ pub(crate) fn run_endpoints_batch(
         }
     }
     Ok(ControlFlow::Continue(()))
+}
+
+/// Stack-allocated bloom + sorted lookup mapping a chunk's unique seed node
+/// ids back to their lane bit (`1u64 << lane`) in O(1) fast-path / O(log 64).
+pub(super) struct SeedLookup {
+    bloom: u64,
+    len: usize,
+    entries: [(NodeId, u8); LANES],
+}
+
+impl SeedLookup {
+    pub(super) fn from_seeds(seeds: &[NodeId]) -> Self {
+        let mut bloom = 0u64;
+        let mut entries = [(0 as NodeId, 0u8); LANES];
+        let len = seeds.len();
+        for (lane, &seed) in seeds.iter().enumerate() {
+            bloom |= 1u64 << (seed as u64 & 63);
+            entries[lane] = (seed, lane as u8);
+        }
+        entries[..len].sort_unstable_by_key(|&(id, _)| id);
+        Self {
+            bloom,
+            len,
+            entries,
+        }
+    }
+
+    /// Return the lane bit (`1u64 << lane`) if `node` is one of the chunk's
+    /// seeds, or `0` otherwise.
+    #[inline]
+    pub(super) fn self_bit(&self, node: NodeId) -> u64 {
+        if (self.bloom & (1u64 << (node as u64 & 63))) == 0 {
+            return 0;
+        }
+        let slice = &self.entries[..self.len];
+        match slice.binary_search_by_key(&node, |&(id, _)| id) {
+            Ok(pos) => 1u64 << slice[pos].1,
+            Err(_) => 0,
+        }
+    }
 }
 
 /// Convert a non-negative engine `NodeId` to a table slot index.

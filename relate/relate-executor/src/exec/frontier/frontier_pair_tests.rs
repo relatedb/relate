@@ -156,13 +156,16 @@ fn every_other_shape_keeps_the_conjunct_decline() {
     let declines = |cypher: &str| declines_with(cypher, &graph, FrontierDecline::Conjunct);
     // The capped consumer declines the comparison.
     declines("MATCH (x:Person)-[:KNOWS*1..3]-(y:Person) WHERE x <> y RETURN x, y LIMIT 3");
-    // So does the EXISTS verdict, whose consumer the wiring constructs.
+    // The EXISTS verdict accepts `x <> y` as `BoundaryPair::Distinct`.
     decide(
         "MATCH (x:Person)-[:KNOWS*1..3]-(y:Person) WHERE x <> y RETURN y",
         &graph,
         true,
         &Row::new(),
-        |decision| assert_eq!(decision.err(), Some(FrontierDecline::Conjunct)),
+        |decision| {
+            let contract = decision.unwrap_or_else(|e| panic!("EXISTS accepts x <> y: {e:?}"));
+            assert_eq!(contract.consumer.pair(), BoundaryPair::Distinct);
+        },
     );
     // Not `<>`: equality keeps only the self pair.
     declines("MATCH (x:Person)-[:KNOWS*1..3]-(y:Person) WHERE x = y RETURN DISTINCT x, y");

@@ -180,18 +180,24 @@ pub(super) fn exec_match_arm<'a>(
         // match in O(1), whereas full WCOJ enumeration would walk the whole graph.
         let skip_folds_for_join =
             planned_strategy == Some(MatchStrategy::HashJoinCrossClause) && !hash_join_disabled();
-        let folded = if wcoj_folded.is_some() {
-            wcoj_folded
+        let folded = if let Some(folded) = wcoj_folded {
+            Some((folded, None))
         } else if !optional && !skip_folds_for_join {
             try_match_folds(graph, &rows, &clauses[i..], params)?
         } else {
             None
         };
         match folded {
-            Some(folded) => {
+            Some((folded, rung)) => {
                 rows = folded.rows;
                 out.last_result = Some(folded.result);
                 out.skip = folded.consumed_after;
+                if let Some(rung) = rung {
+                    out.ladder = Some(LadderFacts {
+                        operator: super::match_clause::MatchOperator::Rung(rung),
+                        frontier_decline: None,
+                    });
+                }
             }
             None => {
                 // The MATCH's own WHERE no longer disarms the

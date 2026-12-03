@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use relate_core::{Result, Value};
 use relate_ir::{Clause, Expr, MatchMode, PathPattern};
 
+use crate::metrics::KernelRung;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -24,9 +25,17 @@ use super::frontier::frontier_count::try_fold_walk_count;
 type Rung = fn(&FoldCtx<'_>) -> Result<Option<FoldedReturn>>;
 
 /// The rungs that answer every match mode, in order: the boolean-count
-/// probe, then the walk-count kernel (a bounded REPEATABLE ELEMENTS
-/// quantified pattern under a plain `count`).
-const ANY_MODE_RUNGS: [Rung; 2] = [try_fold_boolean_count, try_fold_walk_count];
+/// probe, the walk-count kernel (a bounded REPEATABLE ELEMENTS quantified
+/// pattern under a plain `count`), and the zero-row MS-BFS popcount /
+/// streaming `DISTINCT` fold.
+const ANY_MODE_RUNGS: [(Rung, Option<KernelRung>); 3] = [
+    (try_fold_boolean_count, None),
+    (try_fold_walk_count, None),
+    (
+        super::frontier::ms_bfs::try_fold_ms_bfs_distinct,
+        Some(KernelRung::FrontierNfa),
+    ),
+];
 
 /// The default-mode rungs, in order — the two-hop tally fold first (a
 /// structural gate on exactly two same-direction hops declines every other
@@ -77,7 +86,7 @@ pub(crate) fn try_match_folds(
     rows: &[Row],
     clauses: &[Clause],
     params: &BTreeMap<String, Value>,
-) -> Result<Option<FoldedReturn>> {
+) -> Result<Option<(FoldedReturn, Option<KernelRung>)>> {
     let Some((
         Clause::Match {
             optional: false,
@@ -101,9 +110,9 @@ pub(crate) fn try_match_folds(
         where_clause: where_clause.as_ref(),
         tail,
     };
-    for rung in ANY_MODE_RUNGS {
+    for (rung, kernel) in ANY_MODE_RUNGS {
         if let Some(folded) = rung(&ctx)? {
-            return Ok(Some(folded));
+            return Ok(Some((folded, kernel)));
         }
     }
     // `skip_rel` keeps one relationship out of the next hop, which is the
@@ -116,7 +125,7 @@ pub(crate) fn try_match_folds(
     }
     for rung in DEFAULT_SINGLE_HOP_RUNGS {
         if let Some(folded) = rung(&ctx)? {
-            return Ok(Some(folded));
+            return Ok(Some((folded, None)));
         }
     }
     Ok(None)

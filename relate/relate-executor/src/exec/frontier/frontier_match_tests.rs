@@ -160,7 +160,12 @@ fn engages_the_exists_probe_arm() {
         &Row::new(),
         |decision| {
             let contract = decision.unwrap_or_else(|e| panic!("the probe arm engages: {e:?}"));
-            assert_eq!(contract.consumer, Consumer::Exists);
+            assert_eq!(
+                contract.consumer,
+                Consumer::Exists {
+                    pair: BoundaryPair::Unconstrained
+                }
+            );
             assert_eq!(
                 contract.nfa.min_hops, 0,
                 "q12 knows* is the zero-length arm"
@@ -403,7 +408,9 @@ fn declines_a_nested_quantified_spine() {
             MatchMode::DifferentRelationships,
             &[],
             &[],
-            Consumer::Exists,
+            Consumer::Exists {
+                pair: BoundaryPair::Unconstrained,
+            },
             &stats,
             &params,
         );
@@ -697,7 +704,9 @@ fn declines_an_inner_node_rel_name_collision() {
         MatchMode::DifferentRelationships,
         &[],
         &[],
-        Consumer::Exists,
+        Consumer::Exists {
+            pair: BoundaryPair::Unconstrained,
+        },
         &stats,
         &params,
     );
