@@ -203,8 +203,10 @@ pub fn samples_clock(arg: &Value) -> bool {
 
 /// The map-argument policy for a clock-capable kind: an epoch field names
 /// an instant, a timezone-only map is the clock reading, every other map is
-/// the component-field map.
+/// the component-field map. The null-time-source rejection precedes the
+/// dispatch, so no route reads a null `time` key as absent.
 fn construct_map(kind: ClockKind, m: &Fields) -> Result<Temporal> {
+    field_rules::check_null_time_source(kind, m)?;
     match map_form(m) {
         MapForm::Epoch => epoch_map(kind, m),
         MapForm::Clock => clock::clock_from_map(kind, m),

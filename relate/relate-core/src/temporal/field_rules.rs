@@ -38,7 +38,9 @@ pub(super) const EPOCH_SECONDS_KEYS: &[&str] = &["epochSeconds", "epochseconds"]
 /// The one presence notion: a field counts when it holds a non-null value. A
 /// null field is ignored by every reader, so it neither satisfies nor
 /// violates a rule, and the form classifier below decides presence the same
-/// way the reader does.
+/// way the reader does. The one exception is a null `time` key on the
+/// `datetime` constructor, rejected before any map route reads the map
+/// ([`check_null_time_source`]).
 fn present_value<'a>(m: &'a Fields, key: &str) -> Option<&'a Value> {
     m.get(key).filter(|value| !value.is_null())
 }
@@ -48,6 +50,19 @@ fn present_value<'a>(m: &'a Fields, key: &str) -> Option<&'a Value> {
 /// cannot decide a field's presence differently.
 pub(super) fn present(m: &Fields, key: &str) -> bool {
     present_value(m, key).is_some()
+}
+
+/// Whether `key` is present holding null — the complement of [`present`]
+/// over a present key, read only by the one rule that does not ignore a
+/// null field ([`check_null_time_source`]).
+fn holds_null(m: &Fields, key: &str) -> bool {
+    matches!(m.get(key), Some(Value::Null))
+}
+
+/// Whether the map holds any non-null value. A map without one names no
+/// temporal unit ([`at_least_one_unit`]), whatever its keys.
+fn names_any_value(m: &Fields) -> bool {
+    m.values().any(|value| !value.is_null())
 }
 
 /// Whether any spelling of an aliased field carries a non-null value — the
@@ -274,7 +289,7 @@ pub(super) fn validate(kind: ClockKind, m: &Fields) -> Result<Validated<'_>> {
     check_vocabulary(kind, m)?;
     // `check_vocabulary` already proved every key is one this kind consumes,
     // so emptiness is a value question.
-    if !m.values().any(|value| !value.is_null()) {
+    if !names_any_value(m) {
         return Err(at_least_one_unit());
     }
     check_timezone(kind, m)?;
@@ -295,6 +310,23 @@ fn check_timezone(kind: ClockKind, m: &Fields) -> Result<()> {
     {
         return Err(Error::ty(
             "Cannot assign time zone if also assigning other fields.",
+        ));
+    }
+    Ok(())
+}
+
+/// A `time` key holding null on a kind that [rejects a null time
+/// source](ClockKind::rejects_null_time_source) is the time source the
+/// reference engine cannot construct (`datetime({date: d, time: null})`
+/// raises `Cannot construct time from: NO_VALUE`). `construct_map` runs it
+/// before the map-form dispatch, so every route — the component fields, the
+/// epoch form (far instants included) and the clock reading — carries it.
+/// A map with no non-null value keeps its no-unit rejection: this rule
+/// never precedes it.
+pub(super) fn check_null_time_source(kind: ClockKind, m: &Fields) -> Result<()> {
+    if kind.rejects_null_time_source() && holds_null(m, "time") && names_any_value(m) {
+        return Err(Error::argument_error(
+            "Cannot construct time from: NO_VALUE",
         ));
     }
     Ok(())

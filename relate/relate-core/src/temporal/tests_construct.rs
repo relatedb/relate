@@ -499,3 +499,102 @@ fn epoch_fields_must_be_integers() {
         "the 22G06 integer rejection, got {err:?}"
     );
 }
+
+/// A `time` key holding null on the `datetime` component map is the time
+/// source the reference engine cannot construct — the `ArgumentError`
+/// `Cannot construct time from: NO_VALUE` — never a silently absent field
+/// defaulting to midnight or reading the clock. Every map route carries it:
+/// the component fields, the epoch form (the far civil instant included) and
+/// the clock reading.
+#[test]
+fn datetime_rejects_a_null_time_source() {
+    let date = Value::Temporal(parse_iso("date", "2024-02-29").unwrap());
+    for entries in [
+        vec![("date", date.clone()), ("time", Value::Null)],
+        vec![("year", Value::Int(2024)), ("time", Value::Null)],
+        vec![
+            ("date", date),
+            ("time", Value::Null),
+            ("timezone", Value::String("+01:00".into())),
+        ],
+        vec![("epochSeconds", Value::Int(0)), ("time", Value::Null)],
+        // A far epoch instant takes the civil route, which reads no
+        // validator of its own.
+        vec![("epochMillis", Value::Int(i64::MAX)), ("time", Value::Null)],
+        // The only non-null sibling is the zone: the clock-reading form.
+        vec![
+            ("time", Value::Null),
+            ("timezone", Value::String("+01:00".into())),
+        ],
+    ] {
+        assert_eq!(
+            construct_datetime(Some(&component_map(&entries))),
+            Err(Error::argument_error(
+                "Cannot construct time from: NO_VALUE"
+            )),
+            "{entries:?}"
+        );
+    }
+}
+
+/// The null-time rejection is strictly a present key holding null: the
+/// absent `time` key keeps the midnight default, a non-null source keeps
+/// its own reading, and the other null components keep the null-is-absent
+/// rule.
+#[test]
+fn datetime_null_time_rejection_is_present_key_only() {
+    let date = Value::Temporal(parse_iso("date", "2024-02-29").unwrap());
+    let absent = construct_datetime(Some(&component_map(&[("date", date.clone())]))).unwrap();
+    assert_eq!(absent.iso_string(), "2024-02-29T00:00Z");
+    let timed = construct_datetime(Some(&component_map(&[
+        ("date", date),
+        (
+            "time",
+            Value::Temporal(parse_iso("localtime", "12:30").unwrap()),
+        ),
+    ])))
+    .unwrap();
+    assert_eq!(timed.iso_string(), "2024-02-29T12:30Z");
+    let null_month = construct_datetime(Some(&component_map(&[
+        ("year", Value::Int(2024)),
+        ("month", Value::Null),
+    ])))
+    .unwrap();
+    assert_eq!(null_month.iso_string(), "2024-01-01T00:00Z");
+    // A map of nulls only names no unit before any source is read.
+    assert_eq!(
+        construct_datetime(Some(&component_map(&[("time", Value::Null)]))),
+        Err(field_rules::at_least_one_unit())
+    );
+}
+
+/// The sibling kinds sharing the `time` key keep the null-is-absent rule —
+/// their reference answer is not the datetime builder's — and
+/// `duration({days: null})` keeps naming no unit.
+#[test]
+fn sibling_kinds_keep_ignoring_a_null_time_source() {
+    let date = Value::Temporal(parse_iso("date", "2024-02-29").unwrap());
+    let ldt = construct_localdatetime(Some(&component_map(&[
+        ("date", date),
+        ("time", Value::Null),
+    ])))
+    .unwrap();
+    assert_eq!(ldt.iso_string(), "2024-02-29T00:00");
+    let hour = [("hour", Value::Int(1)), ("time", Value::Null)];
+    assert_eq!(
+        construct_time(Some(&component_map(&hour)))
+            .unwrap()
+            .iso_string(),
+        "01:00Z"
+    );
+    assert_eq!(
+        construct_localtime(Some(&component_map(&hour)))
+            .unwrap()
+            .iso_string(),
+        "01:00"
+    );
+    assert_eq!(
+        construct_duration(Some(&component_map(&[("days", Value::Null)]))),
+        Err(field_rules::at_least_one_unit())
+    );
+}
