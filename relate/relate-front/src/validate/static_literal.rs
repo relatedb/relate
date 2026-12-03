@@ -4,7 +4,7 @@
 //! operator sets, the boolean-position policy ([`boolean_operand_check`]
 //! and its answer's shared sentence binding, [`list_returning_builtin_error`]
 //! — each position binds its own literal-rule sentence), the list-operand
-//! gate ([`require_list_operand`] with its temporal-constructor half
+//! gate ([`require_list_operand`] with its temporal half
 //! [`reject_temporal_list_operand`]), the deny-set static rejection
 //! ([`reject_static_type_in`]), and the constant fold. The one
 //! lower home [`super::static_types`] (the operator gate),
@@ -12,13 +12,11 @@
 //! [`super::static_arithmetic`] (the quantifier/`reduce()` arithmetic
 //! rules) build on, so none imports the other's vocabulary.
 
-use relate_core::{builtin_returns_list, LiteralValueKind, Value};
+use relate_core::{builtin_returns_list, temporal::TemporalKind, LiteralValueKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, LiteralValue};
 
 use crate::ast::tree::{is_boolean_operator, unparen};
-
-use relate_core::temporal::TemporalKind;
 
 /// The env-less default of [`static_type_in`]: every variable is
 /// runtime-decided.
@@ -186,8 +184,8 @@ pub(super) fn require_static_type(
 
 /// The one list-operand gate the `IN`, quantifier and `allReduce()` list
 /// positions read, both halves stated once: a statically-known operand
-/// outside `LIST_OR_NULL` is the position's rejection, and a temporal
-/// constructor call is the same rejection —
+/// outside `LIST_OR_NULL` is the position's rejection, and a
+/// temporal-returning builtin call is the same rejection —
 /// [`reject_temporal_list_operand`] owns that half. `phrase` is the
 /// position's own sentence head (`"IN requires a list"`,
 /// `"quantifier needs a list"`), so each position keeps its authored
@@ -199,36 +197,41 @@ pub(super) fn require_list_operand(operand: &Expr, phrase: &str) -> Result<(), E
     reject_temporal_list_operand(operand, || format!("{phrase}, got a temporal value"))
 }
 
-/// The temporal constructor kind a direct call spells — the one
-/// name-classification shape the `IN` list rule
+/// The temporal kind a direct builtin call's catalog-declared return
+/// type carries — the one name-classification shape the `IN` list rule
 /// ([`reject_temporal_list_operand`]) and the boolean-position policy
-/// ([`boolean_operand_check`]) both read: the family's declared result
-/// domain is knowable by the call's name alone, whatever its arguments
-/// spell. The classifier is case-insensitive and allocates nothing, so
-/// no caller folds or copies the name first. `None` for every
-/// non-constructor call.
-fn temporal_constructor_kind(call: &relate_parser::FunctionCallExpr) -> Option<TemporalKind> {
-    call.name.with_str(relate_core::temporal::constructor_kind)
+/// ([`boolean_operand_check`]) both read: the constructors, the clock
+/// spellings (`date.realtime()`, `datetime.transaction()`, …) and the
+/// value-accessing builtins (`duration.between()`, `<kind>.truncate()`,
+/// `datetime.fromepoch()`, …) all declare one temporal value or null as
+/// their result domain, knowable by the call's name alone, whatever its
+/// arguments spell (REL8-2761 — the constructor-only classification let
+/// the accessor spellings past the absorbing-constant fold). The
+/// classifier is case-insensitive and allocates nothing, so no caller
+/// folds or copies the name first. `None` for every other call.
+fn temporal_return_kind(call: &relate_parser::FunctionCallExpr) -> Option<TemporalKind> {
+    call.name
+        .with_str(relate_core::temporal::builtin_temporal_kind)
 }
 
-/// The temporal-constructor half of the list-operand rule, stated once:
-/// a temporal constructor call's declared result domain is one temporal
-/// value or null, never a list, so the list-requiring position rejects
-/// it with its own sentence — live Neo4j 2026.11 (Cypher 25) reports the
-/// same compile-time mismatch (`Type mismatch: expected List<T> but was
-/// Date`). The result type is the constructor's, not the arguments', so
-/// every argument spelling qualifies — a folding constant, a parameter,
-/// a clock map, null — and the classification is the one
-/// [`temporal_constructor_kind`] shape. A list operand of temporal
-/// *elements* (`x IN [date('2024-01-01')]`) is a list and stays the
-/// runtime's to answer, as does every operand whose type only a row
-/// decides.
+/// The temporal half of the list-operand rule, stated once: a
+/// temporal-returning builtin call's declared result domain is one
+/// temporal value or null, never a list, so the list-requiring position
+/// rejects it with its own sentence — live Neo4j 2026.11 (Cypher 25)
+/// reports the same compile-time mismatch (`Type mismatch: expected
+/// List<T> but was Date`). The result type is the call's declared one,
+/// not the arguments', so every argument spelling qualifies — a folding
+/// constant, a parameter, a clock map, null — and the classification is
+/// the one [`temporal_return_kind`] shape, constructors and accessor
+/// spellings alike (REL8-2761). A list operand of temporal *elements*
+/// (`x IN [date('2024-01-01')]`) is a list and stays the runtime's to
+/// answer, as does every operand whose type only a row decides.
 pub(super) fn reject_temporal_list_operand(
     operand: &Expr,
     detail: impl FnOnce() -> String,
 ) -> Result<(), EngineError> {
     match unparen(operand) {
-        Expr::FunctionCall(call) if temporal_constructor_kind(call).is_some() => Err(
+        Expr::FunctionCall(call) if temporal_return_kind(call).is_some() => Err(
             EngineError::semantic(ErrorKind::InvalidArgumentType, detail()),
         ),
         _ => Ok(()),
@@ -330,11 +333,13 @@ pub(super) enum BooleanOperandCheck {
     /// catalog-declared return type is a list, or a `COLLECT { … }`
     /// subquery expression (a list by construction).
     ListReturning,
-    /// The temporal constructor family's declared result domain: one
-    /// temporal value or null, never a boolean — the same declared-domain
-    /// fact the `IN` list rule reads ([`reject_temporal_list_operand`]),
-    /// with the kind for the sentence, rendered through its CamelCase
-    /// name like the literal rule's kind.
+    /// The temporal-returning builtin family's declared result domain:
+    /// one temporal value or null, never a boolean — constructors, clock
+    /// spellings and value accessors alike (REL8-2761) — the same
+    /// declared-domain fact the `IN` list rule reads
+    /// ([`reject_temporal_list_operand`]), with the kind for the
+    /// sentence, rendered through its CamelCase name like the literal
+    /// rule's kind.
     Temporal(TemporalKind),
     /// A preview-gated name (ADR-0497 §4): not this policy's call. The
     /// admission gate — later in the boundary's validation sequence —
@@ -410,13 +415,13 @@ pub(super) fn is_list_by_construction(expr: &Expr) -> bool {
 
 /// The boolean-position policy, detection stated once: which rule (if
 /// any) the operand violates, in check order — the literal rule, then
-/// the list rule, then the temporal-constructor rule — with gated names
-/// explicitly deferred to the admission gate. Every boolean position
-/// reads this one classifier and binds its own sentence and class to the
-/// violation: `static_types`' operator arms and predicate roots, and
-/// `static_calls`' `allReduce()` predicate. It lives here — the shared
-/// vocabulary home both siblings build on — so neither validator imports
-/// the other's policy.
+/// the list rule, then the temporal-returning-builtin rule — with gated
+/// names explicitly deferred to the admission gate. Every boolean
+/// position reads this one classifier and binds its own sentence and
+/// class to the violation: `static_types`' operator arms and predicate
+/// roots, and `static_calls`' `allReduce()` predicate. It lives here —
+/// the shared vocabulary home both siblings build on — so neither
+/// validator imports the other's policy.
 pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
     if let Some(kind) = static_type_outside(operand, BOOLEAN_OPERAND_TYPES) {
         return BooleanOperandCheck::NonBooleanLiteral(kind);
@@ -437,7 +442,7 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
         if builtin_returns_list(&name) {
             return BooleanOperandCheck::ListReturning;
         }
-        if let Some(kind) = temporal_constructor_kind(call) {
+        if let Some(kind) = temporal_return_kind(call) {
             return BooleanOperandCheck::Temporal(kind);
         }
     }

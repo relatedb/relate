@@ -16,7 +16,6 @@
 use std::collections::HashSet;
 
 use crate::literal::LiteralValueKind;
-use crate::temporal;
 use crate::Value;
 
 /// The nullability suffix the `valueType()` surface renders on every
@@ -50,14 +49,11 @@ pub fn value_type_name(value: &Value) -> String {
         // list of integers (ADR-0327), and an empty one as an empty list.
         Value::Bytes(b) if b.is_empty() => format!("LIST<NOTHING>{NOT_NULL_SUFFIX}"),
         Value::Bytes(_) => format!("LIST<INTEGER{NOT_NULL_SUFFIX}>{NOT_NULL_SUFFIX}"),
-        Value::Temporal(t) => suffixed(match t.kind() {
-            temporal::TemporalKind::Date => "DATE",
-            temporal::TemporalKind::LocalTime => "LOCAL TIME",
-            temporal::TemporalKind::Time => "ZONED TIME",
-            temporal::TemporalKind::LocalDateTime => "LOCAL DATETIME",
-            temporal::TemporalKind::DateTime => "ZONED DATETIME",
-            temporal::TemporalKind::Duration => "DURATION",
-        }),
+        // The kind's own UPPER wire spelling — the one home of the
+        // temporal wire names (`TemporalKind::wire_name`), so the value
+        // type the catalogue declares and the type this renders cannot
+        // drift apart.
+        Value::Temporal(t) => suffixed(t.kind().wire_name()),
         Value::Vector { coord, coords } => format!(
             "VECTOR<{}{NOT_NULL_SUFFIX}>({}){NOT_NULL_SUFFIX}",
             coord.canonical_name(),
@@ -582,7 +578,6 @@ mod tests {
     /// here instead of drifting silently.
     #[test]
     fn camel_value_name_names_every_variant() {
-        use crate::temporal;
         use crate::value::VectorCoords;
         use crate::{Node, Path, PointValue, PropertyMap, Relationship, VectorCoordKind};
         use std::collections::BTreeMap;
@@ -597,7 +592,7 @@ mod tests {
             })
         };
         let temporal = |name: &str, text: &str| {
-            temporal::construct_named(name, &[Value::String(text.into())])
+            crate::temporal::construct_named(name, &[Value::String(text.into())])
                 .expect("the fixture text parses")
         };
         for (value, name) in [

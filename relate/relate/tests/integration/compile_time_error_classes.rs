@@ -146,12 +146,15 @@ fn row_time_type_faults_stay_type_errors() {
 }
 
 /// A temporal value on the right of `IN` is the compile-time type mismatch:
-/// the temporal constructor family's declared result domain is one temporal
-/// value or null, never a list, so live Neo4j 2026.11 (Cypher 25) rejects
-/// `1 IN date('2024-02-29')` during semantic analysis (`expected List<T> but
-/// was Date`) instead of answering it per row. The same analysis reports the
-/// literal non-list right operands (`1 IN 2`, `1 IN 'abc'`) — one family,
-/// one class.
+/// the temporal-returning builtin family's declared result domain is one
+/// temporal value or null, never a list, so live Neo4j 2026.11 (Cypher 25)
+/// rejects `1 IN date('2024-02-29')` during semantic analysis (`expected
+/// List<T> but was Date`) instead of answering it per row. The same
+/// analysis reports the literal non-list right operands (`1 IN 2`,
+/// `1 IN 'abc'`) — one family, one class. The family's accessor half
+/// (REL8-2761): the clock spellings, `duration.between` and its
+/// siblings, the epoch and truncate spellings, reject with their
+/// constructor siblings.
 #[test]
 fn temporal_and_literal_in_right_operands_are_syntax_errors() {
     let mut conn = connection();
@@ -180,6 +183,21 @@ fn temporal_and_literal_in_right_operands_are_syntax_errors() {
             "RETURN 1 IN date({timezone: 'UTC'}) AS c",
             "clock-map argument",
         ),
+        // The accessor spellings (REL8-2761).
+        ("RETURN 1 IN date.realtime() AS c", "date.realtime"),
+        (
+            "RETURN 1 IN datetime.fromepoch(0, 0) AS c",
+            "datetime.fromepoch",
+        ),
+        (
+            "RETURN 1 IN duration.between(date('2024-01-01'), date('2024-02-01')) AS c",
+            "duration.between",
+        ),
+        (
+            "RETURN 1 IN duration.inMonths(date('2024-01-01'), date('2024-02-01')) AS c",
+            "duration.inMonths",
+        ),
+        ("RETURN 1 IN date.truncate('year') AS c", "date.truncate"),
         ("RETURN 1 IN 2 AS c", "integer literal"),
         ("RETURN 1 IN 'abc' AS c", "string literal"),
     ] {
@@ -212,8 +230,8 @@ fn list_and_null_in_right_operands_stay_answers() {
     }
 }
 
-/// A temporal constructor in a boolean-operator operand position is the
-/// compile-time type mismatch — the boolean-operator half of the same
+/// A temporal-returning builtin in a boolean-operator operand position is
+/// the compile-time type mismatch — the boolean-operator half of the same
 /// declared-result-domain fact the `IN` rows above read: one temporal
 /// value or null is never a boolean, so live Neo4j 2026.11 (Cypher 25)
 /// rejects `date('2024-02-29') OR true` during semantic analysis
@@ -222,7 +240,7 @@ fn list_and_null_in_right_operands_stay_answers() {
 /// every boolean operator; the shapes that failed at runtime before the
 /// rule existed (`OR false`, `AND true`, `NOT`, `XOR`) fail one phase
 /// earlier now, under the compile-time class live reports for all of
-/// them.
+/// them. The accessor spellings (REL8-2761) read the same class.
 #[test]
 fn temporal_boolean_operator_operands_are_syntax_errors() {
     let mut conn = connection();
@@ -241,6 +259,12 @@ fn temporal_boolean_operator_operands_are_syntax_errors() {
             "RETURN date({timezone: 'UTC'}) OR true AS c",
             "clock-map argument",
         ),
+        // The accessor spellings (REL8-2761).
+        ("RETURN date.realtime() OR true AS c", "date.realtime"),
+        (
+            "RETURN duration.between(date('2024-01-01'), date('2024-02-01')) OR true AS c",
+            "duration.between",
+        ),
         (
             "WITH 1 AS x WHERE true OR date('2024-01-01') RETURN x",
             "where operand",
@@ -248,6 +272,10 @@ fn temporal_boolean_operator_operands_are_syntax_errors() {
         // The bare WHERE root: the same compile-time class its nested
         // forms get (the pre-fix engine's runtime TypeError moved here).
         ("MATCH (n) WHERE date('2024-01-01') RETURN n", "where root"),
+        (
+            "MATCH (n) WHERE date.realtime() RETURN n",
+            "clock where root",
+        ),
         (
             "WITH 1 AS x WHERE date('2024-01-01') RETURN x",
             "with where root",

@@ -9,6 +9,7 @@ use crate::{Error, Value};
 mod arith;
 mod avg;
 mod between;
+mod builtin_returns;
 mod clock;
 mod component;
 mod construct;
@@ -65,6 +66,7 @@ pub use arith::{
 };
 pub use avg::{average_duration, DurationAverages};
 pub use between::{duration_between, duration_between_unit, BetweenUnit};
+pub use builtin_returns::{builtin_temporal_kind, temporal_returning_rows};
 pub use clock::{
     clock_access, clock_spelling, clock_spelling_rows, clock_spellings, construct_clock,
     now_epoch_millis, now_utc_dt, ClockKind, ClockMode, QueryClockGuard, TransactionClock,
@@ -169,31 +171,45 @@ pub enum TemporalKind {
     Duration,
 }
 
+/// Every kind, in the ORDER BY rank order the enum declares — the one
+/// inventory the wire-name inverse ([`TemporalKind::from_wire_name`])
+/// walks, so the parse and the render read one table. A new variant
+/// lands here with its [`TemporalKind::spellings`] row; the round-trip
+/// test pins the inventory's size.
+const EVERY_KIND: [TemporalKind; 6] = [
+    TemporalKind::DateTime,
+    TemporalKind::LocalDateTime,
+    TemporalKind::Date,
+    TemporalKind::Time,
+    TemporalKind::LocalTime,
+    TemporalKind::Duration,
+];
+
 impl TemporalKind {
-    /// The kind's two spellings — the lowercase name [`Self::name`]
+    /// The kind's three spellings — the lowercase name [`Self::name`]
     /// answers (the `Temporal::kind_name` spelling the temporal module's
     /// own paths read: the ISO parse, the constructor errors, the
-    /// truncate procedure names) and the CamelCase name
-    /// [`Self::camel_name`] answers (`typename.rs::camel_value_name`
-    /// reads it for live's `Type mismatch: … but was <Type>` sentences)
-    /// — from one table, so a variant is named once. The `valueType()`
-    /// UPPER wire names are a third vocabulary of their own (`ZONED
-    /// DATETIME`, not this table's `datetime`/`DateTime`) and stay in
-    /// `typename.rs::value_type_name`.
-    fn spellings(self) -> (&'static str, &'static str) {
+    /// truncate procedure names), the CamelCase name [`Self::camel_name`]
+    /// answers (`typename.rs::camel_value_name` reads it for live's
+    /// `Type mismatch: … but was <Type>` sentences), and the
+    /// `valueType()` UPPER wire name [`Self::wire_name`] answers (the
+    /// spelling `typename.rs::value_type_name` renders and the
+    /// signature registry's declared-return-type reader parses through
+    /// [`Self::from_wire_name`]) — from one table, so a variant is
+    /// named once and the three vocabularies cannot drift apart.
+    fn spellings(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            TemporalKind::DateTime => ("datetime", "DateTime"),
-            TemporalKind::LocalDateTime => ("localdatetime", "LocalDateTime"),
-            TemporalKind::Date => ("date", "Date"),
-            TemporalKind::Time => ("time", "Time"),
-            TemporalKind::LocalTime => ("localtime", "LocalTime"),
-            TemporalKind::Duration => ("duration", "Duration"),
+            TemporalKind::DateTime => ("datetime", "DateTime", "ZONED DATETIME"),
+            TemporalKind::LocalDateTime => ("localdatetime", "LocalDateTime", "LOCAL DATETIME"),
+            TemporalKind::Date => ("date", "Date", "DATE"),
+            TemporalKind::Time => ("time", "Time", "ZONED TIME"),
+            TemporalKind::LocalTime => ("localtime", "LocalTime", "LOCAL TIME"),
+            TemporalKind::Duration => ("duration", "Duration", "DURATION"),
         }
     }
 
-    /// The kind's lowercase wire name — the `Temporal::kind_name`
-    /// spelling, owned by the kind so the variant partition has one
-    /// owner.
+    /// The kind's lowercase name — the `Temporal::kind_name` spelling,
+    /// owned by the kind so the variant partition has one owner.
     pub(crate) fn name(self) -> &'static str {
         self.spellings().0
     }
@@ -204,6 +220,29 @@ impl TemporalKind {
     /// layer's operand-mismatch sentences read.
     pub fn camel_name(self) -> &'static str {
         self.spellings().1
+    }
+
+    /// The kind's `valueType()` UPPER wire name — the spelling
+    /// `typename.rs::value_type_name`'s temporal arm renders and the one
+    /// the signature registry's temporal-returning rows declare, so the
+    /// wire vocabulary lives on the kind like the other two spellings.
+    /// In-crate readers only, like [`Self::name`]; the cross-crate
+    /// reader is the inverse, [`Self::from_wire_name`].
+    pub(crate) fn wire_name(self) -> &'static str {
+        self.spellings().2
+    }
+
+    /// The kind the `valueType()` UPPER wire name names — the inverse of
+    /// [`Self::wire_name`], the one parse of the catalogue's declared
+    /// temporal return types (the registry drift test's
+    /// `FunctionMeta::temporal_return_kind` reads it); `None` for every
+    /// other string. Case-sensitive over the wire spellings: they are
+    /// the catalogue's own UPPER names, not a user call name.
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        EVERY_KIND
+            .iter()
+            .copied()
+            .find(|kind| kind.wire_name() == name)
     }
 
     /// The reference engine's per-type temporal-text rejection sentence —
@@ -512,6 +551,17 @@ pub(super) fn lookup<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
     table
         .iter()
         .find(|(spelling, _)| *spelling == name)
+        .map(|(_, value)| *value)
+}
+
+/// [`lookup`] over any ASCII casing, without allocating — the one
+/// case-insensitive table walk behind every `from_name_ignore_case`
+/// ([`clock::ClockKind`], the temporal-returning builtin
+/// classification), so no classifier restates the predicate.
+pub(super) fn lookup_ignore_case<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
+    table
+        .iter()
+        .find(|(spelling, _)| spelling.eq_ignore_ascii_case(name))
         .map(|(_, value)| *value)
 }
 

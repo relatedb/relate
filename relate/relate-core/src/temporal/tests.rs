@@ -13,6 +13,40 @@ fn week_date() {
     assert_eq!(d.format("%Y-%m-%d").to_string(), "1816-01-01");
 }
 
+/// The kind's UPPER wire spelling and its inverse are one table: the
+/// inventory walks every kind, every kind's `wire_name` round-trips
+/// through `from_wire_name`, and no other string parses — the
+/// `valueType()` wire vocabulary the catalogue's temporal rows declare
+/// and `value_type_name` renders has the one home the spellings table
+/// gives it (REL8-2761's drift-test reader included).
+#[test]
+fn the_wire_name_round_trips_every_kind() {
+    assert_eq!(EVERY_KIND.len(), 6);
+    for kind in EVERY_KIND {
+        assert_eq!(
+            TemporalKind::from_wire_name(kind.wire_name()),
+            Some(kind),
+            "{}'s wire name must round-trip",
+            kind.wire_name()
+        );
+    }
+    // Not wire spellings: the lowercase call name, the CamelCase
+    // sentence name, a padded or lowered wire name, the catalogue's
+    // non-temporal cells.
+    for other in [
+        "date",
+        "Date",
+        "date ",
+        "zoned datetime",
+        "ANY",
+        "LIST<ANY>",
+        "INTEGER | FLOAT | DURATION",
+        "",
+    ] {
+        assert_eq!(TemporalKind::from_wire_name(other), None, "{other:?}");
+    }
+}
+
 #[test]
 fn week_year_and_weekday_accessors() {
     let d = Temporal::Date(NaiveDate::from_ymd_opt(1984, 1, 1).unwrap());

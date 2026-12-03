@@ -1,5 +1,5 @@
 //! Compile-time checks decidable from *literal* operand types — plus the
-//! temporal constructor family's declared result domain — and the
+//! temporal-returning builtin family's declared result domain — and the
 //! literal-type vocabulary ([`super::static_literal`]) they share:
 //! boolean-operator operands, `IN` list operands, and quantifier-variable
 //! arithmetic over a statically non-numeric list literal. The builtin-call
@@ -94,14 +94,14 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 
 /// Compile-time type checking for operators/functions whose operand type is
 /// statically knowable: from a *literal*, or — the one exception — from the
-/// temporal constructor family's declared result domain, which no argument
-/// list can change. Live Neo4j rejects these during semantic analysis (a
-/// compile-time `SyntaxError: InvalidArgumentType`), not at runtime — so
-/// `RETURN NOT [1]`, `RETURN 1 IN 2`, and `RETURN properties(1)` are compile
-/// errors. This validator reproduces exactly that boundary and leaves every
-/// operand whose type is only known per row (a variable, a parameter, any
-/// other function result, …) to the runtime evaluator, so no valid query is
-/// affected. It rides the shared clause walk
+/// temporal-returning builtin family's declared result domain, which no
+/// argument list can change. Live Neo4j rejects these during semantic
+/// analysis (a compile-time `SyntaxError: InvalidArgumentType`), not at
+/// runtime — so `RETURN NOT [1]`, `RETURN 1 IN 2`, and `RETURN properties(1)`
+/// are compile errors. This validator reproduces exactly that boundary and
+/// leaves every operand whose type is only known per row (a variable, a
+/// parameter, any other function result, …) to the runtime evaluator, so no
+/// valid query is affected. It rides the shared clause walk
 /// ([`walk_clause_list_tree_with_clauses`]) over every clause shape's
 /// expressions — the `MERGE` `ON CREATE`/`ON MATCH SET` values, `FOREACH`
 /// lists, `CALL` arguments and `WHERE`, `SKIP`/`LIMIT` bounds and write-clause
@@ -111,13 +111,15 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 ///
 /// Covered:
 /// - `NOT` / `AND` / `OR` / `XOR` require boolean operands — a literal of
-///   another kind, or a temporal constructor call (whose declared result
-///   domain is one temporal value or null, never a boolean), so the
-///   absorbing-constant fold can no longer swallow the mismatch next to
-///   `OR true` / `AND false`.
+///   another kind, or a temporal-returning builtin call (a constructor, a
+///   clock spelling like `date.realtime()`, an accessor like
+///   `duration.between()` — whose declared result domain is one temporal
+///   value or null, never a boolean), so the absorbing-constant fold can
+///   no longer swallow the mismatch next to `OR true` / `AND false`.
 /// - `x IN <list>` requires a list right operand.
-/// - `x IN <temporal constructor call>` rejects the same way: the family's
-///   declared result domain is one temporal value or null, never a list.
+/// - `x IN <temporal-returning builtin call>` rejects the same way: the
+///   family's declared result domain is one temporal value or null, never
+///   a list.
 pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineError> {
     walk_clause_list_tree_with_clauses(
         clauses,
@@ -131,7 +133,7 @@ pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineEr
 /// or `CALL … YIELD … WHERE` (the one table: [`Clause::predicate_where`])
 /// is itself a boolean position, so its root expression answers the same
 /// builtin-list rejection the operator operands get, and — since the
-/// temporal-constructor rule joined the policy — the same
+/// temporal rule joined the policy — the same
 /// operand-mismatch rejection: a bare `WHERE date('2024-01-01')` is the
 /// compile-time `Type mismatch` live's semantic analysis reports, not a
 /// runtime TypeError one operator short. The *literal* half of the

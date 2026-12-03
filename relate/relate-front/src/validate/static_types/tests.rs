@@ -167,14 +167,17 @@ fn genuinely_runtime_arithmetic_type_error_stays_runtime_typeerror() {
     assert!(parse_and_check_static_ops("UNWIND ['abc'] AS x RETURN x % 2").is_ok());
 }
 
-// ---- `IN` over a temporal constructor call: compile-time TypeError ----
+// ---- `IN` over a temporal-returning builtin call: compile-time TypeError ----
 //
-// The constructor family's declared result domain is one temporal value
-// or null, never a list, so live Neo4j 2026.11 rejects `1 IN date(…)` in
-// the same compile-time semantic analysis as the literal mismatches
-// (`expected List<T> but was Date`). The result type is the
-// constructor's, not the arguments', so every argument spelling
-// qualifies.
+// The temporal-returning family's declared result domain is one temporal
+// value or null, never a list, so live Neo4j 2026.11 rejects `1 IN
+// date(…)` in the same compile-time semantic analysis as the literal
+// mismatches (`expected List<T> but was Date`). The result type is the
+// call's declared one, not the arguments', so every argument spelling
+// qualifies. Constructors, clock spellings and value accessors
+// (`duration.between`, `<kind>.truncate`, `datetime.fromepoch`) are one
+// family (REL8-2761): the accessor spellings are classified by the
+// call's name alone, like the constructors always were.
 
 #[test]
 fn in_over_each_temporal_constructor_is_a_compile_time_type_error() {
@@ -188,6 +191,32 @@ fn in_over_each_temporal_constructor_is_a_compile_time_type_error() {
     ] {
         let query = format!("RETURN 1 IN {ctor}({arg}) AS c");
         static_rejection(&query, ErrorKind::InvalidArgumentType);
+    }
+}
+
+/// The non-constructor half of the family (REL8-2761): the clock
+/// spellings and the value accessors — every spelling whose
+/// catalog-declared return type is temporal — reject beside the
+/// constructors, where the constructor-only classification used to let
+/// them answer per row.
+#[test]
+fn in_over_each_temporal_returning_accessor_is_a_compile_time_type_error() {
+    for query in [
+        "RETURN 1 IN date.realtime() AS c",
+        "RETURN 1 IN datetime.transaction() AS c",
+        "RETURN 1 IN localdatetime.statement() AS c",
+        "RETURN 1 IN localtime.realtime() AS c",
+        "RETURN 1 IN time.statement() AS c",
+        "RETURN 1 IN duration.between(date('2024-01-01'), date('2024-02-01')) AS c",
+        "RETURN 1 IN duration.inDays(date('2024-01-01'), date('2024-02-01')) AS c",
+        "RETURN 1 IN duration_between(date('2024-01-01'), date('2024-02-01')) AS c",
+        "RETURN 1 IN datetime.fromepoch(0, 0) AS c",
+        "RETURN 1 IN datetime.fromepochmillis(0) AS c",
+        "RETURN 1 IN date.truncate('year') AS c",
+        // Paren-transparent, like the constructor spellings.
+        "RETURN 1 IN (duration.between(date('2024-01-01'), date('2024-02-01'))) AS c",
+    ] {
+        static_rejection(query, ErrorKind::InvalidArgumentType);
     }
 }
 
@@ -371,8 +400,8 @@ fn a_call_yield_where_root_rejects_the_list_returning_call() {
 // ---- Temporal constructor operands of the boolean operators:
 // compile-time type errors ----
 //
-// The constructor family's declared result domain is one temporal
-// value or null, never a boolean, so a direct constructor call in a
+// The temporal-returning family's declared result domain is one
+// temporal value or null, never a boolean, so a direct call in a
 // boolean-operator operand position is the same compile-time
 // `Type mismatch: expected Boolean but was <Kind>` live Neo4j's
 // semantic analysis reports — in either operand order, so the
@@ -380,7 +409,7 @@ fn a_call_yield_where_root_rejects_the_list_returning_call() {
 // the mismatch a dead operand carries.
 
 #[test]
-fn temporal_constructor_boolean_operands_are_compile_time_type_errors() {
+fn temporal_returning_boolean_operands_are_compile_time_type_errors() {
     for (ctor, kind) in [
         ("date('2024-02-29')", "Date"),
         ("time('10:15')", "Time"),
@@ -390,6 +419,29 @@ fn temporal_constructor_boolean_operands_are_compile_time_type_errors() {
         ("duration('P1D')", "Duration"),
         // An alias spelling canonicalizes to its kind.
         ("local_time('10:15')", "LocalTime"),
+        // The clock spellings and value accessors — the rest of the
+        // temporal-returning family (REL8-2761), one declared domain
+        // with the constructors.
+        ("date.realtime()", "Date"),
+        ("datetime.transaction()", "DateTime"),
+        ("localdatetime.statement()", "LocalDateTime"),
+        ("localtime.realtime()", "LocalTime"),
+        ("time.statement()", "Time"),
+        (
+            "duration.between(date('2024-01-01'), date('2024-02-01'))",
+            "Duration",
+        ),
+        (
+            "duration_between(date('2024-01-01'), date('2024-02-01'))",
+            "Duration",
+        ),
+        (
+            "duration.inSeconds(date('2024-01-01'), date('2024-02-01'))",
+            "Duration",
+        ),
+        ("datetime.fromepoch(0, 0)", "DateTime"),
+        ("datetime.fromepochmillis(0)", "DateTime"),
+        ("date.truncate('year')", "Date"),
     ] {
         for query in [
             format!("RETURN {ctor} OR true AS c"),
@@ -499,6 +551,9 @@ fn temporal_values_reach_boolean_operators_only_through_runtime_typed_shapes() {
 fn a_bare_temporal_where_root_rejects_like_its_nested_forms() {
     for query in [
         "MATCH (n) WHERE date('2024-01-01') RETURN n",
+        // A clock spelling at the bare root — the family's non-constructor
+        // half reads the same rejection (REL8-2761).
+        "MATCH (n) WHERE date.realtime() RETURN n",
         "WITH 1 AS x WHERE date('2024-01-01') RETURN x",
         "CALL db.labels() YIELD label WHERE date('2024-01-01') RETURN label",
     ] {

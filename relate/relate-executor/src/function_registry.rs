@@ -147,6 +147,17 @@ impl FunctionMeta {
     pub(crate) fn returns_list(&self) -> bool {
         self.return_type.starts_with("LIST")
     }
+
+    /// The temporal kind a row's declared return type names, or `None`
+    /// when it is not temporal — the declared-type parse stated once
+    /// beside the field it reads, delegated to the kind's own wire-name
+    /// inverse (`TemporalKind::from_wire_name`, the one home of the
+    /// UPPER wire spellings), the [`Self::returns_list`] precedent.
+    /// Test-gated because that guard is its one reader.
+    #[cfg(test)]
+    pub(crate) fn temporal_return_kind(&self) -> Option<relate_core::temporal::TemporalKind> {
+        relate_core::temporal::TemporalKind::from_wire_name(self.return_type)
+    }
 }
 
 /// Every family's table, in scan order. [`function_metas`] reads this one
@@ -354,5 +365,47 @@ mod tests {
             "this registry's non-aggregating LIST rows (left) and \
              relate-core's list_returns table (right) disagree"
         );
+    }
+
+    /// The temporal half of the same contract (REL8-2761): relate-core's
+    /// temporal-returning classification — the type-discipline fact the
+    /// front's boolean-position policy and `IN` list rule read — answers
+    /// exactly this registry's non-aggregating temporal-returning rows,
+    /// kind for kind, and its value-accessing table invents no name the
+    /// registry does not carry. The core classification therefore cannot
+    /// drift from the catalogue, and a new temporal-returning builtin is
+    /// one edit plus a decision.
+    #[test]
+    fn the_core_temporal_returning_classification_matches_the_registry() {
+        // Registry → core: every non-aggregating row's declared return
+        // type is exactly what the core classification answers — a
+        // temporal row classifies with its kind, every other row answers
+        // `None`. Constructor and clock spellings pass through here with
+        // the rest: their classification reads their own canonical
+        // vocabularies, and this direction pins those rows to the
+        // catalogue too.
+        for meta in all_function_metas().filter(|meta| !meta.is_aggregating()) {
+            assert_eq!(
+                relate_core::temporal::builtin_temporal_kind(meta.name),
+                meta.temporal_return_kind(),
+                "{} declares return type `{}`; relate-core's \
+                 temporal-returning classification disagrees",
+                meta.name,
+                meta.return_type
+            );
+        }
+        // Core → registry: the value-accessing table invents no name —
+        // every row is a catalogued, non-aggregating, temporal-returning
+        // name declaring that very kind.
+        for (name, kind) in relate_core::temporal::temporal_returning_rows() {
+            let metas: Vec<&FunctionMeta> = function_metas(name).collect();
+            assert!(!metas.is_empty(), "{name} has no catalog row");
+            assert!(
+                metas.iter().all(
+                    |meta| !meta.is_aggregating() && meta.temporal_return_kind() == Some(*kind)
+                ),
+                "{name} is not catalogued as a non-aggregating {kind:?}-returning builtin"
+            );
+        }
     }
 }

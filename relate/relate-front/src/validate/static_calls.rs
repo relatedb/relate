@@ -583,6 +583,12 @@ mod tests {
                 "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, date('2024-01-01')) AS result",
                 "allReduce() predicate must be boolean",
             ),
+            // The family's non-constructor half reads the same position
+            // (REL8-2761): a clock spelling as the predicate.
+            (
+                "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, date.realtime()) AS result",
+                "allReduce() predicate must be boolean",
+            ),
         ] {
             let err = parse_and_check_static_calls(query)
                 .expect_err(&format!("`{query}` must be rejected at compile time"));

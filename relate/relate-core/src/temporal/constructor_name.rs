@@ -22,10 +22,14 @@ enum Constructor {
 }
 
 impl Constructor {
-    /// The alias spellings and the base constructor each stands for; the
-    /// base spellings are the kind table's own ([`ClockKind::from_name_ignore_case`])
-    /// plus `duration`.
-    const ALIASES: &'static [(&'static str, Constructor)] = &[
+    /// The non-clock constructor spellings and the constructor each stands
+    /// for: `duration`, the one non-clock constructor, and the alias
+    /// spellings. The clock constructors' base spellings are the kind
+    /// table's own ([`ClockKind::from_name_ignore_case`]) and never here —
+    /// `from_name` tries that table first, so the two homes cannot
+    /// disagree on a spelling.
+    const SPELLINGS: &'static [(&'static str, Constructor)] = &[
+        ("duration", Constructor::Duration),
         ("local_time", Constructor::Clock(ClockKind::LocalTime)),
         (
             "local_datetime",
@@ -41,19 +45,12 @@ impl Constructor {
     ];
 
     /// The constructor `name` spells, case-insensitively and without
-    /// allocating; `None` for every non-constructor.
+    /// allocating — every table walk through the one shared
+    /// case-insensitive lookup, the clock kind table first.
     fn from_name(name: &str) -> Option<Self> {
-        if name.eq_ignore_ascii_case("duration") {
-            return Some(Self::Duration);
-        }
         ClockKind::from_name_ignore_case(name)
             .map(Self::Clock)
-            .or_else(|| {
-                Self::ALIASES
-                    .iter()
-                    .find(|(spelling, _)| spelling.eq_ignore_ascii_case(name))
-                    .map(|(_, ctor)| *ctor)
-            })
+            .or_else(|| super::lookup_ignore_case(Self::SPELLINGS, name))
     }
 
     /// The base constructor spelling (`localdatetime`, `duration`, …).
@@ -93,19 +90,17 @@ pub fn clock_kind(name: &str) -> Option<ClockKind> {
 /// non-constructor. The one typed form of [`is_constructor`] the static
 /// validation layer reads for the family's declared result domain: one
 /// temporal value or null — the type is the constructor's, not the
-/// arguments', so every argument spelling qualifies. The
-/// [`Constructor`] payload is mapped by one exhaustive, wildcard-free
-/// `match` — the compiler forces a new constructor variant to name its
-/// kind here, never a runtime expect — and the sentence vocabulary
+/// arguments', so every argument spelling qualifies. The clock-kind
+/// payload renders through [`ClockKind::temporal_kind`] — the one kind
+/// mapping the temporal-returning builtin classification shares — and
+/// the `Duration` arm is exhaustive over the [`Constructor`] variants,
+/// so the compiler forces a new variant to name its kind here, never a
+/// runtime expect. The sentence vocabulary
 /// ([`TemporalKind::camel_name`]) renders it, so the constructor
 /// vocabulary and the sentence vocabulary cannot drift apart.
 pub fn constructor_kind(name: &str) -> Option<TemporalKind> {
     Some(match Constructor::from_name(name)? {
-        Constructor::Clock(ClockKind::Date) => TemporalKind::Date,
-        Constructor::Clock(ClockKind::Time) => TemporalKind::Time,
-        Constructor::Clock(ClockKind::LocalTime) => TemporalKind::LocalTime,
-        Constructor::Clock(ClockKind::DateTime) => TemporalKind::DateTime,
-        Constructor::Clock(ClockKind::LocalDateTime) => TemporalKind::LocalDateTime,
+        Constructor::Clock(kind) => kind.temporal_kind(),
         Constructor::Duration => TemporalKind::Duration,
     })
 }

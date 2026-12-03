@@ -17,7 +17,7 @@ use chrono::{Local, NaiveDateTime, Offset, TimeZone, Utc};
 use crate::{Error, Result, Value};
 
 use super::zone::{add_offset, offset_for_zone, offset_from_map, IanaAt, ResolvedZone};
-use super::Temporal;
+use super::{Temporal, TemporalKind};
 
 /// One of the five temporal kinds whose constructor has clock-access
 /// spellings. The typed vocabulary behind [`clock_access`], so no reader
@@ -57,12 +57,30 @@ impl ClockKind {
         super::lookup(Self::TABLE, name)
     }
 
-    /// [`ClockKind::from_name`] over any ASCII casing, without allocating.
+    /// [`ClockKind::from_name`] over any ASCII casing, without allocating —
+    /// the one case-insensitive table walk
+    /// ([`super::lookup_ignore_case`]), shared with the temporal-returning
+    /// builtin classification.
     pub(super) fn from_name_ignore_case(name: &str) -> Option<Self> {
-        Self::TABLE
-            .iter()
-            .find(|(spelling, _)| spelling.eq_ignore_ascii_case(name))
-            .map(|(_, kind)| *kind)
+        super::lookup_ignore_case(Self::TABLE, name)
+    }
+
+    /// The temporal kind this clock kind's values carry — the one
+    /// kind mapping every name classifier over clock kinds reads (the
+    /// constructor vocabulary's `constructor_kind` and the
+    /// temporal-returning builtin classification
+    /// [`super::builtin_returns`] both classify through it), so no two
+    /// classifiers can name different kinds for one spelling. The
+    /// exhaustive, wildcard-free `match` keeps a new `ClockKind` variant
+    /// from passing unnamed.
+    pub(super) fn temporal_kind(self) -> TemporalKind {
+        match self {
+            ClockKind::Date => TemporalKind::Date,
+            ClockKind::Time => TemporalKind::Time,
+            ClockKind::LocalTime => TemporalKind::LocalTime,
+            ClockKind::DateTime => TemporalKind::DateTime,
+            ClockKind::LocalDateTime => TemporalKind::LocalDateTime,
+        }
     }
 
     /// Whether the kind carries a calendar date. The capability model the
@@ -193,12 +211,14 @@ pub const CLOCK_SPELLINGS: &[(&str, ClockKind, ClockMode)] = &[
 ];
 
 /// The kind and mode a `<kind>.<mode>` spelling names, or `None` for every
-/// other name. Case insensitive, like every Cypher function name.
+/// other name. Case insensitive, like every Cypher function name — and
+/// allocation-free, the one table search every case-insensitive reader of
+/// the spellings shares (the temporal-returning builtin classification
+/// included), so the match predicate is stated once.
 pub fn clock_access(name: &str) -> Option<(ClockKind, ClockMode)> {
-    let lower = name.to_ascii_lowercase();
     CLOCK_SPELLINGS
         .iter()
-        .find(|(spelling, _, _)| *spelling == lower)
+        .find(|(spelling, _, _)| spelling.eq_ignore_ascii_case(name))
         .map(|(_, kind, mode)| (*kind, *mode))
 }
 

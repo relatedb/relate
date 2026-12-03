@@ -1,27 +1,29 @@
-//! Boolean-operator operands whose type the temporal constructor family
-//! declares, engine-visible: a constructor call next to `OR true` — the
-//! absorbing constant whose evaluation-time fold used to swallow the
+//! Boolean-operator operands whose type the temporal-returning builtin
+//! family declares, engine-visible: a temporal call next to `OR true` —
+//! the absorbing constant whose evaluation-time fold used to swallow the
 //! runtime type error, the finding's two shapes — and beside every other
 //! boolean operator is the compile-time `Type mismatch: expected Boolean
 //! but was <Kind>` the reference server's semantic analysis reports,
-//! while a dynamically typed operand (the constructor's result through a
+//! while a dynamically typed operand (the call's result through a
 //! variable, a parameter, an aggregating call) keeps its runtime answer.
-//! The class split (compile-time SyntaxError vs runtime TypeError) is
-//! pinned in `compile_time_error_classes.rs`; the F110/F1 fold and
-//! unbound-variable pins live in `misc_tail_forms.rs` and
-//! `undefined_variable.rs`.
+//! Constructors, clock spellings and value accessors
+//! (`duration.between`, `datetime.fromepoch`, `<kind>.truncate`) are one
+//! family (REL8-2761); the class split (compile-time SyntaxError vs
+//! runtime TypeError) is pinned in `compile_time_error_classes.rs`; the
+//! F110/F1 fold and unbound-variable pins live in `misc_tail_forms.rs`
+//! and `undefined_variable.rs`.
 
 use crate::common;
 
 use common::{connection, date_value, params, refused_literal, run_with_params, scalar_one};
 use relate::Value;
 
-/// Every temporal constructor kind, both `OR` operand orders and the
-/// other three boolean operators, rejects at compile time naming its own
-/// kind — the pinned expectation hand-spelled once (a pin must not
+/// Every temporal-returning builtin kind, both `OR` operand orders and
+/// the other three boolean operators, rejects at compile time naming its
+/// own kind — the pinned expectation hand-spelled once (a pin must not
 /// compose its expectation from the production helper it pins).
 #[test]
-fn temporal_constructor_boolean_operands_reject_naming_their_kind() {
+fn temporal_returning_boolean_operands_reject_naming_their_kind() {
     let mut conn = connection();
     let pinned =
         |kind: &str| format!("InvalidArgumentType: Type mismatch: expected Boolean but was {kind}");
@@ -46,6 +48,37 @@ fn temporal_constructor_boolean_operands_reject_naming_their_kind() {
             "RETURN zoned_datetime('2024-02-29T10:15') OR true AS c",
             "DateTime",
         ),
+        // The clock spellings (REL8-2761's repro): the accessor half of
+        // the family the constructor-only classification used to miss.
+        ("RETURN date.realtime() OR true AS c", "Date"),
+        ("RETURN datetime.transaction() OR true AS c", "DateTime"),
+        (
+            "RETURN localdatetime.statement() OR true AS c",
+            "LocalDateTime",
+        ),
+        ("RETURN localtime.realtime() OR true AS c", "LocalTime"),
+        ("RETURN time.statement() OR true AS c", "Time"),
+        // The value accessors: between (and its GQL underscore spelling
+        // and unit siblings), the epoch constructors, the truncate
+        // spellings.
+        (
+            "RETURN duration.between(date('2024-01-01'), date('2024-02-01')) OR true AS c",
+            "Duration",
+        ),
+        (
+            "RETURN duration_between(date('2024-01-01'), date('2024-02-01')) OR true AS c",
+            "Duration",
+        ),
+        (
+            "RETURN duration.inDays(date('2024-01-01'), date('2024-02-01')) OR true AS c",
+            "Duration",
+        ),
+        ("RETURN datetime.fromepoch(0, 0) OR true AS c", "DateTime"),
+        (
+            "RETURN datetime.fromepochmillis(0) OR true AS c",
+            "DateTime",
+        ),
+        ("RETURN date.truncate('year') OR true AS c", "Date"),
         // The never-absorbing operators reject the same way — one phase
         // earlier than the runtime rejection they carried before.
         ("RETURN date('2024-02-29') AND true AS c", "Date"),
@@ -95,16 +128,23 @@ fn the_temporal_operand_rule_reaches_every_clause_shape() {
         );
     }
     // The boolean position `allReduce()`'s predicate occupies reads the
-    // same classifier under its own sentence.
-    let err = refused_literal(
-        &mut conn,
-        "RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, date('2024-01-01')) AS r",
-    )
-    .to_string();
-    assert!(
-        err.contains("allReduce() predicate must be boolean"),
-        "the allReduce predicate keeps its own sentence, got {err}"
-    );
+    // same classifier under its own sentence — the constructor and a
+    // clock spelling (REL8-2761) both, one family.
+    for predicate in [
+        "date('2024-01-01')",
+        "date.realtime()",
+        "duration.between(date('2024-01-01'), date('2024-02-01'))",
+    ] {
+        let err = refused_literal(
+            &mut conn,
+            &format!("RETURN allReduce(acc = 0, x IN [1, 2] | acc + x, {predicate}) AS r"),
+        )
+        .to_string();
+        assert!(
+            err.contains("allReduce() predicate must be boolean"),
+            "the allReduce predicate keeps its own sentence, got {err}"
+        );
+    }
 }
 
 /// The operands the rule must leave answering: a temporal value that
