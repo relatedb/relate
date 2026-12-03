@@ -1,8 +1,9 @@
 //! Compile-time checks decidable from *literal* operand types — plus the
 //! temporal-returning builtin family's declared result domain — and the
 //! literal-type vocabulary ([`super::static_literal`]) they share:
-//! boolean-operator operands, `IN` list operands, and quantifier-variable
-//! arithmetic over a statically non-numeric list literal. The builtin-call
+//! boolean-operator operands, unary-minus temporal operands, `IN` list
+//! operands, and quantifier-variable arithmetic over a statically
+//! non-numeric list literal. The builtin-call
 //! argument rules — `properties()` and the rest — live in
 //! [`super::static_calls`]; page bounds live in [`super::page_bounds`], the
 //! `reduce()` accumulator rule in [`super::static_reduce`]. Everything whose
@@ -15,9 +16,9 @@ use crate::ast::tree::{is_boolean_operator, walk_clause_list_tree_with_clauses, 
 
 use super::static_arithmetic::check_quantifier_arithmetic;
 use super::static_literal::{
-    boolean_operand_check, is_concat_operator, is_regex_operator, reject_static_type_in,
-    require_list_operand, require_static_type_kind, string_type_mismatch, LiteralRule,
-    STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
+    boolean_operand_check, is_concat_operator, is_negate_operator, is_regex_operator,
+    reject_static_type_in, reject_temporal_operand, require_list_operand, require_static_type_kind,
+    string_type_mismatch, LiteralRule, STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
 };
 use super::static_reduce::{check_reduce_accumulator_type, check_reduce_temporal_arithmetic};
 
@@ -119,6 +120,9 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 ///   `duration.between()` — whose declared result domain is one temporal
 ///   value or null, never a boolean), so the absorbing-constant fold can
 ///   no longer swallow the mismatch next to `OR true` / `AND false`.
+/// - unary `-` requires a number: a temporal-returning builtin call
+///   (constructor or accessor) is the compile-time mismatch naming its
+///   kind, never a negated temporal value.
 /// - `x IN <list>` requires a list right operand.
 /// - `x IN <temporal-returning builtin call>` rejects the same way: the
 ///   family's declared result domain is one temporal value or null, never
@@ -165,6 +169,16 @@ fn check_where_root(clause: &Clause) -> Result<(), EngineError> {
 fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
     match e {
         Expr::Unary(u) if is_boolean_operator(u.op) => require_boolean_operand(&u.expr)?,
+        // Unary `-` reads a number: the temporal-returning builtin
+        // family's declared domain (one temporal value or null) never is
+        // one, so negating it is the compile-time mismatch naming the
+        // kind — the runtime used to negate the value instead. The one
+        // temporal-domain gate the list positions read
+        // ([`reject_temporal_operand`]) owns the rejection; this
+        // position's sentence names the classified kind.
+        Expr::Unary(u) if is_negate_operator(u.op) => reject_temporal_operand(&u.expr, |kind| {
+            relate_core::negate_mismatch_detail(kind.camel_name())
+        })?,
         // `||` concatenates strings or lists; any other statically-known
         // literal operand is the compile-time type mismatch live Neo4j
         // reports (42001 with cause 22NB1: "expected to be STRING or LIST

@@ -362,6 +362,15 @@ impl Error {
         Self::invalid_argument_type(map_entity_mismatch_detail(actual))
     }
 
+    /// A duration operand of unary minus — the shared
+    /// [`negate_mismatch_detail`] sentence under the `InvalidArgumentType:`
+    /// token, the one constructor of that runtime rejection (the
+    /// executor's negation arm). Binary `duration - duration` keeps its
+    /// arithmetic answer; this constructor names only the unary operator.
+    pub fn negate_mismatch(actual: &str) -> Self {
+        Self::invalid_argument_type(negate_mismatch_detail(actual))
+    }
+
     /// A value outside an argument's domain, with the detail text after the
     /// pinned `InvalidArgumentValue:` token — the typed counterpart of the
     /// legacy `Type("InvalidArgumentValue: <detail>")` string, composing
@@ -786,6 +795,16 @@ pub fn expected_type_detail(expected: &str, actual: &str) -> String {
 /// [`crate::camel_value_name`] per row.
 pub fn map_entity_mismatch_detail(actual: &str) -> String {
     format!("Type mismatch: expected Map, Node or Relationship but was {actual}")
+}
+
+/// The one spelling of the unary-minus operand mismatch — `Type mismatch:
+/// expected Float or Integer but was <Type>` — that the compile-time
+/// duration gate (relate-front) and the executor's negation arm share, so
+/// the two layers cannot drift. The actual name is the caller's
+/// vocabulary: [`crate::temporal::TemporalKind::camel_name`] at the
+/// static gate, [`crate::camel_value_name`] per row.
+pub fn negate_mismatch_detail(actual: &str) -> String {
+    format!("Type mismatch: expected Float or Integer but was {actual}")
 }
 
 /// [`Error::Type`]'s Display: the shared Type-class prefix and the detail.

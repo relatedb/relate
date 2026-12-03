@@ -251,11 +251,13 @@ fn civil_from_days_inverts_civil_epoch_days() {
 }
 
 /// Negating a duration at the inclusive bound can step one second past it
-/// (`duration_checked` floors a negative nanosecond remainder), so the
-/// negation goes through the same assembly seam and reports the
-/// interval-field overflow instead of building an out-of-bound value.
+/// (`duration_checked` floors a negative nanosecond remainder), so
+/// subtraction — the additive twin that negates its right operand through
+/// the same assembly seam — reports the interval-field overflow instead
+/// of building an out-of-bound value. (Unary `-` on a duration is the
+/// typed mismatch the compile-time gate carries, never this seam.)
 #[test]
-fn negating_a_bound_edge_duration_is_the_interval_field_overflow() {
+fn subtracting_a_bound_edge_duration_is_the_interval_field_overflow() {
     let edge_nanos = field::MAX_DURATION_SECONDS * 1_000_000_000 + 1;
     // The positive value is inside the inclusive bound ...
     assert!(Temporal::duration_checked(0, 0, edge_nanos).is_ok());
@@ -264,15 +266,20 @@ fn negating_a_bound_edge_duration_is_the_interval_field_overflow() {
         days: 0,
         nanos: edge_nanos,
     };
-    // ... while its negation is one second past it.
-    assert!(negate_duration(&edge).is_err());
+    let zero = Temporal::Duration {
+        months: 0,
+        days: 0,
+        nanos: 0,
+    };
+    // ... while its negation (zero minus the edge) is one second past it.
+    assert!(sub_duration(&zero, &edge).is_err());
     // A representable negation stays accepted.
     let small = Temporal::Duration {
         months: 0,
         days: 0,
         nanos: 1_000_000_000,
     };
-    assert!(negate_duration(&small).is_ok());
+    assert!(sub_duration(&zero, &small).is_ok());
 }
 
 /// A time has no date, so a duration's calendar components are dropped on

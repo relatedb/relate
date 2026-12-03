@@ -492,6 +492,13 @@ pub fn date_value(text: &str) -> relate::Value {
         .expect("the fixture text parses")
 }
 
+/// A DURATION value built from its ISO text — [`date_value`]'s duration
+/// twin, the bound-parameter fixture the unary-minus suite reads.
+pub fn duration_value(text: &str) -> relate::Value {
+    relate_core::temporal::construct_named("duration", &[relate::Value::String(text.into())])
+        .expect("the fixture text parses")
+}
+
 /// The `file://` URL of a local path, as the `LOAD CSV` local-file policy
 /// expects it. `tempfile` gives an absolute path (`/tmp/...` or `C:\...`):
 /// the URL is `file:///tmp/...` or `file:///C:/...`, with no authority and

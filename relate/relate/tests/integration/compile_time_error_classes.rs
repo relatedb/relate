@@ -209,6 +209,33 @@ fn temporal_and_literal_in_right_operands_are_syntax_errors() {
     }
 }
 
+/// Unary `-` reads a number: a temporal-returning builtin call is the
+/// compile-time mismatch — live Neo4j 2026.11 (Cypher 25) reports
+/// `Type mismatch: expected Float or Integer but was <Kind>` during
+/// semantic analysis, every temporal kind alike (the rule rejects the
+/// whole declared domain, like its `IN`/boolean siblings) — while a
+/// temporal value that reaches the negation per row (through a variable
+/// or a subscript) keeps the runtime TypeError class, the split the
+/// boolean-operand and `IN` rows above pin. The family's pinned sentence
+/// and its answer-preservation rows live in `unary_minus_duration.rs`.
+#[test]
+fn temporal_negation_is_a_syntax_error_and_its_row_shapes_stay_type_errors() {
+    let mut conn = connection();
+    for (query, class) in [
+        ("RETURN -duration('P1D') AS c", SYNTAX),
+        (
+            "RETURN -duration.between(date('2024-01-01'), date('2024-02-01')) AS c",
+            SYNTAX,
+        ),
+        ("RETURN -date('2024-01-01') AS c", SYNTAX),
+        ("RETURN -datetime('2024-02-29T10:15') AS c", SYNTAX),
+        ("WITH duration('P1D') AS d RETURN -d AS c", "TypeError"),
+        ("RETURN -[duration('P1D')][0] AS c", "TypeError"),
+    ] {
+        assert_eq!(error_class_literal(&mut conn, query), class, "`{query}`");
+    }
+}
+
 /// The rule's negative boundary: a list or null right operand — a list of
 /// temporal elements included — stays an answer, not an error.
 #[test]

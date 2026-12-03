@@ -670,3 +670,80 @@ fn a_bare_temporal_where_root_rejects_like_its_nested_forms() {
         );
     }
 }
+
+/// Unary `-` reads a number: every temporal-returning builtin spelling —
+/// one row per kind, the duration constructor and its `between`/unit
+/// accessors, the clock spellings and the truncate/epoch accessors —
+/// under a negation is the compile-time `Type mismatch: expected Float or
+/// Integer but was <Kind>` live Neo4j 2026.11 (Cypher 25) reports during
+/// semantic analysis, where Relate's runtime used to negate the duration
+/// value. Every argument spelling qualifies (the result domain is the
+/// call's declared one), and the call is paren-transparent like every
+/// literal rule. The rule rejects the whole declared temporal domain, the
+/// same shape the `IN` list rule and the boolean-position policy hold.
+#[test]
+fn unary_minus_over_a_temporal_returning_call_is_a_compile_time_type_error() {
+    for (operand, kind) in [
+        ("duration('P1D')", "Duration"),
+        ("duration({years: 1})", "Duration"),
+        ("duration(null)", "Duration"),
+        ("duration($p)", "Duration"),
+        (
+            "duration.between(date('2024-01-01'), date('2024-02-01'))",
+            "Duration",
+        ),
+        (
+            "duration_between(date('2024-01-01'), date('2024-02-01'))",
+            "Duration",
+        ),
+        (
+            "duration.inSeconds(date('2024-01-01'), date('2024-02-01'))",
+            "Duration",
+        ),
+        ("date('2024-01-01')", "Date"),
+        ("local_time('10:15')", "LocalTime"),
+        ("time('10:15')", "Time"),
+        ("localdatetime('2024-02-29T10:15')", "LocalDateTime"),
+        ("datetime('2024-02-29T10:15')", "DateTime"),
+        // A clock spelling and a truncate accessor: the family's
+        // non-constructor halves read the same rejection.
+        ("date.realtime()", "Date"),
+        ("date.truncate('year')", "Date"),
+        ("(duration('P1D'))", "Duration"),
+        // The double negation: the inner operand is the call the walk
+        // reaches, so the spelled negation of a negation rejects too.
+        ("-duration('P1D')", "Duration"),
+    ] {
+        let query = format!("RETURN -{operand} AS c");
+        let err = static_rejection(&query, ErrorKind::InvalidArgumentType);
+        assert!(
+            err.to_string()
+                .contains(&format!("expected Float or Integer but was {kind}")),
+            "`{query}` must name the {kind} kind, got {err}"
+        );
+    }
+}
+
+/// The negation rule's negative boundary: the operands it must leave
+/// answering. Numbers negate and null propagates (the operator's own
+/// answers); a row-decided operand — a variable, a parameter, a
+/// subscript — is the runtime's to reject with the same sentence; and
+/// unary `+` on a duration keeps its identity answer.
+#[test]
+fn the_temporal_negation_rule_leaves_the_other_operands_alone() {
+    for query in [
+        "RETURN -1 AS c",
+        "RETURN -1.5 AS c",
+        "RETURN -(-2) AS c",
+        "RETURN -null AS c",
+        "RETURN +duration('P1D') AS c",
+        "WITH duration('P1D') AS d RETURN -d AS c",
+        "RETURN -$p AS c",
+        "RETURN -[duration('P1D')][0] AS c",
+    ] {
+        assert!(
+            parse_and_check_static_ops(query).is_ok(),
+            "`{query}` must not be rejected by the static pass"
+        );
+    }
+}

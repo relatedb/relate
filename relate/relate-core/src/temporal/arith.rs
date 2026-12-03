@@ -198,8 +198,8 @@ impl DurationFields {
     }
 
     /// The checked componentwise negation: the one spelling of
-    /// `-months / -days / -nanos`, shared by subtraction's additive twin,
-    /// the unary-minus entry point and the ISO parse's leading sign.
+    /// `-months / -days / -nanos`, shared by subtraction's additive twin
+    /// and the ISO parse's leading sign.
     pub(super) fn negated(self) -> Result<Self> {
         Ok(Self {
             months: self.months.checked_neg().ok_or_else(range_err)?,
@@ -226,7 +226,7 @@ impl DurationFields {
 
 /// The one duration-extraction boundary: the components of a duration
 /// operand, with the family's single type error ("expected duration") —
-/// negate/add/sub/scale, and avg's lane read ([`super::avg`]), all
+/// add/sub/scale, and avg's lane read ([`super::avg`]), all
 /// route through here, so a later duration operation cannot grow a
 /// second spelling.
 pub(super) fn duration_fields(t: &Temporal) -> Result<DurationFields> {
@@ -243,18 +243,6 @@ pub(super) fn duration_fields(t: &Temporal) -> Result<DurationFields> {
         days: *days,
         nanos: *nanos,
     })
-}
-
-/// The checked negation of a duration, through the one assembly seam:
-/// negating a value at the inclusive bound can step one past it
-/// (`-duration({seconds: 9223372036854775807, nanoseconds: 1000000001})`
-/// floors one second further in `duration_checked`'s `div_euclid`), so the
-/// negation is Neo4j's interval-field overflow, not a duration past the
-/// bound. The unary-minus arm routes through here.
-pub fn negate_duration(t: &Temporal) -> Result<Temporal> {
-    // Exact arithmetic: the strict stored-model bound applies (negating
-    // `i64::MIN` seconds reaches the unrepresentable `2^63`).
-    duration_fields(t)?.negated()?.to_temporal_exact()
 }
 
 /// The checked nanosecond tail of every duration application: a

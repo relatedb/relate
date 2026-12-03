@@ -61,8 +61,8 @@ mod zone;
 use format::format_zone_offset;
 
 pub use arith::{
-    add_duration, civil_epoch_days, civil_epoch_seconds, civil_from_days, negate_duration,
-    scale_duration, sub_duration,
+    add_duration, civil_epoch_days, civil_epoch_seconds, civil_from_days, scale_duration,
+    sub_duration,
 };
 pub use avg::{average_duration, DurationAverages};
 pub use between::{duration_between, duration_between_unit, BetweenUnit};

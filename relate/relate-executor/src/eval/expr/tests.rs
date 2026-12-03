@@ -440,6 +440,54 @@ fn subtracting_two_temporals_is_a_type_mismatch() {
     );
 }
 
+/// Unary `-` reads a number: every other kind is the one typed mismatch
+/// naming its own kind — the runtime half of the compile-time duration
+/// gate, answering the dynamically typed shapes (a variable, a
+/// parameter, a subscript) and every other non-numeric kind with the
+/// one shared sentence — never a negated duration. Binary
+/// `duration - duration` keeps its arithmetic answer beside it, and
+/// unary `+` on a duration keeps its identity answer.
+#[test]
+fn unary_minus_over_a_duration_is_the_typed_mismatch() {
+    let error = unary(UnaryOp::Minus, duration(0, 1)).unwrap_err();
+    // Hand-spelled, never composed from `negate_mismatch_detail`: a pin
+    // must fail when the production sentence it pins moves.
+    assert!(
+        error.to_string().contains(
+            "InvalidArgumentType: Type mismatch: expected Float or Integer but was Duration"
+        ),
+        "the duration operand must carry the numeric mismatch, got {error}"
+    );
+    // The one policy covers every non-numeric kind: a string operand
+    // names its own type through the same sentence.
+    let error = unary(UnaryOp::Minus, s("x")).unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "InvalidArgumentType: Type mismatch: expected Float or Integer but was String"
+        ),
+        "the string operand must carry the same mismatch, got {error}"
+    );
+    // The answers the refusal must not touch: binary minus over two
+    // durations is arithmetic, unary plus is the identity, null
+    // propagates, and the number kinds negate.
+    let g = crate::graph::Graph::default();
+    let graph = ExecGraph::read(&g);
+    assert_eq!(
+        binary(&graph, BinaryOp::Sub, duration(0, 1), duration(0, 1)).unwrap(),
+        duration(0, 0)
+    );
+    assert_eq!(
+        unary(UnaryOp::Plus, duration(0, 1)).unwrap(),
+        duration(0, 1)
+    );
+    assert_eq!(unary(UnaryOp::Minus, Value::Null).unwrap(), Value::Null);
+    assert_eq!(unary(UnaryOp::Minus, int(-2)).unwrap(), int(2));
+    assert_eq!(
+        unary(UnaryOp::Minus, Value::Float(-1.5)).unwrap(),
+        Value::Float(1.5)
+    );
+}
+
 // UUIDs have `=` but no ordering either.
 #[test]
 fn equal_uuids_satisfy_the_equality_tolerant_operators() {

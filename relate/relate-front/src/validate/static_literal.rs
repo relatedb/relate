@@ -1,13 +1,15 @@
 //! The literal-type and constant vocabulary the static validation rules
 //! share: the statically-known kind and value of a literal expression (the
-//! core [`LiteralValueKind`] table), the arithmetic and concat/regex
-//! operator sets, the boolean-position policy ([`boolean_operand_check`]
+//! core [`LiteralValueKind`] table), the arithmetic, concat, regex and
+//! negate operator sets, the boolean-position policy
+//! ([`boolean_operand_check`]
 //! and its answers' sentence bindings — the list rule's one dispatcher
 //! [`list_coercion_error`] selects the coercion sentence by the
 //! construction the answer carries; each position binds its own
 //! literal-rule sentence), the list-operand
-//! gate ([`require_list_operand`] with its temporal half
-//! [`reject_temporal_list_operand`]), the deny-set static rejection
+//! gate ([`require_list_operand`] with the temporal-domain rejection
+//! [`reject_temporal_operand`]), the operand-level temporal
+//! classification ([`temporal_operand_kind`]), the deny-set static rejection
 //! ([`reject_static_type_in`]), and the constant fold. The one
 //! lower home [`super::static_types`] (the operator gate),
 //! [`super::static_calls`] (the builtin-call argument rules) and
@@ -58,7 +60,11 @@ pub(super) fn static_type_in(
         Expr::Map(_) => Some(LiteralValueKind::Map),
         Expr::Unary(unary) => match unary.op {
             "NOT" => Some(LiteralValueKind::Boolean),
-            "-" | "+" => static_type_in(&unary.expr, env).filter(|ty| ty.is_numeric()),
+            // A sign is transparent to the operand's numeric type — the
+            // lexicon's pair, never a re-derived spelling.
+            op if is_negate_operator(op) || is_unary_plus_operator(op) => {
+                static_type_in(&unary.expr, env).filter(|ty| ty.is_numeric())
+            }
             _ => None,
         },
         Expr::Binary(binary) => static_binary_type(binary.op, &binary.left, &binary.right, env),
@@ -106,8 +112,8 @@ pub(super) fn static_value(expr: &Expr) -> Option<Value> {
             Value::checked_list(items.iter().map(static_value).collect::<Option<Vec<_>>>()?).ok()
         }
         Expr::Parameter(name) => relate_core::auto_literal(name),
-        Expr::Unary(unary) if unary.op == "+" => static_value(&unary.expr),
-        Expr::Unary(unary) if unary.op == "-" => match static_value(&unary.expr)? {
+        Expr::Unary(unary) if is_unary_plus_operator(unary.op) => static_value(&unary.expr),
+        Expr::Unary(unary) if is_negate_operator(unary.op) => match static_value(&unary.expr)? {
             Value::Int(value) => value.checked_neg().map(Value::Int),
             Value::Float(value) => Some(Value::Float(-value)),
             _ => None,
@@ -188,15 +194,15 @@ pub(super) fn require_static_type(
 /// positions read, both halves stated once: a statically-known operand
 /// outside `LIST_OR_NULL` is the position's rejection, and a
 /// temporal-returning builtin call is the same rejection —
-/// [`reject_temporal_list_operand`] owns that half. `phrase` is the
-/// position's own sentence head (`"IN requires a list"`,
-/// `"quantifier needs a list"`), so each position keeps its authored
-/// wording while one gate owns the rule.
+/// [`reject_temporal_operand`] owns that half, the list positions
+/// keeping their own sentence. `phrase` is the position's own sentence
+/// head (`"IN requires a list"`, `"quantifier needs a list"`), so each
+/// position keeps its authored wording while one gate owns the rule.
 pub(super) fn require_list_operand(operand: &Expr, phrase: &str) -> Result<(), EngineError> {
     require_static_type(operand, LIST_OR_NULL, |ty| {
         format!("{phrase}, got {}", ty.name())
     })?;
-    reject_temporal_list_operand(operand, || format!("{phrase}, got a temporal value"))
+    reject_temporal_operand(operand, |_| format!("{phrase}, got a temporal value"))
 }
 
 /// The one spelling of live's STRING-operand mismatch sentence — `Type
@@ -209,44 +215,63 @@ pub(super) fn string_type_mismatch(ty: &LiteralValueKind) -> String {
 }
 
 /// The temporal kind a direct builtin call's catalog-declared return
-/// type carries — the one name-classification shape the `IN` list rule
-/// ([`reject_temporal_list_operand`]) and the boolean-position policy
-/// ([`boolean_operand_check`]) both read: the constructors, the clock
-/// spellings (`date.realtime()`, `datetime.transaction()`, …) and the
-/// value-accessing builtins (`duration.between()`, `<kind>.truncate()`,
-/// `datetime.fromepoch()`, …) all declare one temporal value or null as
-/// their result domain, knowable by the call's name alone, whatever its
-/// arguments spell (REL8-2761 — the constructor-only classification let
-/// the accessor spellings past the absorbing-constant fold). The
-/// classifier is case-insensitive and allocates nothing, so no caller
-/// folds or copies the name first. `None` for every other call.
+/// type carries: the constructors, the clock spellings (`date.realtime()`,
+/// `datetime.transaction()`, …) and the value-accessing builtins
+/// (`duration.between()`, `<kind>.truncate()`, `datetime.fromepoch()`, …)
+/// all declare one temporal value or null as their result domain,
+/// knowable by the call's name alone, whatever its arguments spell
+/// (REL8-2761 — the constructor-only classification let the accessor
+/// spellings past the absorbing-constant fold). The classifier is
+/// case-insensitive and allocates nothing, so no caller folds or copies
+/// the name first. `None` for every other call; the static rules read
+/// it through [`temporal_operand_kind`], its operand-level shape.
 fn temporal_return_kind(call: &relate_parser::FunctionCallExpr) -> Option<TemporalKind> {
     call.name
         .with_str(relate_core::temporal::builtin_temporal_kind)
 }
 
-/// The temporal half of the list-operand rule, stated once: a
-/// temporal-returning builtin call's declared result domain is one
-/// temporal value or null, never a list, so the list-requiring position
-/// rejects it with its own sentence — live Neo4j 2026.11 (Cypher 25)
-/// reports the same compile-time mismatch (`Type mismatch: expected
-/// List<T> but was Date`). The result type is the call's declared one,
-/// not the arguments', so every argument spelling qualifies — a folding
-/// constant, a parameter, a clock map, null — and the classification is
-/// the one [`temporal_return_kind`] shape, constructors and accessor
-/// spellings alike (REL8-2761). A list operand of temporal *elements*
-/// (`x IN [date('2024-01-01')]`) is a list and stays the runtime's to
-/// answer, as does every operand whose type only a row decides.
-pub(super) fn reject_temporal_list_operand(
-    operand: &Expr,
-    detail: impl FnOnce() -> String,
-) -> Result<(), EngineError> {
+/// The temporal kind an *operand* spells when it is a direct builtin
+/// call — [`temporal_return_kind`]'s paren-transparent operand shape, the
+/// one classification walk (`unparen` → call → classifier) the static
+/// rules read, so the walk cannot fork per rule: the `IN` list rule
+/// ([`reject_temporal_operand`]), the boolean-position policy
+/// ([`boolean_operand_check`]) and the unary-minus duration rule
+/// (`static_types`' negation gate). `None` for every other operand —
+/// the kind of a row-decided value is the runtime's to answer.
+pub(super) fn temporal_operand_kind(operand: &Expr) -> Option<TemporalKind> {
     match unparen(operand) {
-        Expr::FunctionCall(call) if temporal_return_kind(call).is_some() => Err(
-            EngineError::semantic(ErrorKind::InvalidArgumentType, detail()),
-        ),
-        _ => Ok(()),
+        Expr::FunctionCall(call) => temporal_return_kind(call),
+        _ => None,
     }
+}
+
+/// The temporal-domain rejection, stated once: a temporal-returning
+/// builtin call's declared result domain is one temporal value or null,
+/// never what a value-reading position requires, so the position rejects
+/// it with its own sentence — live Neo4j 2026.11 (Cypher 25) reports the
+/// same compile-time mismatch (`Type mismatch: expected List<T> but was
+/// Date`). The result type is the call's declared one, not the
+/// arguments', so every argument spelling qualifies — a folding
+/// constant, a parameter, a clock map, null — and the classification is
+/// the one [`temporal_operand_kind`] walk, constructors and accessor
+/// spellings alike (REL8-2761). `detail` receives the classified kind,
+/// so a position either names it (the unary-minus arm's `expected Float
+/// or Integer but was <Kind>`) or keeps its own sentence (the list
+/// positions' `got a temporal value`). A list operand of temporal
+/// *elements* (`x IN [date('2024-01-01')]`) is a list and stays the
+/// runtime's to answer, as does every operand whose type only a row
+/// decides.
+pub(super) fn reject_temporal_operand(
+    operand: &Expr,
+    detail: impl FnOnce(TemporalKind) -> String,
+) -> Result<(), EngineError> {
+    if let Some(kind) = temporal_operand_kind(operand) {
+        return Err(EngineError::semantic(
+            ErrorKind::InvalidArgumentType,
+            detail(kind),
+        ));
+    }
+    Ok(())
 }
 
 /// [`require_static_type`] under a caller-chosen error class — the
@@ -351,8 +376,8 @@ pub(super) enum BooleanOperandCheck {
     /// The temporal-returning builtin family's declared result domain:
     /// one temporal value or null, never a boolean — constructors, clock
     /// spellings and value accessors alike (REL8-2761) — the same
-    /// declared-domain fact the `IN` list rule reads
-    /// ([`reject_temporal_list_operand`]), with the kind for the
+    /// declared-domain fact the temporal-domain rejection reads
+    /// ([`reject_temporal_operand`]), with the kind for the
     /// sentence, rendered through its CamelCase name like the literal
     /// rule's kind.
     Temporal(TemporalKind),
@@ -507,8 +532,7 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
     if let Expr::FunctionCall(call) = operand {
         // One lowered spelling serves both lower-case-demanding name
         // facts (the gated table compares case-insensitively, the list
-        // table demands lower-case); the temporal rule classifies the
-        // same call through the shared helper, which needs no fold.
+        // table demands lower-case).
         let name = call.name.with_str(str::to_ascii_lowercase);
         if function_preview_feature(&name).is_some() {
             return BooleanOperandCheck::DeferredToAdmission;
@@ -516,9 +540,12 @@ pub(super) fn boolean_operand_check(operand: &Expr) -> BooleanOperandCheck {
         if builtin_returns_list(&name) {
             return BooleanOperandCheck::ListReturning(None);
         }
-        if let Some(kind) = temporal_return_kind(call) {
-            return BooleanOperandCheck::Temporal(kind);
-        }
+    }
+    // The temporal kind is the operand-level classification
+    // ([`temporal_operand_kind`]), read after the name gates so a
+    // preview-gated name still defers to the admission gate first.
+    if let Some(kind) = temporal_operand_kind(operand) {
+        return BooleanOperandCheck::Temporal(kind);
     }
     BooleanOperandCheck::Admitted
 }
@@ -566,6 +593,21 @@ pub(super) fn is_concat_operator(op: &str) -> bool {
 /// The regex match operator (`=~`): the [`is_concat_operator`] contract.
 pub(super) fn is_regex_operator(op: &str) -> bool {
     op == "=~"
+}
+
+/// The unary negation operator (`-`): the [`is_concat_operator`] contract
+/// — an operator spelling lives beside the checks that read it, never
+/// inline at a use site.
+pub(super) fn is_negate_operator(op: &str) -> bool {
+    op == "-"
+}
+
+/// The unary plus operator (`+`): the [`is_negate_operator`] sibling —
+/// the pair is the module's sign vocabulary, so the value fold's two
+/// guards and the type resolver's sign arm read the lexicon instead of
+/// re-deriving a spelling inline.
+pub(super) fn is_unary_plus_operator(op: &str) -> bool {
+    op == "+"
 }
 
 /// The numeric promotion of a binary arithmetic over two *numeric* kinds —

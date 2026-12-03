@@ -26,7 +26,7 @@ use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDesc
 
 use super::static_arithmetic::expr_is_bare_var;
 use super::static_literal::{
-    boolean_operand_check, non_numeric_leaf_class, reject_temporal_list_operand,
+    boolean_operand_check, non_numeric_leaf_class, reject_temporal_operand,
     require_integer_argument, require_list_operand, require_static_type, static_int_value,
     static_literal_type, static_string_value, string_type_mismatch, LiteralRule, INTEGER_ONLY,
     INTEGER_OR_NULL, LIST_OR_NULL, MAP_OR_NULL, STRING_OR_NULL,
@@ -303,7 +303,7 @@ fn require_vector_operand(arg: &Expr, what: &str) -> Result<(), EngineError> {
     })?;
     // The temporal-constructor half of the list rule, the shared helper —
     // the vector position's own authored sentence.
-    reject_temporal_list_operand(arg, || {
+    reject_temporal_operand(arg, |_| {
         "Type mismatch: expected Vector, List<Float>, List<Integer> or List<Number> \
          but was a temporal value"
             .to_string()

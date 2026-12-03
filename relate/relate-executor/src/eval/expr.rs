@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{
-    integer_args, temporal, CancelToken, Error, Result, Value, SUBSCRIPT_LIST_OR_MAP_DETAIL,
+    camel_value_name, integer_args, temporal, CancelToken, Error, Result, Value,
+    SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 use relate_ir::{BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
@@ -93,11 +94,17 @@ pub(crate) fn unary(op: UnaryOp, v: Value) -> Result<Value> {
                     .ok_or_else(|| Error::ty("integer out of range"))?,
             ),
             Value::Float(f) => Value::Float(-f),
-            Value::Temporal(t @ temporal::Temporal::Duration { .. }) => {
-                Value::Temporal(temporal::negate_duration(&t)?)
-            }
             Value::Null => Value::Null,
-            _ => return Err(Error::ty("unary - needs a number")),
+            // One operand policy and one sentence: every other kind is
+            // the typed mismatch naming its own type (`Type mismatch:
+            // expected Float or Integer but was <Type>`, the shared
+            // `negate_mismatch_detail` binding the compile-time duration
+            // gate also carries) — the runtime half answers the
+            // dynamically typed shapes (a variable, a parameter, a
+            // subscript) and every other non-numeric kind alike, never a
+            // negated duration. Binary `duration - duration` keeps its
+            // arithmetic answer (`sub_duration`).
+            _ => return Err(Error::negate_mismatch(camel_value_name(&v))),
         },
         UnaryOp::IsNull => Value::Bool(v.is_null()),
         UnaryOp::IsNotNull => Value::Bool(!v.is_null()),
