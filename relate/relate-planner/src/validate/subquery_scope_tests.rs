@@ -117,6 +117,7 @@ fn body_exports(
             import_names.clone(),
         ),
         &mut |_| false,
+        crate::validate::chain::ConcludingScope::Body,
     )
     .expect("the body validates")
 }
