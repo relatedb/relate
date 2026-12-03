@@ -79,7 +79,7 @@ use crate::graph::Graph;
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_engine::PatternEngine;
-use crate::pattern_walk::node_candidates;
+use crate::pattern_walk::{node_candidate_stream, node_candidates, CandidateStream};
 use crate::row::Row;
 
 use super::agg_fold::FoldedReturn;
@@ -237,7 +237,7 @@ pub(crate) fn try_match_kernel(
         return Ok(None);
     };
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    if !engages(&stats, &conjuncts, &contract, false) {
+    if !capped_fits_chain(&contract, cap_want) && !engages(&stats, &conjuncts, &contract, false) {
         return Ok(None);
     }
     let rung = contract.rung();
@@ -347,8 +347,25 @@ fn run(
     // the recorded default (the kernel ignores the start ladder;
     // the cost gate is what decided the plan).
     record_walk_start(WalkStart::seed_side_forward());
-    let starts = scan_segment(ctx, &chain_contract.start, residual)?;
+    let starts = scan_stream(ctx, &chain_contract.start, residual)?;
     super::morsel_pipeline::try_morsel_match(ctx, chain_contract, starts, mode)
+}
+
+/// Streaming candidate source from the funnel without materializing an
+/// `O(|V|)` all-nodes vector or pre-filtering `target` twice (the morsel
+/// pipeline runs `start_filter.filter_batch` per chunk).
+pub(crate) fn scan_stream(
+    ctx: ExecCtx<'_>,
+    target: &NodeTarget<'_>,
+    residual: &Residual<'_>,
+) -> Result<CandidateStream> {
+    node_candidate_stream(
+        ctx.graph,
+        target.pattern,
+        &Row::new(),
+        ctx.params,
+        residual.conjuncts,
+    )
 }
 
 /// The scan segment: candidates from the one funnel — index seeks, the
@@ -460,6 +477,21 @@ fn engages(
 ) -> bool {
     let Contract::Chain(chain) = contract;
     chain_stages_fit(stats, conjuncts, chain, &chain.hops)
+}
+
+/// A bounded-LIMIT chain can stream through the morsel pipeline without
+/// materializing intermediate stages, except when an unfiltered start precedes
+/// a selective interior/end hop (in which case the cost gate stays
+/// authoritative so the walker can start from the selective node).
+fn capped_fits_chain(contract: &Contract<'_>, cap_want: Option<usize>) -> bool {
+    let Some(want) = cap_want else {
+        return false;
+    };
+    if (want as u128) > MAX_ESTIMATED_STAGE_ROWS {
+        return false;
+    }
+    let Contract::Chain(chain) = contract;
+    !(chain.start.unfiltered() && chain.hops.iter().any(|h| !h.target.unfiltered()))
 }
 
 #[cfg(test)]

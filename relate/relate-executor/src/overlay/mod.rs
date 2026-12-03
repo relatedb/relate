@@ -3,13 +3,14 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use relate_core::{CancelToken, Namespace, NodeId, RelId, Result, TransactionClock, Value};
 use relate_planner::LogicalPlan;
 
 use crate::csv::CsvReader;
 use crate::exec::kernels::construct_memo::ConstructMemos;
-use crate::graph::{Graph, Procedure, QueryStats, SchemaSnapshot};
+use crate::graph::{Graph, NodeScanRange, Procedure, QueryStats, SchemaSnapshot};
 use crate::row::Row;
 
 mod budget;
@@ -707,6 +708,154 @@ impl<'a> ExecGraph<'a> {
         }
         ids
     }
+
+    /// Split the base node store's dense span into up to `num_partitions`
+    /// disjoint [`NodeScanRange`] slices; the last partition carries
+    /// `include_overflow: true` so overflow side-map and overlay-created nodes
+    /// are visited exactly once across the union.
+    #[allow(dead_code)]
+    pub(crate) fn node_scan_partitions(&self, num_partitions: usize) -> Vec<NodeScanRange> {
+        let span = self.base.node_scan_span();
+        let parts = num_partitions.max(1);
+        if span == 0 || parts == 1 {
+            return vec![NodeScanRange {
+                start: 0,
+                end: span,
+                include_overflow: true,
+            }];
+        }
+        let actual = parts.min(span);
+        let base_len = span / actual;
+        let rem = span % actual;
+        let mut out = Vec::with_capacity(actual);
+        let mut start = 0;
+        for i in 0..actual {
+            let end = start + base_len + usize::from(i < rem);
+            out.push(NodeScanRange {
+                start,
+                end,
+                include_overflow: i + 1 == actual,
+            });
+            start = end;
+        }
+        out
+    }
+
+    /// Stream live node ids in `range` in chunks of at most `chunk_size`,
+    /// optionally filtered to `label_id`. Neither the `IdVec` read lock nor
+    /// the write-scratch `RefCell` borrow is held across `f`.
+    pub(crate) fn for_each_node_chunk_in_range(
+        &self,
+        range: NodeScanRange,
+        chunk_size: usize,
+        label_id: Option<u32>,
+        mut f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        let Some(cell) = self.scratch else {
+            return self.base.for_each_node_chunk_in_range_at(
+                range,
+                self.pinned_ts,
+                chunk_size,
+                label_id,
+                |chunk| match f(chunk) {
+                    Ok(ControlFlow::Continue(())) => ControlFlow::Continue(()),
+                    Ok(ControlFlow::Break(())) => ControlFlow::Break(Ok(())),
+                    Err(e) => ControlFlow::Break(Err(e)),
+                },
+            );
+        };
+
+        let ts = self.snapshot_ts();
+        let step = chunk_size.max(1);
+        let mut buf = Vec::with_capacity(step);
+        let mut halted = false;
+        self.base
+            .for_each_node_chunk_in_range_at(range, ts, step, label_id, |chunk| {
+                buf.clear();
+                {
+                    let s = cell.borrow();
+                    for &id in chunk {
+                        if s.batch.deleted_nodes.contains(&id) {
+                            continue;
+                        }
+                        if label_id.is_some() {
+                            if s.batch.nodes.contains_key(&id) {
+                                continue;
+                            }
+                        } else if !s.batch.created_nodes.is_empty()
+                            && s.batch.created_nodes.contains(&id)
+                        {
+                            continue;
+                        }
+                        buf.push(id);
+                    }
+                }
+                if let Err(e) = self.cancel_tick() {
+                    return ControlFlow::Break(Err(e));
+                }
+                if buf.is_empty() {
+                    return ControlFlow::Continue(());
+                }
+                match f(&buf) {
+                    Ok(ControlFlow::Continue(())) => ControlFlow::Continue(()),
+                    Ok(ControlFlow::Break(())) => {
+                        halted = true;
+                        ControlFlow::Break(Ok(()))
+                    }
+                    Err(e) => ControlFlow::Break(Err(e)),
+                }
+            })?;
+
+        if !halted && range.include_overflow {
+            let mut tail = Vec::new();
+            {
+                let s = cell.borrow();
+                if let Some(lid) = label_id {
+                    let label_name = self.base.label_name(lid);
+                    for (&id, node) in &s.batch.nodes {
+                        if !s.batch.deleted_nodes.contains(&id)
+                            && node.labels.iter().any(|l| l == label_name.as_ref())
+                        {
+                            tail.push(id);
+                        }
+                    }
+                } else {
+                    for &id in &s.batch.created_nodes {
+                        if !s.batch.deleted_nodes.contains(&id) {
+                            tail.push(id);
+                        }
+                    }
+                }
+            }
+            tail.sort_unstable();
+            tail.dedup();
+            for slice in tail.chunks(step) {
+                if let ControlFlow::Break(()) = f(slice)? {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stream every live node id across the full store in chunks of at most
+    /// `chunk_size`, stopping early on `ControlFlow::Break(())`.
+    pub(crate) fn for_each_node_chunk(
+        &self,
+        chunk_size: usize,
+        f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        self.for_each_node_chunk_in_range(
+            NodeScanRange {
+                start: 0,
+                end: self.base.node_scan_span(),
+                include_overflow: true,
+            },
+            chunk_size,
+            None,
+            f,
+        )
+    }
 }
 
 mod adjacency;
@@ -748,6 +897,8 @@ mod payload_sharing_tests;
 mod query_semantics_tests;
 #[cfg(test)]
 mod read_projection_tests;
+#[cfg(test)]
+mod scan_chunk_tests;
 #[cfg(test)]
 mod seek_merge_tests;
 #[cfg(test)]

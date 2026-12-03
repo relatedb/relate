@@ -922,3 +922,48 @@ fn lsqb_q5_and_q8_disjunctive_rel_types_match_walker_and_stay_off_walker() {
     );
     assert_off_walker(&g, q8);
 }
+
+#[test]
+fn streaming_all_nodes_scan_bounds_limit_db_hits_and_matches_walker() {
+    let build = || {
+        let b = Builder::new();
+        let ids: Vec<_> = (0..3000)
+            .map(|i| b.prop_node(&format!("n{i}"), &[], &[("v", Value::Int(i))]))
+            .collect();
+        for i in 0..3000 {
+            b.rel(ids[i], ids[(i + 1) % 3000], "NEXT", &[]);
+        }
+        b.done()
+    };
+    let g = build();
+    let g_walk = walk_only(build());
+
+    // Unlabeled start with LIMIT 5 must stream at most one BATCH_ROWS chunk (1024),
+    // never materializing all 3000 nodes.
+    let q_limit = "MATCH (n)-[r]->(m) RETURN n, m LIMIT 5";
+    let res_limit = exec_cypher(&g, q_limit);
+    assert_eq!(res_limit.rows.len(), 5);
+    let rec_limit = profiled(&g, q_limit);
+    let match_rec = rec_limit
+        .iter()
+        .find(|r| matches!(r.kernel, Some(KernelRung::Chain { hops: 1 })))
+        .expect("LIMIT 5 unlabeled MATCH must engage Chain { hops: 1 }");
+    assert!(
+        match_rec.reads.node_reads <= crate::eval::bytecode::BATCH_ROWS as u64,
+        "streaming AllNodesScan must bound node_reads on LIMIT 5, got {}",
+        match_rec.reads.node_reads
+    );
+
+    // Unlabeled start with count(*) must match walker and report exact node reads.
+    let q_count = "MATCH (n)-[r]->(m) RETURN count(*)";
+    let got_count = exec_cypher(&g, q_count);
+    let walk_count = exec_cypher(&g_walk, q_count);
+    assert!(
+        same_rows(&got_count, &walk_count),
+        "count(*) parity mismatch: got={:?} walk={:?}",
+        got_count.rows,
+        walk_count.rows
+    );
+    assert_eq!(got_count.rows, vec![vec![Value::Int(3000)]]);
+    assert_off_walker(&g, q_count);
+}

@@ -122,8 +122,9 @@ pub(crate) use binds::{
     node_bind_name, SeatPrefixes,
 };
 pub(crate) use candidates::{
-    admitted, id_fn_conversion, leaf_seek, node_candidates, node_candidates_capped,
-    point_candidates_capped, Admitted, Capped, IdConversion, Seek, ServedIds,
+    admitted, id_fn_conversion, leaf_seek, node_candidate_stream, node_candidates,
+    node_candidates_capped, point_candidates_capped, Admitted, CandidateStream, Capped,
+    IdConversion, Seek, ServedIds,
 };
 pub(crate) use ladder::{LadderArm, Selection, WalkLadder};
 pub(crate) use probe::resolved_endpoints_exist;
