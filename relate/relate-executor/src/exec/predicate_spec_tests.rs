@@ -223,14 +223,12 @@ fn construction_errors_match_the_generic_path() {
     .unwrap();
     g.commit_write();
     let query = "MATCH (x:P) WHERE date(x.b) > date('1990-01-01') RETURN x.id AS id";
-    let err_of = |r: std::result::Result<super::QueryResult, relate_core::Error>| match r {
-        Ok(_) => panic!("the malformed property must error"),
-        Err(err) => err.to_string(),
-    };
-    let specialized = err_of(try_exec_cypher(&g, query));
-    let generic = err_of(with_spec_disabled(|| try_exec_cypher(&g, query)));
-    assert_eq!(specialized, generic);
-    assert!(specialized.contains("cannot parse date"), "{specialized}");
+    assert_error_matches_generic(
+        &g,
+        &BTreeMap::new(),
+        query,
+        "Text cannot be parsed to a Date",
+    );
 }
 
 /// The order-safety rule's short-circuit pin (the third compile rule): a
@@ -313,17 +311,14 @@ fn a_passing_cross_variable_conjunct_still_raises_the_construction_error() {
     let query = "MATCH (a:P)-[:R]->(b:Q) WHERE a.n < b.n \
                  AND date(b.b) > date(\"1990-01-01\") \
                  RETURN a.id AS aid, b.id AS bid";
-    let err_of = |r: std::result::Result<super::QueryResult, relate_core::Error>| match r {
-        Ok(done) => panic!(
-            "the passing conjunct must reach the error, got {:?}",
-            done.rows
-        ),
-        Err(err) => err.to_string(),
-    };
-    let specialized = err_of(try_exec_cypher(&g, query));
-    let generic = err_of(with_spec_disabled(|| try_exec_cypher(&g, query)));
-    assert_eq!(specialized, generic);
-    assert!(specialized.contains("cannot parse date"), "{specialized}");
+    // The passing conjunct must not mask the error — the helper asserts
+    // both paths raise, never return rows.
+    assert_error_matches_generic(
+        &g,
+        &BTreeMap::new(),
+        query,
+        "Text cannot be parsed to a Date",
+    );
 }
 
 /// The gate's Scratch arm (overlay/reads.rs): a write statement's MATCH
@@ -552,24 +547,35 @@ fn gated(g: &Graph, params: &BTreeMap<String, Value>, query: &str) -> crate::exe
     specialized
 }
 
+/// [`gated`]'s error twin: the construction error must raise
+/// identically whether the gate or the residual evaluates the conjunct —
+/// run live, run again with specialization disabled, prove both paths
+/// raise the same message, and that it carries `needle`. The parity
+/// protocol every error-differential in this module carries, spelled
+/// once ([`error_of`] panics if a path returns rows instead).
+fn assert_error_matches_generic(
+    g: &Graph,
+    params: &BTreeMap<String, Value>,
+    query: &str,
+    needle: &str,
+) {
+    let specialized = error_of(try_exec_cypher_params(g, query, params));
+    let generic = error_of(with_spec_disabled(|| {
+        try_exec_cypher_params(g, query, params)
+    }));
+    assert_eq!(specialized, generic, "{query}");
+    assert!(specialized.contains(needle), "{query}: {specialized}");
+}
+
 /// An invalid regex pattern raises the shared `binary`'s error —
 /// identically whether the gate or the residual evaluates the conjunct.
 #[test]
 fn an_invalid_regex_error_matches_the_generic_path() {
     let g = one_p_node();
-    let err_of = |params: &BTreeMap<String, Value>, query: &str| {
-        error_of(try_exec_cypher_params(&g, query, params))
-    };
     // An invalid pattern: the regex compile's syntax error, on both paths.
     let no_params = BTreeMap::new();
     let re_query = "MATCH (x:P) WHERE x.s =~ '([' RETURN x.id AS id";
-    let specialized = err_of(&no_params, re_query);
-    let generic = with_spec_disabled(|| err_of(&no_params, re_query));
-    assert_eq!(specialized, generic);
-    assert!(
-        specialized.contains("invalid regular expression"),
-        "{specialized}"
-    );
+    assert_error_matches_generic(&g, &no_params, re_query, "invalid regular expression");
 }
 
 /// A non-list `IN` bound answers as the one-element list holding it

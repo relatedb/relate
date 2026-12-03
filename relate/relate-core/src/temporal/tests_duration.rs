@@ -3,7 +3,7 @@
 //! Split from `tests.rs` so the family stays one file as it grows.
 
 use super::duration::parse_duration_iso;
-use super::test_support::component_map;
+use super::test_support::{component_map, padded_forms};
 use super::*;
 
 #[test]
@@ -233,6 +233,28 @@ fn duration_repeated_component_sign_errors() {
         parse_duration_iso("P-1Y-2M").unwrap().iso_string(),
         "P-1Y-2M"
     );
+}
+
+/// REL8-2608: the grammar reads the text exactly as written — surrounding
+/// whitespace used to be trimmed away (` P1D` answered `P1D`) where the
+/// reference engine rejects the text. The designator scan and the
+/// component scanner answer the same rejection the literal-entry rule
+/// gives every `parse_iso` caller, so a direct caller gets it too; the
+/// interior space was the scanner's own rejection before and stays one.
+#[test]
+fn duration_surrounding_whitespace_errors() {
+    for invalid in padded_forms("P1D") {
+        assert_eq!(
+            parse_duration_iso(&invalid).unwrap_err().to_string(),
+            "semantic error: Text cannot be parsed to a Duration",
+            "{invalid:?}"
+        );
+    }
+    assert_eq!(
+        parse_duration_iso("P 1D").unwrap_err().to_string(),
+        "semantic error: Text cannot be parsed to a Duration"
+    );
+    assert_eq!(parse_duration_iso("P1D").unwrap().iso_string(), "P1D");
 }
 
 /// REL8-2612: each half's components appear at most once, in the half's

@@ -13,9 +13,10 @@ use super::{
 /// The one spelling of the reference engine's duration-text rejection:
 /// every malformed ISO duration text — a missing designator, a dangling
 /// or malformed component, a repeat or reorder, an over-wide seconds
-/// fraction — answers it (the decimal rule keeps its own, more specific
-/// suffix on the same base).
-fn unparseable_duration_text() -> Error {
+/// fraction, the surrounding whitespace [`parse_iso`](super::parse) rules
+/// out at the literal entry — answers it (the decimal rule keeps its
+/// own, more specific suffix on the same base).
+pub(super) fn unparseable_duration_text() -> Error {
     Error::argument_error("Text cannot be parsed to a Duration")
 }
 
@@ -27,9 +28,13 @@ const SECONDS_FRACTION_DIGITS: usize = NANOS_PER_SECOND.ilog10() as usize;
 
 pub(super) fn parse_duration_iso(input: &str) -> Result<Temporal> {
     // The parsed text carries the normalized separator: a `,` fraction is
-    // the same spelling as its `.` twin before any grammar reads it.
+    // the same spelling as its `.` twin before any grammar reads it. The
+    // text is read exactly as written — the grammar's designator scan
+    // answers surrounding whitespace with the reference engine's own
+    // rejection, never a trim that silently removes it (the
+    // literal-entry rule is [`parse_iso`](super::parse)'s; this grammar
+    // owns the same answer for every direct caller).
     let s = decimal_comma_as_dot(input);
-    let raw = s.trim();
     // Neo4j's ISO duration pattern is case-insensitive (`P5d`, `p1dt2h`), so
     // the body folds once here: the designator, the time marker and the unit
     // letters are plain upper-case matches below and in the scanner, never a
@@ -39,7 +44,7 @@ pub(super) fn parse_duration_iso(input: &str) -> Result<Temporal> {
     // grammar shares ([`split_leading_sign`]): a leading `-` negates, a
     // leading `+` is consumed, and anything else keeps the body as
     // written.
-    let (neg, body) = split_leading_sign(raw);
+    let (neg, body) = split_leading_sign(&s);
     let folded = body.to_ascii_uppercase();
     let Some(body) = folded.strip_prefix('P') else {
         return Err(unparseable_duration_text());

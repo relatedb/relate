@@ -87,10 +87,12 @@ fn a_malformed_time_at_a_far_year_declines_not_midnight() {
     // midnight substitution.
     let err = parse_iso("datetime", "-999999999-01-01T99:99+18:00")
         .expect_err("a malformed time is never a far-year value");
-    // The chrono parse's own rejection for this shape — the same text it
-    // raised before the far-year fallback existed.
+    // The chrono parse's own rejection for this shape — now the datetime
+    // kind's own unparseable-text spelling, the same rejection it raised
+    // before the far-year fallback existed (re-worded from the
+    // localdatetime spelling it shared with the local kind's ladder).
     assert!(
-        err.to_string().contains("cannot parse localdatetime"),
+        err.to_string() == "type error: Text cannot be parsed to a DateTime",
         "{err}"
     );
 }

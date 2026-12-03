@@ -201,14 +201,18 @@ fn a_null_epoch_field_leaves_the_component_form() {
     );
 }
 
-/// RB4: a `localtime` literal never carries an offset; its own parser says so
-/// (`cannot parse time`), instead of the kind falling through a shared guard
-/// into `unknown temporal kind localtime`.
+/// RB4: a `localtime` literal never carries an offset; its own parser says
+/// so with the local kind's unparseable-text rejection, instead of the
+/// kind falling through a shared guard into `unknown temporal kind
+/// localtime`.
 #[test]
 fn localtime_rejects_an_offset_with_its_own_parse_error() {
     let mut c = connection();
     let err = err_text(c.query("RETURN localtime('12:00+01:00') AS x"));
-    assert!(err.contains("cannot parse time"), "{err}");
+    assert!(
+        err == "syntax error: Text cannot be parsed to a LocalTime",
+        "{err}"
+    );
     assert!(!err.contains("unknown temporal kind"), "{err}");
     // The offset-carrying `time` literal still parses.
     assert_eq!(
@@ -233,7 +237,7 @@ fn a_localdatetime_literal_rejects_an_offset_or_zone() {
     ] {
         let err = err_text(c.query(&format!("RETURN {literal} AS x")));
         assert!(
-            err.contains("cannot parse localdatetime"),
+            err == "syntax error: Text cannot be parsed to a LocalDateTime",
             "{literal}: {err}"
         );
     }
@@ -348,7 +352,10 @@ fn a_second_leading_sign_in_an_offset_is_a_typed_rejection() {
     // A `--` literal tail never reaches the offset grammar: the literal
     // split declines it, so the body parse's own error answers.
     let err = err_text(c.query("RETURN datetime('2020-01-01T00:00:00--01:00') AS x"));
-    assert!(err.contains("cannot parse time"), "{err}");
+    assert!(
+        err == "syntax error: Text cannot be parsed to a DateTime",
+        "{err}"
+    );
     // The single-sign forms still construct on both the map and literal
     // spellings.
     assert_eq!(

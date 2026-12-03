@@ -1,9 +1,11 @@
 //! The temporal literal-grammar tests: the ISO spellings each constructor
 //! accepts and rejects — year-month and compact forms, offsets and zones
 //! on the local kinds, the comma separator, the padded date fast path,
-//! the space separator, and the leap second (the pattern grammar's tests
-//! live in `tests_pattern.rs`, the accessors' in the sibling files).
+//! the space separator, the surrounding-whitespace rule, and the leap
+//! second (the pattern grammar's tests live in `tests_pattern.rs`, the
+//! accessors' in the sibling files).
 
+use super::test_support::padded_forms;
 use super::*;
 
 #[test]
@@ -231,6 +233,166 @@ fn a_space_separator_is_rejected_for_datetime_kinds() {
     }
 }
 
+/// REL8-2608: the ISO temporal grammar admits no surrounding whitespace —
+/// `date(' 2024-02-29')` used to parse as 2024-02-29 (the literal-entry
+/// trim silently removed the space) where the reference engine rejects
+/// the text. Every constructor family that takes a string answers the
+/// kind's own unparseable-text rejection, on either side, on both, and
+/// for every whitespace glyph; the canonical spellings keep parsing, and
+/// interior whitespace keeps each parser's own grammar — chrono's
+/// between-field leniency and the split date part's trim, out of this
+/// rule's scope.
+#[test]
+fn surrounding_whitespace_is_rejected_for_every_temporal_kind() {
+    // The unit-level renderings: the clock kinds' rejection is
+    // `Error::ty` (the planner's static-construction check re-classes it
+    // to the SyntaxError class a literal answers at the query level);
+    // the duration family keeps its ArgumentError class everywhere.
+    for (kind, sample, rejection) in [
+        (
+            "date",
+            "2024-02-29",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "datetime",
+            "2024-02-29T12:00:00Z",
+            "type error: Text cannot be parsed to a DateTime",
+        ),
+        (
+            "localdatetime",
+            "2024-02-29T12:00:00",
+            "type error: Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "time",
+            "12:00:00+01:00",
+            "type error: Text cannot be parsed to a Time",
+        ),
+        (
+            "localtime",
+            "12:00:00",
+            "type error: Text cannot be parsed to a LocalTime",
+        ),
+        (
+            "duration",
+            "P1D",
+            "semantic error: Text cannot be parsed to a Duration",
+        ),
+    ] {
+        for padded in padded_forms(sample) {
+            assert_eq!(
+                parse_iso(kind, &padded).unwrap_err().to_string(),
+                rejection,
+                "{kind}('{padded}')"
+            );
+        }
+        // The canonical spelling keeps parsing.
+        assert!(parse_iso(kind, sample).is_ok(), "{kind}('{sample}')");
+    }
+}
+
+/// REL8-2608's scope boundary: interior whitespace is not the
+/// whole-string rule's — each parser keeps its own part grammar, exactly
+/// as before the rule. The chrono ladder reads a space between fields
+/// (`2024- 02-29`), the split date part carries the space before the `T`
+/// designator (`…W09 T12:00`, the part trim), and the duration scanner
+/// was always whitespace-strict (`P 1D` rejected before the rule, and
+/// still is).
+#[test]
+fn interior_whitespace_keeps_each_parsers_own_grammar() {
+    assert_eq!(
+        parse_iso("date", "2024- 02-29").unwrap().iso_string(),
+        "2024-02-29"
+    );
+    assert_eq!(
+        parse_iso("localdatetime", "2024-W09 T12:00")
+            .unwrap()
+            .iso_string(),
+        "2024-02-26T12:00"
+    );
+    assert_eq!(
+        parse_iso("datetime", "2024-02-29 T12:00")
+            .unwrap()
+            .iso_string(),
+        "2024-02-29T12:00Z"
+    );
+    assert_eq!(
+        parse_iso("localtime", "12: 00").unwrap().iso_string(),
+        "12:00"
+    );
+    assert_eq!(
+        parse_iso("duration", "P 1D").unwrap_err().to_string(),
+        "semantic error: Text cannot be parsed to a Duration"
+    );
+}
+
+/// At most one sign character before the year: the `i64` year parse owns
+/// the sign grammar, so a second sign character (`-+2024-01-01`,
+/// `++2024-01-01`, `+-2024-01-01`) is not a year — where the old
+/// left-to-right walk read the remainder's own sign (`-+2024` as -2024).
+/// The single-sign spellings keep their readings.
+#[test]
+fn a_second_sign_before_the_year_is_not_a_negative_year() {
+    for rejected in [
+        "-+2024-01-01",
+        "--2024-01-01",
+        "++2024-01-01",
+        "+-2024-01-01",
+    ] {
+        assert!(
+            parse_iso("date", rejected).is_err(),
+            "{rejected} must not read as a year"
+        );
+    }
+    assert_eq!(
+        parse_iso("date", "-2024-01-01").unwrap().iso_string(),
+        "-2024-01-01"
+    );
+    assert_eq!(
+        parse_iso("date", "+2024-01-01").unwrap().iso_string(),
+        "2024-01-01"
+    );
+    assert_eq!(
+        parse_iso("localdatetime", "-2024-01-01T12:00")
+            .unwrap()
+            .iso_string(),
+        "-2024-01-01T12:00"
+    );
+}
+
+/// The civil date half is exactly three dash fields: the right-to-left
+/// walk reads day, month, then the year part, so a fourth field
+/// (`2024-01-01-05`) joins the year part and cannot parse — never a
+/// silently dropped field. The shape declines in both ladders and
+/// answers the kind's unparseable-text rejection, on the calendar
+/// range's either side (the far-year civil body reads the same walk).
+#[test]
+fn a_fourth_dash_field_is_not_dropped() {
+    for (kind, text) in [
+        ("date", "2024-01-01-05"),
+        ("localdatetime", "+999999999-01-01-05T12:00"),
+        ("datetime", "+999999999-01-01-05T12:00Z"),
+    ] {
+        assert!(
+            parse_iso(kind, text).is_err(),
+            "{kind}('{text}') must not drop the fourth field"
+        );
+    }
+    // The three-field spellings keep parsing, on either side of the
+    // calendar range.
+    assert_eq!(
+        parse_iso("date", "2024-01-01").unwrap().iso_string(),
+        "2024-01-01"
+    );
+    assert_eq!(
+        parse_iso("localdatetime", "+999999999-01-01T12:00")
+            .unwrap()
+            .iso_string(),
+        "+999999999-01-01T12:00"
+    );
+}
+
 /// REL8-2575: a leap second — second-of-minute 60 — is rejected in every
 /// temporal literal spelling, never decoded into the invalid `:60` value
 /// the engine kept and printed (`localtime('00:00:60')` answered
@@ -252,7 +414,9 @@ fn second_of_minute_60_is_rejected_in_every_literal_spelling() {
         ("datetime", "2024-02-29T23:59:60.5Z"),
         ("datetime", "2024-02-29T23:59:60+01:00[Europe/Stockholm]"),
         // A far-year civil body classifies the same way, so the component
-        // message survives the local kind's whole-literal re-wording.
+        // message reaches the surface unchanged — the body parse and the
+        // funnels answer one unparseable-text spelling per kind, so no
+        // re-wording stands between the classifier and the answer.
         ("localdatetime", "+999999999-12-31T23:59:60"),
         ("datetime", "+999999999-12-31T23:59:60+01:00"),
         // A week-date body reaches the fallback arm of the body parse,
@@ -268,9 +432,13 @@ fn second_of_minute_60_is_rejected_in_every_literal_spelling() {
             "{kind}('{text}'): {err}"
         );
     }
-    // 61 is not a modeled leap second: the funnel's own rejection.
+    // 61 is not a modeled leap second: the funnel's own rejection, the
+    // local kind's unparseable-text spelling.
     let err = parse_iso("localtime", "00:00:61").unwrap_err();
-    assert!(err.to_string().contains("cannot parse time"), "{err}");
+    assert!(
+        err.to_string() == "type error: Text cannot be parsed to a LocalTime",
+        "{err}"
+    );
     // The in-range second-of-minute controls keep parsing on every kind.
     for (kind, text) in [
         ("localtime", "00:00:59"),

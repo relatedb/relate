@@ -47,3 +47,17 @@ pub(super) fn duration(iso: &str) -> Temporal {
     super::construct_duration(Some(&Value::String(iso.into())))
         .expect("a valid ISO duration spelling")
 }
+
+/// The whole-string whitespace shapes the surrounding-whitespace rule
+/// rejects — a leading space, a trailing one, both, a leading tab, a
+/// trailing newline — the one shape vocabulary the parse and duration
+/// tests iterate, so the rule's rejection set is spelled once.
+pub(super) fn padded_forms(sample: &str) -> [String; 5] {
+    [
+        format!(" {sample}"),
+        format!("{sample} "),
+        format!(" {sample} "),
+        format!("\t{sample}"),
+        format!("{sample}\n"),
+    ]
+}
