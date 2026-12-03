@@ -210,6 +210,26 @@ relate_status relate_disconnect(relate_connection conn);
  */
 relate_status relate_query_params(relate_connection conn, const char *cypher, const relate_params params, relate_query_result *out, char **error_json);
 
+/*
+ * Classify a statement without executing it (ADR-0773): the plan-derived
+ * query type (relate_result_query_type), the structured plan tree
+ * (relate_result_plan_json) and the plan-time notifications
+ * (relate_result_notifications) of the statement AS SENT — the EXPLAIN
+ * run's result shape with no EXPLAIN keyword wrapped around the caller's
+ * text, so a syntax error echoes the caller's own statement with the
+ * caret at the caller's own column, byte-identical to what
+ * relate_query_params reports for it. params binds like
+ * relate_query_params's (NULL for none), so the plan is exactly the
+ * run's. Nothing executes under any preamble: classifying
+ * "PROFILE CREATE (n)" answers query type "w" and leaves the graph
+ * untouched.
+ *
+ * The result and error channels are relate_query_params's exactly: a
+ * statement failure rides the result (RELATE_OK with an error result);
+ * RELATE_ERROR is connection-level only, with *out NULL.
+ */
+relate_status relate_classify_params(relate_connection conn, const char *cypher, const relate_params params, relate_query_result *out, char **error_json);
+
 relate_status relate_conn_begin(relate_connection conn, char **error_json);
 relate_status relate_conn_rollback(relate_connection conn, char **error_json);
 relate_status relate_checkpoint(relate_database db, char **error_json);

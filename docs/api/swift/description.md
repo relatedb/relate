@@ -17,7 +17,11 @@ counters, notifications, the structured plan, the statement's bookmark and the
 engine's elapsed time with its `parseMs` / `planMs` / `executeMs` phase split
 (ADR-0491) — so a Swift caller can tell reads from writes, see which namespace
 a `USE`-routed statement ran in, show `EXPLAIN`/`PROFILE` plans, and see which
-phase a slow statement spent its time in.
+phase a slow statement spent its time in. `Connection.classify(_:_:)`
+(ADR-0773) plans a statement as sent and never executes it — the access
+gate's classifier: the result carries the plan-derived query type, the
+structured plan and the plan-time notifications, no rows, and a syntax
+error throws the same text `query` reports.
 
 Values meet the platform's own types at the edge: a `Foundation.Date` binds
 as a `DATETIME` and reads back as the same instant, a `[Float]` embedding

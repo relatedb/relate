@@ -10,6 +10,10 @@ objects become typed builder entries. Results expose managed records, graph
 entities, temporals, vectors and points plus the resolved namespace, query type,
 mutation counters, bookmark, notifications, plan and timings. Structured
 exceptions retain engine error codes and retryability.
+`RelateConnection.Classify` (ADR-0773) plans a statement as sent and never
+executes it — the access gate's classifier: the `QueryResult` carries the
+plan-derived query type, the plan and the plan-time notifications, no
+records, and a syntax error throws the same text `Query` reports.
 
 This adopts [Peter Villadsen’s client](../../../clients/dotnet/UPSTREAM.md)
 and its three-language contract suite. Its public API remains; it is

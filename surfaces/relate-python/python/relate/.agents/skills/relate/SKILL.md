@@ -116,6 +116,18 @@ plus `namespace` / `query_type` / `bookmark` / `column_types` /
 Everything ergonomic lives on the DB-API side; see
 `references/native-api.md` for the comparison.
 
+## Classification without execution (ADR-0773)
+
+`conn.classify(statement, parameters=None)` plans a statement **as
+sent** — parameters bound, nothing executed — and returns a
+`ResultSummary` carrying the plan-derived `query_type`, the structured
+`plan` and the plan-time `notifications`: the access gate's classifier.
+`classify("PROFILE CREATE (n)")` answers `"w"` and creates nothing; a
+syntax error raises the same mapped exception text `execute` reports (the
+caller's own statement, no `EXPLAIN` prefix); classification never opens
+a transaction. The native twin is `relate.Database.classify(query,
+params=None)`, mirroring `execute`.
+
 ## Gotchas
 
 - `:memory:` vanishes on close — use a path for durable work.

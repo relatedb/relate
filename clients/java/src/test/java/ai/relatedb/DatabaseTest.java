@@ -98,6 +98,55 @@ public class DatabaseTest {
     }
 
     @Test
+    void classifyAnswersTheTypeAsSentAndExecutesNothing() {
+        // ADR-0773's first invariant: a PROFILE-wrapped write classifies
+        // `w` and leaves the graph untouched — the bare write too.
+        Database db = Database.open(":memory:");
+        Database.Connection conn = db.connect();
+        for (String src : List.of("CREATE (n:Person)", "PROFILE CREATE (n:Person)")) {
+            Database.Result classified = conn.classify(src);
+            assertEquals(QueryType.WRITE, classified.getQueryType(), src);
+            assertNotNull(classified.getPlan(), "the plan rides the result");
+            assertTrue(classified.rows().isEmpty(), "classification returns no rows");
+        }
+        assertEquals(0, ((Number) conn.query("MATCH (n:Person) RETURN count(n) AS c")
+                .rows().get(0).get(0)).intValue());
+    }
+
+    @Test
+    void classifySyntaxErrorEchoesTheStatementAsSent() {
+        // ADR-0773's second invariant: the caller's own echo,
+        // byte-identical to the plain run's report, no injected prefix.
+        Database db = Database.open(":memory:");
+        Database.Connection conn = db.connect();
+        RelateException classified =
+                assertThrows(RelateException.class, () -> conn.classify("MATCH (n RETURN n"));
+        RelateException ran =
+                assertThrows(RelateException.class, () -> conn.query("MATCH (n RETURN n"));
+        assertEquals(ran.getMessage(), classified.getMessage());
+        assertFalse(classified.getMessage().contains("EXPLAIN"), "no injected prefix");
+    }
+
+    @Test
+    void classifyBindsParameters() {
+        // ADR-0773's third invariant: parameters bound, so the
+        // classification's plan is exactly the run's.
+        Database db = Database.open(":memory:");
+        Database.Connection conn = db.connect();
+        Map<String, Object> params = Map.of("name", "Ada");
+        Database.Result classified =
+                conn.classify("MATCH (n:Person {name: $name}) RETURN n", params);
+        assertEquals(QueryType.READ, classified.getQueryType());
+        Database.Result ran =
+                conn.query("EXPLAIN MATCH (n:Person {name: $name}) RETURN n", params);
+        // The plan family is a public-field struct with no equals: the
+        // strict mapper's tree form is the one whole-document comparison.
+        assertEquals(Json.STRICT.valueToTree(ran.getPlan()),
+                Json.STRICT.valueToTree(classified.getPlan()),
+                "the classification's plan is the run's plan");
+    }
+
+    @Test
     void useRoutedStatementReportsResolvedNamespace() {
         Database db = Database.open(":memory:");
         Database.Connection conn = db.connect();

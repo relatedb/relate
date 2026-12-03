@@ -135,6 +135,11 @@ assert.ok(
   `phase split ${timed.parseMs}+${timed.planMs}+${timed.executeMs} exceeds elapsed ${timed.elapsedMs}`
 );
 
+// Statement classification (ADR-0773): classify_test.js, required here so
+// the CI lane's `node test.js` runs it with the rest (the close_test.js
+// pattern); its async half is awaited from asyncSuite below.
+const { classifyAsyncSuite } = require("./classify_test.js");
+
 // Int64 (LABS-901, ADR-0502): a Cypher INTEGER is a JS number inside the
 // safe-integer window and a BigInt beyond it — deterministic by value, and
 // `RETURN 9007199254740993` round-trips exactly, never as 9007199254740992.
@@ -803,6 +808,9 @@ async function asyncSuite() {
   // The happy path: the same Result, resolved.
   const found = await conn.queryAsync("MATCH (n:Async) RETURN n.n AS n");
   assert.strictEqual(found.single().n, 1);
+
+  // classifyAsync (ADR-0773): the async half of the classify suite.
+  await classifyAsyncSuite();
 
   // THE v1 loss, recovered (LABS-901's sibling): a failing statement's
   // error rides the result handle back from the worker thread, so the

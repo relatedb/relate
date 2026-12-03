@@ -176,3 +176,9 @@ func misuseMessage(of error: RelateError) throws -> String {
 func misuseMessage(_ body: () throws -> Void) throws -> String {
     try misuseMessage(of: try thrownError(body))
 }
+
+/// The message of the `engine` error that `body` must throw: any other
+/// error (or none) fails the test.
+func engineMessage(_ body: () throws -> Void) throws -> String {
+    try payload(of: try thrownError(body), expected: "engine") { $0.engineError?.message }
+}

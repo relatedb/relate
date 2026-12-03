@@ -73,6 +73,22 @@ def _native(op: Callable[[], Any]) -> Any:
         raise _map_call_error(e) from None
 
 
+def _native_statement(op: Callable[[], Any]) -> Any:
+    """``_native`` plus the parameter-conversion mapping every
+    statement-bearing call (`execute`, `classify`) shares: an integer out
+    of 64-bit range is a ``DataError``, an unconvertible parameter type a
+    ``ProgrammingError`` — one home, so the wording and the exception
+    choice cannot drift between the two."""
+    try:
+        return _native(op)
+    except OverflowError as e:
+        # A parameter integer out of 64-bit range.
+        raise DataError(str(e)) from None
+    except TypeError as e:
+        # An unconvertible parameter type.
+        raise ProgrammingError(str(e)) from None
+
+
 def _capture_native_error(op: Callable[[], Any]) -> Optional[Exception]:
     """Run one native call through the canonical :func:`_native` boundary,
     returning the mapped DB-API exception instead of raising it — for
@@ -86,6 +102,28 @@ def _capture_native_error(op: Callable[[], Any]) -> Optional[Exception]:
     except Error as e:
         return e
     return None
+
+
+def _summary_of(result: Any) -> ResultSummary:
+    """The :class:`ResultSummary` of one native result — the one assembly
+    every result-bearing native call (`execute`, `classify`) shares. The
+    engine stamps every result with the statement's elapsed (ADR-0221) and
+    its PARSE / PLAN / EXECUTE split (ADR-0491); the native module is
+    co-packaged in the same wheel, so the stamps are always present."""
+    stats = dict.fromkeys(_STAT_KEYS, 0)
+    stats.update(result.stats)
+    return ResultSummary(
+        counters=stats,
+        namespace=result.namespace,
+        query_type=result.query_type,
+        elapsed_ms=result.elapsed_ms,
+        parse_ms=result.parse_ms,
+        plan_ms=result.plan_ms,
+        execute_ms=result.execute_ms,
+        notifications=result.notifications,
+        plan=result.plan,
+        bookmark=result.bookmark,
+    )
 
 
 class MemoryUsage(NamedTuple):
@@ -249,37 +287,8 @@ class Connection:
         # call.
         if not self._autocommit and not self._transaction_open():
             _native(lambda: self._db.begin_transaction())
-        try:
-            result = _native(lambda: self._db.execute(query, params))
-        except OverflowError as e:
-            # A parameter integer out of 64-bit range.
-            raise DataError(str(e)) from None
-        except TypeError as e:
-            # An unconvertible parameter type.
-            raise ProgrammingError(str(e)) from None
-        # ADR-0221: the engine stamps every result with the statement's
-        # elapsed (parse, plan and run); ADR-0491 adds the PARSE / PLAN /
-        # EXECUTE split of that total. The native module is co-packaged
-        # in the same wheel, so the stamps are always present.
-        elapsed_ms = result.elapsed_ms
-        parse_ms = result.parse_ms
-        plan_ms = result.plan_ms
-        execute_ms = result.execute_ms
-
-        stats = dict.fromkeys(_STAT_KEYS, 0)
-        stats.update(result.stats)
-        summary = ResultSummary(
-            counters=stats,
-            namespace=result.namespace,
-            query_type=result.query_type,
-            elapsed_ms=elapsed_ms,
-            parse_ms=parse_ms,
-            plan_ms=plan_ms,
-            execute_ms=execute_ms,
-            notifications=result.notifications,
-            plan=result.plan,
-            bookmark=result.bookmark,
-        )
+        result = _native_statement(lambda: self._db.execute(query, params))
+        summary = _summary_of(result)
         return (
             list(result.columns),
             list(result.column_types),
@@ -304,6 +313,31 @@ class Connection:
         cursor = self.cursor()
         cursor.executemany(query, params_list)
         return cursor
+
+    def classify(
+        self, statement: str, parameters: Optional[Dict[str, Any]] = None
+    ) -> ResultSummary:
+        """Classify a statement without executing it (ADR-0773).
+
+        Returns the ``EXPLAIN`` run's result shape as a
+        :class:`ResultSummary` — the plan-derived ``query_type``
+        (``r``/``w``/``rw``/``s``), the structured ``plan`` and the
+        plan-time ``notifications`` — over the statement **as sent**,
+        with ``parameters`` bound so the plan is exactly the run's.
+        Nothing executes under any preamble: ``classify("PROFILE CREATE
+        (n)")`` answers query type ``w`` and leaves the graph untouched.
+        A syntax error raises the same mapped exception ``execute``
+        reports for it, echoing the caller's own statement with the
+        caret at the caller's own column — no ``EXPLAIN`` prefix
+        injected. Classification never opens a transaction.
+
+        Raises:
+            ProgrammingError: If the connection is closed, or the
+                statement fails to parse or plan.
+        """
+        self._check_closed()
+        result = _native_statement(lambda: self._db.classify(statement, parameters))
+        return _summary_of(result)
 
     # --- Memory charge (ADR-0042) -----------------------------------------
 

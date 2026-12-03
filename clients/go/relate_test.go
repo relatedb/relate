@@ -1,6 +1,7 @@
 package relate_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +191,76 @@ func TestExplainCreateReportsWriteWithoutExecuting(t *testing.T) {
 	}
 	if len(check.Rows) != 0 {
 		t.Fatalf("EXPLAIN must not execute: got %d rows", len(check.Rows))
+	}
+}
+
+func TestClassifyAnswersTheTypeAsSentAndExecutesNothing(t *testing.T) {
+	// ADR-0773's first invariant: a PROFILE-wrapped write classifies `w`
+	// and leaves the graph untouched — the bare write too.
+	conn := openConn(t)
+	for _, src := range []string{"CREATE (n:Person)", "PROFILE CREATE (n:Person)"} {
+		res, err := conn.Classify(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.QueryType != relate.QueryTypeWrite {
+			t.Fatalf("%s QueryType: got %q, want %q", src, res.QueryType, relate.QueryTypeWrite)
+		}
+		if res.Plan == nil {
+			t.Fatalf("%s: the plan rides the result", src)
+		}
+		if len(res.Rows) != 0 {
+			t.Fatalf("%s: classification returns no rows, got %d", src, len(res.Rows))
+		}
+	}
+	check, err := conn.Query("MATCH (n:Person) RETURN count(n) AS c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.Rows[0][0] != int64(0) {
+		t.Fatalf("classification executed nothing: got %v", check.Rows[0][0])
+	}
+}
+
+func TestClassifySyntaxErrorEchoesTheStatementAsSent(t *testing.T) {
+	// ADR-0773's second invariant: the caller's own echo, byte-identical
+	// to the plain run's report, no injected EXPLAIN prefix.
+	conn := openConn(t)
+	_, classified := conn.Classify("MATCH (n RETURN n")
+	_, ran := conn.Query("MATCH (n RETURN n")
+	if classified == nil || ran == nil {
+		t.Fatal("both forms must fail")
+	}
+	if classified.Error() != ran.Error() {
+		t.Fatalf("classified %q, ran %q", classified.Error(), ran.Error())
+	}
+	if strings.Contains(classified.Error(), "EXPLAIN") {
+		t.Fatalf("no injected prefix: %q", classified.Error())
+	}
+}
+
+func TestClassifyBindsParameters(t *testing.T) {
+	// ADR-0773's third invariant: parameters bound, so the
+	// classification's plan is exactly the run's.
+	conn := openConn(t)
+	classified, err := conn.ClassifyParams("MATCH (n:Person {name: $name}) RETURN n", map[string]any{"name": "Ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if classified.QueryType != relate.QueryTypeRead {
+		t.Fatalf("QueryType: got %q, want %q", classified.QueryType, relate.QueryTypeRead)
+	}
+	ran, err := conn.QueryParams("EXPLAIN MATCH (n:Person {name: $name}) RETURN n", map[string]any{"name": "Ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if classified.Plan == nil || ran.Plan == nil {
+		t.Fatal("both plans ride their result")
+	}
+	// The plan document is a tree (uncomparable); reflect.DeepEqual pins
+	// the whole document, statement text included.
+	if !reflect.DeepEqual(classified.Plan, ran.Plan) {
+		t.Fatalf("the classification's plan is the run's plan")
 	}
 }
 

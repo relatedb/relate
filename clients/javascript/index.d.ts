@@ -491,6 +491,22 @@ export class Connection {
   /** The async tagged-template form, same lowering as query's. */
   queryAsync(strings: TemplateStringsArray, ...values: unknown[]): Promise<Result>;
   /**
+   * Classify a statement without executing it (ADR-0773): the statement
+   * planned as sent — parameters bound, nothing executed, a caller-typed
+   * PROFILE included — answered with the EXPLAIN run's result shape
+   * (`queryType`, `plan`, `notifications`; no rows). A syntax error
+   * throws the same text query() reports for it: the caller's own
+   * statement, caret at the caller's own column. Same call shapes and
+   * refusal contract as query().
+   */
+  classify(cypher: string, params?: { [name: string]: ParamValue }): Result;
+  /** The tagged-template form, same lowering as query's. */
+  classify(strings: TemplateStringsArray, ...values: unknown[]): Result;
+  /** The Promise-returning form of classify (same two call shapes). */
+  classifyAsync(cypher: string, params?: { [name: string]: ParamValue }): Promise<Result>;
+  /** The async tagged-template form, same lowering as query's. */
+  classifyAsync(strings: TemplateStringsArray, ...values: unknown[]): Promise<Result>;
+  /**
    * Begin an explicit transaction. Every synchronous method refuses
    * with `SyncRefusalError` while an async query is in flight on this
    * connection.

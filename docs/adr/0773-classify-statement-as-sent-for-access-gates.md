@@ -88,3 +88,10 @@ so no C ABI surface is added.
   (`CYPHER`-prefixed included) classifies its inner statement.
 - Classification never executes what it plans: a planned write leaves
   the graph untouched under any preamble.
+
+## Later references
+
+- [ADR-0774](./0774-classify-on-every-client-surface.md) rolls the
+  classifier out to every client surface (the C ABI, the language
+  clients, Python, WASM); the "Rust-API-only" scoping above applied to
+  the access gates alone.

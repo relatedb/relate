@@ -37,6 +37,11 @@ module.exports = {
   query_params: lib.func(
     "int relate_query_params(void *conn, str cypher, void *params, _Out_ void **out, _Out_ void **err)"
   ),
+  // The classify entry point (ADR-0773): the statement as sent, planned
+  // never run — relate_query_params's shape over relate_classify_params.
+  classify_params: lib.func(
+    "int relate_classify_params(void *conn, str cypher, void *params, _Out_ void **out, _Out_ void **err)"
+  ),
   result_is_error: lib.func("uint8_t relate_result_is_error(void *r)"),
   // Result-owned `str` returns (koffi copies them during marshalling): the
   // error shape, the bookmark, column names, metadata.

@@ -394,9 +394,11 @@ impl Database {
             .map_err(|e| relate_err_to_py(py, &e))
     }
 
-    /// The one off-GIL engine hand-off behind `execute` and
-    /// `execute_arrow`: convert the Python params, release the GIL, run the
-    /// query, and feed the result to `tail` — all in one GIL-release
+    /// The one off-GIL engine hand-off behind `execute`, `execute_arrow`
+    /// and `classify`: convert the Python params, release the GIL, run the
+    /// statement call (`run` — `query_with_params` or `classify`, the two
+    /// `(&mut Connection, &str, BTreeMap<String, Value>) -> Result<QueryResult>`
+    /// entry points), and feed the result to `tail` — all in one GIL-release
     /// window, with the `ExecError` mapped to a `PyErr` once the GIL is
     /// back. The connection guard stays on this thread for the window's
     /// whole duration; the closure captures a `&mut` reborrow of it, which
@@ -406,6 +408,11 @@ impl Database {
     fn run_engine_off_gil<T: Send>(
         &self,
         py: Python<'_>,
+        run: fn(
+            &mut RelateConnection,
+            &str,
+            std::collections::BTreeMap<String, Value>,
+        ) -> Result<relate::QueryResult, RelateError>,
         query: &str,
         params: Option<&Bound<'_, PyAny>>,
         tail: impl FnOnce(relate::QueryResult) -> Result<T, ExecError> + Send,
@@ -418,9 +425,7 @@ impl Database {
                 .into_iter()
                 .map(|(key, value)| (key, cypher_to_value(&value)))
                 .collect();
-            let result = connection
-                .query_with_params(query, params)
-                .map_err(ExecError::Relate)?;
+            let result = run(connection, query, params).map_err(ExecError::Relate)?;
             tail(result)
         });
         // Binding-level failures (the Arrow conversion path) carry the
@@ -560,7 +565,27 @@ impl Database {
         query: &str,
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<QueryResult> {
-        let result = self.run_engine_off_gil(py, query, params, Ok)?;
+        let result =
+            self.run_engine_off_gil(py, RelateConnection::query_with_params, query, params, Ok)?;
+        QueryResult::from_engine(py, result)
+    }
+
+    /// Classify a Cypher statement without executing it (ADR-0773): the
+    /// `EXPLAIN` run's result shape — no columns or rows, the plan-derived
+    /// `query_type`, the structured `plan` and the plan-time
+    /// `notifications` — over the statement **as sent**, with `params`
+    /// bound so the plan is exactly the run's. A caller-typed `PROFILE`
+    /// classifies as the statement it wraps and never runs; a syntax
+    /// error echoes the caller's own statement, caret included, exactly
+    /// as `execute` reports it.
+    #[pyo3(signature = (query, params=None))]
+    fn classify(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<QueryResult> {
+        let result = self.run_engine_off_gil(py, RelateConnection::classify, query, params, Ok)?;
         QueryResult::from_engine(py, result)
     }
 
@@ -583,24 +608,30 @@ impl Database {
     ) -> PyResult<Py<PyAny>> {
         // Serialize the engine result to Arrow IPC in the same GIL-release
         // window the query ran in.
-        let buf = self.run_engine_off_gil(py, query, params, |result| {
-            let rows = query_result_to_cypher_rows(&result);
-            let batch = result_to_record_batch(&result.header.columns, &rows)
-                .map_err(|e| ExecError::Other(format!("Arrow conversion error: {e}")))?;
-            let mut buf = Vec::new();
-            {
-                let mut writer =
-                    arrow_ipc::writer::StreamWriter::try_new(&mut buf, &batch.schema())
-                        .map_err(|e| ExecError::Other(format!("IPC writer error: {e}")))?;
-                writer
-                    .write(&batch)
-                    .map_err(|e| ExecError::Other(format!("IPC write error: {e}")))?;
-                writer
-                    .finish()
-                    .map_err(|e| ExecError::Other(format!("IPC finish error: {e}")))?;
-            }
-            Ok(buf)
-        })?;
+        let buf = self.run_engine_off_gil(
+            py,
+            RelateConnection::query_with_params,
+            query,
+            params,
+            |result| {
+                let rows = query_result_to_cypher_rows(&result);
+                let batch = result_to_record_batch(&result.header.columns, &rows)
+                    .map_err(|e| ExecError::Other(format!("Arrow conversion error: {e}")))?;
+                let mut buf = Vec::new();
+                {
+                    let mut writer =
+                        arrow_ipc::writer::StreamWriter::try_new(&mut buf, &batch.schema())
+                            .map_err(|e| ExecError::Other(format!("IPC writer error: {e}")))?;
+                    writer
+                        .write(&batch)
+                        .map_err(|e| ExecError::Other(format!("IPC write error: {e}")))?;
+                    writer
+                        .finish()
+                        .map_err(|e| ExecError::Other(format!("IPC finish error: {e}")))?;
+                }
+                Ok(buf)
+            },
+        )?;
 
         Ok(PyBytes::new(py, &buf).into_any().unbind())
     }

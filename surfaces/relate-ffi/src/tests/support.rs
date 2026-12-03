@@ -86,19 +86,27 @@ impl Drop for Session {
     }
 }
 
-/// Run `cypher` with `params` through the query entry point, asserting
-/// the transport succeeded AND the statement produced a good result (the
-/// caller destroys it) — the one run helper every suite shares
-/// (`run` is its no-params spelling, `params_builder`'s runs delegate
-/// here).
+/// Run `cypher` with `params` through one of the ABI's two statement
+/// entry points (they share their exact signature), asserting the
+/// transport succeeded AND the statement produced a good result (the
+/// caller destroys it) — the one run helper every suite shares; `run`,
+/// `run_query` and `run_classify` are its spellings.
 ///
 /// # Safety
 /// `conn` must be a live connection from `open_memory`; `params` null or
 /// a live builder.
-pub(crate) unsafe fn run_query(
+pub(crate) unsafe fn run_statement(
+    entry: unsafe extern "C" fn(
+        *mut relate_connection,
+        *const c_char,
+        *const crate::params::relate_params,
+        *mut *mut relate_query_result,
+        *mut *mut c_char,
+    ) -> relate_status,
     conn: *mut relate_connection,
     cypher: &str,
     params: *const crate::params::relate_params,
+    what: &str,
 ) -> *mut relate_query_result {
     let q = CString::new(cypher).unwrap();
     let mut result: *mut relate_query_result = ptr::null_mut();
@@ -108,10 +116,10 @@ pub(crate) unsafe fn run_query(
     unsafe {
         assert!(
             matches!(
-                relate_query_params(conn, q.as_ptr(), params, &mut result, &mut error_json),
+                entry(conn, q.as_ptr(), params, &mut result, &mut error_json),
                 relate_status::RELATE_OK
             ),
-            "query failed: {}",
+            "{what} failed: {}",
             take_error_json(error_json)
         );
     }
@@ -131,12 +139,43 @@ pub(crate) unsafe fn run_query(
     result
 }
 
+/// Run `cypher` with `params` through the query entry point, asserting
+/// the transport succeeded AND the statement produced a good result (the
+/// caller destroys it) — [`run_statement`]'s query spelling.
+///
+/// # Safety
+/// `conn` must be a live connection from `open_memory`; `params` null or
+/// a live builder.
+pub(crate) unsafe fn run_query(
+    conn: *mut relate_connection,
+    cypher: &str,
+    params: *const crate::params::relate_params,
+) -> *mut relate_query_result {
+    unsafe { run_statement(relate_query_params, conn, cypher, params, "query") }
+}
+
 /// `run_query` with no parameters.
 ///
 /// # Safety
 /// `conn` must be a live connection from `open_memory`.
 pub(crate) unsafe fn run(conn: *mut relate_connection, cypher: &str) -> *mut relate_query_result {
     unsafe { run_query(conn, cypher, ptr::null()) }
+}
+
+/// Classify `cypher` with `params` through the classify entry point
+/// (ADR-0773), asserting the transport succeeded AND the statement
+/// classified to a good result (the caller destroys it) —
+/// [`run_statement`]'s classify spelling.
+///
+/// # Safety
+/// `conn` must be a live connection from `open_memory`; `params` null or
+/// a live builder.
+pub(crate) unsafe fn run_classify(
+    conn: *mut relate_connection,
+    cypher: &str,
+    params: *const crate::params::relate_params,
+) -> *mut relate_query_result {
+    unsafe { run_statement(relate_classify_params, conn, cypher, params, "classify") }
 }
 
 /// The root handle of cell (`row`, `col`), asserted present.

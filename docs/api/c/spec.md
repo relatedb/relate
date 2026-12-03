@@ -88,14 +88,14 @@ Where a failure comes back:
 
 | failure | status | where the shape is |
 | --- | --- | --- |
-| a statement fails (syntax, type, arithmetic, constraint, conflict, missing parameter, …) | `relate_query_params` returns **`RELATE_OK`**, `*out` is an **error result** | `relate_result_is_error(r) == 1` and `relate_result_error_json(r)` — result-owned, **do not free**; destroy the result as usual |
-| `relate_query_params` itself fails (NULL/poisoned connection, caught panic, an argument that failed to decode such as invalid UTF-8, a list builder passed as params) | `RELATE_ERROR`, `*out` is NULL | the trailing `char **error_json` out-param — caller-owned, free with `relate_free_string` |
+| a statement fails (syntax, type, arithmetic, constraint, conflict, missing parameter, …) | `relate_query_params` / `relate_classify_params` returns **`RELATE_OK`**, `*out` is an **error result** | `relate_result_is_error(r) == 1` and `relate_result_error_json(r)` — result-owned, **do not free**; destroy the result as usual |
+| `relate_query_params` / `relate_classify_params` itself fails (NULL/poisoned connection, caught panic, an argument that failed to decode such as invalid UTF-8, a list builder passed as params) | `RELATE_ERROR`, `*out` is NULL | the trailing `char **error_json` out-param — caller-owned, free with `relate_free_string` |
 | any other fallible status call: `database_open`, `database_open_read_only`, `connect_namespace`, `conn_set_namespace`, `conn_set_statement_timeout`, `conn_begin`, `conn_commit`, `conn_rollback`, `checkpoint`, every params putter | `RELATE_ERROR` | the trailing `error_json` out-param — caller-owned |
 | a walker accessor refuses | NULL / -1 / `RELATE_ERROR` | none — the return value is the whole report (see the walker) |
 | `relate_database_close(NULL)` / `relate_disconnect(NULL)` | `RELATE_ERROR` | none — these two calls have no `error_json` out-param |
 
 **The one trap:** a failing statement returns `RELATE_OK`. After every
-`RELATE_OK` from `relate_query_params`, test
+`RELATE_OK` from `relate_query_params` or `relate_classify_params`, test
 `relate_result_is_error` before reading cells.
 
 **Opting out.** Pass NULL for an `error_json` out-param and the call reports
@@ -163,6 +163,7 @@ Every function the header declares. `relate_status` is
 | Function | Returns | Notes |
 | --- | --- | --- |
 | `relate_query_params(relate_connection conn, const char *cypher, const relate_params params, relate_query_result *out, char **error_json)` | status | the one query entry point (ADR-0220). `params` is a builder root or a `put_map` child (read, not modified, reusable) or NULL for no parameters; a list builder is refused. A statement failure returns `RELATE_OK` with an error result; `RELATE_ERROR` is connection-level only, with `*out` NULL |
+| `relate_classify_params(relate_connection conn, const char *cypher, const relate_params params, relate_query_result *out, char **error_json)` | status | classify a statement without executing it (ADR-0773): the statement **as sent** planned with `params` bound (same rules as `relate_query_params`), answered with the EXPLAIN run's result shape — `relate_result_query_type`, `relate_result_plan_json` and `relate_result_notifications` populated, no columns or rows. Nothing executes under any preamble: `PROFILE CREATE (n)` answers `"w"` and leaves the graph untouched. A syntax error rides the result (`RELATE_OK`, error result) echoing the caller's own statement with the caller's caret — byte-identical to `relate_query_params`'s report, no injected `EXPLAIN` prefix. Same error-channel rules as `relate_query_params` |
 | `relate_conn_begin(relate_connection conn, char **error_json)` | status | explicit transaction (ADR-0028); single-level, one active per connection |
 | `relate_conn_commit(relate_connection conn, char **bookmark_out, char **error_json)` | status | commits the explicit transaction. `RELATE_OK`: `*bookmark_out` is the bookmark — caller-owned, free with `relate_free_string` — or NULL when the transaction committed nothing. `RELATE_ERROR`: the commit failed, `*bookmark_out` is NULL and `*error_json` carries the shape. A NULL `bookmark_out` is a refused call (the transaction is **not** committed) — see Bookmarks |
 | `relate_conn_rollback(relate_connection conn, char **error_json)` | status | rolls back |

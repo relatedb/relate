@@ -54,6 +54,8 @@ final class NativeLib {
         int relate_disconnect(Pointer conn);
         int relate_query_params(Pointer conn, String cypher, Pointer params,
                 PointerByReference out, PointerByReference errorJson);
+        int relate_classify_params(Pointer conn, String cypher, Pointer params,
+                PointerByReference out, PointerByReference errorJson);
         int relate_conn_begin(Pointer conn, PointerByReference errorJson);
         int relate_conn_rollback(Pointer conn, PointerByReference errorJson);
         int relate_checkpoint(Pointer db, PointerByReference errorJson);

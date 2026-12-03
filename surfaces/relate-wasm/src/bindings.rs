@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use relate::{
-    execute_wire, run_script_wire, Connection, Database, OpenMode, OpenOptions, PreviewFeatures,
+    classify_wire, execute_wire, run_script_wire, Connection, Database, OpenMode, OpenOptions,
+    PreviewFeatures,
 };
 use relate_formatter::recording;
 use relate_storage::Vfs;
@@ -114,6 +115,18 @@ impl RelateDb {
     /// Run one statement (`relate::execute_wire`): its wire envelope.
     pub fn execute(&mut self, query: &str, params_json: Option<String>) -> String {
         execute_wire(&mut self.conn, query, params_json.as_deref()).to_string()
+    }
+
+    /// Classify one statement without executing it (`relate::classify_wire`,
+    /// ADR-0773): the wire envelope of the statement **as sent** — no
+    /// columns or rows, the structured plan and the plan-time
+    /// notifications, plus `queryType`, the plan-derived classification
+    /// the envelope carries only here. A caller-typed `PROFILE`
+    /// classifies as the statement it wraps and never runs; a syntax
+    /// error echoes the caller's own statement, caret included, exactly
+    /// as `execute` reports it.
+    pub fn classify(&mut self, query: &str, params_json: Option<String>) -> String {
+        classify_wire(&mut self.conn, query, params_json.as_deref()).to_string()
     }
 
     /// Run a script of one or more statements (`relate::run_script_wire`,
@@ -285,8 +298,9 @@ fn to_js_err(err: impl std::fmt::Display) -> JsError {
 #[cfg(test)]
 mod tests {
     //! The exported surface's own pins (Node runner): the failed-reset
-    //! parking contract. The handle is assembled on a fake-slot OPFS
-    //! pool — the real JS prepare is stubbed out of unit tests.
+    //! parking contract, and the classify export's ADR-0773 invariants.
+    //! The reset handle is assembled on a fake-slot OPFS pool — the real
+    //! JS prepare is stubbed out of unit tests.
 
     use std::sync::Arc;
 
@@ -297,6 +311,26 @@ mod tests {
     use super::{Backing, RelateDb};
     use crate::opfs::tests::Pool;
     use crate::opfs::OpfsVfs;
+
+    /// An in-memory handle with `options` — the one assembly every
+    /// memory-backed test shares, so the handle's `options` field is the
+    /// open's own value, spelled once.
+    fn memory_handle(options: OpenOptions) -> RelateDb {
+        let (conn, db) = super::memory_db(options.clone()).unwrap();
+        RelateDb {
+            conn,
+            db,
+            backing: Backing::Memory,
+            options,
+        }
+    }
+
+    /// Parse an envelope the surface returned — the FFI classify test's
+    /// shape-naming convention, so a regression reports the shape failure,
+    /// not serde's generic one.
+    fn envelope_of(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).expect("the surface's envelope is JSON")
+    }
 
     #[wasm_bindgen_test]
     fn a_failed_reset_parks_the_handle_where_writes_fail_closed() {
@@ -334,13 +368,7 @@ mod tests {
         // The Memory arm of the same branch: a reset on an in-memory
         // handle replaces it with a fresh writable one, opened before
         // the old one drops.
-        let (conn, db) = super::memory_db(OpenOptions::default()).unwrap();
-        let mut handle = RelateDb {
-            conn,
-            db,
-            backing: Backing::Memory,
-            options: OpenOptions::default(),
-        };
+        let mut handle = memory_handle(OpenOptions::default());
         handle.reset().unwrap();
         let envelope = handle.execute("CREATE (:Landed)", None);
         assert!(
@@ -349,5 +377,46 @@ mod tests {
         );
         let found = handle.execute("MATCH (n:Landed) RETURN count(n) AS c", None);
         assert!(found.contains("\"c\""), "the write landed: {found}");
+    }
+
+    #[wasm_bindgen_test]
+    fn classify_answers_the_type_as_sent_and_executes_nothing() {
+        // ADR-0773's first invariant on the wasm surface: a PROFILE-wrapped
+        // write classifies `w` and leaves the graph untouched.
+        let mut handle = memory_handle(OpenOptions::default());
+        let envelope = envelope_of(&handle.classify("PROFILE CREATE (n:Person)", None));
+        assert_eq!(envelope["queryType"], "w");
+        assert!(envelope["plan"].is_object(), "the plan rides: {envelope}");
+        assert!(envelope["rows"]
+            .as_array()
+            .expect("rows is an array")
+            .is_empty());
+        let count = handle.execute("MATCH (n:Person) RETURN count(n) AS c", None);
+        assert!(count.contains("\"c\":0"), "nothing executed: {count}");
+    }
+
+    #[wasm_bindgen_test]
+    fn classify_echoes_a_syntax_error_as_sent_and_binds_parameters() {
+        // ADR-0773's second and third invariants: the caller's own echo
+        // (no injected EXPLAIN prefix, byte-identical to the run's
+        // report), and parameters bound so the plan is the run's.
+        let mut handle = memory_handle(OpenOptions::default());
+        let classified = envelope_of(&handle.classify("MATCH (n RETURN n", None));
+        let ran = envelope_of(&handle.execute("MATCH (n RETURN n", None));
+        let classified = classified["error"]
+            .as_str()
+            .expect("the error envelope carries a message");
+        let ran = ran["error"]
+            .as_str()
+            .expect("the error envelope carries a message");
+        assert_eq!(classified, ran, "the caller's own echo");
+        assert!(!classified.contains("EXPLAIN"), "no injected prefix");
+
+        let envelope = envelope_of(&handle.classify(
+            "MATCH (n:Person {name: $name}) RETURN n",
+            Some(r#"{"name": "Ada"}"#.to_string()),
+        ));
+        assert_eq!(envelope["queryType"], "r");
+        assert!(envelope["error"].is_null(), "parameters bound: {envelope}");
     }
 }

@@ -300,6 +300,28 @@ func (c *Connection) Rollback() error {
 	})
 }
 
+// Classify plans a statement without executing it (ADR-0773); see
+// ClassifyParams.
+func (c *Connection) Classify(cypher string) (*Result, error) {
+	return c.ClassifyParams(cypher, nil)
+}
+
+// ClassifyParams classifies a statement with named parameters without
+// executing it (ADR-0773): the EXPLAIN run's result shape — the
+// plan-derived QueryType, the structured plan and the plan-time
+// notifications, no rows — over the statement as sent, with the
+// parameters bound exactly as QueryParams binds them, so the plan is the
+// run's. A caller-typed PROFILE classifies as the statement it wraps and
+// never runs: Classify("PROFILE CREATE (n)") answers QueryTypeWrite and
+// leaves the graph untouched. A statement failure (a syntax error
+// included) returns a *Error from the result's error channel, echoing the
+// caller's own statement — the same text QueryParams reports for it.
+func (c *Connection) ClassifyParams(cypher string, params map[string]any) (*Result, error) {
+	return c.callStatement(cypher, params, func(q *C.char, root C.relate_params, res *C.relate_query_result, errJSON **C.char) C.relate_status {
+		return C.relate_classify_params(c.ptr, q, root, res, errJSON)
+	})
+}
+
 func (c *Connection) Query(cypher string) (*Result, error) {
 	return c.QueryParams(cypher, nil)
 }
@@ -314,6 +336,16 @@ func (c *Connection) Query(cypher string) (*Result, error) {
 // returns a *Error from the result's error channel. A connection-level
 // failure returns a *Error from the call's own out-param.
 func (c *Connection) QueryParams(cypher string, params map[string]any) (*Result, error) {
+	return c.callStatement(cypher, params, func(q *C.char, root C.relate_params, res *C.relate_query_result, errJSON **C.char) C.relate_status {
+		return C.relate_query_params(c.ptr, q, root, res, errJSON)
+	})
+}
+
+// callStatement is the one statement crossing (QueryParams and
+// ClassifyParams): the ABI's two statement entry points share their exact
+// signature, so the guard / CString / params-build / status / free / read
+// sequence has one home, parameterized over the entry call alone.
+func (c *Connection) callStatement(cypher string, params map[string]any, entry func(*C.char, C.relate_params, *C.relate_query_result, **C.char) C.relate_status) (*Result, error) {
 	return guarded(&c.lifecycle, func() (*Result, error) {
 		return withCString("statement", cypher, func(q *C.char) (*Result, error) {
 			var root C.relate_params
@@ -326,7 +358,7 @@ func (c *Connection) QueryParams(cypher string, params map[string]any) (*Result,
 			}
 			var res C.relate_query_result
 			var errJSON *C.char
-			st := C.relate_query_params(c.ptr, q, root, &res, &errJSON)
+			st := entry(q, root, &res, &errJSON)
 			if err := statusErr(st, errJSON); err != nil {
 				return nil, err
 			}

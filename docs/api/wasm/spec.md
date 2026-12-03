@@ -113,6 +113,7 @@ const result = JSON.parse(wireJson);
 // result.notifications: Array<Record<string, unknown>> // ADR-0363; [] on a plain run
 // result.elapsed_ms: number                // engine-reported statement ms (ADR-0221)
 // result.error: string | null              // null on success
+// (classify's envelope adds result.queryType: "r" | "w" | "rw" | "s" — ADR-0773)
 ```
 
 `new RelateDb(readOnly?, preview?, options?)` — opens `:memory:` and takes one
@@ -183,6 +184,21 @@ must be replaced (a new worker, or a page reload). Test for it with
 in-memory handle opens a fresh `:memory:` database. An OPFS handle
 wipes that `opfs://` name and reopens it, so a later reload stays
 empty. Throws on open or wipe failure.
+
+`classify(query: string, paramsJson: string | null): string` — classifies
+one Cypher statement **without executing it** (ADR-0773) and returns its
+wire envelope as a string; it is `relate::classify_wire`. The envelope is
+`execute`'s shape — no columns or rows, the structured `plan` and the
+plan-time `notifications` populated — plus one key only classification
+carries: `queryType`, the plan-derived type (`"r"` / `"w"` / `"rw"` /
+`"s"`). The statement is classified **as sent**: no `EXPLAIN` keyword is
+wrapped around the caller's text, so a syntax error's `error` echoes the
+caller's own statement with the caret at the caller's own column, the same
+text `execute` reports for it. `paramsJson` decodes exactly as
+`execute`'s, so the plan is the run's. Nothing executes under any
+preamble: `classify("PROFILE CREATE (n)", null)` answers `"w"` and leaves
+the graph untouched. The envelope renders through `renderResult` like any
+other (`renderResult` reads no `queryType`).
 
 `executeScript(script: string, paramsJson: string | null): string[]` —
 runs a script of one or more statements (ADR-0131) and returns one wire
@@ -257,7 +273,8 @@ cookbook pages use it.
 ## Examples
 
 Runnable examples live in [`examples/`](examples/): `return_one.js`
-(one round-trip), `execute_script.js` (a multi-statement script and a
+(one round-trip), `classify.js` (classification without execution,
+ADR-0773), `execute_script.js` (a multi-statement script and a
 failing one), `render_result.js` (a recording), `is_wasm_trap.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs),
 and `parse_envelope.js` (exact 64-bit integers). CI runs them against

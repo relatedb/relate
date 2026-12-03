@@ -262,6 +262,7 @@ alive:
   statement's list and in a plan node's `Warnings` — as an ABI contract
   violation naming the key and the offending value (`ABI contract violated:
   notification entry carries an unknown severity "LOUD": {...}`), the same
+
   strictness as the Java and Swift clients.
 
   `OperatorID` is set only on operator-scoped kinds and names the raising
@@ -273,6 +274,22 @@ alive:
 
 See [`examples/result_metadata.go`](examples/result_metadata.go) and
 [`examples/stats.go`](examples/stats.go).
+
+## Statement classification (ADR-0773)
+
+`Classify(cypher)` / `ClassifyParams(cypher, params)` plan a statement
+**without executing it** and return the EXPLAIN run's `Result`:
+`QueryType` (the plan-derived classification), `Plan` and
+`Notifications` populated, no rows. The statement is classified **as
+sent** — no `EXPLAIN` keyword is wrapped around the caller's text, so a
+syntax error returns the same `*Error` text `QueryParams` reports for it,
+caret at the caller's own column. `params` binds exactly as
+`QueryParams`'s, so the plan is the run's. Nothing executes under any
+preamble: `Classify("PROFILE CREATE (n)")` answers `QueryTypeWrite` and
+leaves the graph untouched. `Classify` is `ClassifyParams` with a nil
+map; the lifecycle and error-channel rules are `QueryParams`'s.
+
+See [`examples/classify.go`](examples/classify.go).
 
 **Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one renders as a list of integers 0–255 (the `value_to_cypher` crossing) and its column stamps `BINARY`; byte arrays cannot be stored as properties.
 

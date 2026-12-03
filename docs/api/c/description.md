@@ -48,8 +48,14 @@ Every good result carries metadata (ADR-0285), readable while the result
 lives (result-owned; freed by `relate_destroy_result`):
 `relate_result_query_type` is the statement's plan-time classification —
 `"r"`, `"w"`, `"rw"` or `"s"` (ADR-0162) — so a client can tell reads from
-writes without parsing Cypher, and can classify a statement without
-executing it via EXPLAIN. `relate_result_namespace` is the statement's
+writes without parsing Cypher. `relate_classify_params` (ADR-0773) goes
+further: it plans the statement **as sent** — parameters bound, nothing
+executed, a caller-typed `PROFILE` included — and answers the EXPLAIN
+run's result shape (query type, structured plan, plan-time notifications,
+no rows), so an access gate classifies without wrapping `EXPLAIN` around
+the caller's text (a syntax error echoes the caller's own statement,
+caret included, byte-identical to the plain run's report). See the
+[compiled classify example](examples/classify.c). `relate_result_namespace` is the statement's
 *resolved* namespace: the `USE` target when the statement carries one,
 otherwise the session namespace. `relate_result_elapsed_ms` reports the
 engine-stamped statement elapsed in milliseconds (ADR-0221), and the phase

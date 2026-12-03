@@ -132,6 +132,10 @@ mod tabular_timeout_tests;
 mod tabular_result_metadata_tests;
 
 #[cfg(test)]
+#[path = "tests/tabular_classify.rs"]
+mod tabular_classify_tests;
+
+#[cfg(test)]
 #[path = "tests/tabular_bookmarks.rs"]
 mod tabular_bookmarks_tests;
 

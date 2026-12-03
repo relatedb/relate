@@ -12,6 +12,7 @@ const {
   conn_set_statement_timeout,
   disconnect,
   query_params,
+  classify_params,
   result_is_error,
   result_error_json,
   result_bookmark,
@@ -540,9 +541,25 @@ class Connection {
   // tagged-template form (ADR-0222): conn.query`MATCH (p {name: ${name}})
   // RETURN p`. The tag lowers to the params path before the C ABI boundary.
   query(cypher, ...rest) {
-    this._refuseSync("query");
+    return this._dispatchSync("query", query_params, cypher, rest);
+  }
+
+  // classify(cypher, params?) — the two query() call shapes (ADR-0773):
+  // the statement planned as sent, never executed, answered with the
+  // EXPLAIN run's result (queryType, plan, notifications; no rows). A
+  // caller-typed PROFILE classifies as the statement it wraps and never
+  // runs; a syntax error throws the same text query() reports for it.
+  classify(cypher, ...rest) {
+    return this._dispatchSync("classify", classify_params, cypher, rest);
+  }
+
+  /// The one sync statement dispatch (query and classify): the guard
+  /// prologue and the argument resolution, then the crossing — the ABI's
+  /// two statement entry points share their exact signature.
+  _dispatchSync(op, entry, cypher, rest) {
+    this._refuseSync(op);
     const { text, params } = resolveQueryArgs(cypher, rest);
-    return this._querySync(text, params);
+    return this._callSync(entry, text, params);
   }
 
   /// The Promise-returning form of query (same two call shapes). The call
@@ -552,21 +569,35 @@ class Connection {
   /// slot lost exactly these. Overlapping calls on one connection are
   /// serialized (one call at a time is the ABI's connection contract).
   queryAsync(cypher, ...rest) {
-    // The closed-handle refusal only: an async call overlapping an
-    // in-flight one queues through the serial executor — exactly what
-    // it exists for — and never takes the sync-call refusal.
-    refuseIfClosed(this.handle, "connection");
-    const { text, params } = resolveQueryArgs(cypher, rest);
-    return this._serial.run(() => this._queryAsync(text, params));
+    return this._dispatchAsync(query_params, cypher, rest);
   }
 
-  _querySync(text, params) {
+  /// The Promise-returning form of classify (same two call shapes), with
+  /// queryAsync's channel and serialization contract.
+  classifyAsync(cypher, ...rest) {
+    return this._dispatchAsync(classify_params, cypher, rest);
+  }
+
+  /// The one async statement dispatch (query and classify): the
+  /// closed-handle refusal only — an async call overlapping an in-flight
+  /// one queues through the serial executor, exactly what it exists for,
+  /// and never takes the sync-call refusal — then the resolution and the
+  /// queued crossing.
+  _dispatchAsync(entry, cypher, rest) {
+    refuseIfClosed(this.handle, "connection");
+    const { text, params } = resolveQueryArgs(cypher, rest);
+    return this._serial.run(() => this._callAsync(entry, text, params));
+  }
+
+  /// The one sync statement crossing (query and classify): bind, cross,
+  /// free the builder either way, finish through the one queryResult.
+  _callSync(entry, text, params) {
     const root = buildParams(params, putterRefusal);
     const out = [null];
     const err = [null];
     let rc;
     try {
-      rc = query_params(this.handle, text, root, out, err);
+      rc = entry(this.handle, text, root, out, err);
     } finally {
       // The builder was read, not consumed; either way it is done now.
       // paramsFree takes the null no-params root too.
@@ -575,24 +606,24 @@ class Connection {
     return queryResult(out, err, rc);
   }
 
-  _queryAsync(text, params) {
-    // The queue may start this task after close() freed the handle —
-    // close refuses only while a task is in flight, so a task still
-    // waiting in the queue at close time starts here against a null
-    // handle. Refuse with the same ClosedError instead of handing the
-    // engine a NULL.
+  /// The one async statement crossing (query and classify): the queue may
+  /// start this task after close() freed the handle — close refuses only
+  /// while a task is in flight, so a task still waiting in the queue at
+  /// close time starts here against a null handle. Refuse with the same
+  /// ClosedError instead of handing the engine a NULL.
+  _callAsync(entry, text, params) {
     refuseIfClosed(this.handle, "connection");
     // Fresh out-arrays per call: sharing them between concurrent calls races.
     const out = [null];
     const err = [null];
     const root = buildParams(params, putterRefusal);
     // One finalizer owns the builder's lifetime — the same policy as
-    // _querySync's finally: the promise settles either when the callback
+    // _callSync's finally: the promise settles either when the callback
     // fires (the call has returned; the builder is done being read) or
     // when the dispatch itself throws (the call never started), and both
     // free here.
     return new Promise((resolve, reject) => {
-      query_params.async(this.handle, text, root, out, err, (callError, rc) => {
+      entry.async(this.handle, text, root, out, err, (callError, rc) => {
         // The in-flight window is the executor's (#tracked in SerialExecutor):
         // it closes when this callback settles the promise.
         try {

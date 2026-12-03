@@ -488,6 +488,27 @@ a positional list; `consume()` is the usual source of a summary. The DB-API
 surface the native `QueryResult` itself; the summary carries its
 statement metadata.
 
+## Statement classification (ADR-0773)
+
+`Connection.classify(statement, parameters=None)` plans a statement
+**without executing it** and returns the `EXPLAIN` run's result shape as
+a `ResultSummary` — the plan-derived `query_type`, the structured `plan`
+and the plan-time `notifications`, no rows. The statement is classified
+**as sent**: no `EXPLAIN` keyword is wrapped around the caller's text, so
+a syntax error raises the same mapped exception `execute` reports for it
+(the caller's own statement, caret at the caller's own column).
+`parameters` binds exactly as `execute`'s, so the plan is the run's.
+Nothing executes under any preamble: `classify("PROFILE CREATE (n)")`
+answers query type `"w"` and leaves the graph untouched, and a
+caller-typed `EXPLAIN` classifies its inner statement. Classification
+never opens a transaction (with `autocommit` off, no transaction begins).
+
+The native `Database.classify(query, params=None)` mirrors
+`Database.execute` and returns the native `QueryResult` (its `columns`
+and `data` empty, `query_type` / `plan` / `notifications` populated).
+
+See [`examples/classify.py`](examples/classify.py).
+
 ## Threading
 
 `relate.threadsafety` is 1: the module may be shared between threads, a

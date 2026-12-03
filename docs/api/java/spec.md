@@ -401,6 +401,22 @@ also echo the payload sanitized.
 
 See `examples/ResultMetadata.java`.
 
+## Statement classification (ADR-0773)
+
+`Connection.classify(String cypher, Map<String, ?> params)` plans a
+statement **without executing it** and returns the `EXPLAIN` run's
+`Result`: `getQueryType()` (the plan-derived classification),
+`getPlan()` and `getNotifications()` populated, no rows. The statement is
+classified **as sent** — no `EXPLAIN` keyword is wrapped around the
+caller's text, so a syntax error throws the same `RelateException` text
+`query` reports for it, caret at the caller's own column. `params` binds
+exactly as `query`'s, so the plan is the run's. Nothing executes under
+any preamble: `classify("PROFILE CREATE (n)")` answers `QueryType.WRITE`
+and leaves the graph untouched. `classify(String)` is the no-parameters
+form. Both are `synchronized` on the connection, like `query`.
+
+See `examples/Classify.java`.
+
 **Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one hydrates as a `List` of `Long`s 0–255 (the typed walker crosses a byte array as a LIST of INT; there are no column type stamps to read); byte arrays cannot be stored as properties.
 
 ## The structured plan (LABS-418, ADR-0381)

@@ -155,6 +155,7 @@ try CypherValue.Vector(mlMultiArray)                  // a Core ML output, any s
   point: `point.distance` and `point.withinBBox` are native, and line/polygon
   work belongs in Swift (`MapKit`, `shapely`-style geometry) over properties.
 - **Statement timeout (ADR-0692):** `try conn.setStatementTimeout(.seconds(5))` bounds each statement on the connection (`nil` clears; the default is none). A statement past it throws `.engine` with code `…TransactionTimedOutClientConfiguration`; the connection stays usable.
+- **Classification without execution (ADR-0773):** `try conn.classify(cypher, params)` plans the statement **as sent** and never executes it: the `QueryResult` carries `queryType`, `plan` and `notifications`, no rows. `classify("PROFILE CREATE (n)")` answers `.write` and creates nothing; a syntax error throws the same `RelateError` text `query` reports (no `EXPLAIN` prefix). Unobserved: classification reaches neither a trace handler nor the commit stream.
 
 ## Spec
 

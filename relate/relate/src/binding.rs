@@ -222,6 +222,58 @@ pub fn execute_wire(
     }
 }
 
+/// Classify one statement without executing it (ADR-0773) and return its
+/// wire envelope: the `EXPLAIN` run's result shape — the plan-derived
+/// query type, the structured plan tree and the plan-time notifications —
+/// over the statement **as sent**, so a syntax error echoes the caller's
+/// own statement with the caret at the caller's own column. `params_json`
+/// is decoded by [`params_from_json`] (`None` or blank means none), so the
+/// plan is exactly the run's. The WASM `classify` is this function.
+///
+/// ```
+/// use relate::{classify_wire, execute_wire, Database};
+///
+/// let db = Database::open(":memory:")?;
+/// let mut conn = db.connect()?;
+/// // A PROFILE-wrapped write classifies `w` and never executes.
+/// let envelope = classify_wire(&mut conn, "PROFILE CREATE (n:Person)", None);
+/// assert_eq!(envelope["queryType"], "w");
+/// assert!(envelope["plan"].is_object());
+/// assert_eq!(execute_wire(&mut conn, "MATCH (n:Person) RETURN count(n) AS c", None)["rows"][0]["c"], 0);
+/// // A syntax error echoes the caller's own statement — no EXPLAIN wrap.
+/// let envelope = classify_wire(&mut conn, "MATCH (n RETURN n", None);
+/// let error = envelope["error"].as_str().unwrap();
+/// assert!(error.contains("MATCH (n RETURN n") && !error.contains("EXPLAIN"));
+/// # Ok::<(), relate::Error>(())
+/// ```
+pub fn classify_wire(
+    conn: &mut Connection,
+    query: &str,
+    params_json: Option<&str>,
+) -> serde_json::Value {
+    let params = match optional_params(params_json) {
+        Ok(params) => params,
+        Err(envelope) => return envelope,
+    };
+    // The statement_envelope shape, extended with the one fact
+    // classification exists to report: the plan-derived query type (the
+    // envelope carries no query type on a run — a run's type is its
+    // outcome, not its gate).
+    match conn.classify(query, params).and_then(|result| {
+        let query_type = result.header.query_type.as_str();
+        query_result_to_wire(&result).map(|mut envelope| {
+            envelope
+                .as_object_mut()
+                .expect("the canonical envelope is an object")
+                .insert("queryType".into(), query_type.into());
+            envelope
+        })
+    }) {
+        Ok(envelope) => envelope,
+        Err(e) => wire::error_envelope(&e.to_string()),
+    }
+}
+
 /// Parameters from optional JSON text (`None` or blank means none), or the
 /// error envelope for text that does not decode.
 fn optional_params(

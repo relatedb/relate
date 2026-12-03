@@ -315,15 +315,32 @@ public final class Connection {
     func execute(_ cypher: String, _ parameters: [String: CypherValue] = [:])
         throws(RelateError) -> QueryResult
     {
+        try statement(
+            relate_query_params, cypher, parameters,
+            what: (text: "query", call: "running the statement", symbol: "relate_query_params"))
+    }
+
+    /// The one statement crossing (query and classify): the ABI's two
+    /// statement entry points share their exact signature, so bind, cross,
+    /// check, copy out has one home, parameterized over the entry symbol
+    /// and its labels.
+    private func statement(
+        _ entry: (OpaquePointer?, UnsafePointer<CChar>?, OpaquePointer?,
+            UnsafeMutablePointer<OpaquePointer?>?,
+            UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> relate_status,
+        _ cypher: String,
+        _ parameters: [String: CypherValue],
+        what: (text: String, call: String, symbol: String)
+    ) throws(RelateError) -> QueryResult {
         let params: OpaquePointer? = try parameters.isEmpty ? nil : bindParameters(parameters)
         defer { if let params { relate_params_free(params) } }
         var out: OpaquePointer?
         var err: UnsafeMutablePointer<CChar>? = nil
-        let status = try withCString(cypher, what: "query") { q in
-            relate_query_params(handle, q, params, &out, &err)
+        let status = try withCString(cypher, what: what.text) { q in
+            entry(handle, q, params, &out, &err)
         }
-        try check(status, err, "running the statement")
-        let result = try requireHandle(out, "relate_query_params")
+        try check(status, err, what.call)
+        let result = try requireHandle(out, what.symbol)
         defer { relate_destroy_result(result) }
         // A statement failure rides the result (ADR-0502 §2): the call
         // returns OK, so this check is what tells a failing statement from
@@ -333,6 +350,27 @@ public final class Connection {
             throw engineError(from: relate_result_error_json(result), what: "the error result")
         }
         return try QueryResult.materialize(result)
+    }
+
+    /// Classifies a statement without executing it (ADR-0773): the EXPLAIN
+    /// run's result shape — the plan-derived ``QueryResult/queryType``, the
+    /// structured ``QueryResult/plan`` and the plan-time
+    /// ``QueryResult/notifications``, no rows — over the statement as
+    /// sent, with `parameters` bound exactly as ``query(_:_:)`` binds
+    /// them, so the plan is the run's. A caller-typed `PROFILE`
+    /// classifies as the statement it wraps and never runs:
+    /// `classify("PROFILE CREATE (n)")` answers ``QueryType/write`` and
+    /// leaves the graph untouched. A syntax error throws the same
+    /// ``RelateError`` ``query(_:_:)`` reports for it — the caller's own
+    /// statement, caret at the caller's own column. Unobserved, like
+    /// ``execute(_:_:)``: classification runs no statement, so it
+    /// reaches neither a trace nor the commit bookkeeping.
+    public func classify(_ cypher: String, _ parameters: [String: CypherValue] = [:])
+        throws(RelateError) -> QueryResult
+    {
+        try statement(
+            relate_classify_params, cypher, parameters,
+            what: (text: "classify", call: "classifying the statement", symbol: "relate_classify_params"))
     }
 
     /// Runs one statement with Swift values as parameters: each converts

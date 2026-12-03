@@ -9,13 +9,13 @@ namespace Relate.Net.Interop;
 /// </summary>
 internal static unsafe class ResultReader
 {
-    internal static QueryResult Read(nint result)
+    internal static QueryResult Read(nint result, string operation)
     {
         try
         {
             if (relate_result_is_error(result) != 0)
             {
-                throw RelateException.FromErrorJson(Native.PtrToString(relate_result_error_json(result)), "query");
+                throw RelateException.FromErrorJson(Native.PtrToString(relate_result_error_json(result)), operation);
             }
 
             long columnCount = relate_column_count(result);

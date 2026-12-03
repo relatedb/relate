@@ -16,7 +16,10 @@ filesystem paths are not a wasm store.
 
 `execute` runs one statement; `executeScript` runs a script of several
 with the engine's own runner (ADR-0131), which splits with the same
-scanner as the CLI and stops at the first error. `renderResult` turns a
+scanner as the CLI and stops at the first error. `classify` (ADR-0773)
+plans one statement as sent and never executes it: its envelope is
+`execute`'s shape plus `queryType`, the plan-derived classification an
+access gate reads. `renderResult` turns a
 script's result into a recording (a `table` or `gram` text, ADR-0132),
 the canonical text form a host keeps for a result, so it reads the same
 wherever it is rendered. `isWasmTrap`

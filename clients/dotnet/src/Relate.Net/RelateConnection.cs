@@ -49,11 +49,12 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
     /// </param>
     /// <exception cref="RelateException">The statement failed (syntax, runtime or engine error).</exception>
     /// <exception cref="ArgumentException">A parameter value cannot be sent to relate.</exception>
+    /// <exception cref="InvalidOperationException">The connection's transaction changed before the
+    /// call could run (every statement verb enters the same crossing, whose currency check throws it).</exception>
     /// <exception cref="ObjectDisposedException">The connection has been disposed.</exception>
     public QueryResult Query(string cypher, object? parameters = null)
     {
-        Native.ValidateCString(cypher, nameof(cypher));
-        return QueryPrepared(cypher, parameters, _transaction);
+        return StatementPrepared(StatementKind.Query, cypher, parameters, _transaction);
     }
 
     /// <summary>
@@ -63,8 +64,42 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="Query" />
     public Task<QueryResult> QueryAsync(string cypher, object? parameters = null, CancellationToken cancellationToken = default)
     {
-        Native.ValidateCString(cypher, nameof(cypher));
-        return QueryPreparedAsync(cypher, parameters, _transaction, cancellationToken);
+        return StatementPreparedAsync(StatementKind.Query, cypher, parameters, _transaction, cancellationToken);
+    }
+
+    /// <summary>
+    /// Classifies a Cypher statement without executing it (ADR-0773): the EXPLAIN run's result
+    /// shape — the plan-derived <see cref="QueryResult.QueryType"/>, the structured
+    /// <see cref="QueryResult.PlanJson"/> and the plan-time <see cref="QueryResult.Notifications"/>,
+    /// no rows — over the statement as sent, with <paramref name="parameters"/> bound exactly as
+    /// <see cref="Query"/> binds them, so the plan is the run's. A caller-typed
+    /// <c>PROFILE</c> classifies as the statement it wraps and never runs:
+    /// <c>Classify("PROFILE CREATE (n)")</c> answers <see cref="QueryType.Write"/> and leaves the
+    /// graph untouched. A syntax error throws the same <see cref="RelateException"/>
+    /// <see cref="Query"/> reports for it — the caller's own statement, caret at the caller's
+    /// own column.
+    /// </summary>
+    /// <param name="cypher">The Cypher statement.</param>
+    /// <param name="parameters">Named parameters (<c>$name</c>), bound exactly as
+    /// <see cref="Query"/> binds them.</param>
+    /// <exception cref="RelateException">The statement failed (syntax, planning or engine error).</exception>
+    /// <exception cref="ArgumentException">A parameter value cannot be sent to relate.</exception>
+    /// <exception cref="InvalidOperationException">The connection's transaction changed before the
+    /// call could run (the crossing runs <see cref="StatementCore"/>'s currency check).</exception>
+    /// <exception cref="ObjectDisposedException">The connection has been disposed.</exception>
+    public QueryResult Classify(string cypher, object? parameters = null)
+    {
+        return StatementPrepared(StatementKind.Classify, cypher, parameters, _transaction);
+    }
+
+    /// <summary>
+    /// Classifies a Cypher statement on a thread-pool thread. Cancellation is honoured until the
+    /// call starts; a running classification completes.
+    /// </summary>
+    /// <inheritdoc cref="Classify" />
+    public Task<QueryResult> ClassifyAsync(string cypher, object? parameters = null, CancellationToken cancellationToken = default)
+    {
+        return StatementPreparedAsync(StatementKind.Classify, cypher, parameters, _transaction, cancellationToken);
     }
 
     /// <summary>
@@ -158,14 +193,12 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
 
     internal QueryResult QueryTransaction(RelateTransaction transaction, string cypher, object? parameters)
     {
-        Native.ValidateCString(cypher, nameof(cypher));
-        return QueryPrepared(cypher, parameters, transaction);
+        return StatementPrepared(StatementKind.Query, cypher, parameters, transaction);
     }
 
     internal Task<QueryResult> QueryTransactionAsync(RelateTransaction transaction, string cypher, object? parameters, CancellationToken cancellationToken)
     {
-        Native.ValidateCString(cypher, nameof(cypher));
-        return QueryPreparedAsync(cypher, parameters, transaction, cancellationToken);
+        return StatementPreparedAsync(StatementKind.Query, cypher, parameters, transaction, cancellationToken);
     }
 
     internal Bookmark? Commit(RelateTransaction transaction) => Exclusive(() => CommitCore(transaction));
@@ -241,29 +274,50 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
         return _transaction;
     }
 
-    private QueryResult QueryPrepared(string cypher, object? parameters, RelateTransaction? transaction)
+    private QueryResult StatementPrepared(StatementKind kind, string cypher, object? parameters, RelateTransaction? transaction)
     {
+        // The one statement guard: text validation first (today's exception
+        // precedence), then the disposed check.
+        Native.ValidateCString(cypher, nameof(cypher));
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Getters and enumerators are user code: never run them under the connection gate.
         using var builder = ParameterWriter.Build(parameters);
-        return Exclusive(() => QueryCore(cypher, builder, transaction));
+        return Exclusive(() => StatementCore(kind, cypher, builder, transaction));
     }
 
-    private async Task<QueryResult> QueryPreparedAsync(string cypher, object? parameters, RelateTransaction? transaction, CancellationToken cancellationToken)
+    private async Task<QueryResult> StatementPreparedAsync(StatementKind kind, string cypher, object? parameters, RelateTransaction? transaction, CancellationToken cancellationToken)
     {
+        // Synchronous validation, as the sync form's (the async verb still
+        // throws a bad statement synchronously).
+        Native.ValidateCString(cypher, nameof(cypher));
         ObjectDisposedException.ThrowIf(_disposed, this);
         using var builder = await Task.Run(() => ParameterWriter.Build(parameters), cancellationToken).ConfigureAwait(false);
-        return await ExclusiveAsync(() => QueryCore(cypher, builder, transaction), cancellationToken).ConfigureAwait(false);
+        return await ExclusiveAsync(() => StatementCore(kind, cypher, builder, transaction), cancellationToken).ConfigureAwait(false);
     }
 
-    private unsafe QueryResult QueryCore(string cypher, ParametersHandle builder, RelateTransaction? transaction)
+    /// <summary>The ABI's two statement entry points share their exact signature; this enum
+    /// selects one, and <see cref="Label"/> owns each kind's error-channel label, so
+    /// the entry and its label can never be paired wrong.</summary>
+    private enum StatementKind { Query, Classify }
+
+    /// <summary>
+    /// The one statement crossing (Query and Classify): the transaction check / call / status
+    /// check / result read has one home, parameterized over the entry <paramref name="kind"/>
+    /// (whose label it derives, so the pairing is stated once).
+    /// </summary>
+    private unsafe QueryResult StatementCore(StatementKind kind, string cypher, ParametersHandle builder, RelateTransaction? transaction)
     {
         EnsureCurrent(transaction);
         nint err = 0;
-        RelateStatus status = relate_query_params(_handle, cypher, builder, out nint result, &err);
-        Native.Check(status, err, "query");
-        return ResultReader.Read(result);
+        nint result = 0;
+        RelateStatus status = kind == StatementKind.Query
+            ? relate_query_params(_handle, cypher, builder, out result, &err)
+            : relate_classify_params(_handle, cypher, builder, out result, &err);
+        Native.Check(status, err, Label(kind));
+        return ResultReader.Read(result, Label(kind));
     }
+
+    private static string Label(StatementKind kind) => kind == StatementKind.Query ? "query" : "classify";
 
     private void EnsureCurrent(RelateTransaction? transaction)
     {

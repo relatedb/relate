@@ -295,6 +295,23 @@ lands, and the resolved value is the same `Result`.
   synchronous call on a connection while an async query is in flight on
   it refuses with `SyncRefusalError` instead of breaking the contract.
 
+## Statement classification (ADR-0773)
+
+`classify(cypher, params?)` (and the template-tag form, and the
+Promise-returning `classifyAsync`) plans a statement **without executing
+it** and resolves to the `EXPLAIN` run's `Result`: `queryType` (the
+plan-derived classification), `plan` and `notifications` populated, no
+rows. The statement is classified **as sent** — no `EXPLAIN` keyword is
+wrapped around the caller's text, so a syntax error throws the same
+`RelateError` text `query` reports for it, caret at the caller's own
+column. `params` binds exactly as `query`'s, so the plan is the run's.
+Nothing executes under any preamble: `classify("PROFILE CREATE (n)")`
+answers `queryType === "w"` and leaves the graph untouched. The call
+shapes, the closed-handle refusal and the async-overlap contract are
+`query`/`queryAsync`'s.
+
+See [`examples/classify.js`](examples/classify.js).
+
 ## Bookmarks (ADR-0502 §7)
 
 A bookmark is the engine's commit sequence, `"relate:<n>"` — `n` grows

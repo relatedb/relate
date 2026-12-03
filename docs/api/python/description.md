@@ -41,7 +41,12 @@ resolved namespace, query type, `elapsed_ms` — engine-reported
 wall-clock milliseconds for the statement (ADR-0221) — its
 `parse_ms`/`plan_ms`/`execute_ms` phase split (ADR-0491), which answers
 *where* a slow statement spends its time, and
-`notifications` (ADR-0363). `cursor.graph()` (ADR-0214) extracts the result's graph entities — every
+`notifications` (ADR-0363). `Connection.classify(statement, parameters)`
+(ADR-0773) returns that same summary for a statement planned **as sent**
+and never executed — an access gate's classifier: a caller-typed
+`PROFILE` classifies as the statement it wraps and leaves the graph
+untouched, and a syntax error echoes the caller's own statement, caret
+included. `cursor.graph()` (ADR-0214) extracts the result's graph entities — every
 `Node`, `Relationship` and `Path` the rows carry, de-duplicated by id — as
 a `relate.ResultGraph` (`nodes` / `relationships`, id-ordered). `Node`
 and `Relationship` expose the driver-parity `element_id` and `items()`

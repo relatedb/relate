@@ -128,20 +128,56 @@ public class Database implements AutoCloseable {
          * coercion.
          */
         public synchronized Result query(String cypher, Map<String, ?> params) {
+            return call(NativeLib.lib()::relate_query_params, "relate_query_params", cypher, params);
+        }
+
+        /** Classify a statement with no parameters; see {@link #classify(String, Map)}. */
+        public Result classify(String cypher) {
+            return classify(cypher, null);
+        }
+
+        /**
+         * Classify a statement without executing it (ADR-0773): the EXPLAIN
+         * run's result shape — the plan-derived {@link Result#getQueryType()},
+         * the structured plan and the plan-time notifications, no rows —
+         * over the statement as sent, with {@code params} bound exactly as
+         * {@link #query(String, Map)} binds them, so the plan is the run's.
+         * A caller-typed PROFILE classifies as the statement it wraps and
+         * never runs: {@code classify("PROFILE CREATE (n)")} answers
+         * {@link QueryType#WRITE} and leaves the graph untouched. A syntax
+         * error throws the same text {@link #query} reports for it — the
+         * caller's own statement, caret at the caller's own column.
+         */
+        public synchronized Result classify(String cypher, Map<String, ?> params) {
+            return call(NativeLib.lib()::relate_classify_params, "relate_classify_params", cypher, params);
+        }
+
+        /**
+         * The one statement crossing (query and classify): the ABI's two
+         * statement entry points share their exact signature, so the params
+         * build / status check / finally-free / result read has one home.
+         */
+        private synchronized Result call(StatementCall entry, String what, String cypher,
+                Map<String, ?> params) {
             ensureOpen();
             NativeLib.CLib lib = NativeLib.lib();
             Pointer root = params == null ? null : Params.build(params);
             PointerByReference out = new PointerByReference();
             PointerByReference err = new PointerByReference();
             try {
-                NativeLib.check(lib.relate_query_params(handle, cypher, root,
-                        out, err), "relate_query_params", err);
+                NativeLib.check(entry.invoke(handle, cypher, root, out, err), what, err);
             } finally {
                 if (root != null) {
                     lib.relate_params_free(root);
                 }
             }
             return ResultReader.read(out.getValue());
+        }
+
+        /** The shared signature of the ABI's two statement entry points. */
+        private interface StatementCall {
+            int invoke(Pointer conn, String cypher, Pointer params,
+                    PointerByReference out, PointerByReference errorJson);
         }
 
         /**

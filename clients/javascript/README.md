@@ -43,7 +43,10 @@ db.checkpoint(); // flush to disk (a no-op for :memory:)
 ```
 
 `query` is synchronous (the engine is in-process); `queryAsync` is its
-Promise-returning twin and runs the call on a worker thread.
+Promise-returning twin and runs the call on a worker thread. `classify` /
+`classifyAsync` (ADR-0773) plan a statement as sent without executing it —
+the resolved `Result` carries `queryType`, `plan` and `notifications` with
+no rows, so an app can gate reads and writes without running them.
 
 ## Persistence
 

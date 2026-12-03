@@ -18,6 +18,13 @@ tell reads from writes and learn which namespace a
 typed entries from `EXPLAIN`/`PROFILE` with the notification's code, GQLSTATUS,
 severity, category, title, description, remedy, and — on operator-scoped
 kinds — the raising operator's id.
+`Classify` / `ClassifyParams` (ADR-0773) plan a statement as sent and
+never execute it — the access gate's classifier: the returned `Result`
+carries the plan-derived `QueryType`, the structured `Plan` and the
+plan-time `Notifications`, no rows; a caller-typed `PROFILE` classifies
+as the statement it wraps and leaves the graph untouched, and a syntax
+error returns the same text `Query` reports. See
+[`examples/classify.go`](examples/classify.go).
 Cells arrive as typed Go values (`int64`, `string`, `relate.Node`,
 `relate.Date`, …) decoded through the C ABI's value walker, and parameters
 are bound through its typed builder, so integers stay lossless and no JSON

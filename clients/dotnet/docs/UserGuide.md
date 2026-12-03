@@ -132,6 +132,12 @@ throws a `RelateException` (see [section 12](#12-error-handling)).
 
 `parameters` is optional. You can use named arguments: `conn.QueryAsync(cypher, cancellationToken: ct)`.
 
+`Classify(cypher, parameters)` / `ClassifyAsync(...)` plan a statement without executing it
+(ADR-0773): the returned `QueryResult` carries the plan-derived `QueryType`, `PlanJson` and
+`Notifications` with no records, so an application can gate reads and writes without running
+them. The statement is classified as sent — a syntax error throws the same `RelateException`
+text `Query` reports — with parameters bound exactly as `Query` binds them.
+
 ## 6. Parameters
 
 Parameters are referenced as `$name` in Cypher. You can supply them as any of the following:

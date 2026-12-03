@@ -27,6 +27,13 @@ severity, category, title, description, remedy and, on operator-scoped
 kinds, the raising operator's id; a plain run returns an empty list. See
 `examples/ResultMetadata.java`.
 
+`Connection.classify(cypher, params)` (ADR-0773) plans a statement as
+sent and never executes it — the access gate's classifier: the returned
+`Result` carries the plan-derived query type, the structured plan and the
+plan-time notifications, no rows; a caller-typed `PROFILE` classifies as
+the statement it wraps and leaves the graph untouched, and a syntax error
+throws the same text `query` reports. See `examples/Classify.java`.
+
 Result cells hydrate typed through the value walker of the typed ABI v2
 (ADR-0502): integers as exact `Long`s (the full int64 range), strings with
 their interior NULs whole, nodes/relationships/paths as `Node` /

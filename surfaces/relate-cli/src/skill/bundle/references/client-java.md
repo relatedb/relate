@@ -127,3 +127,4 @@ artifact, not the plain `ai.relatedb:relate` jar, on Android.
 Full contract: `docs/api/java/spec.md` (packaging, load order, error text,
 types, namespaces).
 - **Statement timeout (ADR-0692):** `conn.setStatementTimeout(Duration)` bounds each statement on the connection (`Duration.ZERO` clears; the default is none). A statement past it throws `RelateException` (`query timed out after …`); the connection stays usable.
+- **Classification without execution (ADR-0773):** `conn.classify(cypher, params)` plans the statement **as sent** and never executes it: the `Result` carries `getQueryType()`, `getPlan()` and `getNotifications()`, no rows. `classify("PROFILE CREATE (n)")` answers `QueryType.WRITE` and creates nothing; a syntax error throws the same text `query` reports (no `EXPLAIN` prefix).

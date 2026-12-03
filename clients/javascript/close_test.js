@@ -148,7 +148,7 @@ async function closeAsyncSuite() {
 
   // ...and a call accepted before close — still queued, not yet in
   // flight, so close() does not refuse — rejects with the same
-  // ClosedError once its task starts: the guard inside _queryAsync,
+  // ClosedError once its task starts: the guard inside _callAsync,
   // never a NULL handed to the engine.
   const pending = db.connect();
   const queuedCall = pending.queryAsync("RETURN 1 AS n");

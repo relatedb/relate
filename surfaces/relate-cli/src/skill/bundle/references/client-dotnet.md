@@ -42,6 +42,7 @@ Console.WriteLine(answer.Scalar<long>()); // 42
   variant, ADR-0745).
   Commit can fail and must be included in retry handling.
 - **Statement timeout (ADR-0692):** `connection.SetStatementTimeout(TimeSpan)` bounds each statement on the connection (`TimeSpan.Zero` clears; the default is none). A statement past it throws `RelateException` with code `…TransactionTimedOutClientConfiguration`; the connection stays usable.
+- **Classification without execution (ADR-0773):** `connection.Classify(cypher, parameters)` (and `ClassifyAsync`) plan the statement **as sent** and never execute it: the `QueryResult` carries `QueryType`, `PlanJson` and `Notifications`, no records. `Classify("PROFILE CREATE (n)")` answers `QueryType.Write` and creates nothing; a syntax error throws the same text `Query` reports (no `EXPLAIN` prefix).
 
 ## Spec
 

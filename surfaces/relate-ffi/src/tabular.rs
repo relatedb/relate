@@ -371,6 +371,62 @@ pub unsafe extern "C" fn relate_disconnect(conn: *mut relate_connection) -> rela
     ok()
 }
 
+/// The one statement-boundary body (ADR-0220's query, ADR-0773's
+/// classify): the engine's two `(&mut Connection, &str, BTreeMap<String,
+/// Value>) -> Result<QueryResult>` entry points share their shape, so the
+/// out-param checks, the guarded decode and the result packing have one
+/// home, parameterized over `run` alone.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+unsafe fn statement_boundary(
+    conn: *mut relate_connection,
+    cypher: *const c_char,
+    params: *const relate_params,
+    out: *mut *mut relate_query_result,
+    error_json: *mut *mut c_char,
+    run: fn(
+        &mut Connection,
+        &str,
+        std::collections::BTreeMap<String, relate::Value>,
+    ) -> relate::Result<relate::QueryResult>,
+) -> relate_status {
+    if out.is_null() {
+        // SAFETY: the out-param is null, which `report` tolerates as opt-out.
+        return unsafe { report(Err(boundary_error_json("null out pointer")), error_json) };
+    }
+    // SAFETY: `out` is non-null (checked above) and writable per the caller contract.
+    unsafe {
+        *out = ptr::null_mut();
+    }
+    // All fallible decoding (UTF-8 decode, params lowering) runs inside the
+    // guarded closure so the whole body is covered by `catch_unwind`; only
+    // the infallible null checks are left outside.
+    let result = unsafe {
+        guard_conn(conn, |c| {
+            // SAFETY: `cypher` is null or a valid C string per the caller contract.
+            let cypher = read_cstr(cypher).map_err(|m| boundary_error_json(&m))?;
+            // SAFETY: `params` is null or a live builder per the caller contract.
+            let params = params::statement_params(params).map_err(|m| boundary_error_json(&m))?;
+            match run(c, &cypher, params) {
+                // SAFETY: `out` is non-null (checked above) and writable per
+                // the caller contract; both halves install exactly one
+                // result the caller destroys.
+                Ok(r) => {
+                    *out = pack_result(r);
+                    Ok(())
+                }
+                Err(e) => {
+                    *out = pack_error_result(&e);
+                    Ok(())
+                }
+            }
+        })
+    };
+    // SAFETY: the out-param contract was checked above; `report` fills it on failure.
+    unsafe { report(result, error_json) }
+}
+
 /// The one query entry point (ADR-0220). `params` is a typed params builder
 /// (ADR-0502 §4), read and not modified; NULL runs the statement with no
 /// parameters.
@@ -391,40 +447,47 @@ pub unsafe extern "C" fn relate_query_params(
     out: *mut *mut relate_query_result,
     error_json: *mut *mut c_char,
 ) -> relate_status {
-    if out.is_null() {
-        // SAFETY: the out-param is null, which `report` tolerates as opt-out.
-        return unsafe { report(Err(boundary_error_json("null out pointer")), error_json) };
-    }
-    // SAFETY: `out` is non-null (checked above) and writable per the caller contract.
+    // SAFETY: forwarded to the shared boundary body.
     unsafe {
-        *out = ptr::null_mut();
+        statement_boundary(
+            conn,
+            cypher,
+            params,
+            out,
+            error_json,
+            Connection::query_with_params,
+        )
     }
-    // All fallible decoding (UTF-8 decode, params lowering) runs inside the
-    // guarded closure so the whole body is covered by `catch_unwind`; only
-    // the infallible null checks are left outside.
-    let result = unsafe {
-        guard_conn(conn, |c| {
-            // SAFETY: `cypher` is null or a valid C string per the caller contract.
-            let cypher = read_cstr(cypher).map_err(|m| boundary_error_json(&m))?;
-            // SAFETY: `params` is null or a live builder per the caller contract.
-            let params = params::statement_params(params).map_err(|m| boundary_error_json(&m))?;
-            match c.query_with_params(&cypher, params) {
-                // SAFETY: `out` is non-null (checked above) and writable per
-                // the caller contract; both halves install exactly one
-                // result the caller destroys.
-                Ok(r) => {
-                    *out = pack_result(r);
-                    Ok(())
-                }
-                Err(e) => {
-                    *out = pack_error_result(&e);
-                    Ok(())
-                }
-            }
-        })
-    };
-    // SAFETY: the out-param contract was checked above; `report` fills it on failure.
-    unsafe { report(result, error_json) }
+}
+
+/// Classify a statement without executing it (ADR-0773): the plan-derived
+/// query type, the structured plan tree and the plan-time notifications of
+/// the statement **as sent** — the `EXPLAIN` run's result shape with no
+/// `EXPLAIN` keyword wrapped around the caller's text, so a syntax error
+/// echoes the caller's own statement with the caret at the caller's own
+/// column, byte-identical to what [`relate_query_params`] reports for it.
+/// Parameters bind like [`relate_query_params`]'s, so the plan is exactly
+/// the run's. A caller-typed `PROFILE` classifies as the statement it
+/// wraps and never runs: `PROFILE CREATE (n)` answers query type `w` and
+/// leaves the graph untouched.
+///
+/// The result and error channels are [`relate_query_params`]'s exactly: a
+/// statement failure rides the result (`RELATE_OK` with an error result),
+/// `RELATE_ERROR` is reserved for connection-level failures through the
+/// trailing `error_json` out-param.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_classify_params(
+    conn: *mut relate_connection,
+    cypher: *const c_char,
+    params: *const relate_params,
+    out: *mut *mut relate_query_result,
+    error_json: *mut *mut c_char,
+) -> relate_status {
+    // SAFETY: forwarded to the shared boundary body.
+    unsafe { statement_boundary(conn, cypher, params, out, error_json, Connection::classify) }
 }
 
 /// # Safety
