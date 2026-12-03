@@ -58,9 +58,7 @@ impl PathFilters {
         path: &PathPattern,
         match_mode: MatchMode,
     ) -> Self {
-        if match_mode == MatchMode::RepeatableElements
-            || (path.needs_gpm() && path.length_variable.is_none())
-        {
+        if match_mode == MatchMode::RepeatableElements || path.needs_gpm() {
             PathFilters::Gpm {
                 table: GpmFilters::resolve(graph, path),
                 caches: RouteCaches::default(),

@@ -332,7 +332,7 @@ pub(crate) fn try_cross_clause_hash_join(
         &empty_row,
         &pat,
         LadderArm::Cheapest(0),
-        pat.has_path_name(),
+        pat.binds_path_value(),
     );
     let entry_bound = crate::row::row_bound(&empty_row);
     let spec = predicate_spec::WalkSpec::compile(

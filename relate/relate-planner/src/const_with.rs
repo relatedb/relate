@@ -16,11 +16,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use relate_ir::{
-    ChildScope, Clause, Expr, LabelExpr, MapProjectionItem, NodePattern, PathPattern,
-    PatternElement, Projection, QuantifiedPathPattern, Query, RelPattern, RemoveItem, SetItem,
-    UnaryOp, WithOrigin,
+    ChildScope, Clause, Expr, MapProjectionItem, PathPattern, Projection, Query, RemoveItem,
+    SetItem, UnaryOp, WithOrigin,
 };
 use relate_names::SmallName;
+
+use crate::rewrite_exprs;
 
 /// Maximum AST node count of a single constant expression in a leading `WITH`.
 pub(crate) const MAX_CONST_EXPR_NODES: usize = 64;
@@ -351,10 +352,7 @@ fn subst_opt_expr(
     active: &HashMap<SmallName, ConstBinding>,
     state: &mut SubstState,
 ) -> bool {
-    match expr {
-        None => true,
-        Some(inner) => subst_expr_in_place(inner, active, state),
-    }
+    rewrite_exprs::rewrite_opt_expr(expr, &mut |e| subst_expr_in_place(e, active, state))
 }
 
 fn subst_expr_slice(
@@ -362,21 +360,7 @@ fn subst_expr_slice(
     active: &HashMap<SmallName, ConstBinding>,
     state: &mut SubstState,
 ) -> bool {
-    exprs
-        .iter_mut()
-        .all(|expr| subst_expr_in_place(expr, active, state))
-}
-
-/// Guard a `SET`/`REMOVE` target: decline if rooted in an active constant
-/// (preserving runtime vs compile-time target errors), then substitute any
-/// nested expressions (e.g. `SET (nodes[i]):L` or `SET n[k] = v`).
-fn subst_write_target(
-    target: &mut Expr,
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> bool {
-    !relate_ir::root_variable(target).is_some_and(|var| active.contains_key(var))
-        && subst_expr_in_place(target, active, state)
+    rewrite_exprs::rewrite_expr_slice(exprs, &mut |e| subst_expr_in_place(e, active, state))
 }
 
 fn subst_set_item(
@@ -384,20 +368,11 @@ fn subst_set_item(
     active: &HashMap<SmallName, ConstBinding>,
     state: &mut SubstState,
 ) -> bool {
-    match item {
-        SetItem::Property { target, value }
-        | SetItem::ReplaceAll { target, value }
-        | SetItem::MergeMap { target, value }
-        | SetItem::LabelsFunction { target, value, .. } => {
-            subst_write_target(target, active, state) && subst_expr_in_place(value, active, state)
-        }
-        SetItem::Labels { target, labels } => {
-            subst_write_target(target, active, state)
-                && labels
-                    .iter_mut()
-                    .all(|label| subst_label_expr(label, active, state))
-        }
-    }
+    rewrite_exprs::rewrite_set_item(
+        item,
+        &mut |target| !relate_ir::root_variable(target).is_some_and(|v| active.contains_key(v)),
+        &mut |e| subst_expr_in_place(e, active, state),
+    )
 }
 
 fn subst_remove_item(
@@ -405,35 +380,19 @@ fn subst_remove_item(
     active: &HashMap<SmallName, ConstBinding>,
     state: &mut SubstState,
 ) -> bool {
-    match item {
-        RemoveItem::Property { target } => subst_write_target(target, active, state),
-        RemoveItem::Labels { target, labels } => {
-            subst_write_target(target, active, state)
-                && labels
-                    .iter_mut()
-                    .all(|label| subst_label_expr(label, active, state))
-        }
-    }
+    rewrite_exprs::rewrite_remove_item(
+        item,
+        &mut |target| !relate_ir::root_variable(target).is_some_and(|v| active.contains_key(v)),
+        &mut |e| subst_expr_in_place(e, active, state),
+    )
 }
 
 /// Whether `pattern` declares any node, relationship, path, or subpath
 /// variable matching a name in `active` (checking both compact and GPM views).
 fn pattern_binds_any(pattern: &PathPattern, active: &HashMap<SmallName, ConstBinding>) -> bool {
-    if pattern.path_names().any(|name| active.contains_key(name))
-        || relate_ir::path_pattern_vars(pattern).any(|name| active.contains_key(name))
-    {
-        return true;
-    }
-    let mut hit = false;
-    for element in &pattern.elements {
-        relate_ir::each_element_binding_name(element, &mut |name| {
-            hit |= active.contains_key(name);
-        });
-        if hit {
-            return true;
-        }
-    }
-    false
+    relate_ir::pattern_anchor_variables(pattern)
+        .iter()
+        .any(|name| active.contains_key(name))
 }
 
 fn subst_path_clone(
@@ -453,87 +412,7 @@ fn subst_pattern(
     active: &HashMap<SmallName, ConstBinding>,
     state: &mut SubstState,
 ) -> bool {
-    let compact = pattern.has_compact_alternating_elements();
-    if !pattern
-        .nodes
-        .iter_mut()
-        .all(|node| subst_node_pattern(node, active, state))
-        || !pattern
-            .rels
-            .iter_mut()
-            .all(|rel| subst_rel_pattern(rel, active, state))
-    {
-        return false;
-    }
-    if compact {
-        pattern.rebuild_elements();
-    } else if !subst_elements(&mut pattern.elements, active, state) {
-        return false;
-    }
-    pattern
-        .where_clause
-        .as_deref_mut()
-        .is_none_or(|expr| subst_expr_in_place(expr, active, state))
-}
-
-fn subst_elements(
-    elements: &mut [PatternElement],
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> bool {
-    elements.iter_mut().all(|element| match element {
-        PatternElement::Node(node) => subst_node_pattern(node, active, state),
-        PatternElement::Relationship(rel) => subst_rel_pattern(rel, active, state),
-        PatternElement::Quantified(qpp) => subst_qpp(qpp, active, state),
-    })
-}
-
-fn subst_qpp(
-    qpp: &mut QuantifiedPathPattern,
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> bool {
-    subst_elements(&mut qpp.elements, active, state)
-        && subst_opt_expr(&mut qpp.where_clause, active, state)
-}
-
-fn subst_node_pattern(
-    node: &mut NodePattern,
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> bool {
-    node.label_expr
-        .as_mut()
-        .is_none_or(|label_expr| subst_label_expr(label_expr, active, state))
-        && subst_opt_expr(&mut node.properties, active, state)
-        && subst_opt_expr(&mut node.where_clause, active, state)
-}
-
-fn subst_rel_pattern(
-    rel: &mut RelPattern,
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> bool {
-    rel.type_expr
-        .as_mut()
-        .is_none_or(|type_expr| subst_label_expr(type_expr, active, state))
-        && subst_opt_expr(&mut rel.properties, active, state)
-        && subst_opt_expr(&mut rel.where_clause, active, state)
-}
-
-fn subst_label_expr(
-    label_expr: &mut LabelExpr,
-    active: &HashMap<SmallName, ConstBinding>,
-    state: &mut SubstState,
-) -> bool {
-    match label_expr {
-        LabelExpr::Dynamic { expr, .. } => subst_expr_in_place(expr, active, state),
-        LabelExpr::Not(inner) => subst_label_expr(inner, active, state),
-        LabelExpr::And(items) | LabelExpr::Or(items) => items
-            .iter_mut()
-            .all(|item| subst_label_expr(item, active, state)),
-        LabelExpr::Label(_) | LabelExpr::Wildcard => true,
-    }
+    rewrite_exprs::rewrite_pattern_exprs(pattern, &mut |e| subst_expr_in_place(e, active, state))
 }
 
 /// Scope-respecting expression substitution. Delegates identifier-binding and

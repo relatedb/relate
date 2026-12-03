@@ -31,7 +31,7 @@ pub fn pattern_prop_key(keys: &[NamedToken], name: &str) -> NamedToken {
     named_token(keys, name)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PathPattern {
     /// Named path: `MATCH p = (a)-[]->(b)`.
     pub variable: Option<SmallName>,

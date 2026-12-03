@@ -53,6 +53,7 @@ mod plan;
 mod query_type;
 mod resolve;
 mod rewrite;
+mod rewrite_exprs;
 mod scan_order;
 mod stats;
 mod use_target;

@@ -393,14 +393,8 @@ pub(crate) fn bind_path_names(
 /// Bind the pattern's length-only synthetic variable (`length_variable`) to
 /// the traversed hop count, stamping `rung` (which already carries the name).
 pub(crate) fn bind_path_length(row: &mut Row, path: &PathPattern, rung: &RowRung, path_len: u32) {
-    let Some(name) = path.length_variable.as_deref() else {
-        return;
-    };
-    let value = Value::Int(path_len as i64);
-    if name.with_str(|text| row.contains_key(text)) {
-        row.insert(name.to_string(), value);
-    } else {
-        row.stamp(rung, std::iter::once(value));
+    if let Some(name) = path.length_variable.as_deref() {
+        name.with_str(|text| bind_rung_name(row, text, Value::Int(path_len as i64), rung));
     }
 }
 

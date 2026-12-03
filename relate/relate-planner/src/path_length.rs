@@ -13,6 +13,8 @@
 //! - **Case B (bounded var-length `MATCH`, or `OPTIONAL MATCH`):** a synthetic
 //!   integer variable (`pat.length_variable`) receives the traversed hop count
 //!   (or `null` on an `OPTIONAL MATCH` miss), `pat.variable` is cleared,
+//!   `pat.rebuild_elements()` restores the compact alternating element view so
+//!   `needs_gpm()` remains the single authoritative dispatch predicate,
 //!   `length(p)` / `size(relationships(p))` rewrites to that variable, and
 //!   `size(nodes(p))` rewrites to `<var> + 1` (preserving Cypher `null + 1 =
 //!   null` propagation).
@@ -20,14 +22,16 @@
 //! Runs after validation on top-level entering-row-free query parts, ahead of
 //! pattern ordering and match-strategy selection.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use relate_ir::{
-    BinaryOp, ChildScope, Clause, Expr, LabelExpr, MapProjectionItem, MatchMode, NodePattern,
-    PathPattern, PatternElement, Projection, QuantifiedPathPattern, Query, RelPattern, RemoveItem,
-    SetItem,
+    BinaryOp, ChildScope, Clause, Expr, MapProjectionItem, MatchMode, PathPattern, Projection,
+    Query, RemoveItem, SetItem,
 };
 use relate_names::SmallName;
+
+use crate::rewrite_exprs;
 
 enum PathLenUse {
     RelCount,
@@ -167,6 +171,7 @@ fn try_rewrite_pattern(
         patterns[pat_idx].variable = None;
         if let LengthReplacement::Var(ref synth) = replacement {
             patterns[pat_idx].length_variable = Some(Box::new(synth.clone()));
+            patterns[pat_idx].rebuild_elements();
             all_names.insert(synth.to_string());
         }
     }
@@ -347,10 +352,9 @@ fn rewrite_downstream_clause(clause: &mut Clause, ctx: &mut RewriteCtx<'_>) -> D
             DownstreamStep::Continue
         }
         Clause::Delete { expressions, .. } => {
-            if !expressions
-                .iter_mut()
-                .all(|expr| rewrite_expr_in_place(expr, ctx))
-            {
+            if !rewrite_exprs::rewrite_expr_slice(expressions, &mut |e| {
+                rewrite_expr_in_place(e, ctx)
+            }) {
                 return DownstreamStep::BailOut;
             }
             DownstreamStep::Continue
@@ -396,7 +400,7 @@ fn rewrite_projection_clause(
         }
     }
     if let Some(keys) = group_by.as_deref_mut() {
-        if !keys.iter_mut().all(|expr| rewrite_expr_in_place(expr, ctx)) {
+        if !rewrite_exprs::rewrite_expr_slice(keys, &mut |e| rewrite_expr_in_place(e, ctx)) {
             return false;
         }
     }
@@ -418,104 +422,29 @@ fn rewrite_projection_clause(
 }
 
 fn rewrite_set_item(item: &mut SetItem, ctx: &mut RewriteCtx<'_>) -> bool {
-    match item {
-        SetItem::Property { target: lhs, value }
-        | SetItem::ReplaceAll { target: lhs, value }
-        | SetItem::MergeMap { target: lhs, value }
-        | SetItem::LabelsFunction {
-            target: lhs, value, ..
-        } => rewrite_write_target(lhs, ctx) && rewrite_expr_in_place(value, ctx),
-        SetItem::Labels {
-            target: lhs,
-            labels,
-        } => {
-            rewrite_write_target(lhs, ctx)
-                && labels
-                    .iter_mut()
-                    .all(|label| rewrite_label_expr(label, ctx))
-        }
-    }
+    let target = ctx.target;
+    rewrite_exprs::rewrite_set_item(
+        item,
+        &mut |lhs| relate_ir::root_variable(lhs) != Some(target),
+        &mut |e| rewrite_expr_in_place(e, ctx),
+    )
 }
 
 fn rewrite_remove_item(item: &mut RemoveItem, ctx: &mut RewriteCtx<'_>) -> bool {
-    match item {
-        RemoveItem::Property { target: lhs } => rewrite_write_target(lhs, ctx),
-        RemoveItem::Labels {
-            target: lhs,
-            labels,
-        } => {
-            rewrite_write_target(lhs, ctx)
-                && labels
-                    .iter_mut()
-                    .all(|label| rewrite_label_expr(label, ctx))
-        }
-    }
-}
-
-fn rewrite_write_target(lhs: &mut Expr, ctx: &mut RewriteCtx<'_>) -> bool {
-    relate_ir::root_variable(lhs) != Some(ctx.target) && rewrite_expr_in_place(lhs, ctx)
+    let target = ctx.target;
+    rewrite_exprs::rewrite_remove_item(
+        item,
+        &mut |lhs| relate_ir::root_variable(lhs) != Some(target),
+        &mut |e| rewrite_expr_in_place(e, ctx),
+    )
 }
 
 fn rewrite_pattern_exprs(pattern: &mut PathPattern, ctx: &mut RewriteCtx<'_>) -> bool {
-    rewrite_elements(&mut pattern.elements, ctx)
-        && pattern
-            .nodes
-            .iter_mut()
-            .all(|node| rewrite_node_pattern(node, ctx))
-        && pattern
-            .rels
-            .iter_mut()
-            .all(|rel| rewrite_rel_pattern(rel, ctx))
-        && pattern
-            .where_clause
-            .as_deref_mut()
-            .is_none_or(|expr| rewrite_expr_in_place(expr, ctx))
-}
-
-fn rewrite_elements(elements: &mut [PatternElement], ctx: &mut RewriteCtx<'_>) -> bool {
-    elements.iter_mut().all(|element| match element {
-        PatternElement::Node(node) => rewrite_node_pattern(node, ctx),
-        PatternElement::Relationship(rel) => rewrite_rel_pattern(rel, ctx),
-        PatternElement::Quantified(qpp) => rewrite_qpp(qpp, ctx),
-    })
-}
-
-fn rewrite_qpp(qpp: &mut QuantifiedPathPattern, ctx: &mut RewriteCtx<'_>) -> bool {
-    rewrite_elements(&mut qpp.elements, ctx) && rewrite_opt_expr(&mut qpp.where_clause, ctx)
-}
-
-fn rewrite_node_pattern(node: &mut NodePattern, ctx: &mut RewriteCtx<'_>) -> bool {
-    node.label_expr
-        .as_mut()
-        .is_none_or(|le| rewrite_label_expr(le, ctx))
-        && rewrite_opt_expr(&mut node.properties, ctx)
-        && rewrite_opt_expr(&mut node.where_clause, ctx)
-}
-
-fn rewrite_rel_pattern(rel: &mut RelPattern, ctx: &mut RewriteCtx<'_>) -> bool {
-    rel.type_expr
-        .as_mut()
-        .is_none_or(|te| rewrite_label_expr(te, ctx))
-        && rewrite_opt_expr(&mut rel.properties, ctx)
-        && rewrite_opt_expr(&mut rel.where_clause, ctx)
-}
-
-fn rewrite_label_expr(label_expr: &mut LabelExpr, ctx: &mut RewriteCtx<'_>) -> bool {
-    match label_expr {
-        LabelExpr::Dynamic { expr, .. } => rewrite_expr_in_place(expr, ctx),
-        LabelExpr::Not(inner) => rewrite_label_expr(inner, ctx),
-        LabelExpr::And(items) | LabelExpr::Or(items) => {
-            items.iter_mut().all(|item| rewrite_label_expr(item, ctx))
-        }
-        LabelExpr::Label(_) | LabelExpr::Wildcard => true,
-    }
+    rewrite_exprs::rewrite_pattern_exprs(pattern, &mut |e| rewrite_expr_in_place(e, ctx))
 }
 
 fn rewrite_opt_expr(expr: &mut Option<Expr>, ctx: &mut RewriteCtx<'_>) -> bool {
-    match expr {
-        None => true,
-        Some(inner) => rewrite_expr_in_place(inner, ctx),
-    }
+    rewrite_exprs::rewrite_opt_expr(expr, &mut |e| rewrite_expr_in_place(e, ctx))
 }
 
 fn rewrite_expr_in_place(expr: &mut Expr, ctx: &mut RewriteCtx<'_>) -> bool {
@@ -659,7 +588,7 @@ fn expr_mentions(expr: &Expr, target: &SmallName) -> bool {
 }
 
 fn subquery_mentions_or_star(query: &Query, target: &SmallName) -> bool {
-    let hit = std::cell::Cell::new(false);
+    let hit = Cell::new(false);
     relate_ir::walk_query(
         query,
         &mut |clause| {
@@ -689,7 +618,9 @@ fn for_each_clause_binding(clause: &Clause, sink: &mut impl FnMut(&SmallName)) {
             patterns, search, ..
         } => {
             for pat in patterns {
-                for_each_pattern_binding(pat, sink);
+                for name in relate_ir::pattern_anchor_variables(pat) {
+                    sink(&name);
+                }
             }
             if let Some(score) = search.as_deref().and_then(|s| s.score_var.as_ref()) {
                 sink(score);
@@ -697,10 +628,16 @@ fn for_each_clause_binding(clause: &Clause, sink: &mut impl FnMut(&SmallName)) {
         }
         Clause::Create { patterns } => {
             for pat in patterns {
-                for_each_pattern_binding(pat, sink);
+                for name in relate_ir::pattern_anchor_variables(pat) {
+                    sink(&name);
+                }
             }
         }
-        Clause::Merge { pattern, .. } => for_each_pattern_binding(pattern, sink),
+        Clause::Merge { pattern, .. } => {
+            for name in relate_ir::pattern_anchor_variables(pattern) {
+                sink(&name);
+            }
+        }
         Clause::Unwind { alias, .. } => sink(alias),
         Clause::LoadCsv { variable, .. } => sink(variable),
         Clause::Foreach { variable, .. } => sink(variable),
@@ -720,51 +657,16 @@ fn for_each_clause_binding(clause: &Clause, sink: &mut impl FnMut(&SmallName)) {
     }
 }
 
-fn for_each_pattern_binding(pattern: &PathPattern, sink: &mut impl FnMut(&SmallName)) {
-    for name in pattern.path_names() {
-        sink(name);
-    }
-    if let Some(name) = pattern.length_variable.as_deref() {
-        sink(name);
-    }
-    for n in &pattern.nodes {
-        if let Some(v) = &n.variable {
-            sink(v);
-        }
-    }
-    for r in &pattern.rels {
-        if let Some(v) = &r.variable {
-            sink(v);
-        }
-    }
-    relate_ir::walk_pattern_elements(&pattern.elements, &mut |payload| {
-        if let Some(v) = payload.variable() {
-            sink(v);
-        }
-    });
-}
-
 fn pattern_binds(pattern: &PathPattern, target: &SmallName) -> bool {
-    let mut found = false;
-    for_each_pattern_binding(pattern, &mut |name| {
-        if name == target {
-            found = true;
-        }
-    });
-    found
+    relate_ir::pattern_anchor_variables(pattern)
+        .iter()
+        .any(|name| name == target)
 }
 
 fn collect_all_names(clauses: &[Clause]) -> HashSet<String> {
-    let names = std::cell::RefCell::new(HashSet::new());
-    let query = Query {
-        parts: vec![relate_ir::SingleQuery {
-            clauses: clauses.to_vec(),
-        }],
-        union_all: Vec::new(),
-        next: None,
-    };
-    relate_ir::walk_query(
-        &query,
+    let names = RefCell::new(HashSet::new());
+    relate_ir::walk_clauses(
+        clauses,
         &mut |clause| {
             for_each_clause_binding(clause, &mut |binding| {
                 names.borrow_mut().insert(binding.to_string());
@@ -788,28 +690,6 @@ fn collect_all_names(clauses: &[Clause]) -> HashSet<String> {
 
 fn advance_scope(clause: &Clause, in_scope: &mut HashSet<SmallName>) {
     match clause {
-        Clause::Match {
-            patterns, search, ..
-        } => {
-            for pat in patterns {
-                add_pattern_bindings(pat, in_scope);
-            }
-            if let Some(score) = search.as_deref().and_then(|s| s.score_var.as_ref()) {
-                in_scope.insert(score.clone());
-            }
-        }
-        Clause::Create { patterns } => {
-            for pat in patterns {
-                add_pattern_bindings(pat, in_scope);
-            }
-        }
-        Clause::Merge { pattern, .. } => add_pattern_bindings(pattern, in_scope),
-        Clause::Unwind { alias, .. } => {
-            in_scope.insert(alias.clone());
-        }
-        Clause::LoadCsv { variable, .. } => {
-            in_scope.insert(variable.clone());
-        }
         Clause::With { items, .. } => {
             let has_star = items.iter().any(|item| matches!(item.expr, Expr::Star));
             if !has_star {
@@ -824,62 +704,50 @@ fn advance_scope(clause: &Clause, in_scope: &mut HashSet<SmallName>) {
         Clause::Return { .. } => {
             in_scope.clear();
         }
-        Clause::Call { yield_items, .. } => {
-            for (name, alias) in yield_items.items() {
-                in_scope.insert(alias.as_ref().unwrap_or(name).clone());
-            }
-        }
         Clause::CallSubquery { query, .. } => {
-            collect_query_bindings(query, in_scope);
+            relate_ir::walk_query(
+                query,
+                &mut |c| {
+                    for_each_clause_binding(c, &mut |name| {
+                        in_scope.insert(name.clone());
+                    });
+                },
+                &mut |_| {},
+            );
         }
         Clause::Conditional {
             branches,
             else_query,
         } => {
             for (_, body) in branches {
-                collect_query_bindings(body, in_scope);
+                relate_ir::walk_query(
+                    body,
+                    &mut |c| {
+                        for_each_clause_binding(c, &mut |name| {
+                            in_scope.insert(name.clone());
+                        });
+                    },
+                    &mut |_| {},
+                );
             }
             if let Some(body) = else_query {
-                collect_query_bindings(body, in_scope);
+                relate_ir::walk_query(
+                    body,
+                    &mut |c| {
+                        for_each_clause_binding(c, &mut |name| {
+                            in_scope.insert(name.clone());
+                        });
+                    },
+                    &mut |_| {},
+                );
             }
         }
-        _ => {}
-    }
-}
-
-fn collect_query_bindings(query: &Query, out: &mut HashSet<SmallName>) {
-    for part in &query.parts {
-        for clause in &part.clauses {
-            advance_scope(clause, out);
+        other => {
+            for_each_clause_binding(other, &mut |name| {
+                in_scope.insert(name.clone());
+            });
         }
     }
-    if let Some(next) = &query.next {
-        collect_query_bindings(next, out);
-    }
-}
-
-fn add_pattern_bindings(pattern: &PathPattern, out: &mut HashSet<SmallName>) {
-    for name in pattern.path_names() {
-        out.insert(name.clone());
-    }
-    if let Some(name) = pattern.length_variable.as_deref() {
-        out.insert(name.clone());
-    }
-    for n in &pattern.nodes {
-        if let Some(v) = &n.variable {
-            out.insert(v.clone());
-        }
-    }
-    for r in &pattern.rels {
-        if let Some(v) = &r.variable {
-            out.insert(v.clone());
-        }
-    }
-    relate_ir::walk_pattern_elements(&pattern.elements, &mut |payload| {
-        if let Some(v) = payload.variable() {
-            out.insert(v.clone());
-        }
-    });
 }
 
 #[cfg(test)]
