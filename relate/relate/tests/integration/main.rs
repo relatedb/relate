@@ -54,6 +54,7 @@ mod delete_connected_node_at_end;
 mod distinct_bounded;
 mod distinct_differential;
 mod distinct_order_by_base_variable;
+mod duration_between_month_ends;
 mod duration_fraction_truncation;
 mod duration_negative_components;
 mod dynamic_operand_validation;

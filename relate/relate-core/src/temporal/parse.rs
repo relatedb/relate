@@ -4,6 +4,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 
 use crate::{Error, Result, Value};
 
+use super::arith::days_in_month;
 use super::clock::ClockKind;
 use super::construct::date_from_week;
 use super::duration::parse_duration_iso;
@@ -163,20 +164,6 @@ fn parse_date_str(s: &str) -> Result<Temporal> {
 /// for any `i64` year — the check chrono cannot make outside its own range.
 fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
     days_in_month(year, month).is_some_and(|length| (1..=length).contains(&day))
-}
-
-/// The proleptic-Gregorian length of `month` in `year`, or `None` when
-/// `month` is not a month: February follows the 4/100/400 leap rule.
-/// Divisibility tests read the same for negative years, so the calendar
-/// stays proleptic on both sides of year zero.
-fn days_in_month(year: i64, month: u32) -> Option<u32> {
-    Some(match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        _ => return None,
-    })
 }
 
 /// `date(s)` for the exact padded-ISO calendar form `YYYY-MM-DD` —

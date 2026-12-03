@@ -8,10 +8,11 @@
 //! produce it and rejected otherwise ([`read`]), so no second table can
 //! admit a component a reader cannot produce.
 
-use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
+use chrono::{NaiveTime, Timelike};
 
 use crate::{Error, Result, Value};
 
+use super::arith::Ymd;
 use super::civil_epoch_days;
 use super::field::{quarter_of_month, quarter_start_month};
 use super::zone::{add_offset, zone_kind, ZoneSpec};
@@ -180,25 +181,6 @@ fn no_component(kind: &str, key: &str) -> Error {
     Error::ty(format!("no such component '{key}' on a {kind} value"))
 }
 
-/// A local calendar date with an unbounded year: the shape both the chrono
-/// kinds and the proleptic civil forms (±999999999) read through.
-#[derive(Clone, Copy)]
-struct Ymd {
-    year: i64,
-    month: u32,
-    day: u32,
-}
-
-impl From<NaiveDate> for Ymd {
-    fn from(d: NaiveDate) -> Self {
-        Ymd {
-            year: i64::from(d.year()),
-            month: d.month(),
-            day: d.day(),
-        }
-    }
-}
-
 /// An ISO-8601 week and the week-year that owns it.
 struct IsoWeek {
     week_year: i64,
@@ -206,10 +188,6 @@ struct IsoWeek {
 }
 
 impl Ymd {
-    fn epoch_days(self) -> i128 {
-        civil_epoch_days(self.year, self.month, self.day)
-    }
-
     /// ISO weekday, Monday = 1 .. Sunday = 7 (1970-01-01 was a Thursday).
     fn day_of_week(self) -> i64 {
         // The remainder is 0..=6, so the narrowing is exact.

@@ -45,6 +45,13 @@ pub fn civil_epoch_days(year: i64, month: u32, day: u32) -> i128 {
 /// The one inverse: changelog date rendering and any other days→date
 /// consumer consults it instead of re-deriving the algorithm.
 pub fn civil_from_days(days: i128) -> (i64, u32, u32) {
+    let ymd = ymd_from_days(days);
+    (ymd.year, ymd.month, ymd.day)
+}
+
+/// [`civil_from_days`]'s [`Ymd`]-shaped core — the inverse the internal
+/// calendar arithmetic reads, so it speaks the one date type.
+pub(super) fn ymd_from_days(days: i128) -> Ymd {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -54,7 +61,11 @@ pub fn civil_from_days(days: i128) -> (i64, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y } as i64, m, d)
+    Ymd {
+        year: if m <= 2 { y + 1 } else { y } as i64,
+        month: m,
+        day: d,
+    }
 }
 
 /// The civil wall clock's epoch seconds — [`civil_epoch_days`]'s day
@@ -71,33 +82,89 @@ pub(super) fn checked_add_dur(dt: NaiveDateTime, d: Option<ChronoDur>) -> Result
     dt.checked_add_signed(d).ok_or_else(range_err)
 }
 
-pub(super) fn add_months(dt: NaiveDateTime, months: i64) -> Result<NaiveDateTime> {
-    // Total month index over the proleptic calendar, then one euclidean split.
-    // `months` is user-controlled, so the sum is checked: an i64 overflow here
-    // would otherwise reach the range check only through a wrap.
-    let total = (i64::from(dt.year()) * 12 + (i64::from(dt.month()) - 1))
-        .checked_add(months)
-        .ok_or_else(range_err)?;
-    let year = i32::try_from(total.div_euclid(12)).map_err(|_| range_err())?;
-    let month = u32::try_from(total.rem_euclid(12) + 1).map_err(|_| range_err())?;
-    let last = last_day(year, month);
-    let day = dt.day().min(last);
-    let date = NaiveDate::from_ymd_opt(year, month, day).ok_or_else(range_err)?;
-    Ok(date.and_time(dt.time()))
+/// The proleptic month index of `(year, month)` — months since January of
+/// year zero, `year * 12 + month - 1` — the one derivation every month
+/// arithmetic here reads: the month-step totals ([`add_months`],
+/// [`civil_add_months`]) and between's month count.
+pub(super) fn month_index(year: i64, month: u32) -> i128 {
+    i128::from(year) * 12 + i128::from(month) - 1
 }
 
-fn last_day(year: i32, month: u32) -> u32 {
-    NaiveDate::from_ymd_opt(year, month, 1)
-        .and_then(|d| {
-            let next = if month == 12 {
-                year.checked_add(1)
-                    .and_then(|y| NaiveDate::from_ymd_opt(y, 1, 1))
-            } else {
-                NaiveDate::from_ymd_opt(year, month + 1, 1)
-            };
-            next.map(|n| (n - d).num_days() as u32)
-        })
-        .unwrap_or(28)
+/// The proleptic-Gregorian length of `month` in `year`, or `None` when
+/// `month` is not a month: February follows the 4/100/400 leap rule.
+/// Divisibility tests read the same for negative years, so the calendar
+/// stays proleptic on both sides of year zero.
+pub(super) fn days_in_month(year: i64, month: u32) -> Option<u32> {
+    Some(match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    })
+}
+
+/// A local calendar date with an unbounded year: the shape both the chrono
+/// kinds and the proleptic civil forms (±999999999) read through — the one
+/// y/m/d type the temporal module reasons in (component accessors, the
+/// month step, between's operand parts).
+#[derive(Clone, Copy)]
+pub(super) struct Ymd {
+    pub(super) year: i64,
+    pub(super) month: u32,
+    pub(super) day: u32,
+}
+
+impl From<NaiveDate> for Ymd {
+    fn from(d: NaiveDate) -> Self {
+        Ymd {
+            year: i64::from(d.year()),
+            month: d.month(),
+            day: d.day(),
+        }
+    }
+}
+
+impl Ymd {
+    /// The proleptic epoch day count — the one derivation every day
+    /// arithmetic here reads.
+    pub(super) fn epoch_days(self) -> i128 {
+        civil_epoch_days(self.year, self.month, self.day)
+    }
+}
+
+/// The date moved by `months` calendar months over the unbounded civil
+/// calendar, the day clamped to the target month's length — the one
+/// month-step rule: [`add_months`] (chrono range) delegates here, and
+/// between's decomposition steps through it. One home for the month-step
+/// rule and the month-length fact ([`days_in_month`]).
+///
+/// The two invariants below hold by construction (`rem_euclid` lands the
+/// month in 1..=12, and every month of every i64 year has a length), so
+/// they are stated as expects — the same discipline as
+/// [`shift_time_of_day`]'s bounded narrowing — never silent fallbacks.
+pub(super) fn civil_add_months(date: Ymd, months: i64) -> Result<Ymd> {
+    // The step total over the proleptic month index; unbounded i64 years
+    // make it an i128, checked back to the i64 year range.
+    let total = month_index(date.year, date.month) + i128::from(months);
+    let year = i64::try_from(total.div_euclid(12)).map_err(|_| range_err())?;
+    let month = u32::try_from(total.rem_euclid(12) + 1).expect("rem_euclid lands a valid month");
+    let length = days_in_month(year, month).expect("every civil month has a length");
+    Ok(Ymd {
+        year,
+        month,
+        day: date.day.min(length),
+    })
+}
+
+pub(super) fn add_months(dt: NaiveDateTime, months: i64) -> Result<NaiveDateTime> {
+    // The one month-step rule is the civil one ([`civil_add_months`]);
+    // the chrono-range check stays at this boundary, the year narrowed
+    // into chrono's i32 before `NaiveDate` takes it.
+    let stepped = civil_add_months(Ymd::from(dt.date()), months)?;
+    let year = i32::try_from(stepped.year).map_err(|_| range_err())?;
+    let date = NaiveDate::from_ymd_opt(year, stepped.month, stepped.day).ok_or_else(range_err)?;
+    Ok(date.and_time(dt.time()))
 }
 
 /// Shift a time of day by `nanos`, wrapping within the day. `rem_euclid`
