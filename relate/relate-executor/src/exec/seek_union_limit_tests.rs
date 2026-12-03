@@ -6,25 +6,19 @@ use std::collections::HashSet;
 
 use relate_core::Value;
 
-use crate::exec::test_support::{exec_autocommit, exec_cypher};
-use crate::graph::test_support::seed_id_nodes;
-use crate::graph::Graph;
+use crate::exec::test_support::exec_cypher;
+use crate::graph::test_support::mixed_crossover_store;
 
 #[test]
 fn plain_limit_and_skip_limit_end_to_end_on_mixed_crossover_disjunction() {
-    let g = Graph::default();
-    g.begin_write().unwrap();
-    seed_id_nodes(&g, &["Person"], 0..500, &[]);
-    seed_id_nodes(&g, &["Post"], 0..1300, &[]);
-    g.commit_write();
-    exec_autocommit(&g, "CREATE RANGE INDEX person_id FOR (n:Person) ON (n.id)").unwrap();
-    exec_autocommit(&g, "CREATE RANGE INDEX post_id FOR (n:Post) ON (n.id)").unwrap();
+    let fixture = mixed_crossover_store();
+    let g = &fixture.graph;
 
     // 1. Plain LIMIT 5 with residual filter: cap forwards into seek_union,
     //    declining seek_union (1800 <= 4*500) and halting at 5 admitted rows.
     let _ = crate::ctx::take_node_reads();
     let r_lim = exec_cypher(
-        &g,
+        g,
         "MATCH (n:Person|Post) WHERE n.id < 300 AND n.id >= 10 RETURN n.id AS id LIMIT 5",
     );
     let reads_lim = crate::ctx::take_node_reads();
@@ -41,7 +35,7 @@ fn plain_limit_and_skip_limit_end_to_end_on_mixed_crossover_disjunction() {
     // 2. SKIP 3 LIMIT 5: forwards want = 8, emits 5 valid rows.
     let _ = crate::ctx::take_node_reads();
     let r_skip = exec_cypher(
-        &g,
+        g,
         "MATCH (n:Person|Post) WHERE n.id < 300 RETURN n.id AS id SKIP 3 LIMIT 5",
     );
     let reads_skip = crate::ctx::take_node_reads();
@@ -59,7 +53,7 @@ fn plain_limit_and_skip_limit_end_to_end_on_mixed_crossover_disjunction() {
     //    and returns the exact lowest 5 ids across both arms.
     let _ = crate::ctx::take_node_reads();
     let r_ord = exec_cypher(
-        &g,
+        g,
         "MATCH (n:Person|Post) WHERE n.id < 300 RETURN n.id AS id ORDER BY id LIMIT 5",
     );
     let reads_ord = crate::ctx::take_node_reads();
@@ -82,7 +76,7 @@ fn plain_limit_and_skip_limit_end_to_end_on_mixed_crossover_disjunction() {
     //    and returns 5 distinct valid ids.
     let _ = crate::ctx::take_node_reads();
     let r_dist = exec_cypher(
-        &g,
+        g,
         "MATCH (n:Person|Post) WHERE n.id < 300 RETURN DISTINCT n.id AS id LIMIT 5",
     );
     let reads_dist = crate::ctx::take_node_reads();
@@ -105,7 +99,7 @@ fn plain_limit_and_skip_limit_end_to_end_on_mixed_crossover_disjunction() {
     // 5. Uncapped control: seek_union stays engaged (800 candidates) and returns all 600 matches.
     let _ = crate::ctx::take_node_reads();
     let r_all = exec_cypher(
-        &g,
+        g,
         "MATCH (n:Person|Post) WHERE n.id < 300 RETURN n.id AS id",
     );
     let reads_all = crate::ctx::take_node_reads();

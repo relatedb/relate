@@ -133,7 +133,9 @@ pub(crate) fn try_scan_filter_batch(
     // forward, the un-optimised default — recorded once, the way the
     // single driving row records it once.
     super::record_walk_start(WalkStart::seed_side_forward());
-    let seed = &rows[0];
+    let [seed] = rows else {
+        return Ok(None);
+    };
     // LABS-1452: the plain cap's want bounds the output, so the chain stops
     // once that many kept rows exist; no cap is `None` and the chain runs
     // to the end, as before. The test hook below stands the pushdown down

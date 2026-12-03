@@ -848,9 +848,11 @@ impl Graph {
         self.all_node_ids().len()
     }
 
-    /// O(1) approximate total node count (node table entries; mirrors
-    /// [`Self::label_count`] as a plan/cost-gate population estimate without
-    /// scanning or allocating).
+    /// O(1) one-sided upper estimate of visible nodes (occupied `IdVec` slots,
+    /// including version chains of deleted nodes). Because this never
+    /// under-estimates live rows, cost gates comparing it against visible label
+    /// counts stay conservative under delete churn without scanning or
+    /// allocating.
     pub(crate) fn approx_node_count(&self) -> u64 {
         self.nodes.len() as u64
     }

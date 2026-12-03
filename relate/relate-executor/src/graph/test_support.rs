@@ -38,6 +38,43 @@ pub(crate) fn seed_id_nodes(
     }
 }
 
+/// Shared mixed-crossover disjunction fixture: 500 `:Person` (`id` `0..500`) +
+/// 1,300 `:Post` (`id` `0..1300`) with range indexes on both `id` properties.
+/// For `n.id < 300`, `Person` (60%) exceeds ADR-0493's 25% crossover gate while
+/// `Post` (23.1%) stays index-served.
+pub(crate) struct MixedCrossoverStore {
+    pub(crate) graph: Graph,
+    pub(crate) far_person: NodeId,
+    pub(crate) far_post: NodeId,
+}
+
+pub(crate) fn mixed_crossover_store() -> MixedCrossoverStore {
+    let graph = Graph::default();
+    graph.begin_write().unwrap();
+    seed_id_nodes(&graph, &["Person"], 0..499, &[]);
+    let far_person = graph
+        .create_node(
+            vec!["Person".into()],
+            BTreeMap::from([("id".into(), Value::Int(499))]),
+        )
+        .unwrap();
+    seed_id_nodes(&graph, &["Post"], 0..1299, &[]);
+    let far_post = graph
+        .create_node(
+            vec!["Post".into()],
+            BTreeMap::from([("id".into(), Value::Int(1299))]),
+        )
+        .unwrap();
+    graph.commit_write();
+    range_index(&graph, "Person", "id");
+    range_index(&graph, "Post", "id");
+    MixedCrossoverStore {
+        graph,
+        far_person,
+        far_post,
+    }
+}
+
 /// Two committed `:N` endpoint nodes, shared by the relationship tests.
 pub(crate) fn endpoints(g: &Graph) -> (NodeId, NodeId) {
     g.begin_write().unwrap();

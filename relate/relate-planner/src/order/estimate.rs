@@ -67,6 +67,31 @@ pub fn range_seek_gated(window: u64, scan_rows: Option<u64>) -> bool {
     scan_rows.is_some_and(|scan| !range_seek_wins(window, scan))
 }
 
+/// Minimum ratio of crossover-declined rows to `want` for early plain-`LIMIT`
+/// halting to beat materializing a mixed-crossover disjunction union (mirrors
+/// ADR-0493's quarter-population crossover).
+const PLAIN_LIMIT_HALT_FACTOR: u64 = 4;
+
+/// Maximum ratio of total store node slots to crossover-declined rows for a
+/// full-store fallback scan to stay bounded relative to the union's label scan.
+const PLAIN_LIMIT_FALLBACK_FACTOR: u64 = 4;
+
+/// Whether a plain `SKIP+LIMIT` bound (`want`, no `ORDER BY` / `DISTINCT`)
+/// should decline a mixed-crossover disjunction union upfront rather than
+/// materializing and sorting it. Fires only when at least one arm is
+/// crossover-declined (`declined_rows > 0`), halting at `want` saves at least
+/// `PLAIN_LIMIT_HALT_FACTOR`x work, and the store is not dominated by unrelated
+/// labels (`approx_store_nodes <= PLAIN_LIMIT_FALLBACK_FACTOR * declined_rows`).
+pub fn plain_limit_declines_mixed_union(
+    want: usize,
+    declined_rows: u64,
+    approx_store_nodes: u64,
+) -> bool {
+    declined_rows > 0
+        && (want as u64).saturating_mul(PLAIN_LIMIT_HALT_FACTOR) < declined_rows
+        && approx_store_nodes <= declined_rows.saturating_mul(PLAIN_LIMIT_FALLBACK_FACTOR)
+}
+
 /// One canonical endpoint ladder (LABS-351): a bound variable is one
 /// row, then the best measured index signal (equality, the range window,
 /// CONTAINS, then label rows), then the unmeasured rank sentinels.

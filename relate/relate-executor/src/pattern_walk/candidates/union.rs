@@ -4,8 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use relate_core::{NodeId, Result};
+use relate_core::{NodeId, Result, Value};
 use relate_ir::DisjunctionArms;
+use relate_names::SmallName;
 
 use crate::overlay::ExecGraph;
 use crate::tiered_set::{id_word, TieredWordSet, WordHash};
@@ -19,6 +20,12 @@ pub(super) enum ArmSource {
     Scan(Vec<String>),
 }
 
+/// Phase-1 crossover classification for one disjunction arm.
+enum ArmClass {
+    Serve(Vec<String>),
+    Declined(Vec<String>),
+}
+
 /// Result of attempting a per-arm disjunction union for one seek:
 /// - `Full`: every arm was index-served (no label scan needed).
 /// - `Partial`: at least one arm was index-served while at least one sibling
@@ -27,6 +34,25 @@ pub(super) enum ArmSource {
 pub(super) enum UnionAttempt {
     Full(Vec<NodeId>),
     Partial(Vec<ArmSource>),
+}
+
+/// Render one disjunction arm's borrowed label names into the graph lookup's
+/// `String` key space (one render per arm).
+pub(super) fn arm_labels<'a>(arm: impl Iterator<Item = &'a SmallName>) -> Vec<String> {
+    arm.map(|label| label.to_string()).collect()
+}
+
+/// Look up one non-empty disjunction arm (or conjunction base) through
+/// [`ExecGraph::lookup_nodes_upto`]: non-empty label lists always serve.
+pub(super) fn lookup_arm(
+    graph: &ExecGraph<'_>,
+    labels: &[String],
+    props: &BTreeMap<String, Value>,
+    cap: Option<usize>,
+) -> Vec<NodeId> {
+    graph
+        .lookup_nodes_upto(labels, props, cap)
+        .expect("a disjunction arm's labels are non-empty: lookup_nodes always serves")
 }
 
 /// The disjunction fold's union serve (LABS-1083): every arm's label set
@@ -38,12 +64,9 @@ pub(super) enum UnionAttempt {
 ///
 /// An arm with no serving index declines the whole union, as does a union
 /// where every arm exceeds ADR-0493's crossover threshold. Under a plain
-/// `SKIP+LIMIT` cap (`plain_want`, no `ORDER BY` / `DISTINCT`), when at least
-/// one arm is crossover-declined (high match density) and the store is not
-/// dominated by unrelated labels, declining before materializing any arm
-/// avoids building and sorting thousands of candidates just to emit `want`
-/// rows. Selective disjunctions (zero declined arms) and unrelated-label-heavy
-/// stores still take the indexed union.
+/// `SKIP+LIMIT` cap (`plain_want`, no `ORDER BY` / `DISTINCT`),
+/// [`relate_planner::plain_limit_declines_mixed_union`] decides before any arm
+/// is materialized whether halting early beats building and sorting the union.
 pub(super) fn seek_union(
     graph: &ExecGraph<'_>,
     seek: &Seek,
@@ -52,30 +75,29 @@ pub(super) fn seek_union(
 ) -> Result<Option<UnionAttempt>> {
     // Phase 1: classify each arm's crossover once (O(log N) posting-length
     // probe, zero materialization).
-    let mut declined_rows: u64 = 0;
-    let arm_states: Vec<(Vec<String>, bool)> = arms
-        .arms()
-        .map(|arm| {
-            // Map-bridge: the graph's label lookups stay String-keyed; one
-            // arm's labels render once per candidate selection, at the graph
-            // call itself — the arms stay the classifier's borrowed views.
-            let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
-            let declined = match seek.crossover_declined_rows(graph, &labels) {
+    let (arm_classes, declined_rows) = arms.arms().fold(
+        (Vec::with_capacity(arms.disjuncts().len()), 0u64),
+        |(mut classes, declined_rows), arm| {
+            let labels = arm_labels(arm);
+            match seek.crossover_declined_rows(graph, &labels) {
                 Some(rows) => {
-                    declined_rows = declined_rows.saturating_add(rows);
-                    true
+                    classes.push(ArmClass::Declined(labels));
+                    (classes, declined_rows.saturating_add(rows))
                 }
-                None => false,
-            };
-            (labels, declined)
-        })
-        .collect();
+                None => {
+                    classes.push(ArmClass::Serve(labels));
+                    (classes, declined_rows)
+                }
+            }
+        },
+    );
 
     if let Some(want) = plain_want {
-        if declined_rows > 0
-            && (want as u64).saturating_mul(4) < declined_rows
-            && graph.base().approx_node_count() <= declined_rows.saturating_mul(4)
-        {
+        if relate_planner::plain_limit_declines_mixed_union(
+            want,
+            declined_rows,
+            graph.base().approx_node_count(),
+        ) {
             return Ok(None);
         }
     }
@@ -83,14 +105,16 @@ pub(super) fn seek_union(
     // Phase 2: serve non-declined arms via index without re-running the
     // crossover probe; defer label scans for declined arms until the union
     // is actually selected.
-    let mut plan: Vec<ArmSource> = Vec::with_capacity(arm_states.len());
-    for (labels, declined) in arm_states {
-        if declined {
-            plan.push(ArmSource::Scan(labels));
-        } else if let Some(ids) = seek.serve(graph, &labels, None) {
-            plan.push(ArmSource::Served(ids.into_ids()));
-        } else {
-            return Ok(None);
+    let mut plan: Vec<ArmSource> = Vec::with_capacity(arm_classes.len());
+    for class in arm_classes {
+        match class {
+            ArmClass::Declined(labels) => plan.push(ArmSource::Scan(labels)),
+            ArmClass::Serve(labels) => {
+                let Some(ids) = seek.serve(graph, &labels, None) else {
+                    return Ok(None);
+                };
+                plan.push(ArmSource::Served(ids.into_ids()));
+            }
         }
     }
     if !plan
@@ -117,9 +141,7 @@ pub(super) fn materialize_union(
     let empty_props = BTreeMap::new();
     let per_arm = plan.into_iter().map(|source| match source {
         ArmSource::Served(ids) => ids,
-        ArmSource::Scan(labels) => graph
-            .lookup_nodes_upto(&labels, &empty_props, None)
-            .expect("an arm's labels are non-empty: lookup_nodes always serves"),
+        ArmSource::Scan(labels) => lookup_arm(graph, &labels, &empty_props, None),
     });
     union_dedup(per_arm)
 }

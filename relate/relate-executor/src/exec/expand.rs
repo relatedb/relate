@@ -323,15 +323,14 @@ pub(crate) fn match_node(
         ..
     } = *pm;
     let np = &path.nodes[idx];
+    let start_scan = idx == 0 && path.rels.is_empty();
     let candidates = match forced {
         Some(id) => match forced_candidate(np, probe, id) {
             Some(ids) => ids,
             None => return Ok(()),
         },
         None => {
-            let plain_want = (idx == 0 && path.rels.is_empty())
-                .then(|| sink.plain_want())
-                .flatten();
+            let plain_want = start_scan.then(|| sink.plain_want()).flatten();
             node_candidates_for_want(graph, np, &row, params, residual.conjuncts, plain_want)?
         }
     };
@@ -359,10 +358,7 @@ pub(crate) fn match_node(
     // the candidates ascend strictly (checked, never assumed — an index seek
     // or a bound start need not), so no later id enters the window.
     let id_ordered_var = np.variable.as_ref().filter(|_| {
-        idx == 0
-            && path.rels.is_empty()
-            && forced.is_none()
-            && candidates.windows(2).all(|pair| pair[0] < pair[1])
+        start_scan && forced.is_none() && candidates.windows(2).all(|pair| pair[0] < pair[1])
     });
     for id in candidates {
         graph.cancel_tick()?;

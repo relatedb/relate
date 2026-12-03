@@ -22,8 +22,8 @@ mod strategy_tests;
 mod wcoj;
 
 pub use estimate::{
-    best_seek, crossover_scan_rows, endpoint_estimate, plan_value_buckets, range_seek_gated,
-    where_conjuncts_of, Basis, Bound, Estimate, SeekPick,
+    best_seek, crossover_scan_rows, endpoint_estimate, plain_limit_declines_mixed_union,
+    plan_value_buckets, range_seek_gated, where_conjuncts_of, Basis, Bound, Estimate, SeekPick,
 };
 use estimate::{endpoint_bound, label_hits, RANK_BARE};
 pub use junction::{

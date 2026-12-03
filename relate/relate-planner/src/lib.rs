@@ -82,7 +82,7 @@ pub use crate::order::{
 };
 /// ADR-0493's range-seek crossover policy — `pub` for the executor
 /// funnel, the policy's second consumer (the ladder is the first).
-pub use crate::order::{crossover_scan_rows, range_seek_gated};
+pub use crate::order::{crossover_scan_rows, plain_limit_declines_mixed_union, range_seek_gated};
 pub use crate::plan::{
     plan, plan_any_clause, plan_contains_dynamic_operands, plan_contains_in_transactions,
     plan_has_bound_float_integer_site, plan_is_create_only, plan_missing_parameters,

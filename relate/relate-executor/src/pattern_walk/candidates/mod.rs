@@ -37,7 +37,9 @@ mod union;
 mod union_tests;
 
 pub(crate) use seek::{id_fn_conversion, leaf_seek, IdConversion, Seek, ServedIds};
-use union::{materialize_union, seek_union, union_dedup, ArmSource, UnionAttempt};
+use union::{
+    arm_labels, lookup_arm, materialize_union, seek_union, union_dedup, ArmSource, UnionAttempt,
+};
 
 /// Whether the funnel's scan answers `node` with its exact matches: a
 /// static label conjunction or a disjunction fold both key the label
@@ -396,8 +398,7 @@ pub(crate) fn node_candidates_for_want(
         params,
         Ask {
             conjuncts,
-            cap: None,
-            plain_want,
+            stop: plain_want.map_or(Stop::Unbounded, Stop::PlainWant),
         },
     )
 }
@@ -421,8 +422,7 @@ pub(crate) fn node_candidate_stream(
                 np,
                 Ask {
                     conjuncts,
-                    cap: None,
-                    plain_want: None,
+                    stop: Stop::Unbounded,
                 },
                 graph,
                 row,
@@ -436,14 +436,40 @@ pub(crate) fn node_candidate_stream(
     )
 }
 
+/// Mutually exclusive candidate-stopping policy carried by [`Ask`]:
+/// - `Unbounded`: collect all matching candidates.
+/// - `Capped(n)`: exact-scan stop at `n + 1` matches ([`node_candidates_capped`]).
+/// - `PlainWant(n)`: plain `SKIP+LIMIT` row bound for 0-hop scans
+///   ([`node_candidates_for_want`]).
+#[derive(Clone, Copy)]
+enum Stop {
+    Unbounded,
+    Capped(usize),
+    PlainWant(usize),
+}
+
+impl Stop {
+    fn exact_cap(self) -> Option<usize> {
+        match self {
+            Stop::Capped(n) => Some(n),
+            Stop::Unbounded | Stop::PlainWant(_) => None,
+        }
+    }
+
+    fn plain_want(self) -> Option<usize> {
+        match self {
+            Stop::PlainWant(n) => Some(n),
+            Stop::Unbounded | Stop::Capped(_) => None,
+        }
+    }
+}
+
 /// What one funnel call asks of its seek strategy: the residual's bare
-/// conjuncts, the exact-scan cap (`cap`), and an optional plain `SKIP+LIMIT`
-/// row bound (`plain_want`) for 0-hop scans.
+/// conjuncts and its single [`Stop`] policy.
 #[derive(Clone, Copy)]
 struct Ask<'a> {
     conjuncts: &'a [Expr],
-    cap: Option<usize>,
-    plain_want: Option<usize>,
+    stop: Stop,
 }
 
 /// A capped funnel answer: the complete candidate list when at most
@@ -485,8 +511,7 @@ pub(crate) fn node_candidates_capped(
             params,
             Ask {
                 conjuncts,
-                cap: Some(cap),
-                plain_want: None,
+                stop: Stop::Capped(cap),
             },
         )?,
         cap,
@@ -647,11 +672,9 @@ fn binding_arm_stream(
     row: &Row,
     params: &BTreeMap<String, Value>,
 ) -> Result<CandidateStream> {
-    let Ask {
-        conjuncts,
-        cap,
-        plain_want,
-    } = ask;
+    let Ask { conjuncts, stop } = ask;
+    let cap = stop.exact_cap();
+    let plain_want = stop.plain_want();
     // The pattern's property map, lazily and exactly once per arm that
     // needs it (binding the thunk itself derives nothing).
     let props = map_thunk(graph, row, np, params);
@@ -839,28 +862,19 @@ fn scan_disjunction_arms(
     cap: Option<usize>,
 ) -> Result<Option<Vec<NodeId>>> {
     if !props.is_empty() {
-        // The per-arm serve of the map's equalities: one arm's labels
-        // render once per arm (the map-bridge), each arm's lookup
-        // always serving — an arm's labels are non-empty, and a
-        // non-empty seek is the lookup's one `Some` shape.
-        return union_dedup(arms.arms().map(|arm| {
-            let labels: Vec<String> = arm.map(|label| label.to_string()).collect();
-            graph
-                .lookup_nodes_upto(&labels, props, cap)
-                .expect("an arm's labels are non-empty: lookup_nodes always serves")
-        }))
+        return union_dedup(
+            arms.arms()
+                .map(|arm| lookup_arm(graph, &arm_labels(arm), props, cap)),
+        )
         .map(Some);
     }
     // No equalities to key on: the fold's And-with-arms shape scans
     // its conjunction base (the pre-fold label scan), the `Or` arms
     // filtering per candidate — the base labels are non-empty, so
-    // the lookup's one decline (the both-empty shape) cannot fire:
-    // the same always-served expect the per-arm serve above states.
+    // the lookup's one decline (the both-empty shape) cannot fire.
     if !arms.base().is_empty() {
-        let labels: Vec<String> = arms.base().iter().map(|label| label.to_string()).collect();
-        return Ok(Some(graph.lookup_nodes_upto(&labels, props, cap).expect(
-            "the base labels are non-empty: lookup_nodes always serves",
-        )));
+        let labels = arm_labels(arms.base().iter().copied());
+        return Ok(Some(lookup_arm(graph, &labels, props, cap)));
     }
     Ok(None)
 }

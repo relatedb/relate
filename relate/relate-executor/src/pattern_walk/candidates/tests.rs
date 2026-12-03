@@ -757,22 +757,9 @@ fn only_exact_scan_shapes_answer_a_capped_probe() {
 /// to an all-nodes scan.
 #[test]
 fn mixed_crossover_disjunction_seeks_indexed_arm_and_scans_declined_arm() {
-    let g = Graph::default();
+    let fixture = test_support::mixed_crossover_store();
+    let g = &fixture.graph;
     g.begin_write().unwrap();
-    test_support::seed_id_nodes(&g, &["Person"], 0..499, &[]);
-    let far_person = g
-        .create_node(
-            vec!["Person".into()],
-            BTreeMap::from([("id".into(), Value::Int(499))]),
-        )
-        .unwrap();
-    test_support::seed_id_nodes(&g, &["Post"], 0..1299, &[]);
-    let far_post = g
-        .create_node(
-            vec!["Post".into()],
-            BTreeMap::from([("id".into(), Value::Int(1299))]),
-        )
-        .unwrap();
     let dual = g
         .create_node(
             vec!["Person".into(), "Post".into()],
@@ -780,23 +767,21 @@ fn mixed_crossover_disjunction_seeks_indexed_arm_and_scans_declined_arm() {
         )
         .unwrap();
     g.commit_write();
-    test_support::range_index(&g, "Person", "id");
-    test_support::range_index(&g, "Post", "id");
 
     let ids = candidates_with(
-        &g,
+        g,
         &or_node(Some("n"), &["Person", "Post"]),
         &[comparison("n", "id", BinaryOp::Lt, Expr::Int(300))],
     );
     // Only a label scan on the crossover-declined `Person` arm can admit a
     // `Person` node past the `< 300` window.
     assert!(
-        ids.contains(&far_person),
+        ids.contains(&fixture.far_person),
         "declined Person arm should fall back to label scan"
     );
     // Only a range seek on the `Post` arm excludes a `Post` node past `< 300`.
     assert!(
-        !ids.contains(&far_post),
+        !ids.contains(&fixture.far_post),
         "indexed Post arm should stay range-seeked"
     );
     // Dual-labeled node inside the window appears once in the deduplicated union.
