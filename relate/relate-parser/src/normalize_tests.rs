@@ -328,20 +328,28 @@ fn brackets_after_a_dash_render_as_written() {
     );
 }
 
-/// A string followed by `:` is a map-literal key: parameters are not map
+/// A string followed by `:` is a property-map key: parameters are not map
 /// keys and the key is structural, so it stays in the template (quoted);
-/// the value position still normalizes.
+/// the value position still normalizes. A map-literal *expression* no
+/// longer accepts a string key (rejected, as in Neo4j), so the reachable
+/// form is a pattern property map.
 #[test]
 fn map_key_strings_stay() {
     assert_eq!(
-        template("RETURN {'a': 1}"),
-        "RETURN { 'a' : $__AUTO_INT_0__ }"
+        template("CREATE (n {'a': 1})"),
+        "CREATE ( n { 'a' : $__AUTO_INT_0__ } )"
     );
     // Different keys, different templates — never a shared plan.
-    assert_ne!(template("RETURN {'a': 1}"), template("RETURN {'b': 1}"));
+    assert_ne!(
+        template("CREATE (n {'a': 1})"),
+        template("CREATE (n {'b': 1})")
+    );
     // The quoted and identifier spellings of one key keep distinct
     // templates (a miss, never a wrong key).
-    assert_ne!(template("RETURN {'a': 1}"), template("RETURN {a: 1}"));
+    assert_ne!(
+        template("CREATE (n {'a': 1})"),
+        template("CREATE (n {a: 1})")
+    );
 }
 
 /// LOAD CSV's `FIELDTERMINATOR` requires a literal string; the URL, an
@@ -554,7 +562,7 @@ fn rewritten_statement_parses() {
         "MATCH (n:User {id: 'alice'}) RETURN n.name",
         "MATCH (n) WHERE n.age > 21 AND n.name STARTS WITH 'a' RETURN n ORDER BY n.age LIMIT 5",
         "MATCH (n) WHERE n.t IN [1, 2, 3] RETURN n",
-        "RETURN { 'name': 'x', age: 5 } AS m",
+        "RETURN { name: 'x', age: 5 } AS m",
         "UNWIND [1, 2] AS x RETURN x",
         "MATCH (n {id: $uid}) RETURN n",
         "match (n:person) return n limit 10",
@@ -565,7 +573,10 @@ fn rewritten_statement_parses() {
         "RETURN [1, 2, 3][0] AS first",
         "MATCH (n) RETURN n.tags[1] AS t",
         "RETURN xs[1..3] AS s",
-        "RETURN {'a': 1}['a'] AS v",
+        "RETURN {a: 1}['a'] AS v",
+        // The pattern-position string key (the still-reachable form of a
+        // quoted map key — an expression map literal rejects one).
+        "CREATE (n {'a': 1})",
         "RETURN [[1, 2][0], 3] AS xs",
         // The keyword-operand positions the preceding-token-only form of
         // the rule missed (stellar round 1): atoms, a CASE's END, and

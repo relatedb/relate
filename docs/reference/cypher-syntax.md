@@ -488,17 +488,18 @@ CLI's `--load-csv-remote`, an `http://` or `https://` URL also works.
 CREATE INDEX idx_name FOR (n:Label) ON (n.property);
 CREATE INDEX idx_name IF NOT EXISTS FOR (n:Label) ON (n.property);
 CREATE VECTOR INDEX idx FOR (n:Label) ON (n.embedding)
-  OPTIONS {indexConfig: {'vector.dimensions': 384, 'vector.similarity_function': 'cosine'}};
+  OPTIONS {indexConfig: {`vector.dimensions`: 384, `vector.similarity_function`: 'cosine'}};
 CREATE VECTOR INDEX idx FOR (n:Label) ON (n.embedding) WITH [n.category];
 CREATE FULLTEXT INDEX idx FOR (n:Label) ON EACH [n.title, n.body];
 CREATE POINT INDEX idx FOR (n:Label) ON (n.location);
 ```
 
 The `indexConfig` keys are dotted (`vector.dimensions`,
-`vector.similarity_function`) and must be single-quoted — a map literal
-rejects an unquoted dotted key (`{vector.dimensions: 384}` is a parse
-error). A relationship vector index targets the relationship pattern
-form: `CREATE VECTOR INDEX idx FOR ()-[r:TYPE]-() ON (r.embedding)`.
+`vector.similarity_function`) and must be backticked — a map literal
+takes name keys, so an unquoted dotted key (`{vector.dimensions: 384}`)
+is a parse error. A relationship vector index targets the relationship
+pattern form: `CREATE VECTOR INDEX idx FOR ()-[r:TYPE]-() ON
+(r.embedding)`.
 
 `WITH [...]` declares the additional properties a vector search may filter
 on (see SEARCH). `CREATE FULLTEXT INDEX` indexes one or more string

@@ -105,6 +105,7 @@ mod labs680_safe_mode;
 mod labs801_reltype_ids;
 mod labs832_phase_envelope;
 mod load_csv;
+mod map_literal_string_key;
 mod markdown_vault_e2e;
 mod match_mode_bindings;
 mod match_shape_validation;

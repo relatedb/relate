@@ -884,6 +884,7 @@ mod interp;
 mod is_predicate;
 mod labels;
 mod literals;
+mod map_key;
 mod names;
 // The operator spellings (ADR-0505 §2) — imported explicitly by the
 // submodules that use them (`case`, `expressions`, `is_predicate`,
@@ -898,6 +899,10 @@ mod search;
 mod show;
 mod statement;
 mod types;
+
+// The map-literal key grammar lives in its own leaf; imported here so
+// the subtree's `use super::*` glob imports see it unchanged.
+use map_key::MapKeyGrammar;
 
 #[cfg(test)]
 mod tests;

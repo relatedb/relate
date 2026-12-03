@@ -329,17 +329,7 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Parameter(tok.literal.into_owned()))
             }
             TokenType::LeftBracket => self.parse_list_literal(),
-            TokenType::LeftBrace => {
-                // CIP-272: `{k : v IN map [WHERE p] | k' : v'}` and
-                // `{item IN list [WHERE p] | k' : v'}` are map comprehensions;
-                // anything else (including `{k: v IN m}`, whose value is a
-                // genuine IN expression) stays a map literal.
-                if let Some(mc) = self.try_parse_map_comprehension() {
-                    return Ok(mc);
-                }
-                let pairs = self.parse_map_literal()?;
-                Ok(Expr::Map(pairs))
-            }
+            TokenType::LeftBrace => self.parse_brace_primary(),
             TokenType::LeftParen => {
                 if self.node_pattern_precedes_relationship() {
                     return self.parse_pattern_predicate();
@@ -408,21 +398,7 @@ impl<'a> Parser<'a> {
                     return Ok(Expr::Variable(SmallName::from_name(&tok.literal)));
                 }
                 self.next_token(); // consume (
-                let distinct = if self.peek_type() == TokenType::DISTINCT {
-                    self.next_token();
-                    true
-                } else if self.all_is_set_quantifier() {
-                    self.next_token();
-                    false
-                } else {
-                    false
-                };
-                let args = self.parse_arg_list()?;
-                Ok(Expr::FunctionCall(FunctionCallExpr {
-                    name: SmallName::from_name(&tok.literal),
-                    args,
-                    distinct,
-                }))
+                self.parse_call_tail(&tok)
             }
             TokenType::CASE => {
                 // `case` can be an ordinary bound variable (CIP-190
@@ -444,82 +420,11 @@ impl<'a> Parser<'a> {
                 }
                 self.parse_case_expr()
             }
-            TokenType::ALL => self.parse_quantifier_or_function(),
-            TokenType::Identifier => {
+            TokenType::ALL => {
                 self.next_token();
-                let name_lower = tok.literal.to_ascii_lowercase();
-
-                // Quantifiers
-                if (name_lower == "any" || name_lower == "none" || name_lower == "single")
-                    && self.peek_type() == TokenType::LeftParen
-                {
-                    self.backup();
-                    return self.parse_quantifier_or_function();
-                }
-
-                // allReduce(acc = init, x IN list | expr, predicate)
-                if name_lower == "allreduce" && self.peek_type() == TokenType::LeftParen {
-                    return self.parse_allreduce_expr();
-                }
-
-                // shortestPath / allShortestPaths
-                if (name_lower == "shortestpath" || name_lower == "allshortestpaths")
-                    && self.peek_type() == TokenType::LeftParen
-                {
-                    self.next_token(); // consume (
-                    let pattern = self.parse_pattern_path()?;
-                    self.expect(TokenType::RightParen)?;
-                    return Ok(Expr::ShortestPath(Box::new(ShortestPathExpr {
-                        pattern,
-                        all: name_lower == "allshortestpaths",
-                    })));
-                }
-
-                // normalize(input [, normalForm]) — the optional second argument
-                // is a bare normal-form keyword (NFC/NFD/NFKC/NFKD), not an
-                // ordinary expression (CIP-132), so it needs dedicated parsing.
-                if name_lower == "normalize" && self.peek_type() == TokenType::LeftParen {
-                    return self.parse_normalize_call();
-                }
-
-                // trim([[LEADING|TRAILING|BOTH] [trimCharacterString] FROM] input) —
-                // the GQL TRIM special form (CIP-149) is a distinct grammar production
-                // from an ordinary comma-separated argument list.
-                if name_lower == "trim" && self.peek_type() == TokenType::LeftParen {
-                    return self.parse_trim_call();
-                }
-
-                // PROPERTY_EXISTS(<element variable>, <property name>) (CIP-247) —
-                // the second argument is a bare property-name identifier, not an
-                // ordinary expression, so it needs dedicated parsing.
-                if name_lower == "property_exists" && self.peek_type() == TokenType::LeftParen {
-                    return self.parse_property_exists_call();
-                }
-
-                // Function call
-                if self.peek_type() == TokenType::LeftParen {
-                    self.next_token(); // consume (
-                    let distinct = if self.peek_type() == TokenType::DISTINCT {
-                        self.next_token();
-                        true
-                    } else if self.all_is_set_quantifier() {
-                        // ALL is the explicit (default) set-quantifier; semantically
-                        // equivalent to omitting the quantifier entirely.
-                        self.next_token();
-                        false
-                    } else {
-                        false
-                    };
-                    let args = self.parse_arg_list()?;
-                    return Ok(Expr::FunctionCall(FunctionCallExpr {
-                        name: SmallName::from_name(&tok.literal),
-                        args,
-                        distinct,
-                    }));
-                }
-
-                Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+                self.parse_quantifier_or_function(&tok)
             }
+            TokenType::Identifier => self.parse_identifier_primary(),
             TokenType::VECTOR => {
                 self.next_token();
                 if self.peek_type() == TokenType::LeftParen {
@@ -603,8 +508,113 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn parse_quantifier_or_function(&mut self) -> ParseResult<Expr> {
+    /// The `{` primary: a CIP-272 map comprehension when the shape is one,
+    /// else a map literal — whose keys are names only, a quoted
+    /// string-literal key (`{'a': 1}`) being a syntax error, as in Neo4j.
+    fn parse_brace_primary(&mut self) -> ParseResult<Expr> {
+        // CIP-272: `{k : v IN map [WHERE p] | k' : v'}` and
+        // `{item IN list [WHERE p] | k' : v'}` are map comprehensions;
+        // anything else (including `{k: v IN m}`, whose value is a
+        // genuine IN expression) stays a map literal.
+        if let Some(mc) = self.try_parse_map_comprehension() {
+            return Ok(mc);
+        }
+        let pairs = self.parse_map_literal(MapKeyGrammar::Name)?;
+        Ok(Expr::Map(pairs))
+    }
+
+    /// An `Identifier` primary: the keyword special forms (the quantifier
+    /// spellings, `allReduce`, `shortestPath`/`allShortestPaths`,
+    /// `normalize`, `trim`, `property_exists`), then a function call,
+    /// else the variable read.
+    fn parse_identifier_primary(&mut self) -> ParseResult<Expr> {
         let tok = self.next_token();
+        let name_lower = tok.literal.to_ascii_lowercase();
+
+        // Every special form is a call shape: the name must be followed
+        // by `(`, so one guard holds that precondition and each arm
+        // states only its distinct production.
+        if self.peek_type() == TokenType::LeftParen {
+            return match name_lower.as_str() {
+                // Quantifiers
+                "any" | "none" | "single" => self.parse_quantifier_or_function(&tok),
+                // allReduce(acc = init, x IN list | expr, predicate)
+                "allreduce" => self.parse_allreduce_expr(),
+                // shortestPath / allShortestPaths
+                "shortestpath" => {
+                    self.next_token(); // consume (
+                    let pattern = self.parse_pattern_path()?;
+                    self.expect(TokenType::RightParen)?;
+                    Ok(Expr::ShortestPath(Box::new(ShortestPathExpr {
+                        pattern,
+                        all: false,
+                    })))
+                }
+                "allshortestpaths" => {
+                    self.next_token(); // consume (
+                    let pattern = self.parse_pattern_path()?;
+                    self.expect(TokenType::RightParen)?;
+                    Ok(Expr::ShortestPath(Box::new(ShortestPathExpr {
+                        pattern,
+                        all: true,
+                    })))
+                }
+                // normalize(input [, normalForm]) — the optional second
+                // argument is a bare normal-form keyword (NFC/NFD/NFKC/NFKD),
+                // not an ordinary expression (CIP-132), so it needs
+                // dedicated parsing.
+                "normalize" => self.parse_normalize_call(),
+                // trim([[LEADING|TRAILING|BOTH] [trimCharacterString]
+                // FROM] input) — the GQL TRIM special form (CIP-149) is a
+                // distinct grammar production from an ordinary
+                // comma-separated argument list.
+                "trim" => self.parse_trim_call(),
+                // PROPERTY_EXISTS(<element variable>, <property name>)
+                // (CIP-247) — the second argument is a bare property-name
+                // identifier, not an ordinary expression, so it needs
+                // dedicated parsing.
+                "property_exists" => self.parse_property_exists_call(),
+                // Function call
+                _ => {
+                    self.next_token(); // consume (
+                    self.parse_call_tail(&tok)
+                }
+            };
+        }
+
+        Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+    }
+
+    /// The generic function-call tail the `COLLECT` arm and
+    /// [`Parser::parse_identifier_primary`] share: the callee token and
+    /// its `(` are consumed, the optional `DISTINCT`/`ALL` set-quantifier
+    /// is read, the argument list parses, and the `FunctionCallExpr`
+    /// builds. The COUNT arm keeps its own single-argument form, and
+    /// `parse_quantifier_or_function`'s fallback keeps its own
+    /// DISTINCT-only modifier read — the ALL branch is deliberately
+    /// absent there, so `any(ALL x IN list)` stays a syntax error
+    /// instead of a call.
+    fn parse_call_tail(&mut self, tok: &Token<'a>) -> ParseResult<Expr> {
+        // DISTINCT sets the dedup flag; ALL is the explicit (default)
+        // set-quantifier, semantically equivalent to omitting it — either
+        // keyword is consumed, and only DISTINCT makes the call distinct.
+        let distinct = self.peek_type() == TokenType::DISTINCT;
+        if distinct || self.all_is_set_quantifier() {
+            self.next_token();
+        }
+        let args = self.parse_arg_list()?;
+        Ok(Expr::FunctionCall(FunctionCallExpr {
+            name: SmallName::from_name(&tok.literal),
+            args,
+            distinct,
+        }))
+    }
+
+    /// The quantifier-or-function production shared by the `ALL` keyword
+    /// and the identifier spellings: entered with the callee name
+    /// consumed — `(` current for the quantifier and call shapes, and no
+    /// paren for the bare-variable fallback (`RETURN all`).
+    pub(super) fn parse_quantifier_or_function(&mut self, tok: &Token<'a>) -> ParseResult<Expr> {
         let name_lower = tok.literal.to_ascii_lowercase();
 
         if self.peek_type() == TokenType::LeftParen {
