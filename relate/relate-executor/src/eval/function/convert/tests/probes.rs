@@ -448,6 +448,10 @@ fn conversions_match_adr_0175_string_forms() {
         ("toInteger('\\u00A07\\u00A0')".to_string(), int(7)),
         ("toInteger('')".to_string(), NULL),
         ("toFloat('')".to_string(), NULL),
+        // The hex-float exponent's digits are FloatingDecimal's ASCII-only
+        // test: a Unicode digit is not a digit to toFloat(), whatever
+        // toInteger()'s steps accept.
+        ("toFloat('0x1p１')".to_string(), NULL),
     ]);
     // --- Cypher comments in the literal fallback ---
     // Neo4j parses the string with the Cypher parser, whose lexer skips
@@ -466,6 +470,68 @@ fn conversions_match_adr_0175_string_forms() {
         ("toInteger('1 /* unterminated')".to_string(), NULL),
     ]);
     check_probes(rows);
+}
+
+// Neo4j's `toInteger()` string pipeline reads digits the way the JDK does
+// — every character through `Character.digit`: the pure-digit forms the
+// exact-decimal parse fronts directly (Neo4j reaches them through
+// `parseLong` first; same values, same `i64` bounds, same out-of-range
+// answer), and the `BigDecimal` mantissa and exponent — so a string of
+// Unicode decimal digits converts with the integer its digit values
+// spell, a mixed-script run included, and only the Cypher25-literal
+// fallback's own forms (hex/octal tokens, underscore separators) stay
+// ASCII-digit. `toFloat()`'s `parseDouble` step is a separate surface and
+// is not probed here.
+#[test]
+fn to_integer_parses_unicode_decimal_digits() {
+    let max = i64::MAX;
+    check_probes(vec![
+        ("toInteger('１２３')", int(123)),
+        ("toInteger('١٢٣')", int(123)),
+        ("toInteger('１')", int(1)),
+        ("toInteger('٥')", int(5)),
+        ("toInteger('५')", int(5)),
+        ("toInteger('１٢5')", int(125)),
+        // The sign is ASCII on every step, and the trim is ≤ U+0020.
+        ("toInteger('-１２')", int(-12)),
+        ("toInteger('+١')", int(1)),
+        ("toInteger(' １２３ ')", int(123)),
+        ("toInteger('＋１２３')", NULL),
+        ("toInteger('－１２３')", NULL),
+        // parseLong accepts leading zeros, whatever the script.
+        ("toInteger('００１')", int(1)),
+        // The exact-decimal step: Unicode mantissa and exponent digits,
+        // truncating toward zero like BigDecimal.longValue().
+        ("toInteger('１２.５')", int(12)),
+        ("toInteger('-１.５')", int(-1)),
+        ("toInteger('.٥')", int(0)),
+        ("toInteger('1e２')", int(100)),
+        ("toInteger('１e-1')", int(0)),
+        // The range check is the same one out of range raises 22N03 for.
+        (
+            "toInteger('９２２３３７２０３６８５４７７５８０７')",
+            int(max),
+        ),
+        ("toInteger('９２２３３７２０３６８５４７７５８０８')", OUT),
+        (
+            "toIntegerOrNull('９２２３３７２０３６８５４７７５８０８')",
+            NULL,
+        ),
+        // The OrNull spelling and the list elements parse identically.
+        ("toIntegerOrNull('١٢٣')", int(123)),
+        (
+            "toIntegerList(['１２３', 'x'])",
+            list(vec![Value::Int(123), Value::Null]),
+        ),
+        // A non-digit in any script is a parse failure — null, the three
+        // steps exhausted.
+        ("toInteger('１x')", NULL),
+        ("toInteger('x１')", NULL),
+        ("toInteger('１ 2')", NULL),
+        ("toInteger('0x１F')", NULL),
+        ("toInteger('１_000')", NULL),
+        ("toInteger('')", NULL),
+    ]);
 }
 
 // `toStringList()` routes through the shared list-conversion scaffold like
