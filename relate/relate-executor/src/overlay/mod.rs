@@ -765,33 +765,42 @@ impl<'a> ExecGraph<'a> {
             );
         };
 
-        let ts = self.snapshot_ts();
+        let (ts, skip_in_dense, mut overlay_tail) = {
+            let s = cell.borrow();
+            let mut skip: HashSet<NodeId> =
+                HashSet::with_capacity(s.batch.deleted_nodes.len() + s.batch.nodes.len());
+            skip.extend(s.batch.deleted_nodes.iter().copied());
+            skip.extend(s.batch.nodes.keys().copied());
+            let mut tail = Vec::new();
+            if range.include_overflow {
+                let label_name = label_id.map(|lid| self.base.label_name(lid));
+                for (&id, node) in &s.batch.nodes {
+                    if !s.batch.deleted_nodes.contains(&id)
+                        && label_name
+                            .as_deref()
+                            .is_none_or(|name| node.labels.iter().any(|l| l == name))
+                    {
+                        tail.push(id);
+                    }
+                }
+            }
+            (s.snapshot_ts(), skip, tail)
+        };
+        overlay_tail.sort_unstable();
+        overlay_tail.dedup();
+
         let step = chunk_size.max(1);
         let mut buf = Vec::with_capacity(step);
         let mut halted = false;
         self.base
             .for_each_node_chunk_in_range_at(range, ts, step, label_id, |chunk| {
-                buf.clear();
-                {
-                    let s = cell.borrow();
-                    for &id in chunk {
-                        if s.batch.deleted_nodes.contains(&id) {
-                            continue;
-                        }
-                        if label_id.is_some() {
-                            if s.batch.nodes.contains_key(&id) {
-                                continue;
-                            }
-                        } else if !s.batch.created_nodes.is_empty()
-                            && s.batch.created_nodes.contains(&id)
-                        {
-                            continue;
-                        }
-                        buf.push(id);
-                    }
-                }
                 if let Err(e) = self.cancel_tick() {
                     return ControlFlow::Break(Err(e));
+                }
+                buf.clear();
+                buf.extend_from_slice(chunk);
+                if !skip_in_dense.is_empty() {
+                    buf.retain(|id| !skip_in_dense.contains(id));
                 }
                 if buf.is_empty() {
                     return ControlFlow::Continue(());
@@ -807,29 +816,8 @@ impl<'a> ExecGraph<'a> {
             })?;
 
         if !halted && range.include_overflow {
-            let mut tail = Vec::new();
-            {
-                let s = cell.borrow();
-                if let Some(lid) = label_id {
-                    let label_name = self.base.label_name(lid);
-                    for (&id, node) in &s.batch.nodes {
-                        if !s.batch.deleted_nodes.contains(&id)
-                            && node.labels.iter().any(|l| l == label_name.as_ref())
-                        {
-                            tail.push(id);
-                        }
-                    }
-                } else {
-                    for &id in &s.batch.created_nodes {
-                        if !s.batch.deleted_nodes.contains(&id) {
-                            tail.push(id);
-                        }
-                    }
-                }
-            }
-            tail.sort_unstable();
-            tail.dedup();
-            for slice in tail.chunks(step) {
+            for slice in overlay_tail.chunks(step) {
+                self.cancel_tick()?;
                 if let ControlFlow::Break(()) = f(slice)? {
                     break;
                 }

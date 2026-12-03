@@ -17,6 +17,7 @@
 //! label-disjunction union arm (LABS-1083), and the scan tail.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{BinaryOp, DisjunctionArms, Expr, LabelScanShape, NodePattern};
@@ -378,6 +379,34 @@ pub(crate) enum CandidateStream {
 impl CandidateStream {
     pub(crate) fn is_empty(&self) -> bool {
         matches!(self, Self::Ids(ids) if ids.is_empty())
+    }
+
+    /// Visit candidates in bounded slices of at most `chunk_size`, stopping
+    /// early on `ControlFlow::Break(())`. For `AllNodes`, streams chunks via
+    /// [`ExecGraph::for_each_node_chunk`] and bumps `count_node_reads` per
+    /// emitted chunk so PROFILE Db Hits stays exact and reflects early
+    /// `LIMIT` termination.
+    pub(crate) fn for_each_batch(
+        &self,
+        graph: &ExecGraph<'_>,
+        chunk_size: usize,
+        mut f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
+    ) -> Result<()> {
+        let step = chunk_size.max(1);
+        match self {
+            Self::AllNodes => graph.for_each_node_chunk(step, |chunk| {
+                crate::ctx::count_node_reads(chunk.len() as u64);
+                f(chunk)
+            }),
+            Self::Ids(ids) => {
+                for batch in ids.chunks(step) {
+                    if let ControlFlow::Break(()) = f(batch)? {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 }
 

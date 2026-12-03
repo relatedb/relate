@@ -703,22 +703,12 @@ impl<'a> PipelineRunner<'a> {
             return Ok(());
         }
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
-        self.execute_slice(starts, &mut start_filter, None, sink)
-    }
-
-    fn execute_slice(
-        &mut self,
-        ids: &[NodeId],
-        start_filter: &mut PreparedNodeFilter<'a>,
-        head_proven: Option<&ProvenHop>,
-        sink: &mut dyn MorselSink,
-    ) -> Result<()> {
-        for batch in ids.chunks(BATCH_ROWS) {
+        for batch in starts.chunks(BATCH_ROWS) {
             self.ctx.graph.cancel_tick()?;
             if sink.halted() {
                 break;
             }
-            self.execute_batch(batch, start_filter, head_proven, sink)?;
+            self.execute_batch(batch, &mut start_filter, None, sink)?;
         }
         Ok(())
     }
@@ -772,24 +762,18 @@ impl<'a> PipelineRunner<'a> {
             return Ok(());
         }
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
-        match starts {
-            CandidateStream::AllNodes => self.ctx.graph.for_each_node_chunk(BATCH_ROWS, |chunk| {
-                self.ctx.graph.cancel_tick()?;
-                if sink.halted() {
-                    return Ok(ControlFlow::Break(()));
-                }
-                crate::ctx::count_node_reads(chunk.len() as u64);
-                self.execute_batch(chunk, &mut start_filter, head_proven, sink)?;
-                if sink.halted() {
-                    Ok(ControlFlow::Break(()))
-                } else {
-                    Ok(ControlFlow::Continue(()))
-                }
-            }),
-            CandidateStream::Ids(ids) => {
-                self.execute_slice(ids, &mut start_filter, head_proven, sink)
+        starts.for_each_batch(self.ctx.graph, BATCH_ROWS, |batch| {
+            self.ctx.graph.cancel_tick()?;
+            if sink.halted() {
+                return Ok(ControlFlow::Break(()));
             }
-        }
+            self.execute_batch(batch, &mut start_filter, head_proven, sink)?;
+            if sink.halted() {
+                Ok(ControlFlow::Break(()))
+            } else {
+                Ok(ControlFlow::Continue(()))
+            }
+        })
     }
 }
 
