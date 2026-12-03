@@ -203,7 +203,7 @@ fn ranked_seeks(
 /// The pattern's labels in the graph lookups' String key space — rendered
 /// once per candidate selection, never per row.
 fn pattern_labels(np: &NodePattern) -> Vec<String> {
-    np.label_names().map(|label| label.to_string()).collect()
+    arm_labels(np.label_names())
 }
 
 /// One node pattern's seek-side preparation — the single derivation both

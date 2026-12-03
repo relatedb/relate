@@ -848,13 +848,13 @@ impl Graph {
         self.all_node_ids().len()
     }
 
-    /// O(1) one-sided upper estimate of visible nodes (occupied `IdVec` slots,
-    /// including version chains of deleted nodes). Because this never
-    /// under-estimates live rows, cost gates comparing it against visible label
-    /// counts stay conservative under delete churn without scanning or
-    /// allocating.
+    /// O(1) one-sided upper estimate of visible nodes (dense slot span plus
+    /// overflow entries, holes and deleted version chains included). Because
+    /// this never under-estimates live rows, cost gates comparing it against
+    /// visible label counts stay conservative under delete churn without
+    /// scanning or allocating.
     pub(crate) fn approx_node_count(&self) -> u64 {
-        self.nodes.len() as u64
+        self.nodes.upper_len() as u64
     }
 
     /// True inside a write that records redo; replay (`apply_redo_inner`) does not.

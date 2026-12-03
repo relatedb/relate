@@ -302,6 +302,13 @@ impl<T> IdVec<T> {
         self.slots.read().expect("id store lock").dense.len()
     }
 
+    /// O(1) one-sided upper bound on live entries: dense span (holes included)
+    /// plus side-map entries, with no slot iteration.
+    pub(super) fn upper_len(&self) -> usize {
+        let store = self.slots.read().expect("id store lock");
+        store.dense.len() + store.overflow.len()
+    }
+
     /// The census harness's one read of the slot placement (worktree
     /// scratch): dense span, occupied dense slots, and side-map entries.
     #[cfg(feature = "research")]

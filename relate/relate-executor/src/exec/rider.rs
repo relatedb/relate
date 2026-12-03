@@ -327,7 +327,7 @@ impl BindingSink for PathSink<'_, '_, '_, '_> {
 
     fn plain_want(&self) -> Option<usize> {
         match self {
-            PathSink::Probe(_) => Some(1),
+            PathSink::Probe(probe) => probe.plain_want(),
             PathSink::Collect(sink) => sink.plain_want(),
             PathSink::Stream { .. } => None,
         }
