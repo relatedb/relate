@@ -345,6 +345,42 @@ fn match_where_aggregation_stays_rejected() {
     assert!(err.contains("InvalidAggregation"), "{err}");
 }
 
+// REL8-2592: the same rejection reaches the spellings that used to slip
+// past it — an aggregate hidden behind a boolean constant fold
+// (`OR true` / `AND false`) or behind the planner's QPP exemption (a
+// quantified path pattern in the same MATCH), which failed only at
+// execution on a populated graph and silently accepted on an empty one.
+#[test]
+fn match_where_aggregation_rejects_through_constant_folds_and_qpps() {
+    let mut c = connection();
+    for query in [
+        "MATCH (n1:Person) WHERE (count(*) > 1) OR true RETURN n1.name",
+        "MATCH (n1:Person) WHERE false AND (count(*) > 1) RETURN n1.name",
+        "MATCH (:Genre)-[:IN_GENRE*2]-(n1:Person) WHERE (count(*) > 1) OR true RETURN n1.name",
+        "MATCH (n:Person)-[:KNOWS*1..2]->(m) WHERE count(*) > 1 RETURN n",
+        "MATCH (n:Person)-[:KNOWS*1..2]->(m) WHERE n.age > count(*) RETURN n",
+        // The agreeing non-constant shape, unchanged.
+        "MATCH (n1:Person) WHERE (count(*) > 1) OR (n1.name = 'x') RETURN n1.name",
+    ] {
+        let err = err_text(c.query(query));
+        assert!(
+            err.contains("InvalidAggregation: aggregations are not allowed in WHERE"),
+            "{query}: {err}"
+        );
+    }
+    // The legal neighbours stay legal: a plain aggregation, one beside
+    // the same constant-folded boolean, the aggregating WHERE of an
+    // aggregating WITH (HAVING), and a QPP MATCH with a plain predicate.
+    for query in [
+        "MATCH (n) RETURN count(*) AS c",
+        "MATCH (n) RETURN count(*) AS c, true OR false AS t",
+        "MATCH (u:U) WITH u.v AS g, count(*) AS c WHERE count(*) > 2 RETURN collect(g) AS gs",
+        "MATCH (n:Person)-[:KNOWS*1..2]->(m) WHERE n.age > 1 RETURN n",
+    ] {
+        c.query(query).unwrap_or_else(|e| panic!("{query}: {e}"));
+    }
+}
+
 // The floor the relaxation must not cross (ReturnOrderBy2 [14] /
 // ReturnOrderBy6 [5]): aggregation in ORDER BY of a non-aggregating,
 // non-DISTINCT projection stays invalid, and a complex non-aggregate part

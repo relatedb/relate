@@ -264,3 +264,43 @@ fn aggregates_nested_in_aggregates_reject_through_every_spelling() {
         accepted(src);
     }
 }
+
+/// REL8-2592: a MATCH's WHERE is a per-row filter, never a HAVING — an
+/// aggregate in it rejects with the one `InvalidAggregation`, whatever
+/// the boolean around it folds to and whether or not the pattern carries
+/// a quantified path pattern. The QPP form used to slip past the check
+/// (the planner's QPP exemption), failing only at execution on a
+/// populated graph and silently accepting on an empty one; the
+/// constant-folded forms hide the aggregate behind `OR true` /
+/// `AND false`, which the reference engine still rejects at compile time.
+/// The legal neighbours plan: an aggregating projection, and the
+/// aggregating WHERE of an aggregating WITH (HAVING, ADR-0453).
+#[test]
+fn an_aggregate_in_a_match_where_rejects_qpp_or_constant_folded_alike() {
+    for src in [
+        "MATCH (n1:Person) WHERE (count(*) > 1) OR true RETURN n1.name",
+        "MATCH (n1:Person) WHERE false AND (count(*) > 1) RETURN n1.name",
+        "MATCH (:Genre)-[:IN_GENRE*2]-(n1:Person) WHERE (count(*) > 1) OR true RETURN n1.name",
+        "MATCH (n:Person)-[:KNOWS*1..2]->(m) WHERE count(*) > 1 RETURN n",
+        "MATCH (n:Person)-[:KNOWS*1..2]->(m) WHERE n.age > count(*) RETURN n",
+        // The agreeing non-constant shape, unchanged.
+        "MATCH (n1:Person) WHERE (count(*) > 1) OR (n1.name = 'x') RETURN n1.name",
+    ] {
+        let err = rejection(src);
+        assert!(
+            err.contains("InvalidAggregation: aggregations are not allowed in WHERE"),
+            "{src}: {err}"
+        );
+    }
+    for src in [
+        "MATCH (n) RETURN count(*) AS c",
+        // A legal aggregation context stays legal beside the same
+        // constant-folded boolean.
+        "MATCH (n) RETURN count(*) AS c, true OR false AS t",
+        "MATCH (u:U) WITH u.v AS g, count(*) AS c WHERE count(*) > 2 RETURN collect(g) AS gs",
+        // A QPP-bearing MATCH with a plain predicate is untouched.
+        "MATCH (n:Person)-[:KNOWS*1..2]->(m) WHERE n.age > 1 RETURN n",
+    ] {
+        accepted(src);
+    }
+}

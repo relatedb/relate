@@ -16,7 +16,7 @@ use crate::expr_check::{check_expr, check_nonneg_int_arg, check_pred, is_delete_
 use crate::names::catalog_output_names;
 use crate::pattern::{
     check_juxtaposition, check_path_exprs, check_write_label_exprs, check_write_rels,
-    collect_qpp_group_names, element_has_qpp,
+    collect_qpp_group_names,
 };
 
 use super::chain::validate_nested_body;
@@ -62,9 +62,6 @@ pub(super) fn check_match_clause(
     // pattern half stays in `where_clause`, the score-referencing half
     // rides the SEARCH clause's `post_where`. Both halves go through
     // the same WHERE policy, stated once in [`check_match_where`].
-    let has_qpp = patterns
-        .iter()
-        .any(|pattern| pattern.elements.iter().any(element_has_qpp));
     if let Some(search) = search {
         // Every value expression of the (possibly nested, CIP-278) source
         // tree — the control slots and the CIP-240 decomposed predicates'
@@ -84,39 +81,33 @@ pub(super) fn check_match_clause(
         // variable enters scope — its one defining read — under the
         // same policy as the pattern half.
         if let Some(post) = &search.post_where {
-            check_match_where(env, is_write_procedure, has_qpp, post)?;
+            check_match_where(env, is_write_procedure, post)?;
         }
     }
     if let Some(w) = where_clause {
-        check_match_where(env, is_write_procedure, has_qpp, w)?;
+        check_match_where(env, is_write_procedure, w)?;
     }
 
     Ok(())
 }
 
-/// The MATCH WHERE policy, one table over (has QPP, is an aggregation):
-/// aggregation is rejected outright unless a quantified path pattern is
-/// present, and the predicate is checked unless the QPP aggregation
-/// exemption applies. Every WHERE a MATCH carries goes through it — a
-/// plain MATCH's single WHERE and both halves of a SEARCH MATCH's split
-/// outer WHERE (ADR-0678) alike.
+/// The MATCH WHERE policy: an aggregation is rejected outright — a
+/// MATCH's WHERE is a per-row filter, never a HAVING (the aggregating
+/// WHERE is the projection subclause's, ADR-0453) — and the predicate is
+/// checked. A quantified path pattern exempts nothing: the reference
+/// engine rejects the aggregate there too (REL8-2592 — a QPP-bearing
+/// MATCH's aggregating WHERE used to slip past this check, failing only
+/// at execution on a populated graph and silently accepting on an empty
+/// one). Every WHERE a MATCH carries goes through it — a plain MATCH's
+/// single WHERE and both halves of a SEARCH MATCH's split outer WHERE
+/// (ADR-0678) alike.
 fn check_match_where(
     env: &mut Env,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    has_qpp: bool,
     w: &Expr,
 ) -> Result<()> {
-    match (has_qpp, is_agg_expr(w)) {
-        // no QPP: aggregations never legal, the predicate checked
-        (false, _) => {
-            reject_agg_in_pred(w)?;
-            check_pred(env, is_write_procedure, w)
-        }
-        // QPP present, plain predicate: checked
-        (true, false) => check_pred(env, is_write_procedure, w),
-        // the QPP aggregation exemption: neither rule applies
-        (true, true) => Ok(()),
-    }
+    reject_agg_in_pred(w)?;
+    check_pred(env, is_write_procedure, w)
 }
 
 /// The one write-clause pattern sequence, shared by CREATE and MERGE:

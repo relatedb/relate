@@ -267,14 +267,6 @@ pub(crate) fn pattern_contains_dynamic_operands(pattern: &PathPattern) -> bool {
     })
 }
 
-pub(crate) fn element_has_qpp(element: &PatternElement) -> bool {
-    match element {
-        PatternElement::Quantified(_) => true,
-        PatternElement::Relationship(rel) => rel.quantified,
-        PatternElement::Node(_) => false,
-    }
-}
-
 /// 42N66: a `shortestPath()`/`allShortestPaths()` pattern may not traverse a
 /// relationship variable the enclosing scope already binds ("Bound
 /// relationships are not allowed in calls to the shortestPath() function").
