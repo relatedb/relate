@@ -420,18 +420,51 @@ fn lsqb_q6_q9_shape_combines_cross_filter_and_terminal_hop_folding() {
     let q_exists =
         "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
                     WHERE p1 <> p3 AND NOT EXISTS { (p1)-[:KNOWS]-(p3) } RETURN count(*)";
+    let q_id_fn =
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
+                   WHERE id(p1) <> id(p3) AND NOT EXISTS { MATCH (p1)-[:KNOWS]-(p3) } RETURN count(*)";
+    let q_elem_id =
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
+                     WHERE elementId(p1) <> elementId(p3) AND NOT EXISTS { MATCH (p1)-[:KNOWS]-(p3) } RETURN count(*)";
 
     let r1 = differential(&g, q_pred, ExpectedEngagement::Engaged);
     let r2 = differential(&g, q_exists, ExpectedEngagement::Engaged);
+    let r3 = differential(&g, q_id_fn, ExpectedEngagement::Engaged);
+    let r4 = differential(&g, q_elem_id, ExpectedEngagement::Engaged);
     assert_eq!(r1.rows, r2.rows);
+    assert_eq!(r1.rows, r3.rows);
+    assert_eq!(r1.rows, r4.rows);
     let Value::Int(cnt) = r1.rows[0][0] else {
         panic!("expected Int count");
     };
     assert!(cnt > 0, "expected non-zero LSQB Q6/Q9 count");
 
     // Verify PROFILE stays off Walker (reports folded count, not KernelRung::Walker).
-    for q in [q_pred, q_exists] {
+    for q in [q_pred, q_exists, q_id_fn, q_elem_id] {
         let _ = assert_off_walker(&g, q);
+    }
+
+    // Ordering comparisons on `id(a) <op> id(b)` engage in O(1) as well.
+    let q_id_lt =
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
+                   WHERE id(p1) < id(p3) AND NOT EXISTS { MATCH (p1)-[:KNOWS]-(p3) } RETURN count(*)";
+    let q_id_not_gte =
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
+                        WHERE NOT (id(p1) >= id(p3)) AND NOT EXISTS { MATCH (p1)-[:KNOWS]-(p3) } RETURN count(*)";
+    let r_lt = differential(&g, q_id_lt, ExpectedEngagement::Engaged);
+    let r_not_gte = differential(&g, q_id_not_gte, ExpectedEngagement::Engaged);
+    assert_eq!(r_lt.rows, r_not_gte.rows);
+    let _ = assert_off_walker(&g, q_id_lt);
+
+    // Mismatched identity forms (`id(p1) <> p3`) and bare-node ordering (`p1 < p3`)
+    // must NOT compile to NodeSlotCmp.
+    for q_declined in [
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
+         WHERE id(p1) <> p3 RETURN count(*)",
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person)-[:HAS_INTEREST]->(t:Tag) \
+         WHERE p1 < p3 RETURN count(*)",
+    ] {
+        let _ = differential(&g, q_declined, ExpectedEngagement::Declined);
     }
 }
 

@@ -14,7 +14,7 @@ use relate_ir::Direction;
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::SelectionMask;
 use crate::exec::join::csr_intersect::{peer_run, CsrCache};
-use crate::exec::kernels::matcher::CrossSlotFilter;
+use crate::exec::kernels::matcher::{CrossSlotFilter, NodeSlotCmpOp};
 use crate::exec::kernels::program::InternedLabels;
 use crate::exec::morsel_pipeline::{smaller_degree_side, MorselChunk};
 use crate::store::RelTypes;
@@ -25,7 +25,7 @@ pub(crate) enum PreparedCrossFilter<'a> {
     NodeSlotCmp {
         slot_a: usize,
         slot_b: usize,
-        equal: bool,
+        op: NodeSlotCmpOp,
     },
     EdgeExists {
         slot_a: usize,
@@ -67,14 +67,15 @@ impl<'a> StageCrossFilters<'a> {
         let mut hops: Vec<Vec<PreparedCrossFilter<'a>>> = (0..k).map(|_| Vec::new()).collect();
         let mut unique_types: Vec<RelTypes> = Vec::new();
 
+        let shift = |slot: usize| {
+            slot.checked_sub(slot_offset).ok_or_else(|| {
+                relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
+            })
+        };
         for &raw in filters {
             let [raw_a, raw_b] = raw.slots();
-            let slot_a = raw_a.checked_sub(slot_offset).ok_or_else(|| {
-                relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
-            })?;
-            let slot_b = raw_b.checked_sub(slot_offset).ok_or_else(|| {
-                relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
-            })?;
+            let slot_a = shift(raw_a)?;
+            let slot_b = shift(raw_b)?;
             let max_slot = slot_a.max(slot_b);
             debug_assert!(
                 max_slot <= k,
@@ -82,11 +83,9 @@ impl<'a> StageCrossFilters<'a> {
             );
 
             let prepared = match raw {
-                CrossSlotFilter::NodeSlotCmp { equal, .. } => PreparedCrossFilter::NodeSlotCmp {
-                    slot_a,
-                    slot_b,
-                    equal,
-                },
+                CrossSlotFilter::NodeSlotCmp { op, .. } => {
+                    PreparedCrossFilter::NodeSlotCmp { slot_a, slot_b, op }
+                }
                 CrossSlotFilter::EdgeExists {
                     rel,
                     dir,
@@ -183,15 +182,11 @@ fn eval_filters(
             break;
         }
         match filter {
-            PreparedCrossFilter::NodeSlotCmp {
-                slot_a,
-                slot_b,
-                equal,
-            } => {
+            PreparedCrossFilter::NodeSlotCmp { slot_a, slot_b, op } => {
                 let col_a = &chunk.nodes[*slot_a];
                 let col_b = &chunk.nodes[*slot_b];
                 for i in 0..count {
-                    if mask.is_set(i) && (col_a[i] == col_b[i]) != *equal {
+                    if mask.is_set(i) && !op.matches(col_a[i], col_b[i]) {
                         mask.clear(i);
                     }
                 }
