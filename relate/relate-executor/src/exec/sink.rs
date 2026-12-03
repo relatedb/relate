@@ -282,7 +282,7 @@ mod tests {
     /// match sink finishes each row with.
     fn projection_of(query: &Query) -> SinkProjection<'_> {
         let g = Graph::default();
-        sinkable_projection(&ExecGraph::read(&g), &query.parts[0].clauses[0])
+        sinkable_projection(&ExecGraph::read(&g), query.parts[0].clauses.last().unwrap())
             .expect("the RETURN clause is sinkable")
     }
 
@@ -429,7 +429,8 @@ mod tests {
 
     #[test]
     fn an_ordered_projection_reading_only_projected_aliases_interns_no_schema() {
-        let query = parse_and_lower("RETURN n.a AS a, n.b AS b ORDER BY a, b").unwrap();
+        let query =
+            parse_and_lower("WITH null AS n RETURN n.a AS a, n.b AS b ORDER BY a, b").unwrap();
         let projection = projection_of(&query);
         assert!(projection.keys_read_projected_only);
         let graph = Graph::default();
