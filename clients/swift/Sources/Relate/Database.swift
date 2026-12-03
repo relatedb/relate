@@ -323,9 +323,12 @@ public final class Connection {
     /// The one statement crossing (query and classify): the ABI's two
     /// statement entry points share their exact signature, so bind, cross,
     /// check, copy out has one home, parameterized over the entry symbol
-    /// and its labels.
+    /// and its labels. The parameter's type is `@convention(c)`: imported
+    /// C functions convert to it directly, while converting one to a plain
+    /// Swift function type (a non-escaping value escaping) is rejected by
+    /// stricter toolchains (the CodeQL build's).
     private func statement(
-        _ entry: (OpaquePointer?, UnsafePointer<CChar>?, OpaquePointer?,
+        _ entry: @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, OpaquePointer?,
             UnsafeMutablePointer<OpaquePointer?>?,
             UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> relate_status,
         _ cypher: String,
