@@ -1,9 +1,10 @@
 //! The front-end static argument checks for builtin calls: the literal
 //! argument types and value domains the statement text decides (`vector()`
-//! construction and similarity, `char_length()`, `nullif()`/`format()`
-//! arity, `replace()`'s limit, the temporal constructors' `(value, pattern)`
-//! form, quantifier/`allReduce()` list operands, path-selector counts, and
-//! `IN TRANSACTIONS` concurrency).
+//! construction and similarity, the statically-typed STRING inputs of
+//! `char_length()` and the case-conversion family, `nullif()`/`format()`
+//! arity, `replace()`'s limit, the temporal constructors' `(value,
+//! pattern)` form, quantifier/`allReduce()` list operands, path-selector
+//! counts, and `IN TRANSACTIONS` concurrency).
 //!
 //! Neo4j performs these during semantic analysis and reports them as
 //! compile-time `SyntaxError`s: a literal of the wrong type — or a literal
@@ -14,7 +15,9 @@
 //! them. Every rejection here rides the front-end boundary, which reports the
 //! SyntaxError class.
 
-use relate_core::{builtin_arity, map_entity_mismatch_detail, LiteralValueKind, Value};
+use relate_core::{
+    builtin_arity, has_static_string_input, map_entity_mismatch_detail, LiteralValueKind, Value,
+};
 use relate_error::{EngineError, ErrorKind};
 use relate_model::VectorCoordToken;
 use relate_parser::{Clause, Concurrency, Expr, FunctionCallExpr, PathCount, PathSelector};
@@ -25,8 +28,8 @@ use super::static_arithmetic::expr_is_bare_var;
 use super::static_literal::{
     boolean_operand_check, non_numeric_leaf_class, reject_temporal_list_operand,
     require_integer_argument, require_list_operand, require_static_type, static_int_value,
-    static_literal_type, static_string_value, LiteralRule, INTEGER_ONLY, INTEGER_OR_NULL,
-    LIST_OR_NULL, MAP_OR_NULL, STRING_OR_NULL,
+    static_literal_type, static_string_value, string_type_mismatch, LiteralRule, INTEGER_ONLY,
+    INTEGER_OR_NULL, LIST_OR_NULL, MAP_OR_NULL, STRING_OR_NULL,
 };
 
 /// Apply this module's static argument checks to one statement node's
@@ -125,13 +128,26 @@ fn check_static_function_call(fc: &FunctionCallExpr) -> Result<(), EngineError> 
         "vector.similarity.cosine" | "vector.similarity.euclidean" => {
             check_vector_similarity_call(&fc.args, &name)
         }
-        "char_length" | "character_length" => check_string_argument(&fc.args, &format!("{name}()")),
         "properties" => check_properties_argument(&fc.args),
         "keys" => check_keys_argument(&fc.args),
         "replace" => check_replace_limit(&fc.args),
+        n if has_static_string_input(n) => check_static_string_input(&fc.args),
         n if relate_core::temporal::is_constructor(n) => check_temporal_call(&fc.args),
         _ => Ok(()),
     }
+}
+
+/// The one STRING input of a builtin relate-core's table marks statically
+/// typed ([`has_static_string_input`] — `char_length()` and the
+/// case-conversion family): a statically-known non-string argument is
+/// live's compile-time type mismatch, so an empty pipeline cannot swallow
+/// `toUpper(1)` and an evaluated call never reaches the runtime type
+/// error. NULL propagates, and an argument only a row decides keeps the
+/// runtime check; live reports a wrong count before any argument type
+/// (`toUpper(1, 2)` is "Too many parameters"), so every other count stays
+/// the arity rule's ([`check_sole_argument`]).
+fn check_static_string_input(args: &[Expr]) -> Result<(), EngineError> {
+    check_sole_argument(args, STRING_OR_NULL, string_type_mismatch)
 }
 
 /// `vector.similarity.cosine`/`vector.similarity.euclidean` take two
@@ -150,7 +166,7 @@ fn check_vector_similarity_call(args: &[Expr], name: &str) -> Result<(), EngineE
 /// `properties(x)` requires a node, relationship or map; a statically known
 /// literal of another kind is the compile-time rejection (Graph9 5-7).
 fn check_properties_argument(args: &[Expr]) -> Result<(), EngineError> {
-    check_map_like_argument(args, |ty| {
+    check_sole_argument(args, MAP_OR_NULL, |ty| {
         format!(
             "properties() requires a node, relationship, or map, got {}",
             ty.camel_name()
@@ -165,21 +181,25 @@ fn check_properties_argument(args: &[Expr]) -> Result<(), EngineError> {
 /// runtime-typed operand stays runtime-decided — the executor's runtime
 /// arm refuses that one per row with the same sentence.
 fn check_keys_argument(args: &[Expr]) -> Result<(), EngineError> {
-    check_map_like_argument(args, |ty| map_entity_mismatch_detail(ty.camel_name()))
+    check_sole_argument(args, MAP_OR_NULL, |ty| {
+        map_entity_mismatch_detail(ty.camel_name())
+    })
 }
 
-/// The one map-like-operand gate `properties()` and `keys()` share: the
-/// single-argument shape check (every other arity defers to the runtime
-/// arity rule), statically gated against the map-or-null family — each
-/// caller supplies only its authored mismatch `detail`.
-fn check_map_like_argument(
+/// The one single-operand gate the one-argument builtins share — the
+/// map-like operand of `properties()` and `keys()`, the statically-typed
+/// STRING inputs: only the one-argument shape is judged (every other count
+/// defers to the arity rule), statically gated against the caller's
+/// `allowed` family, with the caller's authored mismatch `detail`.
+fn check_sole_argument(
     args: &[Expr],
+    allowed: &[LiteralValueKind],
     detail: impl FnOnce(&LiteralValueKind) -> String,
 ) -> Result<(), EngineError> {
     let [arg] = args else {
         return Ok(());
     };
-    require_static_type(arg, MAP_OR_NULL, detail)
+    require_static_type(arg, allowed, detail)
 }
 
 /// The cross-layer arity contract `relate-core` owns for `name`: a call with
@@ -309,15 +329,6 @@ fn require_numeric_list_elements(expr: &Expr, what: &str) -> Result<(), EngineEr
     Ok(())
 }
 
-fn check_string_argument(args: &[Expr], what: &str) -> Result<(), EngineError> {
-    let Some(arg) = args.first() else {
-        return Ok(());
-    };
-    require_static_type(arg, STRING_OR_NULL, |ty| {
-        format!("{what} needs a string but was {}", ty.name())
-    })
-}
-
 /// `replace(source, search, replace [, limit])`: a statically
 /// negative limit is a compile-time value rejection. A limit of a *wrong
 /// type* stays the runtime `TypeError`: the corpus pins that class for
@@ -351,9 +362,7 @@ fn check_temporal_call(args: &[Expr]) -> Result<(), EngineError> {
     let Some(pattern) = args.get(1) else {
         return Ok(());
     };
-    require_static_type(pattern, STRING_OR_NULL, |ty| {
-        format!("Type mismatch: expected String but was {}", ty.name())
-    })
+    require_static_type(pattern, STRING_OR_NULL, string_type_mismatch)
 }
 
 /// `allReduce(acc = <init>, x IN <list> | <expr>, <predicate>)`: a static
@@ -511,15 +520,92 @@ mod tests {
         }
     }
 
-    /// The rejection names the spelling the call was made with.
+    /// The statically-typed STRING inputs — the case-conversion family
+    /// and `char_length()` — reject a statically-known non-string
+    /// argument with live's sentence (2026.10.2: `Type mismatch: expected
+    /// String but was Integer`, the CamelCase kind name, whatever the
+    /// called spelling), under the InvalidArgumentType class the front
+    /// boundary reports as a SyntaxError.
     #[test]
-    fn string_argument_rejection_names_the_called_spelling() {
-        for (query, spelling) in [
-            ("RETURN char_length(42)", "char_length()"),
-            ("RETURN character_length(42)", "character_length()"),
+    fn static_string_inputs_reject_a_statically_non_string_argument() {
+        for (query, kind) in [
+            ("RETURN char_length(42) AS v", "Integer"),
+            ("RETURN character_length([1]) AS v", "List"),
+            ("RETURN toUpper(1) AS v", "Integer"),
+            ("RETURN toUpper(true) AS v", "Boolean"),
+            ("RETURN toUpper(1.5) AS v", "Float"),
+            ("RETURN toUpper(['a']) AS v", "List"),
+            ("RETURN toUpper({a: 1}) AS v", "Map"),
+            ("RETURN toLower(['ABC']) AS v", "List"),
+            ("RETURN UPPER(1) AS v", "Integer"),
+            ("RETURN LOWER(true) AS v", "Boolean"),
+            ("RETURN upper([1, 2, 3]) AS v", "List"),
+            ("RETURN lower({a: 1}) AS v", "Map"),
+            // Decided constant expressions, not only literals.
+            ("RETURN toLower(1 + 2) AS v", "Integer"),
+            ("RETURN toUpper(1 / 0) AS v", "Integer"),
+            ("RETURN toUpper(-1.5) AS v", "Float"),
+            ("RETURN toUpper(1 = 1) AS v", "Boolean"),
+            ("RETURN toUpper(NOT true) AS v", "Boolean"),
+            // Every position the clause walk reaches: an empty MATCH, a
+            // never-taken branch, a short-circuited operand, a SET value.
+            ("MATCH (n:Nope) RETURN toUpper(1) AS v", "Integer"),
+            ("RETURN CASE WHEN false THEN toUpper(1) END AS v", "Integer"),
+            ("RETURN false AND toUpper(1) = 'X' AS v", "Integer"),
+            ("MATCH (n:Nope) SET n.p = toLower(true)", "Boolean"),
         ] {
-            let err = parse_and_check_static_calls(query).unwrap_err();
-            assert!(err.to_string().contains(spelling), "{query}: {err}");
+            let err = parse_and_check_static_calls(query)
+                .expect_err(&format!("`{query}` must be rejected at compile time"));
+            assert_eq!(err.kind(), ErrorKind::InvalidArgumentType, "{query}");
+            assert_eq!(
+                err.to_string(),
+                format!("InvalidArgumentType: Type mismatch: expected String but was {kind}"),
+                "{query}"
+            );
+        }
+    }
+
+    /// What stays green: a STRING or NULL argument, every argument whose
+    /// type only a row decides (a parameter, a property read, a variable,
+    /// another call, a `+` with a null operand), and every other argument
+    /// count — the arity rule's, which live reports first.
+    #[test]
+    fn static_string_inputs_keep_strings_null_runtime_typed_values_and_other_counts() {
+        assert_accepted(&[
+            "RETURN toUpper('a') AS v",
+            "RETURN toLower(null) AS v",
+            "RETURN UPPER('a' + 1) AS v",
+            "RETURN toUpper($p) AS v",
+            "MATCH (n) RETURN toLower(n.name) AS v",
+            "WITH 1 AS x RETURN toUpper(x) AS v",
+            "RETURN toUpper(toString(1)) AS v",
+            "RETURN toUpper(null + 1) AS v",
+            "RETURN toUpper(1, 2) AS v",
+            "RETURN toUpper() AS v",
+        ]);
+    }
+
+    /// The temporal pattern and the `=~` operand (the operator pass's
+    /// site) render the same STRING mismatch sentence the builtin inputs
+    /// do (live: `… but was Integer`), each under its own class.
+    #[test]
+    fn every_string_operand_site_renders_the_one_mismatch_sentence() {
+        type Pass = fn(&str) -> Result<(), EngineError>;
+        let operator_pass: Pass = super::super::static_types::parse_and_check_static_ops;
+        for (query, pass) in [
+            (
+                "RETURN date('2020-01-01', 42) AS x",
+                parse_and_check_static_calls as Pass,
+            ),
+            ("RETURN toUpper(42) AS x", parse_and_check_static_calls),
+            ("WITH 'a' AS a WHERE a =~ 13 RETURN a", operator_pass),
+        ] {
+            let err = pass(query).unwrap_err();
+            assert!(
+                err.to_string()
+                    .ends_with("Type mismatch: expected String but was Integer"),
+                "{query}: {err}"
+            );
         }
     }
 

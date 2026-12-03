@@ -35,6 +35,7 @@ mod namespace;
 mod output_safety;
 mod presence_bits;
 mod preview;
+mod static_string_input;
 pub mod temporal;
 pub mod tokens;
 mod traversal;
@@ -86,6 +87,7 @@ pub use preview::{
     PreviewFeatures, PreviewSource, PreviewSources, PREVIEW_ENV_VAR, PREVIEW_FEATURES,
     STORE_CONFIG_FILE,
 };
+pub use static_string_input::{has_static_string_input, static_string_input_names};
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};
 pub use traversal::{

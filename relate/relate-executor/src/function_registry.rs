@@ -408,4 +408,27 @@ mod tests {
             );
         }
     }
+
+    /// The drift guard for relate-core's statically-typed STRING inputs
+    /// (the front's compile-time argument rule reads that table): every
+    /// row names a function this registry lists, and each of that name's
+    /// signature rows declares exactly one `STRING` parameter — so the
+    /// static rule judges the one argument the catalogue types `STRING`.
+    /// The direction is one-way on purpose: the core table is the
+    /// live-verified subset, and a `STRING`-declared row joins it as a
+    /// decision, never by derivation. Read AS-IS, like the list table
+    /// above: production compares the entries to callers' lowercased
+    /// names exactly.
+    #[test]
+    fn the_core_static_string_input_rows_match_the_registry_signatures() {
+        for name in relate_core::static_string_input_names() {
+            assert_eq!(*name, name.to_ascii_lowercase(), "{name}");
+            let metas: Vec<&FunctionMeta> = function_metas(name).collect();
+            assert!(!metas.is_empty(), "{name} has no catalog row");
+            for meta in metas {
+                let types: Vec<&str> = meta.args.iter().map(|arg| arg.type_str).collect();
+                assert_eq!(types, ["STRING"], "{}'s catalog signature", meta.name);
+            }
+        }
+    }
 }

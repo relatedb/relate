@@ -16,8 +16,8 @@ use crate::ast::tree::{is_boolean_operator, walk_clause_list_tree_with_clauses, 
 use super::static_arithmetic::check_quantifier_arithmetic;
 use super::static_literal::{
     boolean_operand_check, is_concat_operator, is_regex_operator, reject_static_type_in,
-    require_list_operand, require_static_type_kind, LiteralRule, STRING_DENIED,
-    STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
+    require_list_operand, require_static_type_kind, string_type_mismatch, LiteralRule,
+    STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
 };
 use super::static_reduce::{check_reduce_accumulator_type, check_reduce_temporal_arithmetic};
 
@@ -66,9 +66,12 @@ fn require_string_or_list_literal_operand(operand: &Expr) -> Result<(), EngineEr
 /// `=~` compares strings; a statically-known non-string operand is the
 /// compile-time 42001 live Neo4j reports (`WHERE a.age =~ 13`, cause 22NB1).
 fn require_string_literal_operand(operand: &Expr) -> Result<(), EngineError> {
-    require_static_type_kind(operand, STRING_OR_NULL, ErrorKind::UnexpectedSyntax, |ty| {
-        format!("Type mismatch: expected String but was {}", ty.name())
-    })
+    require_static_type_kind(
+        operand,
+        STRING_OR_NULL,
+        ErrorKind::UnexpectedSyntax,
+        string_type_mismatch,
+    )
 }
 
 /// A range subscript is a list operation: a statically-known STRING operand

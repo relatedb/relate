@@ -197,6 +197,15 @@ pub(super) fn require_list_operand(operand: &Expr, phrase: &str) -> Result<(), E
     reject_temporal_list_operand(operand, || format!("{phrase}, got a temporal value"))
 }
 
+/// The one spelling of live's STRING-operand mismatch sentence — `Type
+/// mismatch: expected String but was Integer`, the offending kind in its
+/// CamelCase name — that every STRING-requiring static site renders (the
+/// `=~` operand, the temporal constructors' pattern, the statically-typed
+/// STRING builtin inputs); each site keeps its own error class.
+pub(super) fn string_type_mismatch(ty: &LiteralValueKind) -> String {
+    format!("Type mismatch: expected String but was {}", ty.camel_name())
+}
+
 /// The temporal kind a direct builtin call's catalog-declared return
 /// type carries — the one name-classification shape the `IN` list rule
 /// ([`reject_temporal_list_operand`]) and the boolean-position policy

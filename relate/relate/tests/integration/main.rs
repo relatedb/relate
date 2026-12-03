@@ -25,6 +25,7 @@ mod bar_function;
 mod batch_consumer;
 mod boolean_operand_types;
 mod boolean_short_circuit;
+mod builtin_static_argument_types;
 mod bytes_value;
 mod call_in_transactions_batch_pass;
 mod call_in_transactions_profile;
