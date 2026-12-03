@@ -384,3 +384,80 @@ fn juxtaposed_node_patterns_are_rejected_beside_a_quantified_relationship() {
         "MATCH ((a)-[:R]->(b))+ ((c)-[:S]->(d)){2,3} RETURN count(*) AS c",
     );
 }
+
+// ---- juxtaposition: write clauses run the same gate ----
+
+#[test]
+fn write_clauses_reject_juxtaposed_node_patterns() {
+    // The gate the section above pins on MATCH paths is the pattern
+    // grammar's rule, not the read engine's: the reference engine
+    // rejects the juxtaposed pair in CREATE and MERGE with the same
+    // message (live-verified, 2026.10). Every juxtaposition a write
+    // clause could spell is an adjacent node pair — the legal
+    // juxtapositions all involve a parenthesized quantified path
+    // pattern, a shape write clauses reject outright — so the pair
+    // scan is the whole rule here too.
+    // Before the gate ran on these positions, Relate accepted and
+    // executed every spelling below, creating nothing and binding no
+    // name (`MERGE (a) (b) RETURN a` answered UndefinedVariable).
+    // The pair at the pattern's head, tail or middle, anonymous,
+    // with a shared boundary variable between the segments, the
+    // named-path spelling, a parenthesized unquantified group's body
+    // as the whole pattern, and beside a comma-separated neighbour
+    // all reject alike. (Spellings that also carry a write-only
+    // fault — a var-length relationship, a quantified group, a bound
+    // endpoint — keep the write-clause rejections the front end
+    // already answers them with; those never reached execution
+    // before either.)
+    let mut conn = connection();
+    for query in [
+        "CREATE (a) (b)",
+        "MERGE (a) (b)",
+        "CREATE () ()",
+        "MERGE () ()",
+        "CREATE (a) (b)-[:R]->(c)",
+        "CREATE (a)-[:R]->(b) (c)",
+        "MERGE (a)-[:R]->(b) (c)-[:S]->(d)",
+        "CREATE (a)-[:R]->(b) (b)-[:S]->(c)",
+        "MERGE (a)-[:R]->(b) (b)-[:S]->(c)",
+        "CREATE p = (a) (b)",
+        "MERGE p = (a) (b)",
+        "CREATE ((a) (b))",
+        "MERGE ((a) (b))",
+        // A juxtaposed sibling beside a comma-separated neighbour: the
+        // pair sits in one of the clause's patterns, and the clause
+        // rejects through that pattern.
+        "CREATE (a), (b) (c)",
+    ] {
+        assert_rejected(
+            &mut conn,
+            query,
+            "Juxtaposition is currently only supported for quantified path patterns",
+        );
+    }
+    // The comma-separated controls: the form the reference engine
+    // accepts on both write clauses, with labels, property maps and
+    // relationship chains — each statement still executes, and the
+    // nodes it creates are the comma form's own.
+    run(&mut conn, "CREATE (a), (b)");
+    run(
+        &mut conn,
+        "CREATE (a:Person {name: 'x'}), (b:Movie {title: 'y'})",
+    );
+    run(
+        &mut conn,
+        "CREATE (a:Person {name: 'x'})-[r:KNOWS {since: 1}]->(b:Movie), (c:Genre)",
+    );
+    run(&mut conn, "MERGE (a:Person {name: 'x'})");
+    run(
+        &mut conn,
+        "MERGE (a:Person {name: 'x'})-[r:KNOWS]->(b:Movie) ON CREATE SET a.seen = true",
+    );
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n) RETURN count(n)"),
+        Value::Int(7)
+    );
+    // The rejected statements wrote no node of their own: the count is
+    // the comma forms' seven (2 + 2 + 3 created; both MERGE patterns
+    // matched an existing path and created nothing).
+}

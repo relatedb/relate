@@ -169,3 +169,28 @@ fn a_use_after_a_transactions_call_is_still_misplaced() {
     let err = crate::rejection("MATCH (n) CALL { CREATE (:X) } IN TRANSACTIONS USE neo4j RETURN n");
     assert!(err.contains("InvalidPlacementOfUseClause"), "{err}");
 }
+
+/// The juxtaposition gate runs on write-clause pattern positions too:
+/// the pair is the pattern grammar's rule, indifferent to whether the
+/// clause reads or writes, so CREATE and MERGE answer the same message
+/// the MATCH paths do. This corpus pins the planner layer's own facts —
+/// the two repro rows' exact rejection text, and that the comma form
+/// still plans; the wider spelling family (pair at head/tail/middle,
+/// shared boundary variable, named-path spelling, a group body as the
+/// whole pattern, a juxtaposed sibling beside a comma-separated
+/// neighbour) and the executing comma-form controls are pinned once,
+/// engine-side, in `match_shape_validation.rs`'s write-clause section.
+/// (A spelling that also carries a write-only fault — a var-length
+/// relationship or a quantified group — answers the front end's write
+/// rejection first, as it already did.)
+#[test]
+fn write_clause_patterns_run_the_juxtaposition_gate() {
+    for src in ["CREATE (a) (b)", "MERGE (a) (b)"] {
+        let err = rejection(src);
+        assert!(
+            err.contains("Juxtaposition is currently only supported for quantified path patterns"),
+            "{src}: {err}"
+        );
+    }
+    accepted("CREATE (a), (b)");
+}

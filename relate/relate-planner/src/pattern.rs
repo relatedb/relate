@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use relate_core::{Error, Result};
+use relate_front::validate::WriteClause;
 use relate_ir::{any_pattern_payload, expr_vars, PathPattern, PatternElement, PatternPayload};
 use relate_names::SmallName;
 
@@ -194,7 +195,7 @@ pub(crate) fn check_pattern_pred_vars(
     Ok(())
 }
 
-pub(crate) fn check_write_rels(p: &PathPattern, create: bool) -> Result<()> {
+pub(crate) fn check_write_rels(p: &PathPattern, clause: WriteClause) -> Result<()> {
     if p.where_clause.is_some()
         || p.elements.iter().any(|element| match element {
             PatternElement::Node(node) => node.where_clause.is_some(),
@@ -212,9 +213,9 @@ pub(crate) fn check_write_rels(p: &PathPattern, create: bool) -> Result<()> {
                 "CreatingVarLength: variable-length relationships cannot be created",
             ));
         }
-        if create && r.direction == relate_ir::Direction::Both {
+        if clause == WriteClause::Create && r.direction == relate_ir::Direction::Both {
             return Err(Error::syntax(
-                "RequiresDirectedRelationship: CREATE/MERGE requires a directed relationship",
+                "RequiresDirectedRelationship: CREATE requires a directed relationship",
             ));
         }
         if r.types.len() != 1

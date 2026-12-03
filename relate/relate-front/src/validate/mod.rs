@@ -132,6 +132,7 @@ pub use self::structure::{
     validate_shortest_path_mixing, validate_traversal_bounds, validate_union_columns,
     validate_use_placement,
 };
+pub use self::writes::WriteClause;
 pub(crate) use self::writes::{
     validate_expr_param_property_shorthand, validate_param_property_shorthand,
     validate_set_remove_label_no_any,

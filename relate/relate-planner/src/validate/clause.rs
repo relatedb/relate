@@ -1,6 +1,7 @@
 //! Per-clause semantic checks. `validate_part_with_env` dispatches one of these.
 
 use relate_core::{Error, Result};
+use relate_front::validate::WriteClause;
 use relate_ir::{
     is_agg_expr, CallArgs, Clause, Expr, PathPattern, Query, RemoveItem, SetItem, YieldItems,
 };
@@ -118,18 +119,30 @@ fn check_match_where(
     }
 }
 
-pub(super) fn check_create_clause(
+/// The one write-clause pattern sequence, shared by CREATE and MERGE:
+/// the juxtaposition gate over every pattern first — the pair is the
+/// pattern grammar's rule, so it answers before any write restriction,
+/// within one pattern and across a comma-separated list alike — then
+/// the write restrictions, then the binding and expression walks.
+/// Expressions in one updating clause observe only the scope entering
+/// the clause, never entities created alongside them, so every
+/// pattern's label expressions read the one input-scope snapshot;
+/// all shape checks run before all binds (the loop order CREATE's
+/// comma-separated patterns always had; MERGE's single pattern
+/// degenerates to the same sequence).
+fn check_write_patterns(
     env: &mut Env,
     shadowable: &std::collections::HashSet<String>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     patterns: &[PathPattern],
+    clause: WriteClause,
 ) -> Result<()> {
-    // Expressions in one updating clause observe only the scope
-    // entering that clause, never entities created alongside
-    // them (CIP-156).
+    for p in patterns {
+        check_juxtaposition(p)?;
+    }
     let input_env = env.clone();
     for p in patterns {
-        check_write_rels(p, true)?;
+        check_write_rels(p, clause)?;
         check_write_label_exprs(&input_env, is_write_procedure, p)?;
     }
     for p in patterns {
@@ -138,6 +151,21 @@ pub(super) fn check_create_clause(
     }
 
     Ok(())
+}
+
+pub(super) fn check_create_clause(
+    env: &mut Env,
+    shadowable: &std::collections::HashSet<String>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    patterns: &[PathPattern],
+) -> Result<()> {
+    check_write_patterns(
+        env,
+        shadowable,
+        is_write_procedure,
+        patterns,
+        WriteClause::Create,
+    )
 }
 
 pub(super) fn check_merge_clause(
@@ -154,11 +182,13 @@ pub(super) fn check_merge_clause(
     else {
         unreachable!("clause arm");
     };
-    check_write_rels(pattern, false)?;
-    let input_env = env.clone();
-    check_write_label_exprs(&input_env, is_write_procedure, pattern)?;
-    bind_create_path(env, pattern, shadowable)?;
-    check_path_exprs(env, is_write_procedure, pattern)?;
+    check_write_patterns(
+        env,
+        shadowable,
+        is_write_procedure,
+        std::slice::from_ref(pattern),
+        WriteClause::Merge,
+    )?;
     for item in on_create.iter().chain(on_match.iter()) {
         check_set_item(env, is_write_procedure, item)?;
     }

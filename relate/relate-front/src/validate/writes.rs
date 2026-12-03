@@ -165,9 +165,13 @@ pub(crate) fn validate_create_bindings(
 /// The two write clauses whose patterns reject element predicates. The
 /// variant is the single source of the diagnostic label and of whether the
 /// element property values are scope-checked (CREATE's are, MERGE's are
-/// not), so the two facts cannot drift apart.
-#[derive(Clone, Copy)]
-pub(crate) enum WriteClause {
+/// not), so the two facts cannot drift apart. It is also the one
+/// {Create, Merge} vocabulary the planner's write restrictions consume
+/// (which clause's relationships must be directed) — the declared
+/// planner→front dependency carries it, so the two layers never
+/// re-declare the clause kind as a second enum or a boolean flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WriteClause {
     Create,
     Merge,
 }
