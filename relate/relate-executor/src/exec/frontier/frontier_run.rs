@@ -764,7 +764,7 @@ pub(super) fn record_run(facts: FrontierCounters) {
 /// One canonical endpoint admission check: the target predicate paired with
 /// the clause's boundary-pair comparison (`for_each_admitted` and the MS-BFS
 /// batch path both consult it).
-fn admit_endpoint<P: NodePred>(
+pub(super) fn admit_endpoint<P: NodePred>(
     pred: P,
     prepared: &mut Option<P::Prepared>,
     pair: BoundaryPair,

@@ -39,7 +39,9 @@ use super::super::frontier::{walk_budget_exceeded, FRONTIER_WALK_BUDGET};
 use super::super::frontier_match::{boundary, compile_frontier, BoundaryPair, Consumer};
 use super::super::frontier_run::{record_run, seeds, single_quantified};
 use super::super::frontier_tables::arms;
-use super::{eligible, slot_in, span_fits, sweep_chunk, MsBfsWorkspace, SeedLookup, LANES};
+use super::{
+    eligible, slot_in, slot_of, span_fits, sweep_chunk, MsBfsWorkspace, SeedLookup, LANES,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FoldMetric {
@@ -138,51 +140,58 @@ fn decode_shape_a(
     })
 }
 
+/// Decode `count([DISTINCT] var)` into `(var, distinct)`.
+fn count_over_var(expr: &Expr) -> Option<(&SmallName, bool)> {
+    let Expr::Function {
+        name,
+        distinct,
+        args,
+    } = expr
+    else {
+        return None;
+    };
+    if name.with_str(classify_aggregate) != Some(AggregateKind::Count) {
+        return None;
+    }
+    let [Expr::Variable(v)] = args.as_slice() else {
+        return None;
+    };
+    Some((v, *distinct))
+}
+
 fn decode_shape_a_metric(expr: &Expr, projected: &WithProjected) -> Option<FoldMetric> {
-    match expr {
-        Expr::CountStar => Some(match projected {
+    if matches!(expr, Expr::CountStar) {
+        return Some(match projected {
             WithProjected::Both { .. } => FoldMetric::Pairs,
             WithProjected::StartOnly(_) => FoldMetric::DistinctStart,
             WithProjected::TargetOnly(_) => FoldMetric::DistinctTarget,
-        }),
-        Expr::Function {
-            name,
-            distinct,
-            args,
-        } => {
-            if name.with_str(classify_aggregate) != Some(AggregateKind::Count) {
-                return None;
-            }
-            let [Expr::Variable(v)] = args.as_slice() else {
-                return None;
-            };
-            match projected {
-                WithProjected::Both { start, target } => {
-                    if *v == start.as_str() {
-                        Some(if *distinct {
-                            FoldMetric::DistinctStart
-                        } else {
-                            FoldMetric::Pairs
-                        })
-                    } else if *v == target.as_str() {
-                        Some(if *distinct {
-                            FoldMetric::DistinctTarget
-                        } else {
-                            FoldMetric::Pairs
-                        })
-                    } else {
-                        None
-                    }
-                }
-                WithProjected::StartOnly(start) => {
-                    (*v == start.as_str()).then_some(FoldMetric::DistinctStart)
-                }
-                WithProjected::TargetOnly(target) => {
-                    (*v == target.as_str()).then_some(FoldMetric::DistinctTarget)
-                }
+        });
+    }
+    let (v, distinct) = count_over_var(expr)?;
+    match projected {
+        WithProjected::Both { start, target } => {
+            if *v == start.as_str() {
+                Some(if distinct {
+                    FoldMetric::DistinctStart
+                } else {
+                    FoldMetric::Pairs
+                })
+            } else if *v == target.as_str() {
+                Some(if distinct {
+                    FoldMetric::DistinctTarget
+                } else {
+                    FoldMetric::Pairs
+                })
+            } else {
+                None
             }
         }
-        _ => None,
+        WithProjected::StartOnly(start) => {
+            (*v == start.as_str()).then_some(FoldMetric::DistinctStart)
+        }
+        WithProjected::TargetOnly(target) => {
+            (*v == target.as_str()).then_some(FoldMetric::DistinctTarget)
+        }
     }
 }
 
@@ -194,18 +203,7 @@ fn decode_shape_b(
     let ret_items = plain_return_items(ret_clause)?;
     let mut columns = Vec::with_capacity(ret_items.len());
     for (idx, item) in ret_items.iter().enumerate() {
-        let Expr::Function {
-            name,
-            distinct: true,
-            args,
-        } = &item.expr
-        else {
-            return None;
-        };
-        if name.with_str(classify_aggregate) != Some(AggregateKind::Count) {
-            return None;
-        }
-        let [Expr::Variable(v)] = args.as_slice() else {
+        let (v, true) = count_over_var(&item.expr)? else {
             return None;
         };
         let metric = if start_var.is_some_and(|s| s == v) {
@@ -322,17 +320,17 @@ impl PopcountAcc {
     }
 }
 
-fn finalize_fold(
+fn build_return(
     graph: &ExecGraph<'_>,
     plan: &DistinctFoldPlan,
-    acc: &PopcountAcc,
+    count: impl Fn(FoldMetric) -> u128,
 ) -> Option<FoldedReturn> {
     let mut cols = Vec::with_capacity(plan.columns.len());
     let mut vals = Vec::with_capacity(plan.columns.len());
     let mut out_row = Row::new();
     for (name, metric) in &plan.columns {
-        let count = i64::try_from(acc.metric(*metric)).ok()?;
-        let val = Value::Int(count);
+        let n = i64::try_from(count(*metric)).ok()?;
+        let val = Value::Int(n);
         cols.push(name.clone());
         vals.push(val.clone());
         out_row.insert(name.clone(), val);
@@ -344,25 +342,11 @@ fn finalize_fold(
     })
 }
 
-fn finalize_zero(graph: &ExecGraph<'_>, plan: &DistinctFoldPlan) -> FoldedReturn {
-    let mut cols = Vec::with_capacity(plan.columns.len());
-    let mut vals = Vec::with_capacity(plan.columns.len());
-    let mut out_row = Row::new();
-    for (name, _) in &plan.columns {
-        let val = Value::Int(0);
-        cols.push(name.clone());
-        vals.push(val.clone());
-        out_row.insert(name.clone(), val);
-    }
-    FoldedReturn {
-        result: QueryResult::intermediate(cols, vec![vals], graph.stats()),
-        rows: vec![out_row],
-        consumed_after: plan.consumed_after,
-    }
-}
-
 /// Zero-row MS-BFS popcount fold rung on `ANY_MODE_RUNGS`.
 pub(crate) fn try_fold_ms_bfs_distinct(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
+    if super::super::frontier_stood_down(ctx.graph.base()) {
+        return Ok(None);
+    }
     let [entering] = ctx.rows else {
         return Ok(None);
     };
@@ -432,7 +416,7 @@ fn try_fold_quantified(
             super::record_engagement();
             crate::exec::kernels::kernel_engaged();
         }
-        return Ok(Some(finalize_zero(ctx.graph, &plan)));
+        return Ok(build_return(ctx.graph, &plan, |_| 0));
     }
 
     let mut ws = MsBfsWorkspace::new(ctx.graph)?;
@@ -474,7 +458,7 @@ fn try_fold_quantified(
         )?;
         acc.end_chunk();
     }
-    Ok(finalize_fold(ctx.graph, &plan, &acc))
+    Ok(build_return(ctx.graph, &plan, |m| acc.metric(m)))
 }
 
 /// Arm 2: fixed-length chain (`hops.len() >= 2`) via level-by-level 64-lane
@@ -485,7 +469,7 @@ fn try_fold_fixed_chain(
     match_mode: MatchMode,
     entering: &Row,
 ) -> Result<Option<FoldedReturn>> {
-    if crate::exec::kernels::kernels_stood_down(ctx.graph.base()) || !span_fits(ctx.graph) {
+    if !span_fits(ctx.graph) {
         return Ok(None);
     }
     let conjuncts = ctx.where_clause.map(flatten_and_owned).unwrap_or_default();
@@ -538,9 +522,9 @@ fn try_fold_fixed_chain(
             super::record_engagement();
             crate::exec::kernels::kernel_engaged();
         }
-        return Ok(Some(finalize_zero(ctx.graph, &plan)));
+        return Ok(build_return(ctx.graph, &plan, |_| 0));
     }
-    let span = usize::try_from(ctx.graph.node_id_bound()).unwrap_or(usize::MAX);
+    let span = slot_of(ctx.graph.node_id_bound())?;
     if seed_list.len() < 2 && span > (1 << 16) {
         return Ok(None);
     }
@@ -569,7 +553,7 @@ fn try_fold_fixed_chain(
         )?;
         acc.end_chunk();
     }
-    Ok(finalize_fold(ctx.graph, &plan, &acc))
+    Ok(build_return(ctx.graph, &plan, |m| acc.metric(m)))
 }
 
 /// Edge-uniqueness proof for fixed-length chains under `DIFFERENT RELATIONSHIPS`:

@@ -236,8 +236,6 @@ pub(super) fn sweep_chunk(
 
     let track_self_on_arrival =
         min_hops == 1 && (direction != Direction::Both || pool == Pool::Walk);
-    let mut seed_bloom = 0u64;
-    let mut seed_lookup = [(0 as NodeId, 0u8); LANES];
     let seed_count = unique_seeds.len();
 
     for (lane, &seed) in unique_seeds.iter().enumerate() {
@@ -247,14 +245,8 @@ pub(super) fn sweep_chunk(
         ws.touched.push(seed);
         ws.frontier[idx] = bit;
         ws.frontier_nodes.push(seed);
-        if track_self_on_arrival {
-            seed_bloom |= 1u64 << (seed as u64 & 63);
-            seed_lookup[lane] = (seed, lane as u8);
-        }
     }
-    if track_self_on_arrival {
-        seed_lookup[..seed_count].sort_unstable_by_key(|&(id, _)| id);
-    }
+    let self_lookup = track_self_on_arrival.then(|| SeedLookup::from_seeds(unique_seeds));
 
     let mut edge_visits = 0u64;
     let mut cells = seed_count as u64;
@@ -278,7 +270,6 @@ pub(super) fn sweep_chunk(
     }
 
     let mut reached_self = 0u64;
-    let lookup_slice = &seed_lookup[..seed_count];
 
     while !halted && active != 0 && !ws.frontier_nodes.is_empty() && depth < max_level {
         if edge_visits > FRONTIER_WALK_BUDGET {
@@ -326,13 +317,11 @@ pub(super) fn sweep_chunk(
                     ws.next[v_idx] |= emit_lanes;
                     cells += u64::from(emit_lanes.count_ones());
                 }
-                if track_self_on_arrival && (seed_bloom & (1u64 << (v as u64 & 63))) != 0 {
-                    if let Ok(pos) = lookup_slice.binary_search_by_key(&v, |&(id, _)| id) {
-                        let bit = 1u64 << lookup_slice[pos].1;
-                        if (live_lanes & bit) != 0 && (reached_self & bit) == 0 {
-                            reached_self |= bit;
-                            emit_lanes |= bit;
-                        }
+                if let Some(ref lookup) = self_lookup {
+                    let bit = lookup.self_bit(v);
+                    if bit != 0 && (live_lanes & bit) != 0 && (reached_self & bit) == 0 {
+                        reached_self |= bit;
+                        emit_lanes |= bit;
                     }
                 }
                 if emit_lanes != 0 {

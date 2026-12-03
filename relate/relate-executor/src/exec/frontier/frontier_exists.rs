@@ -20,7 +20,7 @@ use super::frontier::{self, WalkBudget};
 use super::frontier_match::{
     boundary, compile_frontier, names_boundary_only, BoundaryPair, Consumer, FrontierContract,
 };
-use super::frontier_run::{bind_boundary, recorded_run, seeds, single_quantified};
+use super::frontier_run::{admit_endpoint, bind_boundary, recorded_run, seeds, single_quantified};
 use super::frontier_tables::FrontierTables;
 use super::rearival::RuleBuffers;
 use crate::exec::kernels::memo::Memoized;
@@ -230,16 +230,17 @@ fn endpoint_hits<P: NodePred>(
     seed: NodeId,
     endpoint: NodeId,
 ) -> Result<bool> {
-    if let Some(pinned) = pinned_target {
-        if endpoint != pinned {
-            return Ok(false);
+    match pinned_target {
+        Some(pinned) => {
+            if endpoint != pinned || !pair.admits(seed, endpoint) {
+                return Ok(false);
+            }
         }
-    }
-    if !pair.admits(seed, endpoint) {
-        return Ok(false);
-    }
-    if pinned_target.is_none() && !target_pred.admits(target_prepared, ctx, endpoint)? {
-        return Ok(false);
+        None => {
+            if !admit_endpoint(target_pred, target_prepared, pair, ctx, seed, endpoint)? {
+                return Ok(false);
+            }
+        }
     }
     let Some(counted) = counted else {
         return Ok(true);
