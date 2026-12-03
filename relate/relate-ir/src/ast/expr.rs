@@ -405,11 +405,23 @@ impl BinaryOp {
     /// aggregate evaluators) skips *evaluating* the folded-away operand's
     /// value, so `count(*) OR true` never runs the count.
     pub fn absorbing_constant(self, left: &Expr, right: &Expr) -> Option<bool> {
-        match (self, left, right) {
-            (BinaryOp::Or, Expr::Bool(true), _) | (BinaryOp::Or, _, Expr::Bool(true)) => Some(true),
-            (BinaryOp::And, Expr::Bool(false), _) | (BinaryOp::And, _, Expr::Bool(false)) => {
-                Some(false)
-            }
+        let decisive = self.decisive_value()?;
+        matches!(
+            (left, right),
+            (Expr::Bool(b), _) | (_, Expr::Bool(b)) if *b == decisive
+        )
+        .then_some(decisive)
+    }
+
+    /// The value that decides the connective's result on its own — `false`
+    /// for `AND`, `true` for `OR`, `None` for every other operator. The one
+    /// fact behind both the literal fold ([`BinaryOp::absorbing_constant`])
+    /// and the runtime short-circuit once a left operand evaluates to it
+    /// (ADR-0761).
+    pub fn decisive_value(self) -> Option<bool> {
+        match self {
+            BinaryOp::And => Some(false),
+            BinaryOp::Or => Some(true),
             _ => None,
         }
     }

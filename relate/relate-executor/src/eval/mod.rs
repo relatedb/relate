@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Error, Result, Value};
-use relate_ir::{Expr, MapProjectionItem};
+use relate_ir::{BinaryOp, Expr, MapProjectionItem};
 use relate_names::SmallName;
 
 use crate::ctx::EvalCtx;
@@ -175,6 +175,35 @@ pub(crate) fn bool_operand(v: &Value, ctx: &str) -> Result<Option<bool>> {
         Value::Path(_) => Ok(Some(true)),
         _ => bool_or_null(v, ctx),
     }
+}
+
+/// The connective whose decisive left value is `decisive` — the inverse of
+/// [`BinaryOp::decisive_value`], so the compiled predicate program stores the decision
+/// and still names the operator in a boolean-operand error.
+pub(crate) fn connective_for(decisive: bool) -> BinaryOp {
+    if decisive {
+        BinaryOp::Or
+    } else {
+        BinaryOp::And
+    }
+}
+
+/// Whether `left` decides the connective whose decisive value is `decisive`.
+/// A null never decides (`null AND false` is false, `null OR true` is true),
+/// and a non-boolean left raises as before — the left is read through
+/// [`bool_operand`]. The one rule the scalar evaluator and the compiled
+/// predicate program share.
+pub(crate) fn left_decides(decisive: bool, left: &Value) -> Result<bool> {
+    Ok(bool_operand(left, connective_for(decisive).as_str())? == Some(decisive))
+}
+
+/// The result `AND`/`OR` return without evaluating their right operand, or
+/// `None` for any other operator or an undecided left.
+pub(crate) fn short_circuit(op: BinaryOp, left: &Value) -> Result<Option<bool>> {
+    let Some(decisive) = op.decisive_value() else {
+        return Ok(None);
+    };
+    Ok(left_decides(decisive, left)?.then_some(decisive))
 }
 
 /// Whether an evaluated boolean-context predicate holds: the same runtime
@@ -429,13 +458,18 @@ pub fn eval(
             // check sees it. Folding here instead keeps the dead operand's
             // *runtime value* unevaluated, matching live Neo4j: `count(*)
             // OR true` still returns `true` without ever evaluating
-            // `count(*)`, and `n.flag OR (1 / 0 = 1)` still raises the
-            // division error, because `absorbing_constant` only fires on a
-            // literal `true`/`false` operand, never a dynamic one.
+            // `count(*)`. `absorbing_constant` only fires on a literal
+            // `true`/`false` operand; a dynamic left operand that decides
+            // (`n.flag OR (1 / 0 = 1)` with a true flag) is stopped by the
+            // runtime short-circuit below instead (ADR-0761).
             if let Some(folded) = op.absorbing_constant(left, right) {
                 return Ok(Value::Bool(folded));
             }
             let l = eval(graph, row, left, params)?;
+            // `AND`/`OR` stop once the left operand decides (ADR-0761).
+            if let Some(decided) = short_circuit(*op, &l)? {
+                return Ok(Value::Bool(decided));
+            }
             let r = eval(graph, row, right, params)?;
             binary(graph, *op, l, r)
         }

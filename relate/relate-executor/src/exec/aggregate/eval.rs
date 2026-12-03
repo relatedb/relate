@@ -10,7 +10,7 @@ use relate_core::{Error, Result, Value};
 use relate_ir::{walk_scope_children, ChildScope, Expr};
 use relate_names::SmallName;
 
-use crate::eval::{eval, eval_case_with, expr_vars, row_independent_leaf};
+use crate::eval::{binary, eval, eval_case_with, expr_vars, row_independent_leaf, short_circuit};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
@@ -239,6 +239,18 @@ pub(crate) fn agg_eval<'e>(
         Expr::Binary { op, left, right } => match op.absorbing_constant(left, right) {
             Some(_) if scope.is_discovery() => Ok(Value::Null),
             Some(folded) => Ok(Value::Bool(folded)),
+            // Outside discovery a decided left operand ends the connective
+            // as it does in `eval` (ADR-0761): the right operand's scalar
+            // parts (`1 / x`) are never evaluated. Both operands are read
+            // once — the left's aggregates are already bound — and combined
+            // directly, so a nested chain stays linear.
+            None if op.decisive_value().is_some() && !scope.is_discovery() => {
+                let l = agg_eval(graph, scope, left, params)?;
+                match short_circuit(*op, &l)? {
+                    Some(decided) => Ok(Value::Bool(decided)),
+                    None => binary(graph, *op, l, agg_eval(graph, scope, right, params)?),
+                }
+            }
             None => agg_eval_compound(graph, scope, expr, params),
         },
         // Every compound arm rides the one bind-and-rebuild (see

@@ -20,6 +20,7 @@ mod aggregate_transparent_positions;
 mod argument_error_classes;
 mod bar_function;
 mod batch_consumer;
+mod boolean_short_circuit;
 mod bytes_value;
 mod call_in_transactions_batch_pass;
 mod call_in_transactions_profile;

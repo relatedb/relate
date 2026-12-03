@@ -380,10 +380,11 @@ fn assert_absorbing_count_fold_queries(conn: &mut relate::Connection) {
 /// through the scalar evaluator and the aggregate-projection evaluator
 /// (which binds and evaluates every enclosing child ahead of its own
 /// rebuild, so the fold has to run there too, or an aggregate call the
-/// fold discards would still be computed). `n.flag OR (1/n.divisor = 1)`
-/// is the control: a *non-absorbing* shape (neither operand is the OR's
-/// absorbing `true`) must keep evaluating both sides, so a division error
-/// on the right side still surfaces.
+/// fold discards would still be computed). The control is a left operand
+/// that does not decide: `NOT n.flag OR (1/n.divisor = 1)` keeps evaluating
+/// the right side, so its division error still surfaces, while
+/// `n.flag OR (1/n.divisor = 1)` is decided by the left at runtime and
+/// answers `true` (ADR-0761).
 #[test]
 fn absorbing_boolean_constants_still_skip_the_dead_operands_value() {
     let mut conn = connection();
@@ -393,9 +394,16 @@ fn absorbing_boolean_constants_still_skip_the_dead_operands_value() {
 
     let error = refused_literal(
         &mut conn,
-        "MATCH (n:Person) RETURN (n.flag OR (1 / n.divisor = 1)) AS v",
+        "MATCH (n:Person) RETURN (NOT n.flag OR (1 / n.divisor = 1)) AS v",
     );
     assert_eq!(error, Error::arithmetic(ArithmeticFailure::DivisionByZero));
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (n:Person) RETURN (n.flag OR (1 / n.divisor = 1)) AS v"
+        ),
+        Value::Bool(true)
+    );
 }
 
 /// `count(*) OR true` still contains an aggregate call at the projection's
