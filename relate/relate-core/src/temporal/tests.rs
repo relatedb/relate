@@ -65,6 +65,93 @@ fn truncate_time_preserves_leap_second_encoding() {
     );
 }
 
+/// REL8-2573's truncation twin: a truncation unit keeps the sub-second
+/// groups at its own granularity — the extras' finer groups refine below
+/// them, and a group at or above the unit replaces the whole part. The
+/// reference engine merges the finer groups into the truncated value and
+/// drops them from the map before its one-step sub-second assignment runs
+/// (live Neo4j 2026.11 over `2020-01-01T12:30:30.123456789+01:00`:
+/// `{truncate: 'millisecond', microsecond: 5}` answers `.123005` — the
+/// truncated milliseconds kept — while `{truncate: 'microsecond',
+/// microsecond: 5}` answers `.000005` and `{truncate: 'nanosecond',
+/// millisecond: 5}` answers `.005`, the group replacing the whole part).
+#[test]
+fn truncation_subsecond_extras_merge_below_the_unit() {
+    let dt = || parse_iso("datetime", "2020-01-01T12:30:30.123456789+01:00").unwrap();
+    let trunc = |unit: &str, entries: &[(&str, Value)]| {
+        truncate(
+            ClockKind::DateTime,
+            unit,
+            &dt(),
+            Some(&component_map(entries)),
+        )
+        .unwrap()
+        .iso_string()
+    };
+    // A finer group under `millisecond` merges below the kept milliseconds.
+    assert_eq!(
+        trunc("millisecond", &[("microsecond", Value::Int(5))]),
+        "2020-01-01T12:30:30.123005+01:00"
+    );
+    assert_eq!(
+        trunc("millisecond", &[("nanosecond", Value::Int(2))]),
+        "2020-01-01T12:30:30.123000002+01:00"
+    );
+    // `nanosecond` under `microsecond` merges below the kept
+    // microsecond-of-second.
+    assert_eq!(
+        trunc("microsecond", &[("nanosecond", Value::Int(2))]),
+        "2020-01-01T12:30:30.123456002+01:00"
+    );
+    // A group at or above the unit replaces the whole part — an extras
+    // `millisecond` under `millisecond`, an extras `microsecond` under
+    // `microsecond`, and any group under `nanosecond`.
+    assert_eq!(
+        trunc("millisecond", &[("millisecond", Value::Int(7))]),
+        "2020-01-01T12:30:30.007+01:00"
+    );
+    assert_eq!(
+        trunc("microsecond", &[("microsecond", Value::Int(5))]),
+        "2020-01-01T12:30:30.000005+01:00"
+    );
+    assert_eq!(
+        trunc("nanosecond", &[("millisecond", Value::Int(5))]),
+        "2020-01-01T12:30:30.005+01:00"
+    );
+    // A surviving at-or-above group replaces what the merge built, too:
+    // the millisecond the unit kept does not survive an extras one.
+    assert_eq!(
+        trunc(
+            "millisecond",
+            &[
+                ("millisecond", Value::Int(7)),
+                ("nanosecond", Value::Int(3))
+            ]
+        ),
+        "2020-01-01T12:30:30.007+01:00"
+    );
+    // The merge narrows the finer bounds exactly as a map `millisecond`
+    // would: a microsecond above 999 under `millisecond` is the typed
+    // 22N03 rejection, not a wrapped contribution.
+    let err = truncate(
+        ClockKind::DateTime,
+        "millisecond",
+        &dt(),
+        Some(&component_map(&[("microsecond", Value::Int(1_000))])),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("expected microsecond in the range 0 to 999"),
+        "{err}"
+    );
+    // No sub-second extras: the truncated part carries.
+    assert_eq!(
+        trunc("millisecond", &[("hour", Value::Int(11))]),
+        "2020-01-01T11:30:30.123+01:00"
+    );
+}
+
 #[test]
 fn duration_component_table() {
     let d = construct_duration(Some(&Value::Map(

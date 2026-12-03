@@ -451,3 +451,81 @@ fn a_leap_second_literal_is_rejected_with_the_reference_message() {
         "00:00:59"
     );
 }
+
+/// REL8-2573: a present sub-second field replaces — never adds to — the
+/// sub-second part of the base a temporal map constructs over, because the
+/// reference engine assigns all sub-second groups in one step with an
+/// absent group reading as zero. An `epochMillis` instant therefore
+/// contributes only its whole seconds once a group is named (live Neo4j
+/// 2026.11: `datetime({epochMillis: 3, nanosecond: 2})` is
+/// `.000000002`, `datetime({epochMillis: 3, microsecond: 2})` is
+/// `.000002`); with no sub-second field the instant's own part carries
+/// (`.003`), and an `epochSeconds` instant has no sub-second part to
+/// lose. The same replace rule answers a truncation: the unit keeps the
+/// groups at its own granularity while a finer extras field refines
+/// below them (Neo4j: `{truncate: 'millisecond', microsecond: 5}` over
+/// `.123456789` is `.123005`), and a group at or above the unit replaces
+/// the whole part (Neo4j: `{truncate: 'nanosecond', millisecond: 5}` is
+/// `.005`).
+#[test]
+fn subsecond_map_fields_replace_the_base_subsecond_part() {
+    let mut c = connection();
+    // The epoch instant contributes only its whole seconds.
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime({epochMillis: 3, nanosecond: 2})) AS x"
+        ),
+        "1970-01-01T00:00:00.000000002Z"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime({epochMillis: 3, microsecond: 2})) AS x"
+        ),
+        "1970-01-01T00:00:00.000002Z"
+    );
+    // Controls: no sub-second field carries the instant's own part, and
+    // an epochSeconds instant is unchanged either way.
+    assert_eq!(
+        text(&mut c, "RETURN toString(datetime({epochMillis: 3})) AS x"),
+        "1970-01-01T00:00:00.003Z"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(datetime({epochSeconds: 1, nanosecond: 5})) AS x"
+        ),
+        "1970-01-01T00:00:01.000000005Z"
+    );
+    // The replace rule holds over an embedded source's part, too.
+    assert_eq!(
+        text(
+            &mut c,
+            "RETURN toString(localtime({time: localtime('12:30:30.5'), nanosecond: 2})) AS x"
+        ),
+        "12:30:30.000000002"
+    );
+    // A truncation keeps the groups its unit names; a finer field
+    // refines below them, a field at or above the unit replaces the
+    // whole part.
+    let dt = "datetime('2020-01-01T12:30:30.123456789+01:00')";
+    assert_eq!(
+        text(
+            &mut c,
+            &format!(
+                "RETURN toString(datetime.truncate('millisecond', {dt}, {{microsecond: 5}})) AS x"
+            )
+        ),
+        "2020-01-01T12:30:30.123005+01:00"
+    );
+    assert_eq!(
+        text(
+            &mut c,
+            &format!(
+                "RETURN toString(datetime.truncate('nanosecond', {dt}, {{millisecond: 5}})) AS x"
+            )
+        ),
+        "2020-01-01T12:30:30.005+01:00"
+    );
+}

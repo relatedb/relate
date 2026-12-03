@@ -22,7 +22,7 @@ use super::parse::{parse_iso, parse_pattern};
 use super::zone::{add_offset, apply_timezone, offset_from_map, IanaAt, ResolvedZone};
 use super::{
     checked_lane, civil_from_days, weekday_from_i, CivilZonedFields, DurationField, Temporal,
-    MONTHS_PER_QUARTER, NANOS_PER_SECOND,
+    MONTHS_PER_QUARTER, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND,
 };
 
 /// The integer a temporal component map holds under `k`, or `None` when the
@@ -662,51 +662,88 @@ fn subsecond_bound(coarser_present: bool, when_coarser: i64, otherwise: i64) -> 
     }
 }
 
-/// Sum the subsecond map fields (`millisecond`/`microsecond`/`nanosecond`)
-/// into a nanosecond count, validating each field against its own range
-/// ([`subsecond_bound`]). A negative or over-range field is Neo4j's 22N03
-/// numeric-out-of-range error, never a wrapped contribution. The accumulation
-/// stays in i128 because the three i64 fields are user-controlled.
-fn nano_with_subsecond_fields(base: u32, m: &Fields) -> Result<u32> {
-    let millisecond = map_int(m, "millisecond")?;
-    let microsecond = map_int(m, "microsecond")?;
-    let nanosecond = map_int(m, "nanosecond")?;
-    let check = |field: &str, value: i64, bound: i64| -> Result<i64> {
-        if (0..bound).contains(&value) {
-            Ok(value)
-        } else {
-            Err(Error::argument_error(format!(
-                "specified numeric value out of range: expected {field} in the range 0 to {} but found {value}",
-                bound - 1
-            )))
+/// The subsecond digit groups a temporal map names — the concept behind
+/// the reference engine's `validNano`: a group that is `None` reads as
+/// zero, and the finer groups' bounds narrow when a coarser one is
+/// present ([`SubsecondGroups::sum_nanos`]). The construction policy
+/// ([`nano_with_subsecond_fields`]) and the truncation pre-merge
+/// (`truncate::subsecond_merged`) both speak it, so the two cannot
+/// disagree about a bound or a presence rule.
+#[derive(Clone, Copy)]
+pub(super) struct SubsecondGroups {
+    pub(super) millisecond: Option<i64>,
+    pub(super) microsecond: Option<i64>,
+    pub(super) nanosecond: Option<i64>,
+}
+
+impl SubsecondGroups {
+    /// The groups a component map names — a null-valued entry reads as
+    /// absent, like every field reader.
+    pub(super) fn from_map(m: &Fields) -> Result<Self> {
+        Ok(Self {
+            millisecond: map_int(m, "millisecond")?,
+            microsecond: map_int(m, "microsecond")?,
+            nanosecond: map_int(m, "nanosecond")?,
+        })
+    }
+
+    /// Whether any group is named — the one presence rule: the map
+    /// policy replaces the base's sub-second part exactly when this
+    /// holds, and carries it otherwise.
+    pub(super) fn names_any(self) -> bool {
+        self.millisecond.is_some() || self.microsecond.is_some() || self.nanosecond.is_some()
+    }
+
+    /// Sum the groups into a nanosecond count, each validated against its
+    /// narrowing bound ([`subsecond_bound`]). The bounded groups sum
+    /// below a second, so the narrowing to `u32` is exact.
+    pub(super) fn sum_nanos(self) -> Result<u32> {
+        let check = |field: &str, value: i64, bound: i64| -> Result<i64> {
+            if (0..bound).contains(&value) {
+                Ok(value)
+            } else {
+                Err(Error::argument_error(format!(
+                    "specified numeric value out of range: expected {field} in the range 0 to {} but found {value}",
+                    bound - 1
+                )))
+            }
+        };
+        let mut total: i128 = 0;
+        if let Some(ms) = self.millisecond {
+            total += i128::from(check("millisecond", ms, 1_000)?) * NANOS_PER_MILLI;
         }
-    };
-    let mut total = i128::from(base);
-    if let Some(ms) = millisecond {
-        total += i128::from(check("millisecond", ms, 1_000)?) * 1_000_000;
+        if let Some(us) = self.microsecond {
+            let bound = subsecond_bound(self.millisecond.is_some(), 1_000, 1_000_000);
+            total += i128::from(check("microsecond", us, bound)?) * NANOS_PER_MICRO;
+        }
+        if let Some(ns) = self.nanosecond {
+            let millis_bound =
+                subsecond_bound(self.millisecond.is_some(), 1_000_000, 1_000_000_000);
+            let bound = subsecond_bound(self.microsecond.is_some(), 1_000, millis_bound);
+            total += i128::from(check("nanosecond", ns, bound)?);
+        }
+        Ok(u32::try_from(total).expect("the bounded subsecond groups sum below a second"))
     }
-    if let Some(us) = microsecond {
-        let bound = subsecond_bound(millisecond.is_some(), 1_000, 1_000_000);
-        total += i128::from(check("microsecond", us, bound)?) * 1_000;
+}
+
+/// The sub-second part a component map names over `base`: present
+/// subsecond fields name the WHOLE part — the reference engine assigns
+/// all subsecond groups in one step, an absent group reading as zero, so
+/// the map's groups replace the base's sub-second part rather than adding
+/// to it (live Neo4j 2026.11: `datetime({epochMillis: 3, nanosecond: 2})`
+/// is `.000000002` — the epoch instant contributes only its whole seconds
+/// — and `datetime({epochMillis: 3, microsecond: 2})` is `.000002`).
+/// With no subsecond field the base's part carries over unchanged —
+/// chrono's leap-second encoding included (a fraction >= 1e9 on second
+/// 59, which `truncate_time` and its test deliberately preserve); a
+/// `NaiveTime`'s nanosecond is a representable encoding by construction,
+/// so the carried base needs no range check of its own.
+fn nano_with_subsecond_fields(base: u32, m: &Fields) -> Result<u32> {
+    let groups = SubsecondGroups::from_map(m)?;
+    if !groups.names_any() {
+        return Ok(base);
     }
-    if let Some(ns) = nanosecond {
-        let millis_bound = subsecond_bound(millisecond.is_some(), 1_000_000, 1_000_000_000);
-        let bound = subsecond_bound(microsecond.is_some(), 1_000, millis_bound);
-        total += i128::from(check("nanosecond", ns, bound)?);
-    }
-    let nanos = u32::try_from(total).map_err(|_| Error::argument_error("invalid time"))?;
-    // Chrono encodes a leap second as second 59 with a fraction >= 1e9 (up
-    // to 1_999_999_999) — the encoding `truncate_time` and its test
-    // deliberately preserve. The base can carry that encoding (an embedded
-    // time or an extras map reading an existing value); the user fields
-    // cannot reach 1e9 on their own (each component check bounds them and
-    // the bounds tighten when a coarser field is present), so the full
-    // representable range round-trips and only a genuinely over-range sum
-    // errors.
-    if nanos >= 2_000_000_000 {
-        return Err(Error::argument_error("invalid time"));
-    }
-    Ok(nanos)
+    groups.sum_nanos()
 }
 
 /// The time of day a value reads as, or `None` when it carries none. The
