@@ -746,3 +746,71 @@ fn both_end_degree_folding_with_cross_filter_expand_into_and_undirected() {
     let g_loop = b_loop.done();
     let _ = differential(&g_loop, q_undir, ExpectedEngagement::Engaged);
 }
+
+#[test]
+fn leading_const_with_pokec_q35_tuned_engages_morsel_pipeline_and_preserves_optional_parity() {
+    let build = || {
+        let b = Builder::new();
+        let target = "kosicky kraj, roznava";
+        let u0 = b.prop_node("u0", &["User"], &[("region", Value::String(target.into()))]);
+        let u1 = b.prop_node("u1", &["User"], &[("region", Value::String(target.into()))]);
+        let u2 = b.prop_node("u2", &["User"], &[("region", Value::String(target.into()))]);
+        let u3 = b.prop_node("u3", &["User"], &[("region", Value::String(target.into()))]);
+        let u4 = b.prop_node(
+            "u4",
+            &["User"],
+            &[("region", Value::String("other".into()))],
+        );
+        for (src, dst) in [
+            (u0, u1),
+            (u1, u2),
+            (u2, u0),
+            (u0, u2),
+            (u2, u3),
+            (u3, u0),
+            (u3, u4),
+            (u4, u0),
+        ] {
+            b.rel(src, dst, "KNOWS", &[]);
+        }
+        b.done()
+    };
+    let g = build();
+    let g_walk = walk_only(build());
+
+    let tuned = r#"WITH "kosicky kraj, roznava" AS r
+        MATCH (a:User {region: r})-[:KNOWS]->(b:User {region: r})-[:KNOWS]->(c:User {region: r})
+        WHERE EXISTS { (c)-[:KNOWS]->(a) }
+        RETURN count(*) AS closed_walks"#;
+
+    let res = exec_cypher(&g, tuned);
+    let walker = exec_cypher(&g_walk, tuned);
+    assert!(
+        same_rows(&res, &walker),
+        "Pokec Q35 tuned parity mismatch: res={:?} walker={:?}",
+        res.rows,
+        walker.rows
+    );
+    assert_eq!(res.rows, vec![vec![Value::Int(6)]]);
+    assert_off_walker(&g, tuned);
+
+    // OPTIONAL MATCH + leading constant WITH parity (count and projected constant).
+    for q in [
+        r#"WITH "x" AS r OPTIONAL MATCH (a:Missing {region: r}) RETURN count(*) AS c"#,
+        r#"WITH "x" AS r OPTIONAL MATCH (a:Missing {region: r}) RETURN r AS region"#,
+    ] {
+        let got = exec_cypher(&g, q);
+        let expected = exec_cypher(&g_walk, q);
+        assert!(
+            same_rows(&got, &expected),
+            "OPTIONAL MATCH parity mismatch on {q}: got={:?} expected={:?}",
+            got.rows,
+            expected.rows
+        );
+    }
+
+    // Unaliased RETURN preserves exact column names.
+    let bare = exec_cypher(&g, r#"WITH "x" AS r MATCH (a:User) RETURN r LIMIT 1"#);
+    assert_eq!(bare.columns, vec!["r"]);
+    assert_eq!(bare.rows, vec![vec![Value::String("x".into())]]);
+}

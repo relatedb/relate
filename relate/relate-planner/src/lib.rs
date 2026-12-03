@@ -39,6 +39,7 @@ mod access;
 mod agg;
 mod binding;
 mod clause_kind;
+mod const_with;
 mod expr_check;
 mod expr_text;
 mod inline;
