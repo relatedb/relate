@@ -27,11 +27,11 @@ use std::collections::HashSet;
 
 use relate_ir::{
     BinaryOp, ChildScope, Clause, Expr, MapProjectionItem, MatchMode, PathPattern, Projection,
-    Query, RemoveItem, SetItem,
+    Query,
 };
 use relate_names::SmallName;
 
-use crate::rewrite_exprs;
+use crate::rewrite_exprs::{self, ClauseRewriter, ClauseValidator};
 
 enum PathLenUse {
     RelCount,
@@ -58,10 +58,34 @@ impl LengthReplacement {
     }
 }
 
+struct ValidateCtx<'a> {
+    target: &'a SmallName,
+    uses: usize,
+}
+
+impl ClauseValidator for ValidateCtx<'_> {
+    fn name_conflicts(&self, name: &SmallName) -> bool {
+        name == self.target
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) -> bool {
+        validate_expr(expr, self)
+    }
+}
+
 struct RewriteCtx<'a> {
     target: &'a SmallName,
     repl: &'a LengthReplacement,
-    uses: usize,
+}
+
+impl ClauseRewriter for RewriteCtx<'_> {
+    fn name_conflicts(&self, name: &SmallName) -> bool {
+        name == self.target
+    }
+
+    fn rewrite_expr(&mut self, expr: &mut Expr) -> bool {
+        rewrite_expr_in_place(expr, self)
+    }
 }
 
 enum DownstreamStep {
@@ -130,44 +154,35 @@ fn try_rewrite_pattern(
         (path_var, replacement)
     };
 
-    let mut work = tail.to_vec();
+    // Pass 1: read-only validation (zero cloning). Only mutate in place once
+    // every reference in scope is proven to be a length/size form with ≥1 use.
+    if !can_rewrite_tail(tail, &path_var) {
+        return;
+    }
+
+    // Pass 2: in-place rewrite over the validated tail.
     let mut ctx = RewriteCtx {
         target: &path_var,
         repl: &replacement,
-        uses: 0,
     };
-
+    let (head, rest) = tail.split_at_mut(1);
     if let Clause::Match {
         patterns,
         where_clause,
         ..
-    } = &mut work[0]
+    } = &mut head[0]
     {
         for pat in patterns.iter_mut() {
-            if !rewrite_pattern_exprs(pat, &mut ctx) {
-                return;
-            }
+            let ok = rewrite_exprs::rewrite_pattern_exprs(pat, &mut |e| {
+                rewrite_expr_in_place(e, &mut ctx)
+            });
+            debug_assert!(ok, "validated pattern rewrite must succeed");
         }
-        if !rewrite_opt_expr(where_clause, &mut ctx) {
-            return;
-        }
-    }
+        let ok = rewrite_exprs::rewrite_opt_expr(where_clause, &mut |e| {
+            rewrite_expr_in_place(e, &mut ctx)
+        });
+        debug_assert!(ok, "validated WHERE rewrite must succeed");
 
-    for clause in &mut work[1..] {
-        match rewrite_downstream_clause(clause, &mut ctx) {
-            DownstreamStep::Continue => {}
-            DownstreamStep::ScopeEnded => break,
-            DownstreamStep::BailOut => return,
-        }
-    }
-
-    // Leave unused path variables untouched so their existing plan shape is
-    // preserved.
-    if ctx.uses == 0 {
-        return;
-    }
-
-    if let Clause::Match { patterns, .. } = &mut work[0] {
         patterns[pat_idx].variable = None;
         if let LengthReplacement::Var(ref synth) = replacement {
             patterns[pat_idx].length_variable = Some(Box::new(synth.clone()));
@@ -175,7 +190,47 @@ fn try_rewrite_pattern(
             all_names.insert(synth.to_string());
         }
     }
-    tail.clone_from_slice(&work);
+
+    for clause in rest {
+        match rewrite_downstream_clause(clause, &mut ctx) {
+            DownstreamStep::Continue => {}
+            DownstreamStep::ScopeEnded => break,
+            DownstreamStep::BailOut => {
+                debug_assert!(false, "validated downstream rewrite must succeed");
+                break;
+            }
+        }
+    }
+}
+
+fn can_rewrite_tail(tail: &[Clause], target: &SmallName) -> bool {
+    let mut vctx = ValidateCtx { target, uses: 0 };
+
+    if let Clause::Match {
+        patterns,
+        where_clause,
+        ..
+    } = &tail[0]
+    {
+        for pat in patterns {
+            if !rewrite_exprs::visit_pattern_exprs(pat, &mut |e| validate_expr(e, &mut vctx)) {
+                return false;
+            }
+        }
+        if !rewrite_exprs::visit_opt_expr(where_clause, &mut |e| validate_expr(e, &mut vctx)) {
+            return false;
+        }
+    }
+
+    for clause in &tail[1..] {
+        match validate_downstream_clause(clause, &mut vctx) {
+            DownstreamStep::Continue => {}
+            DownstreamStep::ScopeEnded => break,
+            DownstreamStep::BailOut => return false,
+        }
+    }
+
+    vctx.uses > 0
 }
 
 fn pattern_is_candidate(
@@ -260,23 +315,63 @@ fn mint_length_var(path_var: &SmallName, existing: &HashSet<String>) -> SmallNam
     }
 }
 
-fn rewrite_downstream_clause(clause: &mut Clause, ctx: &mut RewriteCtx<'_>) -> DownstreamStep {
+fn validate_downstream_clause(clause: &Clause, ctx: &mut ValidateCtx<'_>) -> DownstreamStep {
     match clause {
-        Clause::Match {
-            patterns,
+        Clause::With {
+            items,
+            group_by,
+            order,
+            skip,
+            limit,
             where_clause,
-            search,
             ..
         } => {
-            if search.is_some()
-                || patterns.iter().any(|p| pattern_binds(p, ctx.target))
-                || !patterns.iter_mut().all(|p| rewrite_pattern_exprs(p, ctx))
-                || !rewrite_opt_expr(where_clause, ctx)
-            {
+            if !validate_projection_clause(
+                items,
+                group_by.as_deref(),
+                order,
+                skip,
+                limit,
+                where_clause,
+                ctx,
+            ) {
                 return DownstreamStep::BailOut;
             }
-            DownstreamStep::Continue
+            DownstreamStep::ScopeEnded
         }
+        Clause::Return {
+            items,
+            group_by,
+            order,
+            skip,
+            limit,
+            ..
+        } => {
+            if !validate_projection_clause(
+                items,
+                group_by.as_deref(),
+                order,
+                skip,
+                limit,
+                &None,
+                ctx,
+            ) {
+                return DownstreamStep::BailOut;
+            }
+            DownstreamStep::ScopeEnded
+        }
+        other => {
+            if rewrite_exprs::visit_non_projection_clause(other, ctx) {
+                DownstreamStep::Continue
+            } else {
+                DownstreamStep::BailOut
+            }
+        }
+    }
+}
+
+fn rewrite_downstream_clause(clause: &mut Clause, ctx: &mut RewriteCtx<'_>) -> DownstreamStep {
+    match clause {
         Clause::With {
             items,
             group_by,
@@ -305,71 +400,57 @@ fn rewrite_downstream_clause(clause: &mut Clause, ctx: &mut RewriteCtx<'_>) -> D
             }
             DownstreamStep::ScopeEnded
         }
-        Clause::Unwind { expression, alias } => {
-            if alias == ctx.target || !rewrite_expr_in_place(expression, ctx) {
-                return DownstreamStep::BailOut;
+        other => {
+            if rewrite_exprs::rewrite_non_projection_clause(other, ctx) {
+                DownstreamStep::Continue
+            } else {
+                DownstreamStep::BailOut
             }
-            DownstreamStep::Continue
         }
-        Clause::LoadCsv { url, variable, .. } => {
-            if variable == ctx.target || !rewrite_expr_in_place(url, ctx) {
-                return DownstreamStep::BailOut;
-            }
-            DownstreamStep::Continue
-        }
-        Clause::Create { patterns } => {
-            if patterns.iter().any(|p| pattern_binds(p, ctx.target))
-                || !patterns.iter_mut().all(|p| rewrite_pattern_exprs(p, ctx))
-            {
-                return DownstreamStep::BailOut;
-            }
-            DownstreamStep::Continue
-        }
-        Clause::Merge {
-            pattern,
-            on_create,
-            on_match,
-        } => {
-            if pattern_binds(pattern, ctx.target)
-                || !rewrite_pattern_exprs(pattern, ctx)
-                || !on_create.iter_mut().all(|item| rewrite_set_item(item, ctx))
-                || !on_match.iter_mut().all(|item| rewrite_set_item(item, ctx))
-            {
-                return DownstreamStep::BailOut;
-            }
-            DownstreamStep::Continue
-        }
-        Clause::Set { items } => {
-            if !items.iter_mut().all(|item| rewrite_set_item(item, ctx)) {
-                return DownstreamStep::BailOut;
-            }
-            DownstreamStep::Continue
-        }
-        Clause::Remove { items } => {
-            if !items.iter_mut().all(|item| rewrite_remove_item(item, ctx)) {
-                return DownstreamStep::BailOut;
-            }
-            DownstreamStep::Continue
-        }
-        Clause::Delete { expressions, .. } => {
-            if !rewrite_exprs::rewrite_expr_slice(expressions, &mut |e| {
-                rewrite_expr_in_place(e, ctx)
-            }) {
-                return DownstreamStep::BailOut;
-            }
-            DownstreamStep::Continue
-        }
-        Clause::Finish => DownstreamStep::Continue,
-        Clause::Call { .. }
-        | Clause::CallSubquery { .. }
-        | Clause::Foreach { .. }
-        | Clause::Conditional { .. }
-        | Clause::Catalog(_)
-        | Clause::CreateIndex { .. }
-        | Clause::DropIndex { .. }
-        | Clause::ShowIndexes
-        | Clause::Use { .. } => DownstreamStep::BailOut,
     }
+}
+
+fn validate_projection_clause(
+    items: &[Projection],
+    group_by: Option<&[Expr]>,
+    order: &[relate_ir::OrderItem],
+    skip: &Option<Expr>,
+    limit: &Option<Expr>,
+    where_clause: &Option<Expr>,
+    ctx: &mut ValidateCtx<'_>,
+) -> bool {
+    if items.iter().any(|item| matches!(item.expr, Expr::Star)) {
+        return false;
+    }
+    let shadows_target = items
+        .iter()
+        .enumerate()
+        .any(|(index, item)| ctx.target.with_str(|t| item.output_name(index) == t));
+    if shadows_target && group_by.is_some() {
+        return false;
+    }
+    if !items.iter().all(|item| validate_expr(&item.expr, ctx)) {
+        return false;
+    }
+    if let Some(keys) = group_by {
+        if !keys.iter().all(|expr| validate_expr(expr, ctx)) {
+            return false;
+        }
+    }
+    if !rewrite_exprs::visit_opt_expr(skip, &mut |e| validate_expr(e, ctx))
+        || !rewrite_exprs::visit_opt_expr(limit, &mut |e| validate_expr(e, ctx))
+    {
+        return false;
+    }
+    if !shadows_target {
+        if !order.iter().all(|item| validate_expr(&item.expr, ctx)) {
+            return false;
+        }
+        if !rewrite_exprs::visit_opt_expr(where_clause, &mut |e| validate_expr(e, ctx)) {
+            return false;
+        }
+    }
+    true
 }
 
 fn rewrite_projection_clause(
@@ -404,7 +485,9 @@ fn rewrite_projection_clause(
             return false;
         }
     }
-    if !rewrite_opt_expr(skip, ctx) || !rewrite_opt_expr(limit, ctx) {
+    if !rewrite_exprs::rewrite_opt_expr(skip, &mut |e| rewrite_expr_in_place(e, ctx))
+        || !rewrite_exprs::rewrite_opt_expr(limit, &mut |e| rewrite_expr_in_place(e, ctx))
+    {
         return false;
     }
     if !shadows_target {
@@ -414,37 +497,11 @@ fn rewrite_projection_clause(
         {
             return false;
         }
-        if !rewrite_opt_expr(where_clause, ctx) {
+        if !rewrite_exprs::rewrite_opt_expr(where_clause, &mut |e| rewrite_expr_in_place(e, ctx)) {
             return false;
         }
     }
     true
-}
-
-fn rewrite_set_item(item: &mut SetItem, ctx: &mut RewriteCtx<'_>) -> bool {
-    let target = ctx.target;
-    rewrite_exprs::rewrite_set_item(
-        item,
-        &mut |lhs| relate_ir::root_variable(lhs) != Some(target),
-        &mut |e| rewrite_expr_in_place(e, ctx),
-    )
-}
-
-fn rewrite_remove_item(item: &mut RemoveItem, ctx: &mut RewriteCtx<'_>) -> bool {
-    let target = ctx.target;
-    rewrite_exprs::rewrite_remove_item(
-        item,
-        &mut |lhs| relate_ir::root_variable(lhs) != Some(target),
-        &mut |e| rewrite_expr_in_place(e, ctx),
-    )
-}
-
-fn rewrite_pattern_exprs(pattern: &mut PathPattern, ctx: &mut RewriteCtx<'_>) -> bool {
-    rewrite_exprs::rewrite_pattern_exprs(pattern, &mut |e| rewrite_expr_in_place(e, ctx))
-}
-
-fn rewrite_opt_expr(expr: &mut Option<Expr>, ctx: &mut RewriteCtx<'_>) -> bool {
-    rewrite_exprs::rewrite_opt_expr(expr, &mut |e| rewrite_expr_in_place(e, ctx))
 }
 
 fn rewrite_expr_in_place(expr: &mut Expr, ctx: &mut RewriteCtx<'_>) -> bool {
@@ -495,12 +552,76 @@ fn classify_path_len_use(expr: &Expr, target: &SmallName) -> Option<PathLenUse> 
     None
 }
 
-/// Scope-respecting expression check and rewrite. Returns `None` if `target`
-/// is referenced anywhere outside `length(p)` / `size(relationships(p))` /
-/// `size(nodes(p))`.
+/// Read-only scope-respecting validation: returns `false` if `ctx.target` is
+/// referenced anywhere outside `length(p)` / `size(relationships(p))` /
+/// `size(nodes(p))`, counting valid uses in `ctx.uses`.
+fn validate_expr(expr: &Expr, ctx: &mut ValidateCtx<'_>) -> bool {
+    if classify_path_len_use(expr, ctx.target).is_some() {
+        ctx.uses += 1;
+        return true;
+    }
+    match expr {
+        Expr::Variable(name) if name == ctx.target => false,
+        Expr::MapProjection { expr: base, items } => {
+            if !validate_expr(base, ctx) {
+                return false;
+            }
+            for item in items {
+                match item {
+                    MapProjectionItem::KeyValue { value, .. } => {
+                        if !validate_expr(value, ctx) {
+                            return false;
+                        }
+                    }
+                    MapProjectionItem::Variable { name } => {
+                        if name == ctx.target {
+                            return false;
+                        }
+                    }
+                    MapProjectionItem::Property { .. } | MapProjectionItem::AllProperties => {}
+                }
+            }
+            true
+        }
+        Expr::PatternPred { path } | Expr::ShortestPath { path, .. } => {
+            !pattern_binds(path, ctx.target)
+                && rewrite_exprs::visit_pattern_exprs(path, &mut |e| validate_expr(e, ctx))
+        }
+        Expr::ExistsSubquery { query }
+        | Expr::CountSubquery { query }
+        | Expr::CollectSubquery { query, .. } => !subquery_mentions_or_star(query, ctx.target),
+        other => {
+            debug_assert!(
+                !other.is_scope_bearing(),
+                "unhandled scope-bearing variant in path_length::validate_expr: {other:?}"
+            );
+            let mut ok = true;
+            relate_ir::walk_scope_children(other, &mut |child, scope| {
+                if !ok {
+                    return;
+                }
+                match scope {
+                    ChildScope::Enclosing => {
+                        if !validate_expr(child, ctx) {
+                            ok = false;
+                        }
+                    }
+                    ChildScope::Element(bound) => {
+                        if !bound.iter().any(|b| b == ctx.target) && !validate_expr(child, ctx) {
+                            ok = false;
+                        }
+                    }
+                }
+            });
+            ok
+        }
+    }
+}
+
+/// Scope-respecting expression rewrite (called only after [`validate_expr`]
+/// has proven every use of `ctx.target` is a valid length/size form).
 fn rewrite_expr(expr: &Expr, ctx: &mut RewriteCtx<'_>) -> Option<Expr> {
     if let Some(use_kind) = classify_path_len_use(expr, ctx.target) {
-        ctx.uses += 1;
         return Some(ctx.repl.expr_for(use_kind));
     }
     match expr {
@@ -537,7 +658,9 @@ fn rewrite_expr(expr: &Expr, ctx: &mut RewriteCtx<'_>) -> Option<Expr> {
                 return None;
             }
             let mut cloned = path.clone();
-            if !rewrite_pattern_exprs(&mut cloned, ctx) {
+            if !rewrite_exprs::rewrite_pattern_exprs(&mut cloned, &mut |e| {
+                rewrite_expr_in_place(e, ctx)
+            }) {
                 return None;
             }
             Some(Expr::PatternPred { path: cloned })
@@ -547,7 +670,9 @@ fn rewrite_expr(expr: &Expr, ctx: &mut RewriteCtx<'_>) -> Option<Expr> {
                 return None;
             }
             let mut cloned = path.clone();
-            if !rewrite_pattern_exprs(&mut cloned, ctx) {
+            if !rewrite_exprs::rewrite_pattern_exprs(&mut cloned, &mut |e| {
+                rewrite_expr_in_place(e, ctx)
+            }) {
                 return None;
             }
             Some(Expr::ShortestPath {
