@@ -152,6 +152,18 @@ def test_description_none_for_empty_result(db):
     assert cur.description == [("n", None, None, None, None, None, None)]
 
 
+def test_description_for_a_standalone_call_with_no_rows(db):
+    # gh #1194 (the concluding-CALL columns fix): a standalone procedure
+    # call on a fresh store answers its signature column even with no
+    # rows, so description is the column list, never None — the same
+    # spelling the YIELD ... RETURN form answers beside it (the zero-row
+    # ANY stamp has no DB-API counterpart, so the type code is None).
+    for statement in ["CALL db.labels()", "CALL db.labels() YIELD label RETURN label"]:
+        cur = db.execute(statement)
+        assert cur.description == [("label", None, None, None, None, None, None)]
+        assert cur.fetchall() == []
+
+
 def test_description_none_for_write(db):
     cur = db.execute("CREATE (:N)")
     assert cur.description is None

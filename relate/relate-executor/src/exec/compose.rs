@@ -142,6 +142,19 @@ impl<'a> ComposeSource<'a> {
         held_rows(ctx, rows, Box::new(self), None)
     }
 
+    /// The resolved yield tail's effective names — the composed rows' keys
+    /// (`alias`-else-name), in resolution order. A terminal call whose
+    /// composition answers no rows names these as its result columns (the
+    /// part's concluding header when no row carries them), read off the
+    /// one table the composition itself resolved — never re-derived from
+    /// the clause.
+    pub(crate) fn resolved_names(&self) -> Vec<String> {
+        self.resolved
+            .iter()
+            .map(|column| column.key.clone())
+            .collect()
+    }
+
     /// One produced row's yielded cells: cloned per yielded column only,
     /// never a full-row deep clone — a wide procedure row costs one cell
     /// per yielded column. A declared column the produced row does not

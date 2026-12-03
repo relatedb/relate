@@ -1,6 +1,8 @@
 //! The `CALL` procedure contract's behavior tests (the executor's
 //! `procedures` module family): the diverted scan contract's paren-less rejections, the YIELD
-//! WHERE typed gate, and the row-provenance shapes of the registry path.
+//! WHERE typed gate, and the row-provenance shapes of the registry path,
+//! beside the terminal call's concluding columns — the zero-row header's
+//! resolved yield names.
 
 mod row_provenance_tests {
     use std::collections::BTreeMap;
@@ -169,5 +171,182 @@ mod producer_table_pin {
                 .collect();
             let _ = builtin_procedure_rows(&view, signature, None, &args);
         }
+    }
+}
+
+/// The concluding procedure call's columns (ADR-0771): a terminal call
+/// whose composition answers no rows still names its output shape — the
+/// resolved yield table the composition itself built, carried out as the
+/// call's terminal result — instead of an empty column list. The
+/// rows-present spelling (`visible_keys`) is unchanged historical
+/// behavior, pinned beside it.
+mod concluding_procedure_columns {
+    use crate::exec::test_support::{exec_autocommit, exec_cypher_on};
+    use crate::graph::{Graph, Procedure};
+    use crate::ExecGraph;
+    use relate_core::Value;
+
+    /// The reported repro (gh #1194): the first catalog call on a fresh
+    /// store is exactly when an agent reads a procedure's output shape,
+    /// and an empty column list there reads as "returns nothing" instead
+    /// of "no rows yet". All three catalog procedures answer their
+    /// signature column with zero rows.
+    #[test]
+    fn a_standalone_catalog_call_answers_its_signature_columns_on_an_empty_store() {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        for (statement, column) in [
+            ("CALL db.labels()", "label"),
+            ("CALL db.relationshipTypes()", "relationshipType"),
+            ("CALL db.propertyKeys()", "propertyKey"),
+        ] {
+            let result = exec_cypher_on(&view, statement);
+            assert_eq!(
+                result.columns,
+                [column],
+                "{statement} must answer its signature column with no rows"
+            );
+            assert!(result.rows.is_empty(), "{statement}");
+        }
+    }
+
+    /// An explicit yield tail names the columns itself — the alias-else-
+    /// name spelling the composed row would carry — and `YIELD *` the
+    /// declared defaults, both with zero rows.
+    #[test]
+    fn a_standalone_yield_tail_answers_its_effective_columns_on_an_empty_store() {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        for (statement, columns) in [
+            ("CALL db.labels() YIELD label AS l", ["l"]),
+            ("CALL db.labels() YIELD *", ["label"]),
+        ] {
+            let result = exec_cypher_on(&view, statement);
+            assert_eq!(result.columns, columns, "{statement}");
+            assert!(result.rows.is_empty(), "{statement}");
+        }
+    }
+
+    /// The boundary between the two terminal-CALL rules: a part ending
+    /// in a *void* call answers the void clause's own terminal empty unit
+    /// result (the terminal-void rule in `exec_call_clause`), never the
+    /// yield-tail columns — an in-query yielded call followed by a void
+    /// call therefore answers nothing, rows or not. The zero-row
+    /// yield-tail result only serves a terminal *row-producing* call.
+    #[test]
+    fn an_in_query_call_before_a_terminal_void_call_answers_the_unit_result() {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        let result = exec_cypher_on(
+            &view,
+            "MATCH (n:Nothing) CALL db.labels() YIELD label CALL db.awaitIndexes()",
+        );
+        assert!(result.columns.is_empty());
+        assert!(result.rows.is_empty());
+    }
+
+    /// A registered procedure (a stored set, the registry path) answers
+    /// its declared `yield_names` when its stored rows are empty — the
+    /// composed row's keys, whatever the registry that resolved them.
+    #[test]
+    fn an_empty_registered_procedure_answers_its_declared_columns() {
+        let graph = Graph::default();
+        graph.register_procedure(Procedure {
+            name: "empty.proc".to_string(),
+            arg_names: Vec::new(),
+            arg_types: Vec::new(),
+            yield_names: vec!["v".to_string()],
+            rows: Vec::new(),
+        });
+        let view = ExecGraph::read(&graph);
+        let result = exec_cypher_on(&view, "CALL empty.proc()");
+        assert_eq!(result.columns, ["v"]);
+        assert!(result.rows.is_empty());
+    }
+
+    /// The two diverted-scan tests' shared fixture: a store carrying a
+    /// fulltext index with no matching data, so the query answers the
+    /// scan's declared (entity, score) columns with zero rows.
+    fn indexed_graph() -> Graph {
+        let graph = Graph::default();
+        exec_autocommit(
+            &graph,
+            "CREATE FULLTEXT INDEX idx FOR (m:Movie) ON EACH [m.title]",
+        )
+        .expect("the fixture's index creation succeeds");
+        graph
+    }
+
+    /// A diverted scan (the fulltext family's own executor) is a
+    /// concluding call too: a query with no hits answers the scan's
+    /// declared (entity, score) columns.
+    #[test]
+    fn a_zero_hit_diverted_scan_answers_its_signature_columns() {
+        let graph = indexed_graph();
+        let view = ExecGraph::read(&graph);
+        let result = exec_cypher_on(&view, "CALL db.index.fulltext.queryNodes('idx', 'nohit')");
+        assert_eq!(result.columns, ["node", "score"]);
+        assert!(result.rows.is_empty());
+    }
+
+    /// A registered namesake of a divertable name never shadows the
+    /// divert: execution resolves `db.index.fulltext.queryNodes` through
+    /// the dispatch's divert before any registered lookup, so the zero-row
+    /// header names the divert's own (entity, score) columns — the
+    /// resolution the composition ran, never a second name resolution.
+    #[test]
+    fn a_registered_divert_namesake_answers_the_divert_columns_not_the_registration() {
+        let graph = indexed_graph();
+        graph.register_procedure(Procedure {
+            name: "db.index.fulltext.queryNodes".to_string(),
+            arg_names: vec!["indexName".to_string()],
+            arg_types: vec!["STRING".to_string()],
+            yield_names: vec!["registered".to_string()],
+            rows: Vec::new(),
+        });
+        let view = ExecGraph::read(&graph);
+        let result = exec_cypher_on(&view, "CALL db.index.fulltext.queryNodes('idx', 'nohit')");
+        assert_eq!(result.columns, ["node", "score"]);
+        assert!(result.rows.is_empty());
+    }
+
+    /// A void call declares no return columns: standalone it concludes the
+    /// part with no columns, rows or not.
+    #[test]
+    fn a_void_call_concluding_the_part_answers_no_columns() {
+        let graph = Graph::default();
+        let view = ExecGraph::read(&graph);
+        let result = exec_cypher_on(&view, "CALL db.awaitIndexes()");
+        assert!(result.columns.is_empty());
+    }
+
+    /// A terminal call's result carries the statement's real counters, not
+    /// a fabricated empty default: a write statement concluding in a void
+    /// call reports its nodes-created (the write path's stats source, the
+    /// same one the rows-present concluding projection reads).
+    #[test]
+    fn a_terminal_call_result_carries_the_statement_counters() {
+        let graph = Graph::default();
+        let result = exec_autocommit(&graph, "CREATE (:A) CALL db.awaitIndexes()").unwrap();
+        assert!(result.columns.is_empty());
+        assert_eq!(result.stats.nodes_created, 1);
+    }
+
+    /// The historical rows-present spelling is unchanged: once rows exist
+    /// the columns are the row's visible keys, in the row's own order.
+    #[test]
+    fn a_standalone_call_keeps_the_row_carried_columns_once_rows_exist() {
+        let graph = Graph::default();
+        exec_autocommit(&graph, "CREATE (:A), (:B)").expect("the fixture's CREATE succeeds");
+        let view = ExecGraph::read(&graph);
+        let result = exec_cypher_on(&view, "CALL db.labels()");
+        assert_eq!(result.columns, ["label"]);
+        assert_eq!(
+            result.rows,
+            vec![
+                vec![Value::String("A".into())],
+                vec![Value::String("B".into())]
+            ]
+        );
     }
 }

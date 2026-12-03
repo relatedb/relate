@@ -177,6 +177,14 @@ pub fn workspace_capped(limit: u64) -> relate::Connection {
 /// answer, impossible for the two-million-row input they generate.
 pub const EXPRESSION_CAP: u64 = 1 << 20;
 
+/// The catalog listing projections the counts-route and column-contract
+/// suites share — one spelling of each statement (the shared facts' home),
+/// so a change to a projection cannot leave one suite asserting the old
+/// one.
+pub const LABELS_QUERY: &str = "CALL db.labels() YIELD label RETURN label";
+pub const TYPES_QUERY: &str =
+    "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType";
+
 /// The large generated input those suites answer under the same cap — an
 /// order of magnitude past the cap's answer.
 pub const LARGE_INPUT: i64 = 2_000_000;

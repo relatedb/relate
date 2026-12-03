@@ -74,10 +74,11 @@ fn scan_call_source<'a>(
     let CallSpec { name, source, .. } = call;
     // The scan's declared return columns are the default yields — the
     // signature table is the one source every path consults (the generic
-    // path reads its metadata's yield names from the same table), and the
+    // path reads its metadata's yield names from the same table, the
+    // signature's own `return_columns` the one accessor), and the
     // produced cells are keyed by the same columns, so the declared and
     // produced spellings cannot drift.
-    let columns: Vec<&'static str> = signature.returns.iter().map(|ret| ret.name).collect();
+    let columns: Vec<&'static str> = signature.return_columns().collect();
     // The defaults handed to the composition's YIELD resolution; the same
     // declared columns, cloned into the producer for the produced cells'
     // keys (two 'static slices — pointer copies, never per-row work).

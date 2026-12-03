@@ -195,6 +195,13 @@ facade commit entry; it does not alter global-bulk detection.
 
 ## Later references
 
+- [ADR-0771](./0771-zero-row-concluding-call-signature-columns.md) refines this ADR's concluding-CALL helper: a terminal
+  procedure `CALL` whose composition answers no rows carries its resolved
+  yield names out as the part's result (the zero-row spelling of the
+  rows-derived historical behavior, which answered an empty list),
+  instead of the empty column list. The concluding subquery arm and the
+  rows-present spelling are unchanged.
+
 - [ADR-0570](./0570-call-in-transactions-implicit-transaction.md) supersedes the last consequence above: live Neo4j 2026.10.1
   refuses a `CALL { … } IN TRANSACTIONS` statement inside an open explicit
   transaction (GQLSTATUS 25N17) rather than batching into the transaction's

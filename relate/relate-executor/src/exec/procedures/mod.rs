@@ -125,23 +125,6 @@ pub(crate) enum CallResolution<'a> {
     Compose(ComposeSource<'a>),
 }
 
-impl CallResolution<'_> {
-    /// Whether the call is a void one — the registry's own fact (CIP-159's
-    /// terminal unit result): the ontology signature's `is_void`, the void
-    /// resolution's constant, never the compose arm's. Read where the
-    /// resolution decides it, never re-derived per arm downstream.
-    pub(crate) fn yields_unit(&self) -> bool {
-        match self {
-            // The ontology store ops are void — enforced by the pin in
-            // `ontology.rs` (each store op's registry signature declares
-            // no return columns), like the registry path's void
-            // resolution.
-            CallResolution::Ontology { .. } | CallResolution::Void { .. } => true,
-            CallResolution::Compose(_) => false,
-        }
-    }
-}
-
 /// The one resolution of a `CALL`: classify the name once, check the
 /// contract over the classification's own signature, and answer the shape
 /// both forms read. The `db.ontology.*` divert answers its closed
@@ -247,15 +230,33 @@ pub(crate) fn exec_call_clause<'a>(
         }
         resolution => resolution,
     };
-    // The terminal-void unit fact, read where the resolution decides it.
-    let yields_unit = resolution.yields_unit();
-    // The materializing run — the resolution's own three arms: the
-    // ontology executor, the void call's per-row binding (which still
-    // binds and type-checks each row's arguments, it just produces
-    // nothing), or the composition's charged materializing form
-    // (ADR-0463).
-    let (mut rows, pad) = match resolution {
-        CallResolution::Ontology { write, .. } => exec_ontology_write_call(ctx, rows, call, write)?,
+    // The resolution's void fact, read as the typed arm it is — never an
+    // empty-Vec sentinel (a Compose source resolving zero columns must
+    // still answer its rows, not trade them for an empty unit result).
+    let void_arm = matches!(
+        resolution,
+        CallResolution::Void { .. } | CallResolution::Ontology { .. }
+    );
+    // The graph handle survives the arms (ExecCtx is Copy) so the
+    // statement's counters can be captured after the materializing run —
+    // a writing call's terminal result carries the counters including
+    // its own writes, the same post-run source the rows-present path
+    // reads; the read path's wrapper resets stats on the way out
+    // regardless.
+    let graph = ctx.graph;
+    // The materializing run — the resolution's own three arms, the one
+    // partition over the resolution's vocabulary: the ontology executor,
+    // the void call's per-row binding (which still binds and type-checks
+    // each row's arguments, it just produces nothing), or the
+    // composition's charged materializing form (ADR-0463). Each arm
+    // answers beside the resolved yield names its composition would have
+    // carried — the effective (`alias`-else-name) columns, in resolution
+    // order; the void arms compose nothing and answer none.
+    let ((mut rows, pad), resolved_yields) = match resolution {
+        CallResolution::Ontology { write, .. } => (
+            exec_ontology_write_call(ctx, rows, call, write)?,
+            Vec::new(),
+        ),
         CallResolution::Void { binding } => {
             // The void-procedure policy's one spelling: an OPTIONAL call
             // with no return columns over no input rows pads one unit row
@@ -263,9 +264,12 @@ pub(crate) fn exec_call_clause<'a>(
             let pad = pad_or_each(&rows, call.optional, |row| {
                 binding.bind_row(row).map(|_| ())
             })?;
-            (rows, pad)
+            ((rows, pad), Vec::new())
         }
-        CallResolution::Compose(source) => (source.compose_into(ctx, rows)?, None),
+        CallResolution::Compose(source) => {
+            let resolved_yields = source.resolved_names();
+            ((source.compose_into(ctx, rows)?, None), resolved_yields)
+        }
     };
     // A void optional call over a zero-row driving table yields one unit
     // row (CIP-159 [12]); Neo4j reads every variable in scope as null on
@@ -277,8 +281,22 @@ pub(crate) fn exec_call_clause<'a>(
         }
         rows.push(pad);
     }
-    // A terminal void call yields CIP-159's empty unit result: the fact
-    // read off the resolution that decided it.
-    let result = (pipeline.terminal && yields_unit).then(QueryResult::unit);
+    // A terminal call names the part's concluding result when it answers
+    // no rows of its own: its resolved yield columns over zero rows — the
+    // part's concluding header when no row carries them, read off the one
+    // table the resolution built, never re-derived. A void call resolves
+    // no columns, so the same construction answers its empty unit result;
+    // a terminal call that did produce rows answers nothing here — the
+    // part's concluding projection reads the rows' visible keys, as
+    // always.
+    let result = if pipeline.terminal && (void_arm || rows.is_empty()) {
+        Some(QueryResult::intermediate(
+            resolved_yields,
+            Vec::new(),
+            graph.stats(),
+        ))
+    } else {
+        None
+    };
     Ok(CallClauseOut::Ran { rows, result })
 }

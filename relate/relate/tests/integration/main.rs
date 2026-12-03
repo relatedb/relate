@@ -29,6 +29,7 @@ mod call_in_transactions_profile;
 mod cancellation;
 mod canonical_registries;
 mod case_expression;
+mod catalog_procedure_columns;
 mod catalog_procedures_counts;
 mod checked_int_ops;
 mod chronological_comparisons_gate;

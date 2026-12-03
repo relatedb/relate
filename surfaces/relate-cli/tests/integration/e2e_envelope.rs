@@ -107,3 +107,24 @@ fn test_invalid_mode_lists_envelope_among_the_choices() {
         "stderr: {stderr}"
     );
 }
+
+/// gh #1194 (the concluding-CALL columns fix): a standalone procedure call
+/// on a fresh store answers its signature column even with no rows — the
+/// envelope's own contract ("columns … present even when there are no
+/// rows", docs/api/cli/spec.md) now holds for the standalone `CALL` shape
+/// too, and both spellings agree (the `YIELD … RETURN` form beside it).
+#[test]
+fn test_envelope_mode_keeps_columns_for_a_standalone_call_with_no_rows() {
+    for statement in [
+        "CALL db.labels()",
+        "CALL db.labels() YIELD label RETURN label",
+    ] {
+        let (status, stdout, stderr) = run_cli(Opts::new(&["--mode", "envelope", statement]));
+        assert!(status.success(), "{stderr}");
+        let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(v["columns"], serde_json::json!(["label"]), "{statement}");
+        assert_eq!(v["columnTypes"], serde_json::json!(["ANY"]), "{statement}");
+        assert_eq!(v["rows"], serde_json::json!([]), "{statement}");
+        assert_eq!(v["truncated"], serde_json::json!(false), "{statement}");
+    }
+}

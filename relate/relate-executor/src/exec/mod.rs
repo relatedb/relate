@@ -330,12 +330,6 @@ impl QueryResult {
     ) -> Self {
         Self::finished(columns, rows, stats, StatementEffect::None)
     }
-
-    /// CIP-159's empty unit result — no columns, no rows, default stats —
-    /// the one spelling of the terminal-void answer.
-    pub(crate) fn unit() -> Self {
-        Self::intermediate(Vec::new(), Vec::new(), QueryStats::default())
-    }
 }
 
 /// The plan, parameters, source text, and authenticated principal shared by
