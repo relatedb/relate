@@ -8,7 +8,7 @@ use relate_ir::{Clause, Query, SingleQuery};
 use relate_names::SmallName;
 
 use crate::binding::{Binding, Env, EnvBridge};
-use crate::expr_check::check_expr;
+use crate::expr_check::{check_expr, reject_label_target_on_non_node};
 
 pub(crate) mod chain;
 mod clause;
@@ -317,6 +317,22 @@ fn refuse_unaliased_terminal_returns(query: &Query, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// `SET x:Label` / `SET labels(x) = …`'s compile-time non-node rejection
+/// text (REL8-2781): a label target whose binding is a statically-known
+/// non-node kind rejects at plan time — the phase and class the
+/// reference's semantic analysis rejects with (live 2026.10.1, probed:
+/// `Neo.ClientError.Statement.SyntaxError`, worded `Type mismatch:
+/// expected Node but was <kind>` there) — so a zero-row statement fails
+/// exactly like a matching one. Owned here, the gate's one home: the
+/// executor's resolver answers the runtime half (a per-row `TypeError`
+/// naming the found value) and never reads this text.
+const SET_LABEL_TARGET_ERR: &str = "SET labels() requires a node";
+
+/// `REMOVE x:Label`'s twin of [`SET_LABEL_TARGET_ERR`]: the reference
+/// rejects the REMOVE spelling with the same phase, class and sentence
+/// shape as SET's (probed), so the gate keeps the per-verb authored pair.
+const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
+
 fn check_set_item(
     env: &Env,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
@@ -329,9 +345,13 @@ fn check_set_item(
             check_expr(env, is_write_procedure, target)?;
             check_expr(env, is_write_procedure, value)?;
         }
-        relate_ir::SetItem::Labels { target, .. } => check_expr(env, is_write_procedure, target)?,
+        relate_ir::SetItem::Labels { target, .. } => {
+            check_expr(env, is_write_procedure, target)?;
+            reject_label_target_on_non_node(env, target, SET_LABEL_TARGET_ERR)?;
+        }
         relate_ir::SetItem::LabelsFunction { target, value, .. } => {
             check_expr(env, is_write_procedure, target)?;
+            reject_label_target_on_non_node(env, target, SET_LABEL_TARGET_ERR)?;
             check_expr(env, is_write_procedure, value)?;
         }
     }
@@ -344,9 +364,12 @@ fn check_remove_item(
     item: &relate_ir::RemoveItem,
 ) -> Result<()> {
     match item {
-        relate_ir::RemoveItem::Property { target }
-        | relate_ir::RemoveItem::Labels { target, .. } => {
+        relate_ir::RemoveItem::Property { target } => {
             check_expr(env, is_write_procedure, target)?;
+        }
+        relate_ir::RemoveItem::Labels { target, .. } => {
+            check_expr(env, is_write_procedure, target)?;
+            reject_label_target_on_non_node(env, target, REMOVE_LABEL_TARGET_ERR)?;
         }
     }
     Ok(())

@@ -28,7 +28,8 @@
 //! are ordinary SET item lists — only the taken arm applies.
 
 use super::test_support::{
-    column, error_of, exec_autocommit, exec_write, exec_write_uncommitted, list_cell, write_scratch,
+    column, error_of, exec_autocommit, exec_write, exec_write_uncommitted, expect_write_error,
+    list_cell, write_scratch,
 };
 use crate::graph::Graph;
 use relate_core::{DynamicAccessError, DynamicNameToken, Error, Value};
@@ -349,13 +350,25 @@ fn merge_on_create_overwrite_on_a_binding_a_same_named_rel_clobbers_is_typed_rej
     // The dynamic rel type reuse leaves the rel pattern's shape
     // undeclared, so `create_rel` rebinds `r` to the relationship — the
     // anchor scan must skip it and let the arm's target resolution raise
-    // the typed non-node error (this pinned a panic before the fix).
-    assert_label_rejection(
-        "WITH 'T' AS t \
+    // the non-node error (this pinned a panic before the fix). The
+    // rejection is the reference's per-row sentence (REL8-2781) naming
+    // the found relationship by its bare id, so the pin matches the
+    // class and the sentence, never the engine-assigned id inside them.
+    let query = "WITH 'T' AS t \
          MERGE (r:Person)-[r:$(t)]->(m) \
          ON CREATE SET labels(r) = ['X'] \
-         RETURN labels(m) AS ls",
-        "syntax error: SET labels() requires a node",
+         RETURN labels(m) AS ls";
+    let error = expect_write_error(&Graph::default(), query);
+    assert!(
+        matches!(error, Error::Type(_)),
+        "{query}: expected the runtime type error class, got: {error}"
+    );
+    let rendered = error.to_string();
+    assert!(
+        rendered.starts_with("type error: Expected to find a node but found -[")
+            && rendered.ends_with("]- instead"),
+        "{query}: expected the reference's per-row sentence naming the \
+         relationship, got: {rendered}"
     );
 }
 

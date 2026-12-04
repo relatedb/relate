@@ -53,8 +53,13 @@ fn a_read_mode_refuses_every_writing_statement_class() {
         "CALL { MATCH (n:NoMatch) SET n.k = 1 } RETURN 1 AS n",
         // a compat writer (ADR-0699): the front end rewrites it into the
         // `SET` it stands for and eliminates the CALL, so the refusal is
-        // the write clause it became
-        "MATCH (n:NoMatch) CALL apoc.create.addLabels([n], ['X']) YIELD node RETURN node",
+        // the write clause it became. The node argument is the shim's
+        // declared NODE param spelled as one node — a list argument
+        // (`[n]`, the real apoc signature) binds the body's `SET` target
+        // to a statically-known list, which the plan-time non-node label
+        // gate rejects (REL8-2781) before the access gate ever sees a
+        // plan.
+        "MATCH (n:NoMatch) CALL apoc.create.addLabels(n, ['X']) YIELD node RETURN node",
         // a direct writes-flagged built-in call — the effect question:
         // this arm alone guards the calls the rewrite never produces
         // (the ontology family writes this way)

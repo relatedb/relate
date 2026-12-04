@@ -14,16 +14,6 @@ use crate::row::Row;
 
 use crate::props::{admit_props, prepare_property_value, NullPolicy};
 
-/// `SET n:Label` / `SET n:Label(...)`'s expected-target text: owned once
-/// here so every [`SetItem`]/[`RemoveItem`] label arm (both resolved by
-/// [`resolve_label_write`]) answers the same message for the same clause
-/// instead of independent literals that can drift (stellar F-2-1).
-const SET_LABEL_TARGET_ERR: &str = "SET labels() requires a node";
-
-/// `REMOVE n:Label`'s expected-target text, owned once the same way
-/// `SET_LABEL_TARGET_ERR` is for SET (stellar F-2-2).
-const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
-
 /// CIP-241: SET resolves every RHS value, dynamic key, label list, and
 /// target against the *pre-clause* state first, then applies the
 /// assignments in order. A dynamic target must not observe an earlier
@@ -66,60 +56,83 @@ pub(crate) fn apply_sets(
 /// Resolve a label-write target (via [`resolve_label_write`], the one
 /// resolve step for every label arm of [`resolve_sets`] and
 /// [`resolve_removes`]) to the live [`NodeId`] it names: every rejection
-/// the target can earn is decided *here*, where its shape is still
-/// visible, so [`apply_label_verb`] receives a node already known live
-/// and need not re-check or re-fail (REL8-2581 round-3 review, F-1-3) —
-/// the same resolve/apply split [`resolve_entity`] already keeps for the
-/// non-entity class.
+/// the target can earn is decided *here*, where the target's value is
+/// still visible, so [`apply_label_verb`] receives a node already known
+/// live and need not re-check or re-fail (REL8-2581 round-3 review, F-1-3)
+/// — the same resolve/apply split [`resolve_entity`] keeps for the
+/// property arms.
 ///
-/// A relationship target fails with the one shared non-entity
-/// write-target rejection ([`non_entity_target`], the label arms' static
-/// class — the label verbs are node-only by contract). The CIP-257
-/// virtual-node guard is deliberately this resolver's own, not a rule of
-/// [`resolve_entity`]: labeling needs a *live* store entry, so a virtual
-/// node (negative id — `is_virtual_id`, "Write behavior on virtual
-/// entities") fails with "Unable to load NODE" here, while a property
-/// write to one stays the store no-op the property verbs define. A node
-/// an earlier clause of the same statement deleted (through any alias)
-/// fails with the same `DeletedEntityAccess` token a deleted read raises
-/// (`relate_core::Error::deleted_entity_access`, also used by
-/// `crate::eval::expr::reject_deleted_access`): live rejects a label
-/// SET/REMOVE on it (EntityNotFound), unlike a property write, which both
-/// engines keep accepting as a no-op — so this guard sits only in the
-/// label arms, never in the property targets [`resolve_entity`] resolves.
-/// A null target yields `None`, same as [`resolve_entity`].
+/// A value that is not a node — a relationship, a scalar, a container, a
+/// path — is the one runtime rejection the reference reports per row
+/// (REL8-2781; live 2026.10.1, probed: `Expected to find a node but found
+/// Long(1) instead`, `Neo.ClientError.Statement.TypeError`, `REMOVE`
+/// identical), the found value rendered by the canonical pretty printer
+/// live's own sentence embeds ([`Value::pretty_print`] — `Long(1)`,
+/// `String("s")`, `Map{a -> Long(1)}`, a relationship's bare `-[<id>]-`).
+/// The resolver therefore owns the value match itself instead of reading
+/// the entity half through [`resolve_entity`]: the shared resolver drops
+/// the value this rejection must name, and its shape-classed policy
+/// ([`TargetReject`]) is the property and map arms' — the label arms are
+/// unconditionally the runtime family. The compile-time half of the
+/// reference's split never reaches this resolver: a statically-known
+/// non-node target (a projected literal, a typed UNWIND/FOR element, a
+/// relationship, path, list or map binding) is the planner's gate
+/// (REL8-2781), so what arrives here is the runtime half by construction.
+/// The `SET labels(x) = …` family has no reference behavior to mirror
+/// (live has no such syntax, probed), so it answers through this one
+/// shared resolver like its static sibling.
+///
+/// The CIP-257 virtual-node guard is deliberately this resolver's own,
+/// not a rule of [`resolve_entity`]: labeling needs a *live* store
+/// entry, so a virtual node (negative id — `is_virtual_id`, "Write
+/// behavior on virtual entities") fails with "Unable to load NODE" here,
+/// while a property write to one stays the store no-op the property
+/// verbs define. A node an earlier clause of the same statement deleted
+/// (through any alias) fails with the same `DeletedEntityAccess` token a
+/// deleted read raises (`relate_core::Error::deleted_entity_access`, also
+/// used by `crate::eval::expr::reject_deleted_access`): live rejects a
+/// label SET/REMOVE on it (EntityNotFound), unlike a property write,
+/// which both engines keep accepting as a no-op — so this guard sits
+/// only in the label arms, never in the property targets
+/// [`resolve_entity`] resolves. A null target yields `None`, same as
+/// [`resolve_entity`].
 ///
 /// "Deleted" here is [`ExecGraph::is_deleted_node`]'s own scope: the
-/// current write batch's scratch (`PerBatchState::deleted_nodes`), not the
-/// whole statement — a `CALL { … } IN TRANSACTIONS` arm's batch boundary
-/// commits (and clears the scratch) before its next batch runs, so this
-/// guard only ever sees a delete from a clause in the *same* batch.
+/// current write batch's scratch (`PerBatchState::deleted_nodes`), not
+/// the whole statement — a `CALL { … } IN TRANSACTIONS` arm's batch
+/// boundary commits (and clears the scratch) before its next batch runs,
+/// so this guard only ever sees a delete from a clause in the *same*
+/// batch.
 fn resolve_label_target(
     graph: &ExecGraph<'_>,
     row: &Row,
     target: &Expr,
-    err: &'static str,
     params: &BTreeMap<String, Value>,
 ) -> Result<Option<NodeId>> {
-    // The label arms' rejection class, bound once: both the non-entity
-    // check inside `resolve_entity` and the relationship check below
-    // answer the same static class, so a future reclassification edits
-    // one binding instead of two literals that can drift (stellar F-3-4).
-    let reject = TargetReject::Static;
-    let Some(entity) = resolve_entity(graph, row, target, err, reject, params)? else {
-        return Ok(None);
-    };
-    match entity {
-        EntityId::Node(id) if is_virtual_id(id) => Err(Error::execution("Unable to load NODE")),
-        EntityId::Node(id) if graph.is_deleted_node(id) => Err(Error::deleted_entity_access(
+    match eval(graph, row, target, params)? {
+        Value::Null => Ok(None),
+        Value::Node(n) if is_virtual_id(n.id) => Err(Error::execution("Unable to load NODE")),
+        Value::Node(n) if graph.is_deleted_node(n.id) => Err(Error::deleted_entity_access(
             "cannot set or remove labels on a deleted node",
         )),
-        EntityId::Node(id) => Ok(Some(id)),
-        // A relationship target cannot carry labels: the shape's static
-        // class, the same one a non-entity value earned before the
-        // rejection moved to resolution time.
-        EntityId::Rel(_) => Err(non_entity_target(err, reject)),
+        Value::Node(n) => Ok(Some(n.id)),
+        // Every other value — a relationship included — joins the one
+        // runtime sentence: the same per-row rejection the reference
+        // raises, the found value named in it.
+        value => Err(expected_node_but_found(&value)),
     }
+}
+
+/// The label arms' one runtime rejection (REL8-2781): the reference's
+/// sentence with the found value rendered by the canonical pretty
+/// printer ([`Value::pretty_print`], the rendering live's own message
+/// embeds), so the executor's answer and the reference's carry the same
+/// class, phase and wording.
+fn expected_node_but_found(value: &Value) -> Error {
+    Error::ty(format!(
+        "Expected to find a node but found {} instead",
+        value.pretty_print()
+    ))
 }
 
 /// Resolve one label write item's target into its [`ResolvedWrite`] item,
@@ -133,12 +146,11 @@ fn resolve_label_write(
     graph: &ExecGraph<'_>,
     row: &Row,
     target: &Expr,
-    err: &'static str,
     params: &BTreeMap<String, Value>,
     labels: impl FnOnce() -> Result<Vec<String>>,
     op: LabelsFunctionOp,
 ) -> Result<Option<ResolvedWrite>> {
-    let Some(id) = resolve_label_target(graph, row, target, err, params)? else {
+    let Some(id) = resolve_label_target(graph, row, target, params)? else {
         return Ok(None);
     };
     Ok(Some(ResolvedWrite::LabelsFunction(id, labels()?, op)))
@@ -157,9 +169,11 @@ fn apply_label_verb(graph: &ExecGraph<'_>, id: NodeId, op: LabelsFunctionOp, lab
     }
 }
 
-/// The one non-entity write-target rejection, shared by both dispatch
-/// helpers so the property arms (`SET x.p`, `REMOVE x.p`) and the label arms
-/// (`SET x:Label`, `REMOVE x:Label`) cannot answer different classes.
+/// The one non-entity write-target rejection of the property and map
+/// arms (`SET x.p`, `REMOVE x.p`, `SET x = m`, `SET x += m`), so those
+/// arms cannot answer different classes. The label arms left this family
+/// (REL8-2781): their targets are the runtime `TypeError` unconditionally
+/// (`resolve_label_target`), mirroring the reference's per-row rejection.
 ///
 /// The reference engine splits by target shape: a *general target
 /// expression* (`SET (CASE … END).p`) is a compile-time SyntaxError-class
@@ -192,10 +206,10 @@ fn non_entity_target(err: &'static str, reject: TargetReject) -> Error {
 /// resolution, so [`resolve_entity`] raises the rejection there and the
 /// apply step receives a typed entity. The property arm
 /// ([`resolve_property_target`]) and the map arms ([`resolve_map_write`])
-/// read the class from the target's shape; the label arms keep the
-/// static class — their own pinned decision
-/// (`non_entity_write_targets_are_classed_by_the_target_shape`'s label
-/// cases), never this classification.
+/// read the class from the target's shape; the label arms read none of
+/// it — their targets are the runtime family unconditionally (REL8-2781,
+/// `resolve_label_target`), so this classification is the property and
+/// map arms' own.
 #[derive(Clone, Copy)]
 pub(crate) enum TargetReject {
     /// A general target expression: the pinned SyntaxError class.
@@ -545,7 +559,6 @@ pub(crate) fn resolve_sets(
                     graph,
                     row,
                     target,
-                    SET_LABEL_TARGET_ERR,
                     params,
                     || resolve_write_labels(graph, row, params, labels),
                     LabelsFunctionOp::Extend,
@@ -558,7 +571,6 @@ pub(crate) fn resolve_sets(
                     graph,
                     row,
                     target,
-                    SET_LABEL_TARGET_ERR,
                     params,
                     || dynamic_label_names(graph, row, params, value),
                     *op,
@@ -639,7 +651,6 @@ pub(super) fn resolve_removes(
                     graph,
                     row,
                     target,
-                    REMOVE_LABEL_TARGET_ERR,
                     params,
                     || resolve_write_labels(graph, row, params, labels),
                     LabelsFunctionOp::Remove,

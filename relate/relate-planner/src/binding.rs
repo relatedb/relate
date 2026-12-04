@@ -79,6 +79,28 @@ impl Binding {
         matches!(self, Binding::Scalar | Binding::List | Binding::Element(_))
     }
 
+    /// The one "statically non-node" classification (REL8-2781): the
+    /// complement of the node-capable set, so every [`Binding`] kind is
+    /// classified once, totally. Node-capable is exactly `Node` itself
+    /// and the unconstrained `Value` — a runtime-decided binding can
+    /// hold a node (a property read, a parameter, a mixed or map-element
+    /// UNWIND source, a FOREACH loop variable), so the label-write gate
+    /// defers those to the resolver's per-row rejection. Every other
+    /// kind — a scalar, list or map binding, a typed UNWIND/FOR element
+    /// (its payload is only ever a non-map kind), a relationship or a
+    /// path — is statically known not to be a node, and the label-write
+    /// targets (`SET x:Label`, `SET labels(x) = …`, `REMOVE x:Label`)
+    /// reject over it at plan time, mirroring the reference's
+    /// semantic-analysis gate. Stated as its own total set, never as a
+    /// subset spliced onto [`Self::is_statically_non_map`]: that is a
+    /// different policy with a different admitted set — a relationship
+    /// and a map carry properties, so the non-map test excludes them,
+    /// while neither can carry labels — and a future variant lands on
+    /// this predicate's rejecting side, never silently admitted.
+    pub(crate) fn is_statically_non_node(self) -> bool {
+        !matches!(self, Binding::Node | Binding::Value)
+    }
+
     /// The plain kind this binding pins: an UNWIND/FOR element answers as
     /// the kind its payload carries, every other binding is itself. The
     /// one accessor for policies that classify by shape (the var-length

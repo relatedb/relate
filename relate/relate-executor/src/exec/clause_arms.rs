@@ -222,9 +222,9 @@ fn merge_create_label_anchors(
             // rel type reuse `MERGE (r:Person)-[r:$(t)]->(m)` leaves the
             // rel pattern's shape undeclared and `create_rel` rebinds `r`
             // to the relationship it just created. The arm's own target
-            // resolution owns that rejection (the typed
-            // `SET labels() requires a node` error); the anchor scan
-            // skips what is not a node.
+            // resolution owns that rejection (the runtime
+            // `Expected to find a node but found … instead` error,
+            // REL8-2781); the anchor scan skips what is not a node.
             match binding {
                 Value::Node(node) => Some((node.id, Arc::clone(&node.labels))),
                 _ => None,

@@ -278,11 +278,15 @@ fn a_null_target_item_is_skipped_while_a_sibling_item_still_applies() {
 /// SyntaxError-class type mismatch (`Set.feature` "An assignment target
 /// expression that is an integer is a semantic error"), while a
 /// variable-rooted target — including the map arms' target (live
-/// 2026.10: `UNWIND [42] AS x SET x = {a:1}` fails per row, 22N27) and
-/// the label arms, which stay static — carries the runtime type error,
-/// unless the variable is a statically-known non-map UNWIND/FOR element,
-/// which the planner rejects at compile time (REL8-2618, live's
-/// semantic-analysis `Type mismatch`).
+/// 2026.10: `UNWIND [42] AS x SET x = {a:1}` fails per row, 22N27) and,
+/// since REL8-2781, the label arms' runtime-reachable targets — carries
+/// the runtime type error, unless the variable is a statically-known
+/// non-map UNWIND/FOR element, which the planner rejects at compile
+/// time (REL8-2618, live's semantic-analysis `Type mismatch`). The
+/// label arms split the same two phases as the reference (REL8-2781):
+/// a statically-known non-node target is the planner's compile-time
+/// gate — the same Syntax class end to end — and a target only a row
+/// decides (a mixed UNWIND) is the executor's per-row `TypeError`.
 /// The expected class rides the row as a typed column and the assertion
 /// matches the variant, never a re-derived bool.
 #[test]
@@ -296,7 +300,7 @@ fn non_entity_write_targets_are_classed_by_the_target_shape() {
         Runtime,
     }
     let graph = Graph::default();
-    let cases: [(&str, ExpectedClass); 9] = [
+    let cases: [(&str, ExpectedClass); 11] = [
         // A general target expression: the pinned static class.
         (
             "SET (CASE WHEN true THEN 42 END).name = 'neo4j'",
@@ -316,10 +320,22 @@ fn non_entity_write_targets_are_classed_by_the_target_shape() {
         // like the property arms (live 22N27, 2026.10).
         ("UNWIND [42] AS x SET x = {a: 1}", ExpectedClass::Runtime),
         ("UNWIND [42] AS x SET x += {a: 1}", ExpectedClass::Runtime),
-        // The label arms keep the static class: the fault is the
-        // target's shape, not a runtime index value.
+        // The label arms' statically-known targets (REL8-2781): the
+        // planner's compile-time gate answers first, so the class this
+        // harness sees end to end is the Syntax one live's semantic
+        // analysis reports.
         ("UNWIND [42] AS x SET x:Label", ExpectedClass::Static),
         ("UNWIND [42] AS x REMOVE x:Label", ExpectedClass::Static),
+        // The label arms' row-decided targets: the runtime class, the
+        // reference's per-row rejection naming the found value.
+        (
+            "UNWIND [42, {a: 1}] AS x SET x:Label",
+            ExpectedClass::Runtime,
+        ),
+        (
+            "UNWIND [42, {a: 1}] AS x REMOVE x:Label",
+            ExpectedClass::Runtime,
+        ),
         // A literal target is not variable-rooted either.
         ("SET (1).p = 2", ExpectedClass::Static),
     ];

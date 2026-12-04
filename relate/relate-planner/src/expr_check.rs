@@ -157,6 +157,39 @@ fn reject_property_on_non_map(env: &Env, operand: &Expr) -> Result<()> {
     Ok(())
 }
 
+/// The one label-write target's statically-known non-node rejection
+/// (REL8-2781): a `SET x:Label` / `SET labels(x) = …` / `REMOVE x:Label`
+/// target bound to a statically-known non-node kind
+/// ([`Binding::is_statically_non_node`] — a projected literal, a typed
+/// UNWIND/FOR element, a relationship, path, list or map binding) names
+/// nothing that can carry labels, and the reference rejects exactly that
+/// class during semantic analysis (live 2026.10.1, probed: a compile-time
+/// `Neo.ClientError.Statement.SyntaxError`, `Type mismatch: expected Node
+/// but was <kind>`, whatever the row count — a zero-row `MATCH` fails the
+/// statement; the same probe round keeps a mixed or map-element UNWIND, a
+/// dynamic source and a parameter in the runtime's per-row family). The
+/// phase and class match live; the text keeps the engine's authored
+/// spelling, the property-form gate's split (REL8-2618's `property
+/// access on a non-map value`). Every undecided binding (`Value`) and
+/// every non-variable target expression defers: the executor's resolver
+/// answers those per row with the reference's runtime `TypeError`.
+pub(crate) fn reject_label_target_on_non_node(
+    env: &Env,
+    target: &Expr,
+    err: &'static str,
+) -> Result<()> {
+    let Expr::Variable(v) = target else {
+        return Ok(());
+    };
+    if env
+        .get_name(v)
+        .is_some_and(|binding| binding.is_statically_non_node())
+    {
+        return Err(Error::syntax(err));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_nonneg_int_arg(expr: &Expr) -> Result<()> {
     // One authored detail (`relate_core`), one token composition; this layer
     // decides only the class.
