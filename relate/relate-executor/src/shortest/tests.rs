@@ -209,7 +209,7 @@ fn path_from_trail_walks_relationships_either_way() {
 }
 
 #[test]
-fn followable_needs_static_types_and_labels_and_no_property_map() {
+fn followable_needs_static_types_and_labels() {
     let shape = |cypher: &str| {
         let query = parse_and_lower(cypher).unwrap();
         let Some(Clause::Match { patterns, .. }) = query.parts[0].clauses.first() else {
@@ -238,6 +238,9 @@ fn followable_needs_static_types_and_labels_and_no_property_map() {
         "MATCH (a)-[*]->(b) RETURN a",
         "MATCH (a:A:B)-[:R|S*]-(b:C) RETURN a",
         "MATCH (a:A&B)-[:R*1..3]->(b) RETURN a",
+        // ADR-0776: a rel property map rides the per-relationship
+        // admission, so it no longer disqualifies the searches.
+        "MATCH (a)-[*1..3 {k: 1}]->(b) RETURN a",
     ] {
         assert!(shape(ok), "{ok}");
     }
@@ -246,7 +249,6 @@ fn followable_needs_static_types_and_labels_and_no_property_map() {
         "MATCH (a)-[*]->(b:!B) RETURN a",
         "MATCH (a)-[:!R]->(b) RETURN a",
         "MATCH (a)-[:R&S]->(b) RETURN a",
-        "MATCH (a)-[*1..3 {k: 1}]->(b) RETURN a",
     ] {
         assert!(!shape(rejected), "{rejected}");
     }

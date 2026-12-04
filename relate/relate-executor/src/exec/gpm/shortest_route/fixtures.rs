@@ -5,15 +5,64 @@
 use std::collections::BTreeMap;
 
 use relate_core::Value;
-use relate_ir::Direction;
+use relate_front::parse_and_lower;
+use relate_ir::{Clause, Direction, MatchMode, PathPattern};
 
 use crate::exec::test_support::{build, exec_autocommit, try_exec_cypher_params, Builder};
 use crate::graph::Graph;
+use crate::row::Row;
 use crate::shortest::test_support::counting_expands;
+use crate::UsedSet;
 
 use super::anchor::{take_anchor_arms, AnchorArm};
 pub(super) use super::guard::InnerPlanKind;
-use super::{take_qpp_plans, take_route_runs, with_forced_gpm};
+use super::guard::{route_shape, Spelling};
+use super::{take_qpp_plans, take_route_runs, with_forced_gpm, GpmFilters};
+
+/// The match mode and first pattern of the statement's last `MATCH` clause.
+pub(super) fn last_match(cypher: &str) -> (MatchMode, PathPattern) {
+    let query = parse_and_lower(cypher).unwrap();
+    query.parts[0]
+        .clauses
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Clause::Match {
+                match_mode,
+                patterns,
+                ..
+            } => Some((*match_mode, patterns.first()?.clone())),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Whether the guard routes `cypher`'s last `MATCH` pattern for an empty
+/// input row and used set, with no statement parameters — the routing
+/// half the rejection and ADR-0776 tests pin beside their row
+/// assertions.
+pub(super) fn guard_accepts(cypher: &str) -> bool {
+    guard_accepts_with(cypher, &UsedSet::default(), &Row::new())
+}
+
+/// [`guard_accepts`] for one input row and used set, with no statement
+/// parameters.
+pub(super) fn guard_accepts_with(cypher: &str, used: &UsedSet, row: &Row) -> bool {
+    let (mode, path) = last_match(cypher);
+    let g = Graph::default();
+    let view = crate::overlay::ExecGraph::read(&g);
+    let filters = GpmFilters::resolve(&view, &path);
+    route_shape(
+        &path,
+        &filters,
+        mode,
+        used,
+        row,
+        &BTreeMap::new(),
+        Spelling::of(&path),
+    )
+    .is_some()
+}
 
 /// Relationships shortest-path searches followed, (pattern, input row)
 /// evaluations the shortest-path route accepted, and the anchor arms those

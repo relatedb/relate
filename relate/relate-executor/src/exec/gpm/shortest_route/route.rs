@@ -14,7 +14,6 @@ use crate::eval::predicate_holds;
 use crate::exec::candidates::node_ok;
 use crate::exec::gpm::{gpm_bind_node, unbounded_dfs_cap};
 use crate::exec::kernels::program::InternedLabels;
-use crate::hash_seed::IdMap;
 use crate::pattern_walk::{bind_path_names, bind_rel_stub_list, memoized_path_rung};
 use crate::row::{Row, RowRung};
 use crate::shortest::{path_from_trail, Search};
@@ -25,8 +24,10 @@ use super::anchor::Anchor;
 use super::filters::{PathFilter, RouteFilters};
 use super::guard::{InnerNode, InnerPlan, Keep, QppInner, Shape};
 use super::k_select;
+use super::memoised_verdicts;
 #[cfg(test)]
 use super::note_qpp_plan;
+use super::rel_admission;
 use super::trail_walk;
 use super::RouteCaches;
 
@@ -110,13 +111,31 @@ impl<'a> Route<'a> {
         // correspondences are established here, not by two caller-supplied
         // arguments that must happen to agree.
         let halt = sink.halt_cell();
-        let filters = RouteFilters::split(path, &shape, sink.residual());
+        let mut filters = RouteFilters::split(path, &shape, sink.residual());
+        // The route's per-relationship admission (ADR-0776): the
+        // pattern's own rel predicates plus the lowerable clause folds,
+        // compiled once with one memo. The lowered conjuncts leave the
+        // re-formed path filter — the admission answers them per
+        // relationship during the search, and the sink's residual still
+        // re-applies every clause conjunct to each emitted row — so a
+        // filter that lowers entirely serves a plain partition instead
+        // of the filtered trail walk.
+        let prepared = rel_admission::prepare(ctx, path, &shape, row, caches, filters.path.take());
+        filters.path = prepared.filter;
+        // One fact, one stage: the QPP decline and the arm decision both
+        // read the post-lowering filter. (A quantified group cannot ride
+        // the function spellings — validation rejects a quantified
+        // pattern inside `shortestPath()`/`allShortestPaths()` — so a
+        // fully-lowered filter with a QPP interior has no spelling
+        // today; the gate reads the same fact the arm does regardless.)
         if shape.qpp_inner.is_some() && filters.path.is_some() {
             return None;
         }
-        // A count selector under an inline predicate would have to pick its
-        // `k` among the trails that satisfy it; the length-class walk does
-        // not carry the predicate, so enumeration answers that shape.
+        // A count selector under a whole-path predicate would have to
+        // pick its `k` among the trails that satisfy it; the
+        // length-class walk carries the per-relationship admission
+        // (ADR-0776) but not a per-trail predicate, so enumeration
+        // answers that shape.
         let arm = match (shape.selection.counted(), filters.path.is_some()) {
             (Some(_), true) => return None,
             (Some(keep), false) => PartitionArm::Counted(keep),
@@ -129,15 +148,9 @@ impl<'a> Route<'a> {
             .map(|inner| Rc::new(QppFilters::prepare(ctx, inner)));
         let interior = qpp_filters.as_ref().map(|filters| {
             let filters = Rc::clone(filters);
-            let cache: RefCell<IdMap<NodeId, bool>> = RefCell::new(IdMap::default());
-            Rc::new(move |id: NodeId| {
-                if let Some(&ok) = cache.borrow().get(&id) {
-                    return Ok(ok);
-                }
-                let ok = filters.head.admits(ctx, id, row)? && filters.tail.admits(ctx, id, row)?;
-                cache.borrow_mut().insert(id, ok);
-                Ok(ok)
-            }) as Rc<dyn Fn(NodeId) -> Result<bool> + 'a>
+            memoised_verdicts(move |id: NodeId| {
+                Ok(filters.head.admits(ctx, id, row)? && filters.tail.admits(ctx, id, row)?)
+            })
         });
         let rel = shape.rel;
         let search = Search {
@@ -152,6 +165,7 @@ impl<'a> Route<'a> {
             skip: None,
             scratch: Default::default(),
             interior,
+            rels: prepared.admission,
         };
         let route = Self {
             ctx,

@@ -681,18 +681,18 @@ fn rel_admission_ok(
     )? {
         return Ok(false);
     }
-    // The rel's optional inline WHERE — the helper's own absent-holds
-    // gate — read over a row carrying the rel's own stub binding, the
-    // binding the predicate's variable reads; the guard keeps the stub
-    // row's clone off the no-WHERE candidates.
-    if rel.where_clause.is_some() {
-        let mut predicate_row = row.clone();
-        if let Some(name) = &rel.variable {
-            predicate_row.insert(name.to_string(), bind_rel_stub(graph, rid));
-        }
-        if !inline_predicate_holds(graph, &predicate_row, rel.where_clause.as_ref(), params)? {
-            return Ok(false);
-        }
+    // The rel's optional inline `WHERE`, the one per-edge spelling
+    // (`rel_inline_where_ok`): the absent gate and the stub row live
+    // there; this site's delta is the readiness fold, deferring an
+    // unready predicate to the completion check.
+    if !crate::pattern_walk::rel_inline_where_ok(
+        graph,
+        row,
+        rel,
+        rid,
+        |predicate_row, predicate| unready_or_holds(graph, predicate_row, predicate, params),
+    )? {
+        return Ok(false);
     }
     Ok(true)
 }

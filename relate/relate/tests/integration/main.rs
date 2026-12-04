@@ -182,6 +182,7 @@ mod search_complex_patterns;
 mod search_window;
 mod set_scalar_target;
 mod shortest_path_end_predicate;
+mod shortest_rel_predicates;
 mod show_catalog_shape;
 mod show_commands;
 mod show_indexes_create_statement;

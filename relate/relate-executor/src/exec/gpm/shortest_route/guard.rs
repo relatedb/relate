@@ -255,8 +255,13 @@ pub(super) fn route_shape<'p>(
     }
     let hop = routed_hop(path, filters, selection, spelling, match_mode, row)?;
     if hop.min > 1
-        || hop.rel.where_clause.is_some()
         || !followable(hop.start, hop.rel, hop.end)
+        // ADR-0776: a rel property map or inline `WHERE` rides the
+        // search's per-relationship admission when it is decidable per
+        // relationship; anything else (a later pattern's variable, the
+        // path variable, an unbound name) keeps the walk, which defers
+        // to its completion check.
+        || !rel_predicates_admissible(hop.rel, row)
         || hop
             .rel
             .variable
@@ -349,7 +354,7 @@ fn routed_hop<'p>(
             if let Some(rel) = qpp.implicit_var_length_rel() {
                 (rel, filter, None, qpp.min, qpp.max)
             } else {
-                let (rel, inner) = qpp_hop(path, start, end, qpp, filter, selection, row)?;
+                let (rel, inner) = qpp_hop(path, start, end, qpp, selection, row)?;
                 (rel, filter, Some(inner), qpp.min, qpp.max)
             }
         }
@@ -379,7 +384,6 @@ fn qpp_hop<'p>(
     start: &'p NodePattern,
     end: &'p NodePattern,
     qpp: &'p QuantifiedPathPattern,
-    _filter: &'p RelFilter,
     selection: Selection,
     row: &Row,
 ) -> Option<(&'p RelPattern, QppInner<'p>)> {
@@ -395,8 +399,10 @@ fn qpp_hop<'p>(
         return None;
     };
     if rel.var_length
-        || rel.where_clause.is_some()
-        || rel.properties.is_some()
+        // ADR-0776: the same per-relationship decidability the outer hop
+        // gate applies — an inner rel `WHERE`/property map rides the
+        // admission when decidable, the walk otherwise.
+        || !rel_predicates_admissible(rel, row)
         || !qpp_inner_compatible(path, start, rel, end, head, tail, row)
     {
         return None;
@@ -454,10 +460,59 @@ fn reads_only_own_or_bound(np: &NodePattern, row: &Row) -> bool {
     if let Some(le) = &np.label_expr {
         label_expr_vars(le, &mut vars);
     }
+    vars_read_only_own_or_bound(&vars, np.variable.as_ref(), row)
+}
+
+/// The relationship pattern's inline predicate variables: the free names
+/// its property map and inline `WHERE` read — the one collection the
+/// guard's admissibility check and the admission's row-invariance fact
+/// share (ADR-0776), so one policy reads one spelling.
+pub(super) fn rel_inline_vars(rel: &RelPattern) -> HashSet<String> {
+    let mut vars = HashSet::new();
+    if let Some(props) = &rel.properties {
+        expr_vars(props, &mut vars);
+    }
+    if let Some(w) = &rel.where_clause {
+        expr_vars(w, &mut vars);
+    }
+    vars
+}
+
+/// Whether every collected name is `own` (when the element carries
+/// one): the own-name half of [`vars_read_only_own_or_bound`] — the
+/// ADR-0776 invariance question's narrower rule, so the admission's
+/// compile site reads the guard's own spelling instead of re-rolling
+/// it.
+pub(super) fn vars_read_only_own(
+    vars: &HashSet<String>,
+    own: Option<&relate_names::SmallName>,
+) -> bool {
+    vars.iter()
+        .all(|name| own.is_some_and(|v| v == name.as_str()))
+}
+
+/// Whether every collected name is `own` (when the element carries one)
+/// or already bound in `row`: the one own-or-bound rule the guard's
+/// element checks and the fold lowering read (ADR-0776). An empty
+/// collection is vacuously decidable, whatever `own`.
+pub(super) fn vars_read_only_own_or_bound(
+    vars: &HashSet<String>,
+    own: Option<&relate_names::SmallName>,
+    row: &Row,
+) -> bool {
     let bound = row_bound(row);
-    vars.iter().all(|name| {
-        np.variable.as_ref().is_some_and(|v| v == name.as_str()) || bound(name.as_str())
-    })
+    vars.iter()
+        .all(|name| own.is_some_and(|v| v == name.as_str()) || bound(name.as_str()))
+}
+
+/// Whether a relationship pattern's own inline predicates — its property
+/// map and inline `WHERE` — read only the rel's own variable or names
+/// already bound in `row` (ADR-0776): the route can then decide them per
+/// relationship during the search. The node spelling above covers a
+/// node pattern's three surfaces; this one the rel's two — a rel
+/// carries no label expression, so the surfaces genuinely differ.
+fn rel_predicates_admissible(rel: &RelPattern, row: &Row) -> bool {
+    vars_read_only_own_or_bound(&rel_inline_vars(rel), rel.variable.as_ref(), row)
 }
 
 /// Whether `head` and `tail` of a 1-hop QPP are self-contained single-node

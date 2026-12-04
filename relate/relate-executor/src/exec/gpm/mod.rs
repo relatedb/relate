@@ -19,8 +19,7 @@ use crate::overlay::ExecGraph;
 use super::candidates::expect_enumerated_candidate;
 use super::pushdown::Residual;
 use crate::pattern_walk::{
-    bind_path_names, bind_rel_stub, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter,
-    RelHop,
+    bind_path_names, memoized_path_rung, node_candidates, rel_edge_ok, RelFilter, RelHop,
 };
 use crate::row::{Row, RowRung};
 
@@ -685,6 +684,19 @@ fn gpm_start_nodes(
     Ok(out)
 }
 
+/// The readiness fold over one predicate: an unready one (a name the
+/// row does not yet bind) defers to the completion check — holds here,
+/// the row is not rejected — a ready one is decided now.
+fn unready_or_holds(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    predicate: &Expr,
+    params: &BTreeMap<String, Value>,
+) -> Result<bool> {
+    Ok(!super::pushdown::expr_ready(predicate, row)
+        || predicate_holds(graph, row, predicate, params)?)
+}
+
 /// Whether the optional inline `WHERE` clause holds on `row` — the
 /// crate's one optional gate (`crate::eval::optional_gate`: a clause
 /// that is absent imposes no constraint), carrying this engine's own
@@ -700,8 +712,7 @@ fn inline_predicate_holds(
     params: &BTreeMap<String, Value>,
 ) -> Result<bool> {
     crate::eval::optional_gate(where_clause, |predicate| {
-        Ok(!super::pushdown::expr_ready(predicate, row)
-            || predicate_holds(graph, row, predicate, params)?)
+        unready_or_holds(graph, row, predicate, params)
     })
 }
 

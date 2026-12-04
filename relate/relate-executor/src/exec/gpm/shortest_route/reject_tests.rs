@@ -6,60 +6,18 @@ use crate::UsedSet;
 use std::collections::BTreeMap;
 
 use relate_core::Value;
-use relate_front::parse_and_lower;
-use relate_ir::{Clause, MatchMode, PathPattern};
+use relate_ir::MatchMode;
 
 use crate::exec::test_support::try_exec_cypher;
 use crate::graph::Graph;
 use crate::row::Row;
 use crate::shortest::test_support::assert_common_end_nodes;
 
-use super::super::GpmFilters;
 use super::fixtures::{
-    gpm, gpm_params, on_route, plain, run, run_params, shortcut, sorted, Counts,
+    gpm, gpm_params, guard_accepts, guard_accepts_with, last_match, on_route, plain, run,
+    run_params, shortcut, sorted, Counts,
 };
-use super::{route_shape, with_forced_gpm, Spelling};
-
-/// The match mode and first pattern of the statement's last `MATCH` clause.
-fn last_match(cypher: &str) -> (MatchMode, PathPattern) {
-    let query = parse_and_lower(cypher).unwrap();
-    query.parts[0]
-        .clauses
-        .iter()
-        .rev()
-        .find_map(|c| match c {
-            Clause::Match {
-                match_mode,
-                patterns,
-                ..
-            } => Some((*match_mode, patterns.first()?.clone())),
-            _ => None,
-        })
-        .unwrap()
-}
-
-fn guard_accepts(cypher: &str) -> bool {
-    guard_accepts_with(cypher, &UsedSet::default(), &Row::new())
-}
-
-/// Whether the guard routes `cypher`'s last `MATCH` pattern for this input
-/// row and used set, with no statement parameters.
-fn guard_accepts_with(cypher: &str, used: &UsedSet, row: &Row) -> bool {
-    let (mode, path) = last_match(cypher);
-    let g = Graph::default();
-    let view = crate::overlay::ExecGraph::read(&g);
-    let filters = GpmFilters::resolve(&view, &path);
-    route_shape(
-        &path,
-        &filters,
-        mode,
-        used,
-        row,
-        &BTreeMap::new(),
-        Spelling::of(&path),
-    )
-    .is_some()
-}
+use super::with_forced_gpm;
 
 /// `q` is rejected by the guard, neither runs nor expands on the route, and
 /// returns `want` lengths, the rows the GPM route gives.

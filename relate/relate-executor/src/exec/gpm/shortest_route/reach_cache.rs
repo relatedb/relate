@@ -73,22 +73,44 @@ pub(super) fn take_reach_counts() -> (u64, u64) {
     (BUILDS.with(|c| c.replace(0)), SKIPS.with(|c| c.replace(0)))
 }
 
-/// What one search reads of a start: its identity and the hop bound that
-/// shapes the reach set. The relationship types are the pattern's, fixed
-/// for the cache's life.
+/// The reach-cache identity of a search's relationship admission
+/// (ADR-0776): absent when the search admits every relationship; shared
+/// when the admission reads only parameters — its reach sets are valid
+/// across the clause's rows; this route's own, named by the serial id
+/// the clause's caches minted for it, when it reads the input row. The
+/// vocabulary lives here, the one comparator's module: the general
+/// search side carries the admission, this cache alone decides how it
+/// keys it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelKey {
+    None,
+    Shared,
+    Own(u64),
+}
+
+/// What one search reads of a start: its identity, the hop bound that
+/// shapes the reach set, and the identity of its relationship admission.
+/// The relationship types are the pattern's, fixed for the cache's life.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     start: NodeId,
     dir: Direction,
     max: u32,
+    rels: RelKey,
 }
 
 impl Key {
     fn of(search: &Search<'_, '_>, start: NodeId) -> Self {
+        let rels = match &search.rels {
+            None => RelKey::None,
+            Some(admission) if admission.row_invariant() => RelKey::Shared,
+            Some(admission) => RelKey::Own(admission.id()),
+        };
         Key {
             start,
             dir: search.dir,
             max: search.max,
+            rels,
         }
     }
 }

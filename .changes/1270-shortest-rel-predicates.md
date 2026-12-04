@@ -1,0 +1,3 @@
+### Fixed
+
+- Shortest-path patterns whose relationships carry a predicate answer in search time instead of falling back to per-trail enumeration: `-[r:R WHERE ...]->{m,n}` and a relationship property map ride the search's per-relationship admission, and a `none(...)`/`all(...)` fold over `relationships(p)` beside `shortestPath()`/`allShortestPaths()` lowers into the same admission (ADR-0776). On a 300-node braided chain with a 200-hop bound, a predicate that skips nothing took 43.5 s and now answers in under a millisecond, and a cut that leaves no route is proven by search exhaustion (12.2 s → sub-millisecond). Answers are unchanged.

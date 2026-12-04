@@ -53,18 +53,43 @@ use super::guard::Shape;
 /// `scope` is the MATCH's bound-variable scope, the readiness rule's input
 /// (see [`crate::exec::pushdown::conjunct_ready`]).
 pub(super) struct PathFilter<'a> {
-    /// The search's predicates in one list: the path-reading clause
-    /// conjuncts (function spellings only), then the pattern's own inline
-    /// `WHERE` and the end node's — they play one role (the search answers
-    /// each per arrival), so no consumer reads them apart.
-    predicates: Vec<&'a Expr>,
-    scope: &'a HashSet<String>,
+    /// The clause's path-reading conjuncts (function spellings only — a
+    /// keyword selector's ride the caller's residual instead): the
+    /// ADR-0776 lowering's own partition. [`super::rel_admission`]
+    /// lowers only these, and the survivors stay here.
+    pub(super) clause: Vec<&'a Expr>,
+    /// The pattern's own inline `WHERE` and the end node's: per-arrival
+    /// predicates, never lowered.
+    pub(super) inline: Vec<&'a Expr>,
+    /// The bound-name scope, the readiness rule's input.
+    pub(super) scope: &'a HashSet<String>,
 }
 
 impl<'a> PathFilter<'a> {
-    /// The predicates the search must decide.
+    /// The filter over both partitions, absent when neither carries a
+    /// conjunct — the one construction and the one emptiness rule
+    /// (ADR-0776): the classification's split and the lowering's
+    /// re-formation both come through here, so a filter's presence and
+    /// its contents can never disagree.
+    pub(super) fn new(
+        clause: Vec<&'a Expr>,
+        inline: Vec<&'a Expr>,
+        scope: &'a HashSet<String>,
+    ) -> Option<Self> {
+        if clause.is_empty() && inline.is_empty() {
+            return None;
+        }
+        Some(Self {
+            clause,
+            inline,
+            scope,
+        })
+    }
+
+    /// The predicates the search must decide, both partitions in one
+    /// iteration.
     fn predicates(&self) -> impl Iterator<Item = &'a Expr> + '_ {
-        self.predicates.iter().copied()
+        self.clause.iter().chain(self.inline.iter()).copied()
     }
 
     /// Whether every predicate is ready on `probe`, a row carrying every
@@ -83,8 +108,9 @@ impl<'a> PathFilter<'a> {
         // non-empty list), a non-boolean is the typed rejection live
         // raises (22N01). Readiness was fixed route-wide by
         // `decidable_on`, so the canonical conjunct loop evaluates the
-        // list as it stands.
-        conjuncts_hold(ctx.graph, row, &self.predicates, ctx.params)
+        // lists as they stand.
+        Ok(conjuncts_hold(ctx.graph, row, &self.clause, ctx.params)?
+            && conjuncts_hold(ctx.graph, row, &self.inline, ctx.params)?)
     }
 }
 
@@ -94,6 +120,7 @@ impl<'a> PathFilter<'a> {
 /// endpoint-only conjuncts plus the end pattern's inline `WHERE`, which
 /// every arrival satisfies so an origin failing it is not a reached end —
 /// under the bound-name scope (the readiness rule's input).
+#[derive(Clone)]
 pub(super) struct PairFilter<'a> {
     predicates: Vec<Expr>,
     scope: &'a HashSet<String>,
@@ -180,20 +207,22 @@ impl<'p> RouteFilters<'p> {
             .chain(shape.end.where_clause.iter().cloned())
             .collect();
         let endpoint: Vec<Expr> = endpoint_only.into_iter().cloned().collect();
-        // One list, one role (the search answers each per arrival): the
-        // path-reading clause conjuncts of a spelling whose clause `WHERE`
-        // filters the search (a keyword selector's ride the caller's
-        // residual instead), then the pattern's own inline `WHERE` and
-        // the end node's.
-        let predicates: Vec<&Expr> = if filters_search {
+        // Two partitions, one role each: the clause's path-reading
+        // conjuncts (a spelling whose clause `WHERE` filters the search —
+        // a keyword selector's ride the caller's residual instead) are
+        // the lowering's partition; the pattern's own inline `WHERE` and
+        // the end node's are per-arrival and never lower.
+        let clause: Vec<&Expr> = if filters_search {
             path_reading
         } else {
             Vec::new()
-        }
-        .into_iter()
-        .chain(path.where_clause.as_deref())
-        .chain(shape.end.where_clause.as_ref())
-        .collect();
+        };
+        let inline: Vec<&Expr> = path
+            .where_clause
+            .as_deref()
+            .into_iter()
+            .chain(shape.end.where_clause.as_ref())
+            .collect();
         Self {
             // The gate exists exactly for the spellings whose 51N23 policy
             // rejects a same-node pair — the one policy table decides both
@@ -204,7 +233,7 @@ impl<'p> RouteFilters<'p> {
                     scope,
                 }),
             endpoint,
-            path: (!predicates.is_empty()).then_some(PathFilter { predicates, scope }),
+            path: PathFilter::new(clause, inline, scope),
             scope,
         }
     }

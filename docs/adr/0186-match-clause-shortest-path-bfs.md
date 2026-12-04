@@ -278,3 +278,10 @@ function spellings and inline `WHERE`s filter the search.
 
 [ADR-0607](./0607-route-shortest-k-and-groups-by-class.md): `SHORTEST k` (k above 1) and `SHORTEST k GROUPS` on pair anchors
 take the route, by length class, instead of enumeration.
+
+[ADR-0776](./0776-shortest-route-relationship-predicates.md): the routed shape now admits a relationship pattern's property map
+and inline `WHERE` (decidable per relationship) and lowers the function
+spellings' universal per-relationship clause folds, compiled into a
+per-relationship admission the shared search consults; this ADR's
+"no relationship property map, no inline relationship `WHERE`" exclusion
+is lifted by that decision.

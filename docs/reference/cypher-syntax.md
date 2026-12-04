@@ -997,6 +997,20 @@ WHERE n <> p
 RETURN count(*) AS pairs, sum(length(path)) AS hops;
 ```
 
+A relationship predicate inside the pattern — `-[r:KNOWS WHERE r.since < $year]->`,
+or a property map like `[:KNOWS {level: 2}]` — is applied to each relationship
+during the search itself, so the shortest route is picked over the
+relationships that satisfy it. The same holds for a `WHERE` conjunct of the
+`shortestPath()`/`allShortestPaths()` spellings that asks a universal question
+over the path's relationships (`none(...)`/`all(...)` over `relationships(p)`).
+The keyword selectors (`ALL SHORTEST`, `ANY SHORTEST`, `SHORTEST k`) select
+the shortest paths first and apply a clause-level `WHERE` to the selected
+paths afterwards, as GQL does: a `WHERE` that drops every selected path
+leaves no row rather than promoting a longer route — an empty result, not an
+error. A conjunct the search cannot decide per relationship (an existential
+`any(...)`, a fold over `nodes(p)`, a `length(p)` bound) is likewise answered
+per completed path.
+
 ### Parameters
 
 Use `$name` to reference query parameters:

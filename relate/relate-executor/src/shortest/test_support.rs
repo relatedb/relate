@@ -22,6 +22,7 @@ pub(crate) fn search<'a, 'g>(graph: &'a ExecGraph<'g>, dir: Direction, max: u32)
         skip: None,
         scratch: Default::default(),
         interior: None,
+        rels: None,
     }
 }
 
