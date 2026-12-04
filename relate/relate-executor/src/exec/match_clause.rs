@@ -213,45 +213,45 @@ pub(crate) fn run_match_operator_ladder(
     // enumeration. Every decline falls through to the ladder below with
     // the cap and projection untouched.
     let frontier_stood_down = super::frontier::frontier_stood_down(ctx.graph.base());
-    let frontier_decline =
-        if let Some(c) = cache.filter(|c| !frontier_stood_down && c.frontier_declined.get()) {
-            c.frontier_reason.get()
-        } else {
-            match try_frontier_rows(
-                ctx,
-                &rows,
-                optional,
-                match_mode,
-                patterns,
-                where_clause,
-                suffix,
-                projection,
-                fold,
-            )? {
-                FrontierRows::Served(rows) => {
-                    return Ok(LadderRun {
-                        rows,
-                        facts: LadderFacts {
-                            operator: MatchOperator::Rung(KernelRung::FrontierNfa),
-                            frontier_decline: None,
-                        },
-                    })
-                }
-                FrontierRows::Declined { reason, structural } => {
-                    if structural && !frontier_stood_down {
-                        if let Some(c) = cache {
-                            c.frontier_declined.set(true);
-                            c.frontier_reason.set(reason);
-                        }
-                    }
-                    reason
-                }
+    let frontier_decline = if let Some(reason) =
+        cache.and_then(|c| c.declines.frontier.declined(frontier_stood_down))
+    {
+        reason
+    } else {
+        match try_frontier_rows(
+            ctx,
+            &rows,
+            optional,
+            match_mode,
+            patterns,
+            where_clause,
+            suffix,
+            projection,
+            fold,
+        )? {
+            FrontierRows::Served(rows) => {
+                return Ok(LadderRun {
+                    rows,
+                    facts: LadderFacts {
+                        operator: MatchOperator::Rung(KernelRung::FrontierNfa),
+                        frontier_decline: None,
+                    },
+                })
             }
-        };
+            FrontierRows::Declined { reason, structural } => {
+                if let Some(c) = cache {
+                    c.declines
+                        .frontier
+                        .record(frontier_stood_down, structural, reason);
+                }
+                reason
+            }
+        }
+    };
     // Batched correlated `EXISTS` / `NOT EXISTS` over a single-node `MATCH`
     // via 64-lane MS-BFS, streaming directly into `projection` / `fold`.
-    let ms_bfs_stood_down = frontier_stood_down || super::frontier::ms_bfs::ms_bfs_stood_down();
-    if !cache.is_some_and(|c| !ms_bfs_stood_down && c.ms_bfs_declined.get()) {
+    let ms_bfs_stood_down = super::frontier::frontier_family_stood_down(ctx.graph.base());
+    if !cache.is_some_and(|c| c.declines.ms_bfs_match.is_declined(ms_bfs_stood_down)) {
         let mut batched_out = Vec::new();
         let mut batched_retained = ctx.graph.retain_bytes(0)?;
         match super::frontier::ms_bfs::try_match_exists_batch(
@@ -280,10 +280,8 @@ pub(crate) fn run_match_operator_ladder(
                 });
             }
             BatchExistsOutcome::StructuralDecline => {
-                if !ms_bfs_stood_down {
-                    if let Some(c) = cache {
-                        c.ms_bfs_declined.set(true);
-                    }
+                if let Some(c) = cache {
+                    c.declines.ms_bfs_match.record(ms_bfs_stood_down, true, ());
                 }
             }
             BatchExistsOutcome::RowDecline => {}
@@ -633,18 +631,17 @@ pub(crate) fn match_clause(
             &local_scopes
         }
     };
-    let ms_bfs_stood_down = super::frontier::frontier_stood_down(graph.base())
-        || super::frontier::ms_bfs::ms_bfs_stood_down();
+    let ms_bfs_stood_down = super::frontier::frontier_family_stood_down(graph.base());
     let batch_exists = if reduce.is_some()
-        || cache.is_some_and(|c| !ms_bfs_stood_down && c.batch_exists_declined.get())
+        || cache.is_some_and(|c| c.declines.batch_exists.is_declined(ms_bfs_stood_down))
     {
         None
     } else {
         let prepared = super::frontier::ms_bfs::prepare_batch_exists(ctx, where_clause);
-        if prepared.is_none() && !ms_bfs_stood_down {
-            if let Some(c) = cache {
-                c.batch_exists_declined.set(true);
-            }
+        if let Some(c) = cache {
+            c.declines
+                .batch_exists
+                .record(ms_bfs_stood_down, prepared.is_none(), ());
         }
         prepared
     };

@@ -320,8 +320,7 @@ pub(crate) fn try_match_exists_batch(
         return Ok(BatchExistsOutcome::StructuralDecline);
     };
     let Some(extracted) = extract_batch_exists(ctx, where_expr, Some(outer_var)) else {
-        let stood_down =
-            super::super::frontier_stood_down(ctx.graph.base()) || super::ms_bfs_stood_down();
+        let stood_down = super::super::frontier_family_stood_down(ctx.graph.base());
         return Ok(if stood_down {
             BatchExistsOutcome::RowDecline
         } else {

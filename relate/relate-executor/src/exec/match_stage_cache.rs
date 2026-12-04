@@ -55,19 +55,58 @@ impl ScopeCache {
     }
 }
 
+/// Single sticky structural-decline slot: `Some(reason)` once a rung has
+/// structurally declined for this stage, `None` otherwise. Reads and writes
+/// are gated on `!stood_down` so test stand-down hooks never poison or
+/// bypass the slot.
+pub(crate) struct DeclineSlot<R: Copy = ()>(Cell<Option<R>>);
+
+impl<R: Copy> Default for DeclineSlot<R> {
+    fn default() -> Self {
+        Self(Cell::new(None))
+    }
+}
+
+impl<R: Copy> DeclineSlot<R> {
+    /// Returns the cached decline payload when `stood_down` is false and
+    /// this slot has recorded a structural decline.
+    pub(crate) fn declined(&self, stood_down: bool) -> Option<R> {
+        (!stood_down).then(|| self.0.get()).flatten()
+    }
+
+    /// Whether this slot has recorded a structural decline (and is not stood down).
+    pub(crate) fn is_declined(&self, stood_down: bool) -> bool {
+        self.declined(stood_down).is_some()
+    }
+
+    /// Record a structural decline payload when neither `stood_down` nor
+    /// row-dependent (`structural == true`).
+    pub(crate) fn record(&self, stood_down: bool, structural: bool, reason: R) {
+        if structural && !stood_down {
+            self.0.set(Some(reason));
+        }
+    }
+}
+
+/// Sticky structural decline slots shared across batches of one streaming
+/// `MATCH` stage — one uniform slot type for every rung.
+#[derive(Default)]
+pub(crate) struct StageDeclines {
+    pub(crate) frontier: DeclineSlot<Option<FrontierDeclineReason>>,
+    pub(crate) ms_bfs_match: DeclineSlot,
+    pub(crate) batch_exists: DeclineSlot,
+}
+
 /// Per-stage hoisted state shared across all streaming batches of one
 /// read-only `Transform::Match` stage (never across write clauses or
 /// statements): flattened `WHERE` conjuncts, resolved patterns (carrying
 /// `WalkPlans` and `RouteCaches`), schema-keyed scopes, and sticky structural
-/// decline flags for operators that cannot apply to the clause's shape.
+/// decline slots for operators that cannot apply to the clause's shape.
 pub(crate) struct MatchStageCache<'a> {
     pub(crate) conjuncts: Vec<Expr>,
     pub(crate) resolved: ResolvedPatterns<'a>,
     pub(crate) scopes: ScopeCache,
-    pub(crate) frontier_declined: Cell<bool>,
-    pub(crate) frontier_reason: Cell<Option<FrontierDeclineReason>>,
-    pub(crate) ms_bfs_declined: Cell<bool>,
-    pub(crate) batch_exists_declined: Cell<bool>,
+    pub(crate) declines: StageDeclines,
 }
 
 impl<'a> MatchStageCache<'a> {
@@ -81,10 +120,7 @@ impl<'a> MatchStageCache<'a> {
             conjuncts: where_clause.map(flatten_and_owned).unwrap_or_default(),
             resolved: ResolvedPatterns::resolve(graph, patterns, match_mode),
             scopes: ScopeCache::default(),
-            frontier_declined: Cell::new(false),
-            frontier_reason: Cell::new(None),
-            ms_bfs_declined: Cell::new(false),
-            batch_exists_declined: Cell::new(false),
+            declines: StageDeclines::default(),
         }
     }
 }

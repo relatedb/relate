@@ -192,15 +192,7 @@ impl WalkPlans {
         }
         #[cfg(test)]
         self.start_misses.set(self.start_misses.get() + 1);
-        let plan = if !super::pivot::pattern_self_contained(path, row) {
-            StartPlan::IndexZero
-        } else if super::pivot::has_row_dependent_node_predicate(path, conjuncts, row) {
-            StartPlan::Dynamic
-        } else {
-            let stats = super::graph_stats::GraphStats::new(graph.base(), params);
-            let bound = row_bound(row);
-            super::pivot::select_start_plan(path, &stats, &bound, conjuncts)
-        };
+        let plan = super::pivot::plan_start(graph, path, params, conjuncts, row);
         starts.insert(StartEntry {
             schema: row.schema_key(),
             plan,
@@ -218,7 +210,7 @@ impl WalkPlans {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::pivot::{choose_start_cached, with_pivot_disabled};
+    use crate::exec::pivot::{choose_start, with_pivot_disabled};
     use crate::exec::pushdown::flatten_and_owned;
     use crate::exec::rel_seek::RelSeek;
     use crate::exec::test_support::Builder;
@@ -286,31 +278,31 @@ mod tests {
         for (i, row) in rows.iter().enumerate() {
             let plan = plans.start_plan(&view, &path, &params, &conjuncts, row);
             assert_eq!(plan, StartPlan::BoundPivot(2));
-            let sel = choose_start_cached(
+            let sel = choose_start(
                 &view,
                 &path,
                 row,
                 &params,
                 &conjuncts,
                 &RelSeek::Decline,
-                &plans,
+                Some(&plans),
             );
             assert!(matches!(sel, Some(Selection::Pivot((2, id))) if id == questions[i % 2]));
         }
-        // Each iteration called start_plan once directly + once inside choose_start_cached:
+        // Each iteration called start_plan once directly + once inside choose_start:
         // 1 miss on the very first call, 9 hits across the rest.
         assert_eq!(plans.start_cache_stats(), (9, 1));
 
         // Pivot disabled hook must bypass the cached decision and return None.
         let disabled = with_pivot_disabled(|| {
-            choose_start_cached(
+            choose_start(
                 &view,
                 &path,
                 &rows[0],
                 &params,
                 &conjuncts,
                 &RelSeek::Decline,
-                &plans,
+                Some(&plans),
             )
         });
         assert!(disabled.is_none());
@@ -372,15 +364,15 @@ mod tests {
                 StartPlan::Dynamic,
                 "expected Dynamic for {cypher}"
             );
-            // Dynamic plan still delegates to row-aware choose_start and pivots to `i` (index 1).
-            let sel = choose_start_cached(
+            // Dynamic plan still delegates to row-aware selection and pivots to `i` (index 1).
+            let sel = choose_start(
                 &view,
                 &path,
                 &row,
                 &params,
                 &conjuncts,
                 &RelSeek::Decline,
-                &plans,
+                Some(&plans),
             );
             assert!(
                 matches!(sel, Some(Selection::Cheapest(1))),
@@ -415,27 +407,27 @@ mod tests {
         Row::share_schemas(&mut rows);
 
         let plans = WalkPlans::default();
-        let sel_node = choose_start_cached(
+        let sel_node = choose_start(
             &view,
             &path,
             &rows[0],
             &params,
             &conjuncts,
             &RelSeek::Decline,
-            &plans,
+            Some(&plans),
         );
         assert!(matches!(sel_node, Some(Selection::Pivot((2, id))) if id == q0));
 
         // Second row shares the same SchemaKey (`BoundPivot(2)` cache hit) but binds `q`
         // to `Value::Null` (as in an OPTIONAL MATCH miss): must degrade cleanly to `Cheapest(2)`.
-        let sel_null = choose_start_cached(
+        let sel_null = choose_start(
             &view,
             &path,
             &rows[1],
             &params,
             &conjuncts,
             &RelSeek::Decline,
-            &plans,
+            Some(&plans),
         );
         assert!(matches!(sel_null, Some(Selection::Cheapest(2))));
         assert_eq!(plans.start_cache_stats(), (1, 1));

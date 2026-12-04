@@ -430,6 +430,7 @@ pub(crate) fn try_hash_join_with_reduce<'a: 'r, 'r>(
             ctx.params,
             residual.conjuncts,
             &RelSeek::Decline,
+            None,
         ) {
             Some(crate::pattern_walk::Selection::Cheapest(k)) => (k, LadderArm::Cheapest(k)),
             _ => (0, LadderArm::Cheapest(0)),

@@ -201,76 +201,65 @@ pub(super) fn forced_pivot_expansion(
 /// forward walk's left-to-right binding. `RepeatableElements` and GPM
 /// paths never reach `match_resolved_path`: `match_one_path` and
 /// `exists_probe`'s `plain_match` route them away before this point.
-pub(super) fn choose_start(
+pub(crate) fn choose_start(
     graph: &ExecGraph<'_>,
     path: &PathPattern,
     row: &Row,
     params: &BTreeMap<String, Value>,
     conjuncts: &[Expr],
     seek: &RelSeek,
+    plans: Option<&WalkPlans>,
 ) -> Option<Selection> {
     #[cfg(test)]
     if pivot_disabled() {
         return None;
     }
-    // ADR-0350: the LABS-161 first-rel seek anchors node 0's walk
-    // specifically, so BOTH start-selection mechanisms — the bound
-    // pivot and the ADR-0351 cheapest start — stand down in its
-    // presence and keep today's index-0 start. `Gone` returned at the
-    // caller, so any non-`Decline` seek is the whole stand-down
-    // condition.
-    if !matches!(seek, RelSeek::Decline) {
+    // ADR-0350: the first-rel seek anchors node 0's walk specifically, so
+    // BOTH start-selection mechanisms — the bound pivot and the ADR-0351
+    // cheapest start — stand down in its presence and keep index-0 start.
+    // `Gone` returned at the caller, so any non-`Decline` seek is the whole
+    // stand-down condition.
+    if !matches!(seek, RelSeek::Decline) || path.is_shortest_path_function {
         return None;
     }
-    if path.is_shortest_path_function {
-        return None;
+    if let Some(plans) = plans {
+        return match plans.start_plan(graph, path, params, conjuncts, row) {
+            StartPlan::Dynamic => {
+                let stats = crate::exec::graph_stats::GraphStats::with_row(graph, row, params);
+                let bound = row_bound(row);
+                select_start(path, row, &stats, &bound, conjuncts)
+            }
+            plan => resolve_start_plan(plan, path, row),
+        };
     }
-    // The order-safety gate is k-independent and decided once, as an
-    // early return before any estimate runs (the estimate can descend
-    // an index; a gate that voids every candidate must not pay for it
-    // first — stellar F-2-14, and the per-k filter must not re-decide
-    // it per candidate index — F-2-4). A non-self-contained pattern
-    // takes no alternative start at all.
+    // The order-safety gate is k-independent and decided once, as an early
+    // return before any estimate runs. A non-self-contained pattern takes no
+    // alternative start at all.
     if !pattern_self_contained(path, row) {
         return None;
     }
-    // A start selection can actually run (a bound pivot to gate, or
-    // the cheapest-start arm): the compound estimate inputs derive
-    // once per row and are shared by both — the estimate can descend
-    // indexes, so a dead derivation per row is not a small cost
-    // (stellar F-8-x; q19 measured the unconditional form at 2x).
     let stats = crate::exec::graph_stats::GraphStats::with_row(graph, row, params);
     let bound = row_bound(row);
     select_start(path, row, &stats, &bound, conjuncts)
 }
 
-/// Cached variant of [`choose_start`] backed by [`WalkPlans::start_plan`].
-///
-/// Checks `pivot_disabled()` and seek/shortest-path gates BEFORE consulting
-/// the cached plan so differential A/B test hooks behave identically.
-pub(crate) fn choose_start_cached(
+/// Compute the schema-level [`StartPlan`] for `path` under `row`'s entry
+/// schema (called on a [`WalkPlans::start_plan`] cache miss).
+pub(super) fn plan_start(
     graph: &ExecGraph<'_>,
     path: &PathPattern,
-    row: &Row,
     params: &BTreeMap<String, Value>,
     conjuncts: &[Expr],
-    seek: &RelSeek,
-    plans: &WalkPlans,
-) -> Option<Selection> {
-    #[cfg(test)]
-    if pivot_disabled() {
-        return None;
-    }
-    if !matches!(seek, RelSeek::Decline) || path.is_shortest_path_function {
-        return None;
-    }
-    match plans.start_plan(graph, path, params, conjuncts, row) {
-        StartPlan::Dynamic => {
-            let stats = crate::exec::graph_stats::GraphStats::with_row(graph, row, params);
-            let bound = row_bound(row);
-            select_start(path, row, &stats, &bound, conjuncts)
-        }
-        plan => resolve_start_plan(plan, path, row),
+    row: &Row,
+) -> StartPlan {
+    if !pattern_self_contained(path, row) {
+        StartPlan::IndexZero
+    } else if has_row_dependent_node_predicate(path, conjuncts, row) {
+        StartPlan::Dynamic
+    } else {
+        let stats = crate::exec::graph_stats::GraphStats::new(graph.base(), params);
+        let bound = row_bound(row);
+        select_start_plan(path, &stats, &bound, conjuncts)
     }
 }
 
@@ -287,9 +276,9 @@ fn resolve_start_plan(plan: StartPlan, path: &PathPattern, row: &Row) -> Option<
 }
 
 /// Schema-level start-selection ranker shared by [`select_start`] and
-/// [`WalkPlans::start_plan`]: scores element 0 and every eligible element
-/// `k >= 1` and returns the winning [`StartPlan`].
-pub(super) fn select_start_plan(
+/// [`plan_start`]: scores element 0 and every eligible element `k >= 1` and
+/// returns the winning [`StartPlan`].
+fn select_start_plan(
     path: &PathPattern,
     stats: &crate::exec::graph_stats::GraphStats<'_>,
     bound: relate_planner::Bound<'_>,
@@ -323,11 +312,7 @@ pub(super) fn select_start_plan(
 /// map, inline `WHERE`, or clause `WHERE` property predicate referencing a
 /// variable already bound in `row` (which can supply row-derived index seeks
 /// and alter per-row cardinality estimates).
-pub(super) fn has_row_dependent_node_predicate(
-    path: &PathPattern,
-    conjuncts: &[Expr],
-    row: &Row,
-) -> bool {
+fn has_row_dependent_node_predicate(path: &PathPattern, conjuncts: &[Expr], row: &Row) -> bool {
     if row.is_empty() {
         return false;
     }

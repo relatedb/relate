@@ -88,6 +88,12 @@ pub(crate) fn frontier_stood_down(graph: &crate::graph::Graph) -> bool {
     crate::exec::kernels::kernels_stood_down(graph)
 }
 
+/// Whether the frontier family or its MS-BFS sub-rung is stood down
+/// (production kernel stand-down or test hook).
+pub(crate) fn frontier_family_stood_down(graph: &crate::graph::Graph) -> bool {
+    frontier_stood_down(graph) || ms_bfs::ms_bfs_stood_down()
+}
+
 #[cfg(test)]
 pub(crate) fn frontier_table_budget_override() -> Option<u64> {
     FRONTIER_TABLE_BUDGET_OVERRIDE.with(Cell::get)
