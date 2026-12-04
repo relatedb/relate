@@ -118,12 +118,7 @@ impl Route<'_> {
     /// tables keeps the layered search's memory bounded by the ball.
     fn batch_plan<'f>(&self, origins: &Side, far: Option<&'f FarSet>) -> Option<&'f FarSet> {
         far.filter(|_| {
-            origins.ids().len() >= 2
-                && enabled()
-                && !self.filtered()
-                && !self.search.filters_interior()
-                && !self.search.filters_edge()
-                && self.search.sweep_fits()
+            origins.ids().len() >= 2 && enabled() && !self.filtered() && self.search.sweep_fits()
         })
     }
 

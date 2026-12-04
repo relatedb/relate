@@ -22,6 +22,7 @@
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, RelId, Result};
+use relate_ir::Direction;
 
 use crate::hash_seed::IdMap;
 use crate::workspace::map_entries_bytes;
@@ -44,9 +45,10 @@ struct HopLog {
 }
 
 /// The distances to one node, layer by layer: a breadth-first ball grown
-/// over its oriented [`Search`].
+/// along `dir` over the walk's one [`Search`].
 struct Ball<'a, 'g> {
-    search: Search<'a, 'g>,
+    search: &'a Search<'a, 'g>,
+    dir: Direction,
     depth: IdMap<NodeId, u32>,
     frontier: Vec<NodeId>,
     radius: u32,
@@ -57,11 +59,17 @@ struct Ball<'a, 'g> {
 }
 
 impl<'a, 'g> Ball<'a, 'g> {
-    fn new(search: Search<'a, 'g>, origin: NodeId, log: Option<HopLog>) -> Self {
+    fn new(
+        search: &'a Search<'a, 'g>,
+        dir: Direction,
+        origin: NodeId,
+        log: Option<HopLog>,
+    ) -> Self {
         let mut depth = IdMap::default();
         depth.insert(origin, 0);
         Self {
             search,
+            dir,
             depth,
             frontier: vec![origin],
             radius: 0,
@@ -71,13 +79,13 @@ impl<'a, 'g> Ball<'a, 'g> {
     }
 
     /// A ball that only counts distances.
-    fn counting(search: Search<'a, 'g>, origin: NodeId) -> Self {
-        Self::new(search, origin, None)
+    fn counting(search: &'a Search<'a, 'g>, dir: Direction, origin: NodeId) -> Self {
+        Self::new(search, dir, origin, None)
     }
 
     /// A ball that also logs the hops it follows.
-    fn recording(search: Search<'a, 'g>, origin: NodeId) -> Self {
-        Self::new(search, origin, Some(HopLog::default()))
+    fn recording(search: &'a Search<'a, 'g>, dir: Direction, origin: NodeId) -> Self {
+        Self::new(search, dir, origin, Some(HopLog::default()))
     }
 
     /// Whether every node the ball can reach is already in it.
@@ -93,7 +101,7 @@ impl<'a, 'g> Ball<'a, 'g> {
         let next_depth = self.radius + 1;
         let mut next = Vec::new();
         for &cur in &self.frontier {
-            for (node, rid) in self.search.hops(cur)? {
+            for (node, rid) in self.search.hops_along(self.dir, cur)? {
                 if let Some(log) = self.log.as_mut() {
                     log.into.entry(node).or_default().push((cur, rid));
                     log.count += 1;
@@ -238,8 +246,8 @@ impl<'a, 'g> ClassWalk<'a, 'g> {
             search,
             start,
             end,
-            ball: Ball::recording(search.reversed(), end),
-            start_ball: Ball::counting(search.clone(), start),
+            ball: Ball::recording(search, search.dir.flip(), end),
+            start_ball: Ball::counting(search, search.dir, start),
             cut: true,
         }
     }

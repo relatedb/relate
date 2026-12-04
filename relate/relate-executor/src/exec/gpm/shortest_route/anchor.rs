@@ -297,14 +297,34 @@ impl Way {
 
 impl Route<'_> {
     /// Resolve the endpoints of one input row into a pair product, a fan, or a
-    /// same-node loop.
+    /// same-node loop. `None` declines a 1-hop QPP whose endpoints do not form
+    /// a bounded pair partition, before any listing or fan construction.
     pub(super) fn anchor(&self) -> Result<Option<Anchor>> {
         let (start, end) = (self.shape.start, self.shape.end);
         // The one shape pre-check: one unbound variable at both ends
         // (`(a)-[*]-(a)`) is the (s, s) partition of every start
         // candidate.
-        if start.variable.is_some() && start.variable == end.variable && self.bound(start).is_none()
-        {
+        let is_loop = start.variable.is_some()
+            && start.variable == end.variable
+            && self.bound(start).is_none();
+        if self.shape.qpp_inner.is_some() {
+            if is_loop {
+                return Ok(None);
+            }
+            let side_caches = &self.caches.ends;
+            return Ok(
+                match (
+                    self.probe(start, &side_caches.start)?,
+                    self.probe(end, &side_caches.end)?,
+                ) {
+                    (Probed::Within(starts), Probed::Within(ends)) => {
+                        Anchor::fits_pair(&starts, &ends).then_some(Anchor::Pair { starts, ends })
+                    }
+                    _ => None,
+                },
+            );
+        }
+        if is_loop {
             return Ok(Some(Anchor::Loop {
                 starts: self.start_candidates()?,
             }));
