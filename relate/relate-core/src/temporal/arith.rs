@@ -414,9 +414,6 @@ pub fn sub_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
 
 /// Scale a duration by a number (openCypher `duration * n` / `duration / n`).
 pub fn scale_duration(t: &Temporal, factor: f64) -> Result<Temporal> {
-    if !factor.is_finite() {
-        return Err(Error::ty("duration scale factor"));
-    }
     // The reference engine's float `mul`/`div` scales each stored
     // component as one `double` and folds the result through its
     // `approximate` cascade. The lane read (`DurationFields::lanes`)

@@ -1,9 +1,12 @@
 //! The number-literal chain regroup (ADR-0779): a product whose operands
 //! include number constants lowers in the reference engine's regrouped
 //! form, the literals multiplied together first and the non-literal
-//! operand multiplied by that product last — so `x * 1.0E308 * 10`
-//! evaluates as `x * (1.0E308 * 10)`, the shape the reference planner's
-//! constant folding hands its runtime.
+//! operand multiplied by that product — so `x * 1.0E308 * 10`
+//! evaluates as `(1.0E308 * 10) * x`, the shape the reference planner's
+//! constant folding hands its runtime. A literal product evaluates before
+//! the other operand (the reference leaves an overflowing pair unfolded
+//! and runs it first), so the regrouped product lowers with it on the
+//! left.
 //!
 //! The rewrite is structural: it reorders the product and never folds a
 //! value at lowering. A literal-only subtree evaluates to exactly the
@@ -88,6 +91,28 @@ impl<'a> Spine<'a> {
             left: Box::new(left),
             right: Box::new(right),
             constant,
+        }
+    }
+
+    /// Put a regrouped product's literal pair on the left: the reference
+    /// evaluates that pair before the other operand, so the pair's own
+    /// failure (an integer overflow it declined to fold) is reported
+    /// ahead of the other operand's. A constant that is a single operand
+    /// has no failure to order and keeps its place.
+    fn constant_first(self) -> Spine<'a> {
+        match self {
+            Spine::Product { left, right, .. }
+                if matches!(
+                    *right,
+                    Spine::Product {
+                        constant: Some(_),
+                        ..
+                    }
+                ) =>
+            {
+                Spine::product(*right, *left)
+            }
+            other => other,
         }
     }
 
@@ -197,7 +222,7 @@ fn regroup<'a>(left: Spine<'a>, right: Spine<'a>) -> Folded<'a> {
             rewritten: false,
         },
         (Some(_), None) => Folded {
-            spine: regroup(right, left).spine,
+            spine: regroup(right, left).spine.constant_first(),
             rewritten: true,
         },
         (None, Some(_)) => match left.split_constant() {

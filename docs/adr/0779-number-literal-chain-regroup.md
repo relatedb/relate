@@ -167,7 +167,9 @@ The probes fix the rule's extent:
   once with the negation rule widened, so a negation over any number
   constant joins the constant product — `x * -(0.2) * 0.3 * 2` answers
   `-0.012` for `x = 0.1`. The second residual — an overflowing literal
-  pair's evaluation order — stays recorded here.
+  pair's evaluation order — is modeled by
+  [ADR-0783](./0783-regrouped-literal-pair-evaluates-first.md): a
+  regrouped product's literal pair evaluates first.
 - A later probe of the all-literal shape found the regroup itself
   diverging there: `0.1 * -(0.2) * 0.3 * 2` answers the reference's
   written-order value (`-0.012000000000000002`) while these rules pair

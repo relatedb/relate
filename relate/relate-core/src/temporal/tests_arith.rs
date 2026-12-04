@@ -167,6 +167,35 @@ fn scale_duration_float_matches_the_reference_chain() {
     }
 }
 
+/// A non-finite scale factor reaches the approximate chain: a zero
+/// component times infinity (or any component times NaN) is a NaN lane,
+/// rejected with the reference's invalid-duration text; a non-zero
+/// month lane times infinity is an out-of-range lane.
+#[test]
+fn a_non_finite_scale_factor_rejects_the_nan_lane() {
+    let nan = Error::ty("Invalid value for duration, will cause overflow. Value was NaN");
+    for (spelling, factor) in [
+        ("PT0S", f64::INFINITY),
+        ("PT1S", f64::INFINITY),
+        ("PT1S", f64::NEG_INFINITY),
+        ("P1D", f64::INFINITY),
+        ("PT1S", f64::NAN),
+        ("P1M", f64::NAN),
+    ] {
+        let d = parse_iso("duration", spelling).unwrap();
+        assert_eq!(
+            scale_duration(&d, factor),
+            Err(nan.clone()),
+            "{spelling} * {factor}"
+        );
+    }
+    let months = parse_iso("duration", "P1M").unwrap();
+    assert_eq!(
+        scale_duration(&months, f64::INFINITY),
+        Err(Error::ty("temporal value out of range"))
+    );
+}
+
 /// A scaled duration whose seconds field leaves the `i64` range is
 /// Neo4j's interval-field overflow (22N28), not a silently larger
 /// duration: `duration({seconds: i64::MAX}) * 2.0` stays inside the

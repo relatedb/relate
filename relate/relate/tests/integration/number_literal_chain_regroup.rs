@@ -29,6 +29,10 @@ fn a_zero_duration_times_an_overflowing_literal_chain_is_rejected() {
     ] {
         let error = err_text(conn.query(query));
         assert!(error.starts_with("type error:"), "{query}: {error}");
+        assert!(
+            error.contains("Invalid value for duration, will cause overflow. Value was NaN"),
+            "{query}: {error}"
+        );
     }
     // A finite literal product keeps scaling.
     assert_eq!(
@@ -187,6 +191,26 @@ fn a_rewritten_product_refolds_its_negated_constant() {
         text(&mut conn, "RETURN toString(0.1 * -(0.2) * 0.3 * 2) AS r"),
         "-0.012"
     );
+}
+
+/// The regrouped literal pair evaluates before the other operand, so
+/// when both fail the pair's failure is the one reported — as the
+/// reference does — while an explicitly parenthesized `x * (pair)` keeps
+/// its written order.
+#[test]
+fn the_literal_pair_fails_before_the_other_operand() {
+    let mut conn = connection();
+    for query in [
+        "WITH 0 AS z RETURN (1 / z) * 9223372036854775807 * 2 AS r",
+        "WITH 0 AS z RETURN 9223372036854775807 * 2 * (1 / z) AS r",
+        "WITH 0 AS z RETURN (9223372036854775807 * 2) * (1 / z) AS r",
+        "UNWIND [1, 'a'] AS s WITH s WHERE s = 'a' RETURN s * 9223372036854775807 * 2 AS r",
+    ] {
+        let error = err_text(conn.query(query));
+        assert!(error.contains("integer out of range"), "{query}: {error}");
+    }
+    let error = err_text(conn.query("WITH 0 AS z RETURN (1 / z) * (9223372036854775807 * 2) AS r"));
+    assert!(error.contains("/ by zero"), "{error}");
 }
 
 /// A float answer of `query`, through whichever cache path it took.

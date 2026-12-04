@@ -56,14 +56,14 @@ fn assert_shapes(cases: &[(&str, &str)]) {
 #[test]
 fn literal_pairs_multiply_first() {
     assert_shapes(&[
-        ("x * 1.0E308 * 10", "(x * (1e308 * 10))"),
-        ("(x * 1.0E308) * 10", "(x * (1e308 * 10))"),
+        ("x * 1.0E308 * 10", "((1e308 * 10) * x)"),
+        ("(x * 1.0E308) * 10", "((1e308 * 10) * x)"),
         ("x * (1.0E308 * 10)", "(x * (1e308 * 10))"),
-        ("x * 0.2 * 0.3 * 0.7", "(x * ((0.2 * 0.3) * 0.7))"),
-        ("x * 2 * 0.5", "(x * (2 * 0.5))"),
+        ("x * 0.2 * 0.3 * 0.7", "(((0.2 * 0.3) * 0.7) * x)"),
+        ("x * 2 * 0.5", "((2 * 0.5) * x)"),
         (
             "x * 9223372036854775807 * 2",
-            "(x * (9223372036854775807 * 2))",
+            "((9223372036854775807 * 2) * x)",
         ),
     ]);
 }
@@ -74,9 +74,9 @@ fn literal_pairs_multiply_first() {
 fn a_literal_left_operand_moves_right() {
     assert_shapes(&[
         ("2 * x", "(x * 2)"),
-        ("0.2 * x * 0.3", "(x * (0.2 * 0.3))"),
-        ("0.3 * (0.2 * x)", "(x * (0.2 * 0.3))"),
-        ("0.2 * 0.3 * x", "(x * (0.2 * 0.3))"),
+        ("0.2 * x * 0.3", "((0.2 * 0.3) * x)"),
+        ("0.3 * (0.2 * x)", "((0.2 * 0.3) * x)"),
+        ("0.2 * 0.3 * x", "((0.2 * 0.3) * x)"),
         ("2 * 3", "(2 * 3)"),
     ]);
 }
@@ -86,11 +86,11 @@ fn a_literal_left_operand_moves_right() {
 #[test]
 fn literal_only_arithmetic_is_a_constant() {
     assert_shapes(&[
-        ("x * (0.1 + 0.2) * 3", "(x * ((0.1 + 0.2) * 3))"),
-        ("x * (2 / 10.0) * 0.3", "(x * ((2 / 10.0) * 0.3))"),
-        ("x * 2 ^ 2 * 0.25", "(x * ((2 ^ 2) * 0.25))"),
-        ("x * (7 % 4) * 2", "(x * ((7 % 4) * 2))"),
-        ("x * (0.2 - 0.1) * 2", "(x * ((0.2 - 0.1) * 2))"),
+        ("x * (0.1 + 0.2) * 3", "(((0.1 + 0.2) * 3) * x)"),
+        ("x * (2 / 10.0) * 0.3", "(((2 / 10.0) * 0.3) * x)"),
+        ("x * 2 ^ 2 * 0.25", "(((2 ^ 2) * 0.25) * x)"),
+        ("x * (7 % 4) * 2", "(((7 % 4) * 2) * x)"),
+        ("x * (0.2 - 0.1) * 2", "(((0.2 - 0.1) * 2) * x)"),
     ]);
 }
 
@@ -100,12 +100,12 @@ fn literal_only_arithmetic_is_a_constant() {
 #[test]
 fn signed_literals_and_negations() {
     assert_shapes(&[
-        ("x * -0.2 * 0.3", "(x * (Minus(0.2) * 0.3))"),
-        ("x * 0.2 * -0.3", "(x * (0.2 * Minus(0.3)))"),
-        ("x * -(2) * 0.5", "(x * (Minus(2) * 0.5))"),
-        ("x * -(1 + 2) * 0.5", "(x * (Minus((1 + 2)) * 0.5))"),
-        ("x * --2 * 0.5", "(x * (Minus(Minus(2)) * 0.5))"),
-        ("x * +0.2 * 0.3", "(x * (Plus(0.2) * 0.3))"),
+        ("x * -0.2 * 0.3", "((Minus(0.2) * 0.3) * x)"),
+        ("x * 0.2 * -0.3", "((0.2 * Minus(0.3)) * x)"),
+        ("x * -(2) * 0.5", "((Minus(2) * 0.5) * x)"),
+        ("x * -(1 + 2) * 0.5", "((Minus((1 + 2)) * 0.5) * x)"),
+        ("x * --2 * 0.5", "((Minus(Minus(2)) * 0.5) * x)"),
+        ("x * +0.2 * 0.3", "((Plus(0.2) * 0.3) * x)"),
         ("x * -(0.2) * 0.3", "((x * Minus(0.2)) * 0.3)"),
         ("x * --0.2 * 0.3", "((x * Minus(Minus(0.2))) * 0.3)"),
         ("x * -(1.0 + 2) * 0.3", "((x * Minus((1.0 + 2))) * 0.3)"),
@@ -144,21 +144,21 @@ fn non_constants_and_other_operators_keep_their_order() {
 #[test]
 fn a_rewritten_chain_refolds_its_negated_constants() {
     assert_shapes(&[
-        ("x * -(0.2) * 0.3 * 2", "(x * (Minus(0.2) * (0.3 * 2)))"),
-        ("-(0.2) * x * 0.3 * 2", "(x * (Minus(0.2) * (0.3 * 2)))"),
+        ("x * -(0.2) * 0.3 * 2", "((Minus(0.2) * (0.3 * 2)) * x)"),
+        ("-(0.2) * x * 0.3 * 2", "((Minus(0.2) * (0.3 * 2)) * x)"),
         (
             "x * --0.2 * 0.3 * 2",
-            "(x * (Minus(Minus(0.2)) * (0.3 * 2)))",
+            "((Minus(Minus(0.2)) * (0.3 * 2)) * x)",
         ),
         (
             "x * -(0.1 + 0.1) * 0.3 * 2",
-            "(x * (Minus((0.1 + 0.1)) * (0.3 * 2)))",
+            "((Minus((0.1 + 0.1)) * (0.3 * 2)) * x)",
         ),
-        ("x * -(2.0) * 0.5 * 2", "(x * (Minus(2.0) * (0.5 * 2)))"),
-        ("0.3 * -(0.2) * x * 2", "(x * ((Minus(0.2) * 0.3) * 2))"),
+        ("x * -(2.0) * 0.5 * 2", "((Minus(2.0) * (0.5 * 2)) * x)"),
+        ("0.3 * -(0.2) * x * 2", "(((Minus(0.2) * 0.3) * 2) * x)"),
         // The negation of an integer constant was already a constant on
         // the first pass; the re-fold changes nothing.
-        ("x * -(2) * 0.5 * 2", "(x * ((Minus(2) * 0.5) * 2))"),
+        ("x * -(2) * 0.5 * 2", "(((Minus(2) * 0.5) * 2) * x)"),
     ]);
 }
 
@@ -176,7 +176,7 @@ fn an_unrewritten_chain_keeps_its_negations_in_place() {
         ("x * 10 * -(0.1)", "((x * 10) * Minus(0.1))"),
         (
             "x * -(0.2) * y * 0.3 * 2",
-            "(((x * Minus(0.2)) * y) * (0.3 * 2))",
+            "((0.3 * 2) * ((x * Minus(0.2)) * y))",
         ),
     ]);
 }
@@ -191,13 +191,13 @@ fn the_refold_reads_auto_parameters_as_literals() {
     assert_shapes(&[
         (
             "x * -($__AUTO_FLOAT_0__) * 0.3 * 2",
-            "(x * (Minus($__AUTO_FLOAT_0__) * (0.3 * 2)))",
+            "((Minus($__AUTO_FLOAT_0__) * (0.3 * 2)) * x)",
         ),
         (
             "x * -($__AUTO_FLOAT_0__) * 0.3",
             "((x * Minus($__AUTO_FLOAT_0__)) * 0.3)",
         ),
-        ("x * -($p) * 0.3 * 2", "((x * Minus($p)) * (0.3 * 2))"),
+        ("x * -($p) * 0.3 * 2", "((0.3 * 2) * (x * Minus($p)))"),
     ]);
 }
 
@@ -205,8 +205,8 @@ fn the_refold_reads_auto_parameters_as_literals() {
 #[test]
 fn nested_products_regroup_in_place() {
     assert_shapes(&[
-        ("toString(x * 0.2 * 0.3)", "toString((x * (0.2 * 0.3)))"),
-        ("x * 0.2 * 0.3 + 1", "((x * (0.2 * 0.3)) + 1)"),
+        ("toString(x * 0.2 * 0.3)", "toString(((0.2 * 0.3) * x))"),
+        ("x * 0.2 * 0.3 + 1", "(((0.2 * 0.3) * x) + 1)"),
         ("x * 10 * (0.5 * y)", "((x * 10) * (y * 0.5))"),
     ]);
 }
@@ -220,15 +220,15 @@ fn number_auto_parameters_read_as_literals() {
     assert_shapes(&[
         (
             "x * $__AUTO_FLOAT_0__ * $__AUTO_INT_1__",
-            "(x * ($__AUTO_FLOAT_0__ * $__AUTO_INT_1__))",
+            "(($__AUTO_FLOAT_0__ * $__AUTO_INT_1__) * x)",
         ),
         (
             "$__AUTO_FLOAT_0__ * x * 0.3",
-            "(x * ($__AUTO_FLOAT_0__ * 0.3))",
+            "(($__AUTO_FLOAT_0__ * 0.3) * x)",
         ),
         (
             "x * -$__AUTO_FLOAT_0__ * 0.3",
-            "(x * (Minus($__AUTO_FLOAT_0__) * 0.3))",
+            "((Minus($__AUTO_FLOAT_0__) * 0.3) * x)",
         ),
         (
             "x * -($__AUTO_FLOAT_0__) * 0.3",
@@ -236,7 +236,7 @@ fn number_auto_parameters_read_as_literals() {
         ),
         (
             "x * -($__AUTO_INT_0__) * 0.3",
-            "(x * (Minus($__AUTO_INT_0__) * 0.3))",
+            "((Minus($__AUTO_INT_0__) * 0.3) * x)",
         ),
         ("x * $__AUTO_STR_0__ * 0.3", "((x * $__AUTO_STR_0__) * 0.3)"),
     ]);

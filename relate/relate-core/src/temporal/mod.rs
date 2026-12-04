@@ -663,10 +663,16 @@ pub(super) const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
 /// Neo4j's `(long)` cast under `DurationValue.safeDoubleToLong`:
 /// truncate toward zero, the `2^63` double (the `f64` image of
 /// `i64::MAX`) saturating back to `i64::MAX`, anything beyond a typed
-/// range error. The one spelling both the avg fold (`avg`) and the
-/// lanes-apart fold (`exact`) call, so the saturating special case is
-/// stated once.
+/// range error, and a NaN lane (a zero component scaled by an infinite
+/// factor) the reference's invalid-duration rejection. The one spelling
+/// both the avg fold (`avg`) and the lanes-apart fold (`exact`) call, so
+/// the saturating special case is stated once.
 pub(super) fn saturating_trunc_i64(v: f64) -> Result<i64, Error> {
+    if v.is_nan() {
+        return Err(Error::ty(
+            "Invalid value for duration, will cause overflow. Value was NaN",
+        ));
+    }
     let whole = v.trunc();
     if whole == TWO_POW_63 {
         return Ok(i64::MAX);
