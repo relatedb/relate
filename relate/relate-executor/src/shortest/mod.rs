@@ -41,6 +41,11 @@ pub(crate) mod layered;
 pub(crate) mod multi_source;
 mod pair;
 mod reach;
+mod scratch;
+
+#[cfg(test)]
+pub(crate) use scratch::take_bfs_scratch_stats;
+pub(crate) use scratch::BfsScratch;
 
 /// 51N23: what a shortest-path route does when a start and end pair
 /// resolves to one node.
@@ -206,6 +211,10 @@ pub(crate) struct Search<'a, 'g> {
     /// The batched hop reader's reusable buffers, held for the search's
     /// life instead of allocated per node entered.
     pub scratch: RefCell<HopBuf>,
+    /// Optional clause-hoisted BFS scratchpad shared across rows and
+    /// derived searches (`reversed`). `None` falls back to per-search
+    /// scratch buffers.
+    pub bfs: Option<&'a RefCell<BfsScratch>>,
     /// Optional admission predicate for interior nodes (used by 1-hop
     /// quantified path patterns carrying inner node labels or predicates).
     /// `None` admits every interior node without overhead.
@@ -271,6 +280,20 @@ impl Search<'_, '_> {
         })
     }
 
+    /// Call `f` with each relationship followed out of `node` using a
+    /// caller-owned [`HopBuf`], avoiding `RefCell` borrows inside tight BFS
+    /// loops that already hold [`BfsScratch`].
+    pub(super) fn each_hop_with_buf(
+        &self,
+        buf: &mut HopBuf,
+        node: NodeId,
+        mut f: impl FnMut(NodeId, RelId) -> Result<()>,
+    ) -> Result<()> {
+        self.each_hop_batch_with_buf(self.dir, buf, node, |hops| {
+            hops.iter().try_for_each(|hop| f(hop.peer, hop.rid))
+        })
+    }
+
     /// Call `f` once per batch of at most `HOP_BATCH` relationships
     /// followed out of `node` along `dir`, each with the node it reaches,
     /// resolved at the snapshot. This is the one place a node entry and
@@ -291,15 +314,36 @@ impl Search<'_, '_> {
         &self,
         dir: Direction,
         node: NodeId,
+        f: impl FnMut(&[PeerHop]) -> Result<()>,
+    ) -> Result<()> {
+        // Prefer the clause-hoisted `HopBuf` when available and not already
+        // borrowed (e.g., by an enclosing `bidir` or re-entrant callback);
+        // fall back to `self.scratch` for re-entrancy safety.
+        let (mut buf, from_bfs) = match self.bfs.and_then(|c| c.try_borrow_mut().ok()) {
+            Some(mut bfs) => (std::mem::take(bfs.hop_buf_mut()), true),
+            None => (std::mem::take(&mut *self.scratch.borrow_mut()), false),
+        };
+        let result = self.each_hop_batch_with_buf(dir, &mut buf, node, f);
+        if from_bfs {
+            if let Some(mut bfs) = self.bfs.and_then(|c| c.try_borrow_mut().ok()) {
+                *bfs.hop_buf_mut() = buf;
+            }
+        } else {
+            *self.scratch.borrow_mut() = buf;
+        }
+        result
+    }
+
+    fn each_hop_batch_with_buf(
+        &self,
+        dir: Direction,
+        buf: &mut HopBuf,
+        node: NodeId,
         mut f: impl FnMut(&[PeerHop]) -> Result<()>,
     ) -> Result<()> {
         self.graph.cancel_tick()?;
-        // Taken out of the cell so a re-entrant walk from `f` gets its own
-        // buffers instead of a double borrow.
-        let mut buf = std::mem::take(&mut *self.scratch.borrow_mut());
-        let result = self
-            .graph
-            .try_for_each_hop_batch(node, dir, &self.types, &mut buf, |hops| {
+        self.graph
+            .try_for_each_hop_batch(node, dir, &self.types, buf, |hops| {
                 self.graph.cancel_ticks_n(hops.len())?;
                 note_expands(hops.len());
                 if !self.filters_rels() {
@@ -311,9 +355,7 @@ impl Search<'_, '_> {
                     }
                 }
                 Ok(())
-            });
-        *self.scratch.borrow_mut() = buf;
-        result
+            })
     }
 
     /// Every relationship followed out of `node`, with the node it reaches.

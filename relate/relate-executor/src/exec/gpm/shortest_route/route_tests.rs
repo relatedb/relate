@@ -788,3 +788,49 @@ fn a_full_cap_stops_the_route_search_mid_row() {
         full_counts.expands
     );
 }
+
+#[test]
+fn multi_row_unwind_reuses_and_promotes_hoisted_bfs_scratch() {
+    // 10-node graph with multiple directed paths of varying lengths (including
+    // shortcuts and dead-end branches) so every UNWIND row exercises `bidir`.
+    let rels: Vec<(usize, usize, &str)> = vec![
+        (0, 1, "R"),
+        (1, 2, "R"),
+        (2, 3, "R"),
+        (3, 4, "R"),
+        (4, 5, "R"),
+        (5, 6, "R"),
+        (6, 7, "R"),
+        (7, 8, "R"),
+        (8, 9, "R"),
+        (0, 3, "R"),
+        (2, 6, "R"),
+        (4, 8, "R"),
+        (1, 5, "R"),
+        (3, 7, "R"),
+    ];
+    let g = build(&[&[][..]; 10], &rels).graph;
+    let q = "UNWIND [[0, 6], [1, 7], [2, 8], [0, 9], [3, 9], [1, 8]] AS pair \
+             MATCH (a {id: pair[0]}), (b {id: pair[1]}) \
+             MATCH p = SHORTEST 1 (a)-[:R*]->(b) \
+             RETURN pair[0], pair[1], length(p)";
+
+    let _ = crate::shortest::take_bfs_scratch_stats();
+    let got = on_route(&g, q);
+    let (reuses, dense_promotions, dense_resets) = crate::shortest::take_bfs_scratch_stats();
+
+    assert_eq!(got, gpm(&g, q), "route must match GPM walker on every row");
+    assert_eq!(got.len(), 6);
+    assert!(
+        reuses > 0,
+        "expected hoisted BfsScratch reuse across rows, got {reuses}"
+    );
+    assert_eq!(
+        dense_promotions, 1,
+        "expected exactly one dense promotion for the clause"
+    );
+    assert!(
+        dense_resets > 0,
+        "expected O(1) dense generation resets across rows, got {dense_resets}"
+    );
+}
