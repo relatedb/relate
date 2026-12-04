@@ -550,6 +550,177 @@ fn an_unsigned_year_past_four_digits_is_unparseable() {
     }
 }
 
+/// An unsigned year is exactly four digits: the reference engine's
+/// years 0000..=9999 carry four (live-verified 2026.10.1 — its manual's
+/// year rule), so `999-01-01` answers 22007 there, where both this
+/// engine's year-reading sites — the civil walk and the dashed
+/// calendar row — read the short run as year 999. The year-alone and
+/// year-month spellings already declined the short year; the datetime
+/// bodies share the dashed row, so they answer with their own kind's
+/// text. The signed short year — ISO 8601's expanded spelling, either
+/// sign, any digit count — the zero-padded four-digit years, and the
+/// one-digit month and day spellings the reference engine also accepts
+/// keep parsing.
+#[test]
+fn an_unsigned_year_under_four_digits_is_unparseable() {
+    for (kind, text, rejection) in [
+        (
+            "date",
+            "999-01-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "099-01-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "9-01-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "999-1-1",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        ("date", "999", "type error: Text cannot be parsed to a Date"),
+        (
+            "date",
+            "999-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "999-001",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "localdatetime",
+            "999-01-01T00:00:00",
+            "type error: Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "localdatetime",
+            "999-01-01T00:00",
+            "type error: Text cannot be parsed to a LocalDateTime",
+        ),
+        (
+            "datetime",
+            "999-01-01T00:00:00Z",
+            "type error: Text cannot be parsed to a DateTime",
+        ),
+        (
+            "datetime",
+            "999-01-01T00:00:00+01:00",
+            "type error: Text cannot be parsed to a DateTime",
+        ),
+        (
+            "datetime",
+            "999-01-01T00:00:00[Europe/Berlin]",
+            "type error: Text cannot be parsed to a DateTime",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            rejection,
+            "{kind}('{text}')"
+        );
+    }
+    // The controls: the signed short year on either sign and at one to
+    // four digits, the zero-padded four-digit years at the range's
+    // edges, and the one-digit month and day spelling.
+    for (kind, text, expected) in [
+        ("date", "+999-01-01", "0999-01-01"),
+        ("date", "-999-01-01", "-0999-01-01"),
+        ("date", "+99-01-01", "0099-01-01"),
+        ("date", "+9-01-01", "0009-01-01"),
+        ("date", "+0999-01-01", "0999-01-01"),
+        ("date", "0999-01-01", "0999-01-01"),
+        ("date", "0099-01-01", "0099-01-01"),
+        ("date", "0000-01-01", "0000-01-01"),
+        ("date", "9999-12-31", "9999-12-31"),
+        ("date", "2024-1-1", "2024-01-01"),
+        ("localdatetime", "+999-01-01T00:00", "0999-01-01T00:00"),
+        ("localdatetime", "-999-01-01T00:00", "-0999-01-01T00:00"),
+        ("datetime", "+999-01-01T00:00Z", "0999-01-01T00:00Z"),
+        (
+            "datetime",
+            "+999-01-01T00:00:00+01:00",
+            "0999-01-01T00:00+01:00",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap().iso_string(),
+            expected,
+            "{kind}('{text}')"
+        );
+    }
+}
+
+/// A month or day field carries no sign: both field grammars read digit
+/// runs only, where `u32`'s own from_str admits a leading `+` —
+/// `date('2024-+1-01')` answered 2024-01-01 through the strict arm,
+/// where the reference engine rejects the text (live-verified
+/// 2026.10.1, 22007 on every signed-field row). The datetime kinds
+/// already declined the signed field — the offset split reads the
+/// month's `+` as a zone marker first. The unsigned fields of one, two
+/// and three digits, and the signed year — the one field a sign
+/// belongs to — keep their readings.
+#[test]
+fn a_signed_month_or_day_field_is_unparseable() {
+    for (kind, text, rejection) in [
+        (
+            "date",
+            "2024-+1-01",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "2024-01-+1",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "2024-+1-1",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "2024-+001-+001",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "date",
+            "+999999999-+1-+1",
+            "type error: Text cannot be parsed to a Date",
+        ),
+        (
+            "localdatetime",
+            "2024-+1-01T00:00",
+            "type error: Text cannot be parsed to a LocalDateTime",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            rejection,
+            "{kind}('{text}')"
+        );
+    }
+    for (text, expected) in [
+        ("2024-1-01", "2024-01-01"),
+        ("2024-01-1", "2024-01-01"),
+        ("2024-001-001", "2024-01-01"),
+        ("+2024-01-01", "2024-01-01"),
+    ] {
+        assert_eq!(
+            parse_iso("date", text).unwrap().iso_string(),
+            expected,
+            "date('{text}')"
+        );
+    }
+}
+
 /// REL8-2575: a leap second — second-of-minute 60 — is rejected in every
 /// temporal literal spelling, never decoded into the invalid `:60` value
 /// the engine kept and printed (`localtime('00:00:60')` answered

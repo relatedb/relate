@@ -212,6 +212,7 @@ mod temporal_string_whitespace;
 mod temporal_time_designator;
 mod temporal_truncate_units;
 mod temporal_unsigned_expanded_year;
+mod temporal_year_digit_count;
 mod temporal_zone_id_reopen;
 mod to_integer_error_classes;
 mod to_string_java_float;
