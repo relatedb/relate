@@ -734,11 +734,16 @@ pub fn scalar(connection: &mut relate::Connection, query: &str) -> relate::Value
     rows(connection, query).remove(0).remove(0)
 }
 
+/// Asserts `rows` contains exactly one row and returns it — the one home of
+/// the single-row policy for [`scalar_one`], [`row`], and [`row_with_params`].
+fn take_single_row(mut rows: Vec<Vec<relate::Value>>, query: &str) -> Vec<relate::Value> {
+    assert_eq!(rows.len(), 1, "{query}: expected one row");
+    rows.remove(0)
+}
+
 /// [`scalar`], but asserts the query returns exactly one row.
 pub fn scalar_one(connection: &mut relate::Connection, query: &str) -> relate::Value {
-    let mut rs = rows(connection, query);
-    assert_eq!(rs.len(), 1, "{query}: expected a single row");
-    rs.remove(0).remove(0)
+    take_single_row(rows(connection, query), query).remove(0)
 }
 
 /// The single-row integer `count(…)` of `query`, which must succeed.
@@ -752,9 +757,16 @@ pub fn count(connection: &mut relate::Connection, query: &str) -> i64 {
 /// `scalar_one`) — the shared extractor the comparison and temporal test
 /// files had each copied (F-1-11, F-1-12 and F-1-50).
 pub fn row(connection: &mut relate::Connection, query: &str) -> Vec<relate::Value> {
-    let mut rows = rows(connection, query);
-    assert_eq!(rows.len(), 1, "{query}: expected one row");
-    rows.remove(0)
+    take_single_row(rows(connection, query), query)
+}
+
+/// [`row`] with a parameter map — the `query_with_params` twin.
+pub fn row_with_params(
+    connection: &mut relate::Connection,
+    query: &str,
+    params: BTreeMap<String, relate::Value>,
+) -> Vec<relate::Value> {
+    take_single_row(run_with_params(connection, query, params).rows, query)
 }
 
 /// Run one comparison-case table: each tuple is `(a, b, eq, lt, gt,

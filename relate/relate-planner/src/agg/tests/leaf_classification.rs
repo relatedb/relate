@@ -1,11 +1,12 @@
 //! The atomic-leaf classification's own pins — `is_row_leaf` and the
-//! scope-input question its property arm consults
-//! (`mentions_scope_input`): what the classification admits as a leaf
+//! row-variable question its property arm consults
+//! (`mentions_row_var`): what the classification admits as a leaf
 //! and what it keeps atomic (the aggregate-carrying target, the
-//! no-input target, the dynamic spellings, the nameless rejected
-//! leaves). Split out of `tests.rs` (itself split out of `agg.rs` for
-//! the size gate) when that file grew past its healthy size again; the
-//! grouping-key and star/discipline batteries stay there.
+//! non-row target including literals and client parameters, the
+//! dynamic spellings, the nameless rejected leaves). Split out of
+//! `tests.rs` (itself split out of `agg.rs` for the size gate) when
+//! that file grew past its healthy size again; the grouping-key and
+//! star/discipline batteries stay there.
 
 use super::*;
 
@@ -45,15 +46,15 @@ fn rejects_beside_an_aggregate(expr: Expr) -> String {
 
 /// A rejected leaf whose shape names no variable must still raise: the
 /// rejection is decided by the leaf, the *name* in its message is
-/// best-effort. Chained properties (`a.p.q`), parameter properties
-/// (`$p.x`) and map-projection shorthand on a non-variable target have no
-/// bare-variable root, and gating the error on the extracted name let
-/// them pass silently.
+/// best-effort. Chained properties (`a.p.q`), properties of row-reading
+/// containers (`{a: n}.a`), and map-projection shorthand on a
+/// non-variable target have no bare-variable root, and gating the error
+/// on the extracted name let them pass silently.
 #[test]
 fn a_rejected_leaf_without_a_nameable_variable_still_raises() {
     let chained = Expr::property(prop("a", "p"), "q".into());
-    let parameter_prop = Expr::property(Expr::Parameter("p".into()), "x".into());
-    for leaf in [chained, parameter_prop] {
+    let container_prop = Expr::property(map_expr(&[("a", var("n"))]), "a".into());
+    for leaf in [chained, container_prop] {
         let err = check_item_grouping(&leaf, &[], &Imports::new(), &Default::default())
             .expect_err("a non-grouping leaf must be rejected");
         // The rejection fires; with no nameable variable the message
@@ -144,26 +145,25 @@ fn property_over_an_aggregate_is_aggregating() {
     );
 }
 
-/// A property whose target mentions no scope input is not a row leaf:
-/// the walk descends into the target and finds its leaves, exactly as
-/// it does through the call and indexing shapes, so an aggregate
-/// combined with a constant that has a property access is admitted —
-/// `count(*) * {a: 1}.a`, `count(*) * date('2024-01-01').year`,
-/// `count(*) * point({x: 1.0, y: 2.0}).x`, and arithmetic wrapping one
-/// (the reference engine's answers to all four). The no-input spellings
-/// the negative statement admits beyond those — arithmetic inside the
-/// container (`{a: 1 + 2}.a`) and a chained component of a constant
-/// (`{a: {b: 2}}.a.b`) — answer the reference's values too, and the
-/// lowering's folded value and every volatile call site (the reference
-/// engine's gate reads inputs only: `count(*) * rand()` and
-/// `count(*) * rand().x` pass it, the latter answering the evaluator's
-/// property-on-float type error) ride the same descent.
+/// A property whose target mentions no row variable is not a row leaf:
+/// the walk descends into the target and finds no row leaves, exactly
+/// as it does through the call and indexing shapes, so an aggregate
+/// combined with a constant or client-parameter property access is
+/// admitted — `count(*) * {a: 1}.a`, `count(*) * date('2024-01-01').year`,
+/// `count(*) * point({x: 1.0, y: 2.0}).x`, `count(*) * $p.x`,
+/// `count(*) * date($d).year`, and arithmetic wrapping one. Arithmetic
+/// inside a container (`{a: 1 + 2}.a`), chained properties
+/// (`{a: {b: 2}}.a.b`, `$p.a.b`), the lowering's folded value, and
+/// volatile call sites (`rand()`, `rand().x`) all ride the same descent.
 #[test]
-fn a_property_of_a_no_input_target_is_admitted_beside_an_aggregate() {
+fn a_property_of_a_non_row_target_is_admitted_beside_an_aggregate() {
+    use relate_ir::body_descent_fixtures::count_subquery;
+
     let map_prop = || Expr::property(map_expr(&[("a", Expr::Int(1))]), "a".into());
+    let param = |name: &str| Expr::Parameter(name.into());
     for expr in [
-        // The four reported shapes: map literal, temporal constructor,
-        // point constructor, and arithmetic over a constant's property.
+        // Map literal, temporal constructor, point constructor, and
+        // arithmetic over a constant's property.
         map_prop(),
         Expr::property(
             scalar_call("date", &[Expr::String("2024-01-01".into())]),
@@ -180,15 +180,26 @@ fn a_property_of_a_no_input_target_is_admitted_beside_an_aggregate() {
             "x".into(),
         ),
         plus(map_prop(), Expr::Int(1)),
+        // Client-parameter property targets: client parameters are
+        // fixed per statement, never row/grouping inputs.
+        Expr::property(param("p"), "x".into()),
+        Expr::property(scalar_call("date", &[param("d")]), "year".into()),
+        Expr::property(Expr::property(param("p"), "a".into()), "b".into()),
+        Expr::property(
+            map_expr(&[("a", Expr::property(param("p"), "x".into()))]),
+            "a".into(),
+        ),
+        Expr::property(scalar_call("point", &[param("pt")]), "x".into()),
+        Expr::property(count_subquery(param("k")), "x".into()),
+        Expr::property(count_subquery(Expr::Int(1)), "x".into()),
         // The lowering's temporal-literal fold: `date('2024-01-01')`
         // reaches the check as a property of a folded value.
         Expr::property(
             Expr::RuntimeValue(relate_core::Value::Int(2024)),
             "year".into(),
         ),
-        // No-input spellings the negative statement admits whole:
-        // arithmetic inside the container, and a chained component of
-        // a constant.
+        // Non-row spellings the walk admits whole: arithmetic inside
+        // the container, and a chained component of a constant.
         Expr::property(
             map_expr(&[("a", plus(Expr::Int(1), Expr::Int(2)))]),
             "a".into(),
@@ -218,26 +229,29 @@ fn a_property_of_a_no_input_target_is_admitted_beside_an_aggregate() {
     }
 }
 
-/// The widening stops at the inputs: a parameter base (and a
-/// constructor of one) stays a row leaf — the nameless-leaf pin — and
-/// a target that reads a variable keeps the property atomic, while a
-/// row read beside the constant still rejects naming its variable.
+/// Only row variables keep a property target atomic: bare row-variable
+/// properties, containers/calls/subqueries that read a row variable, and
+/// mixed parameter-plus-row targets all stay rejected beside an
+/// aggregate, while a row read beside a constant still rejects naming
+/// its variable.
 #[test]
-fn the_row_reading_and_parameter_targets_stay_leaves_beside_an_aggregate() {
+fn row_reading_targets_stay_leaves_beside_an_aggregate() {
+    use relate_ir::body_descent_fixtures::count_subquery;
+
+    let param_prop = Expr::property(Expr::Parameter("p".into()), "x".into());
     for expr in [
-        // A parameter base: the nameless-leaf pin (`$p.x`).
-        Expr::property(Expr::Parameter("p".into()), "x".into()),
-        // A parameter inside a constructor's arguments is the same
-        // line one level in (`date($d).year`).
-        Expr::property(
-            scalar_call("date", &[Expr::Parameter("d".into())]),
-            "year".into(),
-        ),
-        // A map that reads a variable keeps the property atomic — the
-        // leaf surfaces the variable's read.
+        // A bare variable's property (`n.prop`).
+        prop("n", "prop"),
+        // A map that reads a variable keeps the property atomic.
         Expr::property(map_expr(&[("a", var("n"))]), "a".into()),
         // A call that reads a variable keeps its property atomic too.
         Expr::property(scalar_call("size", &[var("n")]), "x".into()),
+        // A constructor over a row property (`date(n.d).year`).
+        Expr::property(scalar_call("date", &[prop("n", "d")]), "year".into()),
+        // Mixed parameter and row variable (`{a: $p.x, b: n}.a`).
+        Expr::property(map_expr(&[("a", param_prop), ("b", var("n"))]), "a".into()),
+        // A subquery reading a row variable (`(COUNT { RETURN n }).x`).
+        Expr::property(count_subquery(var("n")), "x".into()),
     ] {
         let err = rejects_beside_an_aggregate(expr);
         assert!(err.contains("must be a grouping key"), "got: {err}");
@@ -251,22 +265,60 @@ fn the_row_reading_and_parameter_targets_stay_leaves_beside_an_aggregate() {
     assert!(err.contains("`n`"), "got: {err}");
 }
 
-/// The input test's two halves answer with one reach: a parameter
-/// nested under a subquery-bearing target — invisible to the shallow
-/// child walk — reads as an input like a bare one, so the property
-/// stays a row leaf and the item rejects. The subquery body mentions
-/// no variable: only the deep parameter probe can surface the input.
+/// Aggregating subclauses (`ORDER BY` and `WHERE` over an aggregating
+/// projection) share `is_row_leaf`: parameter properties such as
+/// `count(*) * $p.x` and `count(*) * $p.x > 0` are admitted, while
+/// unprojected row properties such as `count(*) * n.x` stay rejected.
 #[test]
-fn a_parameter_nested_under_a_subquery_target_reads_as_an_input() {
-    use relate_ir::body_descent_fixtures::count_subquery;
-    let err = rejects_beside_an_aggregate(Expr::property(
-        count_subquery(Expr::Parameter("k".into())),
-        "x".into(),
-    ));
-    assert!(err.contains("must be a grouping key"), "got: {err}");
-    // The no-parameter twin stays admitted: the subquery body reads
-    // nothing from the row or the client.
-    accepts_beside_an_aggregate(Expr::property(count_subquery(Expr::Int(1)), "x".into()));
+fn parameter_properties_are_admitted_in_aggregating_subclauses() {
+    use super::super::subclause::check_subclause_agg_leaves;
+
+    let mul = |left: Expr, right: Expr| Expr::Binary {
+        op: relate_ir::BinaryOp::Mul,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    let gt = |left: Expr, right: Expr| Expr::Binary {
+        op: relate_ir::BinaryOp::Gt,
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+
+    let items = vec![item(var("x")), item(Expr::CountStar)];
+    let outer: crate::binding::Env = ["x", "n"].into_iter().map(scope_binding).collect();
+    let imports = Imports::new();
+    let scope = SubclauseScope::new(&items, None, false, &imports, &outer);
+
+    let param_prop = Expr::property(Expr::Parameter("p".into()), "x".into());
+    let order_param = mul(Expr::CountStar, param_prop.clone());
+    let where_param = gt(order_param.clone(), Expr::Int(0));
+
+    check_subclause_agg_leaves(&scope, &order_param, &imports, "ORDER BY aggregation")
+        .expect("ORDER BY count(*) * $p.x must be admitted");
+    check_subclause_agg_leaves(&scope, &where_param, &imports, "WHERE aggregation")
+        .expect("WHERE count(*) * $p.x > 0 must be admitted");
+    check_aggregating_subclause(&scope, &param_prop, "ORDER BY")
+        .expect("non-aggregating ORDER BY $p.x must be admitted");
+    check_aggregating_subclause(&scope, &gt(param_prop, Expr::Int(0)), "WHERE")
+        .expect("non-aggregating WHERE $p.x > 0 must be admitted");
+
+    let order_row = mul(Expr::CountStar, prop("n", "x"));
+    let where_row = gt(order_row.clone(), Expr::Int(0));
+
+    let err = check_subclause_agg_leaves(&scope, &order_row, &imports, "ORDER BY aggregation")
+        .expect_err("ORDER BY count(*) * n.x must stay rejected")
+        .to_string();
+    assert!(err.contains("non-projected expression"), "got: {err}");
+
+    let err = check_subclause_agg_leaves(&scope, &where_row, &imports, "WHERE aggregation")
+        .expect_err("WHERE count(*) * n.x > 0 must stay rejected")
+        .to_string();
+    assert!(err.contains("non-projected expression"), "got: {err}");
+
+    let err = check_aggregating_subclause(&scope, &prop("n", "x"), "ORDER BY")
+        .expect_err("non-aggregating ORDER BY n.x must stay rejected")
+        .to_string();
+    assert!(err.contains("non-projecting variable"), "got: {err}");
 }
 
 #[test]
