@@ -10,9 +10,9 @@ use relate_core::Value;
 use crate::exec::test_support::{exec_autocommit, exec_write_uncommitted, Builder};
 use crate::graph::Graph;
 
-use super::super::anchor::{take_far_listings, without_far_set};
+use super::super::anchor::{take_far_listings, without_far_set, SEEK_PAIR_LIMIT};
 use super::super::fan_drivers::{take_batches, without_batched_fan};
-use super::super::fixtures::{gpm, run, sorted, DirectionExt, Selector, DIRS, SELECTORS};
+use super::super::fixtures::{gpm, parity, run, sorted, DirectionExt, Selector, DIRS, SELECTORS};
 use super::{comparable, graph, query, AnchorArm, Shape, SEED, SHAPES};
 
 /// The far-side bitset changes cost, never answers: every fan shape whose
@@ -375,4 +375,60 @@ fn a_disjunction_far_side_stays_off_the_route() {
     assert_eq!(counts.route_runs, 0, "the route must decline {q}");
     assert_eq!(take_far_listings(), 0);
     assert!(!rows.is_empty());
+}
+
+/// Counted and group selectors (`ANY`, `ANY 2`, `SHORTEST GROUP`, `SHORTEST 2`,
+/// `SHORTEST 2 GROUPS`) engage the batched fan once `|X| * |Y|` exceeds
+/// `SEEK_PAIR_LIMIT`, and match GPM on both open and self-pair partitions.
+#[test]
+fn batched_fan_counted_selectors_match_gpm() {
+    let side = (SEEK_PAIR_LIMIT as f64).sqrt().ceil() as usize + 1;
+    let b = Builder::new();
+    let xs: Vec<_> = (0..side)
+        .map(|i| {
+            let labels: &[&str] = if i == 0 { &["X", "Y"] } else { &["X"] };
+            b.prop_node(&format!("x{i}"), labels, &[("id", Value::Int(i as i64))])
+        })
+        .collect();
+    let ys: Vec<_> = (1..side)
+        .map(|i| {
+            b.prop_node(
+                &format!("y{i}"),
+                &["Y"],
+                &[("id", Value::Int((side + i) as i64))],
+            )
+        })
+        .collect();
+    b.rel(xs[0], xs[0], "R", &[]);
+    b.rel(xs[0], xs[1], "R", &[]);
+    b.rel(xs[1], xs[0], "R", &[]);
+    for (i, &y) in ys.iter().enumerate() {
+        b.rel(xs[i], y, "R", &[]);
+        b.rel(xs[i + 1], y, "R", &[]);
+        if i + 1 < ys.len() {
+            b.rel(y, ys[i + 1], "R", &[]);
+        }
+    }
+    let g = b.done();
+
+    for sel in [
+        "ANY",
+        "ANY 2",
+        "SHORTEST GROUP",
+        "SHORTEST 2",
+        "SHORTEST 2 GROUPS",
+    ] {
+        for rel in ["-[:R*0..3]->", "-[:R*1..3]->", "-[:R*1..3]-"] {
+            let q = format!(
+                "MATCH p = {sel} (a:X){rel}(b:Y) RETURN a.id, b.id, [n IN nodes(p) | n.id]"
+            );
+            let _ = take_batches();
+            parity(&g, &q);
+            assert!(
+                take_batches() > 0,
+                "expected batched fan when side^2 ({}) > SEEK_PAIR_LIMIT ({SEEK_PAIR_LIMIT}): {q}",
+                side * side
+            );
+        }
+    }
 }

@@ -13,9 +13,10 @@ use rand::{Rng, SeedableRng};
 use relate_core::{NodeId, Path, Value};
 use relate_ir::Direction;
 
-use crate::exec::test_support::{build, Built};
+use crate::exec::test_support::{build, exec_autocommit, Built};
+use crate::graph::Graph;
 
-use super::fixtures::{run, Counts, DirectionExt, Selector, DIRS, SELECTORS};
+use super::fixtures::{gpm, parity, run, sorted, Counts, DirectionExt, Selector, DIRS, SELECTORS};
 use super::with_forced_gpm;
 
 /// Corpus seed; a failure names it with the graph index.
@@ -542,5 +543,163 @@ fn route_matches_gpm_on_fixed_and_random_graphs() {
         if !(c.ends.same() && c.bound.min == 0) {
             assert!(expanded.contains(c), "{c:?} never expanded on the route");
         }
+    }
+}
+
+/// Selector case for the unified var-length sweep: `exact_nodes` marks
+/// selectors with deterministic ADR-0203 or all-path parity against GPM.
+struct SelectorCase {
+    keyword: &'static str,
+    exact_nodes: bool,
+}
+
+/// Endpoint pair for the unified var-length sweep.
+struct EndpointCase {
+    lhs: &'static str,
+    rhs: &'static str,
+    closed: bool,
+}
+
+fn sweep_projection(closed: bool, exact_nodes: bool) -> &'static str {
+    match (closed, exact_nodes) {
+        (true, true) => "a.id, [n IN nodes(p) | n.id]",
+        (true, false) => "a.id, length(p)",
+        (false, true) => "a.id, b.id, [n IN nodes(p) | n.id]",
+        (false, false) => "a.id, b.id, length(p)",
+    }
+}
+
+#[test]
+fn unified_var_length_selectors_match_gpm() {
+    let g = Graph::default();
+    exec_autocommit(
+        &g,
+        "CREATE (n0:X {id: 0, age: 10, active: true}),
+                (n1:X:Y {id: 1, age: 25, active: false}),
+                (n2:Y {id: 2, age: 30, active: true}),
+                (n3:X:Y {id: 3, active: true}),
+                (n4:X {id: 4, age: 15, active: false}),
+                (n5:Y {id: 5, age: 40, active: true}),
+                (n0)-[:A {w: 5}]->(n0),
+                (n0)-[:B {w: 1}]->(n1),
+                (n0)-[:A {w: 8}]->(n1),
+                (n1)-[:A {w: 6}]->(n0),
+                (n1)-[:B {w: 9}]->(n2),
+                (n2)-[:A {w: 4}]->(n3),
+                (n3)-[:B {w: 7}]->(n0),
+                (n0)-[:A {w: 2}]->(n4),
+                (n4)-[:A {w: 10}]->(n5),
+                (n2)-[:A {w: 11}]->(n5),
+                (n5)-[:B {w: 3}]->(n2),
+                (n3)-[:A {w: 6}]->(n5)",
+    )
+    .unwrap();
+
+    let selectors = [
+        SelectorCase {
+            keyword: "ANY",
+            exact_nodes: true,
+        },
+        SelectorCase {
+            keyword: "ANY 1",
+            exact_nodes: false,
+        },
+        SelectorCase {
+            keyword: "ANY 2",
+            exact_nodes: true,
+        },
+        SelectorCase {
+            keyword: "SHORTEST 1",
+            exact_nodes: false,
+        },
+        SelectorCase {
+            keyword: "SHORTEST GROUP",
+            exact_nodes: true,
+        },
+        SelectorCase {
+            keyword: "SHORTEST 2",
+            exact_nodes: true,
+        },
+        SelectorCase {
+            keyword: "SHORTEST 2 GROUPS",
+            exact_nodes: true,
+        },
+    ];
+    let endpoints = [
+        EndpointCase {
+            lhs: "(a {id: 0})",
+            rhs: "(b {id: 5})",
+            closed: false,
+        },
+        EndpointCase {
+            lhs: "(a {id: 0})",
+            rhs: "(b {id: 0})",
+            closed: false,
+        },
+        EndpointCase {
+            lhs: "(a {id: 0})",
+            rhs: "(b)",
+            closed: false,
+        },
+        EndpointCase {
+            lhs: "(a)",
+            rhs: "(b {id: 5})",
+            closed: false,
+        },
+        EndpointCase {
+            lhs: "(a:X)",
+            rhs: "(b:Y)",
+            closed: false,
+        },
+        EndpointCase {
+            lhs: "(a)",
+            rhs: "(b)",
+            closed: false,
+        },
+        EndpointCase {
+            lhs: "(a)",
+            rhs: "(a)",
+            closed: true,
+        },
+        EndpointCase {
+            lhs: "(a:X)",
+            rhs: "(a:X)",
+            closed: true,
+        },
+    ];
+    let rels = [
+        "-[:A|B*0..3]->",
+        "-[:A|B*1..3]->",
+        "<-[:A|B*0..3]-",
+        "<-[:A|B*1..3]-",
+        "-[:A|B*0..3]-",
+        "-[:A|B*1..3]-",
+        "(()-[r:A|B WHERE r.w > 4]->()){1,3}",
+    ];
+    for sel in &selectors {
+        for ep in &endpoints {
+            let ret = sweep_projection(ep.closed, sel.exact_nodes);
+            for rel in rels {
+                let q = format!(
+                    "MATCH p = {} {}{rel}{} RETURN {ret}",
+                    sel.keyword, ep.lhs, ep.rhs
+                );
+                parity(&g, &q);
+            }
+        }
+    }
+}
+
+#[test]
+fn any_walk_declines_to_gpm() {
+    let g = Graph::default();
+    exec_autocommit(&g, "CREATE (a:N {id: 0})-[:R]->(b:N {id: 1})").unwrap();
+    for q in [
+        "MATCH p = ANY WALK (a:N)-[:R*1..3]-(a) RETURN a.id, length(p)",
+        "MATCH p = ANY WALK (a:N {id: 0})-[:R*1..3]-(b:N {id: 0}) RETURN length(p)",
+    ] {
+        let (rows, counts) = run(&g, q);
+        assert_eq!(counts.route_runs, 0, "ANY WALK stays on GPM: {q}");
+        assert_eq!(sorted(rows), gpm(&g, q), "{q}");
     }
 }

@@ -253,10 +253,16 @@ pub(super) fn route_shape<'p>(
         }
         PathSelector::All => return None,
     };
-    if explicit_walk && selection.counted().is_some() {
+    let mut hop = routed_hop(path, filters, selection, spelling, match_mode, row)?;
+    // 1-hop QPP single-path selectors (`ANY SHORTEST`, `SHORTEST 1`, `ANY 1`)
+    // route through `Keep::Paths(1)` so equal-length ties keep deterministic
+    // ADR-0203 tie-break parity with GPM (matching bare `ANY`).
+    if hop.qpp_inner.is_some() && hop.selection == Selection::Single {
+        hop.selection = Selection::Count(Keep::Paths(1));
+    }
+    if explicit_walk && hop.selection.counted().is_some() {
         return None;
     }
-    let hop = routed_hop(path, filters, selection, spelling, match_mode, row)?;
     if hop.min > 1
         || !followable(hop.start, hop.rel, hop.end)
         // ADR-0776: a rel property map or inline `WHERE` rides the
