@@ -11,12 +11,12 @@ use chrono_tz::Tz;
 use crate::{Error, Result};
 
 use super::parse::{
-    body_names_time_part, chrono_year_max, chrono_year_min, parse_wall, split_offset, CivilWall,
-    Wall, YearRule,
+    body_names_time_part, chrono_year_max, chrono_year_min, ensure_zone_name_text, parse_wall,
+    split_bracket, split_offset, CivilWall, Wall, YearRule,
 };
 use super::rejection::{invalid_timezone_value, unparseable_temporal_text};
 use super::zone::{
-    parse_offset, prefixed_zone_id, resolve_wall_forward, strip_zone_prefix, sub_offset, zone_kind,
+    parse_offset, prefixed_zone_id, resolve_wall_forward, split_zone_prefix, sub_offset, zone_kind,
     zone_offset_mismatch, OverlapPolicy, WrittenZone,
 };
 use super::{CivilZonedFields, Temporal, TemporalKind};
@@ -74,9 +74,7 @@ pub(super) fn parse_zoned_dt(
     // the post-transition 02:30, not an error), without one it is itself
     // the zone spec. Neither split finding anything is the literal's
     // own `Z` — the UTC reading through the written-`Z` completion.
-    let (core, bracket) = s
-        .split_once('[')
-        .map_or((s, None), |(c, z)| (c, Some(z.trim_end_matches(']'))));
+    let (core, bracket) = split_bracket(s, TemporalKind::DateTime)?;
     let (body, off) = split_offset(core);
     // The zone the literal names, bound once: the completion's spelling
     // and the guard's presence test read the one expression.
@@ -118,7 +116,7 @@ pub(super) fn parse_zoned_dt(
     // supplied offset's own parse, so neither masks their rejections.
     let (written, want) = written_zone(zone, supplied_offset)?;
     if let (ZoneTailRule::Reject, Some(bracket)) = (zone_tail, bracket) {
-        reject_prefixed_zone_tail(bracket)?;
+        reject_non_region_bracket(bracket)?;
     }
     let spec = LiteralZoneSpec {
         zone,
@@ -186,38 +184,31 @@ fn written_zone(
 
 /// The bracketed zone-name position of a zoned literal names a zone
 /// *region*: the reference engine parses the bracket as a region id, so a
-/// `GMT`/`UTC` prefix carrying an offset tail (`GMT+2`, `UTC+02:00`) is
-/// rejected, while the bare prefix (`UTC`, `GMT`) and every tz-database
-/// name — its prefixed links (`GMT0`) included — stand. A tail carrying
-/// a character the zone-name grammar never admits (a colon, as in
-/// `UTC+02:00`) fails the literal's whole-text match — the kind's
-/// unparseable-text rejection; any other tail leaves the region parse's
-/// remainder unparsed at the prefix's end — the `Invalid value for
-/// TimeZone` spelling. Runs only under [`ZoneTailRule::Reject`] (the
-/// Cypher string constructor's entry): a prefixed spelling reaches a
-/// literal's zone spec only through the bracket (a written offset
-/// carries no prefix), so the check is the bracket position's alone —
-/// the map, wire and stored-value seams that carry a prefixed zone id
-/// never answer it.
-fn reject_prefixed_zone_tail(zone: &str) -> Result<()> {
-    let Some(tail) = strip_zone_prefix(zone) else {
-        return Ok(());
+/// spelling that names no region is rejected — a `GMT`/`UTC` prefix
+/// carrying an offset tail (`GMT+2`, `UTC+02:00`) and a bare numeric
+/// offset (`+02:00`, `-05`, `+0200`, `02:00`) alike — while the bare
+/// prefix (`UTC`, `GMT`), the `Z` designator and every tz-database name
+/// — its prefixed links (`GMT0`) included — stand. No tz-database id
+/// starts with a sign or a digit, so that lead is the numeric-offset
+/// spelling's whole test, and its region parse stops at index 0. A tail
+/// carrying a character the zone-name grammar never admits (a colon, as
+/// in `UTC+02:00` or `+02:00`) fails the literal's whole-text match — the
+/// kind's unparseable-text rejection, for every bracket spelling; any
+/// other tail leaves the region parse's remainder unparsed — the
+/// `Invalid value for TimeZone` spelling. Runs only under [`ZoneTailRule::Reject`] (the Cypher string
+/// constructor's entry): such a spelling reaches a literal's zone spec
+/// only through the bracket (a written offset beside it is the body's own
+/// split), so the check is the bracket position's alone — the map, wire
+/// and stored-value seams that carry a prefixed zone id never answer it.
+fn reject_non_region_bracket(zone: &str) -> Result<()> {
+    ensure_zone_name_text(zone, TemporalKind::DateTime)?;
+    let unparsed_at = match split_zone_prefix(zone) {
+        Some((_, tail)) if tail.is_empty() || zone.parse::<Tz>().is_ok() => return Ok(()),
+        Some((prefix, _)) => prefix.len(),
+        None if zone.starts_with(|c: char| c == '+' || c == '-' || c.is_ascii_digit()) => 0,
+        None => return Ok(()),
     };
-    if tail.is_empty() || zone.parse::<Tz>().is_ok() {
-        return Ok(());
-    }
-    if !zone.chars().all(is_zone_name_char) {
-        return Err(unparseable_temporal_text(TemporalKind::DateTime));
-    }
-    Err(invalid_timezone_value(zone, zone.len() - tail.len()))
-}
-
-/// The character grammar of the reference engine's bracketed zone-name
-/// field (`[a-zA-Z0-9~._ /+-]`, matched case-insensitively): a bracket
-/// carrying any other character fails the literal's whole-text match
-/// before the zone name is ever read.
-fn is_zone_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '~' | '.' | '_' | ' ' | '/' | '+' | '-')
+    Err(invalid_timezone_value(zone, unparsed_at))
 }
 
 /// Complete a far-year zoned datetime (ADR-0683): the civil wall clock

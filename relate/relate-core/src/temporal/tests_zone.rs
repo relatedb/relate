@@ -300,6 +300,33 @@ fn utc_bracketed_zone_is_a_named_zone_id() {
     );
 }
 
+/// The reference engine matches the literal's whole text, so a bracket
+/// not closed exactly once at the text's end is the kind's
+/// unparseable-text rejection, whatever the zone inside it.
+#[test]
+fn an_unclosed_or_overclosed_bracket_is_unparseable_text() {
+    for (kind, text, message) in [
+        ("datetime", "2024-02-29T10:15[UTC", "DateTime"),
+        ("datetime", "2024-02-29T10:15[UTC]]", "DateTime"),
+        ("datetime", "2024-02-29T10:15[UTC]x", "DateTime"),
+        ("datetime", "2024-02-29T10:15[[UTC]", "DateTime"),
+        ("datetime", "2024-02-29T10:15[@]", "DateTime"),
+        (
+            "datetime",
+            "2024-02-29T10:15[Europe/Stockholm]]",
+            "DateTime",
+        ),
+        ("time", "10:15[Europe/Stockholm", "Time"),
+        ("time", "10:15[+02]]", "Time"),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            format!("type error: Text cannot be parsed to a {message}"),
+            "{text}"
+        );
+    }
+}
+
 /// A bracketed `GMT`/`UTC` prefix carrying an offset tail names no zone
 /// region — the reference engine parses the bracket as a region id, so
 /// `datetime('2024-02-29T10:15[GMT+2]')` and
@@ -350,6 +377,63 @@ fn prefixed_zone_tails_are_rejected_in_literal_brackets() {
             "Invalid value for TimeZone: Text 'GMT+2' could not be parsed, \
              unparsed text found at index 3",
         ),
+        // A bare numeric offset in the bracket names no region either: a
+        // colon fails the whole-text match, any other spelling stops the
+        // region parse at index 0 — matching or mismatching a written
+        // offset, in range or not.
+        (
+            "2024-02-29T10:15[+02:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15[-05:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15[+19:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15[02:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15+02:00[+02:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15+02:00[+03:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15Z[+00:00]",
+            "Text cannot be parsed to a DateTime",
+        ),
+        (
+            "2024-02-29T10:15[+02]",
+            "Invalid value for TimeZone: Text '+02' could not be parsed, \
+             unparsed text found at index 0",
+        ),
+        (
+            "2024-02-29T10:15[+0200]",
+            "Invalid value for TimeZone: Text '+0200' could not be parsed, \
+             unparsed text found at index 0",
+        ),
+        (
+            "2024-02-29T10:15+02:00[+0200]",
+            "Invalid value for TimeZone: Text '+0200' could not be parsed, \
+             unparsed text found at index 0",
+        ),
+        (
+            "2024-02-29T10:15[+]",
+            "Invalid value for TimeZone: Text '+' could not be parsed, \
+             unparsed text found at index 0",
+        ),
+        (
+            "2024-02-29T10:15[02]",
+            "Invalid value for TimeZone: Text '02' could not be parsed, \
+             unparsed text found at index 0",
+        ),
     ] {
         assert_eq!(
             parse_iso("datetime", text).unwrap_err().to_string(),
@@ -365,10 +449,45 @@ fn prefixed_zone_tails_are_rejected_in_literal_brackets() {
         "2024-02-29T10:15[utc]",
         "2024-02-29T10:15[GMT0]",
         "2024-02-29T10:15[Europe/Stockholm]",
+        "2024-02-29T10:15[Etc/GMT+2]",
+        "2024-02-29T10:15[Z]",
+        "2024-02-29T10:15[z]",
         "2024-02-29T10:15+02:00",
     ] {
         assert!(parse_iso("datetime", text).is_ok(), "{text}");
     }
+    // `time` has no date for a zone: a bracket in the zone-name grammar is
+    // the named-zone refusal, one outside it (a colon) the unparseable
+    // text; the map seam's `timezone: '+02:00'` is not a bracket and stays.
+    for (text, message) in [
+        (
+            "10:15[+02:00]",
+            "type error: Text cannot be parsed to a Time",
+        ),
+        (
+            "10:15+02:00[UTC+02:00]",
+            "type error: Text cannot be parsed to a Time",
+        ),
+        (
+            "10:15[+02]",
+            "semantic error: Using a named time zone is not valid for a time without a date.",
+        ),
+        (
+            "10:15[Europe/Stockholm]",
+            "semantic error: Using a named time zone is not valid for a time without a date.",
+        ),
+    ] {
+        assert_eq!(
+            parse_iso("time", text).unwrap_err().to_string(),
+            message,
+            "{text}"
+        );
+    }
+    assert!(construct_datetime(Some(&component_map(&[
+        ("year", Value::Int(2024)),
+        ("timezone", Value::String("+02:00".into())),
+    ])))
+    .is_ok());
     // The seams a prefixed zone id travels keep resolving it.
     let wall = naive_utc(2024, 2, 29, 10, 15, 0);
     assert_eq!(zone_offset_at("GMT+03:00", wall), Ok(10800));

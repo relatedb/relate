@@ -13,7 +13,7 @@ use super::duration_pattern::parse_duration_pattern;
 use super::field::first_month_of_quarter;
 use super::pattern::{invalid_value, parse_instant_pattern};
 use super::rejection::{checked_clock, unparseable_temporal_text};
-use super::zone::{parse_offset, ZONE_DESIGNATOR_SPELLINGS};
+use super::zone::{is_zone_name_text, parse_offset, ZONE_DESIGNATOR_SPELLINGS};
 use super::zoned::ZoneTailRule;
 use super::{decimal_comma_as_dot, range_err, weekday_from_i, Temporal, TemporalKind};
 
@@ -113,13 +113,44 @@ fn strip_time_designator(s: &str, kind: TemporalKind) -> &str {
     s.strip_prefix(kind.designator_spellings()).unwrap_or(s)
 }
 
+/// A zoned literal split at its bracket: the core before it and the
+/// bracket's content when one is present — the one split the datetime
+/// and time literals share, beside the offset splits. The reference
+/// engine matches the whole text, so a bracket the text does not close
+/// exactly once at its end (`[UTC`, `[UTC]]`, `[UTC]x`, `[[UTC]`) is the
+/// kind's unparseable-text rejection.
+pub(super) fn split_bracket(s: &str, kind: TemporalKind) -> Result<(&str, Option<&str>)> {
+    let Some((core, rest)) = s.split_once('[') else {
+        return Ok((s, None));
+    };
+    rest.strip_suffix(']')
+        .filter(|zone| !zone.contains(['[', ']']))
+        .map(|zone| (core, Some(zone)))
+        .ok_or_else(|| unparseable_temporal_text(kind))
+}
+
+/// The whole-text match's zone-name half: a bracket outside the
+/// zone-name character grammar (a colon, as in `[+02:00]`) is the
+/// kind's unparseable-text rejection before the zone is ever read — the
+/// one gate the datetime and time literals share.
+pub(super) fn ensure_zone_name_text(zone: &str, kind: TemporalKind) -> Result<()> {
+    if is_zone_name_text(zone) {
+        Ok(())
+    } else {
+        Err(unparseable_temporal_text(kind))
+    }
+}
+
 /// A `time` literal: the bracketed-zone rejection and the offset split
 /// are the kind's whole grammar — a literal carrying no offset marker
 /// reads as the offset-zero wall clock. A `time` literal has no date, so
 /// a bracketed zone name is not assignable to it; the reference engine
 /// rejects the literal rather than dropping the zone.
 fn parse_zoned_time(s: &str) -> Result<Temporal> {
-    if s.contains('[') {
+    if let Some(bracket) = split_bracket(s, TemporalKind::Time)?.1 {
+        // A bracket outside the zone-name grammar (`[+02:00]`) is the
+        // unparseable `time` text, not the named-zone refusal.
+        ensure_zone_name_text(bracket, TemporalKind::Time)?;
         return Err(Error::argument_error(
             "Using a named time zone is not valid for a time without a date.",
         ));

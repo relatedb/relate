@@ -14,8 +14,8 @@ mod names;
 pub(in crate::temporal) use grammar::invalid_offset;
 pub use grammar::MAX_OFFSET_SECONDS;
 pub(in crate::temporal) use grammar::{
-    format_offset, is_zone_designator, is_zone_designator_byte, parse_offset, prefixed_zone_id,
-    strip_zone_prefix, ZONE_DESIGNATOR_SPELLINGS,
+    format_offset, is_zone_designator, is_zone_designator_byte, is_zone_name_text, parse_offset,
+    prefixed_zone_id, split_zone_prefix, strip_zone_prefix, ZONE_DESIGNATOR_SPELLINGS,
 };
 pub(in crate::temporal) use names::{zone_display, zone_from_short_name};
 

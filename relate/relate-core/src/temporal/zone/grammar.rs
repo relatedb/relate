@@ -54,6 +54,20 @@ pub(in crate::temporal) fn strip_zone_prefix(z: &str) -> Option<&str> {
     split_zone_prefix(z).map(|(_, rest)| rest)
 }
 
+/// The character grammar of the reference engine's bracketed zone-name
+/// field (`[a-zA-Z0-9~._ /+-]`, matched case-insensitively): a bracket
+/// carrying any other character fails the literal's whole-text match
+/// before the zone name is ever read.
+fn is_zone_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '~' | '.' | '_' | ' ' | '/' | '+' | '-')
+}
+
+/// Whether a bracket's whole content stays inside the zone-name
+/// character grammar ([`is_zone_name_char`]).
+pub(in crate::temporal) fn is_zone_name_text(zone: &str) -> bool {
+    zone.chars().all(is_zone_name_char)
+}
+
 /// The canonical rendering of a signed UTC offset — `±HH:MM`, a nonzero
 /// second field spelled out, `+HH:00` at a whole hour: the one rendering
 /// the ISO suffix, the pattern formatter's offset fields and the
