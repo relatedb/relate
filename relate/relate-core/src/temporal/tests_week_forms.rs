@@ -3,11 +3,15 @@
 //! and tail grammar — a week of one or two digits, a day-of-week of
 //! exactly one — per date-bearing kind (the literal-grammar tests'
 //! week-forms home; the calendar spellings' tests live in
-//! `tests_parse.rs`). The date-value control rows are shared with the
-//! end-to-end layer through `relate_test_support::temporal`'s one table.
+//! `tests_parse.rs`). The signed compact week-date spelling carries no
+//! sign at all — the reference engine's split grammar, its own dedicated
+//! test below. Both vocabularies are shared with the end-to-end layer
+//! through `relate_test_support::temporal`'s two tables.
 
 use super::*;
-use relate_test_support::temporal::WEEK_FORM_DATE_CONTROLS;
+use relate_test_support::temporal::{
+    week_form_rejection_text, WEEK_FORM_DATE_CONTROLS, WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS,
+};
 
 /// The week and week-date spellings read the year under the same width
 /// rule as the calendar ones: the reference engine's years 0000..=9999
@@ -110,9 +114,9 @@ fn an_unsigned_week_year_outside_four_digits_is_unparseable() {
     }
     // The date-value controls: the one shared table (the same rows the
     // end-to-end layer derives its date controls from). The signed
-    // compact week-date spelling `+10000W011` this engine accepts is a
-    // separate divergence (the reference engine rejects the sign there)
-    // and stays out of these rows.
+    // compact week-date spellings the reference engine rejects carry
+    // no control row — they are the dedicated signed-compact test's
+    // rejection vocabulary, the second shared table.
     for (text, expected) in WEEK_FORM_DATE_CONTROLS {
         assert_eq!(
             parse_iso("date", text).unwrap().iso_string(),
@@ -249,11 +253,7 @@ fn the_week_tail_is_one_week_and_at_most_one_day_digit() {
     }
     // The controls, each the reference engine's own answer: the
     // one-digit week on both spellings and alone or with its day, the
-    // two-digit week, and the day range's upper edge. The last two
-    // rows pin this engine's own correct read of the signed compact
-    // week-date — the shape the sign used to misroute into the dashed
-    // tail — week 01 day 1, not week 11; the reference engine rejects
-    // the sign there, a separate divergence this row keeps honest.
+    // two-digit week, and the day range's upper edge.
     for (text, expected) in [
         ("2026W1", "2025-12-29"),
         ("2026W2", "2026-01-05"),
@@ -262,13 +262,66 @@ fn the_week_tail_is_one_week_and_at_most_one_day_digit() {
         ("2026-W1-1", "2025-12-29"),
         ("2026-W1-7", "2026-01-04"),
         ("2026-W53-7", "2027-01-03"),
-        ("-0001W011", "-0001-01-04"),
-        ("-999W011", "-1000-12-29"),
     ] {
         assert_eq!(
             parse_iso("date", text).unwrap().iso_string(),
             expected,
             "date('{text}')"
+        );
+    }
+}
+
+/// The compact week-date spelling (a day digit present) carries no
+/// sign: the reference engine rejects the sign on that spelling
+/// entirely (live-verified 2026.10.1 and 2026.10.2 — `+2026W011`,
+/// `+2015W011`, the far `+10000W011` and the negative `-0001W011`
+/// all answer its unparseable text there), where its two sibling
+/// spellings keep the sign — the dashed form and the compact
+/// week-alone one, ISO 8601's expanded year (`+0999W01`,
+/// `-0001W01` parsing there). Every rejection row answers the kind's
+/// own unparseable-text rejection, the vocabulary the one shared
+/// rejection table carries (the same rows the end-to-end layer reads,
+/// each layer wording its own class); the controls — the sibling
+/// spellings' sign readings and the unsigned forms — come from the
+/// shared date-value table beside it, plus the clock-bearing
+/// renderings that stay unit-local. Pre-fix, every divergence row
+/// parsed: the compact row read the sign through the same admission
+/// the dashed spelling's year uses, and the flexible ladder's
+/// `+`-stripped twin re-read the `+` spellings as their unsigned
+/// selves.
+#[test]
+fn a_signed_compact_week_date_spelling_is_unparseable() {
+    for (kind, text) in WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS {
+        // The one derivation of the rejection sentence, the same
+        // helper the end-to-end layer reads — the unit layer adds only
+        // its own `type error:` class prefix.
+        let rejection = format!("type error: {}", week_form_rejection_text(kind));
+        assert_eq!(
+            parse_iso(kind, text).unwrap_err().to_string(),
+            rejection,
+            "{kind}('{text}')"
+        );
+    }
+    for (text, expected) in WEEK_FORM_DATE_CONTROLS {
+        assert_eq!(
+            parse_iso("date", text).unwrap().iso_string(),
+            *expected,
+            "date('{text}')"
+        );
+    }
+    // The clock-bearing controls: the sibling spellings keep the sign
+    // through the datetime bodies too — the week-alone one and the
+    // dashed one — where the with-day bodies above reject it.
+    for (kind, text, expected) in [
+        ("localdatetime", "+0999W01T12:00", "0998-12-31T12:00"),
+        ("localdatetime", "-0001W01T12:00", "-0001-01-04T12:00"),
+        ("localdatetime", "+999-W01-1T12:00", "0998-12-31T12:00"),
+        ("datetime", "+2024-W01-1T12:00Z", "2024-01-01T12:00Z"),
+    ] {
+        assert_eq!(
+            parse_iso(kind, text).unwrap().iso_string(),
+            expected,
+            "{kind}('{text}')"
         );
     }
 }

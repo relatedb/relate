@@ -1,21 +1,19 @@
 //! Parsing of temporal values: ISO-8601 forms, CIP-228 patterns, and durations.
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::{Error, Result, Value};
 
 use super::arith::days_in_month;
 use super::clock::ClockKind;
-use super::construct::date_from_week;
 use super::constructor_name::constructor_kind;
 use super::duration::parse_duration_iso;
 use super::duration_pattern::parse_duration_pattern;
-use super::field::first_month_of_quarter;
 use super::pattern::{invalid_value, parse_instant_pattern};
 use super::rejection::{checked_clock, unparseable_temporal_text};
 use super::zone::{is_zone_name_text, parse_offset, ZONE_DESIGNATOR_SPELLINGS};
 use super::zoned::ZoneTailRule;
-use super::{decimal_comma_as_dot, range_err, weekday_from_i, Temporal, TemporalKind};
+use super::{decimal_comma_as_dot, range_err, Temporal, TemporalKind};
 
 pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
     // The one kind classification: the constructor vocabulary's own
@@ -260,10 +258,10 @@ pub(super) enum YearRule {
 /// after (`++2024-01-01`, `-+2024-01-01` and `+abc-01-01` are not
 /// years) — so a width-passing field that names no number declines
 /// here. The one rule both year readers state — inside
-/// [`parse_dashed_calendar`] for both of its grammars, and inside
-/// [`parse_week_date`] for the week spellings; the seam's
+/// [`parse_dashed_calendar`] for both of its grammars, and inside both
+/// week rows ([`dashed_week_date`], [`compact_week_date`]); the seam's
 /// [`YearRule`] widens or keeps the widths.
-fn admissible_year(field: &str, rule: YearRule) -> Option<i64> {
+pub(super) fn admissible_year(field: &str, rule: YearRule) -> Option<i64> {
     // The sign is one byte, so one to nine digits behind it is a field
     // of two to ten; an unsigned year is exactly its four digits.
     // Everything else — the sign grammar, the digits, the value — is
@@ -290,7 +288,7 @@ fn admissible_year(field: &str, rule: YearRule) -> Option<i64> {
 /// one or two digits, nothing after — `2024- 02-29` parses and
 /// `2024-001-001` does not).
 #[derive(Clone, Copy)]
-enum FieldGrammar {
+pub(super) enum FieldGrammar {
     Strict,
     Lenient,
 }
@@ -342,7 +340,7 @@ fn dashed_field(segment: &str, grammar: FieldGrammar) -> Option<u32> {
 /// the one split's ([`split_date_time`]'s) date part, its edges already
 /// declined there; the whole-literal entry has no surrounding
 /// whitespace ([`parse_iso`]'s rule rejected it).
-fn parse_dashed_calendar(
+pub(super) fn parse_dashed_calendar(
     s: &str,
     grammar: FieldGrammar,
     year_rule: YearRule,
@@ -352,33 +350,6 @@ fn parse_dashed_calendar(
     let month = dashed_field(parts.next()?, grammar)?;
     let year = admissible_year(parts.next()?, year_rule)?;
     Some((year, month, day))
-}
-
-/// The ISO quarter date form `YYYYQn` — the first day of that quarter,
-/// as a built date (the fall-through family's contract, like
-/// [`parse_week_date`] beside it). Live-verified contract (2026.10.1): a
-/// leading `+` is optional (the caller strips it), the year is exactly
-/// four unsigned digits, `Q` is uppercase and the quarter 1-4 — lowercase
-/// `q`, short years and `-` signs are rejections, never quarter
-/// spellings. The month is [`first_month_of_quarter`], the field
-/// module's one derivation of the quarter→month relation.
-fn quarter_date(t: &str) -> Option<NaiveDate> {
-    let b: &[u8; 6] = t.as_bytes().try_into().ok()?;
-    match *b {
-        // The guard proves the four year digits, so the year reads
-        // straight off them — no second (infallible) parse to keep in
-        // step with the pattern.
-        [a, b_, c, d, b'Q', q @ b'1'..=b'4'] if [a, b_, c, d].iter().all(u8::is_ascii_digit) => {
-            let year = i32::from(a - b'0') * 1000
-                + i32::from(b_ - b'0') * 100
-                + i32::from(c - b'0') * 10
-                + i32::from(d - b'0');
-            let month = first_month_of_quarter(u32::from(q - b'0'))
-                .expect("the byte pattern bounds the quarter to 1..=4");
-            NaiveDate::from_ymd_opt(year, month, 1)
-        }
-        _ => None,
-    }
 }
 
 fn parse_date_str(s: &str, year_rule: YearRule) -> Result<Temporal> {
@@ -391,7 +362,7 @@ fn parse_date_str(s: &str, year_rule: YearRule) -> Result<Temporal> {
         Some(DecodedDate::Civil { year, month, day }) => {
             Ok(Temporal::CivilDate { year, month, day })
         }
-        None => parse_date_flexible(s)
+        None => super::date_forms::parse_date_flexible(s)
             .map(Temporal::Date)
             .ok_or_else(|| unparseable_temporal_text(TemporalKind::Date)),
     }
@@ -464,166 +435,6 @@ pub fn padded_iso_date_value(s: &str) -> Option<Value> {
     NaiveDate::from_ymd_opt(year, month, day).map(|d| Value::Temporal(Temporal::Date(d)))
 }
 
-/// The dashed ISO calendar row of [`DATE_FORMS`]: the one dashed reader
-/// ([`parse_dashed_calendar`]) under the lenient field grammar, the
-/// year-width rule shared with the civil walk inside the reader —
-/// chrono's `%Y` scans one to four unsigned digits, so without the rule
-/// the row would read `999-01-01` as year 999, where the reference
-/// engine's four-digit year rejects the text. The reader is shared with
-/// the walk; the grammar is not — the lenient one is this row's own
-/// pinned part grammar (chrono's between-field whitespace tolerance
-/// `2024- 02-29`, the one-or-two-digit widths `2024-1-1` the reference
-/// engine also accepts, the three-digit fields `2024-001-001` declined),
-/// where the walk's strict one is its (any digit width, no whitespace).
-fn dashed_calendar_date(t: &str) -> Option<NaiveDate> {
-    // The ladder row is the literal's: the strict year widths — the
-    // stored decode never reaches the flexible ladder (a stored value
-    // spells the canonical dashed form the civil walk reads).
-    let (year, month, day) = parse_dashed_calendar(t, FieldGrammar::Lenient, YearRule::Strict)?;
-    NaiveDate::from_ymd_opt(i32::try_from(year).ok()?, month, day)
-}
-
-/// The date-part spellings `parse_date_flexible` accepts, in try order:
-/// the quarter form, the dashed and compact ISO calendars, the year-month,
-/// compact year-month and year-alone completions, then the week and
-/// ordinal forms. One entry per spelling — adding one is a row, not a
-/// branch in the chain.
-const DATE_FORMS: &[fn(&str) -> Option<NaiveDate>] = &[
-    quarter_date,
-    dashed_calendar_date,
-    |t| NaiveDate::parse_from_str(t, "%Y%m%d").ok(),
-    |t| {
-        (t.len() == 7 && t.as_bytes().get(4) == Some(&b'-'))
-            .then(|| NaiveDate::from_ymd_opt(t[..4].parse().ok()?, t[5..].parse().ok()?, 1))
-            .flatten()
-    },
-    |t| {
-        (t.len() == 6 && t.chars().all(|c| c.is_ascii_digit()))
-            .then(|| NaiveDate::parse_from_str(&format!("{t}01"), "%Y%m%d").ok())
-            .flatten()
-    },
-    |t| {
-        (t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()))
-            .then(|| NaiveDate::from_ymd_opt(t.parse().ok()?, 1, 1))
-            .flatten()
-    },
-    parse_week_date,
-    parse_ordinal_date,
-];
-
-fn parse_date_flexible(s: &str) -> Option<NaiveDate> {
-    // The two spellings: chrono's `%Y` scans a signed year's digits
-    // without a width cap and an unsigned one at four digits or fewer,
-    // so a year outside 0000..=9999 needs its `+` and a year under
-    // four digits is declined by the dashed row's own width rule
-    // ([`dashed_calendar_date`]) before chrono can read it — the
-    // written spelling first, then the `+`-stripped twin the compact
-    // and quarter rows expect. The twin is the written spelling's own
-    // single `+`, taken only while a digit follows it, so a second
-    // sign character (`++2024-01-01`, `+-2024-01-01`) never reaches a
-    // ladder row that would read the remainder's sign. The part this
-    // ladder sees is the one split's ([`split_date_time`]'s) date part,
-    // its edges already declined there; the whole-literal entry has no
-    // surrounding whitespace ([`parse_iso`]'s rule rejected it).
-    let stripped = s
-        .strip_prefix('+')
-        .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit));
-    [Some(s), stripped]
-        .into_iter()
-        .flatten()
-        .find_map(|t| DATE_FORMS.iter().find_map(|form| form(t)))
-}
-
-/// The week and week-date rows of [`DATE_FORMS`]: the ISO week
-/// spellings — dashed `YYYY-Www[-D]`, compact `YYYYWww[D]` — under the
-/// reference engine's own tail grammar (live-verified 2026.10.1): a
-/// week of one or two digits, a day-of-week of exactly one digit
-/// naming 1-7, the day absent meaning Monday. The spelling rides the
-/// split the year part is read from: a trailing `-` on the year
-/// segment is the dashed form's own separator, consumed there, and its
-/// absence is the compact form — a leading sign is part of the year in
-/// either, never the marker (a signed compact week-date `-999W011` is
-/// the compact spelling reading week 01 day 1, not a dashed one
-/// misreading the tail as a two-digit week). The year part then
-/// reaches the one admission, [`admissible_year`], in the same
-/// sign-bearing shape [`parse_dashed_calendar`]'s leftmost segment
-/// does — the literal seam's [`YearRule::Strict`] widths, this row the
-/// literal's as every ladder row is (the stored decode never reaches
-/// the week row: a stored value spells the canonical dashed form the
-/// civil walk reads): unsigned exactly four digits, a signed year the
-/// sign plus one to nine — the reference engine's own year rule, week
-/// spellings included (live-verified 2026.10.1: it answers its
-/// unparseable-text rejection for `10000-W01`, `999-W01` and the
-/// ten-digit zero-padded `+0000002024-W01-1`, while `0999-W01`, the
-/// one-digit week `2026W1`, and the signed spellings `+10000-W01`,
-/// `-0001-W01`, `+2024-W01-1` and the short `+999-W01-1` — the latter
-/// to 0998-12-31, week one of an ISO year that begins the previous
-/// December — parse) — where the reader this row replaces took the
-/// unsigned run at any width and dropped a leading `-` with its split.
-fn parse_week_date(s: &str) -> Option<NaiveDate> {
-    let (year_segment, tail) = s.split_once('W')?;
-    let (year_part, dashed) = match year_segment.strip_suffix('-') {
-        Some(year_part) => (year_part, true),
-        None => (year_segment, false),
-    };
-    let year = i32::try_from(admissible_year(year_part, YearRule::Strict)?).ok()?;
-    // The tail's one shape split: the dashed tail carries its own `-`
-    // separator between the fields, the compact tail is a digit run
-    // whose width is the shape — one or two digits a week alone,
-    // three a week and its day.
-    let (week_part, day_part) = if dashed {
-        match tail.split_once('-') {
-            Some((week_part, day_part)) => (week_part, Some(day_part)),
-            None => (tail, None),
-        }
-    } else {
-        match tail.len() {
-            1 | 2 => (tail, None),
-            3 => (tail.get(..2)?, Some(tail.get(2..)?)),
-            _ => return None,
-        }
-    };
-    // The fields' one gate, the read both arms share: a week of one
-    // or two digits and a day of exactly one, digit runs only —
-    // `str`'s own integer parse would admit a leading sign
-    // (`2026W+1` as week 1), and the shape match alone bounds
-    // nothing (a third dashed field rides the day's width check).
-    let week = (1..=2).contains(&week_part.len()) && week_part.bytes().all(|b| b.is_ascii_digit());
-    let day = day_part
-        .map(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit())
-        .unwrap_or(true);
-    if !(week && day) {
-        return None;
-    }
-    let week: u32 = week_part.parse().ok()?;
-    // The day-of-week's one literal read: a single digit 1-7 mapped
-    // through `weekday_from_i`, whose total (the constructor fields'
-    // own deliberately total map) is not this grammar's gate — the
-    // literal bounds the day here and declines `0` and `8` (the
-    // reference engine's own rejections, live-verified 2026.10.1),
-    // Monday only when the day is absent.
-    let dow = match day_part {
-        Some(day_part) => {
-            let day = day_part.parse::<i64>().ok()?;
-            (1..=7).contains(&day).then(|| weekday_from_i(day))?
-        }
-        None => Weekday::Mon,
-    };
-    date_from_week(year, week, dow).ok()
-}
-
-fn parse_ordinal_date(s: &str) -> Option<NaiveDate> {
-    if let Some((y, d)) = s.split_once('-') {
-        if y.len() == 4 && d.len() == 3 && d.chars().all(|c| c.is_ascii_digit()) {
-            return NaiveDate::from_yo_opt(y.parse().ok()?, d.parse().ok()?);
-        }
-    }
-    if s.len() == 7 && s.chars().all(|c| c.is_ascii_digit()) {
-        return NaiveDate::from_yo_opt(s[..4].parse().ok()?, s[4..].parse().ok()?);
-    }
-    None
-}
-
 /// A civil wall clock — the far-year fields `civil_wall` reads and
 /// `civil_zoned_dt` completes (ADR-0683): one named shape, so the wall
 /// clock is decoded once at construction and never re-packed by position
@@ -651,7 +462,7 @@ pub(super) enum Wall {
 /// naming midnight, a declining one the kind's own unparseable-text
 /// rejection), then the date representation
 /// the split's date part names — the flexible date ladder
-/// ([`parse_date_flexible`], which owns the date part grammar beside
+/// ([`date_forms::parse_date_flexible`], which owns the date part grammar beside
 /// [`DATE_FORMS`], a year outside 0000..=9999 keeping its `+` through
 /// its two-spelling trial) first, the civil fallback ([`civil_wall`])
 /// claiming only a year outside chrono's range, and both declining the
@@ -690,7 +501,7 @@ pub(super) fn parse_wall(
     // The one clock decode, ahead of the ladder: the ladder below picks
     // only the date representation.
     let time = wall_body_clock(time_s).ok_or_else(|| unparseable_temporal_text(kind))?;
-    let wall = match parse_date_flexible(date_s) {
+    let wall = match super::date_forms::parse_date_flexible(date_s) {
         Some(date) => Wall::Chrono(date.and_time(time)),
         None => Wall::Civil(
             civil_wall(date_s, time, year_rule).ok_or_else(|| unparseable_temporal_text(kind))?,

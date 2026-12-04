@@ -20,7 +20,12 @@ pub const DST_OVERLAP_SECOND: &str = "datetime('2025-10-26T02:30:00+01:00[Europe
 /// (`parse_iso`'s `iso_string`, identical to the rendered date) and
 /// the end-to-end layer (`toString(date(…))`) — so the case
 /// vocabulary cannot drift between the crates; the clock-bearing
-/// kinds stay layer-local, their renderings differing by layer.
+/// kinds stay layer-local, their renderings differing by layer. The
+/// signed rows are the reference engine's own split grammar: the
+/// dashed spelling and the compact week-alone one keep the expanded
+/// and the negative year, where the compact week-date spelling (a day
+/// digit present) rejects the sign — its rejection vocabulary is
+/// [`WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS`] beside this table.
 pub const WEEK_FORM_DATE_CONTROLS: &[(&str, &str)] = &[
     // The four-digit years, every week spelling.
     ("2026-W01", "2025-12-29"),
@@ -28,17 +33,24 @@ pub const WEEK_FORM_DATE_CONTROLS: &[(&str, &str)] = &[
     ("2026W01", "2025-12-29"),
     ("2026W011", "2025-12-29"),
     ("0999-W01", "0998-12-31"),
-    // The signed spellings — the expanded year and the negative year,
-    // the reference engine's own answers.
+    // The signed spellings the reference engine accepts — the dashed
+    // form on either sign, and the compact week-alone form: the
+    // expanded year, the negative year, the in-range spelling, and
+    // the padded/short pair on both signs.
+    ("+2024-W01-1", "2024-01-01"),
+    ("+999-W01-1", "0998-12-31"),
     ("+10000-W01", "+10000-01-03"),
     ("+0999-W01", "0998-12-31"),
     ("+999-W01", "0998-12-31"),
+    ("+2022W01", "2022-01-03"),
     ("+0999W01", "0998-12-31"),
     ("+999W01", "0998-12-31"),
+    ("+10000W01", "+10000-01-03"),
     ("-0001-W01", "-0001-01-04"),
     ("-999-W01", "-1000-12-29"),
     ("-0001W01", "-0001-01-04"),
     ("-999W01", "-1000-12-29"),
+    ("-0999W01", "-1000-12-29"),
 ];
 
 /// The designator- and zone-cut-edge rejection rows: the constructor
@@ -81,6 +93,45 @@ pub fn designator_edge_type_name(kind: &str) -> &'static str {
         "datetime" => "DateTime",
         other => panic!("the designator-edge table carries only the datetime kinds, not {other}"),
     }
+}
+
+/// The compact week-date spellings (a day digit present) carrying a
+/// signed year, with the kind whose literal answers the rejection —
+/// the reference engine rejects the sign on that spelling entirely
+/// (live-verified 2026.10.1 and 2026.10.2: `+2026W011`, `+2015W011`,
+/// the far `+10000W011` and the negative `-0001W011` all answer its
+/// unparseable text there), where the dashed and week-alone
+/// spellings the control table carries keep it. One table both test
+/// layers derive their rejection rows from, each wording the class
+/// its own surface answers: the parse-level unit layer its
+/// `type error:` text, the query boundary's folded literal its
+/// `syntax error:` one.
+pub const WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS: &[(&str, &str)] = &[
+    ("date", "+2026W011"),
+    ("date", "+2015W011"),
+    ("date", "-0001W011"),
+    ("date", "+10000W011"),
+    ("date", "+0999W011"),
+    ("date", "-999W011"),
+    ("localdatetime", "+2026W011T12:00"),
+    ("localdatetime", "-0001W011T12:00"),
+    ("datetime", "+2026W011T12:00Z"),
+    ("datetime", "-0001W011T12:00+01:00"),
+    ("datetime", "+10000W011T12:00[UTC]"),
+];
+
+/// The unparseable-text message a
+/// [`WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS`] row answers with, in
+/// the engine's own wording — the one sentence builder itself
+/// (`TemporalKind::text_cannot_be_parsed_to`, reached through the
+/// constructor vocabulary's own classifier, the same one `parse_iso`
+/// reads), so the layers reading the table (the unit layer inside the
+/// engine, the end-to-end one here) cannot drift from the engine's
+/// own message.
+pub fn week_form_rejection_text(kind: &str) -> String {
+    relate_core::temporal::constructor_kind(kind)
+        .expect("the table's kind spellings are canonical")
+        .text_cannot_be_parsed_to()
 }
 
 /// One half of the Europe/Stockholm DST fall-back overlap at 2025-10-26

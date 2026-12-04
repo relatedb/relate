@@ -14,6 +14,7 @@ mod clock;
 mod component;
 mod construct;
 mod constructor_name;
+mod date_forms;
 mod duration;
 mod duration_pattern;
 mod duration_tokens;
@@ -291,8 +292,12 @@ impl TemporalKind {
     /// answers, on this kind's own CamelCase name. The two rejection
     /// classes (`rejection.rs`'s constructors) wrap this one sentence in
     /// their own `Error` class; the kind→class routing stays the
-    /// constructors' single match.
-    pub(super) fn text_cannot_be_parsed_to(self) -> String {
+    /// constructors' single match. Public beside
+    /// [`Self::camel_name`]'s spelling: the test layers' shared
+    /// rejection tables derive their expected text through it
+    /// (`relate-test-support`'s per-kind helper), so no second spelling
+    /// of the sentence exists outside this one.
+    pub fn text_cannot_be_parsed_to(self) -> String {
         format!("Text cannot be parsed to a {}", self.camel_name())
     }
 }
