@@ -388,6 +388,25 @@ fn expression_memory_limit_flag_parses_size_and_none() {
     assert_eq!(flags.knobs.expression_memory_limit, Some(0));
 }
 
+/// ADR-0081: the per-file LOAD CSV cap takes the shared SIZE grammar and
+/// the option's 1..=64 MiB range — both ends included. A bad value exits
+/// 2 at the arm (the enforcer's authored line), so the e2e suite owns
+/// that arm; this pins the accepted spellings.
+#[test]
+fn load_csv_max_bytes_flag_parses_size_and_the_range() {
+    let flags = parse(&argv(&["--load-csv-max-bytes", "16mib", "RETURN 1"]));
+    assert_eq!(flags.load_csv_max_bytes, Some(16 << 20));
+    let flags = parse(&argv(&["--load-csv-max-bytes", "20mb", "RETURN 1"]));
+    assert_eq!(flags.load_csv_max_bytes, Some(20_000_000));
+    let flags = parse(&argv(&["--load-csv-max-bytes", "1", "RETURN 1"]));
+    assert_eq!(flags.load_csv_max_bytes, Some(1));
+    let flags = parse(&argv(&["--load-csv-max-bytes", "64mib", "RETURN 1"]));
+    assert_eq!(
+        flags.load_csv_max_bytes,
+        Some(relate::LOAD_CSV_MAX_BYTES_CEILING)
+    );
+}
+
 /// LABS-903 (ADR-0500): the `--load` source parses (value-taking,
 /// last-one-wins, in every build), and the memory-target load implies the
 /// ephemeral open through the one resolution — any other target keeps the

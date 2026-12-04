@@ -212,6 +212,7 @@ fn main() {
         width,
         timeout,
         load_csv_dir,
+        load_csv_max_bytes,
         load_csv_remote,
         namespace,
         load,
@@ -389,6 +390,10 @@ fn main() {
     open.snapshot_codec = snapshot_format;
     open.markdown_body_properties = markdown_body_properties;
     open.load_csv_dir = load_csv_dir;
+    // ADR-0081: the per-file cap, range-checked at the flag's arm; `None`
+    // leaves the open's own resolution (`RELATE_LOAD_CSV_MAX_BYTES`, then
+    // the 8 MiB default).
+    open.load_csv_max_bytes = load_csv_max_bytes;
     open.load_csv_remote = load_csv_remote;
     // ADR-0703: the experimental store's opt-in (the flag exists
     // only in feature builds; `false` carries nothing).

@@ -7,16 +7,14 @@
 //! operand typing reads) — plus the var-length reuse gate's
 //! pass-through provenance and the push-only pin list's no-masking
 //! rule. The front-end compile-time-rejection scenarios live in the
-//! sibling `builtin_static_argument_types` suite, whose
-//! `assert_compile_time_rejected` is the one assertion home both
-//! suites share.
+//! sibling `builtin_static_argument_types` suite; the two share the one
+//! assertion home in `common::builtin_arguments`.
 
 use crate::common;
 
+use common::builtin_arguments::assert_compile_time_rejected;
 use common::{connection, params, scalar_one};
 use relate::{PlanCacheOutcome, Value};
-
-use crate::builtin_static_argument_types::assert_compile_time_rejected;
 
 /// The plan cache's literal templates never smuggle a mistyped literal
 /// past the rule: once the STRING spelling's template is cached (its
@@ -41,7 +39,7 @@ fn a_cached_template_does_not_admit_a_mistyped_literal() {
         assert_compile_time_rejected(
             &mut conn,
             mistyped,
-            &params(&[]),
+            params(&[]),
             "Type mismatch: expected String but was Integer",
         );
     }
@@ -68,7 +66,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "RETURN toUpper($p) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch for parameter 'p': expected String but was Integer",
     );
     let sibling = common::run_with_params(
@@ -91,7 +89,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "UNWIND [1] AS x RETURN toUpper(x) AS v",
-        &params(&[]),
+        params(&[]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -106,7 +104,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "WITH $p AS x RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -133,7 +131,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "RETURN $p AS x NEXT RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -148,7 +146,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "WHEN true THEN RETURN $p AS x NEXT RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
     let first = common::run_with_params(
@@ -170,7 +168,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "WHEN true THEN RETURN $p AS x NEXT RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -204,7 +202,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "CALL { RETURN $p AS x } RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -221,7 +219,7 @@ fn a_template_hit_rederives_the_typed_argument_verdict() {
     assert_compile_time_rejected(
         &mut conn,
         "CALL { UNWIND [1] AS t RETURN t AS x } RETURN toUpper(x) AS v",
-        &params(&[]),
+        params(&[]),
         "Type mismatch: expected String but was Integer",
     );
 }
@@ -241,7 +239,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
     assert_compile_time_rejected(
         &mut conn,
         "MATCH (n:Nope) WITH $p AS x RETURN toUpper(x + 1) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
     let mut conn = connection();
@@ -265,7 +263,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
     assert_compile_time_rejected(
         &mut conn,
         "MATCH (n:Nope) WITH $p AS x RETURN toUpper(x + 1) AS v",
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -280,7 +278,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
     assert_compile_time_rejected(
         &mut conn,
         "UNWIND [1] AS x MATCH (n:Nope) RETURN toUpper(x + 1) AS v",
-        &params(&[]),
+        params(&[]),
         "Type mismatch: expected String but was Integer",
     );
 
@@ -294,7 +292,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
         &mut conn,
         "UNWIND [1] AS x MATCH (n:Nope) WITH x + 1 AS y, x AS z \
          RETURN toUpper(y) AS v, z AS w",
-        &params(&[]),
+        params(&[]),
         "Type mismatch: expected String but was Integer",
     );
     let mut conn = connection();
@@ -308,7 +306,7 @@ fn an_operator_expression_over_a_pinned_variable_rederives_its_kind() {
         &mut conn,
         "UNWIND [1] AS x MATCH (n:Nope) WITH x + 1 AS y, x AS z \
          RETURN toUpper(y) AS v, z AS w",
-        &params(&[]),
+        params(&[]),
         "Type mismatch: expected String but was Integer",
     );
 }
@@ -335,7 +333,7 @@ fn a_var_length_reuse_through_a_with_pass_through_keeps_its_provenance() {
     assert_compile_time_rejected(
         &mut conn,
         "UNWIND [1] AS r WITH r AS rs MATCH p = ()-[rs*1..2]->() RETURN p",
-        &params(&[]),
+        params(&[]),
         "GroupVariableReuse: `rs` is already bound",
     );
     // The list-element sibling still hits its template afterwards: the
@@ -375,7 +373,7 @@ fn assert_rebind_never_masks(conn_param: Value, label: &str) {
     assert_compile_time_rejected(
         &mut conn,
         "UNWIND [1] AS x MATCH (n:Nope) WITH toUpper(x) AS v WITH $p AS x, v RETURN v, x",
-        &bound,
+        bound,
         "Type mismatch: expected String but was Integer",
     );
 }
@@ -415,6 +413,44 @@ fn a_shadowed_binder_name_through_an_operator_answers_at_runtime() {
     );
 }
 
+/// The hit-veto's four-step script, the shape the parameter-value suites
+/// share: the mistyped parameter is refused cold, an admitted value
+/// compiles and misses, a second admitted value hits the cached template
+/// (the veto judges the values, not the shape), and the mistyped
+/// parameter is refused again — now under the hit.
+fn assert_hit_is_vetoed_under_its_own_values(statement: &str, mismatch_sentence: &str) {
+    let mut conn = connection();
+    assert_compile_time_rejected(
+        &mut conn,
+        statement,
+        params(&[("p", Value::Int(1))]),
+        mismatch_sentence,
+    );
+    let mut conn = connection();
+    let first = common::run_with_params(
+        &mut conn,
+        statement,
+        params(&[("p", Value::String("a".into()))]),
+    );
+    assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
+    let sibling = common::run_with_params(
+        &mut conn,
+        statement,
+        params(&[("p", Value::String("b".into()))]),
+    );
+    assert_eq!(
+        sibling.plan_cache(),
+        PlanCacheOutcome::HitRawFastPath,
+        "the admitted value still hits — the veto judges the values"
+    );
+    assert_compile_time_rejected(
+        &mut conn,
+        statement,
+        params(&[("p", Value::Int(1))]),
+        mismatch_sentence,
+    );
+}
+
 /// A list argument's element kind is value-decided when its items are
 /// the caller's parameters: the cold compile decorates the list through
 /// the uniform element fold — `split('', [$p])` with p = 1 is
@@ -426,34 +462,8 @@ fn a_shadowed_binder_name_through_an_operator_answers_at_runtime() {
 /// sibling still hits its template.
 #[test]
 fn a_parameter_itemed_list_argument_decorates_its_element_kind() {
-    let mut conn = connection();
-    assert_compile_time_rejected(
-        &mut conn,
+    assert_hit_is_vetoed_under_its_own_values(
         "RETURN split('', [$p]) AS v",
-        &params(&[("p", Value::Int(1))]),
-        "Type mismatch: expected String or List<String> but was List<Integer>",
-    );
-    let mut conn = connection();
-    let first = common::run_with_params(
-        &mut conn,
-        "RETURN split('', [$p]) AS v",
-        params(&[("p", Value::String("a".into()))]),
-    );
-    assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let sibling = common::run_with_params(
-        &mut conn,
-        "RETURN split('', [$p]) AS v",
-        params(&[("p", Value::String("b".into()))]),
-    );
-    assert_eq!(
-        sibling.plan_cache(),
-        PlanCacheOutcome::HitRawFastPath,
-        "the admitted value still hits — the veto judges the values"
-    );
-    assert_compile_time_rejected(
-        &mut conn,
-        "RETURN split('', [$p]) AS v",
-        &params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String or List<String> but was List<Integer>",
     );
 }
@@ -466,34 +476,8 @@ fn a_parameter_itemed_list_argument_decorates_its_element_kind() {
 /// rules the runtime's for a value-driven source).
 #[test]
 fn an_unwind_source_of_parameter_items_pins_the_element_kind() {
-    let mut conn = connection();
-    assert_compile_time_rejected(
-        &mut conn,
+    assert_hit_is_vetoed_under_its_own_values(
         "UNWIND [$p] AS x RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
-        "Type mismatch: expected String but was Integer",
-    );
-    let mut conn = connection();
-    let first = common::run_with_params(
-        &mut conn,
-        "UNWIND [$p] AS x RETURN toUpper(x) AS v",
-        params(&[("p", Value::String("a".into()))]),
-    );
-    assert_eq!(first.plan_cache(), PlanCacheOutcome::Miss);
-    let sibling = common::run_with_params(
-        &mut conn,
-        "UNWIND [$p] AS x RETURN toUpper(x) AS v",
-        params(&[("p", Value::String("b".into()))]),
-    );
-    assert_eq!(
-        sibling.plan_cache(),
-        PlanCacheOutcome::HitRawFastPath,
-        "the admitted value still hits — the veto judges the values"
-    );
-    assert_compile_time_rejected(
-        &mut conn,
-        "UNWIND [$p] AS x RETURN toUpper(x) AS v",
-        &params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
 }
@@ -538,7 +522,7 @@ fn a_deep_operator_chain_over_a_multi_pinned_alias_folds_in_linear_time() {
     assert_compile_time_rejected(
         &mut conn,
         &query(490),
-        &params(&[("p", Value::Int(1))]),
+        params(&[("p", Value::Int(1))]),
         "Type mismatch: expected String but was Integer",
     );
     assert!(

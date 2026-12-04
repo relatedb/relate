@@ -1,7 +1,9 @@
 //! Helpers shared across the `relate` integration-test crates (each
 //! file directly under `tests/` is its own crate; this module holds the
 //! general-purpose helpers they share, and one submodule per family):
-//! `ce_errors` (the pinned CE error texts), `ontology` (the `ontology`
+//! `builtin_arguments` (the statically-typed builtin-argument suites'
+//! compile-time-rejection assertion), `ce_errors` (the pinned CE error
+//! texts), `ontology` (the `ontology`
 //! preview opt-in and the `db.ontology.*` document helpers), `store` (WAL
 //! segment readers, the frame encoder, the crash-seeded store fixtures,
 //! the test-store open policy), `checkpoint` (the ADR-0120 format-marker
@@ -15,6 +17,7 @@
 //! the ones it does not use would warn as dead code — allow it module-wide.
 #![allow(dead_code)]
 
+pub mod builtin_arguments;
 pub mod ce_errors;
 pub mod checkpoint;
 pub mod companion;

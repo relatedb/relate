@@ -200,6 +200,73 @@ fn expression_limit_resolution_has_a_generous_default_and_an_opt_out() {
 }
 
 #[test]
+fn load_csv_max_bytes_setting_parses_unset_and_fails_open() {
+    // Unset, blank, and whitespace leave the 8 MiB default to the policy.
+    assert_eq!(
+        load_csv_max_bytes_from_setting(Err(std::env::VarError::NotPresent)).unwrap(),
+        None
+    );
+    for blank in ["", "   "] {
+        assert_eq!(
+            load_csv_max_bytes_from_setting(Ok(blank.to_string())).unwrap(),
+            None,
+            "{blank:?}"
+        );
+    }
+    // The SIZE grammar of the CLI flag, whole range accepted.
+    assert_eq!(
+        load_csv_max_bytes_from_setting(Ok("16mib".into())).unwrap(),
+        Some(16 << 20)
+    );
+    assert_eq!(
+        load_csv_max_bytes_from_setting(Ok("64mib".into())).unwrap(),
+        Some(relate_executor::LOAD_CSV_MAX_BYTES_CEILING)
+    );
+    assert_eq!(
+        load_csv_max_bytes_from_setting(Ok("1".into())).unwrap(),
+        Some(1)
+    );
+    // A bad SIZE, zero, an over-ceiling value, and a non-UTF-8 value all
+    // fail open naming the variable — never a silent fall-back to the
+    // default.
+    for bad in ["1tb", "0", "128mib", "abc"] {
+        let err = load_csv_max_bytes_from_setting(Ok(bad.into())).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("invalid RELATE_LOAD_CSV_MAX_BYTES:"),
+            "{bad}: {err}"
+        );
+    }
+    assert!(
+        load_csv_max_bytes_from_setting(Err(std::env::VarError::NotUnicode(
+            std::ffi::OsString::from("x")
+        )))
+        .is_err()
+    );
+
+    // The typed option wins and is range-checked naming the field — the
+    // sibling knobs' shape at this seam; the environment is never read
+    // when it is set.
+    let opts = OpenOptions {
+        load_csv_max_bytes: Some(16 << 20),
+        ..Default::default()
+    };
+    assert_eq!(resolve_load_csv_max_bytes(&opts).unwrap(), Some(16 << 20));
+    for bad in [0, 67_108_865] {
+        let opts = OpenOptions {
+            load_csv_max_bytes: Some(bad),
+            ..Default::default()
+        };
+        let err = resolve_load_csv_max_bytes(&opts).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("invalid load_csv_max_bytes: must be between 1 and 67108864 bytes"),
+            "{bad}: {err}"
+        );
+    }
+}
+
+#[test]
 fn workspace_limit_setting_enables_only_when_positive() {
     assert_eq!(
         workspace_limit_from_setting(Err(std::env::VarError::NotPresent)).unwrap(),

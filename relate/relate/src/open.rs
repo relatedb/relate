@@ -23,9 +23,10 @@ use super::ontology;
 use super::open_config::{
     reject_cypherlite_env, resolve_bulk_batch_limits, resolve_checkpoint_interval,
     resolve_codec_config, resolve_durability_mode, resolve_expression_memo_budget,
-    resolve_expression_memory_limit, resolve_load_threads, resolve_max_traversal_depth,
-    resolve_memory_limit, resolve_pattern_engine, resolve_preflight_preview,
-    resolve_snapshot_codec, resolve_token_limits, resolve_wal_payload_limit, PreflightPreview,
+    resolve_expression_memory_limit, resolve_load_csv_max_bytes, resolve_load_threads,
+    resolve_max_traversal_depth, resolve_memory_limit, resolve_pattern_engine,
+    resolve_preflight_preview, resolve_snapshot_codec, resolve_token_limits,
+    resolve_wal_payload_limit, PreflightPreview,
 };
 use super::shared::{OpenResolved, SharedOpenState};
 use super::token_budget;
@@ -372,18 +373,21 @@ impl Database {
         Self::open_store(store, opts, knobs)
     }
 
-    /// LOAD CSV root and byte limit from `opts`, with `RELATE_LOAD_CSV_DIR`
-    /// as the root fallback, plus the host's remote fetcher when `opts`
-    /// carries one (no environment fallback: remote sources are an explicit
-    /// host act, ADR-0723). Resolved before any filesystem open so a bad
-    /// policy does not create the database directory — the fail-before-lease
-    /// contract the preflight below upholds.
+    /// LOAD CSV root and byte limit from `opts` — the root with
+    /// `RELATE_LOAD_CSV_DIR` as its fallback, the cap through
+    /// [`resolve_load_csv_max_bytes`] (the typed option, then
+    /// `RELATE_LOAD_CSV_MAX_BYTES`; a bad value fails the open naming its
+    /// source) — plus the host's remote fetcher when `opts` carries one
+    /// (no environment fallback: remote sources are an explicit host act,
+    /// ADR-0723). Resolved before any filesystem open so a bad policy does
+    /// not create the database directory — the fail-before-lease contract
+    /// the preflight below upholds.
     fn load_csv_policy(opts: &OpenOptions) -> Result<CsvPolicy> {
         let root = opts
             .load_csv_dir
             .clone()
             .or_else(|| std::env::var_os("RELATE_LOAD_CSV_DIR").map(PathBuf::from));
-        let policy = CsvPolicy::new(root, opts.load_csv_max_bytes)?;
+        let policy = CsvPolicy::new(root, resolve_load_csv_max_bytes(opts)?)?;
         Ok(match &opts.load_csv_remote {
             Some(remote) => policy.with_remote(Arc::clone(remote)),
             None => policy,

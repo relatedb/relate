@@ -13,15 +13,53 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use relate_core::file_identity::{self, FileIdentity};
-use relate_core::{Error, Result};
+use relate_core::{parse_positive_memory_limit, Error, Result};
 
 use super::errors::{
     byte_limit_exceeded, credentials_refused, malformed_url, not_enabled, not_utf8,
 };
-use super::remote::{CsvRemote, RemoteFailure, RemoteUrl};
+use super::remote::{CsvRemote, RemoteUrl};
+use super::LOAD_CSV_MAX_BYTES_CEILING;
 
-pub(crate) const DEFAULT_MAX_BYTES: u64 = 8_388_608;
-const MAX_BYTES_CEILING: u64 = 67_108_864;
+/// The default per-file byte limit (8 MiB, ADR-0081), named here so every
+/// surface's help and spec can cite the one constant.
+pub const DEFAULT_LOAD_CSV_MAX_BYTES: u64 = 8_388_608;
+
+/// The range rule itself (ADR-0081): a cap is `1 <= n <= 64 MiB` — zero
+/// is never unlimited and the ceiling is never lifted. One predicate
+/// behind both of its error wordings: [`require_load_csv_max_bytes`]'s
+/// source-naming refusal and [`CsvPolicy::new`]'s generic one.
+fn within_byte_ceiling(n: u64) -> bool {
+    (1..=LOAD_CSV_MAX_BYTES_CEILING).contains(&n)
+}
+
+/// Validate a caller-supplied per-file byte limit. `name` is the flag,
+/// variable, or field the value came from, so the error is self-explaining
+/// — the shape of [`relate_core::require_traversal_depth`]. The open
+/// routes the typed `OpenOptions` value through this naming the field,
+/// beside the surfaces' flags and the environment seam; the generic
+/// invalid-configuration refusal stays only as [`CsvPolicy::new`]'s
+/// backstop for direct executor-level callers.
+pub fn require_load_csv_max_bytes(name: &str, n: u64) -> Result<u64> {
+    if within_byte_ceiling(n) {
+        Ok(n)
+    } else {
+        Err(Error::semantic(format!(
+            "invalid {name}: must be between 1 and {LOAD_CSV_MAX_BYTES_CEILING} bytes ({} MiB)",
+            LOAD_CSV_MAX_BYTES_CEILING >> 20
+        )))
+    }
+}
+
+/// Parse and validate a caller-supplied per-file byte limit in one step:
+/// the SIZE grammar (bytes or mb/mib/gb/gib) plus the range, `name` the
+/// flag, variable, or field the value came from. The one composite the
+/// CLI flag, the Bolt parser, and the environment seam all parse through
+/// — each source's rejection names itself, and the grammar and the range
+/// can never drift between spellings.
+pub fn parse_load_csv_max_bytes(name: &str, s: &str) -> Result<u64> {
+    parse_positive_memory_limit(name, s).and_then(|n| require_load_csv_max_bytes(name, n))
+}
 
 /// Validated, immutable source capability for `LOAD CSV`: the local-file root
 /// (ADR-0081) and, independently, the host's remote fetcher (ADR-0723).
@@ -110,9 +148,13 @@ fn windows_drive_path(url_path: &str) -> Result<&str> {
 impl CsvPolicy {
     /// Validate the byte limit and canonicalize an existing CSV directory.
     /// A missing root denies local files, even when a limit is configured.
+    /// An out-of-range limit is the generic invalid-configuration error —
+    /// the constructor's backstop for direct executor-level callers; the
+    /// open routes the typed option and the variable through
+    /// [`require_load_csv_max_bytes`], whose refusal names the source.
     pub fn new(root: Option<PathBuf>, max_bytes: Option<u64>) -> Result<Self> {
-        let max_bytes = max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
-        if !(1..=MAX_BYTES_CEILING).contains(&max_bytes) {
+        let max_bytes = max_bytes.unwrap_or(DEFAULT_LOAD_CSV_MAX_BYTES);
+        if !within_byte_ceiling(max_bytes) {
             return Err(invalid_config());
         }
         let root = root
@@ -226,10 +268,12 @@ impl CsvPolicy {
     }
 
     /// The one cap rule for a source's bytes, local or remote: at most
-    /// `max_bytes`, never truncated.
+    /// `max_bytes`, never truncated. The refusal names the configured cap
+    /// and the ways past it (the extended wording, one sentence for both
+    /// source kinds).
     fn within_limit(&self, len: usize) -> Result<()> {
         if len as u64 > self.max_bytes {
-            return Err(byte_limit_exceeded());
+            return Err(byte_limit_exceeded(self.max_bytes));
         }
         Ok(())
     }
@@ -264,7 +308,7 @@ impl CsvPolicy {
         let bytes = target
             .remote
             .fetch(target.url, self.max_bytes)
-            .map_err(RemoteFailure::into_error)?;
+            .map_err(|failure| failure.into_error(self.max_bytes))?;
         self.within_limit(bytes.len())?;
         String::from_utf8(bytes).map_err(|_| not_utf8())
     }
@@ -323,7 +367,36 @@ mod tests {
         // relative; neither callers nor Graph can manufacture an unchecked one.
         let relative = CsvPolicy::new(Some(PathBuf::from(".")), None).unwrap();
         assert!(relative.root.as_ref().unwrap().is_absolute());
-        assert!(CsvPolicy::new(None, Some(MAX_BYTES_CEILING)).is_ok());
+        assert!(CsvPolicy::new(None, Some(LOAD_CSV_MAX_BYTES_CEILING)).is_ok());
+    }
+
+    /// The source-naming enforcer shares the constructor's range but not
+    /// its wording: each source's refusal names itself, the way
+    /// `require_traversal_depth` does for the hop bound.
+    #[test]
+    fn the_enforcer_names_the_source_and_the_range() {
+        for (name, n) in [
+            ("--load-csv-max-bytes", 0),
+            ("RELATE_LOAD_CSV_MAX_BYTES", LOAD_CSV_MAX_BYTES_CEILING + 1),
+            ("load_csv_max_bytes", u64::MAX),
+        ] {
+            let error = require_load_csv_max_bytes(name, n).unwrap_err();
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!(
+                    "invalid {name}: must be between 1 and {LOAD_CSV_MAX_BYTES_CEILING} bytes"
+                )),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            require_load_csv_max_bytes("--load-csv-max-bytes", 1).unwrap(),
+            1
+        );
+        assert_eq!(
+            require_load_csv_max_bytes("--load-csv-max-bytes", LOAD_CSV_MAX_BYTES_CEILING).unwrap(),
+            LOAD_CSV_MAX_BYTES_CEILING
+        );
     }
 
     #[cfg(windows)]

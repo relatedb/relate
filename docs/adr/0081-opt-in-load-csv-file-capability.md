@@ -151,3 +151,24 @@ generic errors) are unchanged.
 that supply a fetcher: an http(s) source is read through a host-supplied hook under
 the byte cap above, off by default, with its own generic errors. The local-file
 rules, the generic `LOAD CSV file unavailable` wording and the canned fixture are unchanged.
+
+The byte cap is now exposed by every surface, not only the Rust option.
+`RELATE_LOAD_CSV_MAX_BYTES` (a `SIZE` in bytes or mb/mib/gb/gib within the
+same 1..=64 MiB range) is the environment opt-in when
+`OpenOptions.load_csv_max_bytes` is `None` — the root's own ladder
+(`OpenOptions.load_csv_dir`, then `RELATE_LOAD_CSV_DIR`) applied to the
+cap, so a served store and an embedded one share it — and the CLI query
+session and the library Bolt server expose `--load-csv-max-bytes SIZE`
+beside their `--load-csv-dir` (the product `serve` path carries no LOAD
+CSV flags, ADR-0368; its knob is the variable). Each source's bad value
+names itself: the flags reject at parse time naming the flag, the variable
+fails the open naming the variable, and the typed option fails the open
+naming the field through the same enforcer — the "generic configuration
+error" sentence above keeps its meaning for the root and for a direct
+`CsvPolicy::new` construction, the executor-level backstop. The over-limit
+refusal keeps the
+sentence above as its prefix and adds the configured cap (exact, e.g.
+`8 MiB (8388608 bytes)`), the two raise-spellings, the ceiling, and the
+bulk-import alternative (`relate import`) — configuration only; the
+no-leak rule (no requested path, canonical path, OS errno, or OS error
+text) is unchanged.

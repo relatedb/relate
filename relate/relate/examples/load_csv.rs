@@ -33,9 +33,11 @@ fn main() -> relate::Result<()> {
     let error = conn
         .query("LOAD CSV FROM 'too_large.csv' AS row RETURN row")
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("LOAD CSV file exceeds byte limit"));
+    let refusal = error.to_string();
+    // The refusal keeps ADR-0081's sentence as its prefix and names the
+    // configured cap, so the operator can act on the message alone.
+    assert!(refusal.contains("LOAD CSV file exceeds byte limit"));
+    assert!(refusal.contains("the per-file cap is 1024 bytes"));
 
     drop(conn);
     drop(db);

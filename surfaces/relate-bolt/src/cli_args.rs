@@ -52,6 +52,11 @@ pub struct Args {
     /// Allow local LOAD CSV under this directory (default denied; overrides RELATE_LOAD_CSV_DIR)
     #[arg(long, value_name = "PATH")]
     pub load_csv_dir: Option<std::path::PathBuf>,
+    /// Per-file LOAD CSV byte cap (ADR-0081): integer bytes or a size with mb/mib/gb/gib, 1 through 64 MiB. Omit, or an unset RELATE_LOAD_CSV_MAX_BYTES, keeps the 8 MiB default.
+    // No `env =`, for the same blank-is-unset reason as the expression
+    // limit; the engine reads the variable when this is `None`.
+    #[arg(long, value_name = "SIZE", value_parser = parse_load_csv_max_bytes)]
+    pub load_csv_max_bytes: Option<u64>,
     /// Bolt auth: `none`, or a preset `user:password` credential (RELATE_AUTH; unset auto-generates a token, printed at startup and persisted next to a persistent database)
     #[arg(long, value_name = "USER:PASSWORD|none")]
     pub auth: Option<String>,
@@ -139,13 +144,20 @@ pub fn parse_cli_size(s: &str) -> std::result::Result<u64, String> {
     relate::parse_memory_limit(s).map_err(|e| e.to_string())
 }
 
+/// The engine's `Error::Semantic` payload as this parser's rejection
+/// string, without the `semantic error:` display prefix — the CLI crate's
+/// `semantic_message` policy, one spelling for every knob parser here
+/// whose enforcer names its own flag.
+fn semantic_reason(e: relate::Error) -> String {
+    match e {
+        relate::Error::Semantic(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
 fn parse_workspace_limit(s: &str) -> std::result::Result<u64, String> {
-    relate::parse_positive_memory_limit("--concurrent-logical-workspace-limit", s).map_err(|e| {
-        match e {
-            relate::Error::Semantic(msg) => msg,
-            other => other.to_string(),
-        }
-    })
+    relate::parse_positive_memory_limit("--concurrent-logical-workspace-limit", s)
+        .map_err(semantic_reason)
 }
 
 /// `--max-traversal-depth`'s value (LABS-610): an integer in
@@ -154,10 +166,7 @@ fn parse_traversal_depth(s: &str) -> std::result::Result<u32, String> {
     let n = s
         .parse::<u32>()
         .map_err(|_| format!("invalid --max-traversal-depth '{s}': not a number"))?;
-    relate::require_traversal_depth("--max-traversal-depth", n).map_err(|e| match e {
-        relate::Error::Semantic(msg) => msg,
-        other => other.to_string(),
-    })
+    relate::require_traversal_depth("--max-traversal-depth", n).map_err(semantic_reason)
 }
 
 /// `--expression-memory-limit`'s value (ADR-0463): the query path's
@@ -165,6 +174,12 @@ fn parse_traversal_depth(s: &str) -> std::result::Result<u32, String> {
 /// `none`/`0` for no cap.
 fn parse_expression_limit(s: &str) -> std::result::Result<u64, String> {
     relate::parse_expression_memory_limit(s).map_err(|e| e.to_string())
+}
+
+/// `--load-csv-max-bytes`'s value (ADR-0081): the one composite — SIZE
+/// grammar plus the 1..=64 MiB range — naming the flag on rejection.
+fn parse_load_csv_max_bytes(s: &str) -> std::result::Result<u64, String> {
+    relate::parse_load_csv_max_bytes("--load-csv-max-bytes", s).map_err(semantic_reason)
 }
 
 pub fn parse_cli_count(s: &str) -> std::result::Result<u64, String> {

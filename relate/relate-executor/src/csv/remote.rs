@@ -115,12 +115,14 @@ impl<'a> RemoteUrl<'a> {
 
 impl RemoteFailure {
     /// The one wording of each failure: generic, typed, and free of the URL.
-    pub(super) fn into_error(self) -> Error {
+    /// `limit` is the cap the fetch was told to honour — the over-limit arm
+    /// names it, the same wording a local over-limit read gets.
+    pub(super) fn into_error(self, limit: u64) -> Error {
         match self {
             Self::Status(status) => {
                 Error::execution(format!("LOAD CSV remote source returned HTTP {status}"))
             }
-            Self::ExceededLimit => byte_limit_exceeded(),
+            Self::ExceededLimit => byte_limit_exceeded(limit),
             Self::Timeout => Error::execution("LOAD CSV remote source timed out"),
             Self::Redirect => Error::execution("LOAD CSV remote redirect refused"),
             Self::Unreachable => Error::execution("LOAD CSV remote source unreachable"),
@@ -230,7 +232,9 @@ mod tests {
             ),
             (
                 RemoteFailure::ExceededLimit,
-                "LOAD CSV file exceeds byte limit",
+                "LOAD CSV file exceeds byte limit: the per-file cap is 4 bytes; split \
+                 the file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
+                 (up to 64 MiB), or build a new store with relate import",
             ),
             (RemoteFailure::Timeout, "LOAD CSV remote source timed out"),
             (RemoteFailure::Redirect, "LOAD CSV remote redirect refused"),
@@ -239,7 +243,7 @@ mod tests {
                 "LOAD CSV remote source unreachable",
             ),
         ] {
-            assert_eq!(failure.into_error(), Error::execution(message));
+            assert_eq!(failure.into_error(4), Error::execution(message));
         }
     }
 }

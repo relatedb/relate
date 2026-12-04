@@ -81,7 +81,10 @@ per-finding [compatibility matrix](compatibility.md).
 Local CSV import over Bolt is denied by default. An operator can opt the
 server into bounded, rooted file reads with `--load-csv-dir PATH` or
 `RELATE_LOAD_CSV_DIR` (the flag wins); client queries cannot choose a
-new root. Rejected files report generic failures. This capability is
+new root. The per-file byte cap defaults to 8 MiB and is raised with
+`--load-csv-max-bytes SIZE` or `RELATE_LOAD_CSV_MAX_BYTES` (1 byte through
+64 MiB, ADR-0081). Rejected files report generic failures that name the
+configured cap, never the source's path. This capability is
 **library-level only** since ADR-0368 — no product binary exposes it; embed
 `relate_bolt::serve` to serve a store with a LOAD CSV root. See the
 [client example](examples/load_csv.md).

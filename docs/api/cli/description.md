@@ -56,7 +56,10 @@ takes a URL.
 The shell denies local `LOAD CSV` unless given `--load-csv-dir PATH` or the
 `RELATE_LOAD_CSV_DIR` fallback (the flag wins). This grants only bounded
 reads of regular CSV files within that directory, including with an in-memory
-database; invalid paths and oversized files get generic errors. See the
+database; invalid paths and oversized files get generic errors. The per-file
+byte cap defaults to 8 MiB and is raised through `--load-csv-max-bytes SIZE`
+or `RELATE_LOAD_CSV_MAX_BYTES` (1 byte through 64 MiB, ADR-0081); the
+over-limit refusal names the configured cap and both raise-spellings. See the
 [CLI example](examples/load_csv.md).
 
 Exit-after lifecycle verbs are positional commands (ADR-0069): `relate

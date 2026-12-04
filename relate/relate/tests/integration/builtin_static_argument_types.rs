@@ -17,36 +17,9 @@
 
 use crate::common;
 
+use common::builtin_arguments::assert_compile_time_rejected;
 use common::{connection, err_text, params, scalar_one};
 use relate::Value;
-use std::collections::BTreeMap;
-
-/// One statement's compile-time verdict: the front's type-mismatch
-/// rejection carrying `sentence` (asserted as a substring — the
-/// parameter and cache-hit rows quote the sentence while the
-/// surrounding wording varies), under the SyntaxError class, with
-/// `params` the statement's own bound parameters (empty for the
-/// literal rows). The plan-cache suites' hit-veto rows share this one
-/// assertion home.
-pub(crate) fn assert_compile_time_rejected(
-    conn: &mut relate::Connection,
-    statement: &str,
-    params: &BTreeMap<String, Value>,
-    sentence: &str,
-) {
-    let error = conn
-        .query_with_params(statement, params.clone())
-        .unwrap_err();
-    assert!(
-        error.to_string().contains(sentence),
-        "{statement}: expected the compile-time sentence `{sentence}`, got: {error}"
-    );
-    assert_eq!(
-        relate::binding_error_metadata(&error).1,
-        "SyntaxError",
-        "{statement}"
-    );
-}
 
 /// The acceptance shape: no row ever reaches the call, and the statement
 /// is still refused — in every never-evaluated position the clause walk
@@ -157,7 +130,7 @@ fn a_never_evaluated_call_is_refused() {
         assert_compile_time_rejected(
             &mut conn,
             query,
-            &params(&[]),
+            params(&[]),
             &format!("Type mismatch: expected {expected} but was {kind}"),
         );
     }
@@ -205,7 +178,7 @@ fn every_spelling_refuses_a_literal_of_another_type() {
         assert_compile_time_rejected(
             &mut conn,
             query,
-            &params(&[]),
+            params(&[]),
             &format!("Type mismatch: expected {expected} but was {kind}"),
         );
     }
@@ -284,7 +257,7 @@ fn entity_arguments_are_refused_at_compile_time() {
             "Type mismatch: expected List<T> but was Path",
         ),
     ] {
-        assert_compile_time_rejected(&mut conn, query, &params(&[]), sentence);
+        assert_compile_time_rejected(&mut conn, query, params(&[]), sentence);
     }
 }
 
@@ -396,7 +369,7 @@ fn statically_known_variables_and_call_returns_are_refused() {
         // argument.
         // (asserted in the runtime test below)
     ] {
-        assert_compile_time_rejected(&mut conn, query, &params(&[]), sentence);
+        assert_compile_time_rejected(&mut conn, query, params(&[]), sentence);
     }
 }
 
@@ -453,7 +426,7 @@ fn bound_parameters_are_refused_with_the_parameter_sentence() {
             "Type mismatch: expected String but was Integer",
         ),
     ] {
-        assert_compile_time_rejected(&mut conn, statement, &params(&bound), sentence);
+        assert_compile_time_rejected(&mut conn, statement, params(&bound), sentence);
     }
     // A parameter of an admitted kind keeps its answer.
     let admitted = common::run_with_params(

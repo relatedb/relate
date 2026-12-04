@@ -143,12 +143,21 @@ fn opt_in_is_independent_of_database_uri_and_scopes_regular_files() {
 #[test]
 fn rejects_bad_config_and_bounds_actual_bytes() {
     let dir = tempfile::tempdir().unwrap();
+    // An out-of-range typed cap fails the open naming the field — the one
+    // enforcer's authored line, the sibling knobs' shape at this seam.
     for limit in [Some(0), Some(67_108_865), Some(u64::MAX)] {
         let error = Database::open_with(":memory:", options(dir.path(), limit))
             .err()
             .unwrap();
-        assert_eq!(error, Error::semantic("LOAD CSV invalid configuration"));
+        assert_eq!(
+            error,
+            Error::semantic(
+                "invalid load_csv_max_bytes: must be between 1 and 67108864 bytes (64 MiB)"
+            )
+        );
     }
+    // A bad root keeps the generic invalid-configuration error (ADR-0081):
+    // missing, and not a directory.
     let missing = dir.path().join("absent");
     assert_eq!(
         Database::open_with(":memory:", options(&missing, None))
@@ -170,7 +179,11 @@ fn rejects_bad_config_and_bounds_actual_bytes() {
     assert_eq!(csv(&db, "exact.csv").unwrap().len(), 2);
     assert_eq!(
         csv(&db, "large.csv").unwrap_err(),
-        Error::execution("LOAD CSV file exceeds byte limit")
+        Error::execution(
+            "LOAD CSV file exceeds byte limit: the per-file cap is 5 bytes; split the \
+             file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
+             (up to 64 MiB), or build a new store with relate import"
+        )
     );
     fs::write(dir.path().join("invalid.csv"), [0xff]).unwrap();
     assert_unavailable(&db, "invalid.csv");
@@ -194,7 +207,11 @@ fn rejects_bad_config_and_bounds_actual_bytes() {
     let default_cap = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
     assert_eq!(
         csv(&default_cap, "default-too-large.csv").unwrap_err(),
-        Error::execution("LOAD CSV file exceeds byte limit")
+        Error::execution(
+            "LOAD CSV file exceeds byte limit: the per-file cap is 8 MiB (8388608 bytes); \
+             split the file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES \
+             (up to 64 MiB), or build a new store with relate import"
+        )
     );
 }
 
@@ -203,16 +220,33 @@ fn invalid_csv_options_do_not_create_persistent_storage() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("csv");
     fs::create_dir(&root).unwrap();
-    for (name, configured_root, limit) in [
-        ("bad-limit", root.clone(), Some(0)),
-        ("bad-root.rl", root.join("missing"), None),
-        ("bad-ceiling", root.clone(), Some(u64::MAX)),
+    // The typed cap's out-of-range refusal names the field; a bad root
+    // keeps the generic invalid-configuration error (ADR-0081).
+    for (name, configured_root, limit, expected) in [
+        (
+            "bad-limit",
+            root.clone(),
+            Some(0),
+            "invalid load_csv_max_bytes: must be between 1 and 67108864 bytes (64 MiB)",
+        ),
+        (
+            "bad-root.rl",
+            root.join("missing"),
+            None,
+            "LOAD CSV invalid configuration",
+        ),
+        (
+            "bad-ceiling",
+            root.clone(),
+            Some(u64::MAX),
+            "invalid load_csv_max_bytes: must be between 1 and 67108864 bytes (64 MiB)",
+        ),
     ] {
         let uri = dir.path().join(name);
         let error = Database::open_with(uri.to_str().unwrap(), options(&configured_root, limit))
             .err()
             .unwrap();
-        assert_eq!(error, Error::semantic("LOAD CSV invalid configuration"));
+        assert_eq!(error, Error::semantic(expected), "{name}");
         assert!(!uri.exists(), "invalid CSV options created {name}");
         assert!(!uri.with_extension("wal").exists());
     }
@@ -405,7 +439,10 @@ fn host_failures_surface_as_generic_typed_errors() {
         ),
         (
             RemoteFailure::ExceededLimit,
-            "LOAD CSV file exceeds byte limit",
+            "LOAD CSV file exceeds byte limit: the per-file cap is 8 MiB (8388608 \
+             bytes); split the file, raise it with --load-csv-max-bytes or \
+             RELATE_LOAD_CSV_MAX_BYTES (up to 64 MiB), or build a new store with \
+             relate import",
         ),
     ] {
         let remote = CannedRemote::new(Err(failure));

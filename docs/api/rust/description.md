@@ -403,8 +403,14 @@ Pass `OpenOptions.load_csv_dir` for a pre-existing CSV directory or set
 `RELATE_LOAD_CSV_DIR`; the explicit option wins. `:memory:` and `.rl`
 databases can import files under that root without granting access to the
 database directory. Reads are confined to canonical regular files, bounded
-per source (8 MiB default, configurable up to 64 MiB), and reused within a
-statement; unavailable or oversized files report generic errors. See the
+per source (8 MiB default, configurable through
+`RELATE_LOAD_CSV_MAX_BYTES` or the option up to 64 MiB), and reused within a
+statement; unavailable or oversized files report generic errors that name
+the configured cap. The default and the ceiling are re-exported as
+`DEFAULT_LOAD_CSV_MAX_BYTES` / `LOAD_CSV_MAX_BYTES_CEILING`, with
+`require_load_csv_max_bytes` / `parse_load_csv_max_bytes` validating a
+caller-supplied value (the `SIZE` grammar plus the range) under whatever
+source name it came from. See the
 [runnable example](examples/load_csv.md).
 The executor's `CsvPolicy::new` validates the same root and limit before a
 `Graph` can install the policy; `Database::open_with` constructs it before

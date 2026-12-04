@@ -110,10 +110,11 @@ pub use relate_error::{
     INTERNAL_ERROR_INFO, INTERNAL_MESSAGE,
 };
 pub use relate_executor::{
-    BatchFlow, CsvRemote, ExpandIntoCounters, FrontierCounters, FrontierDecline,
-    FrontierDeclineReason, FrontierRunDecline, InTxBatches, KernelRung, MemoCounters,
-    PatternEngine, PhaseTimes, Procedure, PullKind, QueryStats, RemoteFailure, StartReason,
-    StatementEffect, StoreReads, VectorScanCounters, WalkStart,
+    parse_load_csv_max_bytes, require_load_csv_max_bytes, BatchFlow, CsvRemote, ExpandIntoCounters,
+    FrontierCounters, FrontierDecline, FrontierDeclineReason, FrontierRunDecline, InTxBatches,
+    KernelRung, MemoCounters, PatternEngine, PhaseTimes, Procedure, PullKind, QueryStats,
+    RemoteFailure, StartReason, StatementEffect, StoreReads, VectorScanCounters, WalkStart,
+    DEFAULT_LOAD_CSV_MAX_BYTES, LOAD_CSV_MAX_BYTES_CEILING,
 };
 pub use typed_value::{typed_param_value, typed_response_value, TypedValueError};
 // Research-only (speed-of-light kernels), quarantined behind the
@@ -415,8 +416,12 @@ pub struct OpenOptions {
     /// Existing directory allowed for local LOAD CSV (ADR-0081). `None` uses
     /// `RELATE_LOAD_CSV_DIR` or denies local files.
     pub load_csv_dir: Option<PathBuf>,
-    /// Maximum bytes read per CSV source. `None` defaults to 8 MiB; valid
-    /// overrides are 1 through 64 MiB. Does not enable file access by itself.
+    /// Maximum bytes read per CSV source (ADR-0081). `None` defaults to 8 MiB;
+    /// valid overrides are 1 through 64 MiB — an out-of-range `Some(n)` fails
+    /// the open naming the field, the sibling knobs' shape. `None` also reads
+    /// `RELATE_LOAD_CSV_MAX_BYTES` (the same SIZE grammar as the CLI flag) —
+    /// a bad value fails the open naming the variable. Does not enable file
+    /// access by itself.
     pub load_csv_max_bytes: Option<u64>,
     /// The `host:port` a serving surface advertises for this store
     /// (ADR-0729): the bound address of the Bolt or HTTP listener the

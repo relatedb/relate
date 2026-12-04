@@ -68,7 +68,7 @@ fn csv_policy_defaults_and_configure_preserves_capability_on_failure() {
     let mut graph = Graph::default();
     assert_eq!(
         graph.csv_policy().max_bytes(),
-        crate::csv::DEFAULT_MAX_BYTES
+        crate::csv::DEFAULT_LOAD_CSV_MAX_BYTES
     );
     assert!(graph.csv_policy().root().is_none());
     graph.configure_load_csv(CsvPolicy::new(Some(root.to_path_buf()), Some(5)).unwrap());

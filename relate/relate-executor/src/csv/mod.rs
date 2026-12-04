@@ -26,9 +26,9 @@ use std::sync::Arc;
 use relate_core::Result;
 
 pub(crate) use parse::{field_terminator_char, record_value, split_csv_line, RecordCursor};
-pub use policy::CsvPolicy;
-#[cfg(test)]
-pub(crate) use policy::DEFAULT_MAX_BYTES;
+pub use policy::{
+    parse_load_csv_max_bytes, require_load_csv_max_bytes, CsvPolicy, DEFAULT_LOAD_CSV_MAX_BYTES,
+};
 pub use remote::{CsvRemote, RemoteFailure};
 
 /// CIP-202's canned `artists.csv` is a dialect fixture, not a local-file
@@ -37,6 +37,15 @@ pub use remote::{CsvRemote, RemoteFailure};
 /// policy (ADR-0081).
 const CIP202_ARTISTS_URL: &str = "https://data.neo4j.com/bands/artists.csv";
 const CIP202_ARTISTS_CSV: &str = "1,ABBA,1992\n2,Roxette,1986\n3,Europe,1979\n";
+
+/// The largest per-file byte limit any caller may configure (ADR-0081's
+/// 64 MiB ceiling), the one bound the typed option, the environment
+/// variable and the CLI flags all enforce through
+/// `require_load_csv_max_bytes`. Lives in this root module — the lowest
+/// shared one — so the error wording in [`errors`] and the policy in
+/// [`policy`] both read it without either importing the other's items
+/// (the wording layer stays a leaf).
+pub const LOAD_CSV_MAX_BYTES_CEILING: u64 = 67_108_864;
 
 /// The hidden row column `LOAD CSV` stamps on every row it builds: the
 /// 1-based record number inside its source, the header record counting as
@@ -278,7 +287,7 @@ mod tests {
             remote.calls(),
             vec![(
                 "https://example.org/rows.csv?sig=1".to_owned(),
-                DEFAULT_MAX_BYTES
+                DEFAULT_LOAD_CSV_MAX_BYTES
             )]
         );
         assert_eq!(reader.read_count(), 1);
@@ -313,7 +322,7 @@ mod tests {
             remote.calls(),
             vec![(
                 "https://example.org/rows.csv?sig=1".to_owned(),
-                DEFAULT_MAX_BYTES
+                DEFAULT_LOAD_CSV_MAX_BYTES
             )]
         );
         reader.load("https://example.org/ROWS.csv?sig=1").unwrap();
@@ -352,7 +361,7 @@ mod tests {
             let error = reader
                 .load("https://secret-host.example/private/rows.csv")
                 .unwrap_err();
-            assert_eq!(error, failure.into_error());
+            assert_eq!(error, failure.into_error(DEFAULT_LOAD_CSV_MAX_BYTES));
             let text = format!("{error:?}");
             assert!(!text.contains("secret-host"), "{text}");
             assert!(!text.contains("private"), "{text}");
@@ -367,7 +376,7 @@ mod tests {
         let error = CsvReader::new(&policy)
             .load("https://example.org/big.csv")
             .unwrap_err();
-        assert_eq!(error, byte_limit_exceeded());
+        assert_eq!(error, byte_limit_exceeded(4));
 
         // Exactly at the limit is accepted.
         let policy = CsvPolicy::new(None, Some(5))

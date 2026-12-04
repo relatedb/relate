@@ -307,9 +307,14 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         continuation: &[],
         flags: &["--load-csv-dir"],
     },
+    OptionEntry {
+        headline: "  --load-csv-max-bytes SIZE  Per-file LOAD CSV byte cap, 1 to 64 MiB (bytes, mb/mib/gb/gib; default 8 MiB; overrides RELATE_LOAD_CSV_MAX_BYTES)",
+        continuation: &[],
+        flags: &["--load-csv-max-bytes"],
+    },
     #[cfg(feature = "load-csv-remote")]
     OptionEntry {
-        headline: "  --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the 8 MiB source limit)",
+        headline: "  --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the per-file cap, --load-csv-max-bytes, default 8 MiB)",
         continuation: &[],
         flags: &["--load-csv-remote"],
     },

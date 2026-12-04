@@ -42,11 +42,10 @@ fn serve(answers: Vec<ScriptedAnswer>) -> u16 {
 }
 
 fn run(args: &[&str]) -> Output {
-    support::cli_command()
-        .args(args)
-        .env_remove("RELATE_LOAD_CSV_DIR")
-        .output()
-        .unwrap()
+    // Both CSV opt-ins are the ambient scrub's (`ambient_scrub.rs`): the
+    // spawned binary inherits neither a host shell's LOAD CSV root nor
+    // its byte cap.
+    support::cli_command().args(args).output().unwrap()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -125,7 +124,7 @@ fn a_non_success_status_is_reported_without_the_url() {
 
 #[test]
 fn a_source_over_the_byte_limit_is_refused_not_truncated() {
-    let big = "x".repeat(8_388_609);
+    let big = "x".repeat(relate::DEFAULT_LOAD_CSV_MAX_BYTES as usize + 1);
     let port = serve(vec![ok(&big)]);
     let output = load_names(&format!("http://127.0.0.1:{port}/big.csv"), true);
     assert!(!output.status.success());
@@ -146,7 +145,7 @@ fn a_compressed_body_is_decoded_and_then_capped() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains("Ada"));
 
-    let bomb = vec![b'x'; 8_388_609];
+    let bomb = vec![b'x'; relate::DEFAULT_LOAD_CSV_MAX_BYTES as usize + 1];
     let port = serve(vec![gzipped(&bomb)]);
     let output = load_names(&format!("http://127.0.0.1:{port}/bomb.csv.gz"), true);
     assert!(!output.status.success());

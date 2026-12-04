@@ -148,6 +148,85 @@ fn load_csv_flag_scopes_imports_and_defaults_to_denied() {
 }
 
 #[test]
+fn load_csv_max_bytes_flag_parses_ranges_and_reaches_the_policy() {
+    // No environment leg here: `RELATE_LOAD_CSV_MAX_BYTES` is
+    // process-global and every `Database::open*` in this binary resolves
+    // it, so a value set for one test would fail or re-cap another test's
+    // concurrent open (std-7). The variable's ladder — unset, blank, bad
+    // value fails open naming itself, the flag wins — is covered purely
+    // by the engine seam (`relate::open_config` tests, no process
+    // environment) and end-to-end by the CLI e2e (`e2e_load_csv`), whose
+    // spawns isolate the variable per process.
+
+    // The SIZE grammar parses, both range ends included.
+    let raised = Args::try_parse_from(["relate-bolt", "--load-csv-max-bytes", "16mib"]).unwrap();
+    assert_eq!(raised.load_csv_max_bytes, Some(16 << 20));
+    let floor = Args::try_parse_from(["relate-bolt", "--load-csv-max-bytes", "1"]).unwrap();
+    assert_eq!(floor.load_csv_max_bytes, Some(1));
+    let ceiling = Args::try_parse_from(["relate-bolt", "--load-csv-max-bytes", "64mib"]).unwrap();
+    assert_eq!(
+        ceiling.load_csv_max_bytes,
+        Some(relate::LOAD_CSV_MAX_BYTES_CEILING)
+    );
+
+    // Zero, an over-ceiling value, and a bad SIZE are rejected naming the
+    // flag — the grammar's positive rule and the range rule respectively.
+    for bad in ["0", "128mib", "not a size"] {
+        let error = Args::try_parse_from(["relate-bolt", "--load-csv-max-bytes", bad])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("invalid --load-csv-max-bytes"),
+            "{bad}: {error}"
+        );
+    }
+
+    // The flag reaches the open's policy: 6 bytes of source, a cap of 4
+    // refuses with the configured cap named, a cap of 6 (exactly at the
+    // limit) reads.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("rows.csv"), "a,b\nc\n").unwrap();
+    let root = dir.path().to_str().unwrap();
+    let query = "LOAD CSV FROM 'rows.csv' AS row RETURN row";
+    let refused = Args::try_parse_from([
+        "relate-bolt",
+        "--load-csv-dir",
+        root,
+        "--load-csv-max-bytes",
+        "4",
+    ])
+    .unwrap();
+    let db = Database::open_with(":memory:", refused.open_options(None)).unwrap();
+    assert!(db
+        .connect()
+        .unwrap()
+        .query(query)
+        .unwrap_err()
+        .to_string()
+        .contains("the per-file cap is 4 bytes"));
+
+    let accepted = Args::try_parse_from([
+        "relate-bolt",
+        "--load-csv-dir",
+        root,
+        "--load-csv-max-bytes",
+        "6",
+    ])
+    .unwrap();
+    let decided = Database::open_with(":memory:", accepted.open_options(None)).unwrap();
+    assert_eq!(
+        decided.connect().unwrap().query(query).unwrap().rows.len(),
+        2
+    );
+
+    let help = Args::try_parse_from(["relate-bolt", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(help.contains("--load-csv-max-bytes <SIZE>"));
+    assert!(help.contains("RELATE_LOAD_CSV_MAX_BYTES"));
+}
+
+#[test]
 fn durability_mode_flag_parses_and_defaults_full() {
     // ADR-0470: the flag defers to RELATE_DURABILITY_MODE, then the
     // engine default (full) — `None` hands the resolution to the open.

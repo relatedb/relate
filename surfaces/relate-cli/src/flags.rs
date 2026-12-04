@@ -22,6 +22,12 @@ pub(crate) use lifecycle::LifecycleCommand;
 // `flags::…` call sites in `main` unchanged.
 pub(crate) mod env;
 
+// The LOAD CSV flag family (ADR-0081, ADR-0723): `--load-csv-dir`,
+// `--load-csv-max-bytes`, `--load-csv-remote` parse in their own module —
+// the `env`/`snapshot_format` extraction precedent, keeping this loop
+// under the file budget while the family grows.
+mod load_csv;
+
 // The --snapshot-format value: the grammar and the accepted-value list
 // (ADR-0163).
 mod snapshot_format;
@@ -115,6 +121,13 @@ pub(crate) struct Flags {
     /// absent or `0` (no bound).
     pub timeout: Option<std::time::Duration>,
     pub load_csv_dir: Option<std::path::PathBuf>,
+    /// `--load-csv-max-bytes SIZE` (ADR-0081): the per-file byte cap for a
+    /// local or remote `LOAD CSV` source — the SIZE grammar of the other
+    /// memory knobs, `1` through the 64 MiB ceiling, both enforced at this
+    /// arm so a bad value is a usage error. `None` defers to
+    /// `RELATE_LOAD_CSV_MAX_BYTES`, then the 8 MiB default (both resolved
+    /// at the open).
+    pub load_csv_max_bytes: Option<u64>,
     /// `--load-csv-remote` (ADR-0723): allow http(s) `LOAD CSV` sources
     /// through the CLI's fetcher. Parses in every build (ADR-0270); a build
     /// without the `load-csv-remote` feature fails closed when it is set.
@@ -170,6 +183,7 @@ impl Default for Flags {
             width: None,
             timeout: None,
             load_csv_dir: None,
+            load_csv_max_bytes: None,
             load_csv_remote: false,
             access: None,
             namespace: None,
@@ -242,6 +256,23 @@ fn parse_value<T, E: std::fmt::Display>(
     }
 }
 
+/// `parse_value`'s sibling for a value whose rejection is already
+/// authored in full — the range-gated knobs whose enforcer names the flag
+/// (`--max-traversal-depth`, `--load-csv-max-bytes`): the engine's typed
+/// error carries the whole line, so it prints as the `Error:` line with
+/// no `invalid {arg}:` prefix added and no `semantic error:` display
+/// prefix left on ([`env::semantic_message`]). One epilogue, never a
+/// second inline print-and-exit beside an authored enforcer.
+fn parse_authored_value<T>(parse: impl FnOnce() -> relate::Result<T>) -> T {
+    match parse() {
+        Ok(v) => v,
+        Err(e) => {
+            print_error(format!("Error: {}", env::semantic_message(e)));
+            std::process::exit(2);
+        }
+    }
+}
+
 /// Apply one session flag into `state`. Returns `true` when `arg` was a
 /// known session flag. Unknown flags return `false` so the caller can emit
 /// a scoped usage error. `scope` selects the synopsis for a missing or
@@ -253,6 +284,13 @@ fn apply_session_flag(
     state: &mut Flags,
     scope: HelpScope,
 ) -> bool {
+    // The LOAD CSV family (ADR-0081, ADR-0723) probes first, before the
+    // general match: its module owns the family's membership outright (the
+    // three names are spelled once, there), and `apply` returns false for
+    // a non-family token without consuming any argv.
+    if load_csv::apply(arg, args, i, state, scope) {
+        return true;
+    }
     match arg {
         "-h" | "--help" => {
             // Help wins instantly: stop parsing (later args are never
@@ -310,17 +348,6 @@ fn apply_session_flag(
             state.wal_dir = Some(std::path::PathBuf::from(take_value(
                 args, i, arg, scope, "a path",
             )));
-            true
-        }
-        "--load-csv-dir" => {
-            state.load_csv_dir = Some(std::path::PathBuf::from(take_value(
-                args, i, arg, scope, "a path",
-            )));
-            true
-        }
-        // Every build parses it (ADR-0270): only the fetch is feature-gated.
-        "--load-csv-remote" => {
-            state.load_csv_remote = true;
             true
         }
         "--checkpoint-interval-secs" => {
@@ -389,21 +416,17 @@ fn apply_session_flag(
             let value = take_value(args, i, arg, scope, "a hop count (1 through 2000)");
             // The range decision is the engine's one enforcer; its typed
             // error already carries the full authored line, so this arm
-            // prints it directly (the `--namespace` arm's shape), never
-            // re-spelled through `parse_value`'s prefix.
-            let parsed = value
-                .parse::<u32>()
-                .map_err(|_| format!("invalid {arg}: '{value}' is not a number"))
-                .and_then(|n| {
-                    relate::require_traversal_depth(arg, n).map_err(env::semantic_message)
-                });
-            match parsed {
-                Ok(n) => state.knobs.max_traversal_depth = Some(n),
-                Err(reason) => {
-                    print_error(format!("Error: {reason}"));
-                    std::process::exit(2);
-                }
-            }
+            // prints it through `parse_authored_value` — never re-spelled
+            // through `parse_value`'s prefix.
+            let n = parse_authored_value(|| {
+                value
+                    .parse::<u32>()
+                    .map_err(|_| {
+                        relate::Error::semantic(format!("invalid {arg}: '{value}' is not a number"))
+                    })
+                    .and_then(|n| relate::require_traversal_depth(arg, n))
+            });
+            state.knobs.max_traversal_depth = Some(n);
             true
         }
         "--load" => {

@@ -70,7 +70,7 @@ impl Args {
             // the server Args carries no flag of its own.
             markdown_body_properties: None,
             load_csv_dir: self.load_csv_dir.clone(),
-            load_csv_max_bytes: None,
+            load_csv_max_bytes: self.load_csv_max_bytes,
             advertised_address,
             // A network surface never fetches on a client's behalf: remote
             // LOAD CSV is a CLI-process opt-in (ADR-0723), and the server

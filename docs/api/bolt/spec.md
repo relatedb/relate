@@ -576,7 +576,8 @@ retain their own error messages.
 | `--wal-dir <PATH>` | unset | Local WAL directory (ignored for `:memory:`) |
 | `--checkpoint-interval-secs <N>` | `300` (`RELATE_CHECKPOINT_INTERVAL_SECS`) | Seconds between timed checkpoints when the WAL has work (ADR-0041). `0` disables the timer. Persistent URIs only. |
 | `--logical-graph-size-limit <SIZE>` | unset (`RELATE_LOGICAL_GRAPH_SIZE_LIMIT`; `0` or omit is unlimited) | Live graph + index cap in logical bytes (ADR-0042). `SIZE` is an integer (bytes) or an integer plus `b`/`bytes`/`mb`/`mib`/`gb`/`gib` (case-insensitive; optional space). `mb`/`gb` are SI; `mib`/`gib` are IEC. A `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` value that does not parse is rejected at startup the same way as a bad `--logical-graph-size-limit`. Growing writes are FAILURE `capacity exceeded: used=… limit=…` under `Neo.ClientError.General.TransactionOutOfMemoryError` (ADR-0307). |
-| `--load-csv-dir <PATH>` | denied (`RELATE_LOAD_CSV_DIR` fallback) | Allow local `LOAD CSV` only under this canonical directory; flag wins over environment. Regular files only; default per-file read cap is 8 MiB (ADR-0081). |
+| `--load-csv-dir <PATH>` | denied (`RELATE_LOAD_CSV_DIR` fallback) | Allow local `LOAD CSV` only under this canonical directory; flag wins over environment. Regular files only (ADR-0081). |
+| `--load-csv-max-bytes <SIZE>` | `8 MiB` (`RELATE_LOAD_CSV_MAX_BYTES` fallback) | Per-file byte cap for a `LOAD CSV` source (ADR-0081): an integer (bytes) or a size with `mb`/`mib`/`gb`/`gib`, `1` through 64 MiB. An over-cap source is a Bolt FAILURE naming the configured cap and the raise-spellings; `0`, an over-ceiling value, and a bad SIZE are rejected at startup naming the flag. The flag wins over the environment; a decided flag never reads the variable. |
 | `--tls-cert <PATH>` | unset | PEM certificate chain to present to TLS clients (server cert + intermediates; requires `--tls-key`). |
 | `--tls-key <PATH>` | unset | PEM private key for `--tls-cert` (requires `--tls-cert`). |
 | `--tls-client-ca <PATH>` | unset | PEM CA bundle; when set, TLS clients must present a CA-signed certificate (mTLS; requires `--tls-cert` and `--tls-key`). |
@@ -862,7 +863,8 @@ against a live server); a failing seed step stops the container. The
 startup banner echoes `uri`, the pass-through args, the config source,
 and the seed plan. Engine env vars (`RELATE_LOGICAL_GRAPH_SIZE_LIMIT`,
 `RELATE_DURABILITY_MODE`, `RELATE_CHECKPOINT_INTERVAL_SECS`,
-`RELATE_LOAD_CSV_DIR`) and `RELATE_AUTH` pass through untouched.
+`RELATE_LOAD_CSV_DIR`, `RELATE_LOAD_CSV_MAX_BYTES`) and `RELATE_AUTH` pass
+through untouched.
 
 ### TLS and plaintext policy
 
@@ -1472,7 +1474,10 @@ computed.
 
 Environment: `RELATE_LOAD_CSV_DIR` opts in when the flag is absent;
 without either setting local `LOAD CSV` is denied. The flag overrides the
-environment. Server-side LOAD CSV (`--load-csv-dir` and the env var) is
+environment. `RELATE_LOAD_CSV_MAX_BYTES` raises the per-file cap (a `SIZE`
+in bytes or mb/mib/gb/gib, `1` through 64 MiB, default 8 MiB) when the
+`--load-csv-max-bytes` flag is absent, the same fallback ladder.
+Server-side LOAD CSV (`--load-csv-dir` and the env var) is
 **library-level only** since ADR-0368 — no product binary exposes it; embed
 `relate_bolt::serve` to serve a store with a LOAD CSV root
 (see the [Bolt client example](examples/load_csv.md)).
@@ -1481,8 +1486,12 @@ and `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` (`0` or absent means unlimited) are the ot
 database-open fallbacks. With the root configured, relative paths and local
 `file:///` paths must resolve to regular files within it; traversal, symlink
 escapes, other schemes and unavailable files return a generic Bolt FAILURE
-`LOAD CSV file unavailable`, and a file over 8,388,608 bytes returns
-`LOAD CSV file exceeds byte limit`. An `http`/`https` source returns
+`LOAD CSV file unavailable`, and a file over the per-file cap returns
+`LOAD CSV file exceeds byte limit: the per-file cap is <cap>; split the
+file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES (up
+to 64 MiB), or build a new store with relate import` — the configured cap
+named, exact (`8 MiB (8388608 bytes)` at the default). An `http`/`https`
+source returns
 `LOAD CSV remote sources are not enabled`: the server never fetches on a
 client's behalf (ADR-0723). No path or OS error is included.
 Sources are memoized per statement.

@@ -92,6 +92,39 @@ fn markdown_bodies_from_setting(
     Ok(Some(relate_storage::MarkdownBodyProperties::parse(&spec)?))
 }
 
+/// The LOAD CSV per-file byte cap (ADR-0081) from an already-read
+/// `RELATE_LOAD_CSV_MAX_BYTES` value: unset, blank, and whitespace are
+/// `None` (the 8 MiB default); a present value uses the SIZE grammar of
+/// the CLI flag and the same 1..=64 MiB range the typed option enforces,
+/// so a bad value — or one that is not valid UTF-8 — fails the open
+/// naming the variable, never a silent fall-back to the default. Pure in
+/// the raw result, so tests never touch the process environment.
+pub(crate) fn load_csv_max_bytes_from_setting(
+    raw: std::result::Result<String, std::env::VarError>,
+) -> Result<Option<u64>> {
+    const NAME: &str = "RELATE_LOAD_CSV_MAX_BYTES";
+    let Some(raw) = present_env_value(NAME, raw)? else {
+        return Ok(None);
+    };
+    relate_executor::parse_load_csv_max_bytes(NAME, raw.trim()).map(Some)
+}
+
+/// The LOAD CSV per-file byte cap (ADR-0081), resolved once at open: the
+/// typed `OpenOptions` value wins — range-checked through the one
+/// enforcer, naming the field, the sibling knobs' shape
+/// ([`resolve_max_traversal_depth`]) — then `RELATE_LOAD_CSV_MAX_BYTES`,
+/// then `None` (the 8 MiB default, which `CsvPolicy::new` applies). The
+/// root's own ladder (`OpenOptions.load_csv_dir`, then
+/// `RELATE_LOAD_CSV_DIR`) for the cap; the direct `CsvPolicy::new`
+/// constructor keeps the generic invalid-configuration refusal for
+/// executor-level callers.
+pub(crate) fn resolve_load_csv_max_bytes(opts: &OpenOptions) -> Result<Option<u64>> {
+    match opts.load_csv_max_bytes {
+        Some(n) => relate_executor::require_load_csv_max_bytes("load_csv_max_bytes", n).map(Some),
+        None => load_csv_max_bytes_from_setting(std::env::var("RELATE_LOAD_CSV_MAX_BYTES")),
+    }
+}
+
 /// A renamed limit variable must not resolve as unset. Unset is unlimited,
 /// so a deployment still using the old name would open uncapped.
 fn reject_renamed_env(old: &str, new: &str) -> Result<()> {
