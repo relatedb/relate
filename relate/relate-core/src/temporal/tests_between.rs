@@ -1,10 +1,13 @@
 //! Temporal `duration.between` tests: the pair-domain classification and the
 //! per-unit shaping, beside the functions they cover (the additive/scaling
-//! family stays in `tests_arith.rs`, the cross-module temporal behavior in
+//! family stays in `tests_arith.rs`, the zoned-pair suite in
+//! `tests_between_zoned.rs`, the cross-module temporal behavior in
 //! `tests.rs`, and the out-of-range sweep in `tests_ranges.rs`).
 
 use super::*;
 use crate::temporal::parse_iso;
+
+use super::test_support::assert_between_table;
 
 /// A `Temporal::Time` (offset-carrying time of day at UTC) fixture: the
 /// time-only domain's shared operand shape.
@@ -119,18 +122,6 @@ fn time_of_day_with_unreadable_context_errors() {
         duration_between(&zoned, &ctx),
         Err(Error::ty("duration.between"))
     );
-}
-
-/// Run decomposition table rows: one `(operands, unit, expected)` triple
-/// per row, the shared assertion for every concern-split table below.
-fn assert_between_table(cases: &[(Temporal, Temporal, BetweenUnit, &str)]) {
-    for (a, b, unit, expected) in cases {
-        assert_eq!(
-            duration_between_unit(a, b, *unit).unwrap().iso_string(),
-            *expected,
-            "duration.between({a:?} → {b:?}, {unit:?})"
-        );
-    }
 }
 
 /// The month-end rows: a month counts only once the end day of month has

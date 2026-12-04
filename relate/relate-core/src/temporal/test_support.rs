@@ -13,7 +13,7 @@ pub(super) const EPOCH_REF_SECONDS: i64 = 469_020_674;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::Temporal;
+use super::{duration_between_unit, BetweenUnit, Temporal};
 use crate::Value;
 
 /// A naive datetime from its components — the one naive-instant builder
@@ -91,5 +91,19 @@ where
         let outcome =
             catch_unwind(AssertUnwindSafe(case)).unwrap_or_else(|_| panic!("{label} panicked"));
         assert!(outcome.is_err(), "{label} must fail, got {outcome:?}");
+    }
+}
+
+/// Run decomposition table rows: one `(operands, unit, expected)` triple
+/// per row, the shared assertion for every concern-split `between` table
+/// — the naive and civil domains in `tests_between`, the zoned-pair
+/// suite in `tests_between_zoned`.
+pub(super) fn assert_between_table(cases: &[(Temporal, Temporal, BetweenUnit, &str)]) {
+    for (a, b, unit, expected) in cases {
+        assert_eq!(
+            duration_between_unit(a, b, *unit).unwrap().iso_string(),
+            *expected,
+            "duration.between({a:?} → {b:?}, {unit:?})"
+        );
     }
 }

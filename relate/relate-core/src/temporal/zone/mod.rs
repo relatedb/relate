@@ -411,6 +411,28 @@ pub(super) fn resolve_wall_forward(
     }
 }
 
+/// Resolve a wall clock at a datetime pair's frame — the construction
+/// rule (ADR-0178) over the frame's two shapes: a tz-database
+/// `calendar` (a [`calendar_zone`] reading) resolves the wall clock the
+/// way [`resolve_wall_forward`] does — a DST gap shifts the clock
+/// forward by the gap, an overlap keeps the occurrence at `offset`
+/// while it is one of the two — and an offset-completable spelling
+/// (`None`) carries no calendar to re-resolve against, so the wall
+/// clock and its offset stand. Returns the resolved wall clock and its
+/// offset: the one stepped-wall policy the additive family's civil
+/// steps ([`super::arith`]) and the difference family's stepped start
+/// ([`super::between`]) both apply.
+pub(super) fn resolve_frame(
+    local: NaiveDateTime,
+    calendar: Option<&str>,
+    offset: i32,
+) -> Result<(NaiveDateTime, i32)> {
+    match calendar {
+        Some(zone) => resolve_wall_forward(zone, local, OverlapPolicy::Prefer(offset)),
+        None => Ok((local, offset)),
+    }
+}
+
 /// Resolve the named zone `zone` at the UTC instant `utc` to its UTC offset
 /// in seconds (ADR-0329, ADR-0340). Unlike a wall clock
 /// ([`zone_offset_at`]), an instant is never ambiguous, so an unknown zone
@@ -514,6 +536,25 @@ pub(super) fn iana_offset_at(zone: &str, at: IanaAt) -> Result<i32> {
         ZoneError::UnknownZone => unknown_zone_err(zone),
         ZoneError::NonexistentWallTime => ambiguous_datetime_err(),
     })
+}
+
+/// The offset a datetime pair's frame names at the UTC instant `utc`:
+/// the tz-database `calendar`'s own reading — an instant names exactly
+/// one offset in a calendar zone, never a gap or overlap — or, for an
+/// offset-completable spelling (`None`), the `fallback` offset, the
+/// value's own. The one frame-offset policy the additive family's
+/// sub-day tail ([`super::arith`]) and the difference family's
+/// end-instant re-expression ([`super::between`]) both read, so the
+/// frame cannot select two different offsets in the two directions.
+pub(super) fn frame_offset_at_utc(
+    calendar: Option<&str>,
+    fallback: i32,
+    utc: NaiveDateTime,
+) -> Result<i32> {
+    match calendar {
+        Some(zone) => iana_offset_at(zone, IanaAt::Utc(utc)),
+        None => Ok(fallback),
+    }
 }
 
 /// The offset and zone a `timezone` field (or an inherited source) names:

@@ -36,6 +36,8 @@ mod tests_avg;
 #[cfg(test)]
 mod tests_between;
 #[cfg(test)]
+mod tests_between_zoned;
+#[cfg(test)]
 mod tests_civil_zoned;
 #[cfg(test)]
 mod tests_clock;
@@ -527,6 +529,17 @@ pub(in crate::temporal) fn split_leading_sign(s: &str) -> (bool, &str) {
 /// and `between`'s unit arithmetic, which shares the signed-nanos convention.
 pub(super) fn utc_time_nanos(t: NaiveTime, offset: i32) -> i64 {
     time_to_nanos(t) - i64::from(offset) * 1_000_000_000
+}
+
+/// The wide epoch nanoseconds of a chrono UTC datetime: through the
+/// seconds pair, never `timestamp_nanos` (an `i64` that overflows far
+/// inside chrono's range). The chrono half of the one instant derivation
+/// — [`CivilZonedFields::epoch_nanos`] is the civil half — and the one
+/// spelling every within-`temporal` consumer reads: the relations' kind
+/// keys and `between`'s instant spans.
+fn utc_epoch_nanos(utc: NaiveDateTime) -> i128 {
+    let instant = utc.and_utc();
+    i128::from(instant.timestamp()) * 1_000_000_000 + i128::from(instant.timestamp_subsec_nanos())
 }
 
 /// The wall clock of a zoned datetime as its normalized `(year, month,

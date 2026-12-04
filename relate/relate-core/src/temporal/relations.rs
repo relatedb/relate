@@ -23,8 +23,8 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use super::field::average_length_seconds;
 use super::zone::{add_offset, zone_region};
 use super::{
-    utc_time_nanos, CivilZonedFields, Temporal, TemporalKind, WallClockParts, ZoneId, ZonedParts,
-    NANOS_PER_SECOND,
+    utc_epoch_nanos, utc_time_nanos, CivilZonedFields, Temporal, TemporalKind, WallClockParts,
+    ZoneId, ZonedParts, NANOS_PER_SECOND,
 };
 
 /// The one view over the zoned partition (ADR-0683) — the facts the
@@ -191,15 +191,6 @@ fn compare_keys(a: KindKey<'_>, b: KindKey<'_>) -> Option<Ordering> {
         // is defined for them), answer the null result.
         _ => None,
     }
-}
-
-/// The wide epoch nanoseconds of a chrono UTC datetime: through the
-/// seconds pair, never `timestamp_nanos` (an `i64` that overflows far
-/// inside chrono's range). The chrono half of the one instant derivation
-/// — [`CivilZonedFields::epoch_nanos`] is the civil half.
-fn utc_epoch_nanos(utc: NaiveDateTime) -> i128 {
-    let instant = utc.and_utc();
-    i128::from(instant.timestamp()) * 1_000_000_000 + i128::from(instant.timestamp_subsec_nanos())
 }
 
 impl Temporal {
