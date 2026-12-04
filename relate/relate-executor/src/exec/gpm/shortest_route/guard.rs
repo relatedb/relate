@@ -242,9 +242,13 @@ pub(super) fn route_shape<'p>(
             let n = resolve_gpm_count(count.as_ref(), 1, params).ok()?;
             counted(n, *group)?
         }
-        // `ANY` / `ANY k` keeps the `k` shortest, matching `exec/gpm/selector.rs`.
-        PathSelector::Any(count) => {
-            let n = resolve_gpm_count(count.as_ref(), 1, params).ok()?;
+        // `ANY` / `ANY k` keeps the `k` shortest with the engine's tie-break
+        // (ADR-0203), matching `exec/gpm/selector.rs`. Bare `ANY` routes
+        // through `Keep::Paths(1)` so equal-length ties keep deterministic
+        // tie-break parity with GPM.
+        PathSelector::Any(None) => Selection::Count(Keep::Paths(1)),
+        PathSelector::Any(Some(count)) => {
+            let n = resolve_gpm_count(Some(count), 1, params).ok()?;
             counted(n, false)?
         }
         PathSelector::All => return None,

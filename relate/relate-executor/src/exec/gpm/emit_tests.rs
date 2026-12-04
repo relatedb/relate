@@ -288,9 +288,9 @@ fn exists_probe_answers_what_the_engine_answers() {
     }
 }
 
-/// The GPM selector path's half of the cap charge (LABS-1301): a selector
-/// the route declines (`SHORTEST 2` — the route takes only the count-1
-/// shapes) enumerates through the selector tail, and a `LIMIT` over it
+/// The GPM selector path's half of the cap charge: a selector the route
+/// declines (`SHORTEST 2 WALK` — the route declines `WALK` with a count
+/// selector) enumerates through the selector tail, and a `LIMIT` over it
 /// used to leave the cap uncharged, so the caller's input-row loop ran
 /// every row. The observable is the funnel's node-read count: the capped
 /// run resolves the unbound `:B` candidates once, the eager run once per
@@ -299,8 +299,9 @@ fn exists_probe_answers_what_the_engine_answers() {
 fn selector_limit_stops_the_input_row_loop_on_the_gpm_path() {
     let graph = fan_in(20);
 
-    let q =
-        |limit: &str| format!("MATCH (a:A) MATCH p = SHORTEST 2 (a)-[:R*]-(b:B) RETURN p{limit}");
+    let q = |limit: &str| {
+        format!("MATCH (a:A) MATCH p = SHORTEST 2 WALK (a)-[:R*]-(b:B) RETURN p{limit}")
+    };
     let _ = crate::ctx::take_node_reads();
     let limited = exec_cypher(&graph, &q(" LIMIT 1"));
     let limited_reads = crate::ctx::take_node_reads();
