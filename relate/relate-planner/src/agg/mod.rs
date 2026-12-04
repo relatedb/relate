@@ -166,41 +166,34 @@ fn check_item_grouping(
 ) -> Result<()> {
     let mut leaves = Vec::new();
     collect_non_agg_leaves(expr, &mut leaves);
-    let mut offending: Vec<String> = Vec::new();
-    // A rejected leaf whose shape names no variable (a chained property
-    // `a.p.q`, a parameter property `$p.x`, map-projection shorthand on a
-    // non-variable target) must still raise: the rejection is decided by the
-    // leaf, the *name* in its message is best-effort. Gating on the name
-    // list instead let those leaves pass silently.
-    let mut rejected = false;
-    for leaf in &leaves {
-        if !leaf_allowed_as_group(leaf, group_keys, imports) {
-            rejected = true;
-            push_offending_name(leaf, &mut offending);
-        }
-    }
-    if rejected {
+    let offending: Vec<&Expr> = leaves
+        .iter()
+        .filter(|leaf| !leaf_allowed_as_group(leaf, group_keys, imports))
+        .collect();
+    if !offending.is_empty() {
         return Err(non_grouping_ref(&offending));
     }
     check_nested_scope_refs(expr, group_keys, imports, outer_names)
 }
 
-/// Record the variable a rejected leaf reads from, once — the description
-/// names each offending variable, mirroring Neo4j's 42I18 text.
-fn push_offending_name(leaf: &Expr, out: &mut Vec<String>) {
-    if let Some(name) = leaf_root_name(leaf) {
-        let name = name.to_string();
-        if !out.contains(&name) {
-            out.push(name);
-        }
-    }
-}
-
 /// The non-grouping-reference rejection the item and nested-scope walks
 /// raise. One construction, so both channels spell the same policy; the
-/// offending variables are named when the walk knows them.
-fn non_grouping_ref(offending: &[String]) -> Error {
-    let named = match offending {
+/// offending variables are derived from the rejected leaves when the walk
+/// knows them, mirroring Neo4j's 42I18 text. A rejected leaf whose shape
+/// names no variable (a chained property `a.p.q`, a property of a
+/// row-reading container `{a: n}.a`, map-projection shorthand on a
+/// non-variable target) still raises with no name suffix when no rejected
+/// leaf names a variable.
+fn non_grouping_ref(offending: &[&Expr]) -> Error {
+    let mut names: Vec<&SmallName> = Vec::new();
+    for leaf in offending {
+        if let Some(name) = leaf_root_name(leaf) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    let named = match names.as_slice() {
         [] => String::new(),
         [one] => format!(": the expression contains a non-grouping sub-expression `{one}`"),
         [rest @ .., last] => format!(
@@ -242,8 +235,7 @@ fn check_nested_scope_refs(
         let root = leaf_root_name(leaf);
         if leaf_is_offending(root, outer_names) && !leaf_allowed_as_group(leaf, group_keys, imports)
         {
-            let offending: Vec<String> = root.map(ToString::to_string).into_iter().collect();
-            return Err(non_grouping_ref(&offending));
+            return Err(non_grouping_ref(&[leaf]));
         }
     }
     Ok(())
@@ -398,32 +390,33 @@ fn nested_scope_leaves(
 
 /// The atomic-leaf classification the grouping walks share: a bare
 /// variable, a static property whose target carries no aggregation and
-/// mentions no scope input ([`mentions_scope_input`]; chains stay
-/// whole — `a.p.q` is one leaf), or a dynamic property whose target is
-/// a bare variable AND whose key is a per-row constant
-/// (`is_seek_const`'s literal-and-parameter set, the one home of that
-/// vocabulary). The dynamic arm's variable-target gate is the
-/// resolution contract: a dynamic leaf resolves through its base
-/// variable (`leaf_root_name`), so a dynamic property of a chained or
-/// computed target (`a.meta[$k]`, `f(a)[$k]`) is NOT an atomic leaf —
-/// it descends, and its base leaf resolves through the base-variable
-/// allowance exactly as it did before the dynamic shape landed. A
-/// property whose target carries an aggregation is not a row leaf
-/// either — its value comes from the aggregate's own result
-/// (`max(a.p).q`, `collect(n)[0].q`) — and neither is one whose target
-/// mentions no scope input: it reads nothing the statement does not
-/// spell, so the walk descends into the target and finds its leaves,
-/// exactly as it already does through the call and indexing shapes
-/// (`{a: 1}.a` and `date('2024-01-01').year` beside an aggregate are
-/// constants, like `size('abc')` and `[1, 2][0]`). A dynamic property
-/// with a row-expression key is not a row leaf: the key is a row read
-/// the grouping discipline must see as its own leaf (`a[k]` under
-/// `GROUP BY a` with a per-row `k` stays rejected, so the
+/// mentions a row variable ([`mentions_row_var`]; chains stay whole —
+/// `a.p.q` is one leaf), or a dynamic property whose target is a bare
+/// variable AND whose key is a per-row constant (`is_seek_const`'s
+/// literal-and-parameter set, the one home of that vocabulary). The
+/// dynamic arm's variable-target gate is the resolution contract: a
+/// dynamic leaf resolves through its base variable (`leaf_root_name`),
+/// so a dynamic property of a chained or computed target (`a.meta[$k]`,
+/// `f(a)[$k]`) is NOT an atomic leaf — it descends, and its base leaf
+/// resolves through the base-variable allowance exactly as it did
+/// before the dynamic shape landed. A property whose target carries an
+/// aggregation is not a row leaf either — its value comes from the
+/// aggregate's own result (`max(a.p).q`, `collect(n)[0].q`) — and
+/// neither is one whose target mentions no row variable: literals,
+/// client parameters (`$p.x`, `date($d).year`), folded values, and
+/// volatile calls (`rand().x`) read nothing from the group's rows, so
+/// the walk descends into the target and finds no row leaves, exactly
+/// as it already does through the call and indexing shapes (`{a: 1}.a`,
+/// `date('2024-01-01').year`, and `$p.x` beside an aggregate are not
+/// grouping inputs, like `size('abc')` and `[1, 2][0]`). A dynamic
+/// property with a row-expression key is not a row leaf: the key is a
+/// row read the grouping discipline must see as its own leaf (`a[k]`
+/// under `GROUP BY a` with a per-row `k` stays rejected, so the
 /// base-variable allowance can never admit a group-varying key).
 fn is_row_leaf(expr: &Expr) -> bool {
     match expr {
         Expr::Variable(_) => true,
-        Expr::Property { expr: target, .. } => !is_agg_expr(target) && mentions_scope_input(target),
+        Expr::Property { expr: target, .. } => !is_agg_expr(target) && mentions_row_var(target),
         Expr::DynamicProperty { expr: target, key } => {
             matches!(target.as_ref(), Expr::Variable(_)) && key.is_seek_const()
         }
@@ -431,35 +424,26 @@ fn is_row_leaf(expr: &Expr) -> bool {
     }
 }
 
-/// The property arm's one question, stated negatively: whether `expr`
-/// mentions anything the statement itself does not spell — a variable
-/// of the row's scope, answered by the IR's own variable walk
-/// (`all_vars_satisfy` over an always-false predicate: a mention is
-/// that walk's failure) or a client parameter anywhere under it
-/// (`mentions_parameter`), both halves answered with the same deep
-/// reach — the parameter probe rides the same descent into the
-/// pattern- and subquery-bearing payloads the variable walk takes, so
-/// a target nesting a parameter under either (`COUNT { RETURN $k }`,
-/// a pattern's property map) reads as an input like a bare one. No
-/// expression vocabulary is listed here — the two walks answer it — so
-/// every no-input spelling falls out at once: a constructor's
-/// argument, arithmetic inside a container (`{a: 1 + 2}.a`), a
-/// chained component of a constant (`{a: {b: 2}}.a.b`), the lowering's
-/// folded value.
+/// The property arm's one question: whether `expr` mentions any variable
+/// of the row's scope, answered by the IR's own deep variable walk
+/// (`all_vars_satisfy` over an always-false predicate: any mention —
+/// including inside nested patterns or subquery bodies — is that walk's
+/// failure). Only row variables make a property target an atomic row
+/// leaf; no expression vocabulary is listed here, so every non-row
+/// spelling falls out at once: literals, containers (`{a: 1 + 2}.a`),
+/// chained constants (`{a: {b: 2}}.a.b`), client parameters (`$p.x`,
+/// `date($d).year`, `(COUNT { RETURN $k }).x`), and folded values.
 ///
-/// The parameter is the one subtraction from the crate's
-/// statement-constant notion (`literal::is_statement_constant` admits
-/// parameters; a parameter property (`$p.x`) and a constructor of one
-/// (`date($d).year`) stay row leaves under the grouping discipline).
-/// Volatile call sites are deliberately not inputs here: the reference
-/// engine's aggregation gate reads inputs only and admits
-/// `count(*) * rand()` and `count(*) * rand().x` — the latter
-/// answering the evaluator's property-on-float type error, not a
-/// grouping rejection — so the statement-constant notion's volatile
-/// exclusion (core's `is_statement_volatile`) stays a filter-policy
+/// Neither client parameters nor volatile call sites are row/grouping
+/// inputs here: a client parameter's value is fixed for the statement
+/// (never per-row), and the reference engine's aggregation gate admits
+/// both `$p.x` / `date($d).year` and `count(*) * rand()` /
+/// `count(*) * rand().x` (the last answering the evaluator's
+/// property-on-float type error, not a grouping rejection). Core's
+/// volatile exclusion (`is_statement_volatile`) stays a filter-policy
 /// fact, never a grouping one.
-fn mentions_scope_input(expr: &Expr) -> bool {
-    !relate_ir::all_vars_satisfy(expr, |_| false) || relate_ir::mentions_parameter(expr)
+fn mentions_row_var(expr: &Expr) -> bool {
+    !relate_ir::all_vars_satisfy(expr, |_| false)
 }
 
 fn collect_non_agg_leaves(expr: &Expr, out: &mut Vec<Expr>) {

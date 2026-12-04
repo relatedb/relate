@@ -1,0 +1,441 @@
+//! The statically-typed argument signature table: the row model
+//! (`StaticInputSignature`, `StaticInputSlot`, `ListAdmission`), the
+//! slot constants and the rows themselves, beside the one decision
+//! reader ([`static_input_rejection`]) — a private sibling of
+//! [`crate::static_input_types`] (the kind vocabulary the rows judge),
+//! which re-exports this module's public surface through its one public
+//! path. Every row is live-verified (Neo4j 2026.10.1): a row joins on
+//! probe evidence, never by derivation from the catalogue's declared
+//! parameter types (`reverse`, declared `STRING | LIST<ANY>`, answers
+//! only at runtime).
+
+use super::static_input_types::StaticArgKind;
+
+/// How a statically-known LIST argument is judged against a slot —
+/// private beside the table that constructs it: the row type is the
+/// table's own vocabulary, read only by [`static_input_rejection`], and
+/// never parts the module's public surface (the one-public-path rule).
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum ListAdmission {
+    /// By [`StaticArgKind::admitted_by`] membership alone — a `List` row
+    /// in `accepts` admits every list, whatever its elements.
+    Plain,
+    /// A list admits only when its elements are uniformly `of` (live's
+    /// `split()` delimiter: `STRING | LIST<STRING>`); a uniform other
+    /// element kind is the compile-time rejection; unknown or
+    /// heterogeneous elements defer to the runtime.
+    ElementsOf(StaticArgKind),
+    /// A list argument always defers to the runtime — the reference
+    /// engine's `toInteger()`/`toBoolean()` hole: a list literal answers
+    /// only per row (live: `toInteger([1])` is the runtime `TypeError`)
+    /// while every other refused kind rejects during semantic analysis.
+    Defer,
+}
+
+/// One argument position's compile-time rule: the kinds a statically-known
+/// argument may carry, live's expected-type phrase for the mismatch
+/// sentence, and the list-argument policy — the table's own row type,
+/// private beside it.
+struct StaticInputSlot {
+    accepts: &'static [StaticArgKind],
+    expected: &'static str,
+    lists: ListAdmission,
+}
+
+/// One builtin's statically-typed argument positions. The public facts
+/// are the ones the executor registry's drift test reads: the name and
+/// the judged-argument-count bounds. `min_args`/`max_args` are the
+/// argument counts the reference engine type-checks — a count outside
+/// the range is the arity rule's rejection, which live reports before
+/// any argument type (`bTrim(1, 2, 3)` is "Too many parameters"), so
+/// the table judges nothing there. `slots` is the module's own: the
+/// positions' rules, read only by [`static_input_rejection`].
+pub struct StaticInputSignature {
+    /// The lookup key: the lower-case call name (the
+    /// [`crate::builtin_returns_list`] convention).
+    pub name: &'static str,
+    pub min_args: usize,
+    pub max_args: usize,
+    slots: &'static [StaticInputSlot],
+}
+
+impl StaticInputSignature {
+    /// Whether a call with `count` arguments is this table's to judge.
+    pub fn judges_count(&self, count: usize) -> bool {
+        (self.min_args..=self.max_args).contains(&count)
+    }
+}
+
+const STRING_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[StaticArgKind::String, StaticArgKind::Null],
+    expected: "String",
+    lists: ListAdmission::Plain,
+};
+
+const INTEGER_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[StaticArgKind::Integer, StaticArgKind::Null],
+    expected: "Integer",
+    lists: ListAdmission::Plain,
+};
+
+/// The statically-typed argument signatures, keyed by lower-case name.
+/// Every row is live-verified (Neo4j 2026.10.1, probes pinned in the
+/// front-end tests): the `expected` phrases are live's own spellings.
+/// Private beside its two named readers ([`static_input_signature`],
+/// [`static_input_signatures`]) — the table has one public path.
+const STATIC_INPUT_SIGNATURES: &[StaticInputSignature] = &[
+    StaticInputSignature {
+        name: "char_length",
+        min_args: 1,
+        max_args: 1,
+        slots: &[STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "character_length",
+        min_args: 1,
+        max_args: 1,
+        slots: &[STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "lower",
+        min_args: 1,
+        max_args: 1,
+        slots: &[STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "tolower",
+        min_args: 1,
+        max_args: 1,
+        slots: &[STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "toupper",
+        min_args: 1,
+        max_args: 1,
+        slots: &[STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "upper",
+        min_args: 1,
+        max_args: 1,
+        slots: &[STRING_SLOT],
+    },
+    // `trim([[LEADING | TRAILING | BOTH] [trimCharacter] FROM] input)` in
+    // every positional spelling: live type-checks each present position as
+    // STRING (`trim(1, 'x', 'y')`, `trim('both', 1, 'y')`,
+    // `trim('both', 'x', 1)`, `trim(1, 2)`).
+    StaticInputSignature {
+        name: "trim",
+        min_args: 1,
+        max_args: 3,
+        slots: &[STRING_SLOT, STRING_SLOT, STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "ltrim",
+        min_args: 1,
+        max_args: 2,
+        slots: &[STRING_SLOT, STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "rtrim",
+        min_args: 1,
+        max_args: 2,
+        slots: &[STRING_SLOT, STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "btrim",
+        min_args: 1,
+        max_args: 2,
+        slots: &[STRING_SLOT, STRING_SLOT],
+    },
+    // The normal-form keyword argument is a value-domain rule live answers
+    // with its own sentence (`Invalid normal form, expected NFC, NFD,
+    // NFKC, NFKD`), never a type mismatch — only the input position is
+    // this table's.
+    StaticInputSignature {
+        name: "normalize",
+        min_args: 1,
+        max_args: 2,
+        slots: &[STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "split",
+        min_args: 2,
+        max_args: 2,
+        slots: &[
+            STRING_SLOT,
+            StaticInputSlot {
+                accepts: &[StaticArgKind::String, StaticArgKind::Null],
+                expected: "String or List<String>",
+                lists: ListAdmission::ElementsOf(StaticArgKind::String),
+            },
+        ],
+    },
+    StaticInputSignature {
+        name: "left",
+        min_args: 2,
+        max_args: 2,
+        slots: &[STRING_SLOT, INTEGER_SLOT],
+    },
+    StaticInputSignature {
+        name: "right",
+        min_args: 2,
+        max_args: 2,
+        slots: &[STRING_SLOT, INTEGER_SLOT],
+    },
+    StaticInputSignature {
+        name: "substring",
+        min_args: 2,
+        max_args: 3,
+        slots: &[STRING_SLOT, INTEGER_SLOT, INTEGER_SLOT],
+    },
+    // The limit position is deliberately absent: the corpus pins the
+    // runtime `TypeError` for a wrong-typed limit (`replace(…, '3')`),
+    // a recorded deviation from live's compile-time answer.
+    StaticInputSignature {
+        name: "replace",
+        min_args: 3,
+        max_args: 4,
+        slots: &[STRING_SLOT, STRING_SLOT, STRING_SLOT],
+    },
+    StaticInputSignature {
+        name: "size",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[
+                StaticArgKind::String,
+                StaticArgKind::List(None),
+                StaticArgKind::Vector,
+                StaticArgKind::Null,
+            ],
+            expected: "String, Vector or List<T>",
+            lists: ListAdmission::Plain,
+        }],
+    },
+    StaticInputSignature {
+        name: "abs",
+        min_args: 1,
+        max_args: 1,
+        slots: &[numeric_slot("Float or Integer")],
+    },
+    StaticInputSignature {
+        name: "sign",
+        min_args: 1,
+        max_args: 1,
+        slots: &[numeric_slot("Float or Integer")],
+    },
+    // An INTEGER admits (subsumption: live answers `sqrt(4)` = 2.0), but
+    // the sentence names the declared parameter (`expected Float`).
+    StaticInputSignature {
+        name: "sqrt",
+        min_args: 1,
+        max_args: 1,
+        slots: &[numeric_slot("Float")],
+    },
+    StaticInputSignature {
+        name: "ceil",
+        min_args: 1,
+        max_args: 1,
+        slots: &[numeric_slot("Float")],
+    },
+    StaticInputSignature {
+        name: "floor",
+        min_args: 1,
+        max_args: 1,
+        slots: &[numeric_slot("Float")],
+    },
+    StaticInputSignature {
+        name: "round",
+        min_args: 1,
+        max_args: 3,
+        slots: &[numeric_slot("Float")],
+    },
+    StaticInputSignature {
+        name: "head",
+        min_args: 1,
+        max_args: 1,
+        slots: &[LIST_SLOT],
+    },
+    StaticInputSignature {
+        name: "tail",
+        min_args: 1,
+        max_args: 1,
+        slots: &[LIST_SLOT],
+    },
+    StaticInputSignature {
+        name: "labels",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[StaticArgKind::Node, StaticArgKind::Null],
+            expected: "Node",
+            lists: ListAdmission::Plain,
+        }],
+    },
+    StaticInputSignature {
+        name: "startnode",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
+            expected: "Relationship",
+            lists: ListAdmission::Plain,
+        }],
+    },
+    StaticInputSignature {
+        name: "endnode",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[StaticArgKind::Relationship, StaticArgKind::Null],
+            expected: "Relationship",
+            lists: ListAdmission::Plain,
+        }],
+    },
+    StaticInputSignature {
+        name: "nodes",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[StaticArgKind::Path, StaticArgKind::Null],
+            expected: "Path",
+            lists: ListAdmission::Plain,
+        }],
+    },
+    StaticInputSignature {
+        name: "relationships",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[StaticArgKind::Path, StaticArgKind::Null],
+            expected: "Path",
+            lists: ListAdmission::Plain,
+        }],
+    },
+    StaticInputSignature {
+        name: "tointeger",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[
+                StaticArgKind::String,
+                StaticArgKind::Integer,
+                StaticArgKind::Float,
+                StaticArgKind::Boolean,
+                StaticArgKind::Null,
+            ],
+            expected: "Boolean, Float, Integer or String",
+            lists: ListAdmission::Defer,
+        }],
+    },
+    StaticInputSignature {
+        name: "toboolean",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[
+                StaticArgKind::String,
+                StaticArgKind::Integer,
+                StaticArgKind::Boolean,
+                StaticArgKind::Null,
+            ],
+            expected: "Boolean, Integer or String",
+            lists: ListAdmission::Defer,
+        }],
+    },
+    // Entities admit statically (live's `isEmpty(node)` answers at
+    // runtime, its signature accepting the map-like family) while the
+    // fixed call-declared kinds refuse.
+    StaticInputSignature {
+        name: "isempty",
+        min_args: 1,
+        max_args: 1,
+        slots: &[StaticInputSlot {
+            accepts: &[
+                StaticArgKind::String,
+                StaticArgKind::List(None),
+                StaticArgKind::Map,
+                StaticArgKind::Node,
+                StaticArgKind::Relationship,
+                StaticArgKind::Null,
+            ],
+            expected: "Map, Node, Relationship, String or List<T>",
+            lists: ListAdmission::Plain,
+        }],
+    },
+];
+
+/// The numeric slot: INTEGER and FLOAT both admit, `expected` is the
+/// caller's phrase (live: `abs('a')` says "Float or Integer", `sqrt('a')`
+/// says "Float").
+const fn numeric_slot(expected: &'static str) -> StaticInputSlot {
+    StaticInputSlot {
+        accepts: &[
+            StaticArgKind::Integer,
+            StaticArgKind::Float,
+            StaticArgKind::Null,
+        ],
+        expected,
+        lists: ListAdmission::Plain,
+    }
+}
+
+const LIST_SLOT: StaticInputSlot = StaticInputSlot {
+    accepts: &[StaticArgKind::List(None), StaticArgKind::Null],
+    expected: "List<T>",
+    lists: ListAdmission::Plain,
+};
+
+/// The statically-typed argument signature a call name carries, or `None`.
+/// Names arrive lower-cased (the [`crate::builtin_returns_list`]
+/// convention).
+pub fn static_input_signature(name: &str) -> Option<&'static StaticInputSignature> {
+    STATIC_INPUT_SIGNATURES.iter().find(|sig| sig.name == name)
+}
+
+/// Every signature row, for the executor registry's drift test — the one
+/// reader that pins every row to a catalogued function whose argument
+/// counts the table's bounds cover.
+pub fn static_input_signatures() -> &'static [StaticInputSignature] {
+    STATIC_INPUT_SIGNATURES
+}
+
+/// The compile-time rejection decision for one judged argument position:
+/// `Some(expected)` when a statically-known `kind` is refused — the
+/// expected-type phrase the mismatch sentence renders — and `None` when
+/// the position admits the kind or defers it to the runtime.
+pub fn static_input_rejection(
+    signature: &StaticInputSignature,
+    position: usize,
+    kind: &StaticArgKind,
+) -> Option<&'static str> {
+    let slot = signature.slots.get(position)?;
+    let rejected = match kind {
+        StaticArgKind::List(Some(elements)) => match &slot.lists {
+            // The element rule: uniformly the admitted element kind
+            // passes, uniformly another kind refuses, and the sentence
+            // names the actual element (`split('a', [1])` was
+            // `List<Integer>`); a uniform NULL defers — null propagates,
+            // the runtime answers (live 2026.10.1: `split('a', [null])`
+            // is null and `split('', [null])` is `['']`, the empty-input
+            // branch firing before the separator list is decoded).
+            ListAdmission::ElementsOf(of) => match elements.as_ref() {
+                kind if kind == of => false,
+                StaticArgKind::Null => return None,
+                _ => true,
+            },
+            // The deliberate hole: a list answers only per row.
+            ListAdmission::Defer => return None,
+            ListAdmission::Plain => !kind.admitted_by(slot.accepts),
+        },
+        StaticArgKind::List(None) => match &slot.lists {
+            // Unknown elements: a plain membership slot judges the list
+            // kind itself, a conditional or deferred policy does not.
+            ListAdmission::Plain => !kind.admitted_by(slot.accepts),
+            ListAdmission::ElementsOf(_) | ListAdmission::Defer => return None,
+        },
+        other => !other.admitted_by(slot.accepts),
+    };
+    rejected.then_some(slot.expected)
+}

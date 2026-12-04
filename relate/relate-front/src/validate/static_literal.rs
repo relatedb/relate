@@ -20,7 +20,7 @@ use relate_core::{builtin_returns_list, temporal::TemporalKind, LiteralValueKind
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, LiteralValue};
 
-use crate::ast::tree::{is_boolean_operator, unparen};
+use crate::ast::tree::unparen;
 
 /// The env-less default of [`static_type_in`]: every variable is
 /// runtime-decided.
@@ -56,19 +56,26 @@ pub(super) fn static_type_in(
         // and is checked at runtime.
         Expr::Literal(_) | Expr::Parameter(_) => static_value_kind(expr),
         Expr::Variable(name) => env(name),
-        Expr::List(_) => Some(LiteralValueKind::List),
-        Expr::Map(_) => Some(LiteralValueKind::Map),
-        Expr::Unary(unary) => match unary.op {
-            "NOT" => Some(LiteralValueKind::Boolean),
-            // A sign is transparent to the operand's numeric type — the
-            // lexicon's pair, never a re-derived spelling.
-            op if is_negate_operator(op) || is_unary_plus_operator(op) => {
-                static_type_in(&unary.expr, env).filter(|ty| ty.is_numeric())
-            }
-            _ => None,
-        },
-        Expr::Binary(binary) => static_binary_type(binary.op, &binary.left, &binary.right, env),
-        Expr::Comparison(_) => Some(LiteralValueKind::Boolean),
+        // The shape-decided arms read relate-core's one shape home —
+        // the same mapping the plan-cache hit veto's pin-model mirror
+        // reads, so the two folds can never disagree about a shape.
+        Expr::List(_) => Some(relate_core::shape_kind(relate_core::DecidedShape::List)),
+        Expr::Map(_) => Some(relate_core::shape_kind(relate_core::DecidedShape::Map)),
+        // The operator arms fold through relate-core's one operator
+        // table — the same policy the plan-cache hit veto's
+        // re-derivation folds through, so the cold compile and the
+        // veto's re-fold can never disagree.
+        Expr::Unary(unary) => {
+            relate_core::unary_operator_kind(unary.op, static_type_in(&unary.expr, env))
+        }
+        Expr::Binary(binary) => relate_core::binary_operator_kind(
+            binary.op,
+            static_type_in(&binary.left, env),
+            static_type_in(&binary.right, env),
+        ),
+        Expr::Comparison(_) => Some(relate_core::shape_kind(
+            relate_core::DecidedShape::Comparison,
+        )),
         _ => None,
     }
 }
@@ -608,81 +615,6 @@ pub(super) fn is_negate_operator(op: &str) -> bool {
 /// re-deriving a spelling inline.
 pub(super) fn is_unary_plus_operator(op: &str) -> bool {
     op == "+"
-}
-
-/// The numeric promotion of a binary arithmetic over two *numeric* kinds —
-/// the one Int/Float decision, with the numeric precondition in the same
-/// home: `None` unless both operands are numeric.
-fn numeric_result(left: LiteralValueKind, right: LiteralValueKind) -> Option<LiteralValueKind> {
-    if !left.is_numeric() || !right.is_numeric() {
-        return None;
-    }
-    Some(
-        if left == LiteralValueKind::Float || right == LiteralValueKind::Float {
-            LiteralValueKind::Float
-        } else {
-            LiteralValueKind::Integer
-        },
-    )
-}
-
-/// The one `+` operand-pair classification (Neo4j's result rule): a
-/// container or null operand stays runtime-decided (append/propagation);
-/// a String operand makes it a String concatenation; two numerics take
-/// the numeric promotion; every other pair is runtime-decided. The
-/// operator table's `+` arm is its one consumer — a `reduce` body's `+`
-/// reaches it through `static_type_in`/`static_binary_type` like every
-/// other operator.
-fn plus_result(left: LiteralValueKind, right: LiteralValueKind) -> Option<LiteralValueKind> {
-    use LiteralValueKind::*;
-    match (left, right) {
-        // `+` with null propagates null at runtime — the pair stays
-        // runtime-decided, the module's convention for every null.
-        (Null, _) | (_, Null) => None,
-        // A container operand makes the sum an append/merge the static
-        // rule cannot rank.
-        (List, _) | (_, List) | (Map, _) | (_, Map) => None,
-        (String, _) | (_, String) => Some(String),
-        _ => numeric_result(left, right),
-    }
-}
-
-/// The one arithmetic-operator result policy: `+` takes the
-/// concatenation/append classification, `^` always Float, every other
-/// operator the numeric promotion — with the numeric precondition
-/// [`numeric_result`] owns.
-fn arithmetic_result(
-    op: &str,
-    left: LiteralValueKind,
-    right: LiteralValueKind,
-) -> Option<LiteralValueKind> {
-    if op == "+" {
-        return plus_result(left, right);
-    }
-    if op == "^" {
-        return numeric_result(left, right).map(|_| LiteralValueKind::Float);
-    }
-    numeric_result(left, right)
-}
-
-/// The result type of a binary operator over statically-typed operands, or
-/// `None` when it is not decided (a non-numeric operand of an arithmetic
-/// operator, an unknown operator, an operand of unknown type).
-fn static_binary_type(
-    op: &str,
-    left: &Expr,
-    right: &Expr,
-    env: &impl Fn(&relate_names::SmallName) -> Option<LiteralValueKind>,
-) -> Option<LiteralValueKind> {
-    match op {
-        _ if is_boolean_operator(op) => Some(LiteralValueKind::Boolean),
-        _ if is_arithmetic_op(op) => {
-            let left = static_type_in(left, env)?;
-            let right = static_type_in(right, env)?;
-            arithmetic_result(op, left, right)
-        }
-        _ => None,
-    }
 }
 
 /// A constant operand's fold outcome. `Map` is a map literal: its *type* is

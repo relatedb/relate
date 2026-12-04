@@ -167,6 +167,7 @@ impl<'a> Route<'a> {
             all: shape.selection.all(),
             skip: None,
             scratch: Default::default(),
+            bfs: Some(&caches.bfs),
             interior,
             rels: prepared.admission,
             edge_pred,

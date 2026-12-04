@@ -1,42 +1,56 @@
-//! An aggregate combined with a constant that has a property access —
-//! a map literal's property (`count(*) * {a: 1}.a`), a temporal
-//! constructor's component (`count(*) * date('2024-01-01').year`), a
-//! point constructor's coordinate (`count(*) *
-//! point({x: 1.0, y: 2.0}).x`), and arithmetic over one
-//! (`count(*) * ({a: 1}.a + 1)`) — is accepted with the constant's
-//! value, found by differential testing against the reference engine:
-//! the grouping walk's atomic-leaf classification descends into a
-//! property whose target mentions no scope input (no row variable, no
-//! client parameter — both halves answered with the same deep reach,
-//! so a parameter nested under a subquery body or a pattern's property
-//! map reads as an input like a bare one), exactly as it already
-//! descended through the call and indexing shapes (`count(*) *
-//! size('abc')`, `count(*) * [1, 2][0]`). The executed answers (the
-//! reference engine's) are pinned here, beside the counter-cases the
-//! widening must not cross: a real variable's property, a
-//! constant-carrying map that reads a variable, and a parameter
-//! property (`$p.x` — a parameter's value arrives from outside the
-//! statement, so it stays under the grouping discipline). Volatile
-//! call sites are no grouping input either — the reference's gate
-//! admits `count(*) * rand()` and the property on one (the latter
-//! answering the evaluator's type error) — and the no-input spellings
-//! beyond the reported four (arithmetic inside the container, a
-//! chained component of a constant) answer the reference's values;
-//! both ride the same descent and are pinned with it.
+//! An aggregate combined with a constant or client-parameter property
+//! access — a map literal's property (`count(*) * {a: 1}.a`), a
+//! temporal constructor's component (`count(*) * date('2024-01-01').year`),
+//! a point constructor's coordinate (`count(*) * point({x: 1.0, y: 2.0}).x`),
+//! a client parameter's property (`count(*) * $p.x`,
+//! `count(*) * date($d).year`), and arithmetic over one
+//! (`count(*) * ({a: 1}.a + 1)`, `count(*) * ($p.x + 1)`) — is
+//! accepted with the expression's value: the grouping walk's
+//! atomic-leaf classification descends into any property whose target
+//! mentions no row variable, exactly as it already descended through
+//! the call and indexing shapes (`count(*) * size('abc')`,
+//! `count(*) * [1, 2][0]`). Client parameters are fixed per statement
+//! (never row/grouping inputs), and volatile call sites are no grouping
+//! input either (`count(*) * rand()` and `count(*) * rand().x` pass the
+//! gate, the latter answering the evaluator's type error). The executed
+//! answers are pinned here beside the row-reading counter-cases the
+//! widening must not cross: a real variable's property, a container
+//! that reads a variable, a mixed parameter-plus-variable container,
+//! and a subquery target that reads a row variable.
 
 use crate::common;
 
-use std::collections::BTreeMap;
-
 use relate::{Connection, Value};
 
-use common::{connection, err_text, string};
+use common::{
+    connection, date_value, err_text, map, params, row, row_with_params, run, run_with_params,
+    string,
+};
 
 /// Run `query` and assert it answers exactly one row of `expected` —
 /// the query-and-assert shape every accept case in this family pins.
 fn answers_one_row(c: &mut Connection, query: &str, expected: Value) {
-    let r = c.query(query).unwrap();
-    assert_eq!(r.rows, vec![vec![expected]], "{query}");
+    assert_eq!(row(c, query), vec![expected], "{query}");
+}
+
+/// [`answers_one_row`] with client parameters.
+fn answers_one_row_with_params(
+    c: &mut Connection,
+    query: &str,
+    param_entries: &[(&str, Value)],
+    expected: Value,
+) {
+    assert_eq!(
+        row_with_params(c, query, params(param_entries)),
+        vec![expected],
+        "{query}"
+    );
+}
+
+/// A `{x: <n>}` map value used as the `$p` parameter across the
+/// parameter-property cases below.
+fn p_x(x: i64) -> Value {
+    map(&[("x", Value::Int(x))])
 }
 
 // The four reported shapes, executed with their answers: over the
@@ -103,13 +117,13 @@ fn the_call_and_indexing_controls_keep_their_answers() {
 }
 
 // The widening stops at the row: a real variable's property beside an
-// aggregate stays the ambiguous-aggregation rejection, and a
-// constant-carrying container that reads a variable surfaces that
-// read — the property of `{a: x}` is a row read, not a constant.
+// aggregate stays the ambiguous-aggregation rejection, and any
+// container that reads a row variable — even alongside a client
+// parameter — surfaces that read.
 #[test]
 fn row_reading_targets_stay_rejected() {
     let mut c = connection();
-    c.query("CREATE (:N {prop: 1})").unwrap();
+    run(&mut c, "CREATE (:N {prop: 1})");
 
     let err = err_text(c.query("MATCH (n) RETURN count(*) * n.prop AS c"));
     assert!(
@@ -122,52 +136,144 @@ fn row_reading_targets_stay_rejected() {
         err.contains("AmbiguousAggregationExpression"),
         "a variable-carrying map's property must stay rejected, got: {err}"
     );
-}
 
-// A parameter's property stays under the grouping discipline — the
-// parameter's value arrives from the client, outside the statement —
-// both as the bare base and as a constructor's argument.
-#[test]
-fn parameter_properties_stay_rejected() {
-    let mut c = connection();
-    let params = BTreeMap::from([(
-        "p".to_string(),
-        Value::Map(BTreeMap::from([("x".to_string(), Value::Int(2))]).into()),
-    )]);
-    let err = err_text(c.query_with_params("RETURN count(*) * $p.x AS c", params.clone()));
+    let err = err_text(c.query_with_params(
+        "UNWIND [1] AS x RETURN count(*) * {a: $p.x, b: x}.a AS c",
+        params(&[("p", p_x(2))]),
+    ));
     assert!(
-        err.contains("must be a grouping key"),
-        "a parameter property must stay a grouping-key question, got: {err}"
-    );
-    let err = err_text(c.query_with_params("RETURN count(*) * date($p.x).year AS c", params));
-    assert!(
-        err.contains("must be a grouping key"),
-        "a constructor of a parameter must stay a grouping-key question, got: {err}"
+        err.contains("AmbiguousAggregationExpression"),
+        "a mixed parameter-and-variable map's property must stay rejected, got: {err}"
     );
 }
 
-// The parameter probe's deep reach, end to end: a parameter nested
-// under a subquery body or a pattern's property map — where the
-// shallow child walk cannot see it — reads as a scope input like a
-// bare one, so the property on such a target stays under the grouping
-// discipline. The no-parameter twins descend and answer the
-// evaluator, exactly as before.
+// Client parameters are fixed per statement, never row/grouping inputs:
+// bare parameter properties, map containers, arithmetic, chained
+// accesses, and constructors over string or temporal parameter values
+// all execute beside aggregates.
 #[test]
-fn a_parameter_nested_under_a_subquery_or_pattern_reads_as_an_input() {
+fn parameter_property_shapes_and_constructors_execute_beside_aggregates() {
     let mut c = connection();
-    let params = BTreeMap::from([("k".to_string(), Value::Int(1))]);
+    for (query, expected) in [
+        ("RETURN count(*) * $p.x AS c", Value::Int(2)),
+        ("RETURN count(*) * {a: $p.x}.a AS c", Value::Int(2)),
+        ("RETURN count(*) * ($p.x + 1) AS c", Value::Int(3)),
+    ] {
+        answers_one_row_with_params(&mut c, query, &[("p", p_x(2))], expected);
+    }
+
+    answers_one_row_with_params(
+        &mut c,
+        "RETURN count(*) * $p.a.b AS c",
+        &[("p", map(&[("a", map(&[("b", Value::Int(3))]))]))],
+        Value::Int(3),
+    );
+
+    for d in [string("2024-01-01"), date_value("2024-01-01")] {
+        answers_one_row_with_params(
+            &mut c,
+            "RETURN count(*) * date($d).year AS c",
+            &[("d", d)],
+            Value::Int(2024),
+        );
+    }
+}
+
+// Parameter properties behave identically across real groups, keyed
+// groupings, empty inputs, and WITH projections.
+#[test]
+fn parameter_properties_ride_real_groups_empty_input_and_with_projections() {
+    let mut c = connection();
+    answers_one_row_with_params(
+        &mut c,
+        "UNWIND [1, 2, 3] AS x RETURN count(*) * $p.x AS c",
+        &[("p", p_x(2))],
+        Value::Int(6),
+    );
+    let grouped = run_with_params(
+        &mut c,
+        "UNWIND [1, 1, 2] AS x RETURN x, count(*) * $p.x AS c ORDER BY x",
+        params(&[("p", p_x(2))]),
+    );
+    assert_eq!(
+        grouped.rows,
+        vec![
+            vec![Value::Int(1), Value::Int(4)],
+            vec![Value::Int(2), Value::Int(2)],
+        ]
+    );
+    answers_one_row_with_params(
+        &mut c,
+        "UNWIND [] AS x RETURN count(*) * $p.x AS c",
+        &[("p", p_x(2))],
+        Value::Int(0),
+    );
+    answers_one_row_with_params(
+        &mut c,
+        "UNWIND [1, 2] AS x WITH count(*) * $p.x AS c RETURN c",
+        &[("p", p_x(2))],
+        Value::Int(4),
+    );
+}
+
+// Parameter properties work in aggregating ORDER BY and WHERE (HAVING),
+// changing sort order when the parameter flips sign.
+#[test]
+fn parameter_properties_work_in_aggregating_order_by_and_where() {
+    let mut c = connection();
+    let order_query = "UNWIND [1, 1, 2] AS x RETURN x, count(*) AS c ORDER BY count(*) * $p.x DESC";
+    let ordered = run_with_params(&mut c, order_query, params(&[("p", p_x(2))]));
+    assert_eq!(
+        ordered.rows,
+        vec![
+            vec![Value::Int(1), Value::Int(2)],
+            vec![Value::Int(2), Value::Int(1)],
+        ]
+    );
+    let ordered_neg = run_with_params(&mut c, order_query, params(&[("p", p_x(-1))]));
+    assert_eq!(
+        ordered_neg.rows,
+        vec![
+            vec![Value::Int(2), Value::Int(1)],
+            vec![Value::Int(1), Value::Int(2)],
+        ]
+    );
+    let filtered = run_with_params(
+        &mut c,
+        "UNWIND [1, 1, 2] AS x WITH x, count(*) AS c WHERE count(*) * $p.x > 2 RETURN x, c",
+        params(&[("p", p_x(2))]),
+    );
+    assert_eq!(filtered.rows, vec![vec![Value::Int(1), Value::Int(2)]]);
+}
+
+// Repeated execution with different parameter values: the plan cache
+// must not bake in the first call's parameter value.
+#[test]
+fn parameter_properties_beside_aggregates_rebind_across_cached_executions() {
+    let mut c = connection();
+    let query = "RETURN count(*) * $p.x AS c";
+    answers_one_row_with_params(&mut c, query, &[("p", p_x(2))], Value::Int(2));
+    answers_one_row_with_params(&mut c, query, &[("p", p_x(5))], Value::Int(5));
+}
+
+// A parameter nested under a subquery body or a pattern's property map
+// is still not a row variable: it passes the grouping gate and reaches
+// the evaluator just like its literal twin, whereas a subquery reading
+// a row variable stays rejected by the grouping gate.
+#[test]
+fn a_parameter_nested_under_a_subquery_or_pattern_reaches_the_evaluator() {
+    let mut c = connection();
     for query in [
         "RETURN count(*) * (COUNT { RETURN $k }).x AS c",
         "RETURN count(*) * exists { MATCH ( {p: $k}) }.x AS c",
     ] {
-        let err = err_text(c.query_with_params(query, params.clone()));
+        let err = err_text(c.query_with_params(query, params(&[("k", Value::Int(1))])));
         assert!(
-            err.contains("must be a grouping key"),
-            "{query}: the nested parameter must read as an input, got: {err}"
+            err.contains("property access requires a map"),
+            "{query}: a parameter-only subquery/pattern target must reach the evaluator, got: {err}"
         );
     }
-    // The no-parameter twins carry no input: the gate admits them and
-    // the evaluator answers the property-on-scalar type error.
+    // The literal twins match the exact same evaluator verdict.
     for query in [
         "RETURN count(*) * (COUNT { RETURN 1 }).x AS c",
         "RETURN count(*) * exists { MATCH ( {p: 1}) }.x AS c",
@@ -175,9 +281,16 @@ fn a_parameter_nested_under_a_subquery_or_pattern_reads_as_an_input() {
         let err = err_text(c.query(query));
         assert!(
             err.contains("property access requires a map"),
-            "{query}: the no-parameter twin must reach the evaluator, got: {err}"
+            "{query}: the literal twin must reach the evaluator, got: {err}"
         );
     }
+    // A subquery target that reads a row variable stays rejected by the
+    // grouping gate.
+    let err = err_text(c.query("UNWIND [1] AS n RETURN count(*) * (COUNT { RETURN n }).x AS c"));
+    assert!(
+        err.contains("AmbiguousAggregationExpression"),
+        "a row-variable subquery target must stay rejected, got: {err}"
+    );
 }
 
 // The no-input statement's wider spellings and the volatile boundary,

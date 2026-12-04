@@ -45,9 +45,10 @@ pub(crate) enum LiteralKind {
 /// consumer): the propagation pass in `const_with` reads its own
 /// pure-constant subset (`const_expr_size` — a `WITH` it can elide
 /// must carry no parameter), and the aggregation walks state their
-/// policy negatively instead — what a property's target *mentions* —
-/// so they consume nothing from here: parameters are grouping inputs
-/// there, and volatile call sites are not.
+/// policy directly over row variables instead — whether a property's
+/// target mentions any row variable (`agg::mentions_row_var`) — so they
+/// consume nothing from here: neither client parameters nor volatile
+/// call sites are row/grouping inputs there.
 pub(crate) fn is_statement_constant(expr: &Expr) -> bool {
     match expr {
         leaf if leaf.is_seek_const() || matches!(leaf, Expr::RuntimeValue(_)) => true,

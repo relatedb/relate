@@ -1,14 +1,15 @@
 //! The pair search: one shortest trail between two distinct nodes, by the
 //! ADR-0037 shallow intersection or the ADR-0034 bidirectional BFS.
 
-use std::collections::hash_map::Entry;
 use std::collections::VecDeque;
 
 use relate_core::{NodeId, RelId, Result};
 use relate_ir::Direction;
 
+use crate::graph::HopBuf;
 use crate::hash_seed::IdMap;
 
+use super::scratch::{BfsScratch, BidirBorrow, TreeView};
 use super::{unique_rels, Search};
 
 impl Search<'_, '_> {
@@ -118,36 +119,32 @@ fn filter_interior(s: &Search<'_, '_>, hops: Vec<(NodeId, RelId)>) -> Result<Vec
     Ok(kept)
 }
 
-/// Depth and tree parent of each node one side reached; the origin has no
-/// parent. Keys are dense engine ids — the dense-id hasher rule
-/// (ADR-0355, LABS-337); SipHash on these probes was the profiled BFS
-/// bookkeeping cost.
-type Tree = IdMap<NodeId, (u32, Option<(NodeId, RelId)>)>;
-
-/// Starting room of a side's queue and tree, so the first layers of a pair
-/// search do not regrow them.
-const SIDE_CAPACITY: usize = 64;
-
-/// One BFS tree of the bidirectional search.
-struct Side<'a, 'g> {
+/// One BFS tree of the bidirectional search, backed by either a
+/// generation-stamped dense array or a reusable sparse map from
+/// [`BfsScratch`].
+struct Side<'s, 'a, 'g> {
     search: Search<'a, 'g>,
-    q: VecDeque<(NodeId, u32)>,
-    tree: Tree,
+    q: &'s mut VecDeque<(NodeId, u32)>,
+    tree: TreeView<'s>,
     frontier_edges: usize,
 }
 
-impl<'a, 'g> Side<'a, 'g> {
-    fn new(search: Search<'a, 'g>, origin: NodeId) -> Self {
+impl<'s, 'a, 'g> Side<'s, 'a, 'g> {
+    fn new(
+        search: Search<'a, 'g>,
+        origin: NodeId,
+        q: &'s mut VecDeque<(NodeId, u32)>,
+        mut tree: TreeView<'s>,
+    ) -> Self {
         let frontier_edges = search.node_degree(origin);
-        let mut side = Self {
+        q.push_back((origin, 0));
+        tree.insert_root(origin);
+        Self {
             search,
-            q: VecDeque::with_capacity(SIDE_CAPACITY),
-            tree: IdMap::with_capacity_and_hasher(SIDE_CAPACITY, Default::default()),
+            q,
+            tree,
             frontier_edges,
-        };
-        side.q.push_back((origin, 0));
-        side.tree.insert(origin, (0, None));
-        side
+        }
     }
 
     /// Depth of the layer to expand next.
@@ -157,14 +154,14 @@ impl<'a, 'g> Side<'a, 'g> {
 }
 
 /// The tree trail from the origin to `at`, origin first.
-fn trail_to(tree: &Tree, at: NodeId) -> Vec<RelId> {
+fn trail_to(tree: &TreeView<'_>, at: NodeId) -> Vec<RelId> {
     const OWN_TREE: &str = "trail_to: node of the search's own tree";
     // The depth is the trail's length: one exact allocation, no regrowth.
-    let &(depth, mut link) = tree.get(&at).expect(OWN_TREE);
+    let (depth, mut link) = tree.get(at).expect(OWN_TREE);
     let mut trail = Vec::with_capacity(depth as usize);
     while let Some((prev, rid)) = link {
         trail.push(rid);
-        link = tree.get(&prev).expect(OWN_TREE).1;
+        link = tree.get(prev).expect(OWN_TREE).1;
     }
     trail.reverse();
     trail
@@ -173,53 +170,73 @@ fn trail_to(tree: &Tree, at: NodeId) -> Vec<RelId> {
 /// The relationship `at`'s tree trail ends with. On a shortest-path tree
 /// the trail is a simple path, so this is the only relationship of it that
 /// touches `at`.
-fn parent_rel(tree: &Tree, at: NodeId) -> Option<RelId> {
-    tree.get(&at).and_then(|&(_, p)| p).map(|(_, rid)| rid)
+fn parent_rel(tree: &TreeView<'_>, at: NodeId) -> Option<RelId> {
+    tree.get(at).and_then(|(_, p)| p).map(|(_, rid)| rid)
 }
 
 /// ADR-0034: BFS from both ends, always expanding the side with the
 /// smaller frontier layer.
 fn bidir(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<RelId>>> {
-    let mut front = Side::new(s.clone(), start);
-    let mut back = Side::new(s.reversed(), end);
-    let mut meet: Option<Vec<RelId>> = None;
-    // Every layer below both heads is finished, so some split of every
-    // trail of length ≤ df + db was already checked as a meet. With start
-    // ≠ end and min_hops ≤ 1 the split of a shortest path is always
-    // accepted (its two tree halves are node-disjoint), so once df + db + 1
-    // reaches the meet no later layer can beat it (LABS-196).
-    while let (Some(df), Some(db)) = (front.depth(), back.depth()) {
-        // The next joining relationship makes a trail of df + db + 1. Past
-        // max_hops it cannot be legal; do not walk the other max-hop ball.
-        let next = u64::from(df) + u64::from(db) + 1;
-        if next > u64::from(s.max) || meet.as_ref().is_some_and(|m| next >= m.len() as u64) {
-            break;
-        }
-        let best = meet.as_ref().map(Vec::len);
-        if (front.frontier_edges, front.q.len()) <= (back.frontier_edges, back.q.len()) {
-            // Front expanded: its tree holds the start half of the trail.
-            if let Some(m) = expand_layer(&mut front, &back, best)? {
-                meet = Some(meet_trail(
-                    &front.tree,
-                    m.side_at,
-                    m.rid,
-                    &back.tree,
-                    m.other_at,
-                ));
+    let mut borrowed = s.bfs.and_then(|c| c.try_borrow_mut().ok());
+    let mut local = BfsScratch::default();
+    let allow_dense = borrowed.is_some();
+    let scratch: &mut BfsScratch = match borrowed.as_deref_mut() {
+        Some(b) => b,
+        None => &mut local,
+    };
+    let span = usize::try_from(s.graph.node_id_bound()).unwrap_or(usize::MAX);
+    let (meet, visited) = {
+        let BidirBorrow {
+            hop_buf,
+            front_q,
+            back_q,
+            front_tree,
+            back_tree,
+        } = scratch.prepare_bidir(span, allow_dense);
+        let mut front = Side::new(s.clone(), start, front_q, front_tree);
+        let mut back = Side::new(s.reversed(), end, back_q, back_tree);
+        let mut meet: Option<Vec<RelId>> = None;
+        // Every layer below both heads is finished, so some split of every
+        // trail of length ≤ df + db was already checked as a meet. With start
+        // ≠ end and min_hops ≤ 1 the split of a shortest path is always
+        // accepted (its two tree halves are node-disjoint), so once df + db + 1
+        // reaches the meet no later layer can beat it.
+        while let (Some(df), Some(db)) = (front.depth(), back.depth()) {
+            // The next joining relationship makes a trail of df + db + 1. Past
+            // max_hops it cannot be legal; do not walk the other max-hop ball.
+            let next = u64::from(df) + u64::from(db) + 1;
+            if next > u64::from(s.max) || meet.as_ref().is_some_and(|m| next >= m.len() as u64) {
+                break;
             }
-        } else {
-            // Back expanded: its tree holds the end half of the trail.
-            if let Some(m) = expand_layer(&mut back, &front, best)? {
-                meet = Some(meet_trail(
-                    &front.tree,
-                    m.other_at,
-                    m.rid,
-                    &back.tree,
-                    m.side_at,
-                ));
+            let best = meet.as_ref().map(Vec::len);
+            if (front.frontier_edges, front.q.len()) <= (back.frontier_edges, back.q.len()) {
+                // Front expanded: its tree holds the start half of the trail.
+                if let Some(m) = expand_layer(&mut front, &back, hop_buf, best)? {
+                    meet = Some(meet_trail(
+                        &front.tree,
+                        m.side_at,
+                        m.rid,
+                        &back.tree,
+                        m.other_at,
+                    ));
+                }
+            } else {
+                // Back expanded: its tree holds the end half of the trail.
+                if let Some(m) = expand_layer(&mut back, &front, hop_buf, best)? {
+                    meet = Some(meet_trail(
+                        &front.tree,
+                        m.other_at,
+                        m.rid,
+                        &back.tree,
+                        m.side_at,
+                    ));
+                }
             }
         }
-    }
+        let visited = front.tree.sparse_len() + back.tree.sparse_len();
+        (meet, visited)
+    };
+    scratch.finish_bidir(visited);
     Ok(meet)
 }
 
@@ -237,10 +254,10 @@ struct Meet {
 /// `front_at`, the joining relationship, then the back tree's trail to
 /// `back_at` read backwards.
 fn meet_trail(
-    front: &Tree,
+    front: &TreeView<'_>,
     front_at: NodeId,
     rid: RelId,
-    back: &Tree,
+    back: &TreeView<'_>,
     back_at: NodeId,
 ) -> Vec<RelId> {
     let mut trail = trail_to(front, front_at);
@@ -256,8 +273,9 @@ fn meet_trail(
 /// un-oriented — the caller knows which side it expanded and assembles the
 /// trail.
 fn expand_layer(
-    side: &mut Side<'_, '_>,
-    other: &Side<'_, '_>,
+    side: &mut Side<'_, '_, '_>,
+    other: &Side<'_, '_, '_>,
+    hop_buf: &mut HopBuf,
     best: Option<usize>,
 ) -> Result<Option<Meet>> {
     let Some(layer) = side.depth() else {
@@ -278,11 +296,11 @@ fn expand_layer(
         }
         q.pop_front();
         let cur_parent = parent_rel(tree, cur);
-        search.each_hop(cur, |next, rid| {
+        search.each_hop_with_buf(hop_buf, cur, |next, rid| {
             if cur_parent == Some(rid) {
                 return Ok(());
             }
-            if let Some(&(od, _)) = other.tree.get(&next) {
+            if let Some((od, _)) = other.tree.get(next) {
                 let len = (layer + 1) as usize + od as usize;
                 let gate = meet.as_ref().map_or(best, |m: &Meet| Some(m.len));
                 if parent_rel(&other.tree, next) != Some(rid)
@@ -303,12 +321,11 @@ fn expand_layer(
                     }
                 }
             }
-            if let Entry::Vacant(v) = tree.entry(next) {
-                if search.admits_interior(next)? {
-                    v.insert((layer + 1, Some((cur, rid))));
-                    q.push_back((next, layer + 1));
-                    next_edges = next_edges.saturating_add(search.node_degree(next));
-                }
+            if tree.try_insert_with(next, layer + 1, Some((cur, rid)), || {
+                search.admits_interior(next)
+            })? {
+                q.push_back((next, layer + 1));
+                next_edges = next_edges.saturating_add(search.node_degree(next));
             }
             Ok(())
         })?;

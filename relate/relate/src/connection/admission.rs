@@ -300,13 +300,15 @@ impl Connection {
             &spellings,
             params,
         )?;
-        // A shared plan was compiled for one literal value. The three
+        // A shared plan was compiled for one literal value. The four
         // value-dependent classes that survive to a hit each have exactly
         // one owner — the bound float/integer site and the UNWIND/FOR
-        // element binding (REL8-2618) are vetoed here by the one targeted
-        // check below, and the bound-list type-analysis class is tripped
-        // by dispatch's optimistic-hit retry — while every other class
-        // the front could reject on values is closed before this point.
+        // element binding (REL8-2618), and the typed-builtin argument a
+        // parameter or a value-pinned alias feeds (REL8-2835), are vetoed
+        // here by the one targeted check below, and the bound-list
+        // type-analysis class is tripped by dispatch's optimistic-hit
+        // retry — while every other class the front could reject on
+        // values is closed before this point.
         // ADR-0651 §Decision is the one ledger: it names every class and
         // its owner (the insert gate, the typed auto-parameter names, the
         // constructor guard, the normalizer's depth cap and the payload

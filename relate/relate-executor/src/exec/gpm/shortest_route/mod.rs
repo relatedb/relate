@@ -55,6 +55,9 @@ pub(crate) struct RouteCaches {
     pub(super) reach: ReachCache,
     /// The pattern's filtered endpoint sides (see [`end_filter`]).
     pub(super) ends: end_filter::EndFilterCache,
+    /// Reusable bidirectional BFS scratchpad hoisted across this clause's
+    /// input rows.
+    pub(super) bfs: RefCell<crate::shortest::BfsScratch>,
     /// The serial ids of this clause's routes' per-relationship
     /// admissions (ADR-0776): the reach cache names one route's
     /// admission by the id it was minted, so the identity is

@@ -126,3 +126,9 @@ suite must settle it on real embeddings):
 ## Open questions
 
 None.
+
+## Later references
+
+- [ADR-0772](./0772-float16-default-stored-precision.md) flips the
+  no-declaration default to FLOAT16 and turns §4's measured gate into a
+  rollback condition; the other decisions here are unchanged.

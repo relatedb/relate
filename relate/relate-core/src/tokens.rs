@@ -85,6 +85,13 @@ pub trait PeakPool: Send + Sync {
     fn release(&self, amount: u64);
 }
 
+/// Outcome of [`TokenLedger::reaccount_inner`] before the caller decides
+/// whether a capacity refusal latches the ledger's sticky error.
+enum ReaccountFailure {
+    Sticky(Error),
+    CapacityExceeded,
+}
+
 /// Installed on the query worker for one admitted statement.
 pub struct TokenLedger {
     /// Owned workspace still retained.
@@ -182,6 +189,31 @@ impl TokenLedger {
     /// admission reservation until the live workspace has passed it, and
     /// does not lower the receipt, including after a sticky error.
     fn reaccount(&mut self, from: u64, to: u64) -> Result<()> {
+        match self.reaccount_inner(from, to) {
+            Ok(()) => Ok(()),
+            Err(ReaccountFailure::Sticky(error)) => Err(error),
+            Err(ReaccountFailure::CapacityExceeded) => Err(self.refuse(
+                Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
+                self.capacity,
+                true,
+                TokenOutcome::CapacityExceeded,
+            )),
+        }
+    }
+
+    /// Speculatively move the current workspace from `from` bytes to `to`
+    /// bytes without latching a sticky refusal error when the pool cannot
+    /// grow. Returns `true` if the reservation succeeded, or `false` (leaving
+    /// the ledger untouched) if the ledger is already sticky or the pool
+    /// refused growth.
+    fn try_reaccount(&mut self, from: u64, to: u64) -> bool {
+        if self.sticky.is_some() && to > from {
+            return false;
+        }
+        self.reaccount_inner(from, to).is_ok()
+    }
+
+    fn reaccount_inner(&mut self, from: u64, to: u64) -> std::result::Result<(), ReaccountFailure> {
         let current = self.current_bytes.saturating_sub(from).saturating_add(to);
         let peak = self.peak_bytes.max(current);
         let peak_reserved = rounded_logical_bytes(peak);
@@ -190,18 +222,10 @@ impl TokenLedger {
         let raises_hold = needed > self.held;
         if raises_peak || raises_hold {
             if let Some(error) = self.sticky.clone() {
-                return Err(error);
+                return Err(ReaccountFailure::Sticky(error));
             }
-            if raises_hold {
-                let extra = needed - self.held;
-                if !self.pool.try_grow(extra) {
-                    return Err(self.refuse(
-                        Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
-                        self.capacity,
-                        true,
-                        TokenOutcome::CapacityExceeded,
-                    ));
-                }
+            if raises_hold && !self.pool.try_grow(needed - self.held) {
+                return Err(ReaccountFailure::CapacityExceeded);
             }
         }
         if needed < self.held {
@@ -357,6 +381,22 @@ impl WorkspaceCharge {
             return Ok(Self::empty());
         }
         Self::retain(bytes())
+    }
+
+    /// Speculatively reserve `bytes()` only while a ledger is installed.
+    /// Returns `None` without latching a sticky refusal on the ledger when
+    /// the pool cannot accommodate the growth, allowing optional
+    /// optimizations to fall back to a smaller representation.
+    pub fn try_retain_with(bytes: impl FnOnce() -> u64) -> Option<Self> {
+        if !workspace_accounting() {
+            return Some(Self::empty());
+        }
+        let bytes = bytes();
+        if bytes == 0 {
+            return Some(Self::empty());
+        }
+        let ok = with_ledger(|ledger| ledger.try_reaccount(0, bytes)).unwrap_or(true);
+        ok.then_some(Self { bytes })
     }
 
     /// Move this charge to `bytes()` only while a ledger is installed.
@@ -719,5 +759,60 @@ mod tests {
         assert_eq!(admission_tail(0), 0);
         assert_eq!(admission_tail(8), 1);
         assert_eq!(admission_tail(89_100), 11_137);
+    }
+
+    #[test]
+    fn try_retain_with_reserves_and_releases_on_drop() {
+        let (pool, mut ledger) = open_pool(4 * Q, 0);
+        let _guard = LedgerGuard::install(&mut ledger);
+        {
+            let charge = WorkspaceCharge::try_retain_with(|| 2 * Q).expect("fits in pool");
+            assert_eq!(charge.bytes(), 2 * Q);
+            assert_eq!(workspace_meter(), Some((2 * Q, 2 * Q, 2 * Q)));
+            assert_eq!(pool.reserved(), 2 * Q);
+        }
+        assert_eq!(workspace_meter(), Some((0, 2 * Q, 0)));
+        assert_eq!(pool.reserved(), 0);
+        assert!(poll().is_ok());
+    }
+
+    #[test]
+    fn try_retain_with_refusal_leaves_ledger_and_poll_untouched() {
+        let (pool, mut ledger) = open_pool(Q, Q);
+        let _guard = LedgerGuard::install(&mut ledger);
+        assert!(WorkspaceCharge::try_retain_with(|| Q + 1).is_none());
+        assert_eq!(workspace_meter(), Some((0, 0, Q)));
+        assert_eq!(pool.reserved(), Q);
+        assert_eq!(
+            current_receipt(TokenOutcome::Success)
+                .unwrap()
+                .peak_logical_bytes,
+            0
+        );
+        assert!(poll().is_ok());
+    }
+
+    #[test]
+    fn try_retain_with_returns_none_on_sticky_ledger() {
+        let (pool, mut ledger) = open_pool(Q, Q);
+        let _guard = LedgerGuard::install(&mut ledger);
+        // Latch sticky error via a normal retain that exceeds capacity.
+        assert!(WorkspaceCharge::retain(Q + 1).is_err());
+        assert!(poll().is_err());
+        // Even a small speculative charge within the already-held quantum
+        // must return None once the ledger is sticky.
+        assert!(WorkspaceCharge::try_retain_with(|| 1).is_none());
+        assert_eq!(workspace_meter(), Some((0, 0, Q)));
+        assert_eq!(pool.reserved(), Q);
+    }
+
+    #[test]
+    fn try_retain_with_zero_bytes_is_empty_noop() {
+        let (pool, mut ledger) = open_pool(Q, 0);
+        let _guard = LedgerGuard::install(&mut ledger);
+        let charge = WorkspaceCharge::try_retain_with(|| 0).expect("zero bytes always succeeds");
+        assert_eq!(charge.bytes(), 0);
+        assert_eq!(workspace_meter(), Some((0, 0, 0)));
+        assert_eq!(pool.reserved(), 0);
     }
 }

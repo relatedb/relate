@@ -42,6 +42,7 @@ mod clause_kind;
 mod const_with;
 mod expr_check;
 mod expr_text;
+mod hit_veto;
 mod inline;
 mod literal;
 mod names;
@@ -64,6 +65,11 @@ pub use crate::clause_kind::{
     clause_projects_rows, clause_reads_graph, clause_writes_store, ClauseReadsGraph,
 };
 pub use crate::expr_text::expr_text;
+/// The plan-cache hit veto's one verb — the facade's admission calls it
+/// on every cache hit (ADR-0651), so a value-dependent statement falls
+/// to an uncached compile that re-derives the class under those
+/// parameters.
+pub use crate::hit_veto::plan_has_bound_value_dependent_site;
 pub use crate::inline::{hit_is_inline_safe, plan_is_bounded_work, plan_references_auto_parameter};
 pub use crate::names::{conditional_declared_columns, query_with_persistent_imports};
 pub use crate::namespaces::{
@@ -85,10 +91,9 @@ pub use crate::order::{
 pub use crate::order::{crossover_scan_rows, plain_limit_declines_mixed_union, range_seek_gated};
 pub use crate::plan::{
     plan, plan_any_clause, plan_contains_dynamic_operands, plan_contains_in_transactions,
-    plan_has_bound_value_dependent_site, plan_is_create_only, plan_missing_parameters,
-    plan_output_names, plan_output_names_expect, plan_parameter_names, plan_with_stats,
-    plan_with_tokens, query_any_clause, try_walk_plan_exprs, walk_plan_clauses, walk_plan_parts,
-    walk_query_parts, LogicalPlan,
+    plan_is_create_only, plan_missing_parameters, plan_output_names, plan_output_names_expect,
+    plan_parameter_names, plan_with_stats, plan_with_tokens, query_any_clause, try_walk_plan_exprs,
+    walk_plan_clauses, walk_plan_parts, walk_query_parts, LogicalPlan,
 };
 pub use crate::query_type::{query_type, QueryType};
 pub use crate::stats::{

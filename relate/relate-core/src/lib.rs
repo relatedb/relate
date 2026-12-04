@@ -35,7 +35,8 @@ mod namespace;
 mod output_safety;
 mod presence_bits;
 mod preview;
-mod static_string_input;
+mod static_input_table;
+mod static_input_types;
 pub mod temporal;
 pub mod tokens;
 mod traversal;
@@ -66,7 +67,10 @@ pub use error_kinds::{
     TckErrorClass,
 };
 pub use list_returns::{builtin_returns_list, list_returning_names};
-pub use literal::{LiteralValueKind, TOSTRING_TYPE_ERROR_DETAIL};
+pub use literal::{
+    binary_operator_kind, shape_kind, unary_operator_kind, DecidedShape, LiteralValueKind,
+    TOSTRING_TYPE_ERROR_DETAIL,
+};
 pub use load_pool::{
     current_load_threads, record_transient_lease, resolve_load_threads, run_load_tasks,
     with_load_scope, LoadThreads, OpenTransientTracker, TransientLease,
@@ -87,7 +91,10 @@ pub use preview::{
     PreviewFeatures, PreviewSource, PreviewSources, PREVIEW_ENV_VAR, PREVIEW_FEATURES,
     STORE_CONFIG_FILE,
 };
-pub use static_string_input::{has_static_string_input, static_string_input_names};
+pub use static_input_types::{
+    static_call_return, static_input_rejection, static_input_signature, static_input_signatures,
+    StaticArgKind, StaticInputSignature,
+};
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};
 pub use traversal::{

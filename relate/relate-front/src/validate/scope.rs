@@ -38,9 +38,13 @@ pub(super) mod pattern_usage;
 
 // `expr_scope` is the constraints walk's carrier; the re-export keeps the
 // one public path its consumers already use (`super::scope::ExprScope`).
+// `ordered` is the payload-generic scope-ordered clause walk; its
+// re-export rides the same path.
 mod expr_scope;
+mod ordered;
 
 pub(super) use self::expr_scope::ExprScope;
+pub(super) use self::ordered::{walk_scope_ordered, ScopeOrderedVisit};
 use self::pattern_usage::validate_match_patterns;
 use super::self_reference::validate_create_self_reference;
 use super::writes::{
@@ -524,7 +528,6 @@ fn validate_legacy_import_collision(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relate_parser::{PatternElement, PatternPath};
 
     fn parse_and_validate(query: &str) -> Result<(), String> {
         let stmt = relate_parser::parse(query).map_err(|e| e.to_string())?;
@@ -677,36 +680,10 @@ mod tests {
         // LABS-70: the parser forbids nested QPPs, but a
         // hand-built AST can still reach this validator through the pub
         // entry point — it must return a typed error, never `unreachable!`.
-        use relate_parser::{MatchClause, MatchMode, PathQuantifier, QuantifiedPathPattern};
-        let nested_qpp = |elements: Vec<PatternElement>| {
-            PatternElement::Quantified(QuantifiedPathPattern {
-                subpath_variable: None,
-                elements,
-                where_expr: None,
-                quantifier: PathQuantifier { min: 1, max: None },
-            })
-        };
-        let stmt = Statement {
-            clauses: vec![Clause::Match(MatchClause {
-                optional: false,
-                match_mode: MatchMode::DifferentRelationships,
-                using_scan: Vec::new(),
-                using_index: Vec::new(),
-                using_join: Vec::new(),
-                pattern: vec![PatternPath {
-                    variable: None,
-                    subpath_variable: None,
-                    elements: vec![nested_qpp(vec![nested_qpp(vec![])])],
-                    where_expr: None,
-                    mode: None,
-                    selector: None,
-                    is_shortest_path_function: false,
-                }],
-                where_expr: None,
-                search: None,
-            })],
-            ..Statement::default()
-        };
+        // (The statement is the shared LABS-70 fixture —
+        // `pattern_usage::nested_quantified_path_statement` — so every
+        // pin that drives the shape directly builds it once.)
+        let stmt = pattern_usage::nested_quantified_path_statement();
         let err = validate_variable_types(&stmt).unwrap_err();
         assert!(
             err.to_string().contains("NestedQuantification"),

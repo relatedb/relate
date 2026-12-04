@@ -174,10 +174,13 @@ fn adr0175_other_sites_probe_rows() {
             Expect::V(ints(&[i64::MAX])),
         ),
         // --- substring() ---
-        // Float literal: plan-time rejection.
+        // Float literal: compile-time rejection (live 2026.10.1 names the
+        // mismatch; the front's input table raises it before the plan).
         (
             "RETURN substring('abcdef', 1.5) AS v",
-            Expect::Err("type error: InvalidArgumentType: substring() start must be an integer"),
+            Expect::Err(
+                "syntax error: InvalidArgumentType: Type mismatch: expected Integer but was Float",
+            ),
         ),
         (
             "RETURN substring('abcdef', head([1.5, 'x'])) AS v",
@@ -469,41 +472,44 @@ fn adr0175_other_sites_probe_rows() {
 
 /// LABS-1306: a *present* start/length that is not a number is the call's
 /// type rejection, never the absent-argument default. Live Neo4j
-/// 2026.10.1 (probed 2026-11-10) reports a `SyntaxError` type mismatch for
-/// the literal spellings and a `TypeError` for the runtime-typed ones;
-/// Relate rejects the literal at plan time and the runtime value from the
-/// argument coercion. A null still nulls the call first, and an absent
-/// argument keeps the documented default.
+/// 2026.10.1 (probed 2026-11-10, re-probed 2026-12-04) reports a
+/// `SyntaxError` type mismatch for the statically-known spellings — a
+/// literal, a temporal constructor's declared return — during semantic
+/// analysis (the front's input table raises it: `Type mismatch: expected
+/// Integer but was …`), and a `TypeError` for the runtime-typed ones from
+/// the argument coercion. A null still nulls the call first, and an
+/// absent argument keeps the documented default.
 #[test]
 fn non_numeric_index_args_are_type_rejections() {
     let g = Graph::default();
     for (query, expect) in [
-        // Literals: plan-time rejection.
+        // Statically-known spellings: compile-time mismatch (the front's
+        // input table, live's sentence).
         (
             "RETURN substring('abcdef', 'x') AS v",
-            Expect::Err("type error: InvalidArgumentType: substring() start must be an integer"),
+            Expect::Err("syntax error: InvalidArgumentType: Type mismatch: expected Integer but was String"),
         ),
         (
             "RETURN substring('abcdef', 1, 'x') AS v",
-            Expect::Err("type error: InvalidArgumentType: substring() length must be an integer"),
+            Expect::Err("syntax error: InvalidArgumentType: Type mismatch: expected Integer but was String"),
         ),
         (
             "RETURN left('abcdef', 'x') AS v",
-            Expect::Err("type error: InvalidArgumentType: left() length must be an integer"),
+            Expect::Err("syntax error: InvalidArgumentType: Type mismatch: expected Integer but was String"),
         ),
         (
             "RETURN right('abcdef', 'x') AS v",
-            Expect::Err("type error: InvalidArgumentType: right() length must be an integer"),
+            Expect::Err("syntax error: InvalidArgumentType: Type mismatch: expected Integer but was String"),
         ),
         (
             "RETURN substring('abcdef', true) AS v",
-            Expect::Err("type error: InvalidArgumentType: substring() start must be an integer"),
+            Expect::Err("syntax error: InvalidArgumentType: Type mismatch: expected Integer but was Boolean"),
         ),
-        // A temporal constructor call the front end folds to an eager
-        // value is a literal too, not an INTEGER one.
+        // A temporal constructor call's declared return type is a
+        // statically-known kind too.
         (
             "RETURN substring('abcdef', date('2020-01-01')) AS v",
-            Expect::Err("type error: InvalidArgumentType: substring() start must be an integer"),
+            Expect::Err("syntax error: InvalidArgumentType: Type mismatch: expected Integer but was Date"),
         ),
         // Runtime-typed values: the coercion's rejection.
         (

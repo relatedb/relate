@@ -1,10 +1,16 @@
 //! The front-end static argument checks for builtin calls: the literal
 //! argument types and value domains the statement text decides (`vector()`
-//! construction and similarity, the statically-typed STRING inputs of
-//! `char_length()` and the case-conversion family, `nullif()`/`format()`
-//! arity, `replace()`'s limit, the temporal constructors' `(value,
-//! pattern)` form, quantifier/`allReduce()` list operands, path-selector
-//! counts, and `IN TRANSACTIONS` concurrency).
+//! construction and similarity, the statically-typed input table's
+//! literal half, `nullif()`/`format()` arity, `replace()`'s limit, the
+//! temporal constructors' `(value, pattern)` form, quantifier/`allReduce()`
+//! list operands, path-selector counts, and `IN TRANSACTIONS` concurrency).
+//!
+//! The statically-typed input table itself is judged by the one per-call
+//! rule ([`super::static_args::check_static_input_call`]): this module's
+//! battery pass calls it with the unbound environment — the literal (and
+//! plan-cache placeholder) half — and the clause-ordered scoped pass
+//! (`super::static_args`) adds the bindings-and-parameters half around
+//! it. Both halves' rejections are compile-time `SyntaxError`s.
 //!
 //! Neo4j performs these during semantic analysis and reports them as
 //! compile-time `SyntaxError`s: a literal of the wrong type — or a literal
@@ -15,12 +21,11 @@
 //! them. Every rejection here rides the front-end boundary, which reports the
 //! SyntaxError class.
 
-use relate_core::{
-    builtin_arity, has_static_string_input, map_entity_mismatch_detail, LiteralValueKind, Value,
-};
+use relate_core::{builtin_arity, map_entity_mismatch_detail, LiteralValueKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_model::VectorCoordToken;
 use relate_parser::{Clause, Concurrency, Expr, FunctionCallExpr, PathCount, PathSelector};
+use std::collections::BTreeMap;
 
 use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDescent};
 
@@ -123,6 +128,20 @@ fn check_static_call(e: &Expr) -> Result<(), EngineError> {
 fn check_static_function_call(fc: &FunctionCallExpr) -> Result<(), EngineError> {
     let name = fc.name.with_str(str::to_ascii_lowercase);
     check_builtin_arity(&name, &fc.args)?;
+    // The statically-typed input table's env-less half: the literal the
+    // argument itself spells, and the plan-cache placeholder standing for
+    // one — no bindings, no parameters (the empty map), no shadowed
+    // binder names (the battery holds no scope a binder could shadow).
+    // The clause-ordered pass (`static_args`) re-judges every call with
+    // the bindings, parameters and shadows around it — the battery runs
+    // first, so a rejection here is already the pass's own first error.
+    super::static_args::check_static_input_call(
+        &name,
+        &fc.args,
+        &Default::default(),
+        &BTreeMap::new(),
+        &Default::default(),
+    )?;
     match name.as_str() {
         "vector" => check_vector_call(&fc.args),
         "vector.similarity.cosine" | "vector.similarity.euclidean" => {
@@ -131,23 +150,9 @@ fn check_static_function_call(fc: &FunctionCallExpr) -> Result<(), EngineError> 
         "properties" => check_properties_argument(&fc.args),
         "keys" => check_keys_argument(&fc.args),
         "replace" => check_replace_limit(&fc.args),
-        n if has_static_string_input(n) => check_static_string_input(&fc.args),
         n if relate_core::temporal::is_constructor(n) => check_temporal_call(&fc.args),
         _ => Ok(()),
     }
-}
-
-/// The one STRING input of a builtin relate-core's table marks statically
-/// typed ([`has_static_string_input`] — `char_length()` and the
-/// case-conversion family): a statically-known non-string argument is
-/// live's compile-time type mismatch, so an empty pipeline cannot swallow
-/// `toUpper(1)` and an evaluated call never reaches the runtime type
-/// error. NULL propagates, and an argument only a row decides keeps the
-/// runtime check; live reports a wrong count before any argument type
-/// (`toUpper(1, 2)` is "Too many parameters"), so every other count stays
-/// the arity rule's ([`check_sole_argument`]).
-fn check_static_string_input(args: &[Expr]) -> Result<(), EngineError> {
-    check_sole_argument(args, STRING_OR_NULL, string_type_mismatch)
 }
 
 /// `vector.similarity.cosine`/`vector.similarity.euclidean` take two
@@ -520,26 +525,31 @@ mod tests {
         }
     }
 
-    /// The statically-typed STRING inputs — the case-conversion family
-    /// and `char_length()` — reject a statically-known non-string
-    /// argument with live's sentence (2026.10.2: `Type mismatch: expected
-    /// String but was Integer`, the CamelCase kind name, whatever the
-    /// called spelling), under the InvalidArgumentType class the front
-    /// boundary reports as a SyntaxError.
+    /// The statically-typed input table's literal half — the
+    /// case-conversion family and `char_length()` — rejects a
+    /// statically-known non-string argument with live's sentence
+    /// (2026.10.2: `Type mismatch: expected String but was Integer`, the
+    /// CamelCase kind name, whatever the called spelling), under the
+    /// InvalidArgumentType class the front boundary reports as a
+    /// SyntaxError. The table's other families (trim, split, the numeric
+    /// and entity slots, …) carry the same rule through the one shared
+    /// per-call check; their pins live in `static_args`' tests.
     #[test]
     fn static_string_inputs_reject_a_statically_non_string_argument() {
         for (query, kind) in [
             ("RETURN char_length(42) AS v", "Integer"),
-            ("RETURN character_length([1]) AS v", "List"),
+            // A list literal renders its uniform element kind (live:
+            // `… but was List<Integer>`).
+            ("RETURN character_length([1]) AS v", "List<Integer>"),
             ("RETURN toUpper(1) AS v", "Integer"),
             ("RETURN toUpper(true) AS v", "Boolean"),
             ("RETURN toUpper(1.5) AS v", "Float"),
-            ("RETURN toUpper(['a']) AS v", "List"),
+            ("RETURN toUpper(['a']) AS v", "List<String>"),
             ("RETURN toUpper({a: 1}) AS v", "Map"),
-            ("RETURN toLower(['ABC']) AS v", "List"),
+            ("RETURN toLower(['ABC']) AS v", "List<String>"),
             ("RETURN UPPER(1) AS v", "Integer"),
             ("RETURN LOWER(true) AS v", "Boolean"),
-            ("RETURN upper([1, 2, 3]) AS v", "List"),
+            ("RETURN upper([1, 2, 3]) AS v", "List<Integer>"),
             ("RETURN lower({a: 1}) AS v", "Map"),
             // Decided constant expressions, not only literals.
             ("RETURN toLower(1 + 2) AS v", "Integer"),
@@ -565,10 +575,13 @@ mod tests {
         }
     }
 
-    /// What stays green: a STRING or NULL argument, every argument whose
-    /// type only a row decides (a parameter, a property read, a variable,
-    /// another call, a `+` with a null operand), and every other argument
-    /// count — the arity rule's, which live reports first.
+    /// What stays green in the battery's env-less half: a STRING or NULL
+    /// argument, every argument whose type this pass cannot decide — a
+    /// property read, an unbound parameter, a call whose declared return
+    /// no table carries, a `+` with a null operand — and every other
+    /// argument count. The clause-ordered pass (`static_args`) owns the
+    /// verdicts that need the surrounding scope: a variable carrying a
+    /// statically-known kind, a bound parameter, an entity.
     #[test]
     fn static_string_inputs_keep_strings_null_runtime_typed_values_and_other_counts() {
         assert_accepted(&[

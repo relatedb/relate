@@ -36,8 +36,8 @@ pub use qpp::{
 };
 pub use vars::{
     all_vars_satisfy, correlated_reads, exists_outer_vars, expr_row_vars, expr_vars,
-    label_expr_vars, map_projection_shorthand_names, mentions_parameter, path_pattern_vars,
-    references_any, single_var_of,
+    label_expr_vars, map_projection_shorthand_names, path_pattern_vars, references_any,
+    single_var_of,
 };
 
 impl Expr {
@@ -521,7 +521,7 @@ impl Expr {
     /// deep reader rides ([`contains_deep`](Expr::contains_deep) is its
     /// equality specialization), so a probe over the descent never
     /// re-spells its scaffolding. Crate-internal: the public shape is
-    /// the consumers (`contains_deep`, `mentions_parameter`).
+    /// its consumer (`contains_deep`).
     pub(crate) fn any_deep(&self, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
         crate::walk_query::walk_expr(
             self,

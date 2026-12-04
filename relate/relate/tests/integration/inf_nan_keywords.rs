@@ -76,15 +76,19 @@ fn delete_keyword_target_is_a_compile_time_type_error() {
     assert_eq!(r.stats.nodes_deleted, 1);
 }
 
-/// Neo4j probe 5: a function argument reads the literal and fails at runtime
-/// with a type error.
+/// Neo4j 2026.10.1 re-probe (2026-12-04): a function argument reading the
+/// keyword literal is refused during semantic analysis — `labels(nan)`
+/// carries the NaN FLOAT, `Type mismatch: expected Node but was Float`
+/// (SyntaxError 22G03). An earlier probe (pre-2026.10) recorded the
+/// runtime TypeError; the compile-time answer matches the other literal
+/// arguments' rule.
 #[test]
 fn function_argument_is_the_literal() {
     let mut c = connection();
     let err = err_text(c.query("CREATE (nan:N) RETURN labels(nan)"));
     assert!(
-        err.contains("InvalidArgumentValue") && err.contains("labels()"),
-        "expected the labels() runtime type error, got: {err}"
+        err.contains("syntax error") && err.contains("Type mismatch: expected Node but was Float"),
+        "expected the labels() compile-time mismatch, got: {err}"
     );
 }
 

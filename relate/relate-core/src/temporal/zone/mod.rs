@@ -14,7 +14,8 @@ mod names;
 pub(in crate::temporal) use grammar::invalid_offset;
 pub use grammar::MAX_OFFSET_SECONDS;
 pub(in crate::temporal) use grammar::{
-    format_offset, parse_offset, prefixed_zone_id, strip_zone_prefix,
+    format_offset, is_zone_designator, is_zone_designator_byte, parse_offset, prefixed_zone_id,
+    strip_zone_prefix, ZONE_DESIGNATOR_SPELLINGS,
 };
 pub(in crate::temporal) use names::{zone_display, zone_from_short_name};
 
@@ -122,7 +123,7 @@ fn is_prefixed_fixed_offset(z: &str) -> bool {
 pub(super) fn zone_kind(z: &str) -> ZoneSpec<'_> {
     if z.contains('/') {
         ZoneSpec::Iana(z)
-    } else if z.eq_ignore_ascii_case("Z") {
+    } else if is_zone_designator(z) {
         ZoneSpec::Utc
     } else if z.starts_with('+') || z.starts_with('-') {
         ZoneSpec::Fixed(z)
@@ -415,20 +416,23 @@ pub(super) fn resolve_wall_forward(
 /// rule (ADR-0178) over the frame's two shapes: a tz-database
 /// `calendar` (a [`calendar_zone`] reading) resolves the wall clock the
 /// way [`resolve_wall_forward`] does — a DST gap shifts the clock
-/// forward by the gap, an overlap keeps the occurrence at `offset`
-/// while it is one of the two — and an offset-completable spelling
-/// (`None`) carries no calendar to re-resolve against, so the wall
-/// clock and its offset stand. Returns the resolved wall clock and its
-/// offset: the one stepped-wall policy the additive family's civil
-/// steps ([`super::arith`]) and the difference family's stepped start
-/// ([`super::between`]) both apply.
+/// forward by the gap, an overlap picks its occurrence by `overlap` —
+/// and an offset-completable spelling (`None`) carries no calendar to
+/// re-resolve against, so the wall clock and the frame's fixed `offset`
+/// stand. Returns the resolved wall clock and its offset: the one
+/// frame-wall policy the additive family's civil steps
+/// ([`super::arith`], [`OverlapPolicy::Prefer`] the value's own offset)
+/// and the difference family's naive side ([`super::between`],
+/// [`OverlapPolicy::Earliest`] — a wall clock that names no offset of
+/// its own, the reference engine's `ZonedDateTime.of`) both apply.
 pub(super) fn resolve_frame(
     local: NaiveDateTime,
     calendar: Option<&str>,
     offset: i32,
+    overlap: OverlapPolicy,
 ) -> Result<(NaiveDateTime, i32)> {
     match calendar {
-        Some(zone) => resolve_wall_forward(zone, local, OverlapPolicy::Prefer(offset)),
+        Some(zone) => resolve_wall_forward(zone, local, overlap),
         None => Ok((local, offset)),
     }
 }

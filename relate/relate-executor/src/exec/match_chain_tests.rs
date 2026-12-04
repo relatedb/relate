@@ -613,12 +613,13 @@ fn rung_container_refused(query: &str) -> bool {
 /// the container refuses before a row lands. Without the sink's own
 /// `offer_container` the default folds the container row by row uncharged —
 /// the exact shape these bounded forms exist to refuse. (The projection keys
-/// the rows by `size(n)` — three small integers — so the seen-set fits while
-/// the incoming container does not.)
+/// the rows by `n.id` — small integers; `size(n)` no longer plans, live and
+/// the engine both refusing a node argument to `size()` at compile time —
+/// so the seen-set fits while the incoming container does not.)
 #[test]
 fn a_rung_container_headed_to_the_bounded_sink_is_charged() {
     assert!(rung_container_refused(
-        "MATCH (n:N) RETURN DISTINCT size(n) AS k"
+        "MATCH (n:N) RETURN DISTINCT n.id AS k"
     ));
 }
 

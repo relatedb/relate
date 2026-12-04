@@ -13,7 +13,9 @@ use chrono::{Datelike, Duration as ChronoDur, NaiveDate, NaiveDateTime, NaiveTim
 use crate::{Error, Result};
 
 use super::exact::DurationFields;
-use super::zone::{add_offset, calendar_zone, frame_offset_at_utc, resolve_frame, sub_offset};
+use super::zone::{
+    add_offset, calendar_zone, frame_offset_at_utc, resolve_frame, sub_offset, OverlapPolicy,
+};
 use super::{nanos_to_time, range_err, split_seconds, time_to_nanos, Temporal, NANOS_PER_DAY};
 
 /// Days from 1970-01-01 to `year-month-day` in the proleptic Gregorian
@@ -292,31 +294,43 @@ fn add_to_date(date: NaiveDate, f: DurationFields) -> Result<NaiveDate> {
     Ok(add_months_days_nanos(date.and_time(NaiveTime::MIN), f)?.date())
 }
 
-/// One calendar-unit shift of a zoned wall clock: [`CivilUnit::Months`]
-/// with day-of-month clamping, [`CivilUnit::Days`] as a plain day count.
-/// A calendar zone re-resolves the offset at the zone's own reading of
-/// the shifted wall clock — the construction rule (ADR-0178), the one
-/// [`resolve_frame`] policy: a DST overlap keeps the current offset
-/// while it stays valid, a gap shifts forward. An offset-only spelling
-/// carries no calendar, so the step keeps the value's offset. Answers
-/// the shifted UTC instant and its offset.
-enum CivilUnit {
+/// One calendar-unit shift of a wall clock: [`CivilUnit::Months`] with
+/// day-of-month clamping, [`CivilUnit::Days`] as a plain day count.
+#[derive(Clone, Copy)]
+pub(super) enum CivilUnit {
     Months(i64),
     Days(i64),
 }
 
-fn zoned_civil_step(
+impl CivilUnit {
+    /// `local` shifted by this unit on the naive calendar — the step a
+    /// `localdatetime` takes, and the wall-clock half of
+    /// [`zoned_civil_step`].
+    pub(super) fn shift(self, local: NaiveDateTime) -> Result<NaiveDateTime> {
+        match self {
+            Self::Months(months) => add_months(local, months),
+            Self::Days(days) => checked_add_dur(local, ChronoDur::try_days(days)),
+        }
+    }
+}
+
+/// One calendar-unit shift of a zoned wall clock ([`CivilUnit::shift`]).
+/// A tz-database `calendar` (a [`calendar_zone`] reading) re-resolves
+/// the offset at the zone's own reading of the shifted wall clock — the
+/// construction rule (ADR-0178), the one [`resolve_frame`] policy: a DST
+/// overlap keeps the current offset while it stays valid, a gap shifts
+/// forward. An offset-only spelling (`None`) carries no calendar, so the
+/// step keeps the value's offset. Answers the shifted UTC instant and its
+/// offset: the additive family's civil steps and the difference family's
+/// stepped start ([`super::between`]) share it.
+pub(super) fn zoned_civil_step(
     utc: NaiveDateTime,
     offset: i32,
-    zone: Option<&str>,
+    calendar: Option<&str>,
     unit: CivilUnit,
 ) -> Result<(NaiveDateTime, i32)> {
-    let local = add_offset(utc, offset)?;
-    let local = match unit {
-        CivilUnit::Months(months) => add_months(local, months)?,
-        CivilUnit::Days(days) => checked_add_dur(local, ChronoDur::try_days(days))?,
-    };
-    let (local, offset) = resolve_frame(local, calendar_zone(zone), offset)?;
+    let local = unit.shift(add_offset(utc, offset)?)?;
+    let (local, offset) = resolve_frame(local, calendar, offset, OverlapPolicy::Prefer(offset))?;
     Ok((sub_offset(local, offset)?, offset))
 }
 
@@ -337,18 +351,19 @@ fn add_zoned_duration(
     zone: Option<&str>,
     f: DurationFields,
 ) -> Result<(NaiveDateTime, i32)> {
-    let (utc, offset) = zoned_civil_step(utc, offset, zone, CivilUnit::Months(f.months))?;
+    let calendar = calendar_zone(zone);
+    let (utc, offset) = zoned_civil_step(utc, offset, calendar, CivilUnit::Months(f.months))?;
     // The day step's re-resolved offset only fixes the instant the sub-day
     // tail runs from; a calendar zone's final offset comes from that
     // tail's result.
-    let (utc, offset) = zoned_civil_step(utc, offset, zone, CivilUnit::Days(f.days))?;
+    let (utc, offset) = zoned_civil_step(utc, offset, calendar, CivilUnit::Days(f.days))?;
     let utc = checked_add_nanos(utc, f.nanos)?;
     // The sub-day tail re-resolves at the instant — the one
     // [`frame_offset_at_utc`] policy the difference family's
     // end-instant re-expression shares: an instant names exactly one
     // offset in a calendar zone, never a wall clock to shift; an
     // offset-only zone keeps its offset.
-    let offset = frame_offset_at_utc(calendar_zone(zone), offset, utc)?;
+    let offset = frame_offset_at_utc(calendar, offset, utc)?;
     Ok((utc, offset))
 }
 

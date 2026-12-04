@@ -12,22 +12,28 @@ use crate::vector::float16::{bf16_to_f64, f16_to_f64, f32_to_bf16_bits, f32_to_f
 use std::sync::Arc;
 
 /// The coordinate kind a vector is stored under when its producer declares
-/// none (ADR-0736 §1). It is FLOAT32 until the benchmark gate of that ADR
-/// passes (recall@10 of at least 0.99 against exact f32 on real embeddings at
-/// 100,000 and 1,000,000 vectors, plus the converting-kernel scan-speed
-/// check); the decision's default is FLOAT16, and flipping it is this one
-/// line. A declared kind is never replaced by it: an explicit FLOAT32 stays
-/// FLOAT32. Every producer in the tree today (`vector()`, the importer's
-/// `vector<kind,dim>` header, a driver's typed vector, an Arrow vector
-/// marker) names its kind, so nothing consumes the default until a producer
-/// that can omit one exists.
+/// none (ADR-0736 §1; the flip recorded in ADR-0772). It is FLOAT16: an
+/// undeclared vector costs two bytes per coordinate
+/// resident and durable, one half-width family in the codec, and a coordinate
+/// the FLOAT16 kind holds round-trips exactly. A declared kind is never
+/// replaced by it: an explicit FLOAT32 (or FLOAT64, or an `Int` family) stays
+/// that kind and reads back the values written. A coordinate outside the
+/// FLOAT16 range, or non-finite, is the existing typed inexact-coordinate
+/// error — never a saturation or a silent widening (ADR-0736 §3).
+///
+/// No producer in the tree today omits a kind (`vector()` requires its third
+/// argument, the importer's `vector<kind,dim>` header requires the kind, a
+/// driver's typed vector and an Arrow vector marker carry it, and a list
+/// column with no vector header is a list), so the constant is the contract
+/// the first undeclared producer reads; flipping the stored default back is
+/// this one line.
 ///
 /// ```
 /// use relate_model::{VectorCoordKind, DEFAULT_STORED_VECTOR_KIND};
 ///
-/// assert_eq!(DEFAULT_STORED_VECTOR_KIND, VectorCoordKind::Float32);
+/// assert_eq!(DEFAULT_STORED_VECTOR_KIND, VectorCoordKind::Float16);
 /// ```
-pub const DEFAULT_STORED_VECTOR_KIND: VectorCoordKind = VectorCoordKind::Float32;
+pub const DEFAULT_STORED_VECTOR_KIND: VectorCoordKind = VectorCoordKind::Float16;
 
 /// A vector's coordinates, packed per coordinate family (ADR-0706):
 ///
@@ -713,5 +719,51 @@ mod tests {
     #[should_panic(expected = "family does not match kind")]
     fn vector_constructor_rejects_a_family_kind_mismatch() {
         CypherValue::vector(VectorCoordKind::Int64, VectorCoords::from_f64(vec![1.0]));
+    }
+
+    /// ADR-0772: the no-declaration kind is FLOAT16, so a producer that packs
+    /// under it lands in the two-byte family and its `f16` durable tag,
+    /// widening back losslessly. The values are exact binary16, so the
+    /// widening is bit-exact; the full durable round trip is the sibling
+    /// `a_half_width_vector_round_trips_through_its_own_tag`.
+    #[test]
+    fn an_undeclared_vector_stores_half_width() {
+        assert_eq!(DEFAULT_STORED_VECTOR_KIND, VectorCoordKind::Float16);
+        let coords = VectorCoords::from_coords(
+            DEFAULT_STORED_VECTOR_KIND,
+            [Coord::F(0.5), Coord::F(-1.25), Coord::F(3.0)].into_iter(),
+        )
+        .expect("half-width-exact coordinates");
+        assert_eq!(coords.family(), VectorFamily::F16);
+        assert!(coords.is_half_width());
+        assert_eq!(coords.byte_len(), 2 * 3);
+        assert_eq!(coords.to_f64_vec(), vec![0.5, -1.25, 3.0]);
+        assert_eq!(coords.to_durable().0, "f16");
+        // The declared kind is untouched: an explicit FLOAT32 stays four bytes.
+        let declared = VectorCoords::from_coords(
+            VectorCoordKind::Float32,
+            [Coord::F(0.5), Coord::F(-1.25), Coord::F(3.0)].into_iter(),
+        )
+        .expect("f32-exact coordinates");
+        assert_eq!(declared.family(), VectorFamily::F32);
+        assert_eq!(declared.byte_len(), 4 * 3);
+    }
+
+    /// ADR-0736 §3 / ADR-0772: a coordinate outside the FLOAT16 range fails
+    /// with the typed per-coordinate error, never a saturation to infinity.
+    #[test]
+    fn an_undeclared_vector_refuses_out_of_range_coordinates() {
+        let err = VectorCoords::try_from_coords(
+            DEFAULT_STORED_VECTOR_KIND,
+            [Coord::F(0.5), Coord::F(70_000.0)].into_iter(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            PackError::Coordinate {
+                index: 1,
+                reason: "coordinate 70000 loses precision in FLOAT16".to_owned()
+            }
+        );
     }
 }

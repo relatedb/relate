@@ -9,6 +9,7 @@
 //! walk without the conflict rules, which stay this module's own).
 
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
+use relate_core::StaticArgKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Clause, PatternElement, PatternPath};
@@ -48,6 +49,31 @@ pub(crate) fn bind_clause_var_kinds(
     Ok(())
 }
 
+/// The argument-kind fold over the same one pattern walk: every usage's
+/// [`PatternUsage::arg_kind`] — the statically-typed builtin arguments'
+/// view of the same positions, where a variable-length relationship's
+/// variable binds the list of relationships it matched (live 2026.10.1:
+/// `labels(r)` over `-[r*1..2]->` is `… but was List<Relationship>`) and
+/// every name inside a quantified path pattern stays undecided (its
+/// group variables' shapes are unprobed; an undecided kind is the
+/// runtime's to answer). The conflict rules never read this fold; the
+/// two payloads are collected by the one [`collect_pattern_usages`]
+/// walk, so they cannot disagree about a position.
+pub(crate) fn bind_clause_arg_kinds(
+    clause: &Clause,
+    kinds: &mut IdentHashMap<SmallName, StaticArgKind>,
+) -> Result<(), EngineError> {
+    let Some(patterns) = clause_patterns(clause) else {
+        return Ok(());
+    };
+    for usage in collect_pattern_usages(patterns)? {
+        if let Some(kind) = usage.arg_kind {
+            kinds.insert(usage.name, kind);
+        }
+    }
+    Ok(())
+}
+
 /// Validate match patterns for variable type conflicts.
 ///
 /// Checks each pattern path in a MATCH clause. For each variable:
@@ -70,12 +96,16 @@ pub(super) fn validate_match_patterns(
 }
 
 /// One variable usage a MATCH pattern introduces: the name, the type its
-/// pattern position gives it, and whether a variable-length relationship
-/// bound it (the scalar→varlen rebinding exception
-/// [`check_usage_conflicts`] honors).
+/// pattern position gives it, the argument-kind the same position gives
+/// the statically-typed builtin arguments (the one walk's second
+/// payload: a variable-length relationship binds the list it matched,
+/// a quantified pattern's inner names stay undecided), and whether a
+/// variable-length relationship bound it (the scalar→varlen rebinding
+/// exception [`check_usage_conflicts`] honors).
 struct PatternUsage {
     name: SmallName,
     var_type: VarType,
+    arg_kind: Option<StaticArgKind>,
     is_varlen: bool,
 }
 
@@ -112,6 +142,7 @@ fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>,
             usages.push(PatternUsage {
                 name: name.clone(),
                 var_type: VarType::Path,
+                arg_kind: Some(StaticArgKind::Path),
                 is_varlen: false,
             });
         }
@@ -120,10 +151,11 @@ fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>,
 }
 
 /// The usages one pattern element contributes — the
-/// element-to-`(name, type, varlen)` mapping written once for the
-/// top-level walk and a quantified path's inner walk alike: a `qpp_inner`
-/// relationship is a group variable (CIP-28), never varlen, and a
-/// quantified path nested inside another is the typed rejection above.
+/// element-to-`(name, type, arg kind, varlen)` mapping written once for
+/// the top-level walk and a quantified path's inner walk alike: a
+/// `qpp_inner` relationship is a group variable (CIP-28), never varlen,
+/// its argument kind undecided, and a quantified path nested inside
+/// another is the typed rejection above.
 fn collect_element_usages(
     elem: &PatternElement,
     qpp_inner: bool,
@@ -135,6 +167,15 @@ fn collect_element_usages(
                 usages.push(PatternUsage {
                     name: var.clone(),
                     var_type: VarType::Node,
+                    // A quantified pattern's inner node name is a group
+                    // variable whose shape is unprobed — undecided, like
+                    // its inner relationships; only a top-level element's
+                    // names carry the argument kinds.
+                    arg_kind: if qpp_inner {
+                        None
+                    } else {
+                        Some(StaticArgKind::Node)
+                    },
                     is_varlen: false,
                 });
             }
@@ -143,9 +184,24 @@ fn collect_element_usages(
         PatternElement::Relationship(rp) => {
             if let Some(var) = &rp.variable {
                 let is_varlen = !qpp_inner && rp.is_variable_length();
+                // A variable-length relationship's variable binds the
+                // list of relationships it matched (live 2026.10.1:
+                // `labels(r)` over `-[r*1..2]->` is `… but was
+                // List<Relationship>`); a quantified pattern's group
+                // variable stays undecided.
+                let arg_kind = if qpp_inner {
+                    None
+                } else if is_varlen {
+                    Some(StaticArgKind::List(Some(Box::new(
+                        StaticArgKind::Relationship,
+                    ))))
+                } else {
+                    Some(StaticArgKind::Relationship)
+                };
                 usages.push(PatternUsage {
                     name: var.clone(),
                     var_type: VarType::Relationship,
+                    arg_kind,
                     is_varlen,
                 });
             }
@@ -182,6 +238,7 @@ fn check_usage_conflicts(
         let PatternUsage {
             name: var,
             var_type: new_type,
+            arg_kind: _,
             is_varlen,
         } = usage;
         // Check against already-established types from previous clauses
@@ -229,6 +286,49 @@ fn check_usage_conflicts(
         }
     }
     Ok(())
+}
+
+/// The hand-built nested-quantified-path statement — the LABS-70
+/// fixture, stated once for every pin that drives a pass directly with
+/// the shape the parser refuses: a MATCH whose single pattern path's
+/// only element is a quantified path pattern nested inside another. The
+/// scope pass's typed-error pin and the statically-typed-argument
+/// pass's no-abort pin both call it, so the two fixtures cannot drift.
+#[cfg(test)]
+pub(in crate::validate) fn nested_quantified_path_statement() -> relate_parser::Statement {
+    use relate_parser::{
+        MatchClause, MatchMode, PathQuantifier, PatternElement, PatternPath, QuantifiedPathPattern,
+        Statement,
+    };
+    let nested_qpp = |elements: Vec<PatternElement>| {
+        PatternElement::Quantified(QuantifiedPathPattern {
+            subpath_variable: None,
+            elements,
+            where_expr: None,
+            quantifier: PathQuantifier { min: 1, max: None },
+        })
+    };
+    Statement {
+        clauses: vec![relate_parser::Clause::Match(MatchClause {
+            optional: false,
+            match_mode: MatchMode::DifferentRelationships,
+            using_scan: Vec::new(),
+            using_index: Vec::new(),
+            using_join: Vec::new(),
+            pattern: vec![PatternPath {
+                variable: None,
+                subpath_variable: None,
+                elements: vec![nested_qpp(vec![nested_qpp(vec![])])],
+                where_expr: None,
+                mode: None,
+                selector: None,
+                is_shortest_path_function: false,
+            }],
+            where_expr: None,
+            search: None,
+        })],
+        ..Statement::default()
+    }
 }
 
 #[cfg(test)]

@@ -1,12 +1,40 @@
-//! The zone-offset grammar: the `GMT`/`UTC` prefix rule, the leading-sign
-//! rule, the signed numeric offset spellings a zone or a pattern field
-//! completes through, the bound they obey, and the canonical spelling of a
+//! The zone-offset grammar: the zone designator's accepted spellings,
+//! the `GMT`/`UTC` prefix rule, the leading-sign rule, the signed
+//! numeric offset spellings a zone or a pattern field completes
+//! through, the bound they obey, and the canonical spelling of a
 //! `GMT`/`UTC`-prefixed zone id (extracted from `zone.rs` with the
 //! zone-name vocabulary when the file outgrew one concern).
 
 use crate::{Error, Result};
 
 use super::super::split_leading_sign;
+
+/// The zone designator's accepted spellings: `Z` and the lowercase twin
+/// the reference engine accepts beside it (`datetime('2024-02-29T10:15z')`
+/// answers `2024-02-29T10:15Z` there, either case in either position).
+/// The designator is the zero-offset zone spelling, so the pair belongs
+/// to the one offset grammar, and every reader of the fact consults this
+/// one table — [`parse_offset`]'s zero row and [`is_zone_designator`]
+/// here, the zone classifier (`zone_kind`), the literal's offset split
+/// (`parse.rs::split_offset`), and the pattern-directed offset reader
+/// (`pattern/fields.rs`) — no site re-spells the pair.
+pub(in crate::temporal) const ZONE_DESIGNATOR_SPELLINGS: [char; 2] = ['Z', 'z'];
+
+/// Whether a byte is one of the designator's spellings — the table's one
+/// byte-level reading, for the readers that walk a text by position (the
+/// pattern-directed offset reader). A byte outside ASCII maps to a char
+/// the table does not carry, so a non-ASCII byte is never a designator.
+pub(in crate::temporal) fn is_zone_designator_byte(b: u8) -> bool {
+    ZONE_DESIGNATOR_SPELLINGS.contains(&char::from(b))
+}
+
+/// Whether a whole string is exactly the zone designator, either
+/// spelling — the table's one whole-string reading, for the sites that
+/// hold a complete spelling: the offset grammar's zero row and the
+/// zone classifier's UTC row.
+pub(in crate::temporal) fn is_zone_designator(s: &str) -> bool {
+    matches!(s.as_bytes(), [b] if is_zone_designator_byte(*b))
+}
 
 /// The `GMT`/`UTC` prefix and the tail it leaves, or `None` when `z`
 /// carries no such prefix. The one prefix rule: the zone classifier,
@@ -73,7 +101,7 @@ pub(in crate::temporal) fn invalid_offset(s: &str) -> Error {
 /// builds, so the magnitude — never the signed value — is what the bound
 /// compares.
 pub(in crate::temporal) fn parse_offset(s: &str) -> Result<i32> {
-    if s == "Z" || s == "z" {
+    if is_zone_designator(s) {
         return Ok(0);
     }
     // A `GMT`/`UTC` prefixed fixed offset (`GMT+03:00`, `UTC`) is the same

@@ -98,11 +98,11 @@ impl ClockRejection {
 /// precedence order — the single ordering the one classify→error step
 /// ([`checked_clock`]) reads for both decode seams. `None` accepts the
 /// clock.
-fn classify_clock_rejection(time: NaiveTime, text: &str) -> Option<ClockRejection> {
+fn classify_clock_rejection(time: NaiveTime, time_part: &str) -> Option<ClockRejection> {
     if is_second_sixty(time) {
         return Some(ClockRejection::LeapSecond);
     }
-    if seconds_fraction_over_budget(text) {
+    if seconds_fraction_over_budget(time_part) {
         return Some(ClockRejection::OverwideSecondsFraction);
     }
     None
@@ -115,8 +115,16 @@ fn classify_clock_rejection(time: NaiveTime, text: &str) -> Option<ClockRejectio
 /// funnel (`time_component`) returning it directly, the wall ladder
 /// (`parse_wall`) for the check — so no seam hand-writes the mapping
 /// and the classifier and the mapping are each stated once.
-pub(super) fn checked_clock(kind: TemporalKind, time: NaiveTime, text: &str) -> Result<NaiveTime> {
-    match classify_clock_rejection(time, text) {
+/// `time_part` is the time part of the decoded text, already split by
+/// the seam that holds the grammar (a time kind's whole body; the
+/// datetime kinds' split stays in `parse.rs`): this module reads only
+/// the text it is handed, never re-deriving the split.
+pub(super) fn checked_clock(
+    kind: TemporalKind,
+    time: NaiveTime,
+    time_part: &str,
+) -> Result<NaiveTime> {
+    match classify_clock_rejection(time, time_part) {
         Some(rejection) => Err(rejection.into_error(kind)),
         None => Ok(time),
     }
@@ -137,22 +145,19 @@ fn second_of_minute() -> Error {
     Error::ty("Invalid value for SecondOfMinute (valid values 0 - 59): 60")
 }
 
-/// Whether a time-bearing text's seconds fraction is wider than the
+/// Whether a decoded time part's seconds fraction is wider than the
 /// nanosecond tier's decimal width — the string kinds' text arity of
 /// the one budget predicate (the published digits arity in `mod.rs` is
 /// the comparison's single home; the duration half counts its digits
 /// off the numeral split). The comma spelling reads through the one
-/// normalization ([`decimal_comma_as_dot`]); the time part is the text
-/// after the `T` separator, the whole text for a time-of-day kind; and
-/// the mark's tail is the fraction — the only decimal mark a decoded
-/// time part can carry (the decodes' `%.f` rows consume no other), so
-/// no second grammar re-reads the text.
-fn seconds_fraction_over_budget(text: &str) -> bool {
-    let normalized = decimal_comma_as_dot(text);
-    let time_part = normalized
-        .rsplit_once('T')
-        .map_or(&*normalized, |(_, time)| time);
-    time_part
+/// normalization ([`decimal_comma_as_dot`]); the part's tail after its
+/// last decimal mark is the fraction — the only mark a decoded time
+/// part can carry (the decodes' `%.f` rows consume no other), so no
+/// second grammar re-reads the text. The part arrives already split:
+/// the seam that decoded the clock holds the grammar, and this module
+/// reads only the text it is handed.
+fn seconds_fraction_over_budget(time_part: &str) -> bool {
+    decimal_comma_as_dot(time_part)
         .rsplit_once('.')
         .is_some_and(|(_, fraction)| super::seconds_fraction_over_budget(fraction.len()))
 }
