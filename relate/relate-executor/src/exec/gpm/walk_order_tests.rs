@@ -147,11 +147,13 @@ fn path_variable_order_is_pinned() {
 fn a_path_bound_cap_halts_in_walk_order() {
     let g = branching();
     assert_eq!(
-        ids(
-            &g,
-            "WITH 0 AS start MATCH p = (s:C {id: start}) (()-[:NEXT_TO]->()){1,3} (e:C) \
-             RETURN [n IN nodes(p) | n.id] LIMIT 3"
-        ),
+        crate::exec::frontier::with_frontier_disabled(|| {
+            ids(
+                &g,
+                "WITH 0 AS start MATCH p = (s:C {id: start}) (()-[:NEXT_TO]->()){1,3} (e:C) \
+                 RETURN [n IN nodes(p) | n.id] LIMIT 3",
+            )
+        }),
         vec![0, 1, 0, 1, 5, 0, 1, 5, 3]
     );
 }

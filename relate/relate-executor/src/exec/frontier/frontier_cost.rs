@@ -344,10 +344,7 @@ pub(super) fn size_biased_degree(moments: DegreeMoments) -> f64 {
 /// trail finds at the node it just arrived at (zero when no node has an
 /// edge).
 pub(super) fn excess_degree(moments: DegreeMoments) -> f64 {
-    if moments.sum == 0 {
-        return 0.0;
-    }
-    (moments.sum_sq as f64 / moments.sum as f64 - 1.0).max(0.0)
+    (size_biased_degree(moments) - 1.0).max(0.0)
 }
 
 /// The hops of a pattern with every quantifier expanded to its maximum
