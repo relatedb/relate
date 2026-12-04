@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
-use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE, COUNT_UNION_OMITTED_MESSAGE};
-use relate_ir::{part_concluding_clause, Clause, Query};
+use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
+use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
 use relate_names::SmallName;
 
 use super::call::execute_query_seeded;
@@ -111,6 +111,12 @@ fn nested_body(
     }
     let imported: Vec<String> = seed.keys().cloned().collect();
     let query = relate_planner::query_with_persistent_imports(query, &imported);
+    // The empty-stage/empty-part refusal (42N45, the planner's one
+    // whole-body spelling): a hand-built body that bypasses validation
+    // meets it here — the one admission all three expression-subquery
+    // evaluators run — ahead of any fold that would reach the part
+    // invariant's expect (`part_concluding_clause`'s).
+    relate_planner::refuse_empty_body(&query)?;
     // The read-only composition rule for expression-subquery bodies is a
     // fact of the statement, not of one evaluator: the planner's one
     // admission battery — the `FINISH` refusal and the write fold, the
@@ -204,21 +210,23 @@ enum CountBodyShape {
 
 /// The one kind-prefixed construction of the union-shape rules' raises —
 /// both arms of [`admit_count_union_shapes`] share it, so the
-/// `<Kind>: <message>` composition and the
-/// [`ErrorKind::DifferentColumnsInUnion`] name live once.
-fn count_union_shape_error(message: &str) -> Error {
-    Error::syntax(format!(
-        "{}: {message}",
-        ErrorKind::DifferentColumnsInUnion.as_str()
-    ))
+/// `<Kind>: <message>` composition and the kind names live once.
+fn count_union_shape_error(kind: ErrorKind, message: String) -> Error {
+    Error::syntax(format!("{}: {message}", kind.as_str()))
 }
 
-/// The COUNT body's one union-shape admission — the two statement-shape
+/// The COUNT body's one union-shape admission — the statement-shape
 /// rules over the parts' explicit-vs-omitted `RETURN` shapes
-/// ([`part_explicitly_returns`]): some-but-not-all is the mix error, an
-/// all-omitted body joined by a plain `UNION` (not `UNION ALL`) the
-/// second. Both compositions are rejected before this per-row scan
-/// ever runs for parsed text — the parser's COUNT-site check
+/// ([`part_explicitly_returns`]): some-but-not-all is the mix error, and
+/// an all-omitted body joined by a plain `UNION` (not `UNION ALL`)
+/// anywhere in the chain judges each arm's concluding clause by the 42N71
+/// allowed-conclusion list (REL8-2678, live 2026.10.2:
+/// `relate_planner::refused_arm_conclusion`, the IR half of the family)
+/// — a feeding conclusion is refused naming the clause, a void call
+/// without YIELD is the allowed unit form. `UNION ALL` joiners are
+/// never judged. Both compositions are
+/// rejected before this per-row scan ever runs for
+/// parsed text — the parser's COUNT-site check
 /// (`check_subquery_union_consistency`) first, then the front's
 /// validate battery (`validate_count_subquery_union_shapes`, the
 /// statically decidable home of the rules); this is the executor's
@@ -232,11 +240,27 @@ fn admit_count_union_shapes(query: &Query) -> Result<CountBodyShape> {
         .filter(|part| part_explicitly_returns(&part.clauses))
         .count();
     if explicit > 0 && explicit < query.parts.len() {
-        return Err(count_union_shape_error(COUNT_UNION_MIX_MESSAGE));
+        return Err(count_union_shape_error(
+            ErrorKind::DifferentColumnsInUnion,
+            COUNT_UNION_MIX_MESSAGE.to_string(),
+        ));
     }
     if explicit == 0 {
         if query.union_all.iter().any(|all| !*all) {
-            return Err(count_union_shape_error(COUNT_UNION_OMITTED_MESSAGE));
+            // The canonical concluding-clause enumeration
+            // (`stage_concluding_clauses`) over the judgment's any-form
+            // fold: its part invariants are unreachable here — the
+            // shared nested-body admission refused every empty shape
+            // before this scan runs.
+            if let Some(offending) =
+                stage_concluding_clauses(query.parts.iter().map(|part| &part.clauses[..]))
+                    .find_map(relate_planner::refused_arm_conclusion)
+            {
+                return Err(count_union_shape_error(
+                    ErrorKind::IncompleteQuery,
+                    relate_parser::error::conclusion_refusal_message(offending),
+                ));
+            }
         }
         return Ok(CountBodyShape::OmittedReturn);
     }

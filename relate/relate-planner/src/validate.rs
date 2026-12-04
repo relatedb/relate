@@ -104,12 +104,13 @@ impl Scope {
 /// Refuse an empty query part — the rule every part validation opens
 /// with. Live Neo4j reports an empty/whitespace-only statement as a
 /// compile-time SyntaxError (42N45, unexpected end of input). The one
-/// spelling, read by [`validate_clauses_with_env`] for one clause slice
-/// and by the conditional arm-class pass for an arm body's whole final
+/// spelling, read by [`validate_clauses_with_env`] for one clause slice,
+/// by the conditional arm-class pass for an arm body's whole final
 /// stage (a `WHEN true THEN` with no body lowers to an empty part; that
 /// pass runs ahead of the per-arm validation that used to be the first
 /// to refuse it, so it refuses the empty shape itself, keeping the
-/// 42N3A precedence for every non-empty arm).
+/// 42N3A precedence for every non-empty arm), and by
+/// [`refuse_empty_body`]'s whole-stage walk.
 pub(crate) fn refuse_empty_part(clauses: &[Clause]) -> Result<()> {
     if clauses.is_empty() {
         return Err(Error::syntax(relate_ir::EMPTY_QUERY_PART));
@@ -131,6 +132,29 @@ pub(crate) fn refuse_empty_part(clauses: &[Clause]) -> Result<()> {
 pub(crate) fn refuse_empty_arm_body(query: &Query) -> Result<()> {
     for part in &query.final_stage().parts {
         refuse_empty_part(&part.clauses)?;
+    }
+    Ok(())
+}
+
+/// Refuse a body that lowered to (or was hand-built as) an empty shape:
+/// a stage of its `NEXT` chain that carries no parts, or a part whose
+/// clause list is empty — [`refuse_empty_part`]'s rule folded over the
+/// whole body, every stage. Published for the executor's
+/// expression-subquery seam (`nested_body`): a hand-built body that
+/// bypasses validation meets the identical refusal there, ahead of any
+/// fold that would reach the part invariant's expect
+/// (`part_concluding_clause`'s). [`refuse_empty_arm_body`] is the
+/// final-stage-only arm-class spelling of the same rule.
+pub fn refuse_empty_body(query: &Query) -> Result<()> {
+    let mut stage = Some(query);
+    while let Some(current) = stage {
+        if current.parts.is_empty() {
+            return Err(Error::syntax(relate_ir::EMPTY_QUERY_PART));
+        }
+        for part in &current.parts {
+            refuse_empty_part(&part.clauses)?;
+        }
+        stage = current.next.as_deref();
     }
     Ok(())
 }

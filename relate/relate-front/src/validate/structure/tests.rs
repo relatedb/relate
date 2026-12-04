@@ -156,28 +156,47 @@ fn count_subquery_union_mix_is_rejected_before_execution() {
         "DifferentColumnsInUnion: cannot mix explicit and omitted RETURN"
     );
 }
-/// A COUNT subquery body whose every branch omits RETURN may join its
-/// branches with UNION ALL only — the second of the two CIP-66 shape
-/// rules, pinned with the executor scan's byte-identical message.
+/// A COUNT subquery body whose every branch omits RETURN and joins a
+/// plain `UNION` is judged arm-by-arm by the 42N71 allowed-conclusion
+/// list (live 2026.10.2, REL8-2678): a `MATCH` arm is refused naming
+/// MATCH, with the message the executor's defense-in-depth scan raises
+/// byte-identically (and the parser's COUNT-site screen raises for
+/// parsed text, under its parse-error prefix).
 #[test]
-fn count_subquery_union_omitted_return_requires_union_all() {
+fn count_subquery_distinct_omitted_arms_are_judged_by_the_conclusion_list() {
     let error =
         crate::validate::validate_statement_tree(&count_subquery_over("MATCH (n) UNION MATCH (m)"))
             .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::DifferentColumnsInUnion);
+    assert_eq!(error.kind(), ErrorKind::IncompleteQuery);
     assert_eq!(
         error.to_string(),
-        "DifferentColumnsInUnion: omitted RETURN requires UNION ALL"
+        "IncompleteQuery: Query cannot conclude with MATCH (must be a RETURN clause, a FINISH \
+         clause, an update clause, a unit subquery call, or a procedure call with no YIELD)"
+    );
+    // The refusal names the offending clause: a `WITH` arm is refused
+    // naming WITH.
+    let error = crate::validate::validate_statement_tree(&count_subquery_over(
+        "CALL db.awaitIndexes() UNION WITH 1 AS x",
+    ))
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("cannot conclude with WITH"),
+        "{}",
+        error
     );
 }
-/// The two legal shapes pass: every branch omitted with UNION ALL
-/// joiners, and every branch explicit (a plain UNION is fine there —
-/// its dedup has named columns to compare).
+/// The legal side of the judgment passes: every branch omitted with
+/// `UNION ALL` joiners (judged by nothing), every branch explicit (a
+/// plain `UNION` is fine there — its dedup has named columns to
+/// compare), and every branch omitted concluding in a void call (the
+/// unit form — the distinct join is allowed once each arm's conclusion
+/// is allowed).
 #[test]
 fn count_subquery_union_legal_shapes_pass() {
     for body in [
         "MATCH (n) UNION ALL MATCH (m)",
         "MATCH (n) RETURN n UNION MATCH (n) RETURN n",
+        "CALL db.awaitIndexes() UNION CALL db.awaitIndexes()",
     ] {
         crate::validate::validate_statement_tree(&count_subquery_over(body))
             .unwrap_or_else(|e| panic!("a legal COUNT union body was rejected: {e}"));

@@ -49,15 +49,19 @@ pub use relate_core::{
 pub use relate_parser::ParseError;
 pub use storage::StorageError;
 
-/// The two `COUNT { … }` statement-shape UNION rule message bodies (CIP-66),
-/// single-sourced because two layers raise them byte-identically after
-/// [`ErrorKind::DifferentColumnsInUnion`]'s name: the front's validate
-/// battery (`validate_count_subquery_union_shapes`, rejecting before
-/// lowering) and the executor's per-row defense-in-depth scan
+/// The `COUNT { … }` statement-shape UNION mix rule's message body
+/// (CIP-66), single-sourced because two layers raise it byte-identically
+/// after [`ErrorKind::DifferentColumnsInUnion`]'s name: the front's
+/// validate battery (`validate_count_subquery_union_shapes`, rejecting
+/// before lowering) and the executor's per-row defense-in-depth scan
 /// (`eval_count_query`, for callers that bypass validation). The rendered
 /// text is pinned contract (ADR-0003's message immutability rule).
+/// REL8-2678 retired the sibling constant this shared (an all-omitted
+/// distinct UNION is now judged arm-by-arm by the 42N71
+/// allowed-conclusion list — `relate_parser::error::conclusion_refusal_message`
+/// — not blanket-rejected), so this mix rule is the family's one
+/// remaining shared body.
 pub const COUNT_UNION_MIX_MESSAGE: &str = "cannot mix explicit and omitted RETURN";
-pub const COUNT_UNION_OMITTED_MESSAGE: &str = "omitted RETURN requires UNION ALL";
 
 /// The typed engine error channel. Per ADR 0003 it has four variants:
 ///

@@ -71,6 +71,52 @@ pub fn branch_shape(clauses: &[Clause]) -> BranchShape<'_> {
     }
 }
 
+/// The 42N71 allowed-conclusion verdict for one clause at a statement
+/// arm's conclusion — the family's parser-AST half, the twin the
+/// planner owns over the lowered IR (also `refused_arm_conclusion`, in
+/// `relate-planner`'s clause_kind; each AST carries its own table of
+/// the family, the crate boundary forbidding one shared spelling):
+/// `Some(keyword)` names the clause when it cannot conclude an arm —
+/// the feeding family, the interior `MATCH`/`WITH`/`UNWIND` and the
+/// routing `USE`, which only feed the row stream forward — for the
+/// caller's refusal (`crate::error::conclusion_refusal_message`'s
+/// wording); `None` when it may (the list the refusal
+/// message states: a `RETURN`, a `FINISH`, an update clause, a unit
+/// subquery call, a procedure call). A member the message's list cannot
+/// name (a SHOW command, `LOAD CSV`) still concludes — the conclusion
+/// rule refuses the feeding family, not everything unlisted. A distinct
+/// UNION inside a `COUNT { … }` body judges each RETURN-omitted arm by
+/// this verdict (live 2026.10.2: a void `CALL` without `YIELD` is an
+/// allowed arm conclusion, its one unit row; a `MATCH` is not).
+/// Module-private: its only reader is [`first_refused_arm_conclusion`],
+/// the fold the crate publishes as the family's one cross-crate
+/// spelling (the planner's IR twin stays public — the executor's seam
+/// calls it directly over IR).
+fn refused_arm_conclusion(clause: &Clause) -> Option<&'static str> {
+    matches!(
+        clause,
+        Clause::Match(_) | Clause::With(_) | Clause::Unwind(_) | Clause::Use(_)
+    )
+    .then(|| clause.keyword())
+}
+
+/// The first branch of a UNION chain whose conclusion the 42N71
+/// allowed-conclusion list refuses ([`refused_arm_conclusion`]'s
+/// verdict, one fold over the chain's branches — head first, source
+/// order), naming the offending clause's keyword for the caller's
+/// refusal. The one spelling of the judgment's walk, shared by its two
+/// AST consumers: the parser's COUNT-site screen
+/// (`check_count_union_arm_conclusions`) and the front's validate
+/// battery (`validate_count_subquery_union_shapes`), so the two never
+/// drift apart. A branch with no clauses has no conclusion to refuse
+/// (the grammar gives every arm at least one clause; the enclosing
+/// consistency rules own the degenerate shapes).
+pub fn first_refused_arm_conclusion<'a>(
+    mut branches: impl Iterator<Item = &'a Statement>,
+) -> Option<&'static str> {
+    branches.find_map(|branch| branch.clauses.last().and_then(refused_arm_conclusion))
+}
+
 /// One `WHEN <predicate> THEN <single-query>` branch of a `ConditionalClause`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhenBranch {

@@ -154,6 +154,28 @@ pub(crate) fn clause_feeds_stream(clause: &relate_ir::Clause) -> bool {
     clause_create_only_role(clause) == CreateOnlyRole::Neutral
 }
 
+/// The 42N71 allowed-conclusion verdict for one clause at a UNION arm's
+/// conclusion — the COUNT-body distinct-UNION arm rule's IR half
+/// (REL8-2678, live 2026.10.2): `Some(keyword)` names the clause when it
+/// cannot conclude an arm — the feeding family,
+/// [`clause_feeds_stream`]'s one membership — for the caller's refusal;
+/// `None` when it may (the list the refusal's message states: a RETURN,
+/// a FINISH, an update clause, a unit subquery call, a procedure call).
+/// The parser-AST half of the family is
+/// `relate_parser::first_refused_arm_conclusion` (the fold over the
+/// parser-AST twin this module keeps private), and the refusal's one
+/// message spelling is `relate_parser::error::conclusion_refusal_message`
+/// — each AST
+/// carries its own table of the family, the crate boundary forbidding
+/// one shared spelling. Published for the executor's COUNT-body
+/// defense-in-depth scan (`admit_count_union_shapes`): the seam a
+/// hand-built body reaches reads this one verdict, so it refuses
+/// exactly as the parser's COUNT-site screen and the front's validate
+/// battery refuse parsed text.
+pub fn refused_arm_conclusion(clause: &relate_ir::Clause) -> Option<&'static str> {
+    clause_feeds_stream(clause).then(|| ir_clause_keyword(clause))
+}
+
 /// Whether the clause is a result-returning, unbatched `CALL { … }` —
 /// the one body-dependent clause fact, on the IR kit's unit answer
 /// ([`relate_ir::Query::projects_columns`], ADR-0740's naming verdict)

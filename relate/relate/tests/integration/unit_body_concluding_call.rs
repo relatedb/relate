@@ -14,14 +14,7 @@
 
 use crate::common;
 
-use common::{column_ints, column_strings, connection, first_column_bools, rows, run};
-
-/// The two-label graph every case runs on: `db.labels()` yields two rows.
-fn ab_store() -> relate::Connection {
-    let mut c = connection();
-    run(&mut c, "CREATE (:A), (:B)");
-    c
-}
+use common::{ab_store, column_ints, column_strings, first_column_bools, rows, run};
 
 fn sorted_strings(c: &mut relate::Connection, statement: &str) -> Vec<String> {
     let mut strings = column_strings(c, statement);

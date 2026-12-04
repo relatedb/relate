@@ -54,6 +54,7 @@ mod comprehension_pipe_preference;
 mod conditional_arm_types;
 mod constraint_numeric_equivalence;
 mod count_subquery_declaration;
+mod count_subquery_distinct_union_arms;
 mod cypher25_dialect;
 mod cypher_annotations_gate;
 mod cypher_version_preamble;

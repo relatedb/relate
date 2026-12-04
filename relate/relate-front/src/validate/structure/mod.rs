@@ -8,13 +8,13 @@
 use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
-use relate_error::{EngineError, ErrorKind, COUNT_UNION_MIX_MESSAGE, COUNT_UNION_OMITTED_MESSAGE};
+use relate_error::{EngineError, ErrorKind, COUNT_UNION_MIX_MESSAGE};
 use relate_model::name_list::same_name_multiset;
 use relate_parser::{
     branch_shape, BranchShape, Clause, PatternElement, PatternPath, ReturnItem, Statement,
 };
 
-use crate::ast::collect::union_arms;
+use crate::ast::collect::{union_arms, union_chain};
 use crate::ast::naming::{effective_name, item_needs_alias};
 
 mod traversal;
@@ -265,16 +265,22 @@ pub fn validate_union_columns(stmt: StmtRef<'_>) -> Result<(), EngineError> {
     Ok(())
 }
 /// The two statement-shape UNION rules a `COUNT { … }` body's own UNION
-/// chain must satisfy (CIP-66): its branches must make the same
-/// explicit-vs-omitted RETURN choice, and a body whose every branch omits
-/// RETURN may join its branches with UNION ALL only. Both compositions
-/// are statically decidable from the body's own text, so the validate
-/// battery owns them (the FOREACH pattern: like `validate_foreach_body`,
-/// the rule lives here and the executor's `eval_count_query` keeps the
-/// same scan as defense-in-depth, raising the identical messages). The
-/// battery's expression visitor routes every `Expr::CountSubquery` body
-/// here: the statement visitor's `StmtRef` cannot tell a COUNT body from
-/// an EXISTS/COLLECT one, and only COUNT carries these rules (CIP-63:
+/// chain must satisfy (CIP-66, as live 2026.10.2 rules it, REL8-2678):
+/// its branches must make the same explicit-vs-omitted RETURN choice,
+/// and a body whose every branch omits RETURN and joins a plain `UNION`
+/// (not `UNION ALL`) anywhere in the chain judges each branch's
+/// concluding clause by the 42N71 allowed-conclusion list
+/// (`relate_parser::first_refused_arm_conclusion`'s one fold) — a
+/// feeding conclusion is refused naming the clause, a void call without
+/// YIELD is the allowed
+/// unit form. Both compositions are statically decidable from the
+/// body's own text, so the validate battery owns them (the FOREACH
+/// pattern: like `validate_foreach_body`, the rule lives here and the
+/// executor's `eval_count_query` keeps the same scan as
+/// defense-in-depth, raising the identical messages). The battery's
+/// expression visitor routes every `Expr::CountSubquery` body here: the
+/// statement visitor's `StmtRef` cannot tell a COUNT body from an
+/// EXISTS/COLLECT one, and only COUNT carries these rules (CIP-63:
 /// EXISTS has no RETURN-omission restriction; a top-level or `CALL { }`
 /// omitted-RETURN union is CIP-140 FINISH semantics, not an error).
 ///
@@ -284,20 +290,18 @@ pub fn validate_union_columns(stmt: StmtRef<'_>) -> Result<(), EngineError> {
 /// `maybe_wrap_composite_union_arm` absorbs it — and the body head's NEXT
 /// chain lowers out of `parts`, so each branch's clause list is exactly
 /// what the executor classifies). For parsed text the parser's own
-/// COUNT-site check (`check_subquery_union_consistency`) rejects both
-/// shapes even earlier, with its parse-time wording — that wording is
-/// the one user queries see; this validator is the front's canonical
-/// home of the rule, reached by any statement tree the parser did not
-/// itself screen (a hand-built AST, a future grammar gap).
+/// COUNT-site check (`check_subquery_union_consistency`) judges both
+/// shapes even earlier, with the conclusion refusal under its parse-time
+/// kind prefix — that wording is the one user queries see; this
+/// validator is the front's canonical home of the rule, reached by any
+/// statement tree the parser did not itself screen (a hand-built AST, a
+/// future grammar gap).
 pub fn validate_count_subquery_union_shapes(body: &Statement) -> Result<(), EngineError> {
     // The same classification the executor's per-row scan spells, in one
     // spelling over every branch (head plus arms): a lone branch is never
     // mixed and has no joiners, which the classification itself answers.
-    let arms = union_arms(body.union.as_deref()).collect::<Vec<_>>();
-    let any_distinct = arms.iter().any(|(_, all)| !*all);
-    let branches = std::iter::once(body)
-        .chain(arms.into_iter().map(|(arm, _)| arm))
-        .collect::<Vec<_>>();
+    let any_distinct = union_arms(body.union.as_deref()).any(|(_, all)| !all);
+    let branches: Vec<&Statement> = union_chain(body).collect();
     // A CIP-135 conditional part is explicit when its branch bodies return:
     // its own clause list has no `Clause::Return` of its own (the same
     // classification `relate_parser::branch_shape` owns).
@@ -312,10 +316,18 @@ pub fn validate_count_subquery_union_shapes(body: &Statement) -> Result<(), Engi
         ));
     }
     if explicit == 0 && any_distinct {
-        return Err(EngineError::semantic(
-            ErrorKind::DifferentColumnsInUnion,
-            COUNT_UNION_OMITTED_MESSAGE,
-        ));
+        // Every branch omits RETURN (the mix rule above fired first
+        // otherwise): the first branch whose conclusion the
+        // allowed-conclusion list refuses names that clause for the
+        // refusal (REL8-2678: live 2026.10.2 judges the arms this way,
+        // not by a blanket explicit-RETURN rule) — the same one fold the
+        // parser's COUNT-site screen reads.
+        if let Some(keyword) = relate_parser::first_refused_arm_conclusion(branches.into_iter()) {
+            return Err(EngineError::semantic(
+                ErrorKind::IncompleteQuery,
+                relate_parser::error::conclusion_refusal_message(keyword),
+            ));
+        }
     }
     Ok(())
 }

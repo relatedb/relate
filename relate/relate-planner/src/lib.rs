@@ -62,7 +62,8 @@ mod validate;
 
 pub use crate::clause_kind::{
     clause_is_ddl_command, clause_is_with, clause_keyword, clause_mutates_store,
-    clause_projects_rows, clause_reads_graph, clause_writes_store, ClauseReadsGraph,
+    clause_projects_rows, clause_reads_graph, clause_writes_store, refused_arm_conclusion,
+    ClauseReadsGraph,
 };
 pub use crate::expr_text::expr_text;
 /// The plan-cache hit veto's one verb — the facade's admission calls it
@@ -101,6 +102,7 @@ pub use crate::stats::{
     RowEstimate,
 };
 pub use crate::validate::check_union_joiners;
+pub use crate::validate::refuse_empty_body;
 pub use crate::validate::write::reject_subquery_expression_body;
 
 /// Test helper: parse `cypher` and plan it with no write procedures

@@ -161,6 +161,28 @@ pub fn unsupported_cypher_version_message(requested: impl fmt::Display) -> Strin
     )
 }
 
+/// REL8-2678: the 42N71 allowed-conclusion refusal's message body — the
+/// live reference engine's wording (live 2026.10.2), naming the
+/// offending clause's keyword. The one spelling of the message: the
+/// parser's COUNT-site screen raises it under its parse-error kind
+/// prefix, the front's validate battery under `ErrorKind::IncompleteQuery`,
+/// and the executor's defense-in-depth scan under the same kind — so the
+/// three layers refuse byte-identically (the COUNT-UNION mix rule's
+/// established pattern). Authored here — this module is the parser's
+/// error-wording home (`unsupported_cypher_version_message`'s) — because
+/// the parser cannot see `relate-error` (which depends on this crate)
+/// while both other layers see this crate; the classification the
+/// judgment reads stays with the clause-shape table
+/// (`first_refused_arm_conclusion`'s private per-clause verdict, in the
+/// parser's ast module).
+pub fn conclusion_refusal_message(keyword: &str) -> String {
+    format!(
+        "Query cannot conclude with {keyword} (must be a RETURN clause, a FINISH \
+         clause, an update clause, a unit subquery call, or a procedure call with \
+         no YIELD)"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -136,6 +136,15 @@ pub fn connection() -> relate::Connection {
     connection_in(relate::Namespace::Neo4j.as_str())
 }
 
+/// The two-label graph the unit-body and COUNT-union suites run on:
+/// `CREATE (:A), (:B)` — two nodes, so `db.labels()` yields two rows and
+/// a two-arm driving-row count is 4.
+pub fn ab_store() -> relate::Connection {
+    let mut c = connection();
+    run(&mut c, "CREATE (:A), (:B)");
+    c
+}
+
 /// A fresh connection on a fresh in-memory store opened with `options`,
 /// through [`env_seam::open`] like every other connection constructor here,
 /// so the one documented test-store open path stays the only one.
