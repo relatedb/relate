@@ -1,17 +1,21 @@
-//! The whole-string whitespace rule of the temporal constructors' string
-//! argument: the ISO grammar admits no surrounding whitespace, where the
-//! engine's literal-entry trim used to silently remove it — found by
-//! differential testing against the reference engine. Every family that
+//! The whitespace rules of the temporal constructors' string argument:
+//! the ISO grammar admits no surrounding whitespace, where the engine's
+//! literal-entry trim used to silently remove it — found by
+//! differential testing against the reference engine — and none may sit
+//! against the date-time designator or the zone cut either, where the
+//! date-time split's part trim used to remove it. Every family that
 //! takes a string (`date`, `datetime`, `localdatetime`, `time`,
-//! `localtime`, `duration`) now answers the reference engine's own
-//! per-kind parse rejection — `Text cannot be parsed to a <Type>` — on
-//! either side and on both; the canonical spellings, the map/component
-//! forms, and each parser's own interior-whitespace grammar are
-//! unchanged.
+//! `localtime`, `duration`) answers the reference engine's own per-kind
+//! parse rejection — `Text cannot be parsed to a <Type>` — on either
+//! side and on both; the canonical spellings, the map/component forms,
+//! and each parser's own interior-whitespace grammar (away from the
+//! designator and zone edges) are unchanged.
 
 use crate::common;
 
 use common::{connection, err_text, text};
+
+use relate_test_support::temporal::{designator_edge_type_name, DESIGNATOR_EDGE_REJECTIONS};
 
 /// The reported shapes plus the neighborhood: every constructor family
 /// that takes a string, a leading space, a trailing one, both at once,
@@ -89,9 +93,9 @@ fn padded_temporal_strings_error_per_kind() {
 
 /// The controls: the canonical spellings keep parsing on every family,
 /// the map/component form never sees the rule, and interior whitespace
-/// keeps each parser's own grammar exactly as before — the date ladder's
-/// between-field reading, the split date part's own trim before the `T`
-/// designator, and the duration scanner's strictness.
+/// away from the designator and zone edges keeps each parser's own
+/// grammar exactly as before — the date ladder's between-field reading
+/// and the duration scanner's strictness.
 #[test]
 fn canonical_and_interior_temporal_spellings_keep_parsing() {
     let mut c = connection();
@@ -117,25 +121,66 @@ fn canonical_and_interior_temporal_spellings_keep_parsing() {
             "RETURN toString(date({year: 2024, month: 2, day: 29})) AS c",
             "2024-02-29",
         ),
-        // Interior whitespace is the parsers' own grammar, unchanged:
-        // the chrono ladder reads a space between fields, and the split
-        // date part carries the space before the `T` designator.
+        // Interior whitespace away from the designator and zone edges is
+        // the parsers' own grammar, unchanged: the chrono ladder reads a
+        // space between fields.
         ("RETURN toString(date('2024- 02-29')) AS c", "2024-02-29"),
         (
-            "RETURN toString(localdatetime('2024-W09 T12:00')) AS c",
-            "2024-02-26T12:00:00",
-        ),
-        (
-            "RETURN toString(datetime('2024-02-29 T12:00')) AS c",
-            "2024-02-29T12:00:00Z",
+            "RETURN toString(localdatetime('2024- 02-29T12:00')) AS c",
+            "2024-02-29T12:00:00",
         ),
     ] {
         assert_eq!(text(&mut c, query), expected, "{query}");
     }
     // The duration scanner was always whitespace-strict inside — the one
-    // interior shape that rejects, before the rule and after it.
+    // interior shape that rejects, before the rules and after them.
     assert_eq!(
         err_text(c.query("RETURN duration('P 1D') AS c")),
         "semantic error: Text cannot be parsed to a Duration"
     );
+}
+
+/// Whitespace against the date-time designator or the zone cut answers
+/// the kind's own rejection with the reference engine's exact spelling,
+/// where the date-time split's part trim used to silently remove it:
+/// before the designator (`…02-29 T10:15`, the trim) or after it
+/// (`…T 10:15`, the time ladder's leading-space skip), either separator
+/// case, on both datetime kinds, and against the offset/bracket cut —
+/// a date-only body's end (`…02-29 Z`, the date-only trim) or the time
+/// part's end (`…T10:15 Z`, already the time ladder's own rejection).
+/// The rows are the one shared table (`DESIGNATOR_EDGE_REJECTIONS`)
+/// the parse-level unit layer derives its rows from too; the
+/// time-bearing acceptance controls stay layer-local.
+#[test]
+fn designator_and_zone_cut_adjacent_whitespace_errors() {
+    let mut c = connection();
+    for (kind, text) in DESIGNATOR_EDGE_REJECTIONS {
+        let call = format!("RETURN {kind}('{text}') AS c");
+        let rejection = format!(
+            "syntax error: Text cannot be parsed to a {}",
+            designator_edge_type_name(kind)
+        );
+        let err = err_text(c.query(&call));
+        assert_eq!(err, rejection, "{call}: {err}");
+    }
+    // The controls: the time-bearing shapes without the whitespace keep
+    // parsing. (The date-only body's zone spellings — `2024-02-29Z` and
+    // siblings — are the date-only guard's own rejection on main, not
+    // this rule's controls.)
+    for (query, expected) in [
+        (
+            "RETURN toString(localdatetime('2024-02-29T10:15')) AS c",
+            "2024-02-29T10:15:00",
+        ),
+        (
+            "RETURN toString(localdatetime('2024-W09T12:00')) AS c",
+            "2024-02-26T12:00:00",
+        ),
+        (
+            "RETURN toString(datetime('2024-02-29T10:15Z')) AS c",
+            "2024-02-29T10:15:00Z",
+        ),
+    ] {
+        assert_eq!(text(&mut c, query), expected, "{query}");
+    }
 }

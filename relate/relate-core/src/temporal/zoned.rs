@@ -11,8 +11,8 @@ use chrono_tz::Tz;
 use crate::{Error, Result};
 
 use super::parse::{
-    body_names_time_part, chrono_year_max, chrono_year_min, ensure_zone_name_text, parse_wall,
-    split_bracket, split_offset, CivilWall, Wall, YearRule,
+    chrono_year_max, chrono_year_min, ensure_zone_name_text, parse_wall, split_bracket,
+    split_date_time, split_offset, CivilWall, Wall, YearRule,
 };
 use super::rejection::{invalid_timezone_value, unparseable_temporal_text};
 use super::zone::{
@@ -76,6 +76,10 @@ pub(super) fn parse_zoned_dt(
     // own `Z` — the UTC reading through the written-`Z` completion.
     let (core, bracket) = split_bracket(s, TemporalKind::DateTime)?;
     let (body, off) = split_offset(core);
+    // The one date-time split of the body, made once here: the guard
+    // below reads the time-part classification off it, and the wall
+    // seam consumes the same split — the body is never split twice.
+    let split = split_date_time(body);
     // The zone the literal names, bound once: the completion's spelling
     // and the guard's presence test read the one expression.
     let named = bracket.or(off);
@@ -90,7 +94,8 @@ pub(super) fn parse_zoned_dt(
     // beside it. The zone-less date-only body keeps its UTC-midnight
     // reading, and a time-bearing body keeps every zone spelling. The
     // time-part fact is the body split's own classification
-    // ([`body_names_time_part`], the one [`wall_body_clock`] states), so
+    // ([`DateTimeSplit::names_time_part`], the one [`wall_body_clock`]
+    // states), read off the one split the wall seam below consumes, so
     // the guard and the midnight completion answer the same fact. The guard answers ahead
     // of the wall decode and the zone classification, masking neither —
     // a body the wall decode would decline answers this same
@@ -98,7 +103,7 @@ pub(super) fn parse_zoned_dt(
     // body is the reference engine's whole-text rejection too. Only the
     // literal seam answers it: the stored decode ([`ZoneTailRule::Admit`])
     // replays a text a write seam or an older engine already accepted.
-    if matches!(zone_tail, ZoneTailRule::Reject) && named.is_some() && !body_names_time_part(body) {
+    if matches!(zone_tail, ZoneTailRule::Reject) && named.is_some() && !split.names_time_part() {
         return Err(unparseable_temporal_text(TemporalKind::DateTime));
     }
     // The wall-clock ladder the localdatetime path shares (ADR-0683):
@@ -108,7 +113,7 @@ pub(super) fn parse_zoned_dt(
     // classified rejection answers before any zone completion, so no
     // resolution or offset error can mask it; each decoded
     // representation completes through its own delegation.
-    let wall = parse_wall(TemporalKind::DateTime, body, year_rule)?;
+    let wall = parse_wall(TemporalKind::DateTime, split, year_rule)?;
     // The shared classification step, then the entry's zone-tail rule
     // answered at the bracket it governs: the Cypher literal's bracket
     // is a region-id position, the stored-value decode admits every id

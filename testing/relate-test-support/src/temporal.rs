@@ -1,7 +1,9 @@
 //! Shared temporal fixtures: the DST fall-back overlap pair every
 //! distinct/equality test pins (TCK TemporalCompare; ADR-0446), as a
 //! [`Value`] constructor for in-engine tests and as Cypher literals for
-//! end-to-end ones.
+//! end-to-end ones, and the shared case tables both test layers derive
+//! their rows from (the week-form controls, the designator-edge
+//! rejections) so the vocabularies cannot drift between the crates.
 
 use relate_core::{Temporal, Value};
 
@@ -38,6 +40,48 @@ pub const WEEK_FORM_DATE_CONTROLS: &[(&str, &str)] = &[
     ("-0001W01", "-0001-01-04"),
     ("-999W01", "-1000-12-29"),
 ];
+
+/// The designator- and zone-cut-edge rejection rows: the constructor
+/// kind and the temporal literal spelling — whitespace against the
+/// date-time designator (either side, either case, both datetime
+/// kinds) or against the offset/bracket cut, the reference engine's
+/// answers (2026.10.1). One table both test layers derive their rows
+/// from — the parse-level unit layer (`type error:` class) and the
+/// end-to-end layer (`syntax error:` class) — so the case vocabulary
+/// cannot drift between the crates; the acceptance controls stay
+/// layer-local, their renderings differing by layer.
+pub const DESIGNATOR_EDGE_REJECTIONS: &[(&str, &str)] = &[
+    // The designator's sides, either case, both datetime kinds.
+    ("localdatetime", "2024-02-29 T10:15"),
+    ("localdatetime", "2024-02-29T 10:15"),
+    ("localdatetime", "2024-W09 T12:00"),
+    ("datetime", "2024-02-29 T10:15Z"),
+    ("datetime", "2024-02-29T 10:15Z"),
+    ("datetime", "2024-02-29t 10:15z"),
+    ("datetime", "2024-02-29\tT10:15Z"),
+    // The zone cut's sides: a date-only body's end …
+    ("datetime", "2024-02-29 Z"),
+    ("datetime", "2024-02-29 +01:00"),
+    ("datetime", "2024-02-29 [Europe/Stockholm]"),
+    // … and the time part's end, already the time ladder's own
+    // too-long rejection before the rule.
+    ("datetime", "2024-02-29T10:15 Z"),
+    ("datetime", "2024-02-29T10:15 +01:00"),
+    ("datetime", "2024-02-29T10:15 [Europe/Stockholm]"),
+];
+
+/// The CamelCase type name a [`DESIGNATOR_EDGE_REJECTIONS`] row's kind
+/// words its `Text cannot be parsed to a <Type>` tail with — the two
+/// datetime kinds the table carries. The unit layer pins the spelling
+/// against `TemporalKind::camel_name`, the engine's one vocabulary, so
+/// the mapping cannot drift.
+pub fn designator_edge_type_name(kind: &str) -> &'static str {
+    match kind {
+        "localdatetime" => "LocalDateTime",
+        "datetime" => "DateTime",
+        other => panic!("the designator-edge table carries only the datetime kinds, not {other}"),
+    }
+}
 
 /// One half of the Europe/Stockholm DST fall-back overlap at 2025-10-26
 /// 02:30 local: `=` holds between the halves (equal wall clock and zone),

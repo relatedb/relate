@@ -43,21 +43,38 @@ pub fn parse_stored_iso(kind: TemporalKind, s: &str) -> Result<Temporal> {
     parse_iso_typed(kind, s, ZoneTailRule::Admit, YearRule::Replay)
 }
 
+/// Whether whitespace sits at either end of a text — the one
+/// edge-whitespace predicate both whitespace rules read: the
+/// whole-string rule at the funnel's entry ([`parse_iso_typed`], a
+/// literal or decoded text carrying surrounding whitespace) and the
+/// date-time split's per-part edge rule ([`split_date_time`], a part
+/// touching whitespace against the designator or the zone cut), so the
+/// two rules cannot drift apart on what counts as edge whitespace.
+fn edge_whitespace(s: &str) -> bool {
+    s.starts_with(char::is_whitespace) || s.ends_with(char::is_whitespace)
+}
+
 fn parse_iso_typed(
     kind: TemporalKind,
     s: &str,
     zone_tail: ZoneTailRule,
     year_rule: YearRule,
 ) -> Result<Temporal> {
-    // The one literal-entry whitespace rule, in the classified kind's
-    // own spelling: the ISO temporal grammar admits no surrounding
-    // whitespace, where the entry trim this replaces silently removed
-    // it — the reference engine rejects `date(' 2024-02-29')` as
-    // unparseable text of the kind, on either side and on both. Interior
-    // whitespace is not this rule's: each parser keeps its own part
-    // grammar (chrono's between-field leniency, the split date part's
-    // trim in [`parse_date_flexible`]).
-    if s != s.trim() {
+    // The one whole-string whitespace rule, in the classified kind's
+    // own spelling, read by both seams this funnel serves: the ISO
+    // temporal grammar admits no surrounding whitespace, where the
+    // entry trim this replaces silently removed it — the reference
+    // engine rejects `date(' 2024-02-29')` as unparseable text of the
+    // kind, on either side and on both — and the decode seam
+    // ([`parse_stored_iso`]) replays canonical forms, which never carry
+    // it, so the rule declines nothing a write seam or a peer engine
+    // accepted. The predicate is the one edge-whitespace policy
+    // ([`edge_whitespace`]) the date-time split's per-part rule shares.
+    // Interior whitespace is not this rule's: away from the designator
+    // and zone edges ([`split_date_time`]'s decline, under the same
+    // replay reasoning) each parser keeps its own part grammar
+    // (chrono's between-field leniency).
+    if edge_whitespace(s) {
         return Err(unparseable_temporal_text(kind));
     }
     match kind {
@@ -321,10 +338,10 @@ fn dashed_field(segment: &str, grammar: FieldGrammar) -> Option<u32> {
 /// seam's [`YearRule::Strict`], stated once for both grammars: a year
 /// past 9999 is ISO 8601's expanded form, which carries its sign
 /// (`+10000-01-01`, never `+1000000000-01-01`), and a year under four
-/// digits is no four-digit year at all. The part trim is
-/// [`wall_body_clock`]'s, at the split a `T`-separated body hands this
-/// reader; the whole-literal entry has no surrounding whitespace to
-/// trim ([`parse_iso`]'s rule rejected it).
+/// digits is no four-digit year at all. The part this reader sees is
+/// the one split's ([`split_date_time`]'s) date part, its edges already
+/// declined there; the whole-literal entry has no surrounding
+/// whitespace ([`parse_iso`]'s rule rejected it).
 fn parse_dashed_calendar(
     s: &str,
     grammar: FieldGrammar,
@@ -504,10 +521,10 @@ fn parse_date_flexible(s: &str) -> Option<NaiveDate> {
     // and quarter rows expect. The twin is the written spelling's own
     // single `+`, taken only while a digit follows it, so a second
     // sign character (`++2024-01-01`, `+-2024-01-01`) never reaches a
-    // ladder row that would read the remainder's sign. The part trim
-    // is [`wall_body_clock`]'s, at the split a `T`-separated body
-    // hands this ladder; the whole-literal entry has no surrounding
-    // whitespace to trim ([`parse_iso`]'s rule rejected it).
+    // ladder row that would read the remainder's sign. The part this
+    // ladder sees is the one split's ([`split_date_time`]'s) date part,
+    // its edges already declined there; the whole-literal entry has no
+    // surrounding whitespace ([`parse_iso`]'s rule rejected it).
     let stripped = s
         .strip_prefix('+')
         .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit));
@@ -630,8 +647,9 @@ pub(super) enum Wall {
 
 /// The chrono-then-civil ladder (ADR-0683) on the consumer's own kind:
 /// the one clock decode first ([`wall_body_clock`] on the one split's
-/// time text — an absent or empty part is midnight, a declining one the
-/// kind's own unparseable-text rejection), then the date representation
+/// time part — empty on a date-only body or a bare trailing separator,
+/// naming midnight, a declining one the kind's own unparseable-text
+/// rejection), then the date representation
 /// the split's date part names — the flexible date ladder
 /// ([`parse_date_flexible`], which owns the date part grammar beside
 /// [`DATE_FORMS`], a year outside 0000..=9999 keeping its `+` through
@@ -640,7 +658,10 @@ pub(super) enum Wall {
 /// same unparseable rejection. Only a date-time separator
 /// ([`DATE_TIME_SEPARATORS`], either case — ISO 8601, as the reference
 /// engine reads it) separates the date from the time: a space-separated
-/// text is a rejection, never a silent rewrite. The decoded clock then
+/// text is a rejection, never a silent rewrite, and neither part may
+/// touch whitespace at the split's edges — the designator's sides and
+/// the offset/bracket cut's alike ([`split_date_time`]'s decline, the
+/// part trim that rule replaced). The decoded clock then
 /// answers the one classify→error step both decode seams share
 /// ([`checked_clock`] — the leap second first, then the
 /// seconds-fraction budget), on the same kind before the wall is
@@ -648,13 +669,24 @@ pub(super) enum Wall {
 /// the precedence between the two rejections lives in the classifier
 /// alone, and every rejection — the decline and the classified alike —
 /// rides the seam's one error channel.
-pub(super) fn parse_wall(kind: TemporalKind, body: &str, year_rule: YearRule) -> Result<Wall> {
-    // The one split of the body: the clock decode and the date ladder
-    // below both read its parts, and the rejection classifier reads the
-    // same time text — the grammar decision once, never re-derived (a
-    // body carrying no separator is date-only, and its whole text is
-    // what the classifier sees).
-    let (date_s, time_s) = split_date_time(body);
+pub(super) fn parse_wall(
+    kind: TemporalKind,
+    split: DateTimeSplit<'_>,
+    year_rule: YearRule,
+) -> Result<Wall> {
+    // The one split of the body, each outcome named, handed in by the
+    // seam that made it (the zoned seam's guard reads the same value),
+    // and the time text a plain part: empty on a date-only body (the
+    // same midnight wall a bare trailing separator names) — never an
+    // `Option` the arms below re-open or a sentinel the classifier is
+    // handed. A declined split — whitespace at a part's edge, against
+    // the designator or the zone cut — is the kind's own
+    // unparseable-text rejection, worded here once.
+    let (date_s, time_s) = match split {
+        DateTimeSplit::DateTime { date, time } => (date, time),
+        DateTimeSplit::DateOnly(date) => (date, ""),
+        DateTimeSplit::Declined => return Err(unparseable_temporal_text(kind)),
+    };
     // The one clock decode, ahead of the ladder: the ladder below picks
     // only the date representation.
     let time = wall_body_clock(time_s).ok_or_else(|| unparseable_temporal_text(kind))?;
@@ -665,8 +697,10 @@ pub(super) fn parse_wall(kind: TemporalKind, body: &str, year_rule: YearRule) ->
         ),
     };
     // The check only — the clock it returns is the one decoded above,
-    // and the time text it reads is the one split above.
-    checked_clock(kind, time, time_s.unwrap_or(body))?;
+    // and the text it reads is the split's own time part, the empty
+    // text of a date-only body included (its constructed midnight
+    // carries no fraction to budget and no second to name).
+    checked_clock(kind, time, time_s)?;
     Ok(wall)
 }
 
@@ -685,7 +719,11 @@ fn parse_localdatetime_str(s: &str, year_rule: YearRule) -> Result<Temporal> {
     // decline its own text, the classified rejections their messages —
     // the leap second the reference engine's component text, the
     // over-wide seconds fraction the fraction family's per-type text.
-    match parse_wall(TemporalKind::LocalDateTime, body, year_rule)? {
+    match parse_wall(
+        TemporalKind::LocalDateTime,
+        split_date_time(body),
+        year_rule,
+    )? {
         Wall::Chrono(dt) => Ok(Temporal::LocalDateTime(dt)),
         Wall::Civil(CivilWall {
             year,
@@ -786,49 +824,83 @@ pub fn datetime_from_epoch_millis(ms: i64) -> Result<Temporal> {
 /// splits and the shape test need no other guard.
 pub(super) const DATE_TIME_SEPARATORS: [char; 2] = ['T', 't'];
 
-/// The one date-time split of a datetime body: the date part before the
-/// first separator spelling ([`DATE_TIME_SEPARATORS`]) — trimmed here,
-/// the one part trim, at the one split point (a split-off date part may
-/// carry the interior whitespace of the literal before the designator,
-/// `…W09 T12:00`, which the literal-entry rule never sees; the whole
-/// literal's own surrounding whitespace is [`parse_iso`]'s rejection) —
-/// and the time text after it, `None` when the body carries no
-/// separator (a date-only body). Every reader of the parts reads this
-/// one split: the wall seam ([`parse_wall`]) — its one clock decode
-/// ([`wall_body_clock`]) and its date ladder — and the rejection
-/// classifier, which the seam hands the same time text; no second
-/// split of the body exists.
-fn split_date_time(body: &str) -> (&str, Option<&str>) {
-    match body.split_once(DATE_TIME_SEPARATORS) {
-        Some((date, time)) => (date.trim(), Some(time)),
-        None => (body.trim(), None),
+/// The one date-time split of a datetime body, each outcome named: the
+/// date part and the time text around the first separator spelling
+/// ([`DATE_TIME_SEPARATORS`]); the date part alone when the body
+/// carries no separator (a date-only body); or [`DateTimeSplit::Declined`]
+/// — the unparseable text the wall seam ([`parse_wall`]) words on its
+/// kind — when whitespace sits at a part's edge, wherever the body's
+/// cuts left it: against the designator (a part's end beside the
+/// separator, the time part's start after it) or against the
+/// offset/bracket cut that produced the body ([`split_offset`], the
+/// bracket split in `zoned.rs`). Every edge the part trim this rule
+/// replaces silently removed, where the reference engine answers its
+/// cannot-parse family, either separator case included. Interior
+/// whitespace is not this rule's: away from the edges each part keeps
+/// its own field grammar (`2024- 02-29`, `12: 00`). Every reader of the
+/// parts reads this one split: the zoned seam's date-only guard
+/// ([`DateTimeSplit::names_time_part`]) and the wall seam — its one
+/// clock decode ([`wall_body_clock`]) and its date ladder — and the
+/// rejection classifier, which the seam hands the same time part; no
+/// second split of the body exists.
+pub(super) enum DateTimeSplit<'a> {
+    DateTime { date: &'a str, time: &'a str },
+    DateOnly(&'a str),
+    Declined,
+}
+
+impl DateTimeSplit<'_> {
+    /// Whether the split's body names a time part — the classification
+    /// [`wall_body_clock`] states: a part is named only when the split
+    /// found a separator and the part it split off is non-empty
+    /// (`2024-02-29` and `2024-02-29T` both name no time part — the wall
+    /// seam reads the latter as midnight, the same class as the former),
+    /// and a declined body — whitespace at a part's edge — names none
+    /// either: the guard's rejection is the same unparseable text the
+    /// wall decode answers a declined body with. The zoned literal's
+    /// date-only guard (`zoned::parse_zoned_dt`) reads this same fact
+    /// off the one split it hands the wall seam, so the whole-literal
+    /// rejection and the midnight completion answer one classification
+    /// — no site re-derives it, and the body is split once.
+    pub(super) fn names_time_part(&self) -> bool {
+        matches!(self, DateTimeSplit::DateTime { time, .. } if !time.is_empty())
     }
 }
 
-/// Whether a datetime body names a time part — the one body split's
-/// ([`split_date_time`]) own classification, the one
-/// [`wall_body_clock`] states: a part is named only when the split
-/// found a separator and the part it split off is non-empty
-/// (`2024-02-29` and `2024-02-29T` both name no time part — the wall
-/// seam reads the latter as midnight, the same class as the former).
-/// The zoned literal's date-only guard (`zoned::parse_zoned_dt`) reads
-/// the same fact, so the whole-literal rejection and the midnight
-/// completion answer one classification — no site re-derives it.
-pub(super) fn body_names_time_part(body: &str) -> bool {
-    split_date_time(body).1.is_some_and(|time| !time.is_empty())
+pub(super) fn split_date_time(body: &str) -> DateTimeSplit<'_> {
+    // The edge rule over every part, on the one edge-whitespace
+    // predicate ([`edge_whitespace`]) the whole-string rule shares:
+    // whitespace at either edge of either part is the decline — the
+    // designator's sides and the offset/bracket cut's alike, wherever
+    // the body's cuts left the edge — the reference engine's rejection,
+    // never the part trim that silently removed it. No part begins
+    // with whitespace today (each starts at the literal's own start,
+    // which the whole-string rule keeps clean, and the cuts take
+    // suffixes), but the rule reads the edge wherever it sits — it
+    // leans on no distant invariant to hold.
+    match body.split_once(DATE_TIME_SEPARATORS) {
+        Some((date, time)) if edge_whitespace(date) || edge_whitespace(time) => {
+            DateTimeSplit::Declined
+        }
+        Some((date, time)) => DateTimeSplit::DateTime { date, time },
+        None if edge_whitespace(body) => DateTimeSplit::Declined,
+        None => DateTimeSplit::DateOnly(body),
+    }
 }
 
 /// The wall clock a datetime body's split names — the one time decode,
 /// read once at the wall seam ([`parse_wall`]) ahead of the date
-/// ladder, from the one split's ([`split_date_time`]) time text: an
-/// absent or empty time part is midnight, and a present one is decoded
-/// through the time-of-day ladder, its own grammar (`None` is the
-/// unparseable time part, a decline never a midnight substitution).
-fn wall_body_clock(time_s: Option<&str>) -> Option<NaiveTime> {
-    match time_s {
-        None | Some("") => Some(NaiveTime::MIN),
-        Some(text) => decode_time_of_day(text),
+/// ladder, from the one split's ([`split_date_time`]) time part: an
+/// empty part is midnight (a date-only body's absent part and a bare
+/// trailing separator's empty part name the same wall), and any other
+/// is decoded through the time-of-day ladder, its own grammar (`None`
+/// is the unparseable time part, a decline never a midnight
+/// substitution).
+fn wall_body_clock(time: &str) -> Option<NaiveTime> {
+    if time.is_empty() {
+        return Some(NaiveTime::MIN);
     }
+    decode_time_of_day(time)
 }
 
 /// Split a trailing offset off a temporal literal's body. The zone

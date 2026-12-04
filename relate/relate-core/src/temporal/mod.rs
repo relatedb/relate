@@ -62,6 +62,8 @@ mod tests_separator_zone_case;
 #[cfg(test)]
 mod tests_week_forms;
 #[cfg(test)]
+mod tests_whitespace_edges;
+#[cfg(test)]
 mod tests_year_width;
 #[cfg(test)]
 mod tests_zone;

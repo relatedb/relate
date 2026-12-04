@@ -1,13 +1,11 @@
 //! The temporal literal-grammar tests: the ISO spellings each constructor
 //! accepts and rejects — year-month and compact forms, offsets and zones
 //! on the local kinds, the comma separator, the padded date fast path,
-//! the space separator, the surrounding-whitespace rule, and the leap
-//! second (the pattern grammar's tests live in `tests_pattern.rs`, the
-//! separator and zone-designator letter case in
-//! `tests_separator_zone_case.rs`, the accessors' in the sibling
-//! files).
+//! and the leap second (the pattern grammar's tests live in
+//! `tests_pattern.rs`, the separator and zone-designator letter case in
+//! `tests_separator_zone_case.rs`, the whitespace rules in
+//! `tests_whitespace_edges.rs`, the accessors' in the sibling files).
 
-use super::test_support::padded_forms;
 use super::*;
 
 #[test]
@@ -256,117 +254,6 @@ fn padded_iso_date_value_mirrors_the_general_construction() {
     for case in other_spellings {
         assert!(padded_iso_date_value(case).is_none(), "{case:?}");
     }
-}
-
-/// REL8-772: only `T` separates date from time. A space-separated text is
-/// rejected for both datetime kinds (Neo4j rejects it); the `T` spelling
-/// keeps parsing.
-#[test]
-fn a_space_separator_is_rejected_for_datetime_kinds() {
-    for kind in ["datetime", "localdatetime"] {
-        assert!(
-            parse_iso(kind, "2024-01-02 03:04:05").is_err(),
-            "{kind} accepted a space separator"
-        );
-        assert!(
-            parse_iso(kind, "2024-01-02T03:04:05").is_ok(),
-            "{kind} rejected the T separator"
-        );
-    }
-}
-
-/// REL8-2608: the ISO temporal grammar admits no surrounding whitespace —
-/// `date(' 2024-02-29')` used to parse as 2024-02-29 (the literal-entry
-/// trim silently removed the space) where the reference engine rejects
-/// the text. Every constructor family that takes a string answers the
-/// kind's own unparseable-text rejection, on either side, on both, and
-/// for every whitespace glyph; the canonical spellings keep parsing, and
-/// interior whitespace keeps each parser's own grammar — chrono's
-/// between-field leniency and the split date part's trim, out of this
-/// rule's scope.
-#[test]
-fn surrounding_whitespace_is_rejected_for_every_temporal_kind() {
-    // The unit-level renderings: the clock kinds' rejection is
-    // `Error::ty` (the planner's static-construction check re-classes it
-    // to the SyntaxError class a literal answers at the query level);
-    // the duration family keeps its ArgumentError class everywhere.
-    for (kind, sample, rejection) in [
-        (
-            "date",
-            "2024-02-29",
-            "type error: Text cannot be parsed to a Date",
-        ),
-        (
-            "datetime",
-            "2024-02-29T12:00:00Z",
-            "type error: Text cannot be parsed to a DateTime",
-        ),
-        (
-            "localdatetime",
-            "2024-02-29T12:00:00",
-            "type error: Text cannot be parsed to a LocalDateTime",
-        ),
-        (
-            "time",
-            "12:00:00+01:00",
-            "type error: Text cannot be parsed to a Time",
-        ),
-        (
-            "localtime",
-            "12:00:00",
-            "type error: Text cannot be parsed to a LocalTime",
-        ),
-        (
-            "duration",
-            "P1D",
-            "semantic error: Text cannot be parsed to a Duration",
-        ),
-    ] {
-        for padded in padded_forms(sample) {
-            assert_eq!(
-                parse_iso(kind, &padded).unwrap_err().to_string(),
-                rejection,
-                "{kind}('{padded}')"
-            );
-        }
-        // The canonical spelling keeps parsing.
-        assert!(parse_iso(kind, sample).is_ok(), "{kind}('{sample}')");
-    }
-}
-
-/// REL8-2608's scope boundary: interior whitespace is not the
-/// whole-string rule's — each parser keeps its own part grammar, exactly
-/// as before the rule. The chrono ladder reads a space between fields
-/// (`2024- 02-29`), the split date part carries the space before the `T`
-/// designator (`…W09 T12:00`, the part trim), and the duration scanner
-/// was always whitespace-strict (`P 1D` rejected before the rule, and
-/// still is).
-#[test]
-fn interior_whitespace_keeps_each_parsers_own_grammar() {
-    assert_eq!(
-        parse_iso("date", "2024- 02-29").unwrap().iso_string(),
-        "2024-02-29"
-    );
-    assert_eq!(
-        parse_iso("localdatetime", "2024-W09 T12:00")
-            .unwrap()
-            .iso_string(),
-        "2024-02-26T12:00"
-    );
-    assert_eq!(
-        parse_iso("datetime", "2024-02-29 T12:00")
-            .unwrap()
-            .iso_string(),
-        "2024-02-29T12:00Z"
-    );
-    assert_eq!(
-        parse_iso("localtime", "12: 00").unwrap().iso_string(),
-        "12:00"
-    );
-    assert_eq!(
-        parse_iso("duration", "P 1D").unwrap_err().to_string(),
-        "semantic error: Text cannot be parsed to a Duration"
-    );
 }
 
 /// At most one sign character before the year: the `i64` year parse owns
