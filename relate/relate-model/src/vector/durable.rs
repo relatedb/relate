@@ -295,10 +295,14 @@ mod tests {
         let f32s = VectorCoords::from_f32(vec![0.5f32, -1.25, 3.0e-3, f32::MAX]);
         let f64s = VectorCoords::from_f64(vec![0.1f64, -2.5e300, f64::MIN_POSITIVE]);
         let ints = VectorCoords::from_int(vec![-3i64, 0, 127]);
+        let f16s = VectorCoords::from_f16_bits(vec![0x3c00u16, 0xc100, 0x0001]);
+        let bf16s = VectorCoords::from_bf16_bits(vec![0x3f80u16, 0xc020, 0x0001]);
         for (kind, coords, family) in [
             (VectorCoordKind::Float32, &f32s, VectorFamily::F32),
             (VectorCoordKind::Float64, &f64s, VectorFamily::F64),
             (VectorCoordKind::Int8, &ints, VectorFamily::I64),
+            (VectorCoordKind::Float16, &f16s, VectorFamily::F16),
+            (VectorCoordKind::BFloat16, &bf16s, VectorFamily::Bf16),
         ] {
             assert_eq!(coords.family(), family);
             let back = round_trip(kind, coords);

@@ -289,13 +289,10 @@ fn norm(v: &Value) -> Norm {
             // (ADR-0706) maps each coordinate to the number Norm the
             // per-`Value` walk produced.
             coord: *coord,
-            values: coords
-                .iter()
-                .map(|c| match c {
-                    Coord::I(n) => NormNum::Int(n),
-                    Coord::F(f) => norm_f64(f),
-                })
-                .collect(),
+            values: coords.map_coords(|c| match c {
+                Coord::I(n) => NormNum::Int(n),
+                Coord::F(f) => norm_f64(f),
+            }),
         },
     }
 }

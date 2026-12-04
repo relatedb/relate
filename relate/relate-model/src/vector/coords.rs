@@ -432,6 +432,53 @@ impl VectorCoords {
         (0..len).map(move |i| self.coord_at(i))
     }
 
+    /// Map every coordinate in order to a `Vec<R>`, dispatching **once** on
+    /// the family and then running a tight typed loop — the collecting form of
+    /// the coordinate walk the open path's hot property-index key
+    /// (`group_key::norm`) uses instead of [`VectorCoords::iter`], whose
+    /// per-coordinate [`VectorCoords::coord_at`] dispatch stopped hoisting out
+    /// of the loop once the half-width variants landed (ADR-0736), roughly
+    /// doubling a 100k-vector open's coordinate-walk cost. One allocation,
+    /// `O(len)`, exactly one [`Coord`] per coordinate.
+    ///
+    /// ```
+    /// use relate_model::VectorCoords;
+    ///
+    /// let coords = VectorCoords::from_f32(vec![1.0, -2.0]);
+    /// let texts: Vec<String> = coords.map_coords(|c| c.text());
+    /// assert_eq!(texts, ["1.0", "-2.0"]);
+    /// ```
+    pub fn map_coords<R>(&self, mut f: impl FnMut(Coord) -> R) -> Vec<R> {
+        let mut out = Vec::with_capacity(self.len());
+        self.try_for_each_coord(|c| {
+            out.push(f(c));
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .expect("the closure is infallible");
+        out
+    }
+
+    /// Visit every coordinate in order with **early exit**, dispatching once on
+    /// the family then running a tight typed loop (each arm is
+    /// [`Iterator::try_for_each`] over the native slice). The one family
+    /// dispatch is what [`VectorCoords::iter`] cannot express — its
+    /// per-coordinate [`VectorCoords::coord_at`] visit stopped hoisting once the
+    /// half-width variants (ADR-0736) landed. [`VectorCoords::map_coords`]
+    /// delegates here; [`VectorCoords::invariant_violation`] stops at the first
+    /// violated coordinate.
+    pub(crate) fn try_for_each_coord<E>(
+        &self,
+        mut f: impl FnMut(Coord) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            VectorCoords::F32(xs) => xs.iter().try_for_each(|&x| f(Coord::F(f64::from(x)))),
+            VectorCoords::F64(xs) => xs.iter().try_for_each(|&x| f(Coord::F(x))),
+            VectorCoords::Int(xs) => xs.iter().try_for_each(|&x| f(Coord::I(x))),
+            VectorCoords::F16(xs) => xs.iter().try_for_each(|&b| f(Coord::F(f16_to_f64(b)))),
+            VectorCoords::Bf16(xs) => xs.iter().try_for_each(|&b| f(Coord::F(bf16_to_f64(b)))),
+        }
+    }
+
     /// Decoded or coerced coordinates packed per family — the ONE
     /// family-selection policy (ADR-0706): every bridge that holds
     /// already-converted coordinates (the serde decoder, the core JSON
@@ -579,10 +626,10 @@ impl VectorCoords {
                 coord.canonical_name()
             ));
         }
-        for c in self.iter() {
-            coord_conforms(coord, c)?;
-        }
-        Ok(())
+        // `coord_conforms` is the one per-coordinate rule; `try_for_each_coord`
+        // gives the one-family-dispatch typed walk and stops at the first
+        // violation (the error path is an engine bug, never a data condition).
+        self.try_for_each_coord(|c| coord_conforms(coord, c))
     }
 }
 
@@ -719,6 +766,52 @@ mod tests {
     #[should_panic(expected = "family does not match kind")]
     fn vector_constructor_rejects_a_family_kind_mismatch() {
         CypherValue::vector(VectorCoordKind::Int64, VectorCoords::from_f64(vec![1.0]));
+    }
+
+    /// Each family arm accepts a conforming buffer and rejects a non-finite or
+    /// out-of-range coordinate, asserting that arm's own failure class.
+    #[test]
+    fn invariant_violation_walks_every_family_arm() {
+        for (kind, ok, bad, expected) in [
+            (
+                VectorCoordKind::Float32,
+                VectorCoords::from_f32(vec![0.5, -1.5]),
+                VectorCoords::from_f32(vec![0.5, f32::NAN]),
+                "non-finite FLOAT32",
+            ),
+            (
+                VectorCoordKind::Float64,
+                VectorCoords::from_f64(vec![0.5, -1.5]),
+                VectorCoords::from_f64(vec![0.5, f64::INFINITY]),
+                "non-finite FLOAT",
+            ),
+            (
+                VectorCoordKind::Float16,
+                VectorCoords::from_f16_bits(vec![0x3c00u16, 0xc100]),
+                VectorCoords::from_f16_bits(vec![0x3c00u16, 0x7c00]),
+                "non-finite FLOAT16",
+            ),
+            (
+                VectorCoordKind::BFloat16,
+                VectorCoords::from_bf16_bits(vec![0x3f80u16, 0xc020]),
+                VectorCoords::from_bf16_bits(vec![0x3f80u16, 0x7f80]),
+                "non-finite BFLOAT16",
+            ),
+            (
+                VectorCoordKind::Int8,
+                VectorCoords::from_int(vec![-3, 127]),
+                VectorCoords::from_int(vec![0, 128]),
+                "out of INTEGER8 range",
+            ),
+        ] {
+            assert!(ok.invariant_violation(kind).is_ok(), "{kind:?} ok");
+            let err = bad.invariant_violation(kind).unwrap_err();
+            assert!(err.contains(expected), "{kind:?}: {err}");
+        }
+        // The Int family stays legal under a float kind at full range.
+        assert!(VectorCoords::from_int(vec![i64::MAX])
+            .invariant_violation(VectorCoordKind::Float32)
+            .is_ok());
     }
 
     /// ADR-0772: the no-declaration kind is FLOAT16, so a producer that packs
