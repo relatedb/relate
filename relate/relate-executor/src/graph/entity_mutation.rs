@@ -27,9 +27,10 @@ impl Graph {
         &self,
         id: NodeId,
         labels: Vec<String>,
-        properties: BTreeMap<String, Value>,
+        mut properties: BTreeMap<String, Value>,
     ) -> Result<()> {
         let next = checked_persisted_id(id, "node")?;
+        crate::props::drop_absent_properties(&mut properties);
         self.next_node_id.fetch_max(next, Ordering::Relaxed);
         self.catalog
             .lock()
@@ -135,9 +136,10 @@ impl Graph {
         start: NodeId,
         end: NodeId,
         rel_type: String,
-        properties: BTreeMap<String, Value>,
+        mut properties: BTreeMap<String, Value>,
     ) -> Result<()> {
         let next = checked_persisted_id(id, "relationship")?;
+        crate::props::drop_absent_properties(&mut properties);
         self.validate_rel_endpoints(start, end)?;
         self.next_rel_id.fetch_max(next, Ordering::Relaxed);
         self.catalog

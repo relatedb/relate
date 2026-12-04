@@ -11,6 +11,7 @@ use relate_core::{PropertyMap, Result, Value};
 
 use super::compact_props::json_len;
 use super::{CompactProps, Interner, NameCache};
+use crate::props::is_stored_property;
 
 /// A payload's property key ids with its own interner reads already done:
 /// `Triple` carries its three fixed names resolved once, `Other` carries its
@@ -233,15 +234,16 @@ struct TripleParts {
     ts: i64,
 }
 
-/// The `Triple` payload's shape: exactly the three reserved properties, a
+/// The `Triple` payload's shape: exactly the three reserved properties
+/// (`stored` counts the map's [`is_stored_property`] entries), a
 /// string id, a numeric amount and an int ts. Returns the typed parts, so
 /// both map spellings — the owned map and the shared map read in place —
 /// consume them instead of re-getting each field after the test.
 fn triple_shape<'a>(
-    len: usize,
+    stored: usize,
     mut get: impl FnMut(&str) -> Option<&'a Value>,
 ) -> Option<TripleParts> {
-    if len != 3 {
+    if stored != 3 {
         return None;
     }
     let id = match get(TripleField::Id.key())? {
@@ -262,7 +264,8 @@ fn triple_shape<'a>(
 
 impl<P: PayloadProps> Payload<P> {
     pub(crate) fn from_map(interner: &Interner, map: BTreeMap<String, Value>) -> Self {
-        match triple_shape(map.len(), |key| map.get(key)) {
+        let stored = map.values().filter(|v| is_stored_property(v)).count();
+        match triple_shape(stored, |key| map.get(key)) {
             Some(parts) => Payload::Triple {
                 id: parts.id,
                 amount: parts.amount,
@@ -370,7 +373,8 @@ impl Payload<CompactProps> {
         names: &mut NameCache,
         map: &PropertyMap,
     ) -> Self {
-        match triple_shape(map.len(), |key| map.get(key)) {
+        let stored = map.iter().filter(|(_, v)| is_stored_property(v)).count();
+        match triple_shape(stored, |key| map.get(key)) {
             Some(parts) => Payload::Triple {
                 id: parts.id,
                 amount: parts.amount,

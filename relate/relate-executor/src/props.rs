@@ -178,6 +178,20 @@ pub(crate) enum NullPolicy {
     Keep,
 }
 
+/// A null property is an absent one: [`NullPolicy::Drop`], every store
+/// fill and every install consult this one test, so the live record, the
+/// recorded redo and a checkpoint reload agree on every path (a create, a
+/// WAL replay, a restore of an older checkpoint).
+pub(crate) fn is_stored_property(value: &Value) -> bool {
+    !value.is_null()
+}
+
+/// [`is_stored_property`] over an owned map — an install's properties
+/// before its stats and redo record read them.
+pub(crate) fn drop_absent_properties(properties: &mut BTreeMap<String, Value>) {
+    properties.retain(|_, value| is_stored_property(value));
+}
+
 /// The one property-map admission walk (LABS-818): every entry's value is
 /// validated and normalized by [`prepare_property_value`], and a null
 /// entry is dropped or kept per the caller's [`NullPolicy`].
@@ -188,7 +202,7 @@ pub(crate) fn admit_props(
     let drop_nulls = nulls == NullPolicy::Drop;
     let mut out = BTreeMap::new();
     for (k, v) in map {
-        if drop_nulls && v.is_null() {
+        if drop_nulls && !is_stored_property(&v) {
             continue;
         }
         out.insert(k, prepare_property_value(v)?);

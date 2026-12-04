@@ -9,6 +9,7 @@ use std::io::Write;
 use relate_core::{Error, PropertyMap, Result, Value};
 
 use super::{Interner, NameCache};
+use crate::props::is_stored_property;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CompactProps {
@@ -40,9 +41,11 @@ impl CompactProps {
     }
 
     /// The one fill both spellings feed: interned key ids beside their
-    /// values, fitted.
+    /// stored values (see [`is_stored_property`]), fitted.
     fn from_entries(entries: impl Iterator<Item = (u32, Value)>) -> Self {
-        let (keys, vals) = entries.unzip();
+        let (keys, vals) = entries
+            .filter(|(_, value)| is_stored_property(value))
+            .unzip();
         let mut props = Self { keys, vals };
         props.fit();
         props

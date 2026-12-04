@@ -242,6 +242,53 @@ fn checkpointable_sequence_with_cut() -> impl Strategy<Value = (Vec<RedoOp>, usi
     with_cut(checkpointable_sequence())
 }
 
+/// Regression for a shrunk [`checkpoint_reload_equivalence`] case: a create
+/// carrying a `Null` property installed it in memory, while the checkpoint
+/// reloaded it absent. A null property is an absent one, so every install
+/// drops it — node and relationship alike — and the reloaded graph matches.
+#[test]
+fn checkpoint_reload_drops_null_create_properties() {
+    use relate_core::Value;
+    let nan_map: std::collections::BTreeMap<String, Value> =
+        [("w8t".to_string(), Value::Float(f64::NAN))].into();
+    let seq = vec![
+        RedoOp::create_node(
+            1,
+            vec![],
+            std::collections::BTreeMap::from([
+                ("d".to_string(), Value::String("_Va3eCl".into())),
+                ("jc".to_string(), Value::Map(Arc::new(nan_map))),
+            ]),
+        ),
+        RedoOp::create_node(
+            4,
+            vec!["A".to_string()],
+            std::collections::BTreeMap::from([("d".to_string(), Value::Null)]),
+        ),
+        RedoOp::RemoveLabels {
+            id: 1,
+            labels: vec![],
+        },
+        RedoOp::create_rel(
+            0,
+            1,
+            4,
+            "R".to_string(),
+            std::collections::BTreeMap::from([
+                ("d".to_string(), Value::Null),
+                ("e".to_string(), Value::Int(1)),
+            ]),
+        ),
+    ];
+    let seq = proptest_support::checkpoint_persistable_ops(seq);
+    for_each_vfs(|store| check_checkpoint_reload(store, &seq));
+    let graph = apply_prefix(&seq, seq.len());
+    assert!(graph.node(4).expect("node 4").properties.is_empty());
+    let rel_props = &graph.rel(0).expect("rel 0").properties;
+    assert_eq!(rel_props.len(), 1);
+    assert!(rel_props.get("d").is_none());
+}
+
 // All three properties below were IGNORED while a genuine engine bug tracked
 // as LABS-134 was open: the WAL and snapshot codecs decode property / redo
 // JSON with `serde_json`, whose *default* float parser is not correctly
