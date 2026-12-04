@@ -21,7 +21,7 @@ use relate_parser::{
 };
 
 use super::naming::{effective_name, item_variable};
-use super::tree::{walk_expr_with, SubqueryDescent};
+use super::tree::{walk_expr, walk_expr_with, SubqueryDescent};
 use crate::show_columns::{catalog_output_names, is_catalog_clause};
 
 /// The pattern list a clause carries: `MATCH` and `CREATE` own a list,
@@ -321,6 +321,76 @@ pub(crate) fn pattern_vars(patterns: &[PatternPath]) -> Vec<&SmallName> {
         }
     }
     out
+}
+
+/// Every predicate `WHERE` a pattern carries, borrowed from the pattern
+/// and handed to `visit` — a path's trailing `WHERE`, each node and
+/// relationship element's own, and each quantified group's (descending
+/// into its nested elements) — stopping at the first refusal. The one
+/// enumeration the boolean-position rules read (the front battery's and
+/// the scope-ordered pass's), so the element-predicate positions cannot
+/// drift between the two.
+pub(crate) fn for_each_pattern_where(
+    patterns: &[PatternPath],
+    visit: &mut impl FnMut(&Expr) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    fn element_wheres(
+        element: &PatternElement,
+        visit: &mut impl FnMut(&Expr) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let where_expr = match element {
+            PatternElement::Node(node) => node.where_expr.as_ref(),
+            PatternElement::Relationship(rel) => rel.where_expr.as_ref(),
+            PatternElement::Quantified(quantified) => {
+                if let Some(where_expr) = quantified.where_expr.as_ref() {
+                    visit(where_expr)?;
+                }
+                for inner in &quantified.elements {
+                    element_wheres(inner, visit)?;
+                }
+                return Ok(());
+            }
+        };
+        if let Some(where_expr) = where_expr {
+            visit(where_expr)?;
+        }
+        Ok(())
+    }
+    for path in patterns {
+        if let Some(where_expr) = path.where_expr.as_ref() {
+            visit(where_expr)?;
+        }
+        for elem in &path.elements {
+            element_wheres(elem, visit)?;
+        }
+    }
+    Ok(())
+}
+
+/// The expression-local binder names of one root, derived from the one
+/// per-node binder table ([`scoped::binder_names_of`]) — a quantifier's,
+/// a list or map comprehension's, `reduce`/`allReduce`'s and a pattern
+/// comprehension's names, whatever the table knows. A reference to one
+/// inside the binder's body reads the bound element, not any
+/// clause-scope binding of the same name, so a scoped pass treats it as
+/// undecided — the shadowing rule that keeps the quantifier gap (the
+/// scoped passes' deliberate under-approximation) from becoming an
+/// over-rejection. The set is collected per root (a name a sibling
+/// position still references outside the binder's body loses its
+/// rejection there too — the same under-approximation, the safe
+/// direction); both scoped passes collect it — the typed builtin
+/// arguments' ([`crate::validate::static_args`]) and the boolean
+/// positions' ([`crate::validate::boolean_scope`]) — so the shadowing
+/// cannot drift between them.
+pub(crate) fn binder_names(expr: &Expr) -> Result<IdentHashSet<SmallName>, EngineError> {
+    let mut names = IdentHashSet::default();
+    walk_expr(expr, &mut |expr| {
+        if let Some(binders) = scoped::binder_names_of(expr) {
+            names.extend(binders.into_iter().cloned());
+        }
+        Ok(())
+    })?;
+    Ok(names)
 }
 
 /// Check that every variable `expr` references is in `scope`; the first

@@ -59,6 +59,21 @@ use crate::call_scope::duplicate_outer_variable;
 use crate::output_vars::{compute_subquery_output_vars, compute_subquery_output_vars_seeded};
 use crate::show_columns::{catalog_output_names, is_catalog_clause};
 
+/// The one clause-scope lookup under an expression-local binder-shadow
+/// set: a binder-shadowed name is undecided (the bound element's kind is
+/// the scoped passes' recorded gap), never the clause-scope twin it
+/// shadows. Both scope-carrying payload passes read it — the typed
+/// builtin arguments' ([`super::static_args`]) and the boolean
+/// positions' ([`super::boolean_scope`]) — so the shadowing rule cannot
+/// drift between them.
+pub(crate) fn shadowed_scope_kind<'a, V>(
+    bindings: &'a IdentHashMap<SmallName, V>,
+    shadowed: &IdentHashSet<SmallName>,
+    name: &SmallName,
+) -> Option<&'a V> {
+    bindings.get(name).filter(|_| !shadowed.contains(name))
+}
+
 /// The TCK-keyed error kind for a type-conflicting reuse: the kind keys on
 /// the NEW (later) usage — reused as a path is `VariableAlreadyBound`
 /// (Match6 scenarios 21–24); reused as a node/relationship — including

@@ -16,7 +16,7 @@ use relate_names::SmallName;
 use relate_error::EngineError;
 use relate_parser::{Clause, Expr, ReturnItem, Statement};
 
-use crate::ast::collect::project_with;
+use crate::ast::collect::{for_each_pattern_where, project_with};
 use crate::ast::naming::effective_name;
 use crate::ast::tree::walk_clause_expr_roots;
 
@@ -61,6 +61,20 @@ pub(crate) trait ScopeOrderedVisit<V: Clone + PartialEq> {
         expr: &Expr,
         bindings: &IdentHashMap<SmallName, V>,
     ) -> Result<(), EngineError>;
+
+    /// The check a *predicate* slot runs: the `WHERE` of a `MATCH`, a
+    /// `WITH`'s tail or a `CALL … YIELD`, a pattern element's or group's
+    /// own `WHERE`, a conditional branch's `WHEN`. The slot's expression
+    /// is a boolean position, so a payload whose verdicts differ between
+    /// a predicate and a value overrides this; the default is the
+    /// ordinary expression check, which every existing payload keeps.
+    fn check_predicate(
+        &self,
+        expr: &Expr,
+        bindings: &IdentHashMap<SmallName, V>,
+    ) -> Result<(), EngineError> {
+        self.check_expr(expr, bindings)
+    }
 }
 
 /// The one scope-ordered clause walk: which names are in scope at each
@@ -108,6 +122,19 @@ fn walk_clauses_scope_ordered<V: Clone + PartialEq>(
             Clause::Match(_) | Clause::Create(_) | Clause::Merge(_) => {
                 for (name, payload) in visit.pattern_payloads(clause)? {
                     bindings.insert(name, payload);
+                }
+                // A MATCH's predicate slots read the scope after its own
+                // pattern bindings, so its element WHEREs and its clause
+                // WHERE answer against them (a nested-body payload's
+                // `check_predicate` default keeps the plain expression
+                // check, unchanged).
+                if let Clause::Match(mc) = clause {
+                    for_each_pattern_where(&mc.pattern, &mut |expr| {
+                        visit.check_predicate(expr, bindings)
+                    })?;
+                }
+                if let Some(expr) = clause.predicate_where() {
+                    visit.check_predicate(expr, bindings)?;
                 }
                 check_roots(clause, bindings, visit)?;
             }
@@ -161,6 +188,9 @@ fn walk_clauses_scope_ordered<V: Clone + PartialEq>(
             }
             Clause::CallProcedure(procedure) => {
                 check_roots(clause, bindings, visit)?;
+                if let Some(expr) = clause.predicate_where() {
+                    visit.check_predicate(expr, bindings)?;
+                }
                 for name in procedure.yields.effective_names() {
                     bindings.remove(&name);
                 }
@@ -169,7 +199,12 @@ fn walk_clauses_scope_ordered<V: Clone + PartialEq>(
                 // The canonical root enumeration checks the clause's own
                 // expressions — the WHEN predicates — against the
                 // clause's input, exactly as every other arm's roots;
-                // the bodies are nested statements the arm walks below.
+                // the predicate-slot form answers for each branch's
+                // boolean position, and the bodies are nested statements
+                // the arm walks below.
+                for branch in &conditional.branches {
+                    visit.check_predicate(&branch.predicate, bindings)?;
+                }
                 check_roots(clause, bindings, visit)?;
                 // The arms' terminal projections' names are the
                 // conditional's output columns — a following NEXT stage
@@ -384,7 +419,7 @@ fn check_projection<V: Clone + PartialEq>(
         &mut |expr| visit.check_expr(expr, &projected),
     )?;
     if let Some(where_expr) = where_expr {
-        visit.check_expr(where_expr, &projected)?;
+        visit.check_predicate(where_expr, &projected)?;
     }
     *bindings = projected;
     Ok(())

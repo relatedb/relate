@@ -4,9 +4,11 @@
 //! the absorbing constant whose evaluation-time fold used to swallow the
 //! runtime type error, the finding's two shapes — and beside every other
 //! boolean operator is the compile-time `Type mismatch: expected Boolean
-//! but was <Kind>` the reference server's semantic analysis reports,
-//! while a dynamically typed operand (the call's result through a
-//! variable, a parameter, an aggregating call) keeps its runtime answer.
+//! but was <Kind>` the reference server's semantic analysis reports.
+//! A temporal value that reaches the operator through a *variable* is
+//! statically known too (live 2026.10.2, probed 2026-12-04: a `WITH`
+//! projection's and an `UNWIND` element's both reject), while a
+//! parameter operand and an aggregating call keep their runtime answers.
 //! Constructors, clock spellings and value accessors
 //! (`duration.between`, `datetime.fromepoch`, `<kind>.truncate`) are one
 //! family. And a list comprehension — a statically-known LIST
@@ -179,25 +181,37 @@ fn list_comprehension_boolean_operands_reject_with_the_coercion_sentence() {
     }
 }
 
-/// The operands the rule must leave answering: a temporal value that
-/// reaches the operator through a *variable* or a parameter is
-/// runtime-decided — beside an absorbing constant the fold still skips
-/// its value, answering the constant — and an aggregating call is
+/// The operands the rule must leave answering: an aggregating call is
 /// neither a temporal constructor nor a list-returning builtin, so the
-/// `count(*) OR true` fold pin (misc_tail_forms.rs) keeps its answer.
-/// A bare temporal value in a *projection* is the point of the query:
-/// the row asserts its shape only — a hand-built expectation would
-/// re-derive the constructor's exact value from the production path
-/// under test.
+/// `count(*) OR true` fold pin (misc_tail_forms.rs) keeps its answer,
+/// and a *parameter* operand is runtime-decided — beside an absorbing
+/// constant the fold still skips its value, answering the constant. A
+/// temporal value through a *variable* no longer belongs here: the
+/// scope-ordered pass types the projection, and live 2026.10.2 (probed
+/// 2026-12-04) rejects both spellings during semantic analysis — the
+/// rows below pin that. A bare temporal value in a *projection* is the
+/// point of the query: the row asserts its shape only — a hand-built
+/// expectation would re-derive the constructor's exact value from the
+/// production path under test.
 #[test]
-fn dynamically_typed_boolean_operands_keep_their_answers() {
+fn parameter_and_aggregate_boolean_operands_keep_their_answers() {
     let mut conn = connection();
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n:Person) RETURN (count(*) OR true) AS v"),
+        Value::Bool(true)
+    );
+    // A variable-bound temporal operand is statically known through its
+    // binding: compile-time, naming its kind (live 2026.10.2, probed
+    // 2026-12-04 — the runtime answers these rows used to pin are stale).
     for query in [
         "WITH date('2024-01-01') AS d RETURN true OR d AS c",
         "UNWIND [date('2024-01-01')] AS d RETURN d OR true AS c",
-        "MATCH (n:Person) RETURN (count(*) OR true) AS v",
     ] {
-        assert_eq!(scalar_one(&mut conn, query), Value::Bool(true), "`{query}`");
+        let error = conn.query(query).unwrap_err().to_string();
+        assert!(
+            error.contains("expected Boolean but was Date"),
+            "{query}: {error}"
+        );
     }
     // The constructor in a non-boolean position is untouched.
     assert!(matches!(

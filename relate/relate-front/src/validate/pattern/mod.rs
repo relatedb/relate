@@ -17,8 +17,9 @@ use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, PatternPath};
 
 use super::scope::{ExprScope, VarType};
+use crate::ast::boolean_slot::is_boolean_operator;
 use crate::ast::collect::{check_name_defined, check_pattern_vars_allowed, has_relationship};
-use crate::ast::tree::{is_boolean_operator, unparen, walk_expr, walk_expr_with};
+use crate::ast::tree::{unparen, walk_expr, walk_expr_with};
 
 /// Check that an expression used in WHERE doesn't violate pattern
 /// predicate rules: `size(<pattern>)` is illegal anywhere in it, and the

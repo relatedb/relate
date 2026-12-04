@@ -250,14 +250,25 @@ fn the_where_view_overlays_and_the_bodies_see_it() {
     let mut c = connection();
     c.query("CREATE (:L1 {p1: 'a'}), (:L1 {p2: 'b'})").unwrap();
     // Overlay: the re-bound name is a value; its parens are grouping.
-    for query in [
-        "MATCH (n:L1) WITH n AS x WITH x.p1 AS x WHERE (x) RETURN x",
-        "MATCH (n:L1) WITH n AS x WITH 1 AS x WHERE (x) RETURN x",
+    // The literal re-binding's boolean rejection moved to compile time
+    // with the scope-ordered pass (live 2026.10.2, probed 2026-12-04:
+    // `Type mismatch: expected Boolean but was Integer`); the per-row
+    // re-binding keeps the runtime sentence. Both prove the same view —
+    // the name is a value, never the stale single-node rejection.
+    for (query, fragment) in [
+        (
+            "MATCH (n:L1) WITH n AS x WITH x.p1 AS x WHERE (x) RETURN x",
+            "requires a boolean",
+        ),
+        (
+            "MATCH (n:L1) WITH n AS x WITH 1 AS x WHERE (x) RETURN x",
+            "expected Boolean but was Integer",
+        ),
     ] {
         let error = c.query(query);
         let error = err_text(error);
         assert!(
-            error.contains("requires a boolean"),
+            error.contains(fragment),
             "{query}: the re-bound name is a value: {error}"
         );
         assert!(

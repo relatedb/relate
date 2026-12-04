@@ -38,6 +38,9 @@
 //! - [`static_result`]: the derived result type a boolean position reads
 //!   beyond the literal rule (a builtin call's declared return, the
 //!   arithmetic operators' result domain).
+//! - [`boolean_scope`]: the scope-ordered boolean-position pass — the
+//!   positions whose operand a binding decides (a `WITH` projection, an
+//!   `UNWIND` element, a pattern binding).
 //! - [`static_types`]: the operator rules decidable from *literal* operand
 //!   types (boolean-operator operands, `IN` lists, `properties()`,
 //!   quantifier/arithmetic mismatches).
@@ -80,6 +83,7 @@ use relate_parser::{Clause, Expr, SearchSpec, Statement};
 
 mod aggregation;
 mod boolean_position;
+mod boolean_scope;
 mod call_sites;
 mod delete;
 mod dynamic;
@@ -374,6 +378,24 @@ pub(crate) fn validate_static_argument_types(
     params: &std::collections::BTreeMap<String, relate_core::Value>,
 ) -> Result<(), EngineError> {
     static_args::validate_scoped_static_arguments(stmt, params)
+}
+
+/// The clause-ordered boolean-position rule over the same bindings
+/// ([`boolean_scope::validate_scoped_boolean_positions`]): the boolean
+/// positions whose operand a binding decides — a variable projected from
+/// a statically-known expression, an `UNWIND`/`FOR` element, a
+/// pattern-bound entity, a subquery export — which the reference engine
+/// types during semantic analysis whatever the row count, and the
+/// battery's env-less pass could not reach. Reads only the statement
+/// text and its plan-cache placeholders (never a caller's parameter
+/// values), so a cached plan's verdicts cannot flip between executions.
+/// Scope-sensitive, so it runs per top-level statement body; nested
+/// `CALL { }` / `FOREACH` bodies are reached by its own walk.
+pub(crate) fn validate_scoped_boolean_positions(
+    stmt: &Statement,
+    preview: relate_core::PreviewFeatures,
+) -> Result<(), EngineError> {
+    boolean_scope::validate_scoped_boolean_positions(stmt, preview)
 }
 
 /// Run the ADR-0257 depth guard and then every scope-free semantic

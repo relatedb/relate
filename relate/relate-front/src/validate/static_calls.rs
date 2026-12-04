@@ -534,6 +534,46 @@ mod tests {
         }
     }
 
+    /// `keys()`'s wrong-count call is the compile-time arity rejection
+    /// — the reference server's own direction-split sentences (live
+    /// 2026.10.2, probed 2026-12-04 in both dialect modes: too few is
+    /// `Insufficient parameters…`, too many is `Too many parameters…`)
+    /// — and it wins ahead of the boolean-position coercion the call's
+    /// list return would raise: the call-argument rules run before the
+    /// operator rules, and the arity guard declines the boolean
+    /// policy's own answer for the call.
+    #[test]
+    fn keys_wrong_count_is_the_arity_rejection_ahead_of_any_coercion() {
+        for (query, sentence) in [
+            (
+                "RETURN keys() AS x",
+                "Insufficient parameters for function 'keys'",
+            ),
+            (
+                "RETURN keys(1, 2) AS x",
+                "Too many parameters for function 'keys'",
+            ),
+        ] {
+            let err = parse_and_check_static_calls(query).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidNumberOfArguments, "{query}");
+            assert_eq!(
+                err.to_string(),
+                format!("InvalidNumberOfArguments: {sentence}"),
+                "{query}"
+            );
+        }
+        // The boolean-position battery's own pass admits the call — the
+        // arity guard declines its answer — so the call-argument rules'
+        // rejection (the first pass in the boundary's sequence) is the
+        // one that reaches the user; the engine-level pin
+        // (`a_malformed_call_answers_its_own_rejection_first`) covers
+        // the sequence end to end.
+        assert!(super::super::static_types::parse_and_check_static_ops(
+            "MATCH (n) WHERE keys() RETURN n"
+        )
+        .is_ok());
+    }
+
     /// The statically-typed input table's literal half — the
     /// case-conversion family and `char_length()` — rejects a
     /// statically-known non-string argument with live's sentence

@@ -1,31 +1,58 @@
 //! The derived result type of an expression the boolean-position policy
 //! reads beyond its literal rule: a builtin call's declared return
-//! ([`relate_core::static_call_return`]) and the arithmetic operators'
-//! result domain over operands of decided or unknown type. Live Neo4j
-//! 2026.10.1 types both during semantic analysis, so `WHERE size(n.name)`,
-//! `WHERE (2.0 / 7) * toInteger('Bob')` and `WHERE null * 2` are
-//! compile-time `Type mismatch: expected Boolean but was …` rejections
-//! whatever the row count — the last naming the union the operator can
-//! answer (`Float, Integer or Duration`).
+//! ([`relate_core::static_call_return`]) or argument-decided return
+//! (`head()`/`last()`'s element, `coalesce()`'s union), the arithmetic
+//! operators' result domain over operands of decided or unknown type, and
+//! a scope binding's carried type ([`derived_type_in`]'s environment).
+//! Live Neo4j 2026.10.2 types all of these during semantic analysis, so
+//! `WHERE size(n.name)`, `WHERE (2.0 / 7) * toInteger('Bob')` and
+//! `WHERE null * 2` are compile-time `Type mismatch: expected Boolean but
+//! was …` rejections whatever the row count — the last naming the union
+//! the operator can answer (`Float, Integer or Duration`).
 //!
-//! The arithmetic model quantifies over the closed domain {Float,
-//! Integer, Duration}: an operand of unknown type (a null literal, a
-//! property read, a caller parameter) stands for every member, and the
-//! result is the union of every member pair's result — relate-core's one
-//! operator table for the numeric pairs, this module's Duration rows for
-//! the rest. What the model does not cover declines (`None`) and
-//! stays the runtime's: `+` over anything but two decided scalars (it is
-//! also concatenation and list append), a `-` that may be temporal
-//! arithmetic, an operand outside the domain (its own operand-mismatch
-//! rule, not this one), a variable (typed only by the scope-ordered
-//! pass), an aggregating call, and every call whose return the core
-//! table does not declare. A closed preview-gated name never reaches
-//! the model: the policy's one subtree-wide name guard (the classifier
-//! `boolean_position`'s) defers it to the admission gate before any
-//! rule here runs, so the model is only ever handed names the catalogue
-//! may list — whatever position the call sits in.
+//! The type lattice quantifies over the ten scalar members {Float,
+//! Integer, String, Duration, Date, Time, LocalTime, LocalDateTime,
+//! DateTime, Boolean} ([`TypeMember`]): an operand of unknown type (a
+//! null literal, a property read, a caller parameter) stands for every
+//! member, and an arithmetic result is the union of every member pair's
+//! result — relate-core's one operator table for the numeric pairs, this
+//! module's pair rows for the rest. The subtraction rows are total over
+//! the temporal family (probed 2026.10.2): a duration minus a duration,
+//! and an instant minus a duration, are the only temporal pairs, so
+//! `n.x - n.y` answers the eight-kind union `Float, Integer, Duration,
+//! Date, Time, LocalTime, LocalDateTime or DateTime` — never a boolean.
+//! What the model does not cover declines (`None`) and stays the
+//! runtime's: `+` over anything but two decided scalars (it is also
+//! concatenation and list append), an aggregating call, a call whose
+//! return the core table does not declare and whose arguments do not
+//! decide, and every binding the environment does not carry. A closed
+//! preview-gated name never reaches the model: the policy's one
+//! subtree-wide name guard (the classifier `boolean_position`'s) defers
+//! it to the admission gate before any rule here runs, so the model is
+//! only ever handed names the catalogue may list — whatever position the
+//! call sits in.
+//!
+//! An arithmetic operand whose type is decided and admits no valid pair
+//! is its own rejection — the reference's operand error
+//! ([`arithmetic_operand_mismatch`]: `WHERE 'a' * 2` is `Type mismatch:
+//! expected Float, Integer or Duration but was String`), which the
+//! boolean-position policy surfaces ahead of its own mismatch sentence.
+//! The rule's shape is the reference's own asymmetry (probed 2026.10.2):
+//! the left operand is judged against the operator's full operand
+//! signature, the right against the left's resolved domain — `date() - 2`
+//! names `Duration` (the right an instant admits), `size('a') -
+//! duration('P1D')` names `Float or Integer` (the right a number
+//! admits), while `'a' - 2` names the eight-kind left signature. `+`
+//! and the unary signs carry no operand rule here: `+` also concatenates
+//! and appends (its decided-operand mismatch keeps the runtime's
+//! answer), and the unary-minus temporal rule is
+//! [`super::static_literal::reject_temporal_operand`]'s.
+
+use std::num::NonZeroU16;
 
 use relate_core::{temporal::TemporalKind, LiteralValueKind, StaticArgKind};
+use relate_error::{EngineError, ErrorKind};
+use relate_names::SmallName;
 use relate_parser::{Expr, LiteralValue};
 
 use crate::agg::is_aggregate_name;
@@ -35,25 +62,57 @@ use super::static_literal::{
     is_negate_operator, is_unary_plus_operator, static_literal_type, ArithmeticOp, BOOLEAN_OR_NULL,
 };
 
-/// One member of the arithmetic domain.
+/// One member of the type lattice the boolean-position policy unions
+/// over — the scalar kinds the reference's semantic analysis names in a
+/// mismatch sentence, in its own union-rendering order (probed
+/// 2026.10.2: `Float, Integer, Duration, Date, Time, LocalTime,
+/// LocalDateTime or DateTime`, `Integer or String`, `String or
+/// Duration`). Boolean is a member so a `coalesce()` union can carry it
+/// (and admit through it); the kinds outside the lattice — a list, a
+/// map, an entity, a point — never pair validly with an arithmetic
+/// operator, and a decided one is the operand error's to name.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ArithmeticMember {
+enum TypeMember {
     Float,
     Integer,
+    String,
     Duration,
+    Date,
+    Time,
+    LocalTime,
+    LocalDateTime,
+    DateTime,
+    Boolean,
 }
 
-impl ArithmeticMember {
-    /// Every member, in the reference's union rendering order (`Float,
-    /// Integer or Duration`, `Float or Duration`).
-    const ALL: [Self; 3] = [Self::Float, Self::Integer, Self::Duration];
+impl TypeMember {
+    /// Every member, in the rendering order.
+    const ALL: [Self; 10] = [
+        Self::Float,
+        Self::Integer,
+        Self::String,
+        Self::Duration,
+        Self::Date,
+        Self::Time,
+        Self::LocalTime,
+        Self::LocalDateTime,
+        Self::DateTime,
+        Self::Boolean,
+    ];
 
-    /// The single-member domain this member is.
-    const fn domain(self) -> ArithmeticDomain {
-        ArithmeticDomain(match self {
+    /// The single-member union this member is.
+    const fn domain(self) -> TypeUnion {
+        TypeUnion::of_bits(match self {
             Self::Float => 1,
             Self::Integer => 1 << 1,
-            Self::Duration => 1 << 2,
+            Self::String => 1 << 2,
+            Self::Duration => 1 << 3,
+            Self::Date => 1 << 4,
+            Self::Time => 1 << 5,
+            Self::LocalTime => 1 << 6,
+            Self::LocalDateTime => 1 << 7,
+            Self::DateTime => 1 << 8,
+            Self::Boolean => 1 << 9,
         })
     }
 
@@ -62,34 +121,80 @@ impl ArithmeticMember {
         match self {
             Self::Float => StaticArgKind::Float,
             Self::Integer => StaticArgKind::Integer,
+            Self::String => StaticArgKind::String,
             Self::Duration => StaticArgKind::Temporal(TemporalKind::Duration),
+            Self::Date => StaticArgKind::Temporal(TemporalKind::Date),
+            Self::Time => StaticArgKind::Temporal(TemporalKind::Time),
+            Self::LocalTime => StaticArgKind::Temporal(TemporalKind::LocalTime),
+            Self::LocalDateTime => StaticArgKind::Temporal(TemporalKind::LocalDateTime),
+            Self::DateTime => StaticArgKind::Temporal(TemporalKind::DateTime),
+            Self::Boolean => StaticArgKind::Boolean,
         }
+    }
+
+    /// The member a decided in-lattice kind is, `None` for the kinds
+    /// outside the lattice (a list, a map, an entity, a point, null).
+    fn of_kind(kind: &StaticArgKind) -> Option<Self> {
+        Some(match kind {
+            StaticArgKind::Float => Self::Float,
+            StaticArgKind::Integer => Self::Integer,
+            StaticArgKind::String => Self::String,
+            StaticArgKind::Boolean => Self::Boolean,
+            StaticArgKind::Temporal(TemporalKind::Duration) => Self::Duration,
+            StaticArgKind::Temporal(TemporalKind::Date) => Self::Date,
+            StaticArgKind::Temporal(TemporalKind::Time) => Self::Time,
+            StaticArgKind::Temporal(TemporalKind::LocalTime) => Self::LocalTime,
+            StaticArgKind::Temporal(TemporalKind::LocalDateTime) => Self::LocalDateTime,
+            StaticArgKind::Temporal(TemporalKind::DateTime) => Self::DateTime,
+            _ => return None,
+        })
     }
 }
 
-/// A non-empty subset of the arithmetic domain {Float, Integer,
-/// Duration}; the bits stay inside this type.
+/// A non-empty subset of the type lattice — the non-zero bits are the
+/// invariant, type-level ([`NonZeroU16`]), so [`TypeUnion::camel_name`]
+/// cannot meet an empty union. Every constructor routes through the
+/// total producer [`TypeUnion::of_bits`] (the member-set fold
+/// [`TypeUnion::from_members`] included); [`TypeUnion::within`] is the
+/// one fallible intersection beside it, `None` for the empty result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ArithmeticDomain(u8);
+pub(super) struct TypeUnion(NonZeroU16);
 
-/// Every member: the domain an operand of unknown type stands for.
-const ANY: ArithmeticDomain = ArithmeticMember::Float
-    .domain()
-    .union(ArithmeticMember::Integer.domain())
-    .union(ArithmeticMember::Duration.domain());
+/// Every member: the union an operand of unknown type stands for —
+/// derived from the one member list, never re-spelled.
+const ANY: TypeUnion = TypeUnion::from_members(&TypeMember::ALL);
 
 /// The numeric half: the domain unary `-`/`+` answer in.
-const NUMBER: ArithmeticDomain = ArithmeticMember::Float
-    .domain()
-    .union(ArithmeticMember::Integer.domain());
+const NUMBER: TypeUnion = TypeUnion::from_members(&[TypeMember::Float, TypeMember::Integer]);
 
-impl ArithmeticDomain {
-    fn contains(self, member: ArithmeticMember) -> bool {
-        self.0 & member.domain().0 != 0
+impl TypeUnion {
+    /// The union of a non-empty bit set — the total producer every
+    /// constructor goes through; an empty set is a type error the
+    /// compiler answers, so the invariant holds by construction.
+    const fn of_bits(bits: u16) -> Self {
+        match NonZeroU16::new(bits) {
+            Some(bits) => Self(bits),
+            None => panic!("a type union is never empty"),
+        }
     }
 
-    /// The reference's union spelling: members joined by `, `, the last by
-    /// ` or `.
+    /// The union of every listed member's domain.
+    const fn from_members(members: &[TypeMember]) -> Self {
+        let mut bits = 0;
+        let mut i = 0;
+        while i < members.len() {
+            bits |= members[i].domain().0.get();
+            i += 1;
+        }
+        Self::of_bits(bits)
+    }
+
+    fn contains(self, member: TypeMember) -> bool {
+        self.0.get() & member.domain().0.get() != 0
+    }
+
+    /// The reference's union spelling: members joined by `, `, the last
+    /// by ` or ` — the rendering order [`TypeMember::ALL`] pins.
     fn camel_name(self) -> String {
         let names: Vec<String> = self
             .members()
@@ -98,123 +203,232 @@ impl ArithmeticDomain {
         match names.split_last() {
             Some((last, [])) => last.clone(),
             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => unreachable!("an arithmetic domain is never empty"),
+            None => unreachable!("a type union is never empty"),
         }
     }
 
-    /// The single-member domain a decided kind is, `None` outside it.
-    fn of_kind(kind: &StaticArgKind) -> Option<Self> {
-        ArithmeticMember::ALL
-            .into_iter()
-            .find(|member| member.kind() == *kind)
-            .map(ArithmeticMember::domain)
-    }
-
-    /// The single-member domain a decided literal kind is.
-    fn of_literal(kind: LiteralValueKind) -> Option<Self> {
-        Self::of_kind(&kind.into())
-    }
-
-    /// Every member of the domain, in rendering order.
-    fn members(self) -> impl Iterator<Item = ArithmeticMember> {
-        ArithmeticMember::ALL
+    /// Every member of the union, in rendering order.
+    fn members(self) -> impl Iterator<Item = TypeMember> {
+        TypeMember::ALL
             .into_iter()
             .filter(move |member| self.contains(*member))
     }
 
+    /// The single-member union a decided in-lattice kind is, `None`
+    /// outside the lattice.
+    fn of_kind(kind: &StaticArgKind) -> Option<Self> {
+        TypeMember::of_kind(kind).map(TypeMember::domain)
+    }
+
+    /// The single-member union a decided literal kind is.
+    fn of_literal(kind: LiteralValueKind) -> Option<Self> {
+        Self::of_kind(&kind.into())
+    }
+
     const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+        Self::of_bits(self.0.get() | other.0.get())
     }
 
-    /// The domain restricted to `mask`, `None` when nothing is left.
+    /// The union restricted to `mask`, `None` when nothing is left —
+    /// the one fallible intersection beside the total producer.
     fn within(self, mask: Self) -> Option<Self> {
-        let bits = self.0 & mask.0;
-        (bits != 0).then_some(Self(bits))
+        let bits = self.0.get() & mask.0.get();
+        NonZeroU16::new(bits).map(Self)
     }
 
-    /// The decided literal kind of a single-member domain, `None` for a
-    /// union or a member with no literal kind (Duration).
+    /// The decided literal kind of a single-member union, `None` for a
+    /// union or a member with no literal kind (every temporal).
     fn literal_kind(self) -> Option<LiteralValueKind> {
-        ArithmeticMember::ALL
-            .into_iter()
-            .find(|member| member.domain() == self)
-            .and_then(|member| member.kind().literal_kind())
+        let member = self.members().next()?;
+        (self == member.domain())
+            .then(|| member.kind().literal_kind())
+            .flatten()
     }
 }
 
-/// A derived result type: one decided kind, or an arithmetic domain (a
-/// union when it has several members).
+/// A derived result type: one decided kind, or a union of lattice
+/// members (an arithmetic result, a `coalesce()` fold).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DerivedType {
     Kind(StaticArgKind),
-    Arithmetic(ArithmeticDomain),
+    Union(TypeUnion),
 }
 
 impl DerivedType {
     /// Whether a value of this type may be a boolean (or null): the
-    /// boolean position admits it.
+    /// boolean position admits it. The one literal-kind table
+    /// ([`BOOLEAN_OR_NULL`]) answers the decided kinds — null and
+    /// boolean included — and a union admits only through its Boolean
+    /// member (no union carries Null: the coalesce fold returns the
+    /// undecided answer instead, so three-valued logic never reaches
+    /// here).
     pub(super) fn may_be_boolean(&self) -> bool {
-        self.literal_kind()
-            .is_some_and(|kind| BOOLEAN_OR_NULL.contains(&kind))
+        match self {
+            Self::Kind(kind) => kind
+                .literal_kind()
+                .is_some_and(|kind| BOOLEAN_OR_NULL.contains(&kind)),
+            Self::Union(union) => union.contains(TypeMember::Boolean),
+        }
     }
 
-    /// The type's name in the reference's sentence.
-    /// A literal kind renders its literal name (`List`, the literal
-    /// rule's pinned spelling, never the element-decorated `List<T>`);
-    /// every other kind and union its own.
+    /// The type's name in the reference's sentence. A literal kind
+    /// renders its literal name (`List`, the literal rule's pinned
+    /// spelling, never the element-decorated `List<T>`); every other
+    /// kind and union its own.
     pub(super) fn camel_name(&self) -> String {
         match self {
             Self::Kind(kind) => kind
                 .literal_kind()
                 .map_or_else(|| kind.camel_name(), |literal| literal.camel_name().into()),
-            Self::Arithmetic(domain) => domain.camel_name(),
-        }
-    }
-
-    fn domain(&self) -> Option<ArithmeticDomain> {
-        match self {
-            Self::Kind(kind) => ArithmeticDomain::of_kind(kind),
-            Self::Arithmetic(domain) => Some(*domain),
+            Self::Union(union) => union.camel_name(),
         }
     }
 
     pub(super) fn literal_kind(&self) -> Option<LiteralValueKind> {
         match self {
             Self::Kind(kind) => kind.literal_kind(),
-            Self::Arithmetic(domain) => domain.literal_kind(),
+            Self::Union(union) => union.literal_kind(),
         }
     }
 }
 
+/// The scope environment a derived type resolves bindings through: the
+/// clause-ordered pass's carried types (a `WITH` projection's, an
+/// `UNWIND` element's, a pattern binding's). The env-less readers pass
+/// [`derived_type`]'s empty one.
+pub(super) type TypeEnv<'a> = &'a dyn Fn(&SmallName) -> Option<DerivedType>;
+
 /// The derived result type of `expr`, or `None` when the model declines
-/// (the module header lists what it covers). Paren-transparent.
+/// (the module header lists what it covers). Paren-transparent. The
+/// env-less twin the tests drive; every production reader holds a scope
+/// environment and reads [`derived_type_in`].
+#[cfg(test)]
 pub(super) fn derived_type(expr: &Expr) -> Option<DerivedType> {
+    derived_type_in(expr, &|_| None)
+}
+
+/// [`derived_type`] with a scope environment: a variable reads its
+/// binding's carried type, and every operator fold resolves its operands
+/// through the same environment.
+pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedType> {
     let expr = unparen(expr);
     match expr {
         // An aggregating call declines: in a predicate root its own
         // rejection (an aggregation in WHERE) is the reference engine's
-        // first answer, and the aggregation pass owns it. So does a call
-        // with an argument count its own contracts refuse.
+        // first answer, and the aggregation pass owns it; in a
+        // projection the absorbing-constant fold keeps its pinned
+        // runtime answers. So does a call with an argument count its own
+        // contracts refuse.
         Expr::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
             if is_aggregate_name(&name) || !judges_arity(&name, call.args.len()) {
                 return None;
             }
-            relate_core::static_call_return(&name).map(DerivedType::Kind)
+            call_return_type(&name, &call.args, env)
         }
+        Expr::Variable(name) => env(name),
+        // A list literal's derived kind carries its uniform element
+        // (the one fold `element_type` spells) — a heterogeneous or
+        // empty list stays element-less, exactly as its operand-lattice
+        // twin does.
+        Expr::List(_) => Some(DerivedType::Kind(StaticArgKind::List(element_type(
+            expr, env,
+        )))),
         Expr::Unary(unary) if is_negate_operator(unary.op) || is_unary_plus_operator(unary.op) => {
-            operand_domain(&unary.expr)?
+            operand_type(&unary.expr, env)
+                .domain()?
                 .within(NUMBER)
-                .map(DerivedType::Arithmetic)
+                .map(DerivedType::Union)
         }
         // The one operator dispatch: an arithmetic operator is
         // [`ArithmeticOp`]'s, every other binary operator (the boolean
         // ones) the literal lattice's.
         Expr::Binary(binary) => match ArithmeticOp::of(binary.op) {
-            Some(op) => arithmetic_type(op, binary.op, &binary.left, &binary.right),
+            Some(op) => arithmetic_type(op, &binary.left, &binary.right, env),
             None => literal_type(expr),
         },
         _ => literal_type(expr),
+    }
+}
+
+/// A call's derived return: the argument-decided half this module owns
+/// (`head()`/`last()`'s element, `coalesce()`'s union — live 2026.10.2
+/// types both during semantic analysis) over relate-core's name-alone
+/// table.
+fn call_return_type(name: &str, args: &[Expr], env: TypeEnv<'_>) -> Option<DerivedType> {
+    // `head()`/`last()`: the one list argument's uniform element kind —
+    // a heterogeneous list, an undecided element or a non-list argument
+    // leaves the return undecided (live answers `head([1, 'a'])` per
+    // row).
+    if matches!(name, "head" | "last") {
+        let [list] = args else {
+            return None;
+        };
+        return element_type(list, env).map(|kind| DerivedType::Kind(*kind));
+    }
+    // `coalesce()`: the union of every argument's decided type. An
+    // undecided argument, a null one (the result may be null, and null
+    // is boolean-compatible), a boolean one, or a kind outside the
+    // lattice (live answers `coalesce([1], 2)` per row) leaves the
+    // return undecided-or-admitted.
+    if name == "coalesce" {
+        let mut union = None;
+        for arg in args {
+            match derived_type_in(arg, env)? {
+                DerivedType::Kind(kind @ (StaticArgKind::Null | StaticArgKind::Boolean)) => {
+                    return Some(DerivedType::Kind(kind));
+                }
+                DerivedType::Kind(kind) => {
+                    let member = TypeUnion::of_kind(&kind)?;
+                    union = Some(union.map_or(member, |union: TypeUnion| union.union(member)));
+                }
+                DerivedType::Union(members) => {
+                    if members.contains(TypeMember::Boolean) {
+                        return Some(DerivedType::Kind(StaticArgKind::Boolean));
+                    }
+                    union = Some(union.map_or(members, |union: TypeUnion| union.union(members)));
+                }
+            }
+        }
+        return union.map(DerivedType::Union);
+    }
+    relate_core::static_call_return(name).map(DerivedType::Kind)
+}
+
+/// The uniform element type of a list expression: a list literal's
+/// items (through the one uniform-element fold, relate-core's), a
+/// plan-cache placeholder's replaced list value (the value's kind
+/// decorates the elements, where the literal-kind lattice does not),
+/// or a decided list kind's element payload. `None` for every other
+/// shape — a heterogeneous, empty or undecided list carries no element
+/// type.
+pub(super) fn element_type(list: &Expr, env: TypeEnv<'_>) -> Option<Box<StaticArgKind>> {
+    match unparen(list) {
+        Expr::List(items) => StaticArgKind::uniform_element(
+            items
+                .iter()
+                .map(|item| derived_type_in(item, env).and_then(kind_of)),
+        ),
+        Expr::Parameter(name) => match relate_core::auto_literal(name) {
+            Some(value) => match StaticArgKind::of_literal_value(&value) {
+                StaticArgKind::List(element) => element,
+                _ => None,
+            },
+            None => None,
+        },
+        _ => kind_of(derived_type_in(list, env)?).and_then(|kind| match kind {
+            StaticArgKind::List(element) => element,
+            _ => None,
+        }),
+    }
+}
+
+/// The decided kind of a derived type, `None` for a union (a union is
+/// not one kind).
+fn kind_of(ty: DerivedType) -> Option<StaticArgKind> {
+    match ty {
+        DerivedType::Kind(kind) => Some(kind),
+        DerivedType::Union(_) => None,
     }
 }
 
@@ -234,14 +448,55 @@ pub(super) fn judges_arity(name: &str, count: usize) -> bool {
             .is_none_or(|contract| contract.violation(count).is_none())
 }
 
-/// The domain an arithmetic operand ranges over: every member for an
-/// operand of unknown type, its own domain for a decided one, `None` for a
-/// decided type outside the domain or a shape the model declines.
-fn operand_domain(operand: &Expr) -> Option<ArithmeticDomain> {
+/// One arithmetic operand's resolved type: unknown-but-quantifiable
+/// (every member — a null literal, a property read, an unbound caller
+/// parameter), a decided union of lattice members, a decided kind
+/// outside the lattice (carried for the operand error's sentence), or
+/// undecided — an expression whose type no rule knows, which declines
+/// the arithmetic (no result type) without violating any operand
+/// signature (the reference's own split: `timestamp() - date()` still
+/// names the right operand's mismatch, `timestamp() * 2` still answers
+/// no rows, probed 2026.10.2).
+enum OperandType {
+    Any,
+    Members(TypeUnion),
+    Outside(StaticArgKind),
+    Undecided,
+}
+
+impl OperandType {
+    /// The operand's domain for a pair fold: every member for an
+    /// unknown operand, the decided union, `None` outside the lattice
+    /// (no pair applies — the operand error names the kind instead) and
+    /// for an undecided operand (the arithmetic declines).
+    fn domain(&self) -> Option<TypeUnion> {
+        match self {
+            Self::Any => Some(ANY),
+            Self::Members(members) => Some(*members),
+            Self::Outside(_) | Self::Undecided => None,
+        }
+    }
+}
+
+/// The one operand resolution every arithmetic rule reads: the null
+/// literal, a property read and an unbound caller parameter stand for
+/// every member; every other expression reads its derived type — a
+/// variable through the environment, a decided kind through the lattice
+/// (outside it, the kind itself), and an undecided expression stays
+/// undecided. A null-typed operand stands for every member too:
+/// arithmetic over it answers null, which a boolean position admits.
+fn operand_type(operand: &Expr, env: TypeEnv<'_>) -> OperandType {
     match unparen(operand) {
-        Expr::Literal(LiteralValue::Null) | Expr::Property(_) => Some(ANY),
-        Expr::Parameter(name) if relate_core::auto_literal(name).is_none() => Some(ANY),
-        other => derived_type(other)?.domain(),
+        Expr::Literal(LiteralValue::Null) | Expr::Property(_) => OperandType::Any,
+        Expr::Parameter(name) if relate_core::auto_literal(name).is_none() => OperandType::Any,
+        other => match derived_type_in(other, env) {
+            Some(DerivedType::Kind(StaticArgKind::Null)) => OperandType::Any,
+            Some(DerivedType::Kind(kind)) => {
+                TypeUnion::of_kind(&kind).map_or(OperandType::Outside(kind), OperandType::Members)
+            }
+            Some(DerivedType::Union(members)) => OperandType::Members(members),
+            None => OperandType::Undecided,
+        },
     }
 }
 
@@ -249,252 +504,178 @@ fn operand_domain(operand: &Expr) -> Option<ArithmeticDomain> {
 /// dispatch over [`ArithmeticOp`]. `+` also concatenates and appends, so
 /// only two decided scalars give it a decided result (relate-core's one
 /// operator table answers it). Every other operator quantifies over the
-/// operands' domains: the union of each member pair's result, the numeric
-/// pairs answered by the same core table and the Duration pairs by
-/// [`duration_result`]. `None` when no pair has a result, or when a `-`
-/// may be the temporal arithmetic outside the domain (an unknown left
-/// operand beside a right operand that may be a duration).
+/// operands' domains: the union of each member pair's result, the
+/// numeric pairs answered by the same core table and the rest by
+/// [`pair_result`]. `None` when no pair has a result — the operand
+/// error's own sentence is the caller's (from a boolean position,
+/// [`arithmetic_operand_mismatch`]).
 fn arithmetic_type(
     op: ArithmeticOp,
-    op_text: &str,
     left: &Expr,
     right: &Expr,
+    env: TypeEnv<'_>,
 ) -> Option<DerivedType> {
     if op == ArithmeticOp::Add {
-        let left = derived_type(left)?.literal_kind()?;
-        let right = derived_type(right)?.literal_kind()?;
-        return relate_core::binary_operator_kind(op_text, Some(left), Some(right))
+        let left = derived_type_in(left, env)?.literal_kind()?;
+        let right = derived_type_in(right, env)?.literal_kind()?;
+        return relate_core::binary_operator_kind(op.text(), Some(left), Some(right))
             .map(|kind| DerivedType::Kind(kind.into()));
     }
-    let left = operand_domain(left)?;
-    let right = operand_domain(right)?;
-    if op == ArithmeticOp::Subtract && left == ANY && right.contains(ArithmeticMember::Duration) {
-        return None;
-    }
+    let left = operand_type(left, env).domain()?;
+    let right = operand_type(right, env).domain()?;
     left.members()
         .flat_map(|l| right.members().map(move |r| (l, r)))
-        .filter_map(|(l, r)| member_result(op, op_text, l, r))
-        .reduce(ArithmeticDomain::union)
-        .map(DerivedType::Arithmetic)
+        .filter_map(|(l, r)| pair_result(op, l, r))
+        .reduce(TypeUnion::union)
+        .map(DerivedType::Union)
 }
 
-/// One member pair's result, total over the member set: two numeric
-/// members through relate-core's operator table, a pair with a Duration
-/// through [`duration_result`].
-fn member_result(
-    op: ArithmeticOp,
-    op_text: &str,
-    left: ArithmeticMember,
-    right: ArithmeticMember,
-) -> Option<ArithmeticDomain> {
-    use ArithmeticMember::{Duration, Float, Integer};
+/// One member pair's arithmetic result, total over the lattice (the
+/// probed 2026.10.2 table): the numeric pairs through relate-core's
+/// operator table; a duration scaled by a number on either side (`*`),
+/// divided by a number (`/`), or minus a duration (`-`); an instant
+/// minus a duration (`-`) is the same instant. Nothing else pairs — an
+/// instant minus an instant, a duration minus an instant, a number
+/// against a duration outside `*` and `/`, a string or a boolean against
+/// anything.
+fn pair_result(op: ArithmeticOp, left: TypeMember, right: TypeMember) -> Option<TypeUnion> {
+    use TypeMember::{Date, DateTime, Duration, Float, Integer, LocalDateTime, LocalTime, Time};
     match (left, right) {
         (Float | Integer, Float | Integer) => relate_core::binary_operator_kind(
-            op_text,
+            op.text(),
             left.kind().literal_kind(),
             right.kind().literal_kind(),
         )
-        .and_then(ArithmeticDomain::of_literal),
-        (Duration, _) | (_, Duration) => duration_result(op, left, right),
+        .and_then(TypeUnion::of_literal),
+        // A duration scaled by a number (`*`, either side), or divided
+        // by a number (`/`, the duration on the left only) — a number
+        // divided by a duration is no pair (probed 2026.10.2:
+        // `2 / duration('P1D')` names the duration).
+        (Duration, Float | Integer)
+            if matches!(op, ArithmeticOp::Multiply | ArithmeticOp::Divide) =>
+        {
+            Some(Duration.domain())
+        }
+        (Float | Integer, Duration) if op == ArithmeticOp::Multiply => Some(Duration.domain()),
+        // A duration minus a duration.
+        (Duration, Duration) if op == ArithmeticOp::Subtract => Some(Duration.domain()),
+        // An instant minus a duration is the same instant.
+        (instant @ (Date | Time | LocalTime | LocalDateTime | DateTime), Duration)
+            if op == ArithmeticOp::Subtract =>
+        {
+            Some(instant.domain())
+        }
+        _ => None,
     }
 }
 
-/// The Duration rows of the arithmetic result policy — the one part the
-/// core literal table does not carry: a duration scaled by a number on
-/// either side (`*`), divided by a number (`/`), or minus a duration
-/// (`-`) is a Duration.
-fn duration_result(
-    op: ArithmeticOp,
-    left: ArithmeticMember,
-    right: ArithmeticMember,
-) -> Option<ArithmeticDomain> {
-    let duration = ArithmeticMember::Duration;
-    let (left, right) = (left == duration, right == duration);
-    let result = match op {
-        ArithmeticOp::Multiply => left != right,
-        ArithmeticOp::Divide => left && !right,
-        ArithmeticOp::Subtract => left && right,
-        ArithmeticOp::Add | ArithmeticOp::Modulo | ArithmeticOp::Power => false,
+/// The operand-level arithmetic mismatch inside `expr`, if any: a
+/// decided operand that admits no valid pair under the operator, with
+/// the reference's own sentence (`Type mismatch: expected <signature>
+/// but was <kind>`) and its own asymmetry — the left operand is judged
+/// against the operator's full operand signature (an undecided right
+/// operand included), the right against the left's resolved domain. The
+/// walk recurses into an outer operator's operands, so a mismatch inside
+/// a `+` or beside a declining shape still surfaces; `+` itself and the
+/// unary signs carry no operand rule here (the module header records
+/// why). Read only from a boolean position — outside one the runtime
+/// keeps the per-row answer.
+pub(super) fn arithmetic_operand_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
+    let expr = unparen(expr);
+    let Expr::Binary(binary) = expr else {
+        return None;
     };
-    result.then_some(duration.domain())
+    if let Some(op) = ArithmeticOp::of(binary.op) {
+        if op != ArithmeticOp::Add {
+            let left = operand_type(&binary.left, env);
+            let right = operand_type(&binary.right, env);
+            // The left first, against the operator's full signature.
+            if let Some(err) = mismatch_of(&left, op, operand_signature(op, OperandSide::Left, ANY))
+            {
+                return Some(err);
+            }
+            // Then the right, against the left's resolved domain.
+            let left_domain = left.domain().unwrap_or(ANY);
+            if let Some(err) = mismatch_of(
+                &right,
+                op,
+                operand_signature(op, OperandSide::Right, left_domain),
+            ) {
+                return Some(err);
+            }
+        }
+    }
+    arithmetic_operand_mismatch(&binary.left, env)
+        .or_else(|| arithmetic_operand_mismatch(&binary.right, env))
+}
+
+/// The operand side a signature is computed for: the left is judged
+/// against the operator's full signature, the right against the left's
+/// resolved domain — the reference's own asymmetry, named at the call
+/// sites instead of a boolean.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperandSide {
+    Left,
+    Right,
+}
+
+/// One side's operand signature: the members that admit at least one
+/// valid pair under `op` — the left's against `other` (the caller
+/// passes [`ANY`]: the operator's full signature), the right's against
+/// the left's resolved domain. Never empty (every operator pairs some
+/// members); `^`'s signature is its two numeric members, rendered as
+/// the reference's own `Float` spelling ([`expected_spelling`]).
+fn operand_signature(op: ArithmeticOp, side: OperandSide, other: TypeUnion) -> TypeUnion {
+    let mut signature = Vec::new();
+    for member in TypeMember::ALL {
+        let pairs = other.members().any(|candidate| {
+            let (l, r) = match side {
+                OperandSide::Left => (member, candidate),
+                OperandSide::Right => (candidate, member),
+            };
+            pair_result(op, l, r).is_some()
+        });
+        if pairs {
+            signature.push(member);
+        }
+    }
+    TypeUnion::from_members(&signature)
+}
+
+/// One resolved operand against a signature: a decided kind or union
+/// with no member inside the signature is the mismatch, carrying the
+/// reference's sentence; an unknown operand never violates one.
+fn mismatch_of(
+    operand: &OperandType,
+    op: ArithmeticOp,
+    expected: TypeUnion,
+) -> Option<EngineError> {
+    let was = match operand {
+        OperandType::Any | OperandType::Undecided => return None,
+        OperandType::Members(members) if members.within(expected).is_some() => return None,
+        OperandType::Members(members) => members.camel_name(),
+        OperandType::Outside(kind) => kind.camel_name(),
+    };
+    Some(EngineError::semantic(
+        ErrorKind::InvalidArgumentType,
+        format!(
+            "Type mismatch: expected {} but was {was}",
+            expected_spelling(op, expected)
+        ),
+    ))
+}
+
+/// The signature's sentence spelling: every operator renders its member
+/// union, `^` the reference's own bare `Float` (an Integer operand
+/// pairs — `2 ^ 2` is a Float — but the reference's sentence names
+/// `Float` alone, probed 2026.10.2).
+fn expected_spelling(op: ArithmeticOp, signature: TypeUnion) -> String {
+    if op == ArithmeticOp::Power {
+        "Float".to_string()
+    } else {
+        signature.camel_name()
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::static_types::{parse_and_check_static_ops, static_rejection};
-    use super::*;
-    use crate::ast::tree::tests::return_expr_of;
-
-    fn name_of(expr: &str) -> Option<String> {
-        derived_type(&return_expr_of(&format!("RETURN {expr} AS v"))).map(|ty| ty.camel_name())
-    }
-
-    /// Each row's expected name is the reference engine's sentence type
-    /// (probed live, 2026.10.1, `WHERE <expr>`).
-    #[test]
-    fn derived_types_name_the_reference_types() {
-        for (expr, expected) in [
-            ("size('a')", "Integer"),
-            ("toInteger('Bob')", "Integer"),
-            ("toFloat(1)", "Float"),
-            ("toString(1)", "String"),
-            ("point({x: 1, y: 1})", "Point"),
-            ("(2.0 / 7) * toInteger('Bob')", "Float"),
-            ("null * 2", "Float, Integer or Duration"),
-            ("2 * null", "Float, Integer or Duration"),
-            ("null * 2.0", "Float or Duration"),
-            ("null / 2", "Float, Integer or Duration"),
-            ("2 / null", "Float or Integer"),
-            ("2.0 / null", "Float"),
-            ("null - 2", "Float or Integer"),
-            ("null - 2.0", "Float"),
-            ("null % 2", "Float or Integer"),
-            ("null ^ 2", "Float"),
-            ("n.x * n.y", "Float, Integer or Duration"),
-            ("n.x / n.y", "Float, Integer or Duration"),
-            ("n.x % n.y", "Float or Integer"),
-            ("$p * 2", "Float, Integer or Duration"),
-            ("-n.x", "Float or Integer"),
-            ("+n.x", "Float or Integer"),
-            ("-size('a')", "Integer"),
-            ("size('a') + 1", "Integer"),
-            ("size('a') + 'x'", "String"),
-            ("size('a') * 1.5", "Float"),
-            ("1 + 1", "Integer"),
-            ("1 / 2", "Integer"),
-            ("2 ^ 2", "Float"),
-            ("null * duration('P1D')", "Duration"),
-            ("duration('P1D') / 2", "Duration"),
-            ("size('a') * duration('P1D')", "Duration"),
-        ] {
-            assert_eq!(name_of(expr).as_deref(), Some(expected), "`{expr}`");
-        }
-    }
-
-    /// The shapes the model declines: the reference accepts the first
-    /// group statically, and the rest are outside the model (another
-    /// rule's or the runtime's).
-    #[test]
-    fn undecided_shapes_decline() {
-        for expr in [
-            "n.name",
-            "timestamp()",
-            "null + 2",
-            "n.x + 1",
-            "null + 'a'",
-            "x * 2",
-            "n.x - n.y",
-            "n.x - duration('P1D')",
-            "'a' * 2",
-            "true * 2",
-            "null * date()",
-            "-duration('P1D')",
-            "toUpper(n.x) * 2",
-            "nosuch() * 2",
-            "count(n)",
-            "count(n) * 2",
-        ] {
-            assert_eq!(name_of(expr), None, "`{expr}`");
-        }
-    }
-
-    /// The boolean positions read the rule: the predicate roots (`MATCH`,
-    /// `WITH`, `CALL … YIELD` `WHERE`) and the boolean operators'
-    /// operands, each rejecting at compile time with the reference
-    /// engine's sentence (its source position aside).
-    #[test]
-    fn boolean_positions_reject_a_derived_non_boolean_type() {
-        for (query, kind) in [
-            (
-                "MATCH (n:Person {name: 'nobody'}) WHERE size(n.name) RETURN n",
-                "Integer",
-            ),
-            ("MATCH (n:Movie) WHERE toInteger('Bob') RETURN n", "Integer"),
-            (
-                "MATCH (n:Movie) WHERE (2.0 / 7) * toInteger('Bob') RETURN n",
-                "Float",
-            ),
-            (
-                "MATCH (n:Movie) WHERE null * 2 RETURN n",
-                "Float, Integer or Duration",
-            ),
-            ("MATCH (n:Movie) WHERE 1 + 1 RETURN n", "Integer"),
-            ("MATCH (n:Movie) WHERE -(1 + 1) RETURN n", "Integer"),
-            ("MATCH (n:Movie) WHERE 'x' + 1 RETURN n", "String"),
-            ("MATCH (n:Movie) WHERE e() RETURN n", "Float"),
-            (
-                "MATCH (n:Movie) WHERE point({x: 1, y: 1}) RETURN n",
-                "Point",
-            ),
-            ("MATCH (n:Movie) WHERE n.x - 1 RETURN n", "Float or Integer"),
-            ("WITH 1 AS x WHERE size('a') RETURN x", "Integer"),
-            (
-                "CALL db.labels() YIELD label WHERE size(label) RETURN label",
-                "Integer",
-            ),
-            ("MATCH (n:Movie) WHERE NOT size('a') RETURN n", "Integer"),
-            (
-                "MATCH (n:Movie) WHERE true AND size('a') RETURN n",
-                "Integer",
-            ),
-            (
-                "MATCH (n:Movie) WHERE size('a') OR true RETURN n",
-                "Integer",
-            ),
-            ("RETURN size('a') XOR false AS c", "Integer"),
-            (
-                "MATCH (n:Movie) WHERE true OR n.x * 2 RETURN n",
-                "Float, Integer or Duration",
-            ),
-            (
-                "RETURN null * 2 AND true AS c",
-                "Float, Integer or Duration",
-            ),
-        ] {
-            let err = static_rejection(query, relate_error::ErrorKind::InvalidArgumentType);
-            assert_eq!(
-                err.to_string(),
-                format!("InvalidArgumentType: Type mismatch: expected Boolean but was {kind}"),
-                "`{query}`"
-            );
-        }
-    }
-
-    /// The controls: genuinely boolean predicates, the shapes the
-    /// reference engine accepts statically, and a bare literal root,
-    /// which stays the planner's own rejection.
-    #[test]
-    fn boolean_and_undecided_predicates_keep_their_answers() {
-        for query in [
-            "MATCH (n:Movie) WHERE n.name IS NOT NULL RETURN n",
-            "MATCH (n:Movie) WHERE true RETURN n",
-            "MATCH (n:Movie) WHERE size(n.name) > 0 RETURN n",
-            "MATCH (n:Movie) WHERE toInteger('1') = 1 RETURN n",
-            "MATCH (n:Movie) WHERE size(n.name) IN [1] RETURN n",
-            "MATCH (n:Movie) WHERE toBoolean('x') AND true RETURN n",
-            "MATCH (n:Movie) WHERE n.name RETURN n",
-            "MATCH (n:Movie) WHERE timestamp() RETURN n",
-            "MATCH (n:Movie) WHERE null + 2 RETURN n",
-            "MATCH (n:Movie) WHERE n.x + 1 RETURN n",
-            "MATCH (n:Person {name: 'nobody'}) WHERE reverse(1) IN ['x'] RETURN n",
-            "MATCH (n:Movie) WHERE 1 RETURN n",
-            "MATCH (n:Movie) WHERE -1 RETURN n",
-            "RETURN size('a') AS c",
-            "RETURN null * 2 AS c",
-        ] {
-            assert!(
-                parse_and_check_static_ops(query).is_ok(),
-                "`{query}` must not be rejected by the static pass"
-            );
-        }
-    }
-
-    #[test]
-    fn boolean_types_are_admitted() {
-        for expr in ["toBoolean('x')", "1 = 1", "NOT true", "null"] {
-            let ty =
-                derived_type(&return_expr_of(&format!("RETURN {expr} AS v"))).expect("decided");
-            assert!(ty.may_be_boolean(), "`{expr}`");
-        }
-    }
-}
+mod tests;

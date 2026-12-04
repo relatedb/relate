@@ -63,9 +63,25 @@ fn an_undecided_left_still_evaluates_the_right() {
 
 #[test]
 fn a_non_boolean_left_operand_is_still_a_type_error() {
+    // The UNWIND element's type is statically known, so the rejection is
+    // now compile-time (live 2026.10.2, probed 2026-12-04: `Type
+    // mismatch: expected Boolean but was Integer`) — the left operand is
+    // still the one named, the runtime TypeError's phase moved earlier.
+    // A runtime-decided left keeps the runtime answer (below).
     let query = "UNWIND [1] AS x RETURN x AND true AS r";
     let error = refused_literal(&mut connection(), query);
-    assert_error_class(&error, "TypeError", query);
+    assert_error_class(&error, "SyntaxError", query);
+    assert!(
+        error
+            .to_string()
+            .contains("expected Boolean but was Integer"),
+        "{query}: {error}"
+    );
+    let per_row = "UNWIND [1, null] AS x RETURN x AND true AS r";
+    // The mixed element list leaves the alias runtime-decided, and the
+    // first row's integer left operand keeps the executor's answer.
+    let error = refused_literal(&mut connection(), per_row);
+    assert_error_class(&error, "TypeError", per_row);
 }
 
 #[test]

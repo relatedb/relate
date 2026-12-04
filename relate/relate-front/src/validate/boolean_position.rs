@@ -8,15 +8,17 @@
 //! derived-type model, which import nothing from it; the positions
 //! (`static_types`, `static_calls`) read it.
 
-use relate_core::{builtin_returns_list, PreviewFeatures};
+use relate_core::{builtin_returns_list, PreviewFeatures, StaticArgKind};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::Expr;
 
 use crate::ast::tree::{contains_call_matching, unparen};
 
 use super::functions::function_passes_name_gate;
-use super::static_literal::{list_construction, ListConstruction};
-use super::static_result::{derived_type, judges_arity, DerivedType};
+use super::static_literal::{is_literal_spelling, list_construction, ListConstruction};
+use super::static_result::{
+    arithmetic_operand_mismatch, derived_type_in, judges_arity, DerivedType, TypeEnv,
+};
 
 /// The boolean-position policy's answer for one operand, stated as the
 /// type it is — one flat vocabulary, no nesting: a rule violation (each
@@ -32,41 +34,104 @@ pub(super) enum BooleanOperandCheck {
     /// ADR-0715's list rule, a direct builtin call whose catalog-declared
     /// return type is a list: the shared `TypeError` coercion sentence.
     ListReturningBuiltin,
+    /// The list rule's binding arm: a variable whose scope binding is a
+    /// statically-known list type (`WITH [1, 2] AS xs … WHERE xs`, a
+    /// var-length relationship variable passed through a projection).
+    /// Live 2026.10.2 refuses it during semantic analysis with the same
+    /// sentence a list comprehension carries — the `NOT isEmpty(…)`
+    /// remedy under the `SyntaxError` class — however the list arrived
+    /// (probed 2026-12-04).
+    ListBound,
     /// An operand whose type semantic analysis decides and that can never
     /// be a boolean ([`super::static_result`]): ADR-0566's literal rule (a
     /// literal of another kind) and the derived-type rule — a builtin
-    /// call's declared return (the temporal-returning family's included:
-    /// constructors, clock spellings and value accessors), an arithmetic
-    /// result, possibly a union (`Float, Integer or Duration` for
-    /// `null * 2`).
+    /// call's declared or argument-decided return (`head([1])`,
+    /// `coalesce(1, 2)`), an arithmetic result, possibly a union
+    /// (`Float, Integer or Duration` for `null * 2`).
     NonBoolean(DerivedType),
+    /// An arithmetic operand error inside the operand — a decided operand
+    /// that admits no valid pair under its operator
+    /// ([`arithmetic_operand_mismatch`]: `WHERE 'a' * 2` is
+    /// `Type mismatch: expected Float, Integer or Duration but was
+    /// String`). The reference answers it ahead of the boolean position's
+    /// own mismatch sentence, so the policy carries the authored error
+    /// itself.
+    OperandMismatch(EngineError),
 }
 
 impl BooleanOperandCheck {
     /// One position's rejection decision for this answer: the
     /// operand-mismatch rule renders the type's CamelCase name through the
     /// caller's own sentence binding (one dispatcher, so no position
-    /// restates the arm set), and the list rule's arms select the
+    /// restates the arm set), the list rule's arms select the
     /// coercion sentence by their source — a list comprehension the
     /// reference server's own `SyntaxError` sentence, the `COLLECT { … }`
     /// and pattern comprehensions and the builtin calls ADR-0715's shared
-    /// `TypeError` one.
+    /// `TypeError` one — and an operand error passes through as the
+    /// authored sentence it already is.
     pub(super) fn reject(
         self,
         operand_mismatch: impl FnOnce(&str) -> EngineError,
     ) -> Result<(), EngineError> {
         match self {
             Self::NonBoolean(ty) => Err(operand_mismatch(&ty.camel_name())),
-            Self::ListConstructed(ListConstruction::Comprehension) => {
+            Self::ListConstructed(ListConstruction::Comprehension) | Self::ListBound => {
                 Err(list_comprehension_predicate_error())
             }
             Self::ListConstructed(
                 ListConstruction::CollectSubquery | ListConstruction::PatternComprehension,
             )
             | Self::ListReturningBuiltin => Err(list_returning_builtin_error()),
+            Self::OperandMismatch(error) => Err(error),
             Self::Admitted => Ok(()),
         }
     }
+}
+
+/// The one operand-mismatch sentence binding the full-policy boolean
+/// positions share — the battery's (`static_types`) and the
+/// scope-ordered pass's (`boolean_scope`): the `InvalidArgumentType`
+/// class with the type's CamelCase name, the shape the operator arms'
+/// [`require_boolean_operand`](super::static_types) and both passes'
+/// predicate roots render.
+pub(super) fn boolean_mismatch(kind: &str) -> EngineError {
+    EngineError::semantic(
+        ErrorKind::InvalidArgumentType,
+        format!("Type mismatch: expected Boolean but was {kind}"),
+    )
+}
+
+/// The one operand-slot policy: a boolean operator's operand answers
+/// the classifier with the operand-mismatch sentence, no carve-out —
+/// the operand twin of [`reject_boolean_predicate`]. The front battery's
+/// dispatch (`static_types`, env-less) and the scope-ordered pass's walk
+/// (`boolean_scope`, through the scope environment) both route here, so
+/// the sentence pairing exists once per slot kind.
+pub(super) fn reject_boolean_operand(
+    expr: &Expr,
+    preview: PreviewFeatures,
+    env: TypeEnv<'_>,
+) -> Result<(), EngineError> {
+    boolean_operand_check_in(expr, preview, env).reject(boolean_mismatch)
+}
+
+/// The one predicate-slot policy every boolean-position reader shares:
+/// the literal carve-out (a literal *spelling* keeps the planner's own
+/// pinned 42N06 rejection, so a bare `WHERE 1` answers the planner's
+/// sentence), then the classifier through the position's environment
+/// with the operand-mismatch sentence. The front battery's predicate
+/// roots (`static_types`) and the scope-ordered pass's slots
+/// (`boolean_scope`) both route here, so the carve-out and the sentence
+/// pairing exist once.
+pub(super) fn reject_boolean_predicate(
+    expr: &Expr,
+    preview: PreviewFeatures,
+    env: TypeEnv<'_>,
+) -> Result<(), EngineError> {
+    if is_literal_spelling(expr) {
+        return Ok(());
+    }
+    boolean_operand_check_in(expr, preview, env).reject(boolean_mismatch)
 }
 
 /// ADR-0715's rejection: the reference server's coercion sentence for a
@@ -93,25 +158,39 @@ fn list_comprehension_predicate_error() -> EngineError {
 }
 
 /// The boolean-position policy, detection stated once: which rule (if
-/// any) the operand violates — the list rule (a construction shape or a
-/// list-returning call), then the operand-mismatch rule over its one
-/// derived type. A preview-gated name whose feature the store's
-/// resolved set (`preview`) leaves off is not this policy's call: the
-/// admission gate, later in the boundary's validation sequence, answers
-/// it as the ordinary unknown function (ADR-0497 §4), so the policy
-/// admits it rather than answer for a name the catalogue must not list.
-/// The deferral is position-independent — one subtree-wide guard ahead
-/// of every rule, so a closed gated name defers the policy from any
-/// nesting (the operand itself, a typed wrapper's argument, an
-/// arithmetic operand, a construction's source) instead of letting the
-/// wrapper's own rule judge the position around it; once enabled the
-/// name is judged like any other builtin. Every boolean position reads
-/// this one classifier and binds its own sentence and class to the
-/// violation: `static_types`' operator arms and predicate roots, and
-/// `static_calls`' `allReduce()` predicate.
+/// any) the operand violates — the list rule (a construction shape, a
+/// list-returning call, or a binding whose carried type is a list), then
+/// the operand-mismatch rule over its one derived type, then the
+/// arithmetic operand error a declining type hides. A preview-gated name
+/// whose feature the store's resolved set (`preview`) leaves off is not
+/// this policy's call: the admission gate, later in the boundary's
+/// validation sequence, answers it as the ordinary unknown function
+/// (ADR-0497 §4), so the policy admits it rather than answer for a name
+/// the catalogue must not list. The deferral is position-independent —
+/// one subtree-wide guard ahead of every rule, so a closed gated name
+/// defers the policy from any nesting (the operand itself, a typed
+/// wrapper's argument, an arithmetic operand, a construction's source)
+/// instead of letting the wrapper's own rule judge the position around
+/// it; once enabled the name is judged like any other builtin. Every
+/// boolean position reads this one classifier (or its scope-ordered
+/// twin, [`boolean_operand_check_in`]) and binds its own sentence and
+/// class to the violation: `static_types`' operator arms and predicate
+/// roots, and `static_calls`' `allReduce()` predicate.
 pub(super) fn boolean_operand_check(
     operand: &Expr,
     preview: PreviewFeatures,
+) -> BooleanOperandCheck {
+    boolean_operand_check_in(operand, preview, &|_| None)
+}
+
+/// [`boolean_operand_check`] with a scope environment: a variable reads
+/// its binding's carried type through `env` — a `WITH` projection's, an
+/// `UNWIND` element's, a pattern binding's — and every rule that sees
+/// the operand's derived type resolves through the same environment.
+pub(super) fn boolean_operand_check_in(
+    operand: &Expr,
+    preview: PreviewFeatures,
+    env: TypeEnv<'_>,
 ) -> BooleanOperandCheck {
     // The gated-name deferral: the one preview guard, ahead of the list
     // and derived rules alike, over the operand's whole expression
@@ -141,9 +220,20 @@ pub(super) fn boolean_operand_check(
             return BooleanOperandCheck::ListReturningBuiltin;
         }
     }
-    match derived_type(operand) {
+    // A variable bound to a list type: the list rule's binding arm, with
+    // the sentence a statically-known list carries in a boolean position
+    // (probed 2026.10.2 — however the list arrived).
+    if let Expr::Variable(name) = operand {
+        if let Some(DerivedType::Kind(StaticArgKind::List(_))) = env(name) {
+            return BooleanOperandCheck::ListBound;
+        }
+    }
+    match derived_type_in(operand, env) {
         Some(ty) if !ty.may_be_boolean() => BooleanOperandCheck::NonBoolean(ty),
-        _ => BooleanOperandCheck::Admitted,
+        _ => match arithmetic_operand_mismatch(operand, env) {
+            Some(error) => BooleanOperandCheck::OperandMismatch(error),
+            None => BooleanOperandCheck::Admitted,
+        },
     }
 }
 
@@ -151,6 +241,7 @@ pub(super) fn boolean_operand_check(
 mod tests {
     use super::*;
     use relate_core::PreviewFeature;
+    use relate_names::SmallName;
 
     use crate::ast::tree::tests::return_expr_of;
 
@@ -158,9 +249,32 @@ mod tests {
         boolean_operand_check(&return_expr_of(&format!("RETURN {expr} AS c")), preview)
     }
 
+    /// One binding in the scope environment: the name `bound` carries
+    /// `ty`, every other name is undecided.
+    fn env_with(ty: Option<DerivedType>) -> impl Fn(&SmallName) -> Option<DerivedType> {
+        move |name: &SmallName| {
+            name.with_str(|name| name == "bound")
+                .then(|| ty.clone())
+                .flatten()
+        }
+    }
+
+    fn check_in(
+        expr: &str,
+        preview: PreviewFeatures,
+        ty: Option<DerivedType>,
+    ) -> BooleanOperandCheck {
+        boolean_operand_check_in(
+            &return_expr_of(&format!("RETURN {expr} AS c")),
+            preview,
+            &env_with(ty),
+        )
+    }
+
     /// The classifier's typed answers: a parenthesised comprehension is
     /// its construction, a list builtin its own variant, a literal or
-    /// constant arithmetic of another kind the operand mismatch.
+    /// constant arithmetic of another kind the operand mismatch, an
+    /// ill-paired arithmetic operand the operand error.
     #[test]
     fn the_classifier_answers_each_rule_with_its_own_variant() {
         let none = PreviewFeatures::none();
@@ -198,6 +312,79 @@ mod tests {
                 "`{expr}`"
             );
         }
+        // A decided ill-paired arithmetic operand is the operand error
+        // — the authored sentence it carries names the operator's
+        // signature (probed 2026.10.2).
+        for (expr, sentence) in [
+            (
+                "'a' * 2",
+                "Type mismatch: expected Float, Integer or Duration but was String",
+            ),
+            (
+                "date() - 2",
+                "Type mismatch: expected Duration but was Integer",
+            ),
+        ] {
+            assert!(
+                matches!(&check(expr, none), BooleanOperandCheck::OperandMismatch(error) if error.to_string().contains(sentence)),
+                "`{expr}`"
+            );
+        }
+    }
+
+    /// The scope environment answers for a variable: a list binding is
+    /// the list rule's binding arm (the coercion sentence, however the
+    /// list arrived — probed 2026.10.2), a non-boolean scalar binding
+    /// the operand mismatch, an entity binding the same with its own
+    /// kind, and an undecided binding leaves the policy's own answers.
+    #[test]
+    fn a_scope_binding_answers_for_a_variable() {
+        let none = PreviewFeatures::none();
+        assert!(matches!(
+            check_in(
+                "bound",
+                none,
+                Some(DerivedType::Kind(StaticArgKind::List(None)))
+            ),
+            BooleanOperandCheck::ListBound
+        ));
+        for (ty, name) in [
+            (DerivedType::Kind(StaticArgKind::Integer), "Integer"),
+            (DerivedType::Kind(StaticArgKind::Node), "Node"),
+        ] {
+            assert!(
+                matches!(check_in("bound", none, Some(ty.clone())), BooleanOperandCheck::NonBoolean(found) if found.camel_name() == name),
+                "a {name} binding"
+            );
+        }
+        assert!(matches!(
+            check_in(
+                "bound",
+                none,
+                Some(DerivedType::Kind(StaticArgKind::Boolean))
+            ),
+            BooleanOperandCheck::Admitted
+        ));
+        assert!(matches!(
+            check_in("bound", none, None),
+            BooleanOperandCheck::Admitted
+        ));
+        // An unbound name never borrows another rule's answer, and the
+        // binding's arithmetic keeps its type (the operators' own arms
+        // carry the NOT shape: `WITH 1 AS x WHERE NOT x` is
+        // `… but was Integer`, probed 2026.10.2).
+        assert!(matches!(
+            check_in(
+                "other",
+                none,
+                Some(DerivedType::Kind(StaticArgKind::Integer))
+            ),
+            BooleanOperandCheck::Admitted
+        ));
+        assert!(matches!(
+            check_in("bound + 1", none, Some(DerivedType::Kind(StaticArgKind::Integer))),
+            BooleanOperandCheck::NonBoolean(ty) if ty.camel_name() == "Integer"
+        ));
     }
 
     /// A gated name follows the resolved preview set: admitted (left to

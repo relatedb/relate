@@ -254,9 +254,13 @@ fn runtime_lists_convert_to_booleans_but_list_literals_do_not() {
 #[test]
 fn list_to_boolean_conversion_does_not_reach_a_quantifier_predicate() {
     // ADR-0458 §7 scopes the deprecated conversion to `AND`/`OR`/`XOR`/`NOT`
-    // operands. A list-valued quantifier WHERE predicate arrives as a plain
-    // variable, so validation sees no literal to reject — the executor's
-    // boolean-or-null reading is what keeps the scope.
+    // operands; a quantifier's `WHERE` predicate never converts. A
+    // list-valued quantifier predicate that arrives as a plain variable
+    // used to keep the executor's runtime reading; the scope-ordered
+    // pass now types the projection, and live 2026.10.2 (probed
+    // 2026-12-04, every quantifier spelling) refuses all four at compile
+    // time with the list coercion sentence — a stronger pin of the same
+    // scope: the predicate is *rejected*, never converted.
     let mut conn = connection();
     for query in [
         "WITH [1, 2] AS xs RETURN all(x IN [1, 2] WHERE xs) AS r",
@@ -266,7 +270,7 @@ fn list_to_boolean_conversion_does_not_reach_a_quantifier_predicate() {
     ] {
         let err = conn.query(query).unwrap_err().to_string();
         assert!(
-            err.contains("quantifier WHERE requires a boolean"),
+            err.contains("Coercion of list to boolean is not allowed"),
             "{query}: {err}"
         );
     }

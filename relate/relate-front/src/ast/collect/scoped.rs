@@ -163,6 +163,15 @@ struct BinderScope<'a> {
     binders: Vec<&'a SmallName>,
 }
 
+/// The names a node binds inside it, from the one binder table — the
+/// per-node read the scoped passes' shadow sets fold
+/// ([`super::binder_names`]), so the binder vocabulary exists once and
+/// no fold can drift from the table (a construct the table knows, the
+/// fold knows).
+pub(super) fn binder_names_of(expr: &Expr) -> Option<Vec<&SmallName>> {
+    binder_scope(expr).map(|scope| scope.binders)
+}
+
 fn binder_scope(expr: &Expr) -> Option<BinderScope<'_>> {
     match expr {
         Expr::ListComprehension(c) => Some(BinderScope {

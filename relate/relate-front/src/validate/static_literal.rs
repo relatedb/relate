@@ -466,6 +466,19 @@ impl ArithmeticOp {
             _ => return None,
         })
     }
+
+    /// The operator's AST spelling — the text relate-core's operator
+    /// table keys on, so a reader holding the enum never re-derives it.
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
+            Self::Modulo => "%",
+            Self::Power => "^",
+        }
+    }
 }
 
 /// Whether `op` is one of the [`ArithmeticOp`]s.

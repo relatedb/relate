@@ -19,6 +19,7 @@
 //! - [`tree`]: the whole-tree statement/expression walker family and the
 //!   ADR-0257 nesting-depth cap they enforce.
 
+pub(crate) mod boolean_slot;
 pub(crate) mod collect;
 pub(crate) mod naming;
 pub(crate) mod search_spec;

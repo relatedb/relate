@@ -132,6 +132,12 @@ fn validate_statement(
         // return, a bound parameter. Appended after the dynamic-operand
         // rule, so every earlier validator keeps its first error.
         crate::validate::validate_static_argument_types(stmt, params),
+        // The boolean positions over the same admission-time bindings: a
+        // variable projected from a statically-known expression, an
+        // UNWIND element, a pattern binding — the reference engine types
+        // them during semantic analysis whatever the row count. Appended
+        // last, so every earlier validator keeps its first error.
+        crate::validate::validate_scoped_boolean_positions(stmt, options.preview),
     ] {
         if let Err(error) = validation {
             return Err(front_validation_error(error));

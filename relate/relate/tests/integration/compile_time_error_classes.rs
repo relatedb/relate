@@ -328,22 +328,29 @@ fn temporal_boolean_operator_operands_are_syntax_errors() {
     }
 }
 
-/// The rule's per-row half: a temporal value that reaches a boolean
-/// operator through a *variable* keeps the runtime TypeError — the type
-/// is only decided per row, so the deprecated fold may still skip it
-/// next to the absorbing constant, but a shape that must evaluate the
-/// operand keeps the executor's runtime rejection.
+/// The rule's variable-bound half: a temporal value that reaches a
+/// boolean operator through a *variable* is statically known through its
+/// binding, so it rejects during semantic analysis like the direct call
+/// — live 2026.10.2 (probed 2026-12-04) answers `UNWIND [date(…)] AS d
+/// RETURN d OR false` with the compile-time `Type mismatch: expected
+/// Boolean but was Date`; the pre-scope-pass engine answered it at
+/// runtime only.
 #[test]
-fn variable_bound_temporal_boolean_operands_keep_the_runtime_class() {
+fn variable_bound_temporal_boolean_operands_reject_at_compile_time_too() {
     let mut conn = connection();
     assert_eq!(
         error_class_literal(
             &mut conn,
             "UNWIND [date('2024-01-01')] AS d RETURN d OR false AS c"
         ),
-        "TypeError",
-        "the operand must be evaluated, so the rejection is the runtime one"
+        SYNTAX,
+        "the operand is statically known through its binding"
     );
+    let error = conn
+        .query("UNWIND [date('2024-01-01')] AS d RETURN d OR false AS c")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("expected Boolean but was Date"), "{error}");
 }
 
 /// A statically-known STRING operand under a range subscript is the

@@ -78,6 +78,55 @@ fn derived_non_boolean_predicates_reject_on_a_zero_row_match() {
             "Float, Integer or Duration",
         ),
         ("RETURN size('a') OR true AS c", "Integer"),
+        // The scope-ordered half: a variable whose binding decides its
+        // type, an UNWIND element, an entity binding (live 2026.10.2,
+        // probed 2026-12-04).
+        ("WITH 1 AS x WHERE x RETURN x", "Integer"),
+        ("MATCH (n:Nope) WITH 1 AS x WHERE x RETURN x", "Integer"),
+        ("MATCH (n) WHERE n RETURN n", "Node"),
+        ("UNWIND [1] AS x WITH x AS y WHERE y RETURN y", "Integer"),
+        ("WITH 1 AS x WHERE NOT x RETURN x", "Integer"),
+        ("WITH 1 AS x WHERE x + 1 RETURN x", "Integer"),
+        (
+            "MATCH (n:Movie) WITH n.x - n.y AS d WHERE d RETURN d",
+            "Float, Integer, Duration, Date, Time, LocalTime, LocalDateTime or DateTime",
+        ),
+        // The subtraction family over unknown operands and decided
+        // temporal operands (probed 2026.10.2).
+        (
+            "MATCH (n:Movie) WHERE n.x - n.y RETURN n",
+            "Float, Integer, Duration, Date, Time, LocalTime, LocalDateTime or DateTime",
+        ),
+        (
+            "MATCH (n:Movie) WHERE n.x - duration('P1D') RETURN n",
+            "Duration, Date, Time, LocalTime, LocalDateTime or DateTime",
+        ),
+        ("MATCH (n:Movie) WHERE date() - n.y RETURN n", "Date"),
+        // The argument-decided returns.
+        ("MATCH (n:Movie) WHERE head([1]) RETURN n", "Integer"),
+        ("MATCH (n:Movie) WHERE coalesce(1, 2) RETURN n", "Integer"),
+        (
+            "MATCH (n:Movie) WHERE coalesce(date(), 2) RETURN n",
+            "Integer or Date",
+        ),
+        // The other boolean positions: a pattern element's WHERE, a
+        // comprehension's and a quantifier's inner WHERE, a CASE WHEN.
+        ("MATCH (n:Movie WHERE size('a')) RETURN n", "Integer"),
+        ("MATCH (n WHERE head([1])) RETURN n", "Integer"),
+        ("RETURN [x IN [1] WHERE size('a') | x] AS c", "Integer"),
+        ("RETURN ALL(x IN [1] WHERE size('a')) AS c", "Integer"),
+        // A pattern comprehension's inner WHERE (probed 2026.10.2). The
+        // comprehension sits in a projection: at a boolean root the
+        // outer list-by-construction rule answers first.
+        (
+            "RETURN [(n:Movie)-->(m:Movie) WHERE size('a') | m.title] AS c",
+            "Integer",
+        ),
+        (
+            "RETURN CASE WHEN size('a') THEN 'a' ELSE 'b' END AS c",
+            "Integer",
+        ),
+        ("WHEN size('a') THEN RETURN 1 ELSE RETURN 2", "Integer"),
     ] {
         let err = refused_literal(&mut conn, statement).to_string();
         let want = pinned(kind);
@@ -121,6 +170,53 @@ fn boolean_and_statically_undecided_predicates_keep_their_answers() {
     }
     // A projection is no boolean position.
     assert_eq!(rows(&mut conn, "RETURN null * 2 AS v").len(), 1);
+}
+
+/// The operand error the boolean position surfaces ahead of its own
+/// mismatch: a decided arithmetic operand that admits no valid pair
+/// under its operator names the operator's signature (live 2026.10.2,
+/// probed 2026-12-04 — the left against the full signature, the right
+/// against the left's resolved domain).
+#[test]
+fn boolean_positions_surface_the_arithmetic_operand_error() {
+    let mut conn = connection();
+    for (statement, kind) in [
+        (
+            "MATCH (n:Movie) WHERE 'a' * 2 RETURN n",
+            "Type mismatch: expected Float, Integer or Duration but was String",
+        ),
+        (
+            "MATCH (n:Movie) WHERE date() - 2 RETURN n",
+            "Type mismatch: expected Duration but was Integer",
+        ),
+        (
+            "MATCH (n:Movie) WHERE n.x - date() RETURN n",
+            "Type mismatch: expected Float, Integer or Duration but was Date",
+        ),
+        (
+            "MATCH (n:Movie) WHERE size('a') - duration('P1D') RETURN n",
+            "Type mismatch: expected Float or Integer but was Duration",
+        ),
+        (
+            "MATCH (n) WHERE n - 2 RETURN n",
+            "Type mismatch: expected Float, Integer, Duration, Date, Time, LocalTime, LocalDateTime or DateTime but was Node",
+        ),
+    ] {
+        let err = refused_literal(&mut conn, statement).to_string();
+        let want = format!("InvalidArgumentType: {kind}");
+        assert!(
+            err.ends_with(&want),
+            "`{statement}` must carry `{want}`, got {err}"
+        );
+        assert_eq!(
+            error_class_literal(&mut conn, statement),
+            "SyntaxError",
+            "`{statement}`"
+        );
+    }
+    // A value position keeps the per-row answer: the operand error is a
+    // boolean position's to surface.
+    assert!(conn.query("RETURN 'a' * 2 AS c").is_err());
 }
 
 /// The roots another rule answers first keep their sentence: a bare
@@ -182,6 +278,19 @@ fn a_malformed_call_answers_its_own_rejection_first() {
         (
             "MATCH (n) WHERE labels() RETURN n",
             "InvalidNumberOfArguments",
+        ),
+        // A zero-argument `keys()` is its own arity rejection, never the
+        // list-coercion its declared return would raise (live 2026.10.2:
+        // `Insufficient parameters for function 'keys'`, probed
+        // 2026-12-04 in both dialect modes — the too-many direction its
+        // own sentence, `Too many parameters for function 'keys'`).
+        (
+            "MATCH (n) WHERE keys() RETURN n",
+            "Insufficient parameters for function 'keys'",
+        ),
+        (
+            "MATCH (n) WHERE keys(1, 2) RETURN n",
+            "Too many parameters for function 'keys'",
         ),
     ] {
         let err = refused_literal(&mut conn, statement).to_string();

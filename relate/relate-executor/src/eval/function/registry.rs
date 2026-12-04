@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use relate_core::temporal::{clock_spelling_rows, BetweenUnit, ClockKind, ClockMode};
 use relate_core::{
-    ArityContract, Result, Value, CHAR_LENGTH_ARITY, FORMAT_ARITY, NULLIF_ARITY, VECTOR_ARITY,
+    ArityContract, Result, Value, CHAR_LENGTH_ARITY, FORMAT_ARITY, KEYS_ARITY, NULLIF_ARITY,
+    VECTOR_ARITY,
 };
 use relate_ir::Expr;
 
@@ -352,6 +353,11 @@ const ARITY_CHAR_LENGTH: Arity = shared_arity(
     &["char_length", "character_length"],
 );
 
+/// `keys()`: exactly one, from the shared contract (the compile-time
+/// layer owns the direction-split sentences; this row only states the
+/// count and the layer's 42I13 wording).
+const ARITY_KEYS: Arity = shared_arity(KEYS_ARITY, "requires exactly one argument", &["keys"]);
+
 /// The one spelling of the row-driven arity rejection (LABS-667): it names
 /// the function, the requirement, and the count — the Neo4j 42I13 shape.
 pub(super) fn arity_rejection(name: &str, requirement: &str, got: usize) -> String {
@@ -560,7 +566,7 @@ pub(super) const BUILTINS: &[BuiltinRow] = &[
     row("id", entity::bi_id, false, ARITY_AT_LEAST_ONE),
     row("isempty", list::bi_isempty, false, ARITY_AT_LEAST_ONE),
     row("isnan", math::bi_isnan, false, ARITY_EXACTLY_ONE),
-    row("keys", entity::bi_keys, false, ARITY_AT_LEAST_ONE),
+    row("keys", entity::bi_keys, false, ARITY_KEYS),
     row("labels", entity::bi_labels, false, ARITY_AT_LEAST_ONE),
     row("last", list::bi_last, false, ARITY_AT_LEAST_ONE),
     row("left", string::bi_left, false, ARITY_AT_LEAST_ONE),

@@ -47,6 +47,7 @@ use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Clause, Expr, LiteralValue, ReturnItem, Statement};
 
+use crate::ast::collect::binder_names;
 use crate::ast::naming::effective_expr;
 use crate::ast::tree::{unparen, walk_expr};
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
@@ -197,23 +198,6 @@ pub(super) fn check_static_input_call(
     Ok(())
 }
 
-/// One name's clause-scope payload under the binder shadow set — the
-/// one variable read both a direct reference and the operator
-/// lattice's operand resolution follow: a binder-shadowed name is
-/// undecided (the bound element's kind is the module's documented
-/// gap), never the clause-scope twin it shadows.
-fn clause_scope_kind<'a>(
-    name: &SmallName,
-    bindings: &'a IdentHashMap<SmallName, StaticArgKind>,
-    shadowed: &IdentHashSet<SmallName>,
-) -> Option<&'a StaticArgKind> {
-    if shadowed.contains(name) {
-        None
-    } else {
-        bindings.get(name)
-    }
-}
-
 /// The statically-known kind of one argument, resolved through the
 /// bindings and parameters: literals (a list decorated with its uniform
 /// element kind), plan-cache placeholders, caller parameters, variables,
@@ -264,9 +248,8 @@ fn resolve_arg(
         // MiscAcceptance path-shadowing shape: `ALL(p IN nodes(p) WHERE
         // …)` with an outer path `p`), through the one clause-scope
         // lookup the operator lattice's operand resolution follows too.
-        Expr::Variable(name) => {
-            clause_scope_kind(name, bindings, shadowed).map(|kind| ResolvedArg::of(kind.clone()))
-        }
+        Expr::Variable(name) => super::scope::shadowed_scope_kind(bindings, shadowed, name)
+            .map(|kind| ResolvedArg::of(kind.clone())),
         Expr::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
             relate_core::static_call_return(&name).map(ResolvedArg::of)
@@ -281,7 +264,8 @@ fn resolve_arg(
         // everything else defers.
         Expr::Unary(_) | Expr::Binary(_) | Expr::Comparison(_) => {
             let literal = static_type_in(expr, &|name: &SmallName| {
-                clause_scope_kind(name, bindings, shadowed).and_then(StaticArgKind::literal_kind)
+                super::scope::shadowed_scope_kind(bindings, shadowed, name)
+                    .and_then(StaticArgKind::literal_kind)
             })?;
             Some(ResolvedArg::of(StaticArgKind::from(literal)))
         }
@@ -312,7 +296,7 @@ fn check_expr_tree(
     bindings: &IdentHashMap<SmallName, StaticArgKind>,
     params: &BTreeMap<String, Value>,
 ) -> Result<(), EngineError> {
-    let shadowed = binder_names(expr);
+    let shadowed = binder_names(expr)?;
     walk_expr(expr, &mut |expr| {
         if let Expr::FunctionCall(call) = expr {
             let name = call.name.with_str(str::to_ascii_lowercase);
@@ -322,50 +306,6 @@ fn check_expr_tree(
     })
 }
 
-/// The expression-local binder names of one root — the variables a
-/// quantifier, list comprehension, `reduce`/`allReduce` or pattern
-/// comprehension binds inside it. A reference to one inside the
-/// binder's body reads the bound element, not any clause-scope binding
-/// of the same name, so the scoped pass treats it as undecided — the
-/// shadowing rule that keeps the quantifier gap (the module header's
-/// deliberate under-approximation) from becoming an over-rejection.
-/// The set is collected per root (a name a sibling position still
-/// references outside the binder's body loses its rejection there too —
-/// the same under-approximation, the safe direction).
-fn binder_names(expr: &Expr) -> IdentHashSet<SmallName> {
-    let mut names = IdentHashSet::default();
-    // The walk's only failure is the depth cap, which the battery's own
-    // guard already refused — the collected names stand.
-    let _ = walk_expr(expr, &mut |expr| {
-        match expr {
-            Expr::Quantifier(q) => {
-                names.insert(q.variable.clone());
-            }
-            Expr::ListComprehension(c) => {
-                names.insert(c.variable.clone());
-            }
-            Expr::Reduce(reduce) => {
-                names.insert(reduce.accumulator.clone());
-                names.insert(reduce.variable.clone());
-            }
-            Expr::AllReduce(r) => {
-                names.insert(r.accumulator.clone());
-                names.insert(r.variable.clone());
-            }
-            Expr::PatternComprehension(pc) => {
-                if let Some(name) = &pc.path_variable {
-                    names.insert(name.clone());
-                }
-                for name in crate::ast::collect::pattern_vars(std::slice::from_ref(&pc.pattern)) {
-                    names.insert(name.clone());
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    });
-    names
-}
 #[cfg(test)]
 mod tests {
     use super::*;

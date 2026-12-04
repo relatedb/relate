@@ -41,7 +41,7 @@
 //! everywhere else in the engine; only function names are matched
 //! case-insensitively).
 
-use crate::ast::tree::keeps_operand_predicates;
+use crate::ast::boolean_slot::is_boolean_operator;
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_model::identifier::quote_identifier_shaped;
 use relate_names::SmallName;
@@ -332,7 +332,10 @@ fn descends_to_servable_operand(parent: &Expr) -> bool {
         Expr::Unary(unary) => unary.op,
         _ => return false,
     };
-    keeps_operand_predicates(op)
+    // The XOR carve-out is this rule's own, not the AST vocabulary's:
+    // an exclusive-or's operand is never asserted on its own, so a hint
+    // under it is unfulfillable however the operands read.
+    is_boolean_operator(op) && op != "XOR"
 }
 
 /// Whether `value` is statically known not to be a STRING: its static type
