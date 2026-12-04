@@ -2,7 +2,10 @@
 //! rewritten text, and the not-cacheable bailouts.
 
 use super::*;
-use crate::auto_parameter::{authored_spellings, substitute_auto_parameters, AuthoredSpellings};
+use crate::auto_parameter::{
+    authored_spellings, auto_parameter_number_kind, substitute_auto_parameters, AuthoredSpellings,
+    NumberKind,
+};
 use NormalizedValue::Int;
 
 /// Normalize with every preview gate closed (the dialect floor).
@@ -843,5 +846,36 @@ mod substitute {
                 "{text:?} copies verbatim"
             );
         }
+    }
+}
+
+/// The number-kind reader (ADR-0779) reads back exactly the tags the
+/// normalizer writes: an extracted integer or float literal's placeholder
+/// is that number kind, a string or list placeholder none, and so is any
+/// name that is not one whole placeholder — a caller's own parameter, a
+/// truncated or padded shape.
+#[test]
+fn number_placeholders_read_back_as_their_kind() {
+    let kinds: Vec<_> = values("RETURN 1, 2.5, 'a', [1]")
+        .iter()
+        .map(|(name, _)| auto_parameter_number_kind(name))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Some(NumberKind::Integer),
+            Some(NumberKind::Float),
+            None,
+            None
+        ]
+    );
+    for name in [
+        "p",
+        "__AUTO_INT_",
+        "__AUTO_INT_0__x",
+        "x__AUTO_INT_0__",
+        "__AUTO_REAL_0__",
+    ] {
+        assert_eq!(auto_parameter_number_kind(name), None, "{name}");
     }
 }

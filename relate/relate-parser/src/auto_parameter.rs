@@ -160,7 +160,7 @@ pub fn substitute_auto_parameters(text: &str, spellings: &[AuthoredSpelling]) ->
                     // A placeholder reference renders as `$` + the name;
                     // try to read one whole name and match it exactly.
                     match read_auto_parameter_name(&bytes[index + 1..]) {
-                        Some(name) => {
+                        Some(ParsedName { name, .. }) => {
                             match spellings.iter().find(|carried| carried.placeholder == name) {
                                 Some(carried) => {
                                     out.extend_from_slice(carried.authored.as_bytes());
@@ -192,6 +192,99 @@ pub fn substitute_auto_parameters(text: &str, spellings: &[AuthoredSpelling]) ->
     String::from_utf8(out).expect("copied UTF-8 in order stays valid UTF-8")
 }
 
+/// The kind of number literal a value is: the one vocabulary the
+/// number-literal reading shares — the normalizer's placeholder tags
+/// ([`PlaceholderKind`]) and the front end's literal-chain regroup
+/// (ADR-0779), which reads an `INT`/`FLOAT` placeholder exactly like the
+/// literal it was extracted from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberKind {
+    Integer,
+    Float,
+}
+
+/// Declare [`PlaceholderKind`] and its tag table from one list, so every
+/// variant has exactly one row by construction — a kind cannot be added
+/// without its tag, nor written but unreadable.
+macro_rules! placeholder_kinds {
+    ($($kind:ident => $tag:literal),+ $(,)?) => {
+        /// The kind of value a placeholder names — its tag in the name
+        /// grammar. [`Self::ALL`] is the one table pairing each kind with
+        /// its tag: the writer ([`auto_parameter_name`]) spells a kind
+        /// through it and the reader ([`read_auto_parameter_name`])
+        /// recognizes a tag through it.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum PlaceholderKind {
+            $($kind),+
+        }
+
+        impl PlaceholderKind {
+            /// Every kind with its tag.
+            const ALL: &'static [(Self, &'static str)] = &[$((Self::$kind, $tag)),+];
+        }
+    };
+}
+
+placeholder_kinds! {
+    Int => "INT",
+    Float => "FLOAT",
+    Str => "STR",
+    List => "LIST",
+}
+
+impl PlaceholderKind {
+    /// The kind of a placeholder naming `value`.
+    pub(crate) fn of(value: &crate::NormalizedValue) -> Self {
+        match value {
+            crate::NormalizedValue::Int(_) => Self::Int,
+            crate::NormalizedValue::Float(_) => Self::Float,
+            crate::NormalizedValue::Str(_) => Self::Str,
+            crate::NormalizedValue::List(_) => Self::List,
+        }
+    }
+
+    /// The kind's tag in the placeholder name.
+    fn tag(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map(|(_, tag)| *tag)
+            .expect("every kind is a row of ALL")
+    }
+
+    /// The kind a parsed tag names, `None` for a tag no kind carries.
+    fn from_tag(tag: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, kind_tag)| *kind_tag == tag)
+            .map(|(kind, _)| *kind)
+    }
+
+    /// The number kind a placeholder of this kind stands for, `None` for a
+    /// string or list placeholder.
+    fn number_kind(self) -> Option<NumberKind> {
+        match self {
+            Self::Int => Some(NumberKind::Integer),
+            Self::Float => Some(NumberKind::Float),
+            Self::Str | Self::List => None,
+        }
+    }
+}
+
+/// The number kind of an auto-parameter extracted from a number literal
+/// (an `INT` or `FLOAT` placeholder, the whole name), `None` for any other
+/// name — a caller's own parameter, a string or list placeholder. The
+/// literal-chain regroup (ADR-0779) reads such a placeholder as the
+/// literal it stands for, so the parameterized compile of a cached
+/// template regroups exactly as the literal statement does.
+pub fn auto_parameter_number_kind(name: &str) -> Option<NumberKind> {
+    let parsed = read_auto_parameter_name(name.as_bytes())?;
+    if parsed.name.len() != name.len() {
+        return None;
+    }
+    parsed.kind?.number_kind()
+}
+
 /// Write one whole auto-parameter name — the grammar
 /// [`crate::normalize::Pass::fresh_name`] assigns with (the tag derives
 /// from the value it names there, the index from the one creation
@@ -199,8 +292,8 @@ pub fn substitute_auto_parameters(text: &str, spellings: &[AuthoredSpelling]) ->
 /// never drift. The reader stays deliberately tolerant of unknown tags
 /// (any uppercase run): a stored pair list may outlive a dialect that
 /// grew a new value kind.
-pub(crate) fn auto_parameter_name(kind: &str, index: usize) -> String {
-    format!("{AUTO_PARAM_PREFIX}{kind}_{index}__")
+pub(crate) fn auto_parameter_name(kind: PlaceholderKind, index: usize) -> String {
+    format!("{AUTO_PARAM_PREFIX}{}_{index}__", kind.tag())
 }
 
 /// Read one whole auto-parameter name from the bytes after a `$` —
@@ -208,17 +301,20 @@ pub(crate) fn auto_parameter_name(kind: &str, index: usize) -> String {
 /// (the grammar [`auto_parameter_name`] writes) — `None` when the bytes
 /// do not spell one. Every consumed byte is echoed into the returned
 /// name, so the caller advances by `name.len()`: the name IS the
-/// consumption record.
-fn read_auto_parameter_name(bytes: &[u8]) -> Option<String> {
+/// consumption record. The kind its tag names rides out beside it, read
+/// from the span this one read isolated — no caller re-splits the name.
+fn read_auto_parameter_name(bytes: &[u8]) -> Option<ParsedName> {
     let mut rest = bytes.strip_prefix(AUTO_PARAM_PREFIX.as_bytes())?;
     let mut name = AUTO_PARAM_PREFIX.to_string();
     // The kind tag: ASCII uppercase only (`INT`, `FLOAT`, `STR`, `LIST`).
-    let tag = rest.iter().take_while(|b| b.is_ascii_uppercase()).count();
-    if tag == 0 {
+    let tag_len = rest.iter().take_while(|b| b.is_ascii_uppercase()).count();
+    if tag_len == 0 {
         return None;
     }
-    name.push_str(std::str::from_utf8(&rest[..tag]).expect("ASCII uppercase is UTF-8"));
-    rest = &rest[tag..];
+    let tag = std::str::from_utf8(&rest[..tag_len]).expect("ASCII uppercase is UTF-8");
+    let kind = PlaceholderKind::from_tag(tag);
+    name.push_str(tag);
+    rest = &rest[tag_len..];
     // The index separator, then the digits, then the closing `__`. The
     // name's own length is the one advance — the caller moves by what it
     // matched, never by a second counter that could drift from it.
@@ -237,5 +333,13 @@ fn read_auto_parameter_name(bytes: &[u8]) -> Option<String> {
         return None;
     }
     name.push_str("__");
-    Some(name)
+    Some(ParsedName { name, kind })
+}
+
+/// One auto-parameter name as [`read_auto_parameter_name`] read it: the
+/// whole name (the consumption record) and the kind its tag names —
+/// `None` for a tag no kind carries, which the reader still tolerates.
+struct ParsedName {
+    name: String,
+    kind: Option<PlaceholderKind>,
 }

@@ -409,16 +409,12 @@ impl<'a, 't> Pass<'a, 't> {
     }
 
     fn fresh_name(&mut self, value: &NormalizedValue) -> String {
-        // The type tag derives from the value it names — the two cannot
-        // disagree — and the name grammar itself has one writer,
+        // The placeholder kind derives from the value it names — the two
+        // cannot disagree; its tag spelling is the auto-parameter module's,
+        // beside its number-kind reader — and the name grammar itself has one writer,
         // `crate::auto_parameter::auto_parameter_name`, the same home the
         // substitution's reader parses back.
-        let kind = match value {
-            NormalizedValue::Int(_) => "INT",
-            NormalizedValue::Float(_) => "FLOAT",
-            NormalizedValue::Str(_) => "STR",
-            NormalizedValue::List(_) => "LIST",
-        };
+        let kind = crate::auto_parameter::PlaceholderKind::of(value);
         let name = crate::auto_parameter::auto_parameter_name(kind, self.next_index);
         self.next_index += 1;
         name

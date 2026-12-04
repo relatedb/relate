@@ -574,8 +574,14 @@ pub(super) fn unary_op(op: &str) -> Result<mdb::UnaryOp> {
 /// to skip evaluating the dead operand's value, so neither needs a fold
 /// here.
 fn binary_expr(b: &cl::BinaryExpr) -> Result<mdb::Expr> {
+    let op = bin_op(b.op)?;
+    // A product lowers in the reference's number-literal regrouped form
+    // (ADR-0779).
+    if op == mdb::BinaryOp::Mul {
+        return super::literal_chain::lower_product(&b.left, &b.right);
+    }
     Ok(mdb::Expr::Binary {
-        op: bin_op(b.op)?,
+        op,
         left: Box::new(lower_expr(&b.left)?),
         right: Box::new(lower_expr(&b.right)?),
     })

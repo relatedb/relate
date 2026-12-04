@@ -22,8 +22,9 @@ mod unicode_identifier;
 // Re-export the main parse function and key types for convenience.
 pub use ast::*;
 pub use auto_parameter::{
-    authored_spellings, column_carries_auto_parameter, name_is_auto_parameter,
-    params_carry_reserved_prefix, substitute_auto_parameters, AuthoredSpelling, AuthoredSpellings,
+    authored_spellings, auto_parameter_number_kind, column_carries_auto_parameter,
+    name_is_auto_parameter, params_carry_reserved_prefix, substitute_auto_parameters,
+    AuthoredSpelling, AuthoredSpellings, NumberKind,
 };
 pub use error::{ParseError, ParseResult};
 pub use normalize::{normalize_statement, NormalizeOutcome, Normalized, NormalizedValue};
