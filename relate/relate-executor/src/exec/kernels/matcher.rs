@@ -46,7 +46,7 @@ use relate_planner::seed_on_rel_start;
 
 use crate::row::Row;
 
-use super::program::{compile_node, NodeTarget};
+use super::program::{compile_node, labels_servable, NodeTarget};
 
 /// The most hops an exact `*k` pattern may unroll before declining to the
 /// general walker or frontier NFA (guarding against OOM on massive `*1000000` hops).
@@ -246,14 +246,7 @@ fn plain_pattern(path: &PathPattern) -> Option<()> {
         return None;
     }
     for node in &path.nodes {
-        // An inline element predicate is GPM (caught above; re-stated for
-        // the compact form). A property map is compiled — the planner
-        // folds every `WHERE var.key = value` into one, so declining maps
-        // would decline the family's own queries. A label requirement the
-        // retained list cannot serve by name keeps the walker's own
-        // evaluation (`labels_serve_by_name`, the one decision `node_ok`'s
-        // label arm reads).
-        if node.where_clause.is_some() || !node.labels_serve_by_name() {
+        if node.where_clause.is_some() || !labels_servable(node) {
             return None;
         }
     }

@@ -56,15 +56,17 @@ impl Graph {
 
     /// Consistency-windowed check proving that `typed_adj_len` is exact and
     /// every reached endpoint of `type_ids` in `dir` carries all `req_labels`
-    /// (ADR-0739). Returns `None` if `exact()` fails, any type has dirty
-    /// adjacency, `dir` is `Both` with any live self-loop, or any type is
-    /// non-homogeneous for any required label.
+    /// and (when `any_of_labels` is `Some`) at least one label in
+    /// `any_of_labels` (ADR-0739). Returns `None` if `exact()` fails, any type
+    /// has dirty adjacency, `dir` is `Both` with any live self-loop, or any
+    /// type is non-homogeneous for the endpoint label requirement.
     pub(crate) fn windowed_homogeneity_proof(
         &self,
         exact: impl FnOnce() -> bool,
         dir: Direction,
         type_ids: &[u32],
         req_labels: &[u32],
+        any_of_labels: Option<&[u32]>,
     ) -> Option<HomogeneityProof> {
         self.windowed_read(exact, |stats| {
             let mut has_self_loops = false;
@@ -82,22 +84,26 @@ impl Graph {
                     has_self_loops = true;
                 }
                 let total = stats.rel.rel_type_counts.get(&tid).copied().unwrap_or(0);
-                if total > 0 && !req_labels.is_empty() {
-                    for &lid in req_labels {
-                        let side_ok = |counts: &HashMap<(u32, u32), u64>| {
-                            counts.get(&(tid, lid)).copied().unwrap_or(0) == total
-                        };
-                        let ok = match dir {
-                            Direction::Outgoing => side_ok(&stats.rel.end_label_counts),
-                            Direction::Incoming => side_ok(&stats.rel.start_label_counts),
-                            Direction::Both => {
-                                side_ok(&stats.rel.end_label_counts)
-                                    && side_ok(&stats.rel.start_label_counts)
-                            }
-                        };
-                        if !ok {
-                            return None;
+                if total > 0 && (!req_labels.is_empty() || any_of_labels.is_some()) {
+                    let side_ok = |counts: &HashMap<(u32, u32), u64>, lid: u32| {
+                        counts.get(&(tid, lid)).copied().unwrap_or(0) == total
+                    };
+                    let side_satisfies = |counts: &HashMap<(u32, u32), u64>| {
+                        req_labels.iter().all(|&lid| side_ok(counts, lid))
+                            && any_of_labels.is_none_or(|disjuncts| {
+                                disjuncts.iter().any(|&lid| side_ok(counts, lid))
+                            })
+                    };
+                    let ok = match dir {
+                        Direction::Outgoing => side_satisfies(&stats.rel.end_label_counts),
+                        Direction::Incoming => side_satisfies(&stats.rel.start_label_counts),
+                        Direction::Both => {
+                            side_satisfies(&stats.rel.end_label_counts)
+                                && side_satisfies(&stats.rel.start_label_counts)
                         }
+                    };
+                    if !ok {
+                        return None;
                     }
                 }
             }

@@ -160,12 +160,13 @@ impl<'a> ExecGraph<'a> {
     }
 
     /// Consistency-windowed proof that `typed_adj_len` is exact and endpoint-label
-    /// homogeneous for `(dir, type_ids, req_labels)` (ADR-0739).
+    /// homogeneous for `(dir, type_ids, req_labels, any_of_labels)` (ADR-0739).
     pub(crate) fn exact_degree_proof(
         &self,
         dir: relate_ir::Direction,
         type_ids: &[u32],
         req_labels: &[u32],
+        any_of_labels: Option<&[u32]>,
     ) -> Option<crate::graph::HomogeneityProof> {
         if !self.sees_exact_base_stats() {
             return None;
@@ -175,6 +176,7 @@ impl<'a> ExecGraph<'a> {
             dir,
             type_ids,
             req_labels,
+            any_of_labels,
         )
     }
 

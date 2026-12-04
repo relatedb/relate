@@ -4,21 +4,26 @@
 //! Invoked directly inside `morsel_agg`, `morsel_pipeline`, and
 //! `kernels/chain_tally` — no separate top-level executor rung.
 
+#[cfg(test)]
+mod label_or_tests;
 mod star;
 #[cfg(test)]
 mod star_tests;
 pub(crate) use star::try_fold_star_degree_count;
 
+use std::ops::ControlFlow;
+
 use relate_core::{Error, NodeId, Result};
-use relate_ir::{Direction, LabelExpr, NodePattern, RelPattern};
+use relate_ir::{Direction, LabelExpr, LabelScanShape, NodePattern, RelPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::overlay::ExecGraph;
+use crate::pattern_walk::CandidateStream;
 use crate::store::RelTypes;
 
 use super::kernels::matcher::{self, Chain, Hop};
-use super::kernels::program::{NodeTarget, Prog};
+use super::kernels::program::{labels_servable, NodeTarget, Prog};
 use super::kernels::scan_segment;
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner, PreparedNodeFilter};
 use super::pushdown::Residual;
@@ -41,18 +46,17 @@ pub(crate) struct ProvenHop {
 /// bare exactly when nothing else was compiled, so a bare program over a
 /// servable pattern is the one labels-only proof.
 pub(crate) fn is_labels_only(target: &NodeTarget<'_>) -> bool {
-    target.pattern.labels_serve_by_name() && matches!(target.prog, Prog::Bare)
+    labels_servable(target.pattern) && matches!(target.prog, Prog::Bare)
 }
 
-/// Resolve every static label required by `pattern` (covering both flat
-/// `pattern.labels` and any nested static conjunction in `pattern.label_expr`).
-/// Returns `None` if a required label has never been interned in the store and
-/// `non_empty_types` is true (so no live node can satisfy the label).
-fn resolve_required_labels(
+/// Resolve the endpoint's static label requirement into `(req_labels, any_of_labels)`
+/// for homogeneity proving. Returns `None` if a required label has never been
+/// interned in the store and `non_empty_types` is true.
+fn resolve_endpoint_labels(
     ctx: ExecCtx<'_>,
     pattern: &NodePattern,
     non_empty_types: bool,
-) -> Option<Vec<u32>> {
+) -> Option<(Vec<u32>, Option<Vec<u32>>)> {
     fn collect_expr(expr: &LabelExpr, on_label: &mut impl FnMut(&str) -> bool) -> bool {
         match expr {
             LabelExpr::Label(name) => name.with_str(on_label),
@@ -63,34 +67,61 @@ fn resolve_required_labels(
         }
     }
 
-    let mut req_labels = Vec::with_capacity(pattern.labels.len());
-    for (label, token) in &pattern.labels {
-        let lid =
-            token.id_or_else(|| label.with_str(|text| ctx.graph.base().interned_label_id(text)));
-        match lid {
-            Some(id) => req_labels.push(id),
-            None if non_empty_types => return None,
-            None => {}
-        }
-    }
-    if let Some(expr) = pattern.label_expr.as_ref() {
-        let ok = collect_expr(
-            expr,
-            &mut |text| match ctx.graph.base().interned_label_id(text) {
-                Some(id) => {
-                    req_labels.push(id);
-                    true
+    match pattern.label_scan() {
+        LabelScanShape::Conjunction => {
+            let mut req_labels = Vec::with_capacity(pattern.labels.len());
+            for (label, token) in &pattern.labels {
+                let lid = token
+                    .id_or_else(|| label.with_str(|text| ctx.graph.base().interned_label_id(text)));
+                match lid {
+                    Some(id) => req_labels.push(id),
+                    None if non_empty_types => return None,
+                    None => {}
                 }
-                None => !non_empty_types,
-            },
-        );
-        if !ok {
-            return None;
+            }
+            if let Some(expr) = pattern.label_expr.as_ref() {
+                let ok = collect_expr(expr, &mut |text| match ctx
+                    .graph
+                    .base()
+                    .interned_label_id(text)
+                {
+                    Some(id) => {
+                        req_labels.push(id);
+                        true
+                    }
+                    None => !non_empty_types,
+                });
+                if !ok {
+                    return None;
+                }
+            }
+            req_labels.sort_unstable();
+            req_labels.dedup();
+            Some((req_labels, None))
         }
+        LabelScanShape::Disjunction(arms) => {
+            let mut req_labels = Vec::with_capacity(arms.base().len());
+            for label in arms.base() {
+                match label.with_str(|text| ctx.graph.base().interned_label_id(text)) {
+                    Some(id) => req_labels.push(id),
+                    None if non_empty_types => return None,
+                    None => {}
+                }
+            }
+            let mut any_of = Vec::with_capacity(arms.disjuncts().len());
+            for label in arms.disjuncts() {
+                if let Some(id) = label.with_str(|text| ctx.graph.base().interned_label_id(text)) {
+                    any_of.push(id);
+                }
+            }
+            req_labels.sort_unstable();
+            req_labels.dedup();
+            any_of.sort_unstable();
+            any_of.dedup();
+            Some((req_labels, Some(any_of)))
+        }
+        LabelScanShape::All => None,
     }
-    req_labels.sort_unstable();
-    req_labels.dedup();
-    Some(req_labels)
 }
 
 impl ProvenHop {
@@ -117,9 +148,12 @@ impl ProvenHop {
         type_ids.sort_unstable();
         type_ids.dedup();
 
-        let req_labels = resolve_required_labels(ctx, endpoint.pattern, !type_ids.is_empty())?;
+        let (req_labels, any_of) =
+            resolve_endpoint_labels(ctx, endpoint.pattern, !type_ids.is_empty())?;
 
-        let proof = ctx.graph.exact_degree_proof(dir, &type_ids, &req_labels)?;
+        let proof = ctx
+            .graph
+            .exact_degree_proof(dir, &type_ids, &req_labels, any_of.as_deref())?;
         Some(Self {
             dir,
             types,
@@ -144,6 +178,32 @@ impl ProvenHop {
     pub(crate) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
         graph.exact_degree_still_valid(self.write_epoch)
     }
+}
+
+/// Stream `candidates` in `BATCH_ROWS` chunks through `PreparedNodeFilter`
+/// (`NodeBytecode`, ADR-0720), invoking `on_node` for each surviving node and
+/// stopping early on `ControlFlow::Break(())`.
+pub(crate) fn filter_stream_batched(
+    ctx: ExecCtx<'_>,
+    target: &NodeTarget<'_>,
+    candidates: &CandidateStream,
+    mut on_node: impl FnMut(NodeId) -> Result<ControlFlow<()>>,
+) -> Result<()> {
+    let mut filter = PreparedNodeFilter::prepare(ctx, target)?;
+    candidates.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+        ctx.graph.cancel_tick()?;
+        let mut mask = SelectionMask::all_set(batch.len());
+        filter.filter_batch(ctx, batch, &mut mask)?;
+        if mask.count_ones(batch.len()) == 0 {
+            return Ok(ControlFlow::Continue(()));
+        }
+        for idx in mask.iter_set(batch.len()) {
+            if let ControlFlow::Break(()) = on_node(batch[idx])? {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    })
 }
 
 /// Filter `candidates` in `BATCH_ROWS` chunks through `PreparedNodeFilter`

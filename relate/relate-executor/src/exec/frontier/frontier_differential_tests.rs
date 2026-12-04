@@ -642,16 +642,24 @@ fn boundary_inline_predicates_decline_through_the_walker() {
          RETURN count(DISTINCT y.id) AS c",
     );
     assert_eq!(seed_side.rows, vec![vec![Value::Int(6)]]);
-    // A dynamic label expression on the target (`Geo|Other` — not a
-    // static conjunction, so `has_static_labels` declines it): three
-    // of the four trail endpoints — the dropped-predicate answer is 4.
+    // A negated label expression on the target (`!Web` — outside
+    // `labels_servable`, so `compile_node` declines it): three of the
+    // four trail endpoints — the dropped-predicate answer is 4.
     let mixed = mixed_label_ring();
-    let labeled = differential_declined(
+    let negated = differential_declined(
+        &mixed,
+        "MATCH (x:Geo {id:'a'})-[:LINK*]-(y:!Web) \
+         RETURN count(DISTINCT y.id) AS c",
+    );
+    assert_eq!(negated.rows, vec![vec![Value::Int(3)]]);
+    // A static label disjunction (`Geo|Other`) is served directly by
+    // `InternedLabels` and engages the frontier with exact walker parity.
+    let disj = differential(
         &mixed,
         "MATCH (x:Geo {id:'a'})-[:LINK*]-(y:Geo|Other) \
          RETURN count(DISTINCT y.id) AS c",
     );
-    assert_eq!(labeled.rows, vec![vec![Value::Int(3)]]);
+    assert_eq!(disj.rows, vec![vec![Value::Int(3)]]);
 }
 
 /// A four-node `LINK` ring with mixed labels — the dynamic

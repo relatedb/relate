@@ -328,24 +328,29 @@ impl Prepared<'_> {
     }
 }
 
-/// Candidate source returned by [`node_candidate_stream`]: either a streaming
-/// full-store scan (`AllNodes`, avoiding an `O(|V|)` id vector) or a concrete
-/// id list served by an index, label scan, or bound variable.
+/// Candidate source returned by [`node_candidate_stream`]: a streaming
+/// full-store scan (`AllNodes`, avoiding an `O(|V|)` id vector), a streaming
+/// `O(1)`-memory deduplicated union of per-label scans (`LabelUnion`), or a
+/// concrete id list served by an index, label scan, or bound variable.
 pub(crate) enum CandidateStream {
     AllNodes,
+    LabelUnion(Vec<String>),
     Ids(Vec<NodeId>),
 }
 
 impl CandidateStream {
     pub(crate) fn is_empty(&self) -> bool {
-        matches!(self, Self::Ids(ids) if ids.is_empty())
+        match self {
+            Self::Ids(ids) => ids.is_empty(),
+            Self::LabelUnion(labels) => labels.is_empty(),
+            Self::AllNodes => false,
+        }
     }
 
     /// Visit candidates in bounded slices of at most `chunk_size`, stopping
-    /// early on `ControlFlow::Break(())`. For `AllNodes`, streams chunks via
-    /// [`ExecGraph::for_each_node_chunk`] and bumps `count_node_reads` per
-    /// emitted chunk so PROFILE Db Hits stays exact and reflects early
-    /// `LIMIT` termination.
+    /// early on `ControlFlow::Break(())`. For `AllNodes` and `LabelUnion`,
+    /// bumps `count_node_reads` per emitted chunk so PROFILE Db Hits stays
+    /// exact and reflects early `LIMIT` termination.
     pub(crate) fn for_each_batch(
         &self,
         graph: &ExecGraph<'_>,
@@ -358,6 +363,7 @@ impl CandidateStream {
                 crate::ctx::count_node_reads(chunk.len() as u64);
                 f(chunk)
             }),
+            Self::LabelUnion(labels) => stream_label_union(graph, labels, step, f),
             Self::Ids(ids) => {
                 for batch in ids.chunks(step) {
                     if let ControlFlow::Break(()) = f(batch)? {
@@ -368,6 +374,72 @@ impl CandidateStream {
             }
         }
     }
+}
+
+/// Stream the deduplicated union of `labels` in bounded batches of `step` ids
+/// with `O(1)` auxiliary deduplication memory (ADR-0555): label `i` skips any
+/// node already carrying any prior non-empty label `j < i` via an `O(1)`
+/// `has_label` check rather than building a hash set.
+fn stream_label_union(
+    graph: &ExecGraph<'_>,
+    labels: &[String],
+    step: usize,
+    mut f: impl FnMut(&[NodeId]) -> Result<ControlFlow<()>>,
+) -> Result<()> {
+    let mut prior: Vec<(&str, Option<u32>)> = Vec::with_capacity(labels.len());
+    let mut buf = Vec::with_capacity(step);
+    for label in labels {
+        let ids = graph.live_node_ids_with_label(label);
+        if ids.is_empty() {
+            continue;
+        }
+        let _retained = graph.retain_bytes(
+            u64::try_from(std::mem::size_of_val(ids.as_slice()))
+                .expect("label ids bytes fit in u64"),
+        )?;
+        if prior.is_empty() {
+            for batch in ids.chunks(step) {
+                graph.cancel_tick()?;
+                crate::ctx::count_node_reads(batch.len() as u64);
+                if let ControlFlow::Break(()) = f(batch)? {
+                    return Ok(());
+                }
+            }
+        } else {
+            for &id in &ids {
+                graph.cancel_tick()?;
+                let seen_earlier = prior
+                    .iter()
+                    .any(|&(prior_name, prior_lid)| match prior_lid {
+                        Some(lid) => graph.node_has_label_id(id, lid, prior_name) == Some(true),
+                        None => graph.node_has_uninterned_label(id, prior_name) == Some(true),
+                    });
+                if seen_earlier {
+                    continue;
+                }
+                buf.push(id);
+                if buf.len() == step {
+                    crate::ctx::count_node_reads(buf.len() as u64);
+                    let flow = f(&buf)?;
+                    buf.clear();
+                    if let ControlFlow::Break(()) = flow {
+                        return Ok(());
+                    }
+                }
+            }
+            if !buf.is_empty() {
+                crate::ctx::count_node_reads(buf.len() as u64);
+                let flow = f(&buf)?;
+                buf.clear();
+                if let ControlFlow::Break(()) = flow {
+                    return Ok(());
+                }
+            }
+        }
+        let lid = graph.base().interned_label_id(label);
+        prior.push((label.as_str(), lid));
+    }
+    Ok(())
 }
 
 pub(crate) fn node_candidates(
@@ -430,7 +502,7 @@ pub(crate) fn node_candidate_stream(
             )
         },
         |stream| match stream {
-            CandidateStream::AllNodes => 0,
+            CandidateStream::AllNodes | CandidateStream::LabelUnion(_) => 0,
             CandidateStream::Ids(ids) => ids.len(),
         },
     )
@@ -582,6 +654,24 @@ fn funnel(
         || match binding_arm_stream(binding(np, row), np, ask, graph, row, params)? {
             CandidateStream::Ids(ids) => Ok(ids),
             CandidateStream::AllNodes => Ok(graph.all_node_ids()),
+            CandidateStream::LabelUnion(labels) => {
+                let mut out = Vec::new();
+                let limit = ask.stop.exact_cap().map(|c| c.saturating_add(1));
+                stream_label_union(graph, &labels, 1024, |batch| {
+                    if let Some(max_len) = limit {
+                        let need = max_len.saturating_sub(out.len());
+                        out.extend_from_slice(&batch[..batch.len().min(need)]);
+                        if out.len() >= max_len {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                    } else {
+                        out.extend_from_slice(batch);
+                    }
+                    Ok(ControlFlow::Continue(()))
+                })?;
+                out.sort_unstable();
+                Ok(out)
+            }
         },
         |candidates: &Vec<NodeId>| candidates.len(),
     )
@@ -832,6 +922,14 @@ fn scan_stream(
             if let Some(ids) = scan_disjunction_arms(graph, &arms, &props()?, cap)? {
                 return Ok(CandidateStream::Ids(ids));
             }
+            let mut labels = Vec::with_capacity(arms.disjuncts().len());
+            for label in arms.disjuncts() {
+                let name = label.to_string();
+                if !labels.contains(&name) {
+                    labels.push(name);
+                }
+            }
+            return Ok(CandidateStream::LabelUnion(labels));
         }
         LabelScanShape::All => {}
     }

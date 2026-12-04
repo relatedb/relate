@@ -30,9 +30,10 @@ use std::collections::BTreeMap;
 
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{
-    is_pred_op, pattern_prop_key, var_prop_named, BinaryOp, Expr, NodePattern, UnaryOp,
+    is_pred_op, pattern_prop_key, var_prop_named, BinaryOp, Expr, LabelScanShape, NodePattern,
+    UnaryOp,
 };
-use relate_names::{NamedToken, SmallName, Token};
+use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, PreparedBytecode};
@@ -85,66 +86,92 @@ impl NodeTarget<'_> {
     }
 }
 
-/// The interned form of a pattern's static label conjunction, resolved
-/// once per stage ([`NodePred::prepare`]): one interner lookup per label,
-/// never per candidate (ADR-0473 — the per-candidate string interning was
-/// the measured gap between the first kernel cut and the speed-of-light
-/// kernels). A label nothing in the committed store ever carried has no
-/// id — no committed node can carry it either, so its check fails without
-/// a store read; a write scratch's overlay is the exception (write-path
-/// labels stay strings there, interned only at commit), and its nodes
-/// answer through the string arm instead.
+/// Whether `pattern`'s label requirement is served directly by
+/// [`InternedLabels`] and `CandidateStream`: a static conjunction (including
+/// no labels) or a static disjunction fold (`:A|B`, `:C&(A|B)`).
+#[inline]
+pub(crate) fn labels_servable(pattern: &NodePattern) -> bool {
+    !matches!(pattern.label_scan(), LabelScanShape::All)
+}
+
+#[inline]
+fn node_has_resolved(
+    graph: &ExecGraph<'_>,
+    node: NodeId,
+    label: &SmallName,
+    id: Option<u32>,
+) -> bool {
+    match id {
+        Some(id) => matches!(
+            label.with_str(|text| graph.node_has_label_id(node, id, text)),
+            Some(true)
+        ),
+        // A label the base interner never recorded can still ride a write
+        // scratch: write-path labels stay strings in the overlay, interned
+        // only at commit. Without a scratch nothing can carry an uninterned
+        // label, so the check fails without a store read.
+        None => label.with_str(|text| graph.node_has_uninterned_label(node, text)) == Some(true),
+    }
+}
+
+/// The interned form of a pattern's static label requirement (conjunction,
+/// disjunction, or conjunction-plus-disjunction), resolved once per stage
+/// ([`NodePred::prepare`]): one interner lookup per label, never per
+/// candidate (ADR-0473).
 pub(crate) struct InternedLabels<'a> {
-    labels: &'a [(SmallName, Token)],
-    ids: Vec<Option<u32>>,
+    required: Vec<(&'a SmallName, Option<u32>)>,
+    any_of: Vec<(&'a SmallName, Option<u32>)>,
 }
 
 impl InternedLabels<'_> {
-    /// Read the ids the planner resolved onto `pattern` (ADR-0541); an
-    /// unresolved plan falls back to the interner lookup, a label the plan
-    /// saw as never interned has no id.
+    /// Resolve `pattern`'s static label requirement once against the store
+    /// interner (preferring planner-resolved tokens when present, ADR-0541).
     pub(crate) fn resolve<'a>(ctx: ExecCtx<'_>, pattern: &'a NodePattern) -> InternedLabels<'a> {
-        InternedLabels {
-            labels: &pattern.labels,
-            ids: pattern
-                .labels
-                .iter()
-                .map(|(label, token)| {
-                    token.id_or_else(|| {
-                        label.with_str(|text| ctx.graph.base().interned_label_id(text))
+        let intern = |label: &'a SmallName| {
+            (
+                label,
+                label.with_str(|text| ctx.graph.base().interned_label_id(text)),
+            )
+        };
+        match pattern.label_scan() {
+            LabelScanShape::Conjunction => InternedLabels {
+                required: pattern
+                    .labels
+                    .iter()
+                    .map(|(label, token)| {
+                        let id = token.id_or_else(|| {
+                            label.with_str(|text| ctx.graph.base().interned_label_id(text))
+                        });
+                        (label, id)
                     })
-                })
-                .collect(),
+                    .collect(),
+                any_of: Vec::new(),
+            },
+            LabelScanShape::Disjunction(arms) => InternedLabels {
+                required: arms.base().iter().copied().map(intern).collect(),
+                any_of: arms.disjuncts().iter().copied().map(intern).collect(),
+            },
+            LabelScanShape::All => {
+                unreachable!("InternedLabels::resolve requires labels_servable(pattern)")
+            }
         }
     }
 
-    /// The static label conjunction and visibility check — `node_ok`'s two
-    /// label arms for an unbound variable: every pattern label present
-    /// (`None` for an invisible node fails exactly like an absent label),
-    /// and a pattern with no labels at all checking bare visibility.
+    /// Check `node` visibility and static label requirement (all `required`
+    /// labels present, plus at least one `any_of` label when non-empty).
     #[inline]
     pub(crate) fn admits(&self, graph: &ExecGraph<'_>, node: NodeId) -> bool {
-        if self.labels.is_empty() {
+        if self.required.is_empty() && self.any_of.is_empty() {
             return graph.node_exists(node);
         }
-        self.labels
+        self.required
             .iter()
-            .zip(&self.ids)
-            .all(|((label, _), id)| match id {
-                Some(id) => matches!(
-                    label.with_str(|text| graph.node_has_label_id(node, *id, text)),
-                    Some(true)
-                ),
-                // A label the base interner never recorded can still ride
-                // a write scratch: write-path labels stay strings in the
-                // overlay, interned only at commit, so the string arm of
-                // `node_has_label` serves them. Without a scratch nothing
-                // can carry an uninterned label, so the check fails
-                // without a store read.
-                None => {
-                    label.with_str(|text| graph.node_has_uninterned_label(node, text)) == Some(true)
-                }
-            })
+            .all(|&(label, id)| node_has_resolved(graph, node, label, id))
+            && (self.any_of.is_empty()
+                || self
+                    .any_of
+                    .iter()
+                    .any(|&(label, id)| node_has_resolved(graph, node, label, id)))
     }
 }
 
@@ -345,11 +372,7 @@ pub(crate) fn compile_node<'a>(
     pattern: &'a NodePattern,
     grouped: &BTreeMap<SmallName, Vec<&Expr>>,
 ) -> Option<NodeTarget<'a>> {
-    // The same by-name/evaluate decision the other kernel gates and
-    // `node_ok`'s label arm read (`labels_serve_by_name`): a label
-    // requirement the retained list cannot serve by name keeps the
-    // walker's own evaluation.
-    if pattern.where_clause.is_some() || !pattern.labels_serve_by_name() {
+    if pattern.where_clause.is_some() || !labels_servable(pattern) {
         return None;
     }
     let conjuncts = pattern
@@ -545,7 +568,7 @@ mod tests {
         assert!(is_bare(&Prog::Bare));
         // Prog is Clone (the matcher stores it beside its pattern).
         let prog = Prog::Cmp {
-            key: ("k".into(), Token::Unresolved),
+            key: ("k".into(), relate_names::Token::Unresolved),
             op: BinaryOp::Eq,
             bound: Expr::Int(1),
         };

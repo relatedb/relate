@@ -575,12 +575,11 @@ fn an_unservable_disjunct_arm_declines_to_the_scan_tail() {
         &or_node(Some("p"), &["Model", "Source"]),
         &[comparison("p", "age", BinaryOp::Gt, Expr::Int(6))],
     );
-    // The scan tail's answer: every node id, the per-candidate check
-    // filters from here.
-    let mut expected = ExecGraph::read(&g).all_node_ids();
+    // The scan tail streams the deduplicated union of the disjunct label
+    // scans (`:Model` and `:Source`), skipping unrelated labels (`:Other`).
+    let mut expected = vec![model, source];
     expected.sort_unstable();
     assert_eq!(ids, expected);
-    assert!(ids.contains(&model) && ids.contains(&source));
 }
 
 /// LABS-1083 review (the folded-map repro shape): a seek-const equality
@@ -661,20 +660,22 @@ fn an_unserved_disjunction_scans_the_conjunction_base() {
     );
 }
 
-/// The bare-`Or` shape without equalities keeps the all-nodes scan its
-/// pre-fold form took: no conjunction base to scan, no map to key — the
-/// per-candidate check filters the arms from the full population.
+/// A bare `Or` without equalities streams the deduplicated per-label union
+/// (`CandidateStream::LabelUnion`) instead of falling back to an all-nodes
+/// scan: only nodes carrying `:Model` or `:Source` are emitted, dual-labeled
+/// nodes appear once, and unrelated labels (`:Other`) are skipped.
 #[test]
-fn a_bare_disjunction_without_equalities_keeps_the_all_nodes_scan() {
+fn a_bare_disjunction_without_equalities_streams_deduplicated_label_union() {
     let g = Graph::default();
     g.begin_write().unwrap();
-    let _model = labeled_node(&g, &["Model"], "m", 7);
-    let _source = labeled_node(&g, &["Source"], "s", 7);
+    let model = labeled_node(&g, &["Model"], "m", 7);
+    let source = labeled_node(&g, &["Source"], "s", 7);
+    let both = labeled_node(&g, &["Model", "Source"], "b", 7);
     let _other = labeled_node(&g, &["Other"], "o", 7);
     g.commit_write();
 
     let ids = candidates(&g, &or_node(Some("p"), &["Model", "Source"]));
-    let mut expected = ExecGraph::read(&g).all_node_ids();
+    let mut expected = vec![model, source, both];
     expected.sort_unstable();
     assert_eq!(ids, expected);
 }

@@ -101,6 +101,11 @@ fn matched_plan_shapes() {
     );
     matched("MATCH (a)-[:x]->(a)-[:y]->(c) RETURN a", "chain");
     matched("MATCH (a)-[:x|:y]->(b)-[:z]->(c) RETURN a", "chain");
+    // Static label disjunctions compile via InternedLabels + CandidateStream::LabelUnion:
+    matched(
+        "MATCH (a:Person|Place)-[:x]->(b)-[:y]->(c) RETURN a",
+        "chain",
+    );
 }
 
 // Acceptance 1: the unmatched plan shapes — every structural proof's
@@ -125,8 +130,9 @@ fn unmatched_plan_shapes() {
     declined("MATCH (a)-[:x {k: 1}]->(b)-[:y]->(c) RETURN a");
     // A repeated rel variable keeps the walker's reconciliation.
     declined("MATCH (a)-[r:x]->(b)-[r:y]->(c) RETURN a");
-    // A dynamic label expression keeps the walker's label evaluation.
-    declined("MATCH (a:Person|Place)-[:x]->(b)-[:y]->(c) RETURN a");
+    // Negated or wildcard node label expressions keep the walker's label evaluation.
+    declined("MATCH (a:!Person)-[:x]->(b)-[:y]->(c) RETURN a");
+    declined("MATCH (a:%)-[:x]->(b)-[:y]->(c) RETURN a");
     // Predicates outside the bytecode vocabulary: a function over the row.
     declined("MATCH (a)-[:x]->(b)-[:y]->(c) WHERE size(b.k) > 1 RETURN a");
     // Hub-star declines: three patterns; no shared variable; a 3-hop
