@@ -256,3 +256,63 @@ fn projecting_bodies_and_standalone_calls_keep_their_rows() {
         vec![1]
     );
 }
+
+/// The `EXISTS`/`COUNT` body composition rules bracketing the unit form:
+/// a final `NEXT` stage or a conditional arm concluding without `RETURN`
+/// is a FINISH-ending query (only a lone stage's void call is the unit
+/// form), and RETURN-omitting UNION arms must agree on concluding in a
+/// void call.
+#[test]
+fn expression_body_composition_rules_refuse_what_the_reference_refuses() {
+    let mut c = ab_store();
+    for (statement, message) in [
+        (
+            "RETURN EXISTS { WHEN true THEN { CALL db.awaitIndexes() } } AS e",
+            "An Exists Expression cannot contain a query ending with FINISH",
+        ),
+        (
+            "RETURN COUNT { WHEN true THEN { CALL db.awaitIndexes() } } AS c",
+            "A Count Expression cannot contain a query ending with FINISH",
+        ),
+        (
+            "RETURN EXISTS { CALL db.awaitIndexes() NEXT CALL db.awaitIndexes() } AS e",
+            "An Exists Expression cannot contain a query ending with FINISH",
+        ),
+        (
+            "RETURN COUNT { RETURN 1 AS a NEXT CALL db.awaitIndexes() } AS c",
+            "A Count Expression cannot contain a query ending with FINISH",
+        ),
+        (
+            "RETURN EXISTS { CALL db.awaitIndexes() UNION CALL db.labels() YIELD label } AS e",
+            "All UNION subqueries must have the same return column names",
+        ),
+    ] {
+        let error = common::refused_literal(&mut c, statement);
+        assert!(error.to_string().contains(message), "{statement}: {error}");
+    }
+    // The literal FINISH keeps its own rejection.
+    let error = common::refused_literal(&mut c, "RETURN EXISTS { MATCH (n) FINISH } AS e");
+    assert!(
+        error
+            .to_string()
+            .contains("FINISH is not allowed in a subquery expression"),
+        "{error}"
+    );
+    for (statement, expected) in [
+        ("RETURN EXISTS { CALL db.awaitIndexes() } AS e", vec![true]),
+        (
+            "RETURN EXISTS { MATCH (n) UNION CALL db.labels() YIELD label } AS e",
+            vec![true],
+        ),
+        (
+            "RETURN EXISTS { WHEN true THEN { RETURN 1 AS x } } AS e",
+            vec![true],
+        ),
+    ] {
+        assert_eq!(
+            first_column_bools(&run(&mut c, statement)),
+            expected,
+            "{statement}"
+        );
+    }
+}

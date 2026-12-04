@@ -170,7 +170,9 @@ pub fn is_database_admin_command(plan: &LogicalPlan) -> bool {
 /// `UNION` arm is never the standalone shape), when a `NEXT` stage follows,
 /// or when a clause other than a trailing `RETURN` follows it. Live
 /// 2026.10.1 raises the same rejection for the head and the mid-body
-/// position alike.
+/// position alike. A command inside a nested body — a `CALL { … }` body, a
+/// `WHEN`/`ELSE` arm, an `EXISTS`/`COUNT`/`COLLECT` body — is composed
+/// wherever it sits.
 pub fn composed_show_databases(plan: &LogicalPlan) -> Option<&'static str> {
     composed_command(plan, show_databases_label)
 }
@@ -205,6 +207,37 @@ fn show_current_user_label(clause: &Clause) -> Option<&'static str> {
 /// The shared composition walk of [`composed_show_databases`] and
 /// [`composed_show_current_user`]: `label` names the command a clause is.
 fn composed_command(
+    plan: &LogicalPlan,
+    label: fn(&Clause) -> Option<&'static str>,
+) -> Option<&'static str> {
+    nested_command(plan, label).or_else(|| top_level_command(plan, label))
+}
+
+/// The command a nested body of the plan carries — a `CALL { … }` body, a
+/// `WHEN`/`ELSE` arm, an `EXISTS`/`COUNT`/`COLLECT` body, at any depth. A
+/// nested command is composed wherever it sits: the body is part of a
+/// larger statement (live 2026.10.1 refuses every such position 51N28).
+fn nested_command(
+    plan: &LogicalPlan,
+    label: fn(&Clause) -> Option<&'static str>,
+) -> Option<&'static str> {
+    let mut found = None;
+    for part in plan.parts() {
+        relate_ir::walk_clauses_with_roles(
+            part,
+            &mut |clause, nested| {
+                if nested && found.is_none() {
+                    found = label(clause);
+                }
+            },
+            &mut |_, _| {},
+        );
+    }
+    found
+}
+
+/// The command a part carries at its top level, when composed there.
+fn top_level_command(
     plan: &LogicalPlan,
     label: fn(&Clause) -> Option<&'static str>,
 ) -> Option<&'static str> {

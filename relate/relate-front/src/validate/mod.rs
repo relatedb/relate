@@ -142,6 +142,7 @@ pub use self::structure::{
     validate_shortest_path_mixing, validate_traversal_bounds, validate_union_columns,
     validate_use_placement,
 };
+use self::structure::{validate_expression_body, ExpressionBody};
 pub use self::writes::WriteClause;
 pub(crate) use self::writes::{
     validate_expr_param_property_shorthand, validate_param_property_shorthand,
@@ -410,12 +411,12 @@ pub(crate) fn validate_static_argument_types(
 /// relationship uniqueness, `$param` property-map shorthand placement),
 /// per-body composition rules (USE placement, NEXT-chain admin commands,
 /// UNION column shapes, SEARCH-clause rules, SHOW output uniqueness),
-/// plus the COUNT-subquery UNION shape rules
-/// ([`validate_count_subquery_union_shapes`]), which ride the walk's
-/// *expression* visitor — the one place the battery can see which
-/// subquery kind a body belongs to (`StmtRef` cannot tell a COUNT body
-/// from an EXISTS one, and only COUNT carries the rules; CIP-63 leaves
-/// EXISTS unrestricted). The
+/// plus the EXISTS/COUNT body composition rules
+/// ([`validate_expression_body`], the COUNT-subquery UNION shape rules
+/// among them), which ride the walk's *expression* visitor — the one
+/// place the battery can see which subquery kind a body belongs to
+/// (`StmtRef` cannot tell a COUNT body from an EXISTS or COLLECT one, and
+/// the rule set differs by kind). The
 /// SEARCH inner-WHERE shape check runs at the lowering boundary instead
 /// (`crate::search_filter`, the one grammar walk). Scope-tracking
 /// validators (`validate_variable_types`, `validate_expression_constraints`,
@@ -454,14 +455,14 @@ pub fn validate_statement_tree_with_limits(
 enum NestedBody {
     CallSubquery,
     ConditionalArm,
-    Exists,
-    Count,
+    Expression(ExpressionBody),
     Collect,
 }
 
 /// The rules every nested body owns, named once — the one decision of which
 /// apply where: 42I39's shortest-path mixing in every subquery body, the
-/// UNION-shape rules COUNT alone carries, and the call-site rules at the
+/// EXISTS/COUNT composition rules ([`validate_expression_body`], COUNT's
+/// UNION-shape rules among them), and the call-site rules at the
 /// body's call site (a `CALL { … }` body or `WHEN`/`ELSE` arm at `Body`, an
 /// `EXISTS`/`COUNT`/`COLLECT` body at `Expression`). A `WHEN`/`ELSE` arm is
 /// a conditional's branch, not a subquery, so the subquery-body rules do
@@ -472,23 +473,41 @@ enum NestedBody {
 /// statement walk and apply the rules in `validate_statement_node`; this
 /// narrower shape leaves the walk untouched while keeping one rule home.)
 fn validate_nested_body(body: &Statement, kind: NestedBody) -> Result<(), EngineError> {
-    let site = match kind {
-        NestedBody::ConditionalArm => CallSite::Body,
-        NestedBody::CallSubquery => {
-            validate_shortest_path_mixing(body)?;
-            CallSite::Body
+    let rules = kind.rules();
+    if let Some(expression) = rules.expression {
+        validate_expression_body(body, expression)?;
+    }
+    if rules.subquery {
+        validate_shortest_path_mixing(body)?;
+    }
+    self::call_sites::validate_statement_call_sites(body, rules.site)
+}
+
+/// The rule set one nested-body kind takes — decided by one exhaustive
+/// match ([`NestedBody::rules`]), so a new kind cannot be half-classified.
+struct NestedBodyRules {
+    /// The EXISTS/COUNT composition rules, for the kind that carries them.
+    expression: Option<ExpressionBody>,
+    /// A subquery's body (not a conditional's branch): 42I39's mixing rule.
+    subquery: bool,
+    /// The call site the body's call-site rules run at.
+    site: CallSite,
+}
+
+impl NestedBody {
+    fn rules(self) -> NestedBodyRules {
+        let (expression, subquery, site) = match self {
+            NestedBody::CallSubquery => (None, true, CallSite::Body),
+            NestedBody::ConditionalArm => (None, false, CallSite::Body),
+            NestedBody::Expression(expression) => (Some(expression), true, CallSite::Expression),
+            NestedBody::Collect => (None, true, CallSite::Expression),
+        };
+        NestedBodyRules {
+            expression,
+            subquery,
+            site,
         }
-        NestedBody::Count => {
-            validate_count_subquery_union_shapes(body)?;
-            validate_shortest_path_mixing(body)?;
-            CallSite::Expression
-        }
-        NestedBody::Exists | NestedBody::Collect => {
-            validate_shortest_path_mixing(body)?;
-            CallSite::Expression
-        }
-    };
-    self::call_sites::validate_statement_call_sites(body, site)
+    }
 }
 
 /// Parse `query` and run one clause-battery checker over its top-level
@@ -583,12 +602,18 @@ pub(crate) fn validate_statement_tree_with_policy(
             // CREATE/MERGE/SET/CALL position is covered without a second
             // clause enumeration.
             validate_expression_slots(expr)?;
-            // The same body rule set the CALL arm applies: COUNT is the one
-            // kind carrying the UNION-shape rule (CIP-63 leaves EXISTS and
-            // COLLECT unrestricted), and every body gets the mixing check.
+            // The same body rule set the CALL arm applies: EXISTS and COUNT
+            // carry the expression-body composition rules (COUNT alone the
+            // UNION-shape pair), and every body gets the mixing check.
             match expr {
-                Expr::CountSubquery(cs) => validate_nested_body(&cs.statement, NestedBody::Count),
-                Expr::ExistsSubquery(cs) => validate_nested_body(&cs.statement, NestedBody::Exists),
+                Expr::CountSubquery(cs) => validate_nested_body(
+                    &cs.statement,
+                    NestedBody::Expression(ExpressionBody::Count),
+                ),
+                Expr::ExistsSubquery(cs) => validate_nested_body(
+                    &cs.statement,
+                    NestedBody::Expression(ExpressionBody::Exists),
+                ),
                 Expr::CollectSubquery(cs) => {
                     validate_nested_body(&cs.statement, NestedBody::Collect)
                 }

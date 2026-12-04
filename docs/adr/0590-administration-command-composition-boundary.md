@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: 501378d2792f998ff71de31125ba9e04fd41dd53
 name: 0590-administration-command-composition-boundary
-status: proposed
+status: accepted
 tags:
   - namespaces
 title: The administration-command composition boundary off the system database
@@ -107,3 +107,8 @@ Bare, each of them still runs from any namespace.
   exemption, unchanged. The standalone command keeps running on any
   database. `SHOW USERS`/`ROLES`/`SERVERS` stay out of scope: they were not
   shown to compose on live.
+- A command inside a nested body — a `CALL { … }` body, a `WHEN`/`ELSE`
+  arm, an `EXISTS`/`COUNT`/`COLLECT` body, at any depth — is composed
+  wherever it sits, and rejected 51N28 off `system` as live does. The rule
+  stays in the plan gate, so a statement routed to `system` keeps the
+  system whitelist's answer.

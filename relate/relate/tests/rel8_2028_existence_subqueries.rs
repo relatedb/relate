@@ -226,23 +226,19 @@ fn exists_runs_every_next_stage() {
         ),
         Value::Int(0)
     );
-    // An omitted-RETURN body counts the FINAL stage's rows.
-    assert_eq!(
-        scalar_one(
+    // A final stage omitting RETURN ends the body with FINISH, which a
+    // COUNT body cannot contain (the reference engine rejects both).
+    for query in [
+        "CYPHER 25 RETURN COUNT { MATCH (y:B) NEXT MATCH (z:B) WHERE z.id = 99 } AS c",
+        "CYPHER 25 RETURN COUNT { MATCH (y:B) NEXT MATCH (z:B) WHERE z.id = 2 } AS c",
+    ] {
+        assert_ce_rejection(
             &mut c,
-            "CYPHER 25 RETURN COUNT { MATCH (y:B) NEXT MATCH (z:B) WHERE z.id = 99 } AS c",
-        ),
-        Value::Int(0),
-        "an omitted-RETURN COUNT counts the last NEXT stage, not the first"
-    );
-    assert_eq!(
-        scalar_one(
-            &mut c,
-            "CYPHER 25 RETURN COUNT { MATCH (y:B) NEXT MATCH (z:B) WHERE z.id = 2 } AS c",
-        ),
-        Value::Int(2),
-        "the positive control: every first-stage row survives the second stage"
-    );
+            query,
+            "InvalidClauseComposition: A Count Expression cannot contain a query ending with FINISH",
+            "SyntaxError",
+        );
+    }
     assert!(
         rows(
             &mut c,

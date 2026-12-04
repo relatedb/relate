@@ -17,9 +17,11 @@ use relate_parser::{
 use crate::ast::collect::union_arms;
 use crate::ast::naming::{effective_name, item_needs_alias};
 
+mod expression_body;
 mod traversal;
 
 use crate::ast::stmt_ref::StmtRef;
+pub(crate) use expression_body::{validate_expression_body, ExpressionBody};
 pub use traversal::{validate_expr_traversal_bounds, validate_traversal_bounds};
 
 /// `USE` has its own placement restriction (unrelated

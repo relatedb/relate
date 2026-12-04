@@ -36,6 +36,7 @@ mod canonical_registries;
 mod case_expression;
 mod catalog_procedure_columns;
 mod catalog_procedures_counts;
+mod ce_transactions;
 mod checked_int_ops;
 mod chronological_comparisons_gate;
 mod cip_240_search_filters;

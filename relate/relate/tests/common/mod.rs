@@ -585,13 +585,14 @@ pub fn refused_literal(conn: &mut relate::Connection, statement: &str) -> relate
 /// ends with the rule's pinned suffix (the class token included) and the
 /// binding reports the matching class. The three plan-based namespace gates
 /// share it, so a shape's expectation is one `(statement, suffix, class)`
-/// row rather than a hand-rolled block per test.
+/// row rather than a hand-rolled block per test. The error is returned for
+/// a caller asserting a further facet (its GQLSTATUS) on the same run.
 pub fn assert_ce_rejection(
     conn: &mut relate::Connection,
     statement: &str,
     expected_suffix: &str,
     expected_class: &str,
-) {
+) -> relate::Error {
     assert_ce_rejection_with_params(
         conn,
         statement,
@@ -612,7 +613,7 @@ pub fn assert_ce_rejection_with_params(
     params: BTreeMap<String, relate::Value>,
     expected_suffix: &str,
     expected_class: &str,
-) {
+) -> relate::Error {
     // One execution, both facets: the error the statement produced, not a
     // second run of the same statement for its class. The class facet is
     // [`assert_error_class`]'s, so this module reads the class slot in one
@@ -624,6 +625,7 @@ pub fn assert_ce_rejection_with_params(
         "wrong outcome for {statement:?}: {text:?} does not end with {expected_suffix:?}"
     );
     assert_error_class(&error, expected_class, statement);
+    error
 }
 
 /// Assert `error` carries `expected` as its openCypher binding class — the
