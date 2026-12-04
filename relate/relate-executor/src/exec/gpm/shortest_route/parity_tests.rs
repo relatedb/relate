@@ -16,7 +16,10 @@ use relate_ir::Direction;
 use crate::exec::test_support::{build, exec_autocommit, Built};
 use crate::graph::Graph;
 
-use super::fixtures::{gpm, parity, run, sorted, Counts, DirectionExt, Selector, DIRS, SELECTORS};
+use super::fixtures::{
+    gpm, parity, rich_mixed_graph, run, sorted, Counts, DirectionExt, EndpointCase, Selector, DIRS,
+    SELECTORS,
+};
 use super::with_forced_gpm;
 
 /// Corpus seed; a failure names it with the graph index.
@@ -553,47 +556,9 @@ struct SelectorCase {
     exact_nodes: bool,
 }
 
-/// Endpoint pair for the unified var-length sweep.
-struct EndpointCase {
-    lhs: &'static str,
-    rhs: &'static str,
-    closed: bool,
-}
-
-fn sweep_projection(closed: bool, exact_nodes: bool) -> &'static str {
-    match (closed, exact_nodes) {
-        (true, true) => "a.id, [n IN nodes(p) | n.id]",
-        (true, false) => "a.id, length(p)",
-        (false, true) => "a.id, b.id, [n IN nodes(p) | n.id]",
-        (false, false) => "a.id, b.id, length(p)",
-    }
-}
-
 #[test]
 fn unified_var_length_selectors_match_gpm() {
-    let g = Graph::default();
-    exec_autocommit(
-        &g,
-        "CREATE (n0:X {id: 0, age: 10, active: true}),
-                (n1:X:Y {id: 1, age: 25, active: false}),
-                (n2:Y {id: 2, age: 30, active: true}),
-                (n3:X:Y {id: 3, active: true}),
-                (n4:X {id: 4, age: 15, active: false}),
-                (n5:Y {id: 5, age: 40, active: true}),
-                (n0)-[:A {w: 5}]->(n0),
-                (n0)-[:B {w: 1}]->(n1),
-                (n0)-[:A {w: 8}]->(n1),
-                (n1)-[:A {w: 6}]->(n0),
-                (n1)-[:B {w: 9}]->(n2),
-                (n2)-[:A {w: 4}]->(n3),
-                (n3)-[:B {w: 7}]->(n0),
-                (n0)-[:A {w: 2}]->(n4),
-                (n4)-[:A {w: 10}]->(n5),
-                (n2)-[:A {w: 11}]->(n5),
-                (n5)-[:B {w: 3}]->(n2),
-                (n3)-[:A {w: 6}]->(n5)",
-    )
-    .unwrap();
+    let g = rich_mixed_graph();
 
     let selectors = [
         SelectorCase {
@@ -678,7 +643,7 @@ fn unified_var_length_selectors_match_gpm() {
     ];
     for sel in &selectors {
         for ep in &endpoints {
-            let ret = sweep_projection(ep.closed, sel.exact_nodes);
+            let ret = ep.projection(sel.exact_nodes);
             for rel in rels {
                 let q = format!(
                     "MATCH p = {} {}{rel}{} RETURN {ret}",

@@ -382,7 +382,7 @@ fn a_disjunction_far_side_stays_off_the_route() {
 /// `SEEK_PAIR_LIMIT`, and match GPM on both open and self-pair partitions.
 #[test]
 fn batched_fan_counted_selectors_match_gpm() {
-    let side = (SEEK_PAIR_LIMIT as f64).sqrt().ceil() as usize + 1;
+    let side = SEEK_PAIR_LIMIT.isqrt() + 1;
     let b = Builder::new();
     let xs: Vec<_> = (0..side)
         .map(|i| {
