@@ -109,6 +109,29 @@ const GQLSTATUS_INCOMPATIBLE_CONDITIONAL: &str = "42N3A";
 /// unit carry it.
 pub(crate) const GQLSTATUS_EXECUTION_FAILED: &str = "50N00";
 
+/// The GQLSTATUS of the typed temporal truncation unit-vs-kind
+/// condition ([`relate_core::Error::TruncationUnit`] under
+/// [`relate_core::TruncationCondition::TooSmall`], live's
+/// `UnsupportedTemporalUnitException` family, the `invalid date, time,
+/// or datetime function field name` data exception): live Neo4j
+/// Enterprise 2026.10.1 reports `22G05` with the description `error:
+/// data exception - invalid date, time, or datetime function field
+/// name` for `Unit too small for truncation: <Unit>` and `Cannot
+/// truncate <value> to date time with a time based unit.` (probed
+/// 2026-12-04). The typed condition's code lives here, one module apart
+/// from the classification table that reads it, beside the other
+/// documented condition codes.
+pub(crate) const GQLSTATUS_TRUNCATION_UNIT_TOO_SMALL: &str = "22G05";
+
+/// The GQLSTATUS of the typed temporal truncation too-large condition
+/// ([`relate_core::Error::TruncationUnit`] under
+/// [`relate_core::TruncationCondition::TooLarge`]): a truncation unit
+/// coarser than a time-of-day kind carries — live Neo4j Enterprise
+/// 2026.10.1 reports the generic data exception `22000` (`error: data
+/// exception`) for `Unit is too large to be used for truncation`
+/// (probed 2026-12-04).
+pub(crate) const GQLSTATUS_TRUNCATION_UNIT_TOO_LARGE: &str = "22000";
+
 /// Generates [`NestedErrorClass`], its [`NestedErrorClass::ALL`] roster
 /// and its [`as_str`](NestedErrorClass::as_str) spelling from the one
 /// variant list, so a new variant cannot miss the roster or the spelling.

@@ -53,11 +53,34 @@ fn apply_date_extras(d: NaiveDate, m: &BTreeMap<String, Value>) -> Result<NaiveD
     Ok(out)
 }
 
-/// Generates [`TruncUnit`] and its [`TruncUnit::TABLE`] — every unit with
-/// its one spelling — from the one variant list, so the vocabulary and the
-/// table [`TruncUnit::parse`] reads cannot drift apart.
+/// Which side of the date/time split a unit truncates on; `day` is on
+/// both — the one granularity model, a column of the [`trunc_units!`]
+/// declaration, so the vocabulary, the split and the per-unit facts (the
+/// reference too-small message's display name, the rounding quantum)
+/// are one table the per-kind check and the truncation cascade read.
+#[derive(Debug, Clone, Copy)]
+enum Granularity {
+    /// Rounds a date field (a year or coarser).
+    Date,
+    /// Rounds the whole time-of-day to midnight — both sides take it.
+    Day,
+    /// Rounds a time-of-day field, carrying the display name the
+    /// reference engine's too-small rejection spells for the unit
+    /// (live's `Unit too small for truncation: <Unit>`: `Hours`,
+    /// `Minutes`, `Seconds`, `Millis`, `Micros`) and the nanoseconds it
+    /// rounds a time-of-day to.
+    Time {
+        display: &'static str,
+        quantum: i128,
+    },
+}
+
+/// Generates [`TruncUnit`], its [`TruncUnit::TABLE`] — every unit with
+/// its one spelling — and [`TruncUnit::granularity`] from the one
+/// variant list, so the vocabulary, the spelling table and the
+/// granularity column cannot drift apart.
 macro_rules! trunc_units {
-    ($($variant:ident => $name:literal,)+) => {
+    ($($variant:ident => $name:literal => $granularity:expr,)+) => {
         /// Truncation unit vocabulary, parsed once at the `truncate` entry so
         /// the date/time helpers match on a typed unit instead of
         /// re-classifying names.
@@ -71,6 +94,14 @@ macro_rules! trunc_units {
             /// vocabulary order — generated from the variant list.
             const TABLE: &'static [(&'static str, TruncUnit)] =
                 &[$(($name, TruncUnit::$variant),)+];
+
+            /// The side of the date/time split this unit rounds — the
+            /// declaration's granularity column, one statement per unit.
+            fn granularity(self) -> Granularity {
+                match self {
+                    $(TruncUnit::$variant => $granularity,)+
+                }
+            }
         }
     };
 }
@@ -78,22 +109,39 @@ macro_rules! trunc_units {
 // The reference engine's truncation vocabulary, spelled exactly: the names
 // match case-sensitively (`weekYear`, never `weekyear` or `Year`), and there
 // is no `nanosecond` unit — a nanosecond-precise value has nothing finer to
-// drop.
+// drop. Each unit's granularity names the field it rounds, the
+// time-granularity ones carrying their display name in the reference
+// too-small rejection and the nanoseconds they round a time-of-day to.
 trunc_units! {
-    Millennium => "millennium",
-    Century => "century",
-    Decade => "decade",
-    Year => "year",
-    WeekYear => "weekYear",
-    Quarter => "quarter",
-    Month => "month",
-    Week => "week",
-    Day => "day",
-    Hour => "hour",
-    Minute => "minute",
-    Second => "second",
-    Millisecond => "millisecond",
-    Microsecond => "microsecond",
+    Millennium => "millennium" => Granularity::Date,
+    Century => "century" => Granularity::Date,
+    Decade => "decade" => Granularity::Date,
+    Year => "year" => Granularity::Date,
+    WeekYear => "weekYear" => Granularity::Date,
+    Quarter => "quarter" => Granularity::Date,
+    Month => "month" => Granularity::Date,
+    Week => "week" => Granularity::Date,
+    Day => "day" => Granularity::Day,
+    Hour => "hour" => Granularity::Time {
+        display: "Hours",
+        quantum: NANOS_PER_HOUR,
+    },
+    Minute => "minute" => Granularity::Time {
+        display: "Minutes",
+        quantum: NANOS_PER_MINUTE,
+    },
+    Second => "second" => Granularity::Time {
+        display: "Seconds",
+        quantum: NANOS_PER_SECOND,
+    },
+    Millisecond => "millisecond" => Granularity::Time {
+        display: "Millis",
+        quantum: NANOS_PER_MILLI,
+    },
+    Microsecond => "microsecond" => Granularity::Time {
+        display: "Micros",
+        quantum: NANOS_PER_MICRO,
+    },
 }
 
 impl TruncUnit {
@@ -107,35 +155,16 @@ impl TruncUnit {
         })
     }
 
-    /// The nanosecond length the unit rounds a time-of-day to. A
-    /// date-granularity unit zeroes the whole time part, i.e. rounds to a
-    /// day — the total table has no hole, and
-    /// [`TruncUnit::is_date_granularity`] reads exactly that row.
+    /// The nanosecond length the unit rounds a time-of-day to — the
+    /// time-granularity units' declared quantum, with the date side
+    /// (`day` and every date-granularity unit) rounding to a whole day.
     fn time_quantum(self) -> i64 {
-        let nanos = match self {
-            TruncUnit::Hour => NANOS_PER_HOUR,
-            TruncUnit::Minute => NANOS_PER_MINUTE,
-            TruncUnit::Second => NANOS_PER_SECOND,
-            TruncUnit::Millisecond => NANOS_PER_MILLI,
-            TruncUnit::Microsecond => NANOS_PER_MICRO,
-            TruncUnit::Millennium
-            | TruncUnit::Century
-            | TruncUnit::Decade
-            | TruncUnit::Year
-            | TruncUnit::WeekYear
-            | TruncUnit::Quarter
-            | TruncUnit::Month
-            | TruncUnit::Week
-            | TruncUnit::Day => NANOS_PER_DAY,
+        let nanos = match self.granularity() {
+            Granularity::Time { quantum, .. } => quantum,
+            Granularity::Date | Granularity::Day => NANOS_PER_DAY,
         };
         // The nanosecond constants fit i64 by construction.
         i64::try_from(nanos).expect("the nanosecond quanta fit i64")
-    }
-
-    /// Whether the unit names a date field (a year or coarser, down to the
-    /// day) rather than a time field: the unit whose quantum is a whole day.
-    fn is_date_granularity(self) -> bool {
-        self.time_quantum() == day_quantum()
     }
 
     /// The conflicting-subsecond pre-merge this unit applies to a
@@ -185,11 +214,6 @@ impl TruncUnit {
             _ => None,
         }
     }
-}
-
-/// A day's nanosecond length as [`TruncUnit::time_quantum`] spells it.
-fn day_quantum() -> i64 {
-    i64::try_from(NANOS_PER_DAY).expect("a day's nanoseconds fit i64")
 }
 
 /// `truncate(unit)` — the one-argument form truncates the current value of
@@ -253,27 +277,62 @@ pub fn truncate(
     }
 }
 
-/// Reject a unit the kind cannot truncate to: a date has no time field to
-/// round, a time has no date field, and a datetime cannot use a time-based
-/// unit on a date-only input. The reference engine reports all three as a
-/// `TypeError`; the engine used to apply the quantum anyway.
+/// Reject a unit the kind cannot truncate to, with the reference
+/// engine's per-condition rejections (live Neo4j Enterprise, probed
+/// 2026-12-04): a time-granularity unit on the date kind — and on a
+/// date-only value under a datetime kind — is live's too-small
+/// rejection (`22G05`, `Unit too small for truncation: <Unit>` and
+/// `Cannot truncate <value> to date time with a time based unit.`); a
+/// date-granularity unit other than `day` on a kind without a date
+/// field is the too-large one (`22000`, `Unit is too large to be used
+/// for truncation`). One exhaustive `match` over the kind and the
+/// unit's declared [`Granularity`] decides both sides; the engine used
+/// to apply the quantum anyway, and to raise one own-message type
+/// error for all three shapes.
 fn check_unit(kind: ClockKind, unit: TruncUnit, value: &Temporal) -> Result<()> {
     // The capability partition stated once on the value type: a date-only
     // value carries a date and no time of day.
     let date_only = value.has_date() && !value.has_time();
-    let rejected = match kind {
-        ClockKind::Date => !unit.is_date_granularity(),
-        ClockKind::LocalTime | ClockKind::Time => {
-            unit.is_date_granularity() && unit != TruncUnit::Day
+    match (kind, unit.granularity()) {
+        // The too-small family: the unit rounds a time-of-day field,
+        // which a date kind has none of — its display name in live's
+        // message — and a date-only value has none of under a datetime
+        // kind (live names the value and the kind it cannot be
+        // truncated to).
+        (ClockKind::Date, Granularity::Time { display, .. }) => Err(
+            Error::truncation_unit_too_small(format!("Unit too small for truncation: {display}")),
+        ),
+        (ClockKind::DateTime, Granularity::Time { .. }) if date_only => {
+            Err(cannot_truncate_date_only("date time", value))
         }
-        ClockKind::LocalDateTime | ClockKind::DateTime => date_only && !unit.is_date_granularity(),
-    };
-    if rejected {
-        return Err(Error::ty(
-            "truncation unit is not supported for this temporal kind",
-        ));
+        (ClockKind::LocalDateTime, Granularity::Time { .. }) if date_only => {
+            Err(cannot_truncate_date_only("local date time", value))
+        }
+        // The too-large family: the unit rounds a date field, which a
+        // kind without one (`ClockKind::has_date`, the one capability
+        // table) cannot take — `day` is on both sides and never lands
+        // here.
+        (kind, Granularity::Date) if !kind.has_date() => Err(Error::truncation_unit_too_large(
+            "Unit is too large to be used for truncation",
+        )),
+        // Admitted: every unit on a datetime kind over a value that
+        // carries a time of day, `day` and the date side on a
+        // date-bearing kind, the time side on a time-of-day kind.
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+/// The reference engine's too-small rejection for a time-granularity unit
+/// on a date-only value under a datetime kind (live's `Cannot truncate
+/// 2024-05-06 to date time with a time based unit.`, the `localdatetime`
+/// spelling `to local date time`): the value's ISO rendering beside the
+/// kind the call cannot truncate it to, on the typed too-small condition
+/// (GQLSTATUS `22G05`).
+fn cannot_truncate_date_only(to: &'static str, value: &Temporal) -> Error {
+    Error::truncation_unit_too_small(format!(
+        "Cannot truncate {} to {to} with a time based unit.",
+        value.iso_string()
+    ))
 }
 
 /// Truncate a time-of-day value to `unit`, then apply the extras map's time
@@ -420,25 +479,79 @@ mod tests {
     use super::*;
     use chrono::{NaiveDate, NaiveTime};
 
-    /// A unit's granularity is per kind: a date cannot round a time field, a
-    /// time cannot round a date field, and a datetime refuses a time-based
-    /// unit when the input carries no time.
+    /// A unit's granularity is per kind: a date cannot round a time field,
+    /// a time cannot round a date field, and a datetime refuses a
+    /// time-based unit when the input carries no time — each refusal is
+    /// the reference engine's per-condition rejection (live Neo4j
+    /// Enterprise 2026.10.1, probed 2026-12-04): the too-small shapes
+    /// carry `22G05` with live's messages, the too-large one `22000`,
+    /// never the engine's former one-message refusal.
     #[test]
     fn truncation_unit_granularity_is_per_kind() {
         let date = Temporal::Date(NaiveDate::from_ymd_opt(1984, 2, 11).unwrap());
-        assert!(truncate(ClockKind::Date, "hour", &date, None).is_err());
-        assert!(truncate(ClockKind::Date, "microsecond", &date, None).is_err());
+        // A date kind takes a time-granularity unit as the too-small
+        // rejection, one display name per unit.
+        for (unit, display) in [
+            ("hour", "Hours"),
+            ("minute", "Minutes"),
+            ("second", "Seconds"),
+            ("millisecond", "Millis"),
+            ("microsecond", "Micros"),
+        ] {
+            assert_eq!(
+                truncate(ClockKind::Date, unit, &date, None),
+                Err(Error::truncation_unit_too_small(format!(
+                    "Unit too small for truncation: {display}"
+                ))),
+                "{unit} on a date"
+            );
+        }
         assert!(truncate(ClockKind::Date, "day", &date, None).is_ok());
 
         let time = Temporal::LocalTime(NaiveTime::from_hms_opt(12, 30, 0).unwrap());
-        assert!(truncate(ClockKind::LocalTime, "year", &time, None).is_err());
-        assert!(truncate(ClockKind::LocalTime, "week", &time, None).is_err());
+        // A time-of-day kind takes a date-granularity unit other than
+        // `day` as the too-large rejection — one message, no per-unit
+        // suffix.
+        for unit in [
+            "millennium",
+            "century",
+            "decade",
+            "year",
+            "weekYear",
+            "quarter",
+            "month",
+            "week",
+        ] {
+            assert_eq!(
+                truncate(ClockKind::LocalTime, unit, &time, None),
+                Err(Error::truncation_unit_too_large(
+                    "Unit is too large to be used for truncation"
+                )),
+                "{unit} on a time"
+            );
+        }
         assert!(truncate(ClockKind::LocalTime, "day", &time, None).is_ok());
         assert!(truncate(ClockKind::LocalTime, "hour", &time, None).is_ok());
 
-        assert!(truncate(ClockKind::DateTime, "minute", &date, None).is_err());
-        assert!(truncate(ClockKind::LocalDateTime, "hour", &date, None).is_err());
-        assert!(truncate(ClockKind::LocalDateTime, "day", &date, None).is_ok());
+        // A datetime kind over a date-only value takes a time-granularity
+        // unit as the value-and-kind rejection, live's rendering of the
+        // value and the kind it cannot be truncated to.
+        for (kind, to) in [
+            (ClockKind::DateTime, "date time"),
+            (ClockKind::LocalDateTime, "local date time"),
+        ] {
+            for unit in ["minute", "microsecond"] {
+                assert_eq!(
+                    truncate(kind, unit, &date, None),
+                    Err(Error::truncation_unit_too_small(format!(
+                        "Cannot truncate 1984-02-11 \
+                         to {to} with a time based unit."
+                    ))),
+                    "{unit} on a date-only value under {kind:?}"
+                );
+            }
+            assert!(truncate(kind, "day", &date, None).is_ok());
+        }
     }
 
     /// The unit vocabulary is the reference engine's, spelled exactly: the

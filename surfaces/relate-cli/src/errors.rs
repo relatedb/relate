@@ -241,10 +241,13 @@ fn classify(e: &relate::Error) -> Classified {
         // errors; the legacy spellings were `Error::ty("InvalidArgumentType:
         // …")` / `Error::ty("TypeError: …")` (a handful reached the CLI as
         // `Execution` and were Fatal — typing them is the deliberate fix).
-        // Division and modulo by zero were `Error::ty` too (ADR-0307).
+        // Division and modulo by zero were `Error::ty` too (ADR-0307), and
+        // the temporal truncation unit-vs-kind condition keeps the type
+        // family (REL8-2829).
         E::Type(_)
         | E::InvalidArgumentType(_)
         | E::TypeError(_)
+        | E::TruncationUnit { .. }
         | E::Arithmetic(ArithmeticFailure::DivisionByZero | ArithmeticFailure::ModuloByZero) => {
             (Validation, ErrorFamily::Type)
         }

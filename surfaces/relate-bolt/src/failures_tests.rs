@@ -67,6 +67,19 @@ fn every_engine_variant_maps_to_its_neo4j_status_code() {
             "Neo.ClientError.Statement.TypeError",
             "type error: InvalidArgumentType: x",
         ),
+        // REL8-2829: the temporal truncation unit-vs-kind condition keeps
+        // the type family's code with live's per-condition GQLSTATUS
+        // selected by the typed condition.
+        (
+            E::truncation_unit_too_small("Unit too small for truncation: Hours"),
+            "Neo.ClientError.Statement.TypeError",
+            "type error: TruncationUnitTooSmall: Unit too small for truncation: Hours",
+        ),
+        (
+            E::truncation_unit_too_large("Unit is too large to be used for truncation"),
+            "Neo.ClientError.Statement.TypeError",
+            "type error: TruncationUnitTooLarge: Unit is too large to be used for truncation",
+        ),
         (
             E::arithmetic(ArithmeticFailure::DivisionByZero),
             "Neo.ClientError.Statement.ArithmeticError",

@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::nested_class::{
-    ENTITY_NOT_FOUND_CODE, GQLSTATUS_EXECUTION_FAILED,
-    GQLSTATUS_UNSUPPORTED_ADMINISTRATION_COMMAND, GQLSTATUS_WRITE_ON_READ_ONLY,
+    ENTITY_NOT_FOUND_CODE, GQLSTATUS_EXECUTION_FAILED, GQLSTATUS_TRUNCATION_UNIT_TOO_LARGE,
+    GQLSTATUS_TRUNCATION_UNIT_TOO_SMALL, GQLSTATUS_UNSUPPORTED_ADMINISTRATION_COMMAND,
+    GQLSTATUS_WRITE_ON_READ_ONLY,
 };
 use relate_core::ErrorKind;
 use ErrorStage::{Compile, Internal, Runtime};
@@ -209,6 +210,18 @@ fn gql_status_is_the_code_the_surfaces_emit_today() {
         (Error::ty("x"), GQLSTATUS_TYPE),
         (Error::type_error("x"), GQLSTATUS_TYPE),
         (Error::invalid_argument_type("x"), GQLSTATUS_TYPE),
+        // The temporal truncation unit-vs-kind rejection is one typed
+        // condition: the condition selects live's per-condition
+        // GQLSTATUS (REL8-2829, probed 2026-12-04 on 2026.10.1) while
+        // the class stays the type family's.
+        (
+            Error::truncation_unit_too_small("Unit too small for truncation: Hours"),
+            GQLSTATUS_TRUNCATION_UNIT_TOO_SMALL,
+        ),
+        (
+            Error::truncation_unit_too_large("Unit is too large to be used for truncation"),
+            GQLSTATUS_TRUNCATION_UNIT_TOO_LARGE,
+        ),
         (
             Error::arithmetic(ArithmeticFailure::DivisionByZero),
             GQLSTATUS_TYPE,

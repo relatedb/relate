@@ -9,6 +9,53 @@ mod capacity;
 use capacity::capacity_detail;
 pub use capacity::CapacityKind;
 
+mod detail;
+use detail::{
+    arithmetic_detail, database_not_found_detail, graph_not_found_text,
+    invalid_argument_type_display, kind_prefixed, requires_boolean_detail, token_prefixed,
+    truncation_unit_display, type_error_display, type_error_variant_display, uniqueness_detail,
+    CONSTRAINT_VALIDATION_FAILED,
+};
+pub use detail::{
+    expected_type_detail, invalid_argument_text, map_entity_mismatch_detail,
+    negate_mismatch_detail, negative_page_bound_text, number_out_of_range_text,
+    uniqueness_violation_detail, NEGATIVE_PAGE_BOUND_DETAIL, SUBSCRIPT_LIST_OR_MAP_DETAIL,
+};
+
+/// The typed condition of a temporal truncation unit-vs-kind rejection
+/// ([`Error::TruncationUnit`]): which side of the kind's reach the unit
+/// fell on — the [`ArgumentFault`] shape, one table row per condition
+/// ([`Self::kind`] selects the pinned detail token, the engine's one
+/// classification maps the live GQLSTATUS). Live Neo4j Enterprise
+/// 2026.10.1 (probed 2026-12-04) reports the too-small family (its
+/// `UnsupportedTemporalUnitException`) under GQLSTATUS `22G05` and the
+/// too-large one under `22000`, both the `TypeError` class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TruncationCondition {
+    /// A truncation unit finer than the truncated kind carries: a
+    /// time-granularity unit on the date kind, and on a date-only value
+    /// under a datetime kind — live's `Unit too small for truncation:
+    /// <Unit>` and `Cannot truncate <value> to date time with a time
+    /// based unit.`
+    TooSmall,
+    /// A truncation unit coarser than a time-of-day kind carries: a
+    /// date-granularity unit other than `day` on `time`/`localtime` —
+    /// live's `Unit is too large to be used for truncation`.
+    TooLarge,
+}
+
+impl TruncationCondition {
+    /// The condition's pinned detail token — the [`ErrorKind`] row whose
+    /// spelling the Display renders ahead of the detail, as
+    /// [`ArgumentFault::kind`] does for the argument faults.
+    pub fn kind(self) -> ErrorKind {
+        match self {
+            TruncationCondition::TooSmall => ErrorKind::TruncationUnitTooSmall,
+            TruncationCondition::TooLarge => ErrorKind::TruncationUnitTooLarge,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The per-site fault of a run-time argument rejection
@@ -139,6 +186,23 @@ pub enum Error {
     /// rendering.
     #[error("{}", type_error_variant_display(.0))]
     TypeError(String),
+    /// A temporal truncation unit the kind cannot truncate to — the
+    /// reference engine's per-condition rejections: the typed
+    /// [`TruncationCondition`] (the [`Error::ArgumentValue`]/
+    /// [`ArgumentFault`] shape) selects the pinned detail token
+    /// ([`TruncationCondition::kind`]) and the live GQLSTATUS the
+    /// engine's one classification maps (`22G05`/`22000`, live's
+    /// `UnsupportedTemporalUnitException` family, probed 2026-12-04 on
+    /// 2026.10.1), the detail carrying the reference message. The
+    /// condition travels as data so the classification reads it by
+    /// variant, never a token recovered from the rendered text; Display
+    /// keeps the `type error: <Token>: <detail>` rendering, the class,
+    /// the code and the stage staying the type family's.
+    #[error("{}", truncation_unit_display(*condition, detail))]
+    TruncationUnit {
+        condition: TruncationCondition,
+        detail: String,
+    },
     /// A reference to a query parameter that was not supplied, carrying the
     /// detail text typed. The Display text is byte-identical to the
     /// historical `Semantic("ParameterMissing: <detail>")` rendering.
@@ -506,6 +570,29 @@ impl Error {
         Self::Type(msg.into())
     }
 
+    /// A temporal truncation unit finer than the truncated kind carries
+    /// ([`Self::TruncationUnit`] under [`TruncationCondition::TooSmall`]):
+    /// the detail is the reference too-small message (live's `Unit too
+    /// small for truncation: <Unit>` or `Cannot truncate <value> to date
+    /// time with a time based unit.`).
+    pub fn truncation_unit_too_small(detail: impl Into<String>) -> Self {
+        Self::TruncationUnit {
+            condition: TruncationCondition::TooSmall,
+            detail: detail.into(),
+        }
+    }
+
+    /// A temporal truncation unit coarser than a time-of-day kind carries
+    /// ([`Self::TruncationUnit`] under [`TruncationCondition::TooLarge`]):
+    /// the detail is live's `Unit is too large to be used for
+    /// truncation`.
+    pub fn truncation_unit_too_large(detail: impl Into<String>) -> Self {
+        Self::TruncationUnit {
+            condition: TruncationCondition::TooLarge,
+            detail: detail.into(),
+        }
+    }
+
     pub fn arithmetic(failure: ArithmeticFailure) -> Self {
         Self::Arithmetic(failure)
     }
@@ -660,19 +747,22 @@ impl Error {
         Self::Internal(msg.into())
     }
 
-    /// The pinned class token and detail payload of the seven typed detail
-    /// variants ([`Error::UniquenessViolation`],
+    /// The pinned class token and detail payload of the eight typed
+    /// detail variants ([`Error::UniquenessViolation`],
     /// [`Error::ProcedureNotFound`], [`Error::InvalidArgumentType`],
     /// [`Error::TypeError`], [`Error::ParameterMissing`],
-    /// [`Error::DatabaseNotFound`], [`Error::ArgumentValue`]), single-sourced
+    /// [`Error::DatabaseNotFound`], [`Error::ArgumentValue`],
+    /// [`Error::TruncationUnit`]), single-sourced
     /// beside the Display attributes that own the same tokens so consumers
     /// classify and re-render the legacy bare text without re-spelling
     /// them. The detail borrows where the variant stores it verbatim and is
     /// owned where Display composes it (the uniqueness violation's
     /// `` `<name>` uniqueness ``, the CE `Graph not found: <name>`).
-    /// [`Error::ArgumentValue`] is the one exception to the first element
-    /// being a class: its token is the argument-fault *kind* the variant
-    /// carries, so a consumer that wants that variant's class reads the
+    /// [`Error::ArgumentValue`] and [`Error::TruncationUnit`] are the two
+    /// exceptions to the first element being a class: their token is the
+    /// *kind* the variant's typed condition carries (the argument
+    /// fault's, the truncation condition's), so a consumer that wants
+    /// those variants' class reads the
     /// engine's error classification instead.
     /// `None` for every other class.
     pub fn typed_detail(&self) -> Option<(&'static str, Cow<'_, str>)> {
@@ -683,6 +773,11 @@ impl Error {
             )),
             Error::ArgumentValue { fault, detail } => {
                 Some((fault.kind().as_str(), Cow::Borrowed(detail.as_str())))
+            }
+            // The truncation condition's kind row is the token — the same
+            // condition-carrying answer as [`Error::ArgumentValue`].
+            Error::TruncationUnit { condition, detail } => {
+                Some((condition.kind().as_str(), Cow::Borrowed(detail.as_str())))
             }
             Error::DatabaseNotFound { name } => Some((
                 ErrorKind::DatabaseNotFound.as_str(),
@@ -704,11 +799,11 @@ impl Error {
 
     /// The legacy bare detail text — `<Token>: <detail>` — of the typed
     /// detail variants, exactly as the stringly `Type`/`Semantic` payloads
-    /// spelled it. Built on [`Error::typed_detail`]; `None` for every
-    /// other class.
+    /// spelled it, composed through the one `token_prefixed` join.
+    /// Built on [`Error::typed_detail`]; `None` for every other class.
     pub fn typed_detail_text(&self) -> Option<String> {
         let (token, detail) = self.typed_detail()?;
-        Some(format!("{token}: {detail}"))
+        Some(token_prefixed(token, detail))
     }
 }
 
@@ -727,167 +822,6 @@ impl<T> From<std::sync::PoisonError<T>> for Error {
     fn from(err: std::sync::PoisonError<T>) -> Self {
         Self::internal(err.to_string())
     }
-}
-
-/// The pinned class token of a uniqueness-constraint violation, shared by
-/// [`Error::UniquenessViolation`]'s Display composition and
-/// [`Error::typed_detail`] so both spell it from one place.
-const CONSTRAINT_VALIDATION_FAILED: &str = "ConstraintValidationFailed";
-
-/// The Type-class Display prefix, shared by [`Error::Type`]'s attribute and
-/// the other Type-class details composed beside it (ADR-0338), so none of
-/// them can spell the class differently.
-const TYPE_ERROR_PREFIX: &str = "type error";
-
-/// The one negative-`SKIP`/`LIMIT` detail, shared by the front end's
-/// compile-time rule, the planner's rule and the executor's runtime guard:
-/// the layer that fires decides the class, never the wording.
-pub const NEGATIVE_PAGE_BOUND_DETAIL: &str = "SKIP/LIMIT must be non-negative";
-
-/// The one detail for a subscript whose operand is neither a list nor a
-/// map, shared by the executor's runtime single-index rejection and the
-/// front end's compile-time string-slice rule: the layer that fires
-/// decides the class, never the wording (the [`NEGATIVE_PAGE_BOUND_DETAIL`]
-/// shape).
-pub const SUBSCRIPT_LIST_OR_MAP_DETAIL: &str = "subscript requires a list or map";
-
-/// [`NEGATIVE_PAGE_BOUND_DETAIL`] under its pinned `NegativeIntegerArgument`
-/// token — the one composition both stringly layers use: the planner wraps
-/// it in the compile-time `Syntax` class, the executor's runtime guard in its
-/// `Execution` class.
-pub fn negative_page_bound_text() -> String {
-    kind_prefixed(
-        ErrorKind::NegativeIntegerArgument,
-        NEGATIVE_PAGE_BOUND_DETAIL,
-    )
-}
-
-/// A `CALL { … } IN TRANSACTIONS` modifier's positive-integer sentence
-/// ([`crate::integer_args`]) under the pinned `InvalidArgument` token —
-/// the one composition the planner's non-positive literal arms call (the
-/// SKIP/LIMIT shape: the token's single home is here, the layer that
-/// fires decides only the class).
-pub fn invalid_argument_text(detail: impl Into<String>) -> String {
-    format!("InvalidArgument: {}", detail.into())
-}
-
-/// A modifier's range sentence under the pinned `NumberOutOfRange` token —
-/// the sibling of [`invalid_argument_text`] for the sites whose plan-time
-/// rejection carries that token (the retry duration); the layer that fires
-/// decides only the class.
-pub fn number_out_of_range_text(detail: impl Into<String>) -> String {
-    kind_prefixed(ErrorKind::NumberOutOfRange, detail)
-}
-
-/// The one spelling of the wrong-type sentence the 22N01 argument errors
-/// and the SEARCH validators share. The expected set is the caller's own
-/// signature; the actual type name is the caller's vocabulary
-/// ([`crate::value_type_name`], or a SEARCH source-kind display name).
-pub fn expected_type_detail(expected: &str, actual: &str) -> String {
-    format!("Expected the value to be of type {expected}, but was of type {actual}")
-}
-
-/// The one spelling of the map-entity operand mismatch — `Type mismatch:
-/// expected Map, Node or Relationship but was <Type>` — that `keys()`'s
-/// compile-time literal gate (relate-front) and its executor runtime arm
-/// share, so the two layers cannot drift. The actual name is the caller's
-/// vocabulary: [`crate::LiteralValueKind::camel_name`] at the static gate,
-/// [`crate::camel_value_name`] per row.
-pub fn map_entity_mismatch_detail(actual: &str) -> String {
-    format!("Type mismatch: expected Map, Node or Relationship but was {actual}")
-}
-
-/// The one spelling of the unary-minus operand mismatch — `Type mismatch:
-/// expected Float or Integer but was <Type>` — that the compile-time
-/// duration gate (relate-front) and the executor's negation arm share, so
-/// the two layers cannot drift. The actual name is the caller's
-/// vocabulary: [`crate::temporal::TemporalKind::camel_name`] at the
-/// static gate, [`crate::camel_value_name`] per row.
-pub fn negate_mismatch_detail(actual: &str) -> String {
-    format!("Type mismatch: expected Float or Integer but was {actual}")
-}
-
-/// [`Error::Type`]'s Display: the shared Type-class prefix and the detail.
-fn type_error_display(detail: &str) -> String {
-    format!("{TYPE_ERROR_PREFIX}: {detail}")
-}
-
-/// [`Error::InvalidArgumentType`]'s Display: [`type_error_display`] with the
-/// variant's pinned detail token, so the class prefix comes from the one
-/// [`TYPE_ERROR_PREFIX`].
-fn invalid_argument_type_display(detail: &str) -> String {
-    format!(
-        "{}: {detail}",
-        type_error_display(ErrorKind::InvalidArgumentType.as_str())
-    )
-}
-
-/// [`Error::TypeError`]'s Display: [`type_error_display`] with the
-/// variant's pinned detail token, on the same one [`TYPE_ERROR_PREFIX`].
-fn type_error_variant_display(detail: &str) -> String {
-    format!(
-        "{}: {detail}",
-        type_error_display(ErrorKind::TypeError.as_str())
-    )
-}
-
-/// [`Error::Arithmetic`]'s Display: the historical rendering of each
-/// [`ArithmeticFailure`] — [`type_error_display`] for the two division
-/// failures, the bare `ArithmeticError: …` payload for rounding (ADR-0307,
-/// ADR-0338).
-fn arithmetic_detail(failure: &ArithmeticFailure) -> String {
-    match failure {
-        ArithmeticFailure::DivisionByZero | ArithmeticFailure::ModuloByZero => {
-            type_error_display(failure.detail())
-        }
-        ArithmeticFailure::RoundingNecessary => failure.detail().to_string(),
-    }
-}
-
-/// The pinned `` `<name>` uniqueness `` detail of a uniqueness violation,
-/// shared by the Display composition and [`Error::typed_detail`].
-fn uniqueness_detail(name: &str) -> String {
-    format!("`{name}` uniqueness")
-}
-
-/// The bare `ConstraintValidationFailed` detail of a uniqueness violation —
-/// [`Error::UniquenessViolation`]'s Display without the `semantic error: `
-/// prefix, for error composition that embeds the violation's message.
-pub fn uniqueness_violation_detail(name: &str) -> String {
-    format!(
-        "{CONSTRAINT_VALIDATION_FAILED}: {}",
-        uniqueness_detail(name)
-    )
-}
-
-/// The CE text of an unknown graph, `Graph not found: <name>` — the one
-/// place it lives; [`Error::DatabaseNotFound`]'s Display and typed detail
-/// compose it (moved here from `ce_messages` so the dependency stays
-/// one-way `ce_messages -> error.rs`).
-fn graph_not_found_text(name: &str) -> String {
-    format!("Graph not found: {name}")
-}
-
-/// [`Error::DatabaseNotFound`]'s Display without the `semantic error: `
-/// prefix — its [`Error::typed_detail_text`], composed from the typed
-/// kind token and the CE text (ADR-0149).
-fn database_not_found_detail(name: &str) -> String {
-    kind_prefixed(ErrorKind::DatabaseNotFound, graph_not_found_text(name))
-}
-
-/// The one composition of a kind token and its detail —
-/// `"<Kind>: <detail>"` — used by every kind-carrying constructor in this
-/// module.
-fn kind_prefixed(kind: ErrorKind, detail: impl Into<String>) -> String {
-    format!("{}: {}", kind.as_str(), detail.into())
-}
-
-/// The one `<ctx> requires a boolean` detail, shared by the runtime
-/// ([`Error::requires_boolean`]) and compile-time
-/// ([`Error::static_requires_boolean`]) constructors so the wording cannot
-/// drift between the planner's and the executor's requiring sites.
-fn requires_boolean_detail(ctx: &str) -> String {
-    format!("{ctx} requires a boolean")
 }
 
 /// The arithmetic failures the executor raises (ADR-0307), typed so a

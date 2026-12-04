@@ -2,10 +2,16 @@
 //! accept exactly the reference engine's fourteen unit names, spelled
 //! case-sensitively, and reject every other name — `nanosecond` included —
 //! with the reference engine's execution failure (`50N00`, `Unsupported
-//! unit: <name>`), ahead of the per-kind granularity check. Every
-//! expectation is the live Neo4j answer (Enterprise 2026.10.2 over Bolt,
-//! probed 2026-12-03, every unit on every builtin, with a value argument
-//! and in the one-argument form).
+//! unit: <name>`), ahead of the per-kind granularity check. A unit the
+//! builtin's kind cannot truncate to is refused with the reference
+//! engine's per-condition rejections: the too-small family (`22G05`,
+//! `Unit too small for truncation: <Unit>`, `Cannot truncate <value> to
+//! date time with a time based unit.`) and the too-large one (`22000`,
+//! `Unit is too large to be used for truncation`). Every expectation is
+//! the live Neo4j answer (Enterprise 2026.10.2 over Bolt, probed
+//! 2026-12-03, every unit on every builtin, with a value argument and in
+//! the one-argument form; the granularity rejections re-probed on
+//! Enterprise 2026.10.1, 2026-12-04).
 
 use crate::common;
 
@@ -101,6 +107,17 @@ const UNSUPPORTED: [&str; 10] = [
     "",
 ];
 
+/// The five time-granularity units with the display name the reference
+/// engine's too-small rejection spells for each (live 2026.10.1:
+/// `Unit too small for truncation: Hours|Minutes|Seconds|Millis|Micros`).
+const TOO_SMALL: [(&str, &str); 5] = [
+    ("hour", "Hours"),
+    ("minute", "Minutes"),
+    ("second", "Seconds"),
+    ("millisecond", "Millis"),
+    ("microsecond", "Micros"),
+];
+
 impl Shape {
     /// Whether the shape takes a unit of `granularity`: a date takes the
     /// date-side units and `day`, a time the time-side units and `day`, a
@@ -136,6 +153,31 @@ fn assert_unsupported(c: &mut relate::Connection, query: &str, unit: &str) {
     );
     let info = relate::error_info(&error);
     assert_eq!(info.gql_status, "50N00", "{query}: {error}");
+}
+
+/// The reference engine's granularity refusal for one builtin × unit
+/// pairing the kind does not take (live 2026.10.1, probed 2026-12-04):
+/// live's per-condition rejection under the TypeError class — the
+/// too-small family (`22G05`) for a time-granularity unit on a date
+/// kind or a date-only value, the too-large one (`22000`) for a
+/// date-granularity unit on a time-of-day kind.
+fn assert_granularity_refusal(
+    c: &mut relate::Connection,
+    query: &str,
+    expected: &str,
+    gql_status: &str,
+) {
+    let error = c
+        .query(query)
+        .err()
+        .unwrap_or_else(|| panic!("{query}: expected the granularity refusal"));
+    assert_eq!(error.to_string(), expected, "{query}");
+    let info = relate::error_info(&error);
+    assert_eq!(
+        info.neo4j_code, "Neo.ClientError.Statement.TypeError",
+        "{query}: {error}"
+    );
+    assert_eq!(info.gql_status, gql_status, "{query}: {error}");
 }
 
 /// Every unsupported name fails the same way on every builtin, with a value
@@ -213,9 +255,12 @@ fn null_value_argument_is_the_procedure_call_failure_on_every_builtin() {
 }
 
 /// The supported units keep truncating exactly as before on every builtin
-/// that takes them, and every unit a builtin does not take is still
-/// refused with live's TypeError class — so every builtin × unit pairing
-/// is accounted for.
+/// that takes them, and every unit a builtin does not take is refused
+/// with live's per-condition TypeError — the too-small family
+/// (`22G05`, per-unit display name) for a time-granularity unit on a
+/// date kind, the too-large one (`22000`) for a date-granularity unit
+/// on a time-of-day kind — so every builtin × unit pairing is
+/// accounted for.
 #[test]
 fn supported_units_truncate_on_every_builtin() {
     let mut c = connection();
@@ -225,18 +270,93 @@ fn supported_units_truncate_on_every_builtin() {
             if shape.admits(granularity) {
                 assert_eq!(text(&mut c, &query), shape.render(date, clock), "{query}");
             } else {
-                let error = c
-                    .query(&query)
-                    .err()
-                    .unwrap_or_else(|| panic!("{query}: expected the granularity refusal"));
-                // Live refuses the pairing as a TypeError (its GQLSTATUS
-                // and message are not this family's contract).
-                assert_eq!(
-                    relate::error_info(&error).neo4j_code,
-                    "Neo.ClientError.Statement.TypeError",
-                    "{query}: {error}"
-                );
+                match (shape, granularity) {
+                    // A date kind refuses a time-granularity unit with
+                    // the too-small rejection, the unit's display name
+                    // in the message.
+                    (Shape::Date, Granularity::Time) => {
+                        let display = TOO_SMALL
+                            .iter()
+                            .find(|&&(name, _)| name == unit)
+                            .map(|&(_, display)| display)
+                            .expect("a time-granularity unit has a display name");
+                        assert_granularity_refusal(
+                            &mut c,
+                            &query,
+                            &format!(
+                                "type error: TruncationUnitTooSmall: Unit too small for \
+                                 truncation: {display}"
+                            ),
+                            "22G05",
+                        );
+                    }
+                    // A time-of-day kind refuses a date-granularity unit
+                    // (`day` is admitted above) with the too-large one.
+                    (Shape::Time(_), Granularity::Date) => assert_granularity_refusal(
+                        &mut c,
+                        &query,
+                        "type error: TruncationUnitTooLarge: Unit is too large to be used for \
+                         truncation",
+                        "22000",
+                    ),
+                    // Every other pairing is admitted above.
+                    _ => panic!("{query}: unexpected refusal"),
+                }
             }
+        }
+    }
+}
+
+/// The unit-vs-kind rejections in the one-argument (current-value) form
+/// and on a date-only value under the datetime kinds carry the same
+/// reference families (live 2026.10.1, probed 2026-12-04): the current
+/// date has no time-of-day for a time-granularity unit (`22G05`, the
+/// unit's display name), the current time-of-day no date field for a
+/// date-granularity one (`22000`), and a date-only value under
+/// `datetime`/`localdatetime` is refused with live's value-and-kind
+/// message (`22G05`) — never the engine's former one-message type error.
+#[test]
+fn unit_kind_mismatches_carry_the_reference_error_families() {
+    let mut c = connection();
+    for (unit, display) in TOO_SMALL {
+        assert_granularity_refusal(
+            &mut c,
+            &format!("RETURN date.truncate('{unit}') AS r"),
+            &format!(
+                "type error: TruncationUnitTooSmall: Unit too small for truncation: {display}"
+            ),
+            "22G05",
+        );
+        for (builtin, to) in [
+            ("datetime", "date time"),
+            ("localdatetime", "local date time"),
+        ] {
+            assert_granularity_refusal(
+                &mut c,
+                &format!("RETURN {builtin}.truncate('{unit}', date('2024-05-06')) AS r"),
+                &format!(
+                    "type error: TruncationUnitTooSmall: Cannot truncate 2024-05-06 \
+                     to {to} with a time based unit."
+                ),
+                "22G05",
+            );
+        }
+    }
+    // The too-large units, derived from the one SUPPORTED table: its
+    // date-side names other than `day`, which a time-of-day admits.
+    let too_large: Vec<&str> = SUPPORTED
+        .iter()
+        .filter(|&&(_, _, _, granularity)| granularity == Granularity::Date)
+        .map(|&(unit, ..)| unit)
+        .collect();
+    for unit in too_large {
+        for builtin in ["time", "localtime"] {
+            assert_granularity_refusal(
+                &mut c,
+                &format!("RETURN {builtin}.truncate('{unit}') AS r"),
+                "type error: TruncationUnitTooLarge: Unit is too large to be used for truncation",
+                "22000",
+            );
         }
     }
 }

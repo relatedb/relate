@@ -236,6 +236,14 @@ error_kinds! {
     // Indexing a map with a non-string key (`{name: 'Apa'}[0]`) is a runtime
     // `TypeError: MapElementAccessByNonString` (Map2).
     MapElementAccessByNonString => TypeError,
+    // REL8-2829: the temporal truncation unit-vs-kind conditions' detail
+    // tokens — the typed `Error::TruncationUnit` condition selects its
+    // row for the Display, as the other token-carrying Type variants
+    // select theirs. Live reports both as `TypeError`, under GQLSTATUS
+    // `22G05` (too small) / `22000` (too large), probed 2026-12-04 on
+    // 2026.10.1.
+    TruncationUnitTooSmall => TypeError,
+    TruncationUnitTooLarge => TypeError,
     // --- Argument value / arithmetic errors ---
     ArgumentError => ArgumentError,
     // The `InvalidArgumentValue` detail is classified as TypeError by both the

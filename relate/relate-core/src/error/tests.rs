@@ -325,10 +325,7 @@ fn arithmetic_failure_display_is_the_bare_payload() {
         Error::arithmetic(ArithmeticFailure::DivisionByZero).to_string(),
         "type error: / by zero"
     );
-    assert_eq!(
-        Error::ty("anything").to_string(),
-        format!("{TYPE_ERROR_PREFIX}: anything")
-    );
+    assert_eq!(Error::ty("anything").to_string(), "type error: anything");
 }
 
 /// ADR-0489: the argument-class variant keeps the semantic detail text
@@ -438,6 +435,20 @@ fn typed_detail_single_sources_the_class_tokens() {
     assert_eq!(
         typed.typed_detail_text().as_deref(),
         Some("NumberOutOfRange: percentile")
+    );
+    // The truncation condition's kind row answers the same way — the
+    // condition-carrying twin of the argument-value answer.
+    let typed = Error::truncation_unit_too_small("Unit too small for truncation: Millis");
+    assert_eq!(
+        detail_text(&typed),
+        Some((
+            "TruncationUnitTooSmall".to_string(),
+            "Unit too small for truncation: Millis".to_string()
+        ))
+    );
+    assert_eq!(
+        typed.typed_detail_text().as_deref(),
+        Some("TruncationUnitTooSmall: Unit too small for truncation: Millis")
     );
     // The two structured-field variants fit the same (token, detail)
     // shape; the uniqueness detail is the owned `` `<name>` uniqueness ``

@@ -458,9 +458,13 @@ pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
             "ConstraintVerificationFailed",
             "ConstraintVerificationFailed",
         ),
-        Error::Type(_) | Error::InvalidArgumentType(_) | Error::TypeError(_) => {
-            ("TypeError", "TypeError")
-        }
+        // The Type family — the plain detail variants, the typed
+        // token-carrying ones and the temporal truncation unit-vs-kind
+        // condition (live reports all as `TypeError`) — is one class.
+        Error::Type(_)
+        | Error::InvalidArgumentType(_)
+        | Error::TypeError(_)
+        | Error::TruncationUnit { .. } => ("TypeError", "TypeError"),
         // ADR-0489: the DDL option/index-config argument rejections carry
         // Neo4j's `ArgumentError` class (its `Neo.ClientError.General.
         // InvalidArguments`). The run-time argument rejections carry the
