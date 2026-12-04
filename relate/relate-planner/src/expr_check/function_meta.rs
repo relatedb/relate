@@ -14,6 +14,7 @@ use relate_core::{
     FUNCTION_REQUIRES_ONE_ARGUMENT, LENGTH_REQUIRES_A_PATH,
 };
 use relate_ir::Expr;
+use relate_names::SmallName;
 
 use crate::binding::{Binding, Env, EnvBridge};
 use crate::literal::{reject_non_integer_literal, static_arg_value};
@@ -230,7 +231,7 @@ pub(super) fn apply_function_meta(env: &Env, name: &str, args: &[Expr]) -> Resul
     if let Some(contract) = builtin_arity(name) {
         check_arity_contract(contract, args.len())?;
     }
-    let Some(meta) = FUNCTION_META.iter().find(|meta| meta.name == name) else {
+    let Some(meta) = meta_row(name) else {
         return Ok(());
     };
     if let Some(rule) = meta.rule {
@@ -244,14 +245,12 @@ pub(super) fn apply_function_meta(env: &Env, name: &str, args: &[Expr]) -> Resul
     if let Some(contract) = meta.arity {
         check_arity_contract(contract, args.len())?;
     }
-    if let Some((rejected, detail)) = meta.rejected_kinds {
-        if let Some(Expr::Variable(variable)) = args.first() {
-            if env
-                .get_name(variable)
-                .is_some_and(|binding| rejected.contains(binding))
-            {
-                return Err(Error::syntax(format!("InvalidArgumentType: {detail}")));
-            }
+    if let Some(Expr::Variable(variable)) = args.first() {
+        if let Some(detail) = env
+            .get_name(variable)
+            .and_then(|binding| rejected_first_arg_detail(meta, args, *binding))
+        {
+            return Err(Error::syntax(format!("InvalidArgumentType: {detail}")));
         }
     }
     if let Some(rule) = meta.env_rule {
@@ -268,6 +267,42 @@ fn check_arity_contract(contract: ArityContract, count: usize) -> Result<()> {
         Some(detail) => Err(Error::invalid_number_of_arguments(detail)),
         None => Ok(()),
     }
+}
+
+/// The one application rule of the `rejected_kinds` column: the row's
+/// membership test fires only when the first argument is a bare variable
+/// — the compile-time rule's own precondition, shared by
+/// [`apply_function_meta`] (which reads the env's binding) and the
+/// plan-cache hit veto (which reads the pinned element binding). Returns
+/// the row's authored detail when it fires.
+fn rejected_first_arg_detail(
+    meta: &FunctionMeta,
+    args: &[Expr],
+    binding: Binding,
+) -> Option<&'static str> {
+    if !matches!(args.first(), Some(Expr::Variable(_))) {
+        return None;
+    }
+    let (rejected, detail) = meta.rejected_kinds?;
+    binding.matches_rejected(rejected).then_some(detail)
+}
+
+/// The row for `name`, keyed by the lowercased spelling [`check_call`]
+/// normalizes to — the table lookup has this one home; callers holding a
+/// raw [`SmallName`] normalize through [`call_rejects_first_arg`].
+fn meta_row(name: &str) -> Option<&'static FunctionMeta> {
+    FUNCTION_META.iter().find(|meta| meta.name == name)
+}
+
+/// Whether call `name` rejects `binding` as a bare-variable first
+/// argument — the plan-cache hit veto's read of the one table: a hit
+/// whose pinned UNWIND/FOR element kind a call rejects must fall to an
+/// uncached compile, which re-derives the binding under the current
+/// values.
+pub(crate) fn call_rejects_first_arg(name: &SmallName, args: &[Expr], binding: Binding) -> bool {
+    name.with_str(|n| meta_row(&n.to_ascii_lowercase()))
+        .and_then(|meta| rejected_first_arg_detail(meta, args, binding))
+        .is_some()
 }
 
 /// `length()` accepts only a path (or null). Live Neo4j resolves the

@@ -267,7 +267,7 @@ pub(super) fn check_delete_clause(
             ));
         }
         if let Expr::Variable(v) = e {
-            if matches!(env.get_name(v), Some(&Binding::Scalar | &Binding::List)) {
+            if env.get_name(v).is_some_and(|b| b.is_statically_non_map()) {
                 return Err(Error::syntax("InvalidDelete: cannot delete a non-entity"));
             }
         }
@@ -504,7 +504,7 @@ pub(super) fn check_unwind_clause(
     alias: &SmallName,
 ) -> Result<()> {
     check_expr(env, is_write_procedure, expression)?;
-    env.insert_name(alias.clone(), Binding::Value);
+    env.insert_name(alias.clone(), Binding::of_unwind_source(expression));
 
     Ok(())
 }

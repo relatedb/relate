@@ -279,7 +279,10 @@ fn a_null_target_item_is_skipped_while_a_sibling_item_still_applies() {
 /// expression that is an integer is a semantic error"), while a
 /// variable-rooted target — including the map arms' target (live
 /// 2026.10: `UNWIND [42] AS x SET x = {a:1}` fails per row, 22N27) and
-/// the label arms, which stay static — carries the runtime type error.
+/// the label arms, which stay static — carries the runtime type error,
+/// unless the variable is a statically-known non-map UNWIND/FOR element,
+/// which the planner rejects at compile time (REL8-2618, live's
+/// semantic-analysis `Type mismatch`).
 /// The expected class rides the row as a typed column and the assertion
 /// matches the variant, never a re-derived bool.
 #[test]
@@ -300,9 +303,11 @@ fn non_entity_write_targets_are_classed_by_the_target_shape() {
             ExpectedClass::Static,
         ),
         // Variable-rooted property targets: the runtime class
-        // (`n[x][y]` is CIP-131 [15]/[16]).
-        ("UNWIND [42] AS x SET x.p = 1", ExpectedClass::Runtime),
-        ("UNWIND [42] AS x REMOVE x.p", ExpectedClass::Runtime),
+        // (`n[x][y]` is CIP-131 [15]/[16]) — except a statically-known
+        // non-map UNWIND element, which the planner rejects at compile
+        // time (REL8-2618).
+        ("UNWIND [42] AS x SET x.p = 1", ExpectedClass::Static),
+        ("UNWIND [42] AS x REMOVE x.p", ExpectedClass::Static),
         (
             "UNWIND [{a: 1}] AS n UNWIND ['a'] AS x UNWIND ['b'] AS y SET n[x][y] = 1",
             ExpectedClass::Runtime,

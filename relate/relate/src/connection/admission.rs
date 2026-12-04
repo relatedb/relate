@@ -17,7 +17,7 @@ use relate_front::parse_and_lower_statement_with_policy_and_params;
 use relate_front::validate::StatementPolicy;
 use relate_parser::PreambleMode;
 use relate_planner::{
-    is_database_admin_command, plan_contains_dynamic_operands, plan_has_bound_float_integer_site,
+    is_database_admin_command, plan_contains_dynamic_operands, plan_has_bound_value_dependent_site,
     LogicalPlan, QueryType,
 };
 
@@ -266,7 +266,8 @@ impl Connection {
     /// receives the already-merged effective map (it merges nothing). The
     /// lookup was the whole PARSE window, so the fine sub-split stamps the
     /// true zero and the outcome explains it; the hit verification below
-    /// (the bound float/integer site check) runs inside the PLAN window —
+    /// (the value-dependent class set, [`plan_has_bound_value_dependent_site`])
+    /// runs inside the PLAN window —
     /// armed before it, closed after — so its cost stays measured in the
     /// coarse `plan` duration, never hidden from the envelope.
     fn admit_hit(
@@ -299,17 +300,18 @@ impl Connection {
             &spellings,
             params,
         )?;
-        // A shared plan was compiled for one literal value. The two
+        // A shared plan was compiled for one literal value. The three
         // value-dependent classes that survive to a hit each have exactly
-        // one owner — the bound float/integer site class is vetoed here
-        // by the targeted check below, and the bound-list type-analysis
-        // class is tripped by dispatch's optimistic-hit retry — while
-        // every other class the front could reject on values is closed
-        // before this point. ADR-0651 §Decision is the one ledger: it
-        // names every class and its owner (the insert gate, the typed
-        // auto-parameter names, the constructor guard, the normalizer's
-        // depth cap and the payload boundary's guard close the rest).
-        let literal_rejected = plan_has_bound_float_integer_site(&plan, &effective);
+        // one owner — the bound float/integer site and the UNWIND/FOR
+        // element binding (REL8-2618) are vetoed here by the one targeted
+        // check below, and the bound-list type-analysis class is tripped
+        // by dispatch's optimistic-hit retry — while every other class
+        // the front could reject on values is closed before this point.
+        // ADR-0651 §Decision is the one ledger: it names every class and
+        // its owner (the insert gate, the typed auto-parameter names, the
+        // constructor guard, the normalizer's depth cap and the payload
+        // boundary's guard close the rest).
+        let literal_rejected = plan_has_bound_value_dependent_site(&plan, &effective);
         if literal_rejected {
             // LABS-1120: the hit was rejected for literal-shape safety —
             // the statement runs an original compile, so no cached plan

@@ -85,7 +85,7 @@ pub use crate::order::{
 pub use crate::order::{crossover_scan_rows, plain_limit_declines_mixed_union, range_seek_gated};
 pub use crate::plan::{
     plan, plan_any_clause, plan_contains_dynamic_operands, plan_contains_in_transactions,
-    plan_has_bound_float_integer_site, plan_is_create_only, plan_missing_parameters,
+    plan_has_bound_value_dependent_site, plan_is_create_only, plan_missing_parameters,
     plan_output_names, plan_output_names_expect, plan_parameter_names, plan_with_stats,
     plan_with_tokens, query_any_clause, try_walk_plan_exprs, walk_plan_clauses, walk_plan_parts,
     walk_query_parts, LogicalPlan,

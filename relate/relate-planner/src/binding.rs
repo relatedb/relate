@@ -7,7 +7,8 @@ use relate_core::{Error, Result};
 use relate_ir::{Expr, PathPattern, PatternElement, Projection};
 use relate_names::SmallName;
 
-use crate::literal::{static_literal, LiteralKind};
+use crate::literal::{literal_kind, static_arg_value, static_literal, LiteralKind};
+use relate_core::Value;
 
 /// What kind of value a name in scope is bound to. The binder tracks only
 /// what later checks need: entity-ness and literal-ness for type-conflict
@@ -27,6 +28,39 @@ pub(crate) enum Binding {
     List,
     /// Literal map. MATCH as a node/rel is a type conflict.
     Map,
+    /// A statically-known UNWIND/FOR element kind: the source resolves to
+    /// a list whose elements all spell one non-map kind, so the alias's
+    /// value is never map-like. Every "statically non-map" membership
+    /// test reads it through [`Binding::is_statically_non_map`] (and the
+    /// rejected-kinds tables through [`Binding::matches_rejected`]) as
+    /// the plain kind it pins, but a pattern reuse keeps the runtime's
+    /// invalid-entity gate: the binding adopts the pattern's kind exactly
+    /// like `Value`, where a WITH-projected literal conflicts instead.
+    /// Shadowability follows `Value` too (a subquery body's pattern may
+    /// not rebind it), so the one provenance delta from the plain kind is
+    /// the pattern-reuse adoption.
+    Element(ElementKind),
+}
+
+/// The non-map kinds an UNWIND/FOR element binding pins — the two plain
+/// [`Binding`] kinds an element list can spell, so the shape fact and the
+/// reuse policy stay separate: the payload is the shape, [`plain`]
+/// projects it back to the plain vocabulary, and the adoption policy
+/// lives in [`bind`]'s one arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ElementKind {
+    Scalar,
+    List,
+}
+
+impl ElementKind {
+    /// The plain binding this element kind pins.
+    fn plain(self) -> Binding {
+        match self {
+            ElementKind::Scalar => Binding::Scalar,
+            ElementKind::List => Binding::List,
+        }
+    }
 }
 
 impl Binding {
@@ -35,6 +69,33 @@ impl Binding {
     /// subquery-expression body's pattern may shadow.
     pub(crate) fn is_non_entity(self) -> bool {
         matches!(self, Binding::Scalar | Binding::List | Binding::Map)
+    }
+
+    /// The one "statically non-map" membership test: a scalar or list —
+    /// projected, or pinned as an UNWIND/FOR element — has no properties
+    /// to read and is not a DELETE target. Path is deliberately separate:
+    /// it is an entity kind with its own messages.
+    pub(crate) fn is_statically_non_map(self) -> bool {
+        matches!(self, Binding::Scalar | Binding::List | Binding::Element(_))
+    }
+
+    /// The plain kind this binding pins: an UNWIND/FOR element answers as
+    /// the kind its payload carries, every other binding is itself. The
+    /// one accessor for policies that classify by shape (the var-length
+    /// rel reuse gate), so `List` and `Element(List)` share one policy.
+    pub(crate) fn plain_kind(self) -> Binding {
+        match self {
+            Binding::Element(kind) => kind.plain(),
+            other => other,
+        }
+    }
+
+    /// The `rejected_kinds` table membership test: an element binding
+    /// answers as the plain kind it pins, so a table row listing
+    /// `Scalar` rejects a scalar element without re-spelling the class.
+    pub(crate) fn matches_rejected(self, rejected: &[Binding]) -> bool {
+        rejected.contains(&self)
+            || matches!(self, Binding::Element(kind) if rejected.contains(&kind.plain()))
     }
 
     /// The binding an expression's static result type implies, when the
@@ -66,6 +127,58 @@ impl Binding {
                 }
             },
         }
+    }
+
+    /// The binding an UNWIND/FOR alias gets from its source expression: a
+    /// statically-resolved list (a list literal, a plan-cache placeholder
+    /// for one) whose elements all spell one non-map kind — a scalar or a
+    /// nested list — pins the alias as [`Binding::Element`]; every other
+    /// source — a map, null, temporal or point element (maps and the
+    /// settable value types constrain nothing), a heterogeneous or empty
+    /// list, a parameter, any dynamic expression — keeps the
+    /// unconstrained `Value` the runtime checks. The one provenance rule
+    /// behind the property-access check reaching an UNWIND/FOR scalar the
+    /// way it already reaches a WITH-projected literal (live Neo4j
+    /// rejects `UNWIND [1] AS t SET t.x = 1` during semantic analysis,
+    /// whatever the row count).
+    pub(crate) fn of_unwind_source(expr: &Expr) -> Binding {
+        let Some(Value::List(items)) = static_arg_value(expr) else {
+            return Binding::Value;
+        };
+        Self::of_list_elements(&items)
+    }
+
+    /// The element binding of one resolved list's items: all spell one
+    /// non-map kind → that kind's [`Binding::Element`]; anything else
+    /// (empty, heterogeneous, a constraining-nothing element) → `Value`.
+    /// The value-level half of [`of_unwind_source`], so the plan-cache
+    /// hit veto resolves the source once and classifies the same items.
+    pub(crate) fn of_list_elements(items: &[Value]) -> Binding {
+        let mut kinds = items.iter().map(element_binding);
+        let Some(Some(first)) = kinds.next() else {
+            return Binding::Value;
+        };
+        if kinds.all(|kind| kind == Some(first)) {
+            Binding::Element(first)
+        } else {
+            Binding::Value
+        }
+    }
+}
+
+/// One resolved UNWIND/FOR element's pinned kind, classified through the
+/// crate's one `Value → kind` vocabulary ([`literal_kind`]): bools,
+/// integers, floats and strings are statically non-map scalars, a nested
+/// list is a list. Everything else constrains nothing — null, a map, and
+/// `LiteralKind::Other`'s non-string values (the settable temporal/point
+/// types, entities): the split this rule adds on top of the canonical
+/// classification is exactly string-vs-settable, which `Other` lumps.
+fn element_binding(value: &Value) -> Option<ElementKind> {
+    match literal_kind(value) {
+        LiteralKind::Bool | LiteralKind::Int | LiteralKind::Float => Some(ElementKind::Scalar),
+        LiteralKind::Other if matches!(value, Value::String(_)) => Some(ElementKind::Scalar),
+        LiteralKind::List => Some(ElementKind::List),
+        _ => None,
     }
 }
 
@@ -167,6 +280,22 @@ pub(crate) fn next_stage_scope(
     (env, names)
 }
 
+/// The one bare-variable projection rule: an item that is a bare
+/// variable carries the variable's incoming binding to its output name —
+/// `None` for every other item shape or an unbound variable.
+/// [`projected_bindings`] (the WITH/RETURN continuation) and the
+/// plan-cache hit veto's alias propagation both read it.
+pub(crate) fn projected_item_binding(
+    item: &Projection,
+    index: usize,
+    incoming: impl Fn(&SmallName) -> Option<Binding>,
+) -> Option<(String, Binding)> {
+    let Expr::Variable(v) = &item.expr else {
+        return None;
+    };
+    Some((item.output_name(index), incoming(v)?))
+}
+
 /// The bindings a projection's non-`*` items re-bind, as one scope map —
 /// the projection's own scope-continuation rule, read by both projection
 /// checkers: a `WITH`'s post-clause scope and the `WITH`/`RETURN`
@@ -186,10 +315,11 @@ pub(crate) fn projected_bindings(env: &Env, items: &[Projection]) -> Env {
             // Both projection checkers run `check_expr` over their items
             // against `env` before deriving this map, so a bare-variable
             // item is bound there.
-            Expr::Variable(v) => env
-                .get_name(v)
-                .copied()
-                .expect("projection items were validated in scope"),
+            Expr::Variable(_) => {
+                projected_item_binding(item, i, |v| env.get_name(v).copied())
+                    .expect("projection items were validated in scope")
+                    .1
+            }
             other => Binding::of_static_expr(other).unwrap_or(Binding::Value),
         };
         out.insert(item.output_name(i), binding);
@@ -227,8 +357,10 @@ pub(crate) fn bind(
     }
     match prev {
         prev if prev == kind => Ok(()),
-        // The unconstrained `Value` adopts any concrete kind.
-        Binding::Value => {
+        // The unconstrained `Value` — and the UNWIND/FOR element binding,
+        // whose static kind only feeds the statically-non-map rules —
+        // adopts any concrete kind.
+        Binding::Value | Binding::Element(_) => {
             env.insert_name(name.clone(), kind);
             Ok(())
         }

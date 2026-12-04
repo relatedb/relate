@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use relate_core::Result;
 use relate_ir::{Clause, Expr, Query};
-use relate_names::TokenResolver;
+use relate_names::{SmallName, TokenResolver};
 
+use crate::binding::Binding;
 use crate::names::stage_output_names;
 use crate::order::{plan_match_strategies, MatchStrategy};
 use crate::pattern::{label_expr_contains_dynamic, pattern_contains_dynamic_operands};
@@ -169,18 +170,146 @@ fn walk_plan<'a>(
     }
 }
 
-/// Whether executing `plan` with these parameters would accept a float
-/// where the original literal is rejected at plan time (a slice bound or
-/// a list index). The plan-cache hit path uses this to fall back to the
-/// original statement, which reports the compile error.
-pub fn plan_has_bound_float_integer_site(
+/// Whether `plan`'s validity turns on the parameter values in a way the
+/// template text does not capture — the one hit-veto verb the facade's
+/// admission calls (REL8-2618; the LABS-1120 float-site gate composed
+/// with its UNWIND/FOR twin). The auto-literal guard installs once; each
+/// class classifier runs under it. A hit answering `true` is vetoed into
+/// an uncached compile, which re-derives the class under these parameters
+/// and reports the compile error itself.
+pub fn plan_has_bound_value_dependent_site(
     plan: &LogicalPlan,
     params: &std::collections::BTreeMap<String, relate_core::Value>,
 ) -> bool {
     let _auto = relate_core::AutoLiteralGuard::install(params);
+    plan_has_bound_float_integer_site(plan) || plan_has_bound_unwind_element_access(plan)
+}
+
+/// Whether executing `plan` with these parameters would accept a float
+/// where the original literal is rejected at plan time (a slice bound or
+/// a list index). Runs under the caller's auto-literal guard
+/// ([`plan_has_bound_value_dependent_site`]).
+fn plan_has_bound_float_integer_site(plan: &LogicalPlan) -> bool {
     plan_any_expr(plan, &mut |expr| {
         crate::literal::float_integer_site(expr).is_some()
     })
+}
+
+/// Whether `plan` holds an UNWIND/FOR whose verdict turns on the source
+/// values in a way the template text does not capture: the source
+/// resolves under the installed auto-literal guard to a list
+/// ([`crate::binding::Binding::of_unwind_source`] classifies its
+/// elements), and the alias — WITH/LET pass-throughs included
+/// ([`crate::binding::projected_item_binding`], the projection's own
+/// propagation rule) — reaches a position whose answer flips with the
+/// classification:
+/// - a map-read ([`crate::expr_check::map_read_operand`]) or a builtin
+///   whose rejected-kinds row refuses the kind
+///   ([`crate::expr_check::call_rejects_first_arg`]): reject when the
+///   elements pin a non-map kind, admit otherwise (`UNWIND [] AS t
+///   RETURN t.x` and `UNWIND [1] AS t RETURN t.x` share one template);
+/// - a var-length relationship reuse (the `plain_kind` gate in
+///   `crate::pattern`): admits only a list kind, so a map-valued source
+///   rejects where a list-valued one planned.
+///
+/// A user parameter never resolves as an auto literal, so the common
+/// parameterized UNWIND keeps its hits. One clause pass collects the
+/// aliases; one expression pass tests the expression positions.
+///
+/// Matching is name-scoped, not scope-scoped: `pinned` is one flat list
+/// over every part, stage and nested body, and a same-spelled alias in a
+/// sibling scope (a UNION arm, a second `CALL { }` body) collides. The
+/// veto reads a name as pinned when ANY entry pins it — a collision
+/// over-vetoes into an uncached compile (a wasted compile, the safe
+/// direction); an under-veto would serve a plan the cold compile
+/// rejects, which is the bug this gate exists to prevent.
+fn plan_has_bound_unwind_element_access(plan: &LogicalPlan) -> bool {
+    // Every UNWIND/FOR alias whose source resolves to a list, with its
+    // current element verdict — Value included: a position below may
+    // reject what a cached plan admitted under different values.
+    let mut pinned: Vec<(SmallName, Binding)> = Vec::new();
+    let mut varlen_reused: Vec<SmallName> = Vec::new();
+    walk_plan_clauses(plan, &mut |clause| match clause {
+        Clause::Unwind { expression, alias } => {
+            if let Some(relate_core::Value::List(items)) =
+                crate::literal::static_arg_value(expression)
+            {
+                pinned.push((alias.clone(), Binding::of_list_elements(&items)));
+            }
+        }
+        Clause::With { items, .. } => {
+            // The projection's scope rule: every item reads the INCOMING
+            // scope, never an earlier item of the same WITH — resolve
+            // against the snapshot, extend `pinned` with the outputs.
+            let incoming = pinned.clone();
+            for (i, item) in items.iter().enumerate() {
+                if let Some((name, binding)) =
+                    crate::binding::projected_item_binding(item, i, |v| {
+                        pinned_binding(&incoming, v)
+                    })
+                {
+                    pinned.push((SmallName::from_name(&name), binding));
+                }
+            }
+        }
+        Clause::Match { patterns, .. } => {
+            // The reuse gate's own classification: every name a pattern
+            // binds as a list (a var-length rel, a QPP group variable)
+            // is a name whose outer pre-binding the `plain_kind` gate
+            // consults.
+            for pattern in patterns {
+                for (name, binding) in crate::binding::pattern_local_bindings(pattern) {
+                    if binding == Binding::List {
+                        varlen_reused.push(name.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+    if pinned.is_empty() {
+        return false;
+    }
+    // A var-length reuse of a list-sourced alias flips with the verdict:
+    // veto unless the current values classify as a list.
+    if pinned.iter().any(|(alias, binding)| {
+        binding.plain_kind() != Binding::List && varlen_reused.contains(alias)
+    }) {
+        return true;
+    }
+    plan_any_expr(plan, &mut |expr| {
+        if let Some(base) = crate::expr_check::map_read_operand(expr) {
+            return matches!(base, Expr::Variable(v) if has_element_entry(&pinned, v));
+        }
+        if let Expr::Function { name, args, .. } = expr {
+            if let Some(Expr::Variable(v)) = args.first() {
+                return pinned
+                    .iter()
+                    .filter(|(alias, _)| alias == v)
+                    .any(|(_, b)| crate::expr_check::call_rejects_first_arg(name, args, *b));
+            }
+        }
+        false
+    })
+}
+
+/// Whether any pinned entry for `v` carries an element binding — the
+/// name-scoped read the map-read arm uses.
+fn has_element_entry(pinned: &[(SmallName, Binding)], v: &SmallName) -> bool {
+    pinned
+        .iter()
+        .any(|(alias, b)| alias == v && *b != Binding::Value)
+}
+
+/// The alias→binding membership lookup the WITH/LET propagation reads:
+/// the LAST entry wins, the scope rule a later projection rebinding
+/// follows.
+fn pinned_binding(pinned: &[(SmallName, Binding)], v: &SmallName) -> Option<Binding> {
+    pinned
+        .iter()
+        .rev()
+        .find(|(alias, _)| alias == v)
+        .map(|(_, binding)| *binding)
 }
 
 /// The parameter names `plan` references (`$name`), each once, in the

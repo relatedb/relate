@@ -14,6 +14,11 @@ fn a_statically_non_map_target_is_refused_at_compile_time() {
         "WITH 'x' AS u RETURN u{}.c AS v",
         "WITH 1 AS u RETURN u{.*} AS v",
         "WITH [1] AS u RETURN u{k: 1} AS v",
+        // A statically-known non-map UNWIND element is refused at compile
+        // time too (REL8-2618), whatever the row count.
+        "UNWIND ['x'] AS u RETURN u{}.c AS v",
+        "UNWIND [1] AS u RETURN u{.*} AS v",
+        "UNWIND [[1]] AS u RETURN u{k: 1} AS v",
         // No row reaches the projection: still refused.
         "MATCH (n:Nope) WITH 'x' AS u RETURN u{} AS v",
     ] {
@@ -31,23 +36,14 @@ fn a_statically_non_map_target_is_refused_at_compile_time() {
 #[test]
 fn a_runtime_non_map_target_is_the_type_mismatch() {
     let mut conn = common::connection();
-    for (query, actual) in [
-        ("UNWIND ['x'] AS u RETURN u{}.c AS v", "String"),
-        ("UNWIND [1] AS u RETURN u{.*} AS v", "Integer"),
-        ("UNWIND [[1]] AS u RETURN u{k: 1} AS v", "List"),
-        (
-            "UNWIND [date('2024-01-02')] AS u RETURN u{.year} AS v",
-            "Date",
-        ),
-    ] {
-        let text = common::err_text(conn.execute(query));
-        assert!(
-            text.contains(&format!(
-                "Type mismatch: expected Map, Node or Relationship but was {actual}"
-            )),
-            "{query}: {text}"
-        );
-    }
+    // A temporal element is a settable value type, so its binding stays
+    // undecided and the per-row check answers (REL8-2618).
+    let text =
+        common::err_text(conn.execute("UNWIND [date('2024-01-02')] AS u RETURN u{.year} AS v"));
+    assert!(
+        text.contains("Type mismatch: expected Map, Node or Relationship but was Date"),
+        "{text}"
+    );
 }
 
 #[test]

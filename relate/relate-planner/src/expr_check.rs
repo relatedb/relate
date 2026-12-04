@@ -23,6 +23,8 @@ use crate::validate::chain::validate_nested_body;
 mod function_meta;
 pub(crate) mod shadowing;
 
+pub(crate) use function_meta::call_rejects_first_arg;
+
 use crate::literal::is_static_non_bool;
 use function_meta::apply_function_meta;
 use shadowing::{reject_binding_shadowing, reject_projection_shadowing};
@@ -121,19 +123,33 @@ pub(crate) fn is_delete_target(expr: &Expr) -> bool {
     )
 }
 
+/// The operand an expression reads as a map: a property access's base or
+/// a map projection's target (which the projection reads as a map,
+/// whatever its items). The one extractor for a caller that does not
+/// already know the expression's shape — the plan-cache hit veto's alias
+/// test; the `reject_property_on_non_map` arms destructure their own
+/// known shapes directly.
+pub(crate) fn map_read_operand(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Property { expr: base, .. } | Expr::MapProjection { expr: base, .. } => Some(base),
+        _ => None,
+    }
+}
+
 /// The one property-access-on-non-map rejection: a variable bound to a
-/// path, scalar, or list has no properties to read. Shared by the
-/// `Expr::Property` arm and the map projection's target (which the
-/// projection reads as a map), so "what is not map-like" is decided once;
-/// any other operand's kind is the runtime's to judge.
+/// path or a statically non-map kind ([`Binding::is_statically_non_map`]
+/// — a WITH-projected literal or a pinned UNWIND/FOR element) has no
+/// properties to read. Both map-read positions ([`map_read_operand`])
+/// share it, so "what is not map-like" is decided once; any other
+/// operand's kind is the runtime's to judge.
 fn reject_property_on_non_map(env: &Env, operand: &Expr) -> Result<()> {
     let Expr::Variable(v) = operand else {
         return Ok(());
     };
-    if matches!(
-        env.get_name(v),
-        Some(&Binding::Path | &Binding::Scalar | &Binding::List)
-    ) {
+    if env
+        .get_name(v)
+        .is_some_and(|binding| *binding == Binding::Path || binding.is_statically_non_map())
+    {
         return Err(
             Error::invalid_argument_type("property access on a non-map value").into_syntax(),
         );

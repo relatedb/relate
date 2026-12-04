@@ -130,7 +130,7 @@ pub(crate) fn static_literal(expr: &Expr) -> Option<LiteralKind> {
     }
 }
 
-fn literal_kind(value: &Value) -> LiteralKind {
+pub(crate) fn literal_kind(value: &Value) -> LiteralKind {
     match value {
         Value::Null => LiteralKind::Null,
         Value::Bool(_) => LiteralKind::Bool,

@@ -380,10 +380,13 @@ fn name_is_legal(
             Ok(())
         }
         // legacy reuse for a var-length rel: no group owns it, and any
-        // outer pre-binding is absent or a list
+        // outer pre-binding is absent or a list (a pinned UNWIND/FOR list
+        // element included — it IS a list)
         GroupOrigin::VarLengthRel
             if !seen.contains(name)
-                && matches!(outer.get_name(name), None | Some(Binding::List)) =>
+                && outer
+                    .get_name(name)
+                    .is_none_or(|b| b.plain_kind() == Binding::List) =>
         {
             Ok(())
         }

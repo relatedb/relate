@@ -4,6 +4,7 @@
 mod function_args;
 mod next_stage_aggregation;
 mod semantic_error_corpus;
+mod unwind_element_typing;
 
 use relate_front::parse_and_lower;
 use relate_ir::{Clause, Expr, OrderItem};
