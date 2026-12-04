@@ -23,4 +23,7 @@ libc = { workspace = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+# The week-form control rows the parse-level unit tests share with the
+# end-to-end layer (`temporal::WEEK_FORM_DATE_CONTROLS`).
+relate-test-support = { workspace = true }
 tempfile = { workspace = true }

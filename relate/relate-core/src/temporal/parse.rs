@@ -211,8 +211,9 @@ pub(super) enum YearRule {
 /// the sign-and-digits grammar — at most one leading sign, digits
 /// after (`++2024-01-01`, `-+2024-01-01` and `+abc-01-01` are not
 /// years) — so a width-passing field that names no number declines
-/// here. The one rule the one dashed reader states, inside
-/// [`parse_dashed_calendar`], for both of its grammars; the seam's
+/// here. The one rule both year readers state — inside
+/// [`parse_dashed_calendar`] for both of its grammars, and inside
+/// [`parse_week_date`] for the week spellings; the seam's
 /// [`YearRule`] widens or keeps the widths.
 fn admissible_year(field: &str, rule: YearRule) -> Option<i64> {
     // The sign is one byte, so one to nine digits behind it is a field
@@ -485,39 +486,82 @@ fn parse_date_flexible(s: &str) -> Option<NaiveDate> {
         .find_map(|t| DATE_FORMS.iter().find_map(|form| form(t)))
 }
 
-/// The ISO week date form — the week row of [`DATE_FORMS`], reading its
-/// year field through the one admission ([`admissible_year`], the
-/// literal seam's strict widths) like every other year-reading site: a
-/// signed week year is the expanded spelling at one to nine digits
-/// (live-verified 2026.10.1: `+2024-W01-1` and the short `+999-W01-1`
-/// parse there — the latter to 0998-12-31, week one of an ISO year
-/// that begins the previous December — while the ten-digit
-/// `+0000002024-W01-1` and the unsigned short `999-W01` are
-/// unparseable text), and an unsigned one exactly four digits.
+/// The week and week-date rows of [`DATE_FORMS`]: the ISO week
+/// spellings — dashed `YYYY-Www[-D]`, compact `YYYYWww[D]` — under the
+/// reference engine's own tail grammar (live-verified 2026.10.1): a
+/// week of one or two digits, a day-of-week of exactly one digit
+/// naming 1-7, the day absent meaning Monday. The spelling rides the
+/// split the year part is read from: a trailing `-` on the year
+/// segment is the dashed form's own separator, consumed there, and its
+/// absence is the compact form — a leading sign is part of the year in
+/// either, never the marker (a signed compact week-date `-999W011` is
+/// the compact spelling reading week 01 day 1, not a dashed one
+/// misreading the tail as a two-digit week). The year part then
+/// reaches the one admission, [`admissible_year`], in the same
+/// sign-bearing shape [`parse_dashed_calendar`]'s leftmost segment
+/// does — the literal seam's [`YearRule::Strict`] widths, this row the
+/// literal's as every ladder row is (the stored decode never reaches
+/// the week row: a stored value spells the canonical dashed form the
+/// civil walk reads): unsigned exactly four digits, a signed year the
+/// sign plus one to nine — the reference engine's own year rule, week
+/// spellings included (live-verified 2026.10.1: it answers its
+/// unparseable-text rejection for `10000-W01`, `999-W01` and the
+/// ten-digit zero-padded `+0000002024-W01-1`, while `0999-W01`, the
+/// one-digit week `2026W1`, and the signed spellings `+10000-W01`,
+/// `-0001-W01`, `+2024-W01-1` and the short `+999-W01-1` — the latter
+/// to 0998-12-31, week one of an ISO year that begins the previous
+/// December — parse) — where the reader this row replaces took the
+/// unsigned run at any width and dropped a leading `-` with its split.
 fn parse_week_date(s: &str) -> Option<NaiveDate> {
-    let compact = s.contains('W') && !s.contains('-');
-    let rest = s.split_once('W')?.1;
-    let year = i32::try_from(admissible_year(
-        s.split(['W', '-']).next()?,
-        YearRule::Strict,
-    )?)
-    .ok()?;
-    if compact {
-        if rest.len() >= 3 {
-            let week: u32 = rest.get(..2)?.parse().ok()?;
-            let dow = rest.get(2..)?.parse::<u32>().unwrap_or(1);
-            return date_from_week(year, week, weekday_from_i(i64::from(dow))).ok();
+    let (year_segment, tail) = s.split_once('W')?;
+    let (year_part, dashed) = match year_segment.strip_suffix('-') {
+        Some(year_part) => (year_part, true),
+        None => (year_segment, false),
+    };
+    let year = i32::try_from(admissible_year(year_part, YearRule::Strict)?).ok()?;
+    // The tail's one shape split: the dashed tail carries its own `-`
+    // separator between the fields, the compact tail is a digit run
+    // whose width is the shape — one or two digits a week alone,
+    // three a week and its day.
+    let (week_part, day_part) = if dashed {
+        match tail.split_once('-') {
+            Some((week_part, day_part)) => (week_part, Some(day_part)),
+            None => (tail, None),
         }
-        let week: u32 = rest.parse().ok()?;
-        return date_from_week(year, week, Weekday::Mon).ok();
+    } else {
+        match tail.len() {
+            1 | 2 => (tail, None),
+            3 => (tail.get(..2)?, Some(tail.get(2..)?)),
+            _ => return None,
+        }
+    };
+    // The fields' one gate, the read both arms share: a week of one
+    // or two digits and a day of exactly one, digit runs only —
+    // `str`'s own integer parse would admit a leading sign
+    // (`2026W+1` as week 1), and the shape match alone bounds
+    // nothing (a third dashed field rides the day's width check).
+    let week = (1..=2).contains(&week_part.len()) && week_part.bytes().all(|b| b.is_ascii_digit());
+    let day = day_part
+        .map(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit())
+        .unwrap_or(true);
+    if !(week && day) {
+        return None;
     }
-    let parts: Vec<&str> = rest.split('-').collect();
-    let week: u32 = parts.first()?.parse().ok()?;
-    let dow = parts
-        .get(1)
-        .and_then(|p| p.parse::<i64>().ok())
-        .unwrap_or(1);
-    date_from_week(year, week, weekday_from_i(dow)).ok()
+    let week: u32 = week_part.parse().ok()?;
+    // The day-of-week's one literal read: a single digit 1-7 mapped
+    // through `weekday_from_i`, whose total (the constructor fields'
+    // own deliberately total map) is not this grammar's gate — the
+    // literal bounds the day here and declines `0` and `8` (the
+    // reference engine's own rejections, live-verified 2026.10.1),
+    // Monday only when the day is absent.
+    let dow = match day_part {
+        Some(day_part) => {
+            let day = day_part.parse::<i64>().ok()?;
+            (1..=7).contains(&day).then(|| weekday_from_i(day))?
+        }
+        None => Weekday::Mon,
+    };
+    date_from_week(year, week, dow).ok()
 }
 
 fn parse_ordinal_date(s: &str) -> Option<NaiveDate> {

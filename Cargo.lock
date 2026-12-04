@@ -3368,6 +3368,7 @@ dependencies = [
  "chrono-tz",
  "libc",
  "relate-model",
+ "relate-test-support",
  "serde",
  "serde_json",
  "tempfile",
