@@ -161,27 +161,30 @@ fn a_short_zone_name_resolves_on_every_map_form() {
 /// `time`/`datetime` source; it used to fall through the reader's missing
 /// civil arm and silently default to midnight. Its date half stays
 /// unrepresentable as a `NaiveDate`, so the date reader answers the authored
-/// unreadable-source rejection.
+/// unreadable-source rejection. The nine-digit bound the literal parse caps
+/// is the widest civil year a literal can spell (REL8-2831); any year past
+/// chrono's range carries the same civil arm, so the bound's own edge
+/// exercises it.
 #[test]
 fn a_civil_datetime_source_supplies_its_time_but_not_a_date() {
     let mut c = connection();
     assert_eq!(
         scalar_one(
             &mut c,
-            "RETURN time(localdatetime('+4294967397-01-01T12:30')).hour AS x",
+            "RETURN time(localdatetime('+999999999-01-01T12:30')).hour AS x",
         ),
         Value::Int(12)
     );
     assert_eq!(
         text(
             &mut c,
-            "RETURN toString(localtime({time: localdatetime('+4294967397-01-01T12:30')})) AS x"
+            "RETURN toString(localtime({time: localdatetime('+999999999-01-01T12:30')})) AS x"
         ),
         "12:30:00"
     );
     let err =
-        err_text(c.query("RETURN date({date: localdatetime('+4294967397-01-01T12:30')}) AS x"));
-    assert!(err.contains("Cannot get the date of: +4294967397"), "{err}");
+        err_text(c.query("RETURN date({date: localdatetime('+999999999-01-01T12:30')}) AS x"));
+    assert!(err.contains("Cannot get the date of: +999999999"), "{err}");
 }
 
 /// RB3: the epoch router reads the same non-null presence notion as every

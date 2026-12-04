@@ -10,7 +10,9 @@ use chrono_tz::Tz;
 
 use crate::{Error, Result};
 
-use super::parse::{chrono_year_max, chrono_year_min, parse_wall, split_offset, CivilWall, Wall};
+use super::parse::{
+    chrono_year_max, chrono_year_min, parse_wall, split_offset, CivilWall, Wall, YearRule,
+};
 use super::rejection::{invalid_timezone_value, unparseable_temporal_text};
 use super::zone::{
     parse_offset, prefixed_zone_id, resolve_wall_forward, strip_zone_prefix, sub_offset, zone_kind,
@@ -59,7 +61,11 @@ struct LiteralZoneSpec<'a> {
     want: Option<i32>,
 }
 
-pub(super) fn parse_zoned_dt(s: &str, zone_tail: ZoneTailRule) -> Result<Temporal> {
+pub(super) fn parse_zoned_dt(
+    s: &str,
+    zone_tail: ZoneTailRule,
+    year_rule: YearRule,
+) -> Result<Temporal> {
     // The bracket, when present, ends the body: the core is split once,
     // and the bracket decides what the offset that split finds is —
     // beside a bracket it disambiguates the wall clock inside a DST
@@ -80,7 +86,7 @@ pub(super) fn parse_zoned_dt(s: &str, zone_tail: ZoneTailRule) -> Result<Tempora
     // classified rejection answers before any zone completion, so no
     // resolution or offset error can mask it; each decoded
     // representation completes through its own delegation.
-    let wall = parse_wall(TemporalKind::DateTime, body)?;
+    let wall = parse_wall(TemporalKind::DateTime, body, year_rule)?;
     // The shared classification step, then the entry's zone-tail rule
     // answered at the bracket it governs: the Cypher literal's bracket
     // is a region-id position, the stored-value decode admits every id

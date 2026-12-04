@@ -448,10 +448,18 @@ mod tests {
 
     // B1: an extreme civil year must not wrap into a plausible-looking one —
     // `*year as i32` turned `4294967397` into year 101 and answered a wrong
-    // LocalDateTime instead of the ISO-string fallback.
+    // LocalDateTime instead of the ISO-string fallback. Built directly, like
+    // the C6 twin below: a year that wide is past the nine-digit bound the
+    // literal parse caps, but the bridge must stay honest should any seam
+    // hand it one.
     #[test]
     fn a_civil_year_past_i32_keeps_its_iso_string() {
-        let t = crate::temporal::parse_iso("localdatetime", "+4294967397-01-01T12:00").unwrap();
+        let t = Temporal::CivilDateTime {
+            year: 4_294_967_397,
+            month: 1,
+            day: 1,
+            time: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+        };
         match value_to_cypher(&Value::Temporal(t)) {
             CypherValue::Str(s) => {
                 assert!(s.contains("4294967397"), "{s}");

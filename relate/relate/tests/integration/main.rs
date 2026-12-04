@@ -215,6 +215,7 @@ mod temporal_map_field_policy;
 mod temporal_map_null_time_source;
 mod temporal_pattern_safety;
 mod temporal_separator_zone_case;
+mod temporal_signed_year_digit_count;
 mod temporal_string_whitespace;
 mod temporal_time_designator;
 mod temporal_truncate_units;

@@ -27,6 +27,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use crate::common;
 use relate::{binding_error_metadata, Database, Value};
 
 const OVERFLOW_QUERIES: &[&str] = &[
@@ -55,27 +56,37 @@ const OVERFLOW_QUERIES: &[&str] = &[
 ];
 
 /// The historical Sub/abs repro derived `i64::MIN` months through
-/// `duration.between` over unbounded civil years. Duration assembly now
-/// applies the one representability bound (`Temporal::duration_checked`), so
-/// the between itself is the honest range error instead of handing a
-/// non-representable `Duration` to the next integer op.
+/// `duration.between` over unbounded civil years — an input class the
+/// nine-digit year bound closed (a nineteen-digit year is unparseable text
+/// now, and the map constructor and temporal arithmetic were never wider
+/// than the bound). Duration assembly still applies the one
+/// representability bound (`Temporal::duration_checked`) to every
+/// reachable shape, so duration arithmetic past the bound is the
+/// honest range error instead of handing a non-representable `Duration`
+/// to the next integer op. Each operand here is inside the bound on
+/// its own — `P2000000000000M` constructs, its average-length seconds
+/// well under `i64` — and only the sum leaves it, so every query
+/// reaches the addition and the seam is what refuses it (an
+/// `i64::MAX`-months literal is refused at construction already and
+/// never reaches an operator).
 #[test]
-fn temporal_derived_overflow_stops_at_the_duration_seam() {
-    let db = Database::open(":memory:").unwrap();
-    let mut conn = db.connect().unwrap();
+fn duration_assembly_overflow_stops_at_the_duration_seam() {
+    let mut c = common::connection();
     for query in [
-        r#"RETURN duration.between(date('+768614336404564650-09-01'), date('+0000-01-01'))"#,
-        r#"RETURN (duration.between(date('+768614336404564650-09-01'), date('+0000-01-01'))).months - 1"#,
-        r#"RETURN abs(duration.between(date('+768614336404564650-09-01'), date('+0000-01-01')).months)"#,
+        r#"RETURN duration('P2000000000000M') + duration('P2000000000000M')"#,
+        r#"RETURN (duration('P2000000000000M') + duration('P2000000000000M')).months - 1"#,
+        r#"RETURN abs(duration('P2000000000000M') + duration('P2000000000000M')).months"#,
     ] {
-        let err = match conn.query(query) {
-            Ok(_) => panic!("query must fail with an error: {query}"),
-            Err(e) => e,
-        };
+        let err = common::refused_literal(&mut c, query);
         assert!(
             err.to_string().contains("temporal value out of range"),
             "query must fail with the duration range error: {query} (got: {err})"
         );
+        // The two-facet assertion `overflowing_integer_ops_error` below
+        // carries: the detail text, then the class — the representability
+        // refusal is a `TypeError`-class failure, matched on the class,
+        // never only the rendering.
+        common::assert_error_class(&err, "TypeError", query);
     }
 }
 

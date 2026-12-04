@@ -50,11 +50,13 @@ fn month_end_between_answers_days_through_the_query_path() {
             "RETURN toString(duration.inMonths(localdatetime('2024-01-29T12:00'), localdatetime('2024-02-29T06:00'))) AS c",
             "PT0S",
         ),
-        // Unbounded civil years answer what the chrono range answers for
-        // the same calendar positions (the raw day-of-month difference
-        // used to shape this pair as `P1M-2D`).
+        // A civil year beyond chrono's range answers what the chrono range
+        // answers for the same calendar positions (the raw day-of-month
+        // difference used to shape this pair as `P1M-2D`). The nine-digit
+        // bound the literal parse caps is the widest year a literal can
+        // spell, and 999999996 keeps the leap-year Feb 29 end.
         (
-            "RETURN toString(duration.between(date('+9000000000000000000-01-31'), date('+9000000000000000000-02-29'))) AS c",
+            "RETURN toString(duration.between(date('+999999996-01-31'), date('+999999996-02-29'))) AS c",
             "P29D",
         ),
     ] {
