@@ -242,3 +242,47 @@ fn test_temporal_equality_uses_the_canonical_text() {
         assert!(!a.eq(&native).unwrap());
     });
 }
+
+#[test]
+fn test_years_outside_the_stdlib_range_cross_as_iso_strings() {
+    with_py(|py| {
+        // Inside chrono's range (10000..=262143, 0 and negatives) and past
+        // it: one spelling, the engine's ISO text, for every temporal kind
+        // that carries a year.
+        for (expr, text) in [
+            ("date('+10000-01-01')", "+10000-01-01"),
+            ("date('+262143-12-31')", "+262143-12-31"),
+            ("date('+999999999-01-01')", "+999999999-01-01"),
+            ("date('0000-01-01')", "0000-01-01"),
+            ("date('-0001-06-15')", "-0001-06-15"),
+            ("localdatetime('+10000-01-01T12:30')", "+10000-01-01T12:30"),
+            (
+                "localdatetime('+10000-01-01T12:30:00.123456789')",
+                "+10000-01-01T12:30:00.123456789",
+            ),
+            ("datetime('+10000-01-01T12:30Z')", "+10000-01-01T12:30Z"),
+            (
+                "datetime('-0001-01-01T12:30+01:00')",
+                "-0001-01-01T12:30+01:00",
+            ),
+        ] {
+            let (value, type_name) = temporal_result(py, expr);
+            assert_eq!(type_name, "str", "{expr}");
+            assert_eq!(value.extract::<String>().unwrap(), text, "{expr}");
+        }
+    });
+}
+
+#[test]
+fn test_stdlib_year_bounds_stay_stdlib_values() {
+    with_py(|py| {
+        for (expr, type_name) in [
+            ("date('0001-01-01')", "date"),
+            ("date('9999-12-31')", "date"),
+            ("localdatetime('0001-01-01T00:00')", "datetime"),
+            ("datetime('9999-12-31T23:59:59Z')", "datetime"),
+        ] {
+            assert_eq!(temporal_result(py, expr).1, type_name, "{expr}");
+        }
+    });
+}

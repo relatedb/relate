@@ -77,7 +77,8 @@ carries the engine's canonical rendering (`.text`, also `str()`), the
 `.nanosecond`, `.zone_name` and `.offset_seconds` the stdlib type drops, and a
 `.to_native()` escape hatch that returns the lossy stdlib equivalent. So a
 command-line user and a Python user see the same instant, to the nanosecond and
-with the same zone.
+with the same zone. A date or datetime with a year outside `1..=9999` (which
+`datetime` cannot hold) arrives as its canonical ISO string.
 
 For quick visual exploration, the optional `relate.viz` module builds a
 `neo4j_viz.VisualizationGraph` directly from a query result's graph elements —

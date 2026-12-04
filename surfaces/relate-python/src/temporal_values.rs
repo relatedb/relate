@@ -8,7 +8,9 @@
 //! that is lossless, so DB-API consumers are unaffected. [`Temporal`] appears
 //! only for the two losses stdlib types cannot avoid: sub-microsecond
 //! nanoseconds (stdlib temporals hold whole microseconds) and an IANA zone
-//! name (stdlib holds a fixed offset only).
+//! name (stdlib holds a fixed offset only). A date, local datetime or datetime
+//! whose year lies outside the stdlib's `1..=9999` crosses as the engine's ISO
+//! string instead (see `convert::temporal_to_py`).
 //!
 //! A duration is always a [`Duration`] (ADR-0502 §1): `datetime.timedelta`
 //! normalizes hours into days (`PT36H` would equal `P1DT12H`, which Cypher
@@ -376,6 +378,12 @@ pub(super) fn localdatetime_to_py(
             ),
         )?
         .unbind())
+}
+
+/// Whether a stdlib `datetime.date` / `datetime.datetime` holds `year`
+/// (`datetime.MINYEAR..=datetime.MAXYEAR`).
+pub(super) fn stdlib_year(year: i32) -> bool {
+    (1..=9999).contains(&year)
 }
 
 /// Whether a stdlib temporal carries the value without loss on the

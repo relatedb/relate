@@ -145,6 +145,12 @@ zone never equals the offset it denotes, while `Z` equals `+00:00` — both
 render `Z`). `Temporal` is a result type: to pass a temporal as a parameter,
 use the stdlib types above.
 
+A `DATE`, `LOCAL_DATETIME` or `DATETIME` whose year lies outside the stdlib's
+`1..=9999` (year 0, negative years, and far years such as `+10000-01-01`, up
+to the engine's ±999999999) arrives as a `str`: the engine's canonical
+ISO-8601 rendering, signed beyond four digits (`"+10000-01-01"`). One rule
+covers every such year, whether or not the engine's date library holds it.
+
 ```python
 import relate
 

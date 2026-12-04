@@ -150,7 +150,9 @@ params=None)`, mirroring `execute`.
   or an IANA zone name comes back as `relate.Temporal` — read `.text` (the
   engine's canonical ISO text, also `str()`), `.nanosecond`, `.zone_name`,
   `.offset_seconds`, or `.to_native()` for the lossy stdlib value. Nodes come
-  back as rich `Node` objects, not dicts.
+  back as rich `Node` objects, not dicts. A date or datetime with a year
+  outside 1..=9999 (e.g. `date('+10000-01-01')`) comes back as its canonical
+  ISO `str` (`"+10000-01-01"`), never a stdlib object.
 - Durations are always `relate.Duration` (`.months`, `.days`,
   `.seconds`, `.nanoseconds`; `str()` is the ISO text) — never a
   `timedelta`, so `PT36H != P1DT12H`. `.to_timedelta()` is the explicit

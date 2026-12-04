@@ -113,8 +113,9 @@ graph.nodes, graph.relationships          # de-duplicated, id-ordered
 
 Temporal results come back as stdlib types when that is lossless and as
 `relate.Temporal` (nanoseconds, IANA zone) when it is not; durations are
-always `relate.Duration`. Node and relationship `element_id` equals Cypher's
-`elementId()`, so `WHERE elementId(n) = $id` finds the entity again. For a
+always `relate.Duration`. A date or datetime with a year outside 1..=9999
+arrives as its canonical ISO string (`"+10000-01-01"`). Node and relationship
+`element_id` equals Cypher's `elementId()`, so `WHERE elementId(n) = $id` finds the entity again. For a
 quick picture, `relate.viz.to_visualization_graph(...)` builds a
 [neo4j-viz](https://pypi.org/project/neo4j-viz/) graph.
 

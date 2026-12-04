@@ -69,6 +69,9 @@ which path served it (`value_scan: 1` means the packed matrix declined, ADR-0705
   days, seconds and nanoseconds as Cypher keeps them, so `PT36H !=
   P1DT12H`; `.to_timedelta()` is the explicit lossy projection. Bind
   `relate.Duration(months=1)` for a month duration.
+- **Years outside 1..=9999 arrive as `str`** — a date or datetime with year
+  0, a negative year or a far year (`date('+10000-01-01')`) cannot be a
+  `datetime`; it crosses as the engine's ISO text (`"+10000-01-01"`).
 - **Vectors are `relate.Vector`** at every depth (`.coordinate_type`,
   `.dimension`, `.values`), never a dict; build new ones in Cypher with
   `vector($list, 3, FLOAT32)`.
