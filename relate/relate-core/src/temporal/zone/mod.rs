@@ -415,20 +415,23 @@ pub(super) fn resolve_wall_forward(
 /// rule (ADR-0178) over the frame's two shapes: a tz-database
 /// `calendar` (a [`calendar_zone`] reading) resolves the wall clock the
 /// way [`resolve_wall_forward`] does — a DST gap shifts the clock
-/// forward by the gap, an overlap keeps the occurrence at `offset`
-/// while it is one of the two — and an offset-completable spelling
-/// (`None`) carries no calendar to re-resolve against, so the wall
-/// clock and its offset stand. Returns the resolved wall clock and its
-/// offset: the one stepped-wall policy the additive family's civil
-/// steps ([`super::arith`]) and the difference family's stepped start
-/// ([`super::between`]) both apply.
+/// forward by the gap, an overlap picks its occurrence by `overlap` —
+/// and an offset-completable spelling (`None`) carries no calendar to
+/// re-resolve against, so the wall clock and the frame's fixed `offset`
+/// stand. Returns the resolved wall clock and its offset: the one
+/// frame-wall policy the additive family's civil steps
+/// ([`super::arith`], [`OverlapPolicy::Prefer`] the value's own offset)
+/// and the difference family's naive side ([`super::between`],
+/// [`OverlapPolicy::Earliest`] — a wall clock that names no offset of
+/// its own, the reference engine's `ZonedDateTime.of`) both apply.
 pub(super) fn resolve_frame(
     local: NaiveDateTime,
     calendar: Option<&str>,
     offset: i32,
+    overlap: OverlapPolicy,
 ) -> Result<(NaiveDateTime, i32)> {
     match calendar {
-        Some(zone) => resolve_wall_forward(zone, local, OverlapPolicy::Prefer(offset)),
+        Some(zone) => resolve_wall_forward(zone, local, overlap),
         None => Ok((local, offset)),
     }
 }

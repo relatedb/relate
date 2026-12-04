@@ -18,36 +18,6 @@ fn time_of_day(hour: u32, minute: u32) -> Temporal {
     }
 }
 
-/// The zoned-datetime path delegates to the exported resolver, keeping its
-/// `Option` contract: a zoned wall clock resolves, a DST gap yields `None`
-/// and surfaces as the path's existing error (ADR-0178).
-#[test]
-fn duration_between_zoned_wall_clock_delegates_to_resolver() {
-    let zoned = parse_iso("datetime", "2015-01-01T00:00[Europe/Stockholm]").unwrap();
-    let local = Temporal::LocalDateTime(
-        NaiveDate::from_ymd_opt(2015, 1, 1)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap(),
-    );
-    assert_eq!(
-        duration_between(&local, &zoned).unwrap().iso_string(),
-        "PT0S"
-    );
-
-    let gap = Temporal::LocalDateTime(
-        NaiveDate::from_ymd_opt(2021, 3, 28)
-            .unwrap()
-            .and_hms_opt(2, 30, 0)
-            .unwrap(),
-    );
-    let gap_zone = parse_iso("datetime", "2021-03-28T01:00[Europe/Stockholm]").unwrap();
-    assert_eq!(
-        duration_between(&gap, &gap_zone),
-        Err(Error::ty("duration.between"))
-    );
-}
-
 /// The time-of-day domain has no months or days between operands, but a
 /// readable date-like operand still yields the pinned all-zero triple through
 /// `shaped_duration` (the guard that used to short-circuit this was removed
