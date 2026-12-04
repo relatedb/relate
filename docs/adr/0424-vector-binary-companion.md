@@ -148,3 +148,10 @@ GiB. The matrix leads the value scan by 1.24x at 100,000 and about 1.2x at
 10,000 x 1024, 100,000 x 1024 and 1,000,000 x 1024. Step 3: a no-lost-top-k
 test, scalar against SIMD, the ISA gate. Step 2: estimator error, seed
 determinism, the declines, build cost, PROFILE tests.
+
+## Later references
+
+[ADR-0780](./0780-companion-default-on.md): the default flip decision 7
+deferred. The companion is on by default for a BINARY-quantized index (the
+DDL default); `RELATE_VECTOR_COMPANION=off` is the escape hatch, and
+non-BINARY indexes keep the exact paths.

@@ -9,9 +9,10 @@
 //! the test-store open policy), `checkpoint` (the ADR-0120 format-marker
 //! assertion), `env_seam` (the reentrant lock every env pin and test
 //! store open runs under), `show_variants` (the CIP-275 display-variant
-//! fixtures) and `fulltext` (the fulltext family's scaffolding). Callers
-//! name the submodule (`common::store::opts`); nothing is re-exported
-//! here.
+//! fixtures), `fulltext` (the fulltext family's scaffolding), `companion`
+//! (the vector companion's test switch), `plan` (the plan-tree probes) and
+//! `vector` (the vector-SEARCH statement fixtures). Callers name the
+//! submodule (`common::store::opts`); nothing is re-exported here.
 //!
 //! Each including test crate uses a different subset of these helpers, so
 //! the ones it does not use would warn as dead code — allow it module-wide.
@@ -28,6 +29,7 @@ pub mod plan;
 pub mod show_variants;
 pub mod store;
 pub mod vault;
+pub mod vector;
 
 use std::collections::BTreeMap;
 
@@ -486,6 +488,40 @@ pub fn params(entries: &[(&str, relate::Value)]) -> BTreeMap<String, relate::Val
         .iter()
         .map(|(name, value)| ((*name).to_string(), value.clone()))
         .collect()
+}
+
+/// The `(id, score bits)` rows a vector SEARCH returns, in answer order —
+/// the vector suites' one answer reader (the `answer` helper each used to
+/// copy), so the row shape and the panic text live once.
+pub fn answer(
+    c: &mut relate::Connection,
+    statement: &str,
+    p: &BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    run_with_params(c, statement, p.clone())
+        .rows
+        .iter()
+        .map(|row| match (&row[0], &row[1]) {
+            (relate::Value::Int(id), relate::Value::Float(score)) => (*id, score.to_bits()),
+            other => panic!("a SEARCH row yields an int id and a float score, got {other:?}"),
+        })
+        .collect()
+}
+
+/// The exact `Value` scan's answer at `c`'s snapshot: an unrelated
+/// uncommitted write makes the cached serve paths (the companion and the
+/// matrix) decline, then the transaction rolls back. The oracle every
+/// differential suite compares a cached answer against.
+pub fn declined_answer(
+    c: &mut relate::Connection,
+    statement: &str,
+    p: &BTreeMap<String, relate::Value>,
+) -> Vec<(i64, u64)> {
+    c.begin().unwrap();
+    c.query("CREATE (:Scratch)").unwrap();
+    let rows = answer(c, statement, p);
+    c.rollback().unwrap();
+    rows
 }
 
 /// A temporal DATE value built from its ISO text — the bound-parameter

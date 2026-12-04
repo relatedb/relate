@@ -109,6 +109,12 @@ KEEP_ALWAYS = {
         "vortex_codec_capability": "asserts an unopted open leaves the shard codec "
         "uninstalled, which holds only in a process where no earlier open opted "
         "in — the codec registry is process-wide, a reason no text scan can see",
+        "vector_companion_default": "asserts the production default and the "
+        "escape hatch of RELATE_VECTOR_COMPANION, which the shared binary's "
+        "first open pins behind its test-hooks label allow-list: a merged file "
+        "would test the allow-list, not the default. The switch is read per "
+        "search, outside the env seam's open-time serialization — a reason no "
+        "text scan can see",
     },
 }
 

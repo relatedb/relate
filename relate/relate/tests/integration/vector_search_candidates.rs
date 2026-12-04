@@ -7,11 +7,15 @@
 //! copy-on-write relabel is absent from both the postings and
 //! `created_nodes`).
 
-use relate::{Database, Value};
+use relate::Value;
+
+use crate::common;
 
 fn store() -> relate::Connection {
-    let db = Database::open(":memory:").unwrap();
-    let mut c = db.connect().unwrap();
+    // The one connection path installs the companion's label allow-list, so
+    // this unlisted label stays exact (ADR-0424) and the candidate
+    // enumeration is what these tests pin.
+    let mut c = common::connection();
     c.query(
         "CREATE VECTOR INDEX movieEmbeddings IF NOT EXISTS \
          FOR (movie:Movie) ON movie.embedding \

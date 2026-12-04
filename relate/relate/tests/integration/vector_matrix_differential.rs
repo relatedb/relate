@@ -10,8 +10,6 @@
 //! snapshot keeps its own answer while a newer reader refreshes the matrix
 //! past it. The `test-hooks` served count proves the matrix side ran.
 
-use std::collections::BTreeMap;
-
 use relate::{Connection, Database, Value};
 use relate_executor::take_vector_matrix_serves;
 use relate_test_support::rng::Rng;
@@ -99,50 +97,19 @@ impl Statements {
 }
 
 fn open(s: &Statements) -> Database {
-    let db = Database::open(":memory:").unwrap();
+    // The one open path installs the companion's label allow-list, so these
+    // unlisted labels stay on the exact paths (ADR-0424) and the matrix is
+    // the path under test.
+    let db = common::env_seam::open(":memory:", relate::OpenOptions::default());
     db.connect().unwrap().query(&s.index()).unwrap();
     db
-}
-
-/// `(id, score bits)` rows, in answer order.
-fn answer(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    c.query_with_params(statement, p.clone())
-        .unwrap()
-        .rows
-        .iter()
-        .map(|row| match (&row[0], &row[1]) {
-            (Value::Int(id), Value::Float(s)) => (*id, s.to_bits()),
-            other => panic!("a SEARCH row yields an int id and a float score, got {other:?}"),
-        })
-        .collect()
-}
-
-/// The `Value` scan's answer at `c`'s current snapshot: an unrelated
-/// uncommitted write makes the matrix decline, then the transaction rolls
-/// back.
-fn oracle(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    c.begin().unwrap();
-    c.query("CREATE (:Scratch)").unwrap();
-    let rows = answer(c, statement, p);
-    c.rollback().unwrap();
-    rows
 }
 
 fn assert_paths_agree(s: &Statements, c: &mut Connection, rng: &mut Rng, step: usize) {
     for k in [1i64, 5, 50] {
         let q = vector(&mut *rng, DIM);
-        let unfiltered = common::params(&[("q", q.clone()), ("k", Value::Int(k))]);
-        assert_eq!(
-            answer(c, &s.unfiltered(), &unfiltered),
-            oracle(c, &s.unfiltered(), &unfiltered),
-            "unfiltered step={step} k={k}"
-        );
-        let filtered = common::params(&[("q", q), ("k", Value::Int(k)), ("g", group(&mut *rng))]);
-        assert_eq!(
-            answer(c, &s.filtered(), &filtered),
-            oracle(c, &s.filtered(), &filtered),
-            "filtered step={step} k={k}"
-        );
+        let g = group(&mut *rng);
+        common::vector::assert_paths_agree(c, &s.unfiltered(), &s.filtered(), &q, &g, step, k);
     }
 }
 
@@ -275,9 +242,9 @@ fn a_pinned_reader_keeps_its_snapshot_after_a_newer_reader_refreshes_the_matrix(
     take_vector_matrix_serves(PIN);
     // Build the matrix, then pin a reader at this snapshot. A read-only
     // explicit transaction has no pending writes, so the matrix serves it.
-    let before = answer(&mut fresh, &s.unfiltered(), &q);
+    let before = common::answer(&mut fresh, &s.unfiltered(), &q);
     pinned.begin().unwrap();
-    assert_eq!(answer(&mut pinned, &s.unfiltered(), &q), before);
+    assert_eq!(common::answer(&mut pinned, &s.unfiltered(), &q), before);
     assert_eq!(
         take_vector_matrix_serves(PIN),
         2,
@@ -294,21 +261,24 @@ fn a_pinned_reader_keeps_its_snapshot_after_a_newer_reader_refreshes_the_matrix(
             .unwrap();
     }
     // A reader at the new snapshot refreshes the matrix past the pin.
-    let after = answer(&mut fresh, &s.unfiltered(), &q);
-    assert_eq!(after, oracle(&mut fresh, &s.unfiltered(), &q));
+    let after = common::answer(&mut fresh, &s.unfiltered(), &q);
+    assert_eq!(
+        after,
+        common::declined_answer(&mut fresh, &s.unfiltered(), &q)
+    );
     assert_ne!(after, before, "the rewrite changed the answer");
 
     // The pinned reader still answers from its own snapshot, through the
     // `Value` scan: the matrix never rewinds.
     take_vector_matrix_serves(PIN);
-    assert_eq!(answer(&mut pinned, &s.unfiltered(), &q), before);
+    assert_eq!(common::answer(&mut pinned, &s.unfiltered(), &q), before);
     assert_eq!(
         take_vector_matrix_serves(PIN),
         0,
         "the pinned read declined"
     );
     pinned.commit().unwrap();
-    assert_eq!(answer(&mut pinned, &s.unfiltered(), &q), after);
+    assert_eq!(common::answer(&mut pinned, &s.unfiltered(), &q), after);
 }
 
 /// ADR-0705: a first build declines while the store's head is past the
@@ -354,7 +324,7 @@ fn a_first_build_behind_the_head_declines_instead_of_serving_stale_rows() {
         .unwrap();
     // The pinned search is the first search: it must decline to build
     // behind the head — the `Value` scan answers it.
-    let before = answer(&mut pinned, &s.unfiltered(), &q);
+    let before = common::answer(&mut pinned, &s.unfiltered(), &q);
     assert_eq!(before.len(), 10);
     assert!(
         !before.iter().any(|(id, _)| *id == 30),
@@ -368,12 +338,15 @@ fn a_first_build_behind_the_head_declines_instead_of_serving_stale_rows() {
     // The fresh reader at the head builds a matrix that carries the new
     // carrier, so no later reader is served the pinned reader's stale
     // rows.
-    let after = answer(&mut writer, &s.unfiltered(), &q);
+    let after = common::answer(&mut writer, &s.unfiltered(), &q);
     assert!(
         after.iter().any(|(id, _)| *id == 30),
         "the fresh read sees the new carrier"
     );
-    assert_eq!(after, oracle(&mut writer, &s.unfiltered(), &q));
+    assert_eq!(
+        after,
+        common::declined_answer(&mut writer, &s.unfiltered(), &q)
+    );
     assert!(
         take_vector_matrix_serves(BEHIND) >= 1,
         "the fresh read was a matrix read"

@@ -92,10 +92,16 @@ The `indexConfig` map accepts:
 - `` `vector.similarity_function` `` — `'cosine'` or `'euclidean'` (string)
 
 A vector index is schema metadata (name, label, property, dimensions,
-similarity function); Relate builds no ANN structure. Top-k search is an exact
-scan over the indexed vectors with a bounded top-k heap, so results are exact
-(no recall trade-off, no `ef`-style tuning) and cost grows linearly with the
-number of indexed vectors. The Neo4j HNSW tuning keys (`vector.hnsw.m`,
+similarity function); Relate builds no ANN structure. Top-k search scans the
+indexed vectors with a bounded top-k heap, so cost grows linearly with the
+number of indexed vectors and every returned score is exact. A BINARY-quantized
+index (the DDL default) is served by an approximate two-stage scan: a cheap
+RaBitQ prune keeps a rerank window, then the survivors are rescored exactly.
+Recall@10 is at least 0.99 at the default rerank width; it is approximate only
+in which rows come back, never in the scores. Indexes with
+`vector.quantization.type: 'NONE'` or `'SCALAR'` keep the exact scan, and
+`RELATE_VECTOR_COMPANION=off` turns the companion off for every index that
+would use it. The Neo4j HNSW tuning keys (`vector.hnsw.m`,
 `vector.hnsw.ef_construction`) are accepted and reported for compatibility but
 do not change the scan.
 

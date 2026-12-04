@@ -644,31 +644,74 @@ mod default_tests {
         let parsed = parse_config(&both).expect("both keys are admitted together");
         assert_eq!(parsed.quantization, QuantizationType::Binary);
     }
+
+    /// The companion's switch (ADR-0424): on by default, and only an explicit
+    /// off spelling turns it off. Unset, empty and unrecognized values keep
+    /// the default — the escape hatch is a denial, never an opt-in.
+    #[test]
+    fn the_companion_is_on_by_default_and_only_an_off_spelling_disables_it() {
+        for value in [None, Some(""), Some("on"), Some("1"), Some("true")] {
+            assert!(companion_default(value), "{value:?} keeps the default on");
+        }
+        for value in ["off", "OFF", "0", "false", "False", "no", "no\n"] {
+            assert!(
+                !companion_default(Some(value)),
+                "{value:?} is an off spelling"
+            );
+        }
+        // An unrecognized spelling is not a silent opt-out: the default is on.
+        assert!(companion_default(Some("maybe")));
+    }
 }
 
-/// Whether the binary companion (ADR-0424) may serve vector SEARCH over an
-/// index on `labels`: the diagnostic engine switch `RELATE_VECTOR_COMPANION`
-/// (`on`, `1` or `true`; unset or anything else is off). Every vector index
-/// stores `vector.quantization.type = 'BINARY'` by default (the
-/// Neo4j-compatible DDL default), so the index option alone cannot be the
-/// opt-in; the switch keeps every index on the exact paths until the ADR's
-/// recall gate passes. Never Cypher syntax; read per search (a cheap
-/// environment read). The `test-hooks` seam below replaces the environment
-/// with a label allow-list, so a test enables the companion for its own
-/// label without touching concurrently running tests.
-pub(crate) fn companion_enabled(labels: &[String]) -> bool {
-    #[cfg(feature = "test-hooks")]
-    {
-        let allowed = COMPANION_TEST_LABELS
-            .lock()
-            .expect("companion test labels poisoned");
-        if !allowed.is_empty() {
-            return labels.iter().any(|l| allowed.contains(l));
-        }
+/// The production switch: whether the binary companion (ADR-0424) may serve
+/// vector SEARCH. The companion is **on by default** for a BINARY-quantized
+/// index (the Neo4j-compatible DDL default): the scan is approximate in
+/// recall but every returned score is exact, and the rerank width is floored
+/// at the measured recall bar. The diagnostic engine switch
+/// `RELATE_VECTOR_COMPANION` is the escape hatch: `off`, `0`, `false` or `no`
+/// (case-insensitive) sends every index back to the exact paths; unset, empty
+/// and every other value keep the default. Never Cypher syntax; read per
+/// search (a cheap environment read). [`companion_eligible`] is the
+/// caller-facing form that folds in the `test-hooks` label allow-list.
+pub(crate) fn companion_enabled() -> bool {
+    companion_default(std::env::var("RELATE_VECTOR_COMPANION").ok().as_deref())
+}
+
+/// Whether the companion may serve an index on `labels`: the production
+/// switch, with the `test-hooks` label allow-list overriding it — a listed
+/// label is served, every other label is pinned to the exact paths, and an
+/// empty list restores the switch. Production builds compile the one-argument
+/// form to a call to [`companion_enabled`]; no production signature carries
+/// the test seam.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn companion_eligible(labels: &[String]) -> bool {
+    let allowed = COMPANION_TEST_LABELS
+        .lock()
+        .expect("companion test labels poisoned");
+    if allowed.is_empty() {
+        return companion_enabled();
     }
-    let _ = labels;
-    std::env::var("RELATE_VECTOR_COMPANION")
-        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+    labels.iter().any(|l| allowed.contains(l))
+}
+
+/// Production: the label allow-list does not exist, so the switch decides.
+#[cfg(not(feature = "test-hooks"))]
+pub(crate) fn companion_eligible(_labels: &[String]) -> bool {
+    companion_enabled()
+}
+
+/// The switch's decision for one `RELATE_VECTOR_COMPANION` value: an off
+/// spelling disables the companion; an absent, empty or unrecognized value
+/// keeps it on (the default). One helper so the vocabulary is testable
+/// without touching the process environment.
+fn companion_default(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no"
+        )
+    })
 }
 
 #[cfg(feature = "test-hooks")]

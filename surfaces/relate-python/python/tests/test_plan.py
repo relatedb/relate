@@ -52,24 +52,32 @@ def test_profile_carries_metrics_and_the_walk_start(native_db):
     assert actual["start"]["backward"] is False
 
 
-def _vector_store(db):
-    """A small FLOAT32 vector index the packed matrix can serve exactly."""
+def _vector_store(db, label="Doc", quantization=None):
+    """A small FLOAT32 vector index the caller quantizes as it needs: absent
+    (the DDL's BINARY default) cites the companion, ``NONE`` the matrix."""
+    dim = 4
+    options = [
+        f"`vector.dimensions`: {dim}",
+        "`vector.similarity_function`: 'cosine'",
+    ]
+    if quantization is not None:
+        options.append(f"`vector.quantization.type`: '{quantization}'")
     db.execute(
-        "CREATE VECTOR INDEX idx_doc FOR (n:Doc) ON (n.emb) WITH [n.grp] "
-        "OPTIONS {indexConfig: {`vector.dimensions`: 4, "
-        "`vector.similarity_function`: 'cosine'}}"
+        f"CREATE VECTOR INDEX idx_{label} FOR (n:{label}) ON (n.emb) WITH [n.grp] "
+        "OPTIONS {indexConfig: {" + ", ".join(options) + "}}"
     )
     db.execute(
-        "UNWIND range(0, 19) AS i CREATE (:Doc {id: i, grp: i % 2, "
+        f"UNWIND range(0, 19) AS i CREATE (:{label} {{id: i, grp: i % 2, "
         "emb: vector([toFloat(i % 5) / 4.0, 0.5, toFloat(i % 3) / 2.0, 0.25], "
-        "4, FLOAT32)})"
+        f"{dim}, FLOAT32)}})"
     )
 
 
-_VECTOR_SEARCH = (
-    "PROFILE MATCH (n:Doc) SEARCH n IN (VECTOR INDEX idx_doc "
-    "FOR [1.0, 0.5, 0.0, 0.25] LIMIT 5) SCORE AS s RETURN n.id AS id, s"
-)
+def _vector_search(label="Doc"):
+    return (
+        f"PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} "
+        "FOR [1.0, 0.5, 0.0, 0.25] LIMIT 5) SCORE AS s RETURN n.id AS id, s"
+    )
 
 
 def _vector_scan(doc):
@@ -83,21 +91,29 @@ def _vector_scan(doc):
     return groups[0]
 
 
-def test_profile_names_the_path_that_served_a_vector_search(native_db):
-    """The plan document carries the PROFILE vector-scan counts (ADR-0705): the
-    packed matrix answers an exact FLOAT32 view, and a view with an
-    uncommitted write declines to the value sweep — the one way a client
-    observes which path ran."""
+def test_profile_names_the_path_that_served_a_vector_search(native_db, monkeypatch):
+    """The plan document carries the PROFILE vector-scan counts: a
+    BINARY-quantized index (the DDL default) is served by the RaBitQ
+    companion by default (ADR-0424), a NONE-quantized one by the packed
+    matrix (ADR-0705), and a view with an uncommitted write declines to the
+    value sweep — the one way a client observes which path ran."""
+    # The default must be the process's: an ambient switch would change it.
+    monkeypatch.delenv("RELATE_VECTOR_COMPANION", raising=False)
     _vector_store(native_db)
 
-    doc = native_db.execute(_VECTOR_SEARCH).plan
-    assert _vector_scan(doc) == {"matrix": 1, "value_scan": 0, "companion": 0}
+    doc = native_db.execute(_vector_search()).plan
+    assert _vector_scan(doc) == {"matrix": 0, "value_scan": 0, "companion": 1}
 
     native_db.begin_transaction()
     native_db.execute("CREATE (:Scratch)")
-    pending = native_db.execute(_VECTOR_SEARCH).plan
+    pending = native_db.execute(_vector_search()).plan
     native_db.rollback_transaction()
     assert _vector_scan(pending) == {"matrix": 0, "value_scan": 1, "companion": 0}
+
+    # A non-BINARY index keeps the exact matrix path.
+    _vector_store(native_db, label="Doc2", quantization="NONE")
+    none = native_db.execute(_vector_search(label="Doc2")).plan
+    assert _vector_scan(none) == {"matrix": 1, "value_scan": 0, "companion": 0}
 
 
 def test_an_operator_that_ran_no_vector_scan_carries_no_group(native_db):

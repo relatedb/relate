@@ -51,13 +51,18 @@ fn group(rng: &mut Rng) -> Value {
     Value::String(if rng.below(2) == 0 { "a" } else { "b" }.into())
 }
 
-fn index(label: &str, expansion: f64) -> String {
+/// The one index-DDL builder every corpus here uses.
+fn index_with(label: &str, metric: &str, expansion: f64) -> String {
     format!(
         "CREATE VECTOR INDEX doc_e IF NOT EXISTS FOR (n:{label}) ON (n.emb) WITH [n.grp] \
          OPTIONS {{indexConfig: {{`vector.dimensions`: {DIM}, \
-         `vector.similarity_function`: 'cosine', \
+         `vector.similarity_function`: '{metric}', \
          `vector.default_search_expansion_factor`: {expansion:.1}}}}}"
     )
+}
+
+fn index(label: &str, expansion: f64) -> String {
+    index_with(label, "cosine", expansion)
 }
 
 fn create(label: &str) -> String {
@@ -79,37 +84,16 @@ fn filtered(label: &str) -> String {
     )
 }
 
-/// `(id, score bits)` rows, in answer order.
-fn answer(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    c.query_with_params(statement, p.clone())
-        .unwrap()
-        .rows
-        .iter()
-        .map(|row| match (&row[0], &row[1]) {
-            (Value::Int(id), Value::Float(s)) => (*id, s.to_bits()),
-            other => panic!("a SEARCH row yields an int id and a float score, got {other:?}"),
-        })
-        .collect()
-}
-
-/// The `Value` scan's answer at `c`'s current snapshot (an unrelated
-/// uncommitted write makes the companion and the matrix decline).
-fn oracle(c: &mut Connection, statement: &str, p: &BTreeMap<String, Value>) -> Vec<(i64, u64)> {
-    c.begin().unwrap();
-    c.query("CREATE (:Scratch)").unwrap();
-    let rows = answer(c, statement, p);
-    c.rollback().unwrap();
-    rows
+/// One indexed row: the `create(label)` parameter contract, shared by every
+/// corpus in this file.
+fn insert(c: &mut Connection, label: &str, id: i64, v: Value, g: Value) {
+    let p = common::params(&[("id", Value::Int(id)), ("v", v), ("g", g)]);
+    c.query_with_params(&create(label), p).unwrap();
 }
 
 fn populate(c: &mut Connection, label: &str, rng: &mut Rng, n: i64) {
     for id in 0..n {
-        let p = common::params(&[
-            ("id", Value::Int(id)),
-            ("v", vector(rng)),
-            ("g", group(rng)),
-        ]);
-        c.query_with_params(&create(label), p).unwrap();
+        insert(c, label, id, vector(rng), group(rng));
     }
 }
 
@@ -177,17 +161,15 @@ fn a_wide_rerank_answers_exactly_through_a_write_walk() {
         }
         for k in [1i64, 5, 30] {
             let q = vector(&mut rng);
-            let un = common::params(&[("q", q.clone()), ("k", Value::Int(k))]);
-            assert_eq!(
-                answer(&mut c, &unfiltered(WALK), &un),
-                oracle(&mut c, &unfiltered(WALK), &un),
-                "unfiltered step={step} k={k}"
-            );
-            let fi = common::params(&[("q", q), ("k", Value::Int(k)), ("g", group(&mut rng))]);
-            assert_eq!(
-                answer(&mut c, &filtered(WALK), &fi),
-                oracle(&mut c, &filtered(WALK), &fi),
-                "filtered step={step} k={k}"
+            let g = group(&mut rng);
+            common::vector::assert_paths_agree(
+                &mut c,
+                &unfiltered(WALK),
+                &filtered(WALK),
+                &q,
+                &g,
+                step,
+                k,
             );
         }
     }
@@ -195,6 +177,21 @@ fn a_wide_rerank_answers_exactly_through_a_write_walk() {
         take_vector_companion_serves(WALK) > 0,
         "the companion answered the searches"
     );
+}
+
+/// The exact answer over `n` rows for `q`: its `id → score bits` map and the
+/// exact top-10 id set — the one recall definition both runs share.
+fn exact_top10(
+    c: &mut Connection,
+    label: &str,
+    q: Value,
+    n: i64,
+) -> (BTreeMap<i64, u64>, BTreeSet<i64>) {
+    let everything = common::params(&[("q", q), ("k", Value::Int(n))]);
+    let exact = common::declined_answer(c, &unfiltered(label), &everything);
+    let exact_by_id = exact.iter().copied().collect();
+    let top = exact.iter().take(10).map(|(id, _)| *id).collect();
+    (exact_by_id, top)
 }
 
 /// One recall run over 1500 random anisotropic vectors: for 25 queries,
@@ -215,11 +212,9 @@ fn recall_run(label: &str, expansion: f64) -> f64 {
     for _ in 0..25 {
         let q = vector(&mut rng);
         let ten = common::params(&[("q", q.clone()), ("k", Value::Int(10))]);
-        let got = answer(&mut c, &unfiltered(label), &ten);
+        let got = common::answer(&mut c, &unfiltered(label), &ten);
         // The exact scores of every row, for the comparison.
-        let everything = common::params(&[("q", q.clone()), ("k", Value::Int(n))]);
-        let exact = oracle(&mut c, &unfiltered(label), &everything);
-        let exact_by_id: BTreeMap<i64, u64> = exact.iter().copied().collect();
+        let (exact_by_id, top) = exact_top10(&mut c, label, q.clone(), n);
         for (id, bits) in &got {
             assert_eq!(
                 exact_by_id.get(id),
@@ -227,7 +222,6 @@ fn recall_run(label: &str, expansion: f64) -> f64 {
                 "id {id} carries its exact score"
             );
         }
-        let top: BTreeSet<i64> = exact.iter().take(10).map(|(id, _)| *id).collect();
         hit += got.iter().filter(|(id, _)| top.contains(id)).count();
         total += 10;
         let fi = common::params(&[
@@ -235,7 +229,7 @@ fn recall_run(label: &str, expansion: f64) -> f64 {
             ("k", Value::Int(10)),
             ("g", Value::String("a".into())),
         ]);
-        for (id, _) in answer(&mut c, &filtered(label), &fi) {
+        for (id, _) in common::answer(&mut c, &filtered(label), &fi) {
             let group = c
                 .query_with_params(
                     &format!("MATCH (n:{label} {{id: $id}}) RETURN n.grp AS g"),
@@ -294,16 +288,91 @@ fn an_uncommitted_write_declines_to_the_exact_scan() {
     let q = vector(&mut rng);
     let p = common::params(&[("q", q), ("k", Value::Int(5))]);
     take_vector_companion_serves(PENDING);
-    c.begin().unwrap();
-    c.query("CREATE (:Scratch)").unwrap();
-    let pending = answer(&mut c, &unfiltered(PENDING), &p);
-    c.rollback().unwrap();
+    let pending = common::declined_answer(&mut c, &unfiltered(PENDING), &p);
     assert_eq!(take_vector_companion_serves(PENDING), 0, "declined");
-    assert_eq!(pending, oracle(&mut c, &unfiltered(PENDING), &p));
-    answer(&mut c, &unfiltered(PENDING), &p);
+    let control = common::answer(&mut c, &unfiltered(PENDING), &p);
+    assert_eq!(pending, control, "the declined answer is the exact one");
     assert_eq!(
         take_vector_companion_serves(PENDING),
         1,
         "the control is served"
     );
+}
+
+/// The recall bar of ADR-0424 decision 5 (recall@10 ≥ 0.99 at the default
+/// rerank width) on a corpus with real neighbour structure. Random vectors
+/// have none — the ADR measures its floor on real embeddings — so this
+/// corpus is clustered: every point is its cluster's centre plus noise
+/// scaled by its rank, and a query sits at a centre. The true top 10 are the
+/// ten lowest ranks of one cluster, separated by a clear distance gap, which
+/// is what a real embedding neighbourhood looks like to the scan.
+const CLUSTER_DOC: &str = "CompanionClusterDoc";
+const CLUSTERS: usize = 20;
+const PER_CLUSTER: i64 = 100;
+
+/// A deterministic cluster centre: an anisotropic pseudo-random direction
+/// whose norm dwarfs every in-cluster rank offset, so clusters never mix.
+fn cluster_center(cluster: usize) -> Vec<f64> {
+    let mut rng = Rng(0xc1u64 ^ (cluster as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    (0..DIM).map(|_| 20.0 * gaussian(&mut rng)).collect()
+}
+
+/// One cluster point: the centre plus `rank`-scaled noise, so its distance
+/// from the centre grows monotonically with the rank.
+fn cluster_point(rng: &mut Rng, center: &[f64], rank: i64) -> Value {
+    Value::List(
+        center
+            .iter()
+            .map(|&c| Value::Float(f64::from((c + 0.5 * rank as f64 * gaussian(rng)) as f32)))
+            .collect::<Vec<_>>()
+            .into(),
+    )
+}
+
+#[test]
+fn the_default_rerank_width_keeps_recall_at_or_above_the_bar() {
+    enable_companion();
+    let db = Database::open(":memory:").unwrap();
+    let mut c = db.connect().unwrap();
+    // The same default expansion factor a DDL-default index stores (3.0),
+    // raised to the companion's measured floor of 6.
+    c.query(&index_with(CLUSTER_DOC, "euclidean", 3.0)).unwrap();
+    let mut rng = Rng(0xc105_7e12_5eed);
+    let centers: Vec<Vec<f64>> = (0..CLUSTERS).map(cluster_center).collect();
+    let mut next_id = 0i64;
+    for center in &centers {
+        for rank in 0..PER_CLUSTER {
+            insert(
+                &mut c,
+                CLUSTER_DOC,
+                next_id,
+                cluster_point(&mut rng, center, rank),
+                Value::String("a".into()),
+            );
+            next_id += 1;
+        }
+    }
+    take_vector_companion_serves(CLUSTER_DOC);
+    // The insert loop's own counter is the authoritative row count.
+    let n = next_id;
+    let (mut hit, mut total) = (0usize, 0usize);
+    for center in &centers {
+        let mut query = center.to_vec();
+        for x in &mut query {
+            *x += 0.05 * gaussian(&mut rng);
+        }
+        let q = common::floats(&query);
+        let ten = common::params(&[("q", q.clone()), ("k", Value::Int(10))]);
+        let got = common::answer(&mut c, &unfiltered(CLUSTER_DOC), &ten);
+        let (_, top) = exact_top10(&mut c, CLUSTER_DOC, q, n);
+        hit += got.iter().filter(|(id, _)| top.contains(id)).count();
+        total += 10;
+    }
+    assert!(
+        take_vector_companion_serves(CLUSTER_DOC) > 0,
+        "the companion answered"
+    );
+    let recall = hit as f64 / total as f64;
+    println!("companion recall@10 at the default width on clustered data: {recall:.3}");
+    assert!(recall >= 0.99, "recall@10 at the default width: {recall}");
 }

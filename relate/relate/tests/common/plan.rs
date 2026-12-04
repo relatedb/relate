@@ -124,3 +124,37 @@ pub fn tree_metric(node: &relate::PlanNode, of: impl Fn(&relate::ClauseMetrics) 
     });
     total
 }
+
+/// The vector-scan counters summed over every operator — the vector suites'
+/// one read of the PROFILE vector-scan path (ADR-0705, ADR-0424), in the
+/// product's own named type so a new counter cannot be silently dropped here.
+pub fn vector_scans(result: &relate::QueryResult) -> relate::VectorScanCounters {
+    let mut total = relate::VectorScanCounters::default();
+    walk(plan(result), &mut |node| {
+        if let Some(m) = metrics(node) {
+            total += m.vector_scan;
+        }
+        true
+    });
+    total
+}
+
+/// The operator carrying the vector-scan group — the node a path probe and
+/// a wire-arg read share.
+pub fn vector_scanning_node(result: &relate::QueryResult) -> &relate::PlanNode {
+    find_node_where(plan(result), |node| {
+        metrics(node).is_some_and(|m| m.vector_scan.ran())
+    })
+    .expect("an operator reports the vector scan")
+}
+
+/// The `vector_scan` group the `relate.plan/v1` document carries under a
+/// served operator's `actual`, at any depth.
+pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value {
+    fn group(doc: &serde_json::Value) -> Option<serde_json::Value> {
+        let own = doc["actual"].get("vector_scan").cloned();
+        own.or_else(|| doc["children"].as_array()?.iter().find_map(group))
+    }
+    let doc = relate::plan_wire_json(result).unwrap().expect("a plan");
+    group(&doc["root"]).expect("a served operator names its vector-scan group")
+}

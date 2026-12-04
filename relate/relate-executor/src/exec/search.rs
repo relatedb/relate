@@ -583,9 +583,17 @@ mod tests {
 
     /// Eight `Person`s with two-dimension embeddings indexed by `vidx`: a
     /// four-entry SEARCH window has four candidates for every driving row.
+    /// The index is NONE-quantized so the binary companion (on by default,
+    /// ADR-0424) stays off: these tests pin the exact scan's reads, not the
+    /// prune path.
     fn vector_index_graph() -> Graph {
         let g = Graph::default();
-        exec_autocommit(&g, "CREATE VECTOR INDEX vidx FOR (p:Person) ON p.embed").unwrap();
+        exec_autocommit(
+            &g,
+            "CREATE VECTOR INDEX vidx FOR (p:Person) ON p.embed \
+             OPTIONS {indexConfig: {`vector.quantization.type`: 'NONE'}}",
+        )
+        .unwrap();
         g.begin_write().unwrap();
         for i in 0..8 {
             g.create_node(

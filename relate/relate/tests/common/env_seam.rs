@@ -88,6 +88,18 @@ impl EnvSeamWindow {
         }
         window
     }
+
+    /// Unset `var` for this window's span; the prior value (or its absence)
+    /// comes back on drop, still under the seam. The `pin` twin for a switch
+    /// whose default is the absent state.
+    pub fn clear(var: &'static str) -> Self {
+        let window = Self {
+            seam: env_seam_scope(),
+            restores: vec![relate_test_support::EnvRestore::new(var)],
+        };
+        std::env::remove_var(var);
+        window
+    }
 }
 
 impl Drop for EnvSeamWindow {
@@ -113,5 +125,10 @@ pub fn open(uri: &str, opts: relate::OpenOptions) -> relate::Database {
 /// the same seam, the refusal returned instead of unwrapped.
 pub fn try_open(uri: &str, opts: relate::OpenOptions) -> relate::Result<relate::Database> {
     let _seam = env_seam_scope();
+    // The vector companion is on by default (ADR-0424); install this
+    // binary's label allow-list once, before the first query, so a test that
+    // wants the companion names its label and every other test keeps the
+    // exact paths deterministically.
+    super::companion::enable();
     relate::Database::open_with(uri, opts)
 }

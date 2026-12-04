@@ -25,9 +25,7 @@ use crate::exec::search_filters::{
 use crate::metrics::VectorScanCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
-use crate::vector_config::{
-    companion_enabled, QuantizationType, StorableMetric, StoredVectorConfig,
-};
+use crate::vector_config::{QuantizationType, StorableMetric, StoredVectorConfig};
 use crate::vector_rabitq::{CompanionQuery, Estimate};
 use crate::vector_similarity::{similarity_row, value_coords, PreparedQuery};
 
@@ -125,11 +123,13 @@ pub(crate) fn resolve_vector_index(
         )));
     }
     let property = detail.properties[0].clone();
-    // The companion serves a BINARY-quantized index while the engine switch is
-    // on; its rerank width is the stored expansion factor, floored at
-    // [`COMPANION_MIN_EXPANSION`] (the measured default, ADR-0424).
+    // The companion serves a BINARY-quantized index unless the engine switch
+    // disables it (the default is on, ADR-0424); its rerank width is the
+    // stored expansion factor, floored at [`COMPANION_MIN_EXPANSION`] (the
+    // measured default, ADR-0424). [`companion_eligible`] folds in the
+    // test-hooks label allow-list behind its own signature.
     let companion_expansion = (config.quantization == QuantizationType::Binary
-        && companion_enabled(&detail.labels))
+        && crate::vector_config::companion_eligible(&detail.labels))
     .then(|| {
         config
             .expansion
@@ -156,7 +156,8 @@ pub(crate) struct VectorScan {
     pub(crate) metric: StorableMetric,
     /// The binary companion's rerank-width multiplier, when this search may
     /// use the companion: the index is BINARY-quantized and the engine switch
-    /// is on (ADR-0424). `None` keeps the exact paths.
+    /// did not disable it (the default is on, ADR-0424). `None` keeps the
+    /// exact paths.
     pub(crate) companion_expansion: Option<f64>,
 }
 
@@ -303,6 +304,19 @@ fn node_filters_pass(
     search_filter_passes(graph, id, &node.properties, filters)
 }
 
+/// The exact-view gate both cached serve paths share (ADR-0705, ADR-0424):
+/// exactly one label on a node index, and a view with no uncommitted writes
+/// of the reader's own. Returns the label whose population both paths serve.
+fn single_label_exact_view<'a>(
+    graph: &ExecGraph<'_>,
+    detail: &'a crate::redo::IndexDetailSpec,
+) -> Option<&'a str> {
+    let [label] = detail.labels.as_slice() else {
+        return None;
+    };
+    (!detail.relationship && graph.has_no_pending_writes()).then_some(label.as_str())
+}
+
 /// The packed-matrix scan (ADR-0705): the same top-k window the `Value`
 /// scan fills, from the node index's packed `f32` rows. `None` when the
 /// matrix cannot serve this search exactly — a relationship or
@@ -328,12 +342,7 @@ fn matrix_window(
         metric,
         ..
     } = scan;
-    let [label] = detail.labels.as_slice() else {
-        return None;
-    };
-    if detail.relationship || !graph.has_no_pending_writes() {
-        return None;
-    }
+    let label = single_label_exact_view(graph, detail)?;
     let dim = prepared.dimension();
     graph
         .base()
@@ -377,12 +386,7 @@ fn companion_window(
         companion_expansion,
     } = scan;
     let expansion = (*companion_expansion)?;
-    let [label] = detail.labels.as_slice() else {
-        return None;
-    };
-    if detail.relationship || !graph.has_no_pending_writes() {
-        return None;
-    }
+    let label = single_label_exact_view(graph, detail)?;
     if *metric == StorableMetric::Cosine && prepared.is_zero() {
         return None;
     }

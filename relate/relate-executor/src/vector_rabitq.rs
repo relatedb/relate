@@ -161,6 +161,17 @@ pub(crate) struct RowScalars {
     pub(crate) raw_norm: f32,
 }
 
+/// The retained bytes of one coded companion row — its sign bits, the
+/// [`RowScalars`] and the node id — the layout claim ADR-0424 bounds (128 B
+/// of bits plus about 16 B at 1024 dimensions). Test-only: the bound is the
+/// unit test's assertion, not a runtime computation.
+#[cfg(test)]
+pub(crate) fn companion_row_bytes(dim: usize) -> usize {
+    (padded_dim(dim) / 64) * std::mem::size_of::<u64>()
+        + std::mem::size_of::<RowScalars>()
+        + std::mem::size_of::<i64>()
+}
+
 /// Quantize one vector against the centroid: write its sign bits and return
 /// its scalars. `None` when the vector cannot be coded — it equals the
 /// centroid, is the zero vector, or has a non-finite norm — and the scan then
@@ -545,5 +556,30 @@ mod tests {
             CompanionQuery::new(&rot, &c, &[1.0; 8], 0).is_none(),
             "query equals the centroid"
         );
+    }
+
+    /// The companion's retained memory (ADR-0424 decision 3): per coded row
+    /// the sign bits, four `f32` scalars and the node id — 128 B of bits plus
+    /// 16 B of scalars at 1024 dimensions, a few percent of the `f32` row it
+    /// prunes. This is the "memory beyond the stored vectors" the ADR bounds,
+    /// and the reason the companion replaces the matrix's full copy
+    /// (ADR-0705). Held outside the logical graph charge like every derived
+    /// cache (ADR-0705 Consequences), so its own size is the claim.
+    #[test]
+    fn the_companion_row_is_a_few_percent_of_the_stored_f32_row() {
+        // The realistic index dimensions; the padding word dominates only
+        // at toy sizes (an 8-dim row would carry a whole 64-bit word).
+        for dim in [128usize, 384, 1024, 1536] {
+            let per_row = companion_row_bytes(dim);
+            let stored_f32_row = dim * std::mem::size_of::<f32>();
+            assert!(
+                per_row * 100 <= stored_f32_row * 8,
+                "dim {dim}: companion row {per_row} B exceeds 8% of the {stored_f32_row} B f32 row"
+            );
+        }
+        // The ADR's absolute figure at 1024 dimensions: 128 B of bits plus
+        // 16 B of scalars (the node id is the scan's own index bookkeeping).
+        let at_1024 = companion_row_bytes(1024) - std::mem::size_of::<i64>();
+        assert_eq!(at_1024, 144);
     }
 }

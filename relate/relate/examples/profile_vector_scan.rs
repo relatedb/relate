@@ -1,8 +1,9 @@
 //! PROFILE names the path that served a vector `SEARCH` (ADR-0705,
-//! ADR-0424): the packed matrix, the binary companion (opt-in, not enabled
-//! here), or the `Value` sweep they decline to. The matrix and the sweep
-//! return identical answers, so the plan is the one place the choice is
-//! visible.
+//! ADR-0424): the packed matrix, the binary companion (on by default for a
+//! BINARY-quantized index), or the `Value` sweep they decline to. The
+//! matrix and the sweep return identical answers, so the plan is the one
+//! place the choice is visible. This index is NONE-quantized so the matrix
+//! path is the one the example shows.
 //!
 //! Run with `cargo run -p relate --example profile_vector_scan`.
 
@@ -32,14 +33,16 @@ fn main() -> Result<()> {
     let mut conn = db.connect()?;
     conn.query(
         "CREATE VECTOR INDEX doc_emb FOR (d:Doc) ON d.emb OPTIONS \
-         {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
+         {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine', \
+         `vector.quantization.type`: 'NONE'}}",
     )?;
     conn.query(
         "CREATE (:Doc {id: 1, emb: vector([1.0, 0.0], 2, FLOAT32)}), \
          (:Doc {id: 2, emb: vector([0.0, 1.0], 2, FLOAT32)})",
     )?;
 
-    // A committed, FLOAT32 store: the matrix answers.
+    // A committed, FLOAT32, NONE-quantized store: the matrix answers (a
+    // BINARY-quantized index would be companion-served by default).
     let served = conn.query(SEARCH)?;
     let root = served.plan_root().expect("PROFILE stamps the plan");
     assert_eq!(scans(root), (1, 0, 0));
