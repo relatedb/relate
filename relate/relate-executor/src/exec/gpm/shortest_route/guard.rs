@@ -395,7 +395,7 @@ fn qpp_hop<'p>(
     qpp: &'p QuantifiedPathPattern,
     row: &Row,
 ) -> Option<(&'p RelPattern, QppInner<'p>)> {
-    if qpp.subpath_variable.is_some() {
+    if qpp.subpath_variable.is_some() || qpp.where_clause.is_some() {
         return None;
     }
     let [PatternElement::Node(head), PatternElement::Relationship(rel), PatternElement::Node(tail)] =
