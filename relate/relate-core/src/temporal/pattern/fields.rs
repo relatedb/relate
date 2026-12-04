@@ -8,7 +8,7 @@ use crate::Result;
 
 use super::super::format::{MONTH_NAMES, WEEKDAY_NAMES};
 use super::super::range_err;
-use super::super::zone::{parse_offset, zone_from_short_name};
+use super::super::zone::{is_zone_designator_byte, parse_offset, zone_from_short_name};
 use super::token::{FieldKind, Token};
 use super::{as_u32, nanos_from_fraction, read_literal, read_number, Digits};
 
@@ -372,10 +372,17 @@ fn read_quarter(input: &str, pos: &mut usize) -> Option<u32> {
     Some(quarter)
 }
 
-/// A `X`/`x`/`Z` zone offset: `Z` for UTC, otherwise a signed `HH`,
-/// `HHMM`, `HH:MM` (optionally with seconds) run.
+/// A `X`/`x`/`Z` zone offset: the designator spelling — either case,
+/// through the one designator table the offset grammar and the zone
+/// classifier read ([`is_zone_designator_byte`]) — for UTC, otherwise a
+/// signed `HH`, `HHMM`, `HH:MM` (optionally with seconds) run.
 fn read_offset(input: &str, pos: &mut usize) -> Option<i32> {
-    if matches!(input.as_bytes().get(*pos), Some(b'Z' | b'z')) {
+    if input
+        .as_bytes()
+        .get(*pos)
+        .copied()
+        .is_some_and(is_zone_designator_byte)
+    {
         *pos += 1;
         return Some(0);
     }

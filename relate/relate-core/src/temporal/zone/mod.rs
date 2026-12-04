@@ -14,7 +14,8 @@ mod names;
 pub(in crate::temporal) use grammar::invalid_offset;
 pub use grammar::MAX_OFFSET_SECONDS;
 pub(in crate::temporal) use grammar::{
-    format_offset, parse_offset, prefixed_zone_id, strip_zone_prefix,
+    format_offset, is_zone_designator, is_zone_designator_byte, parse_offset, prefixed_zone_id,
+    strip_zone_prefix, ZONE_DESIGNATOR_SPELLINGS,
 };
 pub(in crate::temporal) use names::{zone_display, zone_from_short_name};
 
@@ -122,7 +123,7 @@ fn is_prefixed_fixed_offset(z: &str) -> bool {
 pub(super) fn zone_kind(z: &str) -> ZoneSpec<'_> {
     if z.contains('/') {
         ZoneSpec::Iana(z)
-    } else if z.eq_ignore_ascii_case("Z") {
+    } else if is_zone_designator(z) {
         ZoneSpec::Utc
     } else if z.starts_with('+') || z.starts_with('-') {
         ZoneSpec::Fixed(z)

@@ -13,7 +13,7 @@ use super::duration_pattern::parse_duration_pattern;
 use super::field::first_month_of_quarter;
 use super::pattern::{invalid_value, parse_instant_pattern};
 use super::rejection::{checked_clock, unparseable_temporal_text};
-use super::zone::parse_offset;
+use super::zone::{parse_offset, ZONE_DESIGNATOR_SPELLINGS};
 use super::zoned::ZoneTailRule;
 use super::{decimal_comma_as_dot, range_err, weekday_from_i, Temporal, TemporalKind};
 
@@ -82,9 +82,12 @@ fn compact_time_offset(body: &str, off: &str) -> bool {
 /// unparseable-text rejection, and the one classify→error step
 /// ([`checked_clock`] — the leap second first, then the
 /// seconds-fraction budget) — the one owner both time-kind parses
-/// call, so neither policy can drift between them. The datetime kinds
-/// never pass through here: their bodies hand the decoded clock to the
-/// wall seam ([`parse_wall`]), where the same step answers for them.
+/// call, so neither policy can drift between them. The text a time
+/// kind's parse hands the step is already the time part (a time-of-day
+/// body carries no separator), so no split precedes the check. The
+/// datetime kinds never pass through here: their bodies hand the
+/// decoded clock to the wall seam ([`parse_wall`]), where the same
+/// step answers for them.
 fn time_component(kind: TemporalKind, text: &str) -> Result<NaiveTime> {
     let time = decode_time_of_day(text).ok_or_else(|| unparseable_temporal_text(kind))?;
     checked_clock(kind, time, text)
@@ -480,11 +483,19 @@ pub(super) enum Wall {
 }
 
 /// The chrono-then-civil ladder (ADR-0683) on the consumer's own kind:
-/// chrono first, the civil fallback claiming only a year outside
-/// chrono's range, and both declining is the unparseable body, worded
-/// with the kind's own rejection
-/// ([`unparseable_temporal_text`]). The decoded clock then answers the
-/// one classify→error step both decode seams share
+/// the one clock decode first ([`wall_body_clock`] on the one split's
+/// time text — an absent or empty part is midnight, a declining one the
+/// kind's own unparseable-text rejection), then the date representation
+/// the split's date part names — the flexible date ladder
+/// ([`parse_date_flexible`], which owns the date part grammar beside
+/// [`DATE_FORMS`], a year outside 0000..=9999 keeping its `+` through
+/// its two-spelling trial) first, the civil fallback ([`civil_wall`])
+/// claiming only a year outside chrono's range, and both declining the
+/// same unparseable rejection. Only a date-time separator
+/// ([`DATE_TIME_SEPARATORS`], either case — ISO 8601, as the reference
+/// engine reads it) separates the date from the time: a space-separated
+/// text is a rejection, never a silent rewrite. The decoded clock then
+/// answers the one classify→error step both decode seams share
 /// ([`checked_clock`] — the leap second first, then the
 /// seconds-fraction budget), on the same kind before the wall is
 /// handed on: no consumer can build the value a rejected text names,
@@ -492,15 +503,24 @@ pub(super) enum Wall {
 /// alone, and every rejection — the decline and the classified alike —
 /// rides the seam's one error channel.
 pub(super) fn parse_wall(kind: TemporalKind, body: &str) -> Result<Wall> {
-    let (clock, wall) = match parse_naive_dt(body) {
-        Some(dt) => (dt.time(), Wall::Chrono(dt)),
+    // The one split of the body: the clock decode and the date ladder
+    // below both read its parts, and the rejection classifier reads the
+    // same time text — the grammar decision once, never re-derived (a
+    // body carrying no separator is date-only, and its whole text is
+    // what the classifier sees).
+    let (date_s, time_s) = split_date_time(body);
+    // The one clock decode, ahead of the ladder: the ladder below picks
+    // only the date representation.
+    let time = wall_body_clock(time_s).ok_or_else(|| unparseable_temporal_text(kind))?;
+    let wall = match parse_date_flexible(date_s) {
+        Some(date) => Wall::Chrono(date.and_time(time)),
         None => {
-            let civil = civil_wall(body).ok_or_else(|| unparseable_temporal_text(kind))?;
-            (civil.time, Wall::Civil(civil))
+            Wall::Civil(civil_wall(date_s, time).ok_or_else(|| unparseable_temporal_text(kind))?)
         }
     };
-    // The check only — the clock it returns is the one just decoded.
-    checked_clock(kind, clock, body)?;
+    // The check only — the clock it returns is the one decoded above,
+    // and the time text it reads is the one split above.
+    checked_clock(kind, time, time_s.unwrap_or(body))?;
     Ok(wall)
 }
 
@@ -537,12 +557,12 @@ fn parse_localdatetime_str(s: &str) -> Result<Temporal> {
 
 /// The time-of-day ladder's decode, before any policy: the one spelling
 /// every time-text reader shares — the time kinds' funnel
-/// ([`time_component`]) and the wall-clock decodes ([`parse_naive_dt`]'s
-/// fallback arm and [`civil_wall`]), which hand the decoded clock to
-/// the funnels and the wall seam, where the one classify→error step
-/// ([`checked_clock`]) answers for every reader. `None` — no ladder
-/// row matched — is the unparseable text, which every reader's kind
-/// owner words with its own rejection
+/// ([`time_component`]) and the wall clock's decode
+/// ([`wall_body_clock`], read once at the wall seam), which hand the
+/// decoded clock to the funnels and the wall seam, where the one
+/// classify→error step ([`checked_clock`]) answers for every reader.
+/// `None` — no ladder row matched — is the unparseable text, which
+/// every reader's kind owner words with its own rejection
 /// ([`unparseable_temporal_text`]).
 fn decode_time_of_day(input: &str) -> Option<NaiveTime> {
     compact_time_text(input)
@@ -607,58 +627,70 @@ pub fn datetime_from_epoch_millis(ms: i64) -> Result<Temporal> {
     datetime_from_epoch(ms.div_euclid(1000), (ms.rem_euclid(1000)) * 1_000_000)
 }
 
-/// The `T`-split of a datetime body and its clock — the one tail both
-/// body ladders ([`parse_naive_dt`], [`civil_wall`]) share: the part
-/// before the first `T` is the date part, trimmed here — the one part
-/// trim, at the one split point both ladders read the part from (a
-/// split-off date part may carry the interior whitespace of the literal
-/// before the designator, `…W09 T12:00`, which the literal-entry rule
-/// never sees; the whole literal's own surrounding whitespace is
-/// [`parse_iso`]'s rejection) — an absent or empty time part is
-/// midnight, and a present one is decoded through the time-of-day
-/// ladder, its own grammar (`None` is the unparseable time part, a
-/// decline never a midnight substitution).
-fn wall_body_clock(body: &str) -> Option<(&str, NaiveTime)> {
-    let (date_s, time_s) = body.split_once('T').unwrap_or((body, ""));
-    let date_s = date_s.trim();
-    let time = if time_s.is_empty() {
-        NaiveTime::MIN
-    } else {
-        decode_time_of_day(time_s)?
-    };
-    Some((date_s, time))
+/// The date-time separator's accepted spellings: ISO 8601's `T` and the
+/// lowercase twin the reference engine accepts beside it
+/// (`localdatetime('2024-02-29t10:15')` answers `2024-02-29T10:15`
+/// there, either case in either position) — one table for every reader
+/// of the separator fact: the one body split ([`split_date_time`]) and
+/// the offset split's `-`-arm shape test ([`split_offset`]). Not the
+/// time kinds' leading designator vocabulary
+/// ([`TemporalKind::designator_spellings`]): that prefix position is
+/// its own rule, and the reference engine accepts a lowercase `t` there
+/// for `time` only. No date spelling carries either letter, so the
+/// splits and the shape test need no other guard.
+pub(super) const DATE_TIME_SEPARATORS: [char; 2] = ['T', 't'];
+
+/// The one date-time split of a datetime body: the date part before the
+/// first separator spelling ([`DATE_TIME_SEPARATORS`]) — trimmed here,
+/// the one part trim, at the one split point (a split-off date part may
+/// carry the interior whitespace of the literal before the designator,
+/// `…W09 T12:00`, which the literal-entry rule never sees; the whole
+/// literal's own surrounding whitespace is [`parse_iso`]'s rejection) —
+/// and the time text after it, `None` when the body carries no
+/// separator (a date-only body). Every reader of the parts reads this
+/// one split: the wall seam ([`parse_wall`]) — its one clock decode
+/// ([`wall_body_clock`]) and its date ladder — and the rejection
+/// classifier, which the seam hands the same time text; no second
+/// split of the body exists.
+fn split_date_time(body: &str) -> (&str, Option<&str>) {
+    match body.split_once(DATE_TIME_SEPARATORS) {
+        Some((date, time)) => (date.trim(), Some(time)),
+        None => (body.trim(), None),
+    }
 }
 
-/// The naive body parse of a datetime wall body — the body already
-/// offset-split by its kind's owner ([`split_offset`], the one split
-/// point, at [`parse_localdatetime_str`] and [`parse_zoned_dt`]); this
-/// ladder reads the wall body only, never re-deriving the split. Only
-/// `T` separates the date from the time (ISO 8601, as Neo4j reads it):
-/// a space-separated text is a rejection, never a silent rewrite. The
-/// one datetime grammar: the `T`-split body through the shared date and
-/// time ladders, so [`DATE_FORMS`] and [`parse_time_formats`] own the
-/// part grammars — a year outside 0000..=9999 keeps its `+` through
-/// [`parse_date_flexible`]'s two-spelling trial. Every decline is the
-/// unparseable body, which the kind owner words with its own rejection.
-fn parse_naive_dt(body: &str) -> Option<NaiveDateTime> {
-    let (date_s, time) = wall_body_clock(body)?;
-    let date = parse_date_flexible(date_s)?;
-    Some(date.and_time(time))
+/// The wall clock a datetime body's split names — the one time decode,
+/// read once at the wall seam ([`parse_wall`]) ahead of the date
+/// ladder, from the one split's ([`split_date_time`]) time text: an
+/// absent or empty time part is midnight, and a present one is decoded
+/// through the time-of-day ladder, its own grammar (`None` is the
+/// unparseable time part, a decline never a midnight substitution).
+fn wall_body_clock(time_s: Option<&str>) -> Option<NaiveTime> {
+    match time_s {
+        None | Some("") => Some(NaiveTime::MIN),
+        Some(text) => decode_time_of_day(text),
+    }
 }
 
-/// Split a trailing offset off a temporal literal's body. `Z` and `+`
-/// split wherever they are found: neither glyph appears in a date
-/// spelling, so its position needs no body-shape test. A `-` does — the
-/// month's own dash is a `-` a date body legitimately carries — so the
-/// `-` arm splits only after a body carrying `T` or `:`, the one shape a
-/// legal offset takes in a date-bearing kind (`2024-02` is year-month,
-/// not the year `2024` with a `-02` offset). The `time` kind's
-/// compact-dash rule — a body with neither `T` nor `:` can still be a
-/// compact time-of-day whose tail is its offset — is
+/// Split a trailing offset off a temporal literal's body. The zone
+/// designator — [`ZONE_DESIGNATOR_SPELLINGS`], the one spelling table
+/// the offset grammar and the zone classifier read — and `+` split
+/// wherever they are found: neither spelling appears in a date
+/// spelling, so its position needs no body-shape test, and the found
+/// spelling onward is the offset string handed to the one grammar
+/// ([`zone::parse_offset`]), so a tail after the designator (`…Zjunk`)
+/// is that grammar's rejection, never a silently dropped suffix. A `-`
+/// does — the month's own dash is a `-` a date body legitimately
+/// carries — so the `-` arm splits only after a body carrying a
+/// date-time separator ([`DATE_TIME_SEPARATORS`]) or `:`, the one shape
+/// a legal offset takes in a date-bearing kind (`2024-02` is
+/// year-month, not the year `2024` with a `-02` offset). The `time`
+/// kind's compact-dash rule — a body with neither separator nor `:` can
+/// still be a compact time-of-day whose tail is its offset — is
 /// [`split_time_offset`]'s own, on top of this split.
 pub(super) fn split_offset(s: &str) -> (&str, Option<&str>) {
-    if let Some(i) = s.find('Z') {
-        return (&s[..i], Some("Z"));
+    if let Some(i) = s.find(ZONE_DESIGNATOR_SPELLINGS) {
+        return (&s[..i], Some(&s[i..]));
     }
     if let Some(i) = s.rfind('+') {
         if i > 0 {
@@ -668,7 +700,7 @@ pub(super) fn split_offset(s: &str) -> (&str, Option<&str>) {
     if let Some(i) = s.rfind('-') {
         if i > 0
             && s.as_bytes()[i - 1].is_ascii_digit()
-            && (s[..i].contains('T') || s[..i].contains(':'))
+            && (s[..i].contains(DATE_TIME_SEPARATORS) || s[..i].contains(':'))
         {
             return (&s[..i], Some(&s[i..]));
         }
@@ -677,12 +709,12 @@ pub(super) fn split_offset(s: &str) -> (&str, Option<&str>) {
 }
 
 /// A `time` literal's offset split: [`split_offset`]'s grammar plus the
-/// compact-dash rule only that kind earns — a `time` body with no `T` or
-/// `:` is a compact time-of-day, so a digits-and-separator run before a
-/// trailing `-` is the time and the tail its offset
-/// ([`compact_time_offset`], the time kind's one spelling of it — its
-/// digit-and-dot body test is itself the no-`T`/no-`:` test, so the rule
-/// is stated once there).
+/// compact-dash rule only that kind earns — a `time` body with no
+/// date-time separator and no `:` is a compact time-of-day, so a
+/// digits-and-separator run before a trailing `-` is the time and the
+/// tail its offset ([`compact_time_offset`], the time kind's one
+/// spelling of it — its digit-and-dot body test is itself the
+/// no-separator/no-`:` test, so the rule is stated once there).
 fn split_time_offset(s: &str) -> (&str, Option<&str>) {
     if let Some(i) = s.rfind('-') {
         if i > 0
@@ -695,30 +727,26 @@ fn split_time_offset(s: &str) -> (&str, Option<&str>) {
     split_offset(s)
 }
 
-/// The far-year civil body of a zoned literal (ADR-0683): the wall clock
-/// a `Y-M-D` body whose year is outside chrono's range names — the one
-/// body parse the localdatetime and zoned-literal paths share — or
-/// `None`, when the unparseable body's rejection stands at the kind
-/// owner. The date part is claimed only through the one date decoder's
-/// civil arm ([`decode_strict_date`]): an in-range year is not the
-/// fallback's to take (an in-range body reached a civil fallback only
-/// because the chrono parse declined it, and the decline stands), and
-/// an impossible calendar declines the same way — every other decoder
-/// outcome is a `None` here. The body tail is [`wall_body_clock`]'s;
-/// the rejection classification is not this decode's: it happens once at
-/// the wall seam's one classify→error step ([`checked_clock`]), where
-/// both decodes meet.
-fn civil_wall(body: &str) -> Option<CivilWall> {
-    // The shared body tail: the `T`-split and the midnight-or-decode
-    // clock, with the date part claimed only through the decoder's
-    // civil arm.
-    let (date_s, time) = wall_body_clock(body)?;
+/// The far-year civil half of the wall ladder (ADR-0683): the civil
+/// fields a date part whose year is outside chrono's range names, from
+/// the clock the seam already decoded — or `None`, when the date part
+/// declines and the unparseable body's rejection stands at the seam.
+/// The date part is claimed only through the one date decoder's civil
+/// arm ([`decode_strict_date`]): an in-range year is not the
+/// fallback's to take (an in-range body reached the civil fallback only
+/// because the flexible ladder declined it, and the decline stands),
+/// and an impossible calendar declines the same way — every other
+/// decoder outcome is a `None` here. The body parts are the one
+/// split's ([`split_date_time`]'s); the clock arrives already decoded,
+/// and the rejection classification is not this half's: it happens
+/// once at the wall seam's one classify→error step ([`checked_clock`]),
+/// where both halves meet.
+fn civil_wall(date_s: &str, time: NaiveTime) -> Option<CivilWall> {
+    // The date part is claimed only through the decoder's civil arm.
     let Some(DecodedDate::Civil { year, month, day }) = decode_strict_date(date_s).ok().flatten()
     else {
         return None;
     };
-    // The decoded clock is handed to the seam unchecked: a second 60 is
-    // classified there, never here.
     Some(CivilWall {
         year,
         month,

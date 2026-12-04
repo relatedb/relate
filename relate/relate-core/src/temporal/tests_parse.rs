@@ -3,7 +3,9 @@
 //! on the local kinds, the comma separator, the padded date fast path,
 //! the space separator, the surrounding-whitespace rule, and the leap
 //! second (the pattern grammar's tests live in `tests_pattern.rs`, the
-//! accessors' in the sibling files).
+//! separator and zone-designator letter case in
+//! `tests_separator_zone_case.rs`, the accessors' in the sibling
+//! files).
 
 use super::test_support::padded_forms;
 use super::*;
