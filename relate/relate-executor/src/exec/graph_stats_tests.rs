@@ -563,3 +563,83 @@ fn token_forms_probe_the_store_by_id_or_not_at_all() {
     assert_eq!(stats.label_rows(&unresolved("Person")), Some(2));
     assert!(crate::store::take_get_id_calls() > 0);
 }
+
+/// Regression for #1163: once a single `:Case` node reaches out-degree 256 on
+/// `[:CITES]`, a uniquely-indexed 2-hop lookup on any other `:Case` (even one
+/// with 0 outgoing edges) must still anchor at `c` and touch O(1) nodes rather
+/// than flipping to a full `:Case` label scan on `by`.
+#[test]
+fn unique_index_two_hop_keeps_indexed_start_when_another_node_reaches_degree_256() {
+    let g = Graph::default();
+    crate::exec::test_support::exec_autocommit(
+        &g,
+        "CREATE CONSTRAINT case_id IF NOT EXISTS FOR (c:Case) REQUIRE c.id IS UNIQUE",
+    )
+    .unwrap();
+
+    // 2,000 :Case nodes; C0 is a hub with 260 outgoing :CITES edges (bucket 8 = 256+),
+    // 10 :OVERRULES edges total, and C1999 has 0 outgoing edges.
+    g.begin_write().unwrap();
+    let mut ids = Vec::with_capacity(2_000);
+    for i in 0..2_000_i64 {
+        let mut props = BTreeMap::new();
+        props.insert("id".into(), Value::String(format!("C{i}").into()));
+        props.insert("year".into(), Value::Int(1900 + (i % 120)));
+        if (1..=10).contains(&i) {
+            props.insert("status".into(), Value::String("overruled".into()));
+        }
+        ids.push(g.create_node(vec!["Case".into()], props).unwrap());
+    }
+    for j in 1..=260_usize {
+        g.create_rel(ids[0], ids[j], "CITES".into(), BTreeMap::new())
+            .unwrap();
+    }
+    for t in 1..=10_usize {
+        g.create_rel(ids[500 + t], ids[t], "OVERRULES".into(), BTreeMap::new())
+            .unwrap();
+    }
+    g.commit_write();
+
+    assert!(
+        g.pattern_degree_tail("Case", "CITES").unwrap_or(0) >= 256,
+        "hub node C0 must place (:Case, :CITES) into the >=256 log2 bucket"
+    );
+
+    let single = "MATCH (c:Case {id: $id})-[r:CITES]->(m:Case)<-[o:OVERRULES]-(by:Case) \
+                  WHERE m.status IS NOT NULL AND by.year >= c.year AND by.id <> c.id \
+                  RETURN m.id AS m, by.id AS by ORDER BY m, by";
+    let staged = "MATCH (c:Case {id: $id})-[r:CITES]->(m:Case) \
+                  WHERE m.status IS NOT NULL \
+                  WITH c, r, m \
+                  MATCH (m)<-[o:OVERRULES]-(by:Case) \
+                  WHERE by.year >= c.year AND by.id <> c.id \
+                  RETURN m.id AS m, by.id AS by ORDER BY m, by";
+    let bare = "MATCH (c:Case {id: $id})-[r:CITES]->(m:Case)<-[o:OVERRULES]-(by:Case) \
+                RETURN m.id AS m, by.id AS by ORDER BY m, by";
+
+    for target_id in ["C0", "C1999", "C_MISSING"] {
+        let params = BTreeMap::from([("id".to_string(), Value::String(target_id.into()))]);
+        let r_single = crate::exec::test_support::try_exec_cypher_params(&g, single, &params)
+            .unwrap()
+            .rows;
+        let r_staged = crate::exec::test_support::try_exec_cypher_params(&g, staged, &params)
+            .unwrap()
+            .rows;
+        assert_eq!(r_single, r_staged, "parity mismatch for {target_id}");
+    }
+
+    // Degree-0 lookup must stay O(1) — never scan all 2,000 :Case nodes.
+    let zero_params = BTreeMap::from([("id".to_string(), Value::String("C1999".into()))]);
+    for q in [single, bare] {
+        let _ = crate::ctx::take_node_reads();
+        let rows = crate::exec::test_support::try_exec_cypher_params(&g, q, &zero_params)
+            .unwrap()
+            .rows;
+        let reads = crate::ctx::take_node_reads();
+        assert!(rows.is_empty());
+        assert!(
+            reads < 64,
+            "degree-0 indexed lookup scanned {reads} nodes instead of O(1) on: {q}"
+        );
+    }
+}

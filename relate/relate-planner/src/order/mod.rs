@@ -427,7 +427,10 @@ pub fn walk_cost<'a>(
     stats: &dyn PatternStats,
 ) -> u128 {
     match estimate {
-        Estimate::Measured(rows) => degree_walk(rows, hops, stats),
+        // The seed scan (or seek) is paid once before any hop expands, so a
+        // sparse outgoing rel type (e.g. 142 edges over 450k nodes) cannot
+        // undercut the scan cost of visiting all seed nodes.
+        Estimate::Measured(rows) => degree_walk(rows, hops, stats).max(rows),
         // the compound: the degree-scaled walk floored at the scan
         Estimate::Scanned { rows, scan, .. } => degree_walk(rows, hops, stats).max(scan),
         Estimate::Rank(rows) => rows,

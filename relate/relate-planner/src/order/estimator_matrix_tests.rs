@@ -413,3 +413,37 @@ fn cross_clause_search_end_respects_walk_cost_and_named_path_lock() {
         "end-to-end SNW q7 must plan HashJoinCrossClause"
     );
 }
+
+#[test]
+fn measured_seed_scan_floor_keeps_indexed_start_past_degree_256_hub() {
+    // Regression for #1163: one node reaching out-degree 256 raises the
+    // log2-bucketed `degree_tail(:Case, :CITES)` from 128 to 256, which
+    // previously exceeded `rel_type_rows(:OVERRULES) = 142` and flipped a
+    // 1-row unique index seek on `c` to a full 50k-node label scan on `by`.
+    for tail in [128_u64, 256, 1024] {
+        let stats = MatrixStats::new()
+            .label("Case", 50_000)
+            .rel("CITES", 100_298)
+            .rel("OVERRULES", 142)
+            .eq("Case", "id", 1)
+            .tail("Case", "CITES", tail)
+            .tail("Case", "OVERRULES", 1);
+
+        let q = "MATCH (c:Case {id: 'C1'})-[r:CITES]->(m:Case)<-[o:OVERRULES]-(by:Case) \
+                 WHERE m.status IS NOT NULL AND by.year >= c.year AND by.id <> c.id \
+                 RETURN m.id AS m, by.id AS by";
+        let ir = relate_front::parse_and_lower(q).expect("valid");
+        let planned = crate::plan_with_stats(ir, &mut |_| false, &stats).expect("planned");
+        let relate_ir::Clause::Match { patterns, .. } = &planned.parts[0][0] else {
+            panic!("expected MATCH");
+        };
+        assert_eq!(
+            patterns[0].nodes[0]
+                .variable
+                .as_ref()
+                .map(|v| v.to_string()),
+            Some("c".to_string()),
+            "tail={tail}: planner must keep the 1-row unique-indexed `c` as the walk start, not flip to 50k-node `by`"
+        );
+    }
+}
