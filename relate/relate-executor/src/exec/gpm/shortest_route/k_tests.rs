@@ -183,8 +183,6 @@ fn a_count_parameter_and_a_limit_ride_the_route() {
 fn shapes_the_class_walk_does_not_answer_stay_on_enumeration() {
     let g = tied();
     for q in [
-        // a fan: one end open
-        "MATCH p = SHORTEST 2 (a {id: 0})-[*..3]-(b) RETURN length(p) AS len",
         // an explicit WALK mode
         "MATCH p = SHORTEST 2 WALK (a {id: 0})-[*..3]-(b {id: 3}) RETURN length(p) AS len",
         // an inline predicate filters the search
@@ -192,6 +190,34 @@ fn shapes_the_class_walk_does_not_answer_stay_on_enumeration() {
     ] {
         let (rows, counts) = run(&g, q);
         assert_eq!(counts.route_runs, 0, "{q} took the route");
+        assert_eq!(sorted(rows), gpm(&g, q), "{q}");
+    }
+}
+
+#[test]
+fn unified_selectors_and_fan_anchors_match_enumeration() {
+    let g = tied();
+    for q in [
+        // Open end (FanForward)
+        "MATCH p = ANY (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        "MATCH p = ANY 1 (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        "MATCH p = ANY 2 (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        "MATCH p = SHORTEST 1 (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        "MATCH p = SHORTEST GROUP (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 GROUPS (a {id: 0})-[*..3]-(b) RETURN b.id, length(p) AS len",
+        // Open start (FanBackward)
+        "MATCH p = ANY (a)-[*..3]-(b {id: 3}) RETURN a.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 (a)-[*..3]-(b {id: 3}) RETURN a.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 GROUPS (a)-[*..3]-(b {id: 3}) RETURN a.id, length(p) AS len",
+        // Same-variable loop (Loop)
+        "MATCH p = ANY (a)-[*..3]-(a) RETURN a.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 (a)-[*..3]-(a) RETURN a.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 GROUPS (a)-[*..3]-(a) RETURN a.id, length(p) AS len",
+        "MATCH p = SHORTEST 2 (a)-[*0..3]-(a) RETURN a.id, length(p) AS len",
+    ] {
+        let (rows, counts) = run(&g, q);
+        assert!(counts.route_runs > 0, "{q} did not take the route");
         assert_eq!(sorted(rows), gpm(&g, q), "{q}");
     }
 }

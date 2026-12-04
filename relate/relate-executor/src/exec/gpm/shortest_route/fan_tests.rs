@@ -309,10 +309,11 @@ fn an_origin_that_is_the_only_far_node_keeps_its_closed_trails() {
             "MATCH p = ANY SHORTEST (a:L)-[:R*1..3]-(b:F) RETURN a.id, length(p)",
             true,
         ),
-        // The k selector rides the class walk, not the sweep.
+        // The k selector rides the batched sweep to discover pairs, then runs
+        // `select_k` per pair.
         (
             "MATCH p = SHORTEST 2 (a:L)-[:R*1..3]->(b:F) RETURN a.id, length(p)",
-            false,
+            true,
         ),
     ] {
         let _ = take_batches();

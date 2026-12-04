@@ -182,6 +182,10 @@ impl<'a> RelAdmission<'a> {
     }
 }
 
+/// Admission predicate for traversed edges `(head, rel, tail)` in the
+/// pattern's forward orientation.
+pub(crate) type EdgePred<'a> = Rc<dyn Fn(NodeId, RelId, NodeId) -> Result<bool> + 'a>;
+
 /// What one pattern's searches follow. Every search returns trails of at
 /// least one relationship and assumes `min` ≤ 1 (ADR-0189 sends larger
 /// minimums to enumeration): callers answer `min` = 0 with the zero-length
@@ -216,12 +220,24 @@ pub(crate) struct Search<'a, 'g> {
     /// every relationship without overhead; a set admission turns the
     /// hop reader's handoffs into one-hop batches.
     pub rels: Option<RelAdmission<'a>>,
+    /// Optional admission predicate for traversed edges `(head, rel, tail)` in
+    /// the pattern's forward orientation. `None` admits every edge without
+    /// overhead.
+    pub edge_pred: Option<EdgePred<'a>>,
+    /// Whether this search is running in the reversed direction (against the
+    /// pattern's forward orientation), so `edge_pred` receives `(peer, rid, cur)`.
+    pub is_reversed: bool,
 }
 
 impl Search<'_, '_> {
     /// Whether this search filters interior nodes through an admission predicate.
-    pub(super) fn filters_interior(&self) -> bool {
+    pub(crate) fn filters_interior(&self) -> bool {
         self.interior.is_some()
+    }
+
+    /// Whether this search filters traversed edges through an admission predicate.
+    pub(crate) fn filters_edge(&self) -> bool {
+        self.edge_pred.is_some()
     }
 
     /// Whether `node` may appear as an interior node on a searched path.
@@ -248,6 +264,20 @@ impl Search<'_, '_> {
         }
     }
 
+    /// Whether the hop `(cur, rid, peer)` is admitted along the pattern's
+    /// forward orientation `(head, rel, tail)`.
+    #[inline]
+    fn admits_edge(&self, cur: NodeId, rid: RelId, peer: NodeId) -> Result<bool> {
+        let Some(pred) = &self.edge_pred else {
+            return Ok(true);
+        };
+        if self.is_reversed {
+            pred(peer, rid, cur)
+        } else {
+            pred(cur, rid, peer)
+        }
+    }
+
     /// Degree of `node` along this search's direction and types — the
     /// O(1) edge-count heuristic used by bidirectional searches to expand
     /// the cheaper frontier side first.
@@ -259,6 +289,7 @@ impl Search<'_, '_> {
     pub(crate) fn reversed(&self) -> Self {
         Self {
             dir: self.dir.flip(),
+            is_reversed: !self.is_reversed,
             ..self.clone()
         }
     }
@@ -302,11 +333,11 @@ impl Search<'_, '_> {
             .try_for_each_hop_batch(node, dir, &self.types, &mut buf, |hops| {
                 self.graph.cancel_ticks_n(hops.len())?;
                 note_expands(hops.len());
-                if !self.filters_rels() {
+                if !self.filters_rels() && !self.filters_edge() {
                     return f(hops);
                 }
                 for hop in hops {
-                    if self.admits_rel(hop.rid)? {
+                    if self.admits_rel(hop.rid)? && self.admits_edge(node, hop.rid, hop.peer)? {
                         f(std::slice::from_ref(hop))?;
                     }
                 }

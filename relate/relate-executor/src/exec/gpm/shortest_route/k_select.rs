@@ -42,9 +42,16 @@ pub(super) fn select_k(
     let mut walk = ClassWalk::new(&route.search, s, e);
     // Trails emitted (`Paths`) or non-empty classes completed (`Groups`).
     let mut taken = 0usize;
+    let mut endpoints_checked = false;
     for length in route.shape.min..=max {
         if route.halted() {
             break;
+        }
+        if length > 0 && !endpoints_checked {
+            endpoints_checked = true;
+            if !route.qpp_endpoints_admitted(s, e)? {
+                break;
+            }
         }
         // Whether this class completed the selection: `k` trails (or
         // groups) taken. A halted sink ends the walk through the one

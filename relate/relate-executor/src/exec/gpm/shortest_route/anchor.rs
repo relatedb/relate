@@ -296,23 +296,15 @@ impl Way {
 }
 
 impl Route<'_> {
-    /// `None` declines a count selector (ADR-0607) before any row is
-    /// pushed: a count selector answers pair partitions only, so the rule
-    /// has one home, the early block after the probes. It declines before
-    /// any side is listed or the starts are scanned, so a two-over pair
-    /// degenerates to no route rather than the ADR-0567 refusal
-    /// `listed_side` would raise.
+    /// Resolve the endpoints of one input row into a pair product, a fan, or a
+    /// same-node loop.
     pub(super) fn anchor(&self) -> Result<Option<Anchor>> {
-        let counted = self.counted();
         let (start, end) = (self.shape.start, self.shape.end);
         // The one shape pre-check: one unbound variable at both ends
         // (`(a)-[*]-(a)`) is the (s, s) partition of every start
         // candidate.
         if start.variable.is_some() && start.variable == end.variable && self.bound(start).is_none()
         {
-            if self.shape.qpp_inner.is_some() {
-                return Ok(None);
-            }
             return Ok(Some(Anchor::Loop {
                 starts: self.start_candidates()?,
             }));
@@ -327,18 +319,6 @@ impl Route<'_> {
             self.probe(start, &side_caches.start)?,
             self.probe(end, &side_caches.end)?,
         );
-        // A count selector answers pair partitions only (ADR-0607), decided
-        // once, before any listing or fan construction: only the listed
-        // pair product within the bound is answered; every other shape is
-        // declined without listing a side or scanning the starts.
-        if counted {
-            return Ok(match probed {
-                (Probed::Within(starts), Probed::Within(ends)) => {
-                    Anchor::fits_pair(&starts, &ends).then_some(Anchor::Pair { starts, ends })
-                }
-                _ => None,
-            });
-        }
         let anchor = match probed {
             // Both past the bound: the fan runs from the shorter side,
             // which needs both lists in full.
@@ -369,9 +349,6 @@ impl Route<'_> {
                 far.scan_side(end),
             )?,
         };
-        if self.shape.qpp_inner.is_some() && !matches!(anchor, Anchor::Pair { .. }) {
-            return Ok(None);
-        }
         Ok(Some(anchor))
     }
 

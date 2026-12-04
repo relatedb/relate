@@ -169,17 +169,19 @@ impl Search<'_, '_> {
             dag: &grown.dag,
             nodes: &[origin],
         })?;
-        while !stopped && !halted && grown.depth < self.max {
-            stopped = self.grow(&mut grown, target, &mut stop)?;
+        while !stopped && !halted && !grown.frontier.is_empty() && grown.depth < self.max {
+            let (layer_stopped, report) = self.grow(&mut grown, target, &mut stop)?;
+            stopped = layer_stopped;
             // The layer is complete (or, for a first-predecessor search
             // stopped inside it, final for every node it reached).
             // An empty layer reports nothing: the search simply ends.
-            if grown.frontier.is_empty() {
+            let nodes = report.as_deref().unwrap_or(&grown.frontier);
+            if nodes.is_empty() {
                 break;
             }
             halted = on_layer(Layer {
                 dag: &grown.dag,
-                nodes: &grown.frontier,
+                nodes,
             })?;
         }
         Ok(grown.dag)
@@ -187,19 +189,22 @@ impl Search<'_, '_> {
 
     /// Expand `grown`'s frontier by one layer: each frontier node once,
     /// the layer it reaches becoming the new frontier. Returns whether
-    /// `stop` fired on a node of the new layer; a first-predecessor search
-    /// (`all` unset) ends the layer at that node. The one layer step,
-    /// shared by [`Self::walk`] and the bidirectional
-    /// [`Self::all_shortest_trails`].
+    /// `stop` fired on a node of the new layer, plus an optional reported-node
+    /// slice when interior filtering separates reached endpoints from the
+    /// expandable frontier; a first-predecessor search (`all` unset) ends the
+    /// layer at that node. The one layer step, shared by [`Self::walk`] and
+    /// the bidirectional [`Self::all_shortest_trails`].
     fn grow(
         &self,
         grown: &mut Grown,
         target: Option<NodeId>,
         stop: &mut impl FnMut(NodeId, u32) -> Result<bool>,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<Vec<NodeId>>)> {
         let origin = grown.dag.origin;
         let next_depth = grown.depth + 1;
+        let separate_report = target.is_none() && self.filters_interior();
         let mut next = Vec::new();
+        let mut report = separate_report.then(Vec::new);
         let mut stopped = false;
         for &cur in &grown.frontier {
             self.each_hop(cur, |n, rid| {
@@ -212,7 +217,14 @@ impl Search<'_, '_> {
                             return Ok(());
                         }
                         v.insert((next_depth, (cur, rid)));
-                        next.push(n);
+                        if let Some(reported) = report.as_mut() {
+                            reported.push(n);
+                            if self.admits_interior(n)? {
+                                next.push(n);
+                            }
+                        } else {
+                            next.push(n);
+                        }
                         stopped |= stop(n, next_depth)?;
                     }
                     Entry::Occupied(o) if self.all && o.get().0 == next_depth => {
@@ -228,7 +240,7 @@ impl Search<'_, '_> {
         }
         grown.frontier = next;
         grown.depth = next_depth;
-        Ok(stopped)
+        Ok((stopped, report))
     }
 
     /// Every shortest trail from `start` to `end` (distinct nodes) of at

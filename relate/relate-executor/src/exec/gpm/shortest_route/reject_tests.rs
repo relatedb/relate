@@ -230,7 +230,7 @@ fn non_empty_used_set_or_bound_variables_reject() {
         &UsedSet::from_iter([7]),
         &Row::new()
     ));
-    assert!(!guard_accepts(
+    assert!(guard_accepts(
         "MATCH p = SHORTEST GROUP (a)-[r*]->(b) RETURN p"
     ));
     for (var, value) in [

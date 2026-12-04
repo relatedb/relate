@@ -11,6 +11,7 @@ use relate_ir::{
 use relate_names::NamedToken;
 
 use crate::eval::{bound_is_row_invariant, bytecode::NodeBytecode, expr_vars};
+use crate::exec::pushdown::and_conjuncts;
 use crate::row::{row_bound, Row};
 use crate::shortest::followable;
 
@@ -143,14 +144,16 @@ impl InnerPlan {
 #[derive(Clone)]
 pub(super) struct InnerNode<'p> {
     pub(super) pattern: &'p NodePattern,
+    pub(super) extra_where: Vec<&'p Expr>,
     pub(super) plan: InnerPlan,
 }
 
 impl<'p> InnerNode<'p> {
-    fn new(pattern: &'p NodePattern) -> Self {
+    fn new(pattern: &'p NodePattern, extra_where: Vec<&'p Expr>) -> Self {
         Self {
-            plan: compile_inner_node_plan(pattern),
+            plan: compile_inner_node_plan(pattern, &extra_where),
             pattern,
+            extra_where,
         }
     }
 }
@@ -161,6 +164,8 @@ impl<'p> InnerNode<'p> {
 pub(super) struct QppInner<'p> {
     pub(super) head: InnerNode<'p>,
     pub(super) tail: InnerNode<'p>,
+    pub(super) edge_where: Vec<&'p Expr>,
+    pub(super) row_dependent: bool,
 }
 
 /// The three elements of a routed pattern and its selector kind.
@@ -230,25 +235,19 @@ pub(super) fn route_shape<'p>(
     let selection = match path.selector.as_ref()? {
         PathSelector::AnyShortest => Selection::Single,
         PathSelector::AllShortest => Selection::AllShortest,
-        // The count may arrive as a parameter: the plan cache's
-        // auto-parameterization turns a literal `SHORTEST 1` into one, so
-        // it resolves through the canonical count helper. A count that
-        // does not resolve (or is zero) stays on GPM, which owns the
-        // selector's count errors.
-        PathSelector::Shortest {
-            count: Some(count),
-            group,
-        } => {
-            let n = resolve_gpm_count(Some(count), 1, params).ok()?;
+        // The count may arrive as a parameter or be omitted (defaulting to 1,
+        // matching `exec/gpm/selector.rs`): a count that does not resolve or
+        // is zero stays on GPM, which owns the selector's count errors.
+        PathSelector::Shortest { count, group } => {
+            let n = resolve_gpm_count(count.as_ref(), 1, params).ok()?;
             counted(n, *group)?
         }
-        // `ANY k` keeps the `k` shortest, as `SHORTEST k` does (the
-        // selector's own reading); `ANY` alone stays on GPM.
-        PathSelector::Any(Some(count)) => {
-            let n = resolve_gpm_count(Some(count), 1, params).ok()?;
+        // `ANY` / `ANY k` keeps the `k` shortest, matching `exec/gpm/selector.rs`.
+        PathSelector::Any(count) => {
+            let n = resolve_gpm_count(count.as_ref(), 1, params).ok()?;
             counted(n, false)?
         }
-        PathSelector::Shortest { .. } | PathSelector::Any(_) | PathSelector::All => return None,
+        PathSelector::All => return None,
     };
     if explicit_walk && selection.counted().is_some() {
         return None;
@@ -354,7 +353,7 @@ fn routed_hop<'p>(
             if let Some(rel) = qpp.implicit_var_length_rel() {
                 (rel, filter, None, qpp.min, qpp.max)
             } else {
-                let (rel, inner) = qpp_hop(path, start, end, qpp, selection, row)?;
+                let (rel, inner) = qpp_hop(path, start, end, qpp, row)?;
                 (rel, filter, Some(inner), qpp.min, qpp.max)
             }
         }
@@ -378,19 +377,15 @@ fn routed_hop<'p>(
 }
 
 /// Match and validate a general 1-hop QPP element `((head)-[rel]-(tail)){m,n}`
-/// eligible for shortest-route search with interior pruning.
+/// eligible for shortest-route search with interior and edge pruning.
 fn qpp_hop<'p>(
     path: &'p PathPattern,
     start: &'p NodePattern,
     end: &'p NodePattern,
     qpp: &'p QuantifiedPathPattern,
-    selection: Selection,
     row: &Row,
 ) -> Option<(&'p RelPattern, QppInner<'p>)> {
-    if !matches!(selection, Selection::Single | Selection::AllShortest)
-        || qpp.subpath_variable.is_some()
-        || qpp.where_clause.is_some()
-    {
+    if qpp.subpath_variable.is_some() {
         return None;
     }
     let [PatternElement::Node(head), PatternElement::Relationship(rel), PatternElement::Node(tail)] =
@@ -407,19 +402,69 @@ fn qpp_hop<'p>(
     {
         return None;
     }
-    let head = InnerNode::new(head);
-    let tail = InnerNode::new(tail);
-    Some((rel, QppInner { head, tail }))
+    let mut row_dependent = node_row_dependent(head, row) || node_row_dependent(tail, row);
+    let mut raw_conjuncts: Vec<&'p Expr> = Vec::new();
+    if let Some(w) = &qpp.where_clause {
+        and_conjuncts(w, &mut raw_conjuncts);
+    }
+    let bound = row_bound(row);
+    let mut head_extra: Vec<&'p Expr> = Vec::new();
+    let mut tail_extra: Vec<&'p Expr> = Vec::new();
+    let mut edge_where: Vec<&'p Expr> = Vec::new();
+    let mut vars = HashSet::new();
+    for expr in raw_conjuncts {
+        vars.clear();
+        expr_vars(expr, &mut vars);
+        let mut reads_head = false;
+        let mut reads_rel = false;
+        let mut reads_tail = false;
+        for name in &vars {
+            let s = name.as_str();
+            if head.variable.as_ref().is_some_and(|v| v == s) {
+                reads_head = true;
+            } else if rel.variable.as_ref().is_some_and(|v| v == s) {
+                reads_rel = true;
+            } else if tail.variable.as_ref().is_some_and(|v| v == s) {
+                reads_tail = true;
+            } else if bound(s) {
+                row_dependent = true;
+            } else {
+                return None;
+            }
+        }
+        let stable = crate::eval::row_stable(expr);
+        if !stable {
+            row_dependent = true;
+            edge_where.push(expr);
+            continue;
+        }
+        match (reads_head, reads_rel, reads_tail) {
+            (true, false, false) => head_extra.push(expr),
+            (false, false, true) => tail_extra.push(expr),
+            _ => edge_where.push(expr),
+        }
+    }
+    let head = InnerNode::new(head, head_extra);
+    let tail = InnerNode::new(tail, tail_extra);
+    Some((
+        rel,
+        QppInner {
+            head,
+            tail,
+            edge_where,
+            row_dependent,
+        },
+    ))
 }
 
 /// Compile a 1-hop QPP inner node pattern into its [`InnerPlan`].
-fn compile_inner_node_plan(np: &NodePattern) -> InnerPlan {
+fn compile_inner_node_plan(np: &NodePattern, extra_where: &[&Expr]) -> InnerPlan {
     if !np.labels_serve_by_name() {
         return InnerPlan::Fallback;
     }
     // One match over the property map: the entries the bytecode reads,
     // with the labels-only case derived from what it found (no inline
-    // WHERE, no map entries).
+    // WHERE, no extra WHERE, no map entries).
     let map_entries: Vec<(NamedToken, &Expr)> = match &np.properties {
         None => Vec::new(),
         Some(Expr::Map(entries)) => {
@@ -434,17 +479,43 @@ fn compile_inner_node_plan(np: &NodePattern) -> InnerPlan {
         }
         Some(_) => return InnerPlan::Fallback,
     };
-    if np.where_clause.is_none() && map_entries.is_empty() {
+    if np.where_clause.is_none() && extra_where.is_empty() && map_entries.is_empty() {
         return InnerPlan::LabelsOnly;
     }
     match NodeBytecode::compile_entries_and_exprs(
         np.variable.as_ref(),
         map_entries,
-        np.where_clause.as_ref(),
+        np.where_clause.iter().chain(extra_where.iter().copied()),
     ) {
         Some(code) => InnerPlan::Bytecode(code),
         None => InnerPlan::Fallback,
     }
+}
+
+/// Whether an inner node pattern's expressions read any variable bound in `row`
+/// (other than its own variable) or contain a non-row-stable (volatile) form.
+fn node_row_dependent(np: &NodePattern, row: &Row) -> bool {
+    if [np.properties.as_ref(), np.where_clause.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|expr| !crate::eval::row_stable(expr))
+    {
+        return true;
+    }
+    let mut vars = HashSet::new();
+    if let Some(props) = &np.properties {
+        expr_vars(props, &mut vars);
+    }
+    if let Some(w) = &np.where_clause {
+        expr_vars(w, &mut vars);
+    }
+    if let Some(le) = &np.label_expr {
+        label_expr_vars(le, &mut vars);
+    }
+    let bound = row_bound(row);
+    vars.iter().any(|name| {
+        !np.variable.as_ref().is_some_and(|v| v == name.as_str()) && bound(name.as_str())
+    })
 }
 
 /// Whether an inner node pattern's expressions (properties, inline WHERE,

@@ -32,6 +32,7 @@ mod far_set;
 mod filters;
 mod guard;
 mod k_select;
+mod qpp_filter;
 mod reach_cache;
 mod rel_admission;
 mod route;
