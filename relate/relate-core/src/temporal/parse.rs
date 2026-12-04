@@ -362,7 +362,7 @@ fn parse_date_str(s: &str, year_rule: YearRule) -> Result<Temporal> {
         Some(DecodedDate::Civil { year, month, day }) => {
             Ok(Temporal::CivilDate { year, month, day })
         }
-        None => super::date_forms::parse_date_flexible(s)
+        None => super::date_forms::parse_date_flexible(s)?
             .map(Temporal::Date)
             .ok_or_else(|| unparseable_temporal_text(TemporalKind::Date)),
     }
@@ -501,7 +501,7 @@ pub(super) fn parse_wall(
     // The one clock decode, ahead of the ladder: the ladder below picks
     // only the date representation.
     let time = wall_body_clock(time_s).ok_or_else(|| unparseable_temporal_text(kind))?;
-    let wall = match super::date_forms::parse_date_flexible(date_s) {
+    let wall = match super::date_forms::parse_date_flexible(date_s)? {
         Some(date) => Wall::Chrono(date.and_time(time)),
         None => Wall::Civil(
             civil_wall(date_s, time, year_rule).ok_or_else(|| unparseable_temporal_text(kind))?,

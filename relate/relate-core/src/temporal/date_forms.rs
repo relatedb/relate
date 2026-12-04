@@ -13,10 +13,13 @@
 //! ordinal) read the reference engine's expanded year out of the slot
 //! (live-verified 2026.10.2).
 
-use chrono::{NaiveDate, Weekday};
+use chrono::NaiveDate;
+
+use crate::Result;
 
 use super::construct::date_from_week;
 use super::field::first_month_of_quarter;
+use super::field_rules::check_day_of_week_value;
 use super::parse::{admissible_year, parse_dashed_calendar, FieldGrammar, YearRule};
 use super::weekday_from_i;
 
@@ -135,6 +138,10 @@ fn with_optional_plus(t: &str, row: fn(&str) -> Option<NaiveDate>) -> Option<Nai
     row(t).or_else(|| stripped.and_then(row))
 }
 
+/// One date-part spelling: a decline is `Ok(None)`, a rejection `Err`
+/// — only the week rows reject (a day of week outside 1..=7).
+type DateRow = fn(&str) -> Result<Option<NaiveDate>>;
+
 /// The date-part spellings the flexible ladder accepts, in try order:
 /// the quarter form, the dashed and compact ISO calendars, the
 /// year-month, compact year-month and year-alone completions, then the
@@ -143,18 +150,18 @@ fn with_optional_plus(t: &str, row: fn(&str) -> Option<NaiveDate>) -> Option<Nai
 /// branch in the chain; the sign-free fixed-width rows read through
 /// [`with_optional_plus`], the year-sign rows read the written
 /// spelling alone.
-const DATE_FORMS: &[fn(&str) -> Option<NaiveDate>] = &[
-    |t| with_optional_plus(t, quarter_date),
-    dashed_calendar_date,
-    |t| with_optional_plus(t, compact_calendar_date),
-    |t| with_optional_plus(t, year_month_date),
-    |t| with_optional_plus(t, compact_year_month_date),
-    |t| with_optional_plus(t, year_alone_date),
+const DATE_FORMS: &[DateRow] = &[
+    |t| Ok(with_optional_plus(t, quarter_date)),
+    |t| Ok(dashed_calendar_date(t)),
+    |t| Ok(with_optional_plus(t, compact_calendar_date)),
+    |t| Ok(with_optional_plus(t, year_month_date)),
+    |t| Ok(with_optional_plus(t, compact_year_month_date)),
+    |t| Ok(with_optional_plus(t, year_alone_date)),
     dashed_week_date,
     compact_week_alone_date,
     compact_week_date,
-    |t| with_optional_plus(t, ordinal_date),
-    |t| with_optional_plus(t, compact_ordinal_date),
+    |t| Ok(with_optional_plus(t, ordinal_date)),
+    |t| Ok(with_optional_plus(t, compact_ordinal_date)),
 ];
 
 /// The flexible ladder's entry: the one walk over [`DATE_FORMS`] the
@@ -168,33 +175,50 @@ const DATE_FORMS: &[fn(&str) -> Option<NaiveDate>] = &[
 /// part, its edges already declined there; the whole-literal entry has
 /// no surrounding whitespace ([`parse::parse_iso`]'s rule rejected
 /// it).
-pub(super) fn parse_date_flexible(s: &str) -> Option<NaiveDate> {
-    DATE_FORMS.iter().find_map(|form| form(s))
+pub(super) fn parse_date_flexible(s: &str) -> Result<Option<NaiveDate>> {
+    for form in DATE_FORMS {
+        if let Some(date) = form(s)? {
+            return Ok(Some(date));
+        }
+    }
+    Ok(None)
 }
 
 /// The week spellings' shared field read — the tail the week rows of
 /// [`DATE_FORMS`] hand here beyond their `W`, under the reference
 /// engine's own tail grammar (live-verified 2026.10.1): a week of one
-/// or two digits, a day-of-week of exactly one digit naming 1-7, the
-/// day absent meaning Monday. Digit runs only — `str`'s own integer
-/// parse would admit a leading sign (`2026W+1` as week 1). The
-/// day-of-week's one literal read declines `0` and `8` (the reference
-/// engine's own rejections, live-verified 2026.10.1);
-/// `weekday_from_i`'s total map (the constructor fields' own
-/// deliberately total one) is not this grammar's gate.
-fn week_date_from(year: i32, week_part: &str, day_part: Option<&str>) -> Option<NaiveDate> {
+/// or two digits, a day-of-week of exactly one digit, the day absent
+/// meaning Monday. Digit runs only — `str`'s own integer parse would
+/// admit a leading sign (`2026W+1` as week 1). The week is read before
+/// the day, as the reference engine reads it: an invalid week declines
+/// to the kind's unparseable text whatever the day, and a day digit
+/// outside 1..=7 on a valid week is the reference engine's
+/// invalid-argument rejection ([`check_day_of_week_value`], the map
+/// constructors' range check) — never a weekday `weekday_from_i`'s
+/// total map would wrap (`2026W010` is no Sunday) and never
+/// unparseable text.
+fn week_date_from(year: i32, week_part: &str, day_part: Option<&str>) -> Result<Option<NaiveDate>> {
     if !(1..=2).contains(&week_part.len()) || !week_part.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+        return Ok(None);
     }
-    let dow = match day_part {
-        None => Weekday::Mon,
-        Some(d) if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
-            let day = d.parse::<i64>().ok()?;
-            (1..=7).contains(&day).then(|| weekday_from_i(day))?
-        }
-        Some(_) => return None,
+    let day = match day_part {
+        None => 1,
+        Some(d) => match d.as_bytes() {
+            [digit @ b'0'..=b'9'] => i64::from(digit - b'0'),
+            _ => return Ok(None),
+        },
     };
-    date_from_week(year, week_part.parse().ok()?, dow).ok()
+    let Some(week) = week_part.parse().ok() else {
+        return Ok(None);
+    };
+    // The constructor is total over the weekday (`weekday_from_i`
+    // wraps), so it declines exactly on an invalid week — before the
+    // day's range is read.
+    let Some(date) = date_from_week(year, week, weekday_from_i(day)).ok() else {
+        return Ok(None);
+    };
+    check_day_of_week_value(day)?;
+    Ok(Some(date))
 }
 
 /// The dashed week row of [`DATE_FORMS`] — `±YYYY-Www[-D]`, the year
@@ -210,10 +234,17 @@ fn week_date_from(year: i32, week_part: &str, day_part: Option<&str>) -> Option<
 /// unsigned is exactly four digits. The stored decode never reaches
 /// the week rows: a stored value spells the canonical dashed calendar
 /// form the civil walk reads.
-fn dashed_week_date(s: &str) -> Option<NaiveDate> {
-    let (year_segment, tail) = s.split_once('W')?;
-    let year_part = year_segment.strip_suffix('-')?;
-    let year = i32::try_from(admissible_year(year_part, YearRule::Strict)?).ok()?;
+fn dashed_week_date(s: &str) -> Result<Option<NaiveDate>> {
+    let Some((year_segment, tail)) = s.split_once('W') else {
+        return Ok(None);
+    };
+    let Some(year) = year_segment
+        .strip_suffix('-')
+        .and_then(|year_part| admissible_year(year_part, YearRule::Strict))
+        .and_then(|year| i32::try_from(year).ok())
+    else {
+        return Ok(None);
+    };
     // The dashed tail carries its own `-` separator between the
     // fields.
     let (week_part, day_part) = match tail.split_once('-') {
@@ -230,9 +261,15 @@ fn dashed_week_date(s: &str) -> Option<NaiveDate> {
 /// (live-verified 2026.10.1 and 2026.10.2: `+0999W01` parses there to
 /// 0998-12-31, `-0001W01` to -0001-01-04, and the in-range `+2022W01`
 /// to 2022-01-03), the same sign the dashed spelling carries.
-fn compact_week_alone_date(t: &str) -> Option<NaiveDate> {
-    let (year_part, tail) = t.split_once('W')?;
-    let year = i32::try_from(admissible_year(year_part, YearRule::Strict)?).ok()?;
+fn compact_week_alone_date(t: &str) -> Result<Option<NaiveDate>> {
+    let Some((year_part, tail)) = t.split_once('W') else {
+        return Ok(None);
+    };
+    let Some(year) =
+        admissible_year(year_part, YearRule::Strict).and_then(|year| i32::try_from(year).ok())
+    else {
+        return Ok(None);
+    };
     week_date_from(year, tail, None)
 }
 
@@ -248,16 +285,20 @@ fn compact_week_alone_date(t: &str) -> Option<NaiveDate> {
 /// four digits is the one admission's own unsigned width
 /// ([`admissible_year`]'s unsigned branch), stated here as the row's
 /// digit guard the way the completion rows state theirs.
-fn compact_week_date(t: &str) -> Option<NaiveDate> {
-    let (year_part, tail) = t.split_once('W')?;
-    if tail.len() != 3 {
-        return None;
+fn compact_week_date(t: &str) -> Result<Option<NaiveDate>> {
+    let Some((year_part, tail)) = t.split_once('W') else {
+        return Ok(None);
+    };
+    if tail.len() != 3 || year_part.len() != 4 || !year_part.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(None);
     }
-    if year_part.len() != 4 || !year_part.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let year: i32 = year_part.parse().ok()?;
-    week_date_from(year, tail.get(..2)?, Some(tail.get(2..)?))
+    let Some(year) = year_part.parse().ok() else {
+        return Ok(None);
+    };
+    let (Some(week_part), Some(day_part)) = (tail.get(..2), tail.get(2..)) else {
+        return Ok(None);
+    };
+    week_date_from(year, week_part, Some(day_part))
 }
 
 /// The dashed ordinal date row of [`DATE_FORMS`] — `YYYY-DDD`, the

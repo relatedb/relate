@@ -6,7 +6,8 @@
 //! dropped, the literal answering `2024-01-01`). Both ladders decline the
 //! shapes; the far-year datetime spellings reject the same way through
 //! the civil wall body; the single-sign and three-field controls keep
-//! parsing.
+//! parsing. The week-date forms' day of week is 1..=7, as the map
+//! constructors' is.
 
 use crate::common;
 
@@ -49,4 +50,38 @@ fn double_sign_and_fourth_dash_date_fields_error() {
     ] {
         assert_eq!(text(&mut c, query), expected, "{query}");
     }
+}
+
+/// The week-date string form's day of week is 1..=7, as the map
+/// constructors' `dayOfWeek` is: day 0 is no Sunday and 8 or 9 no wrapped
+/// Monday or Tuesday, in every spelling and kind (live-verified 2026.10.1:
+/// the reference engine answers its day-of-week invalid argument).
+#[test]
+fn week_date_day_of_week_outside_one_to_seven_errors_per_kind() {
+    let mut c = connection();
+    for (call, day) in [
+        ("date('2026W010')", "0"),
+        ("date('2026-W01-8')", "8"),
+        ("date('2026-W01-9')", "9"),
+        ("localdatetime('2026W010T10:00')", "0"),
+        ("datetime('2026-W01-0T10:00:00Z')", "0"),
+        ("datetime('2026-W01-8T10:00:00+01:00')", "8"),
+    ] {
+        let err = err_text(c.query(&format!("RETURN {call} AS c")));
+        assert!(
+            err.contains(&format!(
+                "Invalid value for DayOfWeek (valid values 1 - 7): {day}"
+            )),
+            "{call}: {err}"
+        );
+    }
+    let mapped = err_text(c.query("RETURN date({year: 2026, week: 1, dayOfWeek: 0}) AS c"));
+    assert!(
+        mapped.contains("Invalid value for DayOfWeek (valid values 1 - 7): 0"),
+        "{mapped}"
+    );
+    assert_eq!(
+        text(&mut c, "RETURN toString(date('2026-W01-7')) AS c"),
+        "2026-01-04"
+    );
 }

@@ -449,18 +449,27 @@ fn check_time_fields(m: &Fields, sources: &Sources<'_>) -> Result<()> {
 }
 
 /// Neo4j's day-of-week range is 1..=7; the weekday selector otherwise maps
-/// modulo seven and would silently accept 0 and negatives.
+/// modulo seven and would silently accept 0 and negatives. The one range
+/// check, shared by the map constructors and the week-date string reader
+/// ([`check_day_of_week_value`]).
 fn check_day_of_week(m: &Fields) -> Result<()> {
     for key in DAY_OF_WEEK_KEYS {
         if let Some(Value::Int(day)) = m.get(*key) {
-            if !(1..=7).contains(day) {
-                return Err(Error::argument_error(format!(
-                    "Invalid value for DayOfWeek (valid values 1 - 7): {day}"
-                )));
-            }
+            check_day_of_week_value(*day)?;
         }
     }
     Ok(())
+}
+
+/// The one day-of-week value check: 1..=7 or the reference engine's
+/// `Invalid value for DayOfWeek` argument rejection.
+pub(super) fn check_day_of_week_value(day: i64) -> Result<()> {
+    if (1..=7).contains(&day) {
+        return Ok(());
+    }
+    Err(Error::argument_error(format!(
+        "Invalid value for DayOfWeek (valid values 1 - 7): {day}"
+    )))
 }
 
 /// Every key must be one the kind consumes. Non-`datetime` kinds do not

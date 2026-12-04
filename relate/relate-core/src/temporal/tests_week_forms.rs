@@ -143,7 +143,7 @@ fn an_unsigned_week_year_outside_four_digits_is_unparseable() {
 /// The week tail's one grammar (live-verified 2026.10.1 — every row the
 /// reference engine's own answer): a week of one or two digits —
 /// `2026W1` parses as week 1 — plus an optional day-of-week of exactly
-/// one digit naming 1-7, the day absent meaning Monday. A three-digit
+/// one digit, the day absent meaning Monday. A three-digit
 /// week on the dashed form, a two-digit or unparsable day, a dangling
 /// separator and a third field are unparseable there, where this
 /// engine's reader misread the undashed three-digit tail as a
@@ -151,10 +151,10 @@ fn an_unsigned_week_year_outside_four_digits_is_unparseable() {
 /// compact week-date read the same way (`date('-999W011')` answered
 /// week 11) because the sign doubled as the dashed-separator marker —
 /// and silently substituted Monday for every malformed day. The day
-/// digit's own range is the reference engine's value rejection (22N11)
-/// for `0`, `8` and `9`; this engine answers the same shapes with its
-/// unparseable-text rejection. A signed week field (`2026W+1`, which
-/// `u32`'s own parse would admit) is unparseable on both engines.
+/// digit's own range (`0`, `8`, `9`) is the reference engine's value
+/// rejection, not an unparseable text (`tests_parse.rs` pins it). A
+/// signed week field (`2026W+1`, which `u32`'s own parse would admit)
+/// is unparseable on both engines.
 #[test]
 fn the_week_tail_is_one_week_and_at_most_one_day_digit() {
     for (kind, text, rejection) in [
@@ -206,42 +206,9 @@ fn the_week_tail_is_one_week_and_at_most_one_day_digit() {
             "2026W+12",
             "type error: Text cannot be parsed to a Date",
         ),
-        // The day digit's range: the reference engine answers its
-        // value rejection (22N11 invalid argument) for 0, 8 and 9;
-        // this engine declines the same shapes at the parse.
-        (
-            "date",
-            "2026-W1-8",
-            "type error: Text cannot be parsed to a Date",
-        ),
-        (
-            "date",
-            "2026-W1-0",
-            "type error: Text cannot be parsed to a Date",
-        ),
-        (
-            "date",
-            "2026-W01-9",
-            "type error: Text cannot be parsed to a Date",
-        ),
-        (
-            "date",
-            "2026W018",
-            "type error: Text cannot be parsed to a Date",
-        ),
-        (
-            "date",
-            "2026W010",
-            "type error: Text cannot be parsed to a Date",
-        ),
         (
             "localdatetime",
             "2026-W011T00:00",
-            "type error: Text cannot be parsed to a LocalDateTime",
-        ),
-        (
-            "localdatetime",
-            "2026-W01-8T00:00",
             "type error: Text cannot be parsed to a LocalDateTime",
         ),
     ] {
@@ -322,6 +289,50 @@ fn a_signed_compact_week_date_spelling_is_unparseable() {
             parse_iso(kind, text).unwrap().iso_string(),
             expected,
             "{kind}('{text}')"
+        );
+    }
+}
+
+/// The week-date forms' day of week is 1..=7: a day outside it on a valid
+/// week is the map constructors' `DayOfWeek` rejection (the reference
+/// engine's invalid argument) in every spelling and kind, where the
+/// weekday selector used to wrap it (`2026W010` read as Sunday).
+#[test]
+fn a_week_date_day_of_week_outside_one_to_seven_is_rejected() {
+    for (kind, text, day) in [
+        ("date", "2026W010", "0"),
+        ("date", "2026W018", "8"),
+        ("date", "2026W019", "9"),
+        ("date", "2026-W01-0", "0"),
+        ("date", "2026-W01-8", "8"),
+        ("date", "2026-W01-9", "9"),
+        ("date", "2026-W1-0", "0"),
+        ("date", "2026-W1-8", "8"),
+        ("localdatetime", "2026W010T10:00", "0"),
+        ("localdatetime", "2026-W01-8T10:00", "8"),
+        ("datetime", "2026W010T10:00Z", "0"),
+        ("datetime", "2026-W01-0T10:00+01:00", "0"),
+        ("datetime", "2026-W01-8T10:00[Europe/Stockholm]", "8"),
+    ] {
+        let err = parse_iso(kind, text).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("semantic error: Invalid value for DayOfWeek (valid values 1 - 7): {day}"),
+            "{kind}('{text}')"
+        );
+    }
+}
+
+/// The week is read before the day, as the reference engine reads it: an
+/// invalid week declines to the kind's unparseable text whatever the
+/// day, never the day's range rejection.
+#[test]
+fn a_week_date_reads_the_week_before_the_day() {
+    for text in ["2026W540", "2026-W54-8", "2025W530"] {
+        let err = parse_iso("date", text).unwrap_err();
+        assert!(
+            err.to_string().contains("Text cannot be parsed to a Date"),
+            "date('{text}'): {err}"
         );
     }
 }
