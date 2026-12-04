@@ -9,15 +9,18 @@
 //!
 //! - **trails** — the first hop fans out over the start label's mean
 //!   degree on the side the hop leaves it by (out, in, or both for an
-//!   undirected hop), every later hop over the size-biased excess degree
-//!   `sum(d^2) / sum(d) - 1` of the rel types it crosses (a trail arrives
-//!   at a node in proportion to its degree); a later undirected hop sees
-//!   each rel from both ends, so it counts twice (the histograms keep no
-//!   in-degree moments, so a later hop is priced on out-degree alone). Summed over every hop count
-//!   up to the bound, since the DFS enumerates the shorter trails too.
-//!   The excess-degree model overestimates actual trails; it does not
-//!   underestimate them, so a short bound that the model prices cheap is
-//!   cheap.
+//!   undirected hop). Every later undirected hop fans out over the
+//!   size-biased excess degree `sum(d^2) / sum(d) - 1` (doubled, since an
+//!   undirected hop sees each rel from both ends and cannot immediately
+//!   re-traverse the arrival edge); every later directed hop fans out over
+//!   the full size-biased degree `sum(d^2) / sum(d)` without subtracting 1,
+//!   because the incoming arrival edge lies on the opposite side and does
+//!   not reduce the available outgoing (or incoming) edges (the histograms
+//!   keep no in-degree moments, so a later hop is priced on out-degree
+//!   alone). Summed over every hop count up to the bound, since the DFS
+//!   enumerates the shorter trails too.
+//!   The model overestimates actual trails; it does not underestimate them,
+//!   so a short bound that the model prices cheap is cheap.
 //! - **pairs** — at most the trails, and at most seeds x the target's
 //!   endpoint population.
 //! - **probes** — at most the trails, and at most seeds x the
@@ -253,7 +256,10 @@ fn estimate_from_level(
             None => {
                 let rel = hops.distinct[index];
                 let landing = stats.degree_moments(&[], &rel.types)?;
-                let fanout = excess_degree(landing) * sides(rel);
+                let fanout = match rel.direction {
+                    Direction::Both => excess_degree(landing) * sides(rel),
+                    Direction::Outgoing | Direction::Incoming => size_biased_degree(landing),
+                };
                 fanouts[index] = Some(fanout);
                 fanout
             }
@@ -323,8 +329,20 @@ pub(super) fn mean_degree(degree_sum: u128, nodes: u128) -> f64 {
     degree_sum as f64 / nodes as f64
 }
 
-/// The size-biased excess degree `sum(d^2) / sum(d) - 1` a trail finds at
-/// the node it just arrived at (zero when no node has an edge).
+/// The size-biased degree `sum(d^2) / sum(d)` a directed trail finds at
+/// the node it just arrived at (zero when no node has an edge). Unlike an
+/// undirected hop, the edge traversed to arrive at the node lies on the
+/// opposite side and does not consume one of the continuing edges.
+pub(super) fn size_biased_degree(moments: DegreeMoments) -> f64 {
+    if moments.sum == 0 {
+        return 0.0;
+    }
+    moments.sum_sq as f64 / moments.sum as f64
+}
+
+/// The size-biased excess degree `sum(d^2) / sum(d) - 1` an undirected
+/// trail finds at the node it just arrived at (zero when no node has an
+/// edge).
 pub(super) fn excess_degree(moments: DegreeMoments) -> f64 {
     if moments.sum == 0 {
         return 0.0;

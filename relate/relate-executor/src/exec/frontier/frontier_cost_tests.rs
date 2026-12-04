@@ -6,8 +6,8 @@ use relate_names::NamedToken;
 use relate_planner::{ContainsCount, DegreeMoments, PatternStats};
 
 use super::frontier_cost::{
-    estimate, excess_degree, expand_max_hops, mean_degree, CostEstimate, Expansion,
-    MAX_ESTIMATE_HOPS,
+    estimate, excess_degree, expand_max_hops, mean_degree, size_biased_degree, CostEstimate,
+    Expansion, MAX_ESTIMATE_HOPS,
 };
 use crate::exec::test_support::{
     build, exec_autocommit, frontier_decline_of, named_node, one_hop_rel, profiled,
@@ -129,14 +129,24 @@ fn degree_moments_price_mean_and_excess() {
     assert_eq!(mean_degree(moments.sum, 100), 6.0);
     assert_eq!(mean_degree(moments.sum, 0), 0.0);
     assert_eq!(excess_degree(moments), 4.0);
+    assert_eq!(size_biased_degree(moments), 5.0);
     assert_eq!(excess_degree(DegreeMoments::default()), 0.0);
-    // Degree-1 nodes have no excess.
+    assert_eq!(size_biased_degree(DegreeMoments::default()), 0.0);
+    // Degree-1 nodes have no undirected excess, but a directed hop arriving on
+    // an incoming edge still sees the full outgoing degree of 1.
     assert_eq!(
         excess_degree(DegreeMoments {
             sum: 10,
             sum_sq: 10
         }),
         0.0
+    );
+    assert_eq!(
+        size_biased_degree(DegreeMoments {
+            sum: 10,
+            sum_sq: 10
+        }),
+        1.0
     );
 }
 
@@ -153,7 +163,9 @@ fn an_undirected_hop_counts_twice() {
     // First hop: mean 3 per node (x2 undirected) from 100 seeds.
     assert_eq!(one(&directed).trails, 300.0);
     assert_eq!(one(&undirected).trails, 600.0);
-    // Second hop rides the excess degree 1200/300 - 1 = 3 (x2).
+    // Second hop: directed rides the full size-biased degree 1200/300 = 4
+    // (incoming arrival edge does not reduce outgoing edges); undirected rides
+    // the excess degree (1200/300 - 1) * 2 = 6.
     let two_directed = estimate(
         &stats,
         100,
@@ -163,7 +175,7 @@ fn an_undirected_hop_counts_twice() {
         &Expansion::chain(&[&directed, &directed]),
     )
     .unwrap();
-    assert_eq!(two_directed.trails, 300.0 + 900.0);
+    assert_eq!(two_directed.trails, 300.0 + 1200.0);
     let two_undirected = estimate(
         &stats,
         100,

@@ -71,6 +71,12 @@ pub(crate) fn patterns_exist(
     if patterns.is_empty() || patterns.iter().any(|path| path.is_shortest_path_function) {
         return Ok(None);
     }
+    // A clause-bound null on any pattern variable reconciles against nothing.
+    // Check ahead of the GPM walk just as `match_clause` does (`gpm/bind.rs::prebound`
+    // treats null as an engine-internal placeholder, not a failed OPTIONAL MATCH binding).
+    if super::pattern_policies::binds_a_null_in_any(patterns, &row) {
+        return Ok(Some(false));
+    }
     // ADR-0473: a contracted kernel takes the existence walk when the
     // plan matches a family and the cost gate pays — the hub-driven
     // per-hub combination with its early exit (q30's shape), or the

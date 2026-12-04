@@ -23,7 +23,7 @@
 use crate::exec::test_support::{
     build, column, exec_autocommit, exec_cypher, frontier_decline_of, int_cell, same_rows, Builder,
 };
-use crate::frontier_decline::{FrontierDecline, FrontierDeclineReason, FrontierRunDecline};
+use crate::frontier_decline::FrontierRunDecline;
 use crate::graph::Graph;
 use crate::pattern_engine::PatternEngine;
 
@@ -259,12 +259,6 @@ fn a_skip_before_a_short_cap_drops_only_the_skipped_rows() {
 fn an_empty_pair_set_serves_its_exact_empty_answer_without_a_decline() {
     let cypher = "MATCH p = (a:A)-[:R*2]->(z:Z) RETURN p LIMIT 100";
     for engine in FRONTIER_RUNGS {
-        // The routing the exemption rides, derived from the one rung list:
-        // `auto`'s cost gate keeps this one-hop shape off the rung and
-        // names `Cost`; the forced rung has no cost gate, runs it, and
-        // serves the exact empty answer.
-        let expected: Option<FrontierDeclineReason> =
-            matches!(engine, PatternEngine::Auto).then_some(FrontierDecline::Cost.into());
         let g = empty_target(engine);
         let engaged = exec_cypher(&g, cypher);
         assert!(engaged.rows.is_empty(), "{engine:?}: no path, no row");
@@ -275,12 +269,10 @@ fn an_empty_pair_set_serves_its_exact_empty_answer_without_a_decline() {
             ),
             "{engine:?}: the DFS agrees on the empty answer"
         );
-        // One exact expectation per rung — never a negative plus a branch:
-        // the walked rung's plan-time `Cost`, the running rung's absent
-        // decline (it served).
+        // Both rungs serve the exact empty answer without a short-cap decline.
         assert_eq!(
             frontier_decline_of(&g, cypher),
-            expected,
+            None,
             "{engine:?}: the empty answer's decline"
         );
     }

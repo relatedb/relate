@@ -371,7 +371,10 @@ fn inline_outer_node_where_declines_batch_exists_with_parity() {
 
     let cypher =
         "MATCH (s:S WHERE s.flag = true) WHERE EXISTS { (s)-[:R*1..3]->(:T) } WITH s RETURN count(s)";
-    assert_parity_with_engagement(&g, cypher, false);
+    // `try_match_exists_batch` declines inline node WHERE, and
+    // `try_filter_rows_exists_batch` evaluates `candidate_passes` before
+    // batching the surviving rows through MS-BFS with exact parity.
+    assert_parity_with_engagement(&g, cypher, true);
     assert_eq!(exec_cypher(&g, cypher).rows, vec![vec![Value::Int(5)]]);
 }
 
