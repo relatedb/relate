@@ -96,7 +96,7 @@ fn validate_statement(
     //    a rule violation cannot hide inside nesting. The traversal-depth
     //    admission limit (LABS-610) and the safe-mode shape rules (LABS-680)
     //    ride the same battery.
-    crate::validate::validate_statement_tree_with_policy(stmt, policy)
+    crate::validate::validate_statement_tree_with_policy(stmt, policy, options)
         .map_err(front_validation_error)?;
     // 2. The scope-sensitive validators -- they track bindings across the
     //    clauses of one linear statement body, which a nested body cannot do

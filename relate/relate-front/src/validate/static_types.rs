@@ -1,5 +1,7 @@
 //! Compile-time checks decidable from *literal* operand types — plus the
-//! temporal-returning builtin family's declared result domain — and the
+//! temporal-returning builtin family's declared result domain and, in
+//! boolean positions, the derived result types of [`super::static_result`]
+//! — and the
 //! literal-type vocabulary ([`super::static_literal`]) they share:
 //! boolean-operator operands, unary-minus temporal operands, `IN` list
 //! operands, and quantifier-variable arithmetic over a statically
@@ -9,23 +11,25 @@
 //! `reduce()` accumulator rule in [`super::static_reduce`]. Everything whose
 //! type depends on runtime data is deliberately left to the runtime evaluator.
 
+use relate_core::PreviewFeatures;
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr};
 
 use crate::ast::tree::{is_boolean_operator, walk_clause_list_tree_with_clauses, SubqueryDescent};
 
+use super::boolean_position::boolean_operand_check;
 use super::static_arithmetic::check_quantifier_arithmetic;
 use super::static_literal::{
-    boolean_operand_check, is_concat_operator, is_negate_operator, is_regex_operator,
+    is_concat_operator, is_literal_spelling, is_negate_operator, is_regex_operator,
     reject_static_type_in, reject_temporal_operand, require_list_operand, require_static_type_kind,
-    string_type_mismatch, LiteralRule, STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
+    string_type_mismatch, STRING_DENIED, STRING_OR_LIST_OR_NULL, STRING_OR_NULL,
 };
 use super::static_reduce::{check_reduce_accumulator_type, check_reduce_temporal_arithmetic};
 
 /// The one operand-mismatch sentence binding: the `InvalidArgumentType`
 /// class the `require_static_type` gate carries, with the kind's
 /// CamelCase name — the shape the operator arms' [`require_boolean_operand`]
-/// and the WHERE root's temporal rejection both render.
+/// and the WHERE root's derived-type rejection both render.
 fn boolean_mismatch(kind: &str) -> EngineError {
     EngineError::semantic(
         ErrorKind::InvalidArgumentType,
@@ -35,16 +39,16 @@ fn boolean_mismatch(kind: &str) -> EngineError {
 
 /// One boolean position's operand contract, stated once: the rules'
 /// authored rejections through the dispatcher
-/// ([`super::static_literal::BooleanOperandCheck::reject`]) — the
-/// operand-mismatch sentence (the literal rule's kind and the temporal
-/// constructor's kind render one shape through [`boolean_mismatch`])
-/// and the builtin rule's reference-server coercion sentence
+/// ([`super::boolean_position::BooleanOperandCheck::reject`]) — the
+/// operand-mismatch sentence (a literal's kind and a derived type, a
+/// temporal kind or a union included, render one shape through
+/// [`boolean_mismatch`]) and the builtin rule's reference-server coercion sentence
 /// (ADR-0715's, in the dispatcher). The operator arms read this;
-/// positions that pin their own literal-rule sentence (`static_calls`'
+/// positions that pin their own operand-mismatch sentence (`static_calls`'
 /// `allReduce()` predicate) read [`boolean_operand_check`] and the
 /// dispatcher directly.
-fn require_boolean_operand(operand: &Expr) -> Result<(), EngineError> {
-    boolean_operand_check(operand).reject(LiteralRule::Reject, boolean_mismatch)
+fn require_boolean_operand(operand: &Expr, preview: PreviewFeatures) -> Result<(), EngineError> {
+    boolean_operand_check(operand, preview).reject(boolean_mismatch)
 }
 
 /// `||` admits strings and lists, plus NULL. Its rejection carries the
@@ -133,12 +137,21 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 ///   sentence under the `SyntaxError` class, naming the `NOT isEmpty(…)`
 ///   remedy — not the list rule's `TypeError` sentence the call/subquery
 ///   shapes carry.
-pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineError> {
+/// - A boolean position (a predicate root or a boolean-operator operand)
+///   rejects a derived non-boolean result type the same way: a builtin
+///   call's declared return (`WHERE size(n.name)`), an arithmetic result
+///   — a union over operands of unknown type (`WHERE null * 2`: `Float,
+///   Integer or Duration`) — whatever the row count
+///   ([`super::static_result`]).
+pub fn validate_static_operator_types(
+    clauses: &[Clause],
+    preview: PreviewFeatures,
+) -> Result<(), EngineError> {
     walk_clause_list_tree_with_clauses(
         clauses,
         SubqueryDescent::Opaque,
-        &mut check_static_operator_types,
-        &mut check_where_root,
+        &mut |e| check_static_operator_types(e, preview),
+        &mut |c| check_where_root(c, preview),
     )
 }
 
@@ -150,25 +163,30 @@ pub fn validate_static_operator_types(clauses: &[Clause]) -> Result<(), EngineEr
 /// temporal rule joined the policy — the same
 /// operand-mismatch rejection: a bare `WHERE date('2024-01-01')` is the
 /// compile-time `Type mismatch` live's semantic analysis reports, not a
-/// runtime TypeError one operator short. The *literal* half of the
-/// policy is deliberately still excluded here: that root rejection is
-/// the planner's own (its 42N06 SyntaxError class is pinned), so a bare
-/// `WHERE 1` keeps the planner's sentence. Nested boolean positions
+/// runtime TypeError one operator short. A literal *spelling* is
+/// deliberately left alone here: that root rejection is the planner's own
+/// (its 42N06 SyntaxError class is pinned), so a bare `WHERE 1` keeps the
+/// planner's sentence. The planner knows only literal spellings, so every
+/// other operand answers the policy like everywhere else: `WHERE 1 + 1`,
+/// `WHERE size(n.name)`, `WHERE null * 2`. Nested boolean positions
 /// inside the root (an `AND`, a `NOT`) are the expression visitor's. A
 /// path pattern's own per-element `WHERE` is deliberately out of scope
 /// (ADR-0715): it is a row-level predicate inside the pattern, evaluated
 /// like the dynamically-typed shapes, and no reference rejection pins it.
-fn check_where_root(clause: &Clause) -> Result<(), EngineError> {
+fn check_where_root(clause: &Clause, preview: PreviewFeatures) -> Result<(), EngineError> {
     if let Some(expr) = clause.predicate_where() {
-        boolean_operand_check(expr).reject(LiteralRule::LeaveToThePlanner, boolean_mismatch)?;
+        if is_literal_spelling(expr) {
+            return Ok(());
+        }
+        require_boolean_operand(expr, preview)?;
     }
     Ok(())
 }
 
 /// The per-node visitor for [`validate_static_operator_types`].
-fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
+fn check_static_operator_types(e: &Expr, preview: PreviewFeatures) -> Result<(), EngineError> {
     match e {
-        Expr::Unary(u) if is_boolean_operator(u.op) => require_boolean_operand(&u.expr)?,
+        Expr::Unary(u) if is_boolean_operator(u.op) => require_boolean_operand(&u.expr, preview)?,
         // Unary `-` reads a number: the temporal-returning builtin
         // family's declared domain (one temporal value or null) never is
         // one, so negating it is the compile-time mismatch naming the
@@ -188,8 +206,8 @@ fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
             require_string_or_list_literal_operand(&b.right)?;
         }
         Expr::Binary(b) if is_boolean_operator(b.op) => {
-            require_boolean_operand(&b.left)?;
-            require_boolean_operand(&b.right)?;
+            require_boolean_operand(&b.left, preview)?;
+            require_boolean_operand(&b.right, preview)?;
         }
         // `=~` compares strings; a statically-known non-string operand is
         // the compile-time 42001 live Neo4j reports
@@ -229,7 +247,7 @@ fn check_static_operator_types(e: &Expr) -> Result<(), EngineError> {
 #[cfg(test)]
 pub(super) fn parse_and_check_static_ops(query: &str) -> Result<(), EngineError> {
     let stmt = relate_parser::parse(query).expect("parse");
-    validate_static_operator_types(&stmt.clauses)
+    validate_static_operator_types(&stmt.clauses, PreviewFeatures::none())
 }
 
 /// The shared contract every static-rule rejection asserts, stated once:

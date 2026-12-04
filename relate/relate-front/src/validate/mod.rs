@@ -33,6 +33,11 @@
 //! - [`static_literal`]: the literal-type/constant vocabulary the static
 //!   rules share (`LiteralValueKind`, the constant fold, the arithmetic-operator
 //!   set).
+//! - [`boolean_position`]: the boolean-position policy (the literal,
+//!   list and derived-type rules) every boolean position reads.
+//! - [`static_result`]: the derived result type a boolean position reads
+//!   beyond the literal rule (a builtin call's declared return, the
+//!   arithmetic operators' result domain).
 //! - [`static_types`]: the operator rules decidable from *literal* operand
 //!   types (boolean-operator operands, `IN` lists, `properties()`,
 //!   quantifier/arithmetic mismatches).
@@ -74,6 +79,7 @@ use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, SearchSpec, Statement};
 
 mod aggregation;
+mod boolean_position;
 mod call_sites;
 mod delete;
 mod dynamic;
@@ -96,6 +102,7 @@ mod static_arithmetic;
 mod static_calls;
 mod static_literal;
 mod static_reduce;
+mod static_result;
 mod static_types;
 mod structure;
 mod writes;
@@ -416,9 +423,15 @@ pub(crate) fn validate_static_argument_types(
 /// composability pair) need the enclosing body sequence — and, for a nested
 /// body, the correlated outer bindings they cannot see — so they stay
 /// top-level-only (FOREACH bodies, which share the enclosing scope, are
-/// reached by `validate_variable_types`'s own recursion instead).
+/// reached by `validate_variable_types`'s own recursion instead). Every
+/// preview gate is off here: the lowering boundary passes the store's
+/// resolved set.
 pub fn validate_statement_tree(stmt: &Statement) -> Result<(), EngineError> {
-    validate_statement_tree_with_policy(stmt, StatementPolicy::default())
+    validate_statement_tree_with_policy(
+        stmt,
+        StatementPolicy::default(),
+        ValidateOptions::default(),
+    )
 }
 
 /// [`validate_statement_tree`] with the store's resolved traversal-depth
@@ -428,7 +441,11 @@ pub fn validate_statement_tree_with_limits(
     stmt: &Statement,
     max_traversal_depth: u32,
 ) -> Result<(), EngineError> {
-    validate_statement_tree_with_policy(stmt, StatementPolicy::unsafened(max_traversal_depth))
+    validate_statement_tree_with_policy(
+        stmt,
+        StatementPolicy::unsafened(max_traversal_depth),
+        ValidateOptions::default(),
+    )
 }
 
 /// A statement body nested in a clause or an expression, by the rule set it
@@ -498,10 +515,14 @@ pub(crate) fn parse_and_validate_tree(query: &str) -> Result<(), String> {
 /// traversal-depth admission limit and the LABS-680 safe-mode shape rules
 /// ride the same battery. Crate-internal (every caller is inside
 /// `relate-front`); the historical public entries
-/// (`validate_statement_tree`) remain the public surface.
+/// (`validate_statement_tree`) remain the public surface. `options`
+/// carries the store's resolved dialect: the boolean-position policy reads
+/// its preview set to tell a gated name the admission gate will refuse
+/// from an admitted one.
 pub(crate) fn validate_statement_tree_with_policy(
     stmt: &Statement,
     policy: StatementPolicy,
+    options: ValidateOptions,
 ) -> Result<(), EngineError> {
     validate_nesting_depth(stmt)?;
     // The CALL call-site rules apply to the top-level statement's parts here,
@@ -516,7 +537,7 @@ pub(crate) fn validate_statement_tree_with_policy(
     // so the historical first-error precedence is unchanged.
     walk_statement_tree_with_operands(
         stmt,
-        &mut |node| validate_statement_node(node, policy),
+        &mut |node| validate_statement_node(node, policy, options),
         // A subquery body is its own statement, so `validate_statement_node`
         // cannot tell it from a top-level one; the 42I39 mixing rule applies
         // only inside those bodies; separate top-level MATCH clauses stay
@@ -589,7 +610,11 @@ pub(crate) fn validate_statement_tree_with_policy(
 /// validators run their whole-chain scan at the chain's head only — the
 /// walk visits every link, and a non-head link's suffix re-scan was
 /// redundant (and quadratic on long chains).
-fn validate_statement_node(stmt: StmtRef<'_>, policy: StatementPolicy) -> Result<(), EngineError> {
+fn validate_statement_node(
+    stmt: StmtRef<'_>,
+    policy: StatementPolicy,
+    options: ValidateOptions,
+) -> Result<(), EngineError> {
     let clauses = stmt.clauses();
     validate_show_output_uniqueness(clauses)?;
     validate_param_property_shorthand(clauses)?;
@@ -609,8 +634,12 @@ fn validate_statement_node(stmt: StmtRef<'_>, policy: StatementPolicy) -> Result
     validate_use_placement(stmt)?;
     validate_next_no_admin_commands(stmt)?;
     validate_search_clauses(clauses)?;
-    validate_static_operator_types(clauses)?;
-    validate_static_call_types(clauses)?;
+    // The call-argument rules before the operator rules: semantic
+    // analysis types an operand bottom-up, so a call's own arity or
+    // argument rejection is the reference engine's first answer, ahead of
+    // the boolean position the call's declared return then fails.
+    validate_static_call_types(clauses, options.preview)?;
+    validate_static_operator_types(clauses, options.preview)?;
     validate_limit_skip(clauses)?;
     validate_union_columns(stmt)?;
     validate_clause_slots(clauses)?;

@@ -25,6 +25,19 @@ fn gated_function_names_are_unknown_without_their_opt_in() {
         // Nested positions cannot hide a gated call.
         "CALL { RETURN coll.zip([1], [2]) AS x } RETURN x",
         "RETURN EXISTS { RETURN stddev_samp(1.0) AS x } AS e",
+        // A boolean position cannot surface a gated name either, from
+        // any nesting: the direct form, a typed wrapper's argument, a
+        // list-returning wrapper, an arithmetic operand, a
+        // construction's source — while the name is closed, the
+        // admission gate's unknown function is the first answer, never
+        // the boolean-position rejection the wrapper's own type would
+        // raise.
+        "MATCH (n:Movie) WHERE coll.zip([1], [2]) RETURN n",
+        "MATCH (n:Movie) WHERE size(coll.zip([1], [2])) RETURN n",
+        "MATCH (n:Movie) WHERE tail(coll.zip([1], [2])) RETURN n",
+        "MATCH (n:Movie) WHERE coll.zip([1], [2]) + [3] RETURN n",
+        "MATCH (n:Movie) WHERE 1 + size(coll.zip([1], [2])) RETURN n",
+        "MATCH (n:Movie) WHERE [x IN coll.zip([1], [2]) | x] RETURN n",
     ] {
         let error = connection()
             .query(query)

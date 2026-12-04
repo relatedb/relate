@@ -77,6 +77,42 @@ fn coll_zip_type_checks_every_argument_before_null_propagates() {
     assert_eq!(eval("RETURN coll.zip([], null) AS z"), Value::Null);
 }
 
+/// Once enabled, `coll.zip` is judged in a boolean position like any
+/// other list-returning builtin: the list-coercion rejection at compile
+/// time, even when no row reaches the predicate (the closed side, the
+/// ordinary unknown function, is `function_preview_closed.rs`).
+#[test]
+fn coll_zip_in_a_boolean_position_is_the_list_coercion_rejection() {
+    let error = eval_err("MATCH (n:Movie) WHERE coll.zip([1], [2]) RETURN n");
+    assert!(error.contains("Cannot coerce LIST to BOOLEAN"), "{error}");
+}
+
+/// Once enabled, a nested `coll.zip` is judged from every position too:
+/// the wrapper's own rule answers — a typed wrapper's declared return
+/// (the derived-type rule), a list-returning wrapper (the list rule) —
+/// exactly as an ungated name would be (the closed side, where every
+/// nesting defers to the admission gate, is `function_preview_closed.rs`).
+#[test]
+fn a_nested_coll_zip_in_a_boolean_position_is_judged_once_enabled() {
+    for (query, want) in [
+        (
+            "MATCH (n:Movie) WHERE size(coll.zip([1], [2])) RETURN n",
+            "Type mismatch: expected Boolean but was Integer",
+        ),
+        (
+            "MATCH (n:Movie) WHERE tail(coll.zip([1], [2])) RETURN n",
+            "Cannot coerce LIST to BOOLEAN",
+        ),
+        (
+            "MATCH (n:Movie) WHERE 1 + size(coll.zip([1], [2])) RETURN n",
+            "Type mismatch: expected Boolean but was Integer",
+        ),
+    ] {
+        let error = eval_err(query);
+        assert!(error.contains(want), "`{query}`: {error}");
+    }
+}
+
 #[test]
 fn coll_zip_pads_short_lists_with_null() {
     // Longer first list: the second list's missing tail is null.

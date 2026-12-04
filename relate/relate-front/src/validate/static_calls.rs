@@ -21,7 +21,9 @@
 //! them. Every rejection here rides the front-end boundary, which reports the
 //! SyntaxError class.
 
-use relate_core::{builtin_arity, map_entity_mismatch_detail, LiteralValueKind, Value};
+use relate_core::{
+    builtin_arity, map_entity_mismatch_detail, LiteralValueKind, PreviewFeatures, Value,
+};
 use relate_error::{EngineError, ErrorKind};
 use relate_model::VectorCoordToken;
 use relate_parser::{Clause, Concurrency, Expr, FunctionCallExpr, PathCount, PathSelector};
@@ -29,17 +31,21 @@ use std::collections::BTreeMap;
 
 use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDescent};
 
+use super::boolean_position::boolean_operand_check;
 use super::static_arithmetic::expr_is_bare_var;
 use super::static_literal::{
-    boolean_operand_check, non_numeric_leaf_class, reject_temporal_operand,
-    require_integer_argument, require_list_operand, require_static_type, static_int_value,
-    static_literal_type, static_string_value, string_type_mismatch, LiteralRule, INTEGER_ONLY,
-    INTEGER_OR_NULL, LIST_OR_NULL, MAP_OR_NULL, STRING_OR_NULL,
+    non_numeric_leaf_class, reject_temporal_operand, require_integer_argument,
+    require_list_operand, require_static_type, static_int_value, static_literal_type,
+    static_string_value, string_type_mismatch, INTEGER_ONLY, INTEGER_OR_NULL, LIST_OR_NULL,
+    MAP_OR_NULL, STRING_OR_NULL,
 };
 
 /// Apply this module's static argument checks to one statement node's
 /// clauses (the module contract above).
-pub fn validate_static_call_types(clauses: &[Clause]) -> Result<(), EngineError> {
+pub fn validate_static_call_types(
+    clauses: &[Clause],
+    preview: PreviewFeatures,
+) -> Result<(), EngineError> {
     // Every expression of this node's clause shapes (the page stages
     // included) and the two clause-shaped checks (path selectors, `IN
     // TRANSACTIONS` concurrency) — one walk, one traversal. Nested
@@ -49,7 +55,7 @@ pub fn validate_static_call_types(clauses: &[Clause]) -> Result<(), EngineError>
     walk_clause_list_tree_with_clauses(
         clauses,
         SubqueryDescent::Opaque,
-        &mut check_static_call,
+        &mut |e| check_static_call(e, preview),
         &mut check_clause_static_call,
     )
 }
@@ -116,11 +122,11 @@ fn check_concurrency(concurrency: &Concurrency) -> Result<(), EngineError> {
 }
 
 /// The per-node visitor for [`validate_static_call_types`].
-fn check_static_call(e: &Expr) -> Result<(), EngineError> {
+fn check_static_call(e: &Expr, preview: PreviewFeatures) -> Result<(), EngineError> {
     match e {
         Expr::FunctionCall(fc) => check_static_function_call(fc),
         Expr::Quantifier(q) => require_list_operand(&q.list, "quantifier needs a list"),
-        Expr::AllReduce(r) => check_all_reduce(r),
+        Expr::AllReduce(r) => check_all_reduce(r, preview),
         _ => Ok(()),
     }
 }
@@ -374,7 +380,10 @@ fn check_temporal_call(args: &[Expr]) -> Result<(), EngineError> {
 /// non-list source or statically non-boolean predicate is a compile-time type
 /// error. The predicate may be the accumulator itself, whose static type is
 /// the init expression.
-fn check_all_reduce(r: &relate_parser::AllReduceExpr) -> Result<(), EngineError> {
+fn check_all_reduce(
+    r: &relate_parser::AllReduceExpr,
+    preview: PreviewFeatures,
+) -> Result<(), EngineError> {
     require_list_operand(&r.list_expr, "allReduce() needs a list")?;
     // A predicate that is the accumulator itself has the init expression's
     // static type: resolve the effective predicate once.
@@ -390,7 +399,7 @@ fn check_all_reduce(r: &relate_parser::AllReduceExpr) -> Result<(), EngineError>
     // share it) and ADR-0715's shared coercion sentence for the list
     // rule — one sentence per rule across every boolean position, no
     // arm-by-arm restatement.
-    boolean_operand_check(effective_predicate).reject(LiteralRule::Reject, |_| {
+    boolean_operand_check(effective_predicate, preview).reject(|_| {
         EngineError::semantic(
             ErrorKind::InvalidArgumentType,
             "allReduce() predicate must be boolean".to_string(),
@@ -411,7 +420,7 @@ mod tests {
 
     fn parse_and_check_static_calls(query: &str) -> Result<(), EngineError> {
         let stmt = relate_parser::parse(query).expect("parse");
-        validate_static_call_types(&stmt.clauses)
+        validate_static_call_types(&stmt.clauses, PreviewFeatures::none())
     }
 
     fn assert_rejected(queries: &[&str]) {

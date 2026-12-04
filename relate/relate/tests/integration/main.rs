@@ -24,6 +24,7 @@ mod avg_float_running_mean;
 mod bar_function;
 mod batch_consumer;
 mod boolean_operand_types;
+mod boolean_position_derived_types;
 mod boolean_short_circuit;
 mod builtin_static_argument_template_hits;
 mod builtin_static_argument_types;

@@ -373,8 +373,11 @@ fn the_dynamically_typed_and_projection_shapes_keep_their_answers() {
         // position either.
         "RETURN COLLECT { MATCH (m) RETURN m } AS l",
         "MATCH (n) WHERE COLLECT { MATCH (m) RETURN m } = [] RETURN n",
-        // A non-list builtin is unaffected.
-        "WITH 1 AS x WHERE toString(1) RETURN x",
+        // A non-list builtin that may answer a boolean, or whose return
+        // semantic analysis does not declare, is unaffected (the
+        // reference engine accepts both statically).
+        "WITH 1 AS x WHERE toBoolean('true') RETURN x",
+        "WITH 1 AS x WHERE timestamp() RETURN x",
     ] {
         assert!(
             parse_and_check_static_ops(query).is_ok(),

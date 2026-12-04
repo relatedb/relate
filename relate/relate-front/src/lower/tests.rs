@@ -749,8 +749,8 @@ fn temporal_fold_declines_parameters_and_clock_forms() {
     );
 }
 /// ADR-0497 §4's hidden-name contract through the boundary's own
-/// validation sequence: the boolean-position policy defers a gated name
-/// (`BooleanOperandCheck::DeferredToAdmission`), and the function-name
+/// validation sequence: the boolean-position policy admits a gated name
+/// whose feature the resolved preview set leaves off, and the function-name
 /// admission gate — later in the same sequence — answers for it, so a
 /// gated-off list-returning call in a boolean position answers
 /// UnknownFunction — never ADR-0715's coercion sentence, which would
