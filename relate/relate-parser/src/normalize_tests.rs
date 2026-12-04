@@ -383,6 +383,21 @@ fn quantifier_bounds_stay() {
     assert_ne!(template("RETURN 2 * 3"), template("RETURN 2 * 4"));
 }
 
+/// A float zero directly after `-` stays in the template: `-0.0` is the
+/// negative-zero literal, while a negated placeholder would answer `0.0`.
+/// Every other signed number still normalizes.
+#[test]
+fn signed_float_zero_stays() {
+    assert_eq!(template("RETURN -0.0 AS z"), "RETURN - 0.0 AS z");
+    assert_eq!(template("RETURN - 0.0E0 AS z"), "RETURN - 0.0E0 AS z");
+    assert_eq!(
+        template("RETURN -1.5 AS z"),
+        "RETURN - $__AUTO_FLOAT_0__ AS z"
+    );
+    assert_eq!(template("RETURN -0 AS z"), "RETURN - $__AUTO_INT_0__ AS z");
+    assert_eq!(template("RETURN 0.0 AS z"), "RETURN $__AUTO_FLOAT_0__ AS z");
+}
+
 /// A function call's first string argument stays literal: it feeds the
 /// front-end's constant folding (a temporal constructor's argument folds
 /// to a constant at lowering), and a parameter there stays a per-row

@@ -16,6 +16,7 @@ use relate_core::{temporal::TemporalKind, LiteralValueKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, LiteralValue};
 
+use crate::ast::number_token::{number_token, NumberToken};
 use crate::ast::tree::unparen;
 
 /// The env-less default of [`static_type_in`]: every variable is
@@ -116,10 +117,9 @@ pub(super) fn static_value(expr: &Expr) -> Option<Value> {
         }
         Expr::Parameter(name) => relate_core::auto_literal(name),
         Expr::Unary(unary) if is_unary_plus_operator(unary.op) => static_value(&unary.expr),
-        Expr::Unary(unary) if is_negate_operator(unary.op) => match static_value(&unary.expr)? {
-            Value::Int(value) => value.checked_neg().map(Value::Int),
-            Value::Float(value) => Some(Value::Float(-value)),
-            _ => None,
+        Expr::Unary(unary) if is_negate_operator(unary.op) => match number_token(&unary.expr) {
+            Some(NumberToken::Float(value)) => Some(Value::Float(-value)),
+            _ => relate_core::negate_number(&static_value(&unary.expr)?),
         },
         _ => None,
     }

@@ -140,3 +140,57 @@ fn binary_minus_unary_plus_and_number_negation_keep_their_answers() {
         vec![Value::Null]
     );
 }
+
+/// The sign of a negated zero, as the reference answers it: a negation is
+/// a subtraction from zero, so `-z`, `-(0.0)` and `-(-0.0)` are `0.0`,
+/// while a minus written directly on the number is part of the literal
+/// (`-0.0` is negative zero, spaced or not) and float arithmetic keeps
+/// IEEE signs. Read through `toString` so the sign is compared. Each
+/// statement runs twice, so the plan-cache hit answers like the compile.
+#[test]
+fn a_negated_zero_follows_the_subtraction_from_zero_rule() {
+    let mut conn = connection();
+    run(&mut conn, "CREATE (:N {x: 0.0}), (:N {x: -0.0})");
+    for (statement, expected) in [
+        ("WITH 0.0 AS z RETURN toString(-z) AS c", "0.0"),
+        ("WITH 0.0 AS z RETURN toString(-(z)) AS c", "0.0"),
+        ("WITH 0.0 AS z RETURN toString(-z * 1) AS c", "0.0"),
+        ("WITH -0.0 AS z RETURN toString(-z) AS c", "0.0"),
+        ("WITH -0.0 AS z RETURN toString(+z) AS c", "-0.0"),
+        ("RETURN toString(-(0.0)) AS c", "0.0"),
+        ("RETURN toString(-(-0.0)) AS c", "0.0"),
+        ("RETURN toString(-0.0) AS c", "-0.0"),
+        ("RETURN toString(- 0.0) AS c", "-0.0"),
+        ("RETURN toString(0.0 * -1) AS c", "-0.0"),
+        ("WITH -0.0 AS z RETURN toString(z) AS c", "-0.0"),
+        ("WITH - 0.0 AS z RETURN toString(z) AS c", "-0.0"),
+        ("WITH 0.0 AS z RETURN toString(z - 0.0) AS c", "0.0"),
+        ("UNWIND [-0.0] AS z RETURN toString(z) AS c", "-0.0"),
+        ("RETURN toString([1, -0.0][1]) AS c", "-0.0"),
+        ("UNWIND [1.5] AS z RETURN toString(-z) AS c", "-1.5"),
+        (
+            "MATCH (n:N) WHERE toString(-n.x) = '0.0' RETURN toString(count(*)) AS c",
+            "2",
+        ),
+    ] {
+        for pass in ["compile", "cache hit"] {
+            assert_eq!(
+                scalar_one(&mut conn, statement),
+                Value::String(expected.into()),
+                "{statement} ({pass})"
+            );
+        }
+    }
+    for pass in ["compile", "cache hit"] {
+        let negated = run_with_params(
+            &mut conn,
+            "RETURN toString(-$p) AS c",
+            params(&[("p", Value::Float(0.0))]),
+        );
+        assert_eq!(
+            first_column(&negated),
+            vec![Value::String("0.0".into())],
+            "a negated parameter zero ({pass})"
+        );
+    }
+}

@@ -104,11 +104,7 @@ pub(crate) fn static_arg_value(expr: &Expr) -> Option<Value> {
         Expr::Unary {
             op: UnaryOp::Minus,
             expr,
-        } => match static_arg_value(expr)? {
-            Value::Int(value) => value.checked_neg().map(Value::Int),
-            Value::Float(value) => Some(Value::Float(-value)),
-            _ => None,
-        },
+        } => relate_core::negate_number(&static_arg_value(expr)?),
         _ => None,
     }
 }
@@ -274,15 +270,7 @@ impl ModifierGate {
     /// sign-unwrapping walk, so a resolved plan-cache placeholder reads
     /// like the literal it replaced.
     fn out_of_range(&self, expr: &Expr) -> bool {
-        if self.any_minus_out_of_range
-            && matches!(
-                expr,
-                Expr::Unary {
-                    op: UnaryOp::Minus,
-                    ..
-                }
-            )
-        {
+        if self.any_minus_out_of_range && is_minus_spelled(expr) {
             return true;
         }
         let (number, kind) = match static_arg_value(expr) {
@@ -295,6 +283,19 @@ impl ModifierGate {
 
     fn rejects_type(&self, expr: &Expr) -> bool {
         static_literal(expr).is_some_and(|kind| !self.accepts.contains(&kind))
+    }
+}
+
+/// Whether a number is written with a minus: a unary minus, or the
+/// negative-zero literal the front end lowers `-0.0` to (relate-front's
+/// `unary_expr` — the one negative literal not kept as a unary minus).
+fn is_minus_spelled(expr: &Expr) -> bool {
+    match expr {
+        Expr::Unary {
+            op: UnaryOp::Minus, ..
+        } => true,
+        Expr::Float(value) => *value == 0.0 && value.is_sign_negative(),
+        _ => false,
     }
 }
 
@@ -369,6 +370,7 @@ mod tests {
             neg(Expr::Int(1)),
             neg(Expr::Float(0.5)),
             Expr::Int(-2),
+            Expr::Float(-0.0),
         ] {
             let text = rejection(check_modifier_literal(
                 &expr,

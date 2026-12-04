@@ -11,6 +11,8 @@
 //!   WITH/RETURN item projects, the implicit-name vocabulary its alias
 //!   gates read, and the paren-transparency policy they classify
 //!   through.
+//! - [`number_token`]: the number token a sign is written on — the one
+//!   recognizer of the negative-literal spelling (`-0.0`, never `-(0.0)`).
 //! - [`search_spec`]: the one walk over a SEARCH source specification.
 //! - [`stmt_ref`]: the statement-position type (real statement, UNION arm,
 //!   NEXT stage, or FOREACH body) the whole-tree walkers visit.
@@ -22,6 +24,7 @@
 pub(crate) mod boolean_slot;
 pub(crate) mod collect;
 pub(crate) mod naming;
+pub(crate) mod number_token;
 pub(crate) mod search_spec;
 pub(crate) mod stmt_ref;
 pub(crate) mod tree;

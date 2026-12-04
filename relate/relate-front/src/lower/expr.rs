@@ -4,6 +4,8 @@ use relate_names::SmallName;
 
 use relate_core::{temporal, Value};
 
+use crate::ast::number_token::is_negative_zero_spelling;
+
 /// Lowers a property access: the dynamic bracket form (`n[<expr>]`) to
 /// `DynamicProperty`, the static `n.key` form to a property expression whose
 /// key token is minted `Unresolved` for planning to resolve (ADR-0541).
@@ -222,10 +224,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             })
         }
         cl::Expr::Binary(b) => binary_expr(b)?,
-        cl::Expr::Unary(u) => mdb::Expr::Unary {
-            op: unary_op(u.op)?,
-            expr: Box::new(lower_expr(&u.expr)?),
-        },
+        cl::Expr::Unary(u) => unary_expr(u)?,
         cl::Expr::Comparison(c) => super::existence::comparison_expr(
             cmp_op(c.op)?,
             lower_expr(&c.left)?,
@@ -550,6 +549,21 @@ pub(super) fn cmp_op(op: &str) -> Result<mdb::BinaryOp> {
         ">=" => mdb::BinaryOp::Gte,
         "=~" => mdb::BinaryOp::Regex,
         _ => return Err(nyi(&format!("comparison {op}"))),
+    })
+}
+
+/// A unary operator over its lowered operand. A minus written on a float
+/// zero token is the negative-zero literal itself: the runtime negation is
+/// a subtraction from zero, which would answer `0.0`. Every other negative
+/// literal keeps its unary plan shape — off zero the two agree.
+fn unary_expr(u: &cl::UnaryExpr) -> Result<mdb::Expr> {
+    let op = unary_op(u.op)?;
+    if op == mdb::UnaryOp::Minus && is_negative_zero_spelling(&u.expr) {
+        return Ok(mdb::Expr::Float(-0.0));
+    }
+    Ok(mdb::Expr::Unary {
+        op,
+        expr: Box::new(lower_expr(&u.expr)?),
     })
 }
 

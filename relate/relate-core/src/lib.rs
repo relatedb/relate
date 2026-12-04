@@ -68,8 +68,8 @@ pub use error_kinds::{
 };
 pub use list_returns::{builtin_returns_list, list_returning_names};
 pub use literal::{
-    binary_operator_kind, shape_kind, unary_operator_kind, DecidedShape, LiteralValueKind,
-    TOSTRING_TYPE_ERROR_DETAIL,
+    binary_operator_kind, negate_float, negate_number, shape_kind, unary_operator_kind,
+    DecidedShape, LiteralValueKind, TOSTRING_TYPE_ERROR_DETAIL,
 };
 pub use load_pool::{
     current_load_threads, record_transient_lease, resolve_load_threads, run_load_tasks,

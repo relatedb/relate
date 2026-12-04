@@ -87,13 +87,12 @@ pub(crate) fn unary(op: UnaryOp, v: Value) -> Result<Value> {
             _ => return Err(Error::ty("unary + needs a number")),
         },
         UnaryOp::Minus => match v {
-            // i64::MIN is reachable (e.g. duration.between(...).months on
-            // far-apart civil dates); negate honestly instead of panicking.
-            Value::Int(i) => Value::Int(
-                i.checked_neg()
-                    .ok_or_else(|| Error::ty("integer out of range"))?,
-            ),
-            Value::Float(f) => Value::Float(-f),
+            // A number's only failure is i64::MIN's overflow, reachable
+            // (e.g. duration.between(...).months on far-apart civil
+            // dates); negate honestly instead of panicking.
+            Value::Int(_) | Value::Float(_) => {
+                relate_core::negate_number(&v).ok_or_else(|| Error::ty("integer out of range"))?
+            }
             Value::Null => Value::Null,
             // One operand policy and one sentence: every other kind is
             // the typed mismatch naming its own type (`Type mismatch:

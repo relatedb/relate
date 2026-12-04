@@ -50,8 +50,10 @@
 //! followed by `:` is a map-literal key; a `String` preceded by the
 //! contextual `FIELDTERMINATOR` identifier is a LOAD CSV field terminator;
 //! an `Integer`/`Float` preceded by `*` or `..` is a var-length quantifier
-//! bound; a `String` that is a function call's first argument feeds the
-//! front-end's constant folding (a temporal constructor's literal folds
+//! bound; a `Float` zero preceded by `-` keeps its sign on the literal
+//! (`-0.0` is negative zero, a negated parameter is not); a `String`
+//! that is a function call's first argument feeds the front-end's
+//! constant folding (a temporal constructor's literal folds
 //! to a constant at lowering — a parameter there stays a per-row call).
 //! `CYPHER <version>` integers need no guard — the rewritten parse fails
 //! closed.
@@ -246,7 +248,9 @@ impl<'a, 't> Pass<'a, 't> {
                     self.push_rendered(&quote_identifier(&tok.literal));
                 }
                 TokenType::Integer | TokenType::Float
-                    if !self.after_quantifier_bound(i) && !self.call_argument[i] =>
+                    if !self.after_quantifier_bound(i)
+                        && !self.signed_float_zero(i)
+                        && !self.call_argument[i] =>
                 {
                     let value = literal_value(tok)?;
                     self.replace_token(i, value)?;
@@ -330,6 +334,16 @@ impl<'a, 't> Pass<'a, 't> {
     /// positive that costs a miss, never a wrong key.
     fn after_quantifier_bound(&self, i: usize) -> bool {
         i > 0 && matches!(self.tokens[i - 1].ty, TokenType::Star | TokenType::DotDot)
+    }
+
+    /// Whether token `i` is a float zero directly after `-`: as a negative
+    /// literal (`-0.0`) it is negative zero, while a negated parameter
+    /// subtracts from zero (`0.0`), so the sign must stay on the literal.
+    /// A binary `x - 0.0` matches too and costs a miss, never a wrong key.
+    fn signed_float_zero(&self, i: usize) -> bool {
+        i > 0
+            && self.tokens[i - 1].ty == TokenType::Dash
+            && matches!(literal_value(&self.tokens[i]), Some(NormalizedValue::Float(value)) if value == 0.0)
     }
 
     /// Whether the `[` at token `i` **collapses as a list group** — the

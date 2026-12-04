@@ -30,6 +30,8 @@ use super::*;
 use relate_core::{binary_operator_kind, LiteralValueKind};
 use relate_parser::NumberKind;
 
+use crate::ast::number_token::{number_token, NumberToken};
+
 /// The fold pass a constant classification belongs to: the first pass
 /// over the chain as written, or the re-fold over a chain the rules
 /// rewrote (ADR-0782).
@@ -244,22 +246,16 @@ fn number_constant(expr: &cl::Expr, pass: FoldPass) -> Option<LiteralValueKind> 
     }
 }
 
-/// A number token as written — a literal or a number auto-parameter —
-/// with no parentheses around it: the operand a minus sign makes a
-/// negative literal.
+/// The constant kind of a number token as written
+/// ([`number_token`]) — the operand a minus sign makes a negative
+/// literal. `Infinity` and `NaN` are no number literal.
 fn signed_number(expr: &cl::Expr) -> Option<LiteralValueKind> {
-    match expr {
-        cl::Expr::Literal(cl::LiteralValue::Integer(_)) => Some(LiteralValueKind::Integer),
-        cl::Expr::Literal(cl::LiteralValue::Float(f)) if f.is_finite() => {
-            Some(LiteralValueKind::Float)
+    match number_token(expr)? {
+        NumberToken::Integer | NumberToken::Parameter(NumberKind::Integer) => {
+            Some(LiteralValueKind::Integer)
         }
-        cl::Expr::Parameter(name) => {
-            relate_parser::auto_parameter_number_kind(name).map(|kind| match kind {
-                NumberKind::Integer => LiteralValueKind::Integer,
-                NumberKind::Float => LiteralValueKind::Float,
-            })
-        }
-        _ => None,
+        NumberToken::Float(value) => value.is_finite().then_some(LiteralValueKind::Float),
+        NumberToken::Parameter(NumberKind::Float) => Some(LiteralValueKind::Float),
     }
 }
 

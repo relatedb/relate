@@ -108,6 +108,28 @@ pub fn unary_operator_kind(
     }
 }
 
+/// Unary minus over a float: a subtraction from zero, the reference's
+/// rewrite of `-x`. It is IEEE negation everywhere but at zero, where
+/// both `-(0.0)` and `-(-0.0)` answer `0.0`. A minus written directly on a
+/// number token is part of the literal instead (`-0.0` is negative zero) —
+/// the front end lowers that spelling to the literal itself. The one rule
+/// every evaluator and constant fold of a negated float calls.
+pub fn negate_float(value: f64) -> f64 {
+    0.0 - value
+}
+
+/// Unary minus over a number value: an Int's checked negation (`None` on
+/// `i64::MIN`), a Float's [`negate_float`]; `None` for every other kind.
+/// The one numeric negation policy the evaluator and both constant folds
+/// share.
+pub fn negate_number(value: &Value) -> Option<Value> {
+    match value {
+        Value::Int(value) => value.checked_neg().map(Value::Int),
+        Value::Float(value) => Some(Value::Float(negate_float(*value))),
+        _ => None,
+    }
+}
+
 /// [`unary_operator_kind`]'s binary twin: the boolean spellings are
 /// Boolean by shape, the arithmetic table below folds, everything else
 /// (a concatenation, a regex match, an unknown spelling) declines.
