@@ -14,12 +14,44 @@
 //! an `INT`/`FLOAT` auto-parameter (ADR-0503) as the literal it was
 //! extracted from, so a cached template's parameterized compile regroups
 //! exactly as the literal statement does.
+//!
+//! A chain the rules rewrite is then re-folded (ADR-0782): the reference
+//! runs its folding pass over a subtree it has rewritten, and on that
+//! second pass a negation over a number constant — left in place by the
+//! first pass as the subtraction it was rewritten to — has become a
+//! literal, so it joins the constant product: `x * -(0.2) * 0.3 * 2`
+//! answers the reference's `-0.012` for `x = 0.1`, where the first-pass
+//! reading alone keeps the written order. A chain the rules leave alone
+//! never reaches the second pass and keeps that first-pass reading.
 
 use super::expr::{bin_op, unary_op};
 use super::*;
 
 use relate_core::{binary_operator_kind, LiteralValueKind};
 use relate_parser::NumberKind;
+
+/// The fold pass a constant classification belongs to: the first pass
+/// over the chain as written, or the re-fold over a chain the rules
+/// rewrote (ADR-0782).
+#[derive(Clone, Copy)]
+enum FoldPass {
+    First,
+    Refolded,
+}
+
+impl FoldPass {
+    /// Whether this pass folds a negation over a number constant of
+    /// `kind`: the first pass folds only the negation of an integer
+    /// constant (the reference rewrites a negated float to a subtraction
+    /// from zero that it leaves unfolded); the re-fold folds the
+    /// negation of any — that rewritten subtraction has become foldable.
+    fn folds_negation(self, kind: LiteralValueKind) -> bool {
+        match (self, kind) {
+            (FoldPass::Refolded, _) | (FoldPass::First, LiteralValueKind::Integer) => true,
+            (FoldPass::First, _) => false,
+        }
+    }
+}
 
 /// One product, its multiplications made explicit: the regroup reorders
 /// the spine, the leaves are the parser's own subtrees, borrowed — never
@@ -69,6 +101,22 @@ impl<'a> Spine<'a> {
         }
     }
 
+    /// The spine re-read as the second fold pass reads a rewritten chain:
+    /// every operand's constant classification recomputed with the
+    /// negation rule widened — a negation over any number constant is the
+    /// constant it has become — and the product rules run again over each
+    /// re-read product as the pass unwinds, exactly as the first pass
+    /// runs over the chain as written.
+    fn refolded(self) -> Spine<'a> {
+        match self {
+            Spine::Leaf { expr, .. } => Spine::Leaf {
+                expr,
+                constant: number_constant(expr, FoldPass::Refolded),
+            },
+            Spine::Product { left, right, .. } => regroup(left.refolded(), right.refolded()).spine,
+        }
+    }
+
     fn lower(self) -> Result<mdb::Expr> {
         match self {
             Spine::Leaf { expr, .. } => lower_expr(expr),
@@ -81,23 +129,53 @@ impl<'a> Spine<'a> {
     }
 }
 
-/// Lower the product `left * right` in its regrouped form.
+/// The product rules' outcome: the folded spine, and whether either rule
+/// fired anywhere in the chain — the fact that triggers the reference's
+/// second fold pass.
+struct Folded<'a> {
+    spine: Spine<'a>,
+    rewritten: bool,
+}
+
+/// Lower the product `left * right` in its regrouped form, then — when
+/// the rules rewrote the chain — re-fold it as the reference does.
 pub(super) fn lower_product(left: &cl::Expr, right: &cl::Expr) -> Result<mdb::Expr> {
-    regroup(spine(left), spine(right)).lower()
+    let folded = fold_pair(spine(left), spine(right));
+    let folded = if folded.rewritten {
+        folded.spine.refolded()
+    } else {
+        folded.spine
+    };
+    folded.lower()
+}
+
+/// One product's fold step: regroup the two operand spines, carrying the
+/// rewrite fact of either operand's own fold and of this application —
+/// the step every level of the chain runs.
+fn fold_pair<'a>(left: Folded<'a>, right: Folded<'a>) -> Folded<'a> {
+    let folded = regroup(left.spine, right.spine);
+    Folded {
+        rewritten: left.rewritten || right.rewritten || folded.rewritten,
+        ..folded
+    }
 }
 
 /// The spine of one product operand, bottom-up: a nested product (read
 /// through parentheses — the reference's tree carries none) regroups
-/// before its parent looks at it.
-fn spine(expr: &cl::Expr) -> Spine<'_> {
+/// before its parent looks at it, and a rule firing inside it marks the
+/// whole chain rewritten.
+fn spine(expr: &cl::Expr) -> Folded<'_> {
     let expr = unparen(expr);
     match expr {
         cl::Expr::Binary(b) if matches!(bin_op(b.op), Ok(mdb::BinaryOp::Mul)) => {
-            regroup(spine(&b.left), spine(&b.right))
+            fold_pair(spine(&b.left), spine(&b.right))
         }
-        _ => Spine::Leaf {
-            expr,
-            constant: number_constant(expr),
+        _ => Folded {
+            spine: Spine::Leaf {
+                expr,
+                constant: number_constant(expr, FoldPass::First),
+            },
+            rewritten: false,
         },
     }
 }
@@ -107,33 +185,50 @@ fn spine(expr: &cl::Expr) -> Spine<'_> {
 /// a constant right operand of a product whose own operand is a constant
 /// multiplies with that constant first, the product's other operand
 /// moving out — and the result regroups again, so a longer chain
-/// collapses to one constant product on the right.
-fn regroup<'a>(left: Spine<'a>, right: Spine<'a>) -> Spine<'a> {
+/// collapses to one constant product on the right. A rule firing at any
+/// arm marks the chain rewritten; the recursion inside a fired arm has
+/// already rewritten it, so its own flag folds into the `true`.
+fn regroup<'a>(left: Spine<'a>, right: Spine<'a>) -> Folded<'a> {
     match (left.constant(), right.constant()) {
-        (Some(_), Some(_)) | (None, None) => Spine::product(left, right),
-        (Some(_), None) => regroup(right, left),
+        (Some(_), Some(_)) | (None, None) => Folded {
+            spine: Spine::product(left, right),
+            rewritten: false,
+        },
+        (Some(_), None) => Folded {
+            spine: regroup(right, left).spine,
+            rewritten: true,
+        },
         (None, Some(_)) => match left.split_constant() {
-            Ok((constant, other)) => regroup(regroup(constant, right), other),
-            Err(left) => Spine::product(left, right),
+            Ok((constant, other)) => Folded {
+                spine: regroup(regroup(constant, right).spine, other).spine,
+                rewritten: true,
+            },
+            Err(left) => Folded {
+                spine: Spine::product(left, right),
+                rewritten: false,
+            },
         },
     }
 }
 
 /// Whether `expr` is a number constant to the reference's folding, and of
-/// which kind: a number literal — `Infinity` and `NaN` are not — or an
-/// auto-parameter extracted from one; a negative literal (the minus
-/// written directly on the number); a unary plus over a constant; the
-/// negation of an integer constant; and an arithmetic operator over two
-/// constants. The negation of a parenthesized float constant is not one:
-/// the reference rewrites it to a subtraction from zero that its folding
-/// pass leaves unfolded.
-fn number_constant(expr: &cl::Expr) -> Option<LiteralValueKind> {
+/// which kind — the one classifier behind both passes. First pass: a
+/// number literal — `Infinity` and `NaN` are not — or an auto-parameter
+/// extracted from one; a negative literal (the minus written directly on
+/// the number); a unary plus over a constant; the negation of an integer
+/// constant; and an arithmetic operator over two constants. The negation
+/// of a parenthesized float constant is not one: the reference rewrites
+/// it to a subtraction from zero that its first pass leaves unfolded.
+/// Re-folded pass: that rewritten subtraction has become foldable, so a
+/// negation over any number constant is the constant it folds to.
+fn number_constant(expr: &cl::Expr, pass: FoldPass) -> Option<LiteralValueKind> {
     match unparen(expr) {
         cl::Expr::Unary(u) => match unary_op(u.op).ok()? {
             mdb::UnaryOp::Minus => signed_number(&u.expr).or_else(|| {
-                number_constant(&u.expr).filter(|kind| *kind == LiteralValueKind::Integer)
+                let kind = number_constant(&u.expr, pass)?;
+                pass.folds_negation(kind).then_some(kind)
             }),
-            mdb::UnaryOp::Plus => number_constant(&u.expr),
+            mdb::UnaryOp::Plus => number_constant(&u.expr, pass),
             mdb::UnaryOp::Not | mdb::UnaryOp::IsNull | mdb::UnaryOp::IsNotNull => None,
         },
         // The engine's one operator-kind table decides the folded
@@ -141,8 +236,8 @@ fn number_constant(expr: &cl::Expr) -> Option<LiteralValueKind> {
         // (a connective) is no number.
         cl::Expr::Binary(b) => binary_operator_kind(
             b.op,
-            Some(number_constant(&b.left)?),
-            Some(number_constant(&b.right)?),
+            Some(number_constant(&b.left, pass)?),
+            Some(number_constant(&b.right, pass)?),
         )
         .filter(|kind| kind.is_numeric()),
         other => signed_number(other),

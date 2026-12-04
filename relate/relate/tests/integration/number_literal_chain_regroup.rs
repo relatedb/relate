@@ -137,6 +137,58 @@ fn an_overflowing_integer_literal_pair_fails_when_evaluated() {
     assert!(empty.rows.is_empty());
 }
 
+/// The second fold pass (ADR-0782): a product chain the regroup's rules
+/// rewrote is re-folded, and on the re-fold a negation over a number
+/// constant has become a literal, so it joins the constant product.
+/// Every expected answer is the reference engine's own (the finding
+/// probed on Enterprise 2026.10.1, the perturbations on 2026.10.2, an
+/// empty database, read through toString()); the controls keep the
+/// first-pass reading — no rewrite reaches them.
+#[test]
+fn a_rewritten_product_refolds_its_negated_constant() {
+    let mut conn = connection();
+    for (bindings, expr, expected) in [
+        ("0.1 AS x", "x * -(0.2) * 0.3 * 2", "-0.012"),
+        ("0.1 AS x", "-(0.2) * x * 0.3 * 2", "-0.012"),
+        ("0.1 AS x", "x * --0.2 * 0.3 * 2", "0.012"),
+        ("0.1 AS x", "x * -(0.1 + 0.1) * 0.3 * 2", "-0.012"),
+        ("0.1 AS x", "0.3 * -(0.2) * x * 2", "-0.012"),
+        // Controls: the chain the rules leave alone keeps its order, and
+        // no other operator regroups.
+        ("0.1 AS x", "x * -(0.2) * 0.3", "-0.006000000000000001"),
+        ("0.1 AS x", "x * --0.2 * 0.3", "0.006000000000000001"),
+        ("1.0E308 AS x", "x * -(2.0) * 0.5", "-Infinity"),
+        ("0.1 AS x", "x + -(0.2) + 0.3", "0.19999999999999998"),
+        // A variable between the literals blocks the join on the re-fold.
+        (
+            "0.1 AS x, 0.5 AS y",
+            "x * -(0.2) * y * 0.3 * 2",
+            "-0.006000000000000001",
+        ),
+    ] {
+        let query = format!("WITH {bindings} RETURN toString({expr}) AS r");
+        assert_eq!(text(&mut conn, &query), expected, "{query}");
+    }
+    // A caller's parameter is no constant on either pass: the negation
+    // stays where it was written, so the answer keeps the written order
+    // even under a rewritten chain.
+    assert_eq!(
+        common::row_with_params(
+            &mut conn,
+            "WITH 0.1 AS x RETURN toString(x * -($p) * 0.3 * 2) AS r",
+            common::params(&[("p", Value::Float(0.2))]),
+        ),
+        vec![Value::String("-0.012000000000000002".into())]
+    );
+    // An all-literal chain keeps its first-pass pairing — the reference's
+    // re-run folds an all-constant chain in place instead, the residual
+    // ADR-0782 records.
+    assert_eq!(
+        text(&mut conn, "RETURN toString(0.1 * -(0.2) * 0.3 * 2) AS r"),
+        "-0.012"
+    );
+}
+
 /// A float answer of `query`, through whichever cache path it took.
 fn float(result: &relate::QueryResult) -> f64 {
     match &result.rows[..] {

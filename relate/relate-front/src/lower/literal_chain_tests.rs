@@ -135,6 +135,72 @@ fn non_constants_and_other_operators_keep_their_order() {
     ]);
 }
 
+/// A chain the rules rewrote re-folds (ADR-0782): the reference runs its
+/// folding pass over a rewritten subtree again, and on that second pass
+/// a negation over a number constant has become a literal, so it joins
+/// the constant product — `x * -(0.2) * 0.3 * 2` lowers as
+/// `x * (-(0.2) * (0.3 * 2))`, the grouping that answers the reference's
+/// `-0.012` for `x = 0.1`.
+#[test]
+fn a_rewritten_chain_refolds_its_negated_constants() {
+    assert_shapes(&[
+        ("x * -(0.2) * 0.3 * 2", "(x * (Minus(0.2) * (0.3 * 2)))"),
+        ("-(0.2) * x * 0.3 * 2", "(x * (Minus(0.2) * (0.3 * 2)))"),
+        (
+            "x * --0.2 * 0.3 * 2",
+            "(x * (Minus(Minus(0.2)) * (0.3 * 2)))",
+        ),
+        (
+            "x * -(0.1 + 0.1) * 0.3 * 2",
+            "(x * (Minus((0.1 + 0.1)) * (0.3 * 2)))",
+        ),
+        ("x * -(2.0) * 0.5 * 2", "(x * (Minus(2.0) * (0.5 * 2)))"),
+        ("0.3 * -(0.2) * x * 2", "(x * ((Minus(0.2) * 0.3) * 2))"),
+        // The negation of an integer constant was already a constant on
+        // the first pass; the re-fold changes nothing.
+        ("x * -(2) * 0.5 * 2", "(x * ((Minus(2) * 0.5) * 2))"),
+    ]);
+}
+
+/// A chain the rules leave alone never reaches the second pass, so its
+/// negations keep the first-pass reading — and a variable between the
+/// literals blocks a negation from the constant product even on the
+/// re-fold, exactly as it blocks a literal.
+#[test]
+fn an_unrewritten_chain_keeps_its_negations_in_place() {
+    assert_shapes(&[
+        ("x * -(0.2) * 0.3", "((x * Minus(0.2)) * 0.3)"),
+        ("x * --0.2 * 0.3", "((x * Minus(Minus(0.2))) * 0.3)"),
+        ("x * -(1.0 + 2) * 0.3", "((x * Minus((1.0 + 2))) * 0.3)"),
+        ("x * 0.3 * -(0.2) * 2", "(((x * 0.3) * Minus(0.2)) * 2)"),
+        ("x * 10 * -(0.1)", "((x * 10) * Minus(0.1))"),
+        (
+            "x * -(0.2) * y * 0.3 * 2",
+            "(((x * Minus(0.2)) * y) * (0.3 * 2))",
+        ),
+    ]);
+}
+
+/// A number auto-parameter (ADR-0503) reads as the literal it was
+/// extracted from on the re-fold too, so the parameterized compile of a
+/// cached template re-folds exactly as its literal statement — while a
+/// string placeholder, and a caller's own parameter, are constants on
+/// neither pass.
+#[test]
+fn the_refold_reads_auto_parameters_as_literals() {
+    assert_shapes(&[
+        (
+            "x * -($__AUTO_FLOAT_0__) * 0.3 * 2",
+            "(x * (Minus($__AUTO_FLOAT_0__) * (0.3 * 2)))",
+        ),
+        (
+            "x * -($__AUTO_FLOAT_0__) * 0.3",
+            "((x * Minus($__AUTO_FLOAT_0__)) * 0.3)",
+        ),
+        ("x * -($p) * 0.3 * 2", "((x * Minus($p)) * (0.3 * 2))"),
+    ]);
+}
+
 /// A product nested inside another expression regroups where it stands.
 #[test]
 fn nested_products_regroup_in_place() {

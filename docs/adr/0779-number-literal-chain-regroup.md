@@ -159,3 +159,19 @@ The probes fix the rule's extent:
 - A parameter a statement itself names with the reserved auto-parameter
   prefix reads as a literal here; the prefix is the engine's own and such
   a statement never enters the plan cache.
+
+## Later references
+
+- [ADR-0782](./0782-rewritten-product-refolds-negated-constants.md) models
+  the first residual: a product chain these rules rewrite is re-folded
+  once with the negation rule widened, so a negation over any number
+  constant joins the constant product — `x * -(0.2) * 0.3 * 2` answers
+  `-0.012` for `x = 0.1`. The second residual — an overflowing literal
+  pair's evaluation order — stays recorded here.
+- A later probe of the all-literal shape found the regroup itself
+  diverging there: `0.1 * -(0.2) * 0.3 * 2` answers the reference's
+  written-order value (`-0.012000000000000002`) while these rules pair
+  the literals around the negation (`-0.012`) — recorded as a residual
+  of [ADR-0782](./0782-rewritten-product-refolds-negated-constants.md);
+  an all-literal chain without a negation keeps its written order on
+  both engines.
