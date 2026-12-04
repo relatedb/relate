@@ -730,6 +730,19 @@ fn split_date_time(body: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Whether a datetime body names a time part — the one body split's
+/// ([`split_date_time`]) own classification, the one
+/// [`wall_body_clock`] states: a part is named only when the split
+/// found a separator and the part it split off is non-empty
+/// (`2024-02-29` and `2024-02-29T` both name no time part — the wall
+/// seam reads the latter as midnight, the same class as the former).
+/// The zoned literal's date-only guard (`zoned::parse_zoned_dt`) reads
+/// the same fact, so the whole-literal rejection and the midnight
+/// completion answer one classification — no site re-derives it.
+pub(super) fn body_names_time_part(body: &str) -> bool {
+    split_date_time(body).1.is_some_and(|time| !time.is_empty())
+}
+
 /// The wall clock a datetime body's split names — the one time decode,
 /// read once at the wall seam ([`parse_wall`]) ahead of the date
 /// ladder, from the one split's ([`split_date_time`]) time text: an

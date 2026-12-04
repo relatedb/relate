@@ -46,6 +46,8 @@ mod tests_component;
 #[cfg(test)]
 mod tests_construct;
 #[cfg(test)]
+mod tests_date_only_zone;
+#[cfg(test)]
 mod tests_duration;
 #[cfg(test)]
 mod tests_fields;

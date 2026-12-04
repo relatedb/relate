@@ -11,7 +11,8 @@ use chrono_tz::Tz;
 use crate::{Error, Result};
 
 use super::parse::{
-    chrono_year_max, chrono_year_min, parse_wall, split_offset, CivilWall, Wall, YearRule,
+    body_names_time_part, chrono_year_max, chrono_year_min, parse_wall, split_offset, CivilWall,
+    Wall, YearRule,
 };
 use super::rejection::{invalid_timezone_value, unparseable_temporal_text};
 use super::zone::{
@@ -77,8 +78,31 @@ pub(super) fn parse_zoned_dt(
         .split_once('[')
         .map_or((s, None), |(c, z)| (c, Some(z.trim_end_matches(']'))));
     let (body, off) = split_offset(core);
-    let zone = bracket.or(off).unwrap_or("Z");
+    // The zone the literal names, bound once: the completion's spelling
+    // and the guard's presence test read the one expression.
+    let named = bracket.or(off);
+    let zone = named.unwrap_or("Z");
     let supplied_offset = bracket.and(off);
+    // The literal seam's date-only guard: a zoned literal that names its
+    // zone — designator, offset, or bracket — names a time part too
+    // (live-verified 2026.10.1: `datetime('2024-02-29Z')`, its lowercase
+    // twin, `+01:00`, and a bracketed zone beside a date-only body all
+    // answer the cannot-parse family in the reference engine), where this
+    // engine read the date-only body as midnight and completed the zone
+    // beside it. The zone-less date-only body keeps its UTC-midnight
+    // reading, and a time-bearing body keeps every zone spelling. The
+    // time-part fact is the body split's own classification
+    // ([`body_names_time_part`], the one [`wall_body_clock`] states), so
+    // the guard and the midnight completion answer the same fact. The guard answers ahead
+    // of the wall decode and the zone classification, masking neither —
+    // a body the wall decode would decline answers this same
+    // unparseable text, and a tail or bracket error behind a date-only
+    // body is the reference engine's whole-text rejection too. Only the
+    // literal seam answers it: the stored decode ([`ZoneTailRule::Admit`])
+    // replays a text a write seam or an older engine already accepted.
+    if matches!(zone_tail, ZoneTailRule::Reject) && named.is_some() && !body_names_time_part(body) {
+        return Err(unparseable_temporal_text(TemporalKind::DateTime));
+    }
     // The wall-clock ladder the localdatetime path shares (ADR-0683):
     // chrono first, the civil fallback claiming only a far year — every
     // rejection worded on the datetime kind inside the seam — and the
