@@ -409,25 +409,34 @@ mod tests {
         }
     }
 
-    /// The drift guard for relate-core's statically-typed STRING inputs
-    /// (the front's compile-time argument rule reads that table): every
-    /// row names a function this registry lists, and each of that name's
-    /// signature rows declares exactly one `STRING` parameter — so the
-    /// static rule judges the one argument the catalogue types `STRING`.
-    /// The direction is one-way on purpose: the core table is the
-    /// live-verified subset, and a `STRING`-declared row joins it as a
-    /// decision, never by derivation. Read AS-IS, like the list table
-    /// above: production compares the entries to callers' lowercased
-    /// names exactly.
+    /// The drift guard for relate-core's statically-typed input table
+    /// (the front's compile-time argument rule reads it): every row names
+    /// a function this registry lists, and the row's judged-argument-count
+    /// bounds cover every count the catalog's own signature rows declare —
+    /// so the table never judges a count the catalog rejects and never
+    /// misses a catalogued arity (the direction is one-way on purpose:
+    /// which of the catalogued rows join the live-verified table is a
+    /// decision, never a derivation — `reverse`, declared `STRING |
+    /// LIST<ANY>`, and `timestamp`'s `INTEGER` return stay out on live
+    /// evidence). Read AS-IS, like the list table above: production
+    /// compares the entries to callers' lowercased names exactly.
     #[test]
-    fn the_core_static_string_input_rows_match_the_registry_signatures() {
-        for name in relate_core::static_string_input_names() {
+    fn the_core_static_input_rows_match_the_registry_arities() {
+        for signature in relate_core::static_input_signatures() {
+            let name = signature.name;
             assert_eq!(*name, name.to_ascii_lowercase(), "{name}");
             let metas: Vec<&FunctionMeta> = function_metas(name).collect();
             assert!(!metas.is_empty(), "{name} has no catalog row");
-            for meta in metas {
-                let types: Vec<&str> = meta.args.iter().map(|arg| arg.type_str).collect();
-                assert_eq!(types, ["STRING"], "{}'s catalog signature", meta.name);
+            for meta in &metas {
+                let count = meta.args.len();
+                assert!(
+                    signature.judges_count(count),
+                    "{}'s catalog signature declares {} arguments; the core table judges {}..={}",
+                    meta.name,
+                    count,
+                    signature.min_args,
+                    signature.max_args
+                );
             }
         }
     }

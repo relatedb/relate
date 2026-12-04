@@ -390,7 +390,6 @@ impl BinaryOp {
     pub fn is_boolean(self) -> bool {
         matches!(self, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor)
     }
-
     /// The constant this binary node folds to when an operand is the
     /// operator's absorbing boolean constant (`x OR true` → `true`,
     /// `x AND false` → `false`), or `None` when it does not fold. Exact
@@ -423,6 +422,23 @@ impl BinaryOp {
             BinaryOp::And => Some(false),
             BinaryOp::Or => Some(true),
             _ => None,
+        }
+    }
+}
+
+/// The unary-operator vocabulary's token spelling, [`BinaryOp::as_str`]'s
+/// sibling — the one spelling home every unary-operator-naming site reads
+/// (the plan-cache hit veto's kind fold among them), so no site re-spells
+/// the vocabulary.
+impl UnaryOp {
+    /// The operator's Cypher token.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnaryOp::Not => "NOT",
+            UnaryOp::Plus => "+",
+            UnaryOp::Minus => "-",
+            UnaryOp::IsNull => "IS NULL",
+            UnaryOp::IsNotNull => "IS NOT NULL",
         }
     }
 }

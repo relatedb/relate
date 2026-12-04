@@ -81,3 +81,128 @@ impl LiteralValueKind {
         matches!(self, Self::Integer | Self::Float)
     }
 }
+
+/// The one operator-type table over statically-known kinds — the policy
+/// both the front's operand typing (relate-front's `static_type_in`) and
+/// the plan-cache hit veto's re-derivation (relate-planner's pin-model
+/// fold, the cold-compile twin's mirror) consult, so the cold compile
+/// and the veto's re-fold can never disagree. Deliberately one-sided
+/// (the front's recorded contract): each fold answers only where the
+/// operator's result kind is certain for the operand kinds — boolean
+/// operators are Boolean, arithmetic follows the Int/Float promotion
+/// with `+`'s String concatenation, a sign keeps a numeric operand's
+/// kind — and declines (`None`) everywhere else (a container or null
+/// operand may be append/propagation, an unknown operator, an
+/// undecided operand: the runtime's). The operator *lexicons* other
+/// rules read (a rule's membership set) stay with those rules; this
+/// table is the kind fold alone.
+pub fn unary_operator_kind(
+    op: &str,
+    operand: Option<LiteralValueKind>,
+) -> Option<LiteralValueKind> {
+    match op {
+        "NOT" => Some(LiteralValueKind::Boolean),
+        // A sign is transparent to the operand's numeric type.
+        "-" | "+" => operand.filter(|kind| kind.is_numeric()),
+        _ => None,
+    }
+}
+
+/// [`unary_operator_kind`]'s binary twin: the boolean spellings are
+/// Boolean by shape, the arithmetic table below folds, everything else
+/// (a concatenation, a regex match, an unknown spelling) declines.
+pub fn binary_operator_kind(
+    op: &str,
+    left: Option<LiteralValueKind>,
+    right: Option<LiteralValueKind>,
+) -> Option<LiteralValueKind> {
+    if matches!(op, "NOT" | "AND" | "OR" | "XOR") {
+        return Some(LiteralValueKind::Boolean);
+    }
+    if !matches!(op, "+" | "-" | "*" | "/" | "%" | "^") {
+        return None;
+    }
+    let (Some(left), Some(right)) = (left, right) else {
+        return None;
+    };
+    arithmetic_result(op, left, right)
+}
+
+/// The expression shapes whose kind is decided by shape alone — the
+/// third arm of the operator table's family (beside
+/// [`unary_operator_kind`] and [`binary_operator_kind`]): the front's
+/// operand typing and the plan-cache hit veto's pin-model mirror map
+/// their AST's arm to one of these and read the kind here, so the
+/// shape vocabulary has one home and the two folds can never disagree
+/// about a shape.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DecidedShape {
+    /// A list expression — `List`, whatever its entries.
+    List,
+    /// A map literal — `Map`.
+    Map,
+    /// A comparison — `Boolean` by shape.
+    Comparison,
+}
+
+/// [`DecidedShape`]'s kind — the one shape→kind mapping.
+pub fn shape_kind(shape: DecidedShape) -> LiteralValueKind {
+    match shape {
+        DecidedShape::List => LiteralValueKind::List,
+        DecidedShape::Map => LiteralValueKind::Map,
+        DecidedShape::Comparison => LiteralValueKind::Boolean,
+    }
+}
+
+/// The numeric promotion of a binary arithmetic over two *numeric* kinds —
+/// the one Int/Float decision, with the numeric precondition in the same
+/// home: `None` unless both operands are numeric.
+fn numeric_result(left: LiteralValueKind, right: LiteralValueKind) -> Option<LiteralValueKind> {
+    if !left.is_numeric() || !right.is_numeric() {
+        return None;
+    }
+    Some(
+        if left == LiteralValueKind::Float || right == LiteralValueKind::Float {
+            LiteralValueKind::Float
+        } else {
+            LiteralValueKind::Integer
+        },
+    )
+}
+
+/// The one `+` operand-pair classification (Neo4j's result rule): a
+/// container or null operand stays runtime-decided (append/propagation);
+/// a String operand makes it a String concatenation; two numerics take
+/// the numeric promotion; every other pair is runtime-decided. The
+/// operator table's `+` arm is its one consumer.
+fn plus_result(left: LiteralValueKind, right: LiteralValueKind) -> Option<LiteralValueKind> {
+    use LiteralValueKind::*;
+    match (left, right) {
+        // `+` with null propagates null at runtime — the pair stays
+        // runtime-decided, the table's convention for every null.
+        (Null, _) | (_, Null) => None,
+        // A container operand makes the sum an append/merge the static
+        // rule cannot rank.
+        (List, _) | (_, List) | (Map, _) | (_, Map) => None,
+        (String, _) | (_, String) => Some(String),
+        _ => numeric_result(left, right),
+    }
+}
+
+/// The one arithmetic-operator result policy: `+` takes the
+/// concatenation/append classification, `^` always Float, every other
+/// operator the numeric promotion — with the numeric precondition
+/// [`numeric_result`] owns.
+fn arithmetic_result(
+    op: &str,
+    left: LiteralValueKind,
+    right: LiteralValueKind,
+) -> Option<LiteralValueKind> {
+    if op == "+" {
+        return plus_result(left, right);
+    }
+    if op == "^" {
+        return numeric_result(left, right).map(|_| LiteralValueKind::Float);
+    }
+    numeric_result(left, right)
+}

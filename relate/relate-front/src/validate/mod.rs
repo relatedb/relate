@@ -91,6 +91,7 @@ mod search;
 mod self_reference;
 mod set_map_source;
 mod show;
+mod static_args;
 mod static_arithmetic;
 mod static_calls;
 mod static_literal;
@@ -349,6 +350,23 @@ pub(crate) fn validate_scoped_dynamic_operands(
     params: &std::collections::BTreeMap<String, relate_core::Value>,
 ) -> Result<(), EngineError> {
     dynamic::validate_scoped_operands(stmt, params)
+}
+
+/// The clause-ordered typed-builtin-argument rule over bindings and
+/// parameters ([`static_args::validate_scoped_static_arguments`]). The
+/// argument's own text is already checked by the battery's env-less pass
+/// ([`validate_static_call_types`]); this pass adds the arguments whose
+/// kind is statically known only from the surrounding clause scope or
+/// from a bound parameter — both constants at admission, which is why
+/// the reference engine rejects them during semantic analysis, whatever
+/// the row count. Scope-sensitive, so it runs per top-level statement
+/// body; nested `CALL { }` / `FOREACH` bodies are reached by its own
+/// walk.
+pub(crate) fn validate_static_argument_types(
+    stmt: &Statement,
+    params: &std::collections::BTreeMap<String, relate_core::Value>,
+) -> Result<(), EngineError> {
+    static_args::validate_scoped_static_arguments(stmt, params)
 }
 
 /// Run the ADR-0257 depth guard and then every scope-free semantic

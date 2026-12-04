@@ -126,6 +126,12 @@ fn validate_statement(
         // on a zero-row `MATCH` too. Runs last, after the historical
         // statement battery, so first-error precedence is unchanged.
         crate::validate::validate_scoped_dynamic_operands(stmt, params),
+        // The statically-typed builtin arguments over the same
+        // admission-time constants: a pattern-bound entity, a variable
+        // projected from a statically-known expression, a call's declared
+        // return, a bound parameter. Appended after the dynamic-operand
+        // rule, so every earlier validator keeps its first error.
+        crate::validate::validate_static_argument_types(stmt, params),
     ] {
         if let Err(error) = validation {
             return Err(front_validation_error(error));

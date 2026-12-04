@@ -102,6 +102,36 @@ pub(crate) fn walk_with_expr_positions(
     Ok(())
 }
 
+/// [`for_each_projection_slot`]'s positional form over a projection's own
+/// fields — the one enumeration of a projection's expression slots
+/// (star-filtered items, `GROUP BY` keys, `ORDER BY`, `SKIP`, `LIMIT`)
+/// with each slot's evaluation position, so a scope-aware consumer that
+/// does not hold a whole `WithClause` (the ordered walk's projection
+/// step, over a `WITH` or a `RETURN` alike) checks each slot against the
+/// scope that position reads. The `WHERE` stays the caller's — the one
+/// WITH-only tail slot.
+pub(crate) fn walk_projection_expr_positions(
+    items: &[relate_parser::ReturnItem],
+    group_by: Option<&relate_parser::GroupBySpec>,
+    order_by: &[relate_parser::OrderByItem],
+    skip: Option<&Expr>,
+    limit: Option<&Expr>,
+    on_item: &mut ExprVisit<'_>,
+    on_tail: &mut ExprVisit<'_>,
+) -> Result<(), EngineError> {
+    for_each_projection_slot(
+        items,
+        group_by,
+        order_by,
+        skip,
+        limit,
+        &mut |slot| match slot {
+            ProjectionSlot::Item(expr) => on_item(expr),
+            ProjectionSlot::Tail(expr) => on_tail(expr),
+        },
+    )
+}
+
 /// A visit for one dynamic name operand and the token namespace its position
 /// implies: the inner expression of a dynamic label/type atom (`Label`), or a
 /// write site's dynamic property key / `labels()` assignment value

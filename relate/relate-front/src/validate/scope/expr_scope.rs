@@ -6,6 +6,12 @@
 //! fold, so the scope concept has one home and the expression rules in
 //! [`crate::validate::expressions`] and the paren-entity gate in
 //! [`crate::validate::pattern`] both depend down on it.
+//!
+//! The payload-generic scope-ordered clause walk (`super::ordered`'s
+//! `walk_scope_ordered`, beside this carrier) is this home's second
+//! charter: which names are in scope at each clause, generalized over
+//! the payload a consumer carries. `ExprScope`'s own `classify_body`
+//! stays the kind-only consumers' simpler fold.
 
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use relate_names::SmallName;
