@@ -175,3 +175,10 @@ reader keeps its own.
   latency against ADR-0705's matrix numbers, and process RSS for the
   stored-form shrink; the structure-free scan vs matrix comparison
   recorded on the ticket before the PR.
+
+## Later references
+
+[ADR-0786](./0786-vector-matrix-deleted.md): decision 6's measurement resolved
+to deletion. With the slice kernels in place the exact `Value` scan sits
+within about 1.4x of the deleted matrix, which cost +404 MiB at 100,000 x
+1024 and +3,968 MiB at 1,000,000 x 1024.

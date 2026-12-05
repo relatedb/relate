@@ -51,13 +51,13 @@ pub(crate) fn similarity_values(
     })
 }
 
-/// The scan score of one packed `f32` row (the vector matrix, ADR-0705, and
-/// an `f32`-family `VECTOR` value): [`similarity_values`]' twin over a row of
-/// f32-exact coordinates — one slice kernel ([`cosine_lanes_f32`],
-/// [`euclidean_squared_lanes_f32`]) that keeps the eight-lane accumulation
-/// order of the reader kernels, so the score is bit-identical. The row was
-/// finiteness-checked when it was packed; the skip contracts left here are
-/// the query's guards and the all-zero cosine candidate.
+/// The scan score of one packed `f32` row (an `f32`-family `VECTOR` value,
+/// the slice kernel of ADR-0706): [`similarity_values`](self::similarity_values)'
+/// twin over a row of f32-exact coordinates — one slice kernel
+/// ([`cosine_lanes_f32`], [`euclidean_squared_lanes_f32`]) that keeps the
+/// eight-lane accumulation order of the reader kernels, so the score is
+/// bit-identical. The skip contracts left here are the query's guards and
+/// the all-zero cosine candidate.
 pub(crate) fn similarity_row(
     metric: StorableMetric,
     query: &PreparedQuery<'_>,
@@ -80,13 +80,12 @@ pub(crate) fn similarity_row(
 }
 
 /// The scan score of a packed `VECTOR` value's own coordinates
-/// (ADR-0706): [`similarity_values`]' twin over the value's stored
-/// family. The family is matched once per row: an `f32` buffer runs the one
-/// slice kernel ([`similarity_row`] — the same kernel and order as a matrix
-/// row, so the two scan paths differ only in locality); the other families
+/// (ADR-0706): [`similarity_values`](self::similarity_values)' twin over the
+/// value's stored family. The family is matched once per row: an `f32`
+/// buffer runs the one slice kernel ([`similarity_row`]); the other families
 /// widen each coordinate (an `f32`-family coordinate's `f64` was the widen;
 /// an integer coordinate's was `as f64`), so every score is bit-identical to
-/// the `Value` walk's and needs no matrix to serve it.
+/// the `Value` walk's.
 pub(crate) fn similarity_coords(
     metric: StorableMetric,
     query: &PreparedQuery<'_>,
@@ -312,16 +311,6 @@ impl CandidateCoords<'_> {
         match self {
             CandidateCoords::Vector(coords) => coords.len(),
             CandidateCoords::List(values) => values.len(),
-        }
-    }
-
-    /// Whether the source holds 2-byte rows — a half-width `VECTOR`
-    /// (ADR-0736); a plain list never does. The one decline question the
-    /// packed matrix asks of a candidate.
-    pub(crate) fn is_half_width(&self) -> bool {
-        match self {
-            CandidateCoords::Vector(coords) => coords.is_half_width(),
-            CandidateCoords::List(_) => false,
         }
     }
 

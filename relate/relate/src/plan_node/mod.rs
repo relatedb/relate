@@ -338,8 +338,8 @@ pub struct ClauseMetrics {
     pub expand_into: relate_executor::ExpandIntoCounters,
     /// Composable HashJoin and SemiMasker SIP counters.
     pub hash_join: relate_executor::HashJoinCounters,
-    /// Vector scans by the path that served them (the matrix or the
-    /// `Value` sweep), ADR-0705.
+    /// Vector scans by the path that served them (the binary companion or
+    /// the exact `Value` sweep), ADR-0424.
     pub vector_scan: relate_executor::VectorScanCounters,
 }
 

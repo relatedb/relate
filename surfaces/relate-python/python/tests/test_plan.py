@@ -54,7 +54,8 @@ def test_profile_carries_metrics_and_the_walk_start(native_db):
 
 def _vector_store(db, label="Doc", quantization=None):
     """A small FLOAT32 vector index the caller quantizes as it needs: absent
-    (the DDL's BINARY default) cites the companion, ``NONE`` the matrix."""
+    (the DDL's BINARY default) cites the companion, ``NONE`` the exact value
+    sweep."""
     dim = 4
     options = [
         f"`vector.dimensions`: {dim}",
@@ -94,26 +95,26 @@ def _vector_scan(doc):
 def test_profile_names_the_path_that_served_a_vector_search(native_db, monkeypatch):
     """The plan document carries the PROFILE vector-scan counts: a
     BINARY-quantized index (the DDL default) is served by the RaBitQ
-    companion by default (ADR-0424), a NONE-quantized one by the packed
-    matrix (ADR-0705), and a view with an uncommitted write declines to the
-    value sweep — the one way a client observes which path ran."""
+    companion by default (ADR-0424), a NONE-quantized one by the exact value
+    sweep, and a view with an uncommitted write declines to that sweep — the
+    one way a client observes which path ran."""
     # The default must be the process's: an ambient switch would change it.
     monkeypatch.delenv("RELATE_VECTOR_COMPANION", raising=False)
     _vector_store(native_db)
 
     doc = native_db.execute(_vector_search()).plan
-    assert _vector_scan(doc) == {"matrix": 0, "value_scan": 0, "companion": 1}
+    assert _vector_scan(doc) == {"value_scan": 0, "companion": 1}
 
     native_db.begin_transaction()
     native_db.execute("CREATE (:Scratch)")
     pending = native_db.execute(_vector_search()).plan
     native_db.rollback_transaction()
-    assert _vector_scan(pending) == {"matrix": 0, "value_scan": 1, "companion": 0}
+    assert _vector_scan(pending) == {"value_scan": 1, "companion": 0}
 
-    # A non-BINARY index keeps the exact matrix path.
+    # A non-BINARY index keeps the exact value-sweep path.
     _vector_store(native_db, label="Doc2", quantization="NONE")
     none = native_db.execute(_vector_search(label="Doc2")).plan
-    assert _vector_scan(none) == {"matrix": 1, "value_scan": 0, "companion": 0}
+    assert _vector_scan(none) == {"value_scan": 1, "companion": 0}
 
 
 def test_an_operator_that_ran_no_vector_scan_carries_no_group(native_db):

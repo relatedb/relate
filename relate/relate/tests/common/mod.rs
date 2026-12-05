@@ -518,9 +518,9 @@ pub fn answer(
 }
 
 /// The exact `Value` scan's answer at `c`'s snapshot: an unrelated
-/// uncommitted write makes the cached serve paths (the companion and the
-/// matrix) decline, then the transaction rolls back. The oracle every
-/// differential suite compares a cached answer against.
+/// uncommitted write makes the cached serve path (the companion) decline,
+/// then the transaction rolls back. The oracle every differential suite
+/// compares a cached answer against.
 pub fn declined_answer(
     c: &mut relate::Connection,
     statement: &str,

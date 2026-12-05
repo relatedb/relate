@@ -602,7 +602,7 @@ The decoder takes a borrowed `serde_json::Value`; decoding does not mutate it.
 | `VectorCoords::try_from_coords(kind, impl Iterator<Item = Coord>) -> Result<VectorCoords, PackError>` | The one packing policy with its reason: every coordinate is checked against the kind (finite, exactly representable, within the integer width), then packed into the kind's own family (FLOAT16 / BFLOAT16 as 16-bit patterns). `Err` is a typed `PackError` — `Coordinate { index, reason }` (the first violated per-coordinate message) or `MixedFamilies`; `VectorCoords::from_coords` is the same policy answering `Option`. |
 | `VectorCoords::to_durable_bytes() -> (&'static str, Vec<u8>)`, `VectorCoords::write_durable_bytes(&mut Vec<u8>) -> &'static str` (the caller-buffer form: appends the bytes, returns the tag), `decode_durable_bytes(kind, family, dim, &[u8]) -> Result<VectorCoords, DurableError>` | The vector codec's byte layer (ADR-0735, ADR-0736): the family tag (`f32`, `f64`, `i64`, `f16`, `bf16`) and the little-endian coordinate bytes, before any transport spelling. The JSON forms wrap it in base64 (`to_durable` / `decode_durable`); the importer's spill writes it raw. Every malformed shape — unknown or reserved tag, a payload that is not `dim` whole coordinates, a family the kind cannot hold, a coordinate the kind cannot hold — is a typed `DurableError`, never a fabricated value. |
 | `VectorCoords::as_f32() -> Option<&[f32]>` | The `F32` family's packed slice, the one buffer the scan's slice kernel runs over without widening per coordinate; `None` for every other family (`F64`, integer, `F16`, `Bf16`), which widen each coordinate through `coord_f64`. |
-| `VectorCoords::is_half_width() -> bool` | Whether the buffer is a 2-byte family (`F16`/`Bf16`). The packed `f32` matrix (ADR-0705) asks it and declines such a vector instead of holding a four-byte copy, so the scan serves it from its own 16-bit rows. |
+| `VectorCoords::is_half_width() -> bool` | Whether the buffer is a 2-byte family (`F16`/`Bf16`), the predicate a consumer that would otherwise copy rows to four bytes asks before cancelling the saving; the scan reads the 16-bit rows in place. |
 | `VectorCoords::map_coords<R>(impl FnMut(Coord) -> R) -> Vec<R>` | Map every coordinate in order, dispatching **once** on the family and then running a tight typed loop — the collecting form of `iter`, whose per-coordinate `coord_at` dispatch stopped hoisting out of the loop once the half-width variants landed (ADR-0736), roughly doubling a 100k-vector open's coordinate-walk cost. The property-index key (`group_key::norm`) uses it; one allocation, `O(len)`. |
 | `DEFAULT_STORED_VECTOR_KIND` | The coordinate kind a vector is stored under when its producer declares none (ADR-0736, ADR-0772). FLOAT16: an undeclared vector costs two bytes per coordinate resident and durable, and a coordinate outside the FLOAT16 range fails with the typed inexact-coordinate error rather than saturating. A declared kind is never replaced by it (an explicit FLOAT32 stays FLOAT32). No producer omits the kind today (`vector()` requires its third argument, the importer header requires the kind, a driver's typed vector and an Arrow marker carry it), so the constant is the contract the first undeclared producer reads. |
 | `parse_numeric_offset(&str) -> Option<chrono::FixedOffset>` (owned by `relate_model::offset`, re-exported here for the documented path) | Parse exactly six ASCII bytes in `[+-]HH:MM` form: explicit sign, two decimal hour digits, colon, two decimal minute digits (`00..59`). Checked arithmetic and chrono's `FixedOffset` range determine representability. `Some` contains the signed offset (e.g. `+02:30` is +9,000 seconds); `None` means malformed or out of range, including missing sign, wrong width, non-ASCII/multibyte text, non-digits, invalid minutes (`+00:60`), `+99:00`, or `Z`. Pure and stateless: no database/resource lifecycle, and malformed input returns `None` without panicking. |
@@ -1695,13 +1695,13 @@ The plan representation is the `PlanNode` tree:
   `Walker`; the `Details` cell marks
   it `[kernel …]` and the wire emits `KernelRung` (plus `KernelHops` for
   the chain) with the metric set when present. `vector_scan`
-  (`relate::VectorScanCounters`, ADR-0705, ADR-0424; example: [PROFILE vector-scan path](examples/profile_vector_scan.md)) counts the vector
-  similarity scans the clause ran by serving path — `matrix` (the packed
-  matrix), `companion` (the binary companion's prune and exact rerank) and
-  `value_scan` (the `Value` sweep they decline to); all zero on every clause
-  that ran no scan, and the wire emits `VectorScanMatrix`, `VectorScanValue`
-  and `VectorScanCompanion` together with the metric set when any is
-  nonzero. `PlanNode::pattern_engine`
+  (`relate::VectorScanCounters`, ADR-0424; example: [PROFILE vector-scan path](examples/profile_vector_scan.md)) counts the vector
+  similarity scans the clause ran by serving path — `companion` (the binary
+  companion's prune and exact rerank) and `value_scan` (the exact `Value`
+  sweep it declines to; the packed `f32` matrix was deleted, ADR-0786); all
+  zero on every clause that ran no scan, and the wire emits
+  `VectorScanValue` and `VectorScanCompanion` together with the metric set
+  when any is nonzero. `PlanNode::pattern_engine`
   (`Option<relate_executor::PatternEngine>`, LABS-1117) carries the
   store's static `RELATE_PATTERN_ENGINE` mode on every `MATCH` operator,
   EXPLAIN included (the wire `PatternEngine` arg) — the runtime rungs

@@ -148,6 +148,16 @@ pub fn vector_scanning_node(result: &relate::QueryResult) -> &relate::PlanNode {
     .expect("an operator reports the vector scan")
 }
 
+/// Assert a sequence of spellings all landed on the same operator: the first
+/// node fills `first`, every later one must match it. The one first-vs-rest
+/// fold the vector path suites share.
+pub fn assert_one_operator(first: &mut Option<String>, node: &relate::PlanNode) {
+    match first {
+        None => *first = Some(node.operator.clone()),
+        Some(operator) => assert_eq!(operator, &node.operator, "one operator, every spelling"),
+    }
+}
+
 /// The `vector_scan` group the `relate.plan/v1` document carries under a
 /// served operator's `actual`, at any depth.
 pub fn plan_wire_vector_scan(result: &relate::QueryResult) -> serde_json::Value {

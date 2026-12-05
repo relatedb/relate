@@ -211,14 +211,13 @@ delta_counters! {
 delta_counters! {
     merge
     /// The vector-similarity scans one clause ran, by the path that served
-    /// each (ADR-0705): the packed matrix, or the `Value` sweep it declined
-    /// to. A clause that searched once reports one nonzero count; a clause
-    /// that searched per input row can report both.
+    /// each (ADR-0424): the binary companion, or the exact `Value` sweep it
+    /// declined to. A clause that searched once reports one nonzero count; a
+    /// clause that searched per input row can report both.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct VectorScanCounters: u64 {
-        /// Scans the packed matrix answered.
-        matrix,
-        /// Scans the `Value` sweep answered (the matrix declined or is off).
+        /// Scans the exact `Value` sweep answered (the companion declined or
+        /// is off).
         value_scan,
         /// Scans the binary companion pruned and an exact rerank answered
         /// (ADR-0424).
@@ -231,7 +230,7 @@ impl VectorScanCounters {
     /// wire emits its keys only when it holds, and the thread-local merge
     /// skips an empty delta by it.
     pub fn ran(&self) -> bool {
-        self.matrix + self.value_scan + self.companion > 0
+        self.value_scan + self.companion > 0
     }
 }
 

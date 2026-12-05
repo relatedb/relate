@@ -562,9 +562,9 @@ mod tests {
     /// the sign bits, four `f32` scalars and the node id — 128 B of bits plus
     /// 16 B of scalars at 1024 dimensions, a few percent of the `f32` row it
     /// prunes. This is the "memory beyond the stored vectors" the ADR bounds,
-    /// and the reason the companion replaces the matrix's full copy
-    /// (ADR-0705). Held outside the logical graph charge like every derived
-    /// cache (ADR-0705 Consequences), so its own size is the claim.
+    /// and the reason the companion replaced the deleted packed matrix's full
+    /// copy (ADR-0705). Held outside the logical graph charge like every
+    /// derived cache, so its own size is the claim.
     #[test]
     fn the_companion_row_is_a_few_percent_of_the_stored_f32_row() {
         // The realistic index dimensions; the padding word dominates only

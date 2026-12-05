@@ -5,9 +5,64 @@
 
 use relate::Value;
 
+/// The fixture corpus's dimension: the one width the index DDL, the
+/// population and the query coordinates all carry.
+pub const FIXTURE_DIM: usize = 4;
+
 /// The query coordinates, held once: the same numbers build the bound
 /// parameter and the inline Cypher list, so the spellings cannot drift.
-const COORDS: [f64; 4] = [1.0, 0.5, 0.0, 0.25];
+const COORDS: [f64; FIXTURE_DIM] = [1.0, 0.5, 0.0, 0.25];
+
+/// The population's per-coordinate Cypher expressions, one per
+/// [`FIXTURE_DIM`] so the carrier width cannot drift from the query's.
+const FIXTURE_EXPRS: [&str; FIXTURE_DIM] = [
+    "toFloat(i % 5) / 4.0",
+    "0.5",
+    "toFloat(i % 3) / 2.0",
+    "0.25",
+];
+
+/// The one `CREATE VECTOR INDEX idx_{label}` DDL the vector-path fixtures
+/// build: [`FIXTURE_DIM`] dimensions, cosine, `WITH [n.grp]`, and an optional
+/// quantization type (absent keeps the DDL default, BINARY).
+pub fn index_ddl(label: &str, quantization: Option<&str>) -> String {
+    let quantization = quantization
+        .map(|q| format!(", `vector.quantization.type`: '{q}'"))
+        .unwrap_or_default();
+    format!(
+        "CREATE VECTOR INDEX idx_{label} FOR (n:{label}) ON (n.emb) WITH [n.grp] \
+         OPTIONS {{indexConfig: {{`vector.dimensions`: {FIXTURE_DIM}, \
+         `vector.similarity_function`: 'cosine'{quantization}}}}}"
+    )
+}
+
+/// The fixture population: 20 `:L` carriers with [`FIXTURE_DIM`]-dimension
+/// FLOAT32 vectors and a two-valued `grp`, the corpus every path fixture
+/// searches.
+pub fn populate(c: &mut relate::Connection, label: &str) {
+    let coords = FIXTURE_EXPRS.join(", ");
+    c.query(&format!(
+        "UNWIND range(0, 19) AS i CREATE (:{label} {{id: i, grp: i % 2, \
+         emb: vector([{coords}], {FIXTURE_DIM}, FLOAT32)}})"
+    ))
+    .unwrap();
+}
+
+/// The one SEARCH statement skeleton: `operand` is the query vector or its
+/// `$param` binding, `filter` the optional post-`FOR` predicate.
+fn search_statement(label: &str, operand: &str, filter: &str, profile: bool) -> String {
+    format!(
+        "{}MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
+         FOR {operand}{filter} LIMIT 5) SCORE AS s RETURN n.id AS id, s",
+        if profile { "PROFILE " } else { "" }
+    )
+}
+
+/// The one search over `idx_{label}`: the shared [`COORDS`] query, `LIMIT 5`,
+/// and the `PROFILE` prefix when `profile` is set.
+pub fn plain_search(label: &str, profile: bool) -> String {
+    search_statement(label, &format!("{COORDS:?}"), "", profile)
+}
 
 /// The three spellings of one vector search over `idx_{label}` — plain, a
 /// `$param` query, and the filtered form — with the shared query value. One
@@ -15,22 +70,28 @@ const COORDS: [f64; 4] = [1.0, 0.5, 0.0, 0.25];
 pub fn search_perturbations(label: &str) -> ([String; 3], Value) {
     let coords = format!("{COORDS:?}");
     let spellings = [
-        format!(
-            "PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
-             FOR {coords} LIMIT 5) SCORE AS s RETURN n.id AS id, s"
-        ),
-        format!(
-            "PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
-             FOR $q LIMIT 5) SCORE AS s RETURN n.id AS id, s"
-        ),
-        format!(
-            "PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
-             FOR {coords} WHERE n.grp = 1 LIMIT 5) \
-             SCORE AS s RETURN n.id AS id, s"
-        ),
+        plain_search(label, true),
+        search_statement(label, "$q", "", true),
+        search_statement(label, &coords, " WHERE n.grp = 1", true),
     ];
     let q = super::floats(&COORDS);
     (spellings, q)
+}
+
+/// The expected PROFILE count of an exact `Value`-sweep scan.
+pub fn value_scan() -> relate::VectorScanCounters {
+    relate::VectorScanCounters {
+        value_scan: 1,
+        ..Default::default()
+    }
+}
+
+/// The expected PROFILE count of a companion-served scan.
+pub fn companion_scan() -> relate::VectorScanCounters {
+    relate::VectorScanCounters {
+        companion: 1,
+        ..Default::default()
+    }
 }
 
 /// One cached-path differential step at walk `step`, window `k`: the

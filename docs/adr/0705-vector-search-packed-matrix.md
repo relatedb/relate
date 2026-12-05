@@ -163,3 +163,9 @@ stages (a cheap prune, then an exact rerank) and sets the rule for this
 matrix: after the slice-kernel step it is measured against the scan without
 it, and deleted if its advantage falls to about 1.1x or less; it is not
 extended in the meantime.
+
+[ADR-0786](./0786-vector-matrix-deleted.md): the matrix is deleted. The
+same-VM measurement put its edge at 1.38x-1.45x while it cost +404 MiB at
+100,000 x 1024 and +3,968 MiB at 1,000,000 x 1024, and the default-on
+companion (ADR-0780) means a BINARY search never uses it; `NONE` and
+`SCALAR` indexes now take the exact `Value` scan with the slice kernels.

@@ -188,8 +188,8 @@ impl<'a> ExecGraph<'a> {
 
     /// Whether this view reads its committed snapshot unchanged: no write
     /// scratch, or one with no changes yet (an explicit transaction always
-    /// carries a scratch, even when it only reads). The vector matrix
-    /// (ADR-0705) serves only such views; a view with its own uncommitted
+    /// carries a scratch, even when it only reads). The vector companion
+    /// (ADR-0424) serves only such views; a view with its own uncommitted
     /// writes scans `Value`s, which read those writes.
     pub(crate) fn has_no_pending_writes(&self) -> bool {
         self.scratch

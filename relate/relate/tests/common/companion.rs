@@ -14,6 +14,7 @@ pub const LABELS: &[&str] = &[
     "CompanionPendingDoc",
     "PathCompanionDoc",
     "PathCompanionPerturbDoc",
+    "PathCompanionShapeDoc",
 ];
 
 /// Enable the companion for [`LABELS`] (idempotent).

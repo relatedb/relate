@@ -78,3 +78,10 @@ measured speed and memory win off the index shape users get by default.
   searches refresh the dirty rows incrementally.
 - The escape hatch fails toward the default — an unrecognized value keeps the
   companion on — so documentation names the four off spellings.
+
+## Later references
+
+[ADR-0786](./0786-vector-matrix-deleted.md): the packed matrix decision 5 kept
+naming is deleted, so the PROFILE group is `{value_scan, companion}` and a
+non-BINARY or declined search reports `value_scan`. `RELATE_VECTOR_COMPANION=off`
+now selects the exact `Value` scan for every index.

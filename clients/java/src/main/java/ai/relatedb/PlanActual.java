@@ -46,7 +46,7 @@ public class PlanActual {
     public String frontierDecline;
     /** The expression-memo counters (ADR-0654); null when no memo was probed on the operator. */
     public PlanMemo memo;
-    /** The vector scans by serving path (ADR-0705); null when no vector scan ran on the operator. */
+    /** The vector scans by serving path (ADR-0424); null when no vector scan ran on the operator. */
     @JsonProperty("vector_scan")
     public PlanVectorScan vectorScan;
     /** The ExpandInto probe counters; null when no probe ran on the operator. */

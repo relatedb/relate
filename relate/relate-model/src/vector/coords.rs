@@ -281,7 +281,7 @@ impl VectorCoords {
 
     /// Whether this buffer is a half-width (2-byte) family — the one
     /// predicate a consumer that would otherwise copy rows to four bytes
-    /// (the ADR-0705 packed matrix) asks before cancelling the saving.
+    /// asks before cancelling the saving.
     pub fn is_half_width(&self) -> bool {
         matches!(self, VectorCoords::F16(_) | VectorCoords::Bf16(_))
     }

@@ -452,7 +452,7 @@ impl TopWindow {
     /// The one gated collector: push `(score, id)` only when the window
     /// would keep it AND `passes` (the filter gate, evaluated lazily — a
     /// row that cannot place never reads its properties) accepts it.
-    /// Every windowed scan (matrix, node, relationship) offers its
+    /// Every windowed scan (companion, node, relationship) offers its
     /// candidates through this, so the pre-ranking filter semantics have
     /// one spelling.
     pub(crate) fn push_if_passes(

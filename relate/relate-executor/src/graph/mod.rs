@@ -115,7 +115,6 @@ mod unposted;
 mod vector_companion;
 pub(crate) use vector_companion::Companion as VectorCompanion;
 mod vector_dirty;
-mod vector_matrix;
 
 use contains_memo::ContainsMemo;
 #[cfg(test)]
@@ -136,14 +135,11 @@ pub use query_stats::QueryStats;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use index::take_index_rebuilds;
-// The vector matrix's served-search count (ADR-0705), read by the facade's
+// The vector companion's served-search count (ADR-0424), read by the facade's
 // differential test.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use vector_companion::take_vector_companion_serves;
-#[cfg(feature = "test-hooks")]
-#[doc(hidden)]
-pub use vector_matrix::take_vector_matrix_serves;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781).
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]

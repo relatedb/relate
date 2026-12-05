@@ -1,91 +1,161 @@
-//! PROFILE names the path that served a vector SEARCH (ADR-0705): the
-//! packed matrix, or the `Value` sweep it declines to. The answers of the
-//! two are identical by design, so the plan is the one place the choice is
-//! observable — the benchmark suite's matrix-off arm asserts on it.
+//! PROFILE names the path that served a vector SEARCH (ADR-0424): the binary
+//! companion, or the exact `Value` sweep it declines to. The answers of the
+//! two are identical by design (the companion reranks exactly), so the plan
+//! is the one place the choice is observable.
 //!
-//! Each declining shape (a view with uncommitted writes, a relationship
-//! index, a multi-label index, a vector the matrix cannot pack exactly)
-//! must report `value_scan`, the control must report `matrix`, and the
-//! syntactic perturbations of one search must report the same path.
+//! The shared integration binary installs the companion's label allow-list,
+//! so an unlisted label takes the exact `Value` sweep whatever its
+//! quantization. Every exact-only shape — a `NONE` or `SCALAR` index, a view
+//! with uncommitted writes, a relationship or multi-label index — reports
+//! `value_scan`; a listed `BINARY` index reports `companion`.
 
 use relate::{Connection, Value};
 use relate_model::wire::plan_keys;
 
 use crate::common;
 
-fn store(label: &str) -> Connection {
+fn store(label: &str, quantization: Option<&str>) -> Connection {
     let mut c = common::connection();
-    c.query(&format!(
-        "CREATE VECTOR INDEX idx_{label} FOR (n:{label}) ON (n.emb) WITH [n.grp] \
-         OPTIONS {{indexConfig: {{`vector.dimensions`: 4, \
-         `vector.similarity_function`: 'cosine'}}}}"
-    ))
-    .unwrap();
-    c.query(&format!(
-        "UNWIND range(0, 19) AS i CREATE (:{label} {{id: i, grp: i % 2, \
-         emb: vector([toFloat(i % 5) / 4.0, 0.5, toFloat(i % 3) / 2.0, 0.25], 4, FLOAT32)}})"
-    ))
-    .unwrap();
+    c.query(&common::vector::index_ddl(label, quantization))
+        .unwrap();
+    common::vector::populate(&mut c, label);
     c
 }
 
 fn search(label: &str) -> String {
-    format!(
-        "PROFILE MATCH (n:{label}) SEARCH n IN (VECTOR INDEX idx_{label} \
-         FOR [1.0, 0.5, 0.0, 0.25] LIMIT 5) SCORE AS s RETURN n.id AS id, s"
-    )
+    common::vector::plain_search(label, true)
 }
 
+/// A `NONE`-quantized index has no companion to engage, so the exact `Value`
+/// sweep answers it; the removed matrix key is gone from the wire.
 #[test]
-fn an_unpended_float32_search_reports_the_matrix() {
-    let mut c = store("PathMatrixDoc");
-    let result = c.query(&search("PathMatrixDoc")).unwrap();
+fn a_none_quantized_search_reports_the_value_scan() {
+    let label = "PathNoneQuantDoc";
+    let mut c = store(label, Some("NONE"));
+    let result = c.query(&search(label)).unwrap();
     assert_eq!(
         common::plan::vector_scans(&result),
-        relate::VectorScanCounters {
-            matrix: 1,
-            ..Default::default()
-        }
+        common::vector::value_scan()
     );
     let node = common::plan::vector_scanning_node(&result);
     assert_eq!(
-        common::wire_arg(node, plan_keys::VECTOR_SCAN_MATRIX),
-        Some(Value::Int(1))
-    );
-    assert_eq!(
         common::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
-        Some(Value::Int(0)),
-        "the group names every path, a zero included"
+        Some(Value::Int(1))
     );
     assert_eq!(
         common::wire_arg(node, plan_keys::VECTOR_SCAN_COMPANION),
-        Some(Value::Int(0))
+        Some(Value::Int(0)),
+        "the group names every path, a zero included"
+    );
+    assert!(
+        common::wire_arg(node, "VectorScanMatrix").is_none(),
+        "the deleted matrix has no wire key"
     );
 }
 
+/// A `SCALAR`-quantized index is admission-only (ADR-0424): it stays on the
+/// exact `Value` sweep too.
+#[test]
+fn a_scalar_quantized_search_reports_the_value_scan() {
+    let label = "PathScalarQuantDoc";
+    let mut c = store(label, Some("SCALAR"));
+    let result = c.query(&search(label)).unwrap();
+    assert_eq!(
+        common::plan::vector_scans(&result),
+        common::vector::value_scan()
+    );
+}
+
+/// The three quantization types land on the same SEARCH operator and report
+/// their serving path: `NONE` and `SCALAR` the exact `Value` sweep, `BINARY`
+/// (a listed label) the companion.
+#[test]
+fn quantization_types_share_the_operator_and_name_their_path() {
+    common::companion::enable();
+    let cases = [
+        (
+            "PathNoneShapeDoc",
+            Some("NONE"),
+            common::vector::value_scan(),
+        ),
+        (
+            "PathScalarShapeDoc",
+            Some("SCALAR"),
+            common::vector::value_scan(),
+        ),
+        (
+            "PathCompanionShapeDoc",
+            None,
+            common::vector::companion_scan(),
+        ),
+    ];
+    let mut operator: Option<String> = None;
+    for (label, quantization, expected) in cases {
+        let mut c = store(label, quantization);
+        let result = c.query(&search(label)).unwrap();
+        assert_eq!(common::plan::vector_scans(&result), expected, "{label}");
+        let node = common::plan::vector_scanning_node(&result);
+        common::plan::assert_one_operator(&mut operator, node);
+    }
+}
+
+/// A NONE-quantized index returns exactly the rows the cosine ranking names:
+/// a designed corpus with known scores, no cached structure in between.
+#[test]
+fn a_none_index_returns_exact_results() {
+    let mut c = common::connection();
+    c.query(&common::vector::index_ddl("PathExactDoc", Some("NONE")))
+        .unwrap();
+    let dim = common::vector::FIXTURE_DIM;
+    // Node 0's carrier is the query itself, so it ranks first.
+    let query = "[1.0, 0.0, 0.0, 0.0]";
+    c.query(&format!(
+        "CREATE (:PathExactDoc {{id: 0, emb: vector({query}, {dim}, FLOAT32)}}), \
+         (:PathExactDoc {{id: 1, emb: vector([0.5, 0.5, 0.0, 0.0], {dim}, FLOAT32)}}), \
+         (:PathExactDoc {{id: 2, emb: vector([0.0, 1.0, 0.0, 0.0], {dim}, FLOAT32)}}), \
+         (:PathExactDoc {{id: 3, emb: vector([0.1, 0.9, 0.0, 0.0], {dim}, FLOAT64)}})"
+    ))
+    .unwrap();
+    let statement = format!(
+        "PROFILE MATCH (n:PathExactDoc) SEARCH n IN \
+         (VECTOR INDEX idx_PathExactDoc FOR {query} LIMIT 2) SCORE AS s \
+         RETURN n.id AS id, s"
+    );
+    let result = c.query(&statement).unwrap();
+    let ids = common::first_column_ints(&result);
+    // id 0 is parallel to the query; id 1 is the next-best cosine. The
+    // FLOAT64 carrier (id 3) is scored by the same exact sweep.
+    assert_eq!(ids, vec![0, 1], "the exact cosine ranking");
+    assert_eq!(
+        common::plan::vector_scans(&result),
+        common::vector::value_scan()
+    );
+}
+
+/// An uncommitted write in the view declines the companion: the same
+/// statement is the exact `Value` sweep, with the same rows.
 #[test]
 fn an_uncommitted_write_in_the_view_reports_the_value_scan() {
-    let mut c = store("PathPendingDoc");
+    common::companion::enable();
+    let label = "PathCompanionPerturbDoc";
+    let mut c = store(label, None);
+    // The committed control is companion-served.
+    assert_eq!(
+        common::plan::vector_scans(&c.query(&search(label)).unwrap()),
+        common::vector::companion_scan()
+    );
     c.begin().unwrap();
     c.query("CREATE (:Scratch)").unwrap();
-    let result = c.query(&search("PathPendingDoc")).unwrap();
+    let result = c.query(&search(label)).unwrap();
     c.rollback().unwrap();
     assert_eq!(
         common::plan::vector_scans(&result),
-        relate::VectorScanCounters {
-            value_scan: 1,
-            ..Default::default()
-        }
-    );
-    assert_eq!(
-        common::wire_arg(
-            common::plan::vector_scanning_node(&result),
-            plan_keys::VECTOR_SCAN_VALUE
-        ),
-        Some(Value::Int(1))
+        common::vector::value_scan()
     );
 }
 
+/// A multi-label index is never companion-served: every scan is the exact
+/// `Value` sweep.
 #[test]
 fn a_multi_label_index_reports_the_value_scan() {
     let mut c = common::connection();
@@ -106,9 +176,9 @@ fn a_multi_label_index_reports_the_value_scan() {
         )
         .unwrap();
     // The label-restricted window may widen and scan again; every scan is
-    // a `Value` sweep, none the matrix's.
+    // the exact sweep.
     let counters = common::plan::vector_scans(&result);
-    assert_eq!(counters.matrix, 0);
+    assert_eq!(counters.companion, 0);
     assert!(
         counters.value_scan >= 1,
         "the index scanned: {}",
@@ -116,6 +186,8 @@ fn a_multi_label_index_reports_the_value_scan() {
     );
 }
 
+/// A relationship index is never companion-served: the exact `Value` sweep
+/// answers it.
 #[test]
 fn a_relationship_index_reports_the_value_scan() {
     let mut c = common::connection();
@@ -137,69 +209,27 @@ fn a_relationship_index_reports_the_value_scan() {
         .unwrap();
     assert_eq!(
         common::plan::vector_scans(&result),
-        relate::VectorScanCounters {
-            value_scan: 1,
-            ..Default::default()
-        }
+        common::vector::value_scan()
     );
 }
 
-#[test]
-fn a_vector_the_matrix_cannot_pack_exactly_reports_the_value_scan() {
-    let label = "PathInexactDoc";
-    let mut c = store(label);
-    // 0.1 is not an f32: the packed row would not be the stored value.
-    c.query(&format!(
-        "CREATE (:{label} {{id: 99, grp: 0, emb: vector([0.1, 0.5, 0.25, 0.25], 4, FLOAT64)}})"
-    ))
-    .unwrap();
-    let result = c.query(&search(label)).unwrap();
-    assert_eq!(
-        common::plan::vector_scans(&result),
-        relate::VectorScanCounters {
-            value_scan: 1,
-            ..Default::default()
-        }
-    );
-}
-
-/// One search's spellings land on one path: the plain form, a `$param`
-/// query vector, and the filtered form (the pre-ranking `WHERE`), each over
-/// the matrix-served store, and each over the declined (pending-write) view.
+/// One search's spellings land on one path: the plain form, a `$param` query
+/// vector, and the filtered form, each over a NONE index (the exact sweep).
 #[test]
 fn syntactic_perturbations_of_one_search_report_the_same_path() {
     let label = "PathPerturbDoc";
-    let mut c = store(label);
+    let mut c = store(label, Some("NONE"));
     let (spellings, q) = common::vector::search_perturbations(label);
-    let run = |c: &mut Connection, statement: &str| {
-        c.query_with_params(statement, common::params(&[("q", q.clone())]))
-            .unwrap()
-    };
-    let matrix = relate::VectorScanCounters {
-        matrix: 1,
-        ..Default::default()
-    };
     for statement in &spellings {
+        let result = c
+            .query_with_params(statement, common::params(&[("q", q.clone())]))
+            .unwrap();
         assert_eq!(
-            common::plan::vector_scans(&run(&mut c, statement)),
-            matrix,
+            common::plan::vector_scans(&result),
+            common::vector::value_scan(),
             "{statement}"
         );
     }
-    c.begin().unwrap();
-    c.query("CREATE (:Scratch)").unwrap();
-    let sweep = relate::VectorScanCounters {
-        value_scan: 1,
-        ..Default::default()
-    };
-    for statement in &spellings {
-        assert_eq!(
-            common::plan::vector_scans(&run(&mut c, statement)),
-            sweep,
-            "{statement}"
-        );
-    }
-    c.rollback().unwrap();
 }
 
 /// A statement with no vector scan carries no group on any operator.
@@ -232,42 +262,33 @@ fn a_plan_without_a_vector_scan_emits_no_group() {
 /// wire args the CLI, HTTP and Bolt render.
 #[test]
 fn the_plan_document_names_the_path_under_actual() {
-    let mut c = store("PathDocDoc");
+    let mut c = store("PathDocDoc", Some("NONE"));
     let served = c.query(&search("PathDocDoc")).unwrap();
     assert_eq!(
         common::plan::plan_wire_vector_scan(&served),
-        serde_json::json!({"matrix": 1, "value_scan": 0, "companion": 0})
+        serde_json::json!({"value_scan": 1, "companion": 0})
     );
 
-    c.begin().unwrap();
-    c.query("CREATE (:Scratch)").unwrap();
-    let declined = c.query(&search("PathDocDoc")).unwrap();
-    c.rollback().unwrap();
-    assert_eq!(
-        common::plan::plan_wire_vector_scan(&declined),
-        serde_json::json!({"matrix": 0, "value_scan": 1, "companion": 0})
-    );
-
-    // A companion-served search names the third path in the same group.
+    // A companion-served search names the other path in the same group.
     common::companion::enable();
-    let mut c = store("PathCompanionDoc");
+    let mut c = store("PathCompanionDoc", None);
     let served = c.query(&search("PathCompanionDoc")).unwrap();
     assert_eq!(
         common::plan::plan_wire_vector_scan(&served),
-        serde_json::json!({"matrix": 0, "value_scan": 0, "companion": 1})
+        serde_json::json!({"value_scan": 0, "companion": 1})
     );
 }
 
 /// A BINARY-quantized index on a companion-enabled label (the engine switch,
-/// ADR-0424) is served by the companion: `companion` counts it, the matrix and
-/// the sweep do not, and the wire names all three. The syntactic perturbations
-/// of one search (plain, `$param`, filtered) land on the same path, and a view
-/// with an uncommitted write declines to the `Value` sweep.
+/// ADR-0424) is served by the companion: `companion` counts it, the sweep
+/// does not, and the wire names both. The syntactic perturbations of one
+/// search (plain, `$param`, filtered) land on the same path, and a view with
+/// an uncommitted write declines to the exact `Value` sweep.
 #[test]
 fn a_companion_search_reports_the_companion_under_perturbations() {
     common::companion::enable();
     let label = "PathCompanionPerturbDoc";
-    let mut c = store(label);
+    let mut c = store(label, None);
     let (spellings, q) = common::vector::search_perturbations(label);
     let run = |c: &mut Connection, statement: &str| {
         c.query_with_params(statement, common::params(&[("q", q.clone())]))
@@ -277,10 +298,7 @@ fn a_companion_search_reports_the_companion_under_perturbations() {
         let result = run(&mut c, statement);
         assert_eq!(
             common::plan::vector_scans(&result),
-            relate::VectorScanCounters {
-                companion: 1,
-                ..Default::default()
-            },
+            common::vector::companion_scan(),
             "{statement}"
         );
         let node = common::plan::vector_scanning_node(&result);
@@ -289,7 +307,7 @@ fn a_companion_search_reports_the_companion_under_perturbations() {
             Some(Value::Int(1))
         );
         assert_eq!(
-            common::wire_arg(node, plan_keys::VECTOR_SCAN_MATRIX),
+            common::wire_arg(node, plan_keys::VECTOR_SCAN_VALUE),
             Some(Value::Int(0))
         );
     }
@@ -298,10 +316,7 @@ fn a_companion_search_reports_the_companion_under_perturbations() {
     for statement in &spellings {
         assert_eq!(
             common::plan::vector_scans(&run(&mut c, statement)),
-            relate::VectorScanCounters {
-                value_scan: 1,
-                ..Default::default()
-            },
+            common::vector::value_scan(),
             "{statement}"
         );
     }

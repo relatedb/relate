@@ -197,11 +197,10 @@ impl PlanHashJoinWire {
 }
 
 /// The vector scans a PROFILE node ran, by the path that served each: the
-/// packed matrix (ADR-0705), the binary companion's prune and exact rerank
-/// (ADR-0424), or the `Value` sweep they decline to.
+/// binary companion's prune and exact rerank (ADR-0424), or the exact
+/// `Value` sweep it declines to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanVectorScanWire {
-    pub matrix: u64,
     pub value_scan: u64,
     pub companion: u64,
 }
@@ -209,10 +208,10 @@ pub struct PlanVectorScanWire {
 impl PlanVectorScanWire {
     /// Whether a vector scan ran on the operator — the group's one
     /// presence rule (the executor twin is `VectorScanCounters::ran`): the
-    /// wire emits `VectorScanMatrix` / `VectorScanValue` together only when
-    /// one did, so a scan-free node carries neither.
+    /// wire emits `VectorScanValue` / `VectorScanCompanion` together only
+    /// when one did, so a scan-free node carries neither.
     pub(crate) fn ran(&self) -> bool {
-        self.matrix + self.value_scan + self.companion > 0
+        self.value_scan + self.companion > 0
     }
 }
 

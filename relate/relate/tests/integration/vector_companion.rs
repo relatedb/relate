@@ -3,10 +3,10 @@
 //! scan's score for that id, bit for bit, and with a rerank width that covers
 //! the population the answer is the exact answer. The oracle is the `Value`
 //! scan itself — the same statement inside a transaction that holds an
-//! unrelated uncommitted write, which the companion (like the matrix)
-//! declines. A seeded walk of writes checks the incremental refresh, a recall
-//! test measures the default rerank width on random data, and the
-//! `test-hooks` served count proves the companion side ran.
+//! unrelated uncommitted write, which the companion declines. A seeded walk
+//! of writes checks the incremental refresh, a recall test measures the
+//! default rerank width on random data, and the `test-hooks` served count
+//! proves the companion side ran.
 
 use std::collections::{BTreeMap, BTreeSet};
 

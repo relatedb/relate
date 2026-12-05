@@ -327,17 +327,16 @@ pub(crate) fn count_expand_into(run: crate::metrics::ExpandIntoCounters) {
 }
 
 thread_local! {
-    /// Vector scans by the path that served them (ADR-0705).
+    /// Vector scans by the path that served them (ADR-0424).
     static VECTOR_SCAN: Cell<crate::metrics::VectorScanCounters> = const {
         Cell::new(crate::metrics::VectorScanCounters {
-            matrix: 0,
             value_scan: 0,
             companion: 0,
         })
     };
 }
 
-/// Add one completed vector-scan delta (ADR-0705): the one-field counts the
+/// Add one completed vector-scan delta (ADR-0424): the one-field counts the
 /// scan site passes, merged like the sibling counter groups.
 pub(crate) fn count_vector_scan(run: crate::metrics::VectorScanCounters) {
     if STORE_PROFILING.with(Cell::get) && run.ran() {

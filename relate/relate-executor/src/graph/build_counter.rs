@@ -42,7 +42,7 @@ impl BuildCounter {
 /// A process-wide, name-keyed event counter for seams whose events fire
 /// on a thread the reading test does not run on — the facade runs queries
 /// on a spawned `QueryWorker` thread, so a `thread_local!` count cannot
-/// cross that boundary (ADR-0705's vector-matrix serve count). One static
+/// cross that boundary (ADR-0424's vector-companion serve count). One static
 /// per seam; the name keeps concurrently running tests' counts separate.
 /// Read-and-reset by [`SharedCounter::take`], like [`BuildCounter`].
 #[allow(dead_code)]

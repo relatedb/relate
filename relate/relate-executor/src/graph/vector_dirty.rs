@@ -1,20 +1,19 @@
-//! The per-node write-tracking map shared by the vector caches (ADR-0705
-//! matrix, ADR-0424 companion): which carriers were written since a cache last
-//! reflected them, stamped with the writes' commit-timestamp [`DirtySpan`].
-//! A cache refreshes only the dirty rows a reader's snapshot can see, and
-//! serves a reader only when no such write is still unapplied.
+//! The per-node write-tracking map of the vector companion (ADR-0424):
+//! which carriers were written since the cache last reflected them, stamped
+//! with the writes' commit-timestamp [`DirtySpan`]. The cache refreshes only
+//! the dirty rows a reader's snapshot can see, and serves a reader only when
+//! no such write is still unapplied.
 //!
-//! Lock order, for both vector caches: the cache's own lock, then (briefly)
-//! this lock. The write hooks take only this lock, while a `nodes` guard may
-//! be held, and no path holds it while it takes any other lock.
+//! Lock order: the cache's own lock, then (briefly) this lock. The write
+//! hooks take only this lock, while a `nodes` guard may be held, and no path
+//! holds it while it takes any other lock.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use relate_core::NodeId;
 
 use super::dirty_span::DirtySpan;
-use super::{CoreMap, Graph};
 
 /// Carrier id → [`DirtySpan`] of writes that its cached vector row does not
 /// reflect yet.
@@ -61,50 +60,27 @@ impl DirtyWrites {
     }
 }
 
-fn note_vector_map_write<S>(
-    map: &CoreMap<(u32, u32), Arc<S>>,
-    labels: &[u32],
-    id: NodeId,
-    ts: u64,
-    note: impl Fn(&S, NodeId, u64),
-) {
-    for entry in map.iter() {
-        if labels.contains(&entry.key().0) {
-            note(entry.value(), id, ts);
-        }
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Graph {
-    /// Record a node write for every cached vector matrix and companion keyed
-    /// on one of `labels`. Free when `labels` is empty or neither cache has
-    /// any slot; evaluates `read_ts` at most once per write event.
-    pub(super) fn vector_caches_note_write(
-        &self,
-        labels: &[u32],
-        id: NodeId,
-        read_ts: impl FnOnce() -> u64,
-    ) {
-        let caches = &self.indexes.caches;
-        if labels.is_empty()
-            || (caches.vector_matrices.is_empty() && caches.vector_companions.is_empty())
-        {
-            return;
-        }
-        let ts = read_ts();
-        note_vector_map_write(
-            &caches.vector_matrices,
-            labels,
-            id,
-            ts,
-            super::vector_matrix::VectorMatrixSlot::note_write,
-        );
-        note_vector_map_write(
-            &caches.vector_companions,
-            labels,
-            id,
-            ts,
-            super::vector_companion::VectorCompanionSlot::note_write,
-        );
+    /// A cache drains only the writes its reader's snapshot can see, and a
+    /// later write to the same carrier keeps the entry, narrowed to start
+    /// after that snapshot.
+    #[test]
+    fn dirty_entries_drain_only_up_to_the_readers_snapshot() {
+        let dirty = DirtyWrites::default();
+        dirty.note_write(7, 5);
+        dirty.note_write(7, 9);
+        dirty.note_write(8, 12);
+        assert!(!dirty.has_pending_at(4));
+        assert!(dirty.has_pending_at(5));
+        assert_eq!(dirty.take_pending_at(6), vec![7]);
+        // 7's write at 9 is still pending, narrowed to start after 6.
+        assert!(dirty.has_pending_at(7));
+        let mut later = dirty.take_pending_at(12);
+        later.sort_unstable();
+        assert_eq!(later, vec![7, 8]);
+        assert!(!dirty.has_pending_at(u64::MAX));
     }
 }

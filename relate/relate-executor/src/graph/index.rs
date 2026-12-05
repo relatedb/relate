@@ -36,9 +36,6 @@ pub(super) struct PropPairIndex {
 /// [`IndexCaches::clear`] (rebuild, reopen, restore, aborted write).
 #[derive(Debug, Default)]
 pub(super) struct IndexCaches {
-    /// `(label_id, key_id)` → packed `f32` rows for vector SEARCH
-    /// (ADR-0705, `graph/vector_matrix`).
-    pub(super) vector_matrices: CoreMap<(u32, u32), Arc<super::vector_matrix::VectorMatrixSlot>>,
     /// `(label_id, key_id)` → the 1-bit companion for vector SEARCH (ADR-0424,
     /// `graph/vector_companion`).
     pub(super) vector_companions:
@@ -56,7 +53,6 @@ pub(super) struct IndexCaches {
 
 impl IndexCaches {
     fn clear(&self) {
-        self.vector_matrices.clear();
         self.vector_companions.clear();
         self.fulltext_corpora.clear();
     }
@@ -103,8 +99,8 @@ pub(super) struct Indexes {
     /// changes so each node write clones an `Arc` instead of rescanning the
     /// catalog.
     pub(super) charge_cache: Mutex<Arc<crate::memory::IndexCharge>>,
-    /// Uncharged cross-statement query caches (vector matrix, vector
-    /// companion, fulltext corpus).
+    /// Uncharged cross-statement query caches (vector companion, fulltext
+    /// corpus).
     pub(super) caches: IndexCaches,
 }
 
@@ -216,7 +212,7 @@ impl Graph {
     /// `label_index` guard held, and this call takes neither.
     pub(super) fn suspect_postings(&self, id: NodeId, dying: &[u32]) {
         self.key_stats_note_write(dying);
-        self.vector_caches_note_write(dying, id, || self.read_ts());
+        self.vector_companion_note_write(dying, id, self.read_ts());
         for &lid in self.label_buckets(dying) {
             self.indexes
                 .label_suspects
@@ -327,7 +323,7 @@ impl Graph {
         let live = &v.live;
         self.label_index_insert(id, &live.labels);
         self.key_stats_note_write(&live.labels);
-        self.vector_caches_note_write(&live.labels, id, || ts);
+        self.vector_companion_note_write(&live.labels, id, ts);
         // Equality postings are lazy (ADR-0063 contract): dirty-mark only the
         // `(label, key)` pairs already materialized by a seek. A pair nobody
         // seeks costs nothing on the write path.

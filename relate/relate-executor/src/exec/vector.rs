@@ -27,7 +27,7 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 use crate::vector_config::{QuantizationType, StorableMetric, StoredVectorConfig};
 use crate::vector_rabitq::{CompanionQuery, Estimate};
-use crate::vector_similarity::{similarity_row, value_coords, PreparedQuery};
+use crate::vector_similarity::{value_coords, PreparedQuery};
 
 pub(crate) fn vector_operand(value: &Value) -> Result<Option<Vec<f64>>> {
     // The query side converts once per search (ADR-0256) through the one
@@ -200,10 +200,10 @@ pub(crate) fn scan_candidates(
     // The per-search query facts (ADR-0256 hoist, stellar round 2 bundle):
     // norm and zero-guard are shared by every candidate's cosine.
     let prepared = PreparedQuery::prepare(query);
-    // ADR-0705: the packed matrix answers when it can serve this view
-    // exactly; otherwise the `Value` sweep runs unchanged.
-    // The serving path is recorded against the clause (PROFILE's vector-scan
-    // counters), so the matrix's decline is observable, not inferred.
+    // ADR-0424: the binary companion answers when it can serve this view
+    // exactly; otherwise the exact `Value` sweep runs unchanged. The serving
+    // path is recorded against the clause (PROFILE's vector-scan counters),
+    // so the companion's decline is observable, not inferred.
     let companion = companion_window(graph, scan, &prepared, limit, filters).transpose()?;
     let (top, served) = match companion {
         Some(top) => (
@@ -213,22 +213,13 @@ pub(crate) fn scan_candidates(
                 ..VectorScanCounters::default()
             },
         ),
-        None => match matrix_window(graph, scan, &prepared, limit, filters).transpose()? {
-            Some(top) => (
-                top,
-                VectorScanCounters {
-                    matrix: 1,
-                    ..VectorScanCounters::default()
-                },
-            ),
-            None => (
-                value_window(graph, scan, &prepared, limit, filters)?,
-                VectorScanCounters {
-                    value_scan: 1,
-                    ..VectorScanCounters::default()
-                },
-            ),
-        },
+        None => (
+            value_window(graph, scan, &prepared, limit, filters)?,
+            VectorScanCounters {
+                value_scan: 1,
+                ..VectorScanCounters::default()
+            },
+        ),
     };
     count_vector_scan(served);
     // The survivors materialize through the one ranked composition
@@ -236,14 +227,14 @@ pub(crate) fn scan_candidates(
     Ok(ranked_candidates(graph, kind, top.into_sorted_rows()))
 }
 
-/// The `Value` sweep (ADR-0256): the top-k window filled from the index's
-/// population — every live entity the index covers, already gated by the
-/// population's own per-kind label/type policies — scored per candidate and
-/// filter-gated, [`matrix_window`]'s twin over `Value` coordinate lists.
-/// Node indexes read one property per id (ADR-0706 decision 3) and only the
-/// ≤ limit survivors become entities in `scan_candidates`'s tail; a `WITH`
-/// filter reads a node's other properties only for a row the window would
-/// keep. Relationship indexes sweep the population's records.
+/// The exact `Value` sweep (ADR-0256): the top-k window filled from the
+/// index's population — every live entity the index covers, already gated by
+/// the population's own per-kind label/type policies — scored per candidate
+/// and filter-gated. It is the companion's fallback. Node indexes read one
+/// property per id (ADR-0706 decision 3) and only the ≤ limit survivors
+/// become entities in `scan_candidates`'s tail; a `WITH` filter reads a
+/// node's other properties only for a row the window would keep.
+/// Relationship indexes sweep the population's records.
 fn value_window(
     graph: &ExecGraph<'_>,
     scan: &VectorScan,
@@ -292,7 +283,7 @@ fn value_window(
 /// read), otherwise the node's record read once for
 /// `search_filter_passes` — the shared kind-aware gate
 /// (`entity_filters_pass`) named for this scan's own call sites, its
-/// node arm. The node scan and the matrix scan share it.
+/// node arm. The `Value` sweep and the companion scan share it.
 fn node_filters_pass(
     graph: &ExecGraph<'_>,
     id: i64,
@@ -301,9 +292,9 @@ fn node_filters_pass(
     entity_filters_pass(graph, EntityKind::Node, id, filters)
 }
 
-/// The exact-view gate both cached serve paths share (ADR-0705, ADR-0424):
-/// exactly one label on a node index, and a view with no uncommitted writes
-/// of the reader's own. Returns the label whose population both paths serve.
+/// The exact-view gate the companion's serve path uses (ADR-0424): exactly
+/// one label on a node index, and a view with no uncommitted writes of the
+/// reader's own. Returns the label whose population the companion serves.
 fn single_label_exact_view<'a>(
     graph: &ExecGraph<'_>,
     detail: &'a crate::redo::IndexDetailSpec,
@@ -312,49 +303,6 @@ fn single_label_exact_view<'a>(
         return None;
     };
     (!detail.relationship && graph.has_no_pending_writes()).then_some(label.as_str())
-}
-
-/// The packed-matrix scan (ADR-0705): the same top-k window the `Value`
-/// scan fills, from the node index's packed `f32` rows. `None` when the
-/// matrix cannot serve this search exactly — a relationship or
-/// multi-label index, or a view with uncommitted writes of its own — or
-/// declines it ([`crate::graph::Graph::with_vector_matrix`]); the caller
-/// then scans `Value`s.
-///
-/// Filters keep their pre-ranking semantics: a row is scored first, and
-/// only a row the window would retain has its properties read and its
-/// filters checked, so a row that fails never enters the window and the
-/// next-best passing rows fill it — the `Value` scan's answer, without
-/// reading the properties of rows that could not place.
-fn matrix_window(
-    graph: &ExecGraph<'_>,
-    scan: &VectorScan,
-    prepared: &PreparedQuery<'_>,
-    limit: usize,
-    filters: &[PreparedSearchFilter<'_>],
-) -> Option<Result<TopWindow>> {
-    let VectorScan {
-        detail,
-        property,
-        metric,
-        ..
-    } = scan;
-    let label = single_label_exact_view(graph, detail)?;
-    let dim = prepared.dimension();
-    graph
-        .base()
-        .with_vector_matrix(label, property, graph.snapshot_ts(), dim, |matrix| {
-            let mut top = TopWindow::vector_window(limit);
-            for (id, row) in matrix.rows() {
-                let Some(score) = similarity_row(*metric, prepared, row) else {
-                    continue;
-                };
-                // The matrix serves this snapshot, so the row's node is
-                // visible in it.
-                top.push_if_passes(score, id, || node_filters_pass(graph, id, filters))?;
-            }
-            Ok(top)
-        })
 }
 
 /// The binary-companion scan (ADR-0424): stage 1 estimates every coded row's
@@ -367,8 +315,7 @@ fn matrix_window(
 /// score is an estimate. `None` when the companion cannot serve this search
 /// exactly (it is off for the index, a relationship or multi-label index, a
 /// view with uncommitted writes, a zero cosine query, a query it cannot
-/// code, or a declined build); the caller then takes the matrix or the
-/// `Value` scan.
+/// code, or a declined build); the caller then takes the exact `Value` scan.
 fn companion_window(
     graph: &ExecGraph<'_>,
     scan: &VectorScan,

@@ -252,7 +252,6 @@ mod unwind_source_memory_bounds;
 mod user_alias_double_underscore;
 mod uuid_label_predicates;
 mod vector_companion;
-mod vector_matrix_differential;
 mod vector_profile_path;
 mod vector_quantization_type;
 mod vector_search_candidates;

@@ -442,8 +442,9 @@ tolerated, LABS-836); `PlanActual` models every key of the wire `actual` object:
 `inserts`, `refused`, `bytes` — the memo tables' allocation, never part of
 `memoryBytes` — `disabledCount`, and `kinds`, a `List<String>` on the root
 only; null when no memo was probed on the operator), `vectorScan`
-(nullable `PlanVectorScan`, ADR-0705, ADR-0424: `matrix`, `valueScan`,
-`companion` — the vector scans by the path that served each), `expandInto` (nullable
+(nullable `PlanVectorScan`, ADR-0424: `valueScan`, `companion` — the vector
+scans by the path that served each; the packed matrix was deleted, ADR-0786),
+`expandInto` (nullable
 `PlanExpandInto`: `probes`, `reversed`), `hashJoin` (nullable
 `PlanHashJoin`: `buildRows`, `probeRows`, `semiMaskRejected`; each null when
 that operator did not run on the node), `start` and `kernel` (`PlanKernel`: `rung`, `hops` — a `Long`, present for the chain

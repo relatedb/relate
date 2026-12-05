@@ -1,7 +1,7 @@
 //! The binary companion of a node vector index (ADR-0424): per
 //! `(label, property)` pair, the RaBitQ sign bits and scalars of every
-//! carrier's vector ([`crate::vector_rabitq`]), a derived cache like the
-//! packed matrix (ADR-0705) and never serialized (ADR-0735):
+//! carrier's vector ([`crate::vector_rabitq`]), a derived cache and never
+//! serialized (ADR-0735):
 //!
 //! - **Built by the first companion search** over the pair, at the reader's
 //!   snapshot. The centroid is the mean of a strided sample of the carriers
@@ -10,22 +10,21 @@
 //!   threads. The seed is derived from the label, property and dimension, so
 //!   two opens of a store quantize identically.
 //! - **Kept current incrementally.** The node write hooks dirty-mark a
-//!   written carrier with its commit timestamp ([`DirtyWrites`], shared with
-//!   the matrix); a reader refreshes only the dirty rows its snapshot can see.
-//!   A write quantizes against the fixed centroid.
+//!   written carrier with its commit timestamp ([`DirtyWrites`]); a reader
+//!   refreshes only the dirty rows its snapshot can see. A write quantizes
+//!   against the fixed centroid.
 //! - **Rebuilt on drift.** The companion is marked stale, and rebuilt by the
 //!   next reader at the store's head, when the row count has doubled since the
 //!   build or the mean correction factor of rows quantized since the build
 //!   falls [`DRIFT_FACTOR_MARGIN`] below the build's mean.
-//! - **Served only when exact for the reader**, like the matrix: its snapshot
-//!   is at or after the build's, every pending write is newer than it, and the
+//! - **Served only when exact for the reader**: its snapshot is at or after
+//!   the build's, every pending write is newer than it, and the
 //!   query dimension matches. A carrier that cannot be coded (the zero
 //!   vector, a vector equal to the centroid, a non-finite norm) is kept in
 //!   an `exact` set the scan scores with the exact kernel; a carrier the
 //!   `Value` scan would skip (a non-number, a wrong length) is not a row.
 //!
-//! Lock order, as the matrix's: the companion lock, then (briefly) the dirty
-//! lock.
+//! Lock order: the companion lock, then (briefly) the dirty lock.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -55,7 +54,7 @@ static SERVED: SharedCounter = SharedCounter::new();
 
 /// Take the number of vector searches over `label` the companion served, in
 /// this process, resetting it: the test seam behind the off-by-default
-/// `test-hooks` feature, the companion's twin of the matrix's counter.
+/// `test-hooks` feature.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn take_vector_companion_serves(label: &str) -> u64 {
@@ -77,9 +76,15 @@ pub(super) struct VectorCompanionSlot {
     companion: RwLock<Option<Companion>>,
 }
 
-impl VectorCompanionSlot {
-    pub(super) fn note_write(&self, id: NodeId, ts: u64) {
-        self.dirty.note_write(id, ts);
+impl Graph {
+    /// Record a node write for the cached vector companion keyed on one of
+    /// `labels`. Free when `labels` is empty or no companion slot exists.
+    pub(super) fn vector_companion_note_write(&self, labels: &[u32], id: NodeId, ts: u64) {
+        for entry in self.indexes.caches.vector_companions.iter() {
+            if labels.contains(&entry.key().0) {
+                entry.value().dirty.note_write(id, ts);
+            }
+        }
     }
 }
 
@@ -419,7 +424,7 @@ impl Graph {
     /// Run `scan` over the companion of `(label, key)` as a reader at
     /// snapshot `ts` with a `dim`-length query sees it, building or
     /// refreshing it first when needed; `None` when it cannot serve this
-    /// reader exactly (the caller then takes the matrix or the `Value` scan).
+    /// reader exactly (the caller then takes the exact `Value` scan).
     /// The caller guarantees `ts` is a committed snapshot with no uncommitted
     /// writes of its own. The build or refresh holds the write lock for the
     /// mutation only; the scan runs under the read lock, re-checked.
@@ -469,7 +474,7 @@ impl Graph {
             };
             if rebuild {
                 // A build at `ts` is only exact when `ts` covers every write
-                // whose hook could have run (see the matrix's first build).
+                // whose hook could have run (the first-build decline).
                 if self.read_ts() > ts {
                     return None;
                 }

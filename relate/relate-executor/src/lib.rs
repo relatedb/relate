@@ -157,14 +157,11 @@ pub use metrics::{
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use graph::take_index_rebuilds;
-// The vector matrix's served-search count (ADR-0705), read by the facade's
-// differential test to prove the matrix side of the comparison ran.
+// The vector companion's served-search count (ADR-0424), read by the facade's
+// differential test to prove the companion side of the comparison ran.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use graph::take_vector_companion_serves;
-#[cfg(feature = "test-hooks")]
-#[doc(hidden)]
-pub use graph::take_vector_matrix_serves;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781),
 // read by integration tests to pin cross-statement caching and selective
 // write-dirt invalidation without wall-clock.

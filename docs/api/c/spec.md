@@ -562,9 +562,10 @@ plan.
   peak_wal_bytes}`) when the operator is a `CALL { … } IN TRANSACTIONS`
   whose arm ran batches (REL8-2047), absent otherwise; and the
   operator-specific counter groups, each present only when its operator
-  ran on the node: `vector_scan` (`{matrix, value_scan, companion}` — the
-  vector scans by the path that served each: the packed matrix of ADR-0705, the
-  binary companion of ADR-0424, or the value sweep they decline to), `expand_into` (`{probes, reversed}`) and `hash_join`
+  ran on the node: `vector_scan` (`{value_scan, companion}` — the vector
+  scans by the path that served each: the binary companion of ADR-0424, or
+  the exact value sweep it declines to; the packed matrix was deleted,
+  ADR-0786), `expand_into` (`{probes, reversed}`) and `hash_join`
   (`{build_rows, probe_rows, semi_mask_rejected}`).
 - Field names are `snake_case` and numbers are numbers; there is no nested
   `args` map and no rendered text to parse. A breaking change bumps the
