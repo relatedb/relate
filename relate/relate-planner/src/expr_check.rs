@@ -278,7 +278,13 @@ fn check_subquery_expression(
     for part in &scoped_query.parts {
         validate_nested_body(&part.clauses, scope.clone(), is_write_procedure)?;
     }
-    query_output_names_with_seed(&scoped_query, imported, &std::collections::HashSet::new())
+    // The body's export set: a `RETURN *` expands what the body itself
+    // introduces, never the enclosing bindings it imports implicitly (the
+    // CALL (*) star-exclusion rule, applied to the expression body), so
+    // `EXISTS { RETURN 2 AS x UNION CALL (*) { RETURN 0 AS x } RETURN * }`
+    // agrees on `x` across its arms. An explicitly projected outer name
+    // (`RETURN a`) is unaffected: only the star's expansion reads the seed.
+    query_output_names_with_seed(&scoped_query, Vec::new(), &std::collections::HashSet::new())
 }
 
 fn check_expr_ctx(

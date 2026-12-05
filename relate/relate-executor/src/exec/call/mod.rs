@@ -412,7 +412,38 @@ pub(crate) fn execute_query_seeded(
     seeds: Vec<Row>,
     qctx: QueryCtx<'_>,
 ) -> Result<QueryResult> {
-    execute_query_seeded_in_scope(graph, query, params, seeds, qctx, BodyScope::Unscoped)
+    execute_query_seeded_in_scope(
+        graph,
+        query,
+        params,
+        seeds,
+        qctx,
+        BodyScope::Unscoped,
+        ArmColumns::AsProduced,
+    )
+}
+
+/// Run a `COUNT`/`COLLECT`/`EXISTS` expression body over its driving `seed`
+/// row: the unscoped core, with UNION arms comparing over their declared
+/// names ([`ArmColumns::DeclaredOnly`]) so a `RETURN *` arm does not widen
+/// by the outer bindings the body implicitly imports.
+pub(crate) fn execute_expression_body(
+    graph: &ExecGraph<'_>,
+    query: &Query,
+    params: &BTreeMap<String, Value>,
+    seed: Row,
+    qctx: QueryCtx<'_>,
+) -> Result<QueryResult> {
+    let arms = ArmColumns::DeclaredOnly(&seed);
+    execute_query_seeded_in_scope(
+        graph,
+        query,
+        params,
+        vec![seed.clone()],
+        qctx,
+        BodyScope::Unscoped,
+        arms,
+    )
 }
 
 /// Execute `query` with `seed` as both its only input row and its
@@ -436,7 +467,15 @@ fn execute_query_scoped(
 ) -> Result<QueryResult> {
     // The seed is both the input row and the importing scope.
     let scope = BodyScope::for_call(&seed, body);
-    execute_query_seeded_in_scope(graph, query, params, vec![seed.clone()], qctx, scope)
+    execute_query_seeded_in_scope(
+        graph,
+        query,
+        params,
+        vec![seed.clone()],
+        qctx,
+        scope,
+        ArmColumns::AsProduced,
+    )
 }
 
 /// How one scope-clause body's UNION arms join the fold — decided once per
@@ -451,24 +490,48 @@ enum UnionArmPolicy<'a> {
     /// A scope-clause body that exports rows: drop the star-excluded
     /// imports, then compare — the caller's merge is over exported names only.
     StripImports(&'a HashSet<String>),
+    /// A body driven by an enclosing row (a `WHEN` branch, a `COUNT`/`COLLECT`
+    /// expression body) whose arms are a UNION: each arm keeps the driving
+    /// row's bindings only when it declares them itself, so the arms compare
+    /// over the plan's declared shape
+    /// ([`relate_planner::branch_arm_declared_columns`]) — a `RETURN *` arm
+    /// carries the whole row at runtime but declares only its own names.
+    DeclaredOnly(&'a Row),
     /// A scope-clause body whose result never reaches a caller: its arms
     /// are neither stripped nor compared, because their shape is arbitrary.
     Uncompared,
+}
+
+/// Whether a body's UNION arms export only the names they declare, or what
+/// the row-derived result carries ([`UnionArmPolicy::DeclaredOnly`]).
+#[derive(Clone, Copy)]
+pub(super) enum ArmColumns<'a> {
+    AsProduced,
+    /// The enclosing driving row whose undeclared bindings an arm drops.
+    DeclaredOnly(&'a Row),
 }
 
 impl UnionArmPolicy<'_> {
     /// The one arm transform: strip when the policy says so, and hand the
     /// compare-vs-no-compare choice to the fold's merge (which aligns
     /// against its own accumulator).
-    fn apply(self, result: QueryResult) -> (QueryResult, super::union::Align) {
-        match self {
+    fn apply(
+        self,
+        result: QueryResult,
+        clauses: &[Clause],
+    ) -> Result<(QueryResult, super::union::Align)> {
+        Ok(match self {
+            Self::DeclaredOnly(row) => (
+                strip_undeclared_scope_columns(result, row, clauses)?,
+                super::union::Align::Compare,
+            ),
             Self::StripImports(imports) => (
                 strip_import_columns(result, imports),
                 super::union::Align::Compare,
             ),
             Self::AsIs => (result, super::union::Align::Compare),
             Self::Uncompared => (result, super::union::Align::Uncompared),
-        }
+        })
     }
 }
 
@@ -485,13 +548,18 @@ impl UnionArmPolicy<'_> {
 /// fold) — the LABS-712 unit-body case decided in its own arm, not
 /// inline in the seeded core. The naked `CALL { … }` and conditional
 /// callers keep their historical comparison.
-fn union_arm_policy(
-    imports: Option<&HashSet<String>>,
+fn union_arm_policy<'a>(
+    imports: Option<&'a HashSet<String>>,
     projects_rows: bool,
     next_stage: bool,
-) -> UnionArmPolicy<'_> {
+    arms: ArmColumns<'a>,
+    multi_part: bool,
+) -> UnionArmPolicy<'a> {
     match imports {
-        None => UnionArmPolicy::AsIs,
+        None => match arms {
+            ArmColumns::DeclaredOnly(row) if multi_part => UnionArmPolicy::DeclaredOnly(row),
+            ArmColumns::DeclaredOnly(_) | ArmColumns::AsProduced => UnionArmPolicy::AsIs,
+        },
         Some(imported) if projects_rows => UnionArmPolicy::StripImports(imported),
         Some(_) if next_stage => UnionArmPolicy::AsIs,
         Some(_) => UnionArmPolicy::Uncompared,
@@ -509,6 +577,7 @@ fn execute_query_seeded_in_scope(
     seeds: Vec<Row>,
     qctx: QueryCtx<'_>,
     scope: BodyScope<'_>,
+    arms: ArmColumns<'_>,
 ) -> Result<QueryResult> {
     let mut fold = super::union::UnionFold::new(super::union::union_mode(&query.union_all)?);
     let mut seeds = seeds;
@@ -517,7 +586,13 @@ fn execute_query_seeded_in_scope(
     // NEXT stage's must be rectangular — is [`union_arm_policy`]'s own
     // record, one derivation for the whole stage.
     let projects_rows = stage_projects_rows(&query.parts);
-    let arm_policy = union_arm_policy(scope.imports(), projects_rows, query.next.is_some());
+    let arm_policy = union_arm_policy(
+        scope.imports(),
+        projects_rows,
+        query.next.is_some(),
+        arms,
+        part_count > 1,
+    );
     for (part_index, part) in query.parts.iter().enumerate() {
         // A naked body's imports are per arm (issue 50): the stage seed is
         // the arms' union, so each arm keeps only the names its own leading
@@ -567,7 +642,7 @@ fn execute_query_seeded_in_scope(
         // The stage's one arm policy (computed above): strip the
         // star-excluded imports where the caller's merge is over exported names, compare
         // against the fold, or leave a discarded body's arms alone.
-        let (result, align) = arm_policy.apply(result);
+        let (result, align) = arm_policy.apply(result, &part.clauses)?;
         fold.merge(result, align)?;
     }
     // A `Query` invariantly carries at least one part, so the fold always
@@ -591,7 +666,7 @@ fn execute_query_seeded_in_scope(
             BodyScope::NakedCall(seed) => BodyScope::RowScope(seed),
             other => other,
         };
-        execute_query_seeded_in_scope(graph, next, params, seeds, qctx, next_scope)
+        execute_query_seeded_in_scope(graph, next, params, seeds, qctx, next_scope, arms)
     } else {
         Ok(result)
     }
@@ -625,6 +700,24 @@ fn strip_import_columns(mut result: QueryResult, imported: &HashSet<String>) -> 
         .map(|row| keep.iter().map(|&index| row[index].clone()).collect())
         .collect();
     result
+}
+
+/// Drop one `WHEN` branch UNION arm's columns that are bindings of the
+/// driving row but not names the arm declares: the runtime half of the
+/// planner's empty-seed arm shape, so `CALL (*) { … } RETURN *` beside
+/// `RETURN 6 AS x` compares as `x` against `x`.
+fn strip_undeclared_scope_columns(
+    result: QueryResult,
+    scope: &Row,
+    clauses: &[relate_ir::Clause],
+) -> Result<QueryResult> {
+    let declared = relate_planner::branch_arm_declared_columns(clauses)?;
+    let inherited: HashSet<String> = scope
+        .keys()
+        .filter(|name| !declared.contains(name))
+        .cloned()
+        .collect();
+    Ok(strip_import_columns(result, &inherited))
 }
 
 /// The names a `CALL { … }` body exports into the enclosing row's scope: the

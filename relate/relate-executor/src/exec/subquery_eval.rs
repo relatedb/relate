@@ -10,7 +10,7 @@ use relate_error::{ErrorKind, COUNT_UNION_MIX_MESSAGE};
 use relate_ir::{part_concluding_clause, stage_concluding_clauses, Clause, Query};
 use relate_names::SmallName;
 
-use super::call::execute_query_seeded;
+use super::call::execute_expression_body;
 use super::dispatch::run_nested_clauses;
 use super::exists_probe;
 use super::scope::nested_seed_row;
@@ -43,7 +43,7 @@ fn fold_nested_body(
     mut step: impl FnMut(usize) -> bool,
 ) -> Result<bool> {
     if query.next.is_some() {
-        let result = execute_query_seeded(graph, query, params, vec![seed.clone()], qctx)?;
+        let result = execute_expression_body(graph, query, params, seed.clone(), qctx)?;
         return Ok(step(result.rows.len()));
     }
     for part in &query.parts {
@@ -284,7 +284,7 @@ pub(crate) fn eval_count_query(
             Ok(Value::Int(count))
         }
         CountBodyShape::ExplicitReturn => {
-            let result = execute_query_seeded(graph, &query, params, vec![seed], qctx)?;
+            let result = execute_expression_body(graph, &query, params, seed, qctx)?;
             Ok(Value::Int(result.rows.len() as i64))
         }
     }
@@ -298,7 +298,7 @@ pub(crate) fn eval_collect_query(
     path_shadow: Option<&SmallName>,
 ) -> Result<Value> {
     let (query, qctx, seed) = nested_body(graph, query, row, path_shadow)?;
-    let result = execute_query_seeded(graph, &query, params, vec![seed], qctx)?;
+    let result = execute_expression_body(graph, &query, params, seed, qctx)?;
     if result.columns.len() != 1 {
         return Err(Error::syntax(
             "CollectExpressionMustReturnSingleColumn: COLLECT { } requires one column",

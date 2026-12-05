@@ -356,3 +356,59 @@ fn a_lone_arm_of_any_class_is_admitted() {
         vec![1]
     );
 }
+
+/// REL8-2921: a `RETURN *` UNION arm over `CALL (*) { … }` declares only
+/// the names the arm introduces, so it agrees with a sibling arm that
+/// returns the same column — inside a `WHEN` branch body under an
+/// importing `CALL (*)`, and inside an `EXISTS` body, where the enclosing
+/// bindings are imported but never star-expanded.
+#[test]
+fn a_star_union_arm_over_call_star_agrees_with_its_sibling() {
+    let mut c = connection();
+    for union in ["UNION", "UNION ALL"] {
+        let in_branch = format!(
+            "WITH true AS a CALL (*) {{ WHEN a THEN {{ RETURN 6 AS x {union} \
+             CALL (*) {{ RETURN 0 AS x }} RETURN * }} ELSE RETURN 4 AS x }} \
+             RETURN x AS x"
+        );
+        assert_eq!(column_ints(&mut c, &in_branch), vec![6, 0], "{in_branch}");
+        let star_first = format!(
+            "WITH true AS a CALL (*) {{ WHEN a THEN {{ CALL (*) {{ RETURN 0 AS x }} \
+             RETURN * {union} RETURN 6 AS x }} ELSE RETURN 4 AS x }} RETURN x AS x"
+        );
+        assert_eq!(column_ints(&mut c, &star_first), vec![0, 6], "{star_first}");
+    }
+    let in_exists = "WITH true AS a RETURN EXISTS { RETURN 2 AS x UNION \
+                     CALL (*) { RETURN 0 AS x } RETURN * } AS e";
+    assert_eq!(
+        rows(&mut c, in_exists),
+        vec![vec![relate::Value::Bool(true)]]
+    );
+    // The executed COUNT body folds its arms too: two rows, one column.
+    assert_eq!(
+        column_ints(
+            &mut c,
+            "WITH true AS a RETURN COUNT { RETURN 2 AS x UNION \
+             CALL (*) { RETURN 0 AS x } RETURN * } AS n"
+        ),
+        vec![2]
+    );
+}
+
+/// The agreement above is over declared names, not a blanket pass: an arm
+/// that introduces a further column of its own is still refused.
+#[test]
+fn a_star_union_arm_with_an_extra_column_is_still_refused() {
+    let mut c = connection();
+    let err = c
+        .query(
+            "WITH true AS a CALL (*) { WHEN a THEN { RETURN 6 AS x UNION \
+             WITH 1 AS q CALL (*) { RETURN 0 AS x } RETURN * } ELSE RETURN 4 AS x } \
+             RETURN *",
+        )
+        .expect_err("arms with different declared columns are refused");
+    assert!(
+        err.to_string().contains("UNION requires same columns"),
+        "{err}"
+    );
+}

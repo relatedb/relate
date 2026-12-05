@@ -11,7 +11,7 @@ use relate_ir::Query;
 
 use crate::ctx::QueryCtx;
 
-use super::{execute_query_seeded_in_scope, project_row, BodyScope};
+use super::{execute_query_seeded_in_scope, project_row, ArmColumns, BodyScope};
 use crate::eval::{bool_or_null, eval};
 use crate::exec::conditional_branches::ConditionalBranches;
 use crate::exec::row_production::body_projects_rows;
@@ -62,7 +62,7 @@ pub(in crate::exec) fn exec_conditional(
         // stay visible through the body's whole NEXT chain (CIP-213), exactly
         // as a `CALL (…) { … }` body's imports do
         // (`NextStatementAcceptance` "By-table semantics: CALL and WHEN no
-        // special behavior"). No star exclusion applies, so the branch runs
+        // special behavior"). No import exclusion applies, so the branch runs
         // the body-scope core directly under `RowScope` — never the CALL
         // clause's form ([`super::call_body`]).
         let result = execute_query_seeded_in_scope(
@@ -72,6 +72,7 @@ pub(in crate::exec) fn exec_conditional(
             vec![row.clone()],
             qctx,
             BodyScope::RowScope(&row),
+            ArmColumns::DeclaredOnly(&row),
         )?;
         // A body that projects no statement result (a write-only / `FINISH`
         // / DDL body) contributes no rows: its surviving seed row is a

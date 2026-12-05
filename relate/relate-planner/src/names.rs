@@ -272,6 +272,14 @@ pub fn conditional_declared_columns(branches: &[(Expr, Query)]) -> Result<Vec<St
     conditional_output_names(branches, Vec::new(), &HashSet::new())
 }
 
+/// The declared output names of one UNION arm of a `WHEN` branch body: the
+/// same empty-seed derivation [`conditional_declared_columns`] runs for the
+/// whole clause, so a `RETURN *` expands only what the arm itself
+/// introduces, never the enclosing scope the branch shares.
+pub fn branch_arm_declared_columns(clauses: &[Clause]) -> Result<Vec<String>> {
+    part_output_names(clauses, Vec::new(), &no_excluded_imports())
+}
+
 /// Apply a `WITH` projection to the running scope: a `*` item keeps the
 /// incoming names and the explicit items add to them, otherwise the item
 /// list replaces the scope.
