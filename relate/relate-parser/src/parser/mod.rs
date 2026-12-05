@@ -569,11 +569,16 @@ impl<'a> Parser<'a> {
     /// false for the `all(x IN list WHERE predicate)` list-predicate
     /// function: `ALL` immediately followed by `(` is always the function,
     /// the same priority the RETURN/WITH/GROUP-BY modifier readers apply.
+    /// `ALL` directly before `)` (`count(all)`) is a variable, never a quantifier.
     /// The one spelling of that rule, shared by every set-quantifier site so
     /// a nested `all(...)` inside an argument list cannot be swallowed as
     /// the aggregate's quantifier.
     pub(super) fn all_is_set_quantifier(&self) -> bool {
-        self.peek_type() == TokenType::ALL && self.peek_at(1).ty != TokenType::LeftParen
+        self.peek_type() == TokenType::ALL
+            && !matches!(
+                self.peek_at(1).ty,
+                TokenType::LeftParen | TokenType::RightParen
+            )
     }
 
     /// Consume and return the current token. The value is cloned out of the
