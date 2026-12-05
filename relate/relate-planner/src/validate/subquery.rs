@@ -20,6 +20,34 @@ use super::in_transactions::check_in_transactions_modifiers;
 use super::query_contains_in_transactions;
 use super::write::ClausePosition;
 
+/// The environment a `CALL` body imports: a scope clause declares its
+/// imports (undefined and duplicate names rejected), the naked body imports
+/// the whole row. Every import crosses the scope boundary as a plain value
+/// ([`Binding::demoted_for_call`]): a group variable is a list inside the
+/// body, and the quantified-predicate group rule stays scoped to the
+/// pattern that bound it.
+fn imported_scope(env: &Env, scope: &CallScope) -> Result<Env> {
+    let mut imported = match scope {
+        relate_ir::CallScope::Vars(vars) => {
+            let mut imported = Env::new();
+            for name in vars {
+                let Some(binding) = env.get_name(name).copied() else {
+                    return Err(name.with_str(Error::undefined_variable));
+                };
+                if imported.insert_name(name.clone(), binding).is_some() {
+                    return Err(name.with_str(Error::duplicate_variable));
+                }
+            }
+            imported
+        }
+        relate_ir::CallScope::None | relate_ir::CallScope::Wildcard => env.clone(),
+    };
+    for binding in imported.values_mut() {
+        *binding = binding.demoted_for_call();
+    }
+    Ok(imported)
+}
+
 /// The `CALL { … }` subquery clause checker. The clause's
 /// [`ClausePosition`] carries the 42I25 write history reaching it — the
 /// chain's incoming fact (an unbatched write in an earlier `NEXT` stage)
@@ -46,23 +74,7 @@ pub(super) fn check_call_subquery_clause(
             "WriteBeforeCallInTransactions: a write cannot precede CALL IN TRANSACTIONS",
         ));
     }
-    let imported = match scope {
-        // A scope clause declares its imports; the naked body imports the
-        // whole row.
-        relate_ir::CallScope::Vars(vars) => {
-            let mut imported = Env::new();
-            for name in vars {
-                let Some(binding) = env.get_name(name).copied() else {
-                    return Err(name.with_str(Error::undefined_variable));
-                };
-                if imported.insert_name(name.clone(), binding).is_some() {
-                    return Err(name.with_str(Error::duplicate_variable));
-                }
-            }
-            imported
-        }
-        relate_ir::CallScope::None | relate_ir::CallScope::Wildcard => env.clone(),
-    };
+    let imported = imported_scope(env, scope)?;
     // The body's two name lists — one derivation read everywhere below (the
     // shadowing check, the star rule, validation, and the export-set
     // insertion): the seed is what the body sees (the whole outer scope for
