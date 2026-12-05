@@ -71,10 +71,9 @@ fn quarter_fields(t: &str, year_rule: YearRule) -> Option<(i64, u32)> {
 /// the row would read `999-01-01` as year 999, where the reference
 /// engine's four-digit year rejects the text. The reader is shared with
 /// the walk; the grammar is not — the lenient one is this row's own
-/// pinned part grammar (chrono's between-field whitespace tolerance
-/// `2024- 02-29`, the one-or-two-digit widths `2024-1-1` the reference
-/// engine also accepts, the three-digit fields `2024-001-001` declined),
-/// where the walk's strict one is its (any digit width, no whitespace).
+/// pinned part grammar (the one-or-two-digit widths `2024-1-1` the
+/// reference engine also accepts, the three-digit fields `2024-001-001`
+/// declined), where the walk's strict one is its (any digit width).
 fn dashed_calendar_date(t: &str) -> Option<NaiveDate> {
     // The ladder row is the literal's: the strict year widths — the
     // stored decode never reaches the flexible ladder (a stored value
@@ -192,9 +191,8 @@ const DATE_FORMS: &[DateRow] = &[
 /// the year slots through the one admission ([`admissible_year`]),
 /// the sign-free slots their own digit-run guards. The part this
 /// ladder sees is the one split's ([`parse::split_date_time`]'s) date
-/// part, its edges already declined there; the whole-literal entry has
-/// no surrounding whitespace ([`parse::parse_iso`]'s rule rejected
-/// it). The seam's [`YearRule`] threads through to the widened rows.
+/// part; the whole-literal entry has no whitespace
+/// ([`parse::parse_iso`]'s rule rejected it). The seam's [`YearRule`] threads through to the widened rows.
 pub(super) fn parse_date_flexible(s: &str, year_rule: YearRule) -> Result<Option<DecodedDate>> {
     for form in DATE_FORMS {
         if let Some(date) = form(s, year_rule)? {

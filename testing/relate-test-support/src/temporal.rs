@@ -82,16 +82,68 @@ pub const DESIGNATOR_EDGE_REJECTIONS: &[(&str, &str)] = &[
     ("datetime", "2024-02-29T10:15 [Europe/Stockholm]"),
 ];
 
-/// The CamelCase type name a [`DESIGNATOR_EDGE_REJECTIONS`] row's kind
-/// words its `Text cannot be parsed to a <Type>` tail with — the two
-/// datetime kinds the table carries. The unit layer pins the spelling
+/// The field-interior rejection rows: the constructor kind and the
+/// temporal literal spelling — whitespace after a `-`/`:` field
+/// separator, after a time kind's leading `T` (either case, any glyph),
+/// inside an offset or a fraction, across every string-taking temporal
+/// kind and the week/ordinal/compact forms — the reference engine's
+/// cannot-parse answers (2026.10.2). Shared by both test layers like
+/// [`DESIGNATOR_EDGE_REJECTIONS`].
+pub const FIELD_INTERIOR_REJECTIONS: &[(&str, &str)] = &[
+    // After a time kind's leading designator.
+    ("time", "T 12:00"),
+    ("localtime", "T 12:00"),
+    ("time", "T\t12:00"),
+    ("time", "t 12:00"),
+    ("time", "T 12:00Z"),
+    ("time", "T 12:00:30"),
+    ("time", "T\u{a0}12:00"),
+    // After a time field separator, offset and fraction included.
+    ("time", "12: 00"),
+    ("time", "T12: 00"),
+    ("time", "12:00: 30"),
+    ("localtime", "12: 00"),
+    ("localtime", "12:\u{a0}00"),
+    ("localtime", "12:\u{2009}00"),
+    ("time", "12:00:30. 5"),
+    ("time", "12:00+02: 00"),
+    ("time", "12:00+ 02:00"),
+    ("time", "12:00+02:0 0"),
+    // After a date field separator, calendar, week, ordinal and quarter
+    // spellings.
+    ("date", "2024- 02-29"),
+    ("date", "2024-02- 29"),
+    ("date", "2024- 2-29"),
+    ("date", "2024-W 09-1"),
+    ("date", "2024-W09- 1"),
+    ("date", "2024- 060"),
+    ("date", "2024-Q1- 1"),
+    ("date", "2024- 02"),
+    // The date-time kinds, on either side of the designator's fields.
+    ("localdatetime", "2024-02-29T12: 00"),
+    ("localdatetime", "2024-02-29T12:00: 30"),
+    ("localdatetime", "2024-02- 29T12:00"),
+    ("localdatetime", "2024-W 09-1T12:00"),
+    ("datetime", "2024-02-29T12:00: 30"),
+    ("datetime", "2024-02-29T12:00+02: 00"),
+    ("datetime", "2024-02-29T12:00+ 02:00"),
+    ("datetime", "2024-02-29T12:00:30.5+0 2:00"),
+    ("datetime", "2024-02- 29T12:00Z"),
+];
+
+/// The CamelCase type name a rejection row's kind words its `Text
+/// cannot be parsed to a <Type>` tail with — the five string-taking
+/// temporal kinds the tables carry. The unit layer pins the spelling
 /// against `TemporalKind::camel_name`, the engine's one vocabulary, so
 /// the mapping cannot drift.
-pub fn designator_edge_type_name(kind: &str) -> &'static str {
+pub fn unparseable_type_name(kind: &str) -> &'static str {
     match kind {
+        "date" => "Date",
+        "localtime" => "LocalTime",
+        "time" => "Time",
         "localdatetime" => "LocalDateTime",
         "datetime" => "DateTime",
-        other => panic!("the designator-edge table carries only the datetime kinds, not {other}"),
+        other => panic!("the rejection tables carry only the five clock kinds, not {other}"),
     }
 }
 
