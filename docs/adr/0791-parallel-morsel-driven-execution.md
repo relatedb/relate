@@ -15,7 +15,7 @@ title: Parallel Morsel-Driven Execution across Read-Only MVCC Snapshots
 REFERENCES:
   - "[[adr/0463-expression-allocation-budget]]"
   - "[[adr/0555-operators-stream-rows-never-accumulate]]"
-  - "[[adr/0720-compiled-node-bytecode]]"
+  - "[[adr/0720-flat-bytecode-node-predicate-evaluator]]"
   - "[[adr/0753-frontier-multi-source-bit-parallel-bfs]]"
   - "[[adr/0770-zero-row-ms-bfs-popcount-distinct-fold]]"
 ---

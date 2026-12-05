@@ -32,7 +32,6 @@ use relate_names::NamedToken;
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{PreparedBytecode, SelectionMask, BATCH_ROWS};
 use crate::exec::chunk::{Chunk, Column};
-use crate::exec::degree_count::ProvenHop;
 use crate::exec::kernels::matcher::Chain;
 use crate::exec::kernels::memo::MemoState;
 use crate::exec::kernels::program::{InternedLabels, NodeTarget};
@@ -577,6 +576,10 @@ pub(crate) struct PipelineRunner<'a> {
     _charge: WorkspaceCharge,
 }
 
+/// Per-start multiplicity callback supplied by callers that fold an initial
+/// homogeneous hop into row weights before driving the pipeline.
+pub(crate) type StartWeightFn<'w> = &'w dyn Fn(&crate::ExecGraph<'_>, NodeId, &WalkTallies) -> u64;
+
 impl<'a> PipelineRunner<'a> {
     pub(crate) fn total_stage_bytes(k: usize, weighted: bool) -> usize {
         let mut total = 0;
@@ -710,13 +713,13 @@ impl<'a> PipelineRunner<'a> {
         Ok(())
     }
 
-    /// Filter one bounded chunk of start nodes, optionally attach `head_proven`
-    /// multiplicity weights, and drive the chunk through the hop stages.
+    /// Filter one bounded chunk of start nodes, optionally attach a per-start
+    /// multiplicity weight, and drive the chunk through the hop stages.
     pub(crate) fn execute_batch(
         &mut self,
         batch: &[NodeId],
         start_filter: &mut PreparedNodeFilter<'a>,
-        head_proven: Option<&ProvenHop>,
+        start_weight: Option<StartWeightFn<'_>>,
         sink: &mut dyn MorselSink,
     ) -> Result<()> {
         let mut mask = SelectionMask::all_set(batch.len());
@@ -728,8 +731,8 @@ impl<'a> PipelineRunner<'a> {
         self.stage_chunks[0].clear();
         for idx in mask.iter_set(batch.len()) {
             let node = batch[idx];
-            if let Some(head) = head_proven {
-                let weight = head.degree(self.ctx.graph, node, &self.core.tallies);
+            if let Some(weight_of) = start_weight {
+                let weight = weight_of(self.ctx.graph, node, &self.core.tallies);
                 if weight == 0 {
                     continue;
                 }
@@ -746,13 +749,13 @@ impl<'a> PipelineRunner<'a> {
     }
 
     /// Stream `starts` (either chunked `IdVec` `AllNodes` or pre-selected `Ids`),
-    /// optionally attaching `head_proven.degree` as each row's multiplicity
-    /// weight before entering the pipeline hops.
+    /// optionally attaching a per-start multiplicity weight before entering the
+    /// pipeline hops.
     pub(crate) fn execute_stream(
         &mut self,
         starts: &CandidateStream,
         start_target: &'a NodeTarget<'a>,
-        head_proven: Option<&ProvenHop>,
+        start_weight: Option<StartWeightFn<'_>>,
         sink: &mut dyn MorselSink,
     ) -> Result<()> {
         if sink.halted() {
@@ -764,7 +767,7 @@ impl<'a> PipelineRunner<'a> {
             if sink.halted() {
                 return Ok(ControlFlow::Break(()));
             }
-            self.execute_batch(batch, &mut start_filter, head_proven, sink)?;
+            self.execute_batch(batch, &mut start_filter, start_weight, sink)?;
             if sink.halted() {
                 Ok(ControlFlow::Break(()))
             } else {

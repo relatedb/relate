@@ -73,6 +73,10 @@ fn morsel_both_end_count(
     }
     let middle_len = chain.hops.len() - 2;
     let per_worker = PipelineRunner::total_stage_bytes(middle_len, true) as u64;
+    let head_weight =
+        |graph: &crate::ExecGraph<'_>, node: relate_core::NodeId, tallies: &WalkTallies| {
+            plan.head.degree(graph, node, tallies)
+        };
     if let Some(total) = parallel::run_stream_parallel(
         ctx,
         slot1_starts,
@@ -90,7 +94,7 @@ fn morsel_both_end_count(
             };
             source.for_each_batch(worker_ctx.graph, |batch| {
                 worker_ctx.graph.cancel_tick()?;
-                runner.execute_batch(batch, &mut start_filter, Some(&plan.head), &mut sink)?;
+                runner.execute_batch(batch, &mut start_filter, Some(&head_weight), &mut sink)?;
                 Ok(ControlFlow::Continue(()))
             })?;
             Ok(sink.tally)
@@ -111,7 +115,7 @@ fn morsel_both_end_count(
     runner.execute_stream(
         slot1_starts,
         &chain.hops[0].target,
-        Some(&plan.head),
+        Some(&head_weight),
         &mut sink,
     )?;
     Ok(plan.is_still_valid(ctx.graph).then_some(sink.tally))
