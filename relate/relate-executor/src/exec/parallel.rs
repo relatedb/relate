@@ -13,18 +13,60 @@ use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, Result};
 
 use crate::ctx::ExecCtx;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::eval::bytecode::BATCH_ROWS;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::CandidateStream;
 
-/// Minimum candidate count before spawning worker threads, avoiding thread
-/// spawn overhead on point lookups and small scans.
-#[cfg(not(target_arch = "wasm32"))]
+/// Minimum candidate count before spawning worker threads for cheap `O(1)`
+/// per-node scans, avoiding thread spawn overhead on point lookups and small
+/// scans.
 pub(crate) const MIN_PARALLEL_WORK: usize = 4 * BATCH_ROWS;
+
+/// Minimum candidate count before spawning worker threads for multi-hop
+/// pipelines (`hops >= 2`), where even 64 start nodes can fan out to millions
+/// of traversed paths.
+pub(crate) const MIN_PARALLEL_MULTI_HOP_WORK: usize = 64;
 
 /// Minimum 64-lane MS-BFS chunks before spawning worker threads.
 pub(crate) const MIN_PARALLEL_CHUNKS: usize = 4;
+
+/// Work-granularity hint for [`run_stream_parallel`]: minimum candidate count
+/// before spawning workers and whether chunk sizes should adapt below
+/// [`BATCH_ROWS`] for high-fanout multi-hop pipelines.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MorselWorkHint {
+    pub(crate) min_starts: usize,
+    pub(crate) adaptive_chunk: bool,
+}
+
+impl MorselWorkHint {
+    /// Cheap `O(1)` per-node work (e.g. `StarDegreePlan` or 1-hop scans):
+    /// require [`MIN_PARALLEL_WORK`] candidates and use full [`BATCH_ROWS`]
+    /// morsels.
+    pub(crate) const CHEAP: Self = Self {
+        min_starts: MIN_PARALLEL_WORK,
+        adaptive_chunk: false,
+    };
+
+    /// Multi-hop expansion (`hops >= 2` or `middle_len >= 1` in both-end
+    /// degree folding): lower the threshold to [`MIN_PARALLEL_MULTI_HOP_WORK`]
+    /// and split into ~4 balanced morsels per worker (`clamp(16, BATCH_ROWS)`).
+    pub(crate) const MULTI_HOP: Self = Self {
+        min_starts: MIN_PARALLEL_MULTI_HOP_WORK,
+        adaptive_chunk: true,
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    fn chunk_size(self, total_ids: usize, max_workers: usize) -> usize {
+        if self.adaptive_chunk {
+            (total_ids / (max_workers.max(1) * 4)).clamp(16, BATCH_ROWS)
+        } else {
+            BATCH_ROWS
+        }
+    }
+}
 
 /// Lock-free work-stealing source of bounded [`NodeId`] morsel slices handed
 /// to each worker inside [`run_stream_parallel`].
@@ -39,19 +81,21 @@ pub(crate) struct MorselSource<'s> {
 enum MorselSourceKind<'s> {
     Ids {
         ids: &'s [NodeId],
-        prior: &'s [(&'s str, Option<u32>)],
+        prior_lids: &'s [Option<u32>],
+        chunk_size: usize,
         count_reads: bool,
         cursor: &'s AtomicUsize,
         abort: &'s AtomicBool,
     },
     Partitions {
         partitions: &'s [crate::graph::NodeScanRange],
+        chunk_size: usize,
         cursor: &'s AtomicUsize,
         abort: &'s AtomicBool,
     },
     SerialIds {
         ids: &'s [NodeId],
-        prior: &'s [(&'s str, Option<u32>)],
+        prior_lids: &'s [Option<u32>],
         count_reads: bool,
         halted: &'s AtomicBool,
     },
@@ -74,16 +118,18 @@ impl MorselSource<'_> {
         match self.kind {
             MorselSourceKind::Ids {
                 ids,
-                prior,
+                prior_lids,
+                chunk_size,
                 count_reads,
                 cursor,
                 abort,
             } => {
-                let num_chunks = ids.len().div_ceil(BATCH_ROWS);
-                let mut dedup_buf = if prior.is_empty() {
+                let step = chunk_size.clamp(1, BATCH_ROWS);
+                let num_chunks = ids.len().div_ceil(step);
+                let mut dedup_buf = if prior_lids.is_empty() {
                     Vec::new()
                 } else {
-                    Vec::with_capacity(BATCH_ROWS)
+                    Vec::with_capacity(step)
                 };
                 loop {
                     if abort.load(Ordering::Relaxed) {
@@ -94,21 +140,24 @@ impl MorselSource<'_> {
                     if idx >= num_chunks {
                         break;
                     }
-                    let start = idx * BATCH_ROWS;
-                    let end = (start + BATCH_ROWS).min(ids.len());
+                    let start = idx * step;
+                    let end = (start + step).min(ids.len());
                     let raw_batch = &ids[start..end];
-                    let batch = if prior.is_empty() {
+                    let batch = if prior_lids.is_empty() {
                         if count_reads {
                             crate::ctx::count_node_reads(raw_batch.len() as u64);
                         }
                         raw_batch
                     } else {
-                        dedup_buf.clear();
-                        for &id in raw_batch {
-                            if !seen_in_prior(worker_graph, id, prior) {
-                                dedup_buf.push(id);
-                            }
-                        }
+                        // Parallel workers always execute against a read-only
+                        // base snapshot (`has_no_pending_writes()`), so batch
+                        // all prior-label dedup checks under one `nodes` guard.
+                        worker_graph.base().filter_not_in_prior_labels_at(
+                            raw_batch,
+                            worker_graph.snapshot_ts(),
+                            prior_lids,
+                            &mut dedup_buf,
+                        );
                         if dedup_buf.is_empty() {
                             continue;
                         }
@@ -126,9 +175,11 @@ impl MorselSource<'_> {
             }
             MorselSourceKind::Partitions {
                 partitions,
+                chunk_size,
                 cursor,
                 abort,
             } => {
+                let step = chunk_size.clamp(1, BATCH_ROWS);
                 loop {
                     if abort.load(Ordering::Relaxed) {
                         break;
@@ -139,7 +190,7 @@ impl MorselSource<'_> {
                         break;
                     }
                     let part = partitions[idx];
-                    worker_graph.for_each_node_chunk_in_range(part, BATCH_ROWS, None, |chunk| {
+                    worker_graph.for_each_node_chunk_in_range(part, step, None, |chunk| {
                         if abort.load(Ordering::Relaxed) {
                             return Ok(ControlFlow::Break(()));
                         }
@@ -158,11 +209,11 @@ impl MorselSource<'_> {
             }
             MorselSourceKind::SerialIds {
                 ids,
-                prior,
+                prior_lids,
                 count_reads,
                 halted,
             } => {
-                if prior.is_empty() {
+                if prior_lids.is_empty() {
                     for batch in ids.chunks(BATCH_ROWS) {
                         worker_graph.cancel_tick()?;
                         if count_reads {
@@ -175,30 +226,25 @@ impl MorselSource<'_> {
                     }
                 } else {
                     let mut buf = Vec::with_capacity(BATCH_ROWS);
-                    for &id in ids {
+                    for raw_batch in ids.chunks(BATCH_ROWS) {
                         worker_graph.cancel_tick()?;
-                        if seen_in_prior(worker_graph, id, prior) {
+                        // `run_stream_parallel` already checked `shared_read_view()`
+                        // (no pending writes), so batch dedup under one `nodes` guard.
+                        worker_graph.base().filter_not_in_prior_labels_at(
+                            raw_batch,
+                            worker_graph.snapshot_ts(),
+                            prior_lids,
+                            &mut buf,
+                        );
+                        if buf.is_empty() {
                             continue;
                         }
-                        buf.push(id);
-                        if buf.len() == BATCH_ROWS {
-                            if count_reads {
-                                crate::ctx::count_node_reads(buf.len() as u64);
-                            }
-                            let flow = on_batch(&buf)?;
-                            buf.clear();
-                            if let ControlFlow::Break(()) = flow {
-                                halted.store(true, Ordering::Relaxed);
-                                return Ok(());
-                            }
-                        }
-                    }
-                    if !buf.is_empty() {
                         if count_reads {
                             crate::ctx::count_node_reads(buf.len() as u64);
                         }
                         if let ControlFlow::Break(()) = on_batch(&buf)? {
                             halted.store(true, Ordering::Relaxed);
+                            break;
                         }
                     }
                 }
@@ -470,30 +516,24 @@ fn reserve_workers(max_workers: usize, per_worker_bytes: u64) -> Option<(usize, 
     None
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-fn seen_in_prior(graph: &ExecGraph<'_>, id: NodeId, prior: &[(&str, Option<u32>)]) -> bool {
-    prior
-        .iter()
-        .any(|&(prior_name, prior_lid)| match prior_lid {
-            Some(lid) => graph.node_has_label_id(id, lid, prior_name) == Some(true),
-            None => graph.node_has_uninterned_label(id, prior_name) == Some(true),
-        })
-}
-
 /// Run a [`CandidateStream`] in parallel across read-only MVCC worker threads
-/// using lock-free work stealing over 1024-node morsels.
+/// using lock-free work stealing over bounded morsels sized by `hint`
+/// ([`MorselWorkHint::CHEAP`] for `O(1)` per-node scans,
+/// [`MorselWorkHint::MULTI_HOP`] for multi-hop expansions with adaptive
+/// chunking).
 ///
 /// Returns:
 /// - `Ok(None)` when parallel execution is declined (threads <= 1, uncommitted
-///   writes in overlay, work below [`MIN_PARALLEL_WORK`], tight memory pool,
+///   writes in overlay, work below `hint.min_starts`, tight memory pool,
 ///   or `wasm32`) — caller runs its serial path.
 /// - `Ok(Some(acc))` when parallel execution completed and merged all workers.
 /// - `Err(e)` when any worker failed (propagating the first error after
 ///   signaling siblings to abort at the next morsel boundary).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_stream_parallel<Out, Work, Merge>(
     ctx: ExecCtx<'_>,
     stream: &CandidateStream,
+    hint: MorselWorkHint,
     per_worker_bytes: u64,
     init_acc: Out,
     work: Work,
@@ -506,7 +546,15 @@ where
 {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (ctx, stream, per_worker_bytes, init_acc, work, &mut merge);
+        let _ = (
+            ctx,
+            stream,
+            hint,
+            per_worker_bytes,
+            init_acc,
+            work,
+            &mut merge,
+        );
         Ok(None)
     }
 
@@ -522,10 +570,11 @@ where
 
         match stream {
             CandidateStream::Ids(ids) => {
-                if ids.len() < MIN_PARALLEL_WORK {
+                if ids.len() < hint.min_starts {
                     return Ok(None);
                 }
-                let num_chunks = ids.len().div_ceil(BATCH_ROWS);
+                let chunk_size = hint.chunk_size(ids.len(), configured);
+                let num_chunks = ids.len().div_ceil(chunk_size);
                 let Some((workers, _charge)) =
                     reserve_workers(configured.min(num_chunks), per_worker_bytes)
                 else {
@@ -537,7 +586,8 @@ where
                 let source = MorselSource {
                     kind: MorselSourceKind::Ids {
                         ids,
-                        prior: &[],
+                        prior_lids: &[],
+                        chunk_size,
                         count_reads: false,
                         cursor: &cursor,
                         abort: &abort,
@@ -556,7 +606,7 @@ where
             }
             CandidateStream::AllNodes => {
                 let span = ctx.graph.base().node_scan_span();
-                if span < MIN_PARALLEL_WORK {
+                if span < hint.min_starts {
                     return Ok(None);
                 }
                 let Some((workers, _charge)) = reserve_workers(configured, per_worker_bytes) else {
@@ -566,12 +616,14 @@ where
                 if partitions.len() < 2 {
                     return Ok(None);
                 }
+                let chunk_size = hint.chunk_size(span, workers);
                 let mut acc = init_acc;
                 let cursor = AtomicUsize::new(0);
                 let abort = AtomicBool::new(false);
                 let source = MorselSource {
                     kind: MorselSourceKind::Partitions {
                         partitions: &partitions,
+                        chunk_size,
                         cursor: &cursor,
                         abort: &abort,
                     },
@@ -592,7 +644,7 @@ where
                     return Ok(Some(init_acc));
                 }
                 let mut acc = init_acc;
-                let mut prior: Vec<(&str, Option<u32>)> = Vec::with_capacity(labels.len());
+                let mut prior_lids: Vec<Option<u32>> = Vec::with_capacity(labels.len());
                 for label in labels {
                     let ids = ctx.graph.live_node_ids_with_label(label);
                     if ids.is_empty() {
@@ -603,8 +655,9 @@ where
                             .expect("label ids bytes fit in u64"),
                     )?;
                     let halted = AtomicBool::new(false);
-                    let num_chunks = ids.len().div_ceil(BATCH_ROWS);
-                    let reservation = if ids.len() >= MIN_PARALLEL_WORK {
+                    let chunk_size = hint.chunk_size(ids.len(), configured);
+                    let num_chunks = ids.len().div_ceil(chunk_size);
+                    let reservation = if ids.len() >= hint.min_starts {
                         reserve_workers(configured.min(num_chunks), per_worker_bytes)
                     } else {
                         None
@@ -614,7 +667,8 @@ where
                         let source = MorselSource {
                             kind: MorselSourceKind::Ids {
                                 ids: &ids,
-                                prior: &prior,
+                                prior_lids: &prior_lids,
+                                chunk_size,
                                 count_reads: true,
                                 cursor: &cursor,
                                 abort: &halted,
@@ -633,7 +687,7 @@ where
                         let source = MorselSource {
                             kind: MorselSourceKind::SerialIds {
                                 ids: &ids,
-                                prior: &prior,
+                                prior_lids: &prior_lids,
                                 count_reads: true,
                                 halted: &halted,
                             },
@@ -644,8 +698,7 @@ where
                     if halted.load(Ordering::Relaxed) {
                         break;
                     }
-                    let lid = ctx.graph.base().interned_label_id(label);
-                    prior.push((label.as_str(), lid));
+                    prior_lids.push(ctx.graph.base().interned_label_id(label));
                 }
                 Ok(Some(acc))
             }

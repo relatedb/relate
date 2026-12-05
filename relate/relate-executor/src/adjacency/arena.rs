@@ -271,6 +271,33 @@ impl ArenaStore {
         self.span_search(node, type_id).ok()
     }
 
+    /// Physical hop count of `node`'s `type_id` sealed chunk — no decode.
+    #[inline]
+    fn chunk_len(&self, node: NodeId, type_id: u32) -> usize {
+        self.entry_index(node, type_id)
+            .map_or(0, |i| self.entries[i].hops as usize)
+    }
+
+    /// The hop stream `node`'s `type_id` holds, decoded and with tombstones
+    /// hidden at `ts` dropped.
+    fn visible_hops(&self, node: NodeId, type_id: u32, ts: u64) -> Vec<Hop> {
+        let Some(i) = self.entry_index(node, type_id) else {
+            return Vec::new();
+        };
+        let e = self.entries[i];
+        let mut hops = codec::decode_chunk(self.stream_of(i), e.hops as usize);
+        let tombstones = &self.tombstones[i];
+        if !tombstones.is_empty() {
+            hops.retain(|h| {
+                tombstones
+                    .iter()
+                    .find(|t| t.id == h.id)
+                    .is_none_or(|t| t.xmax > ts)
+            });
+        }
+        hops
+    }
+
     /// Search `node`'s span for `type_id` — the one type-sorted lookup,
     /// returning the entry's absolute index or the position its type
     /// sorts at. A hole span's range is empty and its `Err` is never
@@ -610,6 +637,11 @@ impl SealedArena {
         self.store.read().expect("sealed arena lock")
     }
 
+    /// Acquire one shared read guard over the arena for batched morsel lookups.
+    pub(crate) fn read_guard(&self) -> ArenaReadGuard<'_> {
+        ArenaReadGuard(self.read())
+    }
+
     fn write(&self) -> RwLockWriteGuard<'_, ArenaStore> {
         self.store.write().expect("sealed arena lock")
     }
@@ -771,6 +803,23 @@ impl SealedArena {
     }
 }
 
+/// Held read guard over a [`SealedArena`] for batched per-morsel lookups.
+pub(crate) struct ArenaReadGuard<'a>(RwLockReadGuard<'a, ArenaStore>);
+
+impl ArenaReadGuard<'_> {
+    /// Physical hop count of `node`'s `type_id` sealed chunk — no decode.
+    #[inline]
+    pub(crate) fn chunk_len(&self, node: NodeId, type_id: u32) -> usize {
+        self.0.chunk_len(node, type_id)
+    }
+
+    /// Decoded visible hops of `node`'s `type_id` sealed chunk at `ts`.
+    #[inline]
+    pub(crate) fn visible_hops(&self, node: NodeId, type_id: u32, ts: u64) -> Vec<Hop> {
+        self.0.visible_hops(node, type_id, ts)
+    }
+}
+
 /// One node's view into a [`SealedArena`] (ADR-0599). `Copy` — it holds only
 /// the arena and the node id, and re-locks on every access, so it is never
 /// held across a hop callback.
@@ -783,9 +832,7 @@ pub(crate) struct SealedRegion<'a> {
 impl SealedRegion<'_> {
     /// Physical hop count of `type_id`'s chunk — no decode.
     pub(crate) fn chunk_len(&self, type_id: u32) -> usize {
-        let s = self.arena.read();
-        s.entry_index(self.node, type_id)
-            .map_or(0, |i| s.entries[i].hops as usize)
+        self.arena.read().chunk_len(self.node, type_id)
     }
 
     /// Whether the node holds a sealed chunk for `type_id`.
@@ -863,22 +910,7 @@ impl SealedRegion<'_> {
     /// The hop stream `type_id` holds, decoded and with the hops a tombstone
     /// hides at `ts` dropped.
     pub(crate) fn visible_hops(&self, type_id: u32, ts: u64) -> Vec<Hop> {
-        let s = self.arena.read();
-        let Some(i) = s.entry_index(self.node, type_id) else {
-            return Vec::new();
-        };
-        let e = s.entries[i];
-        let mut hops = codec::decode_chunk(s.stream_of(i), e.hops as usize);
-        let tombstones = &s.tombstones[i];
-        if !tombstones.is_empty() {
-            hops.retain(|h| {
-                tombstones
-                    .iter()
-                    .find(|t| t.id == h.id)
-                    .is_none_or(|t| t.xmax > ts)
-            });
-        }
-        hops
+        self.arena.read().visible_hops(self.node, type_id, ts)
     }
 
     /// A copy of `type_id`'s tombstones (tests and the fold's clone).

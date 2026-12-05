@@ -15,8 +15,9 @@ use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_pipeline::{
     MorselChunk, MorselSink, PipelineRunner, PreparedNodeFilter, SinkMode,
 };
-use crate::exec::parallel;
+use crate::exec::parallel::{self, MorselWorkHint};
 use crate::exec::WalkTallies;
+use crate::graph::AdjReadGuards;
 use crate::pattern_walk::CandidateStream;
 
 /// Sink tallying `O(1)` terminal-hop completions (optionally scaled by per-row
@@ -31,10 +32,15 @@ struct TerminalTallySink<'a> {
 
 impl MorselSink for TerminalTallySink<'_> {
     fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let guards = ctx.graph.base().adj_read_guards();
         for r in 0..chunk.len() {
             ctx.graph.cancel_tick()?;
-            let completions = self.terminal.completions_with_offset(
+            let completions = self.terminal.completions_with_guards(
                 ctx,
+                &guards,
                 chunk,
                 r,
                 self.prefix_hops,
@@ -74,12 +80,13 @@ fn morsel_both_end_count(
     let middle_len = chain.hops.len() - 2;
     let per_worker = PipelineRunner::total_stage_bytes(middle_len, true) as u64;
     let head_weight =
-        |graph: &crate::ExecGraph<'_>, node: relate_core::NodeId, tallies: &WalkTallies| {
-            plan.head.degree(graph, node, tallies)
+        |guards: &AdjReadGuards<'_>, node: relate_core::NodeId, tallies: &WalkTallies| {
+            plan.head.degree_with_guards(guards, node, tallies)
         };
     if let Some(total) = parallel::run_stream_parallel(
         ctx,
         slot1_starts,
+        MorselWorkHint::MULTI_HOP,
         per_worker,
         0u128,
         |worker_ctx, source| {
@@ -127,6 +134,11 @@ pub(crate) fn morsel_count(
     chain: &Chain<'_>,
     starts: CandidateStream,
 ) -> Result<u128> {
+    let hint = if chain.hops.len() >= 2 {
+        MorselWorkHint::MULTI_HOP
+    } else {
+        MorselWorkHint::CHEAP
+    };
     // ADR-0739: short-circuit an unfiltered, label-homogeneous terminal hop in O(1).
     if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
         let prefix_len = chain.hops.len() - 1;
@@ -134,6 +146,7 @@ pub(crate) fn morsel_count(
         if let Some(total) = parallel::run_stream_parallel(
             ctx,
             &starts,
+            hint,
             per_worker,
             0u128,
             |worker_ctx, source| {
@@ -178,6 +191,7 @@ pub(crate) fn morsel_count(
     if let Some(total) = parallel::run_stream_parallel(
         ctx,
         &starts,
+        hint,
         per_worker,
         0u128,
         |worker_ctx, source| {
