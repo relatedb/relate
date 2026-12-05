@@ -33,11 +33,11 @@ use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{PreparedBytecode, SelectionMask, BATCH_ROWS};
 use crate::exec::chunk::{Chunk, Column};
 use crate::exec::kernels::matcher::Chain;
-use crate::exec::kernels::memo::MemoState;
 use crate::exec::kernels::program::{InternedLabels, NodeTarget};
 use crate::exec::kernels::{KernelMode, KernelOutput};
 use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::WalkTallies;
+use crate::graph::AdjReadGuards;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, bind_rel_stub, CandidateStream};
 use crate::row::Row;
@@ -195,7 +195,6 @@ pub(crate) fn smaller_degree_side(
 pub(crate) struct PreparedNodeFilter<'a> {
     pub(crate) labels: InternedLabels<'a>,
     pub(crate) bytecode: Option<PreparedBytecode<'a>>,
-    pub(crate) memo: Option<MemoState<()>>,
 }
 
 impl<'a> PreparedNodeFilter<'a> {
@@ -206,17 +205,7 @@ impl<'a> PreparedNodeFilter<'a> {
             .as_ref()
             .map(|code| code.prepare(ctx))
             .transpose()?;
-        // Enable memo only when there is no bytecode so eval_batch executes directly:
-        let memo = if target.bytecode.is_none() && !target.unfiltered() {
-            Some(MemoState::new((), ctx.graph))
-        } else {
-            None
-        };
-        Ok(Self {
-            labels,
-            bytecode,
-            memo,
-        })
+        Ok(Self { labels, bytecode })
     }
 
     #[inline]
@@ -226,31 +215,10 @@ impl<'a> PreparedNodeFilter<'a> {
         nodes: &[NodeId],
         mask: &mut SelectionMask,
     ) -> Result<()> {
-        let graph = ctx.graph;
-        if let Some(memo) = &mut self.memo {
-            for (i, &node) in nodes.iter().enumerate() {
-                if mask.is_set(i) {
-                    let admits = memo.answer(graph, node, || {
-                        if !self.labels.admits(graph, node) {
-                            return Ok(false);
-                        }
-                        Ok(true)
-                    })?;
-                    if !admits {
-                        mask.clear(i);
-                    }
-                }
-            }
-        } else {
-            for (i, &node) in nodes.iter().enumerate() {
-                if mask.is_set(i) && !self.labels.admits(graph, node) {
-                    mask.clear(i);
-                }
-            }
-            if let Some(bc) = &mut self.bytecode {
-                if mask.count_ones(nodes.len()) > 0 {
-                    bc.eval_batch(ctx, nodes, mask)?;
-                }
+        self.labels.filter_batch(ctx.graph, nodes, mask);
+        if let Some(bc) = &mut self.bytecode {
+            if mask.count_ones(nodes.len()) > 0 {
+                bc.eval_batch(ctx, nodes, mask)?;
             }
         }
         Ok(())
@@ -418,11 +386,32 @@ impl MorselSink for SinkMode {
     }
 }
 
+/// Pick the smaller-degree endpoint of `(a)-[dir:types]-(b)` under a held
+/// per-morsel [`AdjReadGuards`], returning
+/// `(anchor, scan_dir, expected_peer, min_deg, reversed)`.
+#[inline]
+fn smaller_degree_side_with_guards(
+    guards: &AdjReadGuards<'_>,
+    a: NodeId,
+    dir: Direction,
+    b: NodeId,
+    types: &RelTypes,
+) -> (NodeId, Direction, NodeId, usize, bool) {
+    let deg_a = guards.typed_adj_len(a, dir, types);
+    let deg_b = guards.typed_adj_len(b, dir.flip(), types);
+    if deg_b < deg_a {
+        (b, dir.flip(), a, deg_b, true)
+    } else {
+        (a, dir, b, deg_a, false)
+    }
+}
+
 /// One hop stage prepared for morsel traversal.
 struct PreparedHop<'a> {
     types: RelTypes,
     traverse: Direction,
     expand_into: Option<usize>,
+    both_seen: crate::UsedSet,
     filter: PreparedNodeFilter<'a>,
 }
 
@@ -455,6 +444,144 @@ impl<'a> PipelineCore<'a> {
         let input = &curr[0];
         let input_len = input.len();
 
+        // Fast batched path on read-only snapshots without a small LIMIT: hold
+        // adjacency + rel read guards across consecutive input rows until
+        // `rest[0]` fills to `BATCH_ROWS`, then drop guards before recursing
+        // into `flush_and_filter_hop`.
+        if ctx.graph.has_no_pending_writes() && sink.remaining_want().is_none() {
+            let ts = ctx.graph.snapshot_ts();
+            let mut r = 0usize;
+            while r < input_len && !sink.halted() {
+                let mut supernode_row = None;
+                {
+                    let guards = ctx.graph.base().adj_read_guards();
+                    let rels = ctx.graph.base().rels_read_guard();
+                    let seen = &mut self.hops[j].both_seen;
+                    while r < input_len && !rest[0].is_full() {
+                        ctx.graph.cancel_tick()?;
+                        let from = input.nodes[j][r];
+                        if let Some(target_slot) = expand_into {
+                            let target = input.nodes[target_slot][r];
+                            let (anchor, scan_dir, expected_peer, deg, reversed) =
+                                smaller_degree_side_with_guards(
+                                    &guards, from, hop_dir, target, &hop_types,
+                                );
+                            if deg > BATCH_ROWS {
+                                supernode_row = Some(r);
+                                break;
+                            }
+                            if !rest[0].is_empty() && rest[0].len() + deg > BATCH_ROWS {
+                                break;
+                            }
+                            self.tallies.expand_into(reversed);
+                            guards.for_each_hop_at(
+                                &rels,
+                                anchor,
+                                scan_dir,
+                                ts,
+                                &hop_types,
+                                seen,
+                                |rid, peer| {
+                                    if peer != expected_peer || lineage_contains(input, r, j, rid) {
+                                        return;
+                                    }
+                                    self.tallies.walk();
+                                    self.tallies.expansion_hop(j);
+                                    rest[0].push_step(input, r, j, rid, target);
+                                },
+                            );
+                            r += 1;
+                        } else {
+                            let deg = guards.typed_adj_len(from, hop_dir, &hop_types);
+                            if deg > BATCH_ROWS {
+                                supernode_row = Some(r);
+                                break;
+                            }
+                            if !rest[0].is_empty() && rest[0].len() + deg > BATCH_ROWS {
+                                break;
+                            }
+                            guards.for_each_hop_at(
+                                &rels,
+                                from,
+                                hop_dir,
+                                ts,
+                                &hop_types,
+                                seen,
+                                |rid, arrival| {
+                                    if lineage_contains(input, r, j, rid) {
+                                        return;
+                                    }
+                                    self.tallies.walk();
+                                    self.tallies.expansion_hop(j);
+                                    rest[0].push_step(input, r, j, rid, arrival);
+                                },
+                            );
+                            r += 1;
+                        }
+                    }
+                }
+                if !rest[0].is_empty() && !sink.halted() {
+                    self.flush_and_filter_hop(ctx, rest, j, sink)?;
+                }
+                if let Some(sr) = supernode_row {
+                    if !sink.halted() {
+                        let from = input.nodes[j][sr];
+                        if let Some(target_slot) = expand_into {
+                            let target = input.nodes[target_slot][sr];
+                            let (anchor, scan_dir, expected_peer, _, reversed) =
+                                smaller_degree_side(ctx.graph, from, hop_dir, target, &hop_types);
+                            self.tallies.expand_into(reversed);
+                            ctx.graph.try_for_each_hop_resolved::<Error>(
+                                anchor,
+                                scan_dir,
+                                &hop_types,
+                                |rid, peer| {
+                                    ctx.graph.cancel_tick()?;
+                                    if sink.halted()
+                                        || peer != expected_peer
+                                        || lineage_contains(input, sr, j, rid)
+                                    {
+                                        return Ok(());
+                                    }
+                                    self.tallies.walk();
+                                    self.tallies.expansion_hop(j);
+                                    rest[0].push_step(input, sr, j, rid, target);
+                                    if rest[0].is_full() {
+                                        self.flush_and_filter_hop(ctx, rest, j, sink)?;
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+                        } else {
+                            ctx.graph.try_for_each_hop_resolved::<Error>(
+                                from,
+                                hop_dir,
+                                &hop_types,
+                                |rid, arrival| {
+                                    ctx.graph.cancel_tick()?;
+                                    if sink.halted() || lineage_contains(input, sr, j, rid) {
+                                        return Ok(());
+                                    }
+                                    self.tallies.walk();
+                                    self.tallies.expansion_hop(j);
+                                    rest[0].push_step(input, sr, j, rid, arrival);
+                                    if rest[0].is_full() {
+                                        self.flush_and_filter_hop(ctx, rest, j, sink)?;
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+                        }
+                        if !rest[0].is_empty() && !sink.halted() {
+                            self.flush_and_filter_hop(ctx, rest, j, sink)?;
+                        }
+                    }
+                    r = sr + 1;
+                }
+            }
+            return Ok(());
+        }
+
         for r in 0..input_len {
             ctx.graph.cancel_tick()?;
             if sink.halted() {
@@ -464,20 +591,20 @@ impl<'a> PipelineCore<'a> {
 
             if let Some(target_slot) = expand_into {
                 let target = input.nodes[target_slot][r];
-                let (anchor, scan_dir, _, _, reversed) =
+                let (anchor, scan_dir, expected_peer, _, reversed) =
                     smaller_degree_side(ctx.graph, from, hop_dir, target, &hop_types);
 
                 self.tallies.expand_into(reversed);
-                ctx.graph.try_for_each_neighbor_resolved::<Error>(
+                ctx.graph.try_for_each_hop_resolved::<Error>(
                     anchor,
                     scan_dir,
                     &hop_types,
-                    |rid| {
+                    |rid, peer| {
                         ctx.graph.cancel_tick()?;
                         if sink.halted() {
                             return Ok(());
                         }
-                        if ctx.graph.hop(from, rid, hop_dir) != Some(target) {
+                        if peer != expected_peer {
                             return Ok(());
                         }
                         if lineage_contains(input, r, j, rid) {
@@ -578,7 +705,7 @@ pub(crate) struct PipelineRunner<'a> {
 
 /// Per-start multiplicity callback supplied by callers that fold an initial
 /// homogeneous hop into row weights before driving the pipeline.
-pub(crate) type StartWeightFn<'w> = &'w dyn Fn(&crate::ExecGraph<'_>, NodeId, &WalkTallies) -> u64;
+pub(crate) type StartWeightFn<'w> = &'w dyn Fn(&AdjReadGuards<'_>, NodeId, &WalkTallies) -> u64;
 
 impl<'a> PipelineRunner<'a> {
     pub(crate) fn total_stage_bytes(k: usize, weighted: bool) -> usize {
@@ -650,6 +777,7 @@ impl<'a> PipelineRunner<'a> {
                 types: ctx.graph.rel_types_of(hop.rel),
                 traverse: hop.traverse,
                 expand_into,
+                both_seen: crate::UsedSet::default(),
                 filter: PreparedNodeFilter::prepare(ctx, &hop.target)?,
             });
         }
@@ -729,16 +857,21 @@ impl<'a> PipelineRunner<'a> {
         }
 
         self.stage_chunks[0].clear();
-        for idx in mask.iter_set(batch.len()) {
-            let node = batch[idx];
-            if let Some(weight_of) = start_weight {
-                let weight = weight_of(self.ctx.graph, node, &self.core.tallies);
+        if let Some(weight_of) = start_weight {
+            let guards = self.ctx.graph.base().adj_read_guards();
+            for idx in mask.iter_set(batch.len()) {
+                let node = batch[idx];
+                let weight = weight_of(&guards, node, &self.core.tallies);
                 if weight == 0 {
                     continue;
                 }
                 self.stage_chunks[0].weights.push(weight);
+                self.stage_chunks[0].nodes[0].push(node);
             }
-            self.stage_chunks[0].nodes[0].push(node);
+        } else {
+            for idx in mask.iter_set(batch.len()) {
+                self.stage_chunks[0].nodes[0].push(batch[idx]);
+            }
         }
         if self.stage_chunks[0].is_empty() || !self.apply_start_cross_filters()? {
             return Ok(());

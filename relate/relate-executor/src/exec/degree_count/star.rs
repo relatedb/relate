@@ -15,7 +15,7 @@ use relate_ir::{
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::SelectionMask;
+use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::kernels::matcher;
 use crate::exec::kernels::program::{compile_node, labels_servable, NodeTarget, Prog};
@@ -28,11 +28,12 @@ use crate::exec::parallel;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
 use crate::exec::shortcut_common::Count;
 use crate::exec::{record_walk_start, WalkTallies};
+use crate::graph::AdjReadGuards;
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::CandidateStream;
 
-use super::{filter_stream_batched, ProvenHop};
+use super::ProvenHop;
 
 /// One raw 1-hop star arm radiating outward from the hub node.
 struct RawArm<'a> {
@@ -59,17 +60,18 @@ impl<'a> HubVar<'a> {
     }
 }
 
-/// Multiply the exact degrees of `arms` on `hub`, returning `Some(0)` on any
-/// zero-degree arm and `None` on `u128` overflow.
-fn checked_product(
-    graph: &ExecGraph<'_>,
+/// Multiply the exact degrees of `arms` on `hub` under a caller-held per-morsel
+/// [`AdjReadGuards`], returning `Some(0)` on any zero-degree arm and `None` on
+/// `u128` overflow.
+fn checked_product_with_guards(
+    guards: &AdjReadGuards<'_>,
     hub: NodeId,
     arms: &[ProvenHop],
     tallies: &WalkTallies,
 ) -> Option<u128> {
     let mut prod: u128 = 1;
     for arm in arms {
-        let deg = arm.degree(graph, hub, tallies);
+        let deg = arm.degree_with_guards(guards, hub, tallies);
         if deg == 0 {
             return Some(0);
         }
@@ -105,19 +107,20 @@ impl StarDegreePlan {
         })
     }
 
-    /// Exact number of paths for one admitted hub `h`, or `None` on `u128` overflow.
-    fn hub_path_count(
+    /// Exact number of paths for one admitted hub `h` under a caller-held
+    /// per-morsel [`AdjReadGuards`], or `None` on `u128` overflow.
+    fn hub_path_count_with_guards(
         &self,
-        graph: &ExecGraph<'_>,
+        guards: &AdjReadGuards<'_>,
         h: NodeId,
         tallies: &WalkTallies,
     ) -> Option<u128> {
-        let mut count = checked_product(graph, h, &self.req_arms, tallies)?;
+        let mut count = checked_product_with_guards(guards, h, &self.req_arms, tallies)?;
         if count == 0 {
             return Some(0);
         }
         for group in &self.opt_groups {
-            let group_prod = checked_product(graph, h, group, tallies)?;
+            let group_prod = checked_product_with_guards(guards, h, group, tallies)?;
             count = count.checked_mul(group_prod.max(1))?;
         }
         Some(count)
@@ -146,6 +149,7 @@ impl StarDegreePlan {
         if let Some((total, overflowed)) = parallel::run_stream_parallel(
             ctx,
             hub_candidates,
+            parallel::MorselWorkHint::CHEAP,
             STAR_WORKER_BYTES,
             (0u128, false),
             |worker_ctx, source| {
@@ -160,9 +164,10 @@ impl StarDegreePlan {
                     if mask.count_ones(batch.len()) == 0 {
                         return Ok(ControlFlow::Continue(()));
                     }
+                    let guards = worker_ctx.graph.base().adj_read_guards();
                     for idx in mask.iter_set(batch.len()) {
                         match self
-                            .hub_path_count(worker_ctx.graph, batch[idx], &tallies)
+                            .hub_path_count_with_guards(&guards, batch[idx], &tallies)
                             .and_then(|c| total.checked_add(c))
                         {
                             Some(t) => total = t,
@@ -193,24 +198,32 @@ impl StarDegreePlan {
             return Ok(Some(total));
         }
 
+        let mut filter = PreparedNodeFilter::prepare(ctx, hub_target)?;
         let tallies = WalkTallies::default();
         let mut total: u128 = 0;
         let mut overflowed = false;
 
-        filter_stream_batched(ctx, hub_target, hub_candidates, |h| {
-            match self
-                .hub_path_count(graph, h, &tallies)
-                .and_then(|c| total.checked_add(c))
-            {
-                Some(t) => {
-                    total = t;
-                    Ok(ControlFlow::Continue(()))
-                }
-                None => {
-                    overflowed = true;
-                    Ok(ControlFlow::Break(()))
+        hub_candidates.for_each_batch(graph, BATCH_ROWS, |batch| {
+            graph.cancel_tick()?;
+            let mut mask = SelectionMask::all_set(batch.len());
+            filter.filter_batch(ctx, batch, &mut mask)?;
+            if mask.count_ones(batch.len()) == 0 {
+                return Ok(ControlFlow::Continue(()));
+            }
+            let guards = graph.base().adj_read_guards();
+            for idx in mask.iter_set(batch.len()) {
+                match self
+                    .hub_path_count_with_guards(&guards, batch[idx], &tallies)
+                    .and_then(|c| total.checked_add(c))
+                {
+                    Some(t) => total = t,
+                    None => {
+                        overflowed = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
             }
+            Ok(ControlFlow::Continue(()))
         })?;
 
         if overflowed || !self.is_still_valid(graph) {

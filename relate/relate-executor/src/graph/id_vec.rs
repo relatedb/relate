@@ -50,6 +50,19 @@ pub(super) struct IdRef<'a, T> {
     loc: Loc,
 }
 
+/// A batch read guard over the entire store, acquired once per morsel so
+/// multi-thread scans avoid per-node `RwLock::read()` contention.
+pub(super) struct IdReadGuard<'a, T>(RwLockReadGuard<'a, Store<T>>);
+
+impl<T> IdReadGuard<'_, T> {
+    #[inline]
+    pub(super) fn get(&self, id: &i64) -> Option<&T> {
+        let idx = index(*id)?;
+        let loc = occupied(&self.0.dense, &self.0.overflow, *id, idx)?;
+        self.0.read_at(&loc)
+    }
+}
+
 impl<T> Deref for IdRef<'_, T> {
     type Target = T;
 
@@ -345,6 +358,10 @@ impl<T> IdVec<T> {
     pub(super) fn is_empty(&self) -> bool {
         let store = self.slots.read().expect("id store lock");
         store.overflow.is_empty() && store.dense.iter().all(Option::is_none)
+    }
+
+    pub(super) fn read_guard(&self) -> IdReadGuard<'_, T> {
+        IdReadGuard(self.slots.read().expect("id store lock"))
     }
 
     pub(super) fn get(&self, id: &i64) -> Option<IdRef<'_, T>> {
