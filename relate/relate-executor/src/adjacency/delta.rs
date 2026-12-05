@@ -516,9 +516,39 @@ impl TypedAdj {
         self.chunks.iter().find(|c| c.type_id == type_id)
     }
 
+    /// Delta hops of `type_id` without consulting the sealed tier.
+    #[inline]
+    pub(crate) fn delta_len(&self, type_id: u32) -> usize {
+        self.chunk_ref(type_id).map_or(0, |c| c.hops.len())
+    }
+
     /// Delta plus sealed hops of `type_id` — the degree/estimate length.
     pub(crate) fn total_len(&self, sealed: Option<SealedRegion<'_>>, type_id: u32) -> usize {
-        self.chunk_ref(type_id).map_or(0, |c| c.hops.len()) + Self::sealed_len(sealed, type_id)
+        self.delta_len(type_id) + Self::sealed_len(sealed, type_id)
+    }
+
+    /// Delta plus sealed hops of `type_id` under a caller-held [`super::ArenaReadGuard`].
+    #[inline]
+    pub(crate) fn total_len_with_arena(
+        &self,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+        type_id: u32,
+    ) -> usize {
+        self.delta_len(type_id) + arena.chunk_len(node, type_id)
+    }
+
+    /// Total delta plus sealed hops across every chunk under a caller-held [`super::ArenaReadGuard`].
+    #[inline]
+    pub(crate) fn all_chunks_len_with_arena(
+        &self,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+    ) -> usize {
+        self.chunks
+            .iter()
+            .map(|c| c.hops.len() + arena.chunk_len(node, c.type_id))
+            .sum()
     }
 
     /// Every chunk's type id with its live delta and sealed hop counts, in
@@ -556,6 +586,41 @@ impl TypedAdj {
     ) {
         for chunk in &self.chunks {
             visit_chunk(Some(chunk), sealed, chunk.type_id, ts, &mut f);
+        }
+    }
+
+    /// Visit `type_id`'s merged hop stream at `ts` under a caller-held
+    /// [`super::ArenaReadGuard`].
+    pub(crate) fn for_each_hop_of_with_arena(
+        &self,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+        type_id: u32,
+        ts: u64,
+        mut f: impl FnMut(Hop),
+    ) {
+        merge_chunk(
+            self.chunk_ref(type_id),
+            &arena.visible_hops(node, type_id, ts),
+            &mut f,
+        );
+    }
+
+    /// Visit every chunk's merged hop stream at `ts` under a caller-held
+    /// [`super::ArenaReadGuard`].
+    pub(crate) fn for_each_hop_with_arena(
+        &self,
+        arena: &super::ArenaReadGuard<'_>,
+        node: relate_core::NodeId,
+        ts: u64,
+        mut f: impl FnMut(Hop),
+    ) {
+        for chunk in &self.chunks {
+            merge_chunk(
+                Some(chunk),
+                &arena.visible_hops(node, chunk.type_id, ts),
+                &mut f,
+            );
         }
     }
 

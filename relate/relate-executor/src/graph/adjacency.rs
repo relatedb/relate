@@ -770,8 +770,30 @@ impl Graph {
         // The walk is the delta+sealed merge at `ts` (ADR-0551), delta first.
         ids.clear();
         side.copy_hop_ids(id, ts, types, ids);
-        for &rid in ids.iter() {
-            if let Some((start, end)) = self.rel_ends_at(rid, ts) {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // Resolve visible endpoints in bounded 32-edge stack chunks (768 B,
+        // keeping deep recursive var-length stacks compact) under one `rels`
+        // read guard per chunk, dropping the guard before invoking `f` so
+        // re-entrant callers cannot deadlock and supernodes exit early without
+        // heap allocation.
+        const CHUNK: usize = 32;
+        let mut resolved = [(0i64, 0i64, 0i64); CHUNK];
+        for chunk in ids.chunks(CHUNK) {
+            let mut len = 0usize;
+            {
+                let rels = self.rels.read_guard();
+                for &rid in chunk {
+                    if let Some(vers) = rels.get(&rid) {
+                        if let Some(v) = visible_version(vers, ts) {
+                            resolved[len] = (rid, v.live.start, v.live.end);
+                            len += 1;
+                        }
+                    }
+                }
+            }
+            for &(rid, start, end) in &resolved[..len] {
                 f(rid, start, end)?;
             }
         }

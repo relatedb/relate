@@ -285,3 +285,30 @@ fn parallel_uncommitted_writes_stay_serial_and_exact() {
     };
     assert_eq!(overlay_n, base_n + 1);
 }
+
+#[test]
+fn multi_hop_parallel_fanout_below_4096_starts_matches_serial_and_profile() {
+    // 256 :User nodes (between MIN_PARALLEL_MULTI_HOP_WORK=64 and
+    // MIN_PARALLEL_WORK=4096) with dense 3-hop cycles + 3-hop chains.
+    let b = Builder::new();
+    let users: Vec<_> = (0..256_i64)
+        .map(|i| b.prop_node(&format!("u{i}"), &["User"], &[("id", Value::Int(i))]))
+        .collect();
+    for i in 0..users.len() {
+        for off in [1usize, 2, 3, 5, 8] {
+            b.rel(users[i], users[(i + off) % users.len()], "FRIEND", &[]);
+        }
+    }
+    let graph = b.done();
+
+    let queries = [
+        // 3-hop cycle (ExpandInto + adaptive chunking)
+        "MATCH (a:User)-[:FRIEND]->(b:User)-[:FRIEND]->(c:User)-[:FRIEND]->(a) RETURN count(*)",
+        // 3-hop chain (morsel_both_end_count + adaptive chunking)
+        "MATCH (a:User)-[:FRIEND]->(b:User)-[:FRIEND]->(c:User)-[:FRIEND]->(d:User) RETURN count(*)",
+    ];
+    for q in queries {
+        assert_serial_parallel_parity(&graph, q);
+        assert_profile_parity(&graph, q);
+    }
+}

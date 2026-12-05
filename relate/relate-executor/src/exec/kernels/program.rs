@@ -173,6 +173,48 @@ impl InternedLabels<'_> {
                     .iter()
                     .any(|&(label, id)| node_has_resolved(graph, node, label, id)))
     }
+
+    /// Filter a bounded batch of `nodes` in place, taking a single `nodes`
+    /// read guard when `graph` has no uncommitted overlay writes.
+    pub(crate) fn filter_batch(
+        &self,
+        graph: &ExecGraph<'_>,
+        nodes: &[NodeId],
+        mask: &mut crate::eval::bytecode::SelectionMask,
+    ) {
+        if graph.has_no_pending_writes() {
+            let ts = graph.snapshot_ts();
+            if self.required.len() <= 4 && self.any_of.len() <= 4 {
+                let mut req = [None; 4];
+                for (dst, &(_, id)) in req.iter_mut().zip(&self.required) {
+                    *dst = id;
+                }
+                let mut any = [None; 4];
+                for (dst, &(_, id)) in any.iter_mut().zip(&self.any_of) {
+                    *dst = id;
+                }
+                graph.base().filter_nodes_by_labels_at(
+                    nodes,
+                    ts,
+                    &req[..self.required.len()],
+                    &any[..self.any_of.len()],
+                    mask,
+                );
+            } else {
+                let req: Vec<Option<u32>> = self.required.iter().map(|&(_, id)| id).collect();
+                let any: Vec<Option<u32>> = self.any_of.iter().map(|&(_, id)| id).collect();
+                graph
+                    .base()
+                    .filter_nodes_by_labels_at(nodes, ts, &req, &any, mask);
+            }
+            return;
+        }
+        for (i, &node) in nodes.iter().enumerate() {
+            if mask.is_set(i) && !self.admits(graph, node) {
+                mask.clear(i);
+            }
+        }
+    }
 }
 
 /// The per-candidate admission check, monomorphized (ADR-0473). A kernel

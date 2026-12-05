@@ -11,15 +11,13 @@ mod star;
 mod star_tests;
 pub(crate) use star::try_fold_star_degree_count;
 
-use std::ops::ControlFlow;
-
 use relate_core::{Error, NodeId, Result};
 use relate_ir::{Direction, LabelExpr, LabelScanShape, NodePattern, RelPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
+use crate::graph::AdjReadGuards;
 use crate::overlay::ExecGraph;
-use crate::pattern_walk::CandidateStream;
 use crate::store::RelTypes;
 
 use super::kernels::matcher::{self, Chain, Hop};
@@ -172,38 +170,25 @@ impl ProvenHop {
             .typed_adj_len_ids(node, self.dir, &self.type_ids) as u64
     }
 
+    /// Read `node`'s exact degree in `O(1)` under a caller-held per-morsel
+    /// [`AdjReadGuards`], recording one `WalkTallies` read without re-locking.
+    #[inline]
+    pub(crate) fn degree_with_guards(
+        &self,
+        guards: &AdjReadGuards<'_>,
+        node: NodeId,
+        tallies: &WalkTallies,
+    ) -> u64 {
+        tallies.walk();
+        guards.typed_adj_len_ids(node, self.dir, &self.type_ids) as u64
+    }
+
     /// Re-verify that no write started, committed, or aborted since this proof
     /// was captured.
     #[inline]
     pub(crate) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
         graph.exact_degree_still_valid(self.write_epoch)
     }
-}
-
-/// Stream `candidates` in `BATCH_ROWS` chunks through `PreparedNodeFilter`
-/// (`NodeBytecode`, ADR-0720), invoking `on_node` for each surviving node and
-/// stopping early on `ControlFlow::Break(())`.
-pub(crate) fn filter_stream_batched(
-    ctx: ExecCtx<'_>,
-    target: &NodeTarget<'_>,
-    candidates: &CandidateStream,
-    mut on_node: impl FnMut(NodeId) -> Result<ControlFlow<()>>,
-) -> Result<()> {
-    let mut filter = PreparedNodeFilter::prepare(ctx, target)?;
-    candidates.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
-        ctx.graph.cancel_tick()?;
-        let mut mask = SelectionMask::all_set(batch.len());
-        filter.filter_batch(ctx, batch, &mut mask)?;
-        if mask.count_ones(batch.len()) == 0 {
-            return Ok(ControlFlow::Continue(()));
-        }
-        for idx in mask.iter_set(batch.len()) {
-            if let ControlFlow::Break(()) = on_node(batch[idx])? {
-                return Ok(ControlFlow::Break(()));
-            }
-        }
-        Ok(ControlFlow::Continue(()))
-    })
 }
 
 /// Filter `candidates` in `BATCH_ROWS` chunks through `PreparedNodeFilter`
@@ -496,19 +481,21 @@ impl TerminalHopCount {
 
     /// Exact number of valid final-hop completions when `prefix_hops` starts at
     /// `overlap_offset` in the original chain (e.g. `overlap_offset = 1` when
-    /// hop 0 was folded into a head-hop weight).
-    pub(crate) fn completions_with_offset(
+    /// hop 0 was folded into a head-hop weight), reading degrees under a
+    /// caller-held per-morsel [`AdjReadGuards`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn completions_with_guards(
         &self,
         ctx: ExecCtx<'_>,
+        guards: &AdjReadGuards<'_>,
         chunk: &MorselChunk,
         r: usize,
         prefix_hops: &[Hop<'_>],
         overlap_offset: usize,
         tallies: &WalkTallies,
     ) -> u64 {
-        let prefix_len = prefix_hops.len();
-        let b = chunk.nodes[prefix_len][r];
-        let deg = self.proven.degree(ctx.graph, b, tallies);
+        let b = chunk.nodes[prefix_hops.len()][r];
+        let deg = self.proven.degree_with_guards(guards, b, tallies);
         if deg == 0 || self.prefix_type_overlap.is_empty() {
             return deg;
         }
@@ -765,28 +752,37 @@ pub(crate) fn try_run_morsel_agg_degree_count<T: DegreeAggTarget>(
                             return Ok(());
                         }
                         self.target.fetch_key_batches(chunk);
-                        for r in 0..chunk_len {
-                            ctx.graph.cancel_tick()?;
-                            let mut skip = false;
-                            for (slot, bound) in self.bound_prefix.iter().enumerate() {
-                                if let Some(target_id) = bound {
-                                    if chunk.nodes[slot][r] != *target_id {
-                                        skip = true;
-                                        break;
+                        debug_assert!(chunk_len <= BATCH_ROWS);
+                        let mut completions_buf = [0u64; BATCH_ROWS];
+                        {
+                            let guards = ctx.graph.base().adj_read_guards();
+                            for (r, slot_out) in completions_buf[..chunk_len].iter_mut().enumerate()
+                            {
+                                ctx.graph.cancel_tick()?;
+                                let mut skip = false;
+                                for (slot, bound) in self.bound_prefix.iter().enumerate() {
+                                    if let Some(target_id) = bound {
+                                        if chunk.nodes[slot][r] != *target_id {
+                                            skip = true;
+                                            break;
+                                        }
                                     }
                                 }
+                                if skip {
+                                    continue;
+                                }
+                                *slot_out = self.terminal.completions_with_guards(
+                                    ctx,
+                                    &guards,
+                                    chunk,
+                                    r,
+                                    self.prefix_hops,
+                                    0,
+                                    &self.tallies,
+                                );
                             }
-                            if skip {
-                                continue;
-                            }
-                            let completions = self.terminal.completions_with_offset(
-                                ctx,
-                                chunk,
-                                r,
-                                self.prefix_hops,
-                                0,
-                                &self.tallies,
-                            );
+                        }
+                        for (r, &completions) in completions_buf[..chunk_len].iter().enumerate() {
                             if completions > 0 {
                                 self.target.record_chunk_count(chunk, r, completions)?;
                             }
