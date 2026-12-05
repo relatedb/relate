@@ -489,9 +489,65 @@ impl<'a> Parser<'a> {
     /// return item, so `parse_return_items` naturally raises the syntax
     /// error the CIP calls for (ALL and DISTINCT are mutually exclusive).
     pub(super) fn consume_return_all_modifier(&mut self) {
-        if self.all_is_set_quantifier() {
+        if self.all_is_projection_modifier() {
             self.next_token();
         }
+    }
+
+    /// `ALL` is the projection modifier only when a return item can follow
+    /// it. When the next token ends the item (`AS`, `,`, the clause end, a
+    /// following clause or tail keyword, a member access, an infix-only operator),
+    /// `ALL` is an ordinary variable being projected (`WITH 1 AS all RETURN
+    /// all`) -- the same keyword-priority rule as [`Self::distinct_is_modifier`].
+    fn all_is_projection_modifier(&self) -> bool {
+        self.all_is_set_quantifier()
+            && !matches!(
+                self.peek_at(1).ty,
+                TokenType::AS
+                    | TokenType::Comma
+                    | TokenType::EOF
+                    | TokenType::Semicolon
+                    | TokenType::RightParen
+                    | TokenType::RightBrace
+                    | TokenType::Dot
+                    | TokenType::ORDER
+                    | TokenType::SKIP
+                    | TokenType::LIMIT
+                    | TokenType::WHERE
+                    | TokenType::UNION
+                    | TokenType::IN
+                    | TokenType::IS
+                    | TokenType::AND
+                    | TokenType::OR
+                    | TokenType::XOR
+                    | TokenType::STARTS
+                    | TokenType::ENDS
+                    | TokenType::CONTAINS
+                    | TokenType::Slash
+                    | TokenType::Percent
+                    | TokenType::Caret
+                    | TokenType::Equals
+                    | TokenType::NotEquals
+                    | TokenType::LessThan
+                    | TokenType::GreaterThan
+                    | TokenType::LessEqual
+                    | TokenType::GreaterEqual
+                    | TokenType::RegexMatch
+                    | TokenType::RETURN
+                    | TokenType::WITH
+                    | TokenType::MATCH
+                    | TokenType::OPTIONAL
+                    | TokenType::UNWIND
+                    | TokenType::CREATE
+                    | TokenType::MERGE
+                    | TokenType::DELETE
+                    | TokenType::DETACH
+                    | TokenType::SET
+                    | TokenType::REMOVE
+                    | TokenType::FOREACH
+                    | TokenType::CALL
+                    | TokenType::LOAD
+            )
     }
 
     /// `DISTINCT` directly after `RETURN`/`WITH` is the row modifier unless
