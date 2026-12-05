@@ -594,8 +594,10 @@ jobs:
   # publish-registries.yml, environment `release`, glob Relate.Net) is
   # registered per docs/PUBLISHING.md; the environment field is what makes
   # a token minted outside `release` unusable. Direct dispatch only: a
-  # chained call's OIDC token names release.yml, which the policy does not
-  # name, so the exchange fails closed.
+  # chained call's OIDC token names release.yml, which this policy does not
+  # name, so the exchange fails closed. The release's own publish-nuget job
+  # (ADR-0785) publishes from a cut under a second policy naming release.yml;
+  # this job stays the direct-dispatch recovery and backfill arm.
   nuget:
     name: Publish Relate.Net to NuGet
     needs: registry-owner
@@ -694,10 +696,12 @@ jobs:
           shopt -s nullglob
           packages=(dist/*.nupkg)
           symbols=(dist/*.snupkg)
-          # The symbols package rides the same key; nuget.org links it to the
-          # package the push just published.
+          # `dotnet nuget push` of a .nupkg also pushes its sibling .snupkg
+          # unless told not to; --no-symbols keeps the two pushes explicit,
+          # so the symbols package goes up exactly once (a second push is a
+          # 409 while the first is pending validation, ADR-0785).
           dotnet nuget push "${packages[0]}" --api-key "$NUGET_API_KEY" \
-            --source https://api.nuget.org/v3/index.json
+            --no-symbols --source https://api.nuget.org/v3/index.json
           dotnet nuget push "${symbols[0]}" --api-key "$NUGET_API_KEY" \
             --source https://api.nuget.org/v3/index.json
 

@@ -47,7 +47,8 @@ publishes npm and crates.io through the `publish-registries.yml` call
 (both registered for the chained OIDC identity) and PyPI through the
 release's own inline `publish-pypi` job — PyPI's Trusted Publishing does
 not support reusable workflows, so that leg cannot ride the call
-(ADR-0710). A direct `publish-registries.yml` dispatch against the tag
+(ADR-0710) — and `Relate.Net` to NuGet through the inline `publish-nuget`
+job, whose nuget.org policy names `release.yml` (ADR-0785). A direct `publish-registries.yml` dispatch against the tag
 remains the recovery arm for every registry, PyPI included (see
 [Registry publishing](#registry-publishing)); the one-time registrations
 live in [docs/PUBLISHING.md](docs/PUBLISHING.md).
