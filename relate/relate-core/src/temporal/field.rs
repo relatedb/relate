@@ -71,16 +71,37 @@ pub(super) const AVG_NANOS_PER_MONTH: f64 = AVG_SECONDS_PER_MONTH as f64 * NANOS
 /// guard cannot drift apart.
 pub(super) const AVG_SECONDS_PER_MONTH: i128 = 2_629_746;
 
-/// The months/days half of a duration's average length in seconds
-/// (`months * AVG_SECONDS_PER_MONTH + days * 86400`) — the one fold
-/// [`super::Temporal::duration_checked`]'s overflow guard and
-/// `relations::duration_order_nanos`'s ranking key both read, so the two
-/// never restate the months/days term with their own arithmetic. Each
-/// caller adds its own sub-day term (`duration_checked`'s clamped
-/// `seconds`, the ranking key's `nanos`) on top.
+/// The day and month terms of a duration's average length in seconds
+/// (`days * 86400`, `months * AVG_SECONDS_PER_MONTH`) — the one pair of
+/// products every average-length reading shares, wide enough that neither
+/// can overflow.
+fn average_length_terms(months: i64, days: i64) -> (i128, i128) {
+    (
+        i128::from(days) * SECONDS_PER_DAY,
+        i128::from(months) * AVG_SECONDS_PER_MONTH,
+    )
+}
+
+/// The months/days half of a duration's average length in seconds — the
+/// sum of [`average_length_terms`], the one fold
+/// `relations::duration_order_nanos`'s ranking key reads; the overflow
+/// guard reads the terms through [`checked_average_length_seconds`]. Each
+/// caller adds its own sub-day term on top.
 pub(super) fn average_length_seconds(months: i64, days: i64) -> i128 {
-    i128::from(months) * AVG_SECONDS_PER_MONTH
-        + i128::from(days) * (NANOS_PER_DAY / NANOS_PER_SECOND)
+    let (day_term, month_term) = average_length_terms(months, days);
+    day_term + month_term
+}
+
+/// [`average_length_seconds`] as the reference's overflow guard evaluates
+/// it (`DurationValue.calcAverageLengthInSeconds`): the day term, the month
+/// term and their sum each must fit a `long` on their own — a month term
+/// past `long` is an overflow even when a negative day term would bring
+/// the total back — before the sub-day seconds are added.
+pub(super) fn checked_average_length_seconds(months: i64, days: i64) -> Option<i64> {
+    let (day_term, month_term) = average_length_terms(months, days);
+    i64::try_from(day_term)
+        .ok()?
+        .checked_add(i64::try_from(month_term).ok()?)
 }
 
 /// The largest `seconds` magnitude a duration accepts. The sub-day part is a
@@ -127,12 +148,6 @@ pub(super) enum DurationLane {
     Days,
     Seconds,
     SubSecond,
-}
-
-impl DurationLane {
-    /// The size of the lane index space (`lane as usize`), derived from the
-    /// last declared lane so it cannot drift from the enum.
-    pub(super) const COUNT: usize = Self::SubSecond as usize + 1;
 }
 
 /// A duration field's landing slot (see [`DurationField::slot`]): the
@@ -285,10 +300,23 @@ impl DurationField {
     /// so the map-key vocabulary is the cascade filtered, never a second
     /// name table.
     pub(super) fn from_map_key(key: &str) -> Option<Self> {
+        Self::map_fields().find(|field| field.name() == key)
+    }
+
+    /// The fields a duration map admits, in cascade order: the cascade
+    /// minus `Quarters` (see [`Self::from_map_key`]) — the one statement
+    /// of the map vocabulary.
+    pub(super) fn map_fields() -> impl Iterator<Item = Self> {
         Self::CASCADE
             .into_iter()
             .filter(|field| !matches!(field, Self::Quarters))
-            .find(|field| field.name() == key)
+    }
+
+    /// The map-admitted fields that sum into `lane`, in cascade order —
+    /// the lane's fields as the reference's builder reads them
+    /// (`years` and `months`; `hours`, `minutes` and `seconds`).
+    pub(super) fn lane_fields(lane: DurationLane) -> impl Iterator<Item = Self> {
+        Self::map_fields().filter(move |field| field.lane_and_unit().0 == lane)
     }
 }
 

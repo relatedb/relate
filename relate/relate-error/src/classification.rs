@@ -69,6 +69,7 @@ fn argument_fault_gql_status(fault: ArgumentFault) -> &'static str {
         ArgumentFault::UnknownCrs => "22N21",
         ArgumentFault::InvalidLatitude => "22N23",
         ArgumentFault::NonFiniteCoordinate => "22N24",
+        ArgumentFault::Overflow => "22N28",
         ArgumentFault::WrongType => GQLSTATUS_TYPE,
         ArgumentFault::General(_) => GQLSTATUS_GENERAL,
     }

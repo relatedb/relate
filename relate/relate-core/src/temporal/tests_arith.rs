@@ -170,87 +170,92 @@ fn times(d: &Temporal, factor: f64) -> crate::Result<Temporal> {
     scale_duration(d, DurationScaling::Multiply, DurationFactor::Float(factor))
 }
 
-/// The reference's wrapped `safeDoubleToLong` failure, spelled by hand
-/// (a pin never composes its expectation from the helper it pins).
-fn overflow(verb: &str, duration: &str, factor: &str) -> Error {
-    Error::ty(format!(
-        "Can not {verb} duration {duration} with {factor} without causing overflow."
+/// The reference's invalid-duration rejection, spelled by hand (a pin
+/// never composes its expectation from the helper it pins): an
+/// `ArgumentError` naming what the failing operation held.
+fn invalid(description: &str) -> Error {
+    Error::argument_overflow(format!(
+        "Invalid value for duration, will cause overflow. Value was {description}"
+    ))
+}
+
+/// The reference's multiply sentence for an integer factor, spelled by
+/// hand.
+fn multiply_overflow(duration: &str, factor: &str) -> Error {
+    Error::argument_overflow(format!(
+        "Can not multiply duration {duration} with {factor} without causing overflow."
     ))
 }
 
 /// A non-finite scale factor reaches the approximate chain: a zero
 /// component times infinity (or any component times NaN) is a NaN lane,
-/// rejected with the reference's invalid-duration text; a non-zero
-/// month lane times infinity is an out-of-range lane, the reference's
-/// multiply-overflow sentence naming both operands.
+/// and a non-zero month lane times infinity is an infinite one — both
+/// the reference's invalid-duration rejection naming the double as Java
+/// renders it.
 #[test]
-fn a_non_finite_scale_factor_rejects_the_nan_lane() {
-    let nan = Error::ty("Invalid value for duration, will cause overflow. Value was NaN");
-    for (spelling, factor) in [
-        ("PT0S", f64::INFINITY),
-        ("PT1S", f64::INFINITY),
-        ("PT1S", f64::NEG_INFINITY),
-        ("P1D", f64::INFINITY),
-        ("PT1S", f64::NAN),
-        ("P1M", f64::NAN),
+fn a_non_finite_scale_factor_rejects_the_lane() {
+    for (spelling, factor, named) in [
+        ("PT0S", f64::INFINITY, "NaN"),
+        // The months lane is read first: zero times infinity is its NaN.
+        ("PT1S", f64::INFINITY, "NaN"),
+        ("PT1S", f64::NEG_INFINITY, "NaN"),
+        ("P1D", f64::INFINITY, "NaN"),
+        ("PT1S", f64::NAN, "NaN"),
+        ("P1M", f64::NAN, "NaN"),
+        ("P1M", f64::INFINITY, "Infinity"),
+        ("P1M", f64::NEG_INFINITY, "-Infinity"),
     ] {
         let d = parse_iso("duration", spelling).unwrap();
-        assert_eq!(times(&d, factor), Err(nan.clone()), "{spelling} * {factor}");
+        assert_eq!(
+            times(&d, factor),
+            Err(invalid(named)),
+            "{spelling} * {factor}"
+        );
     }
-    let months = parse_iso("duration", "P1M").unwrap();
-    assert_eq!(
-        times(&months, f64::INFINITY),
-        Err(overflow("multiply", "P1M", "Double(Infinity)"))
-    );
-    assert_eq!(
-        times(&months, f64::NEG_INFINITY),
-        Err(overflow("multiply", "P1M", "Double(-Infinity)"))
-    );
 }
 
-/// An out-of-range lane names the operation, the duration and the
-/// factor as the reference's value classes render them (probed live,
-/// Neo4j 2026.10.1): `Long(n)` for an integer, Java's `%e` for a float —
-/// the shortest digits rounded half-up (`1.2345675e300` is
-/// `1.234568e+300` though its exact binary value sits below the tie).
+/// An out-of-range lane double is the invalid-duration rejection naming
+/// the double (Java's `Double.toString`); the lanes are checked months
+/// first. An integer factor's lane past `long` keeps the multiply
+/// sentence with `Long(n)`.
 #[test]
-fn an_out_of_range_lane_names_the_operation_and_operands() {
+fn an_out_of_range_lane_names_the_double() {
     let cases: [(&str, DurationScaling, DurationFactor, Error); 6] = [
         (
             "P1Y2M3DT4.5S",
             DurationScaling::Multiply,
             DurationFactor::Float(1e300),
-            overflow("multiply", "P1Y2M3DT4.5S", "Double(1.000000e+300)"),
+            invalid("1.4E301"),
         ),
         (
             "PT-0.5S",
             DurationScaling::Multiply,
             DurationFactor::Float(-1.2345675e300),
-            overflow("multiply", "PT-0.5S", "Double(-1.234568e+300)"),
+            invalid("1.2345675E300"),
         ),
         (
             "P1M",
             DurationScaling::Multiply,
             DurationFactor::Float(123456789.123e15),
-            overflow("multiply", "P1M", "Double(1.234568e+23)"),
+            invalid("1.23456789123E23"),
         ),
         (
             "P3M",
             DurationScaling::Multiply,
             DurationFactor::Integer(4611686018427387904),
-            overflow("multiply", "P3M", "Long(4611686018427387904)"),
+            multiply_overflow("P3M", "Long(4611686018427387904)"),
         ),
         (
             "PT1S",
             DurationScaling::Divide,
             DurationFactor::Float(1e-310),
-            overflow("divide", "PT1S", "Double(1.000000e-310)"),
+            invalid("Infinity"),
         ),
         (
             "-P1M",
             DurationScaling::Divide,
             DurationFactor::Float(-0.0),
-            overflow("divide", "P-1M", "Double(-0.000000e+00)"),
+            invalid("Infinity"),
         ),
     ];
     for (spelling, scaling, factor, expected) in cases {
@@ -303,13 +308,11 @@ fn division_divides_each_lane() {
     }
     assert_eq!(
         divide("P1M1D", DurationFactor::Float(0.0)),
-        Err(overflow("divide", "P1M1D", "Double(0.000000e+00)"))
+        Err(invalid("Infinity"))
     );
     assert_eq!(
         divide("P1D", DurationFactor::Float(0.0)),
-        Err(Error::ty(
-            "Invalid value for duration, will cause overflow. Value was NaN"
-        ))
+        Err(invalid("NaN"))
     );
 }
 
@@ -322,18 +325,14 @@ fn scaling_past_the_i64_seconds_field_is_an_error() {
     let max = construct_duration(Some(&dur_map(&[("seconds", i64::MAX)]))).unwrap();
     // The unscaled and identity-scaled forms are representable.
     assert!(times(&max, 1.0).is_ok());
-    assert_eq!(
-        times(&max, 2.0),
-        Err(overflow(
-            "multiply",
-            "PT2562047788015215H30M7S",
-            "Double(2.000000e+00)"
-        ))
-    );
+    assert_eq!(times(&max, 2.0), Err(invalid("1.8446744073709552E19")));
     // The same bound applies to duration + duration.
     assert_eq!(
         add_duration(&max, &max),
-        Err(Error::ty("temporal value out of range"))
+        Err(Error::argument_overflow(
+            "Can not add duration PT2562047788015215H30M7S and PT2562047788015215H30M7S \
+             without causing overflow."
+        ))
     );
 }
 
@@ -347,13 +346,17 @@ fn scaling_past_the_i64_seconds_field_is_an_error() {
 fn the_average_length_bound_applies_to_every_producer() {
     // 4e12 months fits `i64` but is ~1.05e19 average seconds.
     let months = 4_000_000_000_000i64;
+    let invalid_months = Error::argument_overflow(
+        "Invalid value for duration, will cause overflow. \
+         Value was months=4000000000000, days=0, seconds=0, nanos=0",
+    );
     assert_eq!(
         construct_duration(Some(&dur_map(&[("months", months)]))),
-        Err(Error::ty("temporal value out of range"))
+        Err(invalid_months.clone())
     );
     assert_eq!(
         parse_iso("duration", "P4000000000000M"),
-        Err(Error::ty("temporal value out of range"))
+        Err(invalid_months.clone())
     );
     let value = Temporal::Duration {
         months,
@@ -366,11 +369,14 @@ fn the_average_length_bound_applies_to_every_producer() {
             DurationScaling::Multiply,
             DurationFactor::Float(1.0)
         ),
-        Err(Error::ty("temporal value out of range"))
+        Err(invalid_months.clone())
     );
     assert_eq!(
         add_duration(&value, &value),
-        Err(Error::ty("temporal value out of range"))
+        Err(Error::argument_overflow(
+            "Invalid value for duration, will cause overflow. \
+             Value was months=8000000000000, days=0, seconds=0, nanos=0"
+        ))
     );
 }
 

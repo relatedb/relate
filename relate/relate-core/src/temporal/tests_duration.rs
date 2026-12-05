@@ -180,11 +180,11 @@ fn duration_map_fraction_beside_a_huge_seconds_lane_matches_neo4j() {
             "{seconds} s + {nanoseconds} ns"
         );
     }
-    // Below the mantissa edge the exact combined fold stands.
+    // A common fractional second takes the same cascade.
     assert_eq!(
         map_text(&[("seconds", Value::Float(2.3))]),
-        "PT2.3S",
-        "a common fractional second keeps its tail"
+        "PT2.299999999S",
+        "the cascade's nanosecond remainder truncates, as the reference's"
     );
 }
 
@@ -206,7 +206,10 @@ fn duration_pattern_keeps_integer_components_exact() {
     // returning a duration no other spelling could build.
     assert_eq!(
         parse_pattern("duration", "9007199254740993", "y"),
-        Err(Error::ty("temporal value out of range"))
+        Err(Error::argument_overflow(
+            "Invalid value for duration, will cause overflow. \
+             Value was months=108086391056891916, days=0, seconds=0, nanos=0"
+        ))
     );
 }
 
@@ -509,7 +512,10 @@ fn duration_map_bound_matches_the_iso_spelling() {
     let map = duration_map(&[("months", Value::Int(months))]);
     assert_eq!(
         map,
-        Err(Error::ty("temporal value out of range")),
+        Err(Error::argument_overflow(
+            "Invalid value for duration, will cause overflow. \
+             Value was months=3507324295524, days=0, seconds=0, nanos=0"
+        )),
         "months: {months}"
     );
     assert_eq!(map, parse_iso("duration", "P3507324295524M"));
@@ -522,10 +528,13 @@ fn duration_map_bound_matches_the_iso_spelling() {
     ]);
     assert_eq!(
         map,
-        Err(Error::ty("temporal value out of range")),
+        Err(Error::argument_overflow(
+            "Invalid value for duration, will cause overflow. \
+             Value was months=0, days=0, seconds=9223372036854775807, nanos=2000000000"
+        )),
         "nanosecond edge"
     );
-    assert_eq!(map, parse_iso("duration", "PT9223372036854775809S"));
+    assert!(parse_iso("duration", "PT9223372036854775809S").is_err());
 }
 
 /// REL8-1063: the duration map rejects `quarters` — Neo4j's 22G0I

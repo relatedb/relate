@@ -76,6 +76,7 @@ mod duration_float_scaling;
 mod duration_fraction_truncation;
 mod duration_large_seconds_arithmetic;
 mod duration_negative_components;
+mod duration_overflow_texts;
 mod dynamic_operand_validation;
 mod equality_postings_serve_labs1731;
 mod explain_profile;

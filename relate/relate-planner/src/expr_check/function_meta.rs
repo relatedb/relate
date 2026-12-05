@@ -10,7 +10,7 @@
 //! the single place per-name call rules fire.
 
 use relate_core::{
-    builtin_arity, integer_args, ArityContract, Error, Result, Value,
+    builtin_arity, integer_args, ArgumentFault, ArityContract, Error, Result, Value,
     FUNCTION_REQUIRES_ONE_ARGUMENT, LENGTH_REQUIRES_A_PATH,
 };
 use relate_ir::Expr;
@@ -347,8 +347,10 @@ fn rule_size_argument(env: &Env, args: &[Expr]) -> Result<()> {
 /// front-end rejection, not a row-time one (live Neo4j: `date('2022-1')` is a
 /// SyntaxError). The construction's own argument-value class — an out-of-range
 /// zone offset, a named zone on a date-less time — is live's ArgumentError and
-/// is kept; every other failure (the parse/type faults) is the compile-time
-/// SyntaxError class. The field-map form and the CIP-228 `(value, pattern)`
+/// is kept; a duration whose lanes overflow (a value fault, live's
+/// run-time ArgumentError under 22N28) is left to the run-time call, so
+/// a statement that never reaches it never fails; every other failure
+/// (the parse/type faults) is the compile-time SyntaxError class. The field-map form and the CIP-228 `(value, pattern)`
 /// form keep their runtime classes (their corpus contract pins run-time
 /// invalidity).
 fn check_static_temporal_construction(name: &str, args: &[Expr]) -> Result<()> {
@@ -363,6 +365,10 @@ fn check_static_temporal_construction(name: &str, args: &[Expr]) -> Result<()> {
     }
     match relate_core::temporal::construct_named(name, std::slice::from_ref(&value)) {
         Ok(_) => Ok(()),
+        Err(Error::ArgumentValue {
+            fault: ArgumentFault::Overflow,
+            ..
+        }) => Ok(()),
         Err(e @ (Error::ArgumentError(_) | Error::Syntax(_))) => Err(e),
         // The class moves to Syntax; the typed detail must not carry the old
         // class prefix into the new message.

@@ -80,6 +80,10 @@ pub enum ArgumentFault {
     /// A wrong-typed argument (22N27, classified under the type family's
     /// 22G03).
     WrongType,
+    /// A value past a stored range: a duration whose lanes cannot be
+    /// stored, or a combined or scaled lane past `long` (22N28 under the
+    /// `NumberOutOfRange` token).
+    Overflow,
     /// A site with no GQLSTATUS of its own: the detail token names `kind`
     /// and the classifier keeps the general status.
     General(ErrorKind),
@@ -94,6 +98,7 @@ impl ArgumentFault {
             | Self::UnknownCrs
             | Self::InvalidLatitude
             | Self::NonFiniteCoordinate => ErrorKind::InvalidArgumentValue,
+            Self::Overflow => ErrorKind::NumberOutOfRange,
             Self::General(kind) => kind,
         }
     }
@@ -351,6 +356,14 @@ impl Error {
             fault,
             detail: detail.into(),
         }
+    }
+
+    /// A run-time overflow rejection in the `ArgumentError` class
+    /// ([`ArgumentFault::Overflow`]): the reference reports a duration
+    /// that cannot be stored, and an add/subtract/scale past `long`, as
+    /// one `ArgumentError` under 22N28.
+    pub fn argument_overflow(detail: impl Into<String>) -> Self {
+        Self::argument_value_fault(ArgumentFault::Overflow, detail)
     }
 
     /// A uniqueness violation naming the violated constraint — the typed

@@ -118,7 +118,7 @@ pub fn average_duration(a: DurationAverages) -> Result<Temporal> {
     // approximate: the one canonical chain; its nanosecond sign fixup
     // only re-splits the total, so one checked i128 total-nanoseconds is
     // the same stored value.
-    let f = a.0.approximate()?;
+    let f = a.0.approximate()?.fields();
     let total_nanos = f.nanos;
     // normalize: whole days out of the seconds lane, avg's own step. The
     // seam leaves the sub-second lane inside [0, NANOS_PER_SECOND), so

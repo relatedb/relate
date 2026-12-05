@@ -12,7 +12,7 @@ use crate::{bare_type_name, Error, Result, Value};
 use super::clock::now_value;
 use super::clock::{self, ClockKind};
 use super::constructor_name::base_spelling;
-use super::exact::{exact_number, DurationTiers, ExactNumber};
+use super::exact::{exact_number, DurationLanes, ExactNumber};
 use super::field::DurationLane;
 use super::field::NANOS_PER_DAY;
 use super::field_rules::{
@@ -22,8 +22,9 @@ use super::field_rules::{
 use super::parse::{parse_iso, parse_pattern};
 use super::zone::{add_offset, apply_timezone, offset_from_map, IanaAt, ResolvedZone};
 use super::{
-    checked_lane, civil_from_days, weekday_from_i, CivilZonedFields, DurationField, Temporal,
-    MONTHS_PER_QUARTER, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND,
+    civil_from_days, invalid_duration, weekday_from_i, CivilZonedFields, DurationBound,
+    DurationField, Temporal, MONTHS_PER_QUARTER, NANOS_PER_MICRO, NANOS_PER_MILLI,
+    NANOS_PER_SECOND,
 };
 
 /// The integer a temporal component map holds under `k`, or `None` when the
@@ -747,15 +748,28 @@ fn duration_from_map(m: &Fields) -> Result<Temporal> {
     if let Some(integers) = integers {
         return integral_duration(&integers);
     }
-    let mut tiers = DurationTiers::default();
-    for (field, number) in &values {
-        let slot = field.slot(&mut tiers);
-        slot.accumulator.add(*number, slot.scale)?;
+    // Any float field sends the whole map through the reference's
+    // `double` lane cascade: every field a `double`, each lane summed in
+    // its unit (`years * 12 + months`, `hours * 3600 + minutes * 60 +
+    // seconds`, …) and folded through `approximate`, whose lane cast
+    // rejects a NaN or out-of-range double naming it.
+    let lane = |lane: DurationLane| {
+        DurationField::lane_fields(lane).fold(0.0, |sum, field| {
+            let value = values.get(&field).map_or(0.0, |number| match number {
+                ExactNumber::Int(i) => *i as f64,
+                ExactNumber::Float(f) => *f,
+            });
+            sum + value * field.lane_and_unit().1 as f64
+        })
+    };
+    DurationLanes {
+        months: lane(DurationLane::Months),
+        days: lane(DurationLane::Days),
+        seconds: lane(DurationLane::Seconds),
+        nanos: lane(DurationLane::SubSecond),
     }
-    // The map path is approximate (Neo4j's float `mul`/`div` chain), so the
-    // loose-triple seam at the approximate bound stays.
-    let f = tiers.finish()?;
-    Temporal::duration_checked(f.months, f.days, f.nanos)
+    .approximate()?
+    .to_temporal(DurationBound::Approximate)
 }
 
 /// Build a duration from integer map fields through Neo4j's lane arithmetic:
@@ -771,22 +785,26 @@ fn integral_duration(values: &std::collections::BTreeMap<DurationField, i128>) -
     // field added to the vocabulary cannot be dropped from a lane. An absent
     // field contributes zero. The nanosecond tier splits at whole seconds: its
     // seconds lane counts in seconds, its sub-second lane in nanoseconds.
-    let mut lanes = [0i128; DurationLane::COUNT];
-    for field in DurationField::CASCADE {
-        let Some(n) = values.get(&field) else {
-            continue;
-        };
-        let (lane, unit) = field.lane_and_unit();
-        lanes[lane as usize] += n * unit;
-    }
-    let lane = |lane: DurationLane| checked_lane(lanes[lane as usize], "duration()");
+    // The sums are exact; a lane past `long` is the reference's
+    // invalid-duration rejection naming the lane's own fields as the
+    // builder reads them (`years=…, months=…`, `hours=…, minutes=…,
+    // seconds=…`).
+    let lane = |lane: DurationLane| {
+        let fields = || DurationField::lane_fields(lane);
+        let value = |field: DurationField| values.get(&field).copied().unwrap_or(0);
+        let total: i128 = fields()
+            .map(|field| value(field) * field.lane_and_unit().1)
+            .sum();
+        i64::try_from(total).map_err(|_| {
+            let named: Vec<String> = fields()
+                .map(|field| format!("{}={}", field.name(), value(field)))
+                .collect();
+            invalid_duration(named.join(", "))
+        })
+    };
     let months = lane(DurationLane::Months)?;
     let days = lane(DurationLane::Days)?;
     let seconds = lane(DurationLane::Seconds)?;
     let subsecond = lane(DurationLane::SubSecond)?;
-    Temporal::duration_checked_exact(
-        months,
-        days,
-        i128::from(seconds) * NANOS_PER_SECOND + i128::from(subsecond),
-    )
+    Temporal::duration_checked_lanes(months, days, seconds, subsecond, DurationBound::Exact)
 }

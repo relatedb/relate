@@ -180,3 +180,6 @@ The probes fix the rule's extent:
 - [ADR-0788](./0788-duration-scaling-divides-lanes-and-arithmetic-typed-everywhere.md)
   applies this NaN rejection to duration division too: a float zero
   divisor divides each lane, and a zero lane is the NaN rejection.
+- [ADR-0790](./0790-duration-overflow-names-its-lanes-and-integer-scaling-is-exact.md)
+  records the reference's other duration overflow sentences and moves
+  this NaN rejection to the `ArgumentError` class, its text unchanged.

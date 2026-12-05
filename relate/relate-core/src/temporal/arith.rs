@@ -16,7 +16,9 @@ use super::exact::DurationFields;
 use super::zone::{
     add_offset, calendar_zone, frame_offset_at_utc, resolve_frame, sub_offset, OverlapPolicy,
 };
-use super::{nanos_to_time, range_err, split_seconds, time_to_nanos, Temporal, NANOS_PER_DAY};
+use super::{
+    nanos_to_time, range_err, split_seconds, time_to_nanos, DurationBound, Temporal, NANOS_PER_DAY,
+};
 
 /// Days from 1970-01-01 to `year-month-day` in the proleptic Gregorian
 /// calendar (days-from-civil over i128, so civil years — i64, parsed
@@ -183,19 +185,6 @@ fn shift_time_of_day(tm: NaiveTime, nanos: i128) -> NaiveTime {
 /// ([`DurationFields`](super::exact::DurationFields), the model
 /// [`duration_fields`] extracts and every add/subtract arm consumes).
 impl DurationFields {
-    /// The componentwise sum, each field checked — a sum past a field's
-    /// bound is the range error, never a wrap.
-    pub(super) fn added(self, other: Self) -> Result<Self> {
-        Ok(Self {
-            months: self
-                .months
-                .checked_add(other.months)
-                .ok_or_else(range_err)?,
-            days: self.days.checked_add(other.days).ok_or_else(range_err)?,
-            nanos: self.nanos.checked_add(other.nanos).ok_or_else(range_err)?,
-        })
-    }
-
     /// The checked componentwise negation: the one spelling of
     /// `-months / -days / -nanos`, shared by subtraction's additive twin
     /// and the ISO parse's leading sign.
@@ -207,9 +196,20 @@ impl DurationFields {
         })
     }
 
+    /// The stored triple as a duration value, unchecked — a value that
+    /// already passed the seam (an operand), rendered in an overflow
+    /// sentence.
+    pub(super) fn to_value(self) -> Temporal {
+        Temporal::Duration {
+            months: self.months,
+            days: self.days,
+            nanos: self.nanos,
+        }
+    }
+
     /// The close-back to a value through the one assembly seam, which
-    /// applies the representability bound — the mirror of [`Self::added`]
-    /// and [`Self::negated`], so no producer hand-unpacks the triple.
+    /// applies the representability bound — the mirror of
+    /// [`Self::negated`], so no producer hand-unpacks the triple.
     pub(super) fn to_temporal_exact(self) -> Result<Temporal> {
         Temporal::duration_checked_exact(self.months, self.days, self.nanos)
     }
@@ -262,12 +262,56 @@ fn checked_add_nanos(dt: NaiveDateTime, nanos: i128) -> Result<NaiveDateTime> {
     checked_add_dur(dt, ChronoDur::new(secs, sub_second))
 }
 
-/// `duration + duration`: the componentwise sum through the one assembly
-/// seam, which applies the representability bound — a sum past it is the
-/// same overflow the constructors report, and the exact sum carries the
-/// strict stored-model bound.
-fn add_durations(a: DurationFields, b: DurationFields) -> Result<Temporal> {
-    a.added(b)?.to_temporal_exact()
+/// Which of the two duration-combining operators a duration pair goes
+/// through: the lanes combine one way, and the overflow sentence names
+/// the operation.
+#[derive(Clone, Copy)]
+enum DurationSum {
+    Add,
+    Subtract,
+}
+
+impl DurationSum {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Subtract => "subtract",
+        }
+    }
+
+    fn apply(self, left: i128, right: i128) -> i128 {
+        match self {
+            Self::Add => left + right,
+            Self::Subtract => left - right,
+        }
+    }
+}
+
+/// `duration ± duration`, lane by lane as the reference engine does:
+/// months, days and seconds each combine in a `long` (a lane past it is
+/// the sentence naming both operands), the sub-second counts combine
+/// unnormalized, and the result goes through the one assembly seam, which
+/// applies the representability bound — its overflow names the combined
+/// lanes. The exact sum carries the strict stored-model bound.
+fn combine_durations(a: DurationFields, b: DurationFields, op: DurationSum) -> Result<Temporal> {
+    let lane = |left: i64, right: i64| i64::try_from(op.apply(i128::from(left), i128::from(right)));
+    let (a_seconds, a_nanos) = split_seconds(a.nanos);
+    let (b_seconds, b_nanos) = split_seconds(b.nanos);
+    let seconds = op.apply(a_seconds, b_seconds);
+    let overflow = || {
+        Error::argument_overflow(format!(
+            "Can not {} duration {} and {} without causing overflow.",
+            op.verb(),
+            a.to_value().iso_string(),
+            b.to_value().iso_string()
+        ))
+    };
+    let months = lane(a.months, b.months).map_err(|_| overflow())?;
+    let days = lane(a.days, b.days).map_err(|_| overflow())?;
+    let seconds = i64::try_from(seconds).map_err(|_| overflow())?;
+    let nanos = i64::try_from(op.apply(a_nanos, b_nanos))
+        .expect("two sub-second counts combine inside i64");
+    Temporal::duration_checked_lanes(months, days, seconds, nanos, DurationBound::Exact)
 }
 
 /// Apply a duration's three fields to a civil datetime — the
@@ -375,18 +419,7 @@ pub fn add_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
 /// through: `t` plus the duration components `f`, by `t`'s kind.
 fn add_fields(t: &Temporal, f: DurationFields) -> Result<Temporal> {
     match t {
-        Temporal::Duration {
-            months,
-            days,
-            nanos,
-        } => add_durations(
-            DurationFields {
-                months: *months,
-                days: *days,
-                nanos: *nanos,
-            },
-            f,
-        ),
+        Temporal::Duration { .. } => combine_durations(duration_fields(t)?, f, DurationSum::Add),
         Temporal::Date(date) => Ok(Temporal::Date(add_to_date(*date, f)?)),
         Temporal::LocalDateTime(dt) => Ok(Temporal::LocalDateTime(add_months_days_nanos(*dt, f)?)),
         Temporal::DateTime { utc, offset, zone } => {
@@ -409,7 +442,15 @@ fn add_fields(t: &Temporal, f: DurationFields) -> Result<Temporal> {
 }
 
 pub fn sub_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
-    add_fields(t, duration_fields(d)?.negated()?)
+    let f = duration_fields(d)?;
+    match t {
+        // Duration minus duration subtracts lane by lane — the overflow
+        // sentence names the right operand as written, not negated.
+        Temporal::Duration { .. } => {
+            combine_durations(duration_fields(t)?, f, DurationSum::Subtract)
+        }
+        _ => add_fields(t, f.negated()?),
+    }
 }
 
 /// The arithmetic a duration is scaled by: `duration * n` (either operand
@@ -421,19 +462,19 @@ pub enum DurationScaling {
 }
 
 impl DurationScaling {
-    /// The verb of the reference's overflow sentence.
-    fn verb(self) -> &'static str {
+    /// One `double` lane scaled: multiplied by the factor, or divided by
+    /// it.
+    fn scaled(self, lane: f64, factor: f64) -> f64 {
         match self {
-            Self::Multiply => "multiply",
-            Self::Divide => "divide",
+            Self::Multiply => lane * factor,
+            Self::Divide => lane / factor,
         }
     }
 }
 
-/// The number a duration is scaled by, keeping the operand's kind: the
-/// lanes scale as `double`s either way, but the overflow sentence names
-/// the operand as the reference's value class renders it (`Long(3)`,
-/// `Double(3.000000e+00)`).
+/// The number a duration is scaled by, keeping the operand's kind: an
+/// integer multiplies the lanes exactly, a float scales them as
+/// `double`s.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DurationFactor {
     Integer(i64),
@@ -456,17 +497,6 @@ impl DurationFactor {
             Self::Float(f) => f,
         }
     }
-
-    /// The reference value class's `toString` (`Long(n)`, `Double(…)` over
-    /// Java's `%e`): the value module's one rendering of it,
-    /// [`Value::pretty_print`].
-    fn text(self) -> String {
-        match self {
-            Self::Integer(i) => Value::Int(i),
-            Self::Float(f) => Value::Float(f),
-        }
-        .pretty_print()
-    }
 }
 
 /// Scale a duration by a number (openCypher `duration * n` / `duration / n`).
@@ -475,34 +505,62 @@ pub fn scale_duration(
     scaling: DurationScaling,
     factor: DurationFactor,
 ) -> Result<Temporal> {
-    // The reference engine's `mul`/`div` scales each stored component as
-    // one `double` — multiplied by the factor, or divided by it (never
-    // multiplied by its reciprocal: `duration('PT0.000000049S') / 49` is
-    // `PT0.000000001S`, where `49 * (1 / 49)` truncates to zero) — and
-    // folds the result through its `approximate` cascade. A float zero
-    // divisor is no error of its own: each lane answers its IEEE quotient
-    // and the cascade judges it. The lane read (`DurationFields::lanes`)
-    // splits the stored nanosecond total into its floored seconds and
-    // non-negative sub-second pair (the reference's stored fields), so a
-    // large factor scales seconds in seconds — one nanosecond `double`
-    // would round the total above 2^53 nanoseconds
-    // (`duration('PT1H') * 1.0E15` is exactly `PT1000000000000000H`).
     let fields = duration_fields(t)?;
-    let n = factor.as_f64();
-    let lanes = fields.lanes().map(|lane| match scaling {
-        DurationScaling::Multiply => lane * n,
-        DurationScaling::Divide => lane / n,
-    });
-    // A lane whose whole part leaves the `i64` range is the reference's
-    // wrapped `safeDoubleToLong` failure, naming the operation and both
-    // operands.
-    let overflow = || {
-        Error::ty(format!(
-            "Can not {} duration {} with {} without causing overflow.",
-            scaling.verb(),
-            t.iso_string(),
-            factor.text()
-        ))
-    };
-    lanes.approximate_or(&overflow)?.to_temporal()
+    match (scaling, factor) {
+        // The reference engine multiplies by an integer on the `long`
+        // path: each stored lane (months, days, floored seconds and the
+        // sub-second count) times the factor, exact, any lane past `long`
+        // the sentence naming both operands — no `double` rounding
+        // (`PT0.000000001S * 9007199254740993` keeps its last
+        // nanosecond). The products are the constructor's lanes, so the
+        // representability bound names them.
+        (DurationScaling::Multiply, DurationFactor::Integer(n)) => {
+            let lane = |value: i128| {
+                // A stored seconds lane is `i64`-bounded, but the product is
+                // checked all the same: no stored value can panic it.
+                value
+                    .checked_mul(i128::from(n))
+                    .and_then(|product| i64::try_from(product).ok())
+                    .ok_or_else(|| {
+                        Error::argument_overflow(format!(
+                            "Can not multiply duration {} with {} without causing overflow.",
+                            t.iso_string(),
+                            Value::Int(n).pretty_print()
+                        ))
+                    })
+            };
+            let (seconds, sub_second) = split_seconds(fields.nanos);
+            Temporal::duration_checked_lanes(
+                lane(i128::from(fields.months))?,
+                lane(i128::from(fields.days))?,
+                lane(seconds)?,
+                lane(sub_second)?,
+                DurationBound::Exact,
+            )
+        }
+        // Otherwise (a float factor either way, and the divisor: the
+        // reference's `div` takes a `double` whatever the divisor's type)
+        // the engine scales each stored component as one `double` —
+        // multiplied by the factor, or divided by it (never multiplied by
+        // its reciprocal: `duration('PT0.000000049S') / 49` is
+        // `PT0.000000001S`, where `49 * (1 / 49)` truncates to zero) — and
+        // folds the result through its `approximate` cascade, whose lane
+        // cast rejects a NaN or out-of-range double naming it
+        // (`Value was Infinity`). A float zero divisor is no error of its
+        // own: each lane answers its IEEE quotient and the cascade judges
+        // it, months first. The lane read (`DurationFields::lanes`)
+        // splits the stored nanosecond total into its floored seconds and
+        // non-negative sub-second pair (the reference's stored fields), so
+        // a large factor scales seconds in seconds — one nanosecond
+        // `double` would round the total above 2^53 nanoseconds
+        // (`duration('PT1H') * 1.0E15` is exactly `PT1000000000000000H`).
+        _ => {
+            let n = factor.as_f64();
+            fields
+                .lanes()
+                .map(|lane| scaling.scaled(lane, n))
+                .approximate()?
+                .to_temporal(DurationBound::Approximate)
+        }
+    }
 }

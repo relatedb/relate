@@ -14,9 +14,40 @@
 use crate::{Error, Result, Value};
 
 use super::{
-    f64_to_i128_range, f64_to_i64_range, range_err, saturating_trunc_i64, saturating_trunc_i64_or,
-    split_seconds, AVG_NANOS_PER_MONTH, NANOS_PER_DAY, NANOS_PER_SECOND,
+    range_err, split_seconds, unsafe_double_err, DurationBound, Temporal, AVG_NANOS_PER_MONTH,
+    NANOS_PER_DAY, NANOS_PER_SECOND,
 };
+
+/// f64 → i128 for a lane's whole part; 1e38 is comfortably below
+/// i128::MAX ≈ 1.7e38. A value past it (or non-finite) is the reference's
+/// `safeDoubleToLong` rejection, naming the double.
+pub(super) fn f64_to_i128_range(v: f64) -> Result<i128> {
+    if v.is_finite() && v.abs() < 1.0e38 {
+        Ok(v as i128)
+    } else {
+        Err(unsafe_double_err(v))
+    }
+}
+
+/// `2^63` as an `f64`: the value `i64::MAX` rounds to, which Java's
+/// saturating `(long)` cast sends back to `i64::MAX` — the bound the
+/// approximate chain's whole-part casts share.
+pub(super) const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+
+/// The reference's `DurationValue.safeDoubleToLong`: a NaN, or a double
+/// outside `[-2^63, 2^63]`, is the invalid-duration rejection naming the
+/// double as Java renders it (`NaN`, `Infinity`, `1.0E20`); anything else
+/// truncates toward zero, `2^63` (the `f64` image of `i64::MAX`)
+/// saturating back to `i64::MAX`. The one cast every approximate lane
+/// takes — the avg fold, scaling, the float map constructor and the
+/// lanes-apart fold alike — so the saturating special case and the
+/// rejection are stated once.
+pub(super) fn saturating_trunc_i64(v: f64) -> Result<i64> {
+    if v.is_nan() || v > TWO_POW_63 || v < -TWO_POW_63 {
+        return Err(unsafe_double_err(v));
+    }
+    Ok(v as i64)
+}
 
 /// One duration field's number, keeping an integer exact: `as_number`
 /// promotes an `Int` to `f64` (losing every digit above 2^53), which
@@ -62,16 +93,6 @@ pub(super) struct ExactAccumulator {
 }
 
 impl ExactAccumulator {
-    /// Add one field's number under its unit `scale`.
-    pub(super) fn add(&mut self, number: ExactNumber, scale: i128) -> Result<()> {
-        match number {
-            ExactNumber::Int(v) => {
-                add_exact_nanos(&mut self.whole, v.checked_mul(scale).ok_or_else(range_err)?)
-            }
-            ExactNumber::Float(v) => self.add_float(v * scale as f64),
-        }
-    }
-
     /// Add one parsed numeral's whole part: `whole * scale` exactly. The
     /// grammar applies the numeral's sign before the call, so every add
     /// path here takes a signed value (the same convention as [`Self::add`]).
@@ -211,8 +232,8 @@ impl DurationTiers {
             join_seconds_and_nanos(f64_to_i128_range(seconds_whole)?, nanos)?
         };
         Ok(DurationFields {
-            months: f64_to_i64_range(months_whole)?,
-            days: f64_to_i64_range(days_whole)?,
+            months: saturating_trunc_i64(months_whole)?,
+            days: saturating_trunc_i64(days_whole)?,
             nanos: total_nanos,
         })
     }
@@ -289,23 +310,20 @@ impl DurationLanes {
     /// ([`super::arith::scale_duration`]) folds the stored triple through
     /// it; the parsers keep [`DurationTiers`]'s exact integer lanes
     /// instead, so a parsed numeral above 2^53 stays exact — a luxury a
-    /// scaling factor never has, every scaled component being a `double`
-    /// in the reference engine.
+    /// float scaling factor never has, every component it scales being a
+    /// `double` in the reference engine.
     ///
     /// Distinct from [`DurationTiers::finish`]'s fractional path on
     /// purpose: that fold keeps the exact-lane sum in one nanosecond
     /// `double`, while this one carries seconds in seconds — the unit the
     /// reference engine's `mul`/`div` scales in, so a large factor never
     /// rounds a nanosecond total above 2^53.
-    pub(super) fn approximate(self) -> Result<DurationFields> {
-        self.approximate_or(&range_err)
-    }
-
-    /// [`DurationLanes::approximate`] with the caller's out-of-range
-    /// error for a lane whose whole part leaves the `i64` range
-    /// ([`saturating_trunc_i64_or`]) — scaling's multiply/divide sentence.
-    pub(super) fn approximate_or(self, out_of_range: &dyn Fn() -> Error) -> Result<DurationFields> {
-        let whole = |v: f64| saturating_trunc_i64_or(v, out_of_range);
+    ///
+    /// The four `long` lanes come back as the reference's constructor
+    /// receives them ([`DurationParts`]), so a value its representability
+    /// bound rejects names them.
+    pub(super) fn approximate(self) -> Result<DurationParts> {
+        let whole = saturating_trunc_i64;
         let months_whole = whole(self.months)?;
         let month_nanos = AVG_NANOS_PER_MONTH * (self.months - months_whole as f64);
         let days = self.days + month_nanos / NANOS_PER_DAY as f64;
@@ -315,15 +333,45 @@ impl DurationLanes {
         let seconds_whole = whole(seconds)?;
         let second_nanos = NANOS_PER_SECOND as f64 * (seconds - seconds_whole as f64);
         let nanos_whole = whole(self.nanos + second_nanos)?;
-        // `seconds * 1e9 + nanos` cannot leave `i128` (both lanes are
-        // `i64`), and the Euclidean split the readers share re-normalizes
-        // a nanos count past one second — the reference engine's
-        // `newDuration` fold.
-        Ok(DurationFields {
+        Ok(DurationParts {
             months: months_whole,
             days: days_whole,
-            nanos: i128::from(seconds_whole) * NANOS_PER_SECOND + i128::from(nanos_whole),
+            seconds: seconds_whole,
+            nanos: nanos_whole,
         })
+    }
+}
+
+/// The four `long` lanes the reference engine's duration constructor
+/// receives — months, days, seconds and a nanosecond count that need not
+/// be normalized below one second. Assembly folds them into the stored
+/// triple ([`Self::to_temporal`] checks the representability bound and an
+/// overflow names these lanes; [`Self::fields`] is the unchecked fold the
+/// avg normalizer reads). The total `seconds * 1e9 + nanos` cannot leave
+/// `i128` (both lanes are `i64`), and the Euclidean split the readers
+/// share re-normalizes a nanos count past one second — the reference
+/// engine's `newDuration` fold.
+#[derive(Clone, Copy)]
+pub(super) struct DurationParts {
+    pub(super) months: i64,
+    pub(super) days: i64,
+    pub(super) seconds: i64,
+    pub(super) nanos: i64,
+}
+
+impl DurationParts {
+    /// The stored triple, unchecked.
+    pub(super) fn fields(self) -> DurationFields {
+        DurationFields {
+            months: self.months,
+            days: self.days,
+            nanos: i128::from(self.seconds) * NANOS_PER_SECOND + i128::from(self.nanos),
+        }
+    }
+
+    /// The close-back through the one assembly seam, under `bound`.
+    pub(super) fn to_temporal(self, bound: DurationBound) -> Result<Temporal> {
+        Temporal::duration_checked_lanes(self.months, self.days, self.seconds, self.nanos, bound)
     }
 }
 
@@ -366,7 +414,7 @@ mod tests {
     #[test]
     fn float_components_fold_down_tiers() {
         let mut tiers = DurationTiers::default();
-        tiers.months.add(ExactNumber::Float(1.5), 1).unwrap();
+        tiers.months.add_float(1.5).unwrap();
         let f = tiers.finish().unwrap();
         assert_eq!((f.months, f.days), (1, 15));
         assert_eq!(f.nanos, (5 * 3600 + 14 * 60 + 33) * 1_000_000_000);
@@ -387,7 +435,7 @@ mod tests {
         let mut tiers = DurationTiers::default();
         tiers
             .seconds
-            .add(ExactNumber::Int(i128::from(i64::MAX)), NANOS_PER_SECOND)
+            .add_whole(i128::from(i64::MAX), NANOS_PER_SECOND)
             .unwrap();
         assert_eq!(
             tiers.finish().unwrap().nanos,

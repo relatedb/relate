@@ -92,3 +92,15 @@ derived-type model).
   out-of-range text; an integer factor scales as a `double`, where the
   reference multiplies exactly; the NaN-lane text awaits re-verification
   against a release that rejects it.
+
+## Later references
+
+- [ADR-0790](./0790-duration-overflow-names-its-lanes-and-integer-scaling-is-exact.md)
+  models the first two residuals — the duration constructor's overflow
+  names its lanes, and an integer factor scales each lane exactly — and
+  corrects decision 2's wording for a float factor or a divisor: the
+  reference's 2026.11 release names the lane double
+  (`Invalid value for duration, will cause overflow. Value was Infinity`)
+  where this ADR printed the 2026.10.1 `Can not multiply|divide …
+  Double(…)` sentence; the integer-factor sentence is unchanged, and
+  every duration overflow reports as an `ArgumentError`.

@@ -58,6 +58,13 @@ fn every_engine_variant_carries_its_adr_0307_code_and_stage() {
             ARGUMENT_VALUE_ERROR_CODE,
             Runtime,
         ),
+        // A duration overflow is the reference's `ArgumentError`, not a
+        // type failure.
+        (
+            Error::argument_overflow("Invalid value for duration, will cause overflow."),
+            ARGUMENT_VALUE_ERROR_CODE,
+            Runtime,
+        ),
         (Error::ty("expected number"), TYPE_ERROR_CODE, Runtime),
         (Error::type_error("x"), TYPE_ERROR_CODE, Runtime),
         (Error::invalid_argument_type("x"), TYPE_ERROR_CODE, Runtime),
@@ -207,6 +214,7 @@ fn gql_status_is_the_code_the_surfaces_emit_today() {
             Error::argument_value_kind(ErrorKind::NumberOutOfRange, "range() step"),
             GQLSTATUS_GENERAL,
         ),
+        (Error::argument_overflow("x"), "22N28"),
         (Error::ty("x"), GQLSTATUS_TYPE),
         (Error::type_error("x"), GQLSTATUS_TYPE),
         (Error::invalid_argument_type("x"), GQLSTATUS_TYPE),

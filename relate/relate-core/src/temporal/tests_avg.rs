@@ -108,7 +108,7 @@ fn avg_duration_lanes_read_the_stored_component_split() {
 fn avg_duration_saturates_the_two_pow_63_seconds_lane() {
     let max = stored_duration(0, 0, (1i128 << 63) * NANOS_PER_SECOND);
     let lanes = DurationAverages::of(&max).unwrap();
-    assert_eq!(lanes.lane_values().2, super::TWO_POW_63);
+    assert_eq!(lanes.lane_values().2, super::exact::TWO_POW_63);
     let avg = average_duration(lanes).unwrap();
     assert_eq!(avg.iso_string(), "P106751991167300DT15H30M7S");
 }

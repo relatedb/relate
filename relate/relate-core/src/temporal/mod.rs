@@ -51,6 +51,8 @@ mod tests_date_only_zone;
 #[cfg(test)]
 mod tests_duration;
 #[cfg(test)]
+mod tests_duration_overflow;
+#[cfg(test)]
 mod tests_expanded_year_forms;
 #[cfg(test)]
 mod tests_fields;
@@ -385,13 +387,35 @@ impl ZoneId {
     }
 }
 
+/// Which bound a [`Temporal::duration_checked_lanes`] producer takes:
+/// [`DurationBound::Exact`] for exact integer arithmetic (strict stored
+/// model), [`DurationBound::Approximate`] for the `f64` lane fold, whose
+/// rounded `i64::MAX` image the shared seam still accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DurationBound {
+    Exact,
+    Approximate,
+}
+
+impl DurationBound {
+    /// The largest whole-seconds count the bound accepts: `i64::MAX` for
+    /// exact arithmetic, `2^63` (the `f64` image of `i64::MAX`) for the
+    /// `f64` lane fold.
+    fn max_seconds(self) -> i128 {
+        match self {
+            Self::Exact => i128::from(i64::MAX),
+            Self::Approximate => MAX_DURATION_SECONDS,
+        }
+    }
+}
+
 impl Temporal {
     /// The one place a duration's stored `(months, days, nanos)` triple is
     /// assembled, and the one place its representability bound lives: the
     /// sub-day part must fit Neo4j's `i64` seconds field (inclusive of
     /// `2^63`, the `f64` image of `i64::MAX` that the scaling path still
     /// casts back), and the duration's average length in seconds
-    /// ([`average_length_seconds`] plus `seconds`) must fit an `i64`
+    /// ([`checked_average_length_seconds`] plus `seconds`) must fit an `i64`
     /// (`DurationValue.assertNoOverflow`). Every producer — the ISO
     /// numeral parser, the pattern parser, the map constructor, scaling and
     /// duration addition — builds through this seam, so one value is
@@ -401,21 +425,14 @@ impl Temporal {
     /// against Neo4j 5: `duration({months: 4000000000000})` errors, while the
     /// same value via `* 1.0` errors identically).
     pub(crate) fn duration_checked(months: i64, days: i64, nanos: i128) -> Result<Temporal, Error> {
-        let (seconds, _) = split_seconds(nanos);
-        if !(-MAX_DURATION_SECONDS..=MAX_DURATION_SECONDS).contains(&seconds) {
-            return Err(range_err());
-        }
-        // `seconds` can equal ±2^63, one past `i64`; the average-length sum
-        // stays in i128 and the final `i64::try_from` rejects an out-of-range
-        // total, so the clamp only keeps the sum's own arithmetic in range.
-        let seconds = seconds.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
-        let average = average_length_seconds(months, days) + seconds;
-        i64::try_from(average).map_err(|_| range_err())?;
-        Ok(Temporal::Duration {
+        let (seconds, sub_second) = split_seconds(nanos);
+        Self::assemble_duration(
             months,
             days,
-            nanos,
-        })
+            seconds,
+            sub_second,
+            DurationBound::Approximate,
+        )
     }
 
     /// [`Temporal::duration_checked`] with the strict stored-model bound for
@@ -431,10 +448,57 @@ impl Temporal {
         days: i64,
         nanos: i128,
     ) -> Result<Temporal, Error> {
-        if nanos.div_euclid(NANOS_PER_SECOND) > i128::from(i64::MAX) {
-            return Err(range_err());
+        let (seconds, sub_second) = split_seconds(nanos);
+        Self::assemble_duration(months, days, seconds, sub_second, DurationBound::Exact)
+    }
+
+    /// [`Temporal::duration_checked`] for a producer that holds the
+    /// reference constructor's own four lanes — the strict bound, and an
+    /// overflow that names those lanes as the producer passed them (the
+    /// sub-second lane need not be normalized: `duration({seconds: 1,
+    /// nanoseconds: 1000000000})` names `nanos=1000000000`).
+    pub(crate) fn duration_checked_lanes(
+        months: i64,
+        days: i64,
+        seconds: i64,
+        nanos: i64,
+        bound: DurationBound,
+    ) -> Result<Temporal, Error> {
+        Self::assemble_duration(months, days, i128::from(seconds), i128::from(nanos), bound)
+    }
+
+    /// The one assembly behind the checked constructors: the lanes the
+    /// producer holds (`seconds` and `nanos` as the reference's
+    /// constructor receives them) fold into the stored nanosecond total,
+    /// the representability bound applies, and a value past it is the
+    /// reference's invalid-duration rejection naming those lanes
+    /// ([`invalid_duration_err`]).
+    fn assemble_duration(
+        months: i64,
+        days: i64,
+        seconds: i128,
+        nanos: i128,
+        bound: DurationBound,
+    ) -> Result<Temporal, Error> {
+        let invalid = || invalid_duration_err(months, days, seconds, nanos);
+        let total = seconds
+            .checked_mul(NANOS_PER_SECOND)
+            .and_then(|whole| whole.checked_add(nanos))
+            .ok_or_else(invalid)?;
+        let (whole_seconds, _) = split_seconds(total);
+        if !(-MAX_DURATION_SECONDS..=bound.max_seconds()).contains(&whole_seconds) {
+            return Err(invalid());
         }
-        Self::duration_checked(months, days, nanos)
+        // The accepted `2^63` image (one past `i64`) is the lane the
+        // reference holds as `i64::MAX`.
+        let whole_seconds = whole_seconds.min(i128::from(i64::MAX));
+        let terms = checked_average_length_seconds(months, days).ok_or_else(invalid)?;
+        i64::try_from(i128::from(terms) + whole_seconds).map_err(|_| invalid())?;
+        Ok(Temporal::Duration {
+            months,
+            days,
+            nanos: total,
+        })
     }
 
     pub fn kind_name(&self) -> &'static str {
@@ -596,6 +660,35 @@ pub(super) fn range_err() -> Error {
     Error::ty("temporal value out of range")
 }
 
+/// The reference's duration overflow rejection
+/// (`Invalid value for duration, will cause overflow. Value was
+/// <description>`, an `ArgumentError` under 22N28): the description names
+/// what the failing operation held — the four constructor lanes
+/// ([`invalid_duration_err`]), a field pair (`years=…, months=…`), or the
+/// double a lane cast refused ([`unsafe_double_err`]). The one spelling
+/// every checked duration producer reports.
+pub(super) fn invalid_duration(description: impl std::fmt::Display) -> Error {
+    Error::argument_overflow(format!(
+        "Invalid value for duration, will cause overflow. Value was {description}"
+    ))
+}
+
+/// [`invalid_duration`] for a duration whose lanes cannot be stored
+/// (`DurationValue.assertNoOverflow`): the four lanes as the producing
+/// operation passed them to the constructor.
+pub(super) fn invalid_duration_err(months: i64, days: i64, seconds: i128, nanos: i128) -> Error {
+    invalid_duration(format_args!(
+        "months={months}, days={days}, seconds={seconds}, nanos={nanos}"
+    ))
+}
+
+/// The reference's `safeDoubleToLong` rejection: a lane double that is NaN
+/// or past the `long` range, named as Java renders it (`NaN`,
+/// `Infinity`, `1.0E20`).
+pub(super) fn unsafe_double_err(v: f64) -> Error {
+    invalid_duration(relate_model::value::java_double_text(v))
+}
+
 /// The one spelling of a duration arithmetic overflow: Neo4j's 22N28
 /// (`ArithmeticException`) text, naming the operation that overflowed
 /// (`duration()` for construction, the field for pattern formatting).
@@ -644,59 +737,6 @@ pub(super) fn lookup_ignore_case<T: Copy>(table: &[(&str, T)], name: &str) -> Op
         .map(|(_, value)| *value)
 }
 
-/// f64 → i128 with a range error; 1e38 is comfortably below i128::MAX ≈ 1.7e38.
-pub(super) fn f64_to_i128_range(v: f64) -> Result<i128, Error> {
-    if v.is_finite() && v.abs() < 1.0e38 {
-        Ok(v as i128)
-    } else {
-        Err(range_err())
-    }
-}
-
-/// f64 → i64 with a range error — Neo4j's `DurationValue.safeDoubleToLong`
-/// seam: the stored month and day fields are `i64`, so an out-of-range
-/// fraction fold is a typed range error, never a saturating cast.
-pub(super) fn f64_to_i64_range(v: f64) -> Result<i64, Error> {
-    i64::try_from(f64_to_i128_range(v)?).map_err(|_| range_err())
-}
-
-/// `2^63` as an `f64`: the value `i64::MAX` rounds to, which Java's
-/// saturating `(long)` cast sends back to `i64::MAX` — the bound the
-/// approximate chain's whole-part casts share.
-pub(super) const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
-
-/// The truncating whole-part cast the approximate chain's lanes take —
-/// Neo4j's `(long)` cast under `DurationValue.safeDoubleToLong`:
-/// truncate toward zero, the `2^63` double (the `f64` image of
-/// `i64::MAX`) saturating back to `i64::MAX`, anything beyond a typed
-/// range error, and a NaN lane (a zero component scaled by an infinite
-/// factor) the reference's invalid-duration rejection. The one spelling
-/// both the avg fold (`avg`) and the lanes-apart fold (`exact`) call, so
-/// the saturating special case is stated once.
-pub(super) fn saturating_trunc_i64(v: f64) -> Result<i64, Error> {
-    saturating_trunc_i64_or(v, &range_err)
-}
-
-/// [`saturating_trunc_i64`] with the caller's out-of-range error: duration
-/// scaling names its operation and operands there (the reference wraps
-/// `safeDoubleToLong`'s range failure in its multiply/divide sentence),
-/// while the NaN rejection keeps its own text.
-pub(super) fn saturating_trunc_i64_or(
-    v: f64,
-    out_of_range: &dyn Fn() -> Error,
-) -> Result<i64, Error> {
-    if v.is_nan() {
-        return Err(Error::ty(
-            "Invalid value for duration, will cause overflow. Value was NaN",
-        ));
-    }
-    let whole = v.trunc();
-    if whole == TWO_POW_63 {
-        return Ok(i64::MAX);
-    }
-    f64_to_i64_range(whole).map_err(|_| out_of_range())
-}
-
 fn weekday_from_i(i: i64) -> Weekday {
     // `i.rem_euclid(7)` is total (unlike `(i - 1).rem_euclid(7)`, which
     // overflows at i64::MIN) and selects the same weekday for every input:
@@ -716,7 +756,7 @@ fn weekday_from_i(i: i64) -> Weekday {
 /// average-month/overflow facts — lives in [`field`]; these names are the
 /// facade the sibling modules read through `super::`.
 use field::{
-    average_length_seconds, DurationField, AVG_NANOS_PER_MONTH, DAYS_PER_WEEK,
+    checked_average_length_seconds, DurationField, AVG_NANOS_PER_MONTH, DAYS_PER_WEEK,
     MAX_DURATION_SECONDS, MINUTES_PER_HOUR, MONTHS_PER_QUARTER, MONTHS_PER_YEAR, NANOS_PER_DAY,
     NANOS_PER_HOUR, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_MINUTE, NANOS_PER_SECOND,
     SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,

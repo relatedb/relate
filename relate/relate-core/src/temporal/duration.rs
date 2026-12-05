@@ -4,12 +4,12 @@
 
 use crate::{Error, Result};
 
-use super::exact::{DurationTiers, ExactAccumulator};
+use super::exact::{saturating_trunc_i64, DurationTiers, ExactAccumulator};
 use super::rejection::unparseable_duration_text;
 use super::split_leading_sign;
 use super::{
-    decimal_comma_as_dot, range_err, seconds_fraction_over_budget, DurationField, Temporal,
-    MONTHS_PER_YEAR,
+    decimal_comma_as_dot, invalid_duration, range_err, seconds_fraction_over_budget, DurationBound,
+    DurationField, Temporal, MONTHS_PER_YEAR, NANOS_PER_SECOND,
 };
 
 pub(super) fn parse_duration_iso(input: &str) -> Result<Temporal> {
@@ -51,15 +51,36 @@ pub(super) fn parse_duration_iso(input: &str) -> Result<Temporal> {
         return Err(unparseable_duration_text());
     }
     let mut tiers = DurationTiers::default();
+    let mut components = Vec::new();
     if is_datetime_style_duration(date, time) {
         parse_duration_datetime_style(date, time, &mut tiers)?;
     } else {
         // One flag for the whole spelling: the decimal-only-in-the-last-
         // component rule spans both halves.
         let mut decimal_seen = false;
-        parse_duration_part(date, Part::Date, &mut tiers, &mut decimal_seen)?;
+        parse_duration_part(
+            date,
+            Part::Date,
+            &mut tiers,
+            &mut decimal_seen,
+            &mut components,
+        )?;
         if let Some(t) = time {
-            parse_duration_part(t, Part::Time, &mut tiers, &mut decimal_seen)?;
+            parse_duration_part(
+                t,
+                Part::Time,
+                &mut tiers,
+                &mut decimal_seen,
+                &mut components,
+            )?;
+        }
+        // A numeral spelling of whole components is the reference's
+        // integer path: its own lane checks and overflow sentences.
+        if !components
+            .iter()
+            .any(|c| c.has_fraction && c.field != DurationField::Seconds)
+        {
+            return integral_lanes(&components, neg);
         }
     }
     let f = tiers.finish()?;
@@ -185,6 +206,7 @@ fn parse_duration_part(
     part: Part,
     tiers: &mut DurationTiers,
     decimal_seen: &mut bool,
+    components: &mut Vec<ParsedComponent>,
 ) -> Result<()> {
     let mut scanner = ComponentScanner::new(s);
     // The previous component's field; each half starts empty, so a lone
@@ -226,6 +248,12 @@ fn parse_duration_part(
             return Err(unparseable_duration_text());
         }
         previous = Some(field);
+        components.push(ParsedComponent {
+            field,
+            whole: component.whole,
+            frac: component.frac,
+            has_fraction: component.frac_digits.is_some(),
+        });
         accumulate_component(
             field,
             component.whole,
@@ -235,6 +263,89 @@ fn parse_duration_part(
         )?;
     }
     Ok(())
+}
+
+/// One scanned numeral component of the numeral spelling, kept for the
+/// reference's integer path ([`integral_duration`]).
+struct ParsedComponent {
+    field: DurationField,
+    whole: i128,
+    frac: f64,
+    has_fraction: bool,
+}
+
+/// The numeral spelling read the way the reference engine's integer path
+/// reads it. Each numeral is a `long` (a wider one is `Value was
+/// <numeral>`), the month and day lanes scale and add with their own
+/// named sentences (`years=…`, `years=…, months=…`, `weeks=…`, `weeks=…,
+/// days=…`), the hours scale names itself (`hours=…`), the time lanes sum
+/// under the six-field sentence, and the signed lanes go through the
+/// constructor's four-lane guard. The caller takes this path only when no
+/// fraction sits outside the seconds component.
+fn integral_lanes(components: &[ParsedComponent], neg: bool) -> Result<Temporal> {
+    let numeral = |field: DurationField| -> Result<i64> {
+        components
+            .iter()
+            .find(|c| c.field == field)
+            .map_or(Ok(0), |c| {
+                i64::try_from(c.whole).map_err(|_| invalid_duration(c.whole))
+            })
+    };
+    let scaled = |value: i64, field: DurationField, named: String| {
+        value
+            .checked_mul(lane_unit(field))
+            .ok_or_else(|| invalid_duration(named))
+    };
+    let years = numeral(DurationField::Years)?;
+    let months_acc = scaled(years, DurationField::Years, format!("years={years}"))?;
+    let months = numeral(DurationField::Months)?;
+    let months_acc = months_acc
+        .checked_add(months)
+        .ok_or_else(|| invalid_duration(format!("years={years}, months={months}")))?;
+    let weeks = numeral(DurationField::Weeks)?;
+    let days_acc = scaled(weeks, DurationField::Weeks, format!("weeks={weeks}"))?;
+    let days = numeral(DurationField::Days)?;
+    let days_acc = days_acc
+        .checked_add(days)
+        .ok_or_else(|| invalid_duration(format!("weeks={weeks}, days={days}")))?;
+    let hours = numeral(DurationField::Hours)?;
+    let seconds_from_hours = scaled(hours, DurationField::Hours, format!("hours={hours}"))?;
+    let minutes = numeral(DurationField::Minutes)?;
+    let seconds = numeral(DurationField::Seconds)?;
+    // The seconds fraction is at most nine digits, so its sign-applied
+    // value is below one second and the nanosecond count fits `i64`.
+    let nanos = match components
+        .iter()
+        .find(|c| c.field == DurationField::Seconds)
+    {
+        Some(c) => saturating_trunc_i64((c.frac * NANOS_PER_SECOND as f64).round())?,
+        None => 0,
+    };
+    let seconds_acc = seconds
+        .checked_add(seconds_from_hours)
+        .and_then(|sum| sum.checked_add(minutes.checked_mul(lane_unit(DurationField::Minutes))?))
+        .ok_or_else(|| {
+            invalid_duration(format!(
+                "months={months_acc}, days={days_acc}, hours={hours}, minutes={minutes}, \
+                 seconds={seconds}, nanos={nanos}"
+            ))
+        })?;
+    // The leading sign applies last, as a wrapping `long` product — the
+    // reference's `sign * months`.
+    let sign: i64 = if neg { -1 } else { 1 };
+    Temporal::duration_checked_lanes(
+        months_acc.wrapping_mul(sign),
+        days_acc.wrapping_mul(sign),
+        seconds_acc.wrapping_mul(sign),
+        nanos.wrapping_mul(sign),
+        DurationBound::Exact,
+    )
+}
+
+/// A duration field's unit in its storage lane, as the `i64` the reference
+/// multiplies in (`years` → 12 months, `hours` → 3600 seconds).
+fn lane_unit(field: DurationField) -> i64 {
+    i64::try_from(field.lane_and_unit().1).expect("every lane unit fits i64")
 }
 
 /// Split a duration component numeral (`"12"`, `"1.5"`, `".5"`, `"1."`)
@@ -265,7 +376,7 @@ fn split_duration_numeral(num: &str) -> Result<(i128, f64, Option<usize>)> {
         // numeral at all.
         whole.parse::<i128>().map_err(|_| {
             if whole.bytes().all(|b| b.is_ascii_digit()) {
-                range_err()
+                invalid_duration(whole)
             } else {
                 unparseable_duration_text()
             }

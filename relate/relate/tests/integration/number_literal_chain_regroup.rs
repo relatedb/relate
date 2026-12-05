@@ -28,7 +28,7 @@ fn a_zero_duration_times_an_overflowing_literal_chain_is_rejected() {
         "RETURN duration('P1D') * 1.0E308 * 10 AS c",
     ] {
         let error = err_text(conn.query(query));
-        assert!(error.starts_with("type error:"), "{query}: {error}");
+        assert!(error.starts_with("semantic error:"), "{query}: {error}");
         assert!(
             error.contains("Invalid value for duration, will cause overflow. Value was NaN"),
             "{query}: {error}"

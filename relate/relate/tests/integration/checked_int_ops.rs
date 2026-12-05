@@ -79,14 +79,15 @@ fn duration_assembly_overflow_stops_at_the_duration_seam() {
     ] {
         let err = common::refused_literal(&mut c, query);
         assert!(
-            err.to_string().contains("temporal value out of range"),
+            err.to_string()
+                .contains("Invalid value for duration, will cause overflow"),
             "query must fail with the duration range error: {query} (got: {err})"
         );
         // The two-facet assertion `overflowing_integer_ops_error` below
         // carries: the detail text, then the class — the representability
-        // refusal is a `TypeError`-class failure, matched on the class,
-        // never only the rendering.
-        common::assert_error_class(&err, "TypeError", query);
+        // refusal is an `ArgumentError`-class failure, matched on the
+        // class, never only the rendering.
+        common::assert_error_class(&err, "ArgumentError", query);
     }
 }
 

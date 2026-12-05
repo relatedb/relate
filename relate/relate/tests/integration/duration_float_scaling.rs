@@ -84,24 +84,26 @@ fn duration_division_divides_each_component() {
 }
 
 /// A scaled component out of the `long` range is the reference's
-/// multiply/divide overflow sentence naming the duration and the factor
-/// (ADR-0788); a float zero divisor is no division by zero of its own,
-/// an integer zero is. Live-pinned against Neo4j 2026.10.1.
+/// multiply sentence for an integer factor, and the invalid-duration
+/// rejection naming the lane double for a float factor or a divisor
+/// (ADR-0790); a float zero divisor is no division by zero of its own,
+/// an integer zero is. Pinned against the reference engine's 2026.11
+/// release.
 #[test]
 fn an_overflowing_scaled_component_names_the_operation() {
     let mut conn = connection();
     for (query, expected) in [
         (
             "RETURN duration('P1M') * (1.0 / 0.0) AS d",
-            "Can not multiply duration P1M with Double(Infinity) without causing overflow.",
+            "Invalid value for duration, will cause overflow. Value was Infinity",
         ),
         (
             "RETURN duration('P1M') * (-1.0 / 0.0) AS d",
-            "Can not multiply duration P1M with Double(-Infinity) without causing overflow.",
+            "Invalid value for duration, will cause overflow. Value was -Infinity",
         ),
         (
             "RETURN 1.0E300 * duration('P1D') AS d",
-            "Can not multiply duration P1D with Double(1.000000e+300) without causing overflow.",
+            "Invalid value for duration, will cause overflow. Value was 1.0E300",
         ),
         (
             "RETURN duration('P3M') * 4611686018427387904 AS d",
@@ -109,11 +111,11 @@ fn an_overflowing_scaled_component_names_the_operation() {
         ),
         (
             "RETURN duration('P1M') / 0.0 AS d",
-            "Can not divide duration P1M with Double(0.000000e+00) without causing overflow.",
+            "Invalid value for duration, will cause overflow. Value was Infinity",
         ),
         (
             "RETURN duration('-P1M') / -0.0 AS d",
-            "Can not divide duration P-1M with Double(-0.000000e+00) without causing overflow.",
+            "Invalid value for duration, will cause overflow. Value was Infinity",
         ),
         ("RETURN duration('P1D') / 0 AS d", "/ by zero"),
     ] {
