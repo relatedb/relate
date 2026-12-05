@@ -300,11 +300,12 @@ impl Connection {
             &spellings,
             params,
         )?;
-        // A shared plan was compiled for one literal value. The four
+        // A shared plan was compiled for one literal value. The five
         // value-dependent classes that survive to a hit each have exactly
         // one owner — the bound float/integer site and the UNWIND/FOR
-        // element binding (REL8-2618), and the typed-builtin argument a
-        // parameter or a value-pinned alias feeds (REL8-2835), are vetoed
+        // element binding (REL8-2618), the typed-builtin argument a
+        // parameter or a value-pinned alias feeds (REL8-2835), and the
+        // subscript over a value-decided list (ADR-0789), are vetoed
         // here by the one targeted check below, and the bound-list
         // type-analysis class is tripped by dispatch's optimistic-hit
         // retry — while every other class the front could reject on

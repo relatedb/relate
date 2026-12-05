@@ -99,3 +99,11 @@ where compile and runtime verdicts can diverge pays the second run.
 - The insert gate's dynamic-operand exclusion is load-bearing in the
   same way — relaxing it would re-open a class this design no longer
   checks.
+
+## Later references
+
+[ADR-0789](./0789-list-element-and-projection-aggregate-typed-operands.md)
+adds an eager hit check: a plan reading a list with a value-decided
+element kind through a subscript, anywhere but as terminal output,
+runs its original compile, since such a hit can answer without the
+runtime type error the retry keys on.

@@ -3,6 +3,7 @@
 //! projected-item predicate, and the paren batteries.
 
 use super::*;
+use crate::agg::SINGLE_INPUT_AGGREGATES;
 use crate::ast::naming::tests::{paren_item, paren_prop, paren_var, paren_wrap};
 // LABS-260: an ORDER BY aggregate over the projection's input scope is
 // valid when the DISTINCT projection itself aggregates.

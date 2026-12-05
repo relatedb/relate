@@ -86,3 +86,11 @@ one row for the whole match, so the fold's one-row answers stand).
 - The `collect` aggregate joining ADR-0715's call arm, and that rule's
   one sentence for every list arm, are recorded in ADR-0715's Later
   references.
+
+## Later references
+
+[ADR-0789](./0789-list-element-and-projection-aggregate-typed-operands.md)
+extends the projection item's aggregate typing to the arithmetic operand
+rule and gives `collect` its argument's element kind (`List<Integer>`);
+the position split and the `min`/`max` divergence recorded here are
+unchanged.

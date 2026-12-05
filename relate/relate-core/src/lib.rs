@@ -92,8 +92,8 @@ pub use preview::{
     STORE_CONFIG_FILE,
 };
 pub use static_input_types::{
-    static_call_return, static_input_rejection, static_input_signature, static_input_signatures,
-    StaticArgKind, StaticInputSignature,
+    returns_list_element, static_call_return, static_input_rejection, static_input_signature,
+    static_input_signatures, StaticArgKind, StaticInputSignature,
 };
 pub use temporal::{QueryClockGuard, Temporal, TransactionClock};
 pub use tokens::{ExecutionReceipt, TokenEstimate, TokenOutcome};

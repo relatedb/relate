@@ -13,10 +13,11 @@ use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Expr, QuantifierExpr};
 
-use crate::agg::contains_aggregation_anywhere;
+use crate::agg::contains_misshapen_aggregate;
 use crate::ast::collect::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
 use crate::ast::tree::unparen;
 
+use super::aggregation::AggregateOperands;
 use super::static_literal::{is_arithmetic_op, non_numeric_leaf_class, static_list_element_kinds};
 use super::static_result::{arithmetic_node_mismatch, TypeEnv};
 
@@ -25,15 +26,27 @@ use super::static_result::{arithmetic_node_mismatch, TypeEnv};
 /// is the compile-time type mismatch the reference reports during
 /// semantic analysis, so `WITH 'a' AS s RETURN s * 9223372036854775807 *
 /// 2` names the string before the overflowing literal pair can run.
-/// A node holding an aggregate defers (the aggregation rules' answer,
-/// and an aggregate's return the reference types only in a projection).
+/// A node holding an aggregate defers in every position the
+/// aggregation-placement rules own; a projection item
+/// ([`AggregateOperands::Typed`]) types its aggregates' returns, as the
+/// reference does (`RETURN collect(1) * 2` names `List<Integer>`,
+/// ADR-0789), unless an aggregate there breaks its own arity contract —
+/// that call's arity rejection is the reference's first answer.
 /// No preview-name guard: the only caller, the scope-ordered pass, runs
 /// after the function-admission gate has already refused a closed gated
 /// name.
-pub(super) fn reject_arithmetic_node(expr: &Expr, env: TypeEnv<'_>) -> Result<(), EngineError> {
+pub(super) fn reject_arithmetic_node(
+    expr: &Expr,
+    env: TypeEnv<'_>,
+    aggregates: AggregateOperands,
+) -> Result<(), EngineError> {
+    let defers = aggregates.defers_to_placements(expr) || contains_misshapen_aggregate(expr);
+    if defers {
+        return Ok(());
+    }
     match arithmetic_node_mismatch(expr, env) {
-        Some(error) if !contains_aggregation_anywhere(expr) => Err(error),
-        _ => Ok(()),
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 

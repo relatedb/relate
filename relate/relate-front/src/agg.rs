@@ -13,7 +13,7 @@ pub use relate_ir::{
 };
 
 use crate::ast::tree::{expr_contains, SubqueryDescent};
-use relate_parser::{Expr, GroupBySpec, ReturnItem};
+use relate_parser::{Expr, FunctionCallExpr, GroupBySpec, ReturnItem};
 
 mod alias;
 
@@ -62,6 +62,26 @@ pub(crate) fn contains_aggregation(expr: &Expr) -> bool {
 /// invalid, wherever it is spelled.
 pub(crate) fn contains_aggregation_anywhere(expr: &Expr) -> bool {
     contains_where(expr, Reach::Full, is_aggregation_node)
+}
+
+/// Whether an expression contains, anywhere in its own scope (the
+/// [`Reach::Full`] traversal), an aggregating call whose argument count
+/// its kind's arity contract refuses — the call's own arity rejection is
+/// the reference's first answer, ahead of any operand typing around it.
+pub(crate) fn contains_misshapen_aggregate(expr: &Expr) -> bool {
+    contains_where(expr, Reach::Full, |node| match node {
+        Expr::FunctionCall(call) => misshapen_aggregate(call).is_some(),
+        _ => false,
+    })
+}
+
+/// The kind of an aggregating call whose argument count its kind's arity
+/// contract refuses, `None` for a well-formed aggregate or any other
+/// call — the one statement of the arity-refusal predicate.
+pub(crate) fn misshapen_aggregate(call: &FunctionCallExpr) -> Option<AggregateKind> {
+    call.name
+        .with_str(aggregate_kind)
+        .filter(|kind| call.args.len() != kind.arity().required())
 }
 
 /// Whether an expression contains an aggregation function call other than

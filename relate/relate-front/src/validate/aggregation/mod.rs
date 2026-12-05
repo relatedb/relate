@@ -35,14 +35,12 @@ use relate_parser::{
     Clause, Expr, FunctionCallExpr, GroupBySpec, OrderByItem, ReturnItem, Statement,
 };
 
-use crate::agg::contains_aggregation;
+use crate::agg::{contains_aggregation, contains_aggregation_anywhere};
 use crate::ast::collect::collect_expr_variables;
 use crate::ast::naming::effective_expr;
 use crate::ast::tree::{
     contains_call_matching, unparen, var_property, walk_expr_with, SubqueryDescent,
 };
-
-use crate::agg::SINGLE_INPUT_AGGREGATES;
 
 mod ambiguity;
 mod nesting;
@@ -179,6 +177,58 @@ fn check_non_constant_in_aggregation(expr: &Expr) -> Result<(), EngineError> {
     )
 }
 
+/// Whether the position being checked types an aggregating call's
+/// return (`static_result::aggregate_return`) or leaves every
+/// aggregate-bearing operand to the aggregation-placement rules that own
+/// it. The reference engine (2026.10.2, probed 2026-12-05) types a
+/// projection item's boolean operands — `RETURN count(*) OR true` is the
+/// compile-time mismatch — while every predicate slot and every
+/// non-projection expression answers the aggregation-placement error
+/// first (`WHERE count(*) OR true`, `SET n.x = count(*) OR true`); the
+/// env-less battery is position-blind, so it always defers, and the
+/// scope-ordered pass constructs the one typed position it can name (a
+/// projection item) at its visitor method — the position lives there,
+/// and travels to the boolean-position slot rejections and the
+/// arithmetic operand rule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AggregateOperands {
+    /// A projection item's expression: an aggregating call's return is
+    /// typed like any other derived type.
+    Typed,
+    /// A position the aggregation-placement rules answer first: an
+    /// aggregate anywhere in the operand defers to them.
+    PlacementsOwn,
+}
+
+impl AggregateOperands {
+    /// Whether this position defers `expr` to the aggregation-placement
+    /// rules: an aggregate anywhere in it, in a position they own; never
+    /// in a projection item, which types its aggregates.
+    pub(super) fn defers_to_placements(self, expr: &Expr) -> bool {
+        match self {
+            Self::Typed => false,
+            Self::PlacementsOwn => contains_aggregation_anywhere(expr),
+        }
+    }
+}
+
+/// The aggregate contract's arity rejection, by class — the one mapping
+/// both the single-input arity check below and the boolean-position
+/// policy (a short-handed percentile pair, an eval-site check the
+/// absorbing-constant fold would otherwise skip) answer through.
+pub(super) fn aggregate_arity_rejection(
+    arity: AggregateArity,
+    name: &str,
+    got: usize,
+) -> EngineError {
+    match arity {
+        AggregateArity::SingleInput => arity_rejection(name, got),
+        AggregateArity::PercentilePair => {
+            EngineError::semantic(ErrorKind::TypeError, arity.rejection(name, got))
+        }
+    }
+}
+
 /// The one front-channel construction of the single-input arity
 /// rejection (ADR-0217/ADR-0225): the same kind and clause
 /// [`AggregateArity::rejection`] spells for the executor's `agg_eval`
@@ -197,7 +247,7 @@ fn arity_rejection(name: &str, got: usize) -> EngineError {
 }
 
 /// Check the arity of single-input aggregation calls (LABS-276): any
-/// aggregate in [`SINGLE_INPUT_AGGREGATES`] with an arity other than the
+/// aggregate in [`crate::agg::SINGLE_INPUT_AGGREGATES`] with an arity other than the
 /// class contract's is a semantic `InvalidNumberOfArguments` error (Neo4j
 /// 42I13 shape: it names the function and its signature) instead of
 /// silently aggregating the constant 1 per row. Rides the shared
@@ -207,18 +257,15 @@ fn arity_rejection(name: &str, got: usize) -> EngineError {
 /// executor's backstop enforces: `count` stays out (the parser's keyword
 /// path already guarantees its arity) and the percentiles keep their own
 /// two-argument call-site check — exactly the split
-/// [`SINGLE_INPUT_AGGREGATES`] derives from the contract.
+/// [`crate::agg::SINGLE_INPUT_AGGREGATES`] derives from the contract.
 fn check_aggregate_arity(expr: &Expr) -> Result<(), EngineError> {
     check_agg_calls(expr, |fc| {
-        let canonical = fc
-            .name
-            .with_str(|n| crate::agg::canonical_agg_name(&n.to_ascii_lowercase()).to_string());
-        if SINGLE_INPUT_AGGREGATES.contains(&canonical.as_str())
-            && fc.args.len() != AggregateArity::SingleInput.required()
-        {
-            return Err(fc.name.with_str(|n| arity_rejection(n, fc.args.len())));
+        match crate::agg::misshapen_aggregate(fc).map(|kind| kind.arity()) {
+            Some(arity @ AggregateArity::SingleInput) => Err(fc
+                .name
+                .with_str(|n| aggregate_arity_rejection(arity, n, fc.args.len()))),
+            _ => Ok(()),
         }
-        Ok(())
     })
 }
 

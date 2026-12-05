@@ -84,6 +84,13 @@ fn derived_types_name_the_reference_types() {
         ("coalesce(date(), 'a')", "String or Date"),
         ("coalesce('a', duration('P1D'))", "String or Duration"),
         ("coalesce(1, 2, date())", "Integer or Date"),
+        // A subscript over a uniformly typed list (ADR-0789): an index
+        // reads the element whatever its value, a slice the list.
+        ("[1][0]", "Integer"),
+        ("['a'][9]", "String"),
+        ("[[1]][0][0]", "Integer"),
+        ("[1][0..1]", "List"),
+        ("head([[1]])[0]", "Integer"),
     ] {
         assert_eq!(name_of(expr).as_deref(), Some(expected), "`{expr}`");
     }
@@ -127,6 +134,13 @@ fn undecided_shapes_decline() {
         "head([1], [2])",
         "coalesce(1, n.x)",
         "coalesce([1], 2)",
+        // A subscript over a heterogeneous, element-undecided or map
+        // base declines.
+        "[1, 'a'][0]",
+        "n.x[0]",
+        "$p[0]",
+        "{k: 1}['k']",
+        "[n.x][0]",
     ] {
         assert_eq!(name_of(expr), None, "`{expr}`");
     }

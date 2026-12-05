@@ -338,3 +338,128 @@ fn arithmetic_operands_are_typed_outside_boolean_positions() {
     )
     .is_empty());
 }
+
+/// A list element and a projection item's aggregate are typed operands
+/// (ADR-0789, live 2026.10.1): a subscript over a uniformly typed list
+/// reads its element whatever the index, `collect` names its argument's
+/// kind. A plan-cache neighbour with a numeric element keeps answering
+/// on either side of the rejection; a mixed list and a caller's list
+/// parameter keep their per-row answers.
+#[test]
+fn list_elements_and_projection_aggregates_are_typed_operands() {
+    let mut conn = connection();
+    let three = "Type mismatch: expected Float, Integer or Duration but was";
+    assert_eq!(
+        rows(&mut conn, "RETURN [1][0] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+    for (statement, was) in [
+        ("WITH ['a'] AS l RETURN l[0] * 2 AS r", "String"),
+        ("RETURN ['a'][0] * 2 AS r", "String"),
+        ("RETURN ['a'][5] * 2 AS r", "String"),
+        ("RETURN ['a'][0..1] * 2 AS r", "List<String>"),
+        ("RETURN collect(1) * 2 AS r", "List<Integer>"),
+        ("UNWIND [] AS x RETURN collect(x.p) * 2 AS r", "List<T>"),
+    ] {
+        let err = refused_literal(&mut conn, statement);
+        assert!(
+            err.to_string().contains(&format!("{three} {was}")),
+            "`{statement}`: {err}"
+        );
+        assert_eq!(error_class_literal(&mut conn, statement), "SyntaxError");
+    }
+    assert_eq!(
+        rows(&mut conn, "RETURN [1][0] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(&mut conn, "RETURN ['a', 1][1] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(&mut conn, "RETURN collect(1)[0] * 2 AS r"),
+        [[relate::Value::Int(2)]]
+    );
+    let err = conn
+        .query_with_params(
+            "RETURN $l[0] * 2 AS r",
+            [(
+                "l".to_string(),
+                relate::Value::List(vec![relate::Value::String("a".into())].into()),
+            )]
+            .into(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("Type mismatch"), "{err}");
+}
+
+/// A cached plan for a numeric element never serves a statement whose
+/// element the cold compile rejects (ADR-0789): the shared template's
+/// hit is vetoed even where the run itself would raise nothing — an
+/// out-of-range index, no rows.
+#[test]
+fn a_list_subscript_hit_never_serves_a_rejected_element() {
+    for (warm, probe) in [
+        ("RETURN [1][5] * 2 AS r", "RETURN ['a'][5] * 2 AS r"),
+        (
+            "UNWIND [] AS y RETURN [1][0] * 2 AS r",
+            "UNWIND [] AS y RETURN ['a'][0] * 2 AS r",
+        ),
+        (
+            "RETURN coalesce([1][5]) * 2 AS r",
+            "RETURN coalesce(['a'][5]) * 2 AS r",
+        ),
+        (
+            "RETURN head([[1]])[5] * 2 AS r",
+            "RETURN head([['a']])[5] * 2 AS r",
+        ),
+        (
+            "WITH [1][5] AS a RETURN a * 2 AS r",
+            "WITH ['a'][5] AS a RETURN a * 2 AS r",
+        ),
+        (
+            "UNWIND [1] AS x RETURN collect(x)[5] * 2 AS r",
+            "UNWIND ['a'] AS x RETURN collect(x)[5] * 2 AS r",
+        ),
+        (
+            "UNWIND [1] AS x WITH collect(x) AS l RETURN l[5] * 2 AS r",
+            "UNWIND ['a'] AS x WITH collect(x) AS l RETURN l[5] * 2 AS r",
+        ),
+        (
+            "UNWIND [] AS y WITH [[1]] AS l WITH head(l) AS x RETURN x[0] * 2 AS r",
+            "UNWIND [] AS y WITH [['a']] AS l WITH head(l) AS x RETURN x[0] * 2 AS r",
+        ),
+        (
+            "UNWIND [] AS y WITH [1] AS l RETURN l[0..1][0] * 2 AS r",
+            "UNWIND [] AS y WITH ['a'] AS l RETURN l[0..1][0] * 2 AS r",
+        ),
+    ] {
+        let mut conn = connection();
+        for _ in 0..2 {
+            conn.query(warm).unwrap();
+        }
+        let err = refused_literal(&mut conn, probe).to_string();
+        assert!(
+            err.contains("Type mismatch: expected Float, Integer or Duration but was String"),
+            "`{probe}`: {err}"
+        );
+    }
+}
+
+/// The predicate-root twin: a cached `[true]` element never serves the
+/// integer element's statement, whose cold compile names the mismatch.
+#[test]
+fn a_list_subscript_predicate_hit_never_serves_a_rejected_element() {
+    let mut conn = connection();
+    let warm = "UNWIND [] AS y WITH [true] AS l WHERE l[0] RETURN 1 AS r";
+    for _ in 0..2 {
+        conn.query(warm).unwrap();
+    }
+    let probe = "UNWIND [] AS y WITH [1] AS l WHERE l[0] RETURN 1 AS r";
+    let err = refused_literal(&mut conn, probe).to_string();
+    assert!(
+        err.contains("Type mismatch: expected Boolean but was Integer"),
+        "`{probe}`: {err}"
+    );
+}

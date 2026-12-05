@@ -4,7 +4,7 @@
 //! the parameter *values* in a way the template text does not capture, so
 //! a hit under different values must fall to an uncached compile — which
 //! re-derives the class under those parameters and reports the compile
-//! error itself. Three classes, one classifier each, all run under the
+//! error itself. Four classes, one classifier each, all run under the
 //! one installed auto-literal guard:
 //!
 //! - the bound float/integer site (LABS-1120): a slice bound or list
@@ -15,9 +15,12 @@
 //!   builtin, a var-length relationship reuse;
 //! - the typed-builtin argument (REL8-2835): a call argument relate-core's
 //!   static input table refuses under the values — the argument itself a
-//!   parameter, or a variable whose kind the values decide.
+//!   parameter, or a variable whose kind the values decide;
+//! - the list-subscript read (ADR-0789): an index or slice over a list
+//!   whose uniform element kind the values decide, anywhere but as a
+//!   terminal `RETURN` item — the cold compile types the read.
 //!
-//! The last two read ONE pinned-scope walk ([`collect_value_pins`]): one
+//! The last three read ONE pinned-scope walk ([`collect_value_pins`]): one
 //! pass over the plan's clauses collecting every alias whose kind the
 //! values decide, each pin carrying BOTH payload derivations — the
 //! [`Binding`] the property-access and rejected-kinds rules pin, and the
@@ -49,7 +52,7 @@
 use std::collections::BTreeMap;
 
 use relate_core::{LiteralValueKind, StaticArgKind, Value};
-use relate_ir::{BinaryOp, Clause, Expr, UnaryOp};
+use relate_ir::{AggregateKind, BinaryOp, Clause, Expr, UnaryOp};
 use relate_names::SmallName;
 
 use crate::binding::Binding;
@@ -70,6 +73,56 @@ pub fn plan_has_bound_value_dependent_site(
     plan_has_bound_float_integer_site(plan)
         || plan_has_bound_unwind_element_access(plan, &pins)
         || plan_has_bound_typed_argument(plan, &pins, params)
+        || plan_has_bound_list_subscript(plan, &pins, params)
+}
+
+/// Whether `plan` reads a list whose element kind the values decide
+/// through a subscript (an index or a slice) anywhere but as a whole
+/// item of the statement's terminal `RETURN` (ADR-0789): the cold
+/// compile types such a read wherever it feeds a further expression — an
+/// operator, a predicate, a call, a projected alias — so `[1][5] * 2`
+/// and `['a'][5] * 2` share a template whose verdicts differ, and a hit
+/// answering no error at runtime (an out-of-range index, no rows) would
+/// never reach the type-error retry. A terminal item is only output, so
+/// a literal-subscript projection (`RETURN [10, 20, 30][1]`) keeps its
+/// hits, as does a caller's list parameter (the parameter typing carries
+/// no element kind).
+fn plan_has_bound_list_subscript(
+    plan: &LogicalPlan,
+    pins: &Pins,
+    params: &BTreeMap<String, Value>,
+) -> bool {
+    let terminal_items: Vec<&Expr> = match plan.next {
+        Some(_) => Vec::new(),
+        None => plan
+            .parts
+            .iter()
+            .filter_map(|part| match part.last() {
+                Some(Clause::Return { items, .. }) => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .map(|item| &item.expr)
+            .collect(),
+    };
+    plan_any_expr(plan, &mut |expr| {
+        bound_list_subscript(expr, &pins.pins, params)
+            && !terminal_items.iter().any(|item| std::ptr::eq(*item, expr))
+    })
+}
+
+/// Whether `expr` subscripts a list whose uniform element kind the
+/// values decide: its base's pinned kinds carry a decorated list (a
+/// `head()`/`last()` base through the pin model's element return). A
+/// subscript over a subscript is judged at the inner node by the
+/// caller's subtree walk.
+fn bound_list_subscript(expr: &Expr, pins: &[ValuePin], params: &BTreeMap<String, Value>) -> bool {
+    let (Expr::Subscript { expr: base, .. } | Expr::Slice { expr: base, .. }) = expr else {
+        return false;
+    };
+    pinned_arg_kinds(base, pins, params)
+        .iter()
+        .any(|kind| matches!(kind, StaticArgKind::List(Some(_))))
 }
 
 /// Whether executing `plan` with these parameters would accept a float
@@ -496,10 +549,35 @@ fn pinned_arg_kinds(
             relate_core::DecidedShape::Map,
         ))],
         Expr::CountStar => vec![StaticArgKind::Integer],
-        Expr::Function { name, .. } => name
-            .with_str(|name| relate_core::static_call_return(&name.to_ascii_lowercase()))
-            .into_iter()
-            .collect::<Vec<_>>(),
+        // The argument-decided returns: `collect`'s decorated list and
+        // `head`/`last`'s element — the front's `aggregate_return` and
+        // `call_return_type` twins; every other call answers its
+        // name-declared return.
+        Expr::Function { name, args, .. } => {
+            let name = name.with_str(str::to_ascii_lowercase);
+            match args.as_slice() {
+                // The `collect` aggregate: relate-core's one return rule
+                // over each of its argument's decided kinds.
+                [arg] if relate_ir::classify_aggregate(&name) == Some(AggregateKind::Collect) => {
+                    pinned_arg_kinds(arg, pins, params)
+                        .into_iter()
+                        .map(|kind| StaticArgKind::collect_of(Some(kind)))
+                        .collect::<Vec<_>>()
+                }
+                [list] if relate_core::returns_list_element(&name) => {
+                    pinned_arg_kinds(list, pins, params)
+                        .into_iter()
+                        .filter_map(|kind| match kind {
+                            StaticArgKind::List(Some(element)) => Some(*element),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                }
+                _ => relate_core::static_call_return(&name)
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            }
+        }
         // The operator family folds through the operand twin — and
         // every shape the twin's argument resolver defers (a property
         // read, a CASE, a subscript) defers here too, its own

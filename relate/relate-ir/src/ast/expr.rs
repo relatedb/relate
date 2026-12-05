@@ -390,6 +390,7 @@ impl BinaryOp {
     pub fn is_boolean(self) -> bool {
         matches!(self, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor)
     }
+
     /// The constant this binary node folds to when an operand is the
     /// operator's absorbing boolean constant (`x OR true` → `true`,
     /// `x AND false` → `false`), or `None` when it does not fold. Exact

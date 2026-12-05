@@ -10,70 +10,44 @@
 
 use relate_core::{builtin_returns_list, PreviewFeatures, StaticArgKind};
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::Expr;
+use relate_parser::{Expr, FunctionCallExpr};
 
-use crate::agg::{
-    aggregate_kind, contains_aggregation_anywhere, is_collect_aggregate, AggregateArity,
-    AggregateKind,
-};
+use crate::agg::{is_collect_aggregate, misshapen_aggregate};
 use crate::ast::tree::unparen;
 
+use super::aggregation::{aggregate_arity_rejection, AggregateOperands};
 use super::functions::contains_closed_gated_call;
 use super::static_literal::{is_literal_spelling, list_construction};
 use super::static_result::{
     arithmetic_operand_mismatch, derived_type_in, judges_arity, DerivedType, TypeEnv,
 };
 
-/// Whether the position being checked types an aggregating call's
-/// return ([`super::static_result::aggregate_return`]) or leaves every
-/// aggregate-bearing operand to the aggregation-placement rules that own
-/// it. The reference engine (2026.10.2, probed 2026-12-05) types a
-/// projection item's boolean operands — `RETURN count(*) OR true` is the
-/// compile-time mismatch — while every predicate slot and every
-/// non-projection expression answers the aggregation-placement error
-/// first (`WHERE count(*) OR true`, `SET n.x = count(*) OR true`); the
-/// env-less battery is position-blind, so it always defers, and the
-/// scope-ordered pass constructs the one typed position it can name (a
-/// projection item) at its visitor method — the position lives there,
-/// and travels as this policy's two slot rejections.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AggregateOperands {
-    /// A projection item's expression: an aggregating call's return is
-    /// typed like any other derived type.
-    Typed,
-    /// A position the aggregation-placement rules answer first: an
-    /// aggregate anywhere in the operand defers to them.
-    PlacementsOwn,
+/// The operand-slot rejection one position reads: the classifier
+/// through the position's aggregate policy ([`AggregateOperands`]), the
+/// operand-mismatch sentence binding it.
+pub(super) fn reject_operand_at(
+    position: AggregateOperands,
+    operand: &Expr,
+    preview: PreviewFeatures,
+    env: TypeEnv<'_>,
+) -> Result<(), EngineError> {
+    boolean_operand_check_in(operand, preview, env, position).reject(boolean_mismatch)
 }
 
-impl AggregateOperands {
-    /// The operand-slot rejection this position reads: the classifier
-    /// through the position's aggregate policy, the operand-mismatch
-    /// sentence binding it.
-    pub(super) fn reject_operand(
-        self,
-        operand: &Expr,
-        preview: PreviewFeatures,
-        env: TypeEnv<'_>,
-    ) -> Result<(), EngineError> {
-        boolean_operand_check_in(operand, preview, env, self).reject(boolean_mismatch)
+/// The predicate-slot rejection one position reads: the literal
+/// carve-out (a literal *spelling* keeps the planner's own pinned 42N06
+/// rejection), then the operand policy — the carve-out plus a
+/// delegation, stated once.
+pub(super) fn reject_predicate_at(
+    position: AggregateOperands,
+    expr: &Expr,
+    preview: PreviewFeatures,
+    env: TypeEnv<'_>,
+) -> Result<(), EngineError> {
+    if is_literal_spelling(expr) {
+        return Ok(());
     }
-
-    /// The predicate-slot rejection this position reads: the literal
-    /// carve-out (a literal *spelling* keeps the planner's own pinned
-    /// 42N06 rejection), then the operand policy — the carve-out plus a
-    /// delegation, stated once.
-    pub(super) fn reject_predicate(
-        self,
-        expr: &Expr,
-        preview: PreviewFeatures,
-        env: TypeEnv<'_>,
-    ) -> Result<(), EngineError> {
-        if is_literal_spelling(expr) {
-            return Ok(());
-        }
-        self.reject_operand(expr, preview, env)
-    }
+    reject_operand_at(position, expr, preview, env)
 }
 
 /// The boolean-position policy's answer for one operand, stated as the
@@ -156,7 +130,7 @@ pub(super) fn reject_boolean_operand(
     preview: PreviewFeatures,
     env: TypeEnv<'_>,
 ) -> Result<(), EngineError> {
-    AggregateOperands::PlacementsOwn.reject_operand(expr, preview, env)
+    reject_operand_at(AggregateOperands::PlacementsOwn, expr, preview, env)
 }
 
 /// The one position-blind predicate-slot policy: the literal carve-out,
@@ -167,7 +141,7 @@ pub(super) fn reject_boolean_predicate(
     preview: PreviewFeatures,
     env: TypeEnv<'_>,
 ) -> Result<(), EngineError> {
-    AggregateOperands::PlacementsOwn.reject_predicate(expr, preview, env)
+    reject_predicate_at(AggregateOperands::PlacementsOwn, expr, preview, env)
 }
 
 /// ADR-0715's rejection: the reference server's coercion refusal for a
@@ -181,27 +155,6 @@ fn list_coercion_error() -> EngineError {
         ErrorKind::SyntaxError,
         "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
     )
-}
-
-/// A malformed aggregating call's own arity rejection, surfaced by the
-/// policy ahead of its own mismatch — the relate-ir contract's own
-/// sentences and classes ([`AggregateArity::error`]'s mapping: a
-/// misspelled single-input call the 42I13-shaped arity rejection, a
-/// short-handed percentile call the type rejection), restated for the
-/// semantic channel the aggregation module's `arity_rejection` uses.
-/// The single-input arm is the unreachable backstop — the aggregation
-/// pass rejects those calls first — kept so a new arity class fails to
-/// compile here until its rejection is decided.
-fn aggregate_arity_error(kind: AggregateKind, name: &str, got: usize) -> EngineError {
-    match kind.arity() {
-        AggregateArity::SingleInput => EngineError::semantic(
-            ErrorKind::InvalidNumberOfArguments,
-            format!("{name}(input) requires exactly one argument, got {got}"),
-        ),
-        AggregateArity::PercentilePair => {
-            EngineError::semantic(ErrorKind::TypeError, "percentile needs two arguments")
-        }
-    }
 }
 
 /// The boolean-position policy, detection stated once: which rule (if
@@ -267,7 +220,7 @@ pub(super) fn boolean_operand_check_in(
     // MATCH `WHERE count(*) OR true` is the aggregation error the
     // reference answers first, probed 2026.10.2), never this policy's
     // own mismatch.
-    if aggregates == AggregateOperands::PlacementsOwn && contains_aggregation_anywhere(operand) {
+    if aggregates.defers_to_placements(operand) {
         return BooleanOperandCheck::Admitted;
     }
     // A list by construction: a comprehension, a `COLLECT { … }`
@@ -277,62 +230,70 @@ pub(super) fn boolean_operand_check_in(
     }
     let operand = unparen(operand);
     if let Expr::FunctionCall(call) = operand {
-        // The list table demands the lower-case spelling.
-        let name = call.name.with_str(str::to_ascii_lowercase);
-        // A call whose argument count its own contracts refuse is
-        // another rule's to answer first (the call's arity error) — the
-        // one well-formedness guard both call rules consult. The
-        // aggregating names carry no contract here — their arity is the
-        // aggregate contracts' own rejection — so this guard never
-        // answers for them; the derived-type model's aggregate arm
-        // declines a call outside its kind's contract, whichever side of
-        // this pass that rejection fires on.
-        if !judges_arity(&name, call.args.len()) {
-            return BooleanOperandCheck::Admitted;
-        }
-        if builtin_returns_list(&name) {
-            return BooleanOperandCheck::ListCoercion;
-        }
-        // The `collect` aggregate's kind-decided return is a list (live
-        // 2026.10.2 types it like any list-returning call), so the list
-        // rule answers for it — never the operand-mismatch rule its
-        // `List` derived type would raise. The one canonical collect
-        // predicate, alias-aware.
-        if is_collect_aggregate(&name) {
-            return BooleanOperandCheck::ListCoercion;
-        }
-        // A call outside its kind's arity contract is its own rejection's
-        // to answer first (the reference types bottom-up): the
-        // single-input contracts' rejections fire in the aggregation
-        // pass, ahead of this one, while the percentile pair's is an
-        // eval-site check (ADR-0225) an aggregate the absorbing-constant
-        // fold never evaluates would escape — so the policy surfaces it
-        // here, the arithmetic operand error's pass-through shape.
-        if let Some(kind) = aggregate_kind(&name) {
-            if call.args.len() != kind.arity().required() {
-                return BooleanOperandCheck::OperandMismatch(aggregate_arity_error(
-                    kind,
-                    &name,
-                    call.args.len(),
-                ));
-            }
+        if let Some(check) = call_operand_check(call) {
+            return check;
         }
     }
-    // A variable whose scope binding carries a statically-known list
-    // type (`WITH [1, 2] AS xs … WHERE xs`, a var-length relationship
-    // variable passed through a projection) — however the list arrived.
-    if let Expr::Variable(name) = operand {
-        if let Some(DerivedType::Kind(StaticArgKind::List(_))) = env(name) {
-            return BooleanOperandCheck::ListCoercion;
-        }
-    }
+    // Any other statically-known list — a variable whose scope binding
+    // carries one (`WITH [1, 2] AS xs … WHERE xs`, a var-length
+    // relationship variable passed through a projection), a subscript
+    // reading one (`[[1]][0]`, `[1][0..1]`), an element-decided call
+    // (`head([[1]])`) — answers the coercion sentence (live 2026.10.1,
+    // ADR-0789); a literal spelling keeps the literal rule's pinned
+    // sentence.
     match derived_type_in(operand, env) {
+        Some(DerivedType::Kind(StaticArgKind::List(_))) if !is_literal_spelling(operand) => {
+            BooleanOperandCheck::ListCoercion
+        }
         Some(ty) if !ty.may_be_boolean() => BooleanOperandCheck::NonBoolean(ty),
         _ => match arithmetic_operand_mismatch(operand, env) {
             Some(error) => BooleanOperandCheck::OperandMismatch(error),
             None => BooleanOperandCheck::Admitted,
         },
     }
+}
+
+/// The call-shaped answers of the boolean-position policy, first match
+/// wins: a call outside its own argument contracts is that rejection's
+/// to answer (admitted here), a list-returning call — a catalog row or
+/// the `collect` aggregate — the list rule, and a misshapen aggregate
+/// its own arity rejection. `None`: the derived-type rules answer.
+fn call_operand_check(call: &FunctionCallExpr) -> Option<BooleanOperandCheck> {
+    // The list table demands the lower-case spelling.
+    let name = call.name.with_str(str::to_ascii_lowercase);
+    // A call whose argument count its own contracts refuse is
+    // another rule's to answer first (the call's arity error) — the
+    // one well-formedness guard both call rules consult. The
+    // aggregating names carry no contract here — their arity is the
+    // aggregate contracts' own rejection — so this guard never
+    // answers for them; the derived-type model's aggregate arm
+    // declines a call outside its kind's contract, whichever side of
+    // this pass that rejection fires on.
+    if !judges_arity(&name, call.args.len()) {
+        return Some(BooleanOperandCheck::Admitted);
+    }
+    // A catalog list return, or the `collect` aggregate's kind-decided
+    // return (live 2026.10.2 types it like any list-returning call), so
+    // the list rule answers — never the operand-mismatch rule its `List`
+    // derived type would raise. The one canonical collect predicate,
+    // alias-aware.
+    if builtin_returns_list(&name) || is_collect_aggregate(&name) {
+        return Some(BooleanOperandCheck::ListCoercion);
+    }
+    // A call outside its kind's arity contract is its own rejection's
+    // to answer first (the reference types bottom-up): the
+    // single-input contracts' rejections fire in the aggregation
+    // pass, ahead of this one, while the percentile pair's is an
+    // eval-site check (ADR-0225) an aggregate the absorbing-constant
+    // fold never evaluates would escape — so the policy surfaces it
+    // here, the arithmetic operand error's pass-through shape.
+    misshapen_aggregate(call).map(|kind| {
+        BooleanOperandCheck::OperandMismatch(aggregate_arity_rejection(
+            kind.arity(),
+            &name,
+            call.args.len(),
+        ))
+    })
 }
 
 #[cfg(test)]

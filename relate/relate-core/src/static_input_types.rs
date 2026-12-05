@@ -146,6 +146,13 @@ impl StaticArgKind {
             .then(|| Box::new(first))
     }
 
+    /// The `collect` aggregate's return over its argument's decided kind:
+    /// a list decorated with that kind, element-less for an undecided or
+    /// null argument (the reference renders both `List<T>`).
+    pub fn collect_of(element: Option<Self>) -> Self {
+        Self::List(element.filter(|kind| *kind != Self::Null).map(Box::new))
+    }
+
     /// The literal-kind correspondence — the one statement of the
     /// six-way mapping both directions read: the literal kinds map
     /// exactly, a list maps as the plain kind (its elements are never the
@@ -263,6 +270,14 @@ impl From<LiteralValueKind> for StaticArgKind {
 pub use crate::static_input_table::{
     static_input_rejection, static_input_signature, static_input_signatures, StaticInputSignature,
 };
+
+/// Whether a call's return is its one list argument's element — the
+/// argument-decided return the reference types during semantic analysis
+/// (`head([1])` is an Integer): `head` and `last`. Lower-case names, as
+/// [`static_call_return`] reads them.
+pub fn returns_list_element(name: &str) -> bool {
+    matches!(name, "head" | "last")
+}
 
 /// The declared return type the reference engine's semantic analysis knows
 /// for a call by its name alone, whatever its arguments spell — the

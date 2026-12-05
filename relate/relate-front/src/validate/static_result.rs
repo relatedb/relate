@@ -2,7 +2,8 @@
 //! reads beyond its literal rule: a builtin call's declared return
 //! ([`relate_core::static_call_return`]) or argument-decided return
 //! (`head()`/`last()`'s element, `coalesce()`'s union), an aggregating
-//! call's kind-decided return ([`aggregate_return`]), the arithmetic
+//! call's kind-decided return ([`aggregate_return`]), a subscript over a
+//! uniformly typed list (its element, or for a slice the list), the arithmetic
 //! operators' result domain over operands of decided or unknown type, and
 //! a scope binding's carried type ([`derived_type_in`]'s environment).
 //! Live Neo4j 2026.10.2 types all of these during semantic analysis, so
@@ -58,7 +59,7 @@ use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Expr, LiteralValue};
 
-use crate::agg::{aggregate_kind, AggregateKind};
+use crate::agg::{aggregate_kind, misshapen_aggregate, AggregateKind};
 use crate::ast::tree::unparen;
 
 use super::static_literal::{
@@ -177,18 +178,26 @@ const NUMBER_OR_DURATION: TypeUnion =
 
 /// An aggregating call's derived return, by kind (live 2026.10.2, probed
 /// 2026-12-05 over the reference's legacy message family): `count` an
-/// Integer, `sum`/`avg` the temporal-numbers union, `collect` a list,
-/// `stDev`/`stDevP`/`percentileCont` a Float, `percentileDisc` the
-/// numeric union — and `min`/`max` undecided: the reference answers
-/// `min(x) OR true` per row, never rejecting, so the model declines and
-/// the runtime keeps its answer. The kinds derive from the IR contracts
-/// table ([`crate::agg::aggregate_kind`]), so a future aggregate fails
-/// to compile here until its return is decided.
-fn aggregate_return(kind: AggregateKind) -> Option<DerivedType> {
+/// Integer, `sum`/`avg` the temporal-numbers union, `collect` a list of
+/// its argument's decided kind (`collect(1)` is `List<Integer>`, an
+/// undecided or null argument the element-less `List<T>` — live
+/// 2026.10.1, ADR-0789), `stDev`/`stDevP`/`percentileCont` a Float,
+/// `percentileDisc` the numeric union — and `min`/`max` undecided: the
+/// reference answers `min(x) OR true` per row, never rejecting, so the
+/// model declines and the runtime keeps its answer. The kinds derive
+/// from the IR contracts table ([`crate::agg::aggregate_kind`]), so a
+/// future aggregate fails to compile here until its return is decided.
+fn aggregate_return(kind: AggregateKind, args: &[Expr], env: TypeEnv<'_>) -> Option<DerivedType> {
     match kind {
         AggregateKind::Count => Some(DerivedType::Kind(StaticArgKind::Integer)),
         AggregateKind::Sum | AggregateKind::Avg => Some(DerivedType::Union(NUMBER_OR_DURATION)),
-        AggregateKind::Collect => Some(DerivedType::Kind(StaticArgKind::List(None))),
+        AggregateKind::Collect => {
+            let element = match args {
+                [arg] => derived_type_in(arg, env).and_then(kind_of),
+                _ => None,
+            };
+            Some(DerivedType::Kind(StaticArgKind::collect_of(element)))
+        }
         AggregateKind::StDev | AggregateKind::StDevP | AggregateKind::PercentileCont => {
             Some(DerivedType::Kind(StaticArgKind::Float))
         }
@@ -361,10 +370,10 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         Expr::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
             if let Some(kind) = aggregate_kind(&name) {
-                if call.args.len() != kind.arity().required() {
+                if misshapen_aggregate(call).is_some() {
                     return None;
                 }
-                return aggregate_return(kind);
+                return aggregate_return(kind, &call.args, env);
             }
             if !judges_arity(&name, call.args.len()) {
                 return None;
@@ -374,8 +383,29 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // `count(*)`: the star spelling of `count`'s kind-keyed return —
         // the same row the call arm reads, so count's Integer is decided
         // once.
-        Expr::CountStar => aggregate_return(AggregateKind::Count),
+        Expr::CountStar => aggregate_return(AggregateKind::Count, &[], env),
         Expr::Variable(name) => env(name),
+        // A plan-cache placeholder (ADR-0503) carries its replaced
+        // value's full kind — a list keeps its element decoration, as
+        // the literal it stands for does; a caller's parameter falls to
+        // the literal lattice, which declines it.
+        Expr::Parameter(name) => match relate_core::auto_literal(name) {
+            Some(value) => Some(DerivedType::Kind(StaticArgKind::of_literal_value(&value))),
+            None => literal_type(expr),
+        },
+        // A subscript over a list of decided uniform element kind (the
+        // one fold `element_type` spells): an index reads the element, a
+        // slice the list itself — live 2026.10.1 types both whatever the
+        // index (`['a'][5] * 2` names String; ADR-0789). A map base, a
+        // heterogeneous list or an undecided one declines.
+        Expr::Subscript(sub) => {
+            let element = element_type(&sub.expr, env)?;
+            Some(DerivedType::Kind(if sub.slice {
+                StaticArgKind::List(Some(element))
+            } else {
+                *element
+            }))
+        }
         // A list literal's derived kind carries its uniform element
         // (the one fold `element_type` spells) — a heterogeneous or
         // empty list stays element-less, exactly as its operand-lattice
@@ -409,7 +439,7 @@ fn call_return_type(name: &str, args: &[Expr], env: TypeEnv<'_>) -> Option<Deriv
     // a heterogeneous list, an undecided element or a non-list argument
     // leaves the return undecided (live answers `head([1, 'a'])` per
     // row).
-    if matches!(name, "head" | "last") {
+    if relate_core::returns_list_element(name) {
         let [list] = args else {
             return None;
         };
@@ -458,13 +488,6 @@ pub(super) fn element_type(list: &Expr, env: TypeEnv<'_>) -> Option<Box<StaticAr
                 .iter()
                 .map(|item| derived_type_in(item, env).and_then(kind_of)),
         ),
-        Expr::Parameter(name) => match relate_core::auto_literal(name) {
-            Some(value) => match StaticArgKind::of_literal_value(&value) {
-                StaticArgKind::List(element) => element,
-                _ => None,
-            },
-            None => None,
-        },
         _ => kind_of(derived_type_in(list, env)?).and_then(|kind| match kind {
             StaticArgKind::List(element) => element,
             _ => None,

@@ -104,3 +104,7 @@ derived-type model).
   where this ADR printed the 2026.10.1 `Can not multiply|divide …
   Double(…)` sentence; the integer-factor sentence is unchanged, and
   every duration overflow reports as an `ArgumentError`.
+- [ADR-0789](./0789-list-element-and-projection-aggregate-typed-operands.md)
+  narrows decision 3's runtime-left shapes: a subscript over a uniformly
+  typed list is a typed operand, and a projection item's aggregate no
+  longer defers; a parameter and a property stay the runtime's.

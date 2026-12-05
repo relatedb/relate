@@ -34,9 +34,10 @@
 //! which one cached plan fixes, so no plan-cache hit can flip a verdict
 //! it made; and every quantifier/comprehension bound element (the
 //! binder-shadow gap the sibling passes record too). A projection
-//! item's aggregating boolean operands are the pass's one typed
-//! aggregate position (live 2026.10.2, probed 2026-12-05): everywhere
-//! else an aggregate keeps the aggregation-placement rules' own answer.
+//! item's aggregating boolean and arithmetic operands are the pass's one
+//! typed aggregate position (live 2026.10.2, probed 2026-12-05;
+//! ADR-0789): everywhere else an aggregate keeps the
+//! aggregation-placement rules' own answer.
 //!
 //! A literal *spelling* keeps the planner's own pinned root rejection,
 //! exactly as the battery's predicate roots do (`WHERE 1` answers the
@@ -54,7 +55,8 @@ use crate::ast::naming::effective_expr;
 use crate::ast::tree::walk_expr;
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 
-use super::boolean_position::AggregateOperands;
+use super::aggregation::AggregateOperands;
+use super::boolean_position::{reject_operand_at, reject_predicate_at};
 use super::scope::pattern_usage::bind_clause_arg_kinds;
 use super::scope::{shadowed_scope_kind, walk_scope_ordered, ScopeOrderedVisit};
 use super::static_arithmetic::reject_arithmetic_node;
@@ -165,7 +167,12 @@ impl ScopeOrderedVisit<DerivedType> for BooleanScopeVisit {
             shadowed: &shadowed,
         };
         let resolve = |name: &SmallName| env.resolve(name);
-        AggregateOperands::PlacementsOwn.reject_predicate(expr, self.preview, &resolve)?;
+        reject_predicate_at(
+            AggregateOperands::PlacementsOwn,
+            expr,
+            self.preview,
+            &resolve,
+        )?;
         // The environment this root just built is the one its nested
         // positions walk under — the same reuse `positions_in` would
         // rebuild.
@@ -201,7 +208,7 @@ impl BooleanScopeVisit {
 /// environment; `position` is the calling position's own aggregate
 /// policy ([`AggregateOperands`]). Each node then answers the
 /// arithmetic operand rule ([`reject_arithmetic_node`]), whatever
-/// position it sits in.
+/// position it sits in, under the same aggregate policy.
 fn check_positions(
     expr: &Expr,
     env: &ShadowedEnv<'_>,
@@ -211,10 +218,10 @@ fn check_positions(
     walk_expr(expr, &mut |expr| {
         let resolve = |name: &SmallName| env.resolve(name);
         for_each_boolean_slot(expr, &mut |operand, slot| match slot {
-            BooleanSlot::Operand => position.reject_operand(operand, preview, &resolve),
-            BooleanSlot::Predicate => position.reject_predicate(operand, preview, &resolve),
+            BooleanSlot::Operand => reject_operand_at(position, operand, preview, &resolve),
+            BooleanSlot::Predicate => reject_predicate_at(position, operand, preview, &resolve),
         })?;
-        reject_arithmetic_node(expr, &resolve)
+        reject_arithmetic_node(expr, &resolve, position)
     })
 }
 
@@ -508,19 +515,114 @@ mod tests {
         }
     }
 
+    /// A subscript over a uniformly typed list reads its element (a
+    /// slice the list), whatever the index, and a projection item types
+    /// its aggregates' returns — `collect` decorated with its argument's
+    /// kind (ADR-0789, live 2026.10.1).
+    #[test]
+    fn list_elements_and_projection_aggregates_are_typed_operands() {
+        let three = "Float, Integer or Duration";
+        for (query, expected, was) in [
+            ("WITH ['a'] AS l RETURN l[0] * 2 AS r", three, "String"),
+            ("RETURN ['a'][0] * 2 AS r", three, "String"),
+            ("RETURN ['a'][5] * 2 AS r", three, "String"),
+            ("RETURN ['a'][-1] * 2 AS r", three, "String"),
+            (
+                "WITH ['a'] AS l, 0 AS i RETURN l[i] * 2 AS r",
+                three,
+                "String",
+            ),
+            ("RETURN 2 * [[1]][0] AS r", three, "List<Integer>"),
+            (
+                "RETURN [['a']][0][0] % 2 AS r",
+                "Float or Integer",
+                "String",
+            ),
+            ("RETURN ['a'][0..1] * 2 AS r", three, "List<String>"),
+            ("RETURN [date()][0] / 2 AS r", three, "Date"),
+            ("RETURN [1][0] ^ 'a' AS r", "Float", "String"),
+            ("RETURN collect(1) * 2 AS r", three, "List<Integer>"),
+            (
+                "RETURN collect(DISTINCT 'a') / 2 AS r",
+                three,
+                "List<String>",
+            ),
+            ("RETURN 2 * collect(1) AS r", three, "List<Integer>"),
+            ("RETURN collect(null) * 2 AS r", three, "List<T>"),
+            ("MATCH (n) RETURN collect(n) * 2 AS r", three, "List<Node>"),
+            ("MATCH (n) RETURN collect(n.x) * 2 AS r", three, "List<T>"),
+            ("RETURN count(*) * 'a' AS r", three, "String"),
+            ("RETURN max(1) * 'a' AS r", three, "String"),
+            ("RETURN collect('a')[0] * 2 AS r", three, "String"),
+            ("WITH collect(1) * 2 AS x RETURN x", three, "List<Integer>"),
+            (
+                "RETURN CASE WHEN true THEN collect(1) * 2 END AS r",
+                three,
+                "List<Integer>",
+            ),
+        ] {
+            assert_eq!(
+                sentence(query),
+                format!("InvalidArgumentType: Type mismatch: expected {expected} but was {was}"),
+                "`{query}`"
+            );
+        }
+    }
+
+    /// A subscript reading a list is a list in a boolean position, one
+    /// reading a scalar the scalar (ADR-0789, live 2026.10.1).
+    #[test]
+    fn a_typed_list_read_in_a_boolean_position_names_its_type() {
+        for query in [
+            "RETURN [[1]][0] OR true AS r",
+            "RETURN [1][0..1] OR true AS r",
+            "WITH [[1]] AS l RETURN l[0] OR true AS r",
+            "RETURN head([[1]]) OR true AS r",
+        ] {
+            assert!(
+                sentence(query).contains("Coercion of list to boolean"),
+                "`{query}`"
+            );
+        }
+        for (query, was) in [
+            ("WITH [1] AS l WHERE l[0] RETURN 1 AS r", "Integer"),
+            ("RETURN ['a'][0] AND true AS r", "String"),
+            ("RETURN collect(1)[0] OR true AS r", "Integer"),
+        ] {
+            assert_eq!(
+                sentence(query),
+                format!("InvalidArgumentType: Type mismatch: expected Boolean but was {was}"),
+                "`{query}`"
+            );
+        }
+    }
+
     /// The arithmetic stays-green side: `+` (also concatenation and
-    /// append), an undecided operand (a property, a parameter, a list
-    /// element, a mixed `UNWIND`), and an aggregate operand keep the
-    /// runtime's answer.
+    /// append), an undecided operand (a property, a parameter, a
+    /// heterogeneous or map element, a mixed `UNWIND`), a numeric
+    /// aggregate, a malformed aggregate (its arity rejection is first)
+    /// and an aggregate outside a projection keep the runtime's answer.
     #[test]
     fn undecided_arithmetic_operands_keep_their_answers() {
         for query in [
             "WITH 'a' AS s RETURN s + 2 AS r",
             "WITH {a: 1} AS m RETURN m.a * 2 AS r",
             "RETURN $p * 2 AS r",
-            "WITH ['a'] AS l RETURN l[0] * 2 AS r",
+            "RETURN $p[0] * 2 AS r",
+            "RETURN ['a', 1][0] * 2 AS r",
+            "RETURN ['a', null][0] * 2 AS r",
+            "RETURN [null][0] * 2 AS r",
+            "RETURN {k: 'a'}['k'] * 2 AS r",
+            "RETURN [x IN ['a'] | x][0] * 2 AS r",
+            "RETURN ['a'][0] + 2 AS r",
+            "RETURN collect(1) + 2 AS r",
+            "RETURN [duration('P1D')][0] * 2 AS r",
             "UNWIND ['a', 1] AS s RETURN s * 9223372036854775807 * 2 AS r",
             "MATCH (n) RETURN count(n) * 2 AS r",
+            "RETURN sum(1) * 2 AS r",
+            "RETURN min('a') * 2 AS r",
+            "RETURN percentileDisc(1) * 'a' AS r",
+            "MATCH (n) SET n.x = collect(1) * 2",
             "WITH 2 AS x RETURN x * 2.5 - 1 AS r",
             "RETURN duration('P1D') * 2 AS r",
         ] {
