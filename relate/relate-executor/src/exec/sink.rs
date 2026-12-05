@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use relate_core::{Result, Value};
 use relate_ir::Clause;
 
-use crate::eval::{eval, expr_within, is_agg_expr};
+use crate::eval::{eval, expr_within, is_agg_expr, ClosedSlot};
 use crate::overlay::ExecGraph;
 use crate::row::{Row, RowNames};
 
@@ -52,6 +52,10 @@ pub(crate) struct SinkProjection<'a> {
     /// `id(var)` — the order an id-ascending scan of `var` already
     /// delivers, so a full window can stop it.
     ascending_id_of: Option<relate_names::SmallName>,
+    /// One run-owned slot per projected item, in item order, each holding
+    /// its item's expression: a closed item evaluates once and every row
+    /// clones the answer (ADR-0768).
+    slots: Vec<ClosedSlot<'a>>,
 }
 
 impl<'a> SinkProjection<'a> {
@@ -102,6 +106,10 @@ impl<'a> SinkProjection<'a> {
             keys_read_incoming,
             keys_read_projected_only,
             ascending_id_of,
+            slots: items
+                .iter()
+                .map(|item| ClosedSlot::new(&item.expr))
+                .collect(),
         }
     }
 
@@ -154,12 +162,26 @@ impl<'a> SinkProjection<'a> {
         keys: Vec<Value>,
         params: &BTreeMap<String, Value>,
     ) -> Result<Row> {
-        let mut values = Vec::with_capacity(self.names.names().len());
-        for item in self.fields.items {
-            values.push(eval(graph, row, &item.expr, params)?);
-        }
+        let mut values = self.item_values(graph, row, params)?;
         values.extend(keys);
         Ok(Row::from_names(&self.names, values))
+    }
+
+    /// The projected items' values for `row`, in item order. The buffer is
+    /// reserved to the full output width: `collect::<Result<Vec<_>>>()`
+    /// reports a size hint of 0, and the first push of a `Value` would then
+    /// allocate four slots, spare ones the ledger does not charge.
+    fn item_values(
+        &self,
+        graph: &ExecGraph<'_>,
+        row: &Row,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<Vec<Value>> {
+        let mut values = Vec::with_capacity(self.names.names().len());
+        for slot in &self.slots {
+            values.push(slot.eval(graph, row, params)?);
+        }
+        Ok(values)
     }
 
     /// The projected items' columns: the output schema's leading
@@ -231,14 +253,8 @@ pub(crate) fn finish_match_row(
 ) -> Result<Row> {
     // Each item evaluated once against the incoming row. The result
     // columns are the projection's precomputed names, so the row's schema
-    // is an `Arc` clone. The buffer is reserved to that column count:
-    // `collect::<Result<Vec<_>>>()` reports a size hint of 0, and the
-    // first push of a `Value` then allocates four slots. A one-column
-    // expand kept the spare three, which the ledger does not charge.
-    let mut values = Vec::with_capacity(projection.names.names().len());
-    for item in projection.fields.items {
-        values.push(eval(graph, row, &item.expr, params)?);
-    }
+    // is an `Arc` clone.
+    let mut values = projection.item_values(graph, row, params)?;
     // `ORDER BY` keys read the projected row: the incoming bindings with
     // each item's value written over its output name. Without a key there
     // is no scope row to build — the parked values follow the items, and

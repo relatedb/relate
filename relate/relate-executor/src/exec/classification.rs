@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 
-use crate::eval::is_agg_expr;
+use crate::eval::{is_agg_expr, ClosedSlot};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
-use relate_ir::{Expr, Projection};
+use relate_ir::Expr;
 
 use super::aggregate::GroupSubclauses;
 use super::order::{resolve_page_bounds, window_capacity, OrderKeys, PageBounds};
@@ -252,8 +252,16 @@ pub(crate) struct ProjectionClass<'a> {
     /// clause's `*` split and its names, resolved once here rather than
     /// re-asked or re-rendered per row: the row-assembly closures iterate
     /// this and never test [`is_star_item`] or call
-    /// [`Projection::output_name`] themselves.
-    pub(crate) value_items: Vec<(&'a Projection, String)>,
+    /// [`relate_ir::Projection::output_name`] themselves.
+    ///
+    /// Each item carries its run-owned [`ClosedSlot`] (which holds the
+    /// item's expression): a closed item evaluates once and every row
+    /// clones the answer (ADR-0768). The class lives as long as the run, so
+    /// a caller projecting in batches builds it once and reuses it. Only the
+    /// row-at-a-time shapes read the slots; the aggregating shape holds only
+    /// open slots (it names its columns from them and evaluates its keys and
+    /// folds itself), so a closed aggregate item is not yet cached.
+    pub(crate) value_items: Vec<(String, ClosedSlot<'a>)>,
 }
 
 /// Whether a projection takes the eager pre-projection page: `SKIP`/`LIMIT`
@@ -316,12 +324,21 @@ impl<'a> ProjectionClass<'a> {
             Some(w) => Some(WhereMode::Plain(w)),
             None => None,
         };
-        let value_items: Vec<(&'a Projection, String)> = fields
+        let value_items: Vec<(String, ClosedSlot<'a>)> = fields
             .items
             .iter()
             .enumerate()
             .filter(|(_, item)| !is_star_item(item))
-            .map(|(index, item)| (item, item.output_name(index)))
+            .map(|(index, item)| {
+                // The aggregating shape evaluates its keys and folds itself
+                // and never reads a slot, so its items are never cached.
+                let slot = if aggregating {
+                    ClosedSlot::Open(&item.expr)
+                } else {
+                    ClosedSlot::new(&item.expr)
+                };
+                (item.output_name(index), slot)
+            })
             .collect();
         Self {
             fields: *fields,
@@ -334,7 +351,7 @@ impl<'a> ProjectionClass<'a> {
                 fields.items,
                 fields.group_by.is_some(),
             ),
-            out_names: value_items.iter().map(|(_, name)| name.clone()).collect(),
+            out_names: value_items.iter().map(|(name, _)| name.clone()).collect(),
             value_items,
         }
     }
