@@ -428,26 +428,6 @@ impl MorselSink for SinkMode {
     }
 }
 
-/// Pick the smaller-degree endpoint of `(a)-[dir:types]-(b)` under a held
-/// per-morsel [`AdjReadGuards`], returning
-/// `(anchor, scan_dir, expected_peer, min_deg, reversed)`.
-#[inline]
-fn smaller_degree_side_with_guards(
-    guards: &AdjReadGuards<'_>,
-    a: NodeId,
-    dir: Direction,
-    b: NodeId,
-    types: &RelTypes,
-) -> (NodeId, Direction, NodeId, usize, bool) {
-    let deg_a = guards.typed_adj_len(a, dir, types);
-    let deg_b = guards.typed_adj_len(b, dir.flip(), types);
-    if deg_b < deg_a {
-        (b, dir.flip(), a, deg_b, true)
-    } else {
-        (a, dir, b, deg_a, false)
-    }
-}
-
 /// One hop stage prepared for morsel traversal.
 struct PreparedHop<'a> {
     types: RelTypes,
@@ -466,6 +446,65 @@ struct PipelineCore<'a> {
 }
 
 impl<'a> PipelineCore<'a> {
+    /// Record one candidate `(rid, peer)` step into `rest[0]` after checking
+    /// `expected_peer` (for `ExpandInto`) and relationship-uniqueness lineage.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn push_hop_candidate(
+        tallies: &WalkTallies,
+        input: &MorselChunk,
+        out: &mut MorselChunk,
+        r: usize,
+        j: usize,
+        expected_peer: Option<(NodeId, NodeId)>,
+        rid: RelId,
+        peer: NodeId,
+    ) -> bool {
+        let arrival = match expected_peer {
+            Some((want, target)) => {
+                if peer != want {
+                    return false;
+                }
+                target
+            }
+            None => peer,
+        };
+        if lineage_contains(input, r, j, rid) {
+            return false;
+        }
+        tallies.walk();
+        tallies.expansion_hop(j);
+        out.push_step(input, r, j, rid, arrival);
+        true
+    }
+
+    /// Resolve `(anchor, scan_dir, expected_peer, degree)` for one input row
+    /// using the caller's degree lookup (guarded or re-locking).
+    #[inline]
+    fn resolve_row_hop(
+        input: &MorselChunk,
+        r: usize,
+        j: usize,
+        hop_dir: Direction,
+        expand_into: Option<usize>,
+        degree_of: impl Fn(NodeId, Direction) -> usize,
+    ) -> (NodeId, Direction, Option<(NodeId, NodeId, bool)>, usize) {
+        let from = input.nodes[j][r];
+        if let Some(target_slot) = expand_into {
+            let target = input.nodes[target_slot][r];
+            let deg_a = degree_of(from, hop_dir);
+            let deg_b = degree_of(target, hop_dir.flip());
+            if deg_b < deg_a {
+                (target, hop_dir.flip(), Some((from, target, true)), deg_b)
+            } else {
+                (from, hop_dir, Some((target, target, false)), deg_a)
+            }
+        } else {
+            let deg = degree_of(from, hop_dir);
+            (from, hop_dir, None, deg)
+        }
+    }
+
     /// Expand one input row `r` via the streaming re-locking `try_for_each_hop_resolved`
     /// path (shared by the supernode fallback and the unbatched / `LIMIT` /
     /// uncommitted-overlay path).
@@ -482,37 +521,32 @@ impl<'a> PipelineCore<'a> {
         expand_into: Option<usize>,
         sink: &mut dyn MorselSink,
     ) -> Result<()> {
-        let from = input.nodes[j][r];
-        let (anchor, scan_dir, expected_peer) = if let Some(target_slot) = expand_into {
-            let target = input.nodes[target_slot][r];
-            let (a, d, p, _, rev) =
-                smaller_degree_side(ctx.graph, from, hop_dir, target, hop_types);
+        let (anchor, scan_dir, expected, _) =
+            Self::resolve_row_hop(input, r, j, hop_dir, expand_into, |n, d| {
+                ctx.graph.typed_adj_len_resolved(n, d, hop_types)
+            });
+        let expected_peer = expected.map(|(want, target, rev)| {
             self.tallies.expand_into(rev);
-            (a, d, Some((p, target)))
-        } else {
-            (from, hop_dir, None)
-        };
+            (want, target)
+        });
         ctx.graph
             .try_for_each_hop_resolved::<Error>(anchor, scan_dir, hop_types, |rid, peer| {
                 ctx.graph.cancel_tick()?;
                 if sink.halted() {
                     return Ok(());
                 }
-                let arrival = match expected_peer {
-                    Some((want, target)) => {
-                        if peer != want {
-                            return Ok(());
-                        }
-                        target
-                    }
-                    None => peer,
-                };
-                if lineage_contains(input, r, j, rid) {
+                if !Self::push_hop_candidate(
+                    &self.tallies,
+                    input,
+                    &mut rest[0],
+                    r,
+                    j,
+                    expected_peer,
+                    rid,
+                    peer,
+                ) {
                     return Ok(());
                 }
-                self.tallies.walk();
-                self.tallies.expansion_hop(j);
-                rest[0].push_step(input, r, j, rid, arrival);
                 if rest[0].is_full() || sink.remaining_want().is_some_and(|w| rest[0].len() >= w) {
                     self.flush_and_filter_hop(ctx, rest, j, sink)?;
                 }
@@ -555,18 +589,10 @@ impl<'a> PipelineCore<'a> {
                     let seen = &mut self.hops[j].both_seen;
                     while r < input_len && !rest[0].is_full() {
                         ctx.graph.cancel_tick()?;
-                        let from = input.nodes[j][r];
-                        let (anchor, scan_dir, expected_peer, deg) =
-                            if let Some(target_slot) = expand_into {
-                                let target = input.nodes[target_slot][r];
-                                let (a, d, p, deg, rev) = smaller_degree_side_with_guards(
-                                    &guards, from, hop_dir, target, &hop_types,
-                                );
-                                (a, d, Some((p, target, rev)), deg)
-                            } else {
-                                let deg = guards.typed_adj_len(from, hop_dir, &hop_types);
-                                (from, hop_dir, None, deg)
-                            };
+                        let (anchor, scan_dir, expected, deg) =
+                            Self::resolve_row_hop(input, r, j, hop_dir, expand_into, |n, d| {
+                                guards.typed_adj_len(n, d, &hop_types)
+                            });
                         if deg > BATCH_ROWS {
                             supernode_row = Some(r);
                             break;
@@ -574,9 +600,10 @@ impl<'a> PipelineCore<'a> {
                         if !rest[0].is_empty() && rest[0].len() + deg > BATCH_ROWS {
                             break;
                         }
-                        if let Some((_, _, rev)) = expected_peer {
+                        let expected_peer = expected.map(|(want, target, rev)| {
                             self.tallies.expand_into(rev);
-                        }
+                            (want, target)
+                        });
                         guards.for_each_hop_at(
                             &rels,
                             anchor,
@@ -585,21 +612,16 @@ impl<'a> PipelineCore<'a> {
                             &hop_types,
                             seen,
                             |rid, peer| {
-                                let arrival = match expected_peer {
-                                    Some((want, target, _)) => {
-                                        if peer != want {
-                                            return;
-                                        }
-                                        target
-                                    }
-                                    None => peer,
-                                };
-                                if lineage_contains(input, r, j, rid) {
-                                    return;
-                                }
-                                self.tallies.walk();
-                                self.tallies.expansion_hop(j);
-                                rest[0].push_step(input, r, j, rid, arrival);
+                                Self::push_hop_candidate(
+                                    &self.tallies,
+                                    input,
+                                    &mut rest[0],
+                                    r,
+                                    j,
+                                    expected_peer,
+                                    rid,
+                                    peer,
+                                );
                             },
                         );
                         r += 1;

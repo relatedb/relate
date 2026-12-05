@@ -773,12 +773,14 @@ impl Graph {
         if ids.is_empty() {
             return Ok(());
         }
-        // Resolve visible endpoints in bounded 256-edge stack chunks under one
-        // `rels` read guard per chunk, dropping the guard before invoking `f`
-        // so re-entrant callers cannot deadlock and supernodes exit early
-        // without heap allocation.
-        let mut resolved = [(0i64, 0i64, 0i64); 256];
-        for chunk in ids.chunks(256) {
+        // Resolve visible endpoints in bounded 32-edge stack chunks (768 B,
+        // keeping deep recursive var-length stacks compact) under one `rels`
+        // read guard per chunk, dropping the guard before invoking `f` so
+        // re-entrant callers cannot deadlock and supernodes exit early without
+        // heap allocation.
+        const CHUNK: usize = 32;
+        let mut resolved = [(0i64, 0i64, 0i64); CHUNK];
+        for chunk in ids.chunks(CHUNK) {
             let mut len = 0usize;
             {
                 let rels = self.rels.read_guard();
