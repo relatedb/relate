@@ -104,7 +104,9 @@ mod morsel_agg_types;
 mod morsel_agg_zero_hop;
 pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_pipeline;
+mod morsel_pipeline_count;
 pub(crate) mod named_path;
+pub(crate) mod parallel;
 // The one engine fork (`match_one_path`) every per-path consumer routes
 // through — the driver's pattern loop (match_clause), the hub join's
 // plain-side enumeration, and the exists probe's dispatch — hoisted
@@ -882,6 +884,8 @@ mod nested_eval_tests;
 mod next_handoff_tests;
 #[cfg(test)]
 mod one_hop_fold_tests;
+#[cfg(test)]
+mod parallel_tests;
 #[cfg(test)]
 mod path_fold_lookup_tests;
 #[cfg(test)]

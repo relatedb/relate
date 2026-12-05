@@ -1,0 +1,230 @@
+//! Count-fold entry points for the composable morsel pipeline, with parallel
+//! morsel work-stealing over read-only MVCC snapshots.
+
+use std::ops::ControlFlow;
+
+use relate_core::{Error, Result};
+
+use crate::ctx::ExecCtx;
+use crate::exec::agg_fold::FoldedReturn;
+use crate::exec::degree_count::{BothEndDegreePlan, TerminalHopCount};
+use crate::exec::kernels::count_entry::CountEntry;
+use crate::exec::kernels::count_fold_tail;
+use crate::exec::kernels::matcher::{Chain, Hop};
+use crate::exec::match_folds::FoldCtx;
+use crate::exec::morsel_pipeline::{
+    MorselChunk, MorselSink, PipelineRunner, PreparedNodeFilter, SinkMode,
+};
+use crate::exec::parallel;
+use crate::exec::WalkTallies;
+use crate::pattern_walk::CandidateStream;
+
+/// Sink tallying `O(1)` terminal-hop completions (optionally scaled by per-row
+/// head-hop multiplicity weights when `chunk.weights` is populated).
+struct TerminalTallySink<'a> {
+    terminal: &'a TerminalHopCount,
+    prefix_hops: &'a [Hop<'a>],
+    overlap_offset: usize,
+    tallies: WalkTallies,
+    tally: u128,
+}
+
+impl MorselSink for TerminalTallySink<'_> {
+    fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+        for r in 0..chunk.len() {
+            ctx.graph.cancel_tick()?;
+            let completions = self.terminal.completions_with_offset(
+                ctx,
+                chunk,
+                r,
+                self.prefix_hops,
+                self.overlap_offset,
+                &self.tallies,
+            );
+            let weight = chunk.weights.get(r).copied().unwrap_or(1);
+            self.tally = self
+                .tally
+                .checked_add(u128::from(weight) * u128::from(completions))
+                .ok_or_else(|| Error::execution("count overflow"))?;
+        }
+        Ok(())
+    }
+}
+
+fn checked_add_tally(acc: &mut u128, part: u128) -> Result<()> {
+    *acc = acc
+        .checked_add(part)
+        .ok_or_else(|| Error::execution("count overflow"))?;
+    Ok(())
+}
+
+/// Execute a `k >= 3` chain count fold with both-end degree folding (head-hop
+/// weight on slot 1 + terminal-hop degree on slot `k - 1`), traversing only the
+/// `k - 2` middle hops. Returns `Ok(None)` if a concurrent write invalidated
+/// the consistency proof mid-pass.
+fn morsel_both_end_count(
+    ctx: ExecCtx<'_>,
+    chain: &Chain<'_>,
+    plan: &BothEndDegreePlan,
+    slot1_starts: &CandidateStream,
+) -> Result<Option<u128>> {
+    if slot1_starts.is_empty() {
+        return Ok(plan.is_still_valid(ctx.graph).then_some(0));
+    }
+    let middle_len = chain.hops.len() - 2;
+    let per_worker = PipelineRunner::total_stage_bytes(middle_len, true) as u64;
+    if let Some(total) = parallel::run_stream_parallel(
+        ctx,
+        slot1_starts,
+        per_worker,
+        0u128,
+        |worker_ctx, source| {
+            let mut runner = PipelineRunner::new_window(worker_ctx, chain, 1, middle_len, true)?;
+            let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.hops[0].target)?;
+            let mut sink = TerminalTallySink {
+                terminal: &plan.terminal,
+                prefix_hops: &chain.hops[1..1 + middle_len],
+                overlap_offset: 1,
+                tallies: WalkTallies::default(),
+                tally: 0,
+            };
+            source.for_each_batch(worker_ctx.graph, |batch| {
+                worker_ctx.graph.cancel_tick()?;
+                runner.execute_batch(batch, &mut start_filter, Some(&plan.head), &mut sink)?;
+                Ok(ControlFlow::Continue(()))
+            })?;
+            Ok(sink.tally)
+        },
+        checked_add_tally,
+    )? {
+        return Ok(plan.is_still_valid(ctx.graph).then_some(total));
+    }
+
+    let mut runner = PipelineRunner::new_window(ctx, chain, 1, middle_len, true)?;
+    let mut sink = TerminalTallySink {
+        terminal: &plan.terminal,
+        prefix_hops: &chain.hops[1..1 + middle_len],
+        overlap_offset: 1,
+        tallies: WalkTallies::default(),
+        tally: 0,
+    };
+    runner.execute_stream(
+        slot1_starts,
+        &chain.hops[0].target,
+        Some(&plan.head),
+        &mut sink,
+    )?;
+    Ok(plan.is_still_valid(ctx.graph).then_some(sink.tally))
+}
+
+/// Execute a chain count fold via the morsel pipeline without materializing rows.
+pub(crate) fn morsel_count(
+    ctx: ExecCtx<'_>,
+    chain: &Chain<'_>,
+    starts: CandidateStream,
+) -> Result<u128> {
+    // ADR-0739: short-circuit an unfiltered, label-homogeneous terminal hop in O(1).
+    if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
+        let prefix_len = chain.hops.len() - 1;
+        let per_worker = PipelineRunner::total_stage_bytes(prefix_len, false) as u64;
+        if let Some(total) = parallel::run_stream_parallel(
+            ctx,
+            &starts,
+            per_worker,
+            0u128,
+            |worker_ctx, source| {
+                let mut runner = PipelineRunner::new_prefix(worker_ctx, chain, prefix_len)?;
+                let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.start)?;
+                let mut sink = TerminalTallySink {
+                    terminal: &terminal,
+                    prefix_hops: &chain.hops[..prefix_len],
+                    overlap_offset: 0,
+                    tallies: WalkTallies::default(),
+                    tally: 0,
+                };
+                source.for_each_batch(worker_ctx.graph, |batch| {
+                    worker_ctx.graph.cancel_tick()?;
+                    runner.execute_batch(batch, &mut start_filter, None, &mut sink)?;
+                    Ok(ControlFlow::Continue(()))
+                })?;
+                Ok(sink.tally)
+            },
+            checked_add_tally,
+        )? {
+            if terminal.is_still_valid(ctx.graph) {
+                return Ok(total);
+            }
+        } else {
+            let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
+            let mut sink = TerminalTallySink {
+                terminal: &terminal,
+                prefix_hops: &chain.hops[..prefix_len],
+                overlap_offset: 0,
+                tallies: WalkTallies::default(),
+                tally: 0,
+            };
+            runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
+            if terminal.is_still_valid(ctx.graph) {
+                return Ok(sink.tally);
+            }
+        }
+    }
+
+    let per_worker = PipelineRunner::total_stage_bytes(chain.hops.len(), false) as u64;
+    if let Some(total) = parallel::run_stream_parallel(
+        ctx,
+        &starts,
+        per_worker,
+        0u128,
+        |worker_ctx, source| {
+            let mut runner = PipelineRunner::new(worker_ctx, chain)?;
+            let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.start)?;
+            let mut sink = SinkMode::Count { tally: 0 };
+            source.for_each_batch(worker_ctx.graph, |batch| {
+                worker_ctx.graph.cancel_tick()?;
+                runner.execute_batch(batch, &mut start_filter, None, &mut sink)?;
+                Ok(ControlFlow::Continue(()))
+            })?;
+            match sink {
+                SinkMode::Count { tally } => Ok(tally),
+                _ => unreachable!(),
+            }
+        },
+        checked_add_tally,
+    )? {
+        return Ok(total);
+    }
+
+    let mut runner = PipelineRunner::new(ctx, chain)?;
+    let mut sink = SinkMode::Count { tally: 0 };
+    runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
+    if let SinkMode::Count { tally } = sink {
+        Ok(tally)
+    } else {
+        unreachable!()
+    }
+}
+
+/// The fold entry: `clauses` starts at the `MATCH`, its `RETURN count(...)` follows.
+pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
+    if let Some(folded) = crate::exec::degree_count::try_fold_star_degree_count(ctx)? {
+        return Ok(Some(folded));
+    }
+    let Some(entry) = CountEntry::open(ctx) else {
+        return Ok(None);
+    };
+    let Some(contract) = entry.chain() else {
+        return Ok(None);
+    };
+    let exec = entry.exec_ctx();
+    if let Some(plan) = BothEndDegreePlan::prove(exec, &contract) {
+        let slot1_starts = entry.scan_target_stream(&contract.hops[0].target)?;
+        if let Some(count) = morsel_both_end_count(exec, &contract, &plan, &slot1_starts)? {
+            entry.mark_engaged();
+            return Ok(count_fold_tail(exec.graph, count, entry.item));
+        }
+    }
+    let (exec, starts) = entry.scan_stream(&contract)?;
+    let count = morsel_count(exec, &contract, starts)?;
+    Ok(count_fold_tail(exec.graph, count, entry.item))
+}

@@ -139,12 +139,15 @@ pub(crate) struct MsBfsWorkspace {
 }
 
 impl MsBfsWorkspace {
+    /// Byte footprint charged for one workspace of `span` node-id slots.
+    pub(crate) fn estimated_bytes(span: usize) -> u64 {
+        u64::try_from(span).map_or(u64::MAX, |n| n.saturating_mul(BYTES_PER_ID))
+    }
+
     /// Allocate a charged workspace sized to `graph.node_id_bound()`.
     pub(crate) fn new(graph: &ExecGraph<'_>) -> Result<Self> {
         let span = slot_of(graph.node_id_bound())?;
-        let charge = WorkspaceCharge::retain_with(|| {
-            u64::try_from(span).map_or(u64::MAX, |n| n.saturating_mul(BYTES_PER_ID))
-        })?;
+        let charge = WorkspaceCharge::retain_with(|| Self::estimated_bytes(span))?;
         Ok(Self {
             _charge: charge,
             span,

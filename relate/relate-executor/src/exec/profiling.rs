@@ -45,6 +45,18 @@ pub(crate) fn restore_store_profiling(prior: bool) {
     STORE_PROFILING.with(|c| c.set(prior));
 }
 
+/// Whether store-read profiling is currently armed on this thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_store_profiling_armed() -> bool {
+    STORE_PROFILING.with(Cell::get)
+}
+
+/// Set the store-read profiling arm flag on this thread, returning its prior value.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn replace_store_profiling(armed: bool) -> bool {
+    STORE_PROFILING.with(|c| c.replace(armed))
+}
+
 /// Disarm the store-read counters (LABS-805) — the tests' explicit
 /// disarm; the metric tick restores instead ([`restore_store_profiling`]).
 #[cfg(test)]
@@ -193,6 +205,14 @@ pub(crate) fn zone_skips() -> u64 {
     ZONE_SKIPS.with(Cell::get)
 }
 
+/// Fold a worker thread's zone-skip delta into this thread's total.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_zone_skips(count: u64) {
+    if count > 0 {
+        ZONE_SKIPS.with(|c| c.set(c.get() + count));
+    }
+}
+
 thread_local! {
     /// The frontier family's run counters (ADR-0478), accumulated
     /// wherever a frontier run completes — the rider wiring
@@ -271,6 +291,18 @@ pub(crate) fn record_memos(read: impl FnOnce() -> crate::metrics::MemoCounters) 
 /// [`zone_skips`] is.
 pub(crate) fn memo_counters() -> crate::metrics::MemoCounters {
     MEMO.with(Cell::get)
+}
+
+/// Fold a worker thread's memo-counter delta into this thread's total.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_memo_counters(delta: crate::metrics::MemoCounters) {
+    if STORE_PROFILING.with(Cell::get) {
+        MEMO.with(|c| {
+            let mut total = c.get();
+            total += delta;
+            c.set(total);
+        });
+    }
 }
 
 thread_local! {

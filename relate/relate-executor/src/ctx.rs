@@ -72,6 +72,29 @@ pub(crate) fn disarm_phase_profiling() {
     PHASE_PROFILING.with(|c| c.set(false));
 }
 
+/// Whether phase profiling is currently armed on this thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_phase_profiling_armed() -> bool {
+    PHASE_PROFILING.with(Cell::get)
+}
+
+/// Set the phase profiling arm flag on this thread, returning its prior value.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn replace_phase_profiling(armed: bool) -> bool {
+    PHASE_PROFILING.with(|c| c.replace(armed))
+}
+
+/// Fold a worker thread's phase-time delta into this thread's sums.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_phase_times(delta: PhaseTimes) {
+    if delta.seek_ns > 0 {
+        SEEK_NS.with(|c| c.set(c.get() + delta.seek_ns));
+    }
+    if delta.walk_ns > 0 {
+        WALK_NS.with(|c| c.set(c.get() + delta.walk_ns));
+    }
+}
+
 /// The one phase-span body both wrappers delegate to (LABS-448; one
 /// spelling since LABS-668's stellar round): take the stamp, run the
 /// work, count its elapsed time into `sum`. The stamp is this helper's

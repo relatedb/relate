@@ -15,6 +15,7 @@ use relate_ir::{
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
+use crate::eval::bytecode::SelectionMask;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::kernels::matcher;
 use crate::exec::kernels::program::{compile_node, labels_servable, NodeTarget, Prog};
@@ -22,6 +23,8 @@ use crate::exec::kernels::{
     count_fold_tail_consuming, count_return, kernels_stood_down, scan_stream,
 };
 use crate::exec::match_folds::FoldCtx;
+use crate::exec::morsel_pipeline::PreparedNodeFilter;
+use crate::exec::parallel;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
 use crate::exec::shortcut_common::Count;
 use crate::exec::{record_walk_start, WalkTallies};
@@ -139,6 +142,57 @@ impl StarDegreePlan {
             ),
             _ => None,
         };
+        const STAR_WORKER_BYTES: u64 = 4096;
+        if let Some((total, overflowed)) = parallel::run_stream_parallel(
+            ctx,
+            hub_candidates,
+            STAR_WORKER_BYTES,
+            (0u128, false),
+            |worker_ctx, source| {
+                let mut filter = PreparedNodeFilter::prepare(worker_ctx, hub_target)?;
+                let tallies = WalkTallies::default();
+                let mut total: u128 = 0;
+                let mut overflowed = false;
+                source.for_each_batch(worker_ctx.graph, |batch| {
+                    worker_ctx.graph.cancel_tick()?;
+                    let mut mask = SelectionMask::all_set(batch.len());
+                    filter.filter_batch(worker_ctx, batch, &mut mask)?;
+                    if mask.count_ones(batch.len()) == 0 {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    for idx in mask.iter_set(batch.len()) {
+                        match self
+                            .hub_path_count(worker_ctx.graph, batch[idx], &tallies)
+                            .and_then(|c| total.checked_add(c))
+                        {
+                            Some(t) => total = t,
+                            None => {
+                                overflowed = true;
+                                return Ok(ControlFlow::Break(()));
+                            }
+                        }
+                    }
+                    Ok(ControlFlow::Continue(()))
+                })?;
+                Ok((total, overflowed))
+            },
+            |acc, (part, ovf)| {
+                if acc.1 || ovf {
+                    acc.1 = true;
+                } else if let Some(t) = acc.0.checked_add(part) {
+                    acc.0 = t;
+                } else {
+                    acc.1 = true;
+                }
+                Ok(())
+            },
+        )? {
+            if overflowed || !self.is_still_valid(graph) {
+                return Ok(None);
+            }
+            return Ok(Some(total));
+        }
+
         let tallies = WalkTallies::default();
         let mut total: u128 = 0;
         let mut overflowed = false;

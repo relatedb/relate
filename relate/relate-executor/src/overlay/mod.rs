@@ -875,6 +875,8 @@ mod seek;
 mod unique;
 mod validation;
 mod virtual_nodes;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker_view;
 mod writes;
 
 pub(crate) use materialize::MaterializeCache;
@@ -882,6 +884,8 @@ pub(crate) use reads::ScanNode;
 pub(crate) use redo_log::ValidatedCatalog;
 pub(crate) use unique::{tuples_equal, UniqueKey};
 pub(crate) use virtual_nodes::{lookup_virtual_node, register_virtual_node};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use worker_view::SharedReadView;
 
 pub use scratch::{ScratchCheckpoint, StatementMark, WriteScratch};
 

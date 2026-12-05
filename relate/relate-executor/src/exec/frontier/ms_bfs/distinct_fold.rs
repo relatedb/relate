@@ -28,6 +28,7 @@ use crate::exec::kernels::matcher::{compile_chain, Chain, CrossSlotFilter, NodeS
 use crate::exec::kernels::memo::Memoized;
 use crate::exec::kernels::program::{NodePred, NodeTarget};
 use crate::exec::match_folds::FoldCtx;
+use crate::exec::parallel;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
 use crate::exec::QueryResult;
 use crate::metrics::FrontierCounters;
@@ -252,6 +253,17 @@ struct PopcountAcc {
 }
 
 impl PopcountAcc {
+    fn estimated_bytes(span: usize, columns: &[(String, FoldMetric)]) -> u64 {
+        if columns
+            .iter()
+            .any(|(_, m)| *m == FoldMetric::DistinctTarget)
+        {
+            u64::try_from(span.div_ceil(64)).map_or(u64::MAX, |w| w.saturating_mul(8))
+        } else {
+            0
+        }
+    }
+
     fn new(span: usize, columns: &[(String, FoldMetric)]) -> Result<Self> {
         let needs_pairs = columns.iter().any(|(_, m)| *m == FoldMetric::Pairs);
         let needs_distinct_src = columns.iter().any(|(_, m)| *m == FoldMetric::DistinctStart);
@@ -316,6 +328,22 @@ impl PopcountAcc {
             FoldMetric::Pairs => self.pair_count,
             FoldMetric::DistinctStart => self.distinct_src,
             FoldMetric::DistinctTarget => self.distinct_dst,
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.pair_count += other.pair_count;
+        self.distinct_src += other.distinct_src;
+        if let (Some((_, ref mut dst)), Some((_, src))) =
+            (&mut self.reached_targets, other.reached_targets)
+        {
+            for (d, s) in dst.iter_mut().zip(src.iter()) {
+                let newly = *s & !*d;
+                if newly != 0 {
+                    *d |= *s;
+                    self.distinct_dst += u128::from(newly.count_ones());
+                }
+            }
         }
     }
 }
@@ -419,19 +447,74 @@ fn try_fold_quantified(
         return Ok(build_return(ctx.graph, &plan, |_| 0));
     }
 
-    let mut ws = MsBfsWorkspace::new(ctx.graph)?;
-    let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
     let resolved = arms(ctx.graph, &contract.nfa);
     let types = &resolved[0][0].types;
     let pair = contract.consumer.pair();
     let target_pred = Memoized(&contract.target);
-    let mut target_prepared = None;
 
     #[cfg(test)]
     {
         super::record_engagement();
         crate::exec::kernels::kernel_engaged();
     }
+
+    let span = slot_of(ctx.graph.node_id_bound())?;
+    let per_worker = MsBfsWorkspace::estimated_bytes(span)
+        .saturating_add(PopcountAcc::estimated_bytes(span, &plan.columns));
+    if let Some(Some(acc)) = parallel::run_chunks_parallel(
+        exec_ctx,
+        &seed_list,
+        LANES,
+        parallel::MIN_PARALLEL_CHUNKS,
+        per_worker,
+        None::<PopcountAcc>,
+        |worker_ctx, source| {
+            let mut ws = MsBfsWorkspace::new(worker_ctx.graph)?;
+            let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
+            let mut target_prepared = None;
+            source.for_each_chunk(worker_ctx.graph, |chunk| {
+                acc.begin_chunk();
+                let lookup =
+                    (pair == BoundaryPair::Distinct).then(|| SeedLookup::from_seeds(chunk));
+                let _ = sweep_chunk(
+                    &mut ws,
+                    worker_ctx.graph,
+                    &contract,
+                    types,
+                    chunk,
+                    |_seed| Ok(pair == BoundaryPair::Unconstrained),
+                    |v, mut emit_lanes, _active| {
+                        if let Some(ref lookup) = lookup {
+                            emit_lanes &= !lookup.self_bit(v);
+                            if emit_lanes == 0 {
+                                return Ok(ControlFlow::Continue(()));
+                            }
+                        }
+                        if target_pred.admits(&mut target_prepared, worker_ctx, v)? {
+                            acc.record(v, emit_lanes);
+                        }
+                        Ok(ControlFlow::Continue(()))
+                    },
+                )?;
+                acc.end_chunk();
+                Ok(())
+            })?;
+            Ok(acc)
+        },
+        |total, worker_acc| {
+            match total {
+                None => *total = Some(worker_acc),
+                Some(acc) => acc.merge(worker_acc),
+            }
+            Ok(())
+        },
+    )? {
+        return Ok(build_return(ctx.graph, &plan, |m| acc.metric(m)));
+    }
+
+    let mut ws = MsBfsWorkspace::new(ctx.graph)?;
+    let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
+    let mut target_prepared = None;
 
     for chunk in seed_list.chunks(LANES) {
         acc.begin_chunk();
@@ -529,15 +612,56 @@ fn try_fold_fixed_chain(
         return Ok(None);
     }
 
-    let mut ws = MsBfsWorkspace::new(ctx.graph)?;
-    let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
-    let mut hop_prepared: Vec<_> = (0..chain.hops.len()).map(|_| None).collect();
-
     #[cfg(test)]
     {
         super::record_engagement();
         crate::exec::kernels::kernel_engaged();
     }
+
+    let per_worker = MsBfsWorkspace::estimated_bytes(span)
+        .saturating_add(PopcountAcc::estimated_bytes(span, &plan.columns));
+    if let Some(Some(acc)) = parallel::run_chunks_parallel(
+        exec_ctx,
+        &seed_list,
+        LANES,
+        parallel::MIN_PARALLEL_CHUNKS,
+        per_worker,
+        None::<PopcountAcc>,
+        |worker_ctx, source| {
+            let mut ws = MsBfsWorkspace::new(worker_ctx.graph)?;
+            let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
+            let mut hop_prepared: Vec<_> = (0..chain.hops.len()).map(|_| None).collect();
+            source.for_each_chunk(worker_ctx.graph, |chunk| {
+                acc.begin_chunk();
+                sweep_fixed_chain_chunk(
+                    worker_ctx,
+                    &mut ws,
+                    &chain,
+                    &hop_types,
+                    &mut hop_prepared,
+                    chunk,
+                    pair,
+                    &mut acc,
+                )?;
+                acc.end_chunk();
+                Ok(())
+            })?;
+            Ok(acc)
+        },
+        |total, worker_acc| {
+            match total {
+                None => *total = Some(worker_acc),
+                Some(acc) => acc.merge(worker_acc),
+            }
+            Ok(())
+        },
+    )? {
+        return Ok(build_return(ctx.graph, &plan, |m| acc.metric(m)));
+    }
+
+    let mut ws = MsBfsWorkspace::new(ctx.graph)?;
+    let mut acc = PopcountAcc::new(ws.span, &plan.columns)?;
+    let mut hop_prepared: Vec<_> = (0..chain.hops.len()).map(|_| None).collect();
 
     for chunk in seed_list.chunks(LANES) {
         acc.begin_chunk();

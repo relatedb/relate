@@ -35,6 +35,7 @@ mod namespace;
 mod output_safety;
 mod presence_bits;
 mod preview;
+mod query_threads;
 mod static_input_table;
 mod static_input_types;
 pub mod temporal;
@@ -91,6 +92,7 @@ pub use preview::{
     PreviewFeatures, PreviewSource, PreviewSources, PREVIEW_ENV_VAR, PREVIEW_FEATURES,
     STORE_CONFIG_FILE,
 };
+pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS_ENV};
 pub use static_input_types::{
     returns_list_element, static_call_return, static_input_rejection, static_input_signature,
     static_input_signatures, StaticArgKind, StaticInputSignature,
