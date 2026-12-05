@@ -25,9 +25,18 @@ use crate::exec::search_filters::{
 use crate::metrics::VectorScanCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
-use crate::vector_config::{QuantizationType, StorableMetric, StoredVectorConfig};
-use crate::vector_rabitq::{CompanionQuery, Estimate};
+use crate::vector_config::{
+    QuantizationType, StorableMetric, StoredVectorConfig, COMPANION_MIN_EXPANSION,
+};
+use crate::vector_rabitq::CompanionQuery;
 use crate::vector_similarity::{value_coords, PreparedQuery};
+
+// The exact-rerank policy (the rerank width, the rank bar and upper bound, the
+// separation rule, and the `Reranker`) lives in its own child module so the
+// scan orchestration here stays one concern.
+mod rerank;
+
+use rerank::{companion_width, finite_or_infinity, Reranker};
 
 pub(crate) fn vector_operand(value: &Value) -> Result<Option<Vec<f64>>> {
     // The query side converts once per search (ADR-0256) through the one
@@ -52,12 +61,6 @@ pub(crate) fn vector_operand(value: &Value) -> Result<Option<Vec<f64>>> {
     }
     Ok(Some(values))
 }
-
-/// The smallest rerank-width multiplier the binary companion uses (ADR-0424):
-/// recall@10 on real embeddings was 1.0 at 6 and 0.995 at 3 on 1,000,000
-/// vectors, and the stored default of 3.0 (written on every index) would pass
-/// without margin.
-const COMPANION_MIN_EXPANSION: f64 = 6.0;
 
 /// One drift contract for every invalid stored index option: the
 /// create-time validation (`super::ddl_options::create_config`)
@@ -116,23 +119,24 @@ pub(crate) fn resolve_vector_index(
     // invariant) — no fabricated empty property name, and a drifted
     // multi-property detail fails loudly instead of first() quietly
     // picking a winner (stellar round 1, std-5).
-    if detail.properties.len() != 1 {
+    let [property] = detail.properties.as_slice() else {
         return Err(Error::execution(format!(
             "InvalidIndexDefinition: vector index {index_name} must index exactly one property"
         )));
-    }
-    let property = detail.properties[0].clone();
+    };
+    let property = property.clone();
     // The companion serves a BINARY-quantized index unless the engine switch
     // disables it (the default is on, ADR-0424); its rerank width is the
-    // stored expansion factor, floored at [`COMPANION_MIN_EXPANSION`] (the
-    // measured default, ADR-0424). [`companion_eligible`] folds in the
-    // test-hooks label allow-list behind its own signature.
+    // stored expansion factor, floored at [`COMPANION_MIN_EXPANSION`] and
+    // ceilinged by the parse's `COMPANION_MAX_EXPANSION` admission (the
+    // stored read already rejected an out-of-domain value as catalog drift,
+    // so this trusts it). [`companion_eligible`] folds in the test-hooks label
+    // allow-list behind its own signature.
     let companion_expansion = (config.quantization == QuantizationType::Binary
         && crate::vector_config::companion_eligible(&detail.labels))
     .then(|| {
         config
             .expansion
-            .filter(|f| f.is_finite())
             .map_or(COMPANION_MIN_EXPANSION, |f| f.max(COMPANION_MIN_EXPANSION))
     });
     Ok(VectorScan {
@@ -376,77 +380,44 @@ fn companion_scan(
     let VectorScan {
         property, metric, ..
     } = scan;
-    let estimate = |bits: &[u64], s: &crate::vector_rabitq::RowScalars| -> Estimate {
-        match metric {
-            StorableMetric::Cosine => query.cosine(bits, s),
-            StorableMetric::Euclidean => query.neg_squared_distance(bits, s),
-        }
-    };
-    // Stage 1: the estimated window, and every row's estimate for the closing pass.
-    let width = ((expansion * limit as f64).ceil() as usize).max(limit);
+    let mut reranker = Reranker::new(graph, property, *metric, query, prepared, filters, limit);
+    // Stage 1: the estimated window — the best `width` by estimate rank, and
+    // the largest estimate error seen (the closing pass's separation test).
+    let width = companion_width(expansion, limit, companion.len());
     let mut survivors = TopWindow::vector_window(width);
-    let mut estimates: Vec<Estimate> = Vec::new();
-    for (id, bits, scalars) in companion.rows() {
-        let e = estimate(bits, scalars);
-        estimates.push(e);
+    let mut max_err = 0.0f64;
+    for (row, (id, bits, scalars)) in companion.rows().enumerate() {
+        if row % rerank::CANCEL_POLL_ROWS == 0 {
+            graph.check_cancelled()?;
+        }
+        let e = reranker.estimate(bits, scalars);
+        // A non-finite error disables the separation skip below; it never
+        // narrows it (the range guards make it unreachable).
+        max_err = max_err.max(finite_or_infinity(e.err));
         survivors.push_if_passes(e.rank, id, || node_filters_pass(graph, id, filters))?;
     }
-    // Stage 2: the exact scores of the survivors and of the uncodable carriers.
-    let mut top = TopWindow::vector_window(limit);
-    let mut reranked = std::collections::HashSet::new();
-    let rerank = |top: &mut TopWindow,
-                  reranked: &mut std::collections::HashSet<i64>,
-                  id: i64|
-     -> Result<()> {
-        if !reranked.insert(id) {
-            return Ok(());
-        }
-        let value = enumerated_node_prop(graph, id, property);
-        let Some(score) = value
-            .as_ref()
-            .and_then(value_coords)
-            .and_then(|coords| coords.score(*metric, prepared))
-        else {
-            return Ok(());
-        };
-        top.push_if_passes(score, id, || node_filters_pass(graph, id, filters))
-    };
-    for (id, _) in survivors.into_sorted_rows() {
-        rerank(&mut top, &mut reranked, id)?;
-    }
+    // The window's worst retained estimate rank before the window is
+    // consumed; `None` means the window never filled, so every coded row is
+    // a survivor and the closing pass has nothing to add.
+    let window_rank = survivors.worst_score();
+    // Stage 2: the exact scores of the survivors and of the uncodable
+    // carriers. The carriers are rescored without being retained — the
+    // companion's own `exact` set is their membership test in stage 3, so the
+    // per-search survivor set never carries the population.
+    reranker.rerank_window(survivors)?;
     for id in companion.exact_ids() {
-        rerank(&mut top, &mut reranked, id)?;
+        reranker.rescore(id)?;
     }
-    // Closing pass, bounded: a row outside the survivors whose estimate's upper
-    // bound still reaches the exact window's worst score could belong. At most
-    // `width` such rows are reranked, the ones with the highest upper bound, so
-    // the exact work is two rerank widths whatever the data (an unbounded pass
-    // reranks thousands of rows when the top scores sit close to the bulk).
-    let bar = top.worst_score().map(|s| rank_bar(*metric, s));
-    let mut near = TopWindow::vector_window(width);
-    for ((id, _, _), e) in companion.rows().zip(&estimates) {
-        let upper = e.rank + e.err;
-        if !reranked.contains(&id) && bar.is_none_or(|bar| upper >= bar) {
-            near.push(upper, id);
-        }
-    }
-    for (id, _) in near.into_sorted_rows() {
-        rerank(&mut top, &mut reranked, id)?;
-    }
-    Ok(top)
+    // Stage 3: the rerank guarantee.
+    reranker.closing_pass(companion, window_rank, max_err)?;
+    Ok(reranker.into_top())
 }
 
-/// The estimator's ranking unit at which an exact score `score` (the user
-/// scores of ADR-0256) sits, with a slack covering the float32 rounding
-/// chain: cosine ranks by the raw cosine (`score = (cosine + 1) / 2`),
-/// euclidean by the negated squared distance (`score = 1 / (1 + d^2)`).
-fn rank_bar(metric: StorableMetric, score: f64) -> f64 {
-    const SLACK: f64 = 1e-6;
-    match metric {
-        StorableMetric::Cosine => 2.0 * score - 1.0 - SLACK,
-        StorableMetric::Euclidean => -(1.0 / score - 1.0) * (1.0 + SLACK) - SLACK,
-    }
-}
+// The companion's ignored measurement sweep (recall/latency over synthetic
+// and real corpora): test-only, a child of this module so it sees the private
+// closing-policy helpers, never part of a shipped build or CI.
+#[cfg(test)]
+mod vector_rabitq_sweep_tests;
 
 #[cfg(test)]
 mod tests {
@@ -536,5 +507,64 @@ mod tests {
             let nan_rows: Vec<(i64, f64)> = (0..n as i64).map(|id| (id, f64::NAN)).collect();
             sweep(&nan_rows, "all-NaN");
         }
+    }
+
+    /// The companion's O(population) loops poll the statement's cancellation
+    /// token (ADR-0111, the resource-consumption guard): a cancelled search
+    /// served from a built companion stops at the chunk boundary instead of
+    /// scanning the population. The companion is built first on an
+    /// uncancelled view, so the cancelled run exercises the serve path and
+    /// the scan's own poll — not the build's poll.
+    #[test]
+    fn a_cancelled_companion_search_stops_before_scoring_the_population() {
+        use std::collections::BTreeMap;
+
+        use relate_core::CancelToken;
+
+        use crate::exec::test_support::exec_autocommit;
+        use crate::graph::Graph;
+
+        let g = Graph::default();
+        exec_autocommit(&g, "CREATE VECTOR INDEX vidx FOR (n:Doc) ON (n.emb)").unwrap();
+        g.begin_write().unwrap();
+        for i in 0..2_048usize {
+            g.create_node(
+                vec!["Doc".into()],
+                BTreeMap::from([(
+                    "emb".into(),
+                    Value::List(vec![Value::Float(1.0), Value::Float(i as f64)].into()),
+                )]),
+            )
+            .unwrap();
+        }
+        g.commit_write();
+        let query = vec![1.0, 0.0];
+
+        // Build the companion with no cancellation.
+        {
+            let view = ExecGraph::read(&g);
+            let params = BTreeMap::new();
+            let ctx = ExecCtx::new(&view, &params);
+            let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
+            assert!(
+                scan.companion_expansion.is_some(),
+                "the BINARY index engages the companion"
+            );
+            assert_eq!(
+                scan_candidates(ctx, &scan, &query, 10, &[]).unwrap().len(),
+                10
+            );
+        }
+
+        // Serve the cached companion under a cancelled token: the scan polls
+        // and stops before scoring the population.
+        let token = CancelToken::new();
+        token.cancel();
+        let view = ExecGraph::read(&g).with_cancel(Some(&token));
+        let params = BTreeMap::new();
+        let ctx = ExecCtx::new(&view, &params);
+        let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
+        let error = scan_candidates(ctx, &scan, &query, 10, &[]).unwrap_err();
+        assert_eq!(error, relate_core::Error::cancelled());
     }
 }

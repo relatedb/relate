@@ -76,6 +76,20 @@ const KEY_HNSW_M: &str = "vector.hnsw.m";
 const KEY_HNSW_EF: &str = "vector.hnsw.ef_construction";
 const KEY_SEARCH_EXPANSION: &str = "vector.default_search_expansion_factor";
 
+/// The smallest rerank-width multiplier the binary companion uses (ADR-0424,
+/// ADR-0784): the stored default of 3.0 is lifted to a window wide enough to
+/// prune, and the width no longer sets recall — the closing pass rescored
+/// every row its bound admits, so the width is a stage-1 work knob.
+pub(crate) const COMPANION_MIN_EXPANSION: f64 = 6.0;
+
+/// The largest admitted `vector.default_search_expansion_factor` (ADR-0424).
+/// The width is `expansion x limit`, so an unbounded factor turns every search
+/// into a full exact rerank (the saturating `f64 as usize` cast reaches
+/// `usize::MAX`); the factor is a tuning knob, not an exactness switch — the
+/// `RELATE_VECTOR_COMPANION` escape hatch is. A larger value is rejected at the
+/// config boundary with the typed DDL error, never silently clamped.
+pub(crate) const COMPANION_MAX_EXPANSION: f64 = 1000.0;
+
 /// The quantization type a vector index carries — the closed vocabulary
 /// the one parse admits (Neo4j dev: `SCALAR`, `BINARY` and `NONE`,
 /// case-insensitive; `INT8` and every other spelling is the typed
@@ -134,44 +148,17 @@ impl QuantizationType {
     }
 }
 
-/// The leaf shape an admission-only option key's value must carry,
-/// mirroring the ontology validator's `validate_vector_option` contract
-/// (relate-ontology/src/validate/ext.rs): `vector.hnsw.m` /
-/// `vector.hnsw.ef_construction` are `opt_int` and
-/// `vector.default_search_expansion_factor` accepts a number. Every other
-/// value-carrying key's domain (the dimension range, the metric name set,
-/// the quantization vocabulary) is beyond a shape, so its row carries a
-/// [`KeyRule`] domain parse instead; there is deliberately no shape-less
-/// [`KeyShape`] sentinel variant that `admits` everything. The legacy
-/// `vector.quantization.enabled` Bool is not a shape row: its value is
-/// kept, not merely admitted, so it carries its own
-/// [`KeyRule::LegacyQuantization`] identity.
-#[derive(Clone, Copy, PartialEq)]
-enum KeyShape {
-    Int,
-    /// A number: an `INTEGER` or a `FLOAT` (the DDL spells the expansion
-    /// factor as a float, the ontology validator accepts either).
-    Number,
-}
-
-impl KeyShape {
-    /// Whether a present value of this shape is admitted. A present null
-    /// is rejected as wrong-kind, per the ontology validator's
-    /// `read_scalar`.
-    fn admits(self, value: &Value) -> bool {
-        matches!(
-            (self, value),
-            (Self::Int, Value::Int(_)) | (Self::Number, Value::Int(_) | Value::Float(_))
-        )
-    }
-}
-
 /// What one row of [`CONFIG_KEYS`] owns: a value-carrying key's domain
 /// parse — the dimension range ([`KeyRule::Dimension`]), the metric name
 /// set ([`KeyRule::Metric`]), the quantization vocabulary
 /// ([`KeyRule::Quantization`]) or the legacy quantization Bool
-/// ([`KeyRule::LegacyQuantization`]) — or an admission-only key's leaf
-/// shape ([`KeyRule::Shape`]). Every row is a validator.
+/// ([`KeyRule::LegacyQuantization`]) — or an admission-only key's integer
+/// leaf ([`KeyRule::Int`], the two HNSW tuning keys, mirroring the ontology
+/// validator's `opt_int`). Every other value-carrying key's domain is
+/// beyond a shape, so its row carries its own parse. The legacy
+/// `vector.quantization.enabled` Bool is not an admission row: its value is
+/// kept, not merely admitted, so it carries its own
+/// [`KeyRule::LegacyQuantization`] identity.
 #[derive(Clone, Copy)]
 enum KeyRule {
     Dimension,
@@ -182,11 +169,14 @@ enum KeyRule {
     /// value is kept, to map onto the type when the `.type` row is absent
     /// (true → SCALAR, false → NONE, REL8-1062).
     LegacyQuantization,
-    /// `vector.default_search_expansion_factor`: a number admitted by the
-    /// [`KeyShape::Number`] rule and kept, as the rerank-width multiplier of
-    /// the binary companion (ADR-0424).
+    /// `vector.default_search_expansion_factor`: an `INTEGER` or `FLOAT` in
+    /// the documented range, kept as the rerank-width multiplier of the
+    /// binary companion (ADR-0424).
     Expansion,
-    Shape(KeyShape),
+    /// An admission-only `INTEGER` (`vector.hnsw.m`,
+    /// `vector.hnsw.ef_construction`): a present null or wrong-kind value is
+    /// rejected, per the ontology validator's `read_scalar`.
+    Int,
 }
 
 /// The seven-key allowlist of a stored vector index's `indexConfig`, one
@@ -203,8 +193,8 @@ const CONFIG_KEYS: [(&str, KeyRule); 7] = [
     (KEY_SIMILARITY, KeyRule::Metric),
     (KEY_QUANTIZATION, KeyRule::LegacyQuantization),
     (KEY_QUANTIZATION_TYPE, KeyRule::Quantization),
-    (KEY_HNSW_M, KeyRule::Shape(KeyShape::Int)),
-    (KEY_HNSW_EF, KeyRule::Shape(KeyShape::Int)),
+    (KEY_HNSW_M, KeyRule::Int),
+    (KEY_HNSW_EF, KeyRule::Int),
     (KEY_SEARCH_EXPANSION, KeyRule::Expansion),
 ];
 
@@ -311,20 +301,27 @@ pub(crate) fn parse_config(config: &BTreeMap<String, Value>) -> Result<StoredVec
                 }
                 _ => return Err(Error::argument_error("InvalidInputValue")),
             },
-            KeyRule::Shape(shape) => {
-                if !shape.admits(value) {
+            KeyRule::Int => {
+                if !matches!(value, Value::Int(_)) {
                     return Err(Error::argument_error("InvalidInputValue"));
                 }
             }
+            // The factor is a finite positive number within the documented
+            // ceiling (the DDL spells it as a float, the ontology validator
+            // accepts an integer too): one fallible match rejects a wrong
+            // shape, the domain guard rejects a non-finite, non-positive or
+            // outsized value with the typed `NumberOutOfRange` error — never
+            // a silent clamp or a saturating width (ADR-0424).
             KeyRule::Expansion => {
-                if !KeyShape::Number.admits(value) {
-                    return Err(Error::argument_error("InvalidInputValue"));
-                }
-                expansion = match value {
-                    Value::Int(n) => Some(*n as f64),
-                    Value::Float(x) => Some(*x),
-                    _ => None,
+                let factor = match value {
+                    Value::Int(n) => *n as f64,
+                    Value::Float(x) => *x,
+                    _ => return Err(Error::argument_error("InvalidInputValue")),
                 };
+                if !factor.is_finite() || factor <= 0.0 || factor > COMPANION_MAX_EXPANSION {
+                    return Err(Error::argument_error("NumberOutOfRange"));
+                }
+                expansion = Some(factor);
             }
         }
     }
@@ -643,6 +640,46 @@ mod default_tests {
         ]);
         let parsed = parse_config(&both).expect("both keys are admitted together");
         assert_eq!(parsed.quantization, QuantizationType::Binary);
+    }
+
+    /// The expansion factor is a finite positive number within the documented
+    /// ceiling: a zero, negative, non-finite or outsized value is the typed
+    /// `NumberOutOfRange` rejection at the parse boundary, never a silent
+    /// clamp or a saturating rerank width (ADR-0424).
+    #[test]
+    fn an_out_of_range_expansion_factor_is_rejected() {
+        for bad in [
+            Value::Float(0.0),
+            Value::Float(-1.0),
+            Value::Float(f64::NAN),
+            Value::Float(f64::INFINITY),
+            Value::Float(COMPANION_MAX_EXPANSION + 1.0),
+            Value::Float(1e308),
+            Value::Int(i64::MAX),
+        ] {
+            let error = parse_config(&map(&[(KEY_SEARCH_EXPANSION, bad.clone())]))
+                .expect_err("an out-of-domain expansion factor is rejected");
+            assert!(
+                format!("{error}").contains("NumberOutOfRange"),
+                "{bad:?} rejection is typed: {error}"
+            );
+        }
+        for (ok, expected) in [
+            (Value::Float(0.5), 0.5),
+            (
+                Value::Float(COMPANION_MIN_EXPANSION),
+                COMPANION_MIN_EXPANSION,
+            ),
+            (
+                Value::Float(COMPANION_MAX_EXPANSION),
+                COMPANION_MAX_EXPANSION,
+            ),
+            (Value::Int(6), 6.0),
+        ] {
+            let parsed = parse_config(&map(&[(KEY_SEARCH_EXPANSION, ok.clone())]))
+                .expect("an in-domain expansion factor is admitted");
+            assert_eq!(parsed.expansion, Some(expected), "{ok:?}");
+        }
     }
 
     /// The companion's switch (ADR-0424): on by default, and only an explicit

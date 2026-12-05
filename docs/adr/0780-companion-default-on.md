@@ -85,3 +85,9 @@ measured speed and memory win off the index shape users get by default.
 naming is deleted, so the PROFILE group is `{value_scan, companion}` and a
 non-BINARY or declined search reports `value_scan`. `RELATE_VECTOR_COMPANION=off`
 now selects the exact `Value` scan for every index.
+
+[ADR-0784](./0784-vector-companion-rerank-guarantee.md): the recall@10
+figure above is scoped to real embeddings, not a distribution-free promise.
+The companion's closing pass is now the standard rerank guarantee (every row
+whose upper bound reaches the window is rescored, no cap), the rerank width
+bounds stage-1 work rather than recall, and the expansion factor is bounded.

@@ -4,14 +4,17 @@
 //! the population the answer is the exact answer. The oracle is the `Value`
 //! scan itself — the same statement inside a transaction that holds an
 //! unrelated uncommitted write, which the companion declines. A seeded walk
-//! of writes checks the incremental refresh, a recall test measures the
-//! default rerank width on random data, and the `test-hooks` served count
-//! proves the companion side ran.
+//! of writes checks the incremental refresh; at the default width the answer
+//! is the exact top ten on clustered data and on a low-dimensional corpus
+//! where more rows reach the bound than the width (ADR-0784), with a recall
+//! floor on unstructured data; the `test-hooks` served count proves the
+//! companion side ran.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate::{Connection, Database, Value};
 use relate_executor::take_vector_companion_serves;
+use relate_test_support::corpus;
 use relate_test_support::rng::Rng;
 
 use crate::common;
@@ -210,6 +213,27 @@ fn exact_top10(
     (exact_by_id, top)
 }
 
+/// Assert the companion's default-width answer is exactly the exact top ten,
+/// every returned id carrying its exact score bits — the one set-equality
+/// check the clustered corpora share.
+fn assert_exact_top_ten(c: &mut Connection, label: &str, q: Value, n: i64) {
+    let (exact_by_id, top) = exact_top10(c, label, q.clone(), n);
+    let ten = common::params(&[("q", q), ("k", Value::Int(10))]);
+    let got = common::answer(c, &unfiltered(label), &ten);
+    let got_ids: BTreeSet<i64> = got.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        got_ids, top,
+        "{label}: the default width returns the exact top ten"
+    );
+    for (id, bits) in &got {
+        assert_eq!(
+            exact_by_id.get(id),
+            Some(bits),
+            "{label}: id {id} carries its exact score"
+        );
+    }
+}
+
 /// One recall run over 1500 random anisotropic vectors: for 25 queries,
 /// every id the companion returns carries the exact score the `Value` scan
 /// gives that id (bit for bit), a filtered search returns only rows that pass
@@ -278,17 +302,105 @@ fn a_wide_rerank_keeps_recall_and_exact_scores() {
 }
 
 /// At the stored default width (3.0, raised to the companion's floor of 6) the
-/// companion's scores are exact and the filter semantics hold. Recall at the default is measured and printed, not
-/// asserted: it was 0.87 on this small set and about 0.54 on random 100,000 x
-/// 384 vectors in the local harness, and the recall bar and the default width
-/// come from real-embedding runs (ADR-0424), not from synthetic data.
+/// companion's scores are exact, the filter semantics hold, and the sound
+/// closing pass returns the exact top ten up to the estimator's stated error
+/// (ADR-0424). This is the unstructured set the old capped pass scored 0.87 on;
+/// the sound pass recovers the neighbours the cap dropped, so the documented
+/// floor is 0.98 (the measured floor on this corpus is reported below).
 #[test]
 fn the_default_rerank_width_keeps_exact_scores_and_filter_semantics() {
     let recall = recall_run(RECALL_DEFAULT, 3.0);
     assert!(
-        (0.0..=1.0).contains(&recall),
-        "recall is a fraction, measured not asserted: {recall}"
+        recall >= 0.98,
+        "recall@10 at the default width on unstructured data: {recall}"
     );
+}
+
+/// The rerank guarantee (ADR-0424) at the DDL-default width: on a corpus
+/// where the estimate window cannot separate the top ten — two dimensions
+/// make the estimator's error large, and the clustered ranks sit close
+/// together, so many more rows than the stage-1 width pass the upper-bound
+/// bar — the returned id set is exactly the exact top ten. The replaced
+/// capped closing pass reranked only the printed width's worth of those rows
+/// and dropped true neighbours (measured recall 0.81 on the sweep's
+/// realization of this shape); this test fails on it.
+#[test]
+fn the_default_width_returns_the_exact_top_ten_when_many_rows_reach_the_bar() {
+    enable_companion();
+    const LABEL: &str = "CompanionAmbiguous";
+    const SMALL_DIM: usize = 2;
+    const AMBIGUOUS_CLUSTERS: usize = 20;
+    const AMBIGUOUS_PER_CLUSTER: usize = 50;
+    let db = Database::open(":memory:").unwrap();
+    let mut c = db.connect().unwrap();
+    c.query(&vector_index(LABEL, SMALL_DIM, "cosine", 3.0))
+        .unwrap();
+    let seed = 0x0dd_ba11_a6b1;
+    let mut rng = Rng(seed);
+    // Well-separated centres, every point its centre plus a rank-scaled
+    // noise: within a cluster the top ten are only slightly better than the
+    // rest, which is where a noisy estimate and a capped rerank lose them.
+    let rows: Vec<Vec<f64>> = corpus::clustered(
+        AMBIGUOUS_CLUSTERS * AMBIGUOUS_PER_CLUSTER,
+        SMALL_DIM,
+        AMBIGUOUS_CLUSTERS,
+        seed,
+        20.0,
+        0.001,
+    )
+    .into_iter()
+    .map(|row| row.into_iter().map(f64::from).collect())
+    .collect();
+    for (id, v) in rows.iter().enumerate() {
+        insert_dim(
+            &mut c,
+            LABEL,
+            SMALL_DIM,
+            id as i64,
+            common::floats(v),
+            Value::String("a".into()),
+        );
+    }
+    let n = rows.len() as i64;
+    take_vector_companion_serves(LABEL);
+    for query_index in 0..8 {
+        let base = &rows[(query_index * 37) % rows.len()];
+        let query: Vec<f64> = base
+            .iter()
+            .map(|&x| x + 0.05 * gaussian(&mut rng))
+            .collect();
+        assert_exact_top_ten(&mut c, LABEL, common::floats(&query), n);
+    }
+    assert!(
+        take_vector_companion_serves(LABEL) > 0,
+        "the companion answered"
+    );
+}
+
+/// The expansion factor's domain (ADR-0424): an out-of-range value is the
+/// typed `NumberOutOfRange` DDL rejection — never a silent clamp or a
+/// saturating rerank width — and the documented ceiling itself is admitted.
+#[test]
+fn an_outsized_expansion_factor_is_a_typed_ddl_error() {
+    let db = Database::open(":memory:").unwrap();
+    let mut c = db.connect().unwrap();
+    let create = |expansion: f64| {
+        format!(
+            "CREATE VECTOR INDEX doc_exp FOR (n:ExpansionDoc) ON (n.emb) \
+             OPTIONS {{indexConfig: {{`vector.dimensions`: {DIM}, \
+             `vector.similarity_function`: 'cosine', \
+             `vector.default_search_expansion_factor`: {expansion:.1}}}}}"
+        )
+    };
+    for bad in [0.0, 1_000_000.0] {
+        let error = c.query(&create(bad)).expect_err("out-of-range is rejected");
+        assert!(
+            format!("{error}").contains("NumberOutOfRange"),
+            "{bad} rejection is typed: {error}"
+        );
+    }
+    // The ceiling is admitted and the index builds.
+    c.query(&create(1000.0)).expect("the ceiling is admitted");
 }
 
 /// A view with an uncommitted write is declined to the exact path: the
@@ -399,13 +511,13 @@ fn a_recreated_index_of_another_dimension_is_served_by_the_companion() {
     );
 }
 
-/// The recall bar of ADR-0424 decision 5 (recall@10 ≥ 0.99 at the default
-/// rerank width) on a corpus with real neighbour structure. Random vectors
-/// have none — the ADR measures its floor on real embeddings — so this
-/// corpus is clustered: every point is its cluster's centre plus noise
-/// scaled by its rank, and a query sits at a centre. The true top 10 are the
-/// ten lowest ranks of one cluster, separated by a clear distance gap, which
-/// is what a real embedding neighbourhood looks like to the scan.
+/// The rerank guarantee on a corpus with real neighbour structure: at the
+/// DDL-default width the search returns exactly the exact top ten, with
+/// exact scores. Random vectors have no structure, so this corpus is
+/// clustered: every point is its cluster's centre plus noise scaled by its
+/// rank, and a query sits at a centre. The true top 10 are the ten lowest
+/// ranks of one cluster, separated by a clear distance gap, which is what a
+/// real embedding neighbourhood looks like to the scan.
 const CLUSTER_DOC: &str = "CompanionClusterDoc";
 const CLUSTERS: usize = 20;
 const PER_CLUSTER: i64 = 100;
@@ -430,7 +542,7 @@ fn cluster_point(rng: &mut Rng, center: &[f64], rank: i64) -> Value {
 }
 
 #[test]
-fn the_default_rerank_width_keeps_recall_at_or_above_the_bar() {
+fn the_default_rerank_width_returns_the_exact_top_ten_on_clustered_data() {
     enable_companion();
     let db = Database::open(":memory:").unwrap();
     let mut c = db.connect().unwrap();
@@ -455,24 +567,15 @@ fn the_default_rerank_width_keeps_recall_at_or_above_the_bar() {
     take_vector_companion_serves(CLUSTER_DOC);
     // The insert loop's own counter is the authoritative row count.
     let n = next_id;
-    let (mut hit, mut total) = (0usize, 0usize);
     for center in &centers {
         let mut query = center.to_vec();
         for x in &mut query {
             *x += 0.05 * gaussian(&mut rng);
         }
-        let q = common::floats(&query);
-        let ten = common::params(&[("q", q.clone()), ("k", Value::Int(10))]);
-        let got = common::answer(&mut c, &unfiltered(CLUSTER_DOC), &ten);
-        let (_, top) = exact_top10(&mut c, CLUSTER_DOC, q, n);
-        hit += got.iter().filter(|(id, _)| top.contains(id)).count();
-        total += 10;
+        assert_exact_top_ten(&mut c, CLUSTER_DOC, common::floats(&query), n);
     }
     assert!(
         take_vector_companion_serves(CLUSTER_DOC) > 0,
         "the companion answered"
     );
-    let recall = hit as f64 / total as f64;
-    println!("companion recall@10 at the default width on clustered data: {recall:.3}");
-    assert!(recall >= 0.99, "recall@10 at the default width: {recall}");
 }
