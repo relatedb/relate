@@ -82,3 +82,36 @@ fn keyword_names_cross_alias_binding_and_key_positions() {
         vec![vec![string("Inception"), Value::Int(1)]]
     );
 }
+
+/// ADR-0792: `all` bound by `AS` and read back as a bare RETURN/WITH item,
+/// through a constraint listing's `YIELD name AS all` too; `RETURN ALL 1`
+/// keeps the modifier and `all(...)` the quantifier.
+#[test]
+fn all_is_a_variable_when_no_item_follows() {
+    let mut c = connection();
+    assert_eq!(
+        rows(&mut c, "WITH 1 AS all WITH all RETURN all, 2 AS b"),
+        vec![vec![Value::Int(1), Value::Int(2)]]
+    );
+    assert_eq!(
+        rows(&mut c, "UNWIND [1, 2] AS all RETURN all ORDER BY all"),
+        vec![vec![Value::Int(1)], vec![Value::Int(2)]]
+    );
+    run(
+        &mut c,
+        "CREATE CONSTRAINT my_constraint FOR (n:N) REQUIRE n.p IS UNIQUE",
+    );
+    assert_eq!(
+        rows(
+            &mut c,
+            "SHOW CONSTRAINTS YIELD name AS all SHOW UNIQUENESS CONSTRAINTS \
+             YIELD name AS unique RETURN all, unique"
+        ),
+        vec![vec![string("my_constraint"), string("my_constraint")]]
+    );
+    assert_eq!(rows(&mut c, "RETURN ALL 1 AS x"), vec![vec![Value::Int(1)]]);
+    assert_eq!(
+        rows(&mut c, "RETURN all(x IN [1] WHERE x = 1) AS a"),
+        vec![vec![Value::Bool(true)]]
+    );
+}

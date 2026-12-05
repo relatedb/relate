@@ -383,3 +383,9 @@ delegates identifier quoting to
 ([ADR-0103](./0103-engine-surfaces-testing-layout.md) R3 permits surfaces → engine crates), so the `RESERVED_WORDS`
 mirror and its cross-check test are gone; the backticks-for-keywords
 policy above is unchanged.
+
+[ADR-0792](./0792-all-is-a-variable-when-no-item-follows.md) moves the bare
+`ALL` reference rows (`ref-return-bare/ALL`, `ref-with-first/ALL`,
+`ref-comparison/ALL`, `ref-property-base/ALL`) from the modifier-wins list to
+accepted: after `RETURN`/`WITH`, `ALL` is a variable when no return item can
+follow it. `DISTINCT` and the other rows keep the decision above.

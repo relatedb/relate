@@ -496,7 +496,7 @@ impl<'a> Parser<'a> {
 
     /// `ALL` is the projection modifier only when a return item can follow
     /// it. When the next token ends the item (`AS`, `,`, the clause end, a
-    /// following clause or tail keyword, a member access, an infix word),
+    /// following clause or tail keyword, a member access, an infix-only operator),
     /// `ALL` is an ordinary variable being projected (`WITH 1 AS all RETURN
     /// all`) -- the same keyword-priority rule as [`Self::distinct_is_modifier`].
     fn all_is_projection_modifier(&self) -> bool {
@@ -520,6 +520,19 @@ impl<'a> Parser<'a> {
                     | TokenType::AND
                     | TokenType::OR
                     | TokenType::XOR
+                    | TokenType::STARTS
+                    | TokenType::ENDS
+                    | TokenType::CONTAINS
+                    | TokenType::Slash
+                    | TokenType::Percent
+                    | TokenType::Caret
+                    | TokenType::Equals
+                    | TokenType::NotEquals
+                    | TokenType::LessThan
+                    | TokenType::GreaterThan
+                    | TokenType::LessEqual
+                    | TokenType::GreaterEqual
+                    | TokenType::RegexMatch
                     | TokenType::RETURN
                     | TokenType::WITH
                     | TokenType::MATCH

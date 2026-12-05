@@ -12,18 +12,17 @@
 use super::*;
 use relate_names::SmallName;
 
-/// ADR-0191's `exception_rows` for the alias and reference groups (all 34
-/// are reference rows): the 18 rows whose existing meaning wins and so stay
-/// syntax errors (`NOT`, `DISTINCT` and `ALL` spellings) plus the 16
+/// ADR-0191's `exception_rows` for the alias and reference groups (all 30
+/// are reference rows): the 14 rows whose existing meaning wins and so stay
+/// syntax errors (`NOT` and `DISTINCT` spellings) plus the 16
 /// over-acceptance rows (literal and set-quantifier spellings Relate
 /// accepts where Neo4j rejects). Each exception row keeps the `relate`
 /// outcome recorded in `probe.tsv`; every other row of the two groups with
 /// `neo4j=accepted` parses.
-const EXCEPTION_IDS: [&str; 34] = [
+const EXCEPTION_IDS: [&str; 30] = [
     "ref-aggregate-arg/NOT",
     "ref-arithmetic/FALSE",
     "ref-arithmetic/TRUE",
-    "ref-comparison/ALL",
     "ref-comparison/DISTINCT",
     "ref-comparison/NOT",
     "ref-function-arg/ALL",
@@ -33,7 +32,6 @@ const EXCEPTION_IDS: [&str; 34] = [
     "ref-function-arg/TRUE",
     "ref-list-element/NOT",
     "ref-order-by/NOT",
-    "ref-property-base/ALL",
     "ref-property-base/DISTINCT",
     "ref-property-base/FALSE",
     "ref-property-base/INF",
@@ -41,7 +39,6 @@ const EXCEPTION_IDS: [&str; 34] = [
     "ref-property-base/NAN",
     "ref-property-base/NOT",
     "ref-property-base/TRUE",
-    "ref-return-bare/ALL",
     "ref-return-bare/DISTINCT",
     "ref-return-bare/NOT",
     "ref-subscript-base/FALSE",
@@ -51,7 +48,6 @@ const EXCEPTION_IDS: [&str; 34] = [
     "ref-subscript-base/TRUE",
     "ref-where/NOT",
     "ref-with-after-comma/NOT",
-    "ref-with-first/ALL",
     "ref-with-first/DISTINCT",
     "ref-with-first/NOT",
 ];
@@ -159,8 +155,8 @@ fn probe_alias_and_reference_rows_parse_as_decided() {
             );
         }
     }
-    assert_eq!(accepted_checked, 1157, "neo4j-accepted non-exception rows");
-    assert_eq!(exception_checked, 34, "exception rows");
+    assert_eq!(accepted_checked, 1161, "neo4j-accepted non-exception rows");
+    assert_eq!(exception_checked, 30, "exception rows");
 }
 
 /// ADR-0191 Decision point 2: the keyword after `AS` is the alias at all
@@ -298,12 +294,29 @@ fn keyword_reference_existing_meanings_keep_priority() {
         "WITH distinct RETURN 1",
         "RETURN count(distinct)",
         "RETURN not",
-        "WITH 1 AS `all` RETURN all AS r",
-        "RETURN ALL",
-        "WITH ALL RETURN 1",
     ] {
         assert!(parse(query).is_err(), "{query:?} must stay a syntax error");
     }
+
+    // `ALL` with no return item after it is a variable (the later ADR
+    // moving `res-all-ref` and the bare-`ALL` reference rows to accepted);
+    // `RETURN ALL 1` above keeps the modifier.
+    for query in [
+        "WITH 1 AS `all` RETURN all AS r",
+        "WITH 1 AS all RETURN all",
+        "WITH 1 AS all RETURN all, 2 AS b",
+        "WITH 1 AS all WITH all RETURN all ORDER BY all",
+        "UNWIND [1] AS all WITH all WHERE all = 1 RETURN all",
+    ] {
+        assert!(
+            parse(query).is_ok(),
+            "{query:?} parses with `all` a variable"
+        );
+    }
+    assert_eq!(
+        return_expr(&parse_ok("WITH 1 AS all RETURN all")),
+        &Expr::Variable("all".into())
+    );
 
     // ADR-0191 pins the operator spelling `RETURN NOT + 1` as a syntax
     // error (KeywordSymbolicNames [34]); a unary plus directly after NOT
