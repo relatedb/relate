@@ -126,6 +126,45 @@ impl StarDegreePlan {
         Some(count)
     }
 
+    /// Drive `hub_target` filtering and per-morsel `AdjReadGuards` degree
+    /// folding over batches produced by `drive`, shared by the parallel worker
+    /// closure and the serial fallback.
+    fn fold_hub_batches(
+        &self,
+        ctx: ExecCtx<'_>,
+        hub_target: &NodeTarget<'_>,
+        drive: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<ControlFlow<()>>) -> Result<()>,
+    ) -> Result<(u128, bool)> {
+        let mut filter = PreparedNodeFilter::prepare(ctx, hub_target)?;
+        let tallies = WalkTallies::default();
+        let mut total: u128 = 0;
+        let mut overflowed = false;
+        let mut on_batch = |batch: &[NodeId]| -> Result<ControlFlow<()>> {
+            ctx.graph.cancel_tick()?;
+            let mut mask = SelectionMask::all_set(batch.len());
+            filter.filter_batch(ctx, batch, &mut mask)?;
+            if mask.count_ones(batch.len()) == 0 {
+                return Ok(ControlFlow::Continue(()));
+            }
+            let guards = ctx.graph.base().adj_read_guards();
+            for idx in mask.iter_set(batch.len()) {
+                match self
+                    .hub_path_count_with_guards(&guards, batch[idx], &tallies)
+                    .and_then(|c| total.checked_add(c))
+                {
+                    Some(t) => total = t,
+                    None => {
+                        overflowed = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        };
+        drive(&mut on_batch)?;
+        Ok((total, overflowed))
+    }
+
     /// Evaluate the `O(V)` degree-product fold over streaming `hub_candidates`,
     /// returning `Ok(Some(total))` when the consistency proof stayed valid
     /// and arithmetic did not overflow `u128`, or `Ok(None)` to fall back.
@@ -153,33 +192,9 @@ impl StarDegreePlan {
             STAR_WORKER_BYTES,
             (0u128, false),
             |worker_ctx, source| {
-                let mut filter = PreparedNodeFilter::prepare(worker_ctx, hub_target)?;
-                let tallies = WalkTallies::default();
-                let mut total: u128 = 0;
-                let mut overflowed = false;
-                source.for_each_batch(worker_ctx.graph, |batch| {
-                    worker_ctx.graph.cancel_tick()?;
-                    let mut mask = SelectionMask::all_set(batch.len());
-                    filter.filter_batch(worker_ctx, batch, &mut mask)?;
-                    if mask.count_ones(batch.len()) == 0 {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                    let guards = worker_ctx.graph.base().adj_read_guards();
-                    for idx in mask.iter_set(batch.len()) {
-                        match self
-                            .hub_path_count_with_guards(&guards, batch[idx], &tallies)
-                            .and_then(|c| total.checked_add(c))
-                        {
-                            Some(t) => total = t,
-                            None => {
-                                overflowed = true;
-                                return Ok(ControlFlow::Break(()));
-                            }
-                        }
-                    }
-                    Ok(ControlFlow::Continue(()))
-                })?;
-                Ok((total, overflowed))
+                self.fold_hub_batches(worker_ctx, hub_target, |on_batch| {
+                    source.for_each_batch(worker_ctx.graph, on_batch)
+                })
             },
             |acc, (part, ovf)| {
                 if acc.1 || ovf {
@@ -198,32 +213,8 @@ impl StarDegreePlan {
             return Ok(Some(total));
         }
 
-        let mut filter = PreparedNodeFilter::prepare(ctx, hub_target)?;
-        let tallies = WalkTallies::default();
-        let mut total: u128 = 0;
-        let mut overflowed = false;
-
-        hub_candidates.for_each_batch(graph, BATCH_ROWS, |batch| {
-            graph.cancel_tick()?;
-            let mut mask = SelectionMask::all_set(batch.len());
-            filter.filter_batch(ctx, batch, &mut mask)?;
-            if mask.count_ones(batch.len()) == 0 {
-                return Ok(ControlFlow::Continue(()));
-            }
-            let guards = graph.base().adj_read_guards();
-            for idx in mask.iter_set(batch.len()) {
-                match self
-                    .hub_path_count_with_guards(&guards, batch[idx], &tallies)
-                    .and_then(|c| total.checked_add(c))
-                {
-                    Some(t) => total = t,
-                    None => {
-                        overflowed = true;
-                        return Ok(ControlFlow::Break(()));
-                    }
-                }
-            }
-            Ok(ControlFlow::Continue(()))
+        let (total, overflowed) = self.fold_hub_batches(ctx, hub_target, |on_batch| {
+            hub_candidates.for_each_batch(graph, BATCH_ROWS, on_batch)
         })?;
 
         if overflowed || !self.is_still_valid(graph) {
