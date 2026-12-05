@@ -181,29 +181,40 @@ pub(crate) fn sub(l: Value, r: Value) -> Result<Value> {
 }
 
 pub(crate) fn mul(l: Value, r: Value) -> Result<Value> {
-    Ok(match (&l, &r) {
-        // Duration * number is commutative, so one or-pattern arm covers
-        // both operand orders; a non-number other operand (including
-        // duration * duration) takes the same numeric fall-through as any
-        // other operand pair.
-        (Value::Temporal(d @ temporal::Temporal::Duration { .. }), b)
-        | (b, Value::Temporal(d @ temporal::Temporal::Duration { .. })) => match b.as_number() {
-            Some(n) => Value::Temporal(temporal::scale_duration(d, n)?),
-            None => num_op(l, r, i64::checked_mul, |a, b| a * b)?,
-        },
-        _ => num_op(l, r, i64::checked_mul, |a, b| a * b)?,
-    })
+    // Duration * number is commutative, so one or-pattern covers both
+    // operand orders; a non-number other operand (including duration *
+    // duration) takes the one numeric fall-through below.
+    if let (Value::Temporal(d @ temporal::Temporal::Duration { .. }), b)
+    | (b, Value::Temporal(d @ temporal::Temporal::Duration { .. })) = (&l, &r)
+    {
+        if let Some(n) = temporal::DurationFactor::of(b) {
+            return Ok(Value::Temporal(temporal::scale_duration(
+                d,
+                temporal::DurationScaling::Multiply,
+                n,
+            )?));
+        }
+    }
+    num_op(l, r, i64::checked_mul, |a, b| a * b)
 }
 
 pub(crate) fn div(l: Value, r: Value) -> Result<Value> {
     Ok(match (&l, &r) {
         (Value::Null, _) | (_, Value::Null) => Value::Null,
         (Value::Temporal(d @ temporal::Temporal::Duration { .. }), b) => {
-            let n = b.as_number().ok_or_else(|| Error::ty("/ needs numbers"))?;
-            if n == 0.0 {
+            let n = temporal::DurationFactor::of(b).ok_or_else(|| Error::ty("/ needs numbers"))?;
+            // Only an integer zero divisor is a division by zero; a float
+            // zero divides each lane by IEEE rules and the scaling's
+            // cascade judges the quotients (the reference engine's
+            // `div`: `duration('P1M') / 0.0` overflows its month lane).
+            if n == temporal::DurationFactor::Integer(0) {
                 return Err(Error::arithmetic(ArithmeticFailure::DivisionByZero));
             }
-            Value::Temporal(temporal::scale_duration(d, 1.0 / n)?)
+            Value::Temporal(temporal::scale_duration(
+                d,
+                temporal::DurationScaling::Divide,
+                n,
+            )?)
         }
         (Value::Int(a), Value::Int(b)) => {
             if *b == 0 {

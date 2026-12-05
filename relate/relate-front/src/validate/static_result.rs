@@ -627,35 +627,43 @@ fn pair_result(op: ArithmeticOp, left: TypeMember, right: TypeMember) -> Option<
 /// walk recurses into an outer operator's operands, so a mismatch inside
 /// a `+` or beside a declining shape still surfaces; `+` itself and the
 /// unary signs carry no operand rule here (the module header records
-/// why). Read only from a boolean position — outside one the runtime
-/// keeps the per-row answer.
+/// why). A boolean position reads the whole operand's walk; every other
+/// expression node answers its own operator through
+/// [`arithmetic_node_mismatch`].
 pub(super) fn arithmetic_operand_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
-    let expr = unparen(expr);
-    let Expr::Binary(binary) = expr else {
+    let Expr::Binary(binary) = unparen(expr) else {
         return None;
     };
-    if let Some(op) = ArithmeticOp::of(binary.op) {
-        if op != ArithmeticOp::Add {
-            let left = operand_type(&binary.left, env);
-            let right = operand_type(&binary.right, env);
-            // The left first, against the operator's full signature.
-            if let Some(err) = mismatch_of(&left, op, operand_signature(op, OperandSide::Left, ANY))
-            {
-                return Some(err);
-            }
-            // Then the right, against the left's resolved domain.
-            let left_domain = left.domain().unwrap_or(ANY);
-            if let Some(err) = mismatch_of(
-                &right,
-                op,
-                operand_signature(op, OperandSide::Right, left_domain),
-            ) {
-                return Some(err);
-            }
-        }
-    }
-    arithmetic_operand_mismatch(&binary.left, env)
+    arithmetic_node_mismatch(expr, env)
+        .or_else(|| arithmetic_operand_mismatch(&binary.left, env))
         .or_else(|| arithmetic_operand_mismatch(&binary.right, env))
+}
+
+/// One arithmetic node's own operand mismatch, without descending: the
+/// left operand against the operator's full signature, then the right
+/// against the left's resolved domain. The reference types arithmetic
+/// wherever it is written (probed 2026.10.1: `WITH 'a' AS s RETURN s *
+/// 2` is the compile-time `Type mismatch: expected Float, Integer or
+/// Duration but was String`, ahead of any run-time failure such as an
+/// overflowing literal pair), so the scope-ordered pass reads this at
+/// every node.
+pub(super) fn arithmetic_node_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
+    let Expr::Binary(binary) = unparen(expr) else {
+        return None;
+    };
+    let op = ArithmeticOp::of(binary.op).filter(|op| *op != ArithmeticOp::Add)?;
+    let left = operand_type(&binary.left, env);
+    let right = operand_type(&binary.right, env);
+    // The left first, against the operator's full signature.
+    mismatch_of(&left, op, operand_signature(op, OperandSide::Left, ANY)).or_else(|| {
+        // Then the right, against the left's resolved domain.
+        let left_domain = left.domain().unwrap_or(ANY);
+        mismatch_of(
+            &right,
+            op,
+            operand_signature(op, OperandSide::Right, left_domain),
+        )
+    })
 }
 
 /// The operand side a signature is computed for: the left is judged

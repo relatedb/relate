@@ -74,3 +74,12 @@ written order.
   rejects the type at plan time, which Relate does not check, so it now
   reports the overflow where it reported the type error.
 - ADR-0779's second residual is closed; the first is ADR-0782's.
+
+## Later references
+
+- [ADR-0788](./0788-duration-scaling-divides-lanes-and-arithmetic-typed-everywhere.md)
+  types arithmetic operands at compile time wherever written, so the
+  statically typed operand of the first consequence is the reference's
+  type mismatch again; it also names a non-zero month lane's infinite
+  overflow with the reference's multiply sentence instead of the
+  ordinary out-of-range error.

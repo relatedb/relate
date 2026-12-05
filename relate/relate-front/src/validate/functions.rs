@@ -18,7 +18,7 @@ use relate_core::{PreviewFeature, PreviewFeatures};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, Statement};
 
-use crate::ast::tree::walk_statement_tree;
+use crate::ast::tree::{contains_call_matching, walk_statement_tree};
 
 /// The preview gate's rejection, byte-identical to
 /// [`relate_core::Error::unknown_function`]'s pinned 42N48 text: the
@@ -351,6 +351,18 @@ pub fn function_passes_name_gate(name: &str, preview: PreviewFeatures) -> bool {
         Some(gated) => preview.enabled(gated.feature),
         None => true,
     }
+}
+
+/// Whether `expr`'s subtree calls a preview-gated name `preview` leaves
+/// closed — the one deferral the static type rules take ahead of their
+/// own verdicts, so the admission gate's `UnknownFunction` answers first
+/// (subqueries stay opaque: their bodies are the gate's own walk).
+pub(crate) fn contains_closed_gated_call(expr: &Expr, preview: PreviewFeatures) -> bool {
+    contains_call_matching(
+        expr,
+        |_, _| true,
+        |name| !function_passes_name_gate(name, preview),
+    )
 }
 
 /// The function-name admission gate (ADR-0497 §4): every call in the

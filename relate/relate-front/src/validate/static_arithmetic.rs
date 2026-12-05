@@ -4,17 +4,38 @@
 //! non-numeric, and the binder-aware search for an operator applied directly
 //! to a bare variable (shared with the `reduce()` rule in
 //! [`super::static_reduce`]). The operator dispatcher in
-//! [`super::static_types`] calls the decision.
+//! [`super::static_types`] calls the decision. The per-node arithmetic
+//! operand rule's guarded entry ([`reject_arithmetic_node`]) lives here
+//! too; the scope-ordered pass calls it at every expression node.
 
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Expr, QuantifierExpr};
 
+use crate::agg::contains_aggregation_anywhere;
 use crate::ast::collect::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
 use crate::ast::tree::unparen;
 
 use super::static_literal::{is_arithmetic_op, non_numeric_leaf_class, static_list_element_kinds};
+use super::static_result::{arithmetic_node_mismatch, TypeEnv};
+
+/// One expression node's arithmetic operand rule, wherever the node sits
+/// ([`arithmetic_node_mismatch`]): a decided operand no valid pair admits
+/// is the compile-time type mismatch the reference reports during
+/// semantic analysis, so `WITH 'a' AS s RETURN s * 9223372036854775807 *
+/// 2` names the string before the overflowing literal pair can run.
+/// A node holding an aggregate defers (the aggregation rules' answer,
+/// and an aggregate's return the reference types only in a projection).
+/// No preview-name guard: the only caller, the scope-ordered pass, runs
+/// after the function-admission gate has already refused a closed gated
+/// name.
+pub(super) fn reject_arithmetic_node(expr: &Expr, env: TypeEnv<'_>) -> Result<(), EngineError> {
+    match arithmetic_node_mismatch(expr, env) {
+        Some(error) if !contains_aggregation_anywhere(expr) => Err(error),
+        _ => Ok(()),
+    }
+}
 
 /// The arithmetic operators that raise a type error for *every* non-numeric,
 /// non-null operand. `+` is deliberately excluded from the

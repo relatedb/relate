@@ -213,6 +213,26 @@ fn the_literal_pair_fails_before_the_other_operand() {
     assert!(error.contains("/ by zero"), "{error}");
 }
 
+/// A statically typed operand is the reference's compile-time type
+/// mismatch (ADR-0788), which outranks the literal pair's run-time
+/// overflow — whether or not any row reaches the product.
+#[test]
+fn a_statically_typed_operand_fails_before_the_literal_pair() {
+    let mut conn = connection();
+    for query in [
+        "WITH 'a' AS s RETURN s * 9223372036854775807 * 2 AS r",
+        "WITH 'a' AS s RETURN 2 * 9223372036854775807 * s AS r",
+        "UNWIND [] AS x WITH 'a' AS s RETURN s * 9223372036854775807 * 2 AS r",
+        "RETURN 'a' * 2 * 9223372036854775807 AS r",
+    ] {
+        let error = err_text(conn.query(query));
+        assert!(
+            error.contains("Type mismatch: expected Float, Integer or Duration but was String"),
+            "{query}: {error}"
+        );
+    }
+}
+
 /// A float answer of `query`, through whichever cache path it took.
 fn float(result: &relate::QueryResult) -> f64 {
     match &result.rows[..] {

@@ -6,7 +6,7 @@
 //! `tests_arith.rs`).
 
 use super::avg::{average_duration, DurationAverages};
-use super::scale_duration;
+use super::{scale_duration, DurationFactor, DurationScaling};
 use super::{Temporal, NANOS_PER_SECOND};
 
 /// One avg()-lane fixture: the four component running averages as a
@@ -38,7 +38,12 @@ fn avg_duration_folds_whole_days_out_of_the_seconds_lane() {
     assert_eq!(split.iso_string(), "P1DT6H");
     // The scale chain over the same total, for contrast: no normalize.
     let sum = stored_duration(0, 1, 129_600 * NANOS_PER_SECOND);
-    assert_eq!(scale_duration(&sum, 0.5).unwrap().iso_string(), "PT30H");
+    assert_eq!(
+        scale_duration(&sum, DurationScaling::Multiply, DurationFactor::Float(0.5))
+            .unwrap()
+            .iso_string(),
+        "PT30H"
+    );
     // A single whole-day-of-seconds average folds on its own.
     let day = average_duration(avg_lanes(0.0, 0.0, 86_400.0, 0.0)).unwrap();
     assert_eq!(day.iso_string(), "P1D");

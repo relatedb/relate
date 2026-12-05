@@ -307,3 +307,34 @@ fn a_malformed_call_answers_its_own_rejection_first() {
         assert!(err.contains(want), "`{statement}`: {err}");
     }
 }
+
+/// Arithmetic operands are typed outside boolean positions too
+/// (ADR-0788, live 2026.10.1): a decided operand no pair admits is the
+/// compile-time SyntaxError-class mismatch, even when no row reaches
+/// the operator; an undecided one keeps its per-row answer.
+#[test]
+fn arithmetic_operands_are_typed_outside_boolean_positions() {
+    let mut conn = connection();
+    for (statement, want) in [
+        (
+            "UNWIND [] AS x WITH 'a' AS s RETURN s * 2 AS r",
+            "Type mismatch: expected Float, Integer or Duration but was String",
+        ),
+        (
+            "MATCH (n:Movie) SET n.x = n * 2",
+            "Type mismatch: expected Float, Integer or Duration but was Node",
+        ),
+        (
+            "WITH date('2024-01-01') AS d RETURN d - 2 AS r",
+            "Type mismatch: expected Duration but was Integer",
+        ),
+    ] {
+        let err = refused_literal(&mut conn, statement).to_string();
+        assert!(err.contains(want), "`{statement}`: {err}");
+    }
+    assert!(rows(
+        &mut conn,
+        "UNWIND [] AS x WITH {a: 1} AS m RETURN m.a * 2 AS r"
+    )
+    .is_empty());
+}

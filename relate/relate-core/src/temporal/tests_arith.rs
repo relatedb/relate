@@ -96,7 +96,7 @@ fn scale_duration_half() {
         ("nanoseconds", 1),
     ])))
     .unwrap();
-    let half = scale_duration(&d, 0.5).unwrap();
+    let half = scale_duration(&d, DurationScaling::Multiply, DurationFactor::Float(0.5)).unwrap();
     assert_eq!(half.iso_string(), "P6Y2M22DT13H21M8S");
 }
 
@@ -150,23 +150,39 @@ fn scale_duration_float_matches_the_reference_chain() {
         // A sub-nanosecond remainder drops at the final cast.
         ("PT0.5S", 0.5, "PT0.25S"),
         ("PT1S", 0.0000000001, "PT0S"),
-        // Division routes through the reciprocal factor.
+        // Fractional factors.
         ("PT2H", 0.25, "PT30M"),
         ("PT1H", 1.0 / 3.0, "PT20M"),
     ] {
         let d = parse_iso("duration", spelling).unwrap();
         assert_eq!(
-            scale_duration(&d, factor).unwrap().iso_string(),
+            scale_duration(&d, DurationScaling::Multiply, DurationFactor::Float(factor))
+                .unwrap()
+                .iso_string(),
             expected,
             "duration('{spelling}') * {factor}"
         );
     }
 }
 
+/// Multiply by a float factor — the scaling the table tests read.
+fn times(d: &Temporal, factor: f64) -> crate::Result<Temporal> {
+    scale_duration(d, DurationScaling::Multiply, DurationFactor::Float(factor))
+}
+
+/// The reference's wrapped `safeDoubleToLong` failure, spelled by hand
+/// (a pin never composes its expectation from the helper it pins).
+fn overflow(verb: &str, duration: &str, factor: &str) -> Error {
+    Error::ty(format!(
+        "Can not {verb} duration {duration} with {factor} without causing overflow."
+    ))
+}
+
 /// A non-finite scale factor reaches the approximate chain: a zero
 /// component times infinity (or any component times NaN) is a NaN lane,
 /// rejected with the reference's invalid-duration text; a non-zero
-/// month lane times infinity is an out-of-range lane.
+/// month lane times infinity is an out-of-range lane, the reference's
+/// multiply-overflow sentence naming both operands.
 #[test]
 fn a_non_finite_scale_factor_rejects_the_nan_lane() {
     let nan = Error::ty("Invalid value for duration, will cause overflow. Value was NaN");
@@ -179,31 +195,140 @@ fn a_non_finite_scale_factor_rejects_the_nan_lane() {
         ("P1M", f64::NAN),
     ] {
         let d = parse_iso("duration", spelling).unwrap();
-        assert_eq!(
-            scale_duration(&d, factor),
-            Err(nan.clone()),
-            "{spelling} * {factor}"
-        );
+        assert_eq!(times(&d, factor), Err(nan.clone()), "{spelling} * {factor}");
     }
     let months = parse_iso("duration", "P1M").unwrap();
     assert_eq!(
-        scale_duration(&months, f64::INFINITY),
-        Err(Error::ty("temporal value out of range"))
+        times(&months, f64::INFINITY),
+        Err(overflow("multiply", "P1M", "Double(Infinity)"))
+    );
+    assert_eq!(
+        times(&months, f64::NEG_INFINITY),
+        Err(overflow("multiply", "P1M", "Double(-Infinity)"))
     );
 }
 
-/// A scaled duration whose seconds field leaves the `i64` range is
-/// Neo4j's interval-field overflow (22N28), not a silently larger
-/// duration: `duration({seconds: i64::MAX}) * 2.0` stays inside the
-/// `i128` nanosecond field but doubles an unrepresentable seconds field.
+/// An out-of-range lane names the operation, the duration and the
+/// factor as the reference's value classes render them (probed live,
+/// Neo4j 2026.10.1): `Long(n)` for an integer, Java's `%e` for a float —
+/// the shortest digits rounded half-up (`1.2345675e300` is
+/// `1.234568e+300` though its exact binary value sits below the tie).
+#[test]
+fn an_out_of_range_lane_names_the_operation_and_operands() {
+    let cases: [(&str, DurationScaling, DurationFactor, Error); 6] = [
+        (
+            "P1Y2M3DT4.5S",
+            DurationScaling::Multiply,
+            DurationFactor::Float(1e300),
+            overflow("multiply", "P1Y2M3DT4.5S", "Double(1.000000e+300)"),
+        ),
+        (
+            "PT-0.5S",
+            DurationScaling::Multiply,
+            DurationFactor::Float(-1.2345675e300),
+            overflow("multiply", "PT-0.5S", "Double(-1.234568e+300)"),
+        ),
+        (
+            "P1M",
+            DurationScaling::Multiply,
+            DurationFactor::Float(123456789.123e15),
+            overflow("multiply", "P1M", "Double(1.234568e+23)"),
+        ),
+        (
+            "P3M",
+            DurationScaling::Multiply,
+            DurationFactor::Integer(4611686018427387904),
+            overflow("multiply", "P3M", "Long(4611686018427387904)"),
+        ),
+        (
+            "PT1S",
+            DurationScaling::Divide,
+            DurationFactor::Float(1e-310),
+            overflow("divide", "PT1S", "Double(1.000000e-310)"),
+        ),
+        (
+            "-P1M",
+            DurationScaling::Divide,
+            DurationFactor::Float(-0.0),
+            overflow("divide", "P-1M", "Double(-0.000000e+00)"),
+        ),
+    ];
+    for (spelling, scaling, factor, expected) in cases {
+        let d = parse_iso("duration", spelling).unwrap();
+        assert_eq!(
+            scale_duration(&d, scaling, factor),
+            Err(expected),
+            "{spelling} {scaling:?} {factor:?}"
+        );
+    }
+}
+
+/// Division divides each lane (the reference's `div`), never multiplies
+/// by the reciprocal — `49 * (1 / 49)` truncates to zero where `49 / 49`
+/// is one (probed live, Neo4j 2026.10.1). A float zero divisor is no
+/// error of its own: a non-zero month lane overflows, a zero lane is the
+/// NaN rejection the chain answers for every zero-over-zero lane.
+#[test]
+fn division_divides_each_lane() {
+    let divide = |spelling: &str, divisor: DurationFactor| {
+        let d = parse_iso("duration", spelling).unwrap();
+        scale_duration(&d, DurationScaling::Divide, divisor).map(|t| t.iso_string())
+    };
+    for (spelling, divisor, expected) in [
+        (
+            "PT0.000000049S",
+            DurationFactor::Integer(49),
+            "PT0.000000001S",
+        ),
+        ("P49D", DurationFactor::Integer(49), "P1D"),
+        ("P49M", DurationFactor::Float(49.0), "P1M"),
+        (
+            "PT0.000000033S",
+            DurationFactor::Float(1.1),
+            "PT0.000000029S",
+        ),
+        (
+            "P33D",
+            DurationFactor::Float(1.1),
+            "P29DT23H59M59.999999999S",
+        ),
+        ("PT2H", DurationFactor::Integer(4), "PT30M"),
+        ("P1M", DurationFactor::Integer(2), "P15DT5H14M33S"),
+    ] {
+        assert_eq!(
+            divide(spelling, divisor).as_deref(),
+            Ok(expected),
+            "{spelling} / {divisor:?}"
+        );
+    }
+    assert_eq!(
+        divide("P1M1D", DurationFactor::Float(0.0)),
+        Err(overflow("divide", "P1M1D", "Double(0.000000e+00)"))
+    );
+    assert_eq!(
+        divide("P1D", DurationFactor::Float(0.0)),
+        Err(Error::ty(
+            "Invalid value for duration, will cause overflow. Value was NaN"
+        ))
+    );
+}
+
+/// A scaled duration whose seconds field leaves the `i64` range is the
+/// reference's multiply overflow, not a silently larger duration:
+/// `duration({seconds: i64::MAX}) * 2.0` stays inside the `i128`
+/// nanosecond field but doubles an unrepresentable seconds field.
 #[test]
 fn scaling_past_the_i64_seconds_field_is_an_error() {
     let max = construct_duration(Some(&dur_map(&[("seconds", i64::MAX)]))).unwrap();
     // The unscaled and identity-scaled forms are representable.
-    assert!(scale_duration(&max, 1.0).is_ok());
+    assert!(times(&max, 1.0).is_ok());
     assert_eq!(
-        scale_duration(&max, 2.0),
-        Err(Error::ty("temporal value out of range"))
+        times(&max, 2.0),
+        Err(overflow(
+            "multiply",
+            "PT2562047788015215H30M7S",
+            "Double(2.000000e+00)"
+        ))
     );
     // The same bound applies to duration + duration.
     assert_eq!(
@@ -236,7 +361,11 @@ fn the_average_length_bound_applies_to_every_producer() {
         nanos: 0,
     };
     assert_eq!(
-        scale_duration(&value, 1.0),
+        scale_duration(
+            &value,
+            DurationScaling::Multiply,
+            DurationFactor::Float(1.0)
+        ),
         Err(Error::ty("temporal value out of range"))
     );
     assert_eq!(

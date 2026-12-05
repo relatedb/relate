@@ -14,8 +14,8 @@
 use crate::{Error, Result, Value};
 
 use super::{
-    f64_to_i128_range, f64_to_i64_range, range_err, saturating_trunc_i64, split_seconds,
-    AVG_NANOS_PER_MONTH, NANOS_PER_DAY, NANOS_PER_SECOND,
+    f64_to_i128_range, f64_to_i64_range, range_err, saturating_trunc_i64, saturating_trunc_i64_or,
+    split_seconds, AVG_NANOS_PER_MONTH, NANOS_PER_DAY, NANOS_PER_SECOND,
 };
 
 /// One duration field's number, keeping an integer exact: `as_number`
@@ -298,15 +298,23 @@ impl DurationLanes {
     /// reference engine's `mul`/`div` scales in, so a large factor never
     /// rounds a nanosecond total above 2^53.
     pub(super) fn approximate(self) -> Result<DurationFields> {
-        let months_whole = saturating_trunc_i64(self.months)?;
+        self.approximate_or(&range_err)
+    }
+
+    /// [`DurationLanes::approximate`] with the caller's out-of-range
+    /// error for a lane whose whole part leaves the `i64` range
+    /// ([`saturating_trunc_i64_or`]) — scaling's multiply/divide sentence.
+    pub(super) fn approximate_or(self, out_of_range: &dyn Fn() -> Error) -> Result<DurationFields> {
+        let whole = |v: f64| saturating_trunc_i64_or(v, out_of_range);
+        let months_whole = whole(self.months)?;
         let month_nanos = AVG_NANOS_PER_MONTH * (self.months - months_whole as f64);
         let days = self.days + month_nanos / NANOS_PER_DAY as f64;
-        let days_whole = saturating_trunc_i64(days)?;
+        let days_whole = whole(days)?;
         let day_nanos = NANOS_PER_DAY as f64 * (days - days_whole as f64);
         let seconds = self.seconds + day_nanos / NANOS_PER_SECOND as f64;
-        let seconds_whole = saturating_trunc_i64(seconds)?;
+        let seconds_whole = whole(seconds)?;
         let second_nanos = NANOS_PER_SECOND as f64 * (seconds - seconds_whole as f64);
-        let nanos_whole = saturating_trunc_i64(self.nanos + second_nanos)?;
+        let nanos_whole = whole(self.nanos + second_nanos)?;
         // `seconds * 1e9 + nanos` cannot leave `i128` (both lanes are
         // `i64`), and the Euclidean split the readers share re-normalizes
         // a nanos count past one second — the reference engine's

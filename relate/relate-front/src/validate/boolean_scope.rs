@@ -12,6 +12,14 @@
 //! carry the same sentences the battery's do (one policy,
 //! [`super::boolean_position`], two walks).
 //!
+//! The same walk also carries the arithmetic operand rule at every
+//! expression node, boolean position or not (ADR-0788,
+//! [`super::static_arithmetic::reject_arithmetic_node`]): the reference
+//! types `-`, `*`, `/`, `%` and `^` operands wherever they are written,
+//! and the binding environment this walk holds is what decides
+//! `WITH 'a' AS s RETURN s * 2`, so the rule rides it rather than a
+//! second scope-ordered walk.
+//!
 //! The scope model is not this module's: [`BooleanScopeVisit`] supplies
 //! the derived-type payload ([`super::static_result::DerivedType`]) to
 //! the one scope-ordered clause walk ([`super::scope::ordered`]), the
@@ -49,6 +57,7 @@ use crate::ident_hash::{IdentHashMap, IdentHashSet};
 use super::boolean_position::AggregateOperands;
 use super::scope::pattern_usage::bind_clause_arg_kinds;
 use super::scope::{shadowed_scope_kind, walk_scope_ordered, ScopeOrderedVisit};
+use super::static_arithmetic::reject_arithmetic_node;
 use super::static_result::{derived_type_in, element_type, DerivedType};
 
 /// The scope-ordered boolean-position pass's payload visitor: the
@@ -190,7 +199,9 @@ impl BooleanScopeVisit {
 /// condition, a quantifier's or comprehension's inner `WHERE`, the
 /// `allReduce()` predicate — against the already-built shadowed
 /// environment; `position` is the calling position's own aggregate
-/// policy ([`AggregateOperands`]).
+/// policy ([`AggregateOperands`]). Each node then answers the
+/// arithmetic operand rule ([`reject_arithmetic_node`]), whatever
+/// position it sits in.
 fn check_positions(
     expr: &Expr,
     env: &ShadowedEnv<'_>,
@@ -203,7 +214,7 @@ fn check_positions(
             BooleanSlot::Operand => position.reject_operand(operand, preview, &resolve),
             BooleanSlot::Predicate => position.reject_predicate(operand, preview, &resolve),
         })?;
-        Ok(())
+        reject_arithmetic_node(expr, &resolve)
     })
 }
 
@@ -436,6 +447,82 @@ mod tests {
             "WITH 1 AS x WHERE 1 RETURN x",
             "MATCH (n WHERE 1) RETURN n",
             "RETURN CASE WHEN 1 THEN 'a' ELSE 'b' END AS c",
+        ] {
+            check(query).unwrap_or_else(|error| panic!("`{query}` must stay green: {error}"));
+        }
+    }
+
+    /// Arithmetic operands are typed at every node, not only in a
+    /// boolean position (ADR-0788, live 2026.10.1): a binding-decided,
+    /// literal or typed-builtin operand no pair admits is the
+    /// reference's own sentence, in a projection, a `SET` value, a
+    /// comprehension or a `CASE` branch alike.
+    #[test]
+    fn arithmetic_operands_are_typed_wherever_written() {
+        let three = "Float, Integer or Duration";
+        let eight = "Float, Integer, Duration, Date, Time, LocalTime, LocalDateTime or DateTime";
+        for (query, expected, was) in [
+            (
+                "WITH 'a' AS s RETURN s * 9223372036854775807 * 2 AS r",
+                three,
+                "String",
+            ),
+            ("WITH 'a' AS s RETURN 2 * s AS r", three, "String"),
+            ("WITH 'a' AS s RETURN s - 2 AS r", eight, "String"),
+            (
+                "WITH 'a' AS s RETURN s % 2 AS r",
+                "Float or Integer",
+                "String",
+            ),
+            ("WITH 'a' AS s RETURN s ^ 2 AS r", "Float", "String"),
+            ("WITH true AS s RETURN s / 2 AS r", three, "Boolean"),
+            ("WITH [1] AS s RETURN s * 2 AS r", three, "List<Integer>"),
+            ("UNWIND ['a'] AS x RETURN x * 2 AS r", three, "String"),
+            ("MATCH (n) RETURN n * 2 AS r", three, "Node"),
+            ("RETURN toString(1) * 2 AS r", three, "String"),
+            (
+                "RETURN duration('P1D') * duration('P1D') AS r",
+                "Float or Integer",
+                "Duration",
+            ),
+            ("RETURN 2 - date() AS r", "Float or Integer", "Date"),
+            ("RETURN null * 'a' AS r", three, "String"),
+            ("MATCH (n) SET n.x = 'a' * 2", three, "String"),
+            ("RETURN [x IN [1] | 'a' * 2] AS r", three, "String"),
+            (
+                "RETURN CASE WHEN true THEN 'a' * 2 END AS r",
+                three,
+                "String",
+            ),
+            (
+                "CALL { WITH 'a' AS s RETURN s * 2 AS r } RETURN r",
+                three,
+                "String",
+            ),
+        ] {
+            assert_eq!(
+                sentence(query),
+                format!("InvalidArgumentType: Type mismatch: expected {expected} but was {was}"),
+                "`{query}`"
+            );
+        }
+    }
+
+    /// The arithmetic stays-green side: `+` (also concatenation and
+    /// append), an undecided operand (a property, a parameter, a list
+    /// element, a mixed `UNWIND`), and an aggregate operand keep the
+    /// runtime's answer.
+    #[test]
+    fn undecided_arithmetic_operands_keep_their_answers() {
+        for query in [
+            "WITH 'a' AS s RETURN s + 2 AS r",
+            "WITH {a: 1} AS m RETURN m.a * 2 AS r",
+            "RETURN $p * 2 AS r",
+            "WITH ['a'] AS l RETURN l[0] * 2 AS r",
+            "UNWIND ['a', 1] AS s RETURN s * 9223372036854775807 * 2 AS r",
+            "MATCH (n) RETURN count(n) * 2 AS r",
+            "WITH 2 AS x RETURN x * 2.5 - 1 AS r",
+            "RETURN duration('P1D') * 2 AS r",
         ] {
             check(query).unwrap_or_else(|error| panic!("`{query}` must stay green: {error}"));
         }

@@ -78,7 +78,7 @@ use format::format_zone_offset;
 
 pub use arith::{
     add_duration, civil_epoch_days, civil_epoch_seconds, civil_from_days, scale_duration,
-    sub_duration,
+    sub_duration, DurationFactor, DurationScaling,
 };
 pub use avg::{average_duration, DurationAverages};
 pub use between::{duration_between, duration_between_unit, BetweenUnit};
@@ -674,6 +674,17 @@ pub(super) const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
 /// both the avg fold (`avg`) and the lanes-apart fold (`exact`) call, so
 /// the saturating special case is stated once.
 pub(super) fn saturating_trunc_i64(v: f64) -> Result<i64, Error> {
+    saturating_trunc_i64_or(v, &range_err)
+}
+
+/// [`saturating_trunc_i64`] with the caller's out-of-range error: duration
+/// scaling names its operation and operands there (the reference wraps
+/// `safeDoubleToLong`'s range failure in its multiply/divide sentence),
+/// while the NaN rejection keeps its own text.
+pub(super) fn saturating_trunc_i64_or(
+    v: f64,
+    out_of_range: &dyn Fn() -> Error,
+) -> Result<i64, Error> {
     if v.is_nan() {
         return Err(Error::ty(
             "Invalid value for duration, will cause overflow. Value was NaN",
@@ -683,7 +694,7 @@ pub(super) fn saturating_trunc_i64(v: f64) -> Result<i64, Error> {
     if whole == TWO_POW_63 {
         return Ok(i64::MAX);
     }
-    f64_to_i64_range(whole)
+    f64_to_i64_range(whole).map_err(|_| out_of_range())
 }
 
 fn weekday_from_i(i: i64) -> Weekday {

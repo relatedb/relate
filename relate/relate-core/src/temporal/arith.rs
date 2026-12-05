@@ -10,7 +10,7 @@
 
 use chrono::{Datelike, Duration as ChronoDur, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
-use crate::{Error, Result};
+use crate::{Error, Result, Value};
 
 use super::exact::DurationFields;
 use super::zone::{
@@ -412,16 +412,97 @@ pub fn sub_duration(t: &Temporal, d: &Temporal) -> Result<Temporal> {
     add_fields(t, duration_fields(d)?.negated()?)
 }
 
+/// The arithmetic a duration is scaled by: `duration * n` (either operand
+/// order) or `duration / n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DurationScaling {
+    Multiply,
+    Divide,
+}
+
+impl DurationScaling {
+    /// The verb of the reference's overflow sentence.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Multiply => "multiply",
+            Self::Divide => "divide",
+        }
+    }
+}
+
+/// The number a duration is scaled by, keeping the operand's kind: the
+/// lanes scale as `double`s either way, but the overflow sentence names
+/// the operand as the reference's value class renders it (`Long(3)`,
+/// `Double(3.000000e+00)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DurationFactor {
+    Integer(i64),
+    Float(f64),
+}
+
+impl DurationFactor {
+    /// The factor a number value is, `None` for any other value.
+    pub fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::Int(i) => Some(Self::Integer(*i)),
+            Value::Float(f) => Some(Self::Float(*f)),
+            _ => None,
+        }
+    }
+
+    fn as_f64(self) -> f64 {
+        match self {
+            Self::Integer(i) => i as f64,
+            Self::Float(f) => f,
+        }
+    }
+
+    /// The reference value class's `toString` (`Long(n)`, `Double(…)` over
+    /// Java's `%e`): the value module's one rendering of it,
+    /// [`Value::pretty_print`].
+    fn text(self) -> String {
+        match self {
+            Self::Integer(i) => Value::Int(i),
+            Self::Float(f) => Value::Float(f),
+        }
+        .pretty_print()
+    }
+}
+
 /// Scale a duration by a number (openCypher `duration * n` / `duration / n`).
-pub fn scale_duration(t: &Temporal, factor: f64) -> Result<Temporal> {
-    // The reference engine's float `mul`/`div` scales each stored
-    // component as one `double` and folds the result through its
-    // `approximate` cascade. The lane read (`DurationFields::lanes`)
+pub fn scale_duration(
+    t: &Temporal,
+    scaling: DurationScaling,
+    factor: DurationFactor,
+) -> Result<Temporal> {
+    // The reference engine's `mul`/`div` scales each stored component as
+    // one `double` — multiplied by the factor, or divided by it (never
+    // multiplied by its reciprocal: `duration('PT0.000000049S') / 49` is
+    // `PT0.000000001S`, where `49 * (1 / 49)` truncates to zero) — and
+    // folds the result through its `approximate` cascade. A float zero
+    // divisor is no error of its own: each lane answers its IEEE quotient
+    // and the cascade judges it. The lane read (`DurationFields::lanes`)
     // splits the stored nanosecond total into its floored seconds and
     // non-negative sub-second pair (the reference's stored fields), so a
     // large factor scales seconds in seconds — one nanosecond `double`
     // would round the total above 2^53 nanoseconds
     // (`duration('PT1H') * 1.0E15` is exactly `PT1000000000000000H`).
-    let lanes = duration_fields(t)?.lanes().map(|lane| lane * factor);
-    lanes.approximate()?.to_temporal()
+    let fields = duration_fields(t)?;
+    let n = factor.as_f64();
+    let lanes = fields.lanes().map(|lane| match scaling {
+        DurationScaling::Multiply => lane * n,
+        DurationScaling::Divide => lane / n,
+    });
+    // A lane whose whole part leaves the `i64` range is the reference's
+    // wrapped `safeDoubleToLong` failure, naming the operation and both
+    // operands.
+    let overflow = || {
+        Error::ty(format!(
+            "Can not {} duration {} with {} without causing overflow.",
+            scaling.verb(),
+            t.iso_string(),
+            factor.text()
+        ))
+    };
+    lanes.approximate_or(&overflow)?.to_temporal()
 }

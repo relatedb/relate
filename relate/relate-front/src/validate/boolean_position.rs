@@ -16,9 +16,9 @@ use crate::agg::{
     aggregate_kind, contains_aggregation_anywhere, is_collect_aggregate, AggregateArity,
     AggregateKind,
 };
-use crate::ast::tree::{contains_call_matching, unparen};
+use crate::ast::tree::unparen;
 
-use super::functions::function_passes_name_gate;
+use super::functions::contains_closed_gated_call;
 use super::static_literal::{is_literal_spelling, list_construction};
 use super::static_result::{
     arithmetic_operand_mismatch, derived_type_in, judges_arity, DerivedType, TypeEnv,
@@ -258,11 +258,7 @@ pub(super) fn boolean_operand_check_in(
     // and derived rules alike, over the operand's whole expression
     // subtree (subqueries stay opaque — their bodies are the admission
     // gate's own walk).
-    if contains_call_matching(
-        operand,
-        |_, _| true,
-        |name| !function_passes_name_gate(name, preview),
-    ) {
+    if contains_closed_gated_call(operand, preview) {
         return BooleanOperandCheck::Admitted;
     }
     // The aggregate deferral: in a position the aggregation-placement

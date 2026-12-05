@@ -676,7 +676,7 @@ fn exact_producers_reject_the_two_pow_63_seconds_image() {
     // must stay accepted (Neo4j's `(long) (double)` cast): the inclusive
     // seam keeps the scaling path representable.
     let max = parse_duration_iso("PT9223372036854775807S").unwrap();
-    assert!(scale_duration(&max, 1.0).is_ok());
+    assert!(scale_duration(&max, DurationScaling::Multiply, DurationFactor::Float(1.0)).is_ok());
 }
 
 /// The duration accessors decompose the stored nanos once — the Euclidean

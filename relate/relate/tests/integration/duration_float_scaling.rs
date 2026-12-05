@@ -10,7 +10,7 @@
 
 use crate::common;
 
-use common::{connection, text};
+use common::{connection, err_text, text};
 
 #[test]
 fn duration_float_scaling_matches_the_reference() {
@@ -56,5 +56,68 @@ fn duration_float_scaling_matches_the_reference() {
         ),
     ] {
         assert_eq!(text(&mut conn, query), expected, "{query}");
+    }
+}
+
+/// Division divides each stored component (ADR-0788): `49 * (1 / 49)`
+/// truncates below one where `49 / 49` is one. Live-pinned against Neo4j
+/// 2026.10.1.
+#[test]
+fn duration_division_divides_each_component() {
+    let mut conn = connection();
+    for (query, expected) in [
+        (
+            "RETURN toString(duration('PT0.000000049S') / 49) AS d",
+            "PT0.000000001S",
+        ),
+        ("RETURN toString(duration('P49D') / 49) AS d", "P1D"),
+        ("RETURN toString(duration('P49M') / 49.0) AS d", "P1M"),
+        (
+            "RETURN toString(duration('P33D') / 1.1) AS d",
+            "P29DT23H59M59.999999999S",
+        ),
+        ("RETURN toString(duration('PT2H') / 4) AS d", "PT30M"),
+        ("RETURN toString(duration('P1M') / 2) AS d", "P15DT5H14M33S"),
+    ] {
+        assert_eq!(text(&mut conn, query), expected, "{query}");
+    }
+}
+
+/// A scaled component out of the `long` range is the reference's
+/// multiply/divide overflow sentence naming the duration and the factor
+/// (ADR-0788); a float zero divisor is no division by zero of its own,
+/// an integer zero is. Live-pinned against Neo4j 2026.10.1.
+#[test]
+fn an_overflowing_scaled_component_names_the_operation() {
+    let mut conn = connection();
+    for (query, expected) in [
+        (
+            "RETURN duration('P1M') * (1.0 / 0.0) AS d",
+            "Can not multiply duration P1M with Double(Infinity) without causing overflow.",
+        ),
+        (
+            "RETURN duration('P1M') * (-1.0 / 0.0) AS d",
+            "Can not multiply duration P1M with Double(-Infinity) without causing overflow.",
+        ),
+        (
+            "RETURN 1.0E300 * duration('P1D') AS d",
+            "Can not multiply duration P1D with Double(1.000000e+300) without causing overflow.",
+        ),
+        (
+            "RETURN duration('P3M') * 4611686018427387904 AS d",
+            "Can not multiply duration P3M with Long(4611686018427387904) without causing overflow.",
+        ),
+        (
+            "RETURN duration('P1M') / 0.0 AS d",
+            "Can not divide duration P1M with Double(0.000000e+00) without causing overflow.",
+        ),
+        (
+            "RETURN duration('-P1M') / -0.0 AS d",
+            "Can not divide duration P-1M with Double(-0.000000e+00) without causing overflow.",
+        ),
+        ("RETURN duration('P1D') / 0 AS d", "/ by zero"),
+    ] {
+        let error = err_text(conn.query(query));
+        assert!(error.contains(expected), "{query}: {error}");
     }
 }

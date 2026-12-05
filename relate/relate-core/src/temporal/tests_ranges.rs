@@ -173,7 +173,8 @@ fn temporal_arith_out_of_range_errors_not_panics() {
                         days: 0,
                         nanos: 0,
                     },
-                    1e300,
+                    DurationScaling::Multiply,
+                    DurationFactor::Float(1e300),
                 )
             }),
         ),
