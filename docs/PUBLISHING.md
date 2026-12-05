@@ -163,8 +163,13 @@ artifact landed on that first release:
   packages and package versions*, glob `Relate.Net` — the environment field
   is what makes a token minted outside `release` unusable, and the workflow
   file is what makes a *chained* release call unusable: that call's OIDC
-  token names `release.yml`, so the `nuget` leg publishes by **direct
-  dispatch** (`-f nuget=true`), like the OIDC legs above. The repository
+  token names `release.yml`, so this policy serves the **direct-dispatch**
+  recovery arm (`-f nuget=true`). ADR-0785: the release publishes NuGet from
+  its own inline `publish-nuget` job under a **second policy** — same
+  owner, publisher, scopes and glob, workflow `release.yml`, environment
+  `release` — registered once on nuget.org
+  (https://www.nuget.org/account/trustedpublishing); until it exists the job
+  fails closed at the token exchange. The repository
   secret `NUGET_USER` carries the owning account's nuget.org profile name
   (never an email); there is no API key to store or rotate. Validate the
   policy match before a real publish with `-f nuget=true -f
