@@ -75,6 +75,24 @@ pub(crate) fn mixed_crossover_store() -> MixedCrossoverStore {
     }
 }
 
+/// One `label` node carrying a `dim`-length `key` vector of `f32`-exact
+/// values, inside the caller's open write — the vector tests' one seeding
+/// helper, so every cache test seeds the same kind of row. Each test indexes
+/// its own label: the served counter keys on the name.
+pub(crate) fn vector_doc(g: &Graph, label: &str, key: &str, dim: usize, seed: f64) -> NodeId {
+    let value = Value::List(
+        (0..dim)
+            .map(|i| Value::Float(f64::from((seed + i as f64) as f32)))
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    g.create_node(
+        vec![label.into()],
+        BTreeMap::from([(key.to_string(), value)]),
+    )
+    .unwrap()
+}
+
 /// Two committed `:N` endpoint nodes, shared by the relationship tests.
 pub(crate) fn endpoints(g: &Graph) -> (NodeId, NodeId) {
     g.begin_write().unwrap();

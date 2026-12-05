@@ -17,6 +17,16 @@
 //!   next reader at the store's head, when the row count has doubled since the
 //!   build or the mean correction factor of rows quantized since the build
 //!   falls [`DRIFT_FACTOR_MARGIN`] below the build's mean.
+//! - **Replaced on a dimension change.** A slot built for another dimension
+//!   belongs to a previous index on the pair (a drop and re-create); the
+//!   reader rebuilds it at its own snapshot rather than declining forever.
+//! - **Cancelled before any work and at each chunk boundary.** A build polls
+//!   the statement's cancellation token (`ADR-0111`) before it enumerates the
+//!   label or samples the centroid, and again between chunks; a cancelled
+//!   statement returns the typed cancellation error, leaving the slot as it
+//!   was. A worker panic aborts the build without touching the lock's
+//!   contents, so the search takes the exact path and the next reader
+//!   rebuilds.
 //! - **Served only when exact for the reader**: its snapshot is at or after
 //!   the build's, every pending write is newer than it, and the
 //!   query dimension matches. A carrier that cannot be coded (the zero
@@ -29,10 +39,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-use relate_core::{NodeId, Value};
+use relate_core::{check_cancelled, CancelToken, NodeId, Result, Value};
 
 use super::access::visible_version;
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 use super::build_counter::SharedCounter;
 use super::vector_dirty::DirtyWrites;
 use super::Graph;
@@ -49,31 +59,96 @@ const DRIFT_FACTOR_MARGIN: f64 = 0.05;
 /// Rows quantized since the build needed before the factor drift is judged.
 const DRIFT_MIN_SAMPLES: usize = 256;
 
-#[cfg(feature = "test-hooks")]
+/// The sign-bit words a `dim`-length row occupies: the padded dimension in
+/// 64-bit words — the one derivation [`Companion::new`] and the chunk
+/// quantizer both read, so no caller hands the pair a disagreeing copy.
+fn words_for(dim: usize) -> usize {
+    padded_dim(dim) / 64
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 static SERVED: SharedCounter = SharedCounter::new();
 
 /// Take the number of vector searches over `label` the companion served, in
 /// this process, resetting it: the test seam behind the off-by-default
 /// `test-hooks` feature.
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub fn take_vector_companion_serves(label: &str) -> u64 {
     SERVED.take(label)
 }
 
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 fn note_served(label: &str) {
     SERVED.bump(label);
 }
 
-#[cfg(not(feature = "test-hooks"))]
+#[cfg(not(any(test, feature = "test-hooks")))]
 fn note_served(_label: &str) {}
+
+/// Count a search the companion served — only when the scan actually answered
+/// it. A closure that declines the companion (a query it cannot code) leaves
+/// the count untouched, so the test seam counts answers, not cache hits.
+fn served<R>(label: &str, out: Option<R>) -> Option<R> {
+    if out.is_some() {
+        note_served(label);
+    }
+    out
+}
+
+/// What a reader at snapshot `ts` with a `dim`-length query must do with a
+/// companion built at another snapshot or dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotAccess {
+    /// The companion was built past the reader's snapshot. Never rewind a
+    /// valid cache for an older pinned reader; it takes the `Value` scan.
+    Refuse,
+    /// The companion is another index's (a drop and re-create on the pair
+    /// changed the dimension) or has drifted: rebuild it for this reader.
+    Rebuild,
+    /// Bring the companion current at the reader's snapshot and serve it.
+    Refresh,
+}
+
+/// The decision for a companion built at `built_ts` for `built_dim`, read by
+/// a `dim`-length query at snapshot `ts`; `stale` is its own drift mark.
+fn slot_access(built_dim: usize, built_ts: u64, dim: usize, ts: u64, stale: bool) -> SlotAccess {
+    if built_dim != dim {
+        SlotAccess::Rebuild
+    } else if built_ts > ts {
+        SlotAccess::Refuse
+    } else if stale {
+        SlotAccess::Rebuild
+    } else {
+        SlotAccess::Refresh
+    }
+}
 
 /// One `(label, property)` pair's companion and the writes it has not seen.
 #[derive(Debug, Default)]
 pub(super) struct VectorCompanionSlot {
     dirty: DirtyWrites,
     companion: RwLock<Option<Companion>>,
+}
+
+impl VectorCompanionSlot {
+    /// Whether no companion is cached yet — the lifecycle tests' observation,
+    /// without exposing the lock.
+    #[cfg(test)]
+    pub(super) fn holds_none(&self) -> bool {
+        self.companion
+            .read()
+            .expect("vector companion lock poisoned")
+            .is_none()
+    }
+
+    /// Whether a reader at `ts` may use `c` for a `dim`-length query: the
+    /// companion's own serve policy and no write the reader can see still
+    /// unapplied. The one spelling of this cache's serve gate, consulted by
+    /// the read-lock fast path and the post-refresh re-check.
+    fn serves_reader(&self, c: &Companion, dim: usize, ts: u64) -> bool {
+        c.serves(dim, ts) && !self.dirty.has_pending_at(ts)
+    }
 }
 
 impl Graph {
@@ -128,7 +203,7 @@ impl Companion {
     fn new(dim: usize, built_ts: u64, seed: u64, centroid: Vec<f32>) -> Self {
         Self {
             dim,
-            words: padded_dim(dim) / 64,
+            words: words_for(dim),
             built_ts,
             seed,
             rot: Rotation::new(dim, seed),
@@ -174,11 +249,21 @@ impl Companion {
         self.exact.iter().copied()
     }
 
-    /// Whether this companion can be brought current for a `dim`-length query
-    /// read at snapshot `ts`: the dimensions match and it was built at or
-    /// before the reader's snapshot.
-    fn can_refresh(&self, dim: usize, ts: u64) -> bool {
-        self.dim == dim && self.built_ts <= ts
+    /// Whether this companion serves a `dim`-length query read at snapshot
+    /// `ts`: the shared slot policy says refresh (same dimension, built at or
+    /// before the snapshot, not stale).
+    fn serves(&self, dim: usize, ts: u64) -> bool {
+        slot_access(self.dim, self.built_ts, dim, ts, self.stale) == SlotAccess::Refresh
+    }
+
+    /// Append one coded row: the four parallel vectors grow in lockstep —
+    /// the one spelling the build loop and [`Self::apply`]'s new-row arm
+    /// share, so the row layout changes in one place.
+    fn push_coded(&mut self, id: NodeId, bits: &[u64], scalars: RowScalars) {
+        self.pos.insert(id, self.ids.len());
+        self.ids.push(id);
+        self.bits.extend_from_slice(bits);
+        self.scalars.push(scalars);
     }
 
     /// Fold one quantized row's correction factor into the drift statistics.
@@ -195,16 +280,13 @@ impl Companion {
     }
 
     fn apply(&mut self, id: NodeId, row: CarrierRow, scratch: &mut Scratch) {
+        self.exact.remove(&id);
         match row {
-            CarrierRow::Skip => {
-                self.exact.remove(&id);
-                self.remove(id);
-            }
+            CarrierRow::Skip => self.remove(id),
             CarrierRow::Row(x) => {
                 let mut bits = vec![0u64; self.words];
                 match quantize_row(&self.rot, &self.centroid, &x, &mut bits, scratch) {
                     Some(scalars) => {
-                        self.exact.remove(&id);
                         self.observe(scalars.factor);
                         match self.pos.get(&id) {
                             Some(&at) => {
@@ -212,12 +294,7 @@ impl Companion {
                                     .copy_from_slice(&bits);
                                 self.scalars[at] = scalars;
                             }
-                            None => {
-                                self.pos.insert(id, self.ids.len());
-                                self.ids.push(id);
-                                self.bits.extend_from_slice(&bits);
-                                self.scalars.push(scalars);
-                            }
+                            None => self.push_coded(id, &bits, scalars),
                         }
                     }
                     None => {
@@ -286,7 +363,89 @@ fn carrier_row(value: &Value, dim: usize) -> CarrierRow {
     CarrierRow::Row(row)
 }
 
+/// Quantize one chunk's gathered rows against the build's rotation and
+/// centroid — on scoped worker threads when the chunk is large enough.
+/// `None` when a worker panicked: the build aborts and the slot stays as it
+/// was. Every handle is joined, a panicked one included, so the panic never
+/// reaches `scope`'s own re-panic on the statement thread (which would fire
+/// while it holds the slot's write guard and poison the lock).
+fn quantize_chunk(
+    rows: &[(NodeId, Vec<f32>)],
+    rot: &Rotation,
+    centroid: &[f32],
+    dim: usize,
+    threads: usize,
+) -> Option<Vec<(NodeId, CodedRow)>> {
+    let words = words_for(dim);
+    // One row-mapping spelling both arms share; each supplies its own
+    // scratch because the quantizer's buffer is this helper's detail, not
+    // part of its contract.
+    let code_rows = |rows: &[(NodeId, Vec<f32>)], scratch: &mut Scratch| {
+        rows.iter()
+            .map(|(id, x)| {
+                let mut bits = vec![0u64; words];
+                (
+                    *id,
+                    quantize_row(rot, centroid, x, &mut bits, scratch).map(|s| (bits, s)),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    if threads <= 1 || rows.len() < 256 {
+        return Some(code_rows(rows, &mut Scratch::new(padded_dim(dim))));
+    }
+    let per = rows.len().div_ceil(threads);
+    let mut parts: Vec<Vec<(NodeId, CodedRow)>> = Vec::new();
+    let mut panicked = false;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = rows
+            .chunks(per)
+            .map(|part| scope.spawn(move || code_rows(part, &mut Scratch::new(padded_dim(dim)))))
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => parts.push(part),
+                Err(_) => panicked = true,
+            }
+        }
+    });
+    if panicked {
+        return None;
+    }
+    Some(parts.into_iter().flatten().collect())
+}
+
 impl Graph {
+    /// The build's centroid: the mean of a strided sample of the carriers'
+    /// rows (at most [`CENTROID_SAMPLE`]), all-zero when no row samples.
+    fn companion_centroid(
+        &self,
+        ids: &[NodeId],
+        lid: u32,
+        kid: u32,
+        ts: u64,
+        dim: usize,
+    ) -> Vec<f32> {
+        let stride = ids.len().div_ceil(CENTROID_SAMPLE).max(1);
+        let mut sum = vec![0.0f64; dim];
+        let mut sampled = 0usize;
+        for &id in ids.iter().step_by(stride) {
+            if let CarrierRow::Row(x) = self.companion_carrier(id, lid, kid, ts, dim) {
+                if x.iter().all(|v| v.is_finite()) {
+                    for (s, &v) in sum.iter_mut().zip(&x) {
+                        *s += f64::from(v);
+                    }
+                    sampled += 1;
+                }
+            }
+        }
+        if sampled == 0 {
+            vec![0.0; dim]
+        } else {
+            sum.iter().map(|s| (s / sampled as f64) as f32).collect()
+        }
+    }
+
     /// The carrier's contribution at snapshot `ts`.
     fn companion_carrier(&self, id: NodeId, lid: u32, kid: u32, ts: u64, dim: usize) -> CarrierRow {
         let Some(versions) = self.nodes.get(&id) else {
@@ -309,6 +468,21 @@ impl Graph {
     /// strided sample, then every carrier quantized in chunks on scoped
     /// worker threads. Deterministic: the result is independent of the
     /// thread count.
+    ///
+    /// Cancellation (ADR-0111) is polled before any work — the label
+    /// enumeration and the centroid sample included — and again at each
+    /// chunk boundary: a cancelled statement aborts with the typed error and
+    /// nothing is published, so the slot stays exactly as it was and the
+    /// next reader rebuilds.
+    /// `Ok(None)` is a build that could not complete because a scoped worker
+    /// panicked — a cache miss, never a wrong answer: the caller takes the
+    /// exact path and the slot stays rebuildable (a panic while publishing
+    /// would poison the slot's lock and panic every later search on the
+    /// pair).
+    // The build request is the pair's two names and two ids plus the
+    // snapshot, dimension and cancellation handle — each read by the body,
+    // so a bundle struct would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn build_companion(
         &self,
         label: &str,
@@ -317,36 +491,22 @@ impl Graph {
         kid: u32,
         ts: u64,
         dim: usize,
-    ) -> Companion {
+        cancel: Option<&CancelToken>,
+    ) -> Result<Option<Companion>> {
+        check_cancelled(cancel)?;
         let ids = self.node_ids_with_label_at(label, ts);
         let seed = pair_seed(label, key, dim);
-        // The centroid: the mean of a strided sample of the carriers' rows.
-        let stride = ids.len().div_ceil(CENTROID_SAMPLE).max(1);
-        let mut sum = vec![0.0f64; dim];
-        let mut sampled = 0usize;
-        for &id in ids.iter().step_by(stride) {
-            if let CarrierRow::Row(x) = self.companion_carrier(id, lid, kid, ts, dim) {
-                if x.iter().all(|v| v.is_finite()) {
-                    for (s, &v) in sum.iter_mut().zip(&x) {
-                        *s += f64::from(v);
-                    }
-                    sampled += 1;
-                }
-            }
-        }
-        let centroid: Vec<f32> = if sampled == 0 {
-            vec![0.0; dim]
-        } else {
-            sum.iter().map(|s| (s / sampled as f64) as f32).collect()
-        };
+        let centroid = self.companion_centroid(&ids, lid, kid, ts, dim);
         let mut companion = Companion::new(dim, ts, seed, centroid);
-        let words = companion.words;
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(8);
-        let mut scratch = Scratch::new(padded_dim(dim));
         let mut factor_sum = 0.0f64;
         for chunk in ids.chunks(BUILD_CHUNK) {
+            // The chunk boundary is the build's cancellation point: the
+            // gathered rows, the quantization and the publish are all
+            // bounded by one chunk's work.
+            check_cancelled(cancel)?;
             // Gather the chunk's rows sequentially (graph reads), then
             // quantize them in parallel.
             let mut rows: Vec<(NodeId, Vec<f32>)> = Vec::with_capacity(chunk.len());
@@ -356,58 +516,20 @@ impl Graph {
                     CarrierRow::Skip => {}
                 }
             }
-            let coded: Vec<CodedRow> = if threads > 1 && rows.len() >= 256 {
-                let per = rows.len().div_ceil(threads);
-                let rot = &companion.rot;
-                let centroid = &companion.centroid;
-                let mut parts: Vec<Vec<CodedRow>> = Vec::new();
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = rows
-                        .chunks(per)
-                        .map(|part| {
-                            scope.spawn(move || {
-                                let mut scratch = Scratch::new(padded_dim(dim));
-                                part.iter()
-                                    .map(|(_, x)| {
-                                        let mut bits = vec![0u64; words];
-                                        quantize_row(rot, centroid, x, &mut bits, &mut scratch)
-                                            .map(|s| (bits, s))
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    for handle in handles {
-                        parts.push(handle.join().expect("companion build worker panicked"));
-                    }
-                });
-                parts.into_iter().flatten().collect()
-            } else {
-                rows.iter()
-                    .map(|(_, x)| {
-                        let mut bits = vec![0u64; words];
-                        quantize_row(
-                            &companion.rot,
-                            &companion.centroid,
-                            x,
-                            &mut bits,
-                            &mut scratch,
-                        )
-                        .map(|s| (bits, s))
-                    })
-                    .collect()
+            let Some(coded) =
+                quantize_chunk(&rows, &companion.rot, &companion.centroid, dim, threads)
+            else {
+                // A worker panicked: abort the build, publishing nothing.
+                return Ok(None);
             };
-            for ((id, _), code) in rows.iter().zip(coded) {
+            for (id, code) in coded {
                 match code {
                     Some((bits, scalars)) => {
                         factor_sum += f64::from(scalars.factor);
-                        companion.pos.insert(*id, companion.ids.len());
-                        companion.ids.push(*id);
-                        companion.bits.extend_from_slice(&bits);
-                        companion.scalars.push(scalars);
+                        companion.push_coded(id, &bits, scalars);
                     }
                     None => {
-                        companion.exact.insert(*id);
+                        companion.exact.insert(id);
                     }
                 }
             }
@@ -418,26 +540,31 @@ impl Graph {
         } else {
             factor_sum / companion.ids.len() as f64
         };
-        companion
+        Ok(Some(companion))
     }
 
     /// Run `scan` over the companion of `(label, key)` as a reader at
     /// snapshot `ts` with a `dim`-length query sees it, building or
-    /// refreshing it first when needed; `None` when it cannot serve this
-    /// reader exactly (the caller then takes the exact `Value` scan).
-    /// The caller guarantees `ts` is a committed snapshot with no uncommitted
-    /// writes of its own. The build or refresh holds the write lock for the
-    /// mutation only; the scan runs under the read lock, re-checked.
+    /// refreshing it first when needed. `Ok(None)` when it cannot serve this
+    /// reader exactly (the caller then takes the exact `Value` scan),
+    /// including a scan that declines the companion (a query it cannot code).
+    /// `Err` only for a cancellation: the statement stops and the slot is
+    /// left as it was. The caller guarantees `ts` is a committed snapshot
+    /// with no uncommitted writes of its own. The build or refresh holds the
+    /// write lock for the mutation only; the scan runs under the read lock,
+    /// re-checked.
     pub(crate) fn with_vector_companion<R>(
         &self,
         label: &str,
         key: &str,
         ts: u64,
         dim: usize,
-        scan: impl FnOnce(&Companion) -> R,
-    ) -> Option<R> {
-        let lid = self.label_id(label)?;
-        let kid = self.prop_key_id(key)?;
+        cancel: Option<&CancelToken>,
+        scan: impl FnOnce(&Companion) -> Option<R>,
+    ) -> Result<Option<R>> {
+        let (Some(lid), Some(kid)) = (self.label_id(label), self.prop_key_id(key)) else {
+            return Ok(None);
+        };
         // Register the slot before any build reads the graph, so a write that
         // lands during the build is recorded as dirty.
         let slot: Arc<VectorCompanionSlot> = Arc::clone(
@@ -448,17 +575,14 @@ impl Graph {
                 .entry((lid, kid))
                 .or_default(),
         );
-        let serves =
-            |c: &Companion| c.can_refresh(dim, ts) && !c.stale && !slot.dirty.has_pending_at(ts);
         {
             let guard = slot
                 .companion
                 .read()
                 .expect("vector companion lock poisoned");
             if let Some(c) = guard.as_ref() {
-                if serves(c) {
-                    note_served(label);
-                    return Some(scan(c));
+                if slot.serves_reader(c, dim, ts) {
+                    return Ok(served(label, scan(c)));
                 }
             }
         }
@@ -467,39 +591,60 @@ impl Graph {
                 .companion
                 .write()
                 .expect("vector companion lock poisoned");
-            let rebuild = match guard.as_ref() {
-                None => true,
-                Some(c) if !c.can_refresh(dim, ts) => return None,
-                Some(c) => c.stale,
-            };
-            if rebuild {
-                // A build at `ts` is only exact when `ts` covers every write
-                // whose hook could have run (the first-build decline).
-                if self.read_ts() > ts {
-                    return None;
+            match guard
+                .as_ref()
+                .map(|c| slot_access(c.dim, c.built_ts, dim, ts, c.stale))
+            {
+                // Another dimension is another index's slot (a drop and
+                // re-create on the pair), a drifted one, or no slot yet:
+                // build.
+                None | Some(SlotAccess::Rebuild) => {
+                    // A build at `ts` is only exact when `ts` covers every
+                    // write whose hook could have run (the first-build
+                    // decline).
+                    if self.read_ts() > ts {
+                        return Ok(None);
+                    }
+                    match self.build_companion(label, key, lid, kid, ts, dim, cancel)? {
+                        Some(built) => {
+                            slot.dirty.take_pending_at(ts);
+                            *guard = Some(built);
+                        }
+                        // A worker panicked: publish nothing, keep the old
+                        // slot, and let this search take the exact path.
+                        None => return Ok(None),
+                    }
                 }
-                let built = self.build_companion(label, key, lid, kid, ts, dim);
-                slot.dirty.take_pending_at(ts);
-                *guard = Some(built);
-            } else if let Some(c) = guard.as_mut() {
-                let mut scratch = Scratch::new(padded_dim(dim));
-                for id in slot.dirty.take_pending_at(ts) {
-                    let row = self.companion_carrier(id, lid, kid, ts, dim);
-                    c.apply(id, row, &mut scratch);
+                // A reader older than a valid same-dimension build never
+                // rewinds it; it scans `Value`s.
+                Some(SlotAccess::Refuse) => return Ok(None),
+                Some(SlotAccess::Refresh) => {
+                    // The refresh is not a cancellation point: it removes the
+                    // pending ids it is about to apply, so aborting partway
+                    // would silently drop the rest from the dirty set and
+                    // serve them stale. It is one pass over the dirty rows,
+                    // bounded by them.
+                    let c = guard.as_mut().expect("Refresh implies a built companion");
+                    let mut scratch = Scratch::new(padded_dim(dim));
+                    for id in slot.dirty.take_pending_at(ts) {
+                        let row = self.companion_carrier(id, lid, kid, ts, dim);
+                        c.apply(id, row, &mut scratch);
+                    }
+                    c.built_ts = ts;
                 }
-                c.built_ts = ts;
             }
         }
         let guard = slot
             .companion
             .read()
             .expect("vector companion lock poisoned");
-        let c = guard.as_ref()?;
-        if !serves(c) {
-            return None;
+        let Some(c) = guard.as_ref() else {
+            return Ok(None);
+        };
+        if !slot.serves_reader(c, dim, ts) {
+            return Ok(None);
         }
-        note_served(label);
-        Some(scan(c))
+        Ok(served(label, scan(c)))
     }
 }
 
@@ -508,6 +653,18 @@ mod tests {
     use relate_model::{VectorCoordKind, VectorCoords};
 
     use super::*;
+
+    /// The policy's arms, one assertion each: a reordering that lets a
+    /// rebuild rewind a pinned reader reds here.
+    #[test]
+    fn the_decision_covers_dimension_snapshot_and_drift() {
+        assert_eq!(slot_access(4, 10, 8, 10, false), SlotAccess::Rebuild);
+        assert_eq!(slot_access(4, 10, 8, 20, false), SlotAccess::Rebuild);
+        assert_eq!(slot_access(4, 10, 4, 5, false), SlotAccess::Refuse);
+        assert_eq!(slot_access(4, 10, 4, 10, false), SlotAccess::Refresh);
+        assert_eq!(slot_access(4, 10, 4, 10, true), SlotAccess::Rebuild);
+        assert_eq!(slot_access(4, 10, 4, 5, true), SlotAccess::Refuse);
+    }
 
     /// The two-byte families (ADR-0736) are candidates like any other: the
     /// companion reads them through the scan's own widening read, so a
