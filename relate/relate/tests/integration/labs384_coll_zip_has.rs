@@ -84,7 +84,12 @@ fn coll_zip_type_checks_every_argument_before_null_propagates() {
 #[test]
 fn coll_zip_in_a_boolean_position_is_the_list_coercion_rejection() {
     let error = eval_err("MATCH (n:Movie) WHERE coll.zip([1], [2]) RETURN n");
-    assert!(error.contains("Cannot coerce LIST to BOOLEAN"), "{error}");
+    assert!(
+        error.contains(
+            "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead."
+        ),
+        "{error}"
+    );
 }
 
 /// Once enabled, a nested `coll.zip` is judged from every position too:
@@ -101,7 +106,7 @@ fn a_nested_coll_zip_in_a_boolean_position_is_judged_once_enabled() {
         ),
         (
             "MATCH (n:Movie) WHERE tail(coll.zip([1], [2])) RETURN n",
-            "Cannot coerce LIST to BOOLEAN",
+            "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
         ),
         (
             "MATCH (n:Movie) WHERE 1 + size(coll.zip([1], [2])) RETURN n",

@@ -159,11 +159,13 @@ fn the_pattern_leg_and_comprehension_wheres_coerce_lists_and_reject_non_booleans
 }
 
 /// A `COLLECT { … }` subquery is a list by construction, so as a predicate
-/// it is the compile-time list-to-boolean type error (ADR-0715), in `WHERE`
-/// and `FILTER` alike — and, unlike a property read, no runtime conversion
-/// applies.
+/// it is the compile-time list-to-boolean coercion refusal (ADR-0715), in
+/// `WHERE` and `FILTER` alike — and, unlike a property read, no runtime
+/// conversion applies. The class is the one every list arm carries (the
+/// `SyntaxError` the reference's one coercion sentence reports — probed
+/// 2026.10.2, the 2026.09 `TypeError` split gone).
 #[test]
-fn a_collect_subquery_predicate_is_a_type_error() {
+fn a_collect_subquery_predicate_is_a_compile_time_syntax_error() {
     let mut c = connection();
     c.query("CREATE (:CollectPred {x: 1})-[:R]->(:CollectPred {x: 2})")
         .unwrap();

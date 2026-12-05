@@ -174,7 +174,7 @@ const FUNCTION_META: &[FunctionMeta] = &[
     arity_row("sinh", ONE_ARGUMENT),
     FunctionMeta {
         name: "size",
-        arity: Some(ONE_ARGUMENT),
+        arity: None,
         rule: None,
         int_sites: &[],
         rejected_kinds: None,
@@ -187,7 +187,9 @@ const FUNCTION_META: &[FunctionMeta] = &[
             (2, integer_args::SUBSTRING_LENGTH.type_error),
         ],
     ),
-    arity_row("tail", ONE_ARGUMENT),
+    // `tail` and `size` carry no arity row here: their contracts live in
+    // relate-core's `builtin_arity` table (the reference's direction-split
+    // sentences), which `apply_function_meta` reads ahead of this table.
     arity_row("tanh", ONE_ARGUMENT),
     arity_row(
         "timestamp",

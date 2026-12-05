@@ -15,11 +15,45 @@ pub const FUNCTION_REQUIRES_ONE_ARGUMENT: &str = "function requires one argument
 /// layer composes (the [`FUNCTION_REQUIRES_ONE_ARGUMENT`] precedent).
 pub const LENGTH_REQUIRES_A_PATH: &str = "length() needs a path";
 
-/// The one spelling of `nullif()`'s two-argument arity requirement: the
-/// front-end static-argument check and the executor's implementation both
-/// state it from here, so the compile-time and runtime halves cannot drift
-/// (the [`FUNCTION_REQUIRES_ONE_ARGUMENT`] precedent).
-pub(crate) const NULLIF_REQUIRES_TWO_ARGUMENTS: &str = "nullif() requires two arguments";
+/// The one spelling of `char_length()`'s too-few arity sentence — the
+/// reference server's own (live 2026.10.2, probed 2026-12-05: a
+/// zero-argument call is `Insufficient parameters for function
+/// 'character_length'`, the canonical spelling however the user spelled
+/// the alias), the too-many direction its own sentence below.
+const CHAR_LENGTH_INSUFFICIENT_PARAMETERS: &str =
+    "Insufficient parameters for function 'character_length'";
+
+/// `char_length()`'s too-many direction (probed 2026.10.2: `Too many
+/// parameters for function 'character_length'`).
+const CHAR_LENGTH_TOO_MANY_PARAMETERS: &str = "Too many parameters for function 'character_length'";
+
+/// `nullIf()`'s too-few arity sentence — the reference server's own (live
+/// 2026.10.2, probed 2026-12-05: `Insufficient parameters for function
+/// 'nullIf'`, the canonical CamelCase spelling however the user spelled
+/// the name), the too-many direction its own sentence below.
+const NULLIF_INSUFFICIENT_PARAMETERS: &str = "Insufficient parameters for function 'nullIf'";
+
+/// `nullIf()`'s too-many direction (probed 2026.10.2: `Too many
+/// parameters for function 'nullIf'`).
+const NULLIF_TOO_MANY_PARAMETERS: &str = "Too many parameters for function 'nullIf'";
+
+/// `tail()`'s too-few arity sentence — the reference server's own (live
+/// 2026.10.2, probed 2026-12-05), the too-many direction its own
+/// sentence below.
+const TAIL_INSUFFICIENT_PARAMETERS: &str = "Insufficient parameters for function 'tail'";
+
+/// `tail()`'s too-many direction (probed 2026.10.2: `Too many parameters
+/// for function 'tail'`).
+const TAIL_TOO_MANY_PARAMETERS: &str = "Too many parameters for function 'tail'";
+
+/// `size()`'s too-few arity sentence — the reference server's own (live
+/// 2026.10.2, probed 2026-12-05), the too-many direction its own
+/// sentence below.
+const SIZE_INSUFFICIENT_PARAMETERS: &str = "Insufficient parameters for function 'size'";
+
+/// `size()`'s too-many direction (probed 2026.10.2: `Too many parameters
+/// for function 'size'`).
+const SIZE_TOO_MANY_PARAMETERS: &str = "Too many parameters for function 'size'";
 
 /// The one spelling of `format()`'s one-or-two-argument arity requirement,
 /// shared by the front-end check and the executor's implementation.
@@ -31,9 +65,10 @@ pub(crate) const FORMAT_REQUIRES_ONE_OR_TWO_ARGUMENTS: &str =
 /// answer in the default dialect and under `CYPHER 25`): a
 /// zero-argument call is the compile-time arity rejection, ahead of any
 /// boolean-position coercion the call's list return would raise. The
-/// older rows above predate the reference's current sentence family
-/// (`Insufficient parameters for function '…'`); this row carries the
-/// current one, and their re-alignment is a separate decision.
+/// first row to carry the reference's current direction-split sentence
+/// family (`Insufficient parameters for function '…'` / `Too many
+/// parameters for function '…'`); the older rows have since been
+/// re-aligned to it.
 const KEYS_INSUFFICIENT_PARAMETERS: &str = "Insufficient parameters for function 'keys'";
 
 /// `keys()`'s too-many direction — the reference's own split (probed
@@ -124,12 +159,34 @@ impl ArityContract {
     }
 }
 
-/// `char_length()`/`character_length()`'s one-argument contract.
-pub const CHAR_LENGTH_ARITY: ArityContract =
-    ArityContract::exact(1, FUNCTION_REQUIRES_ONE_ARGUMENT);
+/// `char_length()`/`character_length()`'s one-argument contract, with the
+/// reference's direction-split sentences (the canonical spelling in
+/// both, however the alias was spelled).
+pub const CHAR_LENGTH_ARITY: ArityContract = ArityContract::exact_directed(
+    1,
+    CHAR_LENGTH_INSUFFICIENT_PARAMETERS,
+    CHAR_LENGTH_TOO_MANY_PARAMETERS,
+);
 
-/// `nullif()`'s two-argument contract.
-pub const NULLIF_ARITY: ArityContract = ArityContract::exact(2, NULLIF_REQUIRES_TWO_ARGUMENTS);
+/// `nullIf()`'s two-argument contract, with the reference's
+/// direction-split sentences.
+pub const NULLIF_ARITY: ArityContract = ArityContract::exact_directed(
+    2,
+    NULLIF_INSUFFICIENT_PARAMETERS,
+    NULLIF_TOO_MANY_PARAMETERS,
+);
+
+/// `tail()`'s one-argument contract, with the reference's direction-split
+/// sentences — the one fact the front-end check, the planner and the
+/// executor's list backstop all read.
+const TAIL_ARITY: ArityContract =
+    ArityContract::exact_directed(1, TAIL_INSUFFICIENT_PARAMETERS, TAIL_TOO_MANY_PARAMETERS);
+
+/// `size()`'s one-argument contract, with the reference's direction-split
+/// sentences — the one fact the front-end check, the planner and the
+/// executor's list backstop all read.
+const SIZE_ARITY: ArityContract =
+    ArityContract::exact_directed(1, SIZE_INSUFFICIENT_PARAMETERS, SIZE_TOO_MANY_PARAMETERS);
 
 /// `format()`'s one-or-two-argument contract.
 pub const FORMAT_ARITY: ArityContract =
@@ -153,6 +210,8 @@ pub fn builtin_arity(name: &str) -> Option<ArityContract> {
         "nullif" => NULLIF_ARITY,
         "format" => FORMAT_ARITY,
         "keys" => KEYS_ARITY,
+        "size" => SIZE_ARITY,
+        "tail" => TAIL_ARITY,
         "vector" => VECTOR_ARITY,
         _ => return None,
     })

@@ -515,20 +515,41 @@ mod tests {
         ]);
     }
 
-    /// The shared contract carries a bare detail; the typed channel adds the
-    /// `InvalidNumberOfArguments` token exactly once. Both alias spellings
-    /// render the one text.
+    /// The shared contract carries a bare detail; the typed channel adds
+    /// the `InvalidNumberOfArguments` token exactly once. Both alias
+    /// spellings render the one text — the reference's direction-split
+    /// sentences (live 2026.10.2, probed 2026-12-05: the canonical
+    /// spelling however the user spelled the name, `nullIf`'s CamelCase
+    /// included).
     #[test]
-    fn char_length_arity_rejection_renders_one_class_token() {
-        for query in [
-            "RETURN char_length() AS x",
-            "RETURN character_length('a', 'b') AS x",
+    fn char_length_and_nullif_arity_rejections_render_the_directed_sentences() {
+        for (query, sentence) in [
+            (
+                "RETURN char_length() AS x",
+                "Insufficient parameters for function 'character_length'",
+            ),
+            (
+                "RETURN character_length('a', 'b') AS x",
+                "Too many parameters for function 'character_length'",
+            ),
+            (
+                "RETURN nullIf() AS x",
+                "Insufficient parameters for function 'nullIf'",
+            ),
+            (
+                "RETURN NULLIF(1) AS x",
+                "Insufficient parameters for function 'nullIf'",
+            ),
+            (
+                "RETURN nullif(1, 2, 3) AS x",
+                "Too many parameters for function 'nullIf'",
+            ),
         ] {
             let err = parse_and_check_static_calls(query).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidNumberOfArguments, "{query}");
             assert_eq!(
                 err.to_string(),
-                "InvalidNumberOfArguments: function requires one argument",
+                format!("InvalidNumberOfArguments: {sentence}"),
                 "{query}"
             );
         }
@@ -705,9 +726,9 @@ mod tests {
     /// The boolean-position rules at the `allReduce()` predicate: one
     /// row per rule, the rejection and its own sentence asserted
     /// together — the literal and temporal operand-mismatch rules this
-    /// position's own sentence, the list rule ADR-0715's shared
-    /// coercion sentence. One sentence per rule across every boolean
-    /// position, and no query executed twice.
+    /// position's own sentence, the list rule its one coercion
+    /// sentence. One sentence per rule across every boolean position,
+    /// and no query executed twice.
     #[test]
     fn all_reduce_predicate_shapes_reject_with_their_rules_sentences() {
         for (query, sentence) in [
@@ -719,10 +740,11 @@ mod tests {
             ),
             // ADR-0715's builtin rule reaches this position too: a
             // list-returning call as the predicate is the same knowable
-            // violation, under the shared coercion sentence.
+            // violation, under the list rule's one sentence (live
+            // 2026.10.2: the call arm answers the comprehension arm's).
             (
                 "RETURN allReduce(acc = true, x IN [1, 2] | acc, tail([1])) AS result",
-                "Cannot coerce LIST to BOOLEAN",
+                "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
             ),
             // The temporal constructor's declared result domain is never
             // a boolean either — the third rule, back at this position's

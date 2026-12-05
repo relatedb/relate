@@ -8,8 +8,10 @@
 //! A temporal value that reaches the operator through a *variable* is
 //! statically known too (live 2026.10.2, probed 2026-12-04: a `WITH`
 //! projection's and an `UNWIND` element's both reject), while a
-//! parameter operand and an aggregating call keep their runtime answers.
-//! Constructors, clock spellings and value accessors
+//! parameter operand keeps its runtime answer and an aggregating call is
+//! typed in a projection item (live 2026.10.2, probed 2026-12-05 — the
+//! pins below) and left to the aggregation-placement rules everywhere
+//! else. Constructors, clock spellings and value accessors
 //! (`duration.between`, `datetime.fromepoch`, `<kind>.truncate`) are one
 //! family. And a list comprehension — a statically-known LIST
 //! by construction — refuses with the reference server's own coercion
@@ -22,7 +24,7 @@
 
 use crate::common;
 
-use common::{connection, date_value, params, refused_literal, run_with_params, scalar_one};
+use common::{connection, date_value, params, refused_literal, run, run_with_params, scalar_one};
 use relate::Value;
 
 /// Every temporal-returning builtin kind, both `OR` operand orders and
@@ -181,25 +183,18 @@ fn list_comprehension_boolean_operands_reject_with_the_coercion_sentence() {
     }
 }
 
-/// The operands the rule must leave answering: an aggregating call is
-/// neither a temporal constructor nor a list-returning builtin, so the
-/// `count(*) OR true` fold pin (misc_tail_forms.rs) keeps its answer,
-/// and a *parameter* operand is runtime-decided — beside an absorbing
-/// constant the fold still skips its value, answering the constant. A
-/// temporal value through a *variable* no longer belongs here: the
-/// scope-ordered pass types the projection, and live 2026.10.2 (probed
-/// 2026-12-04) rejects both spellings during semantic analysis — the
-/// rows below pin that. A bare temporal value in a *projection* is the
-/// point of the query: the row asserts its shape only — a hand-built
-/// expectation would re-derive the constructor's exact value from the
-/// production path under test.
+/// The operands the rule must leave answering: a *parameter* operand is
+/// runtime-decided — beside an absorbing constant the fold still skips
+/// its value, answering the constant. A temporal value through a
+/// *variable* no longer belongs here: the scope-ordered pass types the
+/// projection, and live 2026.10.2 (probed 2026-12-04) rejects both
+/// spellings during semantic analysis — the rows below pin that. A bare
+/// temporal value in a *projection* is the point of the query: the row
+/// asserts its shape only — a hand-built expectation would re-derive
+/// the constructor's exact value from the production path under test.
 #[test]
-fn parameter_and_aggregate_boolean_operands_keep_their_answers() {
+fn parameter_boolean_operands_keep_their_answers() {
     let mut conn = connection();
-    assert_eq!(
-        scalar_one(&mut conn, "MATCH (n:Person) RETURN (count(*) OR true) AS v"),
-        Value::Bool(true)
-    );
     // A variable-bound temporal operand is statically known through its
     // binding: compile-time, naming its kind (live 2026.10.2, probed
     // 2026-12-04 — the runtime answers these rows used to pin are stale).
@@ -228,5 +223,163 @@ fn parameter_and_aggregate_boolean_operands_keep_their_answers() {
             params(&[("p", value.clone())]),
         );
         assert_eq!(result.rows, vec![vec![Value::Bool(true)]], "$p = {value:?}");
+    }
+}
+
+/// An aggregating call in a projection item's boolean operand is typed
+/// during semantic analysis (live 2026.10.2, probed 2026-12-05): the
+/// kind's return names the mismatch — `count` an Integer, `sum`/`avg`
+/// the temporal-numbers union, `stDev`/`percentileCont` a Float,
+/// `percentileDisc` the numeric union — the aggregate carried through a
+/// `WITH` binding too, and `collect` the list rule's coercion sentence.
+/// `min`/`max` stay answering (the reference answers them per row; the
+/// engine's keyless-aggregation fold answers one row — the deliberate
+/// divergence `misc_tail_forms.rs` records), and every position the
+/// aggregation-placement rules own keeps their answer: a `WHERE`
+/// operand's aggregate is the aggregation error, never the mismatch.
+#[test]
+fn projection_aggregate_boolean_operands_reject_with_live_sentences() {
+    let mut conn = connection();
+    run(&mut conn, "CREATE (:Person {age: 1})");
+    let pinned = |kind: &str| format!("Type mismatch: expected Boolean but was {kind}");
+    for (statement, want) in [
+        // The finding's two shapes: the fold can no longer swallow these.
+        ("RETURN count(*) OR true AS c", pinned("Integer")),
+        ("RETURN true OR count(*) AS c", pinned("Integer")),
+        ("RETURN count(*) AND false AS c", pinned("Integer")),
+        ("RETURN count(*) XOR true AS c", pinned("Integer")),
+        ("RETURN NOT count(*) AS c", pinned("Integer")),
+        (
+            "MATCH (n:Person) RETURN count(n) AND false AS c",
+            pinned("Integer"),
+        ),
+        (
+            "MATCH (n:Person) RETURN sum(n.age) OR true AS c",
+            pinned("Float, Integer or Duration"),
+        ),
+        (
+            "MATCH (n:Person) RETURN avg(n.age) AND false AS c",
+            pinned("Float, Integer or Duration"),
+        ),
+        (
+            "MATCH (n:Person) RETURN stDev(n.age) OR true AS c",
+            pinned("Float"),
+        ),
+        (
+            "MATCH (n:Person) RETURN percentileDisc(n.age, 0.5) OR true AS c",
+            pinned("Float or Integer"),
+        ),
+        (
+            "MATCH (n:Person) RETURN percentileCont(n.age, 0.5) OR true AS c",
+            pinned("Float"),
+        ),
+        // The arithmetic and argument-decided embeddings over an
+        // aggregate keep its type.
+        ("RETURN count(*) + 1 OR true AS c", pinned("Integer")),
+        ("RETURN head([count(*)]) OR true AS c", pinned("Integer")),
+        // The collect aggregate is the list rule's: the coercion
+        // sentence, never `was List`.
+        (
+            "MATCH (n:Person) RETURN collect(n) OR true AS c",
+            "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead."
+                .to_string(),
+        ),
+        // Carried through a WITH binding, into the tail WHERE.
+        (
+            "MATCH (n:Person) WITH count(*) AS c WHERE c OR true RETURN c",
+            pinned("Integer"),
+        ),
+        (
+            "MATCH (n:Person) WITH collect(n) AS xs WHERE xs RETURN xs",
+            "Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead."
+                .to_string(),
+        ),
+        (
+            "MATCH (n:Person) WITH sum(n.age) AS s WHERE s OR true RETURN s",
+            pinned("Float, Integer or Duration"),
+        ),
+        // A CASE WHEN condition over an aggregate, inside the projection
+        // item that embeds it.
+        (
+            "MATCH (n:Person) RETURN CASE WHEN count(*) THEN 'a' ELSE 'b' END AS c",
+            pinned("Integer"),
+        ),
+        // A subquery body's projection item rejects the same way.
+        (
+            "CALL { MATCH (n:Person) RETURN count(*) OR true AS x } RETURN x",
+            pinned("Integer"),
+        ),
+    ] {
+        let err = refused_literal(&mut conn, statement).to_string();
+        assert!(
+            err.contains(&want),
+            "`{statement}` must carry `{want}`, got {err}"
+        );
+    }
+    // The stays-green side: min/max keep the fold's answers, a bare
+    // aggregate projection is no boolean position, and a comparison or
+    // null test around one is boolean.
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (n:Person) RETURN (min(n.age) OR true) AS v"
+        ),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n:Person) RETURN count(*) AS v"),
+        Value::Int(1)
+    );
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (n:Person) RETURN (count(*) > 1) OR true AS v"
+        ),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "MATCH (n:Person) RETURN count(*) IS NULL OR true AS v"
+        ),
+        Value::Bool(true)
+    );
+    // A malformed aggregate call answers its own arity rejection first,
+    // never the boolean mismatch its kind's return would raise (live
+    // 2026.10.2: `Insufficient parameters for function 'percentileDisc'`;
+    // the engine's own contract sentence under its recorded class), also
+    // beside an absorbing constant, where the eval-site check the fold
+    // never runs used to let the query answer.
+    for (statement, want) in [
+        (
+            "MATCH (n:Person) RETURN percentileDisc(n.age) OR true AS c",
+            "TypeError: percentile needs two arguments",
+        ),
+        (
+            "MATCH (n:Person) RETURN percentileDisc(n.age, 0.5, 1) OR true AS c",
+            "TypeError: percentile needs two arguments",
+        ),
+        (
+            "MATCH (n:Person) RETURN false AND percentileCont(n.age) AS c",
+            "TypeError: percentile needs two arguments",
+        ),
+    ] {
+        let err = refused_literal(&mut conn, statement).to_string();
+        assert!(err.contains(want), "`{statement}`: {err}");
+    }
+    // The WHERE placements keep the aggregation rules' own answer (the
+    // reference engine's first answer there too, probed 2026-12-05).
+    for (statement, want) in [
+        (
+            "MATCH (n:Person) WHERE count(*) OR true RETURN n",
+            "aggregations are not allowed in WHERE",
+        ),
+        (
+            "MATCH (n:Person) WHERE n.age > 1 OR count(*) > 1 RETURN n",
+            "aggregations are not allowed in WHERE",
+        ),
+    ] {
+        let err = refused_literal(&mut conn, statement).to_string();
+        assert!(err.contains(want), "`{statement}`: {err}");
     }
 }

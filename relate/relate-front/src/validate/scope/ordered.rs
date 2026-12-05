@@ -62,6 +62,21 @@ pub(crate) trait ScopeOrderedVisit<V: Clone + PartialEq> {
         bindings: &IdentHashMap<SmallName, V>,
     ) -> Result<(), EngineError>;
 
+    /// The check a *projection item's* expression runs, against the
+    /// clause's input bindings — the one position whose expressions the
+    /// walk can name as a projection's, so a payload whose verdicts
+    /// differ between a projection item and every other expression
+    /// (the boolean-position typing of an aggregating call's return,
+    /// live 2026.10.2) overrides this; the default is the ordinary
+    /// expression check, which every existing payload keeps.
+    fn check_projection_item(
+        &self,
+        expr: &Expr,
+        bindings: &IdentHashMap<SmallName, V>,
+    ) -> Result<(), EngineError> {
+        self.check_expr(expr, bindings)
+    }
+
     /// The check a *predicate* slot runs: the `WHERE` of a `MATCH`, a
     /// `WITH`'s tail or a `CALL … YIELD`, a pattern element's or group's
     /// own `WHERE`, a conditional branch's `WHEN`. The slot's expression
@@ -415,7 +430,7 @@ fn check_projection<V: Clone + PartialEq>(
         order_by,
         skip,
         limit,
-        &mut |expr| visit.check_expr(expr, bindings),
+        &mut |expr| visit.check_projection_item(expr, bindings),
         &mut |expr| visit.check_expr(expr, &projected),
     )?;
     if let Some(where_expr) = where_expr {

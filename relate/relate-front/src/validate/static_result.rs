@@ -1,7 +1,8 @@
 //! The derived result type of an expression the boolean-position policy
 //! reads beyond its literal rule: a builtin call's declared return
 //! ([`relate_core::static_call_return`]) or argument-decided return
-//! (`head()`/`last()`'s element, `coalesce()`'s union), the arithmetic
+//! (`head()`/`last()`'s element, `coalesce()`'s union), an aggregating
+//! call's kind-decided return ([`aggregate_return`]), the arithmetic
 //! operators' result domain over operands of decided or unknown type, and
 //! a scope binding's carried type ([`derived_type_in`]'s environment).
 //! Live Neo4j 2026.10.2 types all of these during semantic analysis, so
@@ -23,9 +24,11 @@
 //! Date, Time, LocalTime, LocalDateTime or DateTime` — never a boolean.
 //! What the model does not cover declines (`None`) and stays the
 //! runtime's: `+` over anything but two decided scalars (it is also
-//! concatenation and list append), an aggregating call, a call whose
-//! return the core table does not declare and whose arguments do not
-//! decide, and every binding the environment does not carry. A closed
+//! concatenation and list append), the `min`/`max` aggregates (the
+//! reference answers them per row, so their return is undecided), a
+//! call whose return the core table does not declare and whose
+//! arguments do not decide, and every binding the environment does not
+//! carry. A closed
 //! preview-gated name never reaches the model: the policy's one
 //! subtree-wide name guard (the classifier `boolean_position`'s) defers
 //! it to the admission gate before any rule here runs, so the model is
@@ -55,7 +58,7 @@ use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Expr, LiteralValue};
 
-use crate::agg::is_aggregate_name;
+use crate::agg::{aggregate_kind, AggregateKind};
 use crate::ast::tree::unparen;
 
 use super::static_literal::{
@@ -166,6 +169,34 @@ const ANY: TypeUnion = TypeUnion::from_members(&TypeMember::ALL);
 
 /// The numeric half: the domain unary `-`/`+` answer in.
 const NUMBER: TypeUnion = TypeUnion::from_members(&[TypeMember::Float, TypeMember::Integer]);
+
+/// The temporal-numbers union: the domain `sum()`/`avg()` answer in (the
+/// reference's own spelling: `Float, Integer or Duration`).
+const NUMBER_OR_DURATION: TypeUnion =
+    TypeUnion::from_members(&[TypeMember::Float, TypeMember::Integer, TypeMember::Duration]);
+
+/// An aggregating call's derived return, by kind (live 2026.10.2, probed
+/// 2026-12-05 over the reference's legacy message family): `count` an
+/// Integer, `sum`/`avg` the temporal-numbers union, `collect` a list,
+/// `stDev`/`stDevP`/`percentileCont` a Float, `percentileDisc` the
+/// numeric union — and `min`/`max` undecided: the reference answers
+/// `min(x) OR true` per row, never rejecting, so the model declines and
+/// the runtime keeps its answer. The kinds derive from the IR contracts
+/// table ([`crate::agg::aggregate_kind`]), so a future aggregate fails
+/// to compile here until its return is decided.
+fn aggregate_return(kind: AggregateKind) -> Option<DerivedType> {
+    match kind {
+        AggregateKind::Count => Some(DerivedType::Kind(StaticArgKind::Integer)),
+        AggregateKind::Sum | AggregateKind::Avg => Some(DerivedType::Union(NUMBER_OR_DURATION)),
+        AggregateKind::Collect => Some(DerivedType::Kind(StaticArgKind::List(None))),
+        AggregateKind::StDev | AggregateKind::StDevP | AggregateKind::PercentileCont => {
+            Some(DerivedType::Kind(StaticArgKind::Float))
+        }
+        AggregateKind::PercentileDisc => Some(DerivedType::Union(NUMBER)),
+        // `min`/`max` stay undecided: the reference answers per row.
+        AggregateKind::Min | AggregateKind::Max => None,
+    }
+}
 
 impl TypeUnion {
     /// The union of a non-empty bit set — the total producer every
@@ -313,19 +344,37 @@ pub(super) fn derived_type(expr: &Expr) -> Option<DerivedType> {
 pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedType> {
     let expr = unparen(expr);
     match expr {
-        // An aggregating call declines: in a predicate root its own
-        // rejection (an aggregation in WHERE) is the reference engine's
-        // first answer, and the aggregation pass owns it; in a
-        // projection the absorbing-constant fold keeps its pinned
-        // runtime answers. So does a call with an argument count its own
-        // contracts refuse.
+        // An aggregating call carries its kind's own return
+        // ([`aggregate_return`]): a projection item's boolean operands are
+        // typed by it (live 2026.10.2), while every position the
+        // aggregation-placement rules own never asks — the classifier's
+        // position guard declines aggregate-bearing operands there before
+        // this model answers. A call outside its kind's arity contract
+        // still declines: the reference types bottom-up, so the call's
+        // own arity rejection is the first answer (live: a short-handed
+        // `percentileDisc` answers `Insufficient parameters for
+        // function 'percentileDisc'`, never the boolean mismatch) — the
+        // single-input contracts' rejections fire before this pass, and
+        // the percentile pair's after it, so the one guard covers both.
+        // A non-aggregating call with an argument count its own
+        // contracts refuse declines the same way.
         Expr::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
-            if is_aggregate_name(&name) || !judges_arity(&name, call.args.len()) {
+            if let Some(kind) = aggregate_kind(&name) {
+                if call.args.len() != kind.arity().required() {
+                    return None;
+                }
+                return aggregate_return(kind);
+            }
+            if !judges_arity(&name, call.args.len()) {
                 return None;
             }
             call_return_type(&name, &call.args, env)
         }
+        // `count(*)`: the star spelling of `count`'s kind-keyed return —
+        // the same row the call arm reads, so count's Integer is decided
+        // once.
+        Expr::CountStar => aggregate_return(AggregateKind::Count),
         Expr::Variable(name) => env(name),
         // A list literal's derived kind carries its uniform element
         // (the one fold `element_type` spells) — a heterogeneous or

@@ -262,14 +262,24 @@ fn a_malformed_call_answers_its_own_rejection_first() {
             "Type mismatch: expected String but was Integer",
         ),
         // A malformed list-returning call: its own arity error, never
-        // the list-coercion rejection its declared return would raise.
+        // the list-coercion rejection its declared return would raise —
+        // the reference's directed sentences (probed 2026.10.2: `tail`'s
+        // and `size`'s too-few and too-many directions their own).
         (
             "MATCH (n) WHERE tail() RETURN n",
-            "InvalidNumberOfArguments",
+            "Insufficient parameters for function 'tail'",
         ),
         (
             "MATCH (n) WHERE tail([1], [2]) RETURN n",
-            "InvalidNumberOfArguments",
+            "Too many parameters for function 'tail'",
+        ),
+        (
+            "MATCH (n) WHERE size() RETURN n",
+            "Insufficient parameters for function 'size'",
+        ),
+        (
+            "MATCH (n) WHERE size([1], [2]) RETURN n",
+            "Too many parameters for function 'size'",
         ),
         (
             "MATCH (n) WHERE split('a') RETURN n",

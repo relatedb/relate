@@ -124,10 +124,16 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 ///   a list.
 /// - A list comprehension in a boolean position (a predicate root or a
 ///   boolean-operator operand) is a statically-known LIST type the
-///   reference server refuses during semantic analysis: its own coercion
-///   sentence under the `SyntaxError` class, naming the `NOT isEmpty(…)`
-///   remedy — not the list rule's `TypeError` sentence the call/subquery
-///   shapes carry.
+///   reference server refuses during semantic analysis: the list rule's
+///   one coercion sentence under the `SyntaxError` class, naming the
+///   `NOT isEmpty(…)` remedy — however the list arrived (a construction,
+///   a list-returning call, a binding — live 2026.10.2 answers the one
+///   sentence for every arm).
+/// - An aggregating operand is deliberately out of this pass: it is
+///   position-blind, so an aggregate's boolean typing (a projection
+///   item's, live 2026.10.2) is the scope-ordered pass's to state, and
+///   every other position's aggregate keeps the aggregation-placement
+///   rules' own answer.
 /// - A boolean position (a predicate root or a boolean-operator operand)
 ///   rejects a derived non-boolean result type the same way: a builtin
 ///   call's declared return (`WHERE size(n.name)`), an arithmetic result

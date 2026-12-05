@@ -15,6 +15,20 @@ fn name_of(expr: &str) -> Option<String> {
 fn derived_types_name_the_reference_types() {
     for (expr, expected) in [
         ("size('a')", "Integer"),
+        // An aggregating call's kind-decided return (probed 2026-12-05:
+        // `RETURN <aggregate> OR true` names the kind's own type).
+        ("count(*)", "Integer"),
+        ("count(n)", "Integer"),
+        ("sum(n.age)", "Float, Integer or Duration"),
+        ("avg(n.age)", "Float, Integer or Duration"),
+        ("percentileDisc(n.age, 0.5)", "Float or Integer"),
+        ("percentileCont(n.age, 0.5)", "Float"),
+        ("stDev(n.age)", "Float"),
+        ("stDevP(n.age)", "Float"),
+        ("collect(n)", "List"),
+        ("count(*) + 1", "Integer"),
+        ("head([count(*)])", "Integer"),
+        ("coalesce(count(*), 1)", "Integer"),
         ("toInteger('Bob')", "Integer"),
         ("toFloat(1)", "Float"),
         ("toString(1)", "String"),
@@ -91,8 +105,18 @@ fn undecided_shapes_decline() {
         "size('a') - duration('P1D')",
         "-duration('P1D')",
         "nosuch() * 2",
-        "count(n)",
-        "count(n) * 2",
+        // The `min`/`max` aggregates stay undecided: the reference
+        // answers them per row, never rejecting (probed 2026-12-05), so
+        // the runtime keeps their answers.
+        "min(n.age)",
+        "max(n.age)",
+        "min(n.age) * 2",
+        // A call outside its kind's arity contract declines — the call's
+        // own arity rejection is the reference's first answer (probed:
+        // a short-handed and an over-armed `percentileDisc` both answer
+        // `Insufficient/Too many parameters`, never the mismatch).
+        "percentileDisc(n.age)",
+        "percentileDisc(n.age, 0.5, 1)",
         // The argument-decided returns' undecided shapes. A null or
         // boolean argument answers a decided-but-admitted type
         // instead (the controls pin those); a heterogeneous list, an

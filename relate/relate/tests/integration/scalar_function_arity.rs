@@ -135,6 +135,62 @@ fn calls_above_their_rows_contract_are_arity_errors() {
     }
 }
 
+/// The four shared-contract rows the reference server answers with its
+/// direction-split sentence family (live 2026.10.2, probed 2026-12-05):
+/// `tail`, `size`, `char_length` and `nullIf` — too few is `Insufficient
+/// parameters for function '<canonical name>'`, too many `Too many
+/// parameters for …`, the canonical spelling however the user spelled
+/// the name (`character_length` for both alias spellings, `nullIf`'s
+/// CamelCase for every casing).
+#[test]
+fn the_shared_contract_rows_answer_the_reference_directed_sentences() {
+    let mut conn = common::connection();
+    for (query, sentence) in [
+        (
+            "RETURN tail()",
+            "Insufficient parameters for function 'tail'",
+        ),
+        (
+            "RETURN tail([1], 2)",
+            "Too many parameters for function 'tail'",
+        ),
+        (
+            "RETURN size()",
+            "Insufficient parameters for function 'size'",
+        ),
+        (
+            "RETURN size(1, 2)",
+            "Too many parameters for function 'size'",
+        ),
+        (
+            "RETURN char_length()",
+            "Insufficient parameters for function 'character_length'",
+        ),
+        (
+            "RETURN character_length('a', 'b')",
+            "Too many parameters for function 'character_length'",
+        ),
+        (
+            "RETURN nullIf()",
+            "Insufficient parameters for function 'nullIf'",
+        ),
+        (
+            "RETURN NULLIF(1)",
+            "Insufficient parameters for function 'nullIf'",
+        ),
+        (
+            "RETURN nullif(1, 2, 3)",
+            "Too many parameters for function 'nullIf'",
+        ),
+    ] {
+        let text = common::err_text(conn.execute(query));
+        assert!(
+            text.contains("InvalidNumberOfArguments") && text.contains(sentence),
+            "{query}: {text}"
+        );
+    }
+}
+
 /// Name and arity are resolved when the statement compiles, not when a row
 /// first evaluates the call: an empty `MATCH` table (no row ever reaches
 /// the projection), a short-circuited operand and an empty list's

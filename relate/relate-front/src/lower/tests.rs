@@ -760,7 +760,8 @@ fn a_gated_list_returning_call_in_a_boolean_position_answers_the_admission_gate(
     let error = lower_err("RETURN true AND coll.zip([1], [2])");
     assert!(error.contains("UnknownFunction"), "{error}");
     assert!(
-        !error.contains("Cannot coerce LIST to BOOLEAN"),
+        !error.contains("Cannot coerce LIST to BOOLEAN")
+            && !error.contains("Coercion of list to boolean"),
         "the boolean-position rule must not answer for a hidden name: {error}"
     );
 }

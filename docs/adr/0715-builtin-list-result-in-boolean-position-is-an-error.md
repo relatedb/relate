@@ -115,3 +115,11 @@ compile-time coercion error — is unchanged; the reference's sentence
 for the builtin-call arm has since moved (2026.10.2 answers it with the
 comprehension arm's `SyntaxError` sentence), a re-pin the follow-up
 round owns.
+
+The follow-up round landed the re-pin (2026.10.2, probed 2026-12-05):
+every boolean position answers the one coercion sentence for every list
+arm — the builtin calls and the `COLLECT { … }`/pattern comprehensions
+that carried the `TypeError` sentence through 2026.09 included — and
+the `collect` aggregate's kind-decided list return joined the rule's
+call arm, so the same sentence answers however the list arrived: a
+construction, a call, or a binding.

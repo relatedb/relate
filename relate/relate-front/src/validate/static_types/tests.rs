@@ -318,12 +318,15 @@ fn range_subscript_operands_the_string_rule_leaves_alone() {
     }
 }
 
-/// ADR-0715: a builtin call whose catalog-declared return type is a
-/// list, in a boolean position, is the compile-time coercion
-/// rejection — the WHERE root and every boolean-operator operand —
-/// with the reference server's 22N37 sentence. Dynamically-typed shapes (a
-/// parameter, a property read) keep the runtime conversion, and a
-/// projection position is never a boolean position.
+/// ADR-0715: a list in a boolean position — a builtin call whose
+/// catalog-declared return type is a list, a `COLLECT { … }` subquery,
+/// a pattern comprehension — is the compile-time coercion rejection,
+/// the WHERE root and every boolean-operator operand, with the list
+/// rule's one sentence (live 2026.10.2, probed 2026-12-05: the
+/// builtin-call arm answers the comprehension arm's `SyntaxError`
+/// sentence, the 2026.09 `TypeError` split gone). Dynamically-typed
+/// shapes (a parameter, a property read) keep the runtime conversion,
+/// and a projection position is never a boolean position.
 #[test]
 fn a_list_by_construction_or_builtin_call_in_a_boolean_position_rejects() {
     for query in [
@@ -348,11 +351,8 @@ fn a_list_by_construction_or_builtin_call_in_a_boolean_position_rejects() {
     ] {
         let error = parse_and_check_static_ops(query)
             .expect_err("a list in a boolean position must reject");
-        assert_eq!(error.kind(), ErrorKind::TypeError, "{query}: {error}");
-        assert!(
-            error.to_string().contains("Cannot coerce LIST to BOOLEAN"),
-            "{query}: {error}"
-        );
+        assert_eq!(error.kind(), ErrorKind::SyntaxError, "{query}: {error}");
+        assert!(error.to_string().contains(COERCION), "{query}: {error}");
     }
 }
 
@@ -394,20 +394,18 @@ fn a_call_yield_where_root_rejects_the_list_returning_call() {
     let error =
         parse_and_check_static_ops("CALL db.labels() YIELD label WHERE tail([label]) RETURN label")
             .expect_err("a CALL WHERE root is a boolean position");
-    assert!(
-        error.to_string().contains("Cannot coerce LIST to BOOLEAN"),
-        "{error}"
-    );
+    assert!(error.to_string().contains(COERCION), "{error}");
 }
 
 // ---- A list comprehension in a boolean position: the reference
 // server's own coercion refusal ----
 //
 // A `[x IN xs | …]` is a statically-known LIST type by construction, and
-// live Neo4j 2026.11 (Cypher 25) refuses it during semantic analysis —
+// live Neo4j refuses it during semantic analysis —
 // a compile-time `SyntaxError` reading "Coercion of list to boolean is
-// not allowed. Please use `NOT isEmpty(...)` instead.", not the list
-// rule's `TypeError` sentence the call/subquery shapes carry, and not a
+// not allowed. Please use `NOT isEmpty(...)` instead." — the one
+// sentence every list arm carries (the 2026.09 split the call/subquery
+// shapes carried is gone, probed 2026.10.2), and not a
 // silent per-row coercion. One rule, every boolean position: the
 // predicate roots, the boolean operators' operands (the absorbing
 // constant cannot swallow a compile-time refusal) and `allReduce()`'s

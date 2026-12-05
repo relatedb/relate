@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate_core::{
-    expected_type_detail, integer_args, value_type_name, Error, ErrorKind, Result, Value,
-    FUNCTION_REQUIRES_ONE_ARGUMENT, LENGTH_REQUIRES_A_PATH,
+    builtin_arity, expected_type_detail, integer_args, value_type_name, Error, ErrorKind, Result,
+    Value, FUNCTION_REQUIRES_ONE_ARGUMENT, LENGTH_REQUIRES_A_PATH,
 };
 use relate_ir::{Expr, QuantifierKind};
 
@@ -27,7 +27,7 @@ use super::super::{into_items, Extreme};
 /// rule (`function_meta::rule_length_non_path_literal`); the form row
 /// and the tests end here — the body is the one spelling.
 fn path_length(vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+    unary_arg("length", vals, |value| match value {
         Value::Path(p) => Ok(Value::Int(p.rels.len() as i64)),
         _ => Err(Error::invalid_argument_type(LENGTH_REQUIRES_A_PATH)),
     })
@@ -67,8 +67,10 @@ fn expected_type_error(expected: &str, value: &Value) -> Error {
 /// exactly one argument — `size`, `isEmpty`, `head`, `last`, `tail`,
 /// `reverse`, and the one-argument `coll.*` functions (`coll.sort`,
 /// `coll.min`, `coll.max`, `coll.distinct`). Anything but exactly one
-/// argument is the shared core `FUNCTION_REQUIRES_ONE_ARGUMENT` arity
-/// error (the planner's `FIXED_ARITY_FUNCTIONS` row owns the user-facing
+/// argument is the arity error the name's core contract spells — the
+/// direction-split sentence for the names the reference server answers
+/// that way (`tail`, `size`), the shared one-argument detail for every
+/// other name (the planner's `FUNCTION_META` row owns the user-facing
 /// rejection; this is the backstop for callers that reach the executor
 /// without a plan-time check) — extra
 /// arguments are rejected, never truncated to the first; a null argument
@@ -76,22 +78,36 @@ fn expected_type_error(expected: &str, value: &Value) -> Error {
 /// matches only the present, non-null value and owns its own wrong-type
 /// rejection. `length` and `cardinality` ride it too; the planner's
 /// `FUNCTION_META` carries the matching one-argument arity row for each.
-fn unary_arg(vals: Vec<Value>, f: impl FnOnce(Value) -> Result<Value>) -> Result<Value> {
+fn unary_arg(
+    name: &str,
+    vals: Vec<Value>,
+    f: impl FnOnce(Value) -> Result<Value>,
+) -> Result<Value> {
+    // The arity detail the name's core contract spells for the supplied
+    // count — the shared one-argument detail for a name no contract
+    // carries. The count saturates at two: the direction (too few or
+    // too many) is the sentence's only variable.
+    let arity_detail = |count: usize| {
+        builtin_arity(name)
+            .and_then(|contract| contract.violation(count))
+            .unwrap_or(FUNCTION_REQUIRES_ONE_ARGUMENT)
+    };
     let mut vals = vals.into_iter();
     match (vals.next(), vals.next()) {
         (Some(Value::Null), None) => Ok(Value::Null),
         (Some(value), None) => f(value),
-        _ => Err(Error::invalid_number_of_arguments(
-            FUNCTION_REQUIRES_ONE_ARGUMENT,
-        )),
+        (first, second) => {
+            let count = usize::from(first.is_some()) + usize::from(second.is_some());
+            Err(Error::invalid_number_of_arguments(arity_detail(count)))
+        }
     }
 }
 
 /// `size()`: STRING, LIST or VECTOR only. A MAP is not a sized collection
 /// in Neo4j (use `cardinality()`), so it raises the `22N27` invalid-type
 /// error instead of counting keys; a PATH points at `length()`.
-pub(super) fn bi_size(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_size(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
         Value::String(s) => Ok(Value::Int(s.chars().count() as i64)),
         Value::Vector { coords, .. } => Ok(Value::Int(coords.len() as i64)),
@@ -111,8 +127,8 @@ pub(super) fn bi_size(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Res
 /// `isEmpty()`: true for an empty LIST, MAP or STRING, false otherwise,
 /// null-in-null-out. Graph values are rejected like every other type —
 /// Neo4j reports them as an invalid argument rather than as false.
-pub(super) fn bi_isempty(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_isempty(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         Value::List(xs) => Ok(Value::Bool(xs.is_empty())),
         Value::Map(m) => Ok(Value::Bool(m.is_empty())),
         Value::String(s) => Ok(Value::Bool(s.is_empty())),
@@ -120,22 +136,22 @@ pub(super) fn bi_isempty(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> 
     })
 }
 
-pub(super) fn bi_head(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_head(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         Value::List(xs) => Ok(xs.first().cloned().unwrap_or(Value::Null)),
         other => Err(expected_type_error("LIST<ANY>", &other)),
     })
 }
 
-pub(super) fn bi_last(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_last(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         Value::List(xs) => Ok(xs.last().cloned().unwrap_or(Value::Null)),
         other => Err(expected_type_error("LIST<ANY>", &other)),
     })
 }
 
-pub(super) fn bi_tail(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_tail(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         // `into_items` owns the owned-vs-shared split: a unique list moves
         // its tail elements out, a shared one clones only the tail, and an
         // empty list falls out of `skip(1)`.
@@ -146,8 +162,8 @@ pub(super) fn bi_tail(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Res
     })
 }
 
-pub(super) fn bi_reverse(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_reverse(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         Value::List(xs) => {
             let mut o = Arc::unwrap_or_clone(xs);
             o.reverse();
@@ -158,8 +174,8 @@ pub(super) fn bi_reverse(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> 
     })
 }
 
-pub(super) fn bi_cardinality(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| match value {
+pub(super) fn bi_cardinality(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| match value {
         Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
         Value::Map(m) => Ok(Value::Int(m.len() as i64)),
         Value::Path(p) => Ok(Value::Int((p.nodes.len() + p.rels.len()) as i64)),
@@ -316,8 +332,8 @@ pub(super) fn bi_coll_flatten(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>)
     collection_flatten(graph, &vals)
 }
 
-pub(super) fn bi_coll_sort(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, collection_sort)
+pub(super) fn bi_coll_sort(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, collection_sort)
 }
 
 pub(super) fn bi_coll_indexof(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -332,20 +348,16 @@ pub(super) fn bi_coll_remove(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>)
     collection_remove(vals)
 }
 
-pub(super) fn bi_coll_max(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| collection_extreme(value, Extreme::Max))
+pub(super) fn bi_coll_max(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| collection_extreme(value, Extreme::Max))
 }
 
-pub(super) fn bi_coll_min(_graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
-    unary_arg(vals, |value| collection_extreme(value, Extreme::Min))
+pub(super) fn bi_coll_min(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, |value| collection_extreme(value, Extreme::Min))
 }
 
-pub(super) fn bi_coll_distinct(
-    _graph: &ExecGraph<'_>,
-    _n: &str,
-    vals: Vec<Value>,
-) -> Result<Value> {
-    unary_arg(vals, collection_distinct)
+pub(super) fn bi_coll_distinct(_graph: &ExecGraph<'_>, n: &str, vals: Vec<Value>) -> Result<Value> {
+    unary_arg(n, vals, collection_distinct)
 }
 
 pub(super) fn bi_coll_zip(graph: &ExecGraph<'_>, _n: &str, vals: Vec<Value>) -> Result<Value> {
@@ -428,14 +440,48 @@ mod tests {
     }
 
     /// The zero-argument backstop rejection: the one core spelling the
-    /// planner's `FIXED_ARITY_FUNCTIONS` row and the executor backstop
-    /// share.
+    /// planner's `FUNCTION_META` row and the executor backstop share —
+    /// the names no directed core contract carries.
     fn assert_one_argument_error(error: Error) {
         assert_eq!(
             error,
             Error::invalid_number_of_arguments(FUNCTION_REQUIRES_ONE_ARGUMENT),
             "zero or extra arguments is the one-argument arity rejection"
         );
+    }
+
+    /// The directed backstop rejection a core contract carries (probed
+    /// 2026.10.2): the too-few and too-many sentences are the reference
+    /// server's own, hand-spelled — a pin never composes its expectation
+    /// from the production helper it pins.
+    #[test]
+    fn tail_and_size_backstops_answer_the_directed_sentences() {
+        let g = Graph::default();
+        let graph = ExecGraph::read(&g);
+        for (error, want) in [
+            (
+                bi_tail(&graph, "tail", vec![]).unwrap_err(),
+                "Insufficient parameters for function 'tail'",
+            ),
+            (
+                bi_tail(&graph, "tail", vec![ints(&[1]), ints(&[2])]).unwrap_err(),
+                "Too many parameters for function 'tail'",
+            ),
+            (
+                bi_size(&graph, "size", vec![]).unwrap_err(),
+                "Insufficient parameters for function 'size'",
+            ),
+            (
+                bi_size(&graph, "size", vec![ints(&[1]), ints(&[2])]).unwrap_err(),
+                "Too many parameters for function 'size'",
+            ),
+        ] {
+            assert_eq!(
+                error,
+                Error::invalid_number_of_arguments(want),
+                "the directed arity rejection is the reference's own"
+            );
+        }
     }
 
     /// LABS-709: `head`/`last`/`tail`/`reverse` raise Neo4j's typed
@@ -447,6 +493,16 @@ mod tests {
         let g = Graph::default();
         let graph = ExecGraph::read(&g);
 
+        // The loop's arity expectation, hand-spelled per name: `tail`'s
+        // backstop answers the reference's directed sentences (probed
+        // 2026.10.2), `head`/`last` the shared one-argument detail.
+        let arity_rejection = |name: &str, count: usize| {
+            Error::invalid_number_of_arguments(match (name, count) {
+                ("tail", 0) => "Insufficient parameters for function 'tail'",
+                ("tail", _) => "Too many parameters for function 'tail'",
+                (_, _) => FUNCTION_REQUIRES_ONE_ARGUMENT,
+            })
+        };
         for (name, builtin, nonempty, empty) in [
             (
                 "head",
@@ -475,17 +531,23 @@ mod tests {
             );
             assert_eq!(builtin(&graph, name, vec![ints(&[])]).unwrap(), empty);
             // Null-in stays null-out; zero arguments is the typed arity
-            // error (the planner's FIXED_ARITY_FUNCTIONS row owns the
+            // error (the planner's `FUNCTION_META` row owns the
             // user-facing rejection, this is the executor backstop).
             assert_eq!(
                 builtin(&graph, name, vec![Value::Null]).unwrap(),
                 Value::Null
             );
-            assert_one_argument_error(builtin(&graph, name, vec![]).unwrap_err());
+            assert_eq!(
+                builtin(&graph, name, vec![]).unwrap_err(),
+                arity_rejection(name, 0),
+                "zero arguments is `{name}`'s own arity rejection"
+            );
             // Extra arguments are rejected, not silently truncated to the
             // first: `head(1, 2)` is the same arity error, not `head(1)`.
-            assert_one_argument_error(
+            assert_eq!(
                 builtin(&graph, name, vec![ints(&[1, 2]), Value::Null]).unwrap_err(),
+                arity_rejection(name, 2),
+                "extra arguments is `{name}`'s own arity rejection"
             );
             // Every other type is the 22N01 wrong-argument error.
             for bad in [
@@ -540,13 +602,11 @@ mod tests {
         let g = Graph::default();
         let graph = ExecGraph::read(&g);
 
+        // The zero- and extra-argument arity rejections (the reference's
+        // directed sentences) are `tail_and_size_backstops_answer_the_directed_sentences`'s.
         assert_eq!(
             bi_size(&graph, "size", vec![ints(&[1, 2, 3])]).unwrap(),
             Value::Int(3)
-        );
-        assert_one_argument_error(bi_size(&graph, "size", vec![]).unwrap_err());
-        assert_one_argument_error(
-            bi_size(&graph, "size", vec![ints(&[1]), ints(&[2])]).unwrap_err(),
         );
         assert_eq!(
             bi_size(&graph, "size", vec![Value::String("héllo".into())]).unwrap(),

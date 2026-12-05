@@ -1,8 +1,9 @@
 //! The statically-list-returning builtin functions — the type-discipline
 //! fact for boolean-position coercion (ADR-0715): a direct call to one of
-//! these names in a position that requires a boolean is a compile-time
-//! `TypeError` (`invalid coercion. Cannot coerce LIST to BOOLEAN`), while
-//! a dynamically-typed value (a parameter, a property read) keeps the
+//! these names in a position that requires a boolean is the compile-time
+//! list-coercion refusal (one sentence for every list arm, live 2026.10.2
+//! — ADR-0715's Later references records the re-pin), while a
+//! dynamically-typed value (a parameter, a property read) keeps the
 //! deprecated runtime list-to-boolean conversion.
 //!
 //! The names mirror the builtin signature registry's non-aggregating

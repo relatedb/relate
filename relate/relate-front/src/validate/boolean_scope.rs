@@ -17,14 +17,18 @@
 //! the one scope-ordered clause walk ([`super::scope::ordered`]), the
 //! pattern positions' kinds come from the canonical pattern walk's
 //! argument-kind fold, and the payload derivations resolve through the
-//! derived-type model's own environment. Deliberate under-approximation,
+//! derived-type model's own environment. Deliberate
+//! under-approximation,
 //! answered per row instead of at compile time (live types both): a
 //! caller's *bound parameter* operand (`WHERE $p` with `p = 1` answers
 //! `Type mismatch for parameter 'p': …` on the reference server) — the
 //! pass reads only the statement text and its plan-cache placeholders,
 //! which one cached plan fixes, so no plan-cache hit can flip a verdict
 //! it made; and every quantifier/comprehension bound element (the
-//! binder-shadow gap the sibling passes record too).
+//! binder-shadow gap the sibling passes record too). A projection
+//! item's aggregating boolean operands are the pass's one typed
+//! aggregate position (live 2026.10.2, probed 2026-12-05): everywhere
+//! else an aggregate keeps the aggregation-placement rules' own answer.
 //!
 //! A literal *spelling* keeps the planner's own pinned root rejection,
 //! exactly as the battery's predicate roots do (`WHERE 1` answers the
@@ -42,7 +46,7 @@ use crate::ast::naming::effective_expr;
 use crate::ast::tree::walk_expr;
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 
-use super::boolean_position::{reject_boolean_operand, reject_boolean_predicate};
+use super::boolean_position::AggregateOperands;
 use super::scope::pattern_usage::bind_clause_arg_kinds;
 use super::scope::{shadowed_scope_kind, walk_scope_ordered, ScopeOrderedVisit};
 use super::static_result::{derived_type_in, element_type, DerivedType};
@@ -117,12 +121,23 @@ impl ScopeOrderedVisit<DerivedType> for BooleanScopeVisit {
         expr: &Expr,
         bindings: &IdentHashMap<SmallName, DerivedType>,
     ) -> Result<(), EngineError> {
-        let shadowed = binder_names(expr)?;
-        let env = ShadowedEnv {
-            bindings,
-            shadowed: &shadowed,
-        };
-        check_positions(expr, &env, self.preview)
+        // A non-projection expression's aggregate keeps the
+        // aggregation-placement rules' own answer (live 2026.10.2:
+        // `SET n.x = count(*) OR true` is the aggregation error), so
+        // every expression this arm sees defers.
+        self.positions_in(expr, bindings, AggregateOperands::PlacementsOwn)
+    }
+
+    /// A projection item is the one position whose aggregates the
+    /// reference engine types (live 2026.10.2, probed 2026-12-05:
+    /// `RETURN count(*) OR true` is the compile-time mismatch naming the
+    /// kind's return), so its boolean operands carry the typed verdicts.
+    fn check_projection_item(
+        &self,
+        expr: &Expr,
+        bindings: &IdentHashMap<SmallName, DerivedType>,
+    ) -> Result<(), EngineError> {
+        self.positions_in(expr, bindings, AggregateOperands::Typed)
     }
 
     fn check_predicate(
@@ -130,19 +145,42 @@ impl ScopeOrderedVisit<DerivedType> for BooleanScopeVisit {
         expr: &Expr,
         bindings: &IdentHashMap<SmallName, DerivedType>,
     ) -> Result<(), EngineError> {
-        // The one predicate-slot policy, against the scope the slot
-        // reads — then the root's own nested positions (an `AND`, a
-        // `NOT`, a `CASE WHEN`) walk under the same environment, built
-        // once: the WITH's tail `WHERE` is the one predicate slot the
-        // clause-root enumeration does not also hand to `check_expr`.
+        // The WITH's tail `WHERE` is the one predicate slot the
+        // clause-root enumeration does not also hand to `check_expr`;
+        // a predicate's aggregate keeps the aggregation-placement rules'
+        // own answer (live 2026.10.2: `WHERE count(*) OR true` is the
+        // aggregation error), so the whole root defers.
         let shadowed = binder_names(expr)?;
         let env = ShadowedEnv {
             bindings,
             shadowed: &shadowed,
         };
         let resolve = |name: &SmallName| env.resolve(name);
-        reject_boolean_predicate(expr, self.preview, &resolve)?;
-        check_positions(expr, &env, self.preview)
+        AggregateOperands::PlacementsOwn.reject_predicate(expr, self.preview, &resolve)?;
+        // The environment this root just built is the one its nested
+        // positions walk under — the same reuse `positions_in` would
+        // rebuild.
+        check_positions(expr, &env, self.preview, AggregateOperands::PlacementsOwn)
+    }
+}
+
+impl BooleanScopeVisit {
+    /// One expression's boolean positions under one aggregate policy:
+    /// the binder-shadow environment built once, then the slot walk —
+    /// the three trait methods' shared body, each stating only its own
+    /// position.
+    fn positions_in(
+        &self,
+        expr: &Expr,
+        bindings: &IdentHashMap<SmallName, DerivedType>,
+        position: AggregateOperands,
+    ) -> Result<(), EngineError> {
+        let shadowed = binder_names(expr)?;
+        let env = ShadowedEnv {
+            bindings,
+            shadowed: &shadowed,
+        };
+        check_positions(expr, &env, self.preview, position)
     }
 }
 
@@ -151,18 +189,19 @@ impl ScopeOrderedVisit<DerivedType> for BooleanScopeVisit {
 /// positions — the boolean operators' operands, every `CASE WHEN`
 /// condition, a quantifier's or comprehension's inner `WHERE`, the
 /// `allReduce()` predicate — against the already-built shadowed
-/// environment (the caller collects the binder set once and hands it to
-/// both the root policy and this walk).
+/// environment; `position` is the calling position's own aggregate
+/// policy ([`AggregateOperands`]).
 fn check_positions(
     expr: &Expr,
     env: &ShadowedEnv<'_>,
     preview: PreviewFeatures,
+    position: AggregateOperands,
 ) -> Result<(), EngineError> {
     walk_expr(expr, &mut |expr| {
         let resolve = |name: &SmallName| env.resolve(name);
         for_each_boolean_slot(expr, &mut |operand, slot| match slot {
-            BooleanSlot::Operand => reject_boolean_operand(operand, preview, &resolve),
-            BooleanSlot::Predicate => reject_boolean_predicate(operand, preview, &resolve),
+            BooleanSlot::Operand => position.reject_operand(operand, preview, &resolve),
+            BooleanSlot::Predicate => position.reject_predicate(operand, preview, &resolve),
         })?;
         Ok(())
     })
@@ -294,6 +333,79 @@ mod tests {
             ),
         ] {
             assert_eq!(sentence(query), expected, "`{query}`");
+        }
+    }
+
+    /// A projection item's aggregating boolean operands are typed during
+    /// semantic analysis (live 2026.10.2, probed 2026-12-05): the
+    /// aggregate kind's return names the mismatch — `count` an Integer,
+    /// `sum`/`avg` the temporal-numbers union, `collect` the list
+    /// rule's coercion sentence, `percentileDisc` the numeric union —
+    /// in a `RETURN` and a `WITH` item alike, and the projected type
+    /// carries into the WITH's tail `WHERE` through its binding.
+    #[test]
+    fn projection_item_aggregating_boolean_operands_reject_with_live_sentences() {
+        for (query, expected) in [
+            (
+                "MATCH (n) RETURN count(*) OR true AS c",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Integer",
+            ),
+            (
+                "MATCH (n) RETURN count(n) AND false AS c",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Integer",
+            ),
+            (
+                "MATCH (n) RETURN count(DISTINCT n) XOR true AS c",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Integer",
+            ),
+            (
+                "MATCH (n) RETURN sum(n.age) OR true AS c",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Float, Integer or Duration",
+            ),
+            (
+                "MATCH (n) RETURN collect(n) OR true AS c",
+                "SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
+            ),
+            (
+                "MATCH (n) RETURN percentileDisc(n.age, 1) OR true AS c",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Float or Integer",
+            ),
+            (
+                "MATCH (n) WITH count(*) OR true AS x RETURN x",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Integer",
+            ),
+            (
+                "MATCH (n) WITH sum(n.age) AS s WHERE s OR true RETURN s",
+                "InvalidArgumentType: Type mismatch: expected Boolean but was Float, Integer or Duration",
+            ),
+            (
+                "MATCH (n) WITH collect(n) AS xs WHERE xs RETURN xs",
+                "SyntaxError: Coercion of list to boolean is not allowed. Please use `NOT isEmpty(...)` instead.",
+            ),
+        ] {
+            assert_eq!(sentence(query), expected, "`{query}`");
+        }
+    }
+
+    /// The stays-green side: `min`/`max` stay per-row (the reference
+    /// answers them per row too), a bare aggregate projection is no
+    /// boolean position, a comparison or null test around one is
+    /// boolean, and the positions the aggregation-placement rules own
+    /// keep their own answers — this pass defers (a `WHERE` aggregate,
+    /// bare or nested in the predicate's comparisons), so the planner's
+    /// aggregation rejection is never masked.
+    #[test]
+    fn aggregate_positions_the_reference_leaves_alone_keep_their_answers() {
+        for query in [
+            "MATCH (n) RETURN min(n.age) OR true AS c",
+            "MATCH (n) RETURN max(n.age) AND false AS c",
+            "MATCH (n) RETURN count(*) AS c",
+            "MATCH (n) RETURN (count(*) > 1) OR true AS c",
+            "MATCH (n) RETURN count(*) IS NULL OR true AS c",
+            "MATCH (n:Person) WHERE count(*) OR true RETURN n",
+            "MATCH (n:Person) WHERE n.age > 1 OR count(*) > 1 RETURN n",
+        ] {
+            check(query).unwrap_or_else(|error| panic!("`{query}` must stay green: {error}"));
         }
     }
 

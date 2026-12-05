@@ -232,7 +232,9 @@ fn static_requires_boolean_and_into_syntax_keep_the_detail_only() {
 }
 
 /// One arity contract per shared builtin, by name: the front-end check, the
-/// planner's table and the executor's dispatch read the same count and text.
+/// planner's table and the executor's dispatch read the same count and
+/// text — the reference's direction-split sentences (probed 2026.10.2:
+/// the canonical spelling however the user spelled the name).
 #[test]
 fn builtin_arity_contracts_are_shared() {
     assert_eq!(builtin_arity("char_length"), Some(CHAR_LENGTH_ARITY));
@@ -242,7 +244,11 @@ fn builtin_arity_contracts_are_shared() {
     assert_eq!(builtin_arity("vector"), Some(VECTOR_ARITY));
     assert_eq!(
         NULLIF_ARITY.violation(1),
-        Some(NULLIF_REQUIRES_TWO_ARGUMENTS)
+        Some("Insufficient parameters for function 'nullIf'")
+    );
+    assert_eq!(
+        NULLIF_ARITY.violation(3),
+        Some("Too many parameters for function 'nullIf'")
     );
     assert_eq!(NULLIF_ARITY.violation(2), None);
     assert_eq!(
@@ -255,7 +261,25 @@ fn builtin_arity_contracts_are_shared() {
     assert!(VECTOR_ARITY.violation(3).is_none() && VECTOR_ARITY.violation(2).is_some());
     assert_eq!(
         CHAR_LENGTH_ARITY.violation(0),
-        Some(FUNCTION_REQUIRES_ONE_ARGUMENT)
+        Some("Insufficient parameters for function 'character_length'")
+    );
+    assert_eq!(
+        CHAR_LENGTH_ARITY.violation(2),
+        Some("Too many parameters for function 'character_length'")
+    );
+    assert_eq!(
+        builtin_arity("tail").map(|contract| (contract.violation(0), contract.violation(2))),
+        Some((
+            Some("Insufficient parameters for function 'tail'"),
+            Some("Too many parameters for function 'tail'")
+        ))
+    );
+    assert_eq!(
+        builtin_arity("size").map(|contract| (contract.violation(0), contract.violation(2))),
+        Some((
+            Some("Insufficient parameters for function 'size'"),
+            Some("Too many parameters for function 'size'")
+        ))
     );
     assert_eq!(builtin_arity("lower"), None);
 }
