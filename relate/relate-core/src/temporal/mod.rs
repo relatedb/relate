@@ -51,6 +51,8 @@ mod tests_date_only_zone;
 #[cfg(test)]
 mod tests_duration;
 #[cfg(test)]
+mod tests_expanded_year_forms;
+#[cfg(test)]
 mod tests_fields;
 #[cfg(test)]
 mod tests_parse;

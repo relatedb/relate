@@ -27,15 +27,15 @@ fn parse_iso_year_month_and_compact_time_offset() {
             .iso_string(),
         "+10000-01-01T00:00Z"
     );
-    // The year-month slot's four characters carry the reference
-    // engine's expanded year — the sign reads out of the slot
-    // (live-verified 2026.10.2 against a local reference instance:
-    // `date('-123-01')` answers -0123-01-01, `date('+123-01')`
-    // 0123-01-01), pinned as controls so a future slot guard cannot
-    // silently drop the sign the reference reads. The month slot is
-    // its digit run alone: `2024-+1` and `2024-+12` answer the
-    // unparseable text there, where `u32`'s own parse would admit the
-    // `+`.
+    // The year-month slot's year reads through the one admission —
+    // ISO 8601's expanded year, the sign plus one to nine digits at any
+    // width (live-verified 2026.10.2 against a local reference
+    // instance: `date('-123-01')` answers -0123-01-01,
+    // `date('+123-01')` 0123-01-01, the wider rows in the table below),
+    // pinned as controls so a future slot guard cannot silently drop
+    // the sign the reference reads. The month slot is its digit run
+    // alone: `2024-+1` and `2024-+12` answer the unparseable text
+    // there, where `u32`'s own parse would admit the `+`.
     for (text, expected) in [
         ("-123-01", "-0123-01-01"),
         ("+123-01", "0123-01-01"),
@@ -43,6 +43,12 @@ fn parse_iso_year_month_and_compact_time_offset() {
         ("+999-01", "0999-01-01"),
         ("+0999-01", "0999-01-01"),
         ("-999-01", "-0999-01-01"),
+        ("-1-01", "-0001-01-01"),
+        ("-1234-01", "-1234-01-01"),
+        ("-0123-01", "-0123-01-01"),
+        ("+10000-01", "+10000-01-01"),
+        ("+0010000-01", "+10000-01-01"),
+        ("+999999999-01", "+999999999-01-01"),
     ] {
         assert_eq!(
             parse_iso("date", text).unwrap().iso_string(),
@@ -50,7 +56,15 @@ fn parse_iso_year_month_and_compact_time_offset() {
             "date('{text}')"
         );
     }
-    for text in ["2024-+1", "2024-+12", "-123-+1"] {
+    for text in [
+        "2024-+1",
+        "2024-+12",
+        "-123-+1",
+        "+1234567890-01",
+        "12345-01",
+        "2024-1",
+        "2024-0001",
+    ] {
         assert_eq!(
             parse_iso("date", text).unwrap_err().to_string(),
             "type error: Text cannot be parsed to a Date",
@@ -59,23 +73,28 @@ fn parse_iso_year_month_and_compact_time_offset() {
     }
 }
 
-/// The dashed ordinal slot's four year characters carry the same
-/// expanded year the year-month slot's do — the sign reads out of the
-/// slot (live-verified 2026.10.2 against a local reference instance:
-/// `date('+216-366')` answers 0216-12-31, `date('+2016-366')`
-/// 2016-12-31, and the compact `+2016366` its own day through the
-/// row's `+` twin), pinned as controls so a future slot guard cannot
-/// silently drop the sign the reference reads. The negative spelling
-/// is a recorded divergence, not a control: the reference answers
-/// -0216-12-31 for `date('-216-366')` there, where this engine's
-/// ordinal split cannot reach a leading-sign year slot at all —
-/// pre-existing at the split, kept as the follow-up's row.
+/// The dashed ordinal slot's year reads through the same admission the
+/// other year slots use — ISO 8601's expanded year, the sign plus one
+/// to nine digits, at any width (live-verified 2026.10.2 against a
+/// local reference instance: `date('+216-366')` answers 0216-12-31,
+/// `date('-216-366')` -0216-12-31 — a leading-sign year slot the old
+/// first-dash split could not reach — `date('+10000-366')`
+/// +10000-12-31 and the far leap `date('+999999996-366')`
+/// +999999996-12-31 there). The compact spelling takes no sign: a
+/// signed digit run is the year-alone row's expanded year there (live:
+/// `date('+2016366')` answers +2016366-01-01, never 2016-12-31),
+/// pinned so the ladder's row order cannot silently regress.
 #[test]
 fn parse_iso_ordinal_year_slots() {
     for (text, expected) in [
         ("+2016-366", "2016-12-31"),
         ("+216-366", "0216-12-31"),
-        ("+2016366", "2016-12-31"),
+        ("-216-366", "-0216-12-31"),
+        ("+12-366", "0012-12-31"),
+        ("+10000-366", "+10000-12-31"),
+        ("+999999996-366", "+999999996-12-31"),
+        ("2016366", "2016-12-31"),
+        ("+2016366", "+2016366-01-01"),
     ] {
         assert_eq!(
             parse_iso("date", text).unwrap().iso_string(),
@@ -83,11 +102,6 @@ fn parse_iso_ordinal_year_slots() {
             "date('{text}')"
         );
     }
-    assert_eq!(
-        parse_iso("date", "-216-366").unwrap_err().to_string(),
-        "type error: Text cannot be parsed to a Date",
-        "the negative ordinal year: the recorded divergence"
-    );
 }
 
 /// The ISO 8601 `T` designator on a time string: the reference engine's

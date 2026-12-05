@@ -214,6 +214,7 @@ mod temporal_chronological_compare;
 mod temporal_constructor_arity;
 mod temporal_date_field_grammar;
 mod temporal_date_only_zone;
+mod temporal_expanded_year_forms;
 mod temporal_fraction_digits;
 mod temporal_identity_split;
 mod temporal_map_field_policy;

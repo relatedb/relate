@@ -68,14 +68,15 @@ pub(in crate::temporal) fn render(value: &Temporal, full_seconds: bool) -> Strin
     }
 }
 
-/// The signed, zero-padded civil-date form both civil variants render:
-/// a negative year is zero-padded to nine digits behind the sign.
+/// The signed civil-date form both civil variants render: the sign and
+/// the year's own digits, never zero-padded — the reference engine
+/// prints a far year at its own width on both signs (live-verified
+/// 2026.10.2: `date('-300000-01-01')` answers -300000-01-01 and
+/// `date('-99999-01-01')` -99999-01-01 there), where a year inside
+/// 0000..=9999 is the chrono form's own four-digit padding, never this
+/// renderer's. The `+` flag spells both signs — no branch to drift.
 pub(in crate::temporal) fn format_civil_date(year: i64, month: u32, day: u32) -> String {
-    if year < 0 {
-        format!("-{year:09}-{month:02}-{day:02}", year = year.unsigned_abs())
-    } else {
-        format!("+{year}-{month:02}-{day:02}")
-    }
+    format!("{year:+}-{month:02}-{day:02}")
 }
 
 /// The time-of-day renderer: `full_seconds` disables the whole-minute

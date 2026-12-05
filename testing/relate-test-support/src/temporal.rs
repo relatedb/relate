@@ -148,3 +148,151 @@ pub fn dst_overlap_half(second: bool) -> Value {
         zone: Some("Europe/Stockholm".to_string()),
     })
 }
+
+/// The expanded-year spellings' date-value rows (the widened grammar's
+/// live-verified answers, 2026.10.2, 2026-12-05): the date literal's
+/// spelling and the date it names. One table both test layers derive
+/// their date rows from — the parse-level unit layer (`parse_iso`'s
+/// `iso_string`, identical to the rendered date) and the end-to-end
+/// layer (`toString(date(…))`) — so the case vocabulary cannot drift
+/// between the crates; the clock-bearing kinds stay layer-local, their
+/// renderings differing by layer. Every spelling's year slot reads
+/// ISO 8601's expanded year through the one admission — a sign plus
+/// one to nine digits, an unsigned year exactly four — the quarter,
+/// year-month and dashed ordinal slots at any width, the year-alone
+/// row the signed digit run no other row claims (the compact spellings
+/// take no sign: `+202401` and `+2016366` are the year-alone years
+/// 202401 and 2016366, never the compact year-month 2024-01 and the
+/// ordinal day 2016-12-31), a year past chrono's range answering
+/// through the civil fields.
+pub const EXPANDED_YEAR_DATE_VALUES: &[(&str, &str)] = &[
+    // The year-month slot at the admission's every width, both signs.
+    ("+10000-01", "+10000-01-01"),
+    ("-0123-01", "-0123-01-01"),
+    ("+1-01", "0001-01-01"),
+    ("-1-01", "-0001-01-01"),
+    ("+12-01", "0012-01-01"),
+    ("+12345-01", "+12345-01-01"),
+    ("+123456789-01", "+123456789-01-01"),
+    ("-12345-01", "-12345-01-01"),
+    ("-123456789-01", "-123456789-01-01"),
+    ("-0001-01", "-0001-01-01"),
+    ("+0001-01", "0001-01-01"),
+    ("+999999999-01", "+999999999-01-01"),
+    ("-999999999-01", "-999999999-01-01"),
+    // The dashed ordinal slot at every width, the far civil leap
+    // years included.
+    ("+10000-366", "+10000-12-31"),
+    ("-216-366", "-0216-12-31"),
+    ("+12-366", "0012-12-31"),
+    ("-12-366", "-0012-12-31"),
+    ("+123456-366", "+123456-12-31"),
+    ("+0010000-366", "+10000-12-31"),
+    ("+300000-366", "+300000-12-31"),
+    ("-300000-366", "-300000-12-31"),
+    ("+999999996-366", "+999999996-12-31"),
+    ("-999999996-366", "-999999996-12-31"),
+    ("+2016-366", "2016-12-31"),
+    // The quarter slot, either sign at any width.
+    ("+123Q2", "0123-04-01"),
+    ("-123Q2", "-0123-04-01"),
+    ("-2024Q1", "-2024-01-01"),
+    ("+10000Q1", "+10000-01-01"),
+    ("-10000Q4", "-10000-10-01"),
+    ("+999999999Q1", "+999999999-01-01"),
+    ("-999999999Q4", "-999999999-10-01"),
+    // The year-alone row: the signed digit runs no other row claims.
+    ("+123", "0123-01-01"),
+    ("-123", "-0123-01-01"),
+    ("+0999", "0999-01-01"),
+    ("-0999", "-0999-01-01"),
+    ("+0001", "0001-01-01"),
+    ("-0001", "-0001-01-01"),
+    ("+000000999", "0999-01-01"),
+    ("+10000", "+10000-01-01"),
+    ("-10000", "-10000-01-01"),
+    ("+1234567", "+1234567-01-01"),
+    ("+999999999", "+999999999-01-01"),
+    // The compact spellings take no sign: the year-alone reads.
+    ("+202401", "+202401-01-01"),
+    ("-202401", "-202401-01-01"),
+    ("+20240", "+20240-01-01"),
+    ("+202436", "+202436-01-01"),
+    ("+20240101", "+20240101-01-01"),
+    ("-20240101", "-20240101-01-01"),
+    ("+2016366", "+2016366-01-01"),
+    ("-2016366", "-2016366-01-01"),
+    ("+10000366", "+10000366-01-01"),
+    ("+1366", "1366-01-01"),
+    ("+9999366", "+9999366-01-01"),
+    // The unsigned compact controls: their own reads.
+    ("202401", "2024-01-01"),
+    ("20240101", "2024-01-01"),
+    ("2024366", "2024-12-31"),
+    ("1366", "1366-01-01"),
+    // The ordinal row's three-digit day slot, where a wider month
+    // slot never has one.
+    ("2024-001", "2024-01-01"),
+    ("2024-012", "2024-01-12"),
+    ("-0123-001", "-0123-01-01"),
+    ("+10000-001", "+10000-01-01"),
+    ("+10000-013", "+10000-01-13"),
+    // The dashed far negative years render at their own width, never
+    // padded (live: `date('-300000-01-01')` answers -300000-01-01 and
+    // `date('-99999-01-01')` -99999-01-01 there).
+    ("-300000-01-01", "-300000-01-01"),
+    ("-99999-01-01", "-99999-01-01"),
+];
+
+/// The expanded-year spellings' date rejections: every width and slot
+/// rule the widened grammar declines (live-verified 2026.10.2 — the
+/// reference engine's 22N36/22007 invalid-date-format family on every
+/// row but the day-of-year and month-value ones, which answer its
+/// 22N11/22000 invalid-argument class there, a class divergence both
+/// engines reject in and this table does not separate). One table both
+/// test layers derive their rejection rows from, each wording the
+/// class its own surface answers: the parse-level unit layer its
+/// `type error:` text, the query boundary's folded literal its
+/// `syntax error:` one.
+pub const EXPANDED_YEAR_DATE_REJECTIONS: &[&str] = &[
+    // The admission's ten-digit bound.
+    "+1234567890-01",
+    "+1234567890",
+    "-1234567890",
+    "+1234567890Q1",
+    // The unsigned year keeps its four digits.
+    "12345-01",
+    "12345-366",
+    "10000",
+    // The month slot is its two digits, the day slot its three.
+    "2024-1",
+    "2024-0001",
+    "2024-36",
+    "2024-0366",
+    "+10000-36",
+    // The day's own value and the month's — the reference engine's
+    // invalid-argument class there, this engine's unparseable text:
+    // both reject, the class the recorded divergence.
+    "+999999999-366",
+    "+1234-366",
+    "+999999996-367",
+    "2024-13",
+    "2024-99",
+    "2024-00",
+    "2024-000",
+    "2024-367",
+    "+10000-13",
+    "+10000-000",
+    // The quarter's own slots.
+    "2024q1",
+    "2024Q12",
+    "2024Q",
+    "999Q1",
+    // The compact spellings' widths.
+    "1234366",
+    "9999366",
+    "202436",
+    "20243666",
+    "+999999999366",
+    "+1234567366",
+];

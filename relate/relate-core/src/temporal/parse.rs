@@ -13,7 +13,7 @@ use super::pattern::{invalid_value, parse_instant_pattern};
 use super::rejection::{checked_clock, unparseable_temporal_text};
 use super::zone::{is_zone_name_text, parse_offset, ZONE_DESIGNATOR_SPELLINGS};
 use super::zoned::ZoneTailRule;
-use super::{decimal_comma_as_dot, range_err, Temporal, TemporalKind};
+use super::{decimal_comma_as_dot, Temporal, TemporalKind};
 
 pub fn parse_iso(kind: &str, s: &str) -> Result<Temporal> {
     // The one kind classification: the constructor vocabulary's own
@@ -214,11 +214,16 @@ pub(super) fn chrono_year_max() -> i32 {
     NaiveDate::MAX.year()
 }
 
-/// Whether `year` is inside chrono's `NaiveDate` range — the one statement
-/// of the chrono/civil representation split, consulted by the date parse,
-/// the far-year body parse, and the named-zone rejection's bounds.
-fn in_chrono_year_range(year: i64) -> bool {
-    (i64::from(chrono_year_min())..=i64::from(chrono_year_max())).contains(&year)
+/// The year inside chrono's `NaiveDate` range as the `i32` that range
+/// proves it fits — `None` outside it, the civil side of the
+/// chrono-then-civil decode (ADR-0683). The one statement of the
+/// chrono/civil representation split and its one narrowing, consulted
+/// by the dashed decoder ([`decode_strict_date`]'s) and the flexible
+/// ladder's decode helpers (`date_forms`') alike.
+pub(super) fn chrono_year(year: i64) -> Option<i32> {
+    (i64::from(chrono_year_min())..=i64::from(chrono_year_max()))
+        .contains(&year)
+        .then(|| i32::try_from(year).expect("the range check admits only i32 years"))
 }
 
 /// The seam a year field is admitted for — the one policy dimension
@@ -257,9 +262,12 @@ pub(super) enum YearRule {
 /// the sign-and-digits grammar — at most one leading sign, digits
 /// after (`++2024-01-01`, `-+2024-01-01` and `+abc-01-01` are not
 /// years) — so a width-passing field that names no number declines
-/// here. The one rule both year readers state — inside
-/// [`parse_dashed_calendar`] for both of its grammars, and inside both
-/// week rows ([`dashed_week_date`], [`compact_week_date`]); the seam's
+/// here. The one rule every year reader states — inside
+/// [`parse_dashed_calendar`] for both of its grammars, inside the two
+/// week rows that keep their sign ([`dashed_week_date`],
+/// [`compact_week_alone_date`]), and inside the flexible ladder's
+/// quarter, year-month, ordinal and year-alone rows
+/// ([`date_forms`]'s field readers); the seam's
 /// [`YearRule`] widens or keeps the widths.
 pub(super) fn admissible_year(field: &str, rule: YearRule) -> Option<i64> {
     // The sign is one byte, so one to nine digits behind it is a field
@@ -355,22 +363,25 @@ pub(super) fn parse_dashed_calendar(
 fn parse_date_str(s: &str, year_rule: YearRule) -> Result<Temporal> {
     // The one date decoder's split, dispatched: chrono's representation
     // inside the range, the civil fields outside it; a decline hands the
-    // literal to the flexible ladder, which tries the written spelling
-    // and its `+`-stripped twin itself.
-    match decode_strict_date(s, year_rule)? {
-        Some(DecodedDate::Chrono(date)) => Ok(Temporal::Date(date)),
-        Some(DecodedDate::Civil { year, month, day }) => {
-            Ok(Temporal::CivilDate { year, month, day })
-        }
-        None => super::date_forms::parse_date_flexible(s)?
-            .map(Temporal::Date)
-            .ok_or_else(|| unparseable_temporal_text(TemporalKind::Date)),
+    // literal to the flexible ladder, whose own rows answer this same
+    // decode ([`DecodedDate`]'s, the widened spellings' years included).
+    let decoded = match decode_strict_date(s, year_rule)? {
+        Some(decoded) => decoded,
+        None => super::date_forms::parse_date_flexible(s, year_rule)?
+            .ok_or_else(|| unparseable_temporal_text(TemporalKind::Date))?,
+    };
+    match decoded {
+        DecodedDate::Chrono(date) => Ok(Temporal::Date(date)),
+        DecodedDate::Civil { year, month, day } => Ok(Temporal::CivilDate { year, month, day }),
     }
 }
 
 /// Whether `(year, month, day)` names a proleptic-Gregorian calendar date
 /// for any `i64` year — the check chrono cannot make outside its own range.
-fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
+/// The far-year calendar check both civil readers state: the dashed
+/// decoder's ([`decode_strict_date`]'s) and the flexible ladder's
+/// ([`date_forms::civil_date_flexible`]'s).
+pub(super) fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
     days_in_month(year, month).is_some_and(|length| (1..=length).contains(&day))
 }
 
@@ -378,10 +389,12 @@ fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
 /// [`Wall`]: chrono's representation for a year inside its range, the
 /// civil fields for one outside it (ADR-0683's chrono-then-civil
 /// ladder, the date half of it). One decoder answers the range and
-/// calendar checks for both of its consumers — [`parse_date_str`]
-/// dispatches on the variant, [`civil_wall`] claims only the civil arm —
-/// so the split is stated once.
-enum DecodedDate {
+/// calendar checks for both of its consumers — [`parse_date_str`] and
+/// the flexible ladder's widened rows ([`date_forms`]'s, which yield
+/// this same decode so one walk serves both representations) — and
+/// [`parse_date_str`] dispatches on the variant, [`civil_wall`] claims
+/// only the civil arm — so the split is stated once.
+pub(super) enum DecodedDate {
     Chrono(NaiveDate),
     Civil { year: i64, month: u32, day: u32 },
 }
@@ -400,10 +413,9 @@ fn decode_strict_date(s: &str, year_rule: YearRule) -> Result<Option<DecodedDate
     let Some((year, month, day)) = parse_dashed_calendar(s, FieldGrammar::Strict, year_rule) else {
         return Ok(None);
     };
-    if in_chrono_year_range(year) {
-        let date =
-            NaiveDate::from_ymd_opt(i32::try_from(year).map_err(|_| range_err())?, month, day)
-                .ok_or_else(|| Error::ty(format!("invalid date '{s}'")))?;
+    if let Some(year) = chrono_year(year) {
+        let date = NaiveDate::from_ymd_opt(year, month, day)
+            .ok_or_else(|| Error::ty(format!("invalid date '{s}'")))?;
         return Ok(Some(DecodedDate::Chrono(date)));
     }
     if !is_civil_date(year, month, day) {
@@ -463,9 +475,11 @@ pub(super) enum Wall {
 /// rejection), then the date representation
 /// the split's date part names — the flexible date ladder
 /// ([`date_forms::parse_date_flexible`], which owns the date part grammar beside
-/// [`DATE_FORMS`], a year outside 0000..=9999 keeping its `+` through
-/// its two-spelling trial) first, the civil fallback ([`civil_wall`])
-/// claiming only a year outside chrono's range, and both declining the
+/// [`DATE_FORMS`], every year slot reading the reference engine's
+/// expanded year through the one admission, its own rows answering the
+/// chrono-then-civil decode) first, the civil fallback ([`civil_wall`])
+/// claiming only the dashed spelling's year outside chrono's range, and
+/// both declining the
 /// same unparseable rejection. Only a date-time separator
 /// ([`DATE_TIME_SEPARATORS`], either case — ISO 8601, as the reference
 /// engine reads it) separates the date from the time: a space-separated
@@ -501,8 +515,17 @@ pub(super) fn parse_wall(
     // The one clock decode, ahead of the ladder: the ladder below picks
     // only the date representation.
     let time = wall_body_clock(time_s).ok_or_else(|| unparseable_temporal_text(kind))?;
-    let wall = match super::date_forms::parse_date_flexible(date_s)? {
-        Some(date) => Wall::Chrono(date.and_time(time)),
+    let wall = match super::date_forms::parse_date_flexible(date_s, year_rule)? {
+        Some(DecodedDate::Chrono(date)) => Wall::Chrono(date.and_time(time)),
+        Some(DecodedDate::Civil { year, month, day }) => Wall::Civil(CivilWall {
+            year,
+            month,
+            day,
+            time,
+        }),
+        // The dashed spelling's far year is the fallback's alone: the
+        // ladder's dashed row reads the lenient grammar, the fallback
+        // the strict one ([`decode_strict_date`]'s).
         None => Wall::Civil(
             civil_wall(date_s, time, year_rule).ok_or_else(|| unparseable_temporal_text(kind))?,
         ),
@@ -770,19 +793,21 @@ fn split_time_offset(s: &str) -> (&str, Option<&str>) {
 }
 
 /// The far-year civil half of the wall ladder (ADR-0683): the civil
-/// fields a date part whose year is outside chrono's range names, from
-/// the clock the seam already decoded — or `None`, when the date part
-/// declines and the unparseable body's rejection stands at the seam.
-/// The date part is claimed only through the one date decoder's civil
-/// arm ([`decode_strict_date`]): an in-range year is not the
-/// fallback's to take (an in-range body reached the civil fallback only
-/// because the flexible ladder declined it, and the decline stands),
-/// and an impossible calendar declines the same way — every other
-/// decoder outcome is a `None` here. The body parts are the one
-/// split's ([`split_date_time`]'s); the clock arrives already decoded,
-/// and the rejection classification is not this half's: it happens
-/// once at the wall seam's one classify→error step ([`checked_clock`]),
-/// where both halves meet.
+/// fields a dashed date part whose year is outside chrono's range
+/// names, from the clock the seam already decoded — or `None`, when
+/// the date part declines and the unparseable body's rejection stands
+/// at the seam. The dashed spelling alone: the flexible ladder's own
+/// widened rows answer their civil fields themselves
+/// ([`date_forms::parse_date_flexible`]'s), where the ladder's dashed
+/// row reads the lenient grammar and this half the strict one
+/// ([`decode_strict_date`]'s) — an in-range year is not the
+/// fallback's to take (an in-range body reached the civil fallback
+/// only because the flexible ladder declined it, and the decline
+/// stands), and an impossible calendar declines the same way. The body
+/// parts are the one split's ([`split_date_time`]'s); the clock
+/// arrives already decoded, and the rejection classification is not
+/// this half's: it happens once at the wall seam's one classify→error
+/// step ([`checked_clock`]), where both halves meet.
 fn civil_wall(date_s: &str, time: NaiveTime, year_rule: YearRule) -> Option<CivilWall> {
     // The date part is claimed only through the decoder's civil arm.
     let Some(DecodedDate::Civil { year, month, day }) =

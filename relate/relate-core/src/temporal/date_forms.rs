@@ -2,52 +2,66 @@
 //! spelling rows ([`DATE_FORMS`]) `parse_date_flexible` walks, each row
 //! one date spelling — the quarter form, the dashed and compact ISO
 //! calendars, the completion spellings, the week forms and the ordinal
-//! forms. The grammar this module states is the date part's alone: the
-//! part is the one split's ([`parse::split_date_time`]'s), its edges
-//! already declined there, and the wall seam ([`parse::parse_wall`])
-//! hands it to the ladder [`parse`] owns. The year admission
-//! ([`parse::admissible_year`]) is the one policy the width-varying
-//! rows (the dashed calendar and the week spellings) consult; the
-//! fixed-width unsigned slots state their own digit-run guards, and
-//! the two sign-carrying four-character slots (year-month, dashed
-//! ordinal) read the reference engine's expanded year out of the slot
-//! (live-verified 2026.10.2).
+//! forms — answering the one chrono-then-civil decode
+//! ([`parse::DecodedDate`]'s, ADR-0683): a year inside chrono's range
+//! its date, a year outside it the civil fields, one walk serving both
+//! representations. The grammar this module states is the date part's
+//! alone: the part is the one split's ([`parse::split_date_time`]'s),
+//! its edges already declined there, and the wall seam
+//! ([`parse::parse_wall`]) hands it to the ladder [`parse`] owns.
+//! Every year slot reads through the one admission
+//! ([`parse::admissible_year`]) — the reference engine's expanded
+//! year, a sign plus one to nine digits or an unsigned four, kept at
+//! any width by the quarter, year-month and dashed ordinal slots and
+//! by the year-alone row a signed digit run falls to
+//! (live-verified 2026.10.2) — and the sign-free slots state their
+//! own digit-run guards ([`fixed_digit_run`]'s, the one proof).
 
 use chrono::NaiveDate;
 
 use crate::Result;
 
+use super::arith::{civil_epoch_days, civil_from_days};
 use super::construct::date_from_week;
 use super::field::first_month_of_quarter;
 use super::field_rules::check_day_of_week_value;
-use super::parse::{admissible_year, parse_dashed_calendar, FieldGrammar, YearRule};
+use super::parse::{
+    admissible_year, chrono_year, is_civil_date, parse_dashed_calendar, DecodedDate, FieldGrammar,
+    YearRule,
+};
 use super::weekday_from_i;
 
-/// The ISO quarter date form `YYYYQn` — the first day of that quarter,
+/// The ISO quarter date form `±YYYYQn` — the first day of that quarter,
 /// as a built date (the fall-through family's contract, like the week
-/// rows beside it). Live-verified contract (2026.10.1): a leading `+`
-/// is optional ([`with_optional_plus`]'s twin strips it), the year is
-/// exactly four unsigned digits, `Q` is uppercase and the quarter 1-4 —
-/// lowercase `q`, short years and `-` signs are rejections, never
-/// quarter spellings. The month is [`first_month_of_quarter`], the
-/// field module's one derivation of the quarter→month relation.
-fn quarter_date(t: &str) -> Option<NaiveDate> {
-    let b: &[u8; 6] = t.as_bytes().try_into().ok()?;
-    match *b {
-        // The guard proves the four year digits, so the year reads
-        // straight off them — no second (infallible) parse to keep in
-        // step with the pattern.
-        [a, b_, c, d, b'Q', q @ b'1'..=b'4'] if [a, b_, c, d].iter().all(u8::is_ascii_digit) => {
-            let year = i32::from(a - b'0') * 1000
-                + i32::from(b_ - b'0') * 100
-                + i32::from(c - b'0') * 10
-                + i32::from(d - b'0');
-            let month = first_month_of_quarter(u32::from(q - b'0'))
-                .expect("the byte pattern bounds the quarter to 1..=4");
-            NaiveDate::from_ymd_opt(year, month, 1)
-        }
-        _ => None,
-    }
+/// rows beside it). The year slot reads through the one admission
+/// ([`admissible_year`]): the sign is ISO 8601's expanded year, kept at
+/// any width (live-verified 2026.10.2: `date('+123Q2')` answers
+/// 0123-04-01, `date('-123Q2')` -0123-04-01, `date('-2024Q1')`
+/// -2024-01-01, `date('+10000Q1')` +10000-01-01 and `date('-10000Q4')`
+/// -10000-10-01 there), where an unsigned year is exactly its four
+/// digits; `Q` is uppercase and the quarter one digit 1-4 — lowercase
+/// `q`, a two-digit quarter and a short unsigned year are rejections,
+/// never quarter spellings. The month is [`first_month_of_quarter`],
+/// the field module's one derivation of the quarter→month relation.
+fn quarter_date(t: &str, year_rule: YearRule) -> Option<DecodedDate> {
+    let (year, month) = quarter_fields(t, year_rule)?;
+    decoded_calendar(year, month, 1)
+}
+
+/// The quarter spelling's fields — the year slot through the one
+/// admission, the quarter its one digit 1-4, the month the field
+/// module's one derivation — the row's own read, dispatched through
+/// the one decode ([`decoded_calendar`]'s).
+fn quarter_fields(t: &str, year_rule: YearRule) -> Option<(i64, u32)> {
+    let (year_part, quarter_part) = t.split_once('Q')?;
+    let year = admissible_year(year_part, year_rule)?;
+    let quarter = match quarter_part.as_bytes() {
+        [digit @ b'1'..=b'4'] => u32::from(digit - b'0'),
+        _ => return None,
+    };
+    let month =
+        first_month_of_quarter(quarter).expect("the digit pattern bounds the quarter to 1..=4");
+    Some((year, month))
 }
 
 /// The dashed ISO calendar row of [`DATE_FORMS`]: the one dashed reader
@@ -70,118 +84,166 @@ fn dashed_calendar_date(t: &str) -> Option<NaiveDate> {
 }
 
 /// The compact ISO calendar row of [`DATE_FORMS`]: chrono's `%Y%m%d`.
+/// Unsigned alone — the reference engine takes no sign on a compact
+/// spelling, a signed digit run reading as the year-alone row's
+/// expanded year there (live-verified 2026.10.2: `date('+20240101')`
+/// answers +20240101-01-01, never 2024-01-01).
 fn compact_calendar_date(t: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(t, "%Y%m%d").ok()
 }
 
-/// The year-month completion row of [`DATE_FORMS`] — `YYYY-MM`, the
-/// month's first day. The year slot's four characters carry the
-/// reference engine's expanded year — the sign reads out of the slot
-/// (live-verified 2026.10.2: `date('-123-01')` answers -0123-01-01
-/// and `date('+123-01')` 0123-01-01 there), `str`'s own integer parse
-/// the read; the month slot is its digit run alone (`2024-+1` is
-/// unparseable text there, where `u32`'s own parse would admit the
-/// `+`), the two the fixed width already bounds. The wider expanded
-/// widths (`+10000-01`, also live) do not fit the seven-character
-/// form.
-fn year_month_date(t: &str) -> Option<NaiveDate> {
-    (t.len() == 7 && t.as_bytes().get(4) == Some(&b'-'))
-        .then(|| {
-            let month = t.get(5..)?;
-            month
-                .bytes()
-                .all(|b| b.is_ascii_digit())
-                .then(|| NaiveDate::from_ymd_opt(t[..4].parse().ok()?, month.parse().ok()?, 1))
-                .flatten()
-        })
-        .flatten()
+/// The year-month completion row of [`DATE_FORMS`] — `±YYYY-MM`, the
+/// month's first day. The year slot reads through the one admission
+/// ([`admissible_year`]), the split at the year's own trailing
+/// separator, so the expanded year parses at any width
+/// (live-verified 2026.10.2: `date('+10000-01')` answers +10000-01-01,
+/// `date('-0123-01')` -0123-01-01, `date('-1-01')` -0001-01-01, the far
+/// `date('+999999999-01')` +999999999-01-01, and the ten-digit
+/// `date('+1234567890-01')` its unparseable text there), where an
+/// unsigned year is exactly its four digits. The month slot is its
+/// digit run alone — exactly two digits, `2024-1` and `2024-0001`
+/// unparseable there and `2024-+1` too, where `u32`'s own parse would
+/// admit the `+`; the three-digit `2024-001` is the ordinal row's day
+/// slot below, not this row's month.
+fn year_month_date(t: &str, year_rule: YearRule) -> Option<DecodedDate> {
+    let (year, month) = year_month_fields(t, year_rule)?;
+    decoded_calendar(year, month, 1)
+}
+
+/// The year-month spelling's fields — the year slot through the one
+/// admission, the month slot its two-digit run ([`fixed_digit_run`]'s,
+/// the one proof) — the row's own read, dispatched through the one
+/// decode ([`decoded_calendar`]'s).
+fn year_month_fields(t: &str, year_rule: YearRule) -> Option<(i64, u32)> {
+    let (year_part, month_part) = t.rsplit_once('-')?;
+    let year = admissible_year(year_part, year_rule)?;
+    Some((year, fixed_digit_run(month_part, 2)?))
 }
 
 /// The compact year-month completion row of [`DATE_FORMS`] — `YYYYMM`,
 /// the month's first day, read through the compact calendar row
 /// ([`compact_calendar_date`]'s decode, the canonical form's own).
+/// Unsigned alone, the compact spellings' one rule
+/// ([`compact_calendar_date`]'s, live-verified 2026.10.2:
+/// `date('+202401')` answers +202401-01-01 there, the year-alone
+/// row's expanded year, never 2024-01-01).
 fn compact_year_month_date(t: &str) -> Option<NaiveDate> {
-    (t.len() == 6 && t.chars().all(|c| c.is_ascii_digit()))
+    fixed_digit_run(t, 6)
+        .is_some()
         .then(|| compact_calendar_date(&format!("{t}01")))
         .flatten()
 }
 
-/// The year-alone completion row of [`DATE_FORMS`] — `YYYY`, January
-/// the first.
-fn year_alone_date(t: &str) -> Option<NaiveDate> {
-    (t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()))
-        .then(|| NaiveDate::from_ymd_opt(t.parse().ok()?, 1, 1))
-        .flatten()
-}
-
-/// The written spelling and its `+`-stripped twin — the two spellings
-/// a sign-free fixed-width row reads (the quarter, compact and
-/// completion rows, and the ordinal forms, whose own grammars take no
-/// year sign; a year outside 0000..=9999 needs its `+` there, where
-/// chrono's `%Y` scans a signed year's digits without a width cap and
-/// an unsigned one at four digits or fewer, and a year under four
-/// digits is declined by the dashed row's own width rule
-/// [`dashed_calendar_date`] before chrono can read it). The year-sign
-/// rows — the dashed calendar, the dashed week and the compact
-/// week-alone spellings — read the written spelling alone: they keep
-/// the sign through [`admissible_year`], and the compact week-date row
-/// beside them takes no sign at all (the reference engine's own
-/// grammar), so none of them may read the twin its sign was stripped
-/// from. The twin is the written spelling's own single `+`, taken only
-/// while a digit follows it, so a second sign character
-/// (`++2024-01-01`, `+-2024-01-01`) never reaches a row that would
-/// read the remainder's sign.
-fn with_optional_plus(t: &str, row: fn(&str) -> Option<NaiveDate>) -> Option<NaiveDate> {
-    let stripped = t
-        .strip_prefix('+')
-        .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit));
-    row(t).or_else(|| stripped.and_then(row))
+/// The year-alone completion row of [`DATE_FORMS`] — `±YYYY`, January
+/// the first: the year slot reads through the one admission, so the
+/// expanded year parses at any width (live-verified 2026.10.2:
+/// `date('+10000')` answers +10000-01-01, `date('-123')` -0123-01-01
+/// and the far `date('+999999999')` +999999999-01-01 there, the
+/// ten-digit `+1234567890` its unparseable text and the unsigned
+/// `10000` still exactly four digits). The ladder's last row: a signed
+/// digit run no earlier row claims falls to it, the reference engine's
+/// own fall-through — the compact ordinal row takes no sign, so
+/// `date('+2016366')` reads here as the year 2016366, never the
+/// ordinal day (live-verified 2026.10.2: +2016366-01-01 there, where
+/// the dashed `+2016-366` keeps its sign and answers 2016-12-31).
+fn year_alone_date(t: &str, year_rule: YearRule) -> Option<DecodedDate> {
+    decoded_calendar(admissible_year(t, year_rule)?, 1, 1)
 }
 
 /// One date-part spelling: a decline is `Ok(None)`, a rejection `Err`
-/// — only the week rows reject (a day of week outside 1..=7).
-type DateRow = fn(&str) -> Result<Option<NaiveDate>>;
+/// — only the week rows reject (a day of week outside 1..=7) — and a
+/// match the one chrono-then-civil decode ([`DecodedDate`]'s). The
+/// seam's [`YearRule`] rides every row: the widened rows' year slots
+/// read it (the stored decode replaying a year the literal's gate
+/// declines), the sign-free rows and the week spellings their own
+/// fixed grammars.
+type DateRow = fn(&str, YearRule) -> Result<Option<DecodedDate>>;
 
 /// The date-part spellings the flexible ladder accepts, in try order:
 /// the quarter form, the dashed and compact ISO calendars, the
-/// year-month, compact year-month and year-alone completions, then the
-/// week (dashed and both compact shapes) and ordinal (dashed and
-/// compact) forms. One entry per spelling — adding one is a row, not a
-/// branch in the chain; the sign-free fixed-width rows read through
-/// [`with_optional_plus`], the year-sign rows read the written
-/// spelling alone.
+/// year-month and compact year-month completions, the week (dashed and
+/// both compact shapes) and ordinal (dashed and compact) forms, and the
+/// year-alone completion last — the reference engine's own fall-through
+/// order (live-verified 2026.10.2), a signed digit run the ordinal rows
+/// never claim landing on the year-alone row's expanded year. One entry
+/// per spelling — adding one is a row, not a branch in the chain; every
+/// row reads the written spelling alone, the year slots through the one
+/// admission and the sign-free slots their own digit-run guards.
 const DATE_FORMS: &[DateRow] = &[
-    |t| Ok(with_optional_plus(t, quarter_date)),
-    |t| Ok(dashed_calendar_date(t)),
-    |t| Ok(with_optional_plus(t, compact_calendar_date)),
-    |t| Ok(with_optional_plus(t, year_month_date)),
-    |t| Ok(with_optional_plus(t, compact_year_month_date)),
-    |t| Ok(with_optional_plus(t, year_alone_date)),
-    dashed_week_date,
-    compact_week_alone_date,
-    compact_week_date,
-    |t| Ok(with_optional_plus(t, ordinal_date)),
-    |t| Ok(with_optional_plus(t, compact_ordinal_date)),
+    |t, rule| Ok(quarter_date(t, rule)),
+    |t, _| Ok(dashed_calendar_date(t).map(DecodedDate::Chrono)),
+    |t, _| Ok(compact_calendar_date(t).map(DecodedDate::Chrono)),
+    |t, rule| Ok(year_month_date(t, rule)),
+    |t, _| Ok(compact_year_month_date(t).map(DecodedDate::Chrono)),
+    |s, _| dashed_week_date(s).map(|date| date.map(DecodedDate::Chrono)),
+    |s, _| compact_week_alone_date(s).map(|date| date.map(DecodedDate::Chrono)),
+    |s, _| compact_week_date(s).map(|date| date.map(DecodedDate::Chrono)),
+    |t, rule| Ok(ordinal_date(t, rule)),
+    |t, _| Ok(compact_ordinal_date(t)),
+    |t, rule| Ok(year_alone_date(t, rule)),
 ];
 
 /// The flexible ladder's entry: the one walk over [`DATE_FORMS`] the
 /// date decode owns — the strict dashed read first
 /// ([`parse::decode_strict_date`]'s, chrono-then-civil), this ladder
-/// the fall-through for every other spelling. Every row reads the
-/// written spelling — the sign-free fixed-width ones through
-/// [`with_optional_plus`], whose stripped twin carries the optional
-/// `+` those rows' own grammars take no account of. The part this
+/// the fall-through for every other spelling, its rows answering the
+/// same decode ([`DecodedDate`]'s) so one walk serves the date and the
+/// wall consumers alike. Every row reads the written spelling alone —
+/// the year slots through the one admission ([`admissible_year`]),
+/// the sign-free slots their own digit-run guards. The part this
 /// ladder sees is the one split's ([`parse::split_date_time`]'s) date
 /// part, its edges already declined there; the whole-literal entry has
 /// no surrounding whitespace ([`parse::parse_iso`]'s rule rejected
-/// it).
-pub(super) fn parse_date_flexible(s: &str) -> Result<Option<NaiveDate>> {
+/// it). The seam's [`YearRule`] threads through to the widened rows.
+pub(super) fn parse_date_flexible(s: &str, year_rule: YearRule) -> Result<Option<DecodedDate>> {
     for form in DATE_FORMS {
-        if let Some(date) = form(s)? {
+        if let Some(date) = form(s, year_rule)? {
             return Ok(Some(date));
         }
     }
     Ok(None)
+}
+
+/// The one fixed-width digit-run proof — exactly `width` ASCII digits,
+/// read as the number they name: the month and day slots and the
+/// compact rows' whole-text guards consult it instead of each spelling
+/// its own inline len-and-digit test. A `+`-prefixed or short run
+/// declines, where `u32`'s own parse would admit the sign.
+fn fixed_digit_run(part: &str, width: usize) -> Option<u32> {
+    (part.len() == width && part.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| part.parse().ok())
+        .flatten()
+}
+
+/// The one chrono-then-civil decode (ADR-0683) the widened rows share:
+/// the year's range picks the representation — [`chrono_year`]'s
+/// `i32` inside it, chrono's date through the caller's factory; the
+/// civil fields outside it, through the caller's derivation (the
+/// calendar check [`is_civil_date`]'s, or the ordinal's month/day pair
+/// [`civil_month_day`]'s). An impossible date declines — the ladder's
+/// own contract, never a typed error.
+fn decoded_year(
+    year: i64,
+    chrono_date: impl FnOnce(i32) -> Option<NaiveDate>,
+    civil_fields: impl FnOnce(i64) -> Option<(u32, u32)>,
+) -> Option<DecodedDate> {
+    if let Some(year) = chrono_year(year) {
+        return chrono_date(year).map(DecodedDate::Chrono);
+    }
+    let (month, day) = civil_fields(year)?;
+    Some(DecodedDate::Civil { year, month, day })
+}
+
+/// The calendar spelling's decode — the quarter, year-month and
+/// year-alone rows': chrono's date inside the range, an impossible
+/// calendar a decline (the ladder's own contract), the calendar check
+/// ([`is_civil_date`]'s) outside it.
+fn decoded_calendar(year: i64, month: u32, day: u32) -> Option<DecodedDate> {
+    decoded_year(
+        year,
+        |year| NaiveDate::from_ymd_opt(year, month, day),
+        |year| is_civil_date(year, month, day).then_some((month, day)),
+    )
 }
 
 /// The week spellings' shared field read — the tail the week rows of
@@ -301,27 +363,69 @@ fn compact_week_date(t: &str) -> Result<Option<NaiveDate>> {
     week_date_from(year, week_part, Some(day_part))
 }
 
-/// The dashed ordinal date row of [`DATE_FORMS`] — `YYYY-DDD`, the
-/// year's day: the day slot a three-digit run, the year slot the same
-/// four characters the year-month slot reads — the reference engine's
-/// expanded year, the sign reading out of the slot (live-verified
-/// 2026.10.2: `date('+216-366')` answers 0216-12-31 and
-/// `date('-216-366')` -0216-12-31 there; the day's own value is its
-/// own rejection — day 366 of the non-leap +999 answers 22000, a
-/// different code than the format family).
-fn ordinal_date(s: &str) -> Option<NaiveDate> {
-    let (y, d) = s.split_once('-')?;
-    if y.len() == 4 && d.len() == 3 && d.bytes().all(|b| b.is_ascii_digit()) {
-        return NaiveDate::from_yo_opt(y.parse().ok()?, d.parse().ok()?);
-    }
-    None
+/// The dashed ordinal date row of [`DATE_FORMS`] — `±YYYY-DDD`, the
+/// year's day: the year slot reads through the one admission
+/// ([`admissible_year`]), the split at the year's own trailing
+/// separator, so the expanded year parses at any width
+/// (live-verified 2026.10.2: `date('+10000-366')` answers +10000-12-31,
+/// `date('-216-366')` -0216-12-31 — a leading-sign year slot the old
+/// first-dash split could not reach — `date('+12-366')` 0012-12-31,
+/// and the far leap years `date('+300000-366')` +300000-12-31 and
+/// `date('+999999996-366')` +999999996-12-31 there), where an unsigned
+/// year is exactly its four digits; the day slot is exactly its three
+/// digits (`2024-36` and `2024-0366` unparseable there), and the day's
+/// own value — day 366 of a non-leap year — the reference engine's
+/// invalid-argument rejection, a different class than the format
+/// family this row's decline answers.
+fn ordinal_date(s: &str, year_rule: YearRule) -> Option<DecodedDate> {
+    let (year, day) = ordinal_fields(s, year_rule)?;
+    decoded_from_ordinal(year, day)
+}
+
+/// The dashed ordinal spelling's fields — the year slot through the one
+/// admission, the day slot its three-digit run ([`fixed_digit_run`]'s,
+/// the one proof) — the row's own read, dispatched through the one
+/// decode ([`decoded_from_ordinal`]'s).
+fn ordinal_fields(s: &str, year_rule: YearRule) -> Option<(i64, u32)> {
+    let (year_part, day_part) = s.rsplit_once('-')?;
+    let year = admissible_year(year_part, year_rule)?;
+    Some((year, fixed_digit_run(day_part, 3)?))
 }
 
 /// The compact ordinal date row of [`DATE_FORMS`] — `YYYYDDD`, the
-/// year's day, read through the dashed row's own decode
-/// ([`ordinal_date`]'s, the canonical form's).
-fn compact_ordinal_date(s: &str) -> Option<NaiveDate> {
-    (s.len() == 7 && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| ordinal_date(&format!("{}-{}", &s[..4], &s[4..])))
-        .flatten()
+/// year's day, its year and day slots read straight off the
+/// seven-digit run ([`decoded_from_ordinal`]'s decode). Unsigned
+/// alone: the reference engine takes no sign on this spelling — a
+/// signed run is the year-alone row's expanded year there, never an
+/// ordinal day (live-verified 2026.10.2: `date('+2016366')` answers
+/// +2016366-01-01 and `date('-2016366')` -2016366-01-01 there, where
+/// the dashed `+2016-366` keeps its sign and answers 2016-12-31).
+fn compact_ordinal_date(s: &str) -> Option<DecodedDate> {
+    fixed_digit_run(s, 7)?;
+    let year = admissible_year(&s[..4], YearRule::Strict)?;
+    decoded_from_ordinal(year, fixed_digit_run(&s[4..], 3)?)
+}
+
+/// The ordinal spelling's decode — chrono's from-year-day inside the
+/// range (an impossible day-of-year a decline, the ladder's own
+/// contract), the ordinal's civil month/day pair
+/// ([`civil_month_day`]'s) outside it.
+fn decoded_from_ordinal(year: i64, ordinal: u32) -> Option<DecodedDate> {
+    decoded_year(
+        year,
+        |year| NaiveDate::from_yo_opt(year, ordinal),
+        |year| civil_month_day(year, ordinal),
+    )
+}
+
+/// The month and day a year's ordinal day names on the civil calendar —
+/// the one days-from-civil pair ([`civil_epoch_days`]'s forward,
+/// [`civil_from_days`]'s inverse) carrying the ordinal, its year
+/// equality the validity check: an ordinal past the year's last day
+/// lands on the next year, day 366 of a non-leap far year the shape
+/// that declines.
+fn civil_month_day(year: i64, ordinal: u32) -> Option<(u32, u32)> {
+    let days = civil_epoch_days(year, 1, 1) + i128::from(ordinal) - 1;
+    let (ordinal_year, month, day) = civil_from_days(days);
+    (ordinal_year == year).then_some((month, day))
 }
