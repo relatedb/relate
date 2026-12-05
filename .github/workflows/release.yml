@@ -20,7 +20,7 @@ on:
         default: false
         type: boolean
       registries:
-        description: "Publish to the package registries after the GitHub release — off by default. npm, crates.io and Chocolatey ride the publish-registries.yml call (npm and crates.io are registered for this workflow's chained OIDC identity); PyPI publishes through the inline publish-pypi job below, because PyPI's Trusted Publishing does not support reusable workflows — no registration can make the chained call's token acceptable (ADR-0710, docs/PUBLISHING.md). The Maven Central jars publish with every non-offline release through their own call below (ADR-0704), not through this input"
+        description: "Publish to the package registries after the GitHub release — off by default. npm, crates.io and Chocolatey ride the publish-registries.yml call (npm and crates.io are registered for this workflow's chained OIDC identity); PyPI and NuGet publish through the inline publish-pypi and publish-nuget jobs below, because a chained call's token names this workflow, which PyPI's Trusted Publishing cannot accept at all and which the nuget.org policy on publish-registries.yml does not name (ADR-0710, ADR-0785, docs/PUBLISHING.md). The Maven Central jars publish with every non-offline release through their own call below (ADR-0704), not through this input"
         required: false
         default: false
         type: boolean
@@ -2097,10 +2097,11 @@ jobs:
   # call forwarded nothing and the job died importing an empty signing
   # key (run 44705331863).
   #
-  # NuGet (ADR-0652) stays out of this call: its trusted-publishing policy
-  # names publish-registries.yml while a chained token names release.yml,
-  # and its input defaults off on the called path. Publish it by direct
-  # dispatch, exactly like the OIDC legs above.
+  # NuGet (ADR-0652) stays out of this call too: its trusted-publishing
+  # policy names publish-registries.yml while a chained token names
+  # release.yml. The release publishes it through its own inline
+  # publish-nuget job below (ADR-0785); the called workflow's nuget job is
+  # the direct-dispatch recovery arm.
   publish-registries:
     name: Publish to registries
     needs: [version, create-release, npm-smoke-gate]
@@ -2210,6 +2211,102 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/
+
+  # NuGet, inline in this workflow (ADR-0785), for the reason PyPI is
+  # (ADR-0710): a chained publish-registries.yml call presents release.yml's
+  # identity to nuget.org, whose policy names publish-registries.yml. This
+  # job is the top-level workflow the token names, so a second trusted-
+  # publishing policy on nuget.org names release.yml (environment `release`,
+  # docs/PUBLISHING.md). The package comes from the release's assets,
+  # verified against this run's build attestation; no API key exists.
+  # publish-registries.yml keeps its nuget job as the direct-dispatch
+  # recovery arm (nuget.org skips a version it already holds).
+  publish-nuget:
+    name: Publish Relate.Net to NuGet
+    needs: [version, create-release, npm-smoke-gate]
+    if: ${{ !inputs.offline && inputs.registries }}
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+      attestations: read
+    steps:
+      - name: Patch CVE-2026-111943 (eMudhra CA compromise)
+        run: |
+          sudo apt-get update
+          sudo apt-get install --only-upgrade -y ca-certificates
+          sudo update-ca-certificates --fresh
+          if find /usr/share/ca-certificates /etc/ssl/certs -iname '*emudhra*' -print -quit | grep -q .; then
+            echo "::error::eMudhra root still trusted after CA rebuild (CVE-2026-111943)"
+            exit 1
+          fi
+          dpkg-query -W -f='ca-certificates ${Version}' ca-certificates
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Download the release's NuGet package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'Relate.Net.*.nupkg' --pattern 'Relate.Net.*.snupkg' \
+            --dir dist --clobber
+
+      - name: Check the package set
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/*.nupkg)
+          symbols=(dist/*.snupkg)
+          if [ "${#packages[@]}" -ne 1 ] || [ "${#symbols[@]}" -ne 1 ]; then
+            echo "expected one .nupkg and one .snupkg, found ${#packages[@]} and ${#symbols[@]}" >&2
+            exit 1
+          fi
+          expected="Relate.Net.${TAG#v}.nupkg"
+          if [ "${packages[0]}" != "dist/$expected" ]; then
+            echo "expected dist/$expected, found ${packages[0]}" >&2
+            exit 1
+          fi
+
+      - name: Verify build provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in dist/*.nupkg dist/*.snupkg; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main
+          done
+
+      - name: NuGet login (OIDC → short-lived API key)
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Publish to NuGet
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/*.nupkg)
+          symbols=(dist/*.snupkg)
+          dotnet nuget push "${packages[0]}" --api-key "$NUGET_API_KEY" \
+            --no-symbols --source https://api.nuget.org/v3/index.json
+          dotnet nuget push "${symbols[0]}" --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json
 
   # The Maven Central publish runs on every non-offline release
   # (ADR-0704, lifting ADR-0630 §2's shared opt-in): its own call because
