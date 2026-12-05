@@ -41,38 +41,27 @@ pub fn parse_stored_iso(kind: TemporalKind, s: &str) -> Result<Temporal> {
     parse_iso_typed(kind, s, ZoneTailRule::Admit, YearRule::Replay)
 }
 
-/// Whether whitespace sits at either end of a text — the one
-/// edge-whitespace predicate both whitespace rules read: the
-/// whole-string rule at the funnel's entry ([`parse_iso_typed`], a
-/// literal or decoded text carrying surrounding whitespace) and the
-/// date-time split's per-part edge rule ([`split_date_time`], a part
-/// touching whitespace against the designator or the zone cut), so the
-/// two rules cannot drift apart on what counts as edge whitespace.
-fn edge_whitespace(s: &str) -> bool {
-    s.starts_with(char::is_whitespace) || s.ends_with(char::is_whitespace)
-}
-
 fn parse_iso_typed(
     kind: TemporalKind,
     s: &str,
     zone_tail: ZoneTailRule,
     year_rule: YearRule,
 ) -> Result<Temporal> {
-    // The one whole-string whitespace rule, in the classified kind's
-    // own spelling, read by both seams this funnel serves: the ISO
-    // temporal grammar admits no surrounding whitespace, where the
-    // entry trim this replaces silently removed it — the reference
-    // engine rejects `date(' 2024-02-29')` as unparseable text of the
-    // kind, on either side and on both — and the decode seam
-    // ([`parse_stored_iso`]) replays canonical forms, which never carry
-    // it, so the rule declines nothing a write seam or a peer engine
-    // accepted. The predicate is the one edge-whitespace policy
-    // ([`edge_whitespace`]) the date-time split's per-part rule shares.
-    // Interior whitespace is not this rule's: away from the designator
-    // and zone edges ([`split_date_time`]'s decline, under the same
-    // replay reasoning) each parser keeps its own part grammar
-    // (chrono's between-field leniency).
-    if edge_whitespace(s) {
+    // The one whitespace rule, in the classified kind's own spelling,
+    // read by both seams this funnel serves: the ISO temporal grammar
+    // admits no whitespace — surrounding (`date(' 2024-02-29')`), against
+    // the designator or the zone cut (`…T 10:15`, `…10:15 Z`), or between
+    // fields (`2024- 02-29`, `12: 00`, `+02: 00`) — where the entry trim
+    // and chrono's numeric fields silently skipped it. The reference
+    // engine rejects each as unparseable text of the kind. The decode
+    // seam ([`parse_stored_iso`]) replays canonical forms, which never
+    // carry whitespace, so the rule declines nothing a write seam or a
+    // peer engine accepted. The guarded body is the text before the zone
+    // bracket ([`split_bracket`], which also declines a bracket the text
+    // does not close at its end); a bracket's content is a zone id, whose
+    // whitespace the zone lookup answers with its own rejection.
+    let (body, _) = split_bracket(s, kind)?;
+    if body.contains(char::is_whitespace) {
         return Err(unparseable_temporal_text(kind));
     }
     match kind {
@@ -285,16 +274,15 @@ pub(super) fn admissible_year(field: &str, rule: YearRule) -> Option<i64> {
 
 /// The field grammar a dashed calendar spelling reads under — the two
 /// policies its two readers genuinely differ on, and only those: each
-/// month and day field's leading-whitespace tolerance and digit width.
+/// month and day field's digit width.
 /// Both grammars read digit runs — a `+`-prefixed field is a month or a
 /// day in neither (`2024-+1-01` declines under both, as it does in the
 /// reference engine; `u32`'s own from_str would admit one, so the
 /// strict arm spells its digit test instead of inheriting it).
-/// `Strict` is the civil walk's whole-segment run (any digit width, no
-/// whitespace — `2024-001-001` and `2024-012-01` are values);
-/// `Lenient` is chrono's numeric field (optional leading whitespace,
-/// one or two digits, nothing after — `2024- 02-29` parses and
-/// `2024-001-001` does not).
+/// `Strict` is the civil walk's whole-segment run (any digit
+/// width — `2024-001-001` and `2024-012-01` are values);
+/// `Lenient` is chrono's numeric field (one or two digits, nothing
+/// after — `2024-1-1` parses and `2024-001-001` does not).
 #[derive(Clone, Copy)]
 pub(super) enum FieldGrammar {
     Strict,
@@ -306,25 +294,17 @@ pub(super) enum FieldGrammar {
 /// only difference between the readers, and the digit set is not a
 /// difference: both arms read ASCII digits only.
 fn dashed_field(segment: &str, grammar: FieldGrammar) -> Option<u32> {
-    match grammar {
+    let width_admitted = match grammar {
         // The civil walk's whole-segment read: a digit run of any
         // width, the parse itself only the overflow check.
-        FieldGrammar::Strict => segment
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| segment.parse().ok())
-            .flatten(),
-        // Chrono's numeric field: leading whitespace skipped (any of
-        // `str::trim_start`'s set, as chrono's parser skips), one or
-        // two digits, the segment consumed whole.
-        FieldGrammar::Lenient => {
-            let body = segment.trim_start();
-            let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-            (digits == body.len() && (1..=2).contains(&digits))
-                .then(|| body.parse().ok())
-                .flatten()
-        }
-    }
+        FieldGrammar::Strict => true,
+        // Chrono's numeric field: one or two digits, the segment
+        // consumed whole.
+        FieldGrammar::Lenient => matches!(segment.len(), 1 | 2),
+    };
+    (width_admitted && segment.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| segment.parse().ok())
+        .flatten()
 }
 
 /// The dashed calendar spelling's one reader — the skeleton the civil
@@ -345,9 +325,8 @@ fn dashed_field(segment: &str, grammar: FieldGrammar) -> Option<u32> {
 /// past 9999 is ISO 8601's expanded form, which carries its sign
 /// (`+10000-01-01`, never `+1000000000-01-01`), and a year under four
 /// digits is no four-digit year at all. The part this reader sees is
-/// the one split's ([`split_date_time`]'s) date part, its edges already
-/// declined there; the whole-literal entry has no surrounding
-/// whitespace ([`parse_iso`]'s rule rejected it).
+/// the one split's ([`split_date_time`]'s) date part; the whole-literal
+/// entry has no whitespace ([`parse_iso`]'s rule rejected it).
 pub(super) fn parse_dashed_calendar(
     s: &str,
     grammar: FieldGrammar,
@@ -484,9 +463,7 @@ pub(super) enum Wall {
 /// ([`DATE_TIME_SEPARATORS`], either case — ISO 8601, as the reference
 /// engine reads it) separates the date from the time: a space-separated
 /// text is a rejection, never a silent rewrite, and neither part may
-/// touch whitespace at the split's edges — the designator's sides and
-/// the offset/bracket cut's alike ([`split_date_time`]'s decline, the
-/// part trim that rule replaced). The decoded clock then
+/// touch whitespace ([`parse_iso_typed`]'s rule). The decoded clock then
 /// answers the one classify→error step both decode seams share
 /// ([`checked_clock`] — the leap second first, then the
 /// seconds-fraction budget), on the same kind before the wall is
@@ -504,13 +481,10 @@ pub(super) fn parse_wall(
     // and the time text a plain part: empty on a date-only body (the
     // same midnight wall a bare trailing separator names) — never an
     // `Option` the arms below re-open or a sentinel the classifier is
-    // handed. A declined split — whitespace at a part's edge, against
-    // the designator or the zone cut — is the kind's own
-    // unparseable-text rejection, worded here once.
+    // handed.
     let (date_s, time_s) = match split {
         DateTimeSplit::DateTime { date, time } => (date, time),
         DateTimeSplit::DateOnly(date) => (date, ""),
-        DateTimeSplit::Declined => return Err(unparseable_temporal_text(kind)),
     };
     // The one clock decode, ahead of the ladder: the ladder below picks
     // only the date representation.
@@ -660,18 +634,9 @@ pub(super) const DATE_TIME_SEPARATORS: [char; 2] = ['T', 't'];
 
 /// The one date-time split of a datetime body, each outcome named: the
 /// date part and the time text around the first separator spelling
-/// ([`DATE_TIME_SEPARATORS`]); the date part alone when the body
-/// carries no separator (a date-only body); or [`DateTimeSplit::Declined`]
-/// — the unparseable text the wall seam ([`parse_wall`]) words on its
-/// kind — when whitespace sits at a part's edge, wherever the body's
-/// cuts left it: against the designator (a part's end beside the
-/// separator, the time part's start after it) or against the
-/// offset/bracket cut that produced the body ([`split_offset`], the
-/// bracket split in `zoned.rs`). Every edge the part trim this rule
-/// replaces silently removed, where the reference engine answers its
-/// cannot-parse family, either separator case included. Interior
-/// whitespace is not this rule's: away from the edges each part keeps
-/// its own field grammar (`2024- 02-29`, `12: 00`). Every reader of the
+/// ([`DATE_TIME_SEPARATORS`]), or the date part alone when the body
+/// carries no separator (a date-only body). The body carries no
+/// whitespace by now ([`parse_iso_typed`]'s rule). Every reader of the
 /// parts reads this one split: the zoned seam's date-only guard
 /// ([`DateTimeSplit::names_time_part`]) and the wall seam — its one
 /// clock decode ([`wall_body_clock`]) and its date ladder — and the
@@ -680,7 +645,6 @@ pub(super) const DATE_TIME_SEPARATORS: [char; 2] = ['T', 't'];
 pub(super) enum DateTimeSplit<'a> {
     DateTime { date: &'a str, time: &'a str },
     DateOnly(&'a str),
-    Declined,
 }
 
 impl DateTimeSplit<'_> {
@@ -688,10 +652,8 @@ impl DateTimeSplit<'_> {
     /// [`wall_body_clock`] states: a part is named only when the split
     /// found a separator and the part it split off is non-empty
     /// (`2024-02-29` and `2024-02-29T` both name no time part — the wall
-    /// seam reads the latter as midnight, the same class as the former),
-    /// and a declined body — whitespace at a part's edge — names none
-    /// either: the guard's rejection is the same unparseable text the
-    /// wall decode answers a declined body with. The zoned literal's
+    /// seam reads the latter as midnight, the same class as the former).
+    /// The zoned literal's
     /// date-only guard (`zoned::parse_zoned_dt`) reads this same fact
     /// off the one split it hands the wall seam, so the whole-literal
     /// rejection and the midnight completion answer one classification
@@ -702,22 +664,8 @@ impl DateTimeSplit<'_> {
 }
 
 pub(super) fn split_date_time(body: &str) -> DateTimeSplit<'_> {
-    // The edge rule over every part, on the one edge-whitespace
-    // predicate ([`edge_whitespace`]) the whole-string rule shares:
-    // whitespace at either edge of either part is the decline — the
-    // designator's sides and the offset/bracket cut's alike, wherever
-    // the body's cuts left the edge — the reference engine's rejection,
-    // never the part trim that silently removed it. No part begins
-    // with whitespace today (each starts at the literal's own start,
-    // which the whole-string rule keeps clean, and the cuts take
-    // suffixes), but the rule reads the edge wherever it sits — it
-    // leans on no distant invariant to hold.
     match body.split_once(DATE_TIME_SEPARATORS) {
-        Some((date, time)) if edge_whitespace(date) || edge_whitespace(time) => {
-            DateTimeSplit::Declined
-        }
         Some((date, time)) => DateTimeSplit::DateTime { date, time },
-        None if edge_whitespace(body) => DateTimeSplit::Declined,
         None => DateTimeSplit::DateOnly(body),
     }
 }

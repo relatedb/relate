@@ -3,7 +3,7 @@
 //! [`Value`] constructor for in-engine tests and as Cypher literals for
 //! end-to-end ones, and the shared case tables both test layers derive
 //! their rows from (the week-form controls, the designator-edge
-//! rejections) so the vocabularies cannot drift between the crates.
+//! and field-interior rejections) so the vocabularies cannot drift between the crates.
 
 use relate_core::{Temporal, Value};
 
@@ -82,18 +82,54 @@ pub const DESIGNATOR_EDGE_REJECTIONS: &[(&str, &str)] = &[
     ("datetime", "2024-02-29T10:15 [Europe/Stockholm]"),
 ];
 
-/// The CamelCase type name a [`DESIGNATOR_EDGE_REJECTIONS`] row's kind
-/// words its `Text cannot be parsed to a <Type>` tail with — the two
-/// datetime kinds the table carries. The unit layer pins the spelling
-/// against `TemporalKind::camel_name`, the engine's one vocabulary, so
-/// the mapping cannot drift.
-pub fn designator_edge_type_name(kind: &str) -> &'static str {
-    match kind {
-        "localdatetime" => "LocalDateTime",
-        "datetime" => "DateTime",
-        other => panic!("the designator-edge table carries only the datetime kinds, not {other}"),
-    }
-}
+/// The field-interior rejection rows: the constructor kind and the
+/// temporal literal spelling — whitespace after a `-`/`:` field
+/// separator, after a time kind's leading `T` (either case, any glyph),
+/// inside an offset or a fraction, across every string-taking temporal
+/// kind and the week/ordinal/compact forms — the reference engine's
+/// cannot-parse answers (2026.10.2). Shared by both test layers like
+/// [`DESIGNATOR_EDGE_REJECTIONS`].
+pub const FIELD_INTERIOR_REJECTIONS: &[(&str, &str)] = &[
+    // After a time kind's leading designator.
+    ("time", "T 12:00"),
+    ("localtime", "T 12:00"),
+    ("time", "T\t12:00"),
+    ("time", "t 12:00"),
+    ("time", "T 12:00Z"),
+    ("time", "T 12:00:30"),
+    ("time", "T\u{a0}12:00"),
+    // After a time field separator, offset and fraction included.
+    ("time", "12: 00"),
+    ("time", "T12: 00"),
+    ("time", "12:00: 30"),
+    ("localtime", "12: 00"),
+    ("localtime", "12:\u{a0}00"),
+    ("localtime", "12:\u{2009}00"),
+    ("time", "12:00:30. 5"),
+    ("time", "12:00+02: 00"),
+    ("time", "12:00+ 02:00"),
+    ("time", "12:00+02:0 0"),
+    // After a date field separator, calendar, week, ordinal and quarter
+    // spellings.
+    ("date", "2024- 02-29"),
+    ("date", "2024-02- 29"),
+    ("date", "2024- 2-29"),
+    ("date", "2024-W 09-1"),
+    ("date", "2024-W09- 1"),
+    ("date", "2024- 060"),
+    ("date", "2024-Q1- 1"),
+    ("date", "2024- 02"),
+    // The date-time kinds, on either side of the designator's fields.
+    ("localdatetime", "2024-02-29T12: 00"),
+    ("localdatetime", "2024-02-29T12:00: 30"),
+    ("localdatetime", "2024-02- 29T12:00"),
+    ("localdatetime", "2024-W 09-1T12:00"),
+    ("datetime", "2024-02-29T12:00: 30"),
+    ("datetime", "2024-02-29T12:00+02: 00"),
+    ("datetime", "2024-02-29T12:00+ 02:00"),
+    ("datetime", "2024-02-29T12:00:30.5+0 2:00"),
+    ("datetime", "2024-02- 29T12:00Z"),
+];
 
 /// The compact week-date spellings (a day digit present) carrying a
 /// signed year, with the kind whose literal answers the rejection —
@@ -120,8 +156,9 @@ pub const WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS: &[(&str, &str)] = &[
     ("datetime", "+10000W011T12:00[UTC]"),
 ];
 
-/// The unparseable-text message a
-/// [`WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS`] row answers with, in
+/// The unparseable-text message a rejection-table row
+/// ([`WEEK_FORM_SIGNED_COMPACT_DATE_REJECTIONS`], [`DESIGNATOR_EDGE_REJECTIONS`],
+/// [`FIELD_INTERIOR_REJECTIONS`]) answers with, in
 /// the engine's own wording — the one sentence builder itself
 /// (`TemporalKind::text_cannot_be_parsed_to`, reached through the
 /// constructor vocabulary's own classifier, the same one `parse_iso`
