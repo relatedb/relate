@@ -16,8 +16,7 @@ use crate::QueryResult;
 
 use super::super::take_frontier_counters;
 use super::rearival_tests::{multigraph, multigraph_case, pattern_body};
-use super::with_frontier_disabled;
-use crate::exec::kernels::take_kernel_engagements;
+use crate::exec::kernels::{take_kernel_engagements, with_kernels_disabled};
 
 /// The single answer cell of a one-row, one-column result.
 fn scalar(g: &Graph, cypher: &str) -> Value {
@@ -39,10 +38,11 @@ fn engaged(g: &Graph, cypher: &str) -> Value {
     answer
 }
 
-/// The answer ties with the stood-down DFS's: the same statement with the
-/// frontier disabled answers the same columns and rows.
+/// The answer ties with the stood-down DFS's: the same statement with all
+/// kernels (including frontier and chain DP) disabled answers the same columns
+/// and rows.
 fn assert_matches_dfs(g: &Graph, cypher: &str, rows: &QueryResult) {
-    let dfs = with_frontier_disabled(|| exec_cypher(g, cypher));
+    let dfs = with_kernels_disabled(|| exec_cypher(g, cypher));
     assert_eq!(rows.columns, dfs.columns, "{cypher}");
     assert_eq!(rows.rows, dfs.rows, "{cypher}");
 }
