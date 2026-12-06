@@ -12,18 +12,17 @@
 use super::*;
 use relate_names::SmallName;
 
-/// ADR-0191's `exception_rows` for the alias and reference groups (all 34
-/// are reference rows): the 18 rows whose existing meaning wins and so stay
-/// syntax errors (`NOT`, `DISTINCT` and `ALL` spellings) plus the 16
+/// ADR-0191's `exception_rows` for the alias and reference groups (all 30
+/// are reference rows): the 14 rows whose existing meaning wins and so stay
+/// syntax errors (`NOT` and `DISTINCT` spellings) plus the 16
 /// over-acceptance rows (literal and set-quantifier spellings Relate
 /// accepts where Neo4j rejects). Each exception row keeps the `relate`
 /// outcome recorded in `probe.tsv`; every other row of the two groups with
 /// `neo4j=accepted` parses.
-const EXCEPTION_IDS: [&str; 34] = [
+const EXCEPTION_IDS: [&str; 30] = [
     "ref-aggregate-arg/NOT",
     "ref-arithmetic/FALSE",
     "ref-arithmetic/TRUE",
-    "ref-comparison/ALL",
     "ref-comparison/DISTINCT",
     "ref-comparison/NOT",
     "ref-function-arg/ALL",
@@ -33,7 +32,6 @@ const EXCEPTION_IDS: [&str; 34] = [
     "ref-function-arg/TRUE",
     "ref-list-element/NOT",
     "ref-order-by/NOT",
-    "ref-property-base/ALL",
     "ref-property-base/DISTINCT",
     "ref-property-base/FALSE",
     "ref-property-base/INF",
@@ -41,7 +39,6 @@ const EXCEPTION_IDS: [&str; 34] = [
     "ref-property-base/NAN",
     "ref-property-base/NOT",
     "ref-property-base/TRUE",
-    "ref-return-bare/ALL",
     "ref-return-bare/DISTINCT",
     "ref-return-bare/NOT",
     "ref-subscript-base/FALSE",
@@ -51,7 +48,6 @@ const EXCEPTION_IDS: [&str; 34] = [
     "ref-subscript-base/TRUE",
     "ref-where/NOT",
     "ref-with-after-comma/NOT",
-    "ref-with-first/ALL",
     "ref-with-first/DISTINCT",
     "ref-with-first/NOT",
 ];
@@ -159,8 +155,8 @@ fn probe_alias_and_reference_rows_parse_as_decided() {
             );
         }
     }
-    assert_eq!(accepted_checked, 1157, "neo4j-accepted non-exception rows");
-    assert_eq!(exception_checked, 34, "exception rows");
+    assert_eq!(accepted_checked, 1161, "neo4j-accepted non-exception rows");
+    assert_eq!(exception_checked, EXCEPTION_IDS.len(), "exception rows");
 }
 
 /// ADR-0191 Decision point 2: the keyword after `AS` is the alias at all
@@ -242,7 +238,8 @@ fn keyword_literals_keep_their_literal_meaning() {
 /// DISTINCT/ALL modifiers and the in-`fn(` set quantifiers keep their
 /// meaning, and the resolutions rows that record a syntax error stay
 /// syntax errors (`res-return-distinct`, `res-with-distinct`,
-/// `res-count-distinct`, `res-return-not`, `res-all-ref`).
+/// `res-count-distinct`, `res-return-not`). ADR-0792: `ALL` with no return
+/// item after it is a variable; `RETURN ALL 1` keeps the modifier.
 #[test]
 fn keyword_reference_existing_meanings_keep_priority() {
     // `RETURN NOT true` is negation, not a variable named NOT.
@@ -298,9 +295,6 @@ fn keyword_reference_existing_meanings_keep_priority() {
         "WITH distinct RETURN 1",
         "RETURN count(distinct)",
         "RETURN not",
-        "WITH 1 AS `all` RETURN all AS r",
-        "RETURN ALL",
-        "WITH ALL RETURN 1",
     ] {
         assert!(parse(query).is_err(), "{query:?} must stay a syntax error");
     }
@@ -315,6 +309,38 @@ fn keyword_reference_existing_meanings_keep_priority() {
     // with no argument.
     for query in ["RETURN abs(DISTINCT)", "RETURN abs(ALL)"] {
         assert!(parse(query).is_ok(), "{query:?} stays accepted");
+    }
+}
+
+/// ADR-0792: `ALL` with no return item after it is a variable; `RETURN ALL 1`
+/// keeps the modifier (pinned in
+/// `keyword_reference_existing_meanings_keep_priority`).
+#[test]
+fn all_without_a_return_item_is_a_variable() {
+    // Each query's first RETURN item reads back as the variable `all`.
+    for query in [
+        "WITH 1 AS `all` RETURN all AS r",
+        "WITH 1 AS all RETURN all",
+        "WITH 1 AS all RETURN all, 2 AS b",
+        "WITH 1 AS all WITH all RETURN all ORDER BY all",
+        "UNWIND [1] AS all WITH all WHERE all = 1 RETURN all",
+    ] {
+        assert_eq!(
+            return_expr(&parse_ok(query)),
+            &Expr::Variable("all".into()),
+            "{query:?}"
+        );
+    }
+    // Before an infix-only operator `all` is the left operand.
+    for query in [
+        "WITH 'a' AS all RETURN all || 'b' AS r",
+        "WITH 1 AS all RETURN all < 2 AS r",
+    ] {
+        match &return_item(&parse_ok(query)).expr {
+            Expr::Binary(b) => assert_eq!(b.left, Expr::Variable("all".into()), "{query:?}"),
+            Expr::Comparison(c) => assert_eq!(c.left, Expr::Variable("all".into()), "{query:?}"),
+            other => panic!("{query:?}: expected an infix expression, got {other:?}"),
+        }
     }
 }
 

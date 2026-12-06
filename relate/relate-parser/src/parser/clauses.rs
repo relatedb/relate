@@ -480,16 +480,22 @@ impl<'a> Parser<'a> {
     /// CIP-199: consumes an optional `ALL` projection modifier directly
     /// after `RETURN`/`WITH` (explicit non-DISTINCT; semantically identical
     /// to omitting it -- `distinct: false` is already the default this is
-    /// called from). Only fires when `ALL` is *not* immediately followed by
-    /// `(`, since `ALL(` starts the pre-existing `all(x IN ... WHERE ...)`
-    /// quantifier expression (parsed as the first return item, e.g.
-    /// `RETURN all(x IN list WHERE x > 1)`) -- that usage must be left
-    /// completely untouched. `RETURN ALL DISTINCT ...` deliberately isn't
-    /// special-cased here: after consuming `ALL`, `DISTINCT` is not a valid
-    /// return item, so `parse_return_items` naturally raises the syntax
-    /// error the CIP calls for (ALL and DISTINCT are mutually exclusive).
+    /// called from). `ALL` is the modifier only when a return item can
+    /// follow it (ADR-0792): `ALL(` starts the `all(x IN ... WHERE ...)`
+    /// quantifier expression, and when the next token ends the item -- a
+    /// `,`, a member access `.`, an infix-only operator, or the clause-end
+    /// set `group_by_ends_clause` reads (`AS`, a tail or clause keyword, the
+    /// statement end) -- `ALL` is an ordinary variable being projected
+    /// (`WITH 1 AS all RETURN all`), the keyword-priority rule
+    /// [`Self::distinct_is_modifier`] applies to `DISTINCT` before `AS`.
+    /// `RETURN ALL DISTINCT ...` stays a syntax error either way: `DISTINCT`
+    /// is neither a return item nor a token that can follow a variable.
     pub(super) fn consume_return_all_modifier(&mut self) {
-        if self.all_is_set_quantifier() {
+        let next = self.peek_at(1).ty;
+        let item_follows = !(self.group_by_ends_clause(1)
+            || matches!(next, TokenType::Comma | TokenType::Dot)
+            || next.is_infix_only_operator());
+        if self.all_is_set_quantifier() && item_follows {
             self.next_token();
         }
     }
