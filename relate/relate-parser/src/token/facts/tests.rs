@@ -137,9 +137,20 @@ fn the_operand_introducing_set_is_pinned() {
 
 /// This module's side of the pattern-head split: the canonical
 /// predicate (`is_relationship_start`) owns the pair; `-` still
-/// introduces (binary subtraction), `<-` carries neither fact.
+/// introduces (binary subtraction), `<-` and the relationship
+/// patterns' Unicode spellings carry neither fact — they have no
+/// operator half.
 #[test]
 fn the_pattern_head_split_is_pinned() {
     assert_eq!(token_facts(TokenType::Dash), TokenFact::IntroducesOperand);
     assert_eq!(token_facts(TokenType::ArrowLeft), TokenFact::Neither);
+    assert_eq!(token_facts(TokenType::UnicodeDash), TokenFact::Neither);
+    assert_eq!(
+        token_facts(TokenType::UnicodeLeftArrowHead),
+        TokenFact::Neither
+    );
+    assert_eq!(
+        token_facts(TokenType::UnicodeRightArrowHead),
+        TokenFact::Neither
+    );
 }

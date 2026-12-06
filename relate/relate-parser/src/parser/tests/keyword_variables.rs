@@ -316,7 +316,7 @@ fn test_inline_where_lookahead_tokens() {
 
     // (query, element extractor, expected variable of the element the
     // keyword sits in, whether the element carries an inline WHERE)
-    let cases: [(&str, Element, Option<&str>, bool); 10] = [
+    let cases: [(&str, Element, Option<&str>, bool); 12] = [
         (
             "MATCH (WHERE) RETURN `WHERE`",
             node_element,
@@ -355,6 +355,18 @@ fn test_inline_where_lookahead_tokens() {
         ),
         (
             "MATCH (WHERE)<--(b) RETURN `WHERE`",
+            node_element,
+            Some("WHERE"),
+            false,
+        ),
+        (
+            "MATCH (WHERE)––(b) RETURN `WHERE`",
+            node_element,
+            Some("WHERE"),
+            false,
+        ),
+        (
+            "MATCH (WHERE)⟨–[r]–(b) RETURN `WHERE`",
             node_element,
             Some("WHERE"),
             false,
@@ -937,13 +949,24 @@ fn test_keyword_path_variable_after_mode_prefix_still_rejected() {
 /// before the head), so `MATCH (WHERE) < - [:R] - (b)` binds `WHERE` as
 /// the node variable and reads the relationship as incoming — the same
 /// reading live Neo4j 2026.10 gives it. The spaced head never reaches the
-/// WHERE lookahead itself (see `peek_pattern_name_is_variable`).
+/// WHERE lookahead itself (see `peek_pattern_name_is_variable`); the
+/// Unicode left-head spellings compose the same way — the
+/// `oC_LeftArrowHead` character, and the ASCII `<` spaced from a
+/// `oC_Dash` head dash.
 #[test]
 fn spaced_left_head_composes_with_a_where_named_variable() {
-    let stmt = parse_ok("MATCH (WHERE) < - [:R] - (b) RETURN b");
-    assert_eq!(
-        first_node(&stmt).variable.as_ref(),
-        Some(&SmallName::from_name("WHERE"))
-    );
-    assert_eq!(second_rel(&stmt).direction, Direction::Left);
+    for (q, want) in [
+        ("MATCH (WHERE) < - [:R] - (b) RETURN b", Direction::Left),
+        ("MATCH (WHERE) ⟨ – [:R] - (b) RETURN b", Direction::Left),
+        ("MATCH (WHERE) < – [:R] – (b) RETURN b", Direction::Left),
+        ("MATCH (WHERE) ⟨–[r]–(b) RETURN b", Direction::Left),
+    ] {
+        let stmt = parse_ok(q);
+        assert_eq!(
+            first_node(&stmt).variable.as_ref(),
+            Some(&SmallName::from_name("WHERE")),
+            "{q}"
+        );
+        assert_eq!(second_rel(&stmt).direction, want, "{q}");
+    }
 }

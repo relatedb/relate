@@ -177,8 +177,14 @@ fn token_facts(ty: TokenType) -> TokenFact {
         | TokenType::REDUCE
         | TokenType::SPATIAL
         // `<-`, the other pattern head, carries no fact (the canonical
-        // predicate owns the pair).
+        // predicate owns the pair) — and so do the relationship
+        // pattern's Unicode spellings: unlike `-` they have no operator
+        // half, their classification admitting them only where a
+        // pattern head or tail can appear.
         | TokenType::ArrowLeft
+        | TokenType::UnicodeDash
+        | TokenType::UnicodeLeftArrowHead
+        | TokenType::UnicodeRightArrowHead
         | TokenType::EXPLAIN
         | TokenType::PROFILE => TokenFact::Neither,
     }

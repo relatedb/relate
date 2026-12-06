@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 
-use crate::token::{lookup_keyword, Token, TokenType};
+use crate::token::{
+    lookup_keyword, pattern_symbols::unicode_pattern_symbol, Token, TokenType,
+    INVALID_UNICODE_CHARACTER_DETAIL,
+};
 use crate::unicode_identifier;
 
 mod ascii;
@@ -368,10 +371,7 @@ impl<'a> Lexer<'a> {
                     self.read_identifier(line, col);
                 }
                 _ => {
-                    // A decoded non-ASCII character that is not an identifier
-                    // start is ONE invalid Unicode character, not one mojibake
-                    // error per UTF-8 byte (LABS-188).
-                    self.read_invalid_char(line, col);
+                    self.read_pattern_symbol_or_invalid(line, col);
                 }
             }
         }
@@ -700,6 +700,24 @@ impl<'a> Lexer<'a> {
         true
     }
 
+    /// Consume and report one character that opens no token and no
+    /// identifier: a relationship pattern's Unicode spelling
+    /// (`token/pattern_symbols.rs`, ADR-0794) emits its own
+    /// single-character token; every other decoded character falls
+    /// through to the invalid report.
+    fn read_pattern_symbol_or_invalid(&mut self, line: usize, col: usize) {
+        let classified = self
+            .peek_char()
+            .and_then(|(c, len)| unicode_pattern_symbol(c).map(|ty| (ty, len)));
+        if let Some((ty, len)) = classified {
+            let start = self.pos;
+            self.advance_by(len);
+            self.emit(ty, self.slice(start, self.pos), line, col);
+        } else {
+            self.read_invalid_char(line, col);
+        }
+    }
+
     /// Consume and report one character that opens neither a token nor an
     /// identifier: a decoded non-ASCII character is ONE
     /// `InvalidUnicodeCharacter` error token covering all of its UTF-8 bytes
@@ -713,7 +731,7 @@ impl<'a> Lexer<'a> {
                     format!("invalid unicode character: {c}"),
                     line,
                     col,
-                    "InvalidUnicodeCharacter",
+                    INVALID_UNICODE_CHARACTER_DETAIL,
                 );
                 return;
             }

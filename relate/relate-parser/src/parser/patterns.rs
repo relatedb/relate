@@ -568,18 +568,19 @@ impl<'a> Parser<'a> {
     /// one-token lookahead:
     ///
     /// - a leading `WHERE` is the variable only when the next token cannot
-    ///   start the inline element predicate (`)`, `]`, `:`, `IS`, `$`, `-`,
-    ///   `<-`, `WHERE`); otherwise the inline-predicate meaning wins, so
+    ///   start the inline element predicate (`)`, `]`, `:`, `IS`, `$`,
+    ///   `WHERE`) or a relationship head (the head spellings are read
+    ///   through [`TokenType::is_relationship_start`], so their `oC_Dash`
+    ///   and `oC_LeftArrowHead` Unicode alternatives are members by
+    ///   derivation); otherwise the inline-predicate meaning wins, so
     ///   `(WHERE 1 = 1)` stays an anonymous element with a predicate while
     ///   `(WHERE)` and `(where WHERE true)` read `WHERE` as the variable.
-    ///   The `-`/`<-` entries are the fused relationship spellings of
-    ///   ADR-0191's recorded set; a spaced left head never reaches this
-    ///   lookahead — it can only continue a path *after* the element
-    ///   closes, so `MATCH (WHERE) < - [:R] - (b)` reads `WHERE` as the
-    ///   variable through the `)` entry (the same reading live Neo4j
-    ///   2026.10 gives it), and the expression-context claim of a spaced
-    ///   head stays the deferred split recorded on
-    ///   `TokenType::is_relationship_start`;
+    ///   A spaced left head never reaches this lookahead — it can only
+    ///   continue a path *after* the element closes, so `MATCH (WHERE) < -
+    ///   [:R] - (b)` reads `WHERE` as the variable through the `)` entry
+    ///   (the same reading live Neo4j 2026.10 gives it), and the
+    ///   expression-context claim of a spaced head stays the deferred
+    ///   split recorded on `TokenType::is_relationship_start`;
     /// - a leading `IS` is the variable only when the next token cannot
     ///   start a label spec; otherwise the variable-less GPM
     ///   label-introducer meaning wins, so `(IS)`/`[IS]` read `IS` as the
@@ -598,17 +599,19 @@ impl<'a> Parser<'a> {
             return false;
         }
         match ty {
-            TokenType::WHERE => matches!(
-                self.peek_at(offset + 1).ty,
-                TokenType::RightParen
-                    | TokenType::RightBracket
-                    | TokenType::Colon
-                    | TokenType::IS
-                    | TokenType::Parameter
-                    | TokenType::Dash
-                    | TokenType::ArrowLeft
-                    | TokenType::WHERE
-            ),
+            TokenType::WHERE => {
+                let next = self.peek_at(offset + 1).ty;
+                next.is_relationship_start()
+                    || matches!(
+                        next,
+                        TokenType::RightParen
+                            | TokenType::RightBracket
+                            | TokenType::Colon
+                            | TokenType::IS
+                            | TokenType::Parameter
+                            | TokenType::WHERE
+                    )
+            }
             TokenType::IS => self.peek_is_binds_pattern_name_at(offset),
             _ => true,
         }
@@ -750,21 +753,30 @@ impl<'a> Parser<'a> {
     ///   comparison `>` never reaches this position (those are read
     ///   inside the bracket WHERE, or in the clause after the pattern
     ///   ends).
+    ///
+    ///   Every position takes either spelling family, mixed freely: the
+    ///   plain head dash and the tail dash accept the `oC_Dash` Unicode
+    ///   alternatives beside the ASCII `-`, the spaced left head is the
+    ///   ASCII `<` or a `oC_LeftArrowHead` alternative followed by a dash
+    ///   of either family, and the spaced right head is the ASCII `>` or
+    ///   a `oC_RightArrowHead` alternative (the lexer emits each
+    ///   Unicode spelling as its own single-character token, so the
+    ///   fused and spaced arms compose them without a fusion matrix).
     fn read_relationship_heads(&mut self, rel: &mut RelPattern) -> ParseResult<(bool, bool)> {
         let tok = self.next_token();
         let left_arrow = match tok.ty {
             TokenType::ArrowLeft => true,
-            TokenType::Dash => false,
-            TokenType::LessThan => {
+            TokenType::LessThan | TokenType::UnicodeLeftArrowHead => {
                 let dash = self.next_token();
-                if dash.ty != TokenType::Dash {
+                if !dash.ty.is_pattern_dash() {
                     return Err(self.error_at_token(
                         &dash,
-                        format!("expected - after <, got {:?}", dash.literal),
+                        format!("expected - after {}, got {:?}", tok.literal, dash.literal),
                     ));
                 }
                 true
             }
+            ty if ty.is_pattern_dash() => false,
             _ => {
                 return Err(
                     self.error_at_token(&tok, format!("expected - or <-, got {:?}", tok.literal))
@@ -783,10 +795,14 @@ impl<'a> Parser<'a> {
                 format!("expected -> or -, got {:?}", right_tok.literal),
             ));
         }
-        // The tail dash carries the arrowhead when a spaced `>` follows it.
+        // The tail dash carries the arrowhead when a spaced `>` — the
+        // ASCII or the oC_RightArrowHead spelling — follows it.
         let right_head = if right_tok.ty == TokenType::ArrowRight {
             true
-        } else if self.peek_type() == TokenType::GreaterThan {
+        } else if matches!(
+            self.peek_type(),
+            TokenType::GreaterThan | TokenType::UnicodeRightArrowHead
+        ) {
             self.next_token();
             true
         } else {

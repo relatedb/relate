@@ -619,64 +619,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect(&mut self, ty: TokenType) -> ParseResult<Token<'a>> {
-        let tok = self.next_token();
-        if tok.ty != ty {
-            return Err(self.expected_token_error(ty, &tok));
-        }
-        Ok(tok)
-    }
-
-    /// The `expected <ty>, got <tok>` error at `tok`, shared by every
-    /// single-token expectation.
-    fn expected_token_error(&self, ty: TokenType, tok: &Token) -> ParseError {
-        self.error_at_token(
-            tok,
-            format!("expected {:?}, got {:?} ({:?})", ty, tok.literal, tok.ty),
-        )
-    }
-
-    /// Like [`Parser::expect`] but tags the raised error with a specific
-    /// openCypher-TCK error *detail* name. Used at grammar positions
-    /// where a mismatch has a more precise classification than the generic
-    /// `UnexpectedSyntax` — e.g. the closing `]` of a relationship pattern
-    /// (`InvalidRelationshipPattern`).
-    fn expect_detail(&mut self, ty: TokenType, detail: &'static str) -> ParseResult<Token<'a>> {
-        let tok = self.next_token();
-        if tok.ty != ty {
-            return Err(self.expected_token_error(ty, &tok).with_detail(detail));
-        }
-        Ok(tok)
-    }
-
-    fn error(&self, msg: impl Into<String>) -> ParseError {
-        let tok = self.peek();
-        self.error_at_token(tok, msg)
-    }
-
-    fn error_at_token(&self, tok: &Token, msg: impl Into<String>) -> ParseError {
-        let err = ParseError::new(msg, tok.line, tok.col).with_source(self.source);
-        // A lexer error token (malformed number/unicode literal) carries the
-        // specific openCypher-TCK error *detail* it should surface — propagate
-        // it so the raised parse error reports e.g. `InvalidNumberLiteral`
-        // instead of the generic `UnexpectedSyntax`. Non-error
-        // tokens carry no detail, so this is a no-op for the common case.
-        match tok.detail {
-            Some(detail) => err.with_detail(detail),
-            None => err,
-        }
-    }
-
-    /// A violated parser-internal invariant (e.g. the `parse_postfix`
-    /// namespace-call state machine reaching a state the memoized scan's
-    /// verdict rules out). The query engine's contract is typed errors,
-    /// never panics, so even a "cannot happen" state surfaces as a typed
-    /// parse error whose message marks it as an internal bug rather than a
-    /// user-syntax problem.
-    fn internal_error(&self, msg: impl Into<String>) -> ParseError {
-        self.error(format!("internal parser error: {}", msg.into()))
-    }
-
     // ---- Top level ----
 
     depth_guard_family! {
@@ -879,6 +821,10 @@ mod annotations;
 mod case;
 mod clauses;
 mod definitions;
+// The error-construction family (`expect`/`expect_detail`, the error
+// constructors) — one child-module impl block so the hub stays under
+// the 1k-line gate (LABS-311).
+mod errors;
 mod expressions;
 mod interp;
 mod is_predicate;

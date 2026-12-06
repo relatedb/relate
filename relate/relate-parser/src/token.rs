@@ -5,6 +5,12 @@ use std::borrow::Cow;
 // derives from — a submodule of the token module with the other kind
 // predicates (its file lives at `token/facts.rs`).
 mod facts;
+// The relationship patterns' Unicode spelling alphabet (ADR-0794): the
+// production code-point tables, the one vocabulary mapping, and the
+// classification predicate derived from it. `pub(crate)` so the lexer's
+// fallback reader and the tests read the same table — the vocabulary's
+// one home, beside the kind predicates.
+pub(crate) mod pattern_symbols;
 
 /// Token types for the Cypher lexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,15 +57,24 @@ pub enum TokenType {
     Dash,         // -
     ArrowRight,   // ->
     ArrowLeft,    // <-
-    FatArrow,     // => (CIP-176/CIP-187 graph type declaration syntax)
-    Star,         // *
-    Plus,         // +
-    Slash,        // /
-    Percent,      // %
-    Caret,        // ^
-    DotDot,       // ..
-    Bang,         // ! (CIP-102 NOT NULL type shorthand; also GQL label negation, CIP-14)
-    Ampersand,    // & (GQL label expression conjunction, CIP-14)
+    // The openCypher relationship-pattern productions' Unicode
+    // alternatives, each one single-character token (the code-point
+    // tables live in the lexer's one classification,
+    // `lexer::unicode_pattern_symbol`): pattern spellings only — every
+    // operator site matches `Dash` exactly, so the Unicode dash never
+    // spells arithmetic or unary minus.
+    UnicodeDash,           // the oC_Dash alternatives (– — − ‐ ‑ ‒ ― ­ ﹘ ﹣ －)
+    UnicodeLeftArrowHead,  // the oC_LeftArrowHead alternatives (⟨ 〈 ﹤ ＜)
+    UnicodeRightArrowHead, // the oC_RightArrowHead alternatives (⟩ 〉 ﹥ ＞)
+    FatArrow,              // => (CIP-176/CIP-187 graph type declaration syntax)
+    Star,                  // *
+    Plus,                  // +
+    Slash,                 // /
+    Percent,               // %
+    Caret,                 // ^
+    DotDot,                // ..
+    Bang,                  // ! (CIP-102 NOT NULL type shorthand; also GQL label negation, CIP-14)
+    Ampersand,             // & (GQL label expression conjunction, CIP-14)
 
     // Comparison operators
     Equals,       // =
@@ -141,10 +156,35 @@ pub enum TokenType {
     NAN,      // NaN literal (CIP-55)
 }
 
+/// The [`crate::error::ParseError::detail`] tag naming the
+/// character-level rejection of a Unicode character no token rule
+/// accepts — raised by the lexer's `read_invalid_char` for
+/// unclassified characters and by the parser where a grammar position
+/// surfaces one of the relationship patterns' Unicode spellings (see
+/// [`TokenType::is_unicode_pattern_symbol`]). One spelling shared by
+/// both sites, so the detail the openCypher TCK pins (the
+/// Mathematical3 subtraction query) never drifts between them.
+pub(crate) const INVALID_UNICODE_CHARACTER_DETAIL: &str = "InvalidUnicodeCharacter";
+
 impl TokenType {
+    /// The `oC_Dash` spelling family — the ASCII `-` beside its Unicode
+    /// alternatives: every dash position of a relationship pattern (the
+    /// plain head, the dash after a left head, the tail) takes either
+    /// member, mixed freely. The one home of the pair — the head and
+    /// tail sets below derive from it, and
+    /// [`Parser::read_relationship_heads`]' dash positions read through
+    /// it, so the next dash spelling the grammar admits lands here
+    /// alone.
+    pub(crate) fn is_pattern_dash(self) -> bool {
+        matches!(self, Self::Dash | Self::UnicodeDash)
+    }
+
     /// A relationship pattern's start after a node pattern's `)`: the `-`
-    /// of `-[…]`/`--` or the `<-` of an incoming edge — the token pair
-    /// that tells a pattern (a predicate, a comprehension) from a
+    /// of `-[…]`/`--` or the `<-` of an incoming edge — plus their
+    /// openCypher Unicode spellings, the single-character `oC_Dash` and
+    /// `oC_LeftArrowHead` alternatives (a plain `–` head; the `⟨` of
+    /// `⟨–`, whose dash the pattern reader consumes next) — the token
+    /// pair that tells a pattern (a predicate, a comprehension) from a
     /// parenthesized expression. Consulted by the node-pattern lookahead
     /// gate and the schema reader's FOR-target discrimination; the
     /// pattern-body element loops spell the pair inside their wider
@@ -153,28 +193,32 @@ impl TokenType {
     /// Three consumer classes, one deliberate split:
     ///
     /// - the expression-context gates (the pattern-predicate and
-    ///   comprehension lookaheads) consult this fused pair only: there a
+    ///   comprehension lookaheads) consult this head set only: there a
     ///   `<` after a `)` keeps its comparison meaning (`RETURN (a) < -1`
-    ///   is a comparison against a negated operand), so the spaced left
-    ///   head is never claimed in an expression;
-    /// - the schema DDL FOR-target lookaheads are deliberately fused-only
-    ///   too — a deferred acceptance, not an expression context: no
-    ///   verified behavior exists yet for a spaced `< -` head in
-    ///   `CREATE INDEX/CONSTRAINT … FOR () < - [r:R] - ()`, so they keep
-    ///   rejecting it until one does;
+    ///   is a comparison against a negated operand), so the ASCII
+    ///   spaced left head is never claimed in an expression — the
+    ///   Unicode left head carries no comparison meaning and is claimed
+    ///   wherever it appears;
+    /// - the schema DDL FOR-target lookaheads follow this same head set:
+    ///   the spaced `< -` head is the one spelling still excluded there,
+    ///   a deferred acceptance — no verified behavior exists yet for it
+    ///   in `CREATE INDEX/CONSTRAINT … FOR () < - [r:R] - ()`;
     /// - the pattern-body element loops admit the full set through
     ///   [`Self::is_pattern_body_relationship_start`], the documented
     ///   superset.
     pub(crate) fn is_relationship_start(self) -> bool {
-        matches!(self, Self::Dash | Self::ArrowLeft)
+        self.is_pattern_dash() || matches!(self, Self::ArrowLeft | Self::UnicodeLeftArrowHead)
     }
 
     /// The tokens that close a relationship pattern after its head and
     /// optional bracket body: the tail `-` (a spaced `>` may follow it)
-    /// or the glued `->`. `Parser::read_relationship_heads` reads the
-    /// tail through this set.
+    /// or the glued `->` — the tail dash in either of its `oC_Dash`
+    /// spellings, ASCII or Unicode. The Unicode right head is not a
+    /// tail: it only ever follows one (`-⟩`, `–>`), read by the head
+    /// reader's spaced-right peek. `Parser::read_relationship_heads`
+    /// reads the tail through this set.
     pub(crate) fn is_relationship_tail(self) -> bool {
-        matches!(self, Self::Dash | Self::ArrowRight)
+        self.is_pattern_dash() || self == Self::ArrowRight
     }
 
     /// The tokens that can follow a relationship head (`-` or `<-`)
@@ -190,13 +234,16 @@ impl TokenType {
 
     /// The pattern-body superset of [`Self::is_relationship_start`]:
     /// every token that opens a relationship element arm inside a
-    /// pattern body -- the fused pair (derived, so the superset holds by
-    /// construction), the spaced left head `< -` (a LessThan whose head
-    /// dash follows), and the stranded `->` of the single-dash form,
-    /// which the loop routes into the relationship head error instead of
-    /// a generic clause error. Consulted by the pattern-body element
-    /// loops and the unquantified-group juxtaposition rejection; never
-    /// by an expression-context gate or a DDL lookahead (see
+    /// pattern body -- the head set (derived, so the superset holds by
+    /// construction and carries the Unicode dash and left-head
+    /// spellings with it), the spaced left head `< -` (a LessThan whose
+    /// head dash follows), and the stranded `->` of the single-dash
+    /// form, which the loop routes into the relationship head error
+    /// instead of a generic clause error. A stranded Unicode right head
+    /// is deliberately absent, mirroring the stranded ASCII `>`: it
+    /// answers the generic clause error. Consulted by the pattern-body
+    /// element loops and the unquantified-group juxtaposition rejection;
+    /// never by an expression-context gate or a DDL lookahead (see
     /// [`Self::is_relationship_start`] for the split).
     pub(crate) fn is_pattern_body_relationship_start(self) -> bool {
         matches!(self, Self::LessThan | Self::ArrowRight) || self.is_relationship_start()

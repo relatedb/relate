@@ -11,6 +11,34 @@ use relate_model::identifier::{quote_identifier_always, quote_identifier_shaped}
 // through `use super::*`) — no test site decodes the byte-literal table
 // inline.
 
+/// The three Unicode pattern spellings widen exactly the pattern
+/// classification predicates: the Unicode dash is a plain head and a
+/// tail; the Unicode left head opens a head (its dash read next by the
+/// pattern reader) but is never a tail; the Unicode right head is only
+/// the spaced right head after a tail — never a tail or a head start,
+/// which is what keeps every single-dash form rejected. No operator
+/// fact widens with them: arithmetic minus stays `TokenType::Dash`.
+#[test]
+fn test_unicode_pattern_symbols_widen_the_pattern_classification_only() {
+    let dash = TokenType::UnicodeDash;
+    assert!(dash.is_relationship_start(), "{dash:?}");
+    assert!(dash.is_relationship_tail(), "{dash:?}");
+    assert!(dash.continues_relationship_head(), "{dash:?}");
+    assert!(dash.is_pattern_body_relationship_start(), "{dash:?}");
+
+    let left = TokenType::UnicodeLeftArrowHead;
+    assert!(left.is_relationship_start(), "{left:?}");
+    assert!(left.is_pattern_body_relationship_start(), "{left:?}");
+    assert!(!left.is_relationship_tail(), "{left:?}");
+    assert!(!left.continues_relationship_head(), "{left:?}");
+
+    let right = TokenType::UnicodeRightArrowHead;
+    assert!(!right.is_relationship_start(), "{right:?}");
+    assert!(!right.is_relationship_tail(), "{right:?}");
+    assert!(!right.continues_relationship_head(), "{right:?}");
+    assert!(!right.is_pattern_body_relationship_start(), "{right:?}");
+}
+
 #[test]
 fn test_lookup_keyword() {
     assert_eq!(lookup_keyword("MATCH"), TokenType::MATCH);

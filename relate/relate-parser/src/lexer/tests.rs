@@ -1,5 +1,26 @@
 use super::string::decode_char;
 use super::*;
+use crate::token::pattern_symbols::{unicode_pattern_symbol, PATTERN_SYMBOLS};
+
+/// The one lookalike probe set: decoded non-ASCII code points that stay
+/// invalid characters — dash- and arrowhead-like code points outside the
+/// `oC_Dash`/`oC_LeftArrowHead`/`oC_RightArrowHead` productions, plus the
+/// emoji, section sign and BOM that were never dash-like. Both homes
+/// iterate it: the invalid-character test asserts each member's
+/// one-token `InvalidUnicodeCharacter` rejection, the alternatives test
+/// asserts none of them classifies as a pattern symbol.
+const NON_PRODUCTION_PROBES: [char; 10] = [
+    '\u{1806}',  // mongolian todo soft hyphen (dash-like, not oC_Dash)
+    '\u{058A}',  // armenian hyphen
+    '\u{2043}',  // hyphen bullet
+    '\u{2039}',  // single left-pointing angle quotation mark
+    '\u{2329}',  // left-pointing angle bracket (the deprecated one, not U+3008)
+    '\u{203A}',  // single right-pointing angle quotation mark
+    '\u{232A}',  // right-pointing angle bracket (deprecated, not U+3009)
+    '\u{1F600}', // emoji
+    '\u{00A7}',  // section sign
+    '\u{FEFF}',  // byte-order mark (not whitespace)
+];
 
 fn tok_types(input: &str) -> Vec<TokenType> {
     tokenize(input).iter().map(|t| t.ty).collect()
@@ -78,16 +99,11 @@ fn test_invalid_multibyte_char_is_one_error_with_detail() {
     // that is not an identifier start is ONE invalid character, not one
     // mojibake error token per UTF-8 byte, and carries the TCK
     // `InvalidUnicodeCharacter` detail. The probes stay invalid once
-    // Unicode identifiers land (dashes, emoji, section sign, BOM).
-    for c in [
-        '\u{2014}',  // em dash
-        '\u{2013}',  // en dash
-        '\u{2212}',  // minus sign
-        '\u{2010}',  // hyphen
-        '\u{1F600}', // emoji
-        '\u{00A7}',  // section sign
-        '\u{FEFF}',  // byte-order mark (not whitespace)
-    ] {
+    // Unicode identifiers land and once the relationship patterns'
+    // oC_Dash/oC_LeftArrowHead/oC_RightArrowHead alternatives lex as
+    // their own tokens — the shared lookalike set in
+    // [`NON_PRODUCTION_PROBES`].
+    for c in NON_PRODUCTION_PROBES {
         let owned = c.to_string();
         let tokens = tokenize(&owned);
         assert_eq!(tokens.len(), 1, "expected one token for {c:?}: {tokens:?}");
@@ -108,10 +124,11 @@ fn test_invalid_multibyte_char_is_one_error_with_detail() {
 
 #[test]
 fn test_invalid_unicode_hyphen_lexes_following_integer() {
-    // The Mathematical3 [1] query: the em dash is one error token and lexing
+    // A dash-like code point OUTSIDE the oC_Dash production (U+1806,
+    // three bytes like the em dash) is one error token and lexing
     // resumes after all three of its bytes, so `41` is still an Integer
     // token at its own (byte) column.
-    let tokens = tokenize("RETURN 42 \u{2014} 41");
+    let tokens = tokenize("RETURN 42 \u{1806} 41");
     let types: Vec<_> = tokens.iter().map(|t| t.ty).collect();
     assert_eq!(
         types,
@@ -124,10 +141,88 @@ fn test_invalid_unicode_hyphen_lexes_following_integer() {
     );
     let err = &tokens[2];
     assert_eq!(err.detail, Some("InvalidUnicodeCharacter"));
-    assert!(err.literal.contains('\u{2014}'));
+    assert!(err.literal.contains('\u{1806}'));
     assert_eq!(err.col, 11);
     assert_eq!(tokens[3].literal, "41");
     assert_eq!(tokens[3].col, 15);
+}
+
+#[test]
+fn test_unicode_dash_and_arrowhead_alternatives_classify() {
+    // The openCypher grammar's oC_Dash (12 spellings — the ASCII `-`
+    // plus 11 Unicode alternatives), oC_LeftArrowHead and
+    // oC_RightArrowHead (ASCII `<`/`>` plus four Unicode alternatives
+    // each): every Unicode member classifies into its single-character
+    // token type through the one mapping. The production sizes are type
+    // facts of the tables themselves (`[char; 11]`, `[char; 4]`), so a
+    // size change is an edit at the declaration. The ASCII members keep
+    // their own historical tokens — `-` stays `Dash` (its arithmetic
+    // half), `<`/`>` stay the comparison operators and fuse into
+    // `<-`/`->` — so they do not classify here.
+    for (table, ty) in PATTERN_SYMBOLS {
+        for c in table {
+            assert_eq!(unicode_pattern_symbol(*c), Some(ty), "{c:?}");
+            let owned = c.to_string();
+            let tokens = tokenize(&owned);
+            assert_eq!((tokens.len(), tokens[0].ty), (1, ty), "{c:?}: {tokens:?}");
+            assert_eq!(tokens[0].literal.as_ref(), owned.as_str(), "{c:?}");
+            assert_eq!(tokens[0].detail, None, "{c:?}");
+        }
+    }
+    // No lookalike classifies; their token-level rejection is pinned by
+    // the invalid-character probes above.
+    for c in NON_PRODUCTION_PROBES {
+        assert_eq!(unicode_pattern_symbol(c), None, "{c:?}");
+    }
+}
+
+#[test]
+fn test_unicode_dash_pattern_tokens_shape_and_positions() {
+    // A Unicode-spelled relationship pattern lexes to one token per
+    // spelling character — no fusion, the ASCII `->`/`<-` have no
+    // Unicode twins — and the columns stay byte-based like every
+    // multibyte token: `MATCH (a)` is nine bytes and the en dash three,
+    // so the bracket body opens at column 13.
+    assert_eq!(
+        tok_types("MATCH (a)–[r]–>(b)"),
+        vec![
+            TokenType::MATCH,
+            TokenType::LeftParen,
+            TokenType::Identifier,
+            TokenType::RightParen,
+            TokenType::UnicodeDash,
+            TokenType::LeftBracket,
+            TokenType::Identifier,
+            TokenType::RightBracket,
+            TokenType::UnicodeDash,
+            TokenType::GreaterThan,
+            TokenType::LeftParen,
+            TokenType::Identifier,
+            TokenType::RightParen,
+        ]
+    );
+    assert_eq!(
+        tok_types("MATCH (a)⟨–[r]–⟩(b)"),
+        vec![
+            TokenType::MATCH,
+            TokenType::LeftParen,
+            TokenType::Identifier,
+            TokenType::RightParen,
+            TokenType::UnicodeLeftArrowHead,
+            TokenType::UnicodeDash,
+            TokenType::LeftBracket,
+            TokenType::Identifier,
+            TokenType::RightBracket,
+            TokenType::UnicodeDash,
+            TokenType::UnicodeRightArrowHead,
+            TokenType::LeftParen,
+            TokenType::Identifier,
+            TokenType::RightParen,
+        ]
+    );
+    let tokens = tokenize("MATCH (a)–[r]–(b)");
+    assert_eq!((tokens[4].line, tokens[4].col), (1, 10), "{tokens:?}");
+    assert_eq!((tokens[5].line, tokens[5].col), (1, 13), "{tokens:?}");
 }
 
 #[test]

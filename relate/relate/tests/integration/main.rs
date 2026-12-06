@@ -243,6 +243,7 @@ mod type_error_classes;
 mod typed_ir_exprs;
 mod unary_minus_duration;
 mod undefined_variable;
+mod unicode_dash_patterns;
 mod unicode_identifiers;
 mod unique_constraint_write_time;
 mod unit_body_concluding_call;
