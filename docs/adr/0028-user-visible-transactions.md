@@ -118,3 +118,9 @@ implicit-rollback-on-drop behavior specified here, unchanged.
 `begin` / `commit` / `rollback`, pass-throughs to the connection trio,
 with `commit` returning the bookmark. The surface postdated this ADR's
 enumeration; the model is unchanged.
+
+[ADR-0797](./0797-existence-constraints-are-checked-at-commit.md) refines the commit
+step for property-existence constraints: a violation a statement of the explicit
+transaction writes no longer fails that statement, and the commit verifies the
+constraint over the transaction's own overlay. The transaction model — shared
+overlay, one commit, rollback on failure — is unchanged.

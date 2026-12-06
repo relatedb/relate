@@ -656,3 +656,10 @@ miss.
   later clause can no longer repair a duplicate and §6's error selection
   now applies to the boundary's own checks only. This ADR's incremental
   validation is unchanged and still runs at the boundary.
+
+[ADR-0797](./0797-existence-constraints-are-checked-at-commit.md) defers the plain
+property-existence constraint to the commit of an explicit transaction: the
+statement boundary's incremental check still reads the statement's slice but
+records a violation instead of raising it, and the commit re-validates. An
+auto-commit statement, and every other constraint kind, keeps this ADR's
+statement-boundary check unchanged.
