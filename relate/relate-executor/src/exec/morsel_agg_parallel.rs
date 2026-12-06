@@ -59,7 +59,6 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
             for (a, b) in dst.iter_mut().zip(src) {
                 a.merge_from(b, retained, graph)?;
             }
-            sync_group_charge(retained, charge)?;
         }
         (
             SinkStorage::SingleNode {
@@ -96,7 +95,6 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
                     dst_order.push(node);
                     dst.insert(node, src_accs);
                 }
-                sync_group_charge(retained, charge)?;
             }
         }
         (SinkStorage::General { groups: dst }, SinkStorage::General { groups: src }) => {
@@ -118,12 +116,15 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
                     }
                     dst.insert(group_keys, (key_vals, src_accs));
                 }
-                sync_group_charge(retained, charge)?;
             }
         }
         _ => unreachable!("merge_partial_sink called on mismatched SinkStorage variants"),
     }
+    // `src_storage` has been drained and dropped; release the worker's
+    // WorkspaceCharge before resizing the coordinator's charge so moved
+    // groups are never double-charged under a tight pool.
     drop(_group_charge);
+    sync_group_charge(retained, charge)?;
     Ok(())
 }
 
