@@ -133,6 +133,7 @@ pub(super) fn lower_clause(c: &cl::Clause) -> Result<mdb::Clause> {
                 .as_ref()
                 .map(lower_in_transactions)
                 .transpose()?,
+            origin: lower_call_origin(&cs.origin),
         },
         cl::Clause::StandaloneOrderBy(_) => {
             // Never reached: lower_clauses intercepts the paging clause
@@ -231,6 +232,22 @@ pub(super) fn schema_name(n: &cl::SchemaName) -> Result<String> {
     match n {
         cl::SchemaName::Literal(s) => Ok(s.clone()),
         cl::SchemaName::Parameter(_) => Err(nyi("schema name parameter")),
+    }
+}
+
+/// The lowering of a `CALL` subquery's origin (parser → IR), one variant
+/// to one variant.
+fn lower_call_origin(origin: &cl::CallOrigin) -> mdb::CallOrigin {
+    match origin {
+        cl::CallOrigin::Written => mdb::CallOrigin::Written,
+        cl::CallOrigin::Synthesized => mdb::CallOrigin::Synthesized,
+        cl::CallOrigin::LocalProcedure { name, output } => mdb::CallOrigin::LocalProcedure {
+            name: name.clone(),
+            output: match output {
+                cl::ProcedureOutput::Void => mdb::ProcedureOutput::Void,
+                cl::ProcedureOutput::Yields => mdb::ProcedureOutput::Yields,
+            },
+        },
     }
 }
 

@@ -5,7 +5,7 @@
 
 use relate::Value;
 
-use super::{gated_connection, strings};
+use super::{common, gated_connection, strings};
 
 /// The fixture's procedure: the cast of a film, two columns.
 const CITY_PROC: &str = "DEFINE PROCEDURE cities(name :: STRING, id :: INTEGER) :: (city :: STRING, code :: INTEGER) { \
@@ -358,4 +358,60 @@ fn a_literal_argument_contradicting_the_declared_type_is_rejected() {
         )
         .unwrap();
     assert_eq!(r.rows[0][0], Value::Int(3));
+}
+
+/// An `OPTIONAL CALL` of a void local procedure is the redundant-optional
+/// procedure notification (`03N61`, naming the procedure), never the
+/// unit-subquery one (`03N62`) its rewritten shell would otherwise be; a
+/// procedure that yields a column is not redundant, and an `OPTIONAL CALL
+/// { … }` written beside a local definition still raises `03N62`.
+#[test]
+fn optional_call_of_a_void_local_procedure_raises_the_procedure_notification() {
+    use relate_model::wire::NotificationKind::{
+        RedundantOptionalProcedure, RedundantOptionalSubquery,
+    };
+
+    let defs = "DEFINE PROCEDURE noop() { CREATE (:Marker) FINISH } \
+                DEFINE PROCEDURE one() :: (v :: INTEGER) { RETURN 1 AS v } ";
+    let mut c = gated_connection();
+
+    let void = c
+        .query(&format!("EXPLAIN {defs}OPTIONAL CALL noop()"))
+        .unwrap();
+    let fired = common::notifications_of_kind(&void, RedundantOptionalProcedure);
+    assert_eq!(fired.len(), 1);
+    assert!(
+        fired[0]
+            .description()
+            .contains("`CALL noop()` is a void procedure"),
+        "unexpected description: {}",
+        fired[0].description()
+    );
+    assert!(!common::has_notification(&void, RedundantOptionalSubquery));
+
+    let yielding = c
+        .query(&format!(
+            "EXPLAIN {defs}OPTIONAL CALL one() YIELD v RETURN v"
+        ))
+        .unwrap();
+    assert!(!common::has_notification(
+        &yielding,
+        RedundantOptionalProcedure
+    ));
+    assert!(!common::has_notification(
+        &yielding,
+        RedundantOptionalSubquery
+    ));
+
+    let written = c
+        .query(&format!("EXPLAIN {defs}OPTIONAL CALL () {{ CREATE (:A) }}"))
+        .unwrap();
+    assert!(common::has_notification(
+        &written,
+        RedundantOptionalSubquery
+    ));
+    assert!(!common::has_notification(
+        &written,
+        RedundantOptionalProcedure
+    ));
 }

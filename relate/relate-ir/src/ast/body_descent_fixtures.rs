@@ -25,6 +25,7 @@ fn call_subquery(query: Query, in_transactions: Option<InTransactions>) -> Claus
         optional: false,
         scope: CallScope::None,
         in_transactions,
+        origin: crate::CallOrigin::Written,
     }
 }
 

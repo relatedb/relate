@@ -326,6 +326,7 @@ pub enum Clause {
         optional: bool,
         scope: CallScope,
         in_transactions: Option<InTransactions>,
+        origin: CallOrigin,
     },
     /// CIP-135 top-level WHEN/THEN/ELSE.
     Conditional {

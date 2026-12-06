@@ -200,6 +200,7 @@ fn the_admission_refuses_what_the_planner_refuses() {
         optional: false,
         scope: CallScope::None,
         in_transactions: None,
+        origin: relate_ir::CallOrigin::Written,
     }];
     let err: Error =
         run_exists(&g, nested_write).expect_err("a write nested in a CALL body is refused");

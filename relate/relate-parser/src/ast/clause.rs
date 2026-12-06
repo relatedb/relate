@@ -685,6 +685,40 @@ pub struct CallSubqueryClause {
     /// TRANSACTIONS [OF <n> ROW(S)] [ON ERROR ...] [REPORT STATUS AS
     /// <var>]` production. `None` for a plain `CALL { ... }` subquery.
     pub in_transactions: Option<InTransactionsClause>,
+    /// Where the clause came from: written as `CALL { ... }`, an internal
+    /// shell the local-callables rewrite built, or the shell a
+    /// local-procedure call was rewritten into (the front end's rewrite
+    /// stamps the latter two; the parser always writes
+    /// [`CallOrigin::Written`]).
+    pub origin: CallOrigin,
+}
+
+/// The origin of a `CALL` subquery clause: the typed fact the
+/// redundant-`OPTIONAL` notification reads instead of sniffing the
+/// rewritten shell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallOrigin {
+    /// A `CALL { ... }` the user wrote.
+    Written,
+    /// An internal shell the local-callables rewrite built that is not a
+    /// procedure call itself (a local function's collect shell, a
+    /// procedure body's isolating wrapper): never user-authored, never
+    /// `OPTIONAL`.
+    Synthesized,
+    /// The inline shell a call of the named local procedure was rewritten
+    /// into, with what the procedure's body outputs.
+    LocalProcedure {
+        name: SmallName,
+        output: ProcedureOutput,
+    },
+}
+
+/// What a local procedure's body outputs: no columns (a void procedure),
+/// or a column set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcedureOutput {
+    Void,
+    Yields,
 }
 
 /// The full `IN [<concExpr>] CONCURRENT? TRANSACTIONS [OF <n> ROW|ROWS] [ON

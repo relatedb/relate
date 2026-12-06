@@ -378,6 +378,7 @@ fn run_clauses_mode(
                 optional,
                 scope,
                 in_transactions,
+                ..
             } => {
                 let spec = SubquerySpec {
                     query,

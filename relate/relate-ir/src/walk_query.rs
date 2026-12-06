@@ -688,6 +688,7 @@ mod tests {
                 optional: false,
                 scope: crate::CallScope::Wildcard,
                 in_transactions: None,
+                origin: crate::CallOrigin::Written,
             },
             Clause::Return {
                 distinct: false,

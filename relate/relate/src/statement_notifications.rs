@@ -363,11 +363,12 @@ impl Facts {
                 scope,
                 optional,
                 query,
+                origin,
                 ..
             } => {
                 shape::observe_call_subquery(&mut self.shape(), scope);
                 if *optional {
-                    redundant_optional::observe_subquery(&mut self.notifications, query);
+                    redundant_optional::observe_subquery(&mut self.notifications, query, origin);
                 }
             }
             _ => {}

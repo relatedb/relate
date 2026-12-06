@@ -354,6 +354,7 @@ impl Resolver {
                 scope: CallScope::Vars(temps),
                 optional: false,
                 in_transactions: None,
+                origin: relate_parser::CallOrigin::Synthesized,
             }),
             Clause::Return(bare_return(vec![ReturnItem {
                 expr: Expr::Variable(value),
@@ -414,6 +415,11 @@ impl Resolver {
         }
         let body_stmt = query.clone();
         let exports = super::validate::body_export_names(&body_stmt);
+        let output = if exports.is_none() {
+            relate_parser::ProcedureOutput::Void
+        } else {
+            relate_parser::ProcedureOutput::Yields
+        };
 
         let mut mapping = yield_mapping(call, &body_stmt, exports.as_deref(), site)?;
         // A call ending its body never returns its yielded columns, so they
@@ -462,6 +468,7 @@ impl Resolver {
                 scope: CallScope::Vars(temps),
                 optional: false,
                 in_transactions: None,
+                origin: relate_parser::CallOrigin::Synthesized,
             }),
         ];
         // A standalone call has no `RETURN` of its own to surface the
@@ -485,6 +492,12 @@ impl Resolver {
             // IN-TRANSACTION-NO); the combination is rejected on the
             // whole compilation unit before any rewrite runs.
             in_transactions: None,
+            // The typed origin the redundant-`OPTIONAL` notification
+            // reads: the call is a local procedure, void or not.
+            origin: relate_parser::CallOrigin::LocalProcedure {
+                name: name.clone(),
+                output,
+            },
         };
         Ok(std::iter::once(Clause::CallSubquery(subquery))
             .chain(surfacing_return)

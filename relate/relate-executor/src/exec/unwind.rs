@@ -299,6 +299,7 @@ mod strip_plan_tests {
             optional: false,
             scope,
             in_transactions: None,
+            origin: relate_ir::CallOrigin::Written,
         }
     }
 

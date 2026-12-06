@@ -8,6 +8,28 @@
 use super::Expr;
 use relate_names::SmallName;
 
+/// Where a `CALL { … }` clause came from (lowered from the parser's
+/// `CallOrigin`): written by the user, an internal shell of the
+/// local-callables rewrite, or the inline shell of a rewritten
+/// local-procedure call with what the procedure outputs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallOrigin {
+    Written,
+    Synthesized,
+    LocalProcedure {
+        name: SmallName,
+        output: ProcedureOutput,
+    },
+}
+
+/// What a local procedure's body outputs: no columns (void) or a column
+/// set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcedureOutput {
+    Void,
+    Yields,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallScope {
     None,

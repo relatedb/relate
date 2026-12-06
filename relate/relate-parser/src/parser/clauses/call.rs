@@ -34,6 +34,7 @@ impl<'a> Parser<'a> {
                 scope,
                 optional,
                 in_transactions,
+                origin: CallOrigin::Written,
             }));
         }
 
@@ -58,6 +59,7 @@ impl<'a> Parser<'a> {
                 scope: CallScope::None,
                 optional,
                 in_transactions,
+                origin: CallOrigin::Written,
             }));
         }
 

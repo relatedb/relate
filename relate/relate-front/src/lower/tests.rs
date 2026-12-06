@@ -293,6 +293,7 @@ fn wrap_in_call(stmt: cl::Statement) -> cl::Statement {
             scope: cl::CallScope::None,
             optional: false,
             in_transactions: None,
+            origin: relate_parser::CallOrigin::Written,
         })],
         ..cl::Statement::default()
     }
