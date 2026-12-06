@@ -78,6 +78,15 @@ fn dir_key(dir: Direction) -> u8 {
     }
 }
 
+/// Maximum retained bytes a single [`CsrCache`] can charge before overflowing
+/// to per-slice charges (`entries * (size_of::<PeerHop>() + map_entries_bytes(1))`).
+#[inline]
+pub(super) fn max_csr_cache_retained_bytes() -> u64 {
+    (MAX_CSR_CACHE_ENTRIES as u64).saturating_mul(
+        (size_of::<PeerHop>() as u64).saturating_add(crate::workspace::map_entries_bytes(1)),
+    )
+}
+
 /// Owned, detached handle to a sorted adjacency slice.
 ///
 /// Backed by `Rc<[PeerHop]>` so callers can hold slices across recursive levels

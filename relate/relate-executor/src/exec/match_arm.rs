@@ -12,6 +12,7 @@ use relate_planner::{collect_fused_wcoj_run, MatchStrategy};
 
 use crate::ctx::ExecCtx;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
+use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::aggregate::Aggregation;
@@ -224,40 +225,22 @@ pub(super) fn exec_match_arm<'a>(
                 // `match_limit_cap` states the WHERE policy,
                 // and `match_clause` filters in the sink ahead
                 // of the count.
-                let cap = if optional {
-                    None
-                } else {
-                    match_limit_cap(
-                        &clauses[i + 1..],
-                        patterns,
-                        where_clause.as_ref(),
-                        graph,
-                        params,
-                        rows.len(),
-                    )?
-                };
-                // What takes the rows as they are emitted: the
-                // aggregation of a following aggregating clause,
-                // or the stages after this MATCH that map rows
-                // to rows (ADR-0555, `match_chain.rs`).
-                let consumer = if cap.is_none() {
-                    open_match_consumer(
-                        ctx.at_clause_offset(i),
-                        &clauses[i..],
-                        slots,
-                        scope,
-                        profile.map(|site| ParkedRecord::at(site, i)),
-                    )?
-                } else {
-                    None
-                };
-                let projection = if consumer.is_none() {
-                    clauses
-                        .get(i + 1)
-                        .and_then(|next| sinkable_projection(graph, next))
-                } else {
-                    None
-                };
+                let MatchTailPlan {
+                    cap,
+                    consumer,
+                    projection,
+                } = open_match_tail(
+                    ctx,
+                    clauses,
+                    i,
+                    optional,
+                    patterns,
+                    where_clause.as_ref(),
+                    rows.len(),
+                    slots,
+                    scope,
+                    profile,
+                )?;
                 // The operator ladder — batch chain
                 // (ADR-0468), contracted kernel (ADR-0473),
                 // per-row walker, first taker owns the clause
@@ -287,50 +270,15 @@ pub(super) fn exec_match_arm<'a>(
                 // The ladder's one returned value; the tick
                 // projects both PROFILE facts from it below.
                 out.ladder = Some(facts);
-                if let Some(consumer) = consumer {
-                    // The consumer trimmed its own inputs and
-                    // output; its last stage's rows (or the
-                    // aggregation it fed) are what is left. The two
-                    // facts every landing shares — the clauses it
-                    // covered and the rows the head's walk offered —
-                    // are set once, here; each arm then does only its
-                    // own work.
-                    let (
-                        observed,
-                        Landing {
-                            offered,
-                            consumed,
-                            kind,
-                        },
-                    ) = consumer.finish(graph)?;
-                    out.skip = consumed;
-                    out.streamed = Some(StreamedClause {
-                        rows: offered,
-                        // No chain evidence — a directly fed fold — is the
-                        // default delta: nothing to subtract.
-                        downstream: observed.unwrap_or_default(),
-                    });
-                    match kind {
-                        LandingKind::Folded(aggregation) => {
-                            out.folded = Some(*aggregation);
-                        }
-                        LandingKind::Rows {
-                            rows: landed,
-                            source,
-                        } => {
-                            rows = landed;
-                            out.rows_source = source;
-                        }
-                    }
-                } else if projection.is_some() {
-                    out.rows_source = RowSource::SinkProjected;
-                } else if let Some(live) = live_from(&clauses[i + 1..]) {
-                    // A sink projection already dropped the
-                    // bindings the next clause does not name.
-                    // Trimming here would keep the pre-projection
-                    // variables and discard the output columns.
-                    trim_rows(graph, &mut rows, &live);
-                }
+                finish_match_landing(
+                    graph,
+                    &mut out,
+                    &mut rows,
+                    consumer,
+                    projection.is_some(),
+                    &clauses[i + 1..],
+                    0,
+                )?;
                 // ADR-0463 (LABS-781,
                 // OPLANE_REQ-00345609): the MATCH output
                 // container is a retaining container. The
@@ -351,6 +299,118 @@ pub(super) fn exec_match_arm<'a>(
     }
     out.rows = rows;
     Ok(out)
+}
+
+/// Tail-consumer and projection setup shared between single-clause and fused
+/// multi-`MATCH` arms.
+struct MatchTailPlan<'a> {
+    cap: Option<super::pushdown::MatchCap<'a>>,
+    consumer: Option<MatchConsumer<'a>>,
+    projection: Option<super::sink::SinkProjection<'a>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_match_tail<'a>(
+    ctx: ExecCtx<'a>,
+    clauses: &'a [Clause],
+    last_idx: usize,
+    optional: bool,
+    patterns: &'a [relate_ir::PathPattern],
+    where_clause: Option<&'a relate_ir::Expr>,
+    entering_len: usize,
+    slots: &'a ClassSlots<'a>,
+    scope: Option<&'a Row>,
+    profile: Option<PlanMetricsSite<'a>>,
+) -> Result<MatchTailPlan<'a>> {
+    let ExecCtx { graph, params, .. } = ctx;
+    let tail_clauses = &clauses[last_idx + 1..];
+    let cap = if optional {
+        None
+    } else {
+        match_limit_cap(
+            tail_clauses,
+            patterns,
+            where_clause,
+            graph,
+            params,
+            entering_len,
+        )?
+    };
+    let consumer = if cap.is_none() {
+        open_match_consumer(
+            ctx.at_clause_offset(last_idx),
+            &clauses[last_idx..],
+            slots,
+            scope,
+            profile.map(|site| ParkedRecord::at(site, last_idx)),
+        )?
+    } else {
+        None
+    };
+    let projection = if consumer.is_none() {
+        clauses
+            .get(last_idx + 1)
+            .and_then(|next| sinkable_projection(graph, next))
+    } else {
+        None
+    };
+    Ok(MatchTailPlan {
+        cap,
+        consumer,
+        projection,
+    })
+}
+
+/// Shared landing policy for both single-clause (`skip_base == 0`) and fused
+/// multi-`MATCH` (`skip_base == k - 1`) arms: finishes any downstream consumer,
+/// records `out.skip` / `out.streamed` / `out.folded` / `out.rows_source`, or
+/// trims live columns when unstreamed.
+fn finish_match_landing<'a>(
+    graph: &ExecGraph<'_>,
+    out: &mut MatchArm<'a>,
+    rows: &mut Vec<Row>,
+    consumer: Option<MatchConsumer<'a>>,
+    has_projection: bool,
+    tail_clauses: &[Clause],
+    skip_base: usize,
+) -> Result<()> {
+    if let Some(consumer) = consumer {
+        let (
+            observed,
+            Landing {
+                offered,
+                consumed,
+                kind,
+            },
+        ) = consumer.finish(graph)?;
+        out.skip = skip_base + consumed;
+        out.streamed = Some(StreamedClause {
+            rows: offered,
+            // No chain evidence — a directly fed fold — is the
+            // default delta: nothing to subtract.
+            downstream: observed.unwrap_or_default(),
+        });
+        match kind {
+            LandingKind::Folded(aggregation) => {
+                out.folded = Some(*aggregation);
+            }
+            LandingKind::Rows {
+                rows: landed,
+                source,
+            } => {
+                *rows = landed;
+                out.rows_source = source;
+            }
+        }
+    } else if has_projection {
+        out.rows_source = RowSource::SinkProjected;
+    } else if let Some(live) = live_from(tail_clauses) {
+        // A sink projection already dropped the bindings the next clause
+        // does not name. Trimming here would keep the pre-projection
+        // variables and discard the output columns.
+        trim_rows(graph, rows, &live);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -379,32 +439,22 @@ fn try_fused_wcoj_arm<'a>(
 
     let last_idx = i + k - 1;
     let tail_clauses = &clauses[i + k..];
-    let mut cap = match_limit_cap(
-        tail_clauses,
+    let MatchTailPlan {
+        mut cap,
+        consumer,
+        projection,
+    } = open_match_tail(
+        ctx,
+        clauses,
+        last_idx,
+        false,
         &[],
         run.where_clauses.first().copied(),
-        graph,
-        params,
         rows.len(),
+        slots,
+        scope,
+        profile,
     )?;
-    let consumer = if cap.is_none() {
-        open_match_consumer(
-            ctx.at_clause_offset(last_idx),
-            &clauses[last_idx..],
-            slots,
-            scope,
-            profile.map(|site| ParkedRecord::at(site, last_idx)),
-        )?
-    } else {
-        None
-    };
-    let projection = if consumer.is_none() {
-        clauses
-            .get(i + k)
-            .and_then(|next| sinkable_projection(graph, next))
-    } else {
-        None
-    };
     let fold = consumer.as_ref().map(MatchConsumer::as_fold);
     let reduce = (projection.is_some() || fold.is_some()).then_some(MatchReduce {
         sink: ReduceSink::select(projection.as_ref(), fold),
@@ -442,35 +492,15 @@ fn try_fused_wcoj_arm<'a>(
         rows_source: RowSource::Bindings,
         streamed: None,
     };
-    if let Some(consumer) = consumer {
-        let (
-            observed,
-            Landing {
-                offered,
-                consumed,
-                kind,
-            },
-        ) = consumer.finish(graph)?;
-        out.skip = (k - 1) + consumed;
-        out.streamed = Some(StreamedClause {
-            rows: offered,
-            downstream: observed.unwrap_or_default(),
-        });
-        match kind {
-            LandingKind::Folded(aggregation) => out.folded = Some(*aggregation),
-            LandingKind::Rows {
-                rows: landed,
-                source,
-            } => {
-                out_rows = landed;
-                out.rows_source = source;
-            }
-        }
-    } else if projection.is_some() {
-        out.rows_source = RowSource::SinkProjected;
-    } else if let Some(live) = live_from(tail_clauses) {
-        trim_rows(graph, &mut out_rows, &live);
-    }
+    finish_match_landing(
+        graph,
+        &mut out,
+        &mut out_rows,
+        consumer,
+        projection.is_some(),
+        tail_clauses,
+        k - 1,
+    )?;
     out.rows = out_rows;
     Ok(Some(out))
 }

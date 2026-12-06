@@ -82,6 +82,16 @@ struct RawEdge {
 /// `search: None`) starting at `clauses[0]`, and return the longest prefix
 /// `1..=run_len` that decomposes into a valid connected cyclic [`WcojPlan`].
 ///
+/// Maximum number of consecutive plain `MATCH` clauses considered for a single
+/// fused WCOJ run. Bounds worst-case prefix-shrinking planning work to
+/// `O(MAX_FUSED_MATCH_CLAUSES^2)` while comfortably covering multi-`MATCH`
+/// cyclic queries (e.g. 7–10 clause star/triangle/cycle shapes).
+pub const MAX_FUSED_MATCH_CLAUSES: usize = 16;
+
+/// Scan the maximal contiguous prefix of plain `MATCH` clauses (up to
+/// [`MAX_FUSED_MATCH_CLAUSES`]) and find the longest prefix (`k` from
+/// `run_len` down to `1`) that compiles to a valid connected cyclic [`WcojPlan`].
+///
 /// Each clause's `MatchMode::DifferentRelationships` edge uniqueness is encoded
 /// via `uniqueness_group`:
 /// - `None` if `MatchMode::RepeatableElements` OR the clause has `<= 1` total
@@ -95,6 +105,7 @@ pub fn collect_fused_wcoj_run<'a>(
 ) -> Option<(FusedWcojRun<'a>, WcojPlan)> {
     let run_len = clauses
         .iter()
+        .take(MAX_FUSED_MATCH_CLAUSES)
         .take_while(|c| {
             matches!(
                 c,

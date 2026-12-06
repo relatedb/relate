@@ -3,7 +3,6 @@
 //! WCOJ fusion.
 
 use std::collections::HashSet;
-use std::mem::size_of;
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, Result};
@@ -24,12 +23,11 @@ use crate::exec::parallel_budget::{avg_hop_degree, wcoj_budget};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::profiling::count_neighbor_walks;
 use crate::exec::pushdown::{match_scope_refs, MatchCap};
-use crate::graph::PeerHop;
 use crate::pattern_walk::node_candidates;
 use crate::row::Row;
 use crate::UsedSet;
 
-use super::csr_intersect::{CsrCache, MAX_CSR_CACHE_ENTRIES};
+use super::csr_intersect::CsrCache;
 use super::intersect::{
     note_wcoj_engaged, wcoj_disabled, CompiledWcoj, WcojReadAccess, WcojSink, WcojState,
 };
@@ -166,7 +164,7 @@ pub(crate) fn try_fold_wcoj_count(
             )
         });
     let budget = wcoj_budget(candidates.len(), first_hop_deg, program.levels.len());
-    let per_worker_bytes = (MAX_CSR_CACHE_ENTRIES * size_of::<PeerHop>() + 64 * 1024) as u64;
+    let per_worker_bytes = super::csr_intersect::max_csr_cache_retained_bytes();
     if let Some(total) = run_chunks_parallel(
         ctx,
         &candidates,
