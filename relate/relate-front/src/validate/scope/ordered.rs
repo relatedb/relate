@@ -14,7 +14,7 @@ use crate::ident_hash::IdentHashMap;
 use relate_names::SmallName;
 
 use relate_error::EngineError;
-use relate_parser::{Clause, Expr, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, LoadCSVClause, ReturnItem, Statement};
 
 use crate::ast::collect::{for_each_pattern_where, project_with};
 use crate::ast::naming::effective_name;
@@ -41,6 +41,14 @@ pub(crate) trait ScopeOrderedVisit<V: Clone + PartialEq> {
     /// refuse as a re-binding before any type question, reads the
     /// incoming `x`); `None` leaves the alias undecided.
     fn unwind_payload(&self, source: &Expr, bindings: &IdentHashMap<SmallName, V>) -> Option<V>;
+
+    /// The payload a `LOAD CSV` row alias binds — decided by the clause's
+    /// own shape (`WITH HEADERS` makes the row a map, otherwise a list),
+    /// never by an expression; `None` (the default) leaves the alias
+    /// undecided, which every payload that never types rows keeps.
+    fn load_csv_payload(&self, _load: &LoadCSVClause) -> Option<V> {
+        None
+    }
 
     /// The payloads a pattern-bearing clause (MATCH/CREATE/MERGE) binds,
     /// in binding order — the walk inserts them before the clause's own
@@ -199,7 +207,9 @@ fn walk_clauses_scope_ordered<V: Clone + PartialEq>(
             }
             Clause::LoadCSV(load) => {
                 check_roots(clause, bindings, visit)?;
-                bindings.remove(&load.alias);
+                // The source evaluates against the clause's input; the
+                // alias then binds to the row shape the clause decides.
+                rebind_alias(bindings, &load.alias, visit.load_csv_payload(load));
             }
             Clause::CallProcedure(procedure) => {
                 check_roots(clause, bindings, visit)?;

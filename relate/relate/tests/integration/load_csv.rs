@@ -578,3 +578,49 @@ fn a_load_csv_row_variable_is_visible_in_a_scoped_call_body() {
         .unwrap_err();
     assert!(err.to_string().contains("missing"), "{err}");
 }
+
+/// A LOAD CSV row's fields are Strings, so arithmetic over one is the
+/// compile-time `Type mismatch` the reference reports during semantic
+/// analysis: the rejection arrives as a syntax error before the file is
+/// opened (a database with no LOAD CSV root would otherwise answer
+/// `file unavailable`), for the `WITH HEADERS` field read and the
+/// headerless element read; reads that convert or concatenate still run.
+#[test]
+fn arithmetic_over_a_load_csv_field_is_a_compile_time_type_mismatch() {
+    let denied = Database::open(":memory:").unwrap();
+    for query in [
+        "LOAD CSV WITH HEADERS FROM 'rows.csv' AS row \
+         MATCH (o:Order) WHERE o.OrderId = row.OrderId RETURN o, 1 / row.field1",
+        "LOAD CSV WITH HEADERS FROM 'rows.csv' AS row RETURN row.a - 1",
+        "LOAD CSV FROM 'rows.csv' AS row RETURN 1 / row[0]",
+    ] {
+        let error = denied.connect().unwrap().query(query).unwrap_err();
+        assert!(
+            matches!(&error, Error::Syntax(text) if text.contains("but was String")),
+            "{query}: {error}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.csv");
+    fs::write(&path, "n\n4\n").unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let params = BTreeMap::from([("src".into(), Value::String(local_file_url(&path).into()))]);
+    for (query, expected) in [
+        (
+            "LOAD CSV WITH HEADERS FROM $src AS row RETURN toInteger(row.n) / 2 AS r",
+            Value::Int(2),
+        ),
+        (
+            "LOAD CSV WITH HEADERS FROM $src AS row RETURN row.n + 1 AS r",
+            Value::String("41".into()),
+        ),
+    ] {
+        let rows = conn
+            .query_with_params(query, params.clone())
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .rows;
+        assert_eq!(rows, vec![vec![expected]], "{query}");
+    }
+}

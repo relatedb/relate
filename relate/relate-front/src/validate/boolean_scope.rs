@@ -44,10 +44,10 @@
 //! planner's sentence, `WHERE x` over a typed binding answers this
 //! pass's).
 
-use relate_core::PreviewFeatures;
+use relate_core::{PreviewFeatures, StaticArgKind};
 use relate_error::EngineError;
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, LoadCSVClause, ReturnItem, Statement};
 
 use crate::ast::boolean_slot::{for_each_boolean_slot, BooleanSlot};
 use crate::ast::collect::binder_names;
@@ -107,6 +107,16 @@ impl ScopeOrderedVisit<DerivedType> for BooleanScopeVisit {
         // reads.
         element_type(source, &|name| bindings.get(name).cloned())
             .map(|kind| DerivedType::Kind(*kind))
+    }
+
+    fn load_csv_payload(&self, load: &LoadCSVClause) -> Option<DerivedType> {
+        // Every field of a LOAD CSV row is a String: `WITH HEADERS` makes
+        // the row a map of them, the headerless form a list of them.
+        Some(if load.with_headers {
+            DerivedType::CsvRow
+        } else {
+            DerivedType::Kind(StaticArgKind::List(Some(Box::new(StaticArgKind::String))))
+        })
     }
 
     fn pattern_payloads(
@@ -625,6 +635,48 @@ mod tests {
             "MATCH (n) SET n.x = collect(1) * 2",
             "WITH 2 AS x RETURN x * 2.5 - 1 AS r",
             "RETURN duration('P1D') * 2 AS r",
+        ] {
+            check(query).unwrap_or_else(|error| panic!("`{query}` must stay green: {error}"));
+        }
+    }
+    /// A LOAD CSV row's fields are Strings (live 2026.10.1: `1 / row.field1`
+    /// is the compile-time `Type mismatch: expected Float or Integer but
+    /// was String`): a `WITH HEADERS` row's static field read and a
+    /// headerless row's element read both type as String, so arithmetic
+    /// over them is rejected before any row is read.
+    #[test]
+    fn load_csv_row_fields_type_as_strings_in_arithmetic() {
+        assert!(sentence(
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN 1 / row.field1 AS r"
+        )
+        .contains("Type mismatch: expected Float or Integer but was String"));
+        for query in [
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN 1 / row.field1 AS r",
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN row.a * 2 AS r",
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row WITH row RETURN 2 - (row.a) AS r",
+            "LOAD CSV FROM 'file:///a.csv' AS row RETURN 1 / row[0] AS r",
+        ] {
+            let got = sentence(query);
+            assert!(
+                got.contains("Type mismatch: expected") && got.contains("but was String"),
+                "`{query}`: {got}"
+            );
+        }
+    }
+
+    /// What a LOAD CSV row does not decide stays green: `+` (string
+    /// concatenation), the row itself, a dynamic key, a function that
+    /// reads the field, a re-bound alias, and a field read once a `WITH`
+    /// has re-bound the row name to something else.
+    #[test]
+    fn load_csv_row_reads_that_are_not_decided_stay_green() {
+        for query in [
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN row.a + 1 AS r",
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN toInteger(row.a) / 2 AS r",
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN row['a'] / 2 AS r",
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row WITH {a: 1} AS row RETURN row.a / 2 AS r",
+            "LOAD CSV WITH HEADERS FROM 'file:///a.csv' AS row RETURN row / 2 AS r",
+            "WITH {a: 'x'} AS row RETURN row.a / 2 AS r",
         ] {
             check(query).unwrap_or_else(|error| panic!("`{query}` must stay green: {error}"));
         }

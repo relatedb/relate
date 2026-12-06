@@ -292,6 +292,13 @@ impl TypeUnion {
 pub(super) enum DerivedType {
     Kind(StaticArgKind),
     Union(TypeUnion),
+    /// A `LOAD CSV WITH HEADERS` row: a map whose every value is a
+    /// String (or null for a missing column). It reads as a plain Map
+    /// everywhere a map reads, and a static `row.name` property read
+    /// off it derives String — the reference types the field during
+    /// semantic analysis (`1 / row.name` is the compile-time mismatch
+    /// naming String).
+    CsvRow,
 }
 
 impl DerivedType {
@@ -308,6 +315,7 @@ impl DerivedType {
                 .literal_kind()
                 .is_some_and(|kind| BOOLEAN_OR_NULL.contains(&kind)),
             Self::Union(union) => union.contains(TypeMember::Boolean),
+            Self::CsvRow => false,
         }
     }
 
@@ -321,6 +329,7 @@ impl DerivedType {
                 .literal_kind()
                 .map_or_else(|| kind.camel_name(), |literal| literal.camel_name().into()),
             Self::Union(union) => union.camel_name(),
+            Self::CsvRow => LiteralValueKind::Map.camel_name().into(),
         }
     }
 
@@ -328,6 +337,7 @@ impl DerivedType {
         match self {
             Self::Kind(kind) => kind.literal_kind(),
             Self::Union(union) => union.literal_kind(),
+            Self::CsvRow => Some(LiteralValueKind::Map),
         }
     }
 }
@@ -385,6 +395,18 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // once.
         Expr::CountStar => aggregate_return(AggregateKind::Count, &[], env),
         Expr::Variable(name) => env(name),
+        // A static field read off a LOAD CSV row: every value of the row
+        // is a String, so the read derives String. Any other property
+        // read stays undecided.
+        Expr::Property(access)
+            if access.key_expr.is_none()
+                && matches!(
+                    unparen(&access.expr),
+                    Expr::Variable(name) if env(name) == Some(DerivedType::CsvRow)
+                ) =>
+        {
+            Some(DerivedType::Kind(StaticArgKind::String))
+        }
         // A plan-cache placeholder (ADR-0503) carries its replaced
         // value's full kind — a list keeps its element decoration, as
         // the literal it stands for does; a caller's parameter falls to
@@ -467,6 +489,8 @@ fn call_return_type(name: &str, args: &[Expr], env: TypeEnv<'_>) -> Option<Deriv
                     }
                     union = Some(union.map_or(members, |union: TypeUnion| union.union(members)));
                 }
+                // A whole LOAD CSV row is a map, outside the lattice.
+                DerivedType::CsvRow => return None,
             }
         }
         return union.map(DerivedType::Union);
@@ -501,6 +525,7 @@ fn kind_of(ty: DerivedType) -> Option<StaticArgKind> {
     match ty {
         DerivedType::Kind(kind) => Some(kind),
         DerivedType::Union(_) => None,
+        DerivedType::CsvRow => Some(StaticArgKind::Map),
     }
 }
 
@@ -559,7 +584,10 @@ impl OperandType {
 /// arithmetic over it answers null, which a boolean position admits.
 fn operand_type(operand: &Expr, env: TypeEnv<'_>) -> OperandType {
     match unparen(operand) {
-        Expr::Literal(LiteralValue::Null) | Expr::Property(_) => OperandType::Any,
+        Expr::Literal(LiteralValue::Null) => OperandType::Any,
+        // A property read stays unconstrained unless the base's carried
+        // type decides it (a LOAD CSV row's field is a String).
+        Expr::Property(_) if derived_type_in(operand, env).is_none() => OperandType::Any,
         Expr::Parameter(name) if relate_core::auto_literal(name).is_none() => OperandType::Any,
         other => match derived_type_in(other, env) {
             Some(DerivedType::Kind(StaticArgKind::Null)) => OperandType::Any,
@@ -567,7 +595,9 @@ fn operand_type(operand: &Expr, env: TypeEnv<'_>) -> OperandType {
                 TypeUnion::of_kind(&kind).map_or(OperandType::Outside(kind), OperandType::Members)
             }
             Some(DerivedType::Union(members)) => OperandType::Members(members),
-            None => OperandType::Undecided,
+            // A whole row as an operand keeps the undecided answer it had
+            // before rows were typed; only its fields are decided.
+            Some(DerivedType::CsvRow) | None => OperandType::Undecided,
         },
     }
 }

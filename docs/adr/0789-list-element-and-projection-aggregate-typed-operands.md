@@ -114,3 +114,14 @@ element and a map value (`{k: 'a'}['k']`) stay per row in Relate.
 - A statement reading a value-decided list literal's element anywhere
   but as terminal output never serves a cached plan on a hit; it
   compiles each time.
+
+## Later references
+
+The "map value read by key" residual above narrows by one case: a field
+read off a `LOAD CSV WITH HEADERS` row (`row.field`) is typed String at
+compile time, and an element of a headerless row (`row[0]`) is already a
+String through the list-element fold, so `1 / row.field` is the reference's
+compile-time `Type mismatch: expected Float or Integer but was String`
+rather than a per-row failure. The row's type comes from the clause shape
+alone, never from a value, so the plan-cache consequence above does not
+apply. Any other map read by key stays per row.
