@@ -302,8 +302,16 @@ pub(crate) fn match_scope(
     row: &Row,
     patterns: &[PathPattern],
 ) -> HashSet<String> {
+    match_scope_refs(graph, row, patterns.iter())
+}
+
+pub(crate) fn match_scope_refs<'a>(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    patterns: impl IntoIterator<Item = &'a PathPattern>,
+) -> HashSet<String> {
     // The row-key half is the one visible-keys walk; the pattern half adds
-    // the names this clause is about to bind.
+    // the names this clause (or fused clause run) is about to bind.
     let mut s: HashSet<String> = super::scope::visible_keys(graph, row).into_iter().collect();
     for pattern in patterns {
         for_each_pattern_bound_name(pattern, &mut |name| {

@@ -288,6 +288,10 @@ fn wcoj_intersect_selected_on_cyclic_patterns_and_declined_on_acyclic_or_guarded
         "MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c), (a)-[:KNOWS]->(d)-[:KNOWS]->(c) RETURN count(*)",
         "MATCH (a)-[:T1|T2]->(b)-[:T1|T2]->(c)-[:T1|T2]->(a) RETURN count(*)",
         "MATCH REPEATABLE ELEMENTS (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+        // Multi-MATCH fused cyclic patterns (including single-node anchor)
+        "MATCH (a:Person)-[:KNOWS]->(b:Person) MATCH (b)-[:KNOWS]->(c:Person) MATCH (c)-[:KNOWS]->(a) RETURN count(*)",
+        "MATCH (c:Country) MATCH (p1:Person)-[:LIVES_IN]->(c) MATCH (p2:Person)-[:LIVES_IN]->(c) MATCH (p3:Person)-[:LIVES_IN]->(c) MATCH (p1)-[:KNOWS]-(p2) MATCH (p2)-[:KNOWS]-(p3) MATCH (p3)-[:KNOWS]-(p1) RETURN count(*)",
+        "MATCH (a:Person)-[:KNOWS]->(b:Person) MATCH (b)-[:KNOWS]->(c:Person) MATCH (c)-[:KNOWS]->(a) MATCH (x:Country) RETURN a, b, c, x",
     ];
     for q in cyclic {
         assert_eq!(

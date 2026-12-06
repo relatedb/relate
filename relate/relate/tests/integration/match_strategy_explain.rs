@@ -212,12 +212,25 @@ fn explain_reports_wcoj_intersect_on_cyclic_patterns_and_perturbations() {
              WHERE a.name = $who RETURN a, b, c",
             common::params(&[("who", common::string("p_0"))]),
         ),
+        (
+            "EXPLAIN MATCH (a:Person)-[:KNOWS]->(b:Person) \
+             MATCH (b)-[:KNOWS]->(c:Person) \
+             MATCH (c)-[:KNOWS]->(a) RETURN count(*)",
+            BTreeMap::new(),
+        ),
+        (
+            "PROFILE MATCH (a:Person) \
+             MATCH (a)-[:KNOWS]->(b:Person) \
+             MATCH (b)-[:KNOWS]->(c:Person) \
+             MATCH (c)-[:KNOWS]->(a) RETURN count(*)",
+            BTreeMap::new(),
+        ),
     ] {
         let res = common::run_with_params(&mut conn, q, params);
         let tree = common::plan::plan(&res);
         assert!(
             has_strategy(tree, "WcojIntersect"),
-            "expected WcojIntersect in EXPLAIN details for {q}, got {:?}",
+            "expected WcojIntersect in EXPLAIN/PROFILE details for {q}, got {:?}",
             match_details(tree)
         );
     }

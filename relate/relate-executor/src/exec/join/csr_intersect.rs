@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use relate_core::{NodeId, RelId, Result};
-use relate_ir::{Direction, MatchMode};
+use relate_ir::Direction;
 use relate_names::SmallName;
 
 use crate::graph::{AdjReadGuards, PeerHop, RelReadGuard};
@@ -329,62 +329,101 @@ pub(super) fn intersect_k_slices(
 }
 
 /// Compute exact valid relationship tuple multiplicity across `runs`,
-/// respecting `DifferentRelationships` vs `RepeatableElements` and `used_rels`.
+/// respecting per-edge uniqueness groups (`None` = unconstrained / repeatable
+/// or singleton clause; `Some(g)` = distinct `RelId`s within group `g`) and
+/// already-used `(group, RelId)` pairs from ancestor levels.
 pub(super) fn count_valid_rel_tuples(
     runs: &[&[PeerHop]],
-    used_rels: &[RelId],
-    mode: MatchMode,
+    run_groups: &[Option<u16>],
+    used_rels: &[(u16, RelId)],
 ) -> u128 {
-    if mode == MatchMode::RepeatableElements {
+    debug_assert_eq!(runs.len(), run_groups.len());
+    if run_groups.iter().all(Option::is_none) {
         return runs
             .iter()
             .fold(1u128, |acc, r| acc.saturating_mul(r.len() as u128));
     }
 
+    let valid_count = |r: &[PeerHop], group: Option<u16>| -> u128 {
+        match group {
+            None => r.len() as u128,
+            Some(g) => r
+                .iter()
+                .filter(|h| !used_rels.contains(&(g, h.rid)))
+                .count() as u128,
+        }
+    };
+
     match runs {
         [] => 1,
-        [r0] => r0.iter().filter(|h| !used_rels.contains(&h.rid)).count() as u128,
+        [r0] => valid_count(r0, run_groups[0]),
         [r0, r1] => {
-            let c0 = r0.iter().filter(|h| !used_rels.contains(&h.rid)).count() as u128;
+            let c0 = valid_count(r0, run_groups[0]);
             if c0 == 0 {
                 return 0;
             }
-            let c1 = r1.iter().filter(|h| !used_rels.contains(&h.rid)).count() as u128;
+            let c1 = valid_count(r1, run_groups[1]);
             if c1 == 0 {
                 return 0;
             }
-            let overlap = r0
-                .iter()
-                .filter(|h| {
-                    !used_rels.contains(&h.rid)
-                        && r1.binary_search_by_key(&h.rid, |x| x.rid).is_ok()
-                })
-                .count() as u128;
-            c0.saturating_mul(c1).saturating_sub(overlap)
+            if let (Some(g0), Some(g1)) = (run_groups[0], run_groups[1]) {
+                if g0 == g1 {
+                    let overlap = r0
+                        .iter()
+                        .filter(|h| {
+                            !used_rels.contains(&(g0, h.rid))
+                                && r1.binary_search_by_key(&h.rid, |x| x.rid).is_ok()
+                        })
+                        .count() as u128;
+                    return c0.saturating_mul(c1).saturating_sub(overlap);
+                }
+            }
+            c0.saturating_mul(c1)
         }
         _ => {
             let mut picked = Vec::with_capacity(runs.len());
-            count_distinct_rec(runs, 0, used_rels, &mut picked)
+            count_distinct_rec(runs, run_groups, 0, used_rels, &mut picked)
         }
     }
 }
 
 fn count_distinct_rec(
     runs: &[&[PeerHop]],
+    run_groups: &[Option<u16>],
     idx: usize,
-    used_rels: &[RelId],
-    picked: &mut Vec<RelId>,
+    used_rels: &[(u16, RelId)],
+    picked: &mut Vec<(u16, RelId)>,
 ) -> u128 {
     if idx == runs.len() {
         return 1;
     }
+    let Some(g) = run_groups[idx] else {
+        let len = runs[idx].len() as u128;
+        if len == 0 {
+            return 0;
+        }
+        return len.saturating_mul(count_distinct_rec(
+            runs,
+            run_groups,
+            idx + 1,
+            used_rels,
+            picked,
+        ));
+    };
     let mut total = 0u128;
     for h in runs[idx] {
-        if used_rels.contains(&h.rid) || picked.contains(&h.rid) {
+        let key = (g, h.rid);
+        if used_rels.contains(&key) || picked.contains(&key) {
             continue;
         }
-        picked.push(h.rid);
-        total = total.saturating_add(count_distinct_rec(runs, idx + 1, used_rels, picked));
+        picked.push(key);
+        total = total.saturating_add(count_distinct_rec(
+            runs,
+            run_groups,
+            idx + 1,
+            used_rels,
+            picked,
+        ));
         picked.pop();
     }
     total

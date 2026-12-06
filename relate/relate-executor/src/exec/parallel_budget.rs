@@ -36,7 +36,7 @@ thread_local! {
 /// deterministically exercise parallel worker paths without inflating fixture
 /// sizes. Restores the prior override on drop (panic-safe).
 #[cfg(test)]
-pub(super) fn with_min_parallel_work_units<R>(min_work: u64, f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_min_parallel_work_units<R>(min_work: u64, f: impl FnOnce() -> R) -> R {
     struct Reset(Option<u64>);
     impl Drop for Reset {
         fn drop(&mut self) {

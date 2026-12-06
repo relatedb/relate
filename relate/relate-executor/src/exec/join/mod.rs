@@ -14,11 +14,14 @@ pub(crate) mod index;
 pub(crate) mod intersect;
 pub(crate) mod semi_mask;
 pub(crate) mod varlen;
+pub(crate) mod wcoj_entry;
 
 #[cfg(test)]
 mod cross_tests;
 #[cfg(test)]
 mod intersect_tests;
+#[cfg(test)]
+mod multi_match_wcoj_tests;
 #[cfg(test)]
 mod strategy_crossover_tests;
 #[cfg(test)]

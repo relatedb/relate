@@ -3,20 +3,25 @@
 //! `dispatch.rs` owns the loop; this owns what one `MATCH` clause does and
 //! hands the loop back one [`MatchArm`] for its loop-carried state.
 
+use std::collections::HashSet;
+use std::ops::ControlFlow;
+
 use relate_core::Result;
 use relate_ir::Clause;
-use relate_planner::MatchStrategy;
+use relate_planner::{collect_fused_wcoj_run, MatchStrategy};
 
 use crate::ctx::ExecCtx;
 use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::row::Row;
 
 use super::aggregate::Aggregation;
+use super::graph_stats::GraphStats;
 use super::match_chain::{open_match_consumer, ClassSlots, Landing, LandingKind, MatchConsumer};
 use super::match_clause::{
     charge_finished_container, run_match_operator_ladder, LadderFacts, LadderRun, MatchClauseInputs,
 };
 use super::match_folds::try_match_folds;
+use super::pattern_policies::{MatchReduce, ReduceSink};
 use super::profile_tick::StreamedClause;
 use super::project::RowSource;
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
@@ -168,7 +173,7 @@ pub(super) fn exec_match_arm<'a>(
         let wcoj_planned = planned_strategy == Some(MatchStrategy::WcojIntersect)
             && !super::join::intersect::wcoj_disabled();
         let wcoj_folded = if !optional && wcoj_planned {
-            super::join::intersect::try_fold_wcoj_count(ctx, &rows, &clauses[i..])?
+            super::join::wcoj_entry::try_fold_wcoj_count(ctx, &rows, &clauses[i..])?
         } else {
             None
         };
@@ -200,6 +205,20 @@ pub(super) fn exec_match_arm<'a>(
                 }
             }
             None => {
+                // Multi-MATCH WCOJ fusion (k >= 2 consecutive plain MATCH
+                // clauses): when the planner selected WcojIntersect and the
+                // counting fold declined (non-count RETURN, grouped agg,
+                // OPTIONAL MATCH, WITH, LIMIT), stream the fused run directly
+                // into the downstream cap/consumer/projection at `i + k - 1`.
+                // If declined at runtime (e.g. `rows.len() != 1`), fall back
+                // cleanly to the single-clause operator ladder below.
+                if !optional && wcoj_planned {
+                    if let Some(fused_arm) =
+                        try_fused_wcoj_arm(ctx, &rows, clauses, i, slots, scope, profile)?
+                    {
+                        return Ok(fused_arm);
+                    }
+                }
                 // The MATCH's own WHERE no longer disarms the
                 // plain LIMIT pull-in (LABS-853):
                 // `match_limit_cap` states the WHERE policy,
@@ -332,6 +351,128 @@ pub(super) fn exec_match_arm<'a>(
     }
     out.rows = rows;
     Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_fused_wcoj_arm<'a>(
+    ctx: ExecCtx<'a>,
+    rows: &[Row],
+    clauses: &'a [Clause],
+    i: usize,
+    slots: &'a ClassSlots<'a>,
+    scope: Option<&'a Row>,
+    profile: Option<PlanMetricsSite<'a>>,
+) -> Result<Option<MatchArm<'a>>> {
+    let [entering] = rows else {
+        return Ok(None);
+    };
+    let ExecCtx { graph, params, .. } = ctx;
+    let bound: HashSet<String> = entering.iter().map(|(k, _)| k.to_string()).collect();
+    let stats = GraphStats::new(graph.base(), params);
+    let Some((run, plan)) = collect_fused_wcoj_run(&clauses[i..], &bound, &stats) else {
+        return Ok(None);
+    };
+    let k = run.clause_count;
+    if k < 2 {
+        return Ok(None);
+    }
+
+    let last_idx = i + k - 1;
+    let tail_clauses = &clauses[i + k..];
+    let mut cap = match_limit_cap(
+        tail_clauses,
+        &[],
+        run.where_clauses.first().copied(),
+        graph,
+        params,
+        rows.len(),
+    )?;
+    let consumer = if cap.is_none() {
+        open_match_consumer(
+            ctx.at_clause_offset(last_idx),
+            &clauses[last_idx..],
+            slots,
+            scope,
+            profile.map(|site| ParkedRecord::at(site, last_idx)),
+        )?
+    } else {
+        None
+    };
+    let projection = if consumer.is_none() {
+        clauses
+            .get(i + k)
+            .and_then(|next| sinkable_projection(graph, next))
+    } else {
+        None
+    };
+    let fold = consumer.as_ref().map(MatchConsumer::as_fold);
+    let reduce = (projection.is_some() || fold.is_some()).then_some(MatchReduce {
+        sink: ReduceSink::select(projection.as_ref(), fold),
+        patterns: &[],
+        where_clause: None,
+        params,
+        single_input: true,
+    });
+
+    let mut out_rows = Vec::new();
+    let mut charge = graph.retain_bytes(0)?;
+    let engaged = super::join::wcoj_entry::try_wcoj_intersect_fused(
+        ctx,
+        rows,
+        &run,
+        &plan,
+        cap.as_mut(),
+        reduce.as_ref(),
+        |finished| {
+            charge.add_row(graph, finished.values())?;
+            out_rows.push(finished);
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
+    if !engaged {
+        return Ok(None);
+    }
+
+    let mut out = MatchArm {
+        rows: Vec::new(),
+        last_result: None,
+        skip: k - 1,
+        ladder: Some(LadderFacts::walker()),
+        folded: None,
+        rows_source: RowSource::Bindings,
+        streamed: None,
+    };
+    if let Some(consumer) = consumer {
+        let (
+            observed,
+            Landing {
+                offered,
+                consumed,
+                kind,
+            },
+        ) = consumer.finish(graph)?;
+        out.skip = (k - 1) + consumed;
+        out.streamed = Some(StreamedClause {
+            rows: offered,
+            downstream: observed.unwrap_or_default(),
+        });
+        match kind {
+            LandingKind::Folded(aggregation) => out.folded = Some(*aggregation),
+            LandingKind::Rows {
+                rows: landed,
+                source,
+            } => {
+                out_rows = landed;
+                out.rows_source = source;
+            }
+        }
+    } else if projection.is_some() {
+        out.rows_source = RowSource::SinkProjected;
+    } else if let Some(live) = live_from(tail_clauses) {
+        trim_rows(graph, &mut out_rows, &live);
+    }
+    out.rows = out_rows;
+    Ok(Some(out))
 }
 
 pub(super) fn hash_join_disabled() -> bool {

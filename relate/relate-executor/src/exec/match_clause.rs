@@ -475,7 +475,7 @@ fn try_join_ladder(
             JoinCandidate::WcojIntersect => {
                 let mut out = Vec::new();
                 let mut charge = ctx.graph.retain_bytes(0)?;
-                let engaged = super::join::intersect::try_wcoj_intersect(
+                let engaged = super::join::wcoj_entry::try_wcoj_intersect(
                     ctx,
                     rows,
                     clause,

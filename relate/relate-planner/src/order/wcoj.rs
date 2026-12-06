@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use relate_ir::{path_pattern_vars, Direction, Expr, PathPattern};
+use relate_ir::{path_pattern_vars, Clause, Direction, Expr, MatchMode, PathPattern};
 use relate_names::SmallName;
 
 use crate::stats::PatternStats;
@@ -21,6 +21,10 @@ pub struct WcojEdgeRef {
     pub pat_idx: usize,
     pub rel_idx: usize,
     pub variable: Option<SmallName>,
+    /// Per-clause edge uniqueness group (`Some(group_id)` when the owning
+    /// `MATCH` clause has `MatchMode::DifferentRelationships` and `>= 2`
+    /// total edges; `None` for `RepeatableElements` or singleton-edge clauses).
+    pub uniqueness_group: Option<u16>,
 }
 
 /// One backward edge from an already-bound vertex (`from_level < current`)
@@ -45,11 +49,26 @@ pub struct WcojVertexPlan {
     pub self_loops: Vec<WcojEdgeRef>,
 }
 
-/// Planned WCOJ vertex elimination order for a cyclic fixed-length `MATCH` clause.
+/// Planned WCOJ vertex elimination order for a cyclic fixed-length `MATCH` clause
+/// or a fused prefix of consecutive plain `MATCH` clauses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WcojPlan {
     pub vertices: Vec<WcojVertexPlan>,
     pub edge_count: usize,
+}
+
+/// Maximal fused prefix of consecutive plain `MATCH` clauses admitted by WCOJ,
+/// flattened into one pattern list with per-pattern edge uniqueness groups.
+#[derive(Debug)]
+pub struct FusedWcojRun<'a> {
+    /// Number of consecutive `MATCH` clauses fused (`>= 1`).
+    pub clause_count: usize,
+    /// Flattened `PathPattern` references in clause order.
+    pub patterns: Vec<&'a PathPattern>,
+    /// Per-pattern edge uniqueness group matching `patterns[i]`.
+    pub pattern_groups: Vec<Option<u16>>,
+    /// Non-`None` clause-level `WHERE` expressions in clause order.
+    pub where_clauses: Vec<&'a Expr>,
 }
 
 struct RawEdge {
@@ -59,25 +78,132 @@ struct RawEdge {
     edge: WcojEdgeRef,
 }
 
-/// Decompose a `MATCH` clause into a [`WcojPlan`] if it is an eligible connected
-/// cyclic fixed-length pattern with at least one vertex closing `>= 2` distinct
-/// already-bound neighbors.
+/// Scan the maximal contiguous prefix of plain `MATCH` clauses (`optional: false`,
+/// `search: None`) starting at `clauses[0]`, and return the longest prefix
+/// `1..=run_len` that decomposes into a valid connected cyclic [`WcojPlan`].
+///
+/// Each clause's `MatchMode::DifferentRelationships` edge uniqueness is encoded
+/// via `uniqueness_group`:
+/// - `None` if `MatchMode::RepeatableElements` OR the clause has `<= 1` total
+///   edges across its patterns (singleton group — edge uniqueness is vacuously true).
+/// - `Some(clause_idx as u16)` if `MatchMode::DifferentRelationships` and the
+///   clause has `>= 2` total edges.
+pub fn collect_fused_wcoj_run<'a>(
+    clauses: &'a [Clause],
+    bound: &HashSet<String>,
+    stats: &dyn PatternStats,
+) -> Option<(FusedWcojRun<'a>, WcojPlan)> {
+    let run_len = clauses
+        .iter()
+        .take_while(|c| {
+            matches!(
+                c,
+                Clause::Match {
+                    optional: false,
+                    search: None,
+                    ..
+                }
+            )
+        })
+        .count();
+    if run_len == 0 {
+        return None;
+    }
+
+    for k in (1..=run_len).rev() {
+        let mut patterns: Vec<&'a PathPattern> = Vec::new();
+        let mut pattern_groups: Vec<Option<u16>> = Vec::new();
+        let mut where_clauses: Vec<&'a Expr> = Vec::new();
+        let mut overflow = false;
+
+        for (clause_idx, clause) in clauses[..k].iter().enumerate() {
+            let Clause::Match {
+                match_mode,
+                patterns: clause_pats,
+                where_clause,
+                ..
+            } = clause
+            else {
+                unreachable!("run_len only spans plain MATCH clauses");
+            };
+            let clause_edges: usize = clause_pats.iter().map(|p| p.rels.len()).sum();
+            let group = match match_mode {
+                MatchMode::RepeatableElements => None,
+                MatchMode::DifferentRelationships if clause_edges <= 1 => None,
+                MatchMode::DifferentRelationships => {
+                    let Ok(gid) = u16::try_from(clause_idx) else {
+                        overflow = true;
+                        break;
+                    };
+                    Some(gid)
+                }
+            };
+            for p in clause_pats {
+                patterns.push(p);
+                pattern_groups.push(group);
+            }
+            if let Some(w) = where_clause {
+                where_clauses.push(w);
+            }
+        }
+        if overflow {
+            continue;
+        }
+
+        if let Some(plan) =
+            plan_wcoj_fused(&patterns, &pattern_groups, &where_clauses, bound, stats)
+        {
+            return Some((
+                FusedWcojRun {
+                    clause_count: k,
+                    patterns,
+                    pattern_groups,
+                    where_clauses,
+                },
+                plan,
+            ));
+        }
+    }
+
+    None
+}
+
+/// Decompose a single `MATCH` clause into a [`WcojPlan`] if it is an eligible
+/// connected cyclic fixed-length pattern with at least one vertex closing
+/// `>= 2` distinct already-bound neighbors.
 pub fn plan_wcoj(
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
     bound: &HashSet<String>,
     stats: &dyn PatternStats,
 ) -> Option<WcojPlan> {
-    if patterns.is_empty() {
+    let pat_refs: Vec<&PathPattern> = patterns.iter().collect();
+    let total_edges: usize = patterns.iter().map(|p| p.rels.len()).sum();
+    let group = (total_edges >= 2).then_some(0u16);
+    let groups = vec![group; patterns.len()];
+    let wheres: Vec<&Expr> = where_clause.into_iter().collect();
+    plan_wcoj_fused(&pat_refs, &groups, &wheres, bound, stats)
+}
+
+/// Decompose a flattened slice of patterns (from one or more consecutive plain
+/// `MATCH` clauses) with per-pattern edge uniqueness groups and clause-level
+/// `WHERE` predicates into a [`WcojPlan`].
+pub fn plan_wcoj_fused(
+    patterns: &[&PathPattern],
+    pattern_groups: &[Option<u16>],
+    where_clauses: &[&Expr],
+    bound: &HashSet<String>,
+    stats: &dyn PatternStats,
+) -> Option<WcojPlan> {
+    if patterns.is_empty() || patterns.len() != pattern_groups.len() {
         return None;
     }
 
     let mut pat_vars: HashSet<String> = HashSet::new();
     let mut seen_rel_vars: HashSet<&SmallName> = HashSet::new();
 
-    for p in patterns {
-        if p.nodes.len() < 2
-            || p.rels.is_empty()
+    for &p in patterns {
+        if p.nodes.is_empty()
             || p.rels.len() != p.nodes.len() - 1
             || p.is_shortest_path_function
             || p.has_path_name()
@@ -123,7 +249,7 @@ pub fn plan_wcoj(
         }
     }
 
-    for p in patterns {
+    for &p in patterns {
         for n in &p.nodes {
             if let Some(props) = &n.properties {
                 if !relate_ir::all_vars_satisfy(props, |v| pat_vars.contains(v)) {
@@ -138,7 +264,7 @@ pub fn plan_wcoj(
         }
     }
 
-    if let Some(w) = where_clause {
+    for &w in where_clauses {
         if !relate_ir::all_vars_satisfy(w, |v| pat_vars.contains(v)) {
             return None;
         }
@@ -150,7 +276,8 @@ pub fn plan_wcoj(
     let mut vertex_occs: Vec<Vec<(usize, usize)>> = Vec::new();
     let mut raw_edges: Vec<RawEdge> = Vec::new();
 
-    for (pat_idx, p) in patterns.iter().enumerate() {
+    for (pat_idx, &p) in patterns.iter().enumerate() {
+        let uniqueness_group = pattern_groups[pat_idx];
         let mut node_vids: Vec<usize> = Vec::with_capacity(p.nodes.len());
         for (node_idx, n) in p.nodes.iter().enumerate() {
             let vid = if let Some(var) = &n.variable {
@@ -182,6 +309,7 @@ pub fn plan_wcoj(
                     pat_idx,
                     rel_idx,
                     variable: r.variable.clone(),
+                    uniqueness_group,
                 },
             });
         }
@@ -207,7 +335,10 @@ pub fn plan_wcoj(
     }
 
     // Estimate each vertex's cardinality using its most selective occurrence.
-    let conjuncts = where_conjuncts_of(where_clause);
+    let mut conjuncts: Vec<&Expr> = Vec::new();
+    for &w in where_clauses {
+        conjuncts.extend(where_conjuncts_of(Some(w)));
+    }
     let unbound = |_: &str| false;
     let vertex_est: Vec<u128> = (0..n_verts)
         .map(|vid| {

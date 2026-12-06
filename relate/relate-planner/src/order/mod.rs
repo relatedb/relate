@@ -36,7 +36,10 @@ pub use strategy::{
     evaluate_cross_clause_cost, CrossClauseCost, CrossClauseSearchEnd, MatchStrategy,
     HASH_JOIN_MIN_SIDE_ROWS,
 };
-pub use wcoj::{plan_wcoj, WcojBackEdge, WcojEdgeRef, WcojPlan, WcojVertexPlan};
+pub use wcoj::{
+    collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
+    WcojPlan, WcojVertexPlan,
+};
 
 /// Named paths, named variable-length relationships, and non-alternating
 /// GPM paths (quantified patterns, path modes/selectors, path-level WHERE)

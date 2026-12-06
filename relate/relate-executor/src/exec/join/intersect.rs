@@ -11,29 +11,18 @@
 //! `RowFold`).
 
 use std::collections::HashSet;
-use std::mem::size_of;
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, RelId, Result};
-use relate_ir::{
-    classify_aggregate, expr_vars, pattern_prop_key, AggregateKind, Clause, Direction, Expr,
-    MatchMode, PathPattern, Projection,
-};
+use relate_ir::{expr_vars, pattern_prop_key, Direction, Expr, PathPattern};
 use relate_names::{NamedToken, SmallName};
-use relate_planner::{plan_wcoj, MatchStrategy, WcojPlan};
+use relate_planner::WcojPlan;
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, PreparedBytecode};
-use crate::exec::agg_fold::FoldedReturn;
-use crate::exec::graph_stats::GraphStats;
-use crate::exec::kernels::count_fold_tail;
 use crate::exec::kernels::program::InternedLabels;
-use crate::exec::match_clause::MatchClauseInputs;
-use crate::exec::parallel::run_chunks_parallel;
-use crate::exec::parallel_budget::{avg_hop_degree, wcoj_budget};
-use crate::exec::pattern_policies::{MatchReduce, MatchTail};
-use crate::exec::profiling::count_neighbor_walks;
-use crate::exec::pushdown::{flatten_and_owned, match_scope, residual_ok, MatchCap, Residual};
+use crate::exec::pattern_policies::MatchTail;
+use crate::exec::pushdown::{flatten_and_owned, residual_ok, MatchCap, Residual};
 use crate::graph::{AdjReadGuards, MorselReadGuards, NodeReadGuard, PeerHop, RelReadGuard};
 use crate::pattern_walk::{bind_node_stub, bind_rel_stub, node_candidates};
 use crate::row::Row;
@@ -41,7 +30,6 @@ use crate::UsedSet;
 
 use super::csr_intersect::{
     count_valid_rel_tuples, intersect_k_slices, peer_run, CsrCache, LoadedSlice, TypeTable,
-    MAX_CSR_CACHE_ENTRIES,
 };
 
 #[cfg(test)]
@@ -71,6 +59,11 @@ pub(crate) fn wcoj_disabled() -> bool {
     {
         false
     }
+}
+
+pub(super) fn note_wcoj_engaged() {
+    #[cfg(test)]
+    WCOJ_ENGAGED.with(|c| c.set(c.get() + 1));
 }
 
 /// Prepared per-vertex static label checks and compiled `NodeBytecode`.
@@ -103,35 +96,37 @@ impl VertexFilter<'_> {
     }
 }
 
-struct ResolvedBackEdge {
-    from_level: usize,
-    dir: Direction,
-    type_slot: u16,
-    edge_slot: usize,
+pub(super) struct ResolvedBackEdge {
+    pub(super) from_level: usize,
+    pub(super) dir: Direction,
+    pub(super) type_slot: u16,
 }
 
-struct ResolvedSelfLoop {
-    dir: Direction,
-    type_slot: u16,
-    edge_slot: usize,
+pub(super) struct ResolvedSelfLoop {
+    pub(super) dir: Direction,
+    pub(super) type_slot: u16,
 }
 
-struct LevelSpec<'a> {
-    variable: Option<SmallName>,
+pub(super) struct LevelSpec<'a> {
+    pub(super) variable: Option<SmallName>,
     filter: VertexFilter<'a>,
-    back_edges: Vec<ResolvedBackEdge>,
-    self_loops: Vec<ResolvedSelfLoop>,
+    pub(super) back_edges: Vec<ResolvedBackEdge>,
+    pub(super) self_loops: Vec<ResolvedSelfLoop>,
+    /// Precomputed edge slots in `[back_edges..., self_loops...]` order.
+    edge_slots: Vec<usize>,
+    /// Precomputed uniqueness groups matching `edge_slots` order.
+    run_groups: Vec<Option<u16>>,
 }
 
 /// Compiled WCOJ program ready for either counting or row-emitting execution.
-struct CompiledWcoj<'a> {
-    levels: Vec<LevelSpec<'a>>,
-    types: TypeTable,
-    edge_vars: Vec<Option<SmallName>>,
-    start_occ: (usize, usize),
-    all_conjuncts: Vec<Expr>,
-    residual_conjuncts: Vec<Expr>,
-    match_mode: MatchMode,
+pub(super) struct CompiledWcoj<'a> {
+    pub(super) levels: Vec<LevelSpec<'a>>,
+    pub(super) types: TypeTable,
+    pub(super) edge_vars: Vec<Option<SmallName>>,
+    pub(super) edge_groups: Vec<Option<u16>>,
+    pub(super) start_occ: (usize, usize),
+    pub(super) all_conjuncts: Vec<Expr>,
+    pub(super) residual_conjuncts: Vec<Expr>,
 }
 
 impl<'a> CompiledWcoj<'a> {
@@ -145,14 +140,16 @@ impl<'a> CompiledWcoj<'a> {
             && self.residual_conjuncts.is_empty()
     }
 
-    fn compile(
+    pub(super) fn compile(
         ctx: ExecCtx<'_>,
-        patterns: &'a [PathPattern],
-        where_clause: Option<&Expr>,
-        match_mode: MatchMode,
+        patterns: &[&'a PathPattern],
+        where_clauses: &[&Expr],
         plan: &WcojPlan,
     ) -> Result<Option<Self>> {
-        let all_conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
+        let mut all_conjuncts: Vec<Expr> = Vec::new();
+        for &w in where_clauses {
+            all_conjuncts.extend(flatten_and_owned(w));
+        }
 
         // Partition clause WHERE conjuncts into single-vertex vs multi-variable residual.
         let mut single_var_conjuncts: Vec<Vec<&Expr>> = vec![Vec::new(); plan.vertices.len()];
@@ -178,6 +175,7 @@ impl<'a> CompiledWcoj<'a> {
 
         let mut types = TypeTable::new();
         let mut edge_vars: Vec<Option<SmallName>> = Vec::with_capacity(plan.edge_count);
+        let mut edge_groups: Vec<Option<u16>> = Vec::with_capacity(plan.edge_count);
         let mut levels: Vec<LevelSpec<'a>> = Vec::with_capacity(plan.vertices.len());
 
         for (lvl, vp) in plan.vertices.iter().enumerate() {
@@ -234,17 +232,23 @@ impl<'a> CompiledWcoj<'a> {
                 None
             };
 
+            let total_lvl_edges = vp.backward_edges.len() + vp.self_loops.len();
+            let mut edge_slots = Vec::with_capacity(total_lvl_edges);
+            let mut run_groups = Vec::with_capacity(total_lvl_edges);
+
             let mut back_edges = Vec::with_capacity(vp.backward_edges.len());
             for be in &vp.backward_edges {
                 let rp = &patterns[be.edge.pat_idx].rels[be.edge.rel_idx];
                 let type_slot = types.intern(ctx.graph, rp)?;
                 let edge_slot = edge_vars.len();
                 edge_vars.push(be.edge.variable.clone());
+                edge_groups.push(be.edge.uniqueness_group);
+                edge_slots.push(edge_slot);
+                run_groups.push(be.edge.uniqueness_group);
                 back_edges.push(ResolvedBackEdge {
                     from_level: be.from_level,
                     dir: be.dir_from_bound,
                     type_slot,
-                    edge_slot,
                 });
             }
 
@@ -254,10 +258,12 @@ impl<'a> CompiledWcoj<'a> {
                 let type_slot = types.intern(ctx.graph, rp)?;
                 let edge_slot = edge_vars.len();
                 edge_vars.push(sl.variable.clone());
+                edge_groups.push(sl.uniqueness_group);
+                edge_slots.push(edge_slot);
+                run_groups.push(sl.uniqueness_group);
                 self_loops.push(ResolvedSelfLoop {
                     dir: rp.direction,
                     type_slot,
-                    edge_slot,
                 });
             }
 
@@ -266,6 +272,8 @@ impl<'a> CompiledWcoj<'a> {
                 filter: VertexFilter { labels, bytecode },
                 back_edges,
                 self_loops,
+                edge_slots,
+                run_groups,
             });
         }
 
@@ -282,15 +290,15 @@ impl<'a> CompiledWcoj<'a> {
             levels,
             types,
             edge_vars,
+            edge_groups,
             start_occ,
             all_conjuncts,
             residual_conjuncts,
-            match_mode,
         }))
     }
 }
 
-enum WcojSink<'a, 'c, 'cap> {
+pub(super) enum WcojSink<'a, 'c, 'cap> {
     Count {
         total: &'c mut u128,
     },
@@ -302,16 +310,16 @@ enum WcojSink<'a, 'c, 'cap> {
     },
 }
 
-struct WcojState<'a, 'c, 'cap> {
-    ctx: ExecCtx<'a>,
-    program: CompiledWcoj<'a>,
-    cache: CsrCache,
-    seen_scratch: UsedSet,
-    bound_nodes: Vec<NodeId>,
-    bound_rels: Vec<RelId>,
-    used_rels: Vec<RelId>,
-    residual_scope: HashSet<String>,
-    sink: WcojSink<'a, 'c, 'cap>,
+pub(super) struct WcojState<'a, 'c, 'cap> {
+    pub(super) ctx: ExecCtx<'a>,
+    pub(super) program: CompiledWcoj<'a>,
+    pub(super) cache: CsrCache,
+    pub(super) seen_scratch: UsedSet,
+    pub(super) bound_nodes: Vec<NodeId>,
+    pub(super) bound_rels: Vec<RelId>,
+    pub(super) used_rels: Vec<(u16, RelId)>,
+    pub(super) residual_scope: HashSet<String>,
+    pub(super) sink: WcojSink<'a, 'c, 'cap>,
 }
 
 /// Read-access mode for one WCOJ chunk traversal.
@@ -319,13 +327,16 @@ struct WcojState<'a, 'c, 'cap> {
 /// `Guarded` is only constructible via [`WcojReadAccess::for_chunk`], which
 /// checks both `program.is_label_only()` (no bytecode or residual store locks)
 /// and `graph.has_no_pending_writes()` once at chunk entry.
-enum WcojReadAccess<'g> {
+pub(super) enum WcojReadAccess<'g> {
     Guarded(MorselReadGuards<'g>),
     Owned,
 }
 
 impl<'g> WcojReadAccess<'g> {
-    fn for_chunk(graph: &'g crate::overlay::ExecGraph<'_>, program: &CompiledWcoj<'_>) -> Self {
+    pub(super) fn for_chunk(
+        graph: &'g crate::overlay::ExecGraph<'_>,
+        program: &CompiledWcoj<'_>,
+    ) -> Self {
         if program.is_label_only() && graph.has_no_pending_writes() {
             Self::Guarded(graph.base().morsel_read_guards())
         } else {
@@ -335,7 +346,7 @@ impl<'g> WcojReadAccess<'g> {
 }
 
 impl WcojState<'_, '_, '_> {
-    fn run(&mut self, patterns: &[PathPattern]) -> Result<()> {
+    pub(super) fn run(&mut self, patterns: &[&PathPattern]) -> Result<()> {
         let (pi, ni) = self.program.start_occ;
         let empty = Row::new();
         let candidates = node_candidates(
@@ -348,7 +359,11 @@ impl WcojState<'_, '_, '_> {
         self.run_chunk(&candidates, WcojReadAccess::Owned)
     }
 
-    fn run_chunk(&mut self, candidates: &[NodeId], access: WcojReadAccess<'_>) -> Result<()> {
+    pub(super) fn run_chunk(
+        &mut self,
+        candidates: &[NodeId],
+        access: WcojReadAccess<'_>,
+    ) -> Result<()> {
         let mut walk = WcojWalk {
             state: self,
             access,
@@ -540,8 +555,8 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
             all_runs.extend_from_slice(self_runs);
             let mult = count_valid_rel_tuples(
                 &all_runs,
+                &self.state.program.levels[level].run_groups,
                 &self.state.used_rels,
-                self.state.program.match_mode,
             );
             if let WcojSink::Count { total } = &mut self.state.sink {
                 **total = total.saturating_add(mult);
@@ -549,26 +564,17 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
             return Ok(ControlFlow::Continue(()));
         }
 
-        let mut edge_slots: Vec<usize> = Vec::with_capacity(back_runs.len() + self_runs.len());
-        for be in &self.state.program.levels[level].back_edges {
-            edge_slots.push(be.edge_slot);
-        }
-        for sl in &self.state.program.levels[level].self_loops {
-            edge_slots.push(sl.edge_slot);
-        }
-
-        let mut all_runs: Vec<&[PeerHop]> = Vec::with_capacity(edge_slots.len());
+        let mut all_runs: Vec<&[PeerHop]> = Vec::with_capacity(back_runs.len() + self_runs.len());
         all_runs.extend_from_slice(back_runs);
         all_runs.extend_from_slice(self_runs);
 
-        self.assign_edge_rec(level, 0, &edge_slots, &all_runs)
+        self.assign_edge_rec(level, 0, &all_runs)
     }
 
     fn assign_edge_rec(
         &mut self,
         level: usize,
         idx: usize,
-        edge_slots: &[usize],
         all_runs: &[&[PeerHop]],
     ) -> Result<ControlFlow<()>> {
         if idx == all_runs.len() {
@@ -584,18 +590,26 @@ impl WcojWalk<'_, '_, '_, '_, '_> {
             };
         }
 
-        let slot = edge_slots[idx];
-        let enforce_unique = self.state.program.match_mode == MatchMode::DifferentRelationships;
+        let slot = self.state.program.levels[level].edge_slots[idx];
+        let group = self.state.program.edge_groups[slot];
         for hop in all_runs[idx] {
-            if enforce_unique && self.state.used_rels.contains(&hop.rid) {
-                continue;
-            }
-            self.state.bound_rels[slot] = hop.rid;
-            self.state.used_rels.push(hop.rid);
-            let flow = self.assign_edge_rec(level, idx + 1, edge_slots, all_runs)?;
-            self.state.used_rels.pop();
-            if flow.is_break() {
-                return Ok(ControlFlow::Break(()));
+            if let Some(g) = group {
+                if self.state.used_rels.contains(&(g, hop.rid)) {
+                    continue;
+                }
+                self.state.bound_rels[slot] = hop.rid;
+                self.state.used_rels.push((g, hop.rid));
+                let flow = self.assign_edge_rec(level, idx + 1, all_runs)?;
+                self.state.used_rels.pop();
+                if flow.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
+            } else {
+                self.state.bound_rels[slot] = hop.rid;
+                let flow = self.assign_edge_rec(level, idx + 1, all_runs)?;
+                if flow.is_break() {
+                    return Ok(ControlFlow::Break(()));
+                }
             }
         }
         Ok(ControlFlow::Continue(()))
@@ -715,254 +729,4 @@ impl WcojState<'_, '_, '_> {
             }
         }
     }
-}
-
-fn wcoj_counted_return<'c>(
-    clause: Option<&'c Clause>,
-    patterns: &[PathPattern],
-) -> Option<&'c Projection> {
-    let Some(Clause::Return {
-        distinct: false,
-        group_by: None,
-        items,
-        order,
-        skip: None,
-        limit: None,
-    }) = clause
-    else {
-        return None;
-    };
-    let ([item], true) = (items.as_slice(), order.is_empty()) else {
-        return None;
-    };
-    match &item.expr {
-        Expr::CountStar => Some(item),
-        Expr::Function {
-            name,
-            distinct: false,
-            args,
-        } if name.with_str(classify_aggregate) == Some(AggregateKind::Count) => {
-            let [Expr::Variable(var)] = args.as_slice() else {
-                return None;
-            };
-            let is_pattern_var = patterns.iter().any(|p| {
-                p.nodes.iter().any(|n| n.variable.as_ref() == Some(var))
-                    || p.rels.iter().any(|r| r.variable.as_ref() == Some(var))
-            });
-            is_pattern_var.then_some(item)
-        }
-        _ => None,
-    }
-}
-
-/// Execute a WCOJ count over a stream of candidate chunks, constructing one
-/// [`WcojState`] and acquiring per-chunk [`WcojReadAccess`] via
-/// [`WcojReadAccess::for_chunk`] (shared by both parallel workers and the
-/// serial fallback).
-fn run_counted_chunks<'a>(
-    ctx: ExecCtx<'a>,
-    program: CompiledWcoj<'a>,
-    residual_scope: HashSet<String>,
-    for_each_chunk: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<()>) -> Result<()>,
-) -> Result<u128> {
-    let n_verts = program.levels.len();
-    let n_edges = program.edge_vars.len();
-    let cache = CsrCache::new(ctx.graph)?;
-    let mut total = 0u128;
-    let store_reads = {
-        let mut state = WcojState {
-            ctx,
-            program,
-            cache,
-            seen_scratch: UsedSet::default(),
-            bound_nodes: vec![0; n_verts],
-            bound_rels: vec![0; n_edges],
-            used_rels: Vec::with_capacity(n_edges),
-            residual_scope,
-            sink: WcojSink::Count { total: &mut total },
-        };
-        for_each_chunk(&mut |chunk| {
-            let access = WcojReadAccess::for_chunk(ctx.graph, &state.program);
-            state.run_chunk(chunk, access)
-        })?;
-        state.cache.store_reads
-    };
-    count_neighbor_walks(store_reads);
-    Ok(total)
-}
-
-/// Counting-mode WCOJ entry point for `MATCH <cyclic> RETURN count(*)` / `count(v)`.
-pub(crate) fn try_fold_wcoj_count(
-    ctx: ExecCtx<'_>,
-    rows: &[Row],
-    clauses: &[Clause],
-) -> Result<Option<FoldedReturn>> {
-    if wcoj_disabled() {
-        return Ok(None);
-    }
-    let [entering] = rows else {
-        return Ok(None);
-    };
-    let Some(Clause::Match {
-        optional: false,
-        match_mode,
-        patterns,
-        where_clause,
-        search: None,
-        ..
-    }) = clauses.first()
-    else {
-        return Ok(None);
-    };
-    let Some(item) = wcoj_counted_return(clauses.get(1), patterns) else {
-        return Ok(None);
-    };
-    if entering.iter().next().is_some() {
-        return Ok(None);
-    }
-
-    let empty_bound = HashSet::new();
-    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    let Some(plan) = plan_wcoj(patterns, where_clause.as_ref(), &empty_bound, &stats) else {
-        return Ok(None);
-    };
-    let Some(program) =
-        CompiledWcoj::compile(ctx, patterns, where_clause.as_ref(), *match_mode, &plan)?
-    else {
-        return Ok(None);
-    };
-
-    #[cfg(test)]
-    WCOJ_ENGAGED.with(|c| c.set(c.get() + 1));
-
-    let (pi, ni) = program.start_occ;
-    let empty = Row::new();
-    let candidates = node_candidates(
-        ctx.graph,
-        &patterns[pi].nodes[ni],
-        &empty,
-        ctx.params,
-        &program.all_conjuncts,
-    )?;
-
-    let residual_scope = match_scope(ctx.graph, entering, patterns);
-    let first_hop_deg = program
-        .levels
-        .get(1)
-        .and_then(|lvl| lvl.back_edges.first())
-        .map_or(1, |be| {
-            let rel_types = program.types.resolved(be.type_slot);
-            avg_hop_degree(ctx.graph.base(), &patterns[pi].nodes[ni], rel_types, be.dir)
-        });
-    let budget = wcoj_budget(candidates.len(), first_hop_deg, program.levels.len());
-    let per_worker_bytes = (MAX_CSR_CACHE_ENTRIES * size_of::<PeerHop>() + 64 * 1024) as u64;
-    if let Some(total) = run_chunks_parallel(
-        ctx,
-        &candidates,
-        budget,
-        per_worker_bytes,
-        0u128,
-        |worker_ctx, source| {
-            let _worker_charge = relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-            let worker_program = CompiledWcoj::compile(
-                worker_ctx,
-                patterns,
-                where_clause.as_ref(),
-                *match_mode,
-                &plan,
-            )?
-            .expect("WCOJ program already compiled on coordinator");
-            run_counted_chunks(
-                worker_ctx,
-                worker_program,
-                residual_scope.clone(),
-                |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
-            )
-        },
-        |acc, part| {
-            *acc = acc.saturating_add(part);
-            Ok(())
-        },
-    )? {
-        return Ok(count_fold_tail(ctx.graph, total, item));
-    }
-
-    const SERIAL_CHUNK_SIZE: usize = 128;
-    let total = run_counted_chunks(ctx, program, residual_scope, |on_chunk| {
-        for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
-            on_chunk(chunk)?;
-        }
-        Ok(())
-    })?;
-
-    Ok(count_fold_tail(ctx.graph, total, item))
-}
-
-/// Push-streaming WCOJ entry point inside `run_match_operator_ladder`.
-///
-/// Streams every matched and reduced row directly into `on_row` (never
-/// accumulating an intermediate `Vec<Row>`), returning `Ok(true)` when WCOJ
-/// handled the clause or `Ok(false)` when declined.
-pub(crate) fn try_wcoj_intersect(
-    ctx: ExecCtx<'_>,
-    rows: &[Row],
-    clause: MatchClauseInputs<'_>,
-    cap: Option<&mut MatchCap<'_>>,
-    reduce: Option<&MatchReduce<'_>>,
-    planned_strategy: Option<MatchStrategy>,
-    mut on_row: impl FnMut(Row) -> Result<ControlFlow<()>>,
-) -> Result<bool> {
-    if wcoj_disabled() || clause.optional {
-        return Ok(false);
-    }
-    if planned_strategy != Some(MatchStrategy::WcojIntersect) {
-        return Ok(false);
-    }
-    let [entering] = rows else {
-        return Ok(false);
-    };
-
-    let bound: HashSet<String> = entering.iter().map(|(k, _)| k.to_string()).collect();
-    let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    let Some(plan) = plan_wcoj(clause.patterns, clause.where_clause, &bound, &stats) else {
-        return Ok(false);
-    };
-    let Some(program) = CompiledWcoj::compile(
-        ctx,
-        clause.patterns,
-        clause.where_clause,
-        clause.match_mode,
-        &plan,
-    )?
-    else {
-        return Ok(false);
-    };
-
-    #[cfg(test)]
-    WCOJ_ENGAGED.with(|c| c.set(c.get() + 1));
-
-    let n_verts = program.levels.len();
-    let n_edges = program.edge_vars.len();
-    let residual_scope = match_scope(ctx.graph, entering, clause.patterns);
-    let cache = CsrCache::new(ctx.graph)?;
-    let mut state = WcojState {
-        ctx,
-        program,
-        cache,
-        seen_scratch: UsedSet::default(),
-        bound_nodes: vec![0; n_verts],
-        bound_rels: vec![0; n_edges],
-        used_rels: Vec::with_capacity(n_edges),
-        residual_scope,
-        sink: WcojSink::Rows {
-            entering,
-            tail: MatchTail::Finish { reduce },
-            cap,
-            on_row: &mut on_row,
-        },
-    };
-    state.run(clause.patterns)?;
-    count_neighbor_walks(state.cache.store_reads);
-
-    Ok(true)
 }
