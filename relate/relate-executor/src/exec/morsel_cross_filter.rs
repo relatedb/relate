@@ -8,7 +8,7 @@
 //! ahead of CSR edge-existence probes so cheap comparisons clear
 //! [`SelectionMask`] bits before any adjacency lookup.
 
-use relate_core::Result;
+use relate_core::{NodeId, Result};
 use relate_ir::Direction;
 
 use crate::ctx::ExecCtx;
@@ -17,7 +17,9 @@ use crate::exec::join::csr_intersect::{peer_run, CsrCache};
 use crate::exec::kernels::matcher::{CrossSlotFilter, NodeSlotCmpOp};
 use crate::exec::kernels::program::InternedLabels;
 use crate::exec::morsel_pipeline::{smaller_degree_side, MorselChunk};
+use crate::graph::{AdjReadGuards, MorselReadGuards};
 use crate::store::RelTypes;
+use crate::UsedSet;
 
 /// One cross-slot filter prepared with resolved labels, relationship types,
 /// and a deduplicated [`CsrCache`] type slot.
@@ -52,6 +54,7 @@ pub(crate) struct StageCrossFilters<'a> {
     start: Vec<PreparedCrossFilter<'a>>,
     hops: Vec<Vec<PreparedCrossFilter<'a>>>,
     csr_cache: CsrCache,
+    seen_scratch: UsedSet,
 }
 
 impl<'a> StageCrossFilters<'a> {
@@ -136,6 +139,7 @@ impl<'a> StageCrossFilters<'a> {
             start,
             hops,
             csr_cache: CsrCache::new(ctx.graph)?,
+            seen_scratch: UsedSet::default(),
         })
     }
 
@@ -151,7 +155,14 @@ impl<'a> StageCrossFilters<'a> {
         chunk: &MorselChunk,
         mask: &mut SelectionMask,
     ) -> Result<()> {
-        eval_filters(ctx, &self.start, &mut self.csr_cache, chunk, mask)
+        eval_filters(
+            ctx,
+            &self.start,
+            &mut self.csr_cache,
+            &mut self.seen_scratch,
+            chunk,
+            mask,
+        )
     }
 
     /// Evaluate hop `j` (`max_slot == j + 1`) cross-slot filters on `chunk`.
@@ -162,7 +173,31 @@ impl<'a> StageCrossFilters<'a> {
         chunk: &MorselChunk,
         mask: &mut SelectionMask,
     ) -> Result<()> {
-        eval_filters(ctx, &self.hops[j], &mut self.csr_cache, chunk, mask)
+        eval_filters(
+            ctx,
+            &self.hops[j],
+            &mut self.csr_cache,
+            &mut self.seen_scratch,
+            chunk,
+            mask,
+        )
+    }
+}
+
+#[inline]
+fn smaller_degree_side_with_guard(
+    adj: &AdjReadGuards<'_>,
+    a: NodeId,
+    dir: Direction,
+    b: NodeId,
+    types: &RelTypes,
+) -> (NodeId, Direction, NodeId, usize) {
+    let deg_a = adj.typed_adj_len(a, dir, types);
+    let deg_b = adj.typed_adj_len(b, dir.flip(), types);
+    if deg_b < deg_a {
+        (b, dir.flip(), a, deg_b)
+    } else {
+        (a, dir, b, deg_a)
     }
 }
 
@@ -170,6 +205,7 @@ fn eval_filters(
     ctx: ExecCtx<'_>,
     filters: &[PreparedCrossFilter<'_>],
     csr_cache: &mut CsrCache,
+    seen_scratch: &mut UsedSet,
     chunk: &MorselChunk,
     mask: &mut SelectionMask,
 ) -> Result<()> {
@@ -177,6 +213,14 @@ fn eval_filters(
         return Ok(());
     }
     let count = chunk.len();
+    let graph = ctx.graph;
+    let batched_read = graph.has_no_pending_writes();
+    // Acquire read guards lazily once per `eval_filters` call in canonical lock
+    // order (`out_delta -> out_sealed -> in_delta -> in_sealed -> rels -> nodes`)
+    // only if an `EdgeExists` filter actually has surviving rows; dropped before
+    // returning so writers and downstream stages are never blocked.
+    let mut guards: Option<MorselReadGuards<'_>> = None;
+
     for filter in filters {
         if mask.count_ones(count) == 0 {
             break;
@@ -201,32 +245,65 @@ fn eval_filters(
                 labels_b,
                 negated,
             } => {
-                let graph = ctx.graph;
-                let has_overlay = graph.has_write_overlay();
                 let col_a = &chunk.nodes[*slot_a];
                 let col_b = &chunk.nodes[*slot_b];
-                for i in 0..count {
-                    if !mask.is_set(i) {
-                        continue;
-                    }
-                    graph.cancel_tick()?;
-                    let a = col_a[i];
-                    let b = col_b[i];
-                    let found = if !labels_a.admits(graph, a) || !labels_b.admits(graph, b) {
-                        false
-                    } else {
-                        let (anchor, scan_dir, target, min_deg, _) =
-                            smaller_degree_side(graph, a, *dir, b, types);
-                        if !has_overlay && min_deg == 0 {
+                if batched_read {
+                    let g = guards.get_or_insert_with(|| graph.base().morsel_read_guards());
+                    let ts = graph.snapshot_ts();
+                    for i in 0..count {
+                        if !mask.is_set(i) {
+                            continue;
+                        }
+                        graph.cancel_tick()?;
+                        let a = col_a[i];
+                        let b = col_b[i];
+                        let found = if !labels_a.admits_with_guard(&g.nodes, ts, a)
+                            || !labels_b.admits_with_guard(&g.nodes, ts, b)
+                        {
                             false
                         } else {
+                            let (anchor, scan_dir, target, min_deg) =
+                                smaller_degree_side_with_guard(&g.adj, a, *dir, b, types);
+                            if min_deg == 0 {
+                                false
+                            } else {
+                                let slice = csr_cache.load_with_guards(
+                                    graph,
+                                    &g.adj,
+                                    &g.rels,
+                                    anchor,
+                                    scan_dir,
+                                    *type_slot,
+                                    types,
+                                    seen_scratch,
+                                )?;
+                                !peer_run(slice.as_slice(), target).is_empty()
+                            }
+                        };
+                        if found == *negated {
+                            mask.clear(i);
+                        }
+                    }
+                } else {
+                    for i in 0..count {
+                        if !mask.is_set(i) {
+                            continue;
+                        }
+                        graph.cancel_tick()?;
+                        let a = col_a[i];
+                        let b = col_b[i];
+                        let found = if !labels_a.admits(graph, a) || !labels_b.admits(graph, b) {
+                            false
+                        } else {
+                            let (anchor, scan_dir, target, _, _) =
+                                smaller_degree_side(graph, a, *dir, b, types);
                             let slice =
                                 csr_cache.load(graph, anchor, scan_dir, *type_slot, types)?;
                             !peer_run(slice.as_slice(), target).is_empty()
+                        };
+                        if found == *negated {
+                            mask.clear(i);
                         }
-                    };
-                    if found == *negated {
-                        mask.clear(i);
                     }
                 }
             }

@@ -10,7 +10,7 @@ use relate_core::{NodeId, RelId};
 use relate_ir::Direction;
 
 use crate::adjacency::{ArenaReadGuard, TypedAdj};
-use crate::store::{LiveRel, RelTypes};
+use crate::store::{LiveNode, LiveRel, RelTypes};
 
 use super::access::visible_version;
 use super::chain::Chain;
@@ -26,6 +26,45 @@ impl RelReadGuard<'_> {
         self.0
             .get(&id)
             .and_then(|vers| visible_version(vers, ts).map(|v| (v.live.start, v.live.end)))
+    }
+}
+
+/// Per-morsel read guard over `Graph::nodes`.
+///
+/// Acquired after adjacency and relationship guards in canonical lock order:
+/// `out_delta -> out_sealed -> in_delta -> in_sealed -> rels -> nodes`.
+pub(crate) struct NodeReadGuard<'a>(IdReadGuard<'a, Chain<LiveNode>>);
+
+impl NodeReadGuard<'_> {
+    /// Whether `id`'s version visible at `ts` exists and satisfies both
+    /// `required` (all present) and `any_of` (at least one present when
+    /// non-empty).
+    #[inline]
+    pub(crate) fn admits_labels_at(
+        &self,
+        id: NodeId,
+        ts: u64,
+        required: &[Option<u32>],
+        any_of: &[Option<u32>],
+    ) -> bool {
+        if required.iter().any(Option::is_none)
+            || (!any_of.is_empty() && any_of.iter().all(Option::is_none))
+        {
+            return false;
+        }
+        let Some(v) = self.0.get(&id).and_then(|vers| visible_version(vers, ts)) else {
+            return false;
+        };
+        if !required
+            .iter()
+            .all(|lid| v.live.has_label(lid.expect("checked non-None above")))
+        {
+            return false;
+        }
+        any_of.is_empty()
+            || any_of
+                .iter()
+                .any(|lid| lid.is_some_and(|l| v.live.has_label(l)))
     }
 }
 
@@ -242,6 +281,17 @@ impl AdjReadGuards<'_> {
     }
 }
 
+/// Combined per-morsel read guards acquired in canonical lock order
+/// (`out_delta -> out_sealed -> in_delta -> in_sealed -> rels -> nodes`).
+///
+/// Shared by parallel WCOJ and batched `morsel_cross_filter` so the lock
+/// acquisition order is enforced in one place and dropped between morsels.
+pub(crate) struct MorselReadGuards<'a> {
+    pub(crate) adj: AdjReadGuards<'a>,
+    pub(crate) rels: RelReadGuard<'a>,
+    pub(crate) nodes: NodeReadGuard<'a>,
+}
+
 impl Graph {
     /// Acquire per-morsel read guards over both directions' delta and sealed
     /// adjacency stores in canonical lock order.
@@ -257,5 +307,20 @@ impl Graph {
     /// Acquire a per-morsel read guard over the relationship version store.
     pub(crate) fn rels_read_guard(&self) -> RelReadGuard<'_> {
         RelReadGuard(self.rels.read_guard())
+    }
+
+    /// Acquire a per-morsel read guard over the node version store.
+    pub(crate) fn nodes_read_guard(&self) -> NodeReadGuard<'_> {
+        NodeReadGuard(self.nodes.read_guard())
+    }
+
+    /// Acquire the full adjacency, relationship, and node read guards in
+    /// canonical lock order (`out_delta -> out_sealed -> in_delta ->
+    /// in_sealed -> rels -> nodes`).
+    pub(crate) fn morsel_read_guards(&self) -> MorselReadGuards<'_> {
+        let adj = self.adj_read_guards();
+        let rels = self.rels_read_guard();
+        let nodes = self.nodes_read_guard();
+        MorselReadGuards { adj, rels, nodes }
     }
 }

@@ -7,7 +7,9 @@ use relate_core::{with_query_threads, CancelToken, Error, Value};
 use relate_front::parse_and_lower;
 use relate_planner::plan;
 
-use crate::exec::test_support::{exec_cypher, exec_write, profiled, write_scratch, Builder};
+use crate::exec::test_support::{
+    commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder,
+};
 use crate::exec::{execute, ExecRequest};
 use crate::graph::Graph;
 use crate::metrics::ClauseMetricsRecord;
@@ -302,13 +304,246 @@ fn multi_hop_parallel_fanout_below_4096_starts_matches_serial_and_profile() {
     let graph = b.done();
 
     let queries = [
-        // 3-hop cycle (ExpandInto + adaptive chunking)
-        "MATCH (a:User)-[:FRIEND]->(b:User)-[:FRIEND]->(c:User)-[:FRIEND]->(a) RETURN count(*)",
         // 3-hop chain (morsel_both_end_count + adaptive chunking)
         "MATCH (a:User)-[:FRIEND]->(b:User)-[:FRIEND]->(c:User)-[:FRIEND]->(d:User) RETURN count(*)",
     ];
     for q in queries {
         assert_serial_parallel_parity(&graph, q);
         assert_profile_parity(&graph, q);
+    }
+
+    // 3-hop cycle: parallel WCOJ (worker-local CsrCache) AND parallel ExpandInto
+    // (when WCOJ is disabled) both match serial results and PROFILE shape.
+    let cycle =
+        "MATCH (a:User)-[:FRIEND]->(b:User)-[:FRIEND]->(c:User)-[:FRIEND]->(a) RETURN count(*)";
+    assert_serial_parallel_parity(&graph, cycle);
+    assert_wcoj_profile_parity(&graph, cycle);
+    crate::exec::join::intersect::with_wcoj_disabled(|| {
+        assert_serial_parallel_parity(&graph, cycle);
+        assert_profile_parity(&graph, cycle);
+    });
+}
+
+fn assert_wcoj_profile_parity(graph: &Graph, cypher: &str) {
+    let rec1 = with_query_threads(1, || profiled(graph, cypher));
+    let rec4 = with_query_threads(4, || profiled(graph, cypher));
+
+    let ops = |recs: &[ClauseMetricsRecord]| -> Vec<_> {
+        recs.iter()
+            .map(|r| (r.stage, r.part, r.clause, r.kernel, r.rows))
+            .collect()
+    };
+    assert_eq!(
+        ops(&rec1),
+        ops(&rec4),
+        "WCOJ PROFILE operator shape mismatch: {cypher}"
+    );
+    let node_reads1: u64 = rec1.iter().map(|r| r.reads.node_reads).sum();
+    let node_reads4: u64 = rec4.iter().map(|r| r.reads.node_reads).sum();
+    assert_eq!(
+        node_reads1, node_reads4,
+        "WCOJ PROFILE node_reads mismatch: {cypher}"
+    );
+    let walks1: u64 = rec1.iter().map(|r| r.reads.neighbor_walks).sum();
+    let walks4: u64 = rec4.iter().map(|r| r.reads.neighbor_walks).sum();
+    assert!(
+        walks1 > 0,
+        "expected serial WCOJ neighbor_walks > 0: {cypher}"
+    );
+    assert!(
+        walks4 >= walks1,
+        "expected parallel WCOJ neighbor_walks ({walks4}) >= serial ({walks1}): {cypher}"
+    );
+}
+
+/// Dense cyclic fixture with >= 128 vertices (exceeding `MIN_PARALLEL_MULTI_HOP_WORK`),
+/// parallel edges, and LSQB q08/q09/q22-style relationships for parallel
+/// `EdgeExists` cross-filter and WCOJ count tests.
+fn wcoj_and_cross_filter_fixture() -> Graph {
+    let b = Builder::new();
+    let n = 160usize;
+    let people: Vec<_> = (0..n as i64)
+        .map(|i| {
+            b.prop_node(
+                &format!("p{i}"),
+                &["Person"],
+                &[("id", Value::Int(i)), ("bucket", Value::Int(i % 7))],
+            )
+        })
+        .collect();
+    let tags: Vec<_> = (0..12_i64)
+        .map(|i| b.prop_node(&format!("tag{i}"), &["Tag"], &[("id", Value::Int(i))]))
+        .collect();
+    let msgs: Vec<_> = (0..160_i64)
+        .map(|i| b.prop_node(&format!("msg{i}"), &["Message"], &[("id", Value::Int(i))]))
+        .collect();
+
+    for i in 0..n {
+        // Triangles + 4-cycles on :KNOWS
+        for off in [1usize, 2, 3, 4] {
+            b.rel(people[i], people[(i + off) % n], "KNOWS", &[]);
+        }
+        // Add parallel :KNOWS edges on every 10th node to stress DifferentRelationships
+        if i % 10 == 0 {
+            b.rel(people[i], people[(i + 1) % n], "KNOWS", &[]);
+        }
+        // Wire Message -> Tag and Person -> Message for LSQB q08/q09 cross-filter shapes
+        b.rel(msgs[i], tags[i % tags.len()], "HAS_TAG", &[]);
+        b.rel(msgs[i], tags[(i + 3) % tags.len()], "HAS_TAG", &[]);
+        b.rel(msgs[i], people[i], "HAS_CREATOR", &[]);
+        b.rel(msgs[(i + 1) % n], msgs[i], "REPLY_OF", &[]);
+        if i % 2 == 0 {
+            b.rel(people[i], tags[i % tags.len()], "HAS_INTEREST", &[]);
+        }
+    }
+    b.done()
+}
+
+#[test]
+fn parallel_cross_filter_edge_exists_parity_and_profile() {
+    let graph = wcoj_and_cross_filter_fixture();
+    let queries = [
+        // LSQB q08-shape: NOT EXISTS cross-slot edge filter on multi-hop chain
+        "MATCH (t:Tag)<-[:HAS_TAG]-(m:Message)<-[:REPLY_OF]-(c:Message)-[:HAS_TAG]->(t2:Tag) WHERE NOT (c)-[:HAS_TAG]->(t) RETURN count(*)",
+        // LSQB q09-shape: NOT EXISTS with undirected KNOWS cross-slot edge filter
+        "MATCH (p1:Person)-[:KNOWS]-(p2:Person)-[:KNOWS]-(p3:Person) WHERE p1 <> p3 AND NOT (p1)-[:KNOWS]-(p3) RETURN count(*)",
+        // Positive EXISTS cross-slot edge filter
+        "MATCH (p1:Person)-[:KNOWS]->(p2:Person)-[:KNOWS]->(p3:Person) WHERE (p1)-[:KNOWS]->(p3) RETURN count(*)",
+        // Positive EXISTS with endpoint label check
+        "MATCH (t:Tag)<-[:HAS_TAG]-(m:Message)-[:HAS_CREATOR]->(p:Person) WHERE (p)-[:HAS_INTEREST]->(t) RETURN count(*)",
+    ];
+    for q in queries {
+        assert_serial_parallel_parity(&graph, q);
+        assert_profile_parity(&graph, q);
+    }
+}
+
+#[test]
+fn parallel_wcoj_count_parity_across_cycles_and_filters() {
+    let graph = wcoj_and_cross_filter_fixture();
+    let queries = [
+        // Directed triangle (Pokec-style)
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+        // Undirected triangle with parallel edges (DifferentRelationships)
+        "MATCH (a:Person)-[:KNOWS]-(b:Person)-[:KNOWS]-(c:Person)-[:KNOWS]-(a) RETURN count(*)",
+        // 4-cycle (LSQB q22-shape)
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(d:Person), (d)-[:KNOWS]->(a) RETURN count(*)",
+        // 4-cycle with NodeBytecode vertex filter
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(d:Person), (d)-[:KNOWS]->(a) WHERE a.bucket < 4 AND c.bucket >= 2 RETURN count(*)",
+        // Triangle with multi-variable residual WHERE
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) WHERE a.id < b.id AND b.id < c.id RETURN count(*)",
+        // REPEATABLE ELEMENTS mode on parallel-edge triangles
+        "MATCH REPEATABLE ELEMENTS (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+    ];
+
+    for q in queries {
+        crate::exec::join::intersect::take_wcoj_engagements();
+        let serial = with_query_threads(1, || exec_cypher(&graph, q));
+        let eng1 = crate::exec::join::intersect::take_wcoj_engagements();
+        let parallel = with_query_threads(4, || exec_cypher(&graph, q));
+        let eng4 = crate::exec::join::intersect::take_wcoj_engagements();
+
+        assert_eq!(
+            serial.rows, parallel.rows,
+            "WCOJ threads=1 vs threads=4 mismatch for: {q}"
+        );
+        assert!(eng1 > 0, "expected serial WCOJ engagement for: {q}");
+        assert!(eng4 > 0, "expected parallel WCOJ engagement for: {q}");
+        assert_wcoj_profile_parity(&graph, q);
+    }
+}
+
+#[test]
+fn parallel_wcoj_uncommitted_writes_and_cancellation() {
+    let graph = wcoj_and_cross_filter_fixture();
+    let q =
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)";
+
+    // Cancellation under threads=4
+    let token = CancelToken::new();
+    token.cancel();
+    let cancel_view = ExecGraph::read(&graph).with_cancel(Some(&token));
+    let params = BTreeMap::new();
+    let ir = parse_and_lower(q).unwrap();
+    let logical = plan(ir, &mut |_| false).unwrap();
+    let req = ExecRequest::new(&logical, &params, q);
+    let outcome = with_query_threads(4, || execute(&cancel_view, &req));
+    assert!(matches!(outcome, Err(Error::Cancelled)));
+
+    // Uncommitted write isolation: add an isolated triangle in scratch
+    let scratch = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &scratch,
+        "CREATE (x:Person {id: 9001})-[:KNOWS]->(y:Person {id: 9002})-[:KNOWS]->(z:Person {id: 9003})-[:KNOWS]->(x)",
+    )
+    .unwrap();
+    let write_view = ExecGraph::write(&graph, &scratch);
+    let committed = exec_cypher(&graph, q);
+    let serial = with_query_threads(1, || execute(&write_view, &req)).unwrap();
+    let parallel = with_query_threads(4, || execute(&write_view, &req)).unwrap();
+    assert_eq!(serial.rows, parallel.rows);
+    let Value::Int(base_n) = committed.rows[0][0] else {
+        panic!("expected int");
+    };
+    let Value::Int(overlay_n) = parallel.rows[0][0] else {
+        panic!("expected int");
+    };
+    assert_eq!(overlay_n, base_n + 3);
+
+    // Uncommitted write overlay on batched `EdgeExists` cross-filter path
+    let cf_q = "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person) \
+                WHERE NOT (a)-[:KNOWS]->(c) RETURN count(*)";
+    let cf_ir = parse_and_lower(cf_q).unwrap();
+    let cf_logical = plan(cf_ir, &mut |_| false).unwrap();
+    let cf_req = ExecRequest::new(&cf_logical, &params, cf_q);
+    let cf_serial = with_query_threads(1, || execute(&write_view, &cf_req)).unwrap();
+    let cf_parallel = with_query_threads(4, || execute(&write_view, &cf_req)).unwrap();
+    assert_eq!(cf_serial.rows, cf_parallel.rows);
+}
+
+#[test]
+fn parallel_wcoj_and_cross_filter_tombstones_and_disjunctive_labels() {
+    let graph = wcoj_and_cross_filter_fixture();
+    // Commit node and relationship deletions to exercise MVCC tombstone filtering
+    // inside `NodeReadGuard::admits_labels_at` and `RelReadGuard::rel_ends_at`.
+    let scratch = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &scratch,
+        "MATCH (p:Person) WHERE p.id IN [0, 7, 14] DETACH DELETE p",
+    )
+    .unwrap();
+    commit_scratch(&graph, scratch);
+
+    let scratch2 = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &scratch2,
+        "MATCH (a:Person)-[r:KNOWS]->(b:Person) WHERE a.bucket = 0 AND b.bucket IN [1, 2] DELETE r",
+    )
+    .unwrap();
+    commit_scratch(&graph, scratch2);
+
+    let queries = [
+        // Directed triangle over tombstoned graph
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+        // Disjunctive label including a missing label
+        "MATCH (a:Person|MissingLabel)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+        // Missing label (zero matches)
+        "MATCH (a:MissingLabel)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+        // Cross-filter NOT EXISTS over tombstoned graph + disjunctive endpoint label
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person|MissingLabel) WHERE NOT (a)-[:KNOWS]->(c) RETURN count(*)",
+        // Cross-filter EXISTS with missing label on endpoint
+        "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person) WHERE EXISTS { (a)-[:KNOWS]->(:MissingLabel) } RETURN count(*)",
+    ];
+
+    for q in queries {
+        let serial = with_query_threads(1, || exec_cypher(&graph, q));
+        let parallel = with_query_threads(4, || exec_cypher(&graph, q));
+        assert_eq!(
+            serial.rows, parallel.rows,
+            "tombstone/label threads=1 vs threads=4 mismatch for: {q}"
+        );
     }
 }

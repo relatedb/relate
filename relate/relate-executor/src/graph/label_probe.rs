@@ -316,27 +316,9 @@ impl Graph {
             }
             return;
         }
-        let guard = self.nodes.read_guard();
+        let guard = self.nodes_read_guard();
         for (i, &node) in nodes.iter().enumerate() {
-            if !mask.is_set(i) {
-                continue;
-            }
-            let Some(v) = guard.get(&node).and_then(|vers| visible_version(vers, ts)) else {
-                mask.clear(i);
-                continue;
-            };
-            let req_ok = required
-                .iter()
-                .all(|lid| v.live.has_label(lid.expect("checked non-None above")));
-            if !req_ok {
-                mask.clear(i);
-                continue;
-            }
-            if !any_of.is_empty()
-                && !any_of
-                    .iter()
-                    .any(|lid| lid.is_some_and(|id| v.live.has_label(id)))
-            {
+            if mask.is_set(i) && !guard.admits_labels_at(node, ts, required, any_of) {
                 mask.clear(i);
             }
         }
