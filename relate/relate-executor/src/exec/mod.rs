@@ -110,6 +110,7 @@ pub(crate) mod morsel_pipeline;
 mod morsel_pipeline_count;
 pub(crate) mod named_path;
 pub(crate) mod parallel;
+mod parallel_budget;
 // The one engine fork (`match_one_path`) every per-path consumer routes
 // through — the driver's pattern loop (match_clause), the hub join's
 // plain-side enumeration, and the exists probe's dispatch — hoisted

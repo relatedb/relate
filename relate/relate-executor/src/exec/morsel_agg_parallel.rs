@@ -27,7 +27,8 @@ use super::kernels::scan_stream;
 use super::morsel_agg::{sync_group_charge, AggregateSink, SinkStorage};
 use super::morsel_agg_types::AggAccum;
 use super::morsel_pipeline::{PipelineRunner, PreparedNodeFilter};
-use super::parallel::{self, MorselWorkHint};
+use super::parallel;
+use super::parallel_budget::{self, PipelineEnds};
 use super::pushdown::Residual;
 use super::WalkTallies;
 
@@ -254,11 +255,13 @@ pub(super) fn run_morsel_agg_degree_plan(
             let stream =
                 open_anchor_stream(ctx, bound_nodes, anchor_slot, anchor_target, residual)?;
             let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
+            let n_anchors = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+            let budget = parallel_budget::star_budget(n_anchors, 1);
             let ran = if can_parallel && bound_nodes[anchor_slot].is_none() {
                 parallel::run_stream_parallel(
                     ctx,
                     &stream,
-                    MorselWorkHint::CHEAP,
+                    budget,
                     per_worker,
                     (),
                     |worker_ctx, source| {
@@ -316,11 +319,13 @@ pub(super) fn run_morsel_agg_degree_plan(
         } => {
             let stream = open_anchor_stream(ctx, bound_nodes, 1, middle_target, residual)?;
             let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
+            let n_middles = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+            let budget = parallel_budget::star_budget(n_middles, 2);
             let ran = if can_parallel && bound_nodes[1].is_none() {
                 parallel::run_stream_parallel(
                     ctx,
                     &stream,
-                    MorselWorkHint::CHEAP,
+                    budget,
                     per_worker,
                     (),
                     |worker_ctx, source| {
@@ -386,11 +391,18 @@ pub(super) fn run_morsel_agg_degree_plan(
             }
             let per_worker = (PipelineRunner::total_stage_bytes(prefix_len, false) as u64)
                 .saturating_add(scratch_bytes);
+            let n_starts = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+            let budget = parallel_budget::pipeline_budget(
+                ctx.graph,
+                n_starts,
+                &chain.hops[..prefix_len],
+                PipelineEnds::TerminalFolded,
+            );
             let ran = if can_parallel && bound_nodes[0].is_none() {
                 parallel::run_stream_parallel(
                     ctx,
                     &stream,
-                    MorselWorkHint::MULTI_HOP,
+                    budget,
                     per_worker,
                     (),
                     |worker_ctx, source| {
@@ -462,17 +474,15 @@ pub(super) fn try_run_morsel_agg_general_parallel(
     let nslots = hops + 1;
     let key_specs = sink.key_specs.clone();
     let agg_specs = sink.agg_specs.clone();
-    let hint = if hops >= 2 {
-        MorselWorkHint::MULTI_HOP
-    } else {
-        MorselWorkHint::CHEAP
-    };
+    let n_starts = parallel_budget::stream_estimated_len(&stream, ctx.graph);
+    let budget =
+        parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
     let per_worker =
         (PipelineRunner::total_stage_bytes(hops, false) as u64).saturating_add(sink.scratch_bytes);
     let ran = parallel::run_stream_parallel(
         ctx,
         &stream,
-        hint,
+        budget,
         per_worker,
         (),
         |worker_ctx, source| {

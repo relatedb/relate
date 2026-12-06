@@ -1,0 +1,453 @@
+//! Unified volume-gated parallelism budget and `O(1)` work estimators
+//! (ADR-0791).
+//!
+//! Every parallel operator (`StarDegreePlan`, morsel pipeline counts, WCOJ
+//! `Intersect`, MS-BFS distinct folds) prices its expected work in uniform
+//! edge/row work units and delegates both worker count scaling and morsel
+//! chunk sizing to [`ParallelBudget::decide`].
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
+use relate_ir::{Direction, LabelScanShape, NodePattern};
+
+use crate::eval::bytecode::BATCH_ROWS;
+use crate::exec::kernels::matcher::Hop as ChainHop;
+use crate::graph::Graph;
+use crate::overlay::ExecGraph;
+use crate::pattern_walk::CandidateStream;
+use crate::store::RelTypes;
+
+/// Minimum estimated work units (~1 ms of edge/row work) before spawning
+/// worker threads.
+const MIN_PARALLEL_WORK_UNITS: u64 = 50_000;
+
+/// Target estimated work units per spawned worker thread.
+const WORK_PER_WORKER: u64 = 50_000;
+
+/// Target number of lock-free work-stealing chunks per worker thread to smooth
+/// degree skew.
+const CHUNKS_PER_WORKER: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    static MIN_WORK_OVERRIDE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test-only override for `MIN_PARALLEL_WORK_UNITS` so small fixtures can
+/// deterministically exercise parallel worker paths without inflating fixture
+/// sizes. Restores the prior override on drop (panic-safe).
+#[cfg(test)]
+pub(super) fn with_min_parallel_work_units<R>(min_work: u64, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<u64>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MIN_WORK_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = MIN_WORK_OVERRIDE.with(|c| c.replace(Some(min_work)));
+    let _guard = Reset(prev);
+    f()
+}
+
+#[inline]
+fn min_work_units() -> u64 {
+    #[cfg(test)]
+    {
+        MIN_WORK_OVERRIDE
+            .with(std::cell::Cell::get)
+            .unwrap_or(MIN_PARALLEL_WORK_UNITS)
+    }
+    #[cfg(not(test))]
+    {
+        MIN_PARALLEL_WORK_UNITS
+    }
+}
+
+/// Canonical parallel execution decision produced by [`ParallelBudget::decide`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ParallelDecision {
+    pub(super) workers: usize,
+    pub(super) chunk_size: usize,
+}
+
+/// Estimated work volume and chunk-size bounds for one parallel operator run.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ParallelBudget {
+    pub(super) est_work_units: u64,
+    pub(super) min_chunk: usize,
+    pub(super) max_chunk: usize,
+}
+
+impl ParallelBudget {
+    /// Decide whether to execute in parallel and, if so, how many worker
+    /// threads and what morsel chunk size to use.
+    ///
+    /// Returns `None` when serial execution should run (`max_workers <= 1`,
+    /// `n_starts < 2`, `est_work_units < min_work_units()`, or fewer than 2
+    /// chunks remain after clamping `chunk_size`).
+    pub(super) fn decide(self, n_starts: usize, max_workers: usize) -> Option<ParallelDecision> {
+        if max_workers <= 1 || n_starts < 2 || self.est_work_units < min_work_units() {
+            return None;
+        }
+        let min_c = self.min_chunk.max(1);
+        let max_c = self.max_chunk.max(min_c);
+        let scaled = (self.est_work_units / WORK_PER_WORKER).clamp(2, max_workers as u64) as usize;
+        let chunk_size = (n_starts / scaled.saturating_mul(CHUNKS_PER_WORKER)).clamp(min_c, max_c);
+        let workers = scaled.min(n_starts.div_ceil(chunk_size));
+        (workers >= 2).then_some(ParallelDecision {
+            workers,
+            chunk_size,
+        })
+    }
+
+    /// Scale `est_work_units` proportionally to `sub_starts / total_starts`
+    /// for per-label sub-streams inside [`CandidateStream::LabelUnion`].
+    pub(super) fn scaled_for(self, sub_starts: usize, total_starts: usize) -> Self {
+        if total_starts == 0 || sub_starts == 0 {
+            return Self {
+                est_work_units: 0,
+                ..self
+            };
+        }
+        let est = ((u128::from(self.est_work_units) * (sub_starts as u128))
+            / (total_starts as u128))
+            .min(u128::from(u64::MAX)) as u64;
+        Self {
+            est_work_units: est,
+            ..self
+        }
+    }
+}
+
+/// Which endpoints of a morsel-pipeline chain are folded via `O(1)` degree
+/// lookups rather than expanded edge-by-edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PipelineEnds {
+    Plain,
+    TerminalFolded,
+    BothEndsFolded,
+}
+
+/// `O(1)` upper estimate of the number of candidate start nodes in `stream`.
+pub(super) fn stream_estimated_len(stream: &CandidateStream, graph: &ExecGraph<'_>) -> usize {
+    match stream {
+        CandidateStream::Ids(ids) => ids.len(),
+        CandidateStream::AllNodes => graph.base().node_scan_span(),
+        CandidateStream::LabelUnion(labels) => labels
+            .iter()
+            .map(|l| usize::try_from(graph.base().label_count(l)).unwrap_or(usize::MAX))
+            .fold(0usize, usize::saturating_add),
+    }
+}
+
+/// `O(1)` live relationship count matching `rel_types`, doubled for undirected
+/// traversals (`Direction::Both`).
+pub(super) fn rel_types_incidences(graph: &Graph, rel_types: &RelTypes, dir: Direction) -> u64 {
+    let rows = match rel_types {
+        RelTypes::Any => graph.pattern_all_rel_rows(),
+        RelTypes::Only(types) => types
+            .iter()
+            .filter_map(|t| t.id)
+            .map(|id| graph.pattern_rel_type_rows_by_id(id))
+            .fold(0u64, u64::saturating_add),
+    };
+    match dir {
+        Direction::Both => rows.saturating_mul(2),
+        Direction::Outgoing | Direction::Incoming => rows,
+    }
+}
+
+/// `O(1)` estimated node population matching `seed`'s static label filter.
+fn seed_node_count(graph: &Graph, seed: &NodePattern) -> u64 {
+    match seed.label_scan() {
+        LabelScanShape::Conjunction => seed
+            .conjunction_names()
+            .and_then(|names| {
+                names
+                    .iter()
+                    .map(|l| l.with_str(|s| graph.label_count(s)))
+                    .min()
+            })
+            .unwrap_or_else(|| graph.approx_node_count()),
+        LabelScanShape::Disjunction(arms) => {
+            let union_sum = arms
+                .disjuncts()
+                .iter()
+                .map(|l| l.with_str(|s| graph.label_count(s)))
+                .fold(0u64, u64::saturating_add);
+            let base_min = arms
+                .base()
+                .iter()
+                .map(|l| l.with_str(|s| graph.label_count(s)))
+                .min();
+            match base_min {
+                Some(b) => b.min(union_sum),
+                None => union_sum,
+            }
+        }
+        LabelScanShape::All => graph.approx_node_count(),
+    }
+}
+
+/// `O(1)` average per-node hop degree leaving `seed` along `rel_types` in
+/// direction `dir`. Returns `0` when no edges match `rel_types`.
+pub(super) fn avg_hop_degree(
+    graph: &Graph,
+    seed: &NodePattern,
+    rel_types: &RelTypes,
+    dir: Direction,
+) -> u64 {
+    let incidences = rel_types_incidences(graph, rel_types, dir);
+    if incidences == 0 {
+        return 0;
+    }
+    let denom = seed_node_count(graph, seed).max(1);
+    incidences.div_ceil(denom)
+}
+
+/// Budget for `StarDegreePlan` (`O(1)` degree-product lookup per hub arm).
+pub(super) fn star_budget(n_hubs: usize, num_arms: usize) -> ParallelBudget {
+    let arms = u64::try_from(num_arms.max(1)).unwrap_or(u64::MAX);
+    let est = u64::try_from(n_hubs)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(arms);
+    ParallelBudget {
+        est_work_units: est,
+        min_chunk: 64,
+        max_chunk: BATCH_ROWS,
+    }
+}
+
+/// Budget for morsel-pipeline chain count folds (plain, terminal-folded, and
+/// both-end-folded). Accumulates `cur * deg` across `hops`, saturating at
+/// `u64::MAX`, with `min_chunk = 4` for multi-hop and `64` for 1-hop.
+pub(super) fn pipeline_budget(
+    graph: &ExecGraph<'_>,
+    n_starts: usize,
+    hops: &[ChainHop<'_>],
+    ends: PipelineEnds,
+) -> ParallelBudget {
+    let (has_head_weight, has_terminal) = match ends {
+        PipelineEnds::Plain => (false, false),
+        PipelineEnds::TerminalFolded => (false, true),
+        PipelineEnds::BothEndsFolded => (true, true),
+    };
+    let mut cur = u64::try_from(n_starts).unwrap_or(u64::MAX);
+    let mut est = 0u64;
+    if has_head_weight {
+        est = est.saturating_add(cur);
+    }
+    for hop in hops {
+        let rel_types = graph.rel_types_of(hop.rel);
+        let deg = avg_hop_degree(graph.base(), hop.seed, &rel_types, hop.traverse);
+        cur = cur.saturating_mul(deg);
+        est = est.saturating_add(cur);
+        if cur == 0 {
+            break;
+        }
+    }
+    if has_terminal {
+        est = est.saturating_add(cur);
+    }
+    let is_multi_hop = hops.len() >= 2 || (hops.len() == 1 && !matches!(ends, PipelineEnds::Plain));
+    ParallelBudget {
+        est_work_units: est,
+        min_chunk: if is_multi_hop { 4 } else { 64 },
+        max_chunk: BATCH_ROWS,
+    }
+}
+
+/// Budget for WCOJ multi-way sorted CSR `Intersect` counting.
+pub(super) fn wcoj_budget(
+    n_candidates: usize,
+    first_hop_deg: u64,
+    n_levels: usize,
+) -> ParallelBudget {
+    let mut est = u64::try_from(n_candidates).unwrap_or(u64::MAX);
+    let steps = n_levels.saturating_sub(1).max(1);
+    for _ in 0..steps {
+        est = est.saturating_mul(first_hop_deg);
+    }
+    ParallelBudget {
+        est_work_units: est,
+        min_chunk: 4,
+        max_chunk: 128,
+    }
+}
+
+/// Budget for 64-lane MS-BFS distinct-endpoint folds (`min_chunk == max_chunk == lanes`).
+pub(super) fn ms_bfs_budget(
+    num_sources: usize,
+    lanes: usize,
+    per_chunk_edges: u64,
+) -> ParallelBudget {
+    let step = lanes.max(1);
+    let num_chunks = u64::try_from(num_sources.div_ceil(step)).unwrap_or(u64::MAX);
+    ParallelBudget {
+        est_work_units: num_chunks.saturating_mul(per_chunk_edges),
+        min_chunk: step,
+        max_chunk: step,
+    }
+}
+
+/// Budget for fixed-length chain MS-BFS distinct-endpoint folds: accumulates
+/// per-chunk edge visits across `hops` (capping the active frontier at the
+/// graph's node population) and delegates to [`ms_bfs_budget`].
+pub(super) fn ms_bfs_chain_budget(
+    graph: &ExecGraph<'_>,
+    num_sources: usize,
+    lanes: usize,
+    hops: &[ChainHop<'_>],
+    hop_types: &[RelTypes],
+) -> ParallelBudget {
+    let v_cap = graph.base().approx_node_count().max(1);
+    let mut cur = u64::try_from(num_sources.min(lanes)).unwrap_or(u64::MAX);
+    let mut per_chunk_edges = 0u64;
+    for (hop, types) in hops.iter().zip(hop_types) {
+        let deg = avg_hop_degree(graph.base(), hop.seed, types, hop.traverse);
+        let edges = cur.saturating_mul(deg);
+        per_chunk_edges = per_chunk_edges.saturating_add(edges);
+        cur = edges.min(v_cap);
+        if cur == 0 {
+            break;
+        }
+    }
+    ms_bfs_budget(num_sources, lanes, per_chunk_edges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decide_declines_below_threshold_or_trivial_inputs() {
+        let below = ParallelBudget {
+            est_work_units: MIN_PARALLEL_WORK_UNITS - 1,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(below.decide(10_000, 8), None);
+
+        let plenty = ParallelBudget {
+            est_work_units: 1_000_000,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(plenty.decide(1, 8), None);
+        assert_eq!(plenty.decide(0, 8), None);
+        assert_eq!(plenty.decide(10_000, 1), None);
+        assert_eq!(plenty.decide(10_000, 0), None);
+    }
+
+    #[test]
+    fn decide_scales_workers_proportionally_and_caps() {
+        let b100k = ParallelBudget {
+            est_work_units: 100_000,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(
+            b100k.decide(100_000, 8),
+            Some(ParallelDecision {
+                workers: 2,
+                chunk_size: BATCH_ROWS,
+            })
+        );
+
+        let b200k = ParallelBudget {
+            est_work_units: 200_000,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(
+            b200k.decide(100_000, 8),
+            Some(ParallelDecision {
+                workers: 4,
+                chunk_size: BATCH_ROWS,
+            })
+        );
+
+        // Capped at max_workers
+        let b10m = ParallelBudget {
+            est_work_units: 10_000_000,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(b10m.decide(100_000, 6).map(|d| d.workers), Some(6));
+
+        // Capped at num_chunks (e.g. MS-BFS with 3 chunks of 64 lanes)
+        let ms = ms_bfs_budget(192, 64, 500_000);
+        assert_eq!(
+            ms.decide(192, 8),
+            Some(ParallelDecision {
+                workers: 3,
+                chunk_size: 64,
+            })
+        );
+
+        // Single MS-BFS chunk declines to serial
+        let ms_one = ms_bfs_budget(64, 64, 500_000);
+        assert_eq!(ms_one.decide(64, 8), None);
+    }
+
+    #[test]
+    fn decide_uses_fine_chunks_for_skewed_small_start_multi_hop() {
+        let skewed = ParallelBudget {
+            est_work_units: 2_000_000,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        let decision = skewed.decide(111, 8).expect("parallel decision");
+        assert_eq!(decision.workers, 8);
+        assert_eq!(decision.chunk_size, 4);
+    }
+
+    #[test]
+    fn scaled_for_handles_zero_proportional_and_u64_max() {
+        let base = ParallelBudget {
+            est_work_units: 400_000,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(base.scaled_for(0, 1000).est_work_units, 0);
+        assert_eq!(base.scaled_for(500, 0).est_work_units, 0);
+        assert_eq!(base.scaled_for(250, 1000).est_work_units, 100_000);
+        assert_eq!(base.scaled_for(1000, 1000).est_work_units, 400_000);
+
+        // Overflow-safe scaling at u64::MAX
+        let huge = ParallelBudget {
+            est_work_units: u64::MAX,
+            min_chunk: 4,
+            max_chunk: BATCH_ROWS,
+        };
+        assert_eq!(huge.scaled_for(1, 2).est_work_units, u64::MAX / 2);
+        assert_eq!(huge.scaled_for(100, 10).est_work_units, u64::MAX);
+    }
+
+    #[test]
+    fn with_min_parallel_work_units_restores_on_panic() {
+        assert_eq!(min_work_units(), MIN_PARALLEL_WORK_UNITS);
+        let res = std::panic::catch_unwind(|| {
+            with_min_parallel_work_units(1, || {
+                assert_eq!(min_work_units(), 1);
+                panic!("simulated unwind");
+            });
+        });
+        assert!(res.is_err());
+        assert_eq!(min_work_units(), MIN_PARALLEL_WORK_UNITS);
+    }
+
+    #[test]
+    fn star_and_wcoj_budget_edge_cases() {
+        // star_budget: 0 hubs -> 0 work; 0 arms clamped to 1; saturates cleanly
+        assert_eq!(star_budget(0, 3).est_work_units, 0);
+        assert_eq!(star_budget(100, 0).est_work_units, 100);
+        assert_eq!(star_budget(usize::MAX, 4).est_work_units, u64::MAX);
+
+        // wcoj_budget: 0 candidates or 0 deg -> 0 work; n_levels <= 1 still 1 step; saturates
+        assert_eq!(wcoj_budget(0, 10, 3).est_work_units, 0);
+        assert_eq!(wcoj_budget(100, 0, 3).est_work_units, 0);
+        assert_eq!(wcoj_budget(100, 5, 1).est_work_units, 500);
+        assert_eq!(wcoj_budget(100, 5, 3).est_work_units, 2_500);
+        assert_eq!(wcoj_budget(100, u64::MAX, 4).est_work_units, u64::MAX);
+    }
+}

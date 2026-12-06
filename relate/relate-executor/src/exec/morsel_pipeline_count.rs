@@ -15,7 +15,8 @@ use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_pipeline::{
     MorselChunk, MorselSink, PipelineRunner, PreparedNodeFilter, SinkMode,
 };
-use crate::exec::parallel::{self, MorselWorkHint};
+use crate::exec::parallel;
+use crate::exec::parallel_budget::{self, PipelineEnds};
 use crate::exec::WalkTallies;
 use crate::graph::AdjReadGuards;
 use crate::pattern_walk::CandidateStream;
@@ -79,6 +80,13 @@ fn morsel_both_end_count(
     }
     let middle_len = chain.hops.len() - 2;
     let per_worker = PipelineRunner::total_stage_bytes(middle_len, true) as u64;
+    let n_starts = parallel_budget::stream_estimated_len(slot1_starts, ctx.graph);
+    let budget = parallel_budget::pipeline_budget(
+        ctx.graph,
+        n_starts,
+        &chain.hops[1..1 + middle_len],
+        PipelineEnds::BothEndsFolded,
+    );
     let head_weight =
         |guards: &AdjReadGuards<'_>, node: relate_core::NodeId, tallies: &WalkTallies| {
             plan.head.degree_with_guards(guards, node, tallies)
@@ -86,7 +94,7 @@ fn morsel_both_end_count(
     if let Some(total) = parallel::run_stream_parallel(
         ctx,
         slot1_starts,
-        MorselWorkHint::MULTI_HOP,
+        budget,
         per_worker,
         0u128,
         |worker_ctx, source| {
@@ -134,19 +142,21 @@ pub(crate) fn morsel_count(
     chain: &Chain<'_>,
     starts: CandidateStream,
 ) -> Result<u128> {
-    let hint = if chain.hops.len() >= 2 {
-        MorselWorkHint::MULTI_HOP
-    } else {
-        MorselWorkHint::CHEAP
-    };
+    let n_starts = parallel_budget::stream_estimated_len(&starts, ctx.graph);
     // ADR-0739: short-circuit an unfiltered, label-homogeneous terminal hop in O(1).
     if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
         let prefix_len = chain.hops.len() - 1;
         let per_worker = PipelineRunner::total_stage_bytes(prefix_len, false) as u64;
+        let budget = parallel_budget::pipeline_budget(
+            ctx.graph,
+            n_starts,
+            &chain.hops[..prefix_len],
+            PipelineEnds::TerminalFolded,
+        );
         if let Some(total) = parallel::run_stream_parallel(
             ctx,
             &starts,
-            hint,
+            budget,
             per_worker,
             0u128,
             |worker_ctx, source| {
@@ -188,10 +198,12 @@ pub(crate) fn morsel_count(
     }
 
     let per_worker = PipelineRunner::total_stage_bytes(chain.hops.len(), false) as u64;
+    let budget =
+        parallel_budget::pipeline_budget(ctx.graph, n_starts, &chain.hops, PipelineEnds::Plain);
     if let Some(total) = parallel::run_stream_parallel(
         ctx,
         &starts,
-        hint,
+        budget,
         per_worker,
         0u128,
         |worker_ctx, source| {

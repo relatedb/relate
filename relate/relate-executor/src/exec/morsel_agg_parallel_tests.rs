@@ -13,6 +13,7 @@ use relate_front::parse_and_lower;
 use relate_planner::plan;
 
 use crate::exec::agg_fold::take_path_fold_bindings;
+use crate::exec::parallel_budget::with_min_parallel_work_units;
 use crate::exec::test_support::{
     commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder,
 };
@@ -21,10 +22,9 @@ use crate::graph::Graph;
 use crate::metrics::ClauseMetricsRecord;
 use crate::overlay::ExecGraph;
 
-/// 4,600+ message nodes (exceeds `MIN_PARALLEL_WORK = 4096`) wired to Person
-/// and Tag pools so 1-hop CHEAP, 1-hop degree count, 2-hop degree product,
-/// terminal-hop short-circuit, and general `PipelineRunner` + `AggregateSink`
-/// all engage under `threads = 4`.
+/// 4,600+ message nodes wired to Person and Tag pools so 1-hop degree count,
+/// 2-hop degree product, terminal-hop short-circuit, and general
+/// `PipelineRunner` + `AggregateSink` all engage under `threads = 4`.
 fn morsel_agg_parallel_fixture() -> Graph {
     let b = Builder::new();
 
@@ -106,7 +106,8 @@ fn assert_agg_parity(graph: &Graph, cypher: &str) {
     let serial = with_query_threads(1, || exec_cypher(graph, cypher));
     let b1 = take_path_fold_bindings();
 
-    let parallel = with_query_threads(4, || exec_cypher(graph, cypher));
+    let parallel =
+        with_min_parallel_work_units(1, || with_query_threads(4, || exec_cypher(graph, cypher)));
     let b4 = take_path_fold_bindings();
 
     assert_eq!(
@@ -121,7 +122,8 @@ fn assert_agg_parity(graph: &Graph, cypher: &str) {
 
 fn assert_agg_profile_parity(graph: &Graph, cypher: &str) {
     let rec1 = with_query_threads(1, || profiled(graph, cypher));
-    let rec4 = with_query_threads(4, || profiled(graph, cypher));
+    let rec4 =
+        with_min_parallel_work_units(1, || with_query_threads(4, || profiled(graph, cypher)));
 
     let ops = |recs: &[ClauseMetricsRecord]| -> Vec<_> {
         recs.iter()
@@ -293,7 +295,9 @@ fn parallel_morsel_agg_tight_token_ledger_halves_or_refuses_without_leaking() {
     {
         let _guard = LedgerGuard::install(&mut mid_ledger);
         let view = ExecGraph::read(&graph);
-        let res = with_query_threads(4, || execute(&view, &req)).unwrap();
+        let res =
+            with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &req)))
+                .unwrap();
         assert_eq!(res.rows, expected.rows);
         assert_eq!(workspace_meter().unwrap().0, 0);
     }
@@ -308,7 +312,9 @@ fn parallel_morsel_agg_tight_token_ledger_halves_or_refuses_without_leaking() {
     {
         let _guard = LedgerGuard::install(&mut tiny_ledger);
         let view = ExecGraph::read(&graph);
-        let Err(err) = with_query_threads(4, || execute(&view, &req)) else {
+        let Err(err) =
+            with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &req)))
+        else {
             panic!("expected capacity refusal under tiny pool");
         };
         assert!(
@@ -335,7 +341,8 @@ fn parallel_morsel_agg_cancellation_overlay_and_tombstones() {
     let token = CancelToken::new();
     token.cancel();
     let cancel_view = ExecGraph::read(&graph).with_cancel(Some(&token));
-    let outcome = with_query_threads(4, || execute(&cancel_view, &req));
+    let outcome =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&cancel_view, &req)));
     assert!(matches!(outcome, Err(Error::Cancelled)));
 
     // 2. Uncommitted write overlay stays serial and exact
@@ -460,7 +467,8 @@ fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
     // ULPs / 1 ns on `avg`, while `min`, `max`, and `sum` are bit-for-bit identical.
     let grp_q = "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN h.bucket, min(x.tag), max(x.tag), sum(x.fclean), avg(x.fclean), sum(x.dur), avg(x.dur) ORDER BY h.bucket";
     let gs = with_query_threads(1, || exec_cypher(&graph, grp_q));
-    let gp = with_query_threads(4, || exec_cypher(&graph, grp_q));
+    let gp =
+        with_min_parallel_work_units(1, || with_query_threads(4, || exec_cypher(&graph, grp_q)));
     assert_eq!(gs.rows.len(), gp.rows.len());
     for (sr, pr) in gs.rows.iter().zip(gp.rows.iter()) {
         assert_eq!(sr[0], pr[0]);
@@ -498,7 +506,8 @@ fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
     // Float NaN propagation parity (compare via Debug/is_nan since NaN != NaN).
     let nan_q = "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN h.bucket, sum(x.fval), avg(x.fval) ORDER BY h.bucket";
     let s = with_query_threads(1, || exec_cypher(&graph, nan_q));
-    let p = with_query_threads(4, || exec_cypher(&graph, nan_q));
+    let p =
+        with_min_parallel_work_units(1, || with_query_threads(4, || exec_cypher(&graph, nan_q)));
     assert_eq!(s.rows.len(), p.rows.len());
     for (sr, pr) in s.rows.iter().zip(p.rows.iter()) {
         assert_eq!(sr[0], pr[0]);
@@ -544,7 +553,8 @@ fn parallel_decline_does_not_spuriously_inflate_receipt_peak() {
     {
         let _guard = LedgerGuard::install(&mut ledger4);
         let view = ExecGraph::read(&graph);
-        let _ = with_query_threads(4, || execute(&view, &req)).unwrap();
+        let _ = with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &req)))
+            .unwrap();
         let parallel_declined_peak = current_receipt(TokenOutcome::Success)
             .unwrap()
             .peak_logical_bytes;

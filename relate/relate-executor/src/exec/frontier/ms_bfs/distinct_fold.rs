@@ -28,9 +28,9 @@ use crate::exec::kernels::matcher::{compile_chain, Chain, CrossSlotFilter, NodeS
 use crate::exec::kernels::memo::Memoized;
 use crate::exec::kernels::program::{NodePred, NodeTarget};
 use crate::exec::match_folds::FoldCtx;
-use crate::exec::parallel;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
 use crate::exec::QueryResult;
+use crate::exec::{parallel, parallel_budget};
 use crate::metrics::FrontierCounters;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -461,11 +461,16 @@ fn try_fold_quantified(
     let span = slot_of(ctx.graph.node_id_bound())?;
     let per_worker = MsBfsWorkspace::estimated_bytes(span)
         .saturating_add(PopcountAcc::estimated_bytes(span, &plan.columns));
+    let per_chunk_edges = parallel_budget::rel_types_incidences(
+        ctx.graph.base(),
+        types,
+        contract.nfa.transitions[0].direction,
+    );
+    let budget = parallel_budget::ms_bfs_budget(seed_list.len(), LANES, per_chunk_edges);
     if let Some(Some(acc)) = parallel::run_chunks_parallel(
         exec_ctx,
         &seed_list,
-        LANES,
-        parallel::MIN_PARALLEL_CHUNKS,
+        budget,
         per_worker,
         None::<PopcountAcc>,
         |worker_ctx, source| {
@@ -620,11 +625,17 @@ fn try_fold_fixed_chain(
 
     let per_worker = MsBfsWorkspace::estimated_bytes(span)
         .saturating_add(PopcountAcc::estimated_bytes(span, &plan.columns));
+    let budget = parallel_budget::ms_bfs_chain_budget(
+        ctx.graph,
+        seed_list.len(),
+        LANES,
+        &chain.hops,
+        &hop_types,
+    );
     if let Some(Some(acc)) = parallel::run_chunks_parallel(
         exec_ctx,
         &seed_list,
-        LANES,
-        parallel::MIN_PARALLEL_CHUNKS,
+        budget,
         per_worker,
         None::<PopcountAcc>,
         |worker_ctx, source| {

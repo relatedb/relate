@@ -13,60 +13,13 @@ use relate_core::tokens::{available_headroom, rounded_logical_bytes};
 use relate_core::{NodeId, Result};
 
 use crate::ctx::ExecCtx;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::eval::bytecode::BATCH_ROWS;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::exec::parallel_budget::stream_estimated_len;
+use crate::exec::parallel_budget::ParallelBudget;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::CandidateStream;
-
-/// Minimum candidate count before spawning worker threads for cheap `O(1)`
-/// per-node scans, avoiding thread spawn overhead on point lookups and small
-/// scans.
-pub(crate) const MIN_PARALLEL_WORK: usize = 4 * BATCH_ROWS;
-
-/// Minimum candidate count before spawning worker threads for multi-hop
-/// pipelines (`hops >= 2`), where even 64 start nodes can fan out to millions
-/// of traversed paths.
-pub(crate) const MIN_PARALLEL_MULTI_HOP_WORK: usize = 64;
-
-/// Minimum 64-lane MS-BFS chunks before spawning worker threads.
-pub(crate) const MIN_PARALLEL_CHUNKS: usize = 4;
-
-/// Work-granularity hint for [`run_stream_parallel`]: minimum candidate count
-/// before spawning workers and whether chunk sizes should adapt below
-/// [`BATCH_ROWS`] for high-fanout multi-hop pipelines.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MorselWorkHint {
-    pub(crate) min_starts: usize,
-    pub(crate) adaptive_chunk: bool,
-}
-
-impl MorselWorkHint {
-    /// Cheap `O(1)` per-node work (e.g. `StarDegreePlan` or 1-hop scans):
-    /// require [`MIN_PARALLEL_WORK`] candidates and use full [`BATCH_ROWS`]
-    /// morsels.
-    pub(crate) const CHEAP: Self = Self {
-        min_starts: MIN_PARALLEL_WORK,
-        adaptive_chunk: false,
-    };
-
-    /// Multi-hop expansion (`hops >= 2` or `middle_len >= 1` in both-end
-    /// degree folding): lower the threshold to [`MIN_PARALLEL_MULTI_HOP_WORK`]
-    /// and split into ~4 balanced morsels per worker (`clamp(16, BATCH_ROWS)`).
-    pub(crate) const MULTI_HOP: Self = Self {
-        min_starts: MIN_PARALLEL_MULTI_HOP_WORK,
-        adaptive_chunk: true,
-    };
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[inline]
-    fn chunk_size(self, total_ids: usize, max_workers: usize) -> usize {
-        if self.adaptive_chunk {
-            (total_ids / (max_workers.max(1) * 4)).clamp(16, BATCH_ROWS)
-        } else {
-            BATCH_ROWS
-        }
-    }
-}
 
 /// Lock-free work-stealing source of bounded [`NodeId`] morsel slices handed
 /// to each worker inside [`run_stream_parallel`].
@@ -551,8 +504,22 @@ fn reserve_workers(max_workers: usize, per_worker_bytes: u64) -> Option<usize> {
     None
 }
 
-/// Run one `NodeId` slice through parallel morsel work-stealing if it meets
-/// `hint.min_starts` and `reserve_workers` succeeds. Returns `Ok(true)` if
+/// Decide worker count and chunk size via `budget.decide`, then size workers
+/// against the active ledger's remaining headroom.
+#[cfg(not(target_arch = "wasm32"))]
+fn reserve_decision(
+    budget: ParallelBudget,
+    n_starts: usize,
+    configured: usize,
+    per_worker_bytes: u64,
+) -> Option<(usize, usize)> {
+    let decision = budget.decide(n_starts, configured)?;
+    let workers = reserve_workers(decision.workers, per_worker_bytes)?;
+    Some((workers, decision.chunk_size))
+}
+
+/// Run one `NodeId` slice through parallel morsel work-stealing if `budget`
+/// and `reserve_workers` admit parallel execution. Returns `Ok(true)` if
 /// parallel workers ran, or `Ok(false)` when declined.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
@@ -563,7 +530,7 @@ fn run_ids_morsels<Acc, Out, Work, Merge>(
     ids: &[NodeId],
     prior_lids: &[Option<u32>],
     count_reads: bool,
-    hint: MorselWorkHint,
+    budget: ParallelBudget,
     per_worker_bytes: u64,
     abort: &AtomicBool,
     acc: &mut Acc,
@@ -575,12 +542,9 @@ where
     Work: Fn(ExecCtx<'_>, &MorselSource<'_>) -> Result<Out> + Sync,
     Merge: FnMut(&mut Acc, Out) -> Result<()>,
 {
-    if ids.len() < hint.min_starts {
-        return Ok(false);
-    }
-    let chunk_size = hint.chunk_size(ids.len(), configured);
-    let num_chunks = ids.len().div_ceil(chunk_size);
-    let Some(workers) = reserve_workers(configured.min(num_chunks), per_worker_bytes) else {
+    let Some((workers, chunk_size)) =
+        reserve_decision(budget, ids.len(), configured, per_worker_bytes)
+    else {
         return Ok(false);
     };
     let cursor = AtomicUsize::new(0);
@@ -607,23 +571,21 @@ where
 }
 
 /// Run a [`CandidateStream`] in parallel across read-only MVCC worker threads
-/// using lock-free work stealing over bounded morsels sized by `hint`
-/// ([`MorselWorkHint::CHEAP`] for `O(1)` per-node scans,
-/// [`MorselWorkHint::MULTI_HOP`] for multi-hop expansions with adaptive
-/// chunking).
+/// using lock-free work stealing over bounded morsels sized by `budget`
+/// ([`ParallelBudget::decide`], ADR-0791).
 ///
 /// Returns:
 /// - `Ok(None)` when parallel execution is declined (threads <= 1, uncommitted
-///   writes in overlay, work below `hint.min_starts`, tight memory pool,
-///   or `wasm32`) — caller runs its serial path.
+///   writes in overlay, estimated work below threshold, tight memory pool, or
+///   `wasm32`) — caller runs its serial path.
 /// - `Ok(Some(acc))` when parallel execution completed and merged all workers.
 /// - `Err(e)` when any worker failed (propagating the first error after
 ///   signaling siblings to abort at the next morsel boundary).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_stream_parallel<Acc, Out, Work, Merge>(
+pub(super) fn run_stream_parallel<Acc, Out, Work, Merge>(
     ctx: ExecCtx<'_>,
     stream: &CandidateStream,
-    hint: MorselWorkHint,
+    budget: ParallelBudget,
     per_worker_bytes: u64,
     init_acc: Acc,
     work: Work,
@@ -639,7 +601,7 @@ where
         let _ = (
             ctx,
             stream,
-            hint,
+            budget,
             per_worker_bytes,
             init_acc,
             work,
@@ -669,7 +631,7 @@ where
                     ids,
                     &[],
                     false,
-                    hint,
+                    budget,
                     per_worker_bytes,
                     &abort,
                     &mut acc,
@@ -683,19 +645,15 @@ where
             }
             CandidateStream::AllNodes => {
                 let span = ctx.graph.base().node_scan_span();
-                if span < hint.min_starts {
-                    return Ok(None);
-                }
-                let partitions = ctx.graph.node_scan_partitions(configured * 8);
-                if partitions.len() < 2 {
-                    return Ok(None);
-                }
-                let Some(workers) =
-                    reserve_workers(configured.min(partitions.len()), per_worker_bytes)
+                let Some((workers, chunk_size)) =
+                    reserve_decision(budget, span, configured, per_worker_bytes)
                 else {
                     return Ok(None);
                 };
-                let chunk_size = hint.chunk_size(span, workers);
+                let partitions = ctx.graph.node_scan_partitions(workers.saturating_mul(8));
+                if partitions.len() < 2 {
+                    return Ok(None);
+                }
                 let mut acc = init_acc;
                 let cursor = AtomicUsize::new(0);
                 let abort = AtomicBool::new(false);
@@ -710,7 +668,7 @@ where
                 spawn_workers(
                     ctx,
                     &shared,
-                    workers,
+                    workers.min(partitions.len()),
                     &abort,
                     &mut acc,
                     |worker_ctx| work(worker_ctx, &source),
@@ -721,6 +679,10 @@ where
             CandidateStream::LabelUnion(labels) => {
                 if labels.is_empty() {
                     return Ok(Some(init_acc));
+                }
+                let total_est = stream_estimated_len(stream, ctx.graph);
+                if budget.decide(total_est, configured).is_none() {
+                    return Ok(None);
                 }
                 let mut acc = init_acc;
                 let mut prior_lids: Vec<Option<u32>> = Vec::with_capacity(labels.len());
@@ -734,6 +696,7 @@ where
                             .expect("label ids bytes fit in u64"),
                     )?;
                     let halted = AtomicBool::new(false);
+                    let sub_budget = budget.scaled_for(ids.len(), total_est.max(ids.len()));
                     if !run_ids_morsels(
                         ctx,
                         &shared,
@@ -741,7 +704,7 @@ where
                         &ids,
                         &prior_lids,
                         true,
-                        hint,
+                        sub_budget,
                         per_worker_bytes,
                         &halted,
                         &mut acc,
@@ -886,17 +849,19 @@ where
     Ok(())
 }
 
-/// Run fixed-size chunks of `items` (e.g. 64-lane MS-BFS seed chunks) in
-/// parallel across read-only MVCC worker threads using lock-free work stealing.
+/// Run chunks of `items` (e.g. 64-lane MS-BFS seed chunks or WCOJ start
+/// candidates) in parallel across read-only MVCC worker threads using
+/// lock-free work stealing, with worker count and chunk size decided by
+/// `budget` ([`ParallelBudget::decide`], ADR-0791).
 ///
 /// Returns `Ok(None)` when serial execution should run (threads <= 1, pending
-/// writes, fewer than `min_chunks` chunks, tight memory pool, or `wasm32`).
+/// writes, work below `MIN_PARALLEL_WORK_UNITS`, fewer than 2 chunks, tight
+/// memory pool, or `wasm32`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_chunks_parallel<T, Acc, Out, Work, Merge>(
+pub(super) fn run_chunks_parallel<T, Acc, Out, Work, Merge>(
     ctx: ExecCtx<'_>,
     items: &[T],
-    chunk_size: usize,
-    min_chunks: usize,
+    budget: ParallelBudget,
     per_worker_bytes: u64,
     init_acc: Acc,
     work: Work,
@@ -913,8 +878,7 @@ where
         let _ = (
             ctx,
             items,
-            chunk_size,
-            min_chunks,
+            budget,
             per_worker_bytes,
             init_acc,
             work,
@@ -925,11 +889,6 @@ where
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let step = chunk_size.max(1);
-        let num_chunks = items.len().div_ceil(step);
-        if num_chunks < min_chunks.max(2) {
-            return Ok(None);
-        }
         let configured = relate_core::resolve_query_threads();
         if configured <= 1 || native::in_parallel_worker() {
             return Ok(None);
@@ -937,7 +896,9 @@ where
         let Some(shared) = ctx.graph.shared_read_view() else {
             return Ok(None);
         };
-        let Some(workers) = reserve_workers(configured.min(num_chunks), per_worker_bytes) else {
+        let Some((workers, chunk_size)) =
+            reserve_decision(budget, items.len(), configured, per_worker_bytes)
+        else {
             return Ok(None);
         };
 
@@ -945,7 +906,7 @@ where
         let abort = AtomicBool::new(false);
         let source = ChunkSource {
             items,
-            chunk_size: step,
+            chunk_size,
             cursor: &cursor,
             abort: &abort,
         };

@@ -17,8 +17,8 @@ fn seed_db(db: &Database) {
         .unwrap();
     conn.query("MATCH (p:Person), (c:City) WHERE p.id % 2 = c.id CREATE (p)-[:LOCATED_IN]->(c)")
         .unwrap();
-    // 4,400 hubs (> MIN_PARALLEL_WORK = 4096) with overlapping :Post:Comment
-    // labels, seeded in small batches so even a tight workspace pool seeds cleanly.
+    // 4,400 hubs with overlapping :Post:Comment labels, seeded in small
+    // batches so even a tight workspace pool seeds cleanly.
     for batch in 0..10 {
         let start = batch * 440;
         let end = start + 439;

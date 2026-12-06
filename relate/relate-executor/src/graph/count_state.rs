@@ -715,6 +715,13 @@ impl Graph {
         self.probe_count_under(CountProbe::RelTypeId(type_id), &stats)
     }
 
+    /// Total live relationships across all types — the `RelTypes::Any`
+    /// counterpart to [`Self::pattern_rel_type_rows_by_id`].
+    pub(crate) fn pattern_all_rel_rows(&self) -> u64 {
+        let stats = self.count_stats.lock().unwrap();
+        self.probe_count_under(CountProbe::AllRels, &stats)
+    }
+
     /// LABS-370 (v1 follow-up): the exact count of live nodes carrying
     /// `label` — the one read path [`probe_count_under`](Self::
     /// probe_count_under)'s `Label` arm owns, consulted under the

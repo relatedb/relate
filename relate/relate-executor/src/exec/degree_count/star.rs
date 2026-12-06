@@ -24,9 +24,9 @@ use crate::exec::kernels::{
 };
 use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_pipeline::PreparedNodeFilter;
-use crate::exec::parallel;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
 use crate::exec::shortcut_common::Count;
+use crate::exec::{parallel, parallel_budget};
 use crate::exec::{record_walk_start, WalkTallies};
 use crate::graph::AdjReadGuards;
 use crate::metrics::WalkStart;
@@ -185,10 +185,13 @@ impl StarDegreePlan {
             _ => None,
         };
         const STAR_WORKER_BYTES: u64 = 4096;
+        let num_arms = self.req_arms.len() + self.opt_groups.iter().map(Vec::len).sum::<usize>();
+        let n_hubs = parallel_budget::stream_estimated_len(hub_candidates, graph);
+        let budget = parallel_budget::star_budget(n_hubs, num_arms);
         if let Some((total, overflowed)) = parallel::run_stream_parallel(
             ctx,
             hub_candidates,
-            parallel::MorselWorkHint::CHEAP,
+            budget,
             STAR_WORKER_BYTES,
             (0u128, false),
             |worker_ctx, source| {

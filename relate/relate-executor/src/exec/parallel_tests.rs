@@ -7,6 +7,7 @@ use relate_core::{with_query_threads, CancelToken, Error, Value};
 use relate_front::parse_and_lower;
 use relate_planner::plan;
 
+use crate::exec::parallel_budget::with_min_parallel_work_units;
 use crate::exec::test_support::{
     commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder,
 };
@@ -15,9 +16,9 @@ use crate::graph::Graph;
 use crate::metrics::ClauseMetricsRecord;
 use crate::overlay::ExecGraph;
 
-/// Build a 5,000-hub fixture large enough to exceed `MIN_PARALLEL_WORK` (4096)
-/// across `AllNodes`, `Ids`, `LabelUnion` (`:Post|Comment`), 3-hop chains,
-/// cycles (`ExpandInto`), N-arm optional stars, and 64-lane MS-BFS distinct folds.
+/// Build a 5,000-hub fixture covering `AllNodes`, `Ids`, `LabelUnion`
+/// (`:Post|Comment`), 3-hop chains, cycles (`ExpandInto`), N-arm optional
+/// stars, and 64-lane MS-BFS distinct folds.
 fn parallel_fixture() -> Graph {
     let b = Builder::new();
 
@@ -93,7 +94,8 @@ fn parallel_fixture() -> Graph {
 
 fn assert_serial_parallel_parity(graph: &Graph, cypher: &str) {
     let serial = with_query_threads(1, || exec_cypher(graph, cypher));
-    let parallel = with_query_threads(4, || exec_cypher(graph, cypher));
+    let parallel =
+        with_min_parallel_work_units(1, || with_query_threads(4, || exec_cypher(graph, cypher)));
     assert_eq!(
         serial.rows, parallel.rows,
         "threads=1 vs threads=4 mismatch for query: {cypher}"
@@ -102,7 +104,8 @@ fn assert_serial_parallel_parity(graph: &Graph, cypher: &str) {
 
 fn assert_profile_parity(graph: &Graph, cypher: &str) {
     let rec1 = with_query_threads(1, || profiled(graph, cypher));
-    let rec4 = with_query_threads(4, || profiled(graph, cypher));
+    let rec4 =
+        with_min_parallel_work_units(1, || with_query_threads(4, || profiled(graph, cypher)));
 
     let ops = |recs: &[ClauseMetricsRecord]| -> Vec<_> {
         recs.iter()
@@ -248,7 +251,8 @@ fn parallel_cancellation_propagates_cleanly() {
         let ir = parse_and_lower(q).unwrap();
         let logical = plan(ir, &mut |_| false).unwrap();
         let req = ExecRequest::new(&logical, &params, q);
-        let outcome = with_query_threads(4, || execute(&view, &req));
+        let outcome =
+            with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &req)));
         assert!(
             matches!(outcome, Err(Error::Cancelled)),
             "expected Cancelled for {q}"
@@ -290,8 +294,7 @@ fn parallel_uncommitted_writes_stay_serial_and_exact() {
 
 #[test]
 fn multi_hop_parallel_fanout_below_4096_starts_matches_serial_and_profile() {
-    // 256 :User nodes (between MIN_PARALLEL_MULTI_HOP_WORK=64 and
-    // MIN_PARALLEL_WORK=4096) with dense 3-hop cycles + 3-hop chains.
+    // 256 :User nodes with dense 3-hop cycles + 3-hop chains.
     let b = Builder::new();
     let users: Vec<_> = (0..256_i64)
         .map(|i| b.prop_node(&format!("u{i}"), &["User"], &[("id", Value::Int(i))]))
@@ -326,7 +329,8 @@ fn multi_hop_parallel_fanout_below_4096_starts_matches_serial_and_profile() {
 
 fn assert_wcoj_profile_parity(graph: &Graph, cypher: &str) {
     let rec1 = with_query_threads(1, || profiled(graph, cypher));
-    let rec4 = with_query_threads(4, || profiled(graph, cypher));
+    let rec4 =
+        with_min_parallel_work_units(1, || with_query_threads(4, || profiled(graph, cypher)));
 
     let ops = |recs: &[ClauseMetricsRecord]| -> Vec<_> {
         recs.iter()
@@ -356,9 +360,9 @@ fn assert_wcoj_profile_parity(graph: &Graph, cypher: &str) {
     );
 }
 
-/// Dense cyclic fixture with >= 128 vertices (exceeding `MIN_PARALLEL_MULTI_HOP_WORK`),
-/// parallel edges, and LSQB q08/q09/q22-style relationships for parallel
-/// `EdgeExists` cross-filter and WCOJ count tests.
+/// Dense cyclic fixture with 160 vertices, parallel edges, and LSQB
+/// q08/q09/q22-style relationships for parallel `EdgeExists` cross-filter
+/// and WCOJ count tests.
 fn wcoj_and_cross_filter_fixture() -> Graph {
     let b = Builder::new();
     let n = 160usize;
@@ -440,7 +444,8 @@ fn parallel_wcoj_count_parity_across_cycles_and_filters() {
         crate::exec::join::intersect::take_wcoj_engagements();
         let serial = with_query_threads(1, || exec_cypher(&graph, q));
         let eng1 = crate::exec::join::intersect::take_wcoj_engagements();
-        let parallel = with_query_threads(4, || exec_cypher(&graph, q));
+        let parallel =
+            with_min_parallel_work_units(1, || with_query_threads(4, || exec_cypher(&graph, q)));
         let eng4 = crate::exec::join::intersect::take_wcoj_engagements();
 
         assert_eq!(
@@ -467,7 +472,8 @@ fn parallel_wcoj_uncommitted_writes_and_cancellation() {
     let ir = parse_and_lower(q).unwrap();
     let logical = plan(ir, &mut |_| false).unwrap();
     let req = ExecRequest::new(&logical, &params, q);
-    let outcome = with_query_threads(4, || execute(&cancel_view, &req));
+    let outcome =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&cancel_view, &req)));
     assert!(matches!(outcome, Err(Error::Cancelled)));
 
     // Uncommitted write isolation: add an isolated triangle in scratch
@@ -540,7 +546,8 @@ fn parallel_wcoj_and_cross_filter_tombstones_and_disjunctive_labels() {
 
     for q in queries {
         let serial = with_query_threads(1, || exec_cypher(&graph, q));
-        let parallel = with_query_threads(4, || exec_cypher(&graph, q));
+        let parallel =
+            with_min_parallel_work_units(1, || with_query_threads(4, || exec_cypher(&graph, q)));
         assert_eq!(
             serial.rows, parallel.rows,
             "tombstone/label threads=1 vs threads=4 mismatch for: {q}"

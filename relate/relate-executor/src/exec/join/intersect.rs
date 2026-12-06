@@ -29,7 +29,8 @@ use crate::exec::graph_stats::GraphStats;
 use crate::exec::kernels::count_fold_tail;
 use crate::exec::kernels::program::InternedLabels;
 use crate::exec::match_clause::MatchClauseInputs;
-use crate::exec::parallel::{run_chunks_parallel, MIN_PARALLEL_MULTI_HOP_WORK};
+use crate::exec::parallel::run_chunks_parallel;
+use crate::exec::parallel_budget::{avg_hop_degree, wcoj_budget};
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::profiling::count_neighbor_walks;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, residual_ok, MatchCap, Residual};
@@ -790,11 +791,6 @@ fn run_counted_chunks<'a>(
     Ok(total)
 }
 
-#[inline]
-fn wcoj_chunk_size(n_candidates: usize, workers: usize) -> usize {
-    (n_candidates / (workers.max(1) * 8)).clamp(8, 128)
-}
-
 /// Counting-mode WCOJ entry point for `MATCH <cyclic> RETURN count(*)` / `count(v)`.
 pub(crate) fn try_fold_wcoj_count(
     ctx: ExecCtx<'_>,
@@ -850,47 +846,50 @@ pub(crate) fn try_fold_wcoj_count(
     )?;
 
     let residual_scope = match_scope(ctx.graph, entering, patterns);
-    let workers = relate_core::resolve_query_threads();
-    let chunk_size = wcoj_chunk_size(candidates.len(), workers);
-
-    if candidates.len() >= MIN_PARALLEL_MULTI_HOP_WORK {
-        let per_worker_bytes = (MAX_CSR_CACHE_ENTRIES * size_of::<PeerHop>() + 64 * 1024) as u64;
-        if let Some(total) = run_chunks_parallel(
-            ctx,
-            &candidates,
-            chunk_size,
-            2,
-            per_worker_bytes,
-            0u128,
-            |worker_ctx, source| {
-                let _worker_charge =
-                    relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
-                let worker_program = CompiledWcoj::compile(
-                    worker_ctx,
-                    patterns,
-                    where_clause.as_ref(),
-                    *match_mode,
-                    &plan,
-                )?
-                .expect("WCOJ program already compiled on coordinator");
-                run_counted_chunks(
-                    worker_ctx,
-                    worker_program,
-                    residual_scope.clone(),
-                    |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
-                )
-            },
-            |acc, part| {
-                *acc = acc.saturating_add(part);
-                Ok(())
-            },
-        )? {
-            return Ok(count_fold_tail(ctx.graph, total, item));
-        }
+    let first_hop_deg = program
+        .levels
+        .get(1)
+        .and_then(|lvl| lvl.back_edges.first())
+        .map_or(1, |be| {
+            let rel_types = program.types.resolved(be.type_slot);
+            avg_hop_degree(ctx.graph.base(), &patterns[pi].nodes[ni], rel_types, be.dir)
+        });
+    let budget = wcoj_budget(candidates.len(), first_hop_deg, program.levels.len());
+    let per_worker_bytes = (MAX_CSR_CACHE_ENTRIES * size_of::<PeerHop>() + 64 * 1024) as u64;
+    if let Some(total) = run_chunks_parallel(
+        ctx,
+        &candidates,
+        budget,
+        per_worker_bytes,
+        0u128,
+        |worker_ctx, source| {
+            let _worker_charge = relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
+            let worker_program = CompiledWcoj::compile(
+                worker_ctx,
+                patterns,
+                where_clause.as_ref(),
+                *match_mode,
+                &plan,
+            )?
+            .expect("WCOJ program already compiled on coordinator");
+            run_counted_chunks(
+                worker_ctx,
+                worker_program,
+                residual_scope.clone(),
+                |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
+            )
+        },
+        |acc, part| {
+            *acc = acc.saturating_add(part);
+            Ok(())
+        },
+    )? {
+        return Ok(count_fold_tail(ctx.graph, total, item));
     }
 
+    const SERIAL_CHUNK_SIZE: usize = 128;
     let total = run_counted_chunks(ctx, program, residual_scope, |on_chunk| {
-        for chunk in candidates.chunks(chunk_size) {
+        for chunk in candidates.chunks(SERIAL_CHUNK_SIZE) {
             on_chunk(chunk)?;
         }
         Ok(())
