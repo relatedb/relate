@@ -542,10 +542,10 @@ fn distance_between(
 }
 
 /// `point.distance(a, b)`: the distance between two points of one CRS,
-/// null when either argument is null or the CRSes differ, a type error for
-/// any other argument shape. The `point.withinBBox` and `point()` entry
-/// points follow the same split: null in, null out; wrong shape, typed
-/// error.
+/// null when either argument is null, not a point, or of a different CRS
+/// family; a wrong argument count is the one typed refusal. The
+/// `point.withinBBox` entry point follows the same split; `point()` keeps
+/// its typed errors for a malformed map.
 pub(crate) fn point_distance(vals: &[Value]) -> Result<Value> {
     if has_null_argument(vals, 2) {
         return Ok(Value::Null);
@@ -602,14 +602,19 @@ fn bbox_contains(p: &[f64; 3], lo: &[f64; 3], hi: &[f64; 3], srid: i32) -> bool 
 }
 
 /// `point.withinBBox(p, lowerLeft, upperRight)`: inclusive containment of
-/// `p` in the box the two corner points span, null when any argument is
-/// null or the CRSes differ, a type error for any other argument shape.
+/// `p` in the box the two corner points span. Null when any argument is
+/// null, when any argument is not a point (a string, a number, a list, a
+/// map — live Neo4j answers null for every such shape, so a row whose
+/// stored value cannot be a point simply fails the predicate), or when the
+/// CRSes differ. A malformed point (a 3D srid with no height) is still an
+/// `InvalidPoint` error, and a wrong argument count is the one typed
+/// refusal, exactly as `point.distance` splits it.
 pub(crate) fn point_within_bbox(vals: &[Value]) -> Result<Value> {
-    if has_null_argument(vals, 3) {
-        return Ok(Value::Null);
-    }
-    match (vals.first(), vals.get(1), vals.get(2)) {
-        (Some(Value::Point(p)), Some(Value::Point(lo)), Some(Value::Point(hi))) => {
+    // Matching the slice itself, so the count is part of the pattern: the
+    // registry owns it, and the last arm is the refusal a future entry
+    // point meets for a wrong count, never a silent null.
+    match vals {
+        [Value::Point(p), Value::Point(lo), Value::Point(hi)] => {
             match decode_family(p, &[lo, hi])? {
                 None => Ok(Value::Null),
                 // The family decode proves one CRS across the three
@@ -622,7 +627,12 @@ pub(crate) fn point_within_bbox(vals: &[Value]) -> Result<Value> {
                 ))),
             }
         }
-        _ => Err(Error::ty("point.withinBBox() requires three points")),
+        // Three arguments that are not all points — a null, a string, a
+        // number, a list, a map: not a fault (live 2026.05 answers null).
+        [_, _, _] => Ok(Value::Null),
+        _ => Err(Error::invalid_number_of_arguments(
+            "point.withinBBox() requires exactly three arguments",
+        )),
     }
 }
 

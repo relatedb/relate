@@ -673,3 +673,66 @@ fn a_non_point_argument_yields_null_not_an_error() {
     // The distance itself is untouched.
     assert_eq!(distance_of(origin, cartesian(3.0, 4.0)), Value::Float(5.0));
 }
+
+/// Live Neo4j (2026.05, Cypher 25): `point.withinBBox` answers null for every
+/// argument that is not a point — a string, a number, a list, a map, in any
+/// of the three slots — rather than raising a type error, so a stored value
+/// that cannot be a point just fails the predicate.
+#[test]
+fn bbox_answers_null_for_a_non_point_argument() {
+    let origin = Value::Point(PointValue::cartesian_2d(0.0, 0.0));
+    let corner = Value::Point(PointValue::cartesian_2d(2.0, 2.0));
+    let inside = Value::Point(PointValue::cartesian_2d(1.0, 1.0));
+    let map = crate::test_support::value_map(&[("foo", Value::Int(42))]);
+    let non_points = [
+        Value::String("abc".into()),
+        Value::Int(1),
+        Value::List(vec![Value::Int(1)].into()),
+        map,
+    ];
+    for bad in &non_points {
+        for args in [
+            [bad.clone(), origin.clone(), corner.clone()],
+            [inside.clone(), bad.clone(), corner.clone()],
+            [inside.clone(), origin.clone(), bad.clone()],
+            [bad.clone(), bad.clone(), bad.clone()],
+        ] {
+            assert_eq!(
+                point_within_bbox(&args).unwrap(),
+                Value::Null,
+                "withinBBox({args:?}) must be null"
+            );
+        }
+    }
+    // The control: three same-CRS points still answer a boolean.
+    assert_eq!(
+        point_within_bbox(&[inside, origin, corner]).unwrap(),
+        Value::Bool(true)
+    );
+}
+
+/// The count is part of the match: three arguments never raise, any other
+/// count is the one typed refusal (the registry owns the arity; the entry
+/// point never turns a wrong count into a silent null).
+#[test]
+fn bbox_refuses_a_wrong_argument_count() {
+    let origin = Value::Point(PointValue::cartesian_2d(0.0, 0.0));
+    for args in [
+        vec![],
+        vec![origin.clone()],
+        vec![origin.clone(), origin.clone()],
+        vec![
+            origin.clone(),
+            origin.clone(),
+            origin.clone(),
+            origin.clone(),
+        ],
+    ] {
+        let err = point_within_bbox(&args).unwrap_err().to_string();
+        assert!(
+            err.contains("point.withinBBox() requires exactly three arguments"),
+            "{} args: {err}",
+            args.len()
+        );
+    }
+}

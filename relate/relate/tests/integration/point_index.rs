@@ -225,3 +225,45 @@ fn wgs84_distance_seek_matches_haversine_up_to_half_a_circumference() {
         assert_eq!(count(&mut c, &scan), want, "scan control: {scan}");
     }
 }
+
+/// `point.withinBBox` answers null — so the row is filtered, never an error —
+/// for a corner that is not a point (a map parameter) and for a stored value
+/// that cannot be a point (a string, a missing property), with and without a
+/// POINT index, and the same query still finds the real point when the
+/// corners are points (live Neo4j 2026.05 answers null for every non-point
+/// argument shape).
+#[test]
+fn bbox_over_non_point_operands_and_stored_values_is_empty_with_and_without_the_index() {
+    let mut c = connection();
+    run(
+        &mut c,
+        "CREATE (:Place {id: 'pt', loc: point({x: 1.0, y: 1.0})}), \
+                (:Place {id: 'str', loc: 'abc'}), \
+                (:Place {id: 'none'})",
+    );
+    let bbox = "MATCH (p:Place) WHERE point.withinBBox(p.loc, $lo, $hi) RETURN p.id AS id";
+    let literal_bbox = "MATCH (p:Place) \
+         WHERE point.withinBBox(p.loc, point({x: 0, y: 0}), point({x: 2, y: 2})) \
+         RETURN p.id AS id";
+    let non_point_corners = params(&[
+        ("lo", map(&[("foo", Value::Int(42))])),
+        ("hi", map(&[("bar", Value::Int(42))])),
+    ]);
+
+    for indexed in [false, true] {
+        if indexed {
+            run(&mut c, "CREATE POINT INDEX FOR (p:Place) ON (p.loc)");
+        }
+        let rows = c
+            .query_with_params(bbox, non_point_corners.clone())
+            .unwrap_or_else(|e| panic!("indexed={indexed}: {e}"));
+        assert!(rows.rows.is_empty(), "indexed={indexed}: {:?}", rows.rows);
+
+        let rows = run(&mut c, literal_bbox);
+        assert_eq!(
+            rows.rows,
+            vec![vec![Value::String("pt".into())]],
+            "indexed={indexed}: only the real point is inside the box"
+        );
+    }
+}
