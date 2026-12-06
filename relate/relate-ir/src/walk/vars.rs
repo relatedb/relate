@@ -11,7 +11,7 @@ use std::ops::ControlFlow;
 
 use relate_names::SmallName;
 
-use super::{each_label_expr_child, reads, walk_scope_children, ChildScope};
+use super::{each_label_expr_child, reads, try_walk_scope_children, ChildScope};
 use crate::walk_query::{
     clause_patterns, path_pattern_mentions, pattern_anchor_variables, walk_query_with_roles,
     ExprRole,
@@ -90,19 +90,20 @@ fn own_scope_reads(
     match (expr.bearing(), policy.nested) {
         (None, _) => {}
         (Some(_), NestedForms::Opaque) => return ControlFlow::Continue(()),
-        (Some(Bearing::Subquery(query)), NestedForms::Mentions) => {
+        (Some(form), NestedForms::Mentions) => {
+            // One collector for both forms: the subquery body's mentions and
+            // the pattern's, read in the one deterministic (text) order.
             let mut names = BTreeSet::new();
-            exists_outer_vars(query, &mut names);
+            match form {
+                Bearing::Subquery(query) => exists_outer_vars(query, &mut names),
+                Bearing::Pattern(path) => {
+                    let mut mentioned = HashSet::new();
+                    path_pattern_mentions(path, &mut mentioned);
+                    names.extend(mentioned.iter().map(|name| SmallName::from_name(name)));
+                }
+            }
             for name in &names {
                 read(name)?;
-            }
-            return ControlFlow::Continue(());
-        }
-        (Some(Bearing::Pattern(path)), NestedForms::Mentions) => {
-            let mut names = HashSet::new();
-            path_pattern_mentions(path, &mut names);
-            for name in &names {
-                read(&SmallName::from_name(name))?;
             }
             return ControlFlow::Continue(());
         }
@@ -118,26 +119,19 @@ fn own_scope_reads(
             }
         }
     }
-    let mut flow = ControlFlow::Continue(());
-    walk_scope_children(expr, &mut |child, scope| {
-        if flow.is_break() {
-            return;
+    try_walk_scope_children(expr, &mut |child, scope| match scope {
+        ChildScope::Enclosing => own_scope_reads(child, bound, policy, read),
+        ChildScope::Element(_) if policy.elements == ElementBodies::Skip => {
+            ControlFlow::Continue(())
         }
-        flow = match scope {
-            ChildScope::Enclosing => own_scope_reads(child, bound, policy, read),
-            ChildScope::Element(_) if policy.elements == ElementBodies::Skip => {
-                ControlFlow::Continue(())
-            }
-            ChildScope::Element(bound_names) => {
-                let mark = bound.len();
-                bound.extend(bound_names);
-                let flow = own_scope_reads(child, bound, policy, read);
-                bound.truncate(mark);
-                flow
-            }
-        };
-    });
-    flow
+        ChildScope::Element(bound_names) => {
+            let mark = bound.len();
+            bound.extend(bound_names);
+            let flow = own_scope_reads(child, bound, policy, read);
+            bound.truncate(mark);
+            flow
+        }
+    })
 }
 
 /// The policy of the walkers over the whole expression
@@ -147,6 +141,32 @@ const WHOLE_EXPR: ReadPolicy = ReadPolicy {
     elements: ElementBodies::Enter,
     nested: NestedForms::Mentions,
 };
+
+/// The policy of [`references_any`]: element bodies entered, nested forms
+/// opaque.
+const OUTER_SCOPE: ReadPolicy = ReadPolicy {
+    elements: ElementBodies::Enter,
+    nested: NestedForms::Opaque,
+};
+
+/// The policy of [`expr_row_vars`]: element bodies and nested forms both
+/// left out — only the current row's own reads.
+const CURRENT_ROW: ReadPolicy = ReadPolicy {
+    elements: ElementBodies::Skip,
+    nested: NestedForms::Opaque,
+};
+
+/// Collect every name `expr` reads under `policy` into `out` — the one
+/// collecting leaf [`expr_vars`] and [`expr_row_vars`] feed, never stopping.
+fn collect_reads(expr: &Expr, out: &mut HashSet<String>, policy: ReadPolicy) {
+    // Map-bridge: the String-keyed variable sink stays until the typed
+    // expr_vars sink (LABS-936) lands; the text render happens once per
+    // collected name, at this feed.
+    let _ = own_scope_reads(expr, &mut Vec::new(), policy, &mut |name| {
+        out.insert(name.to_string());
+        ControlFlow::Continue(())
+    });
+}
 
 /// Whether `expr` references any of `names` from *its own* scope.
 ///
@@ -159,21 +179,13 @@ const WHOLE_EXPR: ReadPolicy = ReadPolicy {
 pub fn references_any(expr: &Expr, names: &HashSet<String>) -> bool {
     // The String-keyed read set is probed through the allocation-free text
     // bridge (with_str), never a per-lookup to_string.
-    own_scope_reads(
-        expr,
-        &mut Vec::new(),
-        ReadPolicy {
-            elements: ElementBodies::Enter,
-            nested: NestedForms::Opaque,
-        },
-        &mut |name| {
-            if name.with_str(|text| names.contains(text)) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        },
-    )
+    own_scope_reads(expr, &mut Vec::new(), OUTER_SCOPE, &mut |name| {
+        if name.with_str(|text| names.contains(text)) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
     .is_break()
 }
 
@@ -206,13 +218,7 @@ pub fn all_vars_satisfy(expr: &Expr, ok: impl Fn(&str) -> bool) -> bool {
 /// the one policy difference that payload-bearing variants contribute
 /// their mentions instead of being opaque ([`WHOLE_EXPR`]).
 pub fn expr_vars(expr: &Expr, out: &mut HashSet<String>) {
-    // Map-bridge: the String-keyed variable sink stays until the typed
-    // expr_vars sink (LABS-936) lands; the text render happens once per
-    // collected name, at this feed.
-    let _ = own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
-        out.insert(name.to_string());
-        ControlFlow::Continue(())
-    });
+    collect_reads(expr, out, WHOLE_EXPR);
 }
 
 /// The sole variable referenced by `expr`, or `None` when `expr` references
@@ -254,20 +260,7 @@ pub fn single_var_of(expr: &Expr) -> Option<SmallName> {
 /// value. A name the projection does expose is in the emitted row anyway,
 /// so a body's correlation on it needs no seed either.
 pub fn expr_row_vars(expr: &Expr, out: &mut HashSet<String>) {
-    // Collecting, never stopping: [`own_scope_reads`] with the per-element
-    // bodies left out.
-    let _ = own_scope_reads(
-        expr,
-        &mut Vec::new(),
-        ReadPolicy {
-            elements: ElementBodies::Skip,
-            nested: NestedForms::Opaque,
-        },
-        &mut |name| {
-            out.insert(name.to_string());
-            ControlFlow::Continue(())
-        },
-    );
+    collect_reads(expr, out, CURRENT_ROW);
 }
 
 /// Variables referenced by the dynamic (`$(…)`) parts of a label

@@ -645,6 +645,22 @@ pub fn root_variable(expr: &Expr) -> Option<&SmallName> {
 /// added to [`Expr::binds_identifiers`] without an arm here would otherwise
 /// have its per-element bodies walked as per-row reads.
 pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, ChildScope)) {
+    let _: ControlFlow<()> = try_walk_scope_children(expr, &mut |child, scope| {
+        f(child, scope);
+        ControlFlow::Continue(())
+    });
+}
+
+/// [`walk_scope_children`]'s stoppable form: the first child whose visitor
+/// breaks ends the walk and its break value is returned — the one
+/// enumeration of the scope model, so a fold that must stop early (a
+/// read-set predicate) never hand-rolls a flow accumulator around the
+/// unconditional walk. [`walk_scope_children`] is this with a visitor that
+/// always continues.
+pub(crate) fn try_walk_scope_children<'a, B>(
+    expr: &'a Expr,
+    f: &mut impl FnMut(&'a Expr, ChildScope) -> ControlFlow<B>,
+) -> ControlFlow<B> {
     match expr {
         Expr::ListComp {
             ident,
@@ -652,12 +668,12 @@ pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, Chil
             predicate,
             projection,
         } => {
-            f(list, ChildScope::Enclosing);
+            f(list, ChildScope::Enclosing)?;
             let bound = vec![ident.clone()];
             if let Some(predicate) = predicate {
-                f(predicate, ChildScope::Element(bound.clone()));
+                f(predicate, ChildScope::Element(bound.clone()))?;
             }
-            f(projection, ChildScope::Element(bound));
+            f(projection, ChildScope::Element(bound))?;
         }
         Expr::MapComp {
             key_ident,
@@ -667,17 +683,17 @@ pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, Chil
             key_expr,
             value_expr,
         } => {
-            f(source, ChildScope::Enclosing);
+            f(source, ChildScope::Enclosing)?;
             let mut bound = Vec::new();
             if let Some(key_ident) = key_ident {
                 bound.push(key_ident.clone());
             }
             bound.push(value_ident.clone());
             if let Some(predicate) = predicate {
-                f(predicate, ChildScope::Element(bound.clone()));
+                f(predicate, ChildScope::Element(bound.clone()))?;
             }
-            f(key_expr, ChildScope::Element(bound.clone()));
-            f(value_expr, ChildScope::Element(bound));
+            f(key_expr, ChildScope::Element(bound.clone()))?;
+            f(value_expr, ChildScope::Element(bound))?;
         }
         Expr::Quantifier {
             ident,
@@ -685,8 +701,8 @@ pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, Chil
             predicate,
             ..
         } => {
-            f(list, ChildScope::Enclosing);
-            f(predicate, ChildScope::Element(vec![ident.clone()]));
+            f(list, ChildScope::Enclosing)?;
+            f(predicate, ChildScope::Element(vec![ident.clone()]))?;
         }
         Expr::Reduce {
             accumulator,
@@ -695,12 +711,12 @@ pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, Chil
             list,
             expression,
         } => {
-            f(initial, ChildScope::Enclosing);
-            f(list, ChildScope::Enclosing);
+            f(initial, ChildScope::Enclosing)?;
+            f(list, ChildScope::Enclosing)?;
             f(
                 expression,
                 ChildScope::Element(vec![accumulator.clone(), ident.clone()]),
-            );
+            )?;
         }
         Expr::AllReduce {
             accumulator,
@@ -710,20 +726,28 @@ pub fn walk_scope_children<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr, Chil
             expression,
             predicate,
         } => {
-            f(initial, ChildScope::Enclosing);
-            f(list, ChildScope::Enclosing);
+            f(initial, ChildScope::Enclosing)?;
+            f(list, ChildScope::Enclosing)?;
             let bound = vec![accumulator.clone(), ident.clone()];
-            f(expression, ChildScope::Element(bound.clone()));
-            f(predicate, ChildScope::Element(bound));
+            f(expression, ChildScope::Element(bound.clone()))?;
+            f(predicate, ChildScope::Element(bound))?;
         }
         other => {
             debug_assert!(
                 !other.binds_identifiers(),
                 "identifier-binding variant missing a walk_scope_children arm: {other:?}"
             );
-            other.each_child(&mut |child| f(child, ChildScope::Enclosing));
+            if let Err(stop) =
+                other.try_each_child(&mut |child| match f(child, ChildScope::Enclosing) {
+                    ControlFlow::Continue(()) => Ok(()),
+                    ControlFlow::Break(stop) => Err(stop),
+                })
+            {
+                return ControlFlow::Break(stop);
+            }
         }
     }
+    ControlFlow::Continue(())
 }
 
 /// Rebuild `expr` with every direct child mapped through `f`, handing `f` each
