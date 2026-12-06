@@ -15,8 +15,6 @@ title: Scoped Thread-Safe TokenLedger and Parallel MorselAgg Execution
 REFERENCES:
   - "[[adr/0463-expression-allocation-budget]]"
   - "[[adr/0555-operators-stream-rows-never-accumulate]]"
-  - "[[adr/0730-composable-morsel-aggregate-sink]]"
-  - "[[adr/0739-composable-degree-count-helpers]]"
   - "[[adr/0791-parallel-morsel-driven-execution]]"
 ---
 
