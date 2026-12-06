@@ -18,7 +18,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
-use super::props::fit_entries;
+use super::props::{fit_entries, sort_dedup_last};
 use super::Value;
 
 /// A small map promotes to a `BTreeMap` when an insert would exceed this.
@@ -280,17 +280,7 @@ impl FromIterator<(String, Value)> for ValueMap {
     /// Sorts and de-duplicates (the last duplicate wins, as `BTreeMap`
     /// collection does) once, then fits the storage — no per-insert shifting.
     fn from_iter<I: IntoIterator<Item = (String, Value)>>(iter: I) -> Self {
-        let mut entries: Vec<(String, Value)> = iter.into_iter().collect();
-        // Stable sort keeps duplicate order, so the last occurrence wins below.
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut deduped: Vec<(String, Value)> = Vec::with_capacity(entries.len());
-        for entry in entries {
-            match deduped.last_mut() {
-                Some(last) if last.0 == entry.0 => *last = entry,
-                _ => deduped.push(entry),
-            }
-        }
-        Self::from_sorted(deduped)
+        Self::from_sorted(sort_dedup_last(iter.into_iter().collect()))
     }
 }
 

@@ -224,27 +224,27 @@ impl ImportGraph {
     }
 
     fn decode_props(&self, reader: &SpillReader, off: u64) -> Option<Arc<PropertyMap>> {
-        let mut map = PropertyMap::new();
+        let mut entries = Vec::new();
         if off != NO_PROPS {
             let mut len = [0u8; 4];
             self.read(reader, off, &mut len, "property record length")?;
             let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
             self.read(reader, off + 4, &mut body, "property record")?;
             let mut cur = Cursor::new(&body);
-            let Some(entries) = cur.u32() else {
+            let Some(n) = cur.u32() else {
                 return self.fail("a truncated property record".into());
             };
-            for _ in 0..entries {
+            for _ in 0..n {
                 let Some(key) = cur.u32().and_then(|k| self.keys.get(k as usize)).cloned() else {
                     return self.fail("a property record names an unknown key".into());
                 };
                 let Some(value) = decode(&mut cur) else {
                     return self.fail(format!("a truncated or unknown value for '{key}'"));
                 };
-                map.insert(key, value);
+                entries.push((key, value));
             }
         }
-        Some(Arc::new(map))
+        Some(Arc::new(PropertyMap::from_entries(entries)))
     }
 }
 
