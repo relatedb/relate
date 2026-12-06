@@ -68,6 +68,38 @@ fn is_concat_scalar(v: &Value) -> bool {
     }
 }
 
+/// `list + operand`: the one list-growth policy behind `+` — charge the
+/// result buffer, then extend the list (in place when the caller holds the
+/// only reference) with a list operand or push a scalar one. The depth is
+/// the caller's to settle: [`append_list`] walks it, the reduce fold
+/// derives it from its running level.
+pub(super) fn extend_list(
+    graph: &ExecGraph<'_>,
+    a: Arc<Vec<Value>>,
+    r: Value,
+) -> Result<Vec<Value>> {
+    let o = match r {
+        Value::List(b) => {
+            graph.charge_value_buffer(a.len() + b.len())?;
+            let mut o = Arc::unwrap_or_clone(a);
+            o.extend(Arc::unwrap_or_clone(b));
+            o
+        }
+        r => {
+            graph.charge_value_buffer(a.len() + 1)?;
+            let mut o = Arc::unwrap_or_clone(a);
+            o.push(r);
+            o
+        }
+    };
+    Ok(o)
+}
+
+/// `list + operand` with the depth cap checked by walking the result.
+fn append_list(graph: &ExecGraph<'_>, a: Arc<Vec<Value>>, r: Value) -> Result<Value> {
+    Value::checked_list(extend_list(graph, a, r)?)
+}
+
 pub(crate) fn add(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
     Ok(match (l, r) {
         (Value::Null, _) | (_, Value::Null) => Value::Null,
@@ -82,12 +114,6 @@ pub(crate) fn add(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
         (l, Value::String(b)) if is_concat_scalar(&l) => {
             concat_scalar_string(graph, &b, &l, false)?
         }
-        (Value::List(a), Value::List(b)) => {
-            graph.charge_value_buffer(a.len() + b.len())?;
-            let mut o = Arc::unwrap_or_clone(a);
-            o.extend(Arc::unwrap_or_clone(b));
-            Value::checked_list(o)?
-        }
         // CIP-273: MAP + MAP is a shallow merge with last-write-wins on
         // duplicate keys (extend overwrites), null values included.
         (Value::Map(a), Value::Map(b)) => {
@@ -96,14 +122,9 @@ pub(crate) fn add(graph: &ExecGraph<'_>, l: Value, r: Value) -> Result<Value> {
             o.extend(Arc::unwrap_or_clone(b));
             Value::checked_map(o)?
         }
-        (Value::List(a), r) => {
-            // A mixed list+scalar operand pair builds a list (`other + 1`
-            // slots), not a string — this arm owns that shape.
-            graph.charge_value_buffer(a.len() + 1)?;
-            let mut o = Arc::unwrap_or_clone(a);
-            o.push(r);
-            Value::checked_list(o)?
-        }
+        // A list on the left grows by a list or a scalar operand (`other + 1`
+        // slots, not a string) — [`append_list`] owns both shapes.
+        (Value::List(a), r) => append_list(graph, a, r)?,
         (l, Value::List(b)) => {
             graph.charge_value_buffer(b.len() + 1)?;
             let mut o = vec![l];
