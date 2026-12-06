@@ -550,6 +550,61 @@ fn reserve_workers(max_workers: usize, per_worker_bytes: u64) -> Option<usize> {
     None
 }
 
+/// Run one `NodeId` slice through parallel morsel work-stealing if it meets
+/// `hint.min_starts` and `reserve_workers` succeeds. Returns `Ok(true)` if
+/// parallel workers ran, or `Ok(false)` when declined.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn run_ids_morsels<Acc, Out, Work, Merge>(
+    ctx: ExecCtx<'_>,
+    shared: &crate::overlay::SharedReadView<'_>,
+    configured: usize,
+    ids: &[NodeId],
+    prior_lids: &[Option<u32>],
+    count_reads: bool,
+    hint: MorselWorkHint,
+    per_worker_bytes: u64,
+    abort: &AtomicBool,
+    acc: &mut Acc,
+    work: &Work,
+    merge: &mut Merge,
+) -> Result<bool>
+where
+    Out: Send,
+    Work: Fn(ExecCtx<'_>, &MorselSource<'_>) -> Result<Out> + Sync,
+    Merge: FnMut(&mut Acc, Out) -> Result<()>,
+{
+    if ids.len() < hint.min_starts {
+        return Ok(false);
+    }
+    let chunk_size = hint.chunk_size(ids.len(), configured);
+    let num_chunks = ids.len().div_ceil(chunk_size);
+    let Some(workers) = reserve_workers(configured.min(num_chunks), per_worker_bytes) else {
+        return Ok(false);
+    };
+    let cursor = AtomicUsize::new(0);
+    let source = MorselSource {
+        kind: MorselSourceKind::Ids {
+            ids,
+            prior_lids,
+            chunk_size,
+            count_reads,
+            cursor: &cursor,
+            abort,
+        },
+    };
+    spawn_workers(
+        ctx,
+        shared,
+        workers,
+        abort,
+        acc,
+        |worker_ctx| work(worker_ctx, &source),
+        merge,
+    )?;
+    Ok(true)
+}
+
 /// Run a [`CandidateStream`] in parallel across read-only MVCC worker threads
 /// using lock-free work stealing over bounded morsels sized by `hint`
 /// ([`MorselWorkHint::CHEAP`] for `O(1)` per-node scans,
@@ -604,38 +659,26 @@ where
 
         match stream {
             CandidateStream::Ids(ids) => {
-                if ids.len() < hint.min_starts {
-                    return Ok(None);
-                }
-                let chunk_size = hint.chunk_size(ids.len(), configured);
-                let num_chunks = ids.len().div_ceil(chunk_size);
-                let Some(workers) = reserve_workers(configured.min(num_chunks), per_worker_bytes)
-                else {
-                    return Ok(None);
-                };
                 let mut acc = init_acc;
-                let cursor = AtomicUsize::new(0);
                 let abort = AtomicBool::new(false);
-                let source = MorselSource {
-                    kind: MorselSourceKind::Ids {
-                        ids,
-                        prior_lids: &[],
-                        chunk_size,
-                        count_reads: false,
-                        cursor: &cursor,
-                        abort: &abort,
-                    },
-                };
-                spawn_workers(
+                if run_ids_morsels(
                     ctx,
                     &shared,
-                    workers,
+                    configured,
+                    ids,
+                    &[],
+                    false,
+                    hint,
+                    per_worker_bytes,
                     &abort,
                     &mut acc,
-                    |worker_ctx| work(worker_ctx, &source),
+                    &work,
                     &mut merge,
-                )?;
-                Ok(Some(acc))
+                )? {
+                    Ok(Some(acc))
+                } else {
+                    Ok(None)
+                }
             }
             CandidateStream::AllNodes => {
                 let span = ctx.graph.base().node_scan_span();
@@ -688,35 +731,20 @@ where
                             .expect("label ids bytes fit in u64"),
                     )?;
                     let halted = AtomicBool::new(false);
-                    let chunk_size = hint.chunk_size(ids.len(), configured);
-                    let num_chunks = ids.len().div_ceil(chunk_size);
-                    let active_workers = if ids.len() >= hint.min_starts {
-                        reserve_workers(configured.min(num_chunks), per_worker_bytes)
-                    } else {
-                        None
-                    };
-                    if let Some(active_workers) = active_workers {
-                        let cursor = AtomicUsize::new(0);
-                        let source = MorselSource {
-                            kind: MorselSourceKind::Ids {
-                                ids: &ids,
-                                prior_lids: &prior_lids,
-                                chunk_size,
-                                count_reads: true,
-                                cursor: &cursor,
-                                abort: &halted,
-                            },
-                        };
-                        spawn_workers(
-                            ctx,
-                            &shared,
-                            active_workers,
-                            &halted,
-                            &mut acc,
-                            |worker_ctx| work(worker_ctx, &source),
-                            &mut merge,
-                        )?;
-                    } else {
+                    if !run_ids_morsels(
+                        ctx,
+                        &shared,
+                        configured,
+                        &ids,
+                        &prior_lids,
+                        true,
+                        hint,
+                        per_worker_bytes,
+                        &halted,
+                        &mut acc,
+                        &work,
+                        &mut merge,
+                    )? {
                         let source = MorselSource {
                             kind: MorselSourceKind::SerialIds {
                                 ids: &ids,

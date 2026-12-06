@@ -23,7 +23,7 @@ use crate::store::RelTypes;
 use super::kernels::matcher::{self, Chain, Hop};
 use super::kernels::program::{labels_servable, NodeTarget, Prog};
 use super::kernels::scan_segment;
-use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner, PreparedNodeFilter};
+use super::morsel_pipeline::{MorselChunk, MorselSink, PreparedNodeFilter};
 use super::pushdown::Residual;
 use super::WalkTallies;
 
@@ -212,34 +212,6 @@ pub(crate) fn filter_nodes_batched(
         }
     }
     Ok(())
-}
-
-/// Run an `O(V)` 1-hop degree count over `anchor_candidates`, filtering each
-/// anchor through `NodeBytecode` (`PreparedNodeFilter`) and emitting
-/// `(anchor, deg)` whenever `deg > 0` (inner `MATCH` semantics).
-/// Returns `Ok(true)` if the proof stayed valid across the entire pass, or
-/// `Ok(false)` if a concurrent write intervened.
-pub(crate) fn run_one_hop_degree_count(
-    ctx: ExecCtx<'_>,
-    anchor_target: &NodeTarget<'_>,
-    anchor_candidates: &[NodeId],
-    proven: &ProvenHop,
-    mut emit: impl FnMut(NodeId, u64) -> Result<()>,
-) -> Result<bool> {
-    let graph = ctx.graph;
-    let _retained = graph.retain_bytes(
-        u64::try_from(std::mem::size_of_val(anchor_candidates))
-            .expect("a heap byte count fits u64 on every supported target"),
-    )?;
-    let tallies = WalkTallies::default();
-    filter_nodes_batched(ctx, anchor_target, anchor_candidates, |anchor| {
-        let deg = proven.degree(graph, anchor, &tallies);
-        if deg > 0 {
-            emit(anchor, deg)?;
-        }
-        Ok(())
-    })?;
-    Ok(proven.is_still_valid(graph))
 }
 
 /// Intersection of two sorted, deduplicated type-id slices.
@@ -657,17 +629,6 @@ pub(crate) enum AggGroupMode {
     General,
 }
 
-/// Outcome of attempting an `O(1)` degree-count pass inside `morsel_agg`.
-pub(crate) enum DegreeCountOutcome {
-    /// The pass completed with a valid consistency proof; skip `PipelineRunner`.
-    Done,
-    /// Preconditions did not hold before mutating the sink; fall back directly.
-    Declined,
-    /// A concurrent write invalidated the proof mid-pass; reset the sink and
-    /// fall back to the MVCC-versioned `PipelineRunner`.
-    Invalidated,
-}
-
 /// Minimal interface `morsel_agg::AggregateSink` exposes to the composable
 /// degree-count dispatcher.
 pub(crate) trait DegreeAggTarget {
@@ -678,46 +639,91 @@ pub(crate) trait DegreeAggTarget {
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()>;
 }
 
-/// Prove the anchor side for a 1-hop pure-count `morsel_agg` query. Shared by
-/// both serial [`try_run_morsel_agg_degree_count`] and parallel `morsel_agg`.
-pub(crate) fn prove_one_hop_agg_anchor<'a>(
-    ctx: ExecCtx<'_>,
-    chain: &'a Chain<'a>,
-    mode: AggGroupMode,
-    bound_nodes: &[Option<NodeId>],
-) -> Option<(usize, &'a NodeTarget<'a>, ProvenHop)> {
-    if chain.hops.len() != 1
-        || chain.hops[0].expand_into.is_some()
-        || !chain.cross_filters.is_empty()
-    {
-        return None;
-    }
-    let hop = &chain.hops[0];
-    match mode {
-        AggGroupMode::SingleNode(0) if bound_nodes[1].is_none() => {
-            ProvenHop::prove(ctx, hop.rel, hop.traverse, &hop.target).map(|p| (0, &chain.start, p))
-        }
-        AggGroupMode::SingleNode(1) if bound_nodes[0].is_none() => {
-            ProvenHop::prove(ctx, hop.rel, hop.traverse.flip(), &chain.start)
-                .map(|p| (1, &hop.target, p))
-        }
-        AggGroupMode::Ungrouped => {
-            let first = if bound_nodes[1].is_none() {
-                ProvenHop::prove(ctx, hop.rel, hop.traverse, &hop.target)
-                    .map(|p| (0, &chain.start, p))
-            } else {
-                None
+/// Proved `O(1)` degree-count shortcut for a pure-count `morsel_agg` query
+/// (ADR-0739). Proved once and executed through a single serial/parallel
+/// driver in `morsel_agg_parallel::run_morsel_agg_degree_plan`.
+pub(crate) enum MorselAggDegreePlan<'a> {
+    OneHop {
+        anchor_slot: usize,
+        anchor_target: &'a NodeTarget<'a>,
+        proven: ProvenHop,
+    },
+    TwoHop {
+        middle_target: &'a NodeTarget<'a>,
+        plan: TwoHopDegreePlan,
+    },
+    Terminal {
+        prefix_len: usize,
+        terminal: TerminalHopCount,
+    },
+}
+
+impl<'a> MorselAggDegreePlan<'a> {
+    /// Prove the highest-leverage `O(1)` degree-count shortcut for a single
+    /// entering row: 1-hop degree count, 2-hop degree product, or terminal-hop
+    /// short-circuit.
+    pub(crate) fn prove(
+        ctx: ExecCtx<'_>,
+        chain: &'a Chain<'a>,
+        target: &impl DegreeAggTarget,
+        bound_nodes: &[Option<NodeId>],
+    ) -> Option<Self> {
+        let hops = chain.hops.len();
+        let mode = target.group_mode();
+
+        // 1. 1-hop grouped or ungrouped degree count.
+        if hops == 1 && chain.hops[0].expand_into.is_none() && chain.cross_filters.is_empty() {
+            let hop = &chain.hops[0];
+            let candidate_slots: &[usize] = match mode {
+                AggGroupMode::SingleNode(0) => &[0],
+                AggGroupMode::SingleNode(1) => &[1],
+                AggGroupMode::Ungrouped => &[0, 1],
+                _ => &[],
             };
-            first.or_else(|| {
-                if bound_nodes[0].is_none() {
-                    ProvenHop::prove(ctx, hop.rel, hop.traverse.flip(), &chain.start)
-                        .map(|p| (1, &hop.target, p))
-                } else {
-                    None
+            for &slot in candidate_slots {
+                if bound_nodes[1 - slot].is_some() {
+                    continue;
                 }
-            })
+                let (anchor_target, dir, endpoint) = if slot == 0 {
+                    (&chain.start, hop.traverse, &hop.target)
+                } else {
+                    (&hop.target, hop.traverse.flip(), &chain.start)
+                };
+                if let Some(proven) = ProvenHop::prove(ctx, hop.rel, dir, endpoint) {
+                    return Some(Self::OneHop {
+                        anchor_slot: slot,
+                        anchor_target,
+                        proven,
+                    });
+                }
+            }
         }
-        _ => None,
+
+        // 2. 2-hop middle-grouped or ungrouped degree-product count.
+        if hops == 2
+            && matches!(mode, AggGroupMode::Ungrouped | AggGroupMode::SingleNode(1))
+            && bound_nodes[0].is_none()
+            && bound_nodes[2].is_none()
+        {
+            if let Some(plan) = TwoHopDegreePlan::prove(ctx, chain) {
+                return Some(Self::TwoHop {
+                    middle_target: &chain.hops[0].target,
+                    plan,
+                });
+            }
+        }
+
+        // 3. Terminal-hop degree short-circuit for k >= 2 chains.
+        if hops >= 2 && bound_nodes[hops].is_none() && !target.key_uses_slot(hops, hops - 1) {
+            if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
+                return Some(Self::Terminal {
+                    prefix_len: hops - 1,
+                    terminal,
+                });
+            }
+        }
+
+        None
     }
 }
 
@@ -791,98 +797,4 @@ impl<T: DegreeAggTarget> MorselSink for TerminalAggSink<'_, T> {
         }
         Ok(())
     }
-}
-
-/// Attempt to answer a pure-count `morsel_agg` query for a single entering row
-/// via 1-hop degree count, 2-hop degree-product, or terminal-hop short-circuit
-/// (ADR-0739).
-pub(crate) fn try_run_morsel_agg_degree_count<T: DegreeAggTarget>(
-    ctx: ExecCtx<'_>,
-    chain: &Chain<'_>,
-    residual: &Residual<'_>,
-    bound_nodes: &[Option<NodeId>],
-    target: &mut T,
-) -> Result<DegreeCountOutcome> {
-    let hops = chain.hops.len();
-    let mode = target.group_mode();
-
-    // 1. 1-hop grouped or ungrouped degree count.
-    if let Some((anchor_slot, anchor_target, proven)) =
-        prove_one_hop_agg_anchor(ctx, chain, mode, bound_nodes)
-    {
-        let candidates = if let Some(id) = bound_nodes[anchor_slot] {
-            vec![id]
-        } else {
-            scan_segment(ctx, anchor_target, residual)?
-        };
-        let valid =
-            run_one_hop_degree_count(ctx, anchor_target, &candidates, &proven, |anchor, deg| {
-                target.record_node_count(anchor, u128::from(deg))
-            })?;
-        return Ok(if valid {
-            DegreeCountOutcome::Done
-        } else {
-            DegreeCountOutcome::Invalidated
-        });
-    }
-
-    // 2. 2-hop middle-grouped or ungrouped degree-product count.
-    if hops == 2
-        && matches!(mode, AggGroupMode::Ungrouped | AggGroupMode::SingleNode(1))
-        && bound_nodes[0].is_none()
-        && bound_nodes[2].is_none()
-    {
-        if let Some(plan) = TwoHopDegreePlan::prove(ctx, chain) {
-            let middle_target = &chain.hops[0].target;
-            let candidates = if let Some(id) = bound_nodes[1] {
-                vec![id]
-            } else {
-                scan_segment(ctx, middle_target, residual)?
-            };
-            let valid = plan.run(ctx, middle_target, &candidates, |mid, paths| {
-                target.record_node_count(mid, paths)
-            })?;
-            return Ok(if valid {
-                DegreeCountOutcome::Done
-            } else {
-                DegreeCountOutcome::Invalidated
-            });
-        }
-    }
-
-    // 3. Terminal-hop degree short-circuit for k >= 2 chains.
-    if hops >= 2 {
-        let last_node_slot = hops;
-        let last_rel_slot = hops - 1;
-        if bound_nodes[last_node_slot].is_none()
-            && !target.key_uses_slot(last_node_slot, last_rel_slot)
-        {
-            if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
-                let prefix_len = hops - 1;
-                let starts = if let Some(id) = bound_nodes[0] {
-                    vec![id]
-                } else {
-                    scan_segment(ctx, &chain.start, residual)?
-                };
-                if starts.is_empty() {
-                    return Ok(DegreeCountOutcome::Done);
-                }
-                let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
-                let mut agg_sink = TerminalAggSink::new(
-                    target,
-                    &terminal,
-                    &chain.hops[..prefix_len],
-                    &bound_nodes[..last_node_slot],
-                );
-                runner.execute(&starts, &chain.start, &mut agg_sink)?;
-                return Ok(if terminal.is_still_valid(ctx.graph) {
-                    DegreeCountOutcome::Done
-                } else {
-                    DegreeCountOutcome::Invalidated
-                });
-            }
-        }
-    }
-
-    Ok(DegreeCountOutcome::Declined)
 }

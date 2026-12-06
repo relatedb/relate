@@ -160,12 +160,16 @@ impl TokenLedger {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn receipt(&self, outcome: TokenOutcome) -> ExecutionReceipt {
-        let state = self.lock_state();
+    fn receipt_locked(state: &LedgerState, outcome: TokenOutcome) -> ExecutionReceipt {
         ExecutionReceipt {
             peak_logical_bytes: state.peak_reserved,
             outcome,
         }
+    }
+
+    pub fn receipt(&self, outcome: TokenOutcome) -> ExecutionReceipt {
+        let state = self.lock_state();
+        Self::receipt_locked(&state, outcome)
     }
 
     fn refuse_locked(
@@ -175,10 +179,7 @@ impl TokenLedger {
         retryable: bool,
         outcome: TokenOutcome,
     ) -> Error {
-        let receipt = ExecutionReceipt {
-            peak_logical_bytes: state.peak_reserved,
-            outcome,
-        };
+        let receipt = Self::receipt_locked(state, outcome);
         let error = Error::resource_limit_with_receipt(name, limit, retryable, receipt);
         if state.sticky.is_none() {
             state.sticky = Some(error.clone());

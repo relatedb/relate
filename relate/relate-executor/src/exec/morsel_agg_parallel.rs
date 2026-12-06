@@ -1,5 +1,5 @@
-//! Parallel morsel-driven execution for grouped and ungrouped `morsel_agg`
-//! (Wave 6B-2).
+//! Parallel and unified degree-count execution for grouped and ungrouped
+//! `morsel_agg` (ADR-0791).
 //!
 //! Each scoped worker owns a local [`AggregateSink`] (charging the shared
 //! coordinator [`relate_core::tokens::TokenLedger`] via `WorkerLedgerGuard`)
@@ -16,15 +16,16 @@ use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::group_key::GroupKey;
 use crate::overlay::SeatShape;
+use crate::pattern_walk::CandidateStream;
 
 use super::degree_count::{
-    self, AggGroupMode, DegreeAggTarget, DegreeCountOutcome, ProvenHop, TerminalAggSink,
-    TerminalHopCount, TwoHopDegreePlan,
+    DegreeAggTarget, MorselAggDegreePlan, ProvenHop, TerminalAggSink, TwoHopDegreePlan,
 };
 use super::kernels::matcher::Chain;
+use super::kernels::program::NodeTarget;
 use super::kernels::scan_stream;
 use super::morsel_agg::{sync_group_charge, AggregateSink, SinkStorage};
-use super::morsel_agg_types::{AggAccum, AggSpec};
+use super::morsel_agg_types::AggAccum;
 use super::morsel_pipeline::{PipelineRunner, PreparedNodeFilter};
 use super::parallel::{self, MorselWorkHint};
 use super::pushdown::Residual;
@@ -209,41 +210,51 @@ fn eval_two_hop_degree_batch(
     Ok(ControlFlow::Continue(()))
 }
 
-/// Attempt parallel morsel execution for a single entering row whose
-/// aggregates are all [`AggSpec::is_parallel_mergeable`].
-///
-/// Covers:
-/// 1. 1-hop degree count
-/// 2. 2-hop degree-product count
-/// 3. Terminal-hop degree short-circuit
-/// 4. General `PipelineRunner` + `AggregateSink`
-pub(super) fn try_fold_morsel_agg_parallel(
+fn open_anchor_stream(
+    ctx: ExecCtx<'_>,
+    bound_nodes: &[Option<NodeId>],
+    slot: usize,
+    target: &NodeTarget<'_>,
+    residual: &Residual<'_>,
+) -> Result<CandidateStream> {
+    if let Some(id) = bound_nodes[slot] {
+        Ok(CandidateStream::Ids(vec![id]))
+    } else {
+        scan_stream(ctx, target, residual)
+    }
+}
+
+/// Execute a proved [`MorselAggDegreePlan`] once, dispatching to parallel
+/// workers when `can_parallel` is true and running the exact same per-batch
+/// helper on the coordinator stream when serial or when `run_stream_parallel`
+/// declines. Returns `Ok(true)` if the consistency proof stayed valid, or
+/// `Ok(false)` if a concurrent write invalidated it.
+pub(super) fn run_morsel_agg_degree_plan(
     ctx: ExecCtx<'_>,
     chain: &Chain<'_>,
     residual: &Residual<'_>,
     bound_nodes: &[Option<NodeId>],
+    plan: MorselAggDegreePlan<'_>,
+    can_parallel: bool,
     sink: &mut AggregateSink<'_>,
-) -> Result<DegreeCountOutcome> {
-    if !parallel::can_run_parallel(ctx.graph) {
-        return Ok(DegreeCountOutcome::Declined);
-    }
-
+) -> Result<bool> {
     let hops = chain.hops.len();
     let nslots = hops + 1;
     let key_specs = sink.key_specs.clone();
     let agg_specs = sink.agg_specs.clone();
     let scratch_bytes = sink.scratch_bytes;
-    let pure_count = agg_specs.iter().all(AggSpec::is_pure_count);
 
-    // 1. 1-hop grouped or ungrouped degree count.
-    if pure_count {
-        if let Some((anchor_slot, anchor_target, proven)) =
-            degree_count::prove_one_hop_agg_anchor(ctx, chain, sink.group_mode(), bound_nodes)
-        {
-            if bound_nodes[anchor_slot].is_none() {
-                let stream = scan_stream(ctx, anchor_target, residual)?;
-                let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
-                let ran = parallel::run_stream_parallel(
+    match plan {
+        MorselAggDegreePlan::OneHop {
+            anchor_slot,
+            anchor_target,
+            proven,
+        } => {
+            let stream =
+                open_anchor_stream(ctx, bound_nodes, anchor_slot, anchor_target, residual)?;
+            let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
+            let ran = if can_parallel && bound_nodes[anchor_slot].is_none() {
+                parallel::run_stream_parallel(
                     ctx,
                     &stream,
                     MorselWorkHint::CHEAP,
@@ -276,46 +287,36 @@ pub(super) fn try_fold_morsel_agg_parallel(
                         Ok(into_partial(worker_sink))
                     },
                     |_, partial| merge_partial_sink(sink, partial),
-                )?;
-                if ran.is_none() {
-                    let mut filter = PreparedNodeFilter::prepare(ctx, anchor_target)?;
-                    let tallies = WalkTallies::default();
-                    let mut deg_buf = [(0 as NodeId, 0u64); BATCH_ROWS];
-                    stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
-                        eval_one_hop_degree_batch(
-                            ctx,
-                            batch,
-                            &mut filter,
-                            &proven,
-                            &tallies,
-                            &mut deg_buf,
-                            sink,
-                        )
-                    })?;
-                }
-                return Ok(if proven.is_still_valid(ctx.graph) {
-                    DegreeCountOutcome::Done
-                } else {
-                    DegreeCountOutcome::Invalidated
-                });
+                )?
+            } else {
+                None
+            };
+            if ran.is_none() {
+                let mut filter = PreparedNodeFilter::prepare(ctx, anchor_target)?;
+                let tallies = WalkTallies::default();
+                let mut deg_buf = [(0 as NodeId, 0u64); BATCH_ROWS];
+                stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+                    eval_one_hop_degree_batch(
+                        ctx,
+                        batch,
+                        &mut filter,
+                        &proven,
+                        &tallies,
+                        &mut deg_buf,
+                        sink,
+                    )
+                })?;
             }
+            Ok(proven.is_still_valid(ctx.graph))
         }
-
-        // 2. 2-hop middle-grouped or ungrouped degree-product count.
-        if hops == 2
-            && matches!(
-                sink.group_mode(),
-                AggGroupMode::Ungrouped | AggGroupMode::SingleNode(1)
-            )
-            && bound_nodes[0].is_none()
-            && bound_nodes[1].is_none()
-            && bound_nodes[2].is_none()
-        {
-            if let Some(plan) = TwoHopDegreePlan::prove(ctx, chain) {
-                let middle_target = &chain.hops[0].target;
-                let stream = scan_stream(ctx, middle_target, residual)?;
-                let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
-                let ran = parallel::run_stream_parallel(
+        MorselAggDegreePlan::TwoHop {
+            middle_target,
+            plan,
+        } => {
+            let stream = open_anchor_stream(ctx, bound_nodes, 1, middle_target, residual)?;
+            let per_worker = scratch_bytes.max(CHARGE_QUANTUM_BYTES);
+            let ran = if can_parallel && bound_nodes[1].is_none() {
+                parallel::run_stream_parallel(
                     ctx,
                     &stream,
                     MorselWorkHint::CHEAP,
@@ -350,48 +351,42 @@ pub(super) fn try_fold_morsel_agg_parallel(
                         Ok(into_partial(worker_sink))
                     },
                     |_, partial| merge_partial_sink(sink, partial),
-                )?;
-                if ran.is_none() {
-                    let mut filter = PreparedNodeFilter::prepare(ctx, middle_target)?;
-                    let tallies = WalkTallies::default();
-                    let mut paths_buf = [(0 as NodeId, 0u128); BATCH_ROWS];
-                    let mut slow_buf = Vec::new();
-                    stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
-                        eval_two_hop_degree_batch(
-                            ctx,
-                            batch,
-                            &mut filter,
-                            &plan,
-                            &tallies,
-                            &mut paths_buf,
-                            &mut slow_buf,
-                            sink,
-                        )
-                    })?;
-                }
-                return Ok(if plan.is_still_valid(ctx.graph) {
-                    DegreeCountOutcome::Done
-                } else {
-                    DegreeCountOutcome::Invalidated
-                });
+                )?
+            } else {
+                None
+            };
+            if ran.is_none() {
+                let mut filter = PreparedNodeFilter::prepare(ctx, middle_target)?;
+                let tallies = WalkTallies::default();
+                let mut paths_buf = [(0 as NodeId, 0u128); BATCH_ROWS];
+                let mut slow_buf = Vec::new();
+                stream.for_each_batch(ctx.graph, BATCH_ROWS, |batch| {
+                    eval_two_hop_degree_batch(
+                        ctx,
+                        batch,
+                        &mut filter,
+                        &plan,
+                        &tallies,
+                        &mut paths_buf,
+                        &mut slow_buf,
+                        sink,
+                    )
+                })?;
             }
+            Ok(plan.is_still_valid(ctx.graph))
         }
-
-        // 3. Terminal-hop degree short-circuit for k >= 2 chains.
-        if hops >= 2
-            && bound_nodes[0].is_none()
-            && bound_nodes[hops].is_none()
-            && !sink.key_uses_slot(hops, hops - 1)
-        {
-            if let Some(terminal) = TerminalHopCount::prove(ctx, chain) {
-                let prefix_len = hops - 1;
-                let stream = scan_stream(ctx, &chain.start, residual)?;
-                if stream.is_empty() {
-                    return Ok(DegreeCountOutcome::Done);
-                }
-                let per_worker = (PipelineRunner::total_stage_bytes(prefix_len, false) as u64)
-                    .saturating_add(scratch_bytes);
-                let ran = parallel::run_stream_parallel(
+        MorselAggDegreePlan::Terminal {
+            prefix_len,
+            terminal,
+        } => {
+            let stream = open_anchor_stream(ctx, bound_nodes, 0, &chain.start, residual)?;
+            if stream.is_empty() {
+                return Ok(true);
+            }
+            let per_worker = (PipelineRunner::total_stage_bytes(prefix_len, false) as u64)
+                .saturating_add(scratch_bytes);
+            let ran = if can_parallel && bound_nodes[0].is_none() {
+                parallel::run_stream_parallel(
                     ctx,
                     &stream,
                     MorselWorkHint::MULTI_HOP,
@@ -425,41 +420,54 @@ pub(super) fn try_fold_morsel_agg_parallel(
                         Ok(into_partial(worker_sink))
                     },
                     |_, partial| merge_partial_sink(sink, partial),
-                )?;
-                if ran.is_none() {
-                    let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
-                    let mut agg_sink = TerminalAggSink::new(
-                        sink,
-                        &terminal,
-                        &chain.hops[..prefix_len],
-                        &bound_nodes[..hops],
-                    );
-                    runner.execute_stream(&stream, &chain.start, None, &mut agg_sink)?;
-                }
-                return Ok(if terminal.is_still_valid(ctx.graph) {
-                    DegreeCountOutcome::Done
-                } else {
-                    DegreeCountOutcome::Invalidated
-                });
+                )?
+            } else {
+                None
+            };
+            if ran.is_none() {
+                let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
+                let mut agg_sink = TerminalAggSink::new(
+                    sink,
+                    &terminal,
+                    &chain.hops[..prefix_len],
+                    &bound_nodes[..hops],
+                );
+                runner.execute_stream(&stream, &chain.start, None, &mut agg_sink)?;
             }
+            Ok(terminal.is_still_valid(ctx.graph))
         }
     }
+}
 
-    // 4. General PipelineRunner + AggregateSink.
-    if bound_nodes[0].is_some() {
-        return Ok(DegreeCountOutcome::Declined);
+/// Attempt parallel execution of the general `PipelineRunner` + `AggregateSink`
+/// path for a single entering row with an unbound start slot. Returns
+/// `Ok(true)` if the stream was consumed (parallel or coordinator fallback
+/// after opening the stream), or `Ok(false)` if declined before scanning.
+pub(super) fn try_run_morsel_agg_general_parallel(
+    ctx: ExecCtx<'_>,
+    chain: &Chain<'_>,
+    residual: &Residual<'_>,
+    bound_nodes: &[Option<NodeId>],
+    sink: &mut AggregateSink<'_>,
+) -> Result<bool> {
+    if !parallel::can_run_parallel(ctx.graph) || bound_nodes[0].is_some() {
+        return Ok(false);
     }
     let stream = scan_stream(ctx, &chain.start, residual)?;
     if stream.is_empty() {
-        return Ok(DegreeCountOutcome::Done);
+        return Ok(true);
     }
+    let hops = chain.hops.len();
+    let nslots = hops + 1;
+    let key_specs = sink.key_specs.clone();
+    let agg_specs = sink.agg_specs.clone();
     let hint = if hops >= 2 {
         MorselWorkHint::MULTI_HOP
     } else {
         MorselWorkHint::CHEAP
     };
     let per_worker =
-        (PipelineRunner::total_stage_bytes(hops, false) as u64).saturating_add(scratch_bytes);
+        (PipelineRunner::total_stage_bytes(hops, false) as u64).saturating_add(sink.scratch_bytes);
     let ran = parallel::run_stream_parallel(
         ctx,
         &stream,
@@ -493,5 +501,5 @@ pub(super) fn try_fold_morsel_agg_parallel(
         sink.set_bound_nodes(bound_nodes.to_vec());
         runner.execute_stream(&stream, &chain.start, None, sink)?;
     }
-    Ok(DegreeCountOutcome::Done)
+    Ok(true)
 }

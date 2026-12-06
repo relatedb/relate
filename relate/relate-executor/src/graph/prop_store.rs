@@ -20,6 +20,18 @@ use relate_ir::BinaryOp;
 
 use super::*;
 
+#[inline]
+fn prop_row_of(
+    nodes: &id_vec::IdReadGuard<'_, Chain<LiveNode>>,
+    id: NodeId,
+    ts: u64,
+    kid: u32,
+) -> Option<Value> {
+    nodes
+        .get(&id)
+        .and_then(|vers| visible_version(vers, ts).and_then(|v| v.live.prop_by_id(kid)))
+}
+
 /// One aggregate a fold read asks of one column — the aggregate ladder's
 /// `min`/`max`/`count` asks and [`PropStore::folds`]'s wire, spelled once
 /// (the ladder's items and the store's answer share it; the extremum
@@ -228,18 +240,14 @@ impl Graph {
                 let nodes = self.nodes.read_guard();
                 for (i, &id) in ids.iter().enumerate() {
                     if out[i].is_none() {
-                        out[i] = nodes.get(&id).and_then(|vers| {
-                            visible_version(vers, ts).and_then(|v| v.live.prop_by_id(kid))
-                        });
+                        out[i] = prop_row_of(&nodes, id, ts, kid);
                     }
                 }
             }
         } else {
             let nodes = self.nodes.read_guard();
             for (i, &id) in ids.iter().enumerate() {
-                out[i] = nodes.get(&id).and_then(|vers| {
-                    visible_version(vers, ts).and_then(|v| v.live.prop_by_id(kid))
-                });
+                out[i] = prop_row_of(&nodes, id, ts, kid);
             }
         }
     }
@@ -480,9 +488,8 @@ impl Graph {
     /// [`PropStore::point`] and the per-statement resolution's fallback
     /// when the resolved store declines a key.
     pub(crate) fn node_prop_row(&self, id: NodeId, ts: u64, kid: u32) -> Option<Value> {
-        self.nodes
-            .get(&id)
-            .and_then(|vers| visible_version(&vers, ts).and_then(|v| v.live.prop_by_id(kid)))
+        let nodes = self.nodes.read_guard();
+        prop_row_of(&nodes, id, ts, kid)
     }
 
     /// The store's `=` / `IN` arm for the executor's equality serves. `cap`

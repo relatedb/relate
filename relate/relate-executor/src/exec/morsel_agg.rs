@@ -26,7 +26,7 @@ use super::agg_fold::{
     finish_folded_rows, fold_return, note_path_binding, note_path_bindings, project_ranked_row,
     FoldedReturn, Rank,
 };
-use super::degree_count::{self, AggGroupMode, DegreeAggTarget, DegreeCountOutcome};
+use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
 use super::kernels::scan_segment;
 use super::match_folds::FoldCtx;
@@ -195,6 +195,22 @@ impl<'a> AggregateSink<'a> {
     #[inline]
     fn sync_group_charge(&mut self) -> Result<()> {
         sync_group_charge(&self.group_retained, &mut self.group_charge)
+    }
+
+    /// Release all workspace charges and storage held by this sink, returning
+    /// its key/aggregate specs so a clean replacement can be constructed
+    /// without transient 2x peak charges.
+    fn into_specs_and_drop(self) -> (Vec<KeySpec>, Vec<AggSpec>) {
+        let Self {
+            key_specs,
+            agg_specs,
+            _charge,
+            group_charge,
+            ..
+        } = self;
+        drop(_charge);
+        drop(group_charge);
+        (key_specs, agg_specs)
     }
 
     pub(super) fn set_bound_nodes(&mut self, bound: Vec<Option<NodeId>>) {
@@ -684,64 +700,64 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
 
     let exec_ctx = ExecCtx::new(graph, params);
 
-    // Drop the old sink's WorkspaceCharge and group_retained before
-    // constructing a fresh replacement so tight budgets never see 2x peak.
-    let reset_sink = |old: AggregateSink<'_>| -> Result<AggregateSink<'_>> {
-        let AggregateSink {
-            key_specs,
-            agg_specs,
-            ..
-        } = old;
-        AggregateSink::new(graph, &chain, params, key_specs, agg_specs, nslots)
-    };
+    if let [row] = rows {
+        if let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) {
+            let compiled_slice = std::slice::from_ref(&path);
+            let residual = Residual {
+                conjuncts: &conjuncts,
+                scope: &match_scope(graph, row, compiled_slice),
+            };
+            let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable);
+            let degree_plan = sink
+                .agg_specs
+                .iter()
+                .all(AggSpec::is_pure_count)
+                .then(|| MorselAggDegreePlan::prove(exec_ctx, &chain, &sink, &bound_nodes))
+                .flatten();
 
-    let mut answered = false;
-    if rows.len() == 1 {
-        let can_parallel = sink.agg_specs.iter().all(AggSpec::is_parallel_mergeable);
-        let pure_count = sink.agg_specs.iter().all(AggSpec::is_pure_count);
-        if can_parallel || pure_count {
-            if let Some(bound_nodes) = extract_bound_nodes(&chain, &rows[0], nslots) {
-                let compiled_slice = std::slice::from_ref(&path);
-                let residual = Residual {
-                    conjuncts: &conjuncts,
-                    scope: &match_scope(graph, &rows[0], compiled_slice),
-                };
-                let parallel_outcome = if can_parallel {
-                    super::morsel_agg_parallel::try_fold_morsel_agg_parallel(
+            let completed_via_degree = if let Some(plan) = degree_plan {
+                let valid = super::morsel_agg_parallel::run_morsel_agg_degree_plan(
+                    exec_ctx,
+                    &chain,
+                    &residual,
+                    &bound_nodes,
+                    plan,
+                    can_parallel && super::parallel::can_run_parallel(graph),
+                    &mut sink,
+                )?;
+                if !valid {
+                    let (key_specs, agg_specs) = sink.into_specs_and_drop();
+                    sink = AggregateSink::new(graph, &chain, params, key_specs, agg_specs, nslots)?;
+                }
+                valid
+            } else {
+                false
+            };
+
+            if !completed_via_degree {
+                let ran_parallel = can_parallel
+                    && super::morsel_agg_parallel::try_run_morsel_agg_general_parallel(
                         exec_ctx,
                         &chain,
                         &residual,
                         &bound_nodes,
                         &mut sink,
-                    )?
-                } else {
-                    DegreeCountOutcome::Declined
-                };
-                match parallel_outcome {
-                    DegreeCountOutcome::Done => answered = true,
-                    DegreeCountOutcome::Invalidated => sink = reset_sink(sink)?,
-                    DegreeCountOutcome::Declined if pure_count => {
-                        match degree_count::try_run_morsel_agg_degree_count(
-                            exec_ctx,
-                            &chain,
-                            &residual,
-                            &bound_nodes,
-                            &mut sink,
-                        )? {
-                            DegreeCountOutcome::Done => answered = true,
-                            DegreeCountOutcome::Declined => {}
-                            DegreeCountOutcome::Invalidated => sink = reset_sink(sink)?,
-                        }
+                    )?;
+                if !ran_parallel {
+                    let starts = if let Some(start_id) = bound_nodes[0] {
+                        vec![start_id]
+                    } else {
+                        scan_segment(exec_ctx, &chain.start, &residual)?
+                    };
+                    if !starts.is_empty() {
+                        let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
+                        sink.set_bound_nodes(bound_nodes);
+                        runner.execute(&starts, &chain.start, &mut sink)?;
                     }
-                    DegreeCountOutcome::Declined => {}
                 }
-            } else {
-                answered = true;
             }
         }
-    }
-
-    if !answered {
+    } else {
         let mut runner = PipelineRunner::new(exec_ctx, &chain)?;
         for row in rows {
             let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) else {
