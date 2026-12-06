@@ -95,23 +95,7 @@ fn validate_slice(graph: &ExecGraph<'_>, slice: &ValidationSlice) -> Result<()> 
         graph.remember_validated_catalog(ValidatedCatalog::default());
         return Ok(());
     }
-    let show = graph.show_schema()?;
-    // Enforcement reads the theater's derived index — its historical source
-    // and the legacy-unenforced signal: a store whose theater holds no
-    // record for a row resolves `None` and stays unenforced (even when a
-    // newer row still names its label), so one resolved-def shape feeds
-    // both the drift comparison and the checks without a second channel.
-    let constraints: Vec<ConstraintDef> = constraints
-        .into_iter()
-        .map(|mut def| {
-            def.enforced_label = show
-                .data
-                .derived_constraints
-                .get(&def.name)
-                .and_then(|constraint| constraint.enforced_label.clone());
-            def
-        })
-        .collect();
+    let constraints = resolve_enforced_labels(graph, constraints)?;
     let catalog = ValidatedCatalog::new(constraints.clone());
     // ADR-0174: a constraint new or changed in the committed catalog since
     // this scratch last validated joins the slice's recheck set. The first
@@ -140,11 +124,75 @@ fn validate_slice(graph: &ExecGraph<'_>, slice: &ValidationSlice) -> Result<()> 
                     error
                 }
             })?;
+        } else if defers_to_commit(check.kind) && graph.defers_existence() {
+            // ADR-0797: an explicit transaction checks property existence
+            // at its commit. The statement boundary still reads the slice;
+            // a violation it finds is not raised but recorded, so the
+            // commit owes the re-check — a transaction that never violated
+            // owes nothing and its commit walks nothing.
+            if check.slice_violates(graph, slice)? {
+                graph.note_existence_deferred();
+            }
         } else {
             check.validate_slice(graph, slice)?;
         }
     }
     graph.remember_validated_catalog(catalog);
+    Ok(())
+}
+
+/// Whether an explicit transaction checks this kind at its commit rather
+/// than at each statement (ADR-0797): the plain property-existence
+/// constraint only. `Key` also enforces uniqueness and keeps the
+/// statement-time check whole; the type and label kinds are statement-time
+/// too.
+fn defers_to_commit(kind: ConstraintType) -> bool {
+    kind == ConstraintType::Exists
+}
+
+/// Each constraint with its effective enforced label. Enforcement reads the
+/// theater's derived index — its historical source and the
+/// legacy-unenforced signal: a store whose theater holds no record for a
+/// row resolves `None` and stays unenforced (even when a newer row still
+/// names its label), so one resolved-def shape feeds both the drift
+/// comparison and the checks without a second channel.
+fn resolve_enforced_labels(
+    graph: &ExecGraph<'_>,
+    constraints: Vec<ConstraintDef>,
+) -> Result<Vec<ConstraintDef>> {
+    let show = graph.show_schema()?;
+    Ok(constraints
+        .into_iter()
+        .map(|mut def| {
+            def.enforced_label = show
+                .data
+                .derived_constraints
+                .get(&def.name)
+                .and_then(|constraint| constraint.enforced_label.clone());
+            def
+        })
+        .collect())
+}
+
+/// ADR-0797: the commit-time half of the deferred property-existence
+/// check, over the transaction's own overlay. A scratch whose statement
+/// boundaries saw no deferred violation walks nothing (`Ok` for an
+/// auto-commit view too); otherwise every deferred-kind constraint re-validates the
+/// live entities of its label or type over the transaction's own overlay,
+/// constraints in name order, ids ascending, first failure wins — the
+/// full scan the statement boundary would have run.
+pub fn validate_deferred_existence(graph: &ExecGraph<'_>) -> Result<()> {
+    if !graph.existence_deferred() {
+        return Ok(());
+    }
+    // The deferred kind carries no enforced label, so the defs are checked
+    // as stored — no theater read.
+    for def in &graph.named_constraints() {
+        let check = ConstraintCheck::new(def)?;
+        if defers_to_commit(check.kind) {
+            check.recheck(graph)?;
+        }
+    }
     Ok(())
 }
 
@@ -364,6 +412,20 @@ impl<'c> ConstraintCheck<'c> {
             }
         }
         first.into_result()
+    }
+
+    /// Whether any entity of the slice violates this constraint: the
+    /// typed answer the commit-deferred kinds read instead of an error to
+    /// classify. A fault the walk itself raises (a stopped statement)
+    /// propagates; a violation is `Ok(true)`, never raised.
+    fn slice_violates(&self, graph: &ExecGraph<'_>, slice: &ValidationSlice) -> Result<bool> {
+        for id in self.revalidated_ids(graph, slice) {
+            graph.cancel_tick()?;
+            if matches!(self.visit(graph, id), Visit::Fail(_)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The slice's entities this constraint re-validates, ascending: touched

@@ -40,6 +40,29 @@ impl<'a> ExecGraph<'a> {
         }
     }
 
+    /// Whether the scratch defers property-existence checks to its commit
+    /// (ADR-0797): true only for an explicit transaction's scratch.
+    pub(crate) fn defers_existence(&self) -> bool {
+        self.scratch
+            .is_some_and(|cell| cell.borrow().existence_deferral.defers())
+    }
+
+    /// Record that a statement boundary saw an existence violation it
+    /// deferred, so the commit re-checks (ADR-0797).
+    pub(crate) fn note_existence_deferred(&self) {
+        if let Some(cell) = self.scratch {
+            let mut scratch = cell.borrow_mut();
+            scratch.existence_deferral = scratch.existence_deferral.note_pending();
+        }
+    }
+
+    /// Whether a deferred violation was seen and the commit still owes the
+    /// re-check.
+    pub(crate) fn existence_deferred(&self) -> bool {
+        self.scratch
+            .is_some_and(|cell| cell.borrow().existence_deferral.owes_commit_check())
+    }
+
     /// The catalog fingerprint the scratch's last successful validation
     /// ran against (ADR-0174); `None` when it never validated, or when
     /// the view has no scratch.

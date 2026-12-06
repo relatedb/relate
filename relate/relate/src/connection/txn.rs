@@ -349,14 +349,20 @@ impl Connection {
         let snapshot_ts = pin.ts();
         let pin_slot = pin.detach();
         let txn_id = self.inner.next_txn_id.fetch_add(1, Ordering::SeqCst);
+        let mut scratch = WriteScratch::new(
+            snapshot_ts,
+            Arc::clone(&self.inner.next_node_id),
+            Arc::clone(&self.inner.next_rel_id),
+        );
+        // ADR-0797: the user's transaction checks property existence at its
+        // commit; the pipelined batch's statements are each auto-commit.
+        if !mode.is_batch() {
+            scratch.defer_existence_to_commit();
+        }
         self.txn = Some(OpenTxn {
             mode,
             txn_id,
-            scratch: RefCell::new(WriteScratch::new(
-                snapshot_ts,
-                Arc::clone(&self.inner.next_node_id),
-                Arc::clone(&self.inner.next_rel_id),
-            )),
+            scratch: RefCell::new(scratch),
             failure: RefCell::new(None),
             pin_slot,
             ontology_document: self.inner.ontology.get(),
@@ -534,7 +540,19 @@ impl Connection {
             return Err(Error::semantic("no transaction"));
         }
         txn.refuse_if_failed()?;
+        // ADR-0797: the deferred property-existence check runs over the
+        // transaction's own overlay before anything is drained. A violation
+        // ends the transaction — it rolls back, as a failed commit does —
+        // and carries the constraint's own error.
+        let violation = relate_executor::validate_deferred_existence(
+            &relate_executor::ExecGraph::write(&self.inner.graph, &txn.scratch),
+        )
+        .err();
         let txn = self.txn.take().expect("checked present above");
+        if let Some(error) = violation {
+            self.inner.graph.unpin_slot(txn.pin_slot);
+            return Err(error);
+        }
         let snapshot_ts = txn.scratch.borrow().snapshot_ts();
         let txn_id = txn.txn_id;
         let pin_slot = txn.pin_slot;

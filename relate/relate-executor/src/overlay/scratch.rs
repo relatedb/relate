@@ -215,6 +215,53 @@ pub struct WriteScratch {
     /// The uniqueness constraints the write-time check reads (ADR-0765),
     /// as read at one catalog epoch.
     pub(super) unique_specs: Option<UniqueSpecs>,
+    /// The commit-deferred property-existence checks of an explicit
+    /// transaction (ADR-0797). Transaction-spanning, so it lives beside the
+    /// log rather than in the per-statement state.
+    pub(super) existence_deferral: ExistenceDeferral,
+}
+
+/// Where a scratch stands on commit-deferred property-existence checks
+/// (ADR-0797): the one three-state fact, so the impossible
+/// pending-without-deferral combination is unrepresentable.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ExistenceDeferral {
+    /// Statement-time checks: auto-commit and the pipelined write batch.
+    #[default]
+    Immediate,
+    /// An explicit transaction: the checks wait for the commit, and no
+    /// statement boundary has seen a violation yet.
+    Armed,
+    /// A statement boundary saw a violation it deferred: the commit owes
+    /// the re-check.
+    Pending,
+}
+
+impl ExistenceDeferral {
+    pub(super) fn defers(self) -> bool {
+        self != Self::Immediate
+    }
+
+    pub(super) fn owes_commit_check(self) -> bool {
+        self == Self::Pending
+    }
+
+    /// Arm a scratch for commit-time checks; a pending one stays pending.
+    pub(super) fn arm(self) -> Self {
+        match self {
+            Self::Immediate => Self::Armed,
+            other => other,
+        }
+    }
+
+    /// Record a deferred violation; a scratch that does not defer stays so.
+    pub(super) fn note_pending(self) -> Self {
+        if self.defers() {
+            Self::Pending
+        } else {
+            self
+        }
+    }
 }
 
 impl Clone for WriteScratch {
@@ -228,6 +275,7 @@ impl Clone for WriteScratch {
             workspace: relate_core::tokens::WorkspaceCharge::empty(),
             catalog_epoch: self.catalog_epoch,
             unique_specs: self.unique_specs.clone(),
+            existence_deferral: self.existence_deferral,
         };
         // One walk, and only while a ledger is installed. Later writes add
         // a delta on top of this total.
@@ -245,19 +293,22 @@ impl WriteScratch {
         Self::with_statement(
             snapshot_ts,
             StatementState::default(),
+            ExistenceDeferral::default(),
             node_id_alloc,
             rel_id_alloc,
             0,
         )
     }
 
-    /// Build a scratch at `snapshot_ts` carrying `statement` at
-    /// `catalog_epoch` — the one constructor [`Self::new`] and
-    /// [`Self::rebase`] share, so the rebase survivor set is exactly the
-    /// [`StatementState`] and the epoch handed over here.
+    /// Build a scratch at `snapshot_ts` carrying `statement` and
+    /// `existence_deferral` at `catalog_epoch` — the one constructor
+    /// [`Self::new`] and [`Self::rebase`] share, so the rebase survivor set
+    /// is exactly the [`StatementState`], the transaction-spanning
+    /// existence deferral and the epoch handed over here.
     fn with_statement(
         snapshot_ts: u64,
         statement: StatementState,
+        existence_deferral: ExistenceDeferral,
         node_id_alloc: Arc<AtomicU64>,
         rel_id_alloc: Arc<AtomicU64>,
         catalog_epoch: u64,
@@ -286,6 +337,7 @@ impl WriteScratch {
             workspace: relate_core::tokens::WorkspaceCharge::empty(),
             catalog_epoch,
             unique_specs: None,
+            existence_deferral,
         }
     }
 
@@ -456,10 +508,19 @@ impl WriteScratch {
         *self = Self::with_statement(
             new_ts,
             statement,
+            self.existence_deferral,
             node_id_alloc,
             rel_id_alloc,
             self.catalog_epoch + 1,
         );
+    }
+
+    /// Defer this scratch's property-existence constraint checks to the
+    /// transaction's commit (ADR-0797). Set once when an explicit
+    /// transaction opens; auto-commit statements and the pipelined write
+    /// batch never call it.
+    pub fn defer_existence_to_commit(&mut self) {
+        self.existence_deferral = self.existence_deferral.arm();
     }
 
     pub fn take_redo(&mut self) -> Vec<RedoOp> {
