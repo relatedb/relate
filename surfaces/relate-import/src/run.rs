@@ -1,11 +1,12 @@
 //! One import run: nodes first (building the id map), then relationships
 //! resolved against it, then the checkpoint and an empty WAL (ADR-0724).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use relate_catalog::IndexDef;
 use relate_core::Value;
+use rustc_hash::FxHashMap;
 
 use crate::error::{ImportError, Location, Result};
 use crate::graph::GraphBuilder;
@@ -296,7 +297,7 @@ enum Sink {
 }
 
 impl Sink {
-    fn add_node(&mut self, labels: &[String], props: &[(String, Value)]) -> Result<i64> {
+    fn add_node(&mut self, labels: &[String], props: &[(&str, Value)]) -> Result<i64> {
         match self {
             Self::Count { nodes } => {
                 *nodes += 1;
@@ -306,7 +307,7 @@ impl Sink {
         }
     }
 
-    fn add_rel(&mut self, start: i64, end: i64, ty: &str, props: &[(String, Value)]) -> Result<()> {
+    fn add_rel(&mut self, start: i64, end: i64, ty: &str, props: &[(&str, Value)]) -> Result<()> {
         match self {
             Self::Count { .. } => Ok(()),
             Self::Build(b) => b
@@ -320,8 +321,8 @@ impl Sink {
 struct Run<'a> {
     opts: &'a Options,
     sink: Sink,
-    ids: HashMap<(u32, IdKey), i64>,
-    groups: HashMap<Option<String>, u32>,
+    ids: FxHashMap<(u32, IdKey), i64>,
+    groups: FxHashMap<Option<String>, u32>,
     report: Report,
     indexes: Vec<IndexDef>,
     /// The graph type's declarations, collected when `--graph-type` is set.
@@ -344,8 +345,8 @@ pub fn run(opts: &Options) -> Result<Report> {
     let mut run = Run {
         opts,
         sink,
-        ids: HashMap::new(),
-        groups: HashMap::new(),
+        ids: FxHashMap::default(),
+        groups: FxHashMap::default(),
         report: Report {
             check: opts.check,
             store: opts.database.clone(),
@@ -593,12 +594,12 @@ impl Run<'_> {
         }
     }
 
-    fn props(
+    fn props<'c>(
         &self,
-        columns: &[Column],
+        columns: &'c [Column],
         row: &Row,
-    ) -> std::result::Result<Vec<(String, Value)>, String> {
-        let mut props = Vec::new();
+    ) -> std::result::Result<Vec<(&'c str, Value)>, String> {
+        let mut props = Vec::with_capacity(columns.len());
         for (col, cell) in columns.iter().zip(&row.cells) {
             let stored = match col.role {
                 Role::Prop => true,
@@ -610,7 +611,7 @@ impl Run<'_> {
             }
             let ty = col.prop_type();
             match coerce(cell, ty, col.array) {
-                Ok(Some(v)) => props.push((col.name.clone(), v)),
+                Ok(Some(v)) => props.push((col.name.as_str(), v)),
                 Ok(None) => {}
                 Err(e) => return Err(format!("column '{}': {e}", display_name(col))),
             }
@@ -672,7 +673,7 @@ impl Run<'_> {
         self.ids.insert(slot, node);
         self.report.nodes += 1;
         for l in &labels {
-            *self.report.nodes_by_label.entry(l.clone()).or_default() += 1;
+            bump(&mut self.report.nodes_by_label, l);
         }
         Ok(())
     }
@@ -690,7 +691,7 @@ impl Run<'_> {
             return Ok(());
         }
         let mut ends = [0i64; 2];
-        let mut rel_type = group.tag.clone();
+        let mut rel_type: &str = &group.tag;
         for (slot, Endpoint { idx, group: g }) in endpoints.into_iter().enumerate() {
             let col = &columns[*idx];
             let key = match id_key(&row.cells[*idx], col, "endpoint id") {
@@ -716,7 +717,7 @@ impl Run<'_> {
         }
         for &i in &layout.extras {
             match &row.cells[i] {
-                Cell::Str(s) if !s.is_empty() => rel_type = s.clone(),
+                Cell::Str(s) if !s.is_empty() => rel_type = s,
                 Cell::Str(_) | Cell::Null => {}
                 other => {
                     let reason = format!("column ':TYPE': a {} value is not text", other.kind());
@@ -736,16 +737,23 @@ impl Run<'_> {
             Err(e) => return self.reject(file, row.line, e),
         };
         if let Some(draft) = &mut self.draft {
-            draft.saw_type(&rel_type);
+            draft.saw_type(rel_type);
         }
-        self.sink.add_rel(ends[0], ends[1], &rel_type, &props)?;
+        self.sink.add_rel(ends[0], ends[1], rel_type, &props)?;
         self.report.relationships += 1;
-        *self
-            .report
-            .relationships_by_type
-            .entry(rel_type)
-            .or_default() += 1;
+        bump(&mut self.report.relationships_by_type, rel_type);
         Ok(())
+    }
+}
+
+/// Count one more row under `key`: a lookup per row, an allocation only the
+/// first time the key is seen.
+fn bump(counts: &mut BTreeMap<String, u64>, key: &str) {
+    match counts.get_mut(key) {
+        Some(n) => *n += 1,
+        None => {
+            counts.insert(key.to_string(), 1);
+        }
     }
 }
 
