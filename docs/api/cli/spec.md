@@ -2861,8 +2861,12 @@ message. No lock flag is required.
 Fields follow RFC 4180 double-quoting: a field wrapped in `"` may contain the
 delimiter and newlines (a quoted record can span physical lines, and `""`
 inside a quoted field is one `"`), for the header row and data rows alike,
-with any `FIELDTERMINATOR`. An unterminated quote is preserved as-is (the
-rest of the file reads as one field) rather than silently dropping data. A
+with any `FIELDTERMINATOR`. A quoted field that is still open when the file
+ends (with `FIELDTERMINATOR '\n'`, when its line ends) fails the statement
+(`Missing end quote at position <n>`, `<n>` the character position of the
+opening quote; Neo4j's `22NAD`) instead of reading the rest of the file as
+one field; rows before it have already been produced, and a write statement
+rolls back like any other failing statement. A
 data row with fewer fields than the `WITH HEADERS` header maps the missing
 keys to null (Neo4j's `LOAD CSV WITH HEADERS` semantics, so an absent field
 is distinguishable from an empty one); extra fields past the header width

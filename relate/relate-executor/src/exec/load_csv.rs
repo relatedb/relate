@@ -141,7 +141,7 @@ impl FeedSource for LoadCsvSource<'_> {
         // to list rows.
         let headers: Option<Vec<String>> = if self.with_headers {
             cursor
-                .next_record(self.delim)
+                .next_record(self.delim)?
                 .map(|h| split_csv_line(h, self.delim))
         } else {
             None
@@ -170,7 +170,7 @@ impl FeedSource for LoadCsvSource<'_> {
             .as_ref()
             .expect("charge_facts is read on an open source");
         Ok((
-            current.cursor.remaining_records(self.delim, yields_row),
+            current.cursor.remaining_records(self.delim, yields_row)?,
             // The record column plus the hidden position columns.
             current.template.len().saturating_add(1 + POSITION_WIDTH),
         ))
@@ -181,7 +181,7 @@ impl FeedSource for LoadCsvSource<'_> {
             return Ok(None);
         };
         loop {
-            let Some(record) = current.cursor.next_record(self.delim) else {
+            let Some(record) = current.cursor.next_record(self.delim)? else {
                 return Ok(None);
             };
             // Every record is a line, a blank one included, so the count

@@ -101,38 +101,48 @@ impl<S: AsRef<str>> RecordCursor<S> {
     /// The next physical record, or `None` once the text is spent. The
     /// record is a slice of the cursor's own text — the consumer copies
     /// only what it keeps, so a record is never cloned on the way out
-    /// (the cursor holds the text for the whole source).
-    pub(crate) fn next_record(&mut self, delim: char) -> Option<&str> {
+    /// (the cursor holds the text for the whole source). A quoted field
+    /// still open when the text ends is an error ([`missing_end_quote`]):
+    /// the record that would have swallowed the rest of the source is
+    /// refused, never returned.
+    pub(crate) fn next_record(&mut self, delim: char) -> Result<Option<&str>> {
         let text = self.text.as_ref();
-        let (start, end, next) = Self::next_range(text, self.pos, delim)?;
+        let Some((start, end, next)) = Self::next_range(text, self.pos, delim)? else {
+            return Ok(None);
+        };
         self.pos = next;
-        Some(&text[start..end])
+        Ok(Some(&text[start..end]))
     }
 
     /// How many records remain from the cursor's position whose text
     /// `keep` admits — the materializing feed's charge fact (ADR-0463),
     /// counted without materializing any of them. `keep` is the
     /// consumer's own "this record yields a row" policy, so the count
-    /// bills exactly what the walk will build.
-    pub(crate) fn remaining_records(&self, delim: char, keep: impl Fn(&str) -> bool) -> usize {
+    /// bills exactly what the walk will build. A source whose last quoted
+    /// field never closes fails the count with the walk's own error.
+    pub(crate) fn remaining_records(
+        &self,
+        delim: char,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<usize> {
         let text = self.text.as_ref();
         let mut count = 0;
         let mut pos = self.pos;
-        while let Some((start, end, next)) = Self::next_range(text, pos, delim) {
+        while let Some((start, end, next)) = Self::next_range(text, pos, delim)? {
             if keep(&text[start..end]) {
                 count += 1;
             }
             pos = next;
         }
-        count
+        Ok(count)
     }
 
     /// The next record's `(start, end, next_pos)` byte range from `pos` —
     /// the one scan [`Self::next_record`] and [`Self::remaining_records`]
     /// both drive, so the record-breaking policy lives once.
-    fn next_range(text: &str, pos: usize, delim: char) -> Option<(usize, usize, usize)> {
+    fn next_range(text: &str, pos: usize, delim: char) -> Result<Option<(usize, usize, usize)>> {
         if pos >= text.len() {
-            return None;
+            return Ok(None);
         }
         // A `\n` field terminator would make every line break a field end,
         // collapsing the whole text into one record — the terminator must
@@ -141,47 +151,101 @@ impl<S: AsRef<str>> RecordCursor<S> {
         // (a `\n` terminator yields the pre-quote one-row-per-line,
         // single-cell behavior). `str::lines` semantics exactly: a `\r` is
         // stripped only when it precedes the `\n` — a lone trailing `\r` is
-        // data, unlike the general path's final-record strip below.
+        // data, unlike the general path's final-record strip below. A line is
+        // its own record here, so a quote cannot carry past it; a line whose
+        // quoted field never closes is refused like the general path's.
         if delim == '\n' {
-            return match text[pos..].find('\n') {
+            let (end, next) = match text[pos..].find('\n') {
                 Some(i) => {
                     let break_at = pos + i;
-                    Some((pos, cr_stripped_end(text, break_at, pos), break_at + 1))
+                    (cr_stripped_end(text, break_at, pos), break_at + 1)
                 }
-                None => Some((pos, text.len(), text.len())),
+                None => (text.len(), text.len()),
             };
-        }
-        let mut scan = QuoteScan::default();
-        let mut iter = text[pos..].char_indices().peekable();
-        while let Some((offset, c)) = iter.next() {
-            let i = pos + offset;
-            match scan.advance(c, iter.peek().is_some_and(|&(_, next)| next == '"'), delim) {
-                QuoteEvent::EscapedQuote => {
-                    iter.next();
-                }
-                QuoteEvent::Data('\n') if !scan.in_quotes() => {
-                    return Some((pos, cr_stripped_end(text, i, pos), i + 1));
-                }
-                QuoteEvent::Data(_)
-                | QuoteEvent::EnterQuotes
-                | QuoteEvent::ExitQuotes
-                | QuoteEvent::FieldEnd => {}
+            if let RecordScan::Open(offset) = scan_record(&text[pos..end], delim) {
+                return Err(missing_end_quote(text, pos + offset));
             }
+            return Ok(Some((pos, end, next)));
+        }
+        match scan_record(&text[pos..], delim) {
+            // A record break outside quotes ends the record.
+            RecordScan::Break(offset) => {
+                let i = pos + offset;
+                return Ok(Some((pos, cr_stripped_end(text, i, pos), i + 1)));
+            }
+            // A quoted field still open at the end of the text is malformed
+            // input, not a final record: reading on to the end would have
+            // folded every following line into one field.
+            RecordScan::Open(offset) => return Err(missing_end_quote(text, pos + offset)),
+            RecordScan::Closed => {}
         }
         // The final record without a line ending still counts, and its
         // trailing `\r` is stripped exactly like a broken record's —
         // `str::lines` parity (a CRLF file missing its final `\n` must
         // not load a `\r`-suffixed last cell).
-        Some((pos, cr_stripped_end(text, text.len(), pos), text.len()))
+        Ok(Some((
+            pos,
+            cr_stripped_end(text, text.len(), pos),
+            text.len(),
+        )))
     }
+}
+
+/// What one scan of `text` under the [`QuoteScan`] rule found.
+enum RecordScan {
+    /// A record break outside quotes, at this byte offset.
+    Break(usize),
+    /// The text ended with a quoted field still open; it opened at this
+    /// byte offset.
+    Open(usize),
+    /// The text ended with every quoted field closed.
+    Closed,
+}
+
+/// The one record scan: walk `text` under the [`QuoteScan`] rule to the
+/// first record break outside quotes, or to its end, remembering where the
+/// quoted field now open began. Both record-break paths of
+/// [`RecordCursor::next_range`] — the general one over the rest of the
+/// source and the `'\n'` terminator's one line — read it, so the quote
+/// rule and the open-field fact live once.
+fn scan_record(text: &str, delim: char) -> RecordScan {
+    let mut scan = QuoteScan::default();
+    let mut quote_open: Option<usize> = None;
+    let mut iter = text.char_indices().peekable();
+    while let Some((i, c)) = iter.next() {
+        match scan.advance(c, iter.peek().is_some_and(|&(_, next)| next == '"'), delim) {
+            QuoteEvent::EscapedQuote => {
+                iter.next();
+            }
+            QuoteEvent::Data('\n') if !scan.in_quotes() => return RecordScan::Break(i),
+            QuoteEvent::EnterQuotes => quote_open = Some(i),
+            QuoteEvent::ExitQuotes => quote_open = None,
+            QuoteEvent::Data(_) | QuoteEvent::FieldEnd => {}
+        }
+    }
+    quote_open.map_or(RecordScan::Closed, RecordScan::Open)
+}
+
+/// The refusal of a quoted field that never closes: Neo4j's wording
+/// (`22NAD`, "missing end quote in CSV field"), with the character position
+/// of the field's opening quote counted from the start of the source. The
+/// message carries neither the source nor any of its text (ADR-0081's
+/// no-leak rule) — the position is what lets the author find the field.
+fn missing_end_quote(text: &str, quote_open: usize) -> Error {
+    let position = text[..quote_open].chars().count();
+    Error::execution(format!(
+        "LOAD CSV field has no closing quote: Missing end quote at position {position}"
+    ))
 }
 
 /// Split one CSV record on `delim`, honoring RFC 4180 double-quoting (issue
 /// #91): a field starting with `"` runs to the closing `"` with delimiters
 /// and newlines literal inside, and `""` inside a quoted field is one `"`.
 /// Records come from [`RecordCursor`], which finds the record breaks with
-/// the same [`QuoteScan`] rule. An unterminated quote is preserved
-/// as-is (no silent data loss) — the row keeps whatever was read.
+/// the same [`QuoteScan`] rule, and a record whose quote never closes is
+/// refused there ([`missing_end_quote`]), so this splitter only ever sees
+/// terminated quotes from `LOAD CSV`; given a stray open quote directly it
+/// keeps whatever was read (no silent data loss).
 /// Leading/trailing spaces outside quotes are kept, matching the unquoted
 /// splitter's behavior.
 pub(crate) fn split_csv_line(line: &str, delim: char) -> Vec<String> {
@@ -276,7 +340,7 @@ mod tests {
     fn split(text: &str, delim: char) -> Vec<String> {
         let mut cursor = RecordCursor::new(text);
         let mut out = Vec::new();
-        while let Some(record) = cursor.next_record(delim) {
+        while let Some(record) = cursor.next_record(delim).expect("terminated quotes") {
             out.push(record.to_owned());
         }
         out
@@ -398,10 +462,115 @@ mod tests {
         for &(text, delim) in cases {
             let walked = split(text, delim);
             assert_eq!(
-                RecordCursor::new(text).remaining_records(delim, |_| true),
+                RecordCursor::new(text)
+                    .remaining_records(delim, |_| true)
+                    .unwrap(),
                 walked.len(),
                 "count parity on {text:?} delim {delim:?}"
             );
         }
+    }
+
+    /// The error a cursor ends in, or `None` when it walks clean.
+    fn walk_error(text: &str) -> Option<String> {
+        let mut cursor = RecordCursor::new(text);
+        loop {
+            match cursor.next_record(',') {
+                Ok(Some(_)) => {}
+                Ok(None) => return None,
+                Err(error) => return Some(error.to_string()),
+            }
+        }
+    }
+
+    /// A quoted field still open when the text ends is refused with
+    /// Neo4j's wording and the opening quote's character position — and
+    /// never returned as a record that swallowed the lines after it.
+    #[test]
+    fn an_unterminated_quote_at_the_end_of_the_text_is_refused() {
+        // Raw `"\""`: the quote opens, `\` is literal, `""` is an escaped
+        // quote, and the line ends with the field still open.
+        let text = "name,x\n'a',\"\"\n'b',\"\\\"\"\n'c',\"\"\"\"\n";
+        let message = walk_error(text).expect("must be refused");
+        assert!(
+            message.contains("Missing end quote at position 18"),
+            "{message}"
+        );
+        // The refusal carries none of the source text.
+        assert!(
+            !message.contains("'b'") && !message.contains("name"),
+            "{message}"
+        );
+        // The rows before the bad record were produced first.
+        let mut cursor = RecordCursor::new(text);
+        assert_eq!(cursor.next_record(',').unwrap(), Some("name,x"));
+        assert_eq!(cursor.next_record(',').unwrap(), Some("'a',\"\""));
+        assert!(cursor.next_record(',').is_err());
+    }
+
+    #[test]
+    fn the_count_fails_with_the_walks_own_error() {
+        let text = "a,\"open\nb\n";
+        let counted = RecordCursor::new(text)
+            .remaining_records(',', |_| true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(Some(counted), walk_error(text));
+    }
+
+    #[test]
+    fn closed_and_edge_quotes_still_walk_clean() {
+        for text in [
+            "a,\"b\"",                      // quote closes at the last character
+            "a,\"b\"\"\"",                  // doubled quote then the closing one
+            "a,\"\"",                       // an empty quoted field at the end
+            "1,\"line one\nline two\",3\n", // a terminated multi-line field
+            "say \"hi\",1\nnext,2\n",       // a stray quote never opens a field
+            "",
+        ] {
+            assert_eq!(walk_error(text), None, "{text:?}");
+        }
+    }
+
+    /// With `FIELDTERMINATOR '\n'` every line is one record; a line whose
+    /// quoted field never closes is refused like the general path's, and
+    /// quote-balanced lines still come one per line.
+    #[test]
+    fn a_newline_terminator_refuses_a_line_with_an_open_quote() {
+        assert_eq!(
+            split("\"closed\"\nplain\nsay \"hi\"\n", '\n'),
+            ["\"closed\"", "plain", "say \"hi\""]
+        );
+        let mut cursor = RecordCursor::new("plain\n\"open\nnext\n");
+        assert_eq!(cursor.next_record('\n').unwrap(), Some("plain"));
+        let message = cursor.next_record('\n').unwrap_err().to_string();
+        assert!(
+            message.contains("Missing end quote at position 6"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_doubled_quote_at_the_end_does_not_close_the_field() {
+        let message = walk_error("a,\"b\"\"").expect("still open");
+        assert!(
+            message.contains("Missing end quote at position 2"),
+            "{message}"
+        );
+    }
+
+    /// The scan to the end of the text stays inside the one source the
+    /// byte cap already bounds: a very long unterminated field is refused
+    /// in one pass over borrowed text, nothing buffered beyond it.
+    #[test]
+    fn a_huge_unterminated_field_is_refused_in_one_pass() {
+        let mut text = String::from("h\n\"");
+        text.push_str(&"x".repeat(4 << 20));
+        let message = walk_error(&text).expect("must be refused");
+        assert!(
+            message.contains("Missing end quote at position 2"),
+            "{message}"
+        );
+        assert!(message.len() < 200, "the message must stay bounded");
     }
 }

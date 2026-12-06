@@ -346,6 +346,62 @@ fn in_transactions_terminal_load_csv_keeps_per_row_row_count() {
     );
 }
 
+/// A quoted field that is still open when the source ends fails the
+/// statement with Neo4j's wording and the opening quote's position — for a
+/// read and, atomically, for a write — instead of folding the rest of the
+/// file into one field; a terminated multi-line field keeps working.
+#[test]
+fn an_unterminated_quote_fails_the_statement_and_a_write_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    // The second data row is raw `"\""`: RFC 4180 reads the backslash
+    // literally, then an escaped quote, and the field never closes.
+    fs::write(
+        dir.path().join("bad.csv"),
+        "name,x\n'Quotes 0',\"\"\n'Quotes 1',\"\\\"\"\n'Quotes 2',\"\"\"\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("multiline.csv"),
+        "name,x\nA,\"line one\nline two\"\nB,plain\n",
+    )
+    .unwrap();
+    let db = Database::open_with(":memory:", options(dir.path(), None)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let load = |tail: &str| format!("LOAD CSV WITH HEADERS FROM 'bad.csv' AS line {tail}");
+
+    for statement in [
+        load("RETURN line.x"),
+        load("CREATE (:Row {x: line.x}) RETURN count(*)"),
+        load("WITH line RETURN count(line)"),
+    ] {
+        let message = conn.query(&statement).unwrap_err().to_string();
+        assert!(
+            message.contains("Missing end quote at position 32"),
+            "{statement}: {message}"
+        );
+        assert!(!message.contains("bad.csv"), "{message}");
+    }
+    let created = conn.query("MATCH (r:Row) RETURN count(r) AS c").unwrap();
+    assert_eq!(
+        created.rows,
+        vec![vec![Value::Int(0)]],
+        "the write rolled back"
+    );
+
+    let ok = conn
+        .query(
+            "LOAD CSV WITH HEADERS FROM 'multiline.csv' AS line RETURN line.x ORDER BY line.name",
+        )
+        .unwrap();
+    assert_eq!(
+        ok.rows,
+        vec![
+            vec![Value::String("line one\nline two".into())],
+            vec![Value::String("plain".into())]
+        ]
+    );
+}
+
 /// A host fetcher with a canned answer that records the URLs it was asked for.
 #[derive(Debug)]
 struct CannedRemote {
