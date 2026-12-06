@@ -68,6 +68,41 @@ enum Source<'a> {
     /// A generator clause's own spine: a produced sequence that also
     /// carries the materializing charge its collecting consumer pays.
     Generator(StreamedFeed<'a>),
+    /// Another stream transformed one bounded batch at a time — the
+    /// `pass` disposition of a row-mapping clause ([`RowStream::map_batches`]).
+    Mapped(MappedBatches<'a>),
+}
+
+/// The state of a [`Source::Mapped`] stream: the input it pulls from, the
+/// per-batch transform, the one batch in flight, and the PROFILE facts of
+/// the rows it yields.
+struct MappedBatches<'a> {
+    input: Box<RowStream<'a>>,
+    map: Box<dyn FnMut(Vec<Row>) -> Result<Vec<Row>> + 'a>,
+    pending: std::vec::IntoIter<Row>,
+    /// The batch the transform last handed back, charged for as long as the
+    /// consumer holds it.
+    retained: WorkspaceCharge,
+    stats: Rc<StreamedStats>,
+}
+
+impl MappedBatches<'_> {
+    /// The next transformed row: the pending batch's, or — once it is
+    /// spent — the first row of the next non-empty transformed batch.
+    fn pull(&mut self) -> Result<Option<Row>> {
+        loop {
+            if let Some(row) = self.pending.next() {
+                return Ok(Some(row));
+            }
+            let Some(batch) = self.input.next_batch()? else {
+                return Ok(None);
+            };
+            let mapped = (self.map)(batch.into_vec())?;
+            self.retained
+                .resize_with(|| crate::workspace::retained_rows_of(&mapped))?;
+            self.pending = mapped.into_iter();
+        }
+    }
 }
 
 /// The inter-clause boundary's one input (ADR-0660): a pull stream of
@@ -177,6 +212,36 @@ impl<'a> RowStream<'a> {
         Self::from_source(Source::Produced(Box::new(feed)), facts)
     }
 
+    /// Transform this stream one bounded batch at a time (ADR-0660's
+    /// `pass` disposition for a clause that maps or filters each row
+    /// independently): `map` takes the batch just pulled and answers the
+    /// rows to emit, so the clause's output is never held beside its input
+    /// — one batch is in flight. Unlike the write barrier, a consumer's
+    /// early exit stops the input too: nothing past the page is pulled.
+    /// `record` is the clause's PROFILE position; the emitted rows are
+    /// counted as they are pulled.
+    pub(crate) fn map_batches<'b>(
+        self,
+        map: impl FnMut(Vec<Row>) -> Result<Vec<Row>> + 'b,
+        record: Option<ParkedRecord<'a>>,
+    ) -> RowStream<'b>
+    where
+        'a: 'b,
+    {
+        let stats = Rc::new(StreamedStats::new(record.is_some()));
+        let facts = ParkedFacts::new(Rc::clone(&stats), record);
+        RowStream::from_source(
+            Source::Mapped(MappedBatches {
+                input: Box::new(self),
+                map: Box::new(map),
+                pending: Vec::new().into_iter(),
+                retained: WorkspaceCharge::empty(),
+                stats,
+            }),
+            facts,
+        )
+    }
+
     /// The next batch, `None` once the stream is spent. An error ends the
     /// stream; a stopped stream yields nothing further. Exhaustion and an
     /// error both report a fused generator's facts.
@@ -231,6 +296,10 @@ impl<'a> RowStream<'a> {
             Source::Held(rows) => rows.next().map(Ok),
             Source::Produced(rows) | Source::Completing(rows) => rows.next(),
             Source::Generator(feed) => feed.next(),
+            Source::Mapped(mapped) => {
+                let stats = Rc::clone(&mapped.stats);
+                stats.counted_step(|| mapped.pull()).transpose()
+            }
         };
         match next {
             Some(Ok(row)) => Ok(Some(row)),
@@ -256,6 +325,11 @@ impl<'a> RowStream<'a> {
         if self.stopped {
             return Ok(());
         }
+        // A mapped stream's input is stopped with it, so a generator below
+        // generates nothing further and reports its facts.
+        if let Source::Mapped(mapped) = &mut self.rows {
+            mapped.input.stop()?;
+        }
         if !matches!(self.rows, Source::Completing(_)) {
             self.stopped = true;
             self.report_facts();
@@ -271,7 +345,10 @@ impl<'a> RowStream<'a> {
     pub(crate) fn probe(&self) -> &[Row] {
         match &self.rows {
             Source::Held(rows) => rows.as_slice(),
-            Source::Produced(_) | Source::Completing(_) | Source::Generator(_) => &[],
+            Source::Produced(_)
+            | Source::Completing(_)
+            | Source::Generator(_)
+            | Source::Mapped(_) => &[],
         }
     }
 
@@ -311,9 +388,12 @@ impl<'a> RowStream<'a> {
         let stopped = self.stopped;
         match self.rows {
             Source::Held(rows) => Ok(held_or_stopped(rows, stopped)),
-            Source::Produced(_) | Source::Completing(_) | Source::Generator(_) => Err(
-                relate_core::Error::internal("a sink-projected feed arrived as a generated feed"),
-            ),
+            Source::Produced(_)
+            | Source::Completing(_)
+            | Source::Generator(_)
+            | Source::Mapped(_) => Err(relate_core::Error::internal(
+                "a sink-projected feed arrived as a generated feed",
+            )),
         }
     }
 

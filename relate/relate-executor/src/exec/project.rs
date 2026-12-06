@@ -9,6 +9,7 @@ use relate_ir::{expr_row_vars, Clause, Projection};
 
 use crate::ctx::ExecCtx;
 use crate::eval::expr_vars;
+use crate::metrics::ParkedRecord;
 use crate::overlay::{ExecGraph, MaterializeCache};
 use crate::row::Row;
 
@@ -66,6 +67,51 @@ pub(crate) fn return_result(
     // resets them on the way out regardless — one policy, not a per-arm mode
     // branch.
     Ok(QueryResult::intermediate(columns, data, graph.stats()))
+}
+
+/// Whether a `WITH` runs as [`stream_with`]: it only maps rows
+/// ([`maps_each_row`]), its input is a produced stream (a held input is
+/// already in memory, and keeps its PROFILE probe), the rows are plain
+/// bindings (no pre-projected sink input, no folded `MATCH` aggregation),
+/// and no importing-subquery scope needs its bindings re-attached on held
+/// rows. The one predicate the dispatcher reads.
+pub(crate) fn streams_mapping_with(
+    rows_from: RowSource,
+    folded: bool,
+    in_scope: bool,
+    stream: &RowStream<'_>,
+    fields: &ProjectionFields<'_>,
+) -> bool {
+    matches!(rows_from, RowSource::Bindings)
+        && !folded
+        && !in_scope
+        && !stream.is_held()
+        && maps_each_row(fields)
+}
+
+/// A row-mapping `WITH` over a produced stream, as a stream (ADR-0555,
+/// ADR-0660): the clause's items evaluate one bounded batch at a time as
+/// its consumer pulls, so a pass-through or constant-adding `WITH` after a
+/// generator never lands its whole output in one container. Only the
+/// [`maps_each_row`] shapes reach here (the dispatcher's gate), so each
+/// batch projects independently of every other, exactly as the streaming
+/// terminal `RETURN` does.
+pub(crate) fn stream_with<'a>(
+    ctx: ExecCtx<'a>,
+    stream: RowStream<'a>,
+    fields: &ProjectionFields<'a>,
+    record: Option<ParkedRecord<'a>>,
+) -> Result<RowStream<'a>> {
+    // The clause's one classification for the whole stream: its closed
+    // items evaluate once per run, not once per batch (ADR-0768).
+    let class = ProjectionClass::new(ctx.graph, fields, ProjectionShape::decide(fields)?);
+    Ok(stream.map_batches(
+        move |batch| {
+            let input = ProjectionInput::Feed(RowFeed::Held(RowStream::held(batch)));
+            project_classed(ctx, &class, input, false, None)
+        },
+        record,
+    ))
 }
 
 /// The terminal `RETURN`'s streaming form (ADR-0682): pull the input one

@@ -161,3 +161,59 @@ fn an_unlimited_order_by_stays_a_state_holder() {
         &format!("UNWIND range(1, {LARGE}) AS i WITH i AS v ORDER BY v RETURN v LIMIT 5"),
     );
 }
+
+/// REL8-2693: a row-mapping `WITH` over a generator is itself a stream. The
+/// pass-through, the constant-adding, the computed and the `*` forms hand
+/// their rows to the next clause one batch at a time, so the same small
+/// cap that answers the folding shapes answers a two-million-row input
+/// through any chain of them — the clause's output is never one container.
+#[test]
+fn a_mapping_with_streams_into_its_consumer() {
+    for with in [
+        "WITH i",
+        "WITH i, 1 AS b",
+        "WITH 1 AS b",
+        "WITH i, i + 1 AS b",
+        "WITH *",
+        "WITH i, 1 AS b WITH i, 2 AS c",
+    ] {
+        assert_eq!(
+            first_column(&format!(
+                "UNWIND range(1, {LARGE}) AS i {with} RETURN count(*) AS n"
+            )),
+            vec![Value::Int(LARGE)],
+            "{with}"
+        );
+    }
+}
+
+/// A consumer that stops early stops the chain: the page below a mapping
+/// `WITH` pulls five rows, never the whole generator, and the rows keep
+/// their order and the added constant.
+#[test]
+fn a_mapping_with_stops_its_generator_at_the_page() {
+    assert_eq!(
+        first_column(&format!(
+            "UNWIND range(1, {LARGE}) AS i WITH i, 1 AS b RETURN i + b LIMIT 5"
+        )),
+        vec![
+            Value::Int(2),
+            Value::Int(3),
+            Value::Int(4),
+            Value::Int(5),
+            Value::Int(6)
+        ]
+    );
+}
+
+/// The streamed `WITH`'s `WHERE` runs per batch beside a constant item, and
+/// a following `WITH` sees each row's bindings.
+#[test]
+fn a_mapping_with_keeps_its_where_and_bindings() {
+    assert_eq!(
+        first_column(
+            "UNWIND [1, 2, 3, 4] AS i WITH i, 10 AS k WHERE i % 2 = 0 WITH i + k AS v RETURN v"
+        ),
+        vec![Value::Int(12), Value::Int(14)]
+    );
+}

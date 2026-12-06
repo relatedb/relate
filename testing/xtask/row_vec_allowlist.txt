@@ -79,6 +79,7 @@ exec/post_merge.rs::filter_parked_having # the aggregate-predicate (HAVING) twin
 exec/post_merge.rs::output_rows # the tail's output stage: the star shape's unparked rows, or the declared-column rebuild, to be replaced by streaming
 exec/project.rs::project_rows # projection/filter stage materializes its rows; to be replaced by streaming
 exec/project.rs::project_classed # projection/filter stage materializes its rows; the pre-classed body carved out of the allowlisted project_rows, to be replaced by streaming
+exec/project.rs::stream_with # the mapping WITH's per-batch projection: each pulled batch (at most one BATCH_ROWS, ADR-0555) is wrapped held for `project_classed`, and the output is emitted as a stream by `RowStream::map_batches` — no container grows with the input
 exec/post_merge.rs::retain_distinct # projection/filter stage materializes its rows; to be replaced by streaming
 exec/search.rs::search_match_clause # emits each matched row into a folding consumer; the returned vector is the un-streamed clause's held form (ADR-0660)
 exec/search/deferred.rs::deferred_search_rows # clause arm materializes its output rows; to be replaced by streaming

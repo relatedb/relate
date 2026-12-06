@@ -34,7 +34,8 @@ use super::match_clause::LadderFacts;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, ProfileTick};
 use super::project::{
-    maps_each_row, project_rows, return_result, stream_terminal_return, ProjectionInput, RowSource,
+    maps_each_row, project_rows, return_result, stream_terminal_return, stream_with,
+    streams_mapping_with, ProjectionInput, RowSource,
 };
 use super::scope::{carry_scope_bindings, star_scope_names, ProjectionFields};
 use super::stats_short_circuit::stats_short_circuit;
@@ -568,23 +569,36 @@ fn run_clauses_mode(
             }
             Clause::With { .. } => {
                 let spec = ProjectionFields::of_projection(clause)?;
-                let mut rows = project_clause(
-                    ctx,
-                    stream,
-                    &mut folded,
-                    &spec,
-                    false,
+                // A row-mapping `WITH` over a produced stream is itself a
+                // stream: the next clause pulls its rows, so the output is
+                // never held (ADR-0555).
+                if streams_mapping_with(
                     rows_from,
-                    scope,
-                    &mut metrics_tick,
-                )?;
-                // An importing subquery's scope bindings survive a `WITH`
-                // (Cypher never lets a body projection drop them); re-attach
-                // the ones it did drop.
-                if let Some(scope) = scope {
-                    carry_scope_bindings(&mut rows, scope);
+                    folded.is_some(),
+                    scope.is_some(),
+                    &stream,
+                    &spec,
+                ) {
+                    defer_produced(stream_with(ctx, stream, &spec, record)?, &mut metrics_tick)
+                } else {
+                    let mut rows = project_clause(
+                        ctx,
+                        stream,
+                        &mut folded,
+                        &spec,
+                        false,
+                        rows_from,
+                        scope,
+                        &mut metrics_tick,
+                    )?;
+                    // An importing subquery's scope bindings survive a `WITH`
+                    // (Cypher never lets a body projection drop them);
+                    // re-attach the ones it did drop.
+                    if let Some(scope) = scope {
+                        carry_scope_bindings(&mut rows, scope);
+                    }
+                    RowStream::held(rows)
                 }
-                RowStream::held(rows)
             }
             Clause::Return { items, .. } => {
                 let spec = ProjectionFields::of_projection(clause)?;
