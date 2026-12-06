@@ -37,15 +37,47 @@ const ANY_MODE_RUNGS: [(Rung, Option<KernelRung>); 3] = [
     ),
 ];
 
-/// The default-mode rungs, in order — the two-hop tally fold first (a
-/// structural gate on exactly two same-direction hops declines every other
+/// Which `MATCH` modes a fold rung admits.
+///
+/// `skip_rel` keeps one relationship out of the next hop (the `DIFFERENT
+/// RELATIONSHIPS` rule). A single hop has nothing to skip so `DefaultOrSingleHop`
+/// rungs still run on 1-hop `REPEATABLE ELEMENTS`, while `AnyMode` rungs handle
+/// wider `REPEATABLE ELEMENTS` patterns directly (e.g. acyclic-chain count DP).
+#[derive(Clone, Copy)]
+enum RungModes {
+    DefaultOrSingleHop,
+    AnyMode,
+}
+
+impl RungModes {
+    fn admits(self, match_mode: MatchMode, single_hop: bool) -> bool {
+        match self {
+            Self::AnyMode => true,
+            Self::DefaultOrSingleHop => {
+                single_hop || !matches!(match_mode, MatchMode::RepeatableElements)
+            }
+        }
+    }
+}
+
+/// The single-hop and count-fold rungs, in order — the two-hop tally fold first
+/// (a structural gate on exactly two same-direction hops declines every other
 /// shape before any compile, ADR-0693), then the composable morsel aggregate
 /// fold (evaluating grouped and ungrouped aggregates via morsel execution),
 /// and the chain count fold after.
-const DEFAULT_SINGLE_HOP_RUNGS: [Rung; 3] = [
-    super::kernels::try_fold_two_hop_tally,
-    super::morsel_agg::try_fold_morsel_agg,
-    super::morsel_pipeline::try_fold_morsel_count,
+const DEFAULT_SINGLE_HOP_RUNGS: [(Rung, RungModes); 3] = [
+    (
+        super::kernels::try_fold_two_hop_tally,
+        RungModes::DefaultOrSingleHop,
+    ),
+    (
+        super::morsel_agg::try_fold_morsel_agg,
+        RungModes::DefaultOrSingleHop,
+    ),
+    (
+        super::morsel_pipeline::try_fold_morsel_count,
+        RungModes::AnyMode,
+    ),
 ];
 
 /// Everything every rung reads, split once: the clause at the head with
@@ -115,22 +147,12 @@ pub(crate) fn try_match_folds(
             return Ok(Some((folded, kernel)));
         }
     }
-    // `skip_rel` keeps one relationship out of the next hop, which is the
-    // DIFFERENT RELATIONSHIPS rule. A single hop has nothing to skip, so
-    // REPEATABLE ELEMENTS still uses the folds; a wider pattern under the
-    // mode tries only `try_fold_morsel_count` (whose acyclic-chain count DP
-    // supports REPEATABLE ELEMENTS) and declines to the ordinary matcher
-    // otherwise.
     let single_hop = patterns.len() == 1 && patterns[0].rels.len() == 1;
-    if !single_hop && matches!(match_mode, MatchMode::RepeatableElements) {
-        if let Some(folded) = super::morsel_pipeline::try_fold_morsel_count(&ctx)? {
-            return Ok(Some((folded, None)));
-        }
-        return Ok(None);
-    }
-    for rung in DEFAULT_SINGLE_HOP_RUNGS {
-        if let Some(folded) = rung(&ctx)? {
-            return Ok(Some((folded, None)));
+    for (rung, modes) in DEFAULT_SINGLE_HOP_RUNGS {
+        if modes.admits(*match_mode, single_hop) {
+            if let Some(folded) = rung(&ctx)? {
+                return Ok(Some((folded, None)));
+            }
         }
     }
     Ok(None)
