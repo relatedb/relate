@@ -43,7 +43,9 @@ pub(crate) use build_counter::BuildCounter;
 mod engine_api;
 
 mod adj_guards;
-pub(crate) use adj_guards::{AdjReadGuards, MorselReadGuards, NodeReadGuard, RelReadGuard};
+pub(crate) use adj_guards::{
+    AdjReadGuards, LabelRequest, MorselReadGuards, NodeReadGuard, RelReadGuard,
+};
 mod adjacency;
 mod apply_redo;
 mod homogeneity;

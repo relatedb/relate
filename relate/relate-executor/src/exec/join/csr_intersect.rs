@@ -20,31 +20,51 @@ use crate::UsedSet;
 /// released when the level finishes, keeping peak memory bounded (ADR-0463, ADR-0555).
 pub(super) const MAX_CSR_CACHE_ENTRIES: usize = 262_144;
 
+struct TypeSlot {
+    key: Vec<SmallName>,
+    resolved: RelTypes,
+}
+
 /// Deduplicated relationship type filters shared across pattern edges.
 pub(super) struct TypeTable {
-    keys: Vec<Vec<SmallName>>,
-    pub(super) resolved: Vec<RelTypes>,
+    slots: Vec<TypeSlot>,
 }
 
 impl TypeTable {
     pub(super) fn new() -> Self {
-        Self {
-            keys: Vec::new(),
-            resolved: Vec::new(),
-        }
+        Self { slots: Vec::new() }
     }
 
-    pub(super) fn intern(&mut self, graph: &ExecGraph<'_>, rel: &relate_ir::RelPattern) -> u16 {
+    pub(super) fn intern(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        rel: &relate_ir::RelPattern,
+    ) -> Result<u16> {
         let mut names: Vec<SmallName> = rel.type_names().cloned().collect();
         names.sort_unstable();
         names.dedup();
-        if let Some(pos) = self.keys.iter().position(|k| k == &names) {
-            return pos as u16;
+        if let Some(pos) = self.slots.iter().position(|s| s.key == names) {
+            return u16::try_from(pos).map_err(|_| {
+                relate_core::Error::Semantic(
+                    "pattern has more than 65535 distinct relationship type filters".into(),
+                )
+            });
         }
-        let slot = self.resolved.len() as u16;
-        self.resolved.push(graph.rel_types_of(rel));
-        self.keys.push(names);
-        slot
+        let slot = u16::try_from(self.slots.len()).map_err(|_| {
+            relate_core::Error::Semantic(
+                "pattern has more than 65535 distinct relationship type filters".into(),
+            )
+        })?;
+        self.slots.push(TypeSlot {
+            key: names,
+            resolved: graph.rel_types_of(rel),
+        });
+        Ok(slot)
+    }
+
+    #[inline]
+    pub(super) fn resolved(&self, slot: u16) -> &RelTypes {
+        &self.slots[slot as usize].resolved
     }
 }
 
@@ -161,14 +181,11 @@ impl CsrCache {
         type_slot: u16,
         types: &RelTypes,
     ) -> Result<LoadedSlice> {
-        let key = (node, dir_key(dir), type_slot);
-        if let Some(&idx) = self.index.get(&key) {
-            return Ok(LoadedSlice {
-                slice: Rc::clone(&self.entries[idx]),
-                _charge: None,
-            });
+        if let Some(hit) = self.get_cached(node, dir, type_slot) {
+            return Ok(hit);
         }
 
+        let key = (node, dir_key(dir), type_slot);
         let mut list = Vec::new();
         graph.try_for_each_hop_resolved(node, dir, types, |rid, peer| {
             list.push(PeerHop { peer, rid });
@@ -194,14 +211,11 @@ impl CsrCache {
         seen_scratch: &mut UsedSet,
     ) -> Result<LoadedSlice> {
         debug_assert!(graph.has_no_pending_writes());
-        let key = (node, dir_key(dir), type_slot);
-        if let Some(&idx) = self.index.get(&key) {
-            return Ok(LoadedSlice {
-                slice: Rc::clone(&self.entries[idx]),
-                _charge: None,
-            });
+        if let Some(hit) = self.get_cached(node, dir, type_slot) {
+            return Ok(hit);
         }
 
+        let key = (node, dir_key(dir), type_slot);
         let mut list = Vec::new();
         adj.for_each_hop_at(
             rels,

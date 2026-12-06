@@ -174,27 +174,6 @@ impl InternedLabels<'_> {
                     .any(|&(label, id)| node_has_resolved(graph, node, label, id)))
     }
 
-    /// Project the interned `(required, any_of)` label-ID slices onto a stack
-    /// buffer when both are small (≤ 4), avoiding heap allocation in hot loops.
-    #[inline]
-    fn with_label_ids<R>(&self, f: impl FnOnce(&[Option<u32>], &[Option<u32>]) -> R) -> R {
-        if self.required.len() <= 4 && self.any_of.len() <= 4 {
-            let mut req = [None; 4];
-            for (dst, &(_, id)) in req.iter_mut().zip(&self.required) {
-                *dst = id;
-            }
-            let mut any = [None; 4];
-            for (dst, &(_, id)) in any.iter_mut().zip(&self.any_of) {
-                *dst = id;
-            }
-            f(&req[..self.required.len()], &any[..self.any_of.len()])
-        } else {
-            let req: Vec<Option<u32>> = self.required.iter().map(|&(_, id)| id).collect();
-            let any: Vec<Option<u32>> = self.any_of.iter().map(|&(_, id)| id).collect();
-            f(&req, &any)
-        }
-    }
-
     /// Check `node` visibility and static label requirement under an
     /// already-held [`crate::graph::NodeReadGuard`] (valid only when the graph
     /// has no pending overlay writes).
@@ -205,7 +184,10 @@ impl InternedLabels<'_> {
         ts: u64,
         node: NodeId,
     ) -> bool {
-        self.with_label_ids(|req, any| nodes.admits_labels_at(node, ts, req, any))
+        let Some(req) = crate::graph::LabelRequest::resolve(&self.required, &self.any_of) else {
+            return false;
+        };
+        nodes.admits_labels_at(node, ts, req)
     }
 
     /// Filter a bounded batch of `nodes` in place, taking a single `nodes`
@@ -218,11 +200,8 @@ impl InternedLabels<'_> {
     ) {
         if graph.has_no_pending_writes() {
             let ts = graph.snapshot_ts();
-            self.with_label_ids(|req, any| {
-                graph
-                    .base()
-                    .filter_nodes_by_labels_at(nodes, ts, req, any, mask);
-            });
+            let req = crate::graph::LabelRequest::resolve(&self.required, &self.any_of);
+            graph.base().filter_nodes_by_labels_at(nodes, ts, req, mask);
             return;
         }
         for (i, &node) in nodes.iter().enumerate() {

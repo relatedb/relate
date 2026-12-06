@@ -92,8 +92,7 @@ impl VertexFilter<'_> {
     }
 
     #[inline]
-    fn admits_with_guard(&self, nodes: &NodeReadGuard<'_>, ts: u64, node: NodeId) -> bool {
-        debug_assert!(self.bytecode.is_none());
+    fn admits_labels_with_guard(&self, nodes: &NodeReadGuard<'_>, ts: u64, node: NodeId) -> bool {
         for lbl in &self.labels {
             if !lbl.admits_with_guard(nodes, ts, node) {
                 return false;
@@ -237,7 +236,7 @@ impl<'a> CompiledWcoj<'a> {
             let mut back_edges = Vec::with_capacity(vp.backward_edges.len());
             for be in &vp.backward_edges {
                 let rp = &patterns[be.edge.pat_idx].rels[be.edge.rel_idx];
-                let type_slot = types.intern(ctx.graph, rp);
+                let type_slot = types.intern(ctx.graph, rp)?;
                 let edge_slot = edge_vars.len();
                 edge_vars.push(be.edge.variable.clone());
                 back_edges.push(ResolvedBackEdge {
@@ -251,7 +250,7 @@ impl<'a> CompiledWcoj<'a> {
             let mut self_loops = Vec::with_capacity(vp.self_loops.len());
             for sl in &vp.self_loops {
                 let rp = &patterns[sl.pat_idx].rels[sl.rel_idx];
-                let type_slot = types.intern(ctx.graph, rp);
+                let type_slot = types.intern(ctx.graph, rp)?;
                 let edge_slot = edge_vars.len();
                 edge_vars.push(sl.variable.clone());
                 self_loops.push(ResolvedSelfLoop {
@@ -314,6 +313,26 @@ struct WcojState<'a, 'c, 'cap> {
     sink: WcojSink<'a, 'c, 'cap>,
 }
 
+/// Read-access mode for one WCOJ chunk traversal.
+///
+/// `Guarded` is only constructible via [`WcojReadAccess::for_chunk`], which
+/// checks both `program.is_label_only()` (no bytecode or residual store locks)
+/// and `graph.has_no_pending_writes()` once at chunk entry.
+enum WcojReadAccess<'g> {
+    Guarded(MorselReadGuards<'g>),
+    Owned,
+}
+
+impl<'g> WcojReadAccess<'g> {
+    fn for_chunk(graph: &'g crate::overlay::ExecGraph<'_>, program: &CompiledWcoj<'_>) -> Self {
+        if program.is_label_only() && graph.has_no_pending_writes() {
+            Self::Guarded(graph.base().morsel_read_guards())
+        } else {
+            Self::Owned
+        }
+    }
+}
+
 impl WcojState<'_, '_, '_> {
     fn run(&mut self, patterns: &[PathPattern]) -> Result<()> {
         let (pi, ni) = self.program.start_occ;
@@ -325,28 +344,67 @@ impl WcojState<'_, '_, '_> {
             self.ctx.params,
             &self.program.all_conjuncts,
         )?;
-        self.run_candidates(&candidates, None)
+        self.run_chunk(&candidates, WcojReadAccess::Owned)
     }
 
-    fn run_candidates(
+    fn run_chunk(&mut self, candidates: &[NodeId], access: WcojReadAccess<'_>) -> Result<()> {
+        let mut walk = WcojWalk {
+            state: self,
+            access,
+        };
+        walk.run_candidates(candidates)
+    }
+}
+
+struct WcojWalk<'s, 'a, 'c, 'cap, 'g> {
+    state: &'s mut WcojState<'a, 'c, 'cap>,
+    access: WcojReadAccess<'g>,
+}
+
+impl WcojWalk<'_, '_, '_, '_, '_> {
+    #[inline]
+    fn admit(&mut self, level: usize, cand: NodeId, ts: u64) -> Result<bool> {
+        match &self.access {
+            WcojReadAccess::Guarded(g) => Ok(self.state.program.levels[level]
+                .filter
+                .admits_labels_with_guard(&g.nodes, ts, cand)),
+            WcojReadAccess::Owned => self.state.program.levels[level]
+                .filter
+                .admits(self.state.ctx, cand),
+        }
+    }
+
+    /// Resolve `(AdjReadGuards, RelReadGuard)` for CSR slice loading: reuse
+    /// held chunk guards when in `Guarded` mode, else acquire short-lived base
+    /// guards on clean read snapshots, else fall back to overlay reads (`None`).
+    fn with_adj_rel_guards<R>(
         &mut self,
-        candidates: &[NodeId],
-        guards: Option<&MorselReadGuards<'_>>,
-    ) -> Result<()> {
-        let ts = self.ctx.graph.snapshot_ts();
+        f: impl FnOnce(&mut WcojState<'_, '_, '_>, Option<(&AdjReadGuards<'_>, &RelReadGuard<'_>)>) -> R,
+    ) -> R {
+        match &self.access {
+            WcojReadAccess::Guarded(g) => f(self.state, Some((&g.adj, &g.rels))),
+            WcojReadAccess::Owned => {
+                if self.state.ctx.graph.has_no_pending_writes() {
+                    let base = self.state.ctx.graph.base();
+                    let adj = base.adj_read_guards();
+                    let rels = base.rels_read_guard();
+                    f(self.state, Some((&adj, &rels)))
+                } else {
+                    f(self.state, None)
+                }
+            }
+        }
+    }
+
+    fn run_candidates(&mut self, candidates: &[NodeId]) -> Result<()> {
+        let ts = self.state.ctx.graph.snapshot_ts();
         for &cand in candidates {
-            self.ctx.graph.cancel_tick()?;
-            let admitted = match guards {
-                Some(g) => self.program.levels[0]
-                    .filter
-                    .admits_with_guard(&g.nodes, ts, cand),
-                None => self.program.levels[0].filter.admits(self.ctx, cand)?,
-            };
-            if !admitted {
+            self.state.ctx.graph.cancel_tick()?;
+            if !self.admit(0, cand, ts)? {
                 continue;
             }
-            self.bound_nodes[0] = cand;
-            if self.enter_with_self_loops(0, cand, &[], guards)?.is_break() {
+            self.state.bound_nodes[0] = cand;
+            if self.enter_with_self_loops(0, cand, &[])?.is_break() {
                 break;
             }
         }
@@ -355,114 +413,84 @@ impl WcojState<'_, '_, '_> {
 
     fn load_single_slice(
         &mut self,
-        guards: Option<&MorselReadGuards<'_>>,
         from_node: NodeId,
         dir: Direction,
         type_slot: u16,
     ) -> Result<LoadedSlice> {
-        let types = &self.program.types.resolved[type_slot as usize];
-        if let Some(g) = guards {
-            return self.cache.load_with_guards(
-                self.ctx.graph,
-                &g.adj,
-                &g.rels,
-                from_node,
-                dir,
-                type_slot,
-                types,
-                &mut self.seen_scratch,
-            );
-        }
-        if let Some(hit) = self.cache.get_cached(from_node, dir, type_slot) {
+        if let Some(hit) = self.state.cache.get_cached(from_node, dir, type_slot) {
             return Ok(hit);
         }
-        if self.ctx.graph.has_no_pending_writes() {
-            let base = self.ctx.graph.base();
-            let adj = base.adj_read_guards();
-            let rels = base.rels_read_guard();
-            return self.cache.load_with_guards(
-                self.ctx.graph,
-                &adj,
-                &rels,
-                from_node,
-                dir,
-                type_slot,
-                types,
-                &mut self.seen_scratch,
-            );
-        }
-        self.cache
-            .load(self.ctx.graph, from_node, dir, type_slot, types)
-    }
-
-    fn load_multi_slices_inner(
-        &mut self,
-        level: usize,
-        guards: Option<(&AdjReadGuards<'_>, &RelReadGuard<'_>)>,
-    ) -> Result<Option<Vec<LoadedSlice>>> {
-        let k = self.program.levels[level].back_edges.len();
-        let mut load_order: Vec<(usize, usize)> = (0..k)
-            .map(|bi| {
-                let be = &self.program.levels[level].back_edges[bi];
-                let from_node = self.bound_nodes[be.from_level];
-                let types = &self.program.types.resolved[be.type_slot as usize];
-                let approx = match guards {
-                    Some((adj, _)) => adj.typed_adj_len(from_node, be.dir, types),
-                    None => self
-                        .ctx
-                        .graph
-                        .typed_adj_len_resolved(from_node, be.dir, types),
-                };
-                (approx, bi)
-            })
-            .collect();
-        load_order.sort_unstable_by_key(|&(deg, _)| deg);
-
-        let mut loaded: Vec<Option<LoadedSlice>> = (0..k).map(|_| None).collect();
-        for &(_, bi) in &load_order {
-            let be = &self.program.levels[level].back_edges[bi];
-            let from_node = self.bound_nodes[be.from_level];
-            let types = &self.program.types.resolved[be.type_slot as usize];
-            let slice = match guards {
-                Some((adj, rels)) => self.cache.load_with_guards(
-                    self.ctx.graph,
+        self.with_adj_rel_guards(|state, guards| {
+            let types = state.program.types.resolved(type_slot);
+            match guards {
+                Some((adj, rels)) => state.cache.load_with_guards(
+                    state.ctx.graph,
                     adj,
                     rels,
                     from_node,
-                    be.dir,
-                    be.type_slot,
+                    dir,
+                    type_slot,
                     types,
-                    &mut self.seen_scratch,
-                )?,
-                None => self
+                    &mut state.seen_scratch,
+                ),
+                None => state
                     .cache
-                    .load(self.ctx.graph, from_node, be.dir, be.type_slot, types)?,
-            };
-            if slice.is_empty() {
-                return Ok(None);
+                    .load(state.ctx.graph, from_node, dir, type_slot, types),
             }
-            loaded[bi] = Some(slice);
-        }
-        Ok(Some(
-            loaded.into_iter().map(|s| s.expect("loaded")).collect(),
-        ))
+        })
     }
 
-    fn load_multi_slices(
-        &mut self,
-        level: usize,
-        guards: Option<&MorselReadGuards<'_>>,
-    ) -> Result<Option<Vec<LoadedSlice>>> {
-        if let Some(g) = guards {
-            return self.load_multi_slices_inner(level, Some((&g.adj, &g.rels)));
-        }
-        if self.ctx.graph.has_no_pending_writes() {
-            let base = self.ctx.graph.base();
-            let adj = base.adj_read_guards();
-            let rels = base.rels_read_guard();
-            return self.load_multi_slices_inner(level, Some((&adj, &rels)));
-        }
-        self.load_multi_slices_inner(level, None)
+    fn load_multi_slices(&mut self, level: usize) -> Result<Option<Vec<LoadedSlice>>> {
+        self.with_adj_rel_guards(|state, guards| {
+            let k = state.program.levels[level].back_edges.len();
+            let mut load_order: Vec<(usize, usize)> = (0..k)
+                .map(|bi| {
+                    let be = &state.program.levels[level].back_edges[bi];
+                    let from_node = state.bound_nodes[be.from_level];
+                    let types = state.program.types.resolved(be.type_slot);
+                    let approx = match guards {
+                        Some((adj, _)) => adj.typed_adj_len(from_node, be.dir, types),
+                        None => state
+                            .ctx
+                            .graph
+                            .typed_adj_len_resolved(from_node, be.dir, types),
+                    };
+                    (approx, bi)
+                })
+                .collect();
+            load_order.sort_unstable_by_key(|&(deg, _)| deg);
+
+            let mut loaded: Vec<Option<LoadedSlice>> = (0..k).map(|_| None).collect();
+            for &(_, bi) in &load_order {
+                let be = &state.program.levels[level].back_edges[bi];
+                let from_node = state.bound_nodes[be.from_level];
+                let types = state.program.types.resolved(be.type_slot);
+                let slice = match guards {
+                    Some((adj, rels)) => state.cache.load_with_guards(
+                        state.ctx.graph,
+                        adj,
+                        rels,
+                        from_node,
+                        be.dir,
+                        be.type_slot,
+                        types,
+                        &mut state.seen_scratch,
+                    )?,
+                    None => {
+                        state
+                            .cache
+                            .load(state.ctx.graph, from_node, be.dir, be.type_slot, types)?
+                    }
+                };
+                if slice.is_empty() {
+                    return Ok(None);
+                }
+                loaded[bi] = Some(slice);
+            }
+            Ok(Some(
+                loaded.into_iter().map(|s| s.expect("loaded")).collect(),
+            ))
+        })
     }
 
     fn enter_with_self_loops(
@@ -470,18 +498,17 @@ impl WcojState<'_, '_, '_> {
         level: usize,
         cand: NodeId,
         back_runs: &[&[PeerHop]],
-        guards: Option<&MorselReadGuards<'_>>,
     ) -> Result<ControlFlow<()>> {
-        let n_self = self.program.levels[level].self_loops.len();
+        let n_self = self.state.program.levels[level].self_loops.len();
         if n_self == 0 {
-            return self.assign_edges_and_descend(level, back_runs, &[], guards);
+            return self.assign_edges_and_descend(level, back_runs, &[]);
         }
 
         let mut loaded: Vec<LoadedSlice> = Vec::with_capacity(n_self);
         for si in 0..n_self {
-            let sl = &self.program.levels[level].self_loops[si];
+            let sl = &self.state.program.levels[level].self_loops[si];
             let (dir, type_slot) = (sl.dir, sl.type_slot);
-            let slice = self.load_single_slice(guards, cand, dir, type_slot)?;
+            let slice = self.load_single_slice(cand, dir, type_slot)?;
             if peer_run(slice.as_slice(), cand).is_empty() {
                 return Ok(ControlFlow::Continue(()));
             }
@@ -492,7 +519,7 @@ impl WcojState<'_, '_, '_> {
             .iter()
             .map(|s| peer_run(s.as_slice(), cand))
             .collect();
-        self.assign_edges_and_descend(level, back_runs, &sl_slices, guards)
+        self.assign_edges_and_descend(level, back_runs, &sl_slices)
     }
 
     fn assign_edges_and_descend(
@@ -500,29 +527,32 @@ impl WcojState<'_, '_, '_> {
         level: usize,
         back_runs: &[&[PeerHop]],
         self_runs: &[&[PeerHop]],
-        guards: Option<&MorselReadGuards<'_>>,
     ) -> Result<ControlFlow<()>> {
-        let last_level = self.program.levels.len() - 1;
+        let last_level = self.state.program.levels.len() - 1;
         if level == last_level
-            && self.program.residual_conjuncts.is_empty()
-            && matches!(self.sink, WcojSink::Count { .. })
+            && self.state.program.residual_conjuncts.is_empty()
+            && matches!(self.state.sink, WcojSink::Count { .. })
         {
             let mut all_runs: Vec<&[PeerHop]> =
                 Vec::with_capacity(back_runs.len() + self_runs.len());
             all_runs.extend_from_slice(back_runs);
             all_runs.extend_from_slice(self_runs);
-            let mult = count_valid_rel_tuples(&all_runs, &self.used_rels, self.program.match_mode);
-            if let WcojSink::Count { total } = &mut self.sink {
+            let mult = count_valid_rel_tuples(
+                &all_runs,
+                &self.state.used_rels,
+                self.state.program.match_mode,
+            );
+            if let WcojSink::Count { total } = &mut self.state.sink {
                 **total = total.saturating_add(mult);
             }
             return Ok(ControlFlow::Continue(()));
         }
 
         let mut edge_slots: Vec<usize> = Vec::with_capacity(back_runs.len() + self_runs.len());
-        for be in &self.program.levels[level].back_edges {
+        for be in &self.state.program.levels[level].back_edges {
             edge_slots.push(be.edge_slot);
         }
-        for sl in &self.program.levels[level].self_loops {
+        for sl in &self.state.program.levels[level].self_loops {
             edge_slots.push(sl.edge_slot);
         }
 
@@ -530,7 +560,7 @@ impl WcojState<'_, '_, '_> {
         all_runs.extend_from_slice(back_runs);
         all_runs.extend_from_slice(self_runs);
 
-        self.assign_edge_rec(level, 0, &edge_slots, &all_runs, guards)
+        self.assign_edge_rec(level, 0, &edge_slots, &all_runs)
     }
 
     fn assign_edge_rec(
@@ -539,31 +569,30 @@ impl WcojState<'_, '_, '_> {
         idx: usize,
         edge_slots: &[usize],
         all_runs: &[&[PeerHop]],
-        guards: Option<&MorselReadGuards<'_>>,
     ) -> Result<ControlFlow<()>> {
         if idx == all_runs.len() {
-            let last_level = self.program.levels.len() - 1;
+            let last_level = self.state.program.levels.len() - 1;
             return if level == last_level {
                 debug_assert!(
-                    guards.is_none(),
+                    matches!(self.access, WcojReadAccess::Owned),
                     "emit_leaf acquires store locks and must not run while holding MorselReadGuards"
                 );
-                self.emit_leaf()
+                self.state.emit_leaf()
             } else {
-                self.descend_level(level + 1, guards)
+                self.descend_level(level + 1)
             };
         }
 
         let slot = edge_slots[idx];
-        let enforce_unique = self.program.match_mode == MatchMode::DifferentRelationships;
+        let enforce_unique = self.state.program.match_mode == MatchMode::DifferentRelationships;
         for hop in all_runs[idx] {
-            if enforce_unique && self.used_rels.contains(&hop.rid) {
+            if enforce_unique && self.state.used_rels.contains(&hop.rid) {
                 continue;
             }
-            self.bound_rels[slot] = hop.rid;
-            self.used_rels.push(hop.rid);
-            let flow = self.assign_edge_rec(level, idx + 1, edge_slots, all_runs, guards)?;
-            self.used_rels.pop();
+            self.state.bound_rels[slot] = hop.rid;
+            self.state.used_rels.push(hop.rid);
+            let flow = self.assign_edge_rec(level, idx + 1, edge_slots, all_runs)?;
+            self.state.used_rels.pop();
             if flow.is_break() {
                 return Ok(ControlFlow::Break(()));
             }
@@ -571,27 +600,23 @@ impl WcojState<'_, '_, '_> {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn descend_level(
-        &mut self,
-        level: usize,
-        guards: Option<&MorselReadGuards<'_>>,
-    ) -> Result<ControlFlow<()>> {
-        let k = self.program.levels[level].back_edges.len();
+    fn descend_level(&mut self, level: usize) -> Result<ControlFlow<()>> {
+        let k = self.state.program.levels[level].back_edges.len();
         debug_assert!(k >= 1);
-        let ts = self.ctx.graph.snapshot_ts();
+        let ts = self.state.ctx.graph.snapshot_ts();
 
         if k == 1 {
-            let be = &self.program.levels[level].back_edges[0];
+            let be = &self.state.program.levels[level].back_edges[0];
             let (from_node, dir, type_slot) =
-                (self.bound_nodes[be.from_level], be.dir, be.type_slot);
-            let loaded = self.load_single_slice(guards, from_node, dir, type_slot)?;
+                (self.state.bound_nodes[be.from_level], be.dir, be.type_slot);
+            let loaded = self.load_single_slice(from_node, dir, type_slot)?;
             if loaded.is_empty() {
                 return Ok(ControlFlow::Continue(()));
             }
             let slice = loaded.as_slice();
             let mut i = 0usize;
             while i < slice.len() {
-                self.ctx.graph.cancel_tick()?;
+                self.state.ctx.graph.cancel_tick()?;
                 let cand = slice[i].peer;
                 let mut end = i + 1;
                 while end < slice.len() && slice[end].peer == cand {
@@ -600,20 +625,11 @@ impl WcojState<'_, '_, '_> {
                 let run = &slice[i..end];
                 i = end;
 
-                let admitted = match guards {
-                    Some(g) => self.program.levels[level]
-                        .filter
-                        .admits_with_guard(&g.nodes, ts, cand),
-                    None => self.program.levels[level].filter.admits(self.ctx, cand)?,
-                };
-                if !admitted {
+                if !self.admit(level, cand, ts)? {
                     continue;
                 }
-                self.bound_nodes[level] = cand;
-                if self
-                    .enter_with_self_loops(level, cand, &[run], guards)?
-                    .is_break()
-                {
+                self.state.bound_nodes[level] = cand;
+                if self.enter_with_self_loops(level, cand, &[run])?.is_break() {
                     return Ok(ControlFlow::Break(()));
                 }
             }
@@ -623,27 +639,23 @@ impl WcojState<'_, '_, '_> {
         // k >= 2: order backward edges by approximate degree ascending before
         // loading so an empty neighbor short-circuits without loading hubs, then
         // stream multi-way sorted CSR galloping intersection directly.
-        let Some(loaded) = self.load_multi_slices(level, guards)? else {
+        let Some(loaded) = self.load_multi_slices(level)? else {
             return Ok(ControlFlow::Continue(()));
         };
         let slices: Vec<&[PeerHop]> = loaded.iter().map(LoadedSlice::as_slice).collect();
 
         intersect_k_slices(&slices, |cand, runs| {
-            self.ctx.graph.cancel_tick()?;
-            let admitted = match guards {
-                Some(g) => self.program.levels[level]
-                    .filter
-                    .admits_with_guard(&g.nodes, ts, cand),
-                None => self.program.levels[level].filter.admits(self.ctx, cand)?,
-            };
-            if !admitted {
+            self.state.ctx.graph.cancel_tick()?;
+            if !self.admit(level, cand, ts)? {
                 return Ok(ControlFlow::Continue(()));
             }
-            self.bound_nodes[level] = cand;
-            self.enter_with_self_loops(level, cand, runs, guards)
+            self.state.bound_nodes[level] = cand;
+            self.enter_with_self_loops(level, cand, runs)
         })
     }
+}
 
+impl WcojState<'_, '_, '_> {
     fn build_bound_row(&self, base: Option<&Row>) -> Row {
         let mut row = base.cloned().unwrap_or_default();
         for (lvl, spec) in self.program.levels.iter().enumerate() {
@@ -742,6 +754,47 @@ fn wcoj_counted_return<'c>(
     }
 }
 
+/// Execute a WCOJ count over a stream of candidate chunks, constructing one
+/// [`WcojState`] and acquiring per-chunk [`WcojReadAccess`] via
+/// [`WcojReadAccess::for_chunk`] (shared by both parallel workers and the
+/// serial fallback).
+fn run_counted_chunks<'a>(
+    ctx: ExecCtx<'a>,
+    program: CompiledWcoj<'a>,
+    residual_scope: HashSet<String>,
+    for_each_chunk: impl FnOnce(&mut dyn FnMut(&[NodeId]) -> Result<()>) -> Result<()>,
+) -> Result<u128> {
+    let n_verts = program.levels.len();
+    let n_edges = program.edge_vars.len();
+    let cache = CsrCache::new(ctx.graph)?;
+    let mut total = 0u128;
+    let store_reads = {
+        let mut state = WcojState {
+            ctx,
+            program,
+            cache,
+            seen_scratch: UsedSet::default(),
+            bound_nodes: vec![0; n_verts],
+            bound_rels: vec![0; n_edges],
+            used_rels: Vec::with_capacity(n_edges),
+            residual_scope,
+            sink: WcojSink::Count { total: &mut total },
+        };
+        for_each_chunk(&mut |chunk| {
+            let access = WcojReadAccess::for_chunk(ctx.graph, &state.program);
+            state.run_chunk(chunk, access)
+        })?;
+        state.cache.store_reads
+    };
+    count_neighbor_walks(store_reads);
+    Ok(total)
+}
+
+#[inline]
+fn wcoj_chunk_size(n_candidates: usize, workers: usize) -> usize {
+    (n_candidates / (workers.max(1) * 8)).clamp(8, 128)
+}
+
 /// Counting-mode WCOJ entry point for `MATCH <cyclic> RETURN count(*)` / `count(v)`.
 pub(crate) fn try_fold_wcoj_count(
     ctx: ExecCtx<'_>,
@@ -796,13 +849,11 @@ pub(crate) fn try_fold_wcoj_count(
         &program.all_conjuncts,
     )?;
 
-    let n_verts = program.levels.len();
-    let n_edges = program.edge_vars.len();
     let residual_scope = match_scope(ctx.graph, entering, patterns);
+    let workers = relate_core::resolve_query_threads();
+    let chunk_size = wcoj_chunk_size(candidates.len(), workers);
 
     if candidates.len() >= MIN_PARALLEL_MULTI_HOP_WORK {
-        let workers = relate_core::resolve_query_threads();
-        let chunk_size = (candidates.len() / (workers.max(1) * 8)).clamp(8, 128);
         let per_worker_bytes = (MAX_CSR_CACHE_ENTRIES * size_of::<PeerHop>() + 64 * 1024) as u64;
         if let Some(total) = run_chunks_parallel(
             ctx,
@@ -820,35 +871,12 @@ pub(crate) fn try_fold_wcoj_count(
                     &plan,
                 )?
                 .expect("WCOJ program already compiled on coordinator");
-                let label_only = worker_program.is_label_only();
-                let cache = CsrCache::new(worker_ctx.graph)?;
-                let mut local_total = 0u128;
-                let store_reads = {
-                    let mut state = WcojState {
-                        ctx: worker_ctx,
-                        program: worker_program,
-                        cache,
-                        seen_scratch: UsedSet::default(),
-                        bound_nodes: vec![0; n_verts],
-                        bound_rels: vec![0; n_edges],
-                        used_rels: Vec::with_capacity(n_edges),
-                        residual_scope: residual_scope.clone(),
-                        sink: WcojSink::Count {
-                            total: &mut local_total,
-                        },
-                    };
-                    source.for_each_chunk(worker_ctx.graph, |chunk| {
-                        if label_only {
-                            let guards = worker_ctx.graph.base().morsel_read_guards();
-                            state.run_candidates(chunk, Some(&guards))
-                        } else {
-                            state.run_candidates(chunk, None)
-                        }
-                    })?;
-                    state.cache.store_reads
-                };
-                count_neighbor_walks(store_reads);
-                Ok(local_total)
+                run_counted_chunks(
+                    worker_ctx,
+                    worker_program,
+                    residual_scope.clone(),
+                    |on_chunk| source.for_each_chunk(worker_ctx.graph, on_chunk),
+                )
             },
             |acc, part| {
                 *acc = acc.saturating_add(part);
@@ -859,32 +887,12 @@ pub(crate) fn try_fold_wcoj_count(
         }
     }
 
-    let label_only = program.is_label_only() && ctx.graph.has_no_pending_writes();
-    let cache = CsrCache::new(ctx.graph)?;
-    let mut total = 0u128;
-    let store_reads = {
-        let mut state = WcojState {
-            ctx,
-            program,
-            cache,
-            seen_scratch: UsedSet::default(),
-            bound_nodes: vec![0; n_verts],
-            bound_rels: vec![0; n_edges],
-            used_rels: Vec::with_capacity(n_edges),
-            residual_scope,
-            sink: WcojSink::Count { total: &mut total },
-        };
-        if label_only {
-            for chunk in candidates.chunks(128) {
-                let guards = ctx.graph.base().morsel_read_guards();
-                state.run_candidates(chunk, Some(&guards))?;
-            }
-        } else {
-            state.run_candidates(&candidates, None)?;
+    let total = run_counted_chunks(ctx, program, residual_scope, |on_chunk| {
+        for chunk in candidates.chunks(chunk_size) {
+            on_chunk(chunk)?;
         }
-        state.cache.store_reads
-    };
-    count_neighbor_walks(store_reads);
+        Ok(())
+    })?;
 
     Ok(count_fold_tail(ctx.graph, total, item))
 }

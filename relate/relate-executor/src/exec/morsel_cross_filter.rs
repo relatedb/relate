@@ -16,8 +16,9 @@ use crate::eval::bytecode::SelectionMask;
 use crate::exec::join::csr_intersect::{peer_run, CsrCache};
 use crate::exec::kernels::matcher::{CrossSlotFilter, NodeSlotCmpOp};
 use crate::exec::kernels::program::InternedLabels;
-use crate::exec::morsel_pipeline::{smaller_degree_side, MorselChunk};
-use crate::graph::{AdjReadGuards, MorselReadGuards};
+use crate::exec::morsel_pipeline::MorselChunk;
+use crate::graph::MorselReadGuards;
+use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 use crate::UsedSet;
 
@@ -184,21 +185,123 @@ impl<'a> StageCrossFilters<'a> {
     }
 }
 
+/// Pure anchor-side selection from precomputed endpoint degrees `(deg_a, deg_b)`.
 #[inline]
-fn smaller_degree_side_with_guard(
-    adj: &AdjReadGuards<'_>,
+fn pick_smaller_side(
+    deg_a: usize,
+    deg_b: usize,
     a: NodeId,
     dir: Direction,
     b: NodeId,
-    types: &RelTypes,
-) -> (NodeId, Direction, NodeId, usize) {
-    let deg_a = adj.typed_adj_len(a, dir, types);
-    let deg_b = adj.typed_adj_len(b, dir.flip(), types);
+) -> (NodeId, Direction, NodeId, usize, bool) {
     if deg_b < deg_a {
-        (b, dir.flip(), a, deg_b)
+        (b, dir.flip(), a, deg_b, true)
     } else {
-        (a, dir, b, deg_a)
+        (a, dir, b, deg_a, false)
     }
+}
+
+/// Read path for `EdgeExists` probes: either per-morsel read guards (clean
+/// read-only snapshot) or the overlay-aware `ExecGraph` fallback.
+enum EdgeProbeAccess<'a> {
+    Guarded(&'a MorselReadGuards<'a>, u64),
+    Overlay,
+}
+
+impl EdgeProbeAccess<'_> {
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn edge_exists(
+        &self,
+        graph: &ExecGraph<'_>,
+        csr_cache: &mut CsrCache,
+        seen_scratch: &mut UsedSet,
+        a: NodeId,
+        b: NodeId,
+        dir: Direction,
+        type_slot: u16,
+        types: &RelTypes,
+        labels_a: &InternedLabels<'_>,
+        labels_b: &InternedLabels<'_>,
+    ) -> Result<bool> {
+        match self {
+            Self::Guarded(g, ts) => {
+                if !labels_a.admits_with_guard(&g.nodes, *ts, a)
+                    || !labels_b.admits_with_guard(&g.nodes, *ts, b)
+                {
+                    return Ok(false);
+                }
+                let deg_a = g.adj.typed_adj_len(a, dir, types);
+                let deg_b = g.adj.typed_adj_len(b, dir.flip(), types);
+                let (anchor, scan_dir, target, min_deg, _) =
+                    pick_smaller_side(deg_a, deg_b, a, dir, b);
+                if min_deg == 0 {
+                    return Ok(false);
+                }
+                let slice = csr_cache.load_with_guards(
+                    graph,
+                    &g.adj,
+                    &g.rels,
+                    anchor,
+                    scan_dir,
+                    type_slot,
+                    types,
+                    seen_scratch,
+                )?;
+                Ok(!peer_run(slice.as_slice(), target).is_empty())
+            }
+            Self::Overlay => {
+                if !labels_a.admits(graph, a) || !labels_b.admits(graph, b) {
+                    return Ok(false);
+                }
+                let deg_a = graph.typed_adj_len_resolved(a, dir, types);
+                let deg_b = graph.typed_adj_len_resolved(b, dir.flip(), types);
+                let (anchor, scan_dir, target, _, _) = pick_smaller_side(deg_a, deg_b, a, dir, b);
+                let slice = csr_cache.load(graph, anchor, scan_dir, type_slot, types)?;
+                Ok(!peer_run(slice.as_slice(), target).is_empty())
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_edge_exists(
+    graph: &ExecGraph<'_>,
+    access: &EdgeProbeAccess<'_>,
+    csr_cache: &mut CsrCache,
+    seen_scratch: &mut UsedSet,
+    col_a: &[NodeId],
+    col_b: &[NodeId],
+    dir: Direction,
+    type_slot: u16,
+    types: &RelTypes,
+    labels_a: &InternedLabels<'_>,
+    labels_b: &InternedLabels<'_>,
+    negated: bool,
+    mask: &mut SelectionMask,
+) -> Result<()> {
+    for i in 0..col_a.len() {
+        if !mask.is_set(i) {
+            continue;
+        }
+        graph.cancel_tick()?;
+        let found = access.edge_exists(
+            graph,
+            csr_cache,
+            seen_scratch,
+            col_a[i],
+            col_b[i],
+            dir,
+            type_slot,
+            types,
+            labels_a,
+            labels_b,
+        )?;
+        if found == negated {
+            mask.clear(i);
+        }
+    }
+    Ok(())
 }
 
 fn eval_filters(
@@ -245,67 +348,27 @@ fn eval_filters(
                 labels_b,
                 negated,
             } => {
-                let col_a = &chunk.nodes[*slot_a];
-                let col_b = &chunk.nodes[*slot_b];
-                if batched_read {
+                let access = if batched_read {
                     let g = guards.get_or_insert_with(|| graph.base().morsel_read_guards());
-                    let ts = graph.snapshot_ts();
-                    for i in 0..count {
-                        if !mask.is_set(i) {
-                            continue;
-                        }
-                        graph.cancel_tick()?;
-                        let a = col_a[i];
-                        let b = col_b[i];
-                        let found = if !labels_a.admits_with_guard(&g.nodes, ts, a)
-                            || !labels_b.admits_with_guard(&g.nodes, ts, b)
-                        {
-                            false
-                        } else {
-                            let (anchor, scan_dir, target, min_deg) =
-                                smaller_degree_side_with_guard(&g.adj, a, *dir, b, types);
-                            if min_deg == 0 {
-                                false
-                            } else {
-                                let slice = csr_cache.load_with_guards(
-                                    graph,
-                                    &g.adj,
-                                    &g.rels,
-                                    anchor,
-                                    scan_dir,
-                                    *type_slot,
-                                    types,
-                                    seen_scratch,
-                                )?;
-                                !peer_run(slice.as_slice(), target).is_empty()
-                            }
-                        };
-                        if found == *negated {
-                            mask.clear(i);
-                        }
-                    }
+                    EdgeProbeAccess::Guarded(g, graph.snapshot_ts())
                 } else {
-                    for i in 0..count {
-                        if !mask.is_set(i) {
-                            continue;
-                        }
-                        graph.cancel_tick()?;
-                        let a = col_a[i];
-                        let b = col_b[i];
-                        let found = if !labels_a.admits(graph, a) || !labels_b.admits(graph, b) {
-                            false
-                        } else {
-                            let (anchor, scan_dir, target, _, _) =
-                                smaller_degree_side(graph, a, *dir, b, types);
-                            let slice =
-                                csr_cache.load(graph, anchor, scan_dir, *type_slot, types)?;
-                            !peer_run(slice.as_slice(), target).is_empty()
-                        };
-                        if found == *negated {
-                            mask.clear(i);
-                        }
-                    }
-                }
+                    EdgeProbeAccess::Overlay
+                };
+                eval_edge_exists(
+                    graph,
+                    &access,
+                    csr_cache,
+                    seen_scratch,
+                    &chunk.nodes[*slot_a][..count],
+                    &chunk.nodes[*slot_b][..count],
+                    *dir,
+                    *type_slot,
+                    types,
+                    labels_a,
+                    labels_b,
+                    *negated,
+                    mask,
+                )?;
             }
         }
     }

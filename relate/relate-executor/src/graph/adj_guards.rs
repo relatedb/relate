@@ -8,6 +8,7 @@
 
 use relate_core::{NodeId, RelId};
 use relate_ir::Direction;
+use relate_names::SmallName;
 
 use crate::adjacency::{ArenaReadGuard, TypedAdj};
 use crate::store::{LiveNode, LiveRel, RelTypes};
@@ -16,6 +17,33 @@ use super::access::visible_version;
 use super::chain::Chain;
 use super::id_vec::IdReadGuard;
 use super::Graph;
+
+/// Resolved, satisfiable label-id filter borrowed from `InternedLabels`.
+///
+/// [`LabelRequest::resolve`] returns `None` when the request is statically
+/// unsatisfiable (any `required` label is uninterned, or a non-empty `any_of`
+/// has no interned label), so batch and per-node callers share one preflight
+/// without duplicating the unsatisfiable check or unwrapping label ids.
+#[derive(Clone, Copy)]
+pub(crate) struct LabelRequest<'a> {
+    required: &'a [(&'a SmallName, Option<u32>)],
+    any_of: &'a [(&'a SmallName, Option<u32>)],
+}
+
+impl<'a> LabelRequest<'a> {
+    #[inline]
+    pub(crate) fn resolve(
+        required: &'a [(&'a SmallName, Option<u32>)],
+        any_of: &'a [(&'a SmallName, Option<u32>)],
+    ) -> Option<Self> {
+        if required.iter().any(|&(_, id)| id.is_none())
+            || (!any_of.is_empty() && any_of.iter().all(|&(_, id)| id.is_none()))
+        {
+            return None;
+        }
+        Some(Self { required, any_of })
+    }
+}
 
 /// Per-morsel read guard over `Graph::rels`.
 pub(crate) struct RelReadGuard<'a>(IdReadGuard<'a, Chain<LiveRel>>);
@@ -36,35 +64,24 @@ impl RelReadGuard<'_> {
 pub(crate) struct NodeReadGuard<'a>(IdReadGuard<'a, Chain<LiveNode>>);
 
 impl NodeReadGuard<'_> {
-    /// Whether `id`'s version visible at `ts` exists and satisfies both
-    /// `required` (all present) and `any_of` (at least one present when
-    /// non-empty).
+    /// Whether `id`'s version visible at `ts` exists and satisfies `req`.
     #[inline]
-    pub(crate) fn admits_labels_at(
-        &self,
-        id: NodeId,
-        ts: u64,
-        required: &[Option<u32>],
-        any_of: &[Option<u32>],
-    ) -> bool {
-        if required.iter().any(Option::is_none)
-            || (!any_of.is_empty() && any_of.iter().all(Option::is_none))
-        {
-            return false;
-        }
+    pub(crate) fn admits_labels_at(&self, id: NodeId, ts: u64, req: LabelRequest<'_>) -> bool {
         let Some(v) = self.0.get(&id).and_then(|vers| visible_version(vers, ts)) else {
             return false;
         };
-        if !required
+        if !req
+            .required
             .iter()
-            .all(|lid| v.live.has_label(lid.expect("checked non-None above")))
+            .all(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(l)))
         {
             return false;
         }
-        any_of.is_empty()
-            || any_of
+        req.any_of.is_empty()
+            || req
+                .any_of
                 .iter()
-                .any(|lid| lid.is_some_and(|l| v.live.has_label(l)))
+                .any(|&(_, lid)| lid.is_some_and(|l| v.live.has_label(l)))
     }
 }
 

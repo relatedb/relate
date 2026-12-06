@@ -297,28 +297,25 @@ impl Graph {
         self.with_visible_node(id, ts, |live| live.has_label(lid))
     }
 
-    /// Filter a bounded batch of `nodes` at snapshot `ts` against `required`
-    /// and `any_of` interned label ids under a single `nodes` read guard,
-    /// clearing bits in `mask` for absent or non-matching nodes.
+    /// Filter a bounded batch of `nodes` at snapshot `ts` against `req` under a
+    /// single `nodes` read guard, clearing bits in `mask` for absent or
+    /// non-matching nodes.
     pub(crate) fn filter_nodes_by_labels_at(
         &self,
         nodes: &[NodeId],
         ts: u64,
-        required: &[Option<u32>],
-        any_of: &[Option<u32>],
+        req: Option<super::LabelRequest<'_>>,
         mask: &mut crate::eval::bytecode::SelectionMask,
     ) {
-        if required.iter().any(Option::is_none)
-            || (!any_of.is_empty() && any_of.iter().all(Option::is_none))
-        {
+        let Some(req) = req else {
             for i in 0..nodes.len() {
                 mask.clear(i);
             }
             return;
-        }
+        };
         let guard = self.nodes_read_guard();
         for (i, &node) in nodes.iter().enumerate() {
-            if mask.is_set(i) && !guard.admits_labels_at(node, ts, required, any_of) {
+            if mask.is_set(i) && !guard.admits_labels_at(node, ts, req) {
                 mask.clear(i);
             }
         }

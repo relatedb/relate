@@ -39,7 +39,6 @@ use crate::exec::kernels::{KernelMode, KernelOutput};
 use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::WalkTallies;
 use crate::graph::AdjReadGuards;
-use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, bind_rel_stub, CandidateStream};
 use crate::row::Row;
 use crate::store::RelTypes;
@@ -171,25 +170,6 @@ impl MorselChunk {
 #[inline]
 fn lineage_contains(chunk: &MorselChunk, r: usize, j: usize, rid: RelId) -> bool {
     (0..j).any(|slot| chunk.rels[slot][r] == rid)
-}
-
-/// Pick the smaller-degree endpoint of `(a)-[dir:types]-(b)`, returning
-/// `(anchor, scan_dir, target, min_deg, reversed)`.
-#[inline]
-pub(crate) fn smaller_degree_side(
-    graph: &ExecGraph<'_>,
-    a: NodeId,
-    dir: Direction,
-    b: NodeId,
-    types: &RelTypes,
-) -> (NodeId, Direction, NodeId, usize, bool) {
-    let deg_a = graph.typed_adj_len_resolved(a, dir, types);
-    let deg_b = graph.typed_adj_len_resolved(b, dir.flip(), types);
-    if deg_b < deg_a {
-        (b, dir.flip(), a, deg_b, true)
-    } else {
-        (a, dir, b, deg_a, false)
-    }
 }
 
 /// Prepared node filter checking static labels and compiled [`PreparedBytecode`].
