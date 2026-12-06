@@ -142,11 +142,9 @@ pub(super) fn stream_estimated_len(stream: &CandidateStream, graph: &ExecGraph<'
 /// `O(1)` live relationship count matching `rel_types`, doubled for undirected
 /// traversals (`Direction::Both`).
 pub(super) fn rel_types_incidences(graph: &Graph, rel_types: &RelTypes, dir: Direction) -> u64 {
-    let rows = match rel_types {
-        RelTypes::Any => graph.pattern_all_rel_rows(),
-        RelTypes::Only(types) => types
-            .iter()
-            .filter_map(|t| t.id)
+    let rows = match rel_types.ids() {
+        None => graph.pattern_all_rel_rows(),
+        Some(ids) => ids
             .map(|id| graph.pattern_rel_type_rows_by_id(id))
             .fold(0u64, u64::saturating_add),
     };
