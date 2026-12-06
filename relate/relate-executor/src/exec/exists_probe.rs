@@ -333,6 +333,14 @@ fn counted_existence<'a>(expr: &'a Expr, params: &BTreeMap<String, Value>) -> Op
     Some(&args[0])
 }
 
+/// Whether `clauses` starts with a plain `MATCH` immediately followed by a
+/// short-circuiting boolean-count existence `RETURN` (`count(DISTINCT x) > 0`
+/// or `>= 1`). Used by fused multi-`MATCH` arms to stand down so the
+/// existence probe can stop at the first qualifying binding in `O(1)`.
+pub(crate) fn is_boolean_count_span(clauses: &[Clause], params: &BTreeMap<String, Value>) -> bool {
+    boolean_count_span(clauses, params).is_some()
+}
+
 /// `Ok(None)` keeps the full-match path. The returned fold already includes
 /// the consumed `RETURN`.
 pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {

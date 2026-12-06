@@ -438,6 +438,13 @@ fn try_fused_wcoj_arm<'a>(
     }
 
     let last_idx = i + k - 1;
+    // Stand down when the tail is a boolean-count existence probe
+    // (`count(DISTINCT x) > 0` / `>= 1`) so the streaming chain +
+    // `try_fold_boolean_count` short-circuits on the first hit in `O(1)`
+    // instead of enumerating the full fused WCOJ.
+    if super::exists_probe::is_boolean_count_span(&clauses[last_idx..], params) {
+        return Ok(None);
+    }
     let tail_clauses = &clauses[i + k..];
     let MatchTailPlan {
         mut cap,
