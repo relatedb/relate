@@ -100,6 +100,9 @@ pub(crate) mod match_consumer;
 pub(crate) mod match_folds;
 mod match_stage_cache;
 pub(crate) mod morsel_agg;
+mod morsel_agg_parallel;
+#[cfg(test)]
+mod morsel_agg_parallel_tests;
 mod morsel_agg_types;
 mod morsel_agg_zero_hop;
 pub(crate) mod morsel_cross_filter;

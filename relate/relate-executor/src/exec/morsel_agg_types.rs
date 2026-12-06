@@ -153,6 +153,21 @@ impl AggSpec {
                 }
         )
     }
+
+    /// Whether per-worker partial accumulators can be merged deterministically
+    /// across threads without distinct sets or order-sensitive list collection.
+    pub(super) fn is_parallel_mergeable(&self) -> bool {
+        match self {
+            Self::CountStar | Self::MinNodeProp { .. } | Self::MaxNodeProp { .. } => true,
+            Self::CountNode { distinct, .. }
+            | Self::CountNodeProp { distinct, .. }
+            | Self::CountRel { distinct, .. }
+            | Self::CountExpr { distinct, .. }
+            | Self::SumNodeProp { distinct, .. }
+            | Self::AvgNodeProp { distinct, .. } => !distinct,
+            Self::CollectNode { .. } | Self::CollectNodeProp { .. } => false,
+        }
+    }
 }
 
 pub(super) fn classify_agg(chain: &Chain<'_>, expr: &Expr) -> Option<AggSpec> {
@@ -470,6 +485,20 @@ impl AggAccum {
         }
     }
 
+    /// Charge any owned value payload retained inside a parallel-mergeable
+    /// accumulator when moving a newly-landed group from a worker's partial
+    /// sink into the coordinator sink.
+    pub(super) fn charge_moved_payload(
+        &self,
+        retained: &mut RetainedTotal,
+        graph: &ExecGraph<'_>,
+    ) -> Result<()> {
+        if let Self::Extreme { best: Some(v), .. } = self {
+            retained.add_owned(graph, v)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn merge_from(
         &mut self,
         other: Self,
@@ -477,16 +506,33 @@ impl AggAccum {
         graph: &ExecGraph<'_>,
     ) -> Result<()> {
         match (self, other) {
-            (Self::CountStar(a), Self::CountStar(b)) => {
-                *a += b;
+            (Self::CountStar(a), Self::CountStar(b)) | (Self::Count(a), Self::Count(b)) => {
+                *a = a
+                    .checked_add(b)
+                    .ok_or_else(|| relate_core::Error::semantic("count overflow"))?;
             }
-            (Self::Count(a), Self::Count(b)) => {
-                *a += b;
-            }
-            (Self::Sum { acc: a, .. }, Self::Sum { acc: b, .. }) => {
+            (
+                Self::Sum {
+                    acc: a,
+                    distinct: None,
+                },
+                Self::Sum {
+                    acc: b,
+                    distinct: None,
+                },
+            ) => {
                 a.merge(b, "sum")?;
             }
-            (Self::Avg { acc: a, .. }, Self::Avg { acc: b, .. }) => {
+            (
+                Self::Avg {
+                    acc: a,
+                    distinct: None,
+                },
+                Self::Avg {
+                    acc: b,
+                    distinct: None,
+                },
+            ) => {
                 a.merge(b, "avg")?;
             }
             (

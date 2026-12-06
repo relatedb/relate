@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::{Error, Result};
 
@@ -92,8 +92,9 @@ enum ReaccountFailure {
     CapacityExceeded,
 }
 
-/// Installed on the query worker for one admitted statement.
-pub struct TokenLedger {
+/// Mutable accounting state guarded by [`TokenLedger::state`] so scoped
+/// parallel workers can share the coordinator's ledger safely.
+struct LedgerState {
     /// Owned workspace still retained.
     current_bytes: u64,
     /// Highest `current_bytes` reached. A shrink does not lower it.
@@ -104,28 +105,34 @@ pub struct TokenLedger {
     /// until the live workspace passes it. After that this follows the live
     /// workspace.
     held: u64,
-    /// Logical bytes reserved at admission. A floor only until the live
-    /// workspace passes it.
-    admitted: u64,
-    capacity: u64,
-    pool: Arc<dyn PeakPool>,
     sticky: Option<Error>,
     /// The processing-memory calibration hook pauses at most once per
     /// statement. It is inert unless RELATE_PEAK_HOLD_MS is set.
     peak_hold_done: bool,
 }
 
+/// Installed on the query worker for one admitted statement.
+pub struct TokenLedger {
+    /// Logical bytes reserved at admission. A floor only until the live
+    /// workspace passes it.
+    admitted: u64,
+    capacity: u64,
+    pool: Arc<dyn PeakPool>,
+    state: Mutex<LedgerState>,
+}
+
 impl fmt::Debug for TokenLedger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.lock_state();
         f.debug_struct("TokenLedger")
-            .field("current_bytes", &self.current_bytes)
-            .field("peak_bytes", &self.peak_bytes)
-            .field("peak_reserved", &self.peak_reserved)
-            .field("held", &self.held)
+            .field("current_bytes", &state.current_bytes)
+            .field("peak_bytes", &state.peak_bytes)
+            .field("peak_reserved", &state.peak_reserved)
+            .field("held", &state.held)
             .field("admitted", &self.admitted)
             .field("capacity", &self.capacity)
-            .field("sticky", &self.sticky)
-            .field("peak_hold_done", &self.peak_hold_done)
+            .field("sticky", &state.sticky)
+            .field("peak_hold_done", &state.peak_hold_done)
             .finish_non_exhaustive()
     }
 }
@@ -133,36 +140,48 @@ impl fmt::Debug for TokenLedger {
 impl TokenLedger {
     pub fn new(capacity: u64, reserved: u64, pool: Arc<dyn PeakPool>) -> Self {
         Self {
-            current_bytes: 0,
-            peak_bytes: 0,
-            peak_reserved: 0,
-            held: reserved,
             admitted: reserved,
             capacity,
             pool,
-            sticky: None,
-            peak_hold_done: false,
+            state: Mutex::new(LedgerState {
+                current_bytes: 0,
+                peak_bytes: 0,
+                peak_reserved: 0,
+                held: reserved,
+                sticky: None,
+                peak_hold_done: false,
+            }),
         }
     }
 
+    fn lock_state(&self) -> MutexGuard<'_, LedgerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn receipt(&self, outcome: TokenOutcome) -> ExecutionReceipt {
+        let state = self.lock_state();
         ExecutionReceipt {
-            peak_logical_bytes: self.peak_reserved,
+            peak_logical_bytes: state.peak_reserved,
             outcome,
         }
     }
 
-    fn refuse(
-        &mut self,
+    fn refuse_locked(
+        state: &mut LedgerState,
         name: &'static str,
         limit: u64,
         retryable: bool,
         outcome: TokenOutcome,
     ) -> Error {
-        let error =
-            Error::resource_limit_with_receipt(name, limit, retryable, self.receipt(outcome));
-        if self.sticky.is_none() {
-            self.sticky = Some(error.clone());
+        let receipt = ExecutionReceipt {
+            peak_logical_bytes: state.peak_reserved,
+            outcome,
+        };
+        let error = Error::resource_limit_with_receipt(name, limit, retryable, receipt);
+        if state.sticky.is_none() {
+            state.sticky = Some(error.clone());
         }
         error
     }
@@ -173,9 +192,9 @@ impl TokenLedger {
     /// it. After a successful measurement above that cost, the pool
     /// follows the live workspace, including below the original
     /// reservation. The receipt peak does not follow it down.
-    fn reservation_for(&self, bytes: u64) -> u64 {
+    fn reservation_for(&self, peak_reserved: u64, bytes: u64) -> u64 {
         let live = rounded_logical_bytes(bytes);
-        if self.peak_reserved > self.admitted {
+        if peak_reserved > self.admitted {
             live
         } else {
             live.max(self.admitted)
@@ -188,11 +207,13 @@ impl TokenLedger {
     /// leaves the ledger untouched. A shrink releases tokens down to the
     /// admission reservation until the live workspace has passed it, and
     /// does not lower the receipt, including after a sticky error.
-    fn reaccount(&mut self, from: u64, to: u64) -> Result<()> {
-        match self.reaccount_inner(from, to) {
+    fn reaccount(&self, from: u64, to: u64) -> Result<()> {
+        let mut state = self.lock_state();
+        match self.reaccount_inner(&mut state, from, to) {
             Ok(()) => Ok(()),
             Err(ReaccountFailure::Sticky(error)) => Err(error),
-            Err(ReaccountFailure::CapacityExceeded) => Err(self.refuse(
+            Err(ReaccountFailure::CapacityExceeded) => Err(Self::refuse_locked(
+                &mut state,
                 Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
                 self.capacity,
                 true,
@@ -206,68 +227,82 @@ impl TokenLedger {
     /// grow. Returns `true` if the reservation succeeded, or `false` (leaving
     /// the ledger untouched) if the ledger is already sticky or the pool
     /// refused growth.
-    fn try_reaccount(&mut self, from: u64, to: u64) -> bool {
-        if self.sticky.is_some() && to > from {
+    fn try_reaccount(&self, from: u64, to: u64) -> bool {
+        let mut state = self.lock_state();
+        if state.sticky.is_some() && to > from {
             return false;
         }
-        self.reaccount_inner(from, to).is_ok()
+        self.reaccount_inner(&mut state, from, to).is_ok()
     }
 
-    fn reaccount_inner(&mut self, from: u64, to: u64) -> std::result::Result<(), ReaccountFailure> {
-        let current = self.current_bytes.saturating_sub(from).saturating_add(to);
-        let peak = self.peak_bytes.max(current);
+    fn reaccount_inner(
+        &self,
+        state: &mut LedgerState,
+        from: u64,
+        to: u64,
+    ) -> std::result::Result<(), ReaccountFailure> {
+        let current = state.current_bytes.saturating_sub(from).saturating_add(to);
+        let peak = state.peak_bytes.max(current);
         let peak_reserved = rounded_logical_bytes(peak);
-        let needed = self.reservation_for(current);
-        let raises_peak = peak_reserved > self.peak_reserved;
-        let raises_hold = needed > self.held;
+        let needed = self.reservation_for(state.peak_reserved, current);
+        let raises_peak = peak_reserved > state.peak_reserved;
+        let raises_hold = needed > state.held;
         if raises_peak || raises_hold {
-            if let Some(error) = self.sticky.clone() {
+            if let Some(error) = state.sticky.clone() {
                 return Err(ReaccountFailure::Sticky(error));
             }
-            if raises_hold && !self.pool.try_grow(needed - self.held) {
+            if raises_hold && !self.pool.try_grow(needed - state.held) {
                 return Err(ReaccountFailure::CapacityExceeded);
             }
         }
-        if needed < self.held {
-            self.pool.release(self.held - needed);
+        if needed < state.held {
+            self.pool.release(state.held - needed);
         }
-        self.current_bytes = current;
-        self.peak_bytes = peak;
-        self.peak_reserved = self.peak_reserved.max(peak_reserved);
-        self.held = needed;
+        state.current_bytes = current;
+        state.peak_bytes = peak;
+        state.peak_reserved = state.peak_reserved.max(peak_reserved);
+        state.held = needed;
         Ok(())
     }
 
-    fn poll(&mut self) -> Result<()> {
-        match self.sticky.clone() {
+    fn meter(&self) -> (u64, u64, u64) {
+        let state = self.lock_state();
+        (state.current_bytes, state.peak_bytes, state.held)
+    }
+
+    fn poll(&self) -> Result<()> {
+        let state = self.lock_state();
+        match state.sticky.clone() {
             Some(error) => Err(error),
             None => Ok(()),
         }
     }
 
-    fn claim_peak_hold(&mut self, target: u64) -> Option<(u64, u64, u64)> {
-        if self.peak_hold_done || self.held < target {
+    fn claim_peak_hold(&self, target: u64) -> Option<(u64, u64, u64)> {
+        let mut state = self.lock_state();
+        if state.peak_hold_done || state.held < target {
             return None;
         }
-        self.peak_hold_done = true;
-        Some((self.peak_reserved, self.held, self.peak_bytes))
+        state.peak_hold_done = true;
+        Some((state.peak_reserved, state.held, state.peak_bytes))
     }
 }
 
 impl Drop for TokenLedger {
     fn drop(&mut self) {
-        if self.held > 0 {
-            self.pool.release(self.held);
-            self.held = 0;
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        if state.held > 0 {
+            self.pool.release(state.held);
+            state.held = 0;
         }
     }
 }
 
 thread_local! {
-    static ACTIVE: Cell<*mut TokenLedger> = const { Cell::new(std::ptr::null_mut()) };
-    /// True while [`with_ledger`] holds the exclusive ledger borrow. A
-    /// `PeakPool` callback that reenters the token API sees this and panics
-    /// instead of minting a second `&mut`.
+    static ACTIVE: Cell<*const TokenLedger> = const { Cell::new(std::ptr::null()) };
+    /// True while [`with_ledger`] is active on this thread. A `PeakPool`
+    /// callback that reenters the token API sees this and panics before
+    /// attempting to re-lock [`TokenLedger::state`].
     static BORROWED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -283,13 +318,13 @@ impl Drop for BorrowGuard {
 
 /// Installs `ledger` on this thread for the lifetime of the guard.
 pub struct LedgerGuard<'a> {
-    prev: *mut TokenLedger,
+    prev: *const TokenLedger,
     _ledger: PhantomData<&'a mut TokenLedger>,
 }
 
 impl<'a> LedgerGuard<'a> {
     pub fn install(ledger: &'a mut TokenLedger) -> Self {
-        let prev = ACTIVE.with(|slot| slot.replace(ledger));
+        let prev = ACTIVE.with(|slot| slot.replace(std::ptr::from_ref(ledger)));
         Self {
             prev,
             _ledger: PhantomData,
@@ -303,7 +338,60 @@ impl Drop for LedgerGuard<'_> {
     }
 }
 
-fn with_ledger<T>(f: impl FnOnce(&mut TokenLedger) -> T) -> Option<T> {
+/// Borrowed handle to the coordinator's active [`TokenLedger`], safe to pass
+/// into `std::thread::scope` workers so worker-local [`WorkspaceCharge`]
+/// reservations charge the same ledger concurrently.
+#[derive(Clone, Copy)]
+pub struct WorkerLedgerRef<'a>(&'a TokenLedger);
+
+/// Capture a [`WorkerLedgerRef`] for the currently active ledger (if any) and
+/// pass it to `f`. Because the reference's lifetime is scoped to `f`,
+/// `std::thread::scope` workers spawned inside `f` cannot outlive `f`.
+///
+/// # Safety
+/// The caller must guarantee that the active [`LedgerGuard`] installed on the
+/// current thread is not dropped before `f` returns (for example, `f` does not
+/// own or drop the guard that installed the active ledger).
+pub unsafe fn with_active_ledger_scope<R>(f: impl FnOnce(Option<WorkerLedgerRef<'_>>) -> R) -> R {
+    if BORROWED.with(Cell::get) {
+        panic!("token ledger reentered during active PeakPool callback");
+    }
+    let ptr = ACTIVE.with(Cell::get);
+    if ptr.is_null() {
+        return f(None);
+    }
+    // SAFETY: Caller guarantees the `LedgerGuard<'a>` that installed `ptr`
+    // outlives `f`; `TokenLedger` is `Sync`, `BORROWED` is false on this
+    // thread, and `WorkerLedgerRef<'_>` cannot escape `f`.
+    let ledger = unsafe { &*ptr };
+    f(Some(WorkerLedgerRef(ledger)))
+}
+
+/// Installs a coordinator's [`WorkerLedgerRef`] on a scoped worker thread for
+/// the lifetime of the guard.
+pub struct WorkerLedgerGuard<'a> {
+    prev: *const TokenLedger,
+    _ledger: PhantomData<WorkerLedgerRef<'a>>,
+}
+
+impl<'a> WorkerLedgerGuard<'a> {
+    pub fn install(ledger: Option<WorkerLedgerRef<'a>>) -> Self {
+        let ptr = ledger.map_or(std::ptr::null(), |r| std::ptr::from_ref(r.0));
+        let prev = ACTIVE.with(|slot| slot.replace(ptr));
+        Self {
+            prev,
+            _ledger: PhantomData,
+        }
+    }
+}
+
+impl Drop for WorkerLedgerGuard<'_> {
+    fn drop(&mut self) {
+        ACTIVE.with(|slot| slot.set(self.prev));
+    }
+}
+
+fn with_ledger<T>(f: impl FnOnce(&TokenLedger) -> T) -> Option<T> {
     ACTIVE.with(|slot| {
         let ptr = slot.get();
         if ptr.is_null() {
@@ -313,14 +401,14 @@ fn with_ledger<T>(f: impl FnOnce(&mut TokenLedger) -> T) -> Option<T> {
             panic!("token ledger reentered while its exclusive borrow is live");
         }
         let _guard = BorrowGuard;
-        // SAFETY: `LedgerGuard<'a>` keeps an exclusive mutable borrow of the
-        // installed ledger for the guard's full lifetime, and its drop
-        // restores the previous pointer before that borrow can end, so
-        // `ptr` is non-dangling. `BORROWED` is set for this call. A
-        // reentrant `with_ledger` — including a `PeakPool::try_grow` or
-        // `release` that calls back into the token API — panics instead of
-        // minting a second `&mut` to the same ledger.
-        Some(f(unsafe { &mut *ptr }))
+        // SAFETY: `LedgerGuard<'a>` (or `WorkerLedgerGuard<'a>` inside
+        // `with_active_ledger_scope`) keeps the installed ledger alive for the
+        // guard's full lifetime, and its drop restores the previous pointer
+        // before that borrow can end, so `ptr` is non-dangling. `TokenLedger`
+        // synchronizes all mutable fields behind its internal `Mutex`, and
+        // `BORROWED` catches same-thread reentrant `PeakPool` callbacks before
+        // locking.
+        Some(f(unsafe { &*ptr }))
     })
 }
 
@@ -425,7 +513,7 @@ impl Drop for WorkspaceCharge {
 
 /// Current workspace bytes, high-water bytes, and pool tokens held.
 pub fn workspace_meter() -> Option<(u64, u64, u64)> {
-    with_ledger(|ledger| (ledger.current_bytes, ledger.peak_bytes, ledger.held))
+    with_ledger(TokenLedger::meter)
 }
 
 /// Surface a budget already crossed on this thread.
@@ -814,5 +902,80 @@ mod tests {
         assert_eq!(charge.bytes(), 0);
         assert_eq!(workspace_meter(), Some((0, 0, 0)));
         assert_eq!(pool.reserved(), 0);
+    }
+
+    #[test]
+    fn scoped_workers_share_ledger_enforce_capacity_and_release_cleanly() {
+        // 1. All 4 workers fit comfortably under 16*Q: charges grow/shrink
+        //    concurrently, peak is recorded, and current_bytes returns to 0.
+        let (pool, mut ledger) = open_pool(16 * Q, 0);
+        {
+            let _guard = LedgerGuard::install(&mut ledger);
+            // SAFETY: `_guard` lives until the end of this block, strictly outliving the closure.
+            let returned: Vec<WorkspaceCharge> = unsafe {
+                with_active_ledger_scope(|ledger_ref| {
+                    assert!(ledger_ref.is_some());
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = (0..4)
+                            .map(|_| {
+                                s.spawn(move || {
+                                    let _worker_guard = WorkerLedgerGuard::install(ledger_ref);
+                                    let mut c = WorkspaceCharge::retain(Q).unwrap();
+                                    c.resize(2 * Q).unwrap();
+                                    c.resize(Q).unwrap();
+                                    c
+                                })
+                            })
+                            .collect();
+                        handles.into_iter().map(|h| h.join().unwrap()).collect()
+                    })
+                })
+            };
+            // Charges returned across the thread boundary remain accounted on
+            // the coordinator until dropped here.
+            assert_eq!(workspace_meter().unwrap().0, 4 * Q);
+            drop(returned);
+            let (cur, peak, held) = workspace_meter().unwrap();
+            assert_eq!(cur, 0);
+            assert!(peak >= 4 * Q);
+            assert_eq!(held, 0);
+        }
+        drop(ledger);
+        assert_eq!(pool.reserved(), 0);
+
+        // 2. Tight pool (2*Q) with 4 workers each requesting 2*Q: at least one
+        //    worker must hit CapacityExceeded, and after join current_bytes == 0.
+        let (tight_pool, mut tight_ledger) = open_pool(2 * Q, 0);
+        {
+            let _guard = LedgerGuard::install(&mut tight_ledger);
+            let barrier = std::sync::Barrier::new(4);
+            // SAFETY: `_guard` lives until the end of this block, strictly outliving the closure.
+            let outcomes: Vec<Result<()>> = unsafe {
+                with_active_ledger_scope(|ledger_ref| {
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = (0..4)
+                            .map(|_| {
+                                let b = &barrier;
+                                s.spawn(move || {
+                                    let _worker_guard = WorkerLedgerGuard::install(ledger_ref);
+                                    b.wait();
+                                    let res = WorkspaceCharge::retain(2 * Q);
+                                    b.wait();
+                                    res.map(|_| ())
+                                })
+                            })
+                            .collect();
+                        handles.into_iter().map(|h| h.join().unwrap()).collect()
+                    })
+                })
+            };
+            assert!(outcomes.iter().any(Result::is_err));
+            assert!(poll().is_err());
+            let (cur, _, held) = workspace_meter().unwrap();
+            assert_eq!(cur, 0);
+            assert_eq!(held, 0);
+        }
+        drop(tight_ledger);
+        assert_eq!(tight_pool.reserved(), 0);
     }
 }

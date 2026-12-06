@@ -25,6 +25,12 @@ thread_local! {
     static PATH_FOLD_BINDINGS: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Current value of `PATH_FOLD_BINDINGS` on this thread without resetting it.
+#[cfg(test)]
+pub(crate) fn path_fold_bindings() -> u64 {
+    PATH_FOLD_BINDINGS.with(Cell::get)
+}
+
 /// Surviving bindings that took the multi-hop aggregate fold since the last take.
 #[cfg(test)]
 pub(crate) fn take_path_fold_bindings() -> u64 {

@@ -330,6 +330,84 @@ impl TwoHopDegreePlan {
         })
     }
 
+    /// Evaluate the degree-product path count for one admitted middle node `b`
+    /// under a caller-held per-morsel [`AdjReadGuards`]. Returns `Err((d1, d2))`
+    /// only in the rare self-loop-overlap case where the caller must drop
+    /// `guards` before finishing via [`Self::finish_self_loop_overlap`].
+    #[inline]
+    pub(crate) fn eval_middle_node_with_guards(
+        &self,
+        guards: &AdjReadGuards<'_>,
+        b: NodeId,
+        tallies: &WalkTallies,
+    ) -> std::result::Result<u128, (u64, u64)> {
+        let d1 = self.proven1.degree_with_guards(guards, b, tallies);
+        if d1 == 0 {
+            return Ok(0);
+        }
+        let d2 = self.proven2.degree_with_guards(guards, b, tallies);
+        if d2 == 0 {
+            return Ok(0);
+        }
+        let has_overlap_self_loops = self.same_dir
+            && !self.overlap_ids.is_empty()
+            && self.proven1.has_self_loops
+            && self.proven2.has_self_loops;
+        let overlap: u128 = if self.overlap_ids.is_empty() {
+            0
+        } else if self.same_dir {
+            if !has_overlap_self_loops {
+                0
+            } else {
+                return Err((d1, d2));
+            }
+        } else if self.overlap_ids == self.proven1.type_ids {
+            u128::from(d1)
+        } else if self.overlap_ids == self.proven2.type_ids {
+            u128::from(d2)
+        } else {
+            tallies.walk();
+            u128::from(guards.typed_adj_len_ids(b, self.proven1.dir, &self.overlap_ids) as u64)
+        };
+        Ok(u128::from(d1) * u128::from(d2) - overlap)
+    }
+
+    /// Complete the rare self-loop-overlap case deferred by
+    /// [`Self::eval_middle_node_with_guards`] after dropping [`AdjReadGuards`].
+    pub(crate) fn finish_self_loop_overlap(
+        &self,
+        graph: &ExecGraph<'_>,
+        b: NodeId,
+        d1: u64,
+        d2: u64,
+        tallies: &WalkTallies,
+    ) -> Result<u128> {
+        let loops = u128::from(self.count_self_loops(graph, b, d1, d2, tallies)?);
+        Ok(u128::from(d1) * u128::from(d2) - loops)
+    }
+
+    /// Evaluate the degree-product path count for one admitted middle node `b`.
+    pub(crate) fn eval_middle_node(
+        &self,
+        graph: &ExecGraph<'_>,
+        b: NodeId,
+        tallies: &WalkTallies,
+    ) -> Result<u128> {
+        let res = {
+            let guards = graph.base().adj_read_guards();
+            self.eval_middle_node_with_guards(&guards, b, tallies)
+        };
+        match res {
+            Ok(paths) => Ok(paths),
+            Err((d1, d2)) => self.finish_self_loop_overlap(graph, b, d1, d2, tallies),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_still_valid(&self, graph: &ExecGraph<'_>) -> bool {
+        self.proven1.is_still_valid(graph)
+    }
+
     /// Evaluate the degree-product count for each admitted middle node in
     /// `middle_candidates`, invoking `emit(middle_node, path_count)` whenever
     /// `path_count > 0`. Returns `Ok(true)` if the proof remained valid across
@@ -347,49 +425,16 @@ impl TwoHopDegreePlan {
                 .expect("a heap byte count fits u64 on every supported target"),
         )?;
         let tallies = WalkTallies::default();
-        let has_overlap_self_loops = self.same_dir
-            && !self.overlap_ids.is_empty()
-            && self.proven1.has_self_loops
-            && self.proven2.has_self_loops;
 
         filter_nodes_batched(ctx, middle_target, middle_candidates, |b| {
-            let d1 = self.proven1.degree(graph, b, &tallies);
-            if d1 == 0 {
-                return Ok(());
-            }
-            let d2 = self.proven2.degree(graph, b, &tallies);
-            if d2 == 0 {
-                return Ok(());
-            }
-            let overlap: u128 = if self.overlap_ids.is_empty() {
-                0
-            } else if self.same_dir {
-                if !has_overlap_self_loops {
-                    0
-                } else {
-                    u128::from(self.count_self_loops(graph, b, d1, d2, &tallies)?)
-                }
-            } else if self.overlap_ids == self.proven1.type_ids {
-                u128::from(d1)
-            } else if self.overlap_ids == self.proven2.type_ids {
-                u128::from(d2)
-            } else {
-                tallies.walk();
-                u128::from(
-                    graph
-                        .base()
-                        .typed_adj_len_ids(b, self.proven1.dir, &self.overlap_ids)
-                        as u64,
-                )
-            };
-            let paths = u128::from(d1) * u128::from(d2) - overlap;
+            let paths = self.eval_middle_node(graph, b, &tallies)?;
             if paths > 0 {
                 emit(b, paths)?;
             }
             Ok(())
         })?;
 
-        Ok(self.proven1.is_still_valid(graph))
+        Ok(self.is_still_valid(graph))
     }
 }
 
@@ -605,6 +650,7 @@ impl BothEndDegreePlan {
 
 /// Grouping mode of a `morsel_agg` sink, used to select which degree-count
 /// path can populate it directly (ADR-0739).
+#[derive(Clone, Copy)]
 pub(crate) enum AggGroupMode {
     Ungrouped,
     SingleNode(usize),
@@ -632,6 +678,121 @@ pub(crate) trait DegreeAggTarget {
     fn record_chunk_count(&mut self, chunk: &MorselChunk, r: usize, count: u64) -> Result<()>;
 }
 
+/// Prove the anchor side for a 1-hop pure-count `morsel_agg` query. Shared by
+/// both serial [`try_run_morsel_agg_degree_count`] and parallel `morsel_agg`.
+pub(crate) fn prove_one_hop_agg_anchor<'a>(
+    ctx: ExecCtx<'_>,
+    chain: &'a Chain<'a>,
+    mode: AggGroupMode,
+    bound_nodes: &[Option<NodeId>],
+) -> Option<(usize, &'a NodeTarget<'a>, ProvenHop)> {
+    if chain.hops.len() != 1
+        || chain.hops[0].expand_into.is_some()
+        || !chain.cross_filters.is_empty()
+    {
+        return None;
+    }
+    let hop = &chain.hops[0];
+    match mode {
+        AggGroupMode::SingleNode(0) if bound_nodes[1].is_none() => {
+            ProvenHop::prove(ctx, hop.rel, hop.traverse, &hop.target).map(|p| (0, &chain.start, p))
+        }
+        AggGroupMode::SingleNode(1) if bound_nodes[0].is_none() => {
+            ProvenHop::prove(ctx, hop.rel, hop.traverse.flip(), &chain.start)
+                .map(|p| (1, &hop.target, p))
+        }
+        AggGroupMode::Ungrouped => {
+            let first = if bound_nodes[1].is_none() {
+                ProvenHop::prove(ctx, hop.rel, hop.traverse, &hop.target)
+                    .map(|p| (0, &chain.start, p))
+            } else {
+                None
+            };
+            first.or_else(|| {
+                if bound_nodes[0].is_none() {
+                    ProvenHop::prove(ctx, hop.rel, hop.traverse.flip(), &chain.start)
+                        .map(|p| (1, &hop.target, p))
+                } else {
+                    None
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Terminal-hop short-circuit [`MorselSink`] feeding `O(1)` completions into a
+/// [`DegreeAggTarget`]. Shared by serial and parallel `morsel_agg`.
+pub(crate) struct TerminalAggSink<'a, T> {
+    target: &'a mut T,
+    terminal: &'a TerminalHopCount,
+    prefix_hops: &'a [Hop<'a>],
+    bound_prefix: &'a [Option<NodeId>],
+    tallies: WalkTallies,
+}
+
+impl<'a, T> TerminalAggSink<'a, T> {
+    pub(crate) fn new(
+        target: &'a mut T,
+        terminal: &'a TerminalHopCount,
+        prefix_hops: &'a [Hop<'a>],
+        bound_prefix: &'a [Option<NodeId>],
+    ) -> Self {
+        Self {
+            target,
+            terminal,
+            prefix_hops,
+            bound_prefix,
+            tallies: WalkTallies::default(),
+        }
+    }
+}
+
+impl<T: DegreeAggTarget> MorselSink for TerminalAggSink<'_, T> {
+    fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+        let chunk_len = chunk.len();
+        if chunk_len == 0 {
+            return Ok(());
+        }
+        self.target.fetch_key_batches(chunk);
+        debug_assert!(chunk_len <= BATCH_ROWS);
+        let mut completions_buf = [0u64; BATCH_ROWS];
+        {
+            let guards = ctx.graph.base().adj_read_guards();
+            for (r, slot_out) in completions_buf[..chunk_len].iter_mut().enumerate() {
+                ctx.graph.cancel_tick()?;
+                let mut skip = false;
+                for (slot, bound) in self.bound_prefix.iter().enumerate() {
+                    if let Some(target_id) = bound {
+                        if chunk.nodes[slot][r] != *target_id {
+                            skip = true;
+                            break;
+                        }
+                    }
+                }
+                if skip {
+                    continue;
+                }
+                *slot_out = self.terminal.completions_with_guards(
+                    ctx,
+                    &guards,
+                    chunk,
+                    r,
+                    self.prefix_hops,
+                    0,
+                    &self.tallies,
+                );
+            }
+        }
+        for (r, &completions) in completions_buf[..chunk_len].iter().enumerate() {
+            if completions > 0 {
+                self.target.record_chunk_count(chunk, r, completions)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Attempt to answer a pure-count `morsel_agg` query for a single entering row
 /// via 1-hop degree count, 2-hop degree-product, or terminal-hop short-circuit
 /// (ADR-0739).
@@ -646,54 +807,23 @@ pub(crate) fn try_run_morsel_agg_degree_count<T: DegreeAggTarget>(
     let mode = target.group_mode();
 
     // 1. 1-hop grouped or ungrouped degree count.
-    if hops == 1 && chain.hops[0].expand_into.is_none() && chain.cross_filters.is_empty() {
-        let hop = &chain.hops[0];
-        let anchor_choice: Option<(usize, &NodeTarget<'_>, ProvenHop)> = match mode {
-            AggGroupMode::SingleNode(0) if bound_nodes[1].is_none() => {
-                ProvenHop::prove(ctx, hop.rel, hop.traverse, &hop.target)
-                    .map(|p| (0, &chain.start, p))
-            }
-            AggGroupMode::SingleNode(1) if bound_nodes[0].is_none() => {
-                ProvenHop::prove(ctx, hop.rel, hop.traverse.flip(), &chain.start)
-                    .map(|p| (1, &hop.target, p))
-            }
-            AggGroupMode::Ungrouped => {
-                let first = if bound_nodes[1].is_none() {
-                    ProvenHop::prove(ctx, hop.rel, hop.traverse, &hop.target)
-                        .map(|p| (0, &chain.start, p))
-                } else {
-                    None
-                };
-                first.or_else(|| {
-                    if bound_nodes[0].is_none() {
-                        ProvenHop::prove(ctx, hop.rel, hop.traverse.flip(), &chain.start)
-                            .map(|p| (1, &hop.target, p))
-                    } else {
-                        None
-                    }
-                })
-            }
-            _ => None,
+    if let Some((anchor_slot, anchor_target, proven)) =
+        prove_one_hop_agg_anchor(ctx, chain, mode, bound_nodes)
+    {
+        let candidates = if let Some(id) = bound_nodes[anchor_slot] {
+            vec![id]
+        } else {
+            scan_segment(ctx, anchor_target, residual)?
         };
-        if let Some((anchor_slot, anchor_target, proven)) = anchor_choice {
-            let candidates = if let Some(id) = bound_nodes[anchor_slot] {
-                vec![id]
-            } else {
-                scan_segment(ctx, anchor_target, residual)?
-            };
-            let valid = run_one_hop_degree_count(
-                ctx,
-                anchor_target,
-                &candidates,
-                &proven,
-                |anchor, deg| target.record_node_count(anchor, u128::from(deg)),
-            )?;
-            return Ok(if valid {
-                DegreeCountOutcome::Done
-            } else {
-                DegreeCountOutcome::Invalidated
-            });
-        }
+        let valid =
+            run_one_hop_degree_count(ctx, anchor_target, &candidates, &proven, |anchor, deg| {
+                target.record_node_count(anchor, u128::from(deg))
+            })?;
+        return Ok(if valid {
+            DegreeCountOutcome::Done
+        } else {
+            DegreeCountOutcome::Invalidated
+        });
     }
 
     // 2. 2-hop middle-grouped or ungrouped degree-product count.
@@ -738,65 +868,12 @@ pub(crate) fn try_run_morsel_agg_degree_count<T: DegreeAggTarget>(
                     return Ok(DegreeCountOutcome::Done);
                 }
                 let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
-                struct TerminalAggSink<'a, T> {
-                    target: &'a mut T,
-                    terminal: &'a TerminalHopCount,
-                    prefix_hops: &'a [Hop<'a>],
-                    bound_prefix: &'a [Option<NodeId>],
-                    tallies: WalkTallies,
-                }
-                impl<T: DegreeAggTarget> MorselSink for TerminalAggSink<'_, T> {
-                    fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
-                        let chunk_len = chunk.len();
-                        if chunk_len == 0 {
-                            return Ok(());
-                        }
-                        self.target.fetch_key_batches(chunk);
-                        debug_assert!(chunk_len <= BATCH_ROWS);
-                        let mut completions_buf = [0u64; BATCH_ROWS];
-                        {
-                            let guards = ctx.graph.base().adj_read_guards();
-                            for (r, slot_out) in completions_buf[..chunk_len].iter_mut().enumerate()
-                            {
-                                ctx.graph.cancel_tick()?;
-                                let mut skip = false;
-                                for (slot, bound) in self.bound_prefix.iter().enumerate() {
-                                    if let Some(target_id) = bound {
-                                        if chunk.nodes[slot][r] != *target_id {
-                                            skip = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if skip {
-                                    continue;
-                                }
-                                *slot_out = self.terminal.completions_with_guards(
-                                    ctx,
-                                    &guards,
-                                    chunk,
-                                    r,
-                                    self.prefix_hops,
-                                    0,
-                                    &self.tallies,
-                                );
-                            }
-                        }
-                        for (r, &completions) in completions_buf[..chunk_len].iter().enumerate() {
-                            if completions > 0 {
-                                self.target.record_chunk_count(chunk, r, completions)?;
-                            }
-                        }
-                        Ok(())
-                    }
-                }
-                let mut agg_sink = TerminalAggSink {
+                let mut agg_sink = TerminalAggSink::new(
                     target,
-                    terminal: &terminal,
-                    prefix_hops: &chain.hops[..prefix_len],
-                    bound_prefix: &bound_nodes[..last_node_slot],
-                    tallies: WalkTallies::default(),
-                };
+                    &terminal,
+                    &chain.hops[..prefix_len],
+                    &bound_nodes[..last_node_slot],
+                );
                 runner.execute(&starts, &chain.start, &mut agg_sink)?;
                 return Ok(if terminal.is_still_valid(ctx.graph) {
                     DegreeCountOutcome::Done

@@ -224,14 +224,22 @@ impl Graph {
         );
         if let Some(store) = store.filter(|store| store.carries(kid)) {
             store.point_batch(ts, ids, kid, out);
-            for (i, &id) in ids.iter().enumerate() {
-                if out[i].is_none() {
-                    out[i] = self.node_prop_row(id, ts, kid);
+            if out.iter().any(Option::is_none) {
+                let nodes = self.nodes.read_guard();
+                for (i, &id) in ids.iter().enumerate() {
+                    if out[i].is_none() {
+                        out[i] = nodes.get(&id).and_then(|vers| {
+                            visible_version(vers, ts).and_then(|v| v.live.prop_by_id(kid))
+                        });
+                    }
                 }
             }
         } else {
+            let nodes = self.nodes.read_guard();
             for (i, &id) in ids.iter().enumerate() {
-                out[i] = self.node_prop_row(id, ts, kid);
+                out[i] = nodes.get(&id).and_then(|vers| {
+                    visible_version(vers, ts).and_then(|v| v.live.prop_by_id(kid))
+                });
             }
         }
     }
