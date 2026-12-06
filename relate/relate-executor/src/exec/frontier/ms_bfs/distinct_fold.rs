@@ -698,14 +698,7 @@ fn fixed_chain_edge_unique(hop_types: &[RelTypes], pair: BoundaryPair) -> bool {
     if hop_types.len() == 2 && pair == BoundaryPair::Distinct {
         return true;
     }
-    for i in 0..hop_types.len() {
-        for j in (i + 1)..hop_types.len() {
-            if !hop_types[i].is_disjoint(&hop_types[j]) {
-                return false;
-            }
-        }
-    }
-    true
+    crate::exec::chain_dp::hops_pairwise_disjoint(hop_types)
 }
 
 #[allow(clippy::too_many_arguments)]

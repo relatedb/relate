@@ -2,12 +2,8 @@
 //! uncommitted-overlay, and tombstone tests for Wave 6B-2 parallel `morsel_agg`.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
-use relate_core::tokens::{
-    workspace_meter, LedgerGuard, PeakPool, TokenLedger, CHARGE_QUANTUM_BYTES,
-};
+use relate_core::tokens::{workspace_meter, LedgerGuard, TokenLedger, CHARGE_QUANTUM_BYTES};
 use relate_core::{with_query_threads, CancelToken, Error, Value};
 use relate_front::parse_and_lower;
 use relate_planner::plan;
@@ -15,7 +11,7 @@ use relate_planner::plan;
 use crate::exec::agg_fold::take_path_fold_bindings;
 use crate::exec::parallel_budget::with_min_parallel_work_units;
 use crate::exec::test_support::{
-    commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder,
+    commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder, TestPool,
 };
 use crate::exec::{execute, ExecRequest};
 use crate::graph::Graph;
@@ -228,51 +224,6 @@ fn parallel_morsel_agg_distinct_and_collect_stay_serial_and_exact() {
         assert!(!serial.rows.is_empty(), "expected non-empty rows for: {q}");
         assert_agg_parity(&graph, q);
         assert_agg_profile_parity(&graph, q);
-    }
-}
-
-struct TestPool {
-    capacity: u64,
-    reserved: AtomicU64,
-}
-
-impl TestPool {
-    fn new(capacity: u64) -> Arc<Self> {
-        Arc::new(Self {
-            capacity,
-            reserved: AtomicU64::new(0),
-        })
-    }
-
-    fn reserved(&self) -> u64 {
-        self.reserved.load(Ordering::SeqCst)
-    }
-}
-
-impl PeakPool for TestPool {
-    fn try_grow(&self, extra: u64) -> bool {
-        let mut cur = self.reserved();
-        loop {
-            let Some(next) = cur.checked_add(extra) else {
-                return false;
-            };
-            if next > self.capacity {
-                return false;
-            }
-            match self
-                .reserved
-                .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return true,
-                Err(now) => cur = now,
-            }
-        }
-    }
-
-    fn release(&self, amount: u64) {
-        if amount > 0 {
-            self.reserved.fetch_sub(amount, Ordering::SeqCst);
-        }
     }
 }
 

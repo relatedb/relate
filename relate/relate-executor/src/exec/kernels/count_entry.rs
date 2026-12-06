@@ -19,16 +19,20 @@ use crate::row::Row;
 
 use super::super::match_folds::FoldCtx;
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
-use super::matcher::{self, Chain, Contract};
+use super::matcher::{self, Chain};
 use super::program::NodeTarget;
 use super::{counted_return, kernels_stood_down, record_walk_start, scan_segment, scan_stream};
 
-/// A clause the count folds may take: a plain default-mode `MATCH` of one
-/// pattern entered with exactly one row, followed by a counted `RETURN`.
+/// A clause the count folds may take: a plain `MATCH` of one pattern
+/// (`DifferentRelationships`, or `RepeatableElements` via `open_any_mode`)
+/// entered with exactly one row, followed by a counted `RETURN`.
 pub(crate) struct CountEntry<'a> {
     graph: &'a ExecGraph<'a>,
     params: &'a BTreeMap<String, Value>,
     entering: &'a Row,
+    /// The `MATCH` clause's match mode (`DifferentRelationships` or
+    /// `RepeatableElements`).
+    pub(crate) match_mode: MatchMode,
     /// The `RETURN`'s one count item.
     pub(crate) item: &'a Projection,
     conjuncts: Vec<Expr>,
@@ -38,12 +42,22 @@ pub(crate) struct CountEntry<'a> {
 }
 
 impl<'a> CountEntry<'a> {
-    /// The entry gates: `clauses` starts at the `MATCH`, its `RETURN`
-    /// follows. `None` is a decline — the caller keeps the unchanged plan.
+    /// The entry gates for default-mode (`DifferentRelationships`) count folds.
     pub(crate) fn open(ctx: &FoldCtx<'a>) -> Option<Self> {
+        Self::open_with_mode(ctx, false)
+    }
+
+    /// The entry gates accepting both `DifferentRelationships` and
+    /// `RepeatableElements` (used by `try_fold_morsel_count` so acyclic-chain
+    /// count DP can serve `REPEATABLE ELEMENTS` chains).
+    pub(crate) fn open_any_mode(ctx: &FoldCtx<'a>) -> Option<Self> {
+        Self::open_with_mode(ctx, true)
+    }
+
+    fn open_with_mode(ctx: &FoldCtx<'a>, allow_repeatable: bool) -> Option<Self> {
         let Some(Clause::Match {
             optional: false,
-            match_mode: MatchMode::DifferentRelationships,
+            match_mode,
             patterns,
             where_clause,
             search: None,
@@ -53,6 +67,11 @@ impl<'a> CountEntry<'a> {
         else {
             return None;
         };
+        if !matches!(match_mode, MatchMode::DifferentRelationships)
+            && !(allow_repeatable && matches!(match_mode, MatchMode::RepeatableElements))
+        {
+            return None;
+        }
         let [entering] = ctx.rows else {
             return None;
         };
@@ -71,6 +90,7 @@ impl<'a> CountEntry<'a> {
             graph: ctx.graph,
             params: ctx.params,
             entering,
+            match_mode: *match_mode,
             item,
             conjuncts,
             // The spelling gate lives in the matcher, beside the
@@ -94,15 +114,13 @@ impl<'a> CountEntry<'a> {
     /// contract family (the hub-star) or a pattern that does not compile has
     /// its own entry, and the count folds take chains only.
     pub(crate) fn chain(&self) -> Option<Box<Chain<'_>>> {
-        match matcher::compile(
-            &self.compiled,
-            MatchMode::DifferentRelationships,
-            self.entering,
-            &self.conjuncts,
-        ) {
-            Some(Contract::Chain(chain)) => Some(chain),
-            _ => None,
+        if !self.entering.is_empty() {
+            return None;
         }
+        let [path] = &*self.compiled else {
+            return None;
+        };
+        matcher::compile_chain(path, &self.conjuncts).map(Box::new)
     }
 
     /// The execution context for this entry.

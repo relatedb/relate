@@ -109,3 +109,6 @@ external runtime dependency):
   side-effect-free `available_headroom()` sizing plus live per-worker
   `WorkspaceCharge` reservations, and parallelizes grouped and ungrouped
   `MorselAgg`.
+- [[adr/0798-acyclic-chain-count-dp]] — adds `O(|E|)` parallel hop-by-hop
+  count DP inside `try_fold_morsel_count` for acyclic fixed-length chains
+  (`k >= 3`) using `run_chunks_parallel` and `ParallelBudget`.

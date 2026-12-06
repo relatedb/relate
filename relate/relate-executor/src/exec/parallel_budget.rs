@@ -254,6 +254,27 @@ pub(super) fn pipeline_budget(
     }
 }
 
+/// Budget for one hop of acyclic-chain count DP: estimates
+/// `curr_len * avg_hop_degree` edge visits with fine chunk sizing
+/// (`min_chunk = 4`, `max_chunk = BATCH_ROWS`) so skewed hub frontiers
+/// rebalance dynamically across workers.
+pub(super) fn chain_dp_hop_budget(
+    graph: &ExecGraph<'_>,
+    curr_len: usize,
+    hop: &ChainHop<'_>,
+    hop_types: &RelTypes,
+) -> ParallelBudget {
+    let deg = avg_hop_degree(graph.base(), hop.seed, hop_types, hop.traverse);
+    let est = u64::try_from(curr_len)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(deg);
+    ParallelBudget {
+        est_work_units: est,
+        min_chunk: 4,
+        max_chunk: BATCH_ROWS,
+    }
+}
+
 /// Budget for WCOJ multi-way sorted CSR `Intersect` counting.
 pub(super) fn wcoj_budget(
     n_candidates: usize,

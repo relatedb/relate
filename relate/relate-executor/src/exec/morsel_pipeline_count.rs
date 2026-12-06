@@ -4,9 +4,11 @@
 use std::ops::ControlFlow;
 
 use relate_core::{Error, Result};
+use relate_ir::MatchMode;
 
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
+use crate::exec::chain_dp;
 use crate::exec::degree_count::{BothEndDegreePlan, TerminalHopCount};
 use crate::exec::kernels::count_entry::CountEntry;
 use crate::exec::kernels::count_fold_tail;
@@ -240,13 +242,20 @@ pub(crate) fn try_fold_morsel_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRe
     if let Some(folded) = crate::exec::degree_count::try_fold_star_degree_count(ctx)? {
         return Ok(Some(folded));
     }
-    let Some(entry) = CountEntry::open(ctx) else {
+    let Some(entry) = CountEntry::open_any_mode(ctx) else {
         return Ok(None);
     };
     let Some(contract) = entry.chain() else {
         return Ok(None);
     };
     let exec = entry.exec_ctx();
+    if let Some(count) = chain_dp::try_chain_dp_count(exec, &entry, &contract, entry.match_mode)? {
+        entry.mark_engaged();
+        return Ok(count_fold_tail(exec.graph, count, entry.item));
+    }
+    if entry.match_mode != MatchMode::DifferentRelationships {
+        return Ok(None);
+    }
     if let Some(plan) = BothEndDegreePlan::prove(exec, &contract) {
         let slot1_starts = entry.scan_target_stream(&contract.hops[0].target)?;
         if let Some(count) = morsel_both_end_count(exec, &contract, &plan, &slot1_starts)? {

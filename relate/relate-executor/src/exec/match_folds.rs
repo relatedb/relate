@@ -118,9 +118,14 @@ pub(crate) fn try_match_folds(
     // `skip_rel` keeps one relationship out of the next hop, which is the
     // DIFFERENT RELATIONSHIPS rule. A single hop has nothing to skip, so
     // REPEATABLE ELEMENTS still uses the folds; a wider pattern under the
-    // mode declines here and the ordinary matcher applies the mode.
+    // mode tries only `try_fold_morsel_count` (whose acyclic-chain count DP
+    // supports REPEATABLE ELEMENTS) and declines to the ordinary matcher
+    // otherwise.
     let single_hop = patterns.len() == 1 && patterns[0].rels.len() == 1;
     if !single_hop && matches!(match_mode, MatchMode::RepeatableElements) {
+        if let Some(folded) = super::morsel_pipeline::try_fold_morsel_count(&ctx)? {
+            return Ok(Some((folded, None)));
+        }
         return Ok(None);
     }
     for rung in DEFAULT_SINGLE_HOP_RUNGS {

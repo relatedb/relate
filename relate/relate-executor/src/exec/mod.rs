@@ -42,6 +42,9 @@ pub(crate) mod candidates;
 pub(crate) mod catalog;
 pub(crate) mod catalog_schema;
 pub(crate) mod catalog_show;
+pub(crate) mod chain_dp;
+#[cfg(test)]
+mod chain_dp_tests;
 pub(crate) mod create_admission;
 // ADR-0468's SoA chunk type layer: the types, the conversion, and the
 // operator-serving constructions the batch chain (exec/batch.rs) reads.
