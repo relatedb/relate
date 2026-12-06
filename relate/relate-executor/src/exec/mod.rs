@@ -56,7 +56,7 @@ mod closed_expression_tests;
 pub(crate) mod compose;
 mod conditional_branches;
 pub(crate) mod constraint_validation;
-pub use constraint_validation::validate_deferred_existence;
+pub use constraint_validation::{deferred_existence_owed, validate_deferred_existence};
 pub(crate) mod create;
 pub(crate) mod ddl;
 pub(crate) mod ddl_notifications;

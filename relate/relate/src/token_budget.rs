@@ -345,8 +345,20 @@ impl TokenBudget {
         Some(self.admit(cost))
     }
 
-    /// The admission body, gated once by the callers above: `reserve`
-    /// and `reserve_keyed` own their own gate so the inner path never
+    /// Reserve the floor for work that runs outside any statement but owns
+    /// workspace while it does — the commit-time existence re-check
+    /// (ADR-0797). `None` when the budget is off; growth past the floor
+    /// charges the pool like a statement's does, and the ledger releases
+    /// on drop.
+    pub(crate) fn reserve_floor(&self) -> Option<Result<TokenLedger>> {
+        if !self.enabled {
+            return None;
+        }
+        Some(self.admit(PEAK_ADMISSION_FLOOR))
+    }
+
+    /// The admission body, gated once by the callers above: `reserve`,
+    /// `reserve_keyed` and `reserve_floor` own their own gate so the inner path never
     /// re-checks the flag and an inner `None` is unrepresentable.
     fn admit(&self, cost: u64) -> Result<TokenLedger> {
         let cost = cost.max(PEAK_ADMISSION_FLOOR);

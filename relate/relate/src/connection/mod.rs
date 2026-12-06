@@ -172,6 +172,21 @@ pub(crate) fn parse_session_namespace(name: &str) -> Result<Namespace> {
     Namespace::parse(name).ok_or_else(|| ce_messages::database_does_not_exist(name))
 }
 
+/// Whether `error` is a retryable resource refusal (ADR-0333): the work
+/// never ran or only read, so an explicit transaction that met it stays
+/// open and the statement or commit may be retried. The one home of the
+/// classification — the statement epilogue and the commit's re-check both
+/// decode it here.
+pub(super) fn is_retryable_refusal(error: &crate::Error) -> bool {
+    matches!(
+        error,
+        crate::Error::ResourceLimit {
+            retryable: true,
+            ..
+        }
+    )
+}
+
 impl Connection {
     /// Set (or clear, with `None`) the authenticated principal for this
     /// connection (ADR-0273).
@@ -303,6 +318,17 @@ impl Connection {
                     budget,
                     requested: true,
                 });
+    }
+
+    /// The statement-timeout error when `token`'s cancellation came from
+    /// the connection's statement deadline (ADR-0692), `None` for a plain
+    /// cancellation or no deadline: the one place a cancelled statement
+    /// or commit becomes [`crate::Error::TimedOut`].
+    pub(super) fn deadline_cause(&self, token: &CancelToken) -> Option<crate::Error> {
+        match (token.timed_out(), self.statement_timeout) {
+            (true, Some(limit)) => Some(crate::Error::timed_out(limit.budget, limit.requested)),
+            _ => None,
+        }
     }
 
     /// [`Self::set_statement_timeout`] from a resolved
@@ -541,16 +567,15 @@ impl Connection {
         // this shared epilogue stays mode-free.
         let _deadline = relate_core::deadline::arm(token, self.statement_timeout.map(|l| l.budget));
         let mut outcome = self.dispatch_query(cypher, params, token, heartbeat, stream);
-        if let (true, Some(limit)) = (token.timed_out(), self.statement_timeout) {
+        if let Some(cause) = self.deadline_cause(token) {
             // The deadline's cause rewrites the cancellation, whether the
             // statement failed outright or as a staged execution failure.
-            let timed_out = || crate::Error::timed_out(limit.budget, limit.requested);
             match &mut outcome.result {
-                Err(error @ crate::Error::Cancelled) => *error = timed_out(),
+                Err(error @ crate::Error::Cancelled) => *error = cause,
                 Ok(Executed::Failed(failure))
                     if matches!(failure.error, crate::Error::Cancelled) =>
                 {
-                    failure.error = timed_out();
+                    failure.error = cause;
                 }
                 _ => {}
             }
@@ -563,13 +588,8 @@ impl Connection {
         // including a worker panic that may have left the scratch unknown,
         // fails the transaction so a rollback is required. Ordinary query
         // errors already failed it inside `run_query`; this is then a no-op.
-        let retryable_refusal = matches!(
-            outcome.result,
-            Err(crate::Error::ResourceLimit {
-                retryable: true,
-                ..
-            })
-        );
+        let retryable_refusal =
+            matches!(&outcome.result, Err(error) if is_retryable_refusal(error));
         if !matches!(outcome.result, Ok(Executed::Rows(_))) && !retryable_refusal {
             self.fail_txn();
         }

@@ -258,6 +258,23 @@ pub fn refused_workspace_limit(conn: &mut relate::Connection, statement: &str) -
     error
 }
 
+/// The commit-side sibling of [`refused_workspace_limit`]: `error` is the
+/// retryable (ADR-0333) refusal of the concurrent-logical-workspace pool,
+/// named by its constant and flag — never matched off the rendered text.
+pub fn assert_retryable_workspace_refusal(error: &relate::Error) {
+    assert!(
+        matches!(
+            error,
+            relate::Error::ResourceLimit {
+                name: relate::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
+                retryable: true,
+                ..
+            }
+        ),
+        "expected the retryable workspace-pool refusal: {error:?}"
+    );
+}
+
 /// Build `statements` into a fresh store unlimited, then reopen it under
 /// `pool` bytes of concurrent logical workspace. The memory-shape tests' one
 /// fixture: the write batch holds its rows too, and that hold is not their

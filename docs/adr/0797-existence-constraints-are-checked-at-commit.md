@@ -70,3 +70,19 @@ Unchanged:
   repaired it). `commit` takes no cancellation token, so the scan is not
   cancellable; it is bounded by the constrained label's or type's cardinality.
 - Refines ADR-0172's statement boundary for explicit transactions only.
+
+## Later references
+
+The commit's re-check is no longer an unmetered scan that `commit` cannot
+stop. It runs under the commit's cancellation token ([`Connection::commit_cancellable`],
+and `Connection::commit`'s own token armed with the connection's statement
+deadline, ADR-0692), polled per entity as ADR-0111 specifies, and its id list
+is charged to the workspace ledger (ADR-0463), so a small pool refuses the
+scan with the resource error. A cancelled or timed-out re-check ends the
+transaction exactly as a violation does: it rolls back and returns the error,
+and nothing durable has been decided. A retryable resource refusal, at
+admission or mid-scan, leaves the transaction open: the scan only reads the
+overlay, so the commit can be retried once the pool frees (ADR-0333). Only the
+re-check is cancellable:
+once the redo is drained the WAL flush is the commit's point of no return. The
+decision, the order of the constraints and the error text are unchanged.

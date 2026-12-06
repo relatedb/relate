@@ -174,6 +174,14 @@ fn resolve_enforced_labels(
         .collect())
 }
 
+/// Whether the view's transaction owes the commit-time existence re-check
+/// (ADR-0797): a statement boundary saw a violation it deferred. The facade
+/// asks before it sets up the re-check's cancellation and budget, so a
+/// transaction that never violated pays for neither.
+pub fn deferred_existence_owed(graph: &ExecGraph<'_>) -> bool {
+    graph.existence_deferred()
+}
+
 /// ADR-0797: the commit-time half of the deferred property-existence
 /// check, over the transaction's own overlay. A scratch whose statement
 /// boundaries saw no deferred violation walks nothing (`Ok` for an
@@ -182,7 +190,7 @@ fn resolve_enforced_labels(
 /// constraints in name order, ids ascending, first failure wins — the
 /// full scan the statement boundary would have run.
 pub fn validate_deferred_existence(graph: &ExecGraph<'_>) -> Result<()> {
-    if !graph.existence_deferred() {
+    if !deferred_existence_owed(graph) {
         return Ok(());
     }
     // The deferred kind carries no enforced label, so the defs are checked
@@ -580,6 +588,14 @@ impl<'c> ConstraintCheck<'c> {
             Target::Node { .. } => graph.live_node_ids_with_label(&self.def.label),
             Target::Rel { .. } => graph.live_rel_ids_of_type(&self.def.label),
         };
+        // The id list is owned workspace proportional to the constrained
+        // label's or type's cardinality: charged to the statement's (or the
+        // commit's) ledger for the scan's duration, so a small pool refuses
+        // the scan with the resource error instead of holding it
+        // unmetered (ADR-0463, ADR-0555). A no-op while admission is off.
+        let _ids_charge = relate_core::tokens::WorkspaceCharge::retain_with(|| {
+            (ids.len() as u64).saturating_mul(std::mem::size_of::<i64>() as u64)
+        })?;
         let mut buckets: HashMap<Vec<GroupKey>, Vec<Vec<Value>>> = HashMap::new();
         for id in ids {
             graph.cancel_tick()?;
