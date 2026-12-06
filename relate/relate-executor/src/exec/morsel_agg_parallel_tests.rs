@@ -380,3 +380,142 @@ fn parallel_morsel_agg_cancellation_overlay_and_tombstones() {
         assert_agg_parity(&graph, post_del_q);
     }
 }
+
+#[test]
+fn parallel_morsel_agg_two_hop_self_loop_overlap_parity() {
+    // 4,500 :Node vertices with same-direction :LINK edges and self-loops on
+    // every 5th node to exercise `TwoHopDegreePlan::finish_self_loop_overlap`
+    // in parallel (threads=4) vs serial (threads=1).
+    let b = Builder::new();
+    let nodes: Vec<_> = (0..4500_i64)
+        .map(|i| {
+            b.prop_node(
+                &format!("n{i}"),
+                &["Node"],
+                &[("bucket", Value::Int(i % 10))],
+            )
+        })
+        .collect();
+    for i in 0..nodes.len() {
+        b.rel(nodes[i], nodes[(i + 1) % nodes.len()], "LINK", &[]);
+        if i % 5 == 0 {
+            b.rel(nodes[i], nodes[i], "LINK", &[]);
+        }
+    }
+    let graph = b.done();
+
+    for q in [
+        "MATCH (a:Node)-[:LINK]->(b:Node)-[:LINK]->(c:Node) RETURN count(*)",
+        "MATCH (a:Node)-[:LINK]->(b:Node)-[:LINK]->(c:Node) RETURN b.bucket, count(*) AS c ORDER BY b.bucket",
+    ] {
+        assert_agg_parity(&graph, q);
+        assert_agg_profile_parity(&graph, q);
+    }
+}
+
+#[test]
+fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
+    use relate_core::Temporal;
+
+    let b = Builder::new();
+    let hubs: Vec<_> = (0..16_i64)
+        .map(|i| b.prop_node(&format!("h{i}"), &["Hub"], &[("bucket", Value::Int(i % 4))]))
+        .collect();
+    for i in 0..4500_i64 {
+        let f = if i % 101 == 0 {
+            f64::NAN
+        } else {
+            (i as f64) * 0.25
+        };
+        let dur = Temporal::Duration {
+            months: 0,
+            days: i % 7,
+            nanos: i128::from(i % 60) * 1_000_000_000,
+        };
+        let item = b.prop_node(
+            &format!("x{i}"),
+            &["Item"],
+            &[
+                (
+                    "tag",
+                    Value::String(format!("payload-{:05}-{}", i % 97, i % 13).into()),
+                ),
+                ("fval", Value::Float(f)),
+                ("fclean", Value::Float((i % 50) as f64 + 0.5)),
+                ("dur", Value::Temporal(dur)),
+            ],
+        );
+        b.rel(item, hubs[(i as usize) % hubs.len()], "IN_HUB", &[]);
+    }
+    let graph = b.done();
+
+    // Heap-owned String min/max + Float/Duration sum/avg across colliding Hub buckets.
+    for q in [
+        "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN h.bucket, min(x.tag), max(x.tag), sum(x.fclean), avg(x.fclean), sum(x.dur), avg(x.dur) ORDER BY h.bucket",
+        "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN min(x.tag), max(x.tag), sum(x.fclean), sum(x.dur)",
+    ] {
+        assert_agg_parity(&graph, q);
+    }
+
+    // Float NaN propagation parity (compare via Debug/is_nan since NaN != NaN).
+    let nan_q = "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN h.bucket, sum(x.fval), avg(x.fval) ORDER BY h.bucket";
+    let s = with_query_threads(1, || exec_cypher(&graph, nan_q));
+    let p = with_query_threads(4, || exec_cypher(&graph, nan_q));
+    assert_eq!(s.rows.len(), p.rows.len());
+    for (sr, pr) in s.rows.iter().zip(p.rows.iter()) {
+        assert_eq!(sr[0], pr[0]);
+        for col in [1, 2] {
+            match (&sr[col], &pr[col]) {
+                (Value::Float(a), Value::Float(b)) => assert!(a.is_nan() && b.is_nan()),
+                other => panic!("expected NaN floats, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn parallel_decline_does_not_spuriously_inflate_receipt_peak() {
+    use relate_core::tokens::{current_receipt, TokenOutcome};
+
+    let graph = morsel_agg_parallel_fixture();
+    let q = "MATCH (m:Post|Comment)-[:HAS_CREATOR]->(p:Person) RETURN p.bucket, count(*) AS c ORDER BY p.bucket";
+    let ir = parse_and_lower(q).unwrap();
+    let logical = plan(ir, &mut |_| false).unwrap();
+    let params = BTreeMap::new();
+    let req = ExecRequest::new(&logical, &params, q);
+
+    // Measure serial receipt peak under threads=1.
+    let cap = 1024 * CHARGE_QUANTUM_BYTES;
+    let pool1 = TestPool::new(cap);
+    let mut ledger1 = TokenLedger::new(cap, 0, pool1);
+    let serial_peak = {
+        let _guard = LedgerGuard::install(&mut ledger1);
+        let view = ExecGraph::read(&graph);
+        let _ = with_query_threads(1, || execute(&view, &req)).unwrap();
+        current_receipt(TokenOutcome::Success)
+            .unwrap()
+            .peak_logical_bytes
+    };
+
+    // Under a tight pool that fits 1 worker cleanly (serial_peak + 1 quantum)
+    // but forces `reserve_workers` to decline parallel fan-out, the receipt
+    // peak must match `serial_peak` with no spurious probe inflation.
+    let tight_cap = serial_peak.max(CHARGE_QUANTUM_BYTES);
+    let pool4 = TestPool::new(tight_cap);
+    let mut ledger4 = TokenLedger::new(tight_cap, 0, pool4.clone());
+    {
+        let _guard = LedgerGuard::install(&mut ledger4);
+        let view = ExecGraph::read(&graph);
+        let _ = with_query_threads(4, || execute(&view, &req)).unwrap();
+        let parallel_declined_peak = current_receipt(TokenOutcome::Success)
+            .unwrap()
+            .peak_logical_bytes;
+        assert!(
+            parallel_declined_peak <= tight_cap,
+            "peak {parallel_declined_peak} exceeded tight cap {tight_cap}"
+        );
+        assert_eq!(workspace_meter().unwrap().0, 0);
+    }
+    drop(ledger4);
+    assert_eq!(pool4.reserved(), 0);
+}

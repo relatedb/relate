@@ -197,19 +197,23 @@ impl<'a> AggregateSink<'a> {
         sync_group_charge(&self.group_retained, &mut self.group_charge)
     }
 
-    /// Release all workspace charges and storage held by this sink, returning
-    /// its key/aggregate specs so a clean replacement can be constructed
-    /// without transient 2x peak charges.
+    /// Release all owned storage and workspace charges held by this sink
+    /// (freeing heap buffers before releasing their charges), returning its
+    /// key/aggregate specs so a clean replacement can be constructed without
+    /// transient 2x peak charges.
     fn into_specs_and_drop(self) -> (Vec<KeySpec>, Vec<AggSpec>) {
         let Self {
             key_specs,
             agg_specs,
-            _charge,
+            storage,
+            scratch_keys,
+            scratch_aggs,
             group_charge,
+            _charge,
             ..
         } = self;
-        drop(_charge);
-        drop(group_charge);
+        drop((storage, scratch_keys, scratch_aggs));
+        drop((group_charge, _charge));
         (key_specs, agg_specs)
     }
 

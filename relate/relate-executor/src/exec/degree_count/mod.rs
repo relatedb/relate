@@ -355,7 +355,7 @@ impl TwoHopDegreePlan {
         tallies: &WalkTallies,
     ) -> Result<u128> {
         let loops = u128::from(self.count_self_loops(graph, b, d1, d2, tallies)?);
-        Ok(u128::from(d1) * u128::from(d2) - loops)
+        Ok((u128::from(d1) * u128::from(d2)).saturating_sub(loops))
     }
 
     /// Evaluate the degree-product path count for one admitted middle node `b`.

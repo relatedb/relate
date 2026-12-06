@@ -863,6 +863,8 @@ pub(crate) fn try_fold_wcoj_count(
             per_worker_bytes,
             0u128,
             |worker_ctx, source| {
+                let _worker_charge =
+                    relate_core::tokens::WorkspaceCharge::retain(per_worker_bytes)?;
                 let worker_program = CompiledWcoj::compile(
                     worker_ctx,
                     patterns,

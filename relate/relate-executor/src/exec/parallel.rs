@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
-use relate_core::tokens::WorkspaceCharge;
+use relate_core::tokens::{available_headroom, rounded_logical_bytes};
 use relate_core::{NodeId, Result};
 
 use crate::ctx::ExecCtx;
@@ -526,23 +526,24 @@ pub(crate) fn can_run_parallel(graph: &ExecGraph<'_>) -> bool {
     }
 }
 
-/// Probe workspace headroom for up to `max_workers` workers, halving down to
-/// `2` if the memory pool is tight. Drops the probe [`WorkspaceCharge`] before
-/// returning so each worker's own `WorkspaceCharge` reservations charge the
-/// shared [`relate_core::tokens::TokenLedger`] directly without 2x inflation.
+/// Size worker count from the active ledger's remaining headroom without
+/// mutating `peak_bytes`, `peak_reserved`, or the backing `PeakPool`, halving
+/// down to `2` if the pool is tight. Each spawned worker retains its own live
+/// `WorkspaceCharge` directly against the shared `TokenLedger`.
 /// Returns `None` when serial execution should be used (`max_workers <= 1`,
-/// already inside a worker, or pool cannot fit 2 workers).
+/// already inside a worker, or headroom cannot fit 2 workers).
 #[cfg(not(target_arch = "wasm32"))]
 fn reserve_workers(max_workers: usize, per_worker_bytes: u64) -> Option<usize> {
     if max_workers <= 1 || native::in_parallel_worker() {
         return None;
     }
+    let Some(headroom) = available_headroom() else {
+        return Some(max_workers);
+    };
     let mut w = max_workers;
     while w >= 2 {
-        if let Some(probe_charge) =
-            WorkspaceCharge::try_retain_with(|| (w as u64).saturating_mul(per_worker_bytes))
-        {
-            drop(probe_charge);
+        let needed = rounded_logical_bytes((w as u64).saturating_mul(per_worker_bytes));
+        if needed <= headroom {
             return Some(w);
         }
         w /= 2;
@@ -685,13 +686,15 @@ where
                 if span < hint.min_starts {
                     return Ok(None);
                 }
-                let Some(workers) = reserve_workers(configured, per_worker_bytes) else {
-                    return Ok(None);
-                };
-                let partitions = ctx.graph.node_scan_partitions(workers * 8);
+                let partitions = ctx.graph.node_scan_partitions(configured * 8);
                 if partitions.len() < 2 {
                     return Ok(None);
                 }
+                let Some(workers) =
+                    reserve_workers(configured.min(partitions.len()), per_worker_bytes)
+                else {
+                    return Ok(None);
+                };
                 let chunk_size = hint.chunk_size(span, workers);
                 let mut acc = init_acc;
                 let cursor = AtomicUsize::new(0);
@@ -707,7 +710,7 @@ where
                 spawn_workers(
                     ctx,
                     &shared,
-                    workers.min(partitions.len()),
+                    workers,
                     &abort,
                     &mut acc,
                     |worker_ctx| work(worker_ctx, &source),
@@ -829,19 +832,20 @@ where
                 let mut handles = Vec::with_capacity(workers);
                 for _ in 0..workers {
                     handles.push(s.spawn(|| {
-                        let _ledger = relate_core::tokens::WorkerLedgerGuard::install(ledger_ref);
-                        let mut abort_guard = AbortOnDrop::new(abort);
-                        let _nest = native::WorkerNestGuard::enter();
-                        let profile = native::WorkerProfileGuard::enter(flags);
-                        let worker_graph = shared.materialize();
-                        let worker_ctx =
-                            ExecCtx::new(&worker_graph, params).with_principal(principal);
-                        let out = work(worker_ctx)?;
-                        abort_guard.disarm();
-                        // `work` has returned, so all worker-local `WalkTallies` and
-                        // `MemoState` guards have already dropped and flushed into TLS.
-                        let delta = profile.finish(&worker_graph);
-                        Ok((out, delta))
+                        relate_core::tokens::with_worker_ledger(ledger_ref, || {
+                            let mut abort_guard = AbortOnDrop::new(abort);
+                            let _nest = native::WorkerNestGuard::enter();
+                            let profile = native::WorkerProfileGuard::enter(flags);
+                            let worker_graph = shared.materialize();
+                            let worker_ctx =
+                                ExecCtx::new(&worker_graph, params).with_principal(principal);
+                            let out = work(worker_ctx)?;
+                            abort_guard.disarm();
+                            // `work` has returned, so all worker-local `WalkTallies` and
+                            // `MemoState` guards have already dropped and flushed into TLS.
+                            let delta = profile.finish(&worker_graph);
+                            Ok((out, delta))
+                        })
                     }));
                 }
                 handles.into_iter().map(|h| h.join()).collect()

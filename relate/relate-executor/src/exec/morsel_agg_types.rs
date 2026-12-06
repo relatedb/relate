@@ -499,6 +499,12 @@ impl AggAccum {
         Ok(())
     }
 
+    /// Merge a partial accumulator into `self`.
+    ///
+    /// Note: `Collect` (non-distinct) is handled here solely for serial
+    /// `SingleNode` post-merge (`finish_single_node`); parallel execution
+    /// excludes `CollectNode` / `CollectNodeProp` via
+    /// [`AggSpec::is_parallel_mergeable`] to preserve deterministic ordering.
     pub(super) fn merge_from(
         &mut self,
         other: Self,

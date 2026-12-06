@@ -100,3 +100,12 @@ external runtime dependency):
 - Dynamic hash-table aggregations (`MorselAgg` grouped sinks) and
   materialized-row pipelines remain serial until a thread-safe sub-ledger for
   dynamic per-worker growth lands in a follow-up change.
+
+## Later references
+
+- [[adr/0796-scoped-thread-safe-token-ledger-and-parallel-morsel-agg]] —
+  makes `TokenLedger` thread-safe and closure-scoped across `std::thread::scope`
+  workers, replaces upfront speculative `try_retain` worker probing with
+  side-effect-free `available_headroom()` sizing plus live per-worker
+  `WorkspaceCharge` reservations, and parallelizes grouped and ungrouped
+  `MorselAgg`.

@@ -192,6 +192,8 @@ impl StarDegreePlan {
             STAR_WORKER_BYTES,
             (0u128, false),
             |worker_ctx, source| {
+                let _worker_charge =
+                    relate_core::tokens::WorkspaceCharge::retain(STAR_WORKER_BYTES)?;
                 self.fold_hub_batches(worker_ctx, hub_target, |on_batch| {
                     source.for_each_batch(worker_ctx.graph, on_batch)
                 })
