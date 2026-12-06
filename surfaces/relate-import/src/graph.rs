@@ -4,13 +4,13 @@
 //! hit. Catalog state (theater, indexes) is delegated to an empty engine
 //! graph, so the checkpoint image is exactly what the engine writes.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
 use relate_engine_api::{CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport};
 use relate_executor::Graph;
+use rustc_hash::FxHashMap;
 
 use crate::codec::{decode, encode, to_u32, Cursor};
 use crate::spill::{SpillReader, SpillWriter};
@@ -21,7 +21,7 @@ const REL_REC: usize = 32;
 
 #[derive(Default)]
 struct Interner {
-    ids: HashMap<String, u32>,
+    ids: FxHashMap<String, u32>,
     names: Vec<String>,
 }
 
@@ -39,7 +39,7 @@ impl Interner {
 
 pub struct GraphBuilder {
     keys: Interner,
-    label_sets: HashMap<Vec<String>, u32>,
+    label_sets: FxHashMap<Vec<String>, u32>,
     label_list: Vec<Arc<Vec<String>>>,
     types: Interner,
     node_idx: SpillWriter,
@@ -59,7 +59,7 @@ impl GraphBuilder {
     pub fn new() -> Result<Self> {
         Ok(Self {
             keys: Interner::default(),
-            label_sets: HashMap::new(),
+            label_sets: FxHashMap::default(),
             label_list: Vec::new(),
             types: Interner::default(),
             node_idx: SpillWriter::new().map_err(io)?,
@@ -72,32 +72,23 @@ impl GraphBuilder {
         })
     }
 
-    fn props(&mut self, props: &[(String, Value)], to_rels: bool) -> Result<u64> {
-        if props.is_empty() {
-            return Ok(NO_PROPS);
-        }
-        let mut buf = std::mem::take(&mut self.scratch);
+    /// Encode `props` into the scratch buffer: a length prefix, the count,
+    /// then an interned key id and the value per property.
+    fn encode_props(&mut self, props: &[(&str, Value)]) {
+        let buf = &mut self.scratch;
         buf.clear();
         buf.extend_from_slice(&0u32.to_le_bytes());
         buf.extend_from_slice(&(to_u32(props.len())).to_le_bytes());
         for (key, value) in props {
             buf.extend_from_slice(&self.keys.id(key).to_le_bytes());
-            encode(value, &mut buf);
+            encode(value, buf);
         }
         let len = to_u32(buf.len() - 4);
         buf[..4].copy_from_slice(&len.to_le_bytes());
-        let writer = if to_rels {
-            &mut self.rel_props
-        } else {
-            &mut self.node_props
-        };
-        let at = writer.append(&buf).map_err(io)?;
-        self.scratch = buf;
-        Ok(at)
     }
 
     /// Add a node, returning its dense id.
-    pub fn add_node(&mut self, labels: &[String], props: &[(String, Value)]) -> Result<NodeId> {
+    pub fn add_node(&mut self, labels: &[String], props: &[(&str, Value)]) -> Result<NodeId> {
         let set = match self.label_sets.get(labels) {
             Some(id) => *id,
             None => {
@@ -107,7 +98,12 @@ impl GraphBuilder {
                 id
             }
         };
-        let off = self.props(props, false)?;
+        let off = if props.is_empty() {
+            NO_PROPS
+        } else {
+            self.encode_props(props);
+            self.node_props.append(&self.scratch).map_err(io)?
+        };
         let mut rec = [0u8; NODE_REC];
         rec[..4].copy_from_slice(&set.to_le_bytes());
         rec[8..].copy_from_slice(&off.to_le_bytes());
@@ -121,10 +117,15 @@ impl GraphBuilder {
         start: NodeId,
         end: NodeId,
         rel_type: &str,
-        props: &[(String, Value)],
+        props: &[(&str, Value)],
     ) -> Result<RelId> {
         let ty = self.types.id(rel_type);
-        let off = self.props(props, true)?;
+        let off = if props.is_empty() {
+            NO_PROPS
+        } else {
+            self.encode_props(props);
+            self.rel_props.append(&self.scratch).map_err(io)?
+        };
         let mut rec = [0u8; REL_REC];
         rec[..8].copy_from_slice(&start.to_le_bytes());
         rec[8..16].copy_from_slice(&end.to_le_bytes());
@@ -341,7 +342,7 @@ mod tests {
     #[test]
     fn a_spill_read_failure_is_latched_not_skipped() {
         let mut b = GraphBuilder::new().unwrap();
-        b.add_node(&["P".to_string()], &[("n".to_string(), Value::Int(1))])
+        b.add_node(&["P".to_string()], &[("n", Value::Int(1))])
             .unwrap();
         let g = b.finish(Vec::new(), None).unwrap();
         assert!(g.node_at(0, 0).is_some() && g.fault().is_none());
