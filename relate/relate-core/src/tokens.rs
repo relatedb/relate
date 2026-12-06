@@ -167,6 +167,12 @@ impl TokenLedger {
         }
     }
 
+    /// The peak logical bytes reserved so far: the quantum-rounded peak a
+    /// receipt reports, asked of the ledger directly.
+    pub fn peak_logical_bytes(&self) -> u64 {
+        self.lock_state().peak_reserved
+    }
+
     pub fn receipt(&self, outcome: TokenOutcome) -> ExecutionReceipt {
         let state = self.lock_state();
         Self::receipt_locked(&state, outcome)

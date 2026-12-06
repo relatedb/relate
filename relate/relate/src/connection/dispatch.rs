@@ -357,9 +357,12 @@ impl Connection {
             Ok(reservation) => reservation,
             Err(error) => return QueryOutcome::not_admitted(Err(error)),
         };
-        if let Err(error) = self.charge_plan(memory, &mut reservation) {
-            return QueryOutcome::not_admitted(Err(error));
-        }
+        // Plan bytes reserved for an uncached run: held to the end of the
+        // statement, released after the reservation settles.
+        let plan_hold = match self.charge_plan(memory) {
+            Ok(hold) => hold,
+            Err(error) => return QueryOutcome::not_admitted(Err(error)),
+        };
         // The admission guard: installs the reserved ledger on this thread
         // for the statement's execution — a local (and the engaged check
         // below) because its exclusive-borrow lifetime cannot be co-owned
@@ -436,6 +439,7 @@ impl Connection {
         if let Some(reservation) = reservation {
             reservation.settle(&self.inner.resolved.budget, &mut outcome);
         }
+        drop(plan_hold);
         if let Ok(executed) = outcome.result.as_mut() {
             // The header both `Executed` variants carry (`Failed`
             // included — its columns are user-visible too), read through

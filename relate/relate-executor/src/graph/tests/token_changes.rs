@@ -19,7 +19,10 @@ fn token(graph: &Graph, name: &str) -> u32 {
 /// Drain the report as (tokens, schema flag).
 fn drained(graph: &Graph) -> (BTreeSet<u32>, bool) {
     let changes = graph.take_applied_token_changes();
-    (changes.tokens().collect(), changes.schema())
+    (
+        changes.tokens().into_iter().flatten().copied().collect(),
+        changes.schema(),
+    )
 }
 
 /// A create reports its label ids — and nothing for the property keys it

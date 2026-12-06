@@ -52,15 +52,15 @@ impl Default for AppliedTokenChanges {
 }
 
 impl AppliedTokenChanges {
-    /// The changed token ids, in no particular order, each once; none for a
-    /// schema change, which no footprint describes.
-    pub fn tokens(&self) -> impl Iterator<Item = u32> + '_ {
+    /// The changed token ids, in no particular order, each once; `None`
+    /// for a schema change — a distinct outcome from `Some` of an empty set
+    /// ("no token changed"), because a schema op invalidates everything no
+    /// footprint describes.
+    pub fn tokens(&self) -> Option<&HashSet<u32>> {
         match self {
-            Self::Tokens(tokens) => Some(tokens.iter().copied()),
+            Self::Tokens(tokens) => Some(tokens),
             Self::Schema => None,
         }
-        .into_iter()
-        .flatten()
     }
 
     /// Whether a schema op (an index, constraint or graph-type create/drop)
@@ -76,8 +76,11 @@ impl Graph {
     /// drain — the mutation seams' one call, at the point each still holds
     /// the entity version whose tokens it reports.
     pub(in crate::graph) fn note_changed_tokens(&self, tokens: impl IntoIterator<Item = u32>) {
-        if let AppliedTokenChanges::Tokens(set) = &mut *self.changed_tokens.lock().unwrap() {
-            set.extend(tokens);
+        match &mut *self.changed_tokens.lock().unwrap() {
+            AppliedTokenChanges::Tokens(set) => set.extend(tokens),
+            // A schema op already subsumes every token reported beside it,
+            // so the report is moot, not lost.
+            AppliedTokenChanges::Schema => {}
         }
     }
 
