@@ -449,12 +449,50 @@ fn parallel_morsel_agg_string_extremes_and_float_nan_duration_merges() {
     }
     let graph = b.done();
 
-    // Heap-owned String min/max + Float/Duration sum/avg across colliding Hub buckets.
-    for q in [
-        "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN h.bucket, min(x.tag), max(x.tag), sum(x.fclean), avg(x.fclean), sum(x.dur), avg(x.dur) ORDER BY h.bucket",
+    // Heap-owned String min/max + exact Float/Duration sum parity.
+    assert_agg_parity(
+        &graph,
         "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN min(x.tag), max(x.tag), sum(x.fclean), sum(x.dur)",
-    ] {
-        assert_agg_parity(&graph, q);
+    );
+
+    // Grouped String min/max + Float/Duration sum/avg across colliding Hub buckets.
+    // Pairwise `combine_means` vs running Welford mean can differ by ~1–2 IEEE-754
+    // ULPs / 1 ns on `avg`, while `min`, `max`, and `sum` are bit-for-bit identical.
+    let grp_q = "MATCH (x:Item)-[:IN_HUB]->(h:Hub) RETURN h.bucket, min(x.tag), max(x.tag), sum(x.fclean), avg(x.fclean), sum(x.dur), avg(x.dur) ORDER BY h.bucket";
+    let gs = with_query_threads(1, || exec_cypher(&graph, grp_q));
+    let gp = with_query_threads(4, || exec_cypher(&graph, grp_q));
+    assert_eq!(gs.rows.len(), gp.rows.len());
+    for (sr, pr) in gs.rows.iter().zip(gp.rows.iter()) {
+        assert_eq!(sr[0], pr[0]);
+        assert_eq!(sr[1], pr[1]);
+        assert_eq!(sr[2], pr[2]);
+        assert_eq!(sr[3], pr[3]);
+        match (&sr[4], &pr[4]) {
+            (Value::Float(a), Value::Float(b)) => {
+                assert!((a - b).abs() < 1e-11, "avg float drift: {a} vs {b}");
+            }
+            other => panic!("expected Float avg, got {other:?}"),
+        }
+        assert_eq!(sr[5], pr[5]);
+        match (&sr[6], &pr[6]) {
+            (
+                Value::Temporal(relate_core::Temporal::Duration {
+                    months: ma,
+                    days: da,
+                    nanos: na,
+                }),
+                Value::Temporal(relate_core::Temporal::Duration {
+                    months: mb,
+                    days: db,
+                    nanos: nb,
+                }),
+            ) => {
+                assert_eq!(ma, mb);
+                assert_eq!(da, db);
+                assert!((na - nb).abs() <= 2, "avg duration drift: {na} vs {nb}");
+            }
+            other => panic!("expected Duration avg, got {other:?}"),
+        }
     }
 
     // Float NaN propagation parity (compare via Debug/is_nan since NaN != NaN).
