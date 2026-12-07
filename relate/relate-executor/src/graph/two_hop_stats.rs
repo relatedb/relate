@@ -29,6 +29,16 @@ use super::{live_version, Graph};
 /// while bounding worst-case memory to ~200 KiB.
 pub(super) const MAX_TWO_HOP_ENTRIES: usize = 4096;
 
+/// Per-node cap on distinct incident relationship types (`in_degs.len() +
+/// out_degs.len()`). A node exceeding this aborts accumulation immediately
+/// rather than executing an `O(T^2)` inner loop.
+pub(super) const MAX_TWO_HOP_NODE_TYPES: usize = 64;
+
+/// Per-node cap on labels carried by a single middle node. A node exceeding
+/// this aborts accumulation immediately rather than multiplying inner-loop
+/// work by `O(L)`.
+pub(super) const MAX_TWO_HOP_NODE_LABELS: usize = 32;
+
 /// Canonical lookup key in [`TwoHopTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct TwoHopKey {
@@ -84,8 +94,7 @@ impl TwoHopTable {
         self.built
     }
 
-    /// Whether the entry cap [`MAX_TWO_HOP_ENTRIES`] was hit during build.
-    #[cfg(test)]
+    /// Whether the entry or per-node work cap was hit during build.
     pub(super) fn is_truncated(&self) -> bool {
         self.truncated
     }
@@ -94,6 +103,13 @@ impl TwoHopTable {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    fn mark_truncated(&mut self) {
+        self.truncated = true;
+        // Drop partial prefix sums so callers never observe an undercounted
+        // figure after short-circuiting remaining nodes.
+        self.entries.clear();
     }
 
     /// Look up one two-hop count.
@@ -122,7 +138,7 @@ impl TwoHopTable {
     }
 
     fn add_entry(&mut self, key: TwoHopKey, delta: u128) {
-        if delta == 0 {
+        if delta == 0 || self.truncated {
             return;
         }
         if let Some(slot) = self.entries.get_mut(&key) {
@@ -130,7 +146,7 @@ impl TwoHopTable {
             return;
         }
         if self.entries.len() >= MAX_TWO_HOP_ENTRIES {
-            self.truncated = true;
+            self.mark_truncated();
             return;
         }
         self.entries.insert(key, delta);
@@ -144,13 +160,16 @@ impl TwoHopTable {
         second_type: u32,
         delta: u128,
     ) {
-        if delta == 0 {
+        if delta == 0 || self.truncated {
             return;
         }
         // Record the unlabeled (all-middle-nodes) aggregate first so it has
         // priority if the table ever approaches MAX_TWO_HOP_ENTRIES.
         self.add_entry(TwoHopKey::new(shape, None, first_type, second_type), delta);
         for &label in labels {
+            if self.truncated {
+                return;
+            }
             self.add_entry(
                 TwoHopKey::new(shape, Some(label), first_type, second_type),
                 delta,
@@ -160,19 +179,32 @@ impl TwoHopTable {
 
     /// Accumulate one middle node's contributions across all three two-hop
     /// shapes. `in_degs` and `out_degs` must each contain at most one entry per
-    /// distinct `type_id` for this node.
+    /// distinct `type_id` for this node. Short-circuits immediately if the
+    /// table is already truncated or the node exceeds per-node type/label caps.
     pub(super) fn record_node(
         &mut self,
         labels: &[u32],
         in_degs: &[(u32, u64)],
         out_degs: &[(u32, u64)],
     ) {
+        if self.truncated {
+            return;
+        }
+        if labels.len() > MAX_TWO_HOP_NODE_LABELS
+            || in_degs.len().saturating_add(out_degs.len()) > MAX_TWO_HOP_NODE_TYPES
+        {
+            self.mark_truncated();
+            return;
+        }
         // InOut: ()-[:t1]->(m)-[:t2]->()
         for &(t1, d_in) in in_degs {
             if d_in == 0 {
                 continue;
             }
             for &(t2, d_out) in out_degs {
+                if self.truncated {
+                    return;
+                }
                 if d_out == 0 {
                     continue;
                 }
@@ -186,6 +218,9 @@ impl TwoHopTable {
                 continue;
             }
             for &(t2, d2) in &out_degs[i..] {
+                if self.truncated {
+                    return;
+                }
                 if d2 == 0 {
                     continue;
                 }
@@ -199,6 +234,9 @@ impl TwoHopTable {
                 continue;
             }
             for &(t2, d2) in &in_degs[i..] {
+                if self.truncated {
+                    return;
+                }
                 if d2 == 0 {
                     continue;
                 }
@@ -243,6 +281,9 @@ impl TwoHopTable {
         }
         let mut table = Self::new_built();
         for (node, degs) in &per_node {
+            if table.is_truncated() {
+                break;
+            }
             let node_labels = labels.get(*node);
             table.record_node(node_labels, &degs.incoming, &degs.outgoing);
         }
@@ -258,6 +299,9 @@ impl Graph {
         let mut table = TwoHopTable::new_built();
         let node_ids = self.nodes.keys();
         for node in node_ids {
+            if table.is_truncated() {
+                break;
+            }
             let live_labels = {
                 let Some(vers) = self.nodes.get(&node) else {
                     continue;

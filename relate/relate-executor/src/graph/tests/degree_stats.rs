@@ -5,7 +5,9 @@ use relate_planner::{DegreeDir, PatternStats, TwoHopShape};
 
 use super::*;
 use crate::graph::test_support::live_rows;
-use crate::graph::two_hop_stats::{TwoHopTable, MAX_TWO_HOP_ENTRIES};
+use crate::graph::two_hop_stats::{
+    TwoHopTable, MAX_TWO_HOP_ENTRIES, MAX_TWO_HOP_NODE_LABELS, MAX_TWO_HOP_NODE_TYPES,
+};
 use crate::GraphStats;
 
 fn named(name: &str) -> NamedToken {
@@ -353,16 +355,47 @@ fn two_hop_markov2_counts_exact_on_skewed_graph_across_seal_and_rebuild() {
 #[test]
 fn two_hop_table_respects_max_entries_cap_and_marks_truncated() {
     let mut table = TwoHopTable::new_built();
-    // 100 distinct out types on one node produces 100 * 101 / 2 = 5050 OutOut pairs > MAX_TWO_HOP_ENTRIES.
-    let out_degs: Vec<(u32, u64)> = (1..=100).map(|t| (t, 2)).collect();
-    table.record_node(&[], &[], &out_degs);
+    // Feed nodes well within per-node type/label caps whose combined distinct
+    // pairs exceed MAX_TWO_HOP_ENTRIES (10 nodes × 30 types => 4650 > 4096).
+    for group in 0..10u32 {
+        let base = group * 30 + 1;
+        let out_degs: Vec<(u32, u64)> = (base..base + 30).map(|t| (t, 2)).collect();
+        table.record_node(&[], &[], &out_degs);
+        if table.is_truncated() {
+            break;
+        }
+    }
 
-    assert_eq!(table.len(), MAX_TWO_HOP_ENTRIES);
     assert!(table.is_truncated());
-    // Early pair was retained with exact count 2 * 2 = 4.
-    assert_eq!(table.get(TwoHopShape::OutOut, None, 1, 1), Some(4));
-    // Unseen pair on a truncated table returns None rather than falsely claiming 0.
+    // Partial prefix sums are cleared on truncation so callers never observe
+    // an undercounted figure after short-circuiting.
+    assert_eq!(table.len(), 0);
+    assert!(table.len() <= MAX_TWO_HOP_ENTRIES);
+    assert_eq!(table.get(TwoHopShape::OutOut, None, 1, 1), None);
     assert_eq!(table.get(TwoHopShape::OutOut, None, 999, 1000), None);
+}
+
+#[test]
+fn two_hop_table_short_circuits_adversarial_node_caps() {
+    // Adversarial node exceeding MAX_TWO_HOP_NODE_TYPES short-circuits before
+    // any O(T^2) work.
+    let mut wide_types = TwoHopTable::new_built();
+    let many_types: Vec<(u32, u64)> = (1..=(MAX_TWO_HOP_NODE_TYPES as u32 + 1))
+        .map(|t| (t, 1))
+        .collect();
+    wide_types.record_node(&[1], &[], &many_types);
+    assert!(wide_types.is_truncated());
+    assert_eq!(wide_types.len(), 0);
+    assert_eq!(wide_types.get(TwoHopShape::OutOut, None, 1, 1), None);
+
+    // Adversarial node exceeding MAX_TWO_HOP_NODE_LABELS short-circuits before
+    // any O(L * T^2) work.
+    let mut wide_labels = TwoHopTable::new_built();
+    let many_labels: Vec<u32> = (1..=(MAX_TWO_HOP_NODE_LABELS as u32 + 1)).collect();
+    wide_labels.record_node(&many_labels, &[(1, 2)], &[(2, 3)]);
+    assert!(wide_labels.is_truncated());
+    assert_eq!(wide_labels.len(), 0);
+    assert_eq!(wide_labels.get(TwoHopShape::InOut, Some(1), 1, 2), None);
 }
 
 #[test]
