@@ -39,6 +39,7 @@ use crate::UsedSet;
 use super::anchor::Anchor;
 use super::fan_drivers::{FanConsumer, FanSource};
 use super::guard::{route_shape, Keep, Spelling};
+use super::ladder::LadderGate;
 use super::route::{PartitionArm, Route};
 use super::RouteCaches;
 
@@ -385,17 +386,8 @@ impl Route<'_> {
         let max = self.walk_max();
         let mut walk = ClassWalk::new(&self.search, s, e);
         let mut taken = 0usize;
-        let mut endpoints_checked = false;
-        for length in self.shape.min..=max {
-            if self.halted() {
-                break;
-            }
-            if length > 0 && !endpoints_checked {
-                endpoints_checked = true;
-                if !self.qpp_endpoints_admitted(s, e)? {
-                    break;
-                }
-            }
+        let mut gate = LadderGate::skipping_to_closed((s, e), self.shape.min, max);
+        while let Some(length) = gate.next(self)? {
             let full = match keep {
                 Keep::Groups(k) => {
                     let mut class_count: u128 = 0;

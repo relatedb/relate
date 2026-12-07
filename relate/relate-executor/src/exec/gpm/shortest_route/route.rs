@@ -28,6 +28,7 @@ use super::anchor::Anchor;
 use super::filters::{PathFilter, RouteFilters};
 use super::guard::{InnerNode, InnerPlan, Keep, QppInner, Shape};
 use super::k_select;
+use super::ladder::LadderGate;
 use super::memoised_verdicts;
 #[cfg(test)]
 use super::note_qpp_plan;
@@ -51,37 +52,6 @@ pub(super) enum PartitionArm {
     Counted(Keep),
     /// The search's own trails.
     Plain,
-}
-
-/// The "does this length run?" gate of one (s, e) pair's length ladder: the
-/// consumer's halt first, then the QPP endpoint admission — the pair's own
-/// fact, asked once at the first positive length (the zero-length path has
-/// no hop for the QPP to take) and not again at later lengths. A `false`
-/// answer ends the ladder.
-pub(super) struct LadderGate {
-    pair: (NodeId, NodeId),
-    endpoints_passed: bool,
-}
-
-impl LadderGate {
-    pub(super) fn new(pair: (NodeId, NodeId)) -> Self {
-        Self {
-            pair,
-            endpoints_passed: false,
-        }
-    }
-
-    pub(super) fn admits(&mut self, route: &Route<'_>, length: u32) -> Result<bool> {
-        if route.halted() {
-            return Ok(false);
-        }
-        if length == 0 || self.endpoints_passed {
-            return Ok(true);
-        }
-        let (s, e) = self.pair;
-        self.endpoints_passed = route.qpp_endpoints_admitted(s, e)?;
-        Ok(self.endpoints_passed)
-    }
 }
 
 /// One routed pattern evaluated against one input row.
@@ -482,7 +452,7 @@ impl<'a> Route<'a> {
 
     /// Whether the QPP's head and tail inner filters admit the pair — the
     /// pair's own fact, independent of any length. Ladders ask it through
-    /// [`LadderGate`]; the plain partition asks once.
+    /// [`LadderGate`](super::ladder::LadderGate); the plain partition asks once.
     pub(super) fn qpp_endpoints_admitted(&self, head_at: NodeId, tail_at: NodeId) -> Result<bool> {
         let Some(filters) = self.qpp_filters.as_ref() else {
             return Ok(true);
@@ -560,13 +530,8 @@ impl<'a> Route<'a> {
     ) -> Result<()> {
         let max = self.walk_max();
         let mut walk = trail_walk::TrailWalk::new(self, s, e, srow);
-        let mut gate = LadderGate::new((s, e));
-        for length in self.shape.min..=max {
-            // The ladder head, like `select_k`'s: the consumer's halt, then
-            // the QPP endpoint gate.
-            if !gate.admits(self, length)? {
-                break;
-            }
+        let mut gate = LadderGate::new((s, e), self.shape.min, max);
+        while let Some(length) = gate.next(self)? {
             if walk.any_of_length(length, out)? {
                 return Ok(());
             }
