@@ -26,41 +26,37 @@ enum Part {
 pub(super) struct Pattern(Vec<Part>);
 
 impl Pattern {
-    /// The pattern of `term`, `None` when it holds no unescaped `*` or
-    /// `?` (an ordinary term), or a typed syntax error when it holds more
-    /// than [`MAX_WILDCARD_PARTS`] parts. The term is lowercased first: Lucene
-    /// normalises wildcard terms with the lowercase filter only. A caller
-    /// whose analyzer folds folds the term before parsing (folding leaves
-    /// `*`, `?` and `\` alone), so `?` counts one character of the folded
-    /// token: `stra?e` does not match `strasse`, deliberately not special-
-    /// cased.
-    pub(super) fn parse(term: &str) -> Result<Option<Self>> {
+    /// Compile a wildcard `term` already known to hold an unescaped `*` or `?`
+    /// (verified via [`Self::is_wildcard`]), or return a typed syntax error
+    /// when it holds more than [`MAX_WILDCARD_PARTS`] parts. The term is
+    /// lowercased first: Lucene normalises wildcard terms with the lowercase
+    /// filter only. A caller whose analyzer folds folds the term before
+    /// compiling (folding leaves `*`, `?` and `\` alone), so `?` counts one
+    /// character of the folded token: `stra?e` does not match `strasse`,
+    /// deliberately not special-cased.
+    pub(super) fn wildcard(term: &str) -> Result<Self> {
+        debug_assert!(
+            Self::is_wildcard(term),
+            "Pattern::wildcard requires an unescaped `*` or `?`"
+        );
         let mut parts = Vec::new();
-        let mut wild = false;
         let mut chars = term.chars().flat_map(char::to_lowercase);
         while let Some(c) = chars.next() {
             parts.push(match c {
                 '*' => {
-                    wild = true;
                     // `**` is `*`.
                     if parts.last() == Some(&Part::Run) {
                         continue;
                     }
                     Part::Run
                 }
-                '?' => {
-                    wild = true;
-                    Part::One
-                }
+                '?' => Part::One,
                 '\\' => match chars.next() {
                     Some(escaped) => Part::Literal(escaped),
                     None => Part::Literal('\\'),
                 },
                 other => Part::Literal(other),
             });
-        }
-        if !wild {
-            return Ok(None);
         }
         if parts.len() > MAX_WILDCARD_PARTS {
             return Err(Error::syntax(format!(
@@ -69,12 +65,11 @@ impl Pattern {
                 parts.len()
             )));
         }
-        Ok(Some(Self(parts)))
+        Ok(Self(parts))
     }
 
-    /// Whether `term` holds an unescaped `*` or `?` — the test
-    /// [`Self::parse`] makes, without building the pattern or applying its
-    /// part cap.
+    /// Whether `term` holds an unescaped `*` or `?`, without building the
+    /// pattern or applying its part cap. Call before [`Self::wildcard`].
     pub(super) fn is_wildcard(term: &str) -> bool {
         let mut chars = term.chars();
         while let Some(c) = chars.next() {
@@ -93,9 +88,8 @@ impl Pattern {
     /// the part cap.
     #[cfg(test)]
     pub(super) fn must_parse(term: &str) -> Self {
-        Self::parse(term)
-            .expect("within the part cap")
-            .expect("a wildcard term")
+        assert!(Self::is_wildcard(term), "a wildcard term");
+        Self::wildcard(term).expect("within the part cap")
     }
 
     /// Whether the whole of `term` matches the pattern (iterative glob with
@@ -153,9 +147,9 @@ mod tests {
 
     #[test]
     fn plain_terms_are_not_patterns() {
-        assert_eq!(Pattern::parse("kollegger").unwrap(), None);
+        assert!(!Pattern::is_wildcard("kollegger"));
         // An escaped wildcard character is literal, so no wildcard remains.
-        assert_eq!(Pattern::parse(r"kollegger\*").unwrap(), None);
+        assert!(!Pattern::is_wildcard(r"kollegger\*"));
     }
 
     #[test]

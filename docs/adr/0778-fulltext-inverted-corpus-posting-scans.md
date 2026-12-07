@@ -154,3 +154,7 @@ to a constant — the scan cost is what a cross-statement corpus cache
   into graph-level lazy slots shared across statements with selective
   write-dirt invalidation, keeping the per-statement memo as the fallback for
   uncommitted overlays and declined snapshots.
+- [ADR-0805](./0805-fulltext-phrase-terms-and-query-escaping.md) extends each
+  term's posting list to `TermPostings` with a packed flat `positions: Vec<u32>`
+  array and 8-byte `Posting { doc, pos_end }` to evaluate exact phrase terms
+  directly over the inverted corpus.

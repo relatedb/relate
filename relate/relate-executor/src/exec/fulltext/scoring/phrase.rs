@@ -1,0 +1,264 @@
+//! Exact-phrase scheduling, shortest-df-first posting intersection, and
+//! monotonic zero-alloc position verification (ADR-0805).
+
+use super::super::query::Phrase;
+use super::{bm25_idf, bm25_score, Add};
+use crate::fulltext_corpus::{FieldStats, TermPostings};
+
+/// One phrase term's posting list paired with its query-relative position
+/// offset from the phrase's first term.
+#[derive(Clone, Copy)]
+struct PhrasePostings<'a> {
+    postings: &'a TermPostings,
+    offset: u32,
+}
+
+/// An exact phrase whose terms all exist in one field: `phrase_idf` summed
+/// in query term order (bit-identical to the forward walk), beside the
+/// shortest-df `lead` posting list and the remaining `followers` sorted by
+/// df ascending so intersection skips non-matching documents in
+/// `O(df_min log df_max)`.
+pub(super) struct ScheduledPhrase<'a> {
+    phrase_idf: f64,
+    lead: PhrasePostings<'a>,
+    followers: Vec<PhrasePostings<'a>>,
+}
+
+impl<'a> ScheduledPhrase<'a> {
+    /// Resolve `phrase` against `stat`, returning `None` if any term is
+    /// absent from the field.
+    pub(super) fn schedule(phrase: &Phrase, stat: &'a FieldStats) -> Option<Self> {
+        let n = stat.n();
+        let mut phrase_idf = 0.0;
+        let mut terms: Vec<PhrasePostings<'a>> = Vec::with_capacity(phrase.len());
+        for pt in phrase.iter() {
+            let postings = stat.postings.get(&pt.term)?;
+            phrase_idf += bm25_idf(n, postings.df() as f64);
+            terms.push(PhrasePostings {
+                postings,
+                offset: pt.offset,
+            });
+        }
+        terms.sort_by_key(|term| term.postings.df());
+        let mut iter = terms.into_iter();
+        let lead = iter.next().expect("Phrase is non-empty by construction");
+        Some(Self {
+            phrase_idf,
+            lead,
+            followers: iter.collect(),
+        })
+    }
+
+    /// Upper bound on matching documents: at most the shortest posting list.
+    pub(super) fn upper_bound(&self) -> usize {
+        self.lead.postings.df()
+    }
+
+    /// Intersect the phrase's posting lists shortest-first using monotonic
+    /// seek cursors, read `positions` only for documents carrying every
+    /// phrase term, and emit one BM25 `Add` per matching document.
+    pub(super) fn emit_adds(&self, field: usize, stat: &FieldStats, adds: &mut Vec<Add>) {
+        let avgdl = stat.avgdl();
+        let lead_postings = self.lead.postings.postings();
+        let mut lead_idx = 0usize;
+        let mut cursors: Vec<PhraseFollower<'_>> = self
+            .followers
+            .iter()
+            .copied()
+            .map(PhraseFollower::new)
+            .collect();
+        'docs: while let Some(posting) = lead_postings.get(lead_idx) {
+            let doc = posting.doc;
+            for follower in &mut cursors {
+                let Some(found_doc) = follower.seek_doc(doc) else {
+                    return;
+                };
+                if found_doc != doc {
+                    if self.lead.postings.seek(&mut lead_idx, found_doc).is_none() {
+                        return;
+                    }
+                    continue 'docs;
+                }
+            }
+            let freq = count_phrase_occurrences(self.lead, lead_idx, &mut cursors);
+            if freq > 0 {
+                let score = bm25_score(
+                    1.0,
+                    self.phrase_idf,
+                    f64::from(freq),
+                    stat.doc_len(doc),
+                    avgdl,
+                );
+                adds.push(Add {
+                    doc,
+                    field,
+                    alt: 0,
+                    score,
+                });
+            }
+            lead_idx += 1;
+        }
+    }
+}
+
+/// Outcome of seeking one follower's position cursor to a target position.
+enum Seek {
+    /// The follower carries `target` exactly.
+    Exact,
+    /// The follower skipped past `target` (a larger position remains).
+    Past,
+    /// The follower's position slice is exhausted — no later anchor can match.
+    Exhausted,
+}
+
+/// Per-follower monotonic seek state across one phrase's candidate documents
+/// and their position slices.
+struct PhraseFollower<'a> {
+    term: PhrasePostings<'a>,
+    doc_cursor: usize,
+    pos_cursor: usize,
+}
+
+impl<'a> PhraseFollower<'a> {
+    fn new(term: PhrasePostings<'a>) -> Self {
+        Self {
+            term,
+            doc_cursor: 0,
+            pos_cursor: 0,
+        }
+    }
+
+    /// Advance `doc_cursor` monotonically to the first posting with
+    /// `posting.doc >= doc`, resetting `pos_cursor` so both cursors transition
+    /// together, and returning its document id or `None` when exhausted.
+    fn seek_doc(&mut self, doc: u32) -> Option<u32> {
+        self.pos_cursor = 0;
+        self.term.postings.seek(&mut self.doc_cursor, doc)
+    }
+
+    /// Advance `pos_cursor` monotonically to the first position `>= target`
+    /// in the document currently addressed by `doc_cursor`. Callers must
+    /// supply strictly increasing `target` values for one document, so each
+    /// position slice is scanned at most once.
+    fn seek_at(&mut self, target: u32) -> Seek {
+        let positions = self.term.postings.positions_at(self.doc_cursor);
+        let mut cur = self.pos_cursor;
+        while cur < positions.len() && positions[cur] < target {
+            cur += 1;
+        }
+        self.pos_cursor = cur;
+        match positions.get(cur) {
+            None => Seek::Exhausted,
+            Some(&pos) if pos == target => Seek::Exact,
+            Some(_) => Seek::Past,
+        }
+    }
+}
+
+/// Count exact adjacent occurrences of `(lead, followers)` in the candidate
+/// document currently addressed by `lead_idx` and each follower's `doc_cursor`
+/// (whose `pos_cursor` was reset by [`PhraseFollower::seek_doc`]).
+///
+/// Advances each follower's `pos_cursor` monotonically across its strictly
+/// ascending position slice in `O(Σ tf_i)` with zero inner-loop allocation.
+fn count_phrase_occurrences(
+    lead: PhrasePostings<'_>,
+    lead_idx: usize,
+    followers: &mut [PhraseFollower<'_>],
+) -> u32 {
+    let mut freq = 0u32;
+    'anchor: for &anchor_pos in lead.postings.positions_at(lead_idx) {
+        let Some(base) = anchor_pos.checked_sub(lead.offset) else {
+            continue;
+        };
+        for follower in followers.iter_mut() {
+            let Some(target) = base.checked_add(follower.term.offset) else {
+                return freq;
+            };
+            match follower.seek_at(target) {
+                Seek::Exact => {}
+                Seek::Past => continue 'anchor,
+                Seek::Exhausted => return freq,
+            }
+        }
+        freq += 1;
+    }
+    freq
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use super::super::super::query::{Occur, Phrase};
+    use super::super::{bm25_idf, bm25_score, clause_matches, FieldMatch, ResolvedClause};
+    use crate::fulltext_corpus::{Corpus, CorpusField, FieldStats, TermPostings};
+    use crate::overlay::ExecGraph;
+
+    #[test]
+    fn phrase_matching_counts_exact_adjacent_and_gap_occurrences() {
+        let g = crate::graph::Graph::default();
+        let graph = ExecGraph::read(&g);
+
+        // Doc 0: "a a a" -> positions a:[0,1,2]
+        // Doc 1: "a b a b a" -> positions a:[0,2,4], b:[1,3]
+        // Doc 2: "b a" -> positions b:[0], a:[1]
+        // Doc 3: "a _ _ b" (stop-word gap of 2) -> positions a:[0], b:[3]
+        let mut a = TermPostings::default();
+        a.push_doc(0, [0, 1, 2]);
+        a.push_doc(1, [0, 2, 4]);
+        a.push_doc(2, [1]);
+        a.push_doc(3, [0]);
+        let mut b = TermPostings::default();
+        b.push_doc(1, [1, 3]);
+        b.push_doc(2, [0]);
+        b.push_doc(3, [3]);
+
+        let corpus = Corpus {
+            docs: vec![0, 1, 2, 3],
+            fields: vec![CorpusField {
+                property: Arc::from("text"),
+                stats: FieldStats {
+                    docs: 4,
+                    total_len: 12,
+                    postings: HashMap::from([("a".to_string(), a), ("b".to_string(), b)]),
+                    lengths: vec![3, 5, 2, 2],
+                },
+            }],
+        };
+
+        let run = |terms: &[(&str, u32)]| {
+            let clause = ResolvedClause {
+                occur: Occur::Should,
+                boost: 1.0,
+                fields: vec![(0, FieldMatch::Phrase(Phrase::from_test_terms(terms)))],
+            };
+            clause_matches(&graph, &clause, &corpus).unwrap()
+        };
+
+        // `"a a"` matches doc 0 twice (0..2, 1..3) and no other doc.
+        let aa = run(&[("a", 0), ("a", 1)]);
+        assert_eq!(aa.docs().collect::<Vec<_>>(), [0]);
+        let expected_aa = bm25_score(1.0, 2.0 * bm25_idf(4.0, 4.0), 2.0, 3.0, 3.0);
+        assert_eq!(aa.score_of(0), Some(expected_aa));
+
+        // `"a b a"` matches doc 1 twice (0..3, 2..5), not doc 2 (wrong order) or doc 3 (gap).
+        let aba = run(&[("a", 0), ("b", 1), ("a", 2)]);
+        assert_eq!(aba.docs().collect::<Vec<_>>(), [1]);
+        let phrase_idf = bm25_idf(4.0, 4.0) + bm25_idf(4.0, 3.0) + bm25_idf(4.0, 4.0);
+        let expected_aba = bm25_score(1.0, phrase_idf, 2.0, 5.0, 3.0);
+        assert_eq!(aba.score_of(1), Some(expected_aba));
+
+        // `"a _ _ b"` (offset 3) matches doc 1 (`a@0`, `b@3`) and doc 3 (`a@0`, `b@3`).
+        let gap = run(&[("a", 0), ("b", 3)]);
+        assert_eq!(gap.docs().collect::<Vec<_>>(), [1, 3]);
+        // `"a _ _ _ b"` (offset 4) matches no doc.
+        let wider = run(&[("a", 0), ("b", 4)]);
+        assert_eq!(wider.entry_count(), 0);
+
+        // Absent term matches nothing.
+        let missing = run(&[("a", 0), ("missing", 1)]);
+        assert_eq!(missing.entry_count(), 0);
+    }
+}

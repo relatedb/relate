@@ -59,18 +59,100 @@ impl FulltextCorpusKey {
     }
 }
 
-/// One posting: the document — its index into `Corpus::docs` — carries
-/// the term `tf` times in the field. Entries sit per `(field, term)`,
-/// ascending by document.
+/// One posting: the document — its index into `Corpus::docs` — beside the
+/// exclusive end offset `pos_end` of its occurrences inside the owning
+/// [`TermPostings::positions`] slice (ADR-0805). Entries sit per
+/// `(field, term)`, ascending by document. Keeping `Posting` at 8 bytes
+/// leaves single-term, fuzzy, and wildcard scans touching `postings` alone
+/// (`tf = pos_end - prev_pos_end`) while phrase scans read `positions` only
+/// for surviving documents.
 #[derive(Debug)]
 pub(crate) struct Posting {
     pub(crate) doc: u32,
-    pub(crate) tf: u32,
+    pos_end: u32,
+}
+
+/// One term's inverted list inside a field (ADR-0805): the ascending
+/// per-document [`Posting`] headers beside one packed flat array of
+/// token positions (`positions`), where posting `i` owns
+/// `positions[prev_pos_end..postings[i].pos_end]`.
+#[derive(Debug, Default)]
+pub(crate) struct TermPostings {
+    postings: Vec<Posting>,
+    positions: Vec<u32>,
+}
+
+impl TermPostings {
+    /// Read-only view of the ascending per-document posting headers.
+    pub(crate) fn postings(&self) -> &[Posting] {
+        &self.postings
+    }
+
+    /// Document frequency: one posting per carrying document.
+    pub(crate) fn df(&self) -> usize {
+        self.postings.len()
+    }
+
+    /// Advance `cursor` monotonically to the first posting with
+    /// `posting.doc >= doc`, returning its document id or `None` when
+    /// exhausted.
+    pub(crate) fn seek(&self, cursor: &mut usize, doc: u32) -> Option<u32> {
+        let cur = *cursor;
+        let next = cur + self.postings[cur..].partition_point(|p| p.doc < doc);
+        *cursor = next;
+        self.postings.get(next).map(|p| p.doc)
+    }
+
+    /// The strictly ascending token positions of the `index`-th carrying
+    /// document.
+    pub(crate) fn positions_at(&self, index: usize) -> &[u32] {
+        let start = if index == 0 {
+            0
+        } else {
+            self.postings[index - 1].pos_end as usize
+        };
+        let end = self.postings[index].pos_end as usize;
+        &self.positions[start..end]
+    }
+
+    /// `(doc, tf)` for every carrying document, ascending by `doc`, without
+    /// touching `positions`.
+    pub(crate) fn doc_tf_iter(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let mut prev_end = 0u32;
+        self.postings.iter().map(move |posting| {
+            let tf = posting.pos_end - prev_end;
+            prev_end = posting.pos_end;
+            (posting.doc, tf)
+        })
+    }
+
+    /// Append one document's strictly ascending positions for this term.
+    pub(crate) fn push_doc(&mut self, doc: u32, positions: impl IntoIterator<Item = u32>) {
+        debug_assert!(
+            self.postings.last().is_none_or(|p| p.doc < doc),
+            "postings must be appended in strictly ascending unique doc order (got {doc})"
+        );
+        let before = self.positions.len();
+        self.positions.extend(positions);
+        assert!(
+            self.positions.len() > before,
+            "a posting must carry at least one position"
+        );
+        let pos_end = u32::try_from(self.positions.len())
+            .expect("a fulltext term holds at most u32::MAX occurrences in a field");
+        self.postings.push(Posting { doc, pos_end });
+    }
+
+    /// Retained allocation of the posting headers and flat position array.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.postings.capacity() * std::mem::size_of::<Posting>()
+            + self.positions.capacity() * std::mem::size_of::<u32>()
+    }
 }
 
 /// Per-field corpus statistics beside the field's postings: how many
 /// indexed entities carry the field, the field's total token count (for
-/// `avgdl`), the term → documents postings, and each document's field
+/// `avgdl`), the term → positional postings, and each document's field
 /// length (BM25 `dl`), parallel to `Corpus::docs` and set exactly where
 /// the document carries tokens in the field. A term's document
 /// frequency is its posting list's length — one entry per carrying
@@ -80,20 +162,37 @@ pub(crate) struct Posting {
 pub(crate) struct FieldStats {
     pub(crate) docs: usize,
     pub(crate) total_len: usize,
-    pub(crate) postings: HashMap<String, Vec<Posting>>,
+    pub(crate) postings: HashMap<String, TermPostings>,
     pub(crate) lengths: Vec<u32>,
 }
 
 impl FieldStats {
+    /// Document count `N` as `f64` for BM25 IDF.
+    pub(crate) fn n(&self) -> f64 {
+        self.docs as f64
+    }
+
+    /// Average field length (`total_len / docs`) for BM25 normalization.
+    /// Callers must hold a non-empty field (`self.docs > 0`), which holds for
+    /// every field with at least one matched posting.
+    pub(crate) fn avgdl(&self) -> f64 {
+        self.total_len as f64 / self.n()
+    }
+
+    /// Document `doc`'s field length `dl` as `f64` for BM25 normalization.
+    pub(crate) fn doc_len(&self, doc: u32) -> f64 {
+        f64::from(self.lengths[doc as usize])
+    }
+
     /// The statistics' retained allocation: the postings map's slot
-    /// array beside each term's text and each list's entries, and the
-    /// length column's slots.
+    /// array beside each term's text, each list's posting headers and
+    /// packed positions, and the length column's slots.
     pub(crate) fn heap_bytes(&self) -> usize {
         let mut bytes = self.lengths.capacity() * std::mem::size_of::<u32>();
         bytes += self.postings.capacity()
-            * (std::mem::size_of::<String>() + std::mem::size_of::<Vec<Posting>>());
-        for (term, postings) in &self.postings {
-            bytes += term.len() + postings.capacity() * std::mem::size_of::<Posting>();
+            * (std::mem::size_of::<String>() + std::mem::size_of::<TermPostings>());
+        for (term, term_postings) in &self.postings {
+            bytes += term.len() + term_postings.heap_bytes();
         }
         bytes
     }

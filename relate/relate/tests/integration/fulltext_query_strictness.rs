@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::connection;
+use common::fulltext::assert_syntax_error_naming_char_on_both_paths;
 use common::fulltext::assert_syntax_error_on_both_paths;
 use common::fulltext::fulltext_agree;
 use common::fulltext::sorted_names;
@@ -35,8 +36,8 @@ fn strictness_store() -> relate::Connection {
 }
 
 /// Grouping, field groups, ranges, regular expressions, the `+`/`-`/`!`
-/// modifiers and multi-term phrases: each is rejected, where the parser
-/// before the fix answered a plausible-looking wrong set.
+/// modifiers, phrase slop, and stray colons: each is rejected, where the
+/// parser before the fix answered a plausible-looking wrong set.
 #[test]
 fn unsupported_lucene_constructs_are_syntax_errors_on_both_paths() {
     let mut c = strictness_store();
@@ -57,8 +58,33 @@ fn unsupported_lucene_constructs_are_syntax_errors_on_both_paths() {
             "alpha !beta",
             "alpha AND !beta",
             "alpha AND -beta",
-            "\"alpha beta\"",
             "\"alpha beta\"~2",
+            "GPT-4: overview",
+            "what is (attention)?",
+            "a:b:c",
+        ],
+    );
+}
+
+/// Natural-language inputs containing unsupported or malformed syntax
+/// characters fail with a typed syntax error naming the exact offending
+/// character on both entry points so agents can escape or quote it
+/// mechanically (ADR-0805).
+#[test]
+fn syntax_errors_name_the_offending_character_on_both_paths() {
+    let mut c = strictness_store();
+    assert_syntax_error_naming_char_on_both_paths(
+        &mut c,
+        ("Doc", "ft"),
+        &[
+            ("GPT-4: overview", ':'),
+            ("what is (attention)?", '('),
+            ("title:[b TO c]", '['),
+            ("/gam.*/", '/'),
+            ("+alpha", '+'),
+            ("-alpha", '-'),
+            ("!alpha", '!'),
+            ("\"alpha beta\"~2", '~'),
         ],
     );
 }

@@ -1,9 +1,10 @@
-//! The fulltext test family's shared scaffolding, used by exactly the two
-//! fulltext integration-test crates (`fulltext_search_semantics.rs` and
-//! `fulltext_folding.rs`): the one spelling of each entry-point statement
+//! The fulltext test family's shared scaffolding, used by the fulltext
+//! integration-test modules (`fulltext_search_semantics.rs`,
+//! `fulltext_folding.rs`, `fulltext_query_strictness.rs`, and
+//! `fulltext_phrases.rs`): the one spelling of each entry-point statement
 //! (the SEARCH-clause prefix and the `queryNodes` call), the two
 //! entry-point wrappers over them, the entry-point agreement helper, the
-//! ranked-hit extractors, and the shared query-syntax rejection check.
+//! ranked-hit extractors, and the shared query-syntax rejection checks.
 
 use super::{assert_syntax_error, run};
 
@@ -165,28 +166,60 @@ pub fn fulltext_agree(
     clause
 }
 
+/// Run one rejected query through both the SEARCH clause and `queryNodes`,
+/// asserting both fail with a typed syntax error, and return their errors.
+fn syntax_errors_on_both_paths(
+    c: &mut relate::Connection,
+    (label, index): (&str, &str),
+    query: &str,
+) -> (relate::Error, relate::Error) {
+    let search_err = c
+        .query(&format!(
+            "{} RETURN n.name",
+            search_statement(label, index, query, AnalyzerOverride::Absent, 5)
+        ))
+        .expect_err(query);
+    assert_syntax_error(&search_err);
+    let proc_err = c
+        .query(&format!(
+            "{} YIELD node RETURN node.name",
+            procedure_statement(index, query)
+        ))
+        .expect_err(query);
+    assert_syntax_error(&proc_err);
+    (search_err, proc_err)
+}
+
 /// Each query is a syntax error through the SEARCH clause and through
 /// `queryNodes` on `(label, index)` — the shared rejection check of the
 /// fulltext query-syntax test crates, over the same statement builders.
 pub fn assert_syntax_error_on_both_paths(
     c: &mut relate::Connection,
-    (label, index): (&str, &str),
+    target: (&str, &str),
     queries: &[&str],
 ) {
     for query in queries {
-        let error = c
-            .query(&format!(
-                "{} RETURN n.name",
-                search_statement(label, index, query, AnalyzerOverride::Absent, 5)
-            ))
-            .expect_err(query);
-        assert_syntax_error(&error);
-        let error = c
-            .query(&format!(
-                "{} YIELD node RETURN node.name",
-                procedure_statement(index, query)
-            ))
-            .expect_err(query);
-        assert_syntax_error(&error);
+        syntax_errors_on_both_paths(c, target, query);
+    }
+}
+
+/// Each `(query, offending)` pair fails with a typed syntax error naming
+/// `` `{offending}` `` on both the SEARCH clause and `queryNodes` (ADR-0805).
+pub fn assert_syntax_error_naming_char_on_both_paths(
+    c: &mut relate::Connection,
+    target: (&str, &str),
+    cases: &[(&str, char)],
+) {
+    for &(query, offending) in cases {
+        let needle = format!("`{offending}`");
+        let (search_err, proc_err) = syntax_errors_on_both_paths(c, target, query);
+        assert!(
+            search_err.to_string().contains(&needle),
+            "{query} via SEARCH missing {needle}: {search_err}"
+        );
+        assert!(
+            proc_err.to_string().contains(&needle),
+            "{query} via queryNodes missing {needle}: {proc_err}"
+        );
     }
 }

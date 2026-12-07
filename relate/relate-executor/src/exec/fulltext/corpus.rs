@@ -14,29 +14,11 @@ use relate_core::{PropertyMap, Value};
 use super::Analyzer;
 use crate::exec::candidates::{enumerated_node_prop, index_population, node_population_ids};
 use crate::exec::kernels::memo::MemoLedger;
-use crate::fulltext_corpus::{Corpus, CorpusField, FieldStats, FulltextCorpusKey, Posting};
+use crate::fulltext_corpus::{Corpus, CorpusField, FieldStats, FulltextCorpusKey, TermPostings};
 use crate::metrics::MemoCounters;
 use crate::overlay::ExecGraph;
 use crate::recency::RecencySlots;
 use crate::redo::IndexDetailSpec;
-
-/// The tokens a value contributes to a fulltext field: a string through
-/// the index's analyzer, a list element-wise, recursively (Neo4j fulltext
-/// indexes string arrays), anything else nothing. The recursion is
-/// unreachable for stored data — a nested list cannot be a property value
-/// at all (live 2026.10.1 rejects it with 22N39, "cannot be stored in
-/// properties") — but it keeps the walker total over the value model
-/// instead of silently dropping an inner list.
-pub(super) fn value_tokens(value: &Value, index: Analyzer) -> Vec<String> {
-    match value {
-        Value::String(text) => index.analyze(text),
-        Value::List(values) => values
-            .iter()
-            .flat_map(|value| value_tokens(value, index))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
 
 /// Where a document's field value comes from, typed by arm — never a
 /// nullable record standing in for the node arm's graph read.
@@ -126,7 +108,7 @@ fn build_corpus(graph: &ExecGraph<'_>, detail: &IndexDetailSpec, index: Analyzer
             // the field).
             let mut tokens = source
                 .value(graph, *id, &field.property)
-                .map(|value| value_tokens(value.as_ref(), index))
+                .map(|value| index.value_positioned_tokens(value.as_ref()))
                 .unwrap_or_default();
             if tokens.is_empty() {
                 continue;
@@ -142,21 +124,22 @@ fn build_corpus(graph: &ExecGraph<'_>, detail: &IndexDetailSpec, index: Analyzer
                 .expect("a fulltext field holds at most u32::MAX tokens");
             stat.lengths[doc as usize] = length;
             // One posting per distinct term the document carries in
-            // the field, holding its term frequency — the tokens
-            // sorted and the runs folded, no per-document hash table,
-            // the term looked up before it is cloned so a repeated
-            // term never allocates its key again.
+            // the field, beside its strictly ascending positions —
+            // `PositionedToken` orders by `(term, pos)`, so one
+            // `sort_unstable` groups runs and orders positions without
+            // a per-document hash table, and the term is looked up
+            // before cloning so a repeated term never allocates its
+            // key again.
             tokens.sort_unstable();
-            for run in tokens.chunk_by(|a, b| a == b) {
-                let posting = Posting {
-                    doc,
-                    tf: u32::try_from(run.len())
-                        .expect("a term's frequency is at most its field's token count"),
-                };
-                match stat.postings.get_mut(run[0].as_str()) {
-                    Some(postings) => postings.push(posting),
+            for run in tokens.chunk_by(|a, b| a.term == b.term) {
+                match stat.postings.get_mut(run[0].term.as_str()) {
+                    Some(term_postings) => {
+                        term_postings.push_doc(doc, run.iter().map(|t| t.pos));
+                    }
                     None => {
-                        stat.postings.insert(run[0].clone(), vec![posting]);
+                        let mut term_postings = TermPostings::default();
+                        term_postings.push_doc(doc, run.iter().map(|t| t.pos));
+                        stat.postings.insert(run[0].term.clone(), term_postings);
                     }
                 }
             }
@@ -313,6 +296,7 @@ impl CorpusMemo {
 mod tests {
     use std::collections::HashMap;
 
+    use super::super::analyzer::POSITION_INCREMENT_GAP;
     use super::*;
 
     /// One named source's index detail, the tests' own shape.
@@ -482,17 +466,21 @@ mod tests {
     /// exactly the texts' bytes less.
     #[test]
     fn the_retained_estimate_counts_every_retained_text() {
-        let corpus = |property: &str, token: &str| Corpus {
-            docs: vec![1],
-            fields: vec![CorpusField {
-                property: Arc::from(property),
-                stats: FieldStats {
-                    docs: 1,
-                    total_len: 1,
-                    lengths: vec![1],
-                    postings: HashMap::from([(token.to_string(), vec![Posting { doc: 0, tf: 1 }])]),
-                },
-            }],
+        let corpus = |property: &str, token: &str| {
+            let mut tp = TermPostings::default();
+            tp.push_doc(0, [0]);
+            Corpus {
+                docs: vec![1],
+                fields: vec![CorpusField {
+                    property: Arc::from(property),
+                    stats: FieldStats {
+                        docs: 1,
+                        total_len: 1,
+                        lengths: vec![1],
+                        postings: HashMap::from([(token.to_string(), tp)]),
+                    },
+                }],
+            }
         };
         let texts = "lampa".len() + "name".len();
         assert_eq!(
@@ -503,8 +491,8 @@ mod tests {
 
     /// The inverted invariants of one build: a term's document frequency
     /// is its posting list's length, the entries sit ascending with
-    /// non-zero term frequencies, and a length is recorded exactly where
-    /// the field counted a document.
+    /// non-zero term frequencies and strictly ascending positions, and a
+    /// length is recorded exactly where the field counted a document.
     #[test]
     fn the_postings_carry_the_document_frequencies() {
         use crate::exec::test_support::exec_autocommit;
@@ -517,37 +505,47 @@ mod tests {
         exec_autocommit(
             &g,
             "CREATE (:Doc {text: 'alpha beta'}), (:Doc {text: 'beta beta'}), \
-             (:Doc {text: 'gamma'}), (:Doc {other: 'alpha'}), (:Other {text: 'alpha'})",
+             (:Doc {text: ['gamma', 'delta']}), (:Doc {other: 'alpha'}), (:Other {text: 'alpha'})",
         )
         .unwrap();
         let graph = ExecGraph::read(&g);
         let corpus = build_corpus(&graph, &detail("text"), Analyzer::Standard);
         let stat = &corpus.fields[0].stats;
         assert_eq!(stat.docs, 3);
-        let postings = |term: &str| -> Vec<(u32, u32)> {
-            stat.postings[term]
-                .iter()
-                .map(|Posting { doc, tf }| (*doc, *tf))
-                .collect()
-        };
+        let postings =
+            |term: &str| -> Vec<(u32, u32)> { stat.postings[term].doc_tf_iter().collect() };
         // `beta`: two documents, twice in the second.
         assert_eq!(postings("beta"), [(0, 1), (1, 2)]);
+        assert_eq!(stat.postings["beta"].positions_at(0), &[1]);
+        assert_eq!(stat.postings["beta"].positions_at(1), &[0, 1]);
         // `alpha`: the first document only — the `:Other` node is outside
         // the index population.
         assert_eq!(postings("alpha"), [(0, 1)]);
+        assert_eq!(stat.postings["alpha"].positions_at(0), &[0]);
+        // List elements are separated by POSITION_INCREMENT_GAP so a phrase
+        // cannot bridge across array entries.
+        assert_eq!(stat.postings["gamma"].positions_at(0), &[0]);
+        assert_eq!(
+            stat.postings["delta"].positions_at(0),
+            &[1 + POSITION_INCREMENT_GAP]
+        );
         // The vocabulary is the field's distinct tokens, every list is
         // ascending with a positive term frequency, and a carrying
         // document has its field length recorded.
-        assert_eq!(stat.postings.len(), 3);
-        assert!(stat.postings.contains_key("gamma"));
+        assert_eq!(stat.postings.len(), 4);
         for (term, list) in &stat.postings {
             assert!(
-                list.windows(2).all(|pair| pair[0].doc < pair[1].doc),
+                list.postings()
+                    .windows(2)
+                    .all(|pair| pair[0].doc < pair[1].doc),
                 "{term}"
             );
-            assert!(list.iter().all(|entry| entry.tf > 0), "{term}");
-            for entry in list {
-                assert!(stat.lengths[entry.doc as usize] > 0);
+            for (idx, (doc, tf)) in list.doc_tf_iter().enumerate() {
+                assert!(tf > 0, "{term}");
+                let positions = list.positions_at(idx);
+                assert_eq!(positions.len(), tf as usize, "{term}");
+                assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{term}");
+                assert!(stat.lengths[doc as usize] > 0);
             }
         }
         // The fourth document carries no tokens in the field: no length.

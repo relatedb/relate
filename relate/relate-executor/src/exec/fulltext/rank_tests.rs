@@ -14,9 +14,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::corpus::{value_tokens, CorpusMemo};
+use super::analyzer::PositionedToken;
+use super::corpus::CorpusMemo;
 use super::query::{parse, Occur};
-use super::scoring::{resolve_clause, FieldMatch, ResolvedClause, B, K1};
+use super::scoring::{bm25_idf, bm25_score, resolve_clause, FieldMatch, ResolvedClause};
 use super::{rank, resolve_analyzers, take_docs_scored, Analyzer, FulltextScan};
 use crate::exec::candidates::{index_population, TopWindow};
 use crate::exec::test_support::exec_autocommit;
@@ -77,6 +78,15 @@ const QUERIES: &[&str] = &[
     "alpha AND bravo AND charlie",
     "lamp* AND NOT lampa",
     "title:kolleg*^2 OR body:holdings",
+    "\"alpha bravo\"",
+    "\"bravo alpha\"",
+    "\"alpha gamma\"",
+    "\"lamp alpha\"",
+    "\"alpha the bravo\"",
+    "title:\"alpha bravo\"^2",
+    "body:\"alpha bravo\" AND NOT title:\"lamp alpha\"",
+    "\"alpha zzqxv\"",
+    "\"company holding\"",
 ];
 
 /// The windows the battery runs under: a small window, a page, and a
@@ -84,11 +94,11 @@ const QUERIES: &[&str] = &[
 const WINDOWS: &[(usize, usize)] = &[(0, 3), (2, 4), (0, 100)];
 
 /// One document of the walk's forward corpus: the entity's id beside its
-/// per-field tokens — `None` where the field carries none, the walk's
-/// own `doc.fields` shape.
+/// per-field positioned tokens — `None` where the field carries none, the
+/// walk's own `doc.fields` shape.
 struct WalkDoc {
     id: i64,
-    tokens: Vec<Option<Vec<String>>>,
+    tokens: Vec<Option<Vec<PositionedToken>>>,
 }
 
 /// The walk's own per-field statistics: how many documents carry the
@@ -127,7 +137,7 @@ impl WalkCorpus {
             for (field, property) in properties.iter().enumerate() {
                 let field_tokens = values
                     .get(property)
-                    .map(|value| value_tokens(value, analyzer))
+                    .map(|value| analyzer.value_positioned_tokens(value))
                     .unwrap_or_default();
                 if field_tokens.is_empty() {
                     tokens.push(None);
@@ -138,8 +148,8 @@ impl WalkCorpus {
                 stat.total_len += field_tokens.len();
                 let mut seen = HashSet::new();
                 for token in &field_tokens {
-                    if seen.insert(token.as_str()) {
-                        *stat.df.entry(token.clone()).or_insert(0) += 1;
+                    if seen.insert(token.term.as_str()) {
+                        *stat.df.entry(token.term.clone()).or_insert(0) += 1;
                     }
                 }
                 tokens.push(Some(field_tokens));
@@ -172,7 +182,7 @@ fn walk_clause_score(
 /// when the field holds no term the clause matches there.
 fn walk_field_score(
     field_match: &FieldMatch,
-    tokens: &[String],
+    tokens: &[PositionedToken],
     stat: &WalkFieldStats,
 ) -> Option<f64> {
     match field_match {
@@ -183,7 +193,7 @@ fn walk_field_score(
             let scores = alternatives.iter().filter_map(|alternative| {
                 let tf = tokens
                     .iter()
-                    .filter(|token| **token == alternative.term)
+                    .filter(|token| token.term == alternative.term)
                     .count();
                 if tf == 0 {
                     return None;
@@ -194,16 +204,44 @@ fn walk_field_score(
                     .copied()
                     .expect("a carried token is in the field's document frequency table")
                     as f64;
-                let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
-                let tf = tf as f64;
-                Some(alternative.weight * idf * tf / (tf + K1 * (1.0 - B + B * dl / avgdl)))
+                let idf = bm25_idf(n, df);
+                Some(bm25_score(alternative.weight, idf, tf as f64, dl, avgdl))
             });
             scores.fold(None, |sum, score| Some(sum.unwrap_or(0.0) + score))
         }
         FieldMatch::Constant(pattern) => tokens
             .iter()
-            .any(|token| pattern.matches(token))
+            .any(|token| pattern.matches(&token.term))
             .then_some(1.0),
+        FieldMatch::Phrase(phrase) => {
+            let n = stat.docs as f64;
+            let dl = tokens.len() as f64;
+            let avgdl = stat.total_len as f64 / n;
+            let mut phrase_idf = 0.0;
+            for pt in phrase.iter() {
+                let df = *stat.df.get(&pt.term)? as f64;
+                phrase_idf += bm25_idf(n, df);
+            }
+            let mut freq = 0u32;
+            for (start_idx, token) in tokens.iter().enumerate() {
+                if token.term != phrase.first.term {
+                    continue;
+                }
+                let base = token.pos;
+                let matches = phrase.rest.iter().all(|pt| {
+                    let Some(target) = base.checked_add(pt.offset) else {
+                        return false;
+                    };
+                    tokens[start_idx..]
+                        .binary_search_by_key(&target, |t| t.pos)
+                        .is_ok_and(|at| tokens[start_idx + at].term == pt.term)
+                });
+                if matches {
+                    freq += 1;
+                }
+            }
+            (freq > 0).then(|| bm25_score(1.0, phrase_idf, f64::from(freq), dl, avgdl))
+        }
     }
 }
 
@@ -398,6 +436,13 @@ fn the_scan_scores_only_the_admitted_documents() {
     // A boolean query admits the intersection only.
     let (rows, scored) = run("haystack AND straw");
     assert_eq!((rows, scored), (1, 1));
+    // An exact phrase scores only the documents where the terms occur adjacently.
+    let (rows, scored) = run("\"needle haystack\"");
+    assert_eq!((rows, scored), (1, 1));
+    let (rows, scored) = run("\"straw haystack\"");
+    assert_eq!((rows, scored), (0, 0));
+    let (rows, scored) = run("\"needle zzqxv\"");
+    assert_eq!((rows, scored), (0, 0));
 }
 
 /// ADR-0781 two-size work pin: second and later statements over an unchanged
@@ -452,18 +497,21 @@ fn second_statement_work_is_flat_across_index_sizes() {
         let warm = run_stmt("uniquetoken");
         assert_eq!(warm, (1, 1, 1, 1));
 
-        // Second and third statements hit the graph cache: zero builds,
-        // flat scored-document work across index sizes.
+        // Second, third and fourth statements hit the graph cache: zero
+        // builds, flat scored-document work across index sizes.
         let absent = run_stmt("zzqxv_absent");
         let rare = run_stmt("uniquetoken");
-        (absent, rare)
+        let phrase = run_stmt("\"uniquetoken common\"");
+        (absent, rare, phrase)
     };
 
-    let (small_absent, small_rare) = measure("FtFlatSmall", 100);
-    let (large_absent, large_rare) = measure("FtFlatLarge", 1_000);
+    let (small_absent, small_rare, small_phrase) = measure("FtFlatSmall", 100);
+    let (large_absent, large_rare, large_phrase) = measure("FtFlatLarge", 1_000);
 
     assert_eq!(small_absent, (0, 0, 0, 1));
     assert_eq!(large_absent, (0, 0, 0, 1));
     assert_eq!(small_rare, (1, 1, 0, 1));
     assert_eq!(large_rare, (1, 1, 0, 1));
+    assert_eq!(small_phrase, (1, 1, 0, 1));
+    assert_eq!(large_phrase, (1, 1, 0, 1));
 }

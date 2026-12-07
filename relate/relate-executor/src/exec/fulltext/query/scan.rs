@@ -40,6 +40,7 @@ impl Fuzz {
 }
 
 /// The `~N` / `^B` tail of one query word.
+#[derive(Clone, Copy)]
 pub(super) struct Suffix {
     pub(super) fuzzy: Option<Fuzz>,
     pub(super) boost: f64,
@@ -51,10 +52,10 @@ pub(super) struct Suffix {
 pub(super) const CLAUSE_MODIFIERS: [char; 3] = ['+', '-', '!'];
 
 /// Characters the later stages read as syntax; a literal one travels as `\c`
-/// (the pattern parser unescapes it, the field splitter and the suffix
-/// splitter skip it).
+/// (the pattern parser unescapes it, the field splitter, leading-form guard
+/// and suffix splitter skip it).
 fn is_syntax(c: char) -> bool {
-    matches!(c, '*' | '?' | '\\' | ':')
+    matches!(c, '*' | '?' | '\\' | ':' | '/')
         || SUFFIX_MARKERS.contains(&c)
         || CLAUSE_MODIFIERS.contains(&c)
 }
@@ -87,14 +88,34 @@ pub(super) fn find_unescaped(text: &str, targets: &[char]) -> Option<usize> {
     None
 }
 
-/// One scanned query word: its text, and whether it was written as literal
-/// text (quoted, or containing an escaped character). A literal word is never
-/// an operator, a clause modifier or a regular expression — its characters
-/// are what the analyzer reads.
+/// How a scanned query word was written — determines both whether it can act
+/// as a boolean operator (`AND`/`OR`/`NOT`) and whether multi-token analysis
+/// forms an exact phrase (matching Lucene's `autoGeneratePhraseQueries = false`
+/// as used by Neo4j: only `"..."` quoted terms become phrases; unquoted
+/// backslash escapes stay ordinary OR terms).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum WordKind {
+    /// Unquoted, unescaped word: may be an operator, wildcard, or plain terms.
+    #[default]
+    Plain,
+    /// Unquoted word with at least one backslash escape: never an operator,
+    /// and multi-token analysis emits ordinary OR terms.
+    Escaped,
+    /// Quoted term (`"..."`, optionally preceded by a `field:` prefix): never
+    /// an operator, and multi-token analysis emits an exact phrase.
+    Quoted,
+}
+
+/// One scanned query word: its text, its [`WordKind`], and whether its last
+/// character was an unescaped `:` (`field:` prefix a following quoted term
+/// attaches to, e.g. `title:"alpha"`). A non-plain word is never an operator,
+/// a clause modifier or a regular expression — its characters are what the
+/// analyzer reads.
 #[derive(Debug, Default)]
 pub(super) struct Word {
     pub(super) text: String,
-    pub(super) literal: bool,
+    pub(super) kind: WordKind,
+    ends_with_live_colon: bool,
 }
 
 impl Word {
@@ -108,20 +129,24 @@ impl Word {
     }
 
     /// Push one literal character: a syntax character keeps its backslash for
-    /// the later stages, every other one is itself, and the word is marked
-    /// literal — the flag every segment of the word inherits.
+    /// the later stages, every other one is itself, and a plain word becomes
+    /// [`WordKind::Escaped`].
     fn push_literal(&mut self, c: char) {
         if is_syntax(c) {
             self.text.push('\\');
         }
         self.text.push(c);
-        self.literal = true;
+        if self.kind == WordKind::Plain {
+            self.kind = WordKind::Escaped;
+        }
+        self.ends_with_live_colon = false;
     }
 
-    /// Push one character written unquoted and unescaped; the word's literal
-    /// flag is untouched.
+    /// Push one character written unquoted and unescaped; the word's kind is
+    /// untouched.
     fn push_live(&mut self, c: char) {
         self.text.push(c);
+        self.ends_with_live_colon = c == ':';
     }
 
     /// Append one quoted segment, up to its closing quote; an empty quote is
@@ -137,7 +162,10 @@ impl Word {
                 '"' if self.text.len() == start => {
                     return Err(malformed(query, "an empty `\"\"` phrase is no term"))
                 }
-                '"' => return Ok(()),
+                '"' => {
+                    self.kind = WordKind::Quoted;
+                    return Ok(());
+                }
                 c => self.push_literal(c),
             }
         }
@@ -162,17 +190,12 @@ fn flush(words: &mut Vec<Word>, open: &mut Word) {
 pub(super) fn lex(query: &str) -> Result<Vec<Word>> {
     let mut words = Vec::new();
     let mut open = Word::default();
-    // Whether the open word ends with an unescaped `:` — a `field:` prefix a
-    // following quoted term attaches to (`title:"alpha"`). One assignment at
-    // the loop's end owns it; the quote arm reads the previous character's
-    // value.
-    let mut field_prefix = false;
     let mut chars = query.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
             open.push_escaped(&mut chars, query)?;
         } else if c == '"' {
-            if !field_prefix {
+            if !open.ends_with_live_colon {
                 flush(&mut words, &mut open);
             }
             open.push_quoted(&mut chars, query)?;
@@ -183,14 +206,15 @@ pub(super) fn lex(query: &str) -> Result<Vec<Word>> {
         } else if let Some(construct) = unsupported(c) {
             return Err(query_error(
                 query,
-                &format!("{construct} are not supported"),
+                &format!(
+                    "unexpected `{c}` ({construct} are not supported; escape with `\\{c}` or quote the term)"
+                ),
             ));
         } else if c.is_whitespace() {
             flush(&mut words, &mut open);
         } else {
             open.push_live(c);
         }
-        field_prefix = c == ':';
     }
     flush(&mut words, &mut open);
     Ok(words)
@@ -211,7 +235,16 @@ pub(super) fn split_suffix(text: &str) -> Result<(&str, Suffix, Option<&str>)> {
     };
     let (term, mut rest) = text.split_at(at);
     if !Pattern::is_wildcard(term) && !has_token(term) {
-        return Err(malformed(text, "a `~`/`^` suffix needs a term before it"));
+        let marker = rest
+            .chars()
+            .next()
+            .expect("split_at index came from find_unescaped on SUFFIX_MARKERS");
+        return Err(malformed(
+            text,
+            &format!(
+                "a `{marker}` suffix needs a term before it (escape with `\\{marker}` or quote the term)"
+            ),
+        ));
     }
     if let Some(after) = rest.strip_prefix('~') {
         let (number, tail) = take_number(after);
@@ -289,7 +322,7 @@ fn fuzz_spec(raw: &str) -> std::result::Result<Fuzz, &'static str> {
         // (a 2^53-and-beyond distance is still only ever two edits).
         Ok(Fuzz::Edits(value.min(f64::from(MAX_FUZZY_EDITS)) as u8))
     } else {
-        Err("a fuzzy distance of 1 or more must be a whole number")
+        Err("a `~` fuzzy distance of 1 or more must be a whole number")
     }
 }
 
@@ -337,9 +370,11 @@ mod tests {
         assert_eq!(lexed(r#""a\\b""#), [r"a\\b"]);
         // Outside quotes `\\` is a literal backslash and the `*` stays live.
         assert_eq!(lexed(r"a\\*"), [r"a\\*"]);
-        // A separator is a word boundary, escaped or not: `a\ b` is a
-        // literal term holding a separator, which the phrase rule refuses
-        // (see `a_literal_term_the_analyzer_reads_as_several_is_a_phrase`).
+        // An escaped separator joins its word as an escaped (unquoted) word.
+        let escaped = lex(r"a\ b").expect("well-formed");
+        assert_eq!(escaped.len(), 1);
+        assert_eq!(escaped[0].text, "a b");
+        assert_eq!(escaped[0].kind, WordKind::Escaped);
     }
 
     #[test]
@@ -353,22 +388,56 @@ mod tests {
         // The quoted term closes the word: text glued after it is a word of
         // its own, and a suffix reattaches through the parser's glue.
         assert_eq!(lexed(r#"foo"bar"baz"#), ["foo", "bar", "baz"]);
-        assert_eq!(lexed(r#"title:"alpha""#), ["title:alpha"]);
+        let prefixed = lex(r#"title:"alpha""#).expect("well-formed");
+        assert_eq!(prefixed.len(), 1);
+        assert_eq!(prefixed[0].text, "title:alpha");
+        assert_eq!(prefixed[0].kind, WordKind::Quoted);
         // An escaped `:` is literal text, so no prefix attaches: `a\:"b"`
-        // is the word `a\:` and the quoted word `b`.
-        assert_eq!(lexed(r#"a\:"b""#), [r"a\:", "b"]);
+        // is the escaped word `a\:` and the quoted word `b`.
+        let split = lex(r#"a\:"b""#).expect("well-formed");
+        assert_eq!(
+            split
+                .iter()
+                .map(|w| (w.text.as_str(), w.kind))
+                .collect::<Vec<_>>(),
+            [(r"a\:", WordKind::Escaped), ("b", WordKind::Quoted)]
+        );
     }
 
     #[test]
-    fn a_quoted_word_is_literal() {
-        // A quoted word keeps its characters and is marked literal; a quoted
-        // `+` travels escaped like any literal syntax character.
-        let words = lex(r#""AND" "+alpha" "/re/""#).expect("well-formed");
-        assert!(words.iter().all(|word| word.literal), "{words:?}");
+    fn a_quoted_word_is_quoted_and_distinguished_from_escaped_and_plain() {
+        // A quoted word keeps its characters and is marked `Quoted`; quoted
+        // syntax characters (`+`, `/`) travel escaped for later stages.
+        let words = lex(r#""AND" "+alpha" "/re/" \AND plain"#).expect("well-formed");
         assert_eq!(
-            words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
-            ["AND", "\\+alpha", "/re/"]
+            words
+                .iter()
+                .map(|w| (w.text.as_str(), w.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("AND", WordKind::Quoted),
+                (r"\+alpha", WordKind::Quoted),
+                (r"\/re\/", WordKind::Quoted),
+                ("AND", WordKind::Escaped),
+                ("plain", WordKind::Plain),
+            ]
         );
+    }
+
+    #[test]
+    fn unsupported_characters_name_the_offending_char_and_escape() {
+        for (query, offending) in [
+            ("what is (attention)?", '('),
+            ("attention)", ')'),
+            ("title:[a TO b]", '['),
+            ("title:a]", ']'),
+            ("title:{a TO b}", '{'),
+            ("title:a}", '}'),
+        ] {
+            let msg = lex(query).expect_err(query).to_string();
+            assert!(msg.contains(&format!("`{offending}`")), "{query}: {msg}");
+            assert!(msg.contains(&format!("`\\{offending}`")), "{query}: {msg}");
+        }
     }
 
     #[test]

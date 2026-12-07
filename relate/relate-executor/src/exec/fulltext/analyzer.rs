@@ -344,25 +344,98 @@ fn cjk_bigrams(text: &str) -> Vec<String> {
     tokens
 }
 
+/// One analyzed token beside its pre-stop-filter position inside the text
+/// (ADR-0805). Field order (`term`, then `pos`) lets `sort_unstable` group
+/// a field's tokens by term with strictly ascending positions in one pass.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PositionedToken {
+    pub(super) term: String,
+    pub(super) pos: u32,
+}
+
+/// Position gap inserted between distinct non-empty elements of a
+/// string-list property (Lucene's `Analyzer.getPositionIncrementGap`
+/// convention, ADR-0805) so an exact phrase never bridges across distinct
+/// array elements.
+pub(super) const POSITION_INCREMENT_GAP: u32 = 100;
+
 impl Analyzer {
-    /// The analyzer's tokens: `standard` is the tokenizer alone (the
-    /// default `standard-no-stop-words` index analyzer), `english` drops
-    /// English stop words and Porter-stems what remains, `standard-folding`
-    /// folds, `cjk` bigrams the CJK runs. Both sides of one scan run this
-    /// one analysis (ADR-0636): the index's stored tokens at corpus build,
-    /// and the query's terms when no `WITH ANALYZER` overrides — the
-    /// stored/query distinction lives in the [`Analyzers`] pair alone.
-    pub(super) fn analyze(self, text: &str) -> Vec<String> {
-        match self {
-            Self::Cjk => cjk_bigrams(text),
-            Self::Standard => tokenize(text),
-            Self::StandardFolding => tokenize(text).iter().map(|token| fold(token)).collect(),
-            Self::English => tokenize(text)
-                .into_iter()
-                .filter(|token| !self.stop_words().contains(&token.as_str()))
-                .map(|token| porter_stem(&token))
-                .collect(),
+    /// The analyzer's tokens with their positions (ADR-0805): `standard`,
+    /// `standard-folding`, and `cjk` assign dense `0, 1, 2, ...` positions;
+    /// `english` assigns pre-stop-filter positions (Lucene's
+    /// `PositionIncrementAttribute` contract) so dropped stop words leave
+    /// gaps that exact phrases preserve (`"cat in the hat"` does not match
+    /// `"cat hat"`). Both sides of one scan run this one analysis (ADR-0636).
+    pub(super) fn analyze_positioned(self, text: &str) -> Vec<PositionedToken> {
+        let (raw, transform): (Vec<String>, fn(String) -> String) = match self {
+            Self::Standard => (tokenize(text), |token| token),
+            Self::StandardFolding => (tokenize(text), |token| fold(&token)),
+            Self::English => (tokenize(text), |token| porter_stem(&token)),
+            Self::Cjk => (cjk_bigrams(text), |token| token),
+        };
+        let stop_words = self.stop_words();
+        raw.into_iter()
+            .enumerate()
+            .filter(|(_, token)| !stop_words.contains(&token.as_str()))
+            .map(|(pos, token)| PositionedToken {
+                term: transform(token),
+                pos: u32::try_from(pos).expect("a fulltext field holds at most u32::MAX tokens"),
+            })
+            .collect()
+    }
+
+    fn push_value_tokens(self, value: &Value, out: &mut Vec<PositionedToken>) {
+        match value {
+            Value::String(text) => {
+                let tokens = self.analyze_positioned(text);
+                if tokens.is_empty() {
+                    return;
+                }
+                let offset = out.last().map_or(0, |last| {
+                    last.pos
+                        .checked_add(1 + POSITION_INCREMENT_GAP)
+                        .expect("a fulltext field holds at most u32::MAX positions")
+                });
+                out.extend(tokens.into_iter().map(|token| {
+                    PositionedToken {
+                        term: token.term,
+                        pos: offset
+                            .checked_add(token.pos)
+                            .expect("a fulltext field holds at most u32::MAX positions"),
+                    }
+                }));
+            }
+            Value::List(values) => {
+                for item in values.iter() {
+                    self.push_value_tokens(item, out);
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// The positioned tokens a value contributes to a fulltext field: a string
+    /// through this analyzer, a list element-wise with a
+    /// [`POSITION_INCREMENT_GAP`] between non-empty elements, recursively
+    /// (Neo4j fulltext indexes string arrays), anything else nothing. The
+    /// recursion is unreachable for stored data — a nested list cannot be a
+    /// property value at all (live 2026.10.1 rejects it with 22N39, "cannot be
+    /// stored in properties") — but it keeps the walker total over the value
+    /// model instead of silently dropping an inner list.
+    pub(super) fn value_positioned_tokens(self, value: &Value) -> Vec<PositionedToken> {
+        let mut out = Vec::new();
+        self.push_value_tokens(value, &mut out);
+        out
+    }
+
+    /// The analyzer's terms without positions, derived directly from
+    /// [`Self::analyze_positioned`].
+    #[cfg(test)]
+    fn analyze(self, text: &str) -> Vec<String> {
+        self.analyze_positioned(text)
+            .into_iter()
+            .map(|token| token.term)
+            .collect()
     }
 }
 
@@ -538,6 +611,19 @@ mod tests {
             ["the", "princesses"]
         );
         assert_eq!(Analyzer::English.analyze("The princesses"), ["princess"]);
+        assert_eq!(
+            Analyzer::English.analyze_positioned("The cat in the hat"),
+            [
+                PositionedToken {
+                    term: "cat".into(),
+                    pos: 1
+                },
+                PositionedToken {
+                    term: "hat".into(),
+                    pos: 4
+                },
+            ]
+        );
     }
 
     #[test]

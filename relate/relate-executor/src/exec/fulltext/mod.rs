@@ -29,10 +29,12 @@
 //! costs its matches, whatever the index's size.
 //!
 //! The query syntax accepts the forms `docs/reference/cypher-syntax.md`
-//! documents and rejects the rest with an authored syntax error — grouping
-//! parentheses, field groups, ranges, regular expressions and
-//! `+`/`-`/`!` clause modifiers are never silently read as a flat OR (see
-//! [`query`]). The index's own
+//! documents — terms, exact phrases (`"alpha beta"`), boolean operators,
+//! property prefixes, fuzzy, wildcard, boost, and backslash/quote escaping —
+//! and rejects the rest with an authored syntax error naming the offending
+//! character: grouping parentheses, field groups, ranges, regular
+//! expressions, `+`/`-`/`!` clause modifiers, and phrase slop are never
+//! silently read as a flat OR (see [`query`], ADR-0672, ADR-0805). The index's own
 //! `fulltext.analyzer` config runs its full analysis on the stored tokens —
 //! accent folding for `standard-folding`, stop-word filtering and Porter
 //! stemming for `english`, CJK bigrams for `cjk` — and a query without

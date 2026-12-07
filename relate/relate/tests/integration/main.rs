@@ -86,6 +86,7 @@ mod foreach_create_shadow;
 mod fulltext_cjk;
 mod fulltext_corpus_cache;
 mod fulltext_folding;
+mod fulltext_phrases;
 mod fulltext_query_strictness;
 mod fulltext_search_semantics;
 mod generator_batch_tail;

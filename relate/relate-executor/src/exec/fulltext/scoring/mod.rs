@@ -2,7 +2,8 @@
 //! fitted `K1`/`B` parameters), the fuzzy-clause expansion with its
 //! ordering, and the clause resolution a scan's query text goes through
 //! — the math [`super`]'s scan orchestration drives over the corpus
-//! subsystem's per-field postings ([`super::corpus`]).
+//! subsystem's per-field postings ([`super::corpus`]). Exact-phrase
+//! scheduling and positional intersection live in [`phrase`].
 //!
 //! A clause scores through its posting lists, never through a per-document
 //! token walk: each resolved alternative looks its term up in the
@@ -13,21 +14,37 @@
 //! add — are the same addends in the same order and grouping the
 //! per-document walk produced, so every score is bit-identical to it.
 
+mod phrase;
+
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use relate_core::Result;
 
 use super::distance::bounded_distance;
-use super::query::{Clause, Occur, Target};
+use super::query::{Clause, Occur, Phrase, Target};
 use super::wildcard::Pattern;
-use crate::fulltext_corpus::{Corpus, FieldStats, Posting};
+use crate::fulltext_corpus::{Corpus, FieldStats, TermPostings};
+use crate::memory::vec_heap_exact;
 use crate::overlay::ExecGraph;
+use phrase::ScheduledPhrase;
 
 /// Live Neo4j's fulltext similarity parameters (fitted on 2026.10.1
 /// enterprise, see the module docs).
-pub(super) const K1: f64 = 1.2;
-pub(super) const B: f64 = 0.75;
+const K1: f64 = 1.2;
+const B: f64 = 0.75;
+
+/// Lucene's BM25 IDF factor for one term (`N` carrying documents in the
+/// field, `df` carrying the term).
+pub(super) fn bm25_idf(n: f64, df: f64) -> f64 {
+    (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
+}
+
+/// Lucene's calibrated BM25 term/phrase contribution (`weight = 1.0` for
+/// exact terms and phrases).
+pub(super) fn bm25_score(weight: f64, idf: f64, tf: f64, dl: f64, avgdl: f64) -> f64 {
+    weight * idf * tf / (tf + K1 * (1.0 - B + B * dl / avgdl))
+}
 
 /// Lucene's `FuzzyQuery` default cap on the terms one fuzzy clause expands
 /// to (`maxExpansions`); its `prefixLength` default of 0 means no leading
@@ -52,6 +69,10 @@ pub(super) enum FieldMatch {
     /// pattern is carried, not its expansion: a vocabulary-sized set per
     /// clause and field would multiply memory by the clause count.
     Constant(Pattern),
+    /// An exact adjacent phrase (`"alpha beta"`): every term matched in
+    /// order at its relative offset within the field, scored with
+    /// `phrase_idf = Σ idf(t)` and `tf = phrase_freq` (ADR-0805).
+    Phrase(Phrase),
 }
 
 /// A parsed clause resolved against the index vocabulary: the addressed
@@ -107,7 +128,7 @@ fn expand_fuzzy(term: &str, max_edits: u8, stat: &FieldStats) -> Vec<Alternative
         if fuzzy_weight(edits, query_chars, candidate.chars().count()).is_none() {
             continue;
         }
-        best.push((edits, Reverse(postings.len()), candidate.as_str()));
+        best.push((edits, Reverse(postings.df()), candidate.as_str()));
         if best.len() > MAX_FUZZY_EXPANSIONS {
             best.pop();
         }
@@ -146,6 +167,7 @@ pub(super) fn resolve_clause(clause: &Clause, corpus: &Corpus) -> ResolvedClause
                     FieldMatch::Weighted(expand_fuzzy(term, *edits, &corpus_field.stats))
                 }
                 Target::Wildcard(pattern) => FieldMatch::Constant(pattern.clone()),
+                Target::Phrase(terms) => FieldMatch::Phrase(terms.clone()),
             };
             (field, matched)
         })
@@ -223,28 +245,132 @@ fn fold_adds(adds: Vec<Add>) -> ClauseMatches {
     ClauseMatches { entries }
 }
 
-/// One posting list the push pass will read, resolved once at collection
-/// — the schedule the count counts, the cap check gates, and the pushes
-/// read, so no pass repeats a term lookup or a pattern match.
-enum Scheduled<'a> {
-    /// A weighted alternative's list, with its weight, its idf (the
-    /// document frequency is the list's length) and its alternative
-    /// ordinal — the walk's addend order.
-    Weighted {
-        alt: usize,
-        weight: f64,
-        idf: f64,
-        postings: &'a [Posting],
-    },
-    /// A wildcard's matching list — one source of its field's deduped
-    /// document union.
-    Constant(&'a [Posting]),
+/// One weighted alternative's resolved posting list, with its weight, idf,
+/// and alternative ordinal — the walk's addend order.
+struct ScheduledWeighted<'a> {
+    alt: usize,
+    weight: f64,
+    idf: f64,
+    postings: &'a TermPostings,
 }
 
-impl Scheduled<'_> {
-    fn postings(&self) -> &[Posting] {
-        match self {
-            Scheduled::Weighted { postings, .. } | Scheduled::Constant(postings) => postings,
+/// One field's resolved posting schedule, computed once at collection — the
+/// schedule the count counts, the cap check gates, and the emission pass
+/// reads, so no pass repeats a term lookup or a pattern match.
+enum Scheduled<'a> {
+    /// Non-empty weighted alternatives for the field.
+    Weighted(Vec<ScheduledWeighted<'a>>),
+    /// Non-empty wildcard matching lists for the field — one source of its
+    /// deduped document union.
+    Constant(Vec<&'a TermPostings>),
+    /// An exact phrase whose terms all exist in the field (ADR-0805).
+    Phrase(ScheduledPhrase<'a>),
+}
+
+/// One field's resolved posting schedule beside its field ordinal and the
+/// [`FieldStats`] it was resolved against — computed once so the budget pass
+/// and emission pass read the same object without re-indexing `corpus`.
+struct ScheduledField<'a> {
+    field: usize,
+    stat: &'a FieldStats,
+    scheduled: Scheduled<'a>,
+}
+
+impl<'a> ScheduledField<'a> {
+    /// Resolve one field's match against `stat`; returns `None` when nothing in
+    /// the field can match.
+    fn schedule(field: usize, field_match: &FieldMatch, stat: &'a FieldStats) -> Option<Self> {
+        let n = stat.n();
+        let scheduled = match field_match {
+            FieldMatch::Weighted(alternatives) => {
+                let lists: Vec<ScheduledWeighted<'a>> = alternatives
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(alt, alternative)| {
+                        let postings = stat.postings.get(&alternative.term)?;
+                        let idf = bm25_idf(n, postings.df() as f64);
+                        Some(ScheduledWeighted {
+                            alt,
+                            weight: alternative.weight,
+                            idf,
+                            postings,
+                        })
+                    })
+                    .collect();
+                (!lists.is_empty()).then_some(Scheduled::Weighted(lists))
+            }
+            FieldMatch::Constant(pattern) => {
+                let lists: Vec<&'a TermPostings> = stat
+                    .postings
+                    .iter()
+                    .filter(|(term, _)| pattern.matches(term))
+                    .map(|(_, postings)| postings)
+                    .collect();
+                (!lists.is_empty()).then_some(Scheduled::Constant(lists))
+            }
+            FieldMatch::Phrase(phrase) => {
+                ScheduledPhrase::schedule(phrase, stat).map(Scheduled::Phrase)
+            }
+        }?;
+        Some(Self {
+            field,
+            stat,
+            scheduled,
+        })
+    }
+
+    /// Conservative upper bound on the `Add` entries this scheduled field can
+    /// emit — used to charge the ADR-0463 allocation budget up front.
+    fn upper_bound(&self) -> usize {
+        match &self.scheduled {
+            Scheduled::Weighted(lists) => lists.iter().map(|entry| entry.postings.df()).sum(),
+            Scheduled::Constant(lists) => lists.iter().map(|postings| postings.df()).sum(),
+            Scheduled::Phrase(phrase) => phrase.upper_bound(),
+        }
+    }
+
+    /// Emit this scheduled field's `Add` entries into `adds`.
+    fn emit_adds(&self, adds: &mut Vec<Add>) {
+        match &self.scheduled {
+            Scheduled::Weighted(lists) => {
+                let avgdl = self.stat.avgdl();
+                for entry in lists {
+                    for (doc, tf) in entry.postings.doc_tf_iter() {
+                        let score = bm25_score(
+                            entry.weight,
+                            entry.idf,
+                            f64::from(tf),
+                            self.stat.doc_len(doc),
+                            avgdl,
+                        );
+                        adds.push(Add {
+                            doc,
+                            field: self.field,
+                            alt: entry.alt,
+                            score,
+                        });
+                    }
+                }
+            }
+            Scheduled::Constant(lists) => {
+                // Every matching term's documents enter `adds` at `alt = 0`;
+                // `clause_matches` sorts and deduplicates by `(doc, field, alt)`
+                // once across the clause so each matching document contributes
+                // 1.0 per field without a second buffer or sort.
+                for postings in lists {
+                    for posting in postings.postings() {
+                        adds.push(Add {
+                            doc: posting.doc,
+                            field: self.field,
+                            alt: 0,
+                            score: 1.0,
+                        });
+                    }
+                }
+            }
+            Scheduled::Phrase(phrase) => {
+                phrase.emit_adds(self.field, self.stat, adds);
+            }
         }
     }
 }
@@ -252,7 +378,9 @@ impl Scheduled<'_> {
 /// One clause's match set over the posting lists: each addressed field's
 /// alternatives contribute their weighted BM25 to every carrying
 /// document; a wildcard contributes a constant 1.0 per field to every
-/// document any matching term carries. The walk's addend order —
+/// document any matching term carries; an exact phrase intersects its
+/// posting lists shortest-first and scores exact adjacent occurrences with
+/// Lucene's exact-phrase BM25 formula. The walk's addend order —
 /// document, field, alternative — is one sort; the fold groups it into
 /// the two-level sums the walk computed. A term the field's vocabulary
 /// does not carry contributes nothing: an absent term costs its lookup.
@@ -261,99 +389,31 @@ impl Scheduled<'_> {
 /// breaker class), so the allocation is checked before it exists —
 /// ADR-0463's exact, stateless per-allocation form, on the schedule's
 /// total entry count. A wildcard's count is the conservative upper
-/// bound of its deduped union (the sum of the matching lists' lengths).
+/// bound of its deduped union (the sum of the matching lists' lengths);
+/// a phrase's count is its shortest posting list's length.
 pub(super) fn clause_matches(
     graph: &ExecGraph<'_>,
     clause: &ResolvedClause,
     corpus: &Corpus,
 ) -> Result<ClauseMatches> {
-    // The one traversal: each addressed field's alternatives and matching
-    // terms resolve to their posting lists here — the lookups and the
-    // pattern matches run once.
-    let mut scheduled: Vec<(usize, Vec<Scheduled<'_>>)> = Vec::new();
-    for (field, field_match) in &clause.fields {
-        let stat = &corpus.fields[*field].stats;
-        let n = stat.docs as f64;
-        let lists = match field_match {
-            FieldMatch::Weighted(alternatives) => alternatives
-                .iter()
-                .enumerate()
-                .filter_map(|(alt, alternative)| {
-                    let postings = stat.postings.get(&alternative.term)?;
-                    let df = postings.len() as f64;
-                    let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
-                    Some(Scheduled::Weighted {
-                        alt,
-                        weight: alternative.weight,
-                        idf,
-                        postings,
-                    })
-                })
-                .collect(),
-            FieldMatch::Constant(pattern) => stat
-                .postings
-                .iter()
-                .filter(|(term, _)| pattern.matches(term))
-                .map(|(_, postings)| Scheduled::Constant(postings))
-                .collect(),
-        };
-        scheduled.push((*field, lists));
-    }
-    let adds_scheduled: usize = scheduled
+    let scheduled: Vec<ScheduledField<'_>> = clause
+        .fields
         .iter()
-        .flat_map(|(_, lists)| lists.iter())
-        .map(Scheduled::postings)
-        .map(<[Posting]>::len)
-        .sum();
-    graph.check_expression_allocation(
-        (adds_scheduled as u64) * (std::mem::size_of::<Add>() as u64),
-    )?;
+        .filter_map(|(field, field_match)| {
+            ScheduledField::schedule(*field, field_match, &corpus.fields[*field].stats)
+        })
+        .collect();
+    let adds_scheduled: usize = scheduled.iter().map(ScheduledField::upper_bound).sum();
+    graph.check_expression_allocation(vec_heap_exact(
+        adds_scheduled,
+        std::mem::size_of::<Add>() as u64,
+    ))?;
     let mut adds: Vec<Add> = Vec::with_capacity(adds_scheduled);
-    for (field, lists) in &scheduled {
-        let stat = &corpus.fields[*field].stats;
-        let avgdl = stat.total_len as f64 / stat.docs as f64;
-        let mut constant_docs: Vec<u32> = Vec::new();
-        for entry in lists {
-            match entry {
-                Scheduled::Weighted {
-                    alt,
-                    weight,
-                    idf,
-                    postings,
-                } => {
-                    for posting in *postings {
-                        let tf = f64::from(posting.tf);
-                        let dl = f64::from(stat.lengths[posting.doc as usize]);
-                        let score = weight * idf * tf / (tf + K1 * (1.0 - B + B * dl / avgdl));
-                        adds.push(Add {
-                            doc: posting.doc,
-                            field: *field,
-                            alt: *alt,
-                            score,
-                        });
-                    }
-                }
-                Scheduled::Constant(postings) => {
-                    constant_docs.extend(postings.iter().map(|posting| posting.doc));
-                }
-            }
-        }
-        // The field's matching documents, once each: the wildcard lists'
-        // union, sorted and deduped (the walk's `any` over the tokens).
-        if !constant_docs.is_empty() {
-            constant_docs.sort_unstable();
-            constant_docs.dedup();
-            for doc in constant_docs {
-                adds.push(Add {
-                    doc,
-                    field: *field,
-                    alt: 0,
-                    score: 1.0,
-                });
-            }
-        }
+    for entry in &scheduled {
+        entry.emit_adds(&mut adds);
     }
     adds.sort_unstable_by_key(|add| (add.doc, add.field, add.alt));
+    adds.dedup_by_key(|add| (add.doc, add.field, add.alt));
     Ok(fold_adds(adds))
 }
 
@@ -362,22 +422,21 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::fulltext_corpus::{CorpusField, Posting};
+    use crate::fulltext_corpus::{CorpusField, TermPostings};
 
     /// One field's statistics, the tests' own shape.
-    fn stat_of(terms: &[(&str, usize)]) -> FieldStats {
+    fn stat_of(terms: &[(&str, u32)]) -> FieldStats {
         FieldStats {
             docs: 10,
             total_len: 100,
             postings: terms
                 .iter()
                 .map(|(term, df)| {
-                    (
-                        term.to_string(),
-                        (0..*df as u32)
-                            .map(|doc| Posting { doc, tf: 1 })
-                            .collect::<Vec<_>>(),
-                    )
+                    let mut tp = TermPostings::default();
+                    for doc in 0..*df {
+                        tp.push_doc(doc, [0]);
+                    }
+                    (term.to_string(), tp)
                 })
                 .collect(),
             lengths: vec![1; 10],
@@ -447,9 +506,8 @@ mod tests {
 
     #[test]
     fn expansion_is_capped_and_deterministic() {
-        let owned: Vec<(String, usize)> = (0..80).map(|i| (format!("lam{i:02}"), 1)).collect();
-        let vocabulary: Vec<(&str, usize)> =
-            owned.iter().map(|(t, df)| (t.as_str(), *df)).collect();
+        let owned: Vec<(String, u32)> = (0..80).map(|i| (format!("lam{i:02}"), 1)).collect();
+        let vocabulary: Vec<(&str, u32)> = owned.iter().map(|(t, df)| (t.as_str(), *df)).collect();
         let first = expand_fuzzy("lamp", 2, &stat_of(&vocabulary));
         assert_eq!(first.len(), MAX_FUZZY_EXPANSIONS);
         // Same vocabulary, different hash seeds / insertion order.

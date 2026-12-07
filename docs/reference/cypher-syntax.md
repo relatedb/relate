@@ -682,11 +682,23 @@ procedures):
 | --- | --- |
 | `a b` / `a OR b` | either term (implicit OR) |
 | `a AND b`, `NOT a` | both terms / exclusion (uppercase operators only) |
-| `property:term` | restrict the term to one indexed property |
+| `"alpha beta"` | exact phrase: matches the analyzed tokens in order at their exact relative positions within one indexed field (never across different properties or distinct elements of a string-list property). Under the `english` analyzer, dropped stop words leave position gaps (`"cat in the hat"` does not match `"cat hat"`). Composes with `property:` prefixes, `^B` boosts, and boolean operators (`title:"alpha beta"^2 AND NOT "gamma delta"`) |
+| `property:term` | restrict the term or phrase to one indexed property (`title:alpha`, `title:"alpha beta"`) |
 | `term~`, `term~N` | fuzzy: every indexed term within N edits (N = 0, 1 or 2; bare `~` is 2; larger integers clamp to 2; `~x` with 0 <= x < 1 is a minimum similarity, `floor((1-x) * length)` edits; `~1.5` is an error). Insert, delete, substitute and an adjacent transposition each cost one edit. Up to 50 terms per field, closest then most frequent; a closer match scores higher |
 | `term*`, `te?m`, `*term` | wildcard: `*` is any run of characters (including none), `?` exactly one; a leading wildcard is allowed. The term is lowercased (and ASCII-folded under a folding analyzer), never stemmed, and matches whole indexed terms; `?` counts one character of the folded token (`stra?e` does not match `strasse`). A matching field scores a constant 1.0 (times any boost) however many terms match; there is no expansion cap. `*` (also `field:*`, `*:*`) matches every entity with a token in the field; a `~N` suffix on a wildcard is ignored. `\*` and `\?` are literal characters, and inside quotes `*` and `?` are plain text |
 | `term^B` | multiply the clause's score by B (a non-negative number); matching is unchanged |
 | `field:term~N^B` | the forms combine |
+
+Escaping query-syntax characters: backslash (`\`) escapes any syntax character
+(`+`, `-`, `!`, `(`, `)`, `{`, `}`, `[`, `]`, `^`, `"`, `~`, `*`, `?`, `:`,
+`\`, `/`) or whitespace, and `"..."` quotes treat every character inside as
+literal text (use `\"` for a literal quote and `\\` for a literal backslash
+inside quotes). Wrapping natural-language input in quotes matches it as an
+exact phrase (`"GPT-4: overview"`, `"what is (attention)?"`); escaping
+individual syntax characters keeps ordinary term/OR matching (`GPT-4\:
+overview`, `what is \(attention\)\?`, `a\ b`). Note that unescaped `?` and `*`
+are wildcards, so escape them (`\?`, `\*`) or quote the term when passing raw
+user text.
 
 A FULLTEXT index's configured `fulltext.analyzer` analyzes its stored tokens
 and — without `WITH ANALYZER` — its query terms: `standard-folding` folds Latin
@@ -714,18 +726,19 @@ syntax error rather than a stray term. So is every Lucene construct this
 query syntax does not implement — grouping parentheses and field groups
 (`(a OR b) AND c`, `body:(a OR b)`), ranges (`[a TO b]`, `{a TO b}`),
 regular expressions (`/re/`, also after a field prefix), the
-`+`/`-`/`!` clause modifiers (also after a field prefix), a literal term the
-analyzer reads as more than one term (a quoted phrase, an escaped space, a
-quoted `a.b`), an operator with no term
-on both sides
-(`a AND`, `AND a`, `a OR OR b`), and an empty query. Quotes make one term
-literal (`"tok1*"` is the term `tok1`, also after a field prefix as in
-`title:"alpha"`), so a quoted operator or modifier (`"AND"`, `"+alpha"`,
-`"/re/"`) is that text and nothing more; quotes add no adjacency
-constraint.
-Fuzzy and boost
-behaviour follows Lucene's classic query parser and is calibrated against
-Neo4j 2026.09-enterprise (ADR-0578, ADR-0583, ADR-0672).
+`+`/`-`/`!` clause modifiers (also after a field prefix), phrase slop
+(`"alpha beta"~2`), a stray or repeated `:` (`:alpha`, `title:`, `a:b:c`),
+an operator with no term on both sides (`a AND`, `AND a`, `a OR OR b`), and an
+empty query. Every syntax error names the offending character in backticks
+(for example ``unexpected `(` ``, ``a `:` field prefix needs a term after it``)
+and points to the `\` escape or quoting path where applicable. Quotes make a
+single analyzed token literal (`"tok1*"` is the term `tok1`, also after a field
+prefix as in `title:"alpha"`, and `"AND"`, `"+alpha"`, `"/re/"` are ordinary
+terms), and when the analyzer produces two or more tokens inside quotes, they
+are matched as an exact phrase.
+Phrase, fuzzy, and boost behaviour follows Lucene's classic query parser and is
+calibrated against Neo4j 2026.09-enterprise (ADR-0578, ADR-0583, ADR-0672,
+ADR-0805).
 
 ```cypher
 CREATE FULLTEXT INDEX relNotes FOR ()-[r:RELATED_TO]-() ON EACH [r.note];
