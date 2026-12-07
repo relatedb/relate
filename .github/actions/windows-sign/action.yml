@@ -89,7 +89,7 @@ runs:
         # The repo pin, not the CDN's own sidecar: /stm/latest/ is a
         # floating name, and the digest below is what makes it safe. It
         # moves only by an explicit bump, like the action SHA pins.
-        smctl_sha256=811f5e5e6cc4b13d0956d4b6ad902eb6567135fd7d11cee08c1f3adabfa8efa7
+        smctl_sha256=00714c5eae24a29d1b15b31e2ad422e893e0ab91bc4322f30b79acab0f3f8ba3
         curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 10 --retry-connrefused \
           --location --silent --show-error --fail \
           --output "$sm_dir/smctl.exe" \
