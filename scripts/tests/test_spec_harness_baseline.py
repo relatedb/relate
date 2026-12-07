@@ -63,6 +63,13 @@ class BaselineShape(unittest.TestCase):
         fixture["totals"] = None
         self.assert_shape_failure(fixture, "totals object")
 
+    def test_a_zero_failing_baseline_without_a_failed_total_parses(self):
+        # An all-green harness run omits a zero `failed`: the baseline
+        # writer must accept it and the gate read it back (REL8-3007).
+        fixture = baseline()
+        del fixture["totals"]["failed"]
+        self.assertEqual(parse_baseline(fixture).failing, set())
+
     def test_a_totals_key_outside_the_vocabulary_is_a_shape_failure(self):
         fixture = baseline()
         fixture["totals"]["not_run"] = 3

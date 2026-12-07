@@ -135,7 +135,21 @@ class Shape(unittest.TestCase):
 
     def test_a_missing_required_total_is_a_shape_failure_not_a_zero(self):
         self.assert_shape_failure(
-            summary_absent("failed", REAL_TOTALS), "totals.failed"
+            summary_absent("passed", REAL_TOTALS), "totals.passed"
+        )
+
+    def test_an_absent_failed_total_is_zero_an_all_green_run(self):
+        # The harness omits a zero `failed`: that is a clean run (the state
+        # the gate wants), not a shape failure.
+        parsed, diags = coverage_script.parse_summary(
+            summary_absent("failed", {"passed": 100})
+        )
+        self.assertEqual(diags, [])
+        self.assertEqual((parsed.passed, parsed.failed), (100, 0))
+
+    def test_a_misshapen_failed_total_is_still_a_shape_failure(self):
+        self.assert_shape_failure(
+            summary({"passed": 100, "failed": "none"}), "totals.failed"
         )
 
     def test_a_misshapen_context_total_is_a_shape_failure(self):
