@@ -473,6 +473,7 @@ impl Graph {
         self.fold_adjacency_at_watermark(horizon);
         self.sealed_out.compact();
         self.sealed_in.compact();
+        self.refresh_two_hop_stats();
     }
 
     /// The checkpoint pass's fold half, without the trailing compaction —
@@ -544,6 +545,12 @@ impl Graph {
         self.out_side().typed_len(node, std::iter::once(type_id)) as u64
     }
 
+    /// One node's in-degree on one rel type (the incoming typed adjacency
+    /// chunk length) — the incoming twin of [`Graph::out_chunk_len`].
+    pub(crate) fn in_chunk_len(&self, node: NodeId, type_id: u32) -> u64 {
+        self.in_side().typed_len(node, std::iter::once(type_id)) as u64
+    }
+
     /// A node's out-adjacency chunks, one `(rel type, out-degree)` pair
     /// per chunk: the module's one `(type, count)` chunk enumeration
     /// ([`hop_counts`], which the adjacency-delta estimate already
@@ -556,6 +563,16 @@ impl Graph {
     /// which this accessor deliberately does not replace.
     pub(super) fn out_chunks(&self, node: NodeId) -> Vec<(u32, u64)> {
         self.out_side()
+            .hop_counts(node)
+            .into_iter()
+            .map(|c| (c.type_id, c.hops as u64))
+            .collect()
+    }
+
+    /// A node's in-adjacency chunks, one `(rel type, in-degree)` pair per
+    /// chunk — the incoming twin of [`Graph::out_chunks`].
+    pub(super) fn in_chunks(&self, node: NodeId) -> Vec<(u32, u64)> {
+        self.in_side()
             .hop_counts(node)
             .into_iter()
             .map(|c| (c.type_id, c.hops as u64))

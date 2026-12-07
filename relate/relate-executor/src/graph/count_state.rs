@@ -298,6 +298,38 @@ impl Graph {
         self.count_stats.lock().unwrap().rel.pair_counts.clone()
     }
 
+    /// Exact live edge count for `(label_id, type_id)` in `dir` alongside the
+    /// exact live node count for `label_id` (zero-degree nodes included), read
+    /// atomically under the single `count_stats` guard.
+    pub(super) fn side_label_edge_and_node_counts(
+        &self,
+        label_id: u32,
+        type_id: u32,
+        dir: relate_planner::DegreeDir,
+    ) -> (u64, u64) {
+        let stats = self.count_stats.lock().unwrap();
+        let map = match dir {
+            relate_planner::DegreeDir::Out => &stats.rel.start_label_counts,
+            relate_planner::DegreeDir::In => &stats.rel.end_label_counts,
+        };
+        let edges = map.get(&(type_id, label_id)).copied().unwrap_or(0);
+        let label_rows = stats.label_counts.get(&label_id).copied().unwrap_or(0);
+        (edges, label_rows)
+    }
+
+    /// Exact live node count for `label_id` from `count_stats.label_counts`
+    /// (zero-degree nodes included; exact across deletes, label removals, and
+    /// checkpoint restore where lazy label indexes are not yet populated).
+    pub(crate) fn exact_label_count_by_id(&self, label_id: u32) -> u64 {
+        self.count_stats
+            .lock()
+            .unwrap()
+            .label_counts
+            .get(&label_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// The estimated sum of in-degrees of nodes carrying `label_id` (or,
     /// for `None`, any label) over `type_ids` (`None`: every type): the
     /// pair counts' (start, type, end) triples summed over the end side.

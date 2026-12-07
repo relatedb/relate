@@ -69,6 +69,91 @@ pub struct DegreeMoments {
     pub sum_sq: u128,
 }
 
+/// Direction of a per-`(label, rel_type)` degree distribution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DegreeDir {
+    /// Outgoing relationships leaving nodes carrying the label.
+    Out,
+    /// Incoming relationships arriving at nodes carrying the label.
+    In,
+}
+
+/// Per-`(label, rel_type, direction)` degree summary for hop cardinality and
+/// skew/uncertainty estimation: exact live edge count and full label population
+/// (zero-degree nodes included in the denominator), maximum observed degree,
+/// log2-bucket tail floor, and exact second moment `∑ d^2`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DirectionalDegreeStats {
+    /// Exact live edges of `rel_type` incident to nodes with `label` in this
+    /// direction (start side for [`DegreeDir::Out`], end side for
+    /// [`DegreeDir::In`]).
+    pub edges: u64,
+    /// Exact live nodes carrying `label`, including zero-degree nodes.
+    pub label_rows: u64,
+    /// Maximum observed degree of a node carrying `label` on `rel_type` in
+    /// this direction (high-water across deletes; exact after rebuild).
+    pub max_degree: u64,
+    /// Log2-bucket floor (`2^k` for the highest non-empty bucket `k`), `0`
+    /// when no edges have been recorded in the histogram.
+    pub tail: u64,
+    /// Second moment `∑ d^2` across nodes carrying `label` on `rel_type` in
+    /// this direction (high-water across deletes; exact after rebuild).
+    pub sum_sq: u128,
+}
+
+impl DirectionalDegreeStats {
+    /// Expected fanout per bound-label row: `edges / label_rows`, with
+    /// zero-degree rows in the denominator. Returns `0.0` when `label_rows == 0`.
+    pub fn rate(&self) -> f64 {
+        if self.label_rows == 0 {
+            0.0
+        } else {
+            self.edges as f64 / self.label_rows as f64
+        }
+    }
+
+    /// Expected fanout clamped to `1.0` when bound keys are unique.
+    pub fn rate_unique(&self) -> f64 {
+        self.rate().min(1.0)
+    }
+
+    /// Skew / uncertainty ratio `max_degree / avg_degree`, floored at `1.0`
+    /// (a uniform or empty distribution has uncertainty `1.0`).
+    pub fn uncertainty(&self) -> f64 {
+        let avg = self.rate();
+        if avg <= 0.0 || self.max_degree == 0 {
+            1.0
+        } else {
+            (self.max_degree as f64 / avg).max(1.0)
+        }
+    }
+
+    /// Size-biased (second-moment) expected degree `∑ d^2 / edges` when
+    /// landing on a node via a random edge. Returns `0.0` when `edges == 0`.
+    pub fn size_biased_degree(&self) -> f64 {
+        if self.edges == 0 {
+            0.0
+        } else {
+            self.sum_sq as f64 / self.edges as f64
+        }
+    }
+}
+
+/// Orientation of a two-hop (Markov-2) pattern through a middle node `m`:
+/// - [`TwoHopShape::InOut`]: `()-[:t1]->(m)-[:t2]->()` — count is
+///   `∑_m d_in(m, t1) * d_out(m, t2)`. (`()<-[:t1]-(m)<-[:t2]-()` is `InOut`
+///   with `(t2, t1)`.)
+/// - [`TwoHopShape::OutOut`]: `()<-[:t1]-(m)-[:t2]->()` — count is
+///   `∑_m d_out(m, t1) * d_out(m, t2)`.
+/// - [`TwoHopShape::InIn`]: `()-[:t1]->(m)<-[:t2]-()` — count is
+///   `∑_m d_in(m, t1) * d_in(m, t2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TwoHopShape {
+    InOut,
+    OutOut,
+    InIn,
+}
+
 /// Live or stubbed counts used to estimate how many rows a pattern endpoint
 /// produces. Every method returns `None` when that signal is unavailable,
 /// which is not the same as zero rows. Labels and relationship types
@@ -209,6 +294,46 @@ pub trait PatternStats {
     /// no out-degree. `None` when the stats keep no pair counts.
     fn in_degree_sum(&self, labels: &[NamedToken], rel_types: &[NamedToken]) -> Option<u128> {
         let _ = (labels, rel_types);
+        None
+    }
+
+    /// Per-`(label, rel_type, direction)` degree statistics: exact live edge
+    /// count, full label population (including zero-degree nodes), max degree,
+    /// log2-bucket tail, and exact 2nd moment `∑ d^2`. `None` when the stats
+    /// source does not maintain directional degree histograms.
+    fn directional_degree_stats(
+        &self,
+        label: &NamedToken,
+        rel_type: &NamedToken,
+        dir: DegreeDir,
+    ) -> Option<DirectionalDegreeStats> {
+        let _ = (label, rel_type, dir);
+        None
+    }
+
+    /// Log2-bucket floor of the highest observed in-degree for
+    /// `(label, rel_type)` — the incoming twin of
+    /// [`PatternStats::degree_tail`]. `None` when no in-degree histogram
+    /// entry exists.
+    fn in_degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
+        let _ = (label, rel_type);
+        None
+    }
+
+    /// Exact two-hop (Markov-2) path count through middle nodes carrying
+    /// `mid_label` (`None` = all middle nodes regardless of label) for
+    /// relationship types `(first_type, second_type)` in the given
+    /// [`TwoHopShape`], computed from sealed spans at seal/rebuild time.
+    /// `None` when the two-hop table has not been built or was truncated for
+    /// this key.
+    fn two_hop_count(
+        &self,
+        shape: TwoHopShape,
+        mid_label: Option<&NamedToken>,
+        first_type: &NamedToken,
+        second_type: &NamedToken,
+    ) -> Option<u128> {
+        let _ = (shape, mid_label, first_type, second_type);
         None
     }
 }

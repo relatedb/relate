@@ -72,6 +72,7 @@ mod index;
 mod index_lookup;
 mod index_postings;
 mod key_stats;
+mod two_hop_stats;
 pub(crate) use key_stats::{
     heavy_count as key_heavy_count, is_admitted as key_value_admitted, PublishedKeyStats,
 };
@@ -402,6 +403,9 @@ pub struct Graph {
     /// Estimate state the counting operator never reads — it stays
     /// beside the count bundle, not inside it.
     degree_histograms: Mutex<degree_stats::DegreeHistograms>,
+    /// Bounded exact two-hop (Markov-2) middle-node counts computed at
+    /// seal/compaction and wholesale rebuild (`two_hop_stats.rs`).
+    two_hop_stats: Mutex<two_hop_stats::TwoHopTable>,
     /// ADR-0439: the maintained, single-version per-constraint committed
     /// tuple map (`unique`/`key` constraints, node and relationship). Unlike
     /// the lazily built postings in [`Indexes`], this map is eagerly current;
@@ -473,6 +477,7 @@ impl Default for Graph {
             sealed_in: SealedArena::default(),
             count_stats: Mutex::new(CountStats::default()),
             degree_histograms: Mutex::new(degree_stats::DegreeHistograms::default()),
+            two_hop_stats: Mutex::new(two_hop_stats::TwoHopTable::default()),
             constraint_keys: Mutex::new(ConstraintKeyIndex::default()),
             interner,
             catalog: Mutex::new(Catalog::default()),

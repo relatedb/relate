@@ -702,11 +702,11 @@ fn stats_entry_growth_estimates_mixed_batches() {
         RedoOp::create_rel(1, a, b, "R".to_string(), BTreeMap::new()),
         RedoOp::add_labels(a, vec!["A2".to_string()]),
     ];
-    // CreateRel: the (A,R) histogram entry + the (A,R,B) pair entry.
+    // CreateRel: the (A,R) out-side + (B,R) in-side histogram entries + the (A,R,B) pair entry.
     // AddLabels on the start node, same batch: the A2 label count, the
     // (A2,R) histogram entry (the in-batch rel's out-degree), and the
     // (A2,R,B) pair entry (the in-batch rel's incident contribution).
-    let expected = (2 * Graph::HISTOGRAM_ENTRY_BYTES
+    let expected = (3 * Graph::HISTOGRAM_ENTRY_BYTES
         + 2 * Graph::PAIR_COUNT_ENTRY_BYTES
         + Graph::LABEL_COUNT_ENTRY_BYTES) as i64
         // ADR-0589: the node's label set moves A -> A,A2; the new set's

@@ -101,8 +101,8 @@ pub use crate::plan::{
 };
 pub use crate::query_type::{query_type, QueryType};
 pub use crate::stats::{
-    ContainsCount, DegreeMoments, HeavyValue, KeyStats, NoPatternStats, PatternStats, Provenance,
-    RowEstimate,
+    ContainsCount, DegreeDir, DegreeMoments, DirectionalDegreeStats, HeavyValue, KeyStats,
+    NoPatternStats, PatternStats, Provenance, RowEstimate, TwoHopShape,
 };
 pub use crate::validate::check_union_joiners;
 pub use crate::validate::refuse_empty_body;

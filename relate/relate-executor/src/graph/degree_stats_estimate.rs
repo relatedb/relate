@@ -390,6 +390,9 @@ impl BatchSim {
         for &s in start_ids {
             self.charges.charge_hist((s, t));
         }
+        for &e in end_ids {
+            self.charges.charge_hist((e, t));
+        }
         self.charges
             .bump_pair_cross(start_ids, t, end_ids, CountDelta::Add);
         // The rel joins the live set — a re-created id overwrites its
@@ -548,12 +551,11 @@ impl BatchSim {
         let mut types: HashSet<u32> = g
             .out_chunks(id)
             .into_iter()
+            .chain(g.in_chunks(id))
             .map(|(type_id, _)| type_id)
             .collect();
         for inc in incidents {
-            if inc.is_out() {
-                types.insert(inc.type_id);
-            }
+            types.insert(inc.type_id);
         }
         for &lid in mine {
             for &t in &types {
@@ -676,8 +678,8 @@ mod tests {
         assert_eq!(sim.charges.growth, 0);
 
         // CreateRel: the rel joins the simulation, both endpoints'
-        // label sets are ensured into it, and the (A, R) histogram
-        // entry plus the (A, R, B) pair entry charge.
+        // label sets are ensured into it, and both the (A, R) out-side and
+        // (B, R) in-side histogram entries plus the (A, R, B) pair entry charge.
         sim.step(
             &g,
             &RedoOp::create_rel(1, a, b, "R".to_string(), BTreeMap::new()),
@@ -700,7 +702,7 @@ mod tests {
         assert_eq!(sim.node_labels[&b], vec![b_id]);
         assert_eq!(
             sim.charges.growth,
-            (Graph::HISTOGRAM_ENTRY_BYTES + Graph::PAIR_COUNT_ENTRY_BYTES) as i64
+            (2 * Graph::HISTOGRAM_ENTRY_BYTES + Graph::PAIR_COUNT_ENTRY_BYTES) as i64
         );
 
         // AddLabels: the actually-added id joins the node's simulated
@@ -715,7 +717,7 @@ mod tests {
         assert!(sim.charges.labels.contains(&a2_id));
         assert_eq!(
             sim.charges.growth,
-            (2 * Graph::HISTOGRAM_ENTRY_BYTES
+            (3 * Graph::HISTOGRAM_ENTRY_BYTES
                 + 2 * Graph::PAIR_COUNT_ENTRY_BYTES
                 + Graph::LABEL_COUNT_ENTRY_BYTES) as i64
                 // ADR-0589: the set A -> A,A2 is one id wider.

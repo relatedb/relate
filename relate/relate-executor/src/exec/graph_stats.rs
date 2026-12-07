@@ -10,8 +10,8 @@ use relate_core::Value;
 use relate_ir::{BinaryOp, Expr, NodePattern, PathPattern, RelPattern};
 use relate_names::{NamedToken, SmallName, Token, TokenResolver};
 use relate_planner::{
-    endpoint_estimate, seed_on_rel_start, walk_cost, Basis, Bound, ContainsCount, DegreeMoments,
-    KeyStats, Provenance, RowEstimate,
+    endpoint_estimate, seed_on_rel_start, walk_cost, Basis, Bound, ContainsCount, DegreeDir,
+    DegreeMoments, DirectionalDegreeStats, KeyStats, Provenance, RowEstimate, TwoHopShape,
 };
 
 use crate::graph::{key_heavy_count, key_value_admitted, Graph};
@@ -421,5 +421,58 @@ impl relate_planner::PatternStats for GraphStats<'_> {
             |label_id, types| self.graph.pattern_in_degree_sum(label_id, types),
             |sum| *sum,
         )
+    }
+
+    fn directional_degree_stats(
+        &self,
+        label: &NamedToken,
+        rel_type: &NamedToken,
+        dir: DegreeDir,
+    ) -> Option<DirectionalDegreeStats> {
+        let Some(label_id) = self.id_of(&label.0, label.1) else {
+            return Some(DirectionalDegreeStats::default());
+        };
+        let Some(type_id) = self.id_of(&rel_type.0, rel_type.1) else {
+            return Some(DirectionalDegreeStats {
+                label_rows: self.graph.exact_label_count_by_id(label_id),
+                ..DirectionalDegreeStats::default()
+            });
+        };
+        Some(
+            self.graph
+                .pattern_directional_degree_stats_by_id(label_id, type_id, dir),
+        )
+    }
+
+    fn in_degree_tail(&self, label: &NamedToken, rel_type: &NamedToken) -> Option<u64> {
+        let label_id = self.id_of(&label.0, label.1)?;
+        let type_id = self.id_of(&rel_type.0, rel_type.1)?;
+        self.graph.pattern_in_degree_tail_by_id(label_id, type_id)
+    }
+
+    fn two_hop_count(
+        &self,
+        shape: TwoHopShape,
+        mid_label: Option<&NamedToken>,
+        first_type: &NamedToken,
+        second_type: &NamedToken,
+    ) -> Option<u128> {
+        if !self.graph.two_hop_stats_ready() {
+            return None;
+        }
+        let Some(t1) = self.id_of(&first_type.0, first_type.1) else {
+            return Some(0);
+        };
+        let Some(t2) = self.id_of(&second_type.0, second_type.1) else {
+            return Some(0);
+        };
+        let mid_id = match mid_label {
+            None => None,
+            Some((name, token)) => match self.id_of(name, *token) {
+                Some(id) => Some(id),
+                None => return Some(0),
+            },
+        };
+        self.graph.pattern_two_hop_count(shape, mid_id, t1, t2)
     }
 }

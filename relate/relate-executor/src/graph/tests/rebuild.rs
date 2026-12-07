@@ -10,6 +10,7 @@ use crate::graph::rebuild::take_adj_builds;
 use crate::graph::rebuild::RelRow;
 use crate::graph::shard::{take_shard_threads, take_shards_run, with_workers};
 use crate::graph::test_support::{endpoints, live_rows, node_adjacencies, NodeAdjacency};
+use crate::graph::two_hop_stats::TwoHopTable;
 
 /// An aborted write drops its relationships from adjacency: `abort_write`
 /// still rebuilds it from the live versions.
@@ -39,6 +40,7 @@ fn abort_write_rebuilds_adjacency() {
 struct RebuildState {
     adjacency: Vec<NodeAdjacency>,
     histograms: DegreeHistograms,
+    two_hop: TwoHopTable,
     stats: CountStats,
     used_bytes: u64,
 }
@@ -47,6 +49,7 @@ fn rebuild_state(g: &Graph) -> RebuildState {
     RebuildState {
         adjacency: node_adjacencies(g),
         histograms: g.degree_histograms.lock().unwrap().clone(),
+        two_hop: g.two_hop_stats.lock().unwrap().clone(),
         stats: g.count_stats.lock().unwrap().clone(),
         used_bytes: g.used_bytes(),
     }

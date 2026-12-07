@@ -8,6 +8,7 @@ mod adjacency;
 mod adjacency_model_proptest;
 mod chain;
 mod correctness;
+mod degree_stats;
 mod index_lookup;
 mod label_set_counts;
 mod pattern_stats;
