@@ -258,9 +258,9 @@ fn open_fold<'a>(
 }
 
 /// The fold an uncapped `MATCH` streams into when the clause after it
-/// aggregates (`next`), `None` when it does not stream or a fold already
-/// parked its classification in `class_slot` (the slot keeps the plan
-/// alive for the fold's borrow).
+/// aggregates (`next`), `None` when it does not stream. `class_slot` belongs
+/// exclusively to `next` (indexed by its clause position in the query part)
+/// and keeps the classification alive for the fold's borrow.
 pub(crate) fn open_match_fold<'a>(
     graph: &ExecGraph<'_>,
     next: Option<&'a Clause>,
@@ -268,15 +268,9 @@ pub(crate) fn open_match_fold<'a>(
     params: &'a BTreeMap<String, Value>,
     scope: Option<&'a Row>,
 ) -> Result<Option<MatchFold<'a>>> {
-    if class_slot.get().is_some() {
-        return Ok(None);
-    }
     let Some((fields, shape)) = folding_shape(next) else {
         return Ok(None);
     };
-    // The slot owns the clause's one classification: the parked-key plan
-    // is built exactly once, here, and kept alive for the fold's borrow
-    // (a fold that already claimed the slot was declined above).
     let class = class_slot.get_or_init(|| ProjectionClass::new(graph, &fields, shape));
     open_fold(graph, class, params, scope).map(|aggregation| Some(MatchFold::new(aggregation)))
 }

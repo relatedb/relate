@@ -339,36 +339,47 @@ fn stage_run<'a>(
     Ok(run)
 }
 
-/// The two classification slots one query part threads through its `MATCH`
-/// consumers. The dispatcher creates one per part (`run_clauses_mode`) and
-/// lends it to every `MATCH` arm; the chain only reads through it. They are
-/// distinct cells on purpose: both have the same type, so a bounded sink that
-/// claimed the aggregation fold's cell would make a later `MATCH`'s fold
-/// decline to the held path (the folding-consumer-stops-folding class). Each
-/// consumer owns the cell its plan borrows from, and bundling the pair keeps
-/// the two cells from trading places: there is one parameter, and each use
-/// names its field. Field order is not significant.
-#[derive(Default)]
+/// Per-clause classification slots for one query part.
+///
+/// The dispatcher creates one per part ([`ClassSlots::for_part`]) and lends
+/// `&ClassSlots` to every `MATCH` arm. Each target projection clause
+/// (`WITH`/`RETURN`) owns its own `OnceCell<ProjectionClass<'a>>` indexed by
+/// its absolute clause index in the part, so an earlier bounded sink
+/// (`WITH DISTINCT …`, `WITH … ORDER BY … LIMIT …`) or streamed aggregation
+/// (`WITH …, count(*)`) never blocks a later `MATCH` from opening its own
+/// sink or fold on a later clause. If a speculative arm (such as fused WCOJ)
+/// initializes a target clause's slot and declines, the fallback arm for the
+/// same target clause reuses that `ProjectionClass`.
 pub(crate) struct ClassSlots<'a> {
-    /// The bounded sink's classification slot.
-    sink: OnceCell<ProjectionClass<'a>>,
-    /// The streamed-aggregation fold's classification slot.
-    agg: OnceCell<ProjectionClass<'a>>,
+    slots: Box<[OnceCell<ProjectionClass<'a>>]>,
 }
 
-/// Open the pipeline for the `MATCH` at `clauses[0]`: the stages that
-/// follow it, ending at the first barrier. `record` is the statement's
-/// PROFILE site paired with the head clause's index (the consumed stages
-/// report at `head clause + 1 + position`), `None` for an untimed run.
-/// `None` when no clause after the
+impl<'a> ClassSlots<'a> {
+    pub(crate) fn for_part(clause_count: usize) -> Self {
+        Self {
+            slots: (0..clause_count).map(|_| OnceCell::new()).collect(),
+        }
+    }
+
+    pub(crate) fn slot(&self, clause_idx: usize) -> &OnceCell<ProjectionClass<'a>> {
+        &self.slots[clause_idx]
+    }
+}
+
+/// Open the pipeline for the `MATCH` at `clauses[0]` (at absolute index
+/// `base_idx` in the query part): the stages that follow it, ending at the
+/// first barrier. `record` is the statement's PROFILE site paired with the
+/// head clause's index (the consumed stages report at `head clause + 1 +
+/// position`), `None` for an untimed run. `None` when no clause after the
 /// head streams. The caller has already decided the head streams to no
 /// other consumer (no cap or fold) and is not a `SEARCH` (`MATCH` and
-/// `OPTIONAL MATCH` both stream). `slots` is the part's classification slots;
-/// the aggregation slot is claimed only once every other check has passed.
+/// `OPTIONAL MATCH` both stream). `slots` is the part's per-clause
+/// classification slots.
 pub(crate) fn open_match_chain<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
     slots: &'a ClassSlots<'a>,
+    base_idx: usize,
     scope: Option<&'a Row>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchChain<'a>>> {
@@ -379,38 +390,59 @@ pub(crate) fn open_match_chain<'a>(
     }
     let ExecCtx { graph, params, .. } = ctx;
     // The run's consumer: the barrier after it. An aggregating clause is
-    // fed directly (when its order slot is free); any other receives the
-    // last stage's retained output.
+    // fed directly; any other receives the last stage's bounded sink or
+    // retained output.
     let after = clauses.get(1 + stages);
-    let terminal = match open_match_fold(graph, after, &slots.agg, params, scope)? {
-        Some(fold) => Next::Fold(Box::new(fold)),
+    let after_idx = base_idx + 1 + stages;
+    let terminal = match after {
+        Some(next) => {
+            match open_match_fold(graph, Some(next), slots.slot(after_idx), params, scope)? {
+                Some(fold) => Next::Fold(Box::new(fold)),
+                None => {
+                    // A last `MATCH` owns the barrier's sink projection. When that
+                    // barrier has a bounded form, the sink takes ownership of the
+                    // projection so the last stage pushes raw matched rows straight
+                    // into the sink (no per-batch `Vec<Row>` accumulation, and
+                    // key-before-project on `TopKWindow`); every other barrier
+                    // keeps the projection on the stage and collects into
+                    // `Collector`.
+                    let mut sink = None;
+                    let mut collector = Collector {
+                        shape: Collected::Bindings(None),
+                        rows: RefCell::new(Vec::new()),
+                        retained: RefCell::new(graph.retain_bytes(0)?),
+                    };
+                    if let Some(Transform::Match { projection, .. }) = transforms.last_mut() {
+                        *projection = sinkable_projection(graph, next);
+                        if projection.is_some() {
+                            sink = open_sink(ctx, next, slots.slot(after_idx), projection)?;
+                            if sink.is_some() {
+                                *projection = None;
+                            } else {
+                                collector.shape = Collected::SinkProjected;
+                            }
+                        } else {
+                            collector.shape =
+                                Collected::Bindings(live_from(&clauses[1 + stages..]));
+                        }
+                    }
+                    match sink {
+                        Some(sink) => Next::Sink(Box::new(sink)),
+                        None => Next::Rows(collector),
+                    }
+                }
+            }
+        }
         None => {
-            // A last `MATCH` owns the barrier's sink projection. When that
-            // barrier has a bounded form, its projected rows fold into the
-            // sink instead of a collector; every other barrier keeps the
-            // collector.
-            let mut sink = None;
             let mut collector = Collector {
                 shape: Collected::Bindings(None),
                 rows: RefCell::new(Vec::new()),
                 retained: RefCell::new(graph.retain_bytes(0)?),
             };
-            if let Some(Transform::Match { projection, .. }) = transforms.last_mut() {
-                *projection = after.and_then(|next| sinkable_projection(graph, next));
-                if projection.is_some() {
-                    collector.shape = Collected::SinkProjected;
-                    sink = match after {
-                        Some(next) => open_sink(ctx, next, &slots.sink, None)?,
-                        None => None,
-                    };
-                } else {
-                    collector.shape = Collected::Bindings(live_from(&clauses[1 + stages..]));
-                }
+            if matches!(transforms.last(), Some(Transform::Match { .. })) {
+                collector.shape = Collected::Bindings(live_from(&clauses[1 + stages..]));
             }
-            match sink {
-                Some(sink) => Next::Sink(Box::new(sink)),
-                None => Next::Rows(collector),
-            }
+            Next::Rows(collector)
         }
     };
     // Built back to front: each stage owns the stage after it. The
@@ -491,11 +523,12 @@ impl<'a> Stage<'a> {
                 if let Some(live) = live_in {
                     trim_rows(graph, &mut batch, live);
                 }
-                // A stage hands its walk the stage after it as the fold, so
-                // the walk pushes row by row; the last stage's rows come
-                // back (a sink projection) for the collector.
-                let fold =
-                    (!matches!(self.next, Next::Rows(_) | Next::Sink(_))).then_some(consumer);
+                // A stage hands its walk its downstream consumer (the next
+                // stage, an aggregation fold, or a bounded sink) as the fold,
+                // so the walk pushes row by row and never materializes a
+                // batch's expanded output. Only a collector (`Next::Rows`)
+                // takes the returned rows (sink-projected when attached).
+                let fold = (!matches!(self.next, Next::Rows(_))).then_some(consumer);
                 let LadderRun { rows, facts } = run_match_operator_ladder(
                     self.ctx,
                     batch,
@@ -720,14 +753,19 @@ pub(crate) fn open_match_consumer<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
     slots: &'a ClassSlots<'a>,
+    base_idx: usize,
     scope: Option<&'a Row>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;
-    if let Some(fold) = open_match_fold(graph, clauses.get(1), &slots.agg, params, scope)? {
-        return Ok(Some(MatchConsumer::Fold(fold)));
+    if let Some(next) = clauses.get(1) {
+        if let Some(fold) =
+            open_match_fold(graph, Some(next), slots.slot(base_idx + 1), params, scope)?
+        {
+            return Ok(Some(MatchConsumer::Fold(fold)));
+        }
     }
-    if let Some(chain) = open_match_chain(ctx, clauses, slots, scope, record)? {
+    if let Some(chain) = open_match_chain(ctx, clauses, slots, base_idx, scope, record)? {
         return Ok(Some(MatchConsumer::Chain(chain)));
     }
     // No intermediate stage: a named `DISTINCT` or an `ORDER BY … LIMIT`
@@ -736,10 +774,8 @@ pub(crate) fn open_match_consumer<'a>(
     let Some(next) = clauses.get(1) else {
         return Ok(None);
     };
-    let Some(projection) = sinkable_projection(graph, next) else {
-        return Ok(None);
-    };
-    Ok(open_sink(ctx, next, &slots.sink, Some(projection))?.map(MatchConsumer::Sink))
+    let mut projection = sinkable_projection(graph, next);
+    Ok(open_sink(ctx, next, slots.slot(base_idx + 1), &mut projection)?.map(MatchConsumer::Sink))
 }
 
 impl<'a> MatchConsumer<'a> {

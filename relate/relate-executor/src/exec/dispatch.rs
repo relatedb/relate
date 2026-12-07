@@ -226,7 +226,7 @@ fn run_clauses_mode(
     // fold. The `MATCH` consumer's `ORDER BY` plan is borrowed for as long
     // as the fold lives, so the slot sits after the cell that holds it
     // (dropped last).
-    let slots = ClassSlots::default();
+    let slots = ClassSlots::for_part(clauses.len());
     let mut folded: Option<Aggregation<'_>> = None;
     // The one input the clause arms are threaded with (ADR-0660). The held
     // container is the common producer form: each arm drains it through the

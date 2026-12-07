@@ -595,10 +595,11 @@ fn rung_container_refused(query: &str) -> bool {
     let clauses = &plan.parts[0];
     let view = ExecGraph::read(&built.graph);
     let params = BTreeMap::new();
-    let slots = ClassSlots::default();
-    let consumer = open_match_consumer(ExecCtx::new(&view, &params), clauses, &slots, None, None)
-        .unwrap()
-        .expect("the follower opens a sink");
+    let slots = ClassSlots::for_part(clauses.len());
+    let consumer =
+        open_match_consumer(ExecCtx::new(&view, &params), clauses, &slots, 0, None, None)
+            .unwrap()
+            .expect("the follower opens a sink");
     let names = RowNames::new(&["n".to_string()]);
     let pad = "p".repeat(1024);
     let rows: Vec<Row> = (0..300)
@@ -652,8 +653,8 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
     let token = CancelToken::new();
     let view = ExecGraph::read(&built.graph).with_cancel(Some(&token));
     let params = BTreeMap::new();
-    let slots = ClassSlots::default();
-    let chain = open_match_chain(ExecCtx::new(&view, &params), clauses, &slots, None, None)
+    let slots = ClassSlots::for_part(clauses.len());
+    let chain = open_match_chain(ExecCtx::new(&view, &params), clauses, &slots, 0, None, None)
         .unwrap()
         .expect("the second MATCH streams");
     for _ in 0..CHAIN_BATCH - 1 {
@@ -837,4 +838,20 @@ fn multi_batch_match_chain_reuses_stage_cache_and_matches_held() {
         (n_a - 1) as u64,
         "every subsequent row across all batches should hit the cached StartPlan"
     );
+}
+
+/// REL8-842: Two consecutive aggregating `MATCH` clauses in one query part
+/// each get their own classification slot, so the second `MATCH` also streams
+/// into `MatchFold` under a tight expression memory cap.
+#[test]
+fn consecutive_aggregating_matches_both_stream() {
+    let query = "MATCH (a:P) WITH a.id % 3 AS k, count(*) AS c \
+                 MATCH (b:P), (d:P) WHERE b.id % 3 = k \
+                 RETURN k, sum(c) AS total ORDER BY k";
+    let mut g = ring(400);
+    g.graph.configure_expression_memory_limit(Some(64 * 1024));
+    let folded = exec_cypher(&g.graph, query);
+    let held = exec_cypher(&ring(400).graph, query);
+    assert_eq!(folded.rows, held.rows);
+    assert_eq!(folded.rows.len(), 3);
 }

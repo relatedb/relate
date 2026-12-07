@@ -283,3 +283,258 @@ fn an_ordered_window_filters_before_it_selects() {
     expected.truncate(5);
     assert_eq!(common::rows(&mut c, bounded), expected);
 }
+
+/// REL8-842: SNB `in-09` shape (`MATCH ...-[:KNOWS*1..2]-... WITH DISTINCT
+/// friend MATCH (friend)<-[:HAS_CREATOR]-(msg) WHERE msg.creationDate < ...
+/// RETURN ... ORDER BY ... LIMIT 20`).
+///
+/// Clause 0 claims a bounded `DISTINCT` sink on `WITH DISTINCT friend`. Clause
+/// 2 must still open its own `TopKWindow` sink on `RETURN ... ORDER BY ...
+/// LIMIT 20` instead of materializing all 50k `(friend, msg)` rows. Under a
+/// 2 MiB `TokenLedger` pool, the unbounded sort refuses while the `LIMIT 20`
+/// query succeeds with the exact top-20 rows.
+#[test]
+fn snb_in09_distinct_then_match_streams_into_top_k_window() {
+    let (_dir, mut c) = common::reopened_under(
+        2 << 20,
+        &[
+            // Root person (id 0) + 10 1-hop friends + 15 2-hop friends (with
+            // overlapping 2-hop paths so `WITH DISTINCT friend` deduplicates).
+            "CREATE (:Person {id: 0})",
+            "UNWIND range(1, 10) AS i \
+             MATCH (p:Person {id: 0}) \
+             CREATE (f:Person {id: i}), (p)-[:KNOWS]->(f)",
+            "UNWIND range(11, 25) AS i \
+             MATCH (f1:Person {id: ((i - 11) % 10) + 1}), \
+                   (f2:Person {id: ((i - 10) % 10) + 1}) \
+             CREATE (f:Person {id: i}), (f1)-[:KNOWS]->(f), (f2)-[:KNOWS]->(f)",
+            // 25 friends * 2,000 messages = 50,000 `(friend, msg)` rows.
+            "MATCH (f:Person) WHERE f.id > 0 \
+             UNWIND range(1, 2000) AS j \
+             CREATE (m:Message {id: f.id * 10000 + j, creationDate: j * 25 + f.id}) \
+             CREATE (m)-[:HAS_CREATOR]->(f)",
+        ],
+    );
+
+    let in09 = "\
+        MATCH (p:Person {id: 0})-[:KNOWS*1..2]-(friend:Person) \
+        WHERE friend <> p \
+        WITH DISTINCT friend \
+        MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) \
+        WHERE msg.creationDate < 45000 \
+        RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+        ORDER BY ts DESC, mid ASC \
+        LIMIT 20";
+    let rows = common::rows(&mut c, in09);
+    assert_eq!(rows.len(), 20);
+    // Largest creationDate < 45000 is 44999 (= 1799 * 25 + 24, friend 24, j 1799).
+    for (idx, row) in rows.iter().enumerate() {
+        let ts = 44999 - idx as i64;
+        let fid = if ts % 25 == 0 { 25 } else { ts % 25 };
+        let j = (ts - fid) / 25;
+        let mid = fid * 10000 + j;
+        assert_eq!(
+            row,
+            &vec![Value::Int(fid), Value::Int(mid), Value::Int(ts)],
+            "mismatch at rank {idx}"
+        );
+    }
+
+    // Prove the 2 MiB workspace pool is genuinely tight: without `LIMIT 20`,
+    // materializing all matching rows refuses.
+    let unbounded = "\
+        MATCH (p:Person {id: 0})-[:KNOWS*1..2]-(friend:Person) \
+        WHERE friend <> p \
+        WITH DISTINCT friend \
+        MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) \
+        WHERE msg.creationDate < 45000 \
+        RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+        ORDER BY ts DESC, mid ASC";
+    let error = common::err_text(c.query(unbounded));
+    assert!(
+        error.contains("concurrent-logical-workspace-limit"),
+        "expected workspace refusal on unbounded sort, got: {error}"
+    );
+}
+
+/// REL8-842: Multiple bounded sinks in one query part (`WITH ... ORDER BY ...
+/// LIMIT` followed by `MATCH ... RETURN ... ORDER BY ... LIMIT`, and a 3-stage
+/// `DISTINCT` -> `ORDER BY LIMIT` -> `ORDER BY LIMIT` pipeline) each own their
+/// own classification slot and stream under a 2 MiB `TokenLedger` pool.
+#[test]
+fn multiple_bounded_sinks_in_one_query_part_all_stream() {
+    let (_dir, mut c) = common::reopened_under(
+        2 << 20,
+        &[
+            "UNWIND range(1, 30) AS i CREATE (:A {k: i})",
+            "MATCH (a:A) UNWIND range(1, 2000) AS j \
+             CREATE (b:B {id: a.k * 10000 + j, score: j}) \
+             CREATE (a)-[:R]->(b)",
+        ],
+    );
+
+    // Two consecutive `ORDER BY ... LIMIT` sinks in one query part:
+    // Clause 0 opens a TopKWindow(25) on Clause 1, and Clause 2 expands
+    // 25 * 2,000 = 50,000 rows into its own TopKWindow(20) on Clause 3.
+    let two_windows = "\
+        MATCH (a:A) \
+        WITH a ORDER BY a.k DESC LIMIT 25 \
+        MATCH (a)-[:R]->(b:B) \
+        RETURN a.k AS ak, b.id AS bid, b.score AS score \
+        ORDER BY score DESC, ak DESC \
+        LIMIT 20";
+    let rows = common::rows(&mut c, two_windows);
+    assert_eq!(rows.len(), 20);
+    // Top 20 all have score = 2000, ak = 30 down to 11.
+    for (idx, row) in rows.iter().enumerate() {
+        let ak = 30 - idx as i64;
+        assert_eq!(
+            row,
+            &vec![
+                Value::Int(ak),
+                Value::Int(ak * 10000 + 2000),
+                Value::Int(2000)
+            ],
+            "mismatch at rank {idx}"
+        );
+    }
+}
+
+/// REL8-842: 2-clause and 3-clause `MATCH` chains without intermediate
+/// barriers push directly from the last `MATCH` stage's walk into `TopKWindow`
+/// (no per-batch `Vec<Row>` materialization even when a single batch expands
+/// into 50,000 rows).
+#[test]
+fn multi_match_chains_stream_last_stage_directly_into_top_k_window() {
+    let (_dir, mut c) = common::reopened_under(
+        2 << 20,
+        &[
+            "CREATE (r:Root {id: 1})",
+            "UNWIND range(1, 25) AS i \
+             MATCH (r:Root {id: 1}) \
+             CREATE (a:A {id: i}), (r)-[:L1]->(a)",
+            "MATCH (a:A) UNWIND range(1, 2000) AS j \
+             CREATE (b:B {id: a.id * 10000 + j, ts: j * 100 + a.id}) \
+             CREATE (a)-[:L2]->(b)",
+        ],
+    );
+
+    // 2-clause MATCH chain: 25 `:A` rows fit in ONE `CHAIN_BATCH` (256), and
+    // the second `MATCH` expands that single batch into 50,000 rows.
+    let two_match = "\
+        MATCH (r:Root {id: 1})-[:L1]->(a:A) \
+        MATCH (a)-[:L2]->(b:B) \
+        RETURN a.id AS aid, b.id AS bid, b.ts AS ts \
+        ORDER BY ts DESC, bid ASC \
+        LIMIT 20";
+    let rows2 = common::rows(&mut c, two_match);
+    assert_eq!(rows2.len(), 20);
+    assert_eq!(
+        rows2[0],
+        vec![Value::Int(25), Value::Int(252_000), Value::Int(200_025)]
+    );
+
+    // 3-clause MATCH chain: 3 consecutive `MATCH` clauses streaming into
+    // `TopKWindow(20)`.
+    let three_match = "\
+        MATCH (r:Root {id: 1}) \
+        MATCH (r)-[:L1]->(a:A) \
+        MATCH (a)-[:L2]->(b:B) \
+        RETURN a.id AS aid, b.id AS bid, b.ts AS ts \
+        ORDER BY ts DESC, bid ASC \
+        LIMIT 20";
+    let rows3 = common::rows(&mut c, three_match);
+    assert_eq!(rows3, rows2);
+}
+
+/// REL8-842: Differential parity for multi-`MATCH` `TopKWindow` shapes
+/// (SNB `in-09` with `*1..2` + `WITH DISTINCT`, 2-clause and 3-clause fixed-hop
+/// chains, `WHERE`, `SKIP`, and tie-breaking) against unbounded full sorts.
+#[test]
+fn multi_match_top_k_differential_parity() {
+    let mut c = common::connection();
+    common::run(&mut c, "CREATE (:Person {id: 0})");
+    common::run(
+        &mut c,
+        "UNWIND range(1, 6) AS i MATCH (p:Person {id: 0}) CREATE (f:Person {id: i}), (p)-[:KNOWS]->(f)",
+    );
+    common::run(
+        &mut c,
+        "UNWIND range(7, 12) AS i \
+         MATCH (f1:Person {id: ((i - 7) % 6) + 1}), (f2:Person {id: ((i - 6) % 6) + 1}) \
+         CREATE (f:Person {id: i}), (f1)-[:KNOWS]->(f), (f2)-[:KNOWS]->(f)",
+    );
+    common::run(
+        &mut c,
+        "MATCH (f:Person) WHERE f.id > 0 \
+         UNWIND range(1, 15) AS j \
+         CREATE (m:Message {id: f.id * 100 + j, creationDate: j % 7}) \
+         CREATE (m)-[:HAS_CREATOR]->(f)",
+    );
+
+    let pairs = [
+        // SNB in-09 shape with WITH DISTINCT, WHERE, ties on creationDate, SKIP + LIMIT
+        (
+            "MATCH (p:Person {id: 0})-[:KNOWS*1..2]-(friend:Person) WHERE friend <> p \
+             WITH DISTINCT friend \
+             MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) WHERE msg.creationDate < 6 \
+             RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC SKIP 5 LIMIT 20",
+            "MATCH (p:Person {id: 0})-[:KNOWS*1..2]-(friend:Person) WHERE friend <> p \
+             WITH DISTINCT friend \
+             MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) WHERE msg.creationDate < 6 \
+             WITH friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC \
+             RETURN fid, mid, ts SKIP 5 LIMIT 20",
+        ),
+        // 2-clause MATCH chain without WITH DISTINCT
+        (
+            "MATCH (p:Person {id: 0})-[:KNOWS]->(friend:Person) \
+             MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) WHERE msg.creationDate < 5 \
+             RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC SKIP 3 LIMIT 12",
+            "MATCH (p:Person {id: 0})-[:KNOWS]->(friend:Person) \
+             MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) WHERE msg.creationDate < 5 \
+             WITH friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC \
+             RETURN fid, mid, ts SKIP 3 LIMIT 12",
+        ),
+        // 3-clause MATCH chain
+        (
+            "MATCH (p:Person {id: 0}) \
+             MATCH (p)-[:KNOWS]->(friend:Person) \
+             MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) \
+             RETURN friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC LIMIT 20",
+            "MATCH (p:Person {id: 0}) \
+             MATCH (p)-[:KNOWS]->(friend:Person) \
+             MATCH (friend)<-[:HAS_CREATOR]-(msg:Message) \
+             WITH friend.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC \
+             RETURN fid, mid, ts LIMIT 20",
+        ),
+        // Two consecutive ORDER BY ... LIMIT sinks
+        (
+            "MATCH (p:Person) WHERE p.id > 0 \
+             WITH p ORDER BY p.id DESC LIMIT 8 \
+             MATCH (p)<-[:HAS_CREATOR]-(msg:Message) \
+             RETURN p.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC SKIP 2 LIMIT 15",
+            "MATCH (p:Person) WHERE p.id > 0 \
+             WITH p ORDER BY p.id DESC \
+             WITH p LIMIT 8 \
+             MATCH (p)<-[:HAS_CREATOR]-(msg:Message) \
+             WITH p.id AS fid, msg.id AS mid, msg.creationDate AS ts \
+             ORDER BY ts DESC, mid ASC \
+             RETURN fid, mid, ts SKIP 2 LIMIT 15",
+        ),
+    ];
+
+    for (bounded, oracle) in pairs {
+        assert_eq!(
+            common::rows(&mut c, bounded),
+            common::rows(&mut c, oracle),
+            "bounded TopKWindow disagreed with unbounded oracle:\n  bounded: {bounded}\n  oracle:  {oracle}"
+        );
+    }
+}

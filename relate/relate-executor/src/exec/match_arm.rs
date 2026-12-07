@@ -108,6 +108,7 @@ pub(super) fn exec_match_arm<'a>(
                 ctx.at_clause_offset(i),
                 &clauses[i..],
                 slots,
+                i,
                 scope,
                 profile.map(|site| ParkedRecord::at(site, i)),
             )?
@@ -341,6 +342,7 @@ fn open_match_tail<'a>(
             ctx.at_clause_offset(last_idx),
             &clauses[last_idx..],
             slots,
+            last_idx,
             scope,
             profile.map(|site| ParkedRecord::at(site, last_idx)),
         )?

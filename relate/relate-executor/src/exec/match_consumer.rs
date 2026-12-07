@@ -36,11 +36,10 @@ use super::sink::{finish_match_row, SinkProjection};
 
 /// A `MATCH`'s emitted rows folded straight into the projection's bounded
 /// landing container. `projection` evaluates the following clause's items
-/// per row when the walk hands over raw bindings; it is `None` when the
-/// caller already projected them (the match chain's last stage).
+/// per row (or keys candidates ahead of projection on a top-k window).
 pub(crate) struct BoundedSink<'a> {
     container: RefCell<OutputContainer<'a, 'a>>,
-    projection: Option<SinkProjection<'a>>,
+    projection: SinkProjection<'a>,
     params: &'a BTreeMap<String, Value>,
     offered: Cell<u64>,
     /// The tail stages the container ran, carried across the seam.
@@ -53,7 +52,7 @@ impl<'a> BoundedSink<'a> {
     /// container's own answer ([`OutputContainer::tail`]).
     fn open(
         container: OutputContainer<'a, 'a>,
-        projection: Option<SinkProjection<'a>>,
+        projection: SinkProjection<'a>,
         params: &'a BTreeMap<String, Value>,
     ) -> Self {
         let tail = container.tail();
@@ -98,10 +97,7 @@ impl RowFold for BoundedSink<'_> {
     }
 
     fn is_id_ordered_window(&self, var: &SmallName) -> bool {
-        self.projection
-            .as_ref()
-            .is_some_and(|projection| projection.orders_ascending_by_id_of(var))
-            && self.container.borrow().is_window()
+        self.projection.orders_ascending_by_id_of(var) && self.container.borrow().is_window()
     }
 
     fn id_order_saturated(&self, var: &SmallName) -> bool {
@@ -115,9 +111,7 @@ impl RowFold for BoundedSink<'_> {
         if self.container.borrow().is_full() {
             return Ok(());
         }
-        let Some(projection) = &self.projection else {
-            return self.container.borrow_mut().land(graph, self.params, row);
-        };
+        let projection = &self.projection;
         let mut container = self.container.borrow_mut();
         // A window keys the candidate first and projects it only when it
         // enters: the other 99,9xx candidates of a large scan cost their keys.
@@ -210,16 +204,22 @@ impl<'a> Sink<'a> {
 /// stage), when its shape has one: an `ORDER BY … LIMIT` over the top-k
 /// window, a named `DISTINCT` over the pass-through page, or a provably
 /// empty page over the count-only sink. `None` keeps the held path — no
-/// bounded form, a classification slot the part already claimed, a non-plain
-/// shape, or page bounds that may resolve differently at the projection.
+/// bounded form, a non-plain shape, or page bounds that may resolve
+/// differently at the projection.
+///
+/// `class_slot` belongs exclusively to `next` (indexed by its clause position
+/// in the query part), so an earlier clause's sink never blocks a later one,
+/// and a fallback arm for the same clause reuses the initialized class.
+/// `projection` is taken only when a bounded sink is opened; declining leaves
+/// it intact for the caller's fallback path.
 pub(crate) fn open_sink<'a>(
     ctx: ExecCtx<'a>,
     next: &'a Clause,
     class_slot: &'a std::cell::OnceCell<ProjectionClass<'a>>,
-    projection: Option<SinkProjection<'a>>,
+    projection: &mut Option<SinkProjection<'a>>,
 ) -> Result<Option<Sink<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;
-    if class_slot.get().is_some() {
+    if projection.is_none() {
         return Ok(None);
     }
     let Some(fields) = ProjectionFields::from_clause(next) else {
@@ -233,37 +233,30 @@ pub(crate) fn open_sink<'a>(
     if !shape.plain() {
         return Ok(None);
     }
-    // The class is built locally and stored only once the admission accepts:
-    // a declined candidate must leave the part's one classification slot free
-    // for a later `MATCH`'s fold.
-    let class = ProjectionClass::new(graph, &fields, shape);
     // A non-provable bound (a `rand()` limit) is the held path's: the sink
     // and the projection must resolve one page.
     if !bounds_are_provable(&fields) {
         return Ok(None);
     }
+    let class = class_slot.get_or_init(|| ProjectionClass::new(graph, &fields, shape));
     let bounds = class.page_bounds(graph, params)?;
     // A provably empty page needs no rows: the count-only sink, so no input
     // row is projected or keyed for an answer known to be empty.
     if bounds.answers_nothing() {
         return Ok(Some(Sink::Empty(EmptySink::new())));
     }
-    // The admission decides the container before it claims the part's one
-    // classification slot — a declined candidate must leave that slot free
-    // for a later `MATCH`'s fold. It then hands the sink the container it
-    // chose, so no second reading of the window decision re-checks the
-    // variant. The page here is the named-`DISTINCT` form alone: the plain
-    // page's rows are the projection path's.
+    // The page here is the named-`DISTINCT` form alone: the plain page's rows
+    // are the projection path's.
     let landing = match class.window_keep(bounds) {
         Some(keep) => SinkLanding::Window(keep),
         None if class.streams_distinct() => SinkLanding::Page,
         None => return Ok(None),
     };
-    let class = class_slot.get_or_init(|| class);
     let container = match landing {
         SinkLanding::Window(keep) => OutputContainer::window(class, keep),
         SinkLanding::Page => OutputContainer::page(graph, class, bounds)?,
     };
+    let projection = projection.take().expect("checked Some on entry");
     Ok(Some(Sink::Bounded(BoundedSink::open(
         container, projection, params,
     ))))
