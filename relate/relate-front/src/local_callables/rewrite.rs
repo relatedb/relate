@@ -40,6 +40,7 @@
 //! the same names the written `WHERE` could, and the final `RETURN` narrows
 //! to the mapped columns.
 
+use crate::ident_hash::IdentHashSet;
 use relate_core::{Error, Result};
 use relate_parser::{
     CallProcedureClause, CallScope, CallSubqueryClause, Clause, Expr, ExprEdgeMut, LabelExpr,
@@ -123,9 +124,7 @@ impl Resolver {
             }
             ExprEdgeMut::Label(label) => self.visit_label_expr(label),
         })?;
-        if let Expr::FunctionCall(call) = expr {
-            self.rewrite_function_call(call)?;
-        }
+        self.rewrite_function_call(expr)?;
         Ok(())
     }
 
@@ -262,6 +261,22 @@ impl Resolver {
         SmallName::from_name(&format!("_lc{}", self.internal_counter))
     }
 
+    /// A fresh internal name that none of `avoid` spells: for a binder
+    /// inside an expression, where a same-named caller variable would be
+    /// shadowed silently (a statement-level `WITH` alias meets the
+    /// duplicate-name error instead).
+    pub(super) fn next_internal_name_avoiding(
+        &mut self,
+        avoid: &IdentHashSet<SmallName>,
+    ) -> SmallName {
+        loop {
+            let candidate = self.next_internal_name();
+            if !avoid.contains(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
     /// Re-aliases every mapped column to a fresh internal name.
     fn rename_to_fresh_names(&mut self, (pairs, mapped_names): &mut YieldMapping) {
         for (pair, mapped) in pairs.iter_mut().zip(mapped_names.iter_mut()) {
@@ -291,7 +306,13 @@ impl Resolver {
     /// total, and an over-budget expansion raises the authored error
     /// instead of hanging or OOM-ing the process.
     pub(super) fn charge_expansion(&mut self, body: &LocalDefinitionBody) -> Result<()> {
-        self.expansions += body_weight(body)?;
+        self.charge_weight(body_weight(body)?)
+    }
+
+    /// Adds `weight` cloned nodes to the compilation unit's total and
+    /// refuses the over-budget one.
+    pub(super) fn charge_weight(&mut self, weight: u32) -> Result<()> {
+        self.expansions = self.expansions.saturating_add(weight);
         if self.expansions > MAX_CLONED_NODES {
             return Err(Error::syntax(format!(
                 "InvalidSyntax: local callable expansion exceeds {MAX_CLONED_NODES} cloned nodes; \
@@ -595,17 +616,16 @@ pub(super) fn bare_return(items: Vec<ReturnItem>) -> ReturnClause {
     }
 }
 
-/// Fills omitted optional arguments with their defaults and builds the
-/// argument-materialization prelude: `WITH a1 AS _t1, …, an AS _tn`, one
-/// fresh internal name per parameter. Call-by-value: every argument
-/// (given or defaulted) is evaluated exactly once per outer row, before
-/// the body runs. Arity mismatches are authored errors.
-fn bind_params_clause(
+/// Fills omitted optional arguments with their defaults and checks the
+/// call's shape: arity mismatches and a literal argument contradicting the
+/// written parameter type are authored errors. The one argument-completion
+/// policy for every function rewrite (the subquery shape and the inline
+/// shape of [`super::inline`]).
+pub(super) fn complete_args(
     callable_name: &SmallName,
     params: &[LocalParam],
     mut args: Vec<Expr>,
-    temps: &[SmallName],
-) -> Result<WithClause> {
+) -> Result<Vec<Expr>> {
     let mandatory = params.iter().filter(|p| p.default.is_none()).count();
     if args.len() < mandatory {
         return Err(Error::syntax(format!(
@@ -643,6 +663,20 @@ fn bind_params_clause(
                 .expect("the arity check leaves only optional parameters"),
         );
     }
+    Ok(args)
+}
+
+/// Builds the argument-materialization prelude: `WITH a1 AS _t1, …, an AS
+/// _tn`, one fresh internal name per parameter. Call-by-value: every
+/// argument (given or defaulted, [`complete_args`]) is evaluated exactly
+/// once per outer row, before the body runs.
+fn bind_params_clause(
+    callable_name: &SmallName,
+    params: &[LocalParam],
+    args: Vec<Expr>,
+    temps: &[SmallName],
+) -> Result<WithClause> {
+    let args = complete_args(callable_name, params, args)?;
     let items = params
         .iter()
         .zip(args)

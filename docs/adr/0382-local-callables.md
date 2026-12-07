@@ -165,3 +165,9 @@ declaration of no output, identical to omitting the output list (Neo4j's
 procedure-signature spelling, which the openCypher test fixtures use for
 procedures that yield nothing). It is accepted only in a procedure's
 output position; a function's return type stays a value type.
+
+A function whose body is an inlinable value expression no longer rewrites to
+the `head( COLLECT { … } )` subquery: the call expands into the body at the
+call site (arguments substituted or bound once), spending no nested passes
+([ADR-0813](./0813-inline-expression-bodied-local-functions.md)). Every other
+body, and every procedure, keeps the rewrite above.

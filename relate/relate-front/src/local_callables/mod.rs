@@ -33,6 +33,7 @@
 //! `RELATE_PREVIEW` enables `local-callables` (the same admission path
 //! as the CIP-278 `hybrid-search` gate).
 
+mod inline;
 mod rewrite;
 mod validate;
 mod visit;
@@ -53,8 +54,7 @@ use relate_error::EngineError;
 use crate::ast::tree::walk_statement_tree;
 use crate::validate::CallSite;
 use relate_parser::{
-    FunctionCallExpr, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalParam,
-    Statement,
+    Expr, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalParam, Statement,
 };
 
 /// Rewrites every local callable definition and call site in `stmt` away.
@@ -260,19 +260,35 @@ impl Resolver {
 
     /// The function-invocation rewrite arm of [`Self::visit_expr`] (the
     /// visitor itself lives in `rewrite.rs`): looks the name up and
-    /// replaces the call with the scalar-subquery rewrite. The arguments
-    /// are already visited by the caller.
-    pub(super) fn rewrite_function_call(&mut self, call: &mut FunctionCallExpr) -> Result<()> {
-        if let Some(callable) = self.lookup(LocalCallableKind::Function, &call.name)? {
-            let args = std::mem::take(&mut call.args);
-            *call = self.rewrite_function_invocation(
-                &callable.name,
-                &callable.params,
-                &callable.body,
-                args,
-                call.distinct,
-            )?;
+    /// replaces the call expression -- by the body itself when an
+    /// expression body is [`inline::inlinable`] (REL8-2977), otherwise by
+    /// the scalar-subquery rewrite. The arguments are already visited by
+    /// the caller.
+    pub(super) fn rewrite_function_call(&mut self, expr: &mut Expr) -> Result<()> {
+        let Expr::FunctionCall(call) = expr else {
+            return Ok(());
+        };
+        let Some(callable) = self.lookup(LocalCallableKind::Function, &call.name)? else {
+            return Ok(());
+        };
+        let mut args = std::mem::take(&mut call.args);
+        let distinct = call.distinct;
+        if let LocalDefinitionBody::Expression(body) = &callable.body {
+            if !distinct && inline::inlinable(body, &callable.params) {
+                args = rewrite::complete_args(&callable.name, &callable.params, args)?;
+                if let Some(expanded) = self.inline_function_body(&callable.params, body, &args)? {
+                    *expr = expanded;
+                    return Ok(());
+                }
+            }
         }
+        *call = self.rewrite_function_invocation(
+            &callable.name,
+            &callable.params,
+            &callable.body,
+            args,
+            distinct,
+        )?;
         Ok(())
     }
 }

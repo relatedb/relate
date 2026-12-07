@@ -1263,6 +1263,13 @@ Rules (CIP-231):
   invocation. A function with a query body is an implicit scalar subquery:
   the body must have a single return item and either `LIMIT 1` or a total
   aggregation; zero rows yield `null`
+- cost: a function with an expression body that uses only its parameters
+  and plain scalar forms (operators, `CASE`, property access, built-in
+  non-aggregate functions) expands into the call site, so a call costs about
+  what the written expression costs and spends no nested-evaluation budget
+  (ADR-0813). Any other body (a query body, a comprehension, a subquery,
+  an aggregate) and every procedure runs as a nested subquery per call and
+  counts two passes of the per-statement nested-evaluation budget
 - parameter/output/return types are parsed and validated (no `NOT NULL`
   anywhere in a signature type; a literal default must match its parameter
   type) but not enforced at runtime (this engine has no static expression
