@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use super::*;
+use crate::codec::model::INSTALL_SLICE_ROWS;
 
 #[test]
 fn staged_rows_install_a_slice_each_time_they_reach_the_bound() {

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use relate::test_opts::writable;
-use relate::{Database, OpenOptions, Value};
+use relate::{Database, OpenOptions, SnapshotCodecKind, Value};
 use relate_test_support::sampling::process_peak_rss_bytes;
 use relate_test_support::{uri, walk_tree};
 
@@ -144,4 +144,58 @@ fn concurrent_open_churn_keeps_peak_rss_within_twice_the_held_state() {
         peak <= 2 * held,
         "peak RSS {peak} exceeds twice the held steady state {held}"
     );
+}
+
+/// The open's transient budget over the snapshot's own bytes (ADR-0664,
+/// ADR-0555): everything an open holds beyond the store's persisted bytes
+/// — the staged install slices, the rebuild's partitions, the label cache
+/// — is a fixed budget, not a multiple of the store. The load charges the
+/// snapshot text and the staged slices (the same charge the rebuild's row
+/// buffers take), so the reported peak is that real budget: whatever the
+/// row count, it stays within one bound over the snapshot's bytes. The
+/// JSON codec is forced beside the build's default (Parquet in a default
+/// build), so the streaming loader's budget is gated in every build.
+#[test]
+fn open_peak_over_the_snapshots_own_bytes_is_a_fixed_budget() {
+    let root = tempfile::tempdir().unwrap();
+    for codec in [Some(SnapshotCodecKind::Json), None] {
+        for items in [2_000, 40_000] {
+            let path = root.path().join(format!("store-{items}-{:?}", codec));
+            {
+                let db = Database::open_with(
+                    uri(&path),
+                    OpenOptions {
+                        snapshot_codec: codec,
+                        ..writable()
+                    },
+                )
+                .unwrap();
+                db.connect()
+                    .unwrap()
+                    .execute(&format!(
+                        "UNWIND range(1, {items}) AS i \
+                         CREATE (:Item {{id: i}})-[:NEXT]->(:Leaf {{id: i}})"
+                    ))
+                    .unwrap();
+                db.checkpoint().unwrap();
+            }
+            let mut snapshot_bytes = 0u64;
+            walk_tree(&path, |file, _| {
+                snapshot_bytes += std::fs::metadata(file).unwrap().len();
+            });
+            let db = Database::open_with(
+                uri(&path),
+                OpenOptions {
+                    snapshot_codec: codec,
+                    ..writable()
+                },
+            )
+            .unwrap();
+            let peak = db.open_peak_transient_bytes();
+            assert!(
+                peak <= snapshot_bytes + 8 * 1024 * 1024,
+                "codec={codec:?} items={items}: peak {peak} over snapshot {snapshot_bytes}"
+            );
+        }
+    }
 }

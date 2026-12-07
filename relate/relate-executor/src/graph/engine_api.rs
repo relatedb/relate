@@ -73,11 +73,11 @@ impl CheckpointDirtyMarks for Graph {
 }
 
 impl GraphImport for Graph {
-    fn set_next_node_id(&self, id: i64) {
-        Graph::set_next_node_id(self, id)
+    fn bump_next_node_id(&self, id: i64) {
+        Graph::bump_next_node_id(self, id)
     }
-    fn set_next_rel_id(&self, id: i64) {
-        Graph::set_next_rel_id(self, id)
+    fn bump_next_rel_id(&self, id: i64) {
+        Graph::bump_next_rel_id(self, id)
     }
     fn set_commit_ts(&self, ts: u64) {
         Graph::set_commit_ts(self, ts)

@@ -59,9 +59,16 @@ pub struct CheckpointDirty {
 /// slice's install is the same interior-mutable call the single-threaded
 /// path made.
 pub trait GraphImport: GraphExport + Sync {
-    fn set_next_node_id(&self, id: i64);
-    fn set_next_rel_id(&self, id: i64);
     fn set_commit_ts(&self, ts: u64);
+    /// Raise the next-node-id floor to `id`, never lower it — the one
+    /// seeding op a load tail runs (the bulk installers already
+    /// `fetch_max` every row id they install, so a plain set could
+    /// retract a floor the slices raised). A tail that seeds *before* its
+    /// installs gets the same result: the floor starts at 0 and the
+    /// declared id raises it.
+    fn bump_next_node_id(&self, id: i64);
+    /// [`Self::bump_next_node_id`]'s relationship sibling.
+    fn bump_next_rel_id(&self, id: i64);
     fn install_named_index(&self, index: IndexDef) -> Result<()>;
     fn install_named_constraint(&self, constraint: ConstraintDef) -> Result<()>;
     fn restore_checkpoint_theater(&self, theater: CheckpointTheater) -> Result<()>;

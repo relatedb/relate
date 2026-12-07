@@ -17,6 +17,29 @@ mod fixtures;
 #[path = "tests/roundtrip.rs"]
 mod roundtrip;
 
+/// One crafted snapshot, loaded: the value encoding is stamped on the
+/// text and resolved for the loader from the one argument — the fact
+/// spelled once, never repeated as a second parameter — and the load
+/// runs through the production text-level entry, so a test pins the
+/// real sequence.
+fn snapshot(property: serde_json::Value, encoding: Option<u64>) -> relate_core::Result<Graph> {
+    let mut json = serde_json::json!({
+        "nodes": [{"id": 1, "labels": ["N"], "properties": {"p": property}}],
+        "relationships": [], "next_node_id": 2, "next_rel_id": 1
+    });
+    if let Some(version) = encoding {
+        json["value_encoding"] = version.into();
+    }
+    raw_snapshot(&json.to_string())
+}
+
+/// Load one crafted raw text through the production text-level entry, so
+/// the crafted-read tests assert on exactly the error a load produces.
+fn raw_snapshot(text: &str) -> relate_core::Result<Graph> {
+    let loaded = load_text::<Graph>(text, None)?;
+    Ok(loaded.graph)
+}
+
 // Persistence hardening merged from the storage-hardening branch: the typed
 // checkpoint theater, legacy-unknown enforcement markers, and the boundary
 // guards for exhausted timestamps and negative ID cursors.

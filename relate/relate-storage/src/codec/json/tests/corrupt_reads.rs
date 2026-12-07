@@ -227,17 +227,129 @@ fn json_snapshot_rejects_geometry_v1_v2_memory_vfs() {
 /// a silent fallback to a user map or a string.
 #[test]
 fn load_rejects_malformed_uuid_at_the_named_property_path() {
-    let store = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
-    let body = serde_json::json!({
+    let err = corrupt_open_err(serde_json::json!({
         "value_encoding": 2,
         "nodes": [{"id": 1, "labels": ["N"], "properties":
             {"u": {"__type": "uuid", "value": "not-a-uuid"}}}],
         "relationships": [], "next_node_id": 2, "next_rel_id": 1
-    });
-    crate::snapshot::put_object(&store, GRAPH_JSON, &serde_json::to_vec(&body).unwrap()).unwrap();
-    let err = load_with_checkpoint_lsn::<relate_executor::Graph>(&store)
-        .err()
-        .unwrap()
-        .to_string();
+    }));
     assert!(err.contains("invalid graph property $.u.value"), "{err}");
+}
+
+/// A malformed nested tag refuses under both codecs, naming the row and
+/// the property path.
+#[test]
+fn snapshot_rejects_malformed_nested_tags() {
+    let bad = serde_json::json!({"nested":[{"__type":"point","srid":7203,"x":1}]});
+    let err = snapshot(bad.clone(), None).err().unwrap().to_string();
+    assert!(
+        err.contains("node 1: invalid graph property $.p.nested[0].y"),
+        "{err}"
+    );
+    assert!(snapshot(bad, Some(2)).is_err());
+}
+
+/// Write one crafted snapshot as a memory store's `graph.json` and
+/// return the open's error string — the corrupt-open recipe every
+/// crafted refusal scenario runs.
+fn corrupt_open_err(text: serde_json::Value) -> String {
+    let store = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
+    crate::snapshot::put_object(&store, GRAPH_JSON, text.to_string().as_bytes()).unwrap();
+    load_with_checkpoint_lsn::<relate_executor::Graph>(&store)
+        .err()
+        .expect("the corrupt snapshot must refuse")
+        .to_string()
+}
+
+/// The registry classification is the one value_encoding gate; the
+/// first marker past the declared vocabulary is unreadable and the load
+/// fails naming it (derived, never hand-written).
+#[test]
+fn snapshot_rejects_an_unreadable_marker() {
+    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
+    assert_eq!(
+        crate::version::value_encoding::classify(unreadable, false),
+        crate::version::Classification::Unreadable(unreadable)
+    );
+    let err = corrupt_open_err(serde_json::json!({
+        "value_encoding": unreadable,
+        "nodes": [], "relationships": [], "next_node_id": 0, "next_rel_id": 0
+    }));
+    assert!(
+        err.contains(&format!("unsupported graph value encoding: {unreadable}")),
+        "{err}"
+    );
+}
+
+/// An explicit null marker is damaged schema, not an absent marker: the
+/// preflight keeps the strict marker decode and the open refuses it
+/// through the parse-failure wrap.
+#[test]
+fn snapshot_rejects_an_explicit_null_marker() {
+    let err = corrupt_open_err(serde_json::json!({
+        "value_encoding": null,
+        "nodes": [], "relationships": [], "next_node_id": 1, "next_rel_id": 1
+    }));
+    assert!(
+        err.contains("failed to parse graph JSON: invalid type: null, expected u64"),
+        "{err}"
+    );
+}
+
+/// The marker gates everything else (ADR-0114 Decision 2): a broken
+/// marker names itself even when a later field is broken too — the
+/// gate's refusal is immediate, not deferred behind the text's own
+/// grammar.
+#[test]
+fn the_marker_gate_wins_over_a_later_field_defect() {
+    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
+    let err = corrupt_open_err(serde_json::json!({
+        "value_encoding": unreadable,
+        "nodes": "not an array", "relationships": [], "next_node_id": 0, "next_rel_id": 0
+    }));
+    assert!(
+        err.contains(&format!("unsupported graph value encoding: {unreadable}")),
+        "{err}"
+    );
+}
+
+/// The visitor refuses the way the derived `GraphData` refused — one
+/// table of refusals, so a red run names the class it hit: duplicate
+/// keys, missing required fields (the row arrays included), an invalid
+/// row id, trailing content.
+#[test]
+fn snapshot_refusals_keep_the_derived_spellings() {
+    let refusals = [
+        (
+            r#"{"nodes": [], "nodes": [], "relationships": [], "next_node_id": 1, "next_rel_id": 1}"#,
+            "failed to parse graph JSON: duplicate field `nodes`",
+        ),
+        (
+            r#"{"nodes": [], "relationships": [], "next_rel_id": 1}"#,
+            "failed to parse graph JSON: missing field `next_node_id`",
+        ),
+        // The derived reader required both row arrays; the stream
+        // requires them too — a graph.json without them is not an empty
+        // store.
+        (
+            r#"{"relationships": [], "next_node_id": 1, "next_rel_id": 1}"#,
+            "failed to parse graph JSON: missing field `nodes`",
+        ),
+        (
+            r#"{"nodes": [], "next_node_id": 1, "next_rel_id": 1}"#,
+            "failed to parse graph JSON: missing field `relationships`",
+        ),
+        (
+            r#"{"nodes": [{"id": -1, "labels": [], "properties": {}}], "relationships": [], "next_node_id": 1, "next_rel_id": 1}"#,
+            "node",
+        ),
+        (
+            r#"{"nodes": [], "relationships": [], "next_node_id": 1, "next_rel_id": 1} trailing"#,
+            "failed to parse graph JSON: trailing characters",
+        ),
+    ];
+    for (text, expected) in refusals {
+        let err = raw_snapshot(text).err().unwrap().to_string();
+        assert!(err.contains(expected), "text {text}: {err}");
+    }
 }

@@ -70,8 +70,8 @@ fn load_manifest_body<G: relate_engine_api::SnapshotGraph>(
     manifest: &Manifest,
 ) -> Result<(G, Option<String>)> {
     let graph = G::default();
-    graph.set_next_node_id(manifest.next_node_id);
-    graph.set_next_rel_id(manifest.next_rel_id);
+    graph.bump_next_node_id(manifest.next_node_id);
+    graph.bump_next_rel_id(manifest.next_rel_id);
     graph.set_commit_ts(manifest.commit_ts);
     for kind in Kind::ALL {
         load_kind(target, &graph, manifest, kind)?;

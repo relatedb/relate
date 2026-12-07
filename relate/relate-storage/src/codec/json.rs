@@ -4,9 +4,9 @@ use relate_core::{Error, Result};
 use relate_engine_api::{CheckpointTheater, GraphExport};
 #[cfg(test)]
 use relate_executor::Graph;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use super::catalog::{self, CatalogWire, JsonConstraint, JsonIndex};
+use super::catalog;
 use super::model::{NodeRow, RelRow};
 use super::{Envelope, SnapshotCodecKind};
 use crate::snapshot::{object_exists, put_object, LoadedSnapshot};
@@ -14,46 +14,36 @@ use crate::StoreTarget;
 
 pub const GRAPH_JSON: &str = "graph.json";
 
-#[derive(Serialize, Deserialize)]
+/// The streaming read side: rows decode and install as the arrays parse
+/// (ADR-0555's bounded slices, ADR-0664's open peak). The struct below is
+/// the write side only.
+mod load;
+
+/// The write side of `graph.json` — one full-rewrite serialization of the
+/// snapshot. The read side ([`load`]) never materializes this struct; it
+/// streams the arrays into the graph, so a field's read-side grammar
+/// lives in the load's visitor. Every field is what a dump always
+/// carries: the marker and the theater are the plain values, never an
+/// absent-marker `Option` the reader owns the policy for.
+#[derive(Serialize)]
 struct GraphData {
-    #[serde(
-        default,
-        deserialize_with = "deserialize_value_encoding",
-        skip_serializing_if = "Option::is_none"
-    )]
-    value_encoding: Option<u64>,
+    value_encoding: u64,
     nodes: Vec<NodeRow>,
     relationships: Vec<RelRow>,
-    #[serde(default)]
-    indexes: Vec<JsonIndex>,
-    #[serde(default)]
-    constraints: Vec<JsonConstraint>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::manifest::deserialize_checkpoint_theater"
-    )]
-    theater: Option<CheckpointTheater>,
+    indexes: Vec<super::catalog::JsonIndex>,
+    constraints: Vec<super::catalog::JsonConstraint>,
+    theater: CheckpointTheater,
     next_node_id: i64,
     next_rel_id: i64,
-    #[serde(default)]
     graph_type: Option<String>,
-    #[serde(default)]
     read_only: bool,
     /// The inline ontology document (ADR-0120 §6). Written at
     /// [`crate::version::value_encoding::ONTOLOGY_VERSION`] (or
     /// `UUID_VERSION`, when the content also crossed a UUID, ADR-0747);
     /// absent means the store holds no ontology.
     /// Opaque to storage: kept verbatim, validated elsewhere.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     ontology: Option<String>,
-}
-
-fn deserialize_value_encoding<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    u64::deserialize(deserializer).map(Some)
 }
 
 pub fn dump(
@@ -90,7 +80,7 @@ fn graph_to_data(
     let contents = super::model::SnapshotContents::from_graph(graph, snapshot_ts)?;
     // The graph type rides the one wire carrier (the catalog) rather
     // than being re-specified from `contents` beside it.
-    let CatalogWire {
+    let catalog::CatalogWire {
         indexes,
         constraints,
         graph_type,
@@ -107,17 +97,15 @@ fn graph_to_data(
         .collect::<Result<Vec<_>>>()?;
     // The format follows the content (ADR-0120 §8, ADR-0747) — the one
     // write-marker derivation, on the row model. The derived fact
-    // travels once, as the typed marker the dump reports; the wire
-    // struct's `Option` field stays for the read side's absent-marker
-    // policy and the write path never reads the value back out.
+    // travels once, as the typed marker the dump reports.
     let marker = contents.write_version(ontology.is_some());
     let data = GraphData {
-        value_encoding: Some(marker),
+        value_encoding: marker,
         nodes,
         relationships,
         indexes,
         constraints,
-        theater: Some(theater),
+        theater,
         next_node_id: contents.next_node_id,
         next_rel_id: contents.next_rel_id,
         graph_type,
@@ -135,12 +123,12 @@ pub fn load(target: &StoreTarget) -> Result<Graph> {
 /// Load the snapshot and the checkpoint LSN from the one envelope read,
 /// reporting the decoded `value_encoding` marker (ADR-0127 Decision 2) and
 /// the inline ontology document (ADR-0120 §6; `None` when the store holds
-/// none). `graph.json` is read exactly once. The LSN is 0 when no manifest
-/// exists yet.
+/// none). `graph.json` is read exactly once; its rows decode and install
+/// as the arrays parse ([`load`]). The LSN is 0 when no manifest exists
+/// yet.
 pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     target: &StoreTarget,
 ) -> Result<LoadedSnapshot<G>> {
-    use crate::version::{value_encoding, SnapshotMarker, Subsystem};
     let (envelope_commit_ts, checkpoint_lsn) = envelope_meta(target)?;
     if !object_exists(target, GRAPH_JSON)? {
         return Ok(LoadedSnapshot::empty(checkpoint_lsn));
@@ -150,69 +138,76 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     if text.trim().is_empty() {
         return Ok(LoadedSnapshot::empty(checkpoint_lsn));
     }
-    let data: GraphData = serde_json::from_str(&text).map_err(|e| {
-        let error = Error::storage(format!("failed to parse graph JSON: {e}"));
-        // A legacy-store failure names its version, probed on the error
-        // path only from bytes already in hand (ADR-0127 Decision 7).
-        match probe_value_encoding(&text) {
-            Some(version) => crate::version::annotate_legacy_failure(
-                error,
-                SnapshotMarker::Legacy(crate::version::LegacyMarker {
-                    subsystem: Subsystem::ValueEncoding,
-                    from: version,
-                }),
-            ),
-            None => error,
-        }
-    })?;
-    // The version marker gates everything else (ADR-0114 Decision 2); the
-    // registry's per-subsystem gate normalizes the absent marker to
-    // encoding 1, once, and rejects an unreadable store with the one
-    // unsupported-version error (ADR-0127 Decision 2). The gate classifies
-    // against the content the body carries (ADR-0120 §8), and the legacy
-    // subsystem is named at the gate.
-    let has_ontology = data.ontology.is_some();
-    // This load entry's absent policy (ADR-0127 Decision 2): an absent
-    // marker means encoding 1, the legacy property codec — the default
-    // the registry's one resolve applies.
-    let (encoding, marker) =
-        value_encoding::resolve(data.value_encoding, value_encoding::ABSENT, has_ontology)?;
-    // A legacy-store failure names the version where the loader knows it
-    // (ADR-0127 Decision 4); a current store keeps its error verbatim.
-    let (graph, ontology) = graph_from_data::<G>(data, encoding, envelope_commit_ts)
-        .map_err(|error| crate::version::annotate_legacy_failure(error, marker))?;
+    let loaded = load_text::<G>(&text, envelope_commit_ts)?;
     Ok(LoadedSnapshot::loaded(
-        graph,
+        loaded.graph,
         checkpoint_lsn,
-        ontology,
-        marker,
+        loaded.ontology,
+        loaded.marker,
     ))
 }
 
-/// Error-path-only marker probe (ADR-0127 Decision 7): when the full
-/// `GraphData` decode fails, the store's version is still named from the
-/// bytes already in hand. Never called on the success path, so a
-/// current-format open never parses `graph.json` twice.
-#[derive(Deserialize)]
-struct ValueEncodingProbe {
-    #[serde(default)]
-    value_encoding: Option<u64>,
+/// A text-level load's result — the same facts
+/// [`LoadedSnapshot`](crate::snapshot::LoadedSnapshot) names, named here
+/// too instead of an order-dependent tuple.
+struct LoadedText<G> {
+    graph: G,
+    ontology: Option<String>,
+    marker: crate::version::SnapshotMarker,
 }
 
-fn probe_value_encoding(text: &str) -> Option<u64> {
-    let probe: ValueEncodingProbe = serde_json::from_str(text).ok()?;
-    // The probe classifies without the content flag: an unreadable marker
-    // is unreadable either way, and a content-mismatched readable marker is
-    // still worth naming on this error path.
-    match crate::version::value_encoding::classify(
-        probe
-            .value_encoding
-            .unwrap_or(crate::version::value_encoding::ABSENT),
-        false,
-    ) {
-        crate::version::Classification::Legacy(version) => Some(version),
-        _ => None,
-    }
+/// The text-level load every JSON read goes through — the store entry
+/// above after reading `graph.json`, and the crafted-read tests on their
+/// own texts — so the sequence a test pins is exactly the sequence an
+/// open runs: the preflight, the resolve gate, the streaming install,
+/// and the one refusal mapping.
+fn load_text<G: relate_engine_api::SnapshotGraph>(
+    text: &str,
+    envelope_commit_ts: Option<u64>,
+) -> Result<LoadedText<G>> {
+    use crate::version::value_encoding;
+    // The gate (ADR-0114 Decision 2, the marker gate): the preflight probe
+    // reads the value encoding the rows decode with — strict, so an
+    // explicit null or non-integer marker refuses where the derived reader
+    // refused it — and the ontology-presence flag resolve needs, from a
+    // no-allocation skip scan. The streaming pass decodes its rows
+    // mid-parse, so the encoding cannot wait for the meta field's
+    // position in the text. A gate refusal is immediate: the marker gates
+    // everything else, so a broken marker names itself even when a later
+    // field is broken too — where the reader this replaced reported
+    // whichever defect came first in the text.
+    let probe = serde_json::from_str::<load::Preflight>(text).map_err(parse_failure)?;
+    // The registry's per-subsystem gate normalizes the absent marker to
+    // encoding 1, the legacy property codec — the default the registry's
+    // one resolve applies — and rejects an unreadable store with the one
+    // unsupported-version error (ADR-0127 Decision 2). The gate classifies
+    // against the content the body carries (ADR-0120 §8), and the legacy
+    // subsystem is named at the gate.
+    let (encoding, marker) = value_encoding::resolve(
+        probe.value_encoding,
+        value_encoding::ABSENT,
+        probe.has_ontology(),
+    )?;
+    // Rows decode and install as the arrays parse (ADR-0555's bounded
+    // slices): the open holds the text and one staged slice, never the
+    // parsed GraphData and the decoded rows over again. The resolved
+    // marker owns the refusal mapping's attribution — one classified
+    // fact, consumed once.
+    let (graph, ontology) = load::stream_into_graph::<G>(text, encoding, envelope_commit_ts)
+        .map_err(|stream| stream.into_error(marker))?;
+    Ok(LoadedText {
+        graph,
+        ontology,
+        marker,
+    })
+}
+
+/// The parse-failure wrap: the storage error the derived reader produced.
+/// Attribution to a legacy store rides the resolved marker the caller
+/// already holds ([`load_text`]'s `into_error`), never a second
+/// classification here.
+fn parse_failure(error: serde_json::Error) -> Error {
+    Error::storage(format!("failed to parse graph JSON: {error}"))
 }
 
 pub(crate) fn envelope_meta(target: &StoreTarget) -> Result<(Option<u64>, u64)> {
@@ -220,50 +215,6 @@ pub(crate) fn envelope_meta(target: &StoreTarget) -> Result<(Option<u64>, u64)> 
         return Ok((None, 0));
     };
     env.envelope_meta()
-}
-
-/// Decode into the in-memory graph, returning the inline ontology document
-/// with it (ADR-0120 §6). `value_encoding` is the marker the caller
-/// already classified and normalized (absent → 1) via the registry.
-fn graph_from_data<G: relate_engine_api::SnapshotGraph>(
-    data: GraphData,
-    value_encoding: u64,
-    envelope_commit_ts: Option<u64>,
-) -> Result<(G, Option<String>)> {
-    let ontology = data.ontology;
-    if data.read_only {
-        return Err(Error::storage("read-only snapshot not supported"));
-    }
-    // Rows decode with the gated encoding, then the shared rebuild tail
-    // (`SnapshotRows::into_graph`) installs them — the same tail every
-    // codec that decodes into contents uses. Id checks and the next-id
-    // guard live in that tail.
-    let nodes = data
-        .nodes
-        .into_iter()
-        .map(|row| row.decode(value_encoding))
-        .collect::<Result<Vec<_>>>()?;
-    let relationships = data
-        .relationships
-        .into_iter()
-        .map(|row| row.decode(value_encoding))
-        .collect::<Result<Vec<_>>>()?;
-    let rows = super::model::SnapshotRows {
-        nodes,
-        relationships,
-        next_node_id: data.next_node_id,
-        next_rel_id: data.next_rel_id,
-    };
-    let graph = rows.into_graph::<G>(
-        CatalogWire {
-            indexes: data.indexes,
-            constraints: data.constraints,
-            graph_type: data.graph_type,
-        },
-        envelope_commit_ts,
-        data.theater,
-    )?;
-    Ok((graph, ontology))
 }
 
 pub fn snapshot_data_bytes(target: &StoreTarget) -> Result<u64> {

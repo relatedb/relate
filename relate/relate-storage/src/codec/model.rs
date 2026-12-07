@@ -2,8 +2,11 @@
 //! codecs.
 //!
 //! Each codec still writes its own bytes (ADR-0050): JSON a full `graph.json`,
-//! Vortex row shards, Parquet id-window shards. These structs are only the
-//! in-memory field lists and wire rows the codecs share before encoding.
+//! Vortex row shards, Parquet id-window shards. These structs are the
+//! in-memory field lists and wire rows the codecs share before encoding,
+//! and the load-side policies they share after decoding: the staged
+//! install run ([`Staged`], ADR-0555's bounded batches) and the one
+//! load tail ([`seal_loaded`]) the row-model loads close through.
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Node, Relationship, Result};
@@ -179,6 +182,113 @@ pub(crate) struct SnapshotRows {
 /// install policy.
 pub(crate) const INSTALL_SLICE_ROWS: usize = 1024;
 
+/// The read-only verdict every codec's load shares: a snapshot claiming
+/// read-only is not a loadable one. One spelling of the message; each
+/// codec refuses where its format carries the flag — the row-model loads
+/// through [`SealTail::read_only`] at the tail, the Markdown codec before
+/// its vault walk (wrapping it in its vault error).
+pub(crate) const READ_ONLY_SNAPSHOT_REFUSED: &str = "read-only snapshot not supported";
+
+/// The one staging policy every bounded load shares (ADR-0555): rows
+/// stage into a buffer that installs once it reaches
+/// [`INSTALL_SLICE_ROWS`] rows or its decoded-byte bound, and the
+/// buffer's capacity survives the install. The JSON streaming loader
+/// stages parsed rows against the row ceiling alone
+/// ([`Staged::new_rows_only`], [`Staged::push_row`]); the Parquet load
+/// stages each span worker's decoded batches against its byte bound
+/// ([`Staged::new`], [`Staged::push`] — Parquet-only surface, gated with
+/// the codec that uses it).
+pub(crate) struct Staged<T, I> {
+    rows: Vec<T>,
+    /// The decoded-byte bound a byte-bounded run installs by.
+    bound: SliceBound,
+    /// The run's decoded-byte total (Parquet's byte-bounded runs).
+    #[cfg(parquet_codec)]
+    bytes: u64,
+    install: I,
+}
+
+/// Which bound a [`Staged`] run installs by: decoded bytes, or the row
+/// ceiling alone — typed, so no call site depends on a sentinel value.
+enum SliceBound {
+    Rows,
+    #[cfg(parquet_codec)]
+    Bytes(u64),
+}
+
+impl<T, I: Fn(&[T]) -> Result<()>> Staged<T, I> {
+    /// An empty run installing through `install`, a slice at most
+    /// `slice_bytes` decoded bytes.
+    #[cfg(parquet_codec)]
+    pub(crate) fn new(slice_bytes: u64, install: I) -> Self {
+        Self {
+            rows: Vec::new(),
+            bound: SliceBound::Bytes(slice_bytes),
+            bytes: 0,
+            install,
+        }
+    }
+
+    /// An empty run installing through `install`, bounded by the row
+    /// ceiling alone — for a loader with no per-row byte measure.
+    pub(crate) fn new_rows_only(install: I) -> Self {
+        Self {
+            rows: Vec::new(),
+            bound: SliceBound::Rows,
+            #[cfg(parquet_codec)]
+            bytes: 0,
+            install,
+        }
+    }
+
+    /// Stage `row` of `bytes` decoded bytes, installing the slice once it
+    /// reaches either bound.
+    #[cfg(parquet_codec)]
+    pub(crate) fn push(&mut self, row: T, bytes: u64) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.stage(row)
+    }
+
+    /// Stage `row` with no byte measure, installing the slice once it
+    /// reaches the row ceiling.
+    pub(crate) fn push_row(&mut self, row: T) -> Result<()> {
+        self.stage(row)
+    }
+
+    /// Whether the staged run has reached its bound.
+    fn at_bound(&self) -> bool {
+        self.rows.len() >= INSTALL_SLICE_ROWS
+            || match self.bound {
+                SliceBound::Rows => false,
+                #[cfg(parquet_codec)]
+                SliceBound::Bytes(limit) => self.bytes >= limit,
+            }
+    }
+
+    /// Stage `row`, installing the slice once the run reaches its bound.
+    fn stage(&mut self, row: T) -> Result<()> {
+        self.rows.push(row);
+        if self.at_bound() {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Install whatever is staged.
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        (self.install)(&self.rows)?;
+        self.rows.clear();
+        #[cfg(parquet_codec)]
+        {
+            self.bytes = 0;
+        }
+        Ok(())
+    }
+}
+
 /// Decoded row bytes per install slice: the memory cap a loader that
 /// stages decoded rows layers on [`INSTALL_SLICE_ROWS`]. Such a loader
 /// installs once its staged rows reach either bound, so a slice of wide
@@ -212,38 +322,88 @@ pub(crate) fn with_test_install_slice<T>(bytes: u64, f: impl FnOnce() -> T) -> T
 }
 
 impl SnapshotRows {
-    /// Rebuild the in-memory graph from these rows — the load tail every
-    /// codec that decodes into rows shares: id validation, next-id
-    /// seeding, the checkpoint rows, the commit-timestamp floor, then the
-    /// catalog restore. Each kind installs in bounded slices: the graph's
-    /// bulk impl reads a slice in place, and the row order is kept, so the
-    /// later row of an id still wins.
+    /// Rebuild the in-memory graph from these rows — the decoded-row tail
+    /// every codec that decodes into rows shares: each kind installs in
+    /// bounded slices (the graph's bulk impl reads a slice in place, and
+    /// the row order is kept, so the later row of an id still wins), then
+    /// [`seal_loaded`] closes the load — id validation, next-id floors,
+    /// the commit-timestamp floor, the catalog restore.
     pub(crate) fn into_graph<G: SnapshotGraph>(
         self,
         wire: CatalogWire,
         envelope_commit_ts: Option<u64>,
         theater: Option<CheckpointTheater>,
     ) -> Result<G> {
-        ensure_dump_ids(self.next_node_id, self.next_rel_id)?;
-        // Row ids are not re-validated here: the bulk installers below
-        // validate the identical ids (one pass per row type, not two).
         let graph = G::default();
-        graph.set_next_node_id(self.next_node_id);
-        graph.set_next_rel_id(self.next_rel_id);
-        let rows = self.nodes.len() + self.relationships.len();
         for slice in self.nodes.chunks(INSTALL_SLICE_ROWS) {
             graph.load_checkpoint_nodes(slice)?;
         }
         for slice in self.relationships.chunks(INSTALL_SLICE_ROWS) {
             graph.load_checkpoint_rels(slice)?;
         }
-        if let Some(ts) = envelope_commit_ts {
-            graph.set_commit_ts(ts);
-        }
-        crate::snapshot::ensure_commit_ts(&graph, rows);
-        catalog::restore(&graph, wire, theater)?;
+        let rows = self.nodes.len() + self.relationships.len();
+        seal_loaded(
+            &graph,
+            SealTail {
+                next_node_id: self.next_node_id,
+                next_rel_id: self.next_rel_id,
+                loaded: rows > 0,
+                // The decoded-row contents carry no read-only flag; the
+                // JSON wire's field is the one carrier.
+                read_only: false,
+                wire,
+                envelope_commit_ts,
+                theater,
+            },
+        )?;
         Ok(graph)
     }
+}
+
+/// What a load tail closes a checkpoint load with — named fields, so the
+/// two same-typed id floors and the two `Option`s cannot be swapped at a
+/// call site.
+pub(crate) struct SealTail {
+    pub(crate) next_node_id: i64,
+    pub(crate) next_rel_id: i64,
+    /// Whether the load installed any row — the commit-timestamp floor's
+    /// input.
+    pub(crate) loaded: bool,
+    /// Whether the snapshot claimed read-only — refused first, through
+    /// the shared [`READ_ONLY_SNAPSHOT_REFUSED`] verdict.
+    pub(crate) read_only: bool,
+    pub(crate) wire: CatalogWire,
+    pub(crate) envelope_commit_ts: Option<u64>,
+    pub(crate) theater: Option<CheckpointTheater>,
+}
+
+/// Close out a checkpoint load after its row installs (ADR-0555's bounded
+/// batches): the one tail the row-model loads run —
+/// [`SnapshotRows::into_graph`] after its slice installs, the JSON
+/// codec's streaming loader and the Markdown codec after the rows they
+/// install — with the read-only refusal, dump-id validation, next-id
+/// floors (raised, never lowered, over what the installed rows' ids
+/// already bumped), the commit-timestamp floor, and the catalog restore
+/// that finishes the restore phase. The native snapshot loader
+/// (`snapshot/native/load.rs`) keeps its own tail: its manifest carries
+/// no catalog wire, and it installs its indexes and constraints inline
+/// between the steps; folding that span in spans its own change.
+pub(crate) fn seal_loaded<G: SnapshotGraph>(graph: &G, tail: SealTail) -> Result<()> {
+    if tail.read_only {
+        return Err(Error::storage(READ_ONLY_SNAPSHOT_REFUSED));
+    }
+    ensure_dump_ids(tail.next_node_id, tail.next_rel_id)?;
+    // The installers validate the identical ids (one pass per row type,
+    // not two) and `fetch_max` every row id, so the bump only ever raises
+    // the declared floor over what the rows already set.
+    graph.bump_next_node_id(tail.next_node_id);
+    graph.bump_next_rel_id(tail.next_rel_id);
+    if let Some(ts) = tail.envelope_commit_ts {
+        graph.set_commit_ts(ts);
+    }
+    crate::snapshot::ensure_commit_ts(graph, usize::from(tail.loaded));
+    catalog::restore(graph, tail.wire, tail.theater)?;
+    Ok(())
 }
 
 /// One serialized node row: the JSON codec writes them inside `graph.json`,

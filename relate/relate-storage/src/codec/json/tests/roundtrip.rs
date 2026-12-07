@@ -63,45 +63,11 @@ fn json_snapshot_roundtrip_memory_vfs() {
     assert_json_snapshot_roundtrip(&store, &store.clone());
 }
 
-fn snapshot(property: serde_json::Value, encoding: Option<u64>) -> GraphData {
-    let mut json = serde_json::json!({
-        "nodes": [{"id": 1, "labels": ["N"], "properties": {"p": property}}],
-        "relationships": [], "next_node_id": 2, "next_rel_id": 1
-    });
-    if let Some(version) = encoding {
-        json["value_encoding"] = version.into();
-    }
-    serde_json::from_value(json).unwrap()
-}
-
+/// An unstamped write carries the current marker (ADR-0120 §8: the
+/// format follows the content) — the one write-marker derivation, on
+/// the row model, through the write-side struct a dump always fills.
 #[test]
-fn snapshot_header_selects_legacy_or_escaped_map_decoding() {
-    let bytes = serde_json::json!({"__type":"map","value":{"x":1}});
-    let legacy = graph_from_data::<relate_executor::Graph>(snapshot(bytes.clone(), None), 1, None)
-        .unwrap()
-        .0;
-    let node = legacy.node_at(1, 1).unwrap();
-    let Value::Map(map) = &node.properties["p"] else {
-        panic!("expected map")
-    };
-    assert_eq!(map["__type"], Value::String("map".into()));
-    assert_eq!(
-        map["value"],
-        Value::map(std::collections::BTreeMap::from([(
-            "x".into(),
-            Value::Int(1)
-        )]))
-    );
-
-    let v2 = graph_from_data::<relate_executor::Graph>(snapshot(bytes, Some(2)), 2, None)
-        .unwrap()
-        .0;
-    let node = v2.node_at(1, 1).unwrap();
-    let Value::Map(map) = &node.properties["p"] else {
-        panic!("expected map")
-    };
-    assert_eq!(map.len(), 1);
-    assert_eq!(map["x"], Value::Int(1));
+fn an_unstamped_write_carries_the_current_marker() {
     let empty = Graph::default();
     let (data, marker) = graph_to_data(&empty, 0, empty.checkpoint_theater(), None).unwrap();
     assert_eq!(
@@ -112,52 +78,31 @@ fn snapshot_header_selects_legacy_or_escaped_map_decoding() {
     );
     assert_eq!(
         data.value_encoding,
-        Some(crate::version::value_encoding::CURRENT_VERSION)
+        crate::version::value_encoding::CURRENT_VERSION
     );
 }
 
+/// The write side's vocabulary is the read side's vocabulary: every key a
+/// fully-populated `GraphData` serializes is a key the streaming visitor
+/// knows, and no other — a field the write side gains without a matching
+/// row in the visitor's field list fails here, not as a silent skip on
+/// the read side.
 #[test]
-fn snapshot_rejects_malformed_nested_tags_and_unknown_versions() {
-    let bad = serde_json::json!({"nested":[{"__type":"point","srid":7203,"x":1}]});
-    let err = graph_from_data::<relate_executor::Graph>(snapshot(bad.clone(), None), 1, None)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        err.contains("node 1: invalid graph property $.p.nested[0].y"),
-        "{err}"
-    );
-    assert!(graph_from_data::<relate_executor::Graph>(snapshot(bad, Some(2)), 2, None).is_err());
-    // The registry classification is the one value_encoding gate; the
-    // first marker past the declared vocabulary is unreadable and the
-    // load fails naming it (derived, never hand-written).
-    let unreadable = crate::version::value_encoding::UUID_VERSION + 1;
-    assert_eq!(
-        crate::version::value_encoding::classify(unreadable, false),
-        crate::version::Classification::Unreadable(unreadable)
-    );
-    let store = crate::memory_store_with_codec(SnapshotCodecKind::Json).unwrap();
-    crate::snapshot::put_object(
-        &store,
-        GRAPH_JSON,
-        format!(
-            "{{\"value_encoding\":{unreadable},\"nodes\":[],\"relationships\":[],\"next_node_id\":0,\"next_rel_id\":0}}"
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let err = load_with_checkpoint_lsn::<relate_executor::Graph>(&store)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        err.contains(&format!("unsupported graph value encoding: {unreadable}")),
-        "{err}"
-    );
-    let mut invalid_header =
-        serde_json::json!({"nodes":[],"relationships":[],"next_node_id":1,"next_rel_id":1});
-    invalid_header["value_encoding"] = serde_json::Value::Null;
-    assert!(serde_json::from_value::<GraphData>(invalid_header).is_err());
+fn the_read_vocabulary_is_the_write_vocabulary() {
+    let graph = graph_with_typed_and_user_maps();
+    let (data, _) =
+        graph_to_data(&graph, 0, graph.checkpoint_theater(), Some(ONTOLOGY_DOC)).unwrap();
+    let value = serde_json::to_value(&data).unwrap();
+    let mut written: Vec<&str> = value
+        .as_object()
+        .expect("GraphData serializes to a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    written.sort_unstable();
+    let mut read: Vec<&str> = load::FIELDS.to_vec();
+    read.sort_unstable();
+    assert_eq!(written, read);
 }
 
 const ONTOLOGY_DOC: &str = r#"{"version":1,"classes":[{"name":"Person"}]}"#;
@@ -377,4 +322,61 @@ fn content_mismatched_value_encoding_migrates_to_the_contents_version() {
     let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     assert_eq!(data["value_encoding"], 4);
     assert!(data.get("ontology").is_none());
+}
+
+/// The streaming install is order-free (ADR-0555's tail validates ids and
+/// builds adjacency at the restore close): a `graph.json` whose arrays and
+/// meta arrive in any order — relationships before the nodes they
+/// reference, the meta fields trailing both arrays — loads to the same
+/// graph the writer's field order loads.
+#[test]
+fn snapshot_field_order_is_free_in_the_streaming_load() {
+    let text = r#"{
+        "relationships": [{"id": 3, "type": "R", "start_node": 1, "end_node": 2, "properties": {}}],
+        "nodes": [
+            {"id": 1, "labels": ["N"], "properties": {"p": 1}},
+            {"id": 2, "labels": ["N"], "properties": {"p": 2}}
+        ],
+        "indexes": [], "constraints": [],
+        "next_node_id": 3, "next_rel_id": 4,
+        "graph_type": null, "read_only": false,
+        "ontology": null, "value_encoding": 4
+    }"#;
+    let graph = raw_snapshot(text).unwrap();
+    assert_eq!(graph.live_node_count(), 2);
+    assert_eq!(graph.node(1).unwrap().properties["p"], Value::Int(1));
+    // The relationship installed before the nodes it references: its row
+    // is live with its endpoints intact.
+    let rel = graph.rel(3).unwrap();
+    assert_eq!((rel.start, rel.end), (1, 2));
+    // The declared next ids seed the allocators through the same floor
+    // the installed rows raised: the bump never lowers what a row set.
+    assert_eq!(graph.next_node_id(), 3);
+    assert_eq!(graph.next_rel_id(), 4);
+}
+
+/// The header selects the property codec the rows decode with: a
+/// marker-less (encoding 1) load keeps the `__type` map tag as ordinary
+/// user data, the stamped v2 load decodes it as a map value.
+#[test]
+fn snapshot_header_selects_legacy_or_escaped_map_decoding() {
+    let bytes = serde_json::json!({"__type":"map","value":{"x":1}});
+    let legacy = snapshot(bytes.clone(), None).unwrap();
+    let node = legacy.node_at(1, 1).unwrap();
+    let Value::Map(map) = &node.properties["p"] else {
+        panic!("expected map")
+    };
+    assert_eq!(map["__type"], Value::String("map".into()));
+    assert_eq!(
+        map["value"],
+        Value::map(BTreeMap::from([("x".into(), Value::Int(1))]))
+    );
+
+    let v2 = snapshot(bytes, Some(2)).unwrap();
+    let node = v2.node_at(1, 1).unwrap();
+    let Value::Map(map) = &node.properties["p"] else {
+        panic!("expected map")
+    };
+    assert_eq!(map.len(), 1);
+    assert_eq!(map["x"], Value::Int(1));
 }

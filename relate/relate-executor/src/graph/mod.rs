@@ -608,6 +608,13 @@ impl Graph {
         self.next_node_id.store(id, Ordering::Relaxed);
     }
 
+    /// Raise the next-node-id floor to `id`, never lower it — the
+    /// [`GraphImport::bump_next_node_id`](relate_engine_api::GraphImport::bump_next_node_id)
+    /// seeding op.
+    pub fn bump_next_node_id(&self, id: NodeId) {
+        self.next_node_id.fetch_max(id, Ordering::Relaxed);
+    }
+
     pub fn next_rel_id(&self) -> RelId {
         self.next_rel_id.load(Ordering::Relaxed)
     }
@@ -627,6 +634,13 @@ impl Graph {
 
     pub fn set_next_rel_id(&self, id: RelId) {
         self.next_rel_id.store(id, Ordering::Relaxed);
+    }
+
+    /// Raise the next-rel-id floor to `id`, never lower it — the
+    /// [`GraphImport::bump_next_rel_id`](relate_engine_api::GraphImport::bump_next_rel_id)
+    /// seeding op.
+    pub fn bump_next_rel_id(&self, id: RelId) {
+        self.next_rel_id.fetch_max(id, Ordering::Relaxed);
     }
 
     fn read_ts(&self) -> u64 {

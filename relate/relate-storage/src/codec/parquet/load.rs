@@ -19,7 +19,7 @@ use super::{
     accumulate, check_row, encode, envelope, invalid, preflight, span, wide, ColumnType, Envelope,
     SpanReaders, MAX_ROWS,
 };
-use crate::codec::model::{install_slice_bytes, INSTALL_SLICE_ROWS};
+use crate::codec::model::{install_slice_bytes, Staged};
 use crate::snapshot::Kind;
 
 /// Charge `add` to one of the file's shared counters, refusing when the
@@ -359,54 +359,6 @@ fn wide_rel_rows(
         rels.push(rel, row_bytes)?;
     }
     rels.flush()
-}
-
-/// One decode batch's rows on their way to the bulk installer, installed
-/// a slice at a time: once the staged rows reach the codec's row ceiling
-/// ([`INSTALL_SLICE_ROWS`]) or their decoded bytes reach the byte bound,
-/// they install and the slice starts over. A batch that fails mid-way
-/// keeps the slices it already installed, as a file that fails keeps its
-/// earlier batches; a failed open discards the graph.
-struct Staged<T, I> {
-    rows: Vec<T>,
-    bytes: u64,
-    slice_bytes: u64,
-    install: I,
-}
-
-impl<T, I: Fn(&[T]) -> Result<()>> Staged<T, I> {
-    /// An empty run installing through `install`, a slice at most
-    /// `slice_bytes` decoded bytes.
-    fn new(slice_bytes: u64, install: I) -> Self {
-        Self {
-            rows: Vec::new(),
-            bytes: 0,
-            slice_bytes,
-            install,
-        }
-    }
-
-    /// Stage `row` of `bytes` decoded bytes, installing the slice once it
-    /// reaches either bound.
-    fn push(&mut self, row: T, bytes: u64) -> Result<()> {
-        self.rows.push(row);
-        self.bytes = self.bytes.saturating_add(bytes);
-        if self.rows.len() >= INSTALL_SLICE_ROWS || self.bytes >= self.slice_bytes {
-            self.flush()?;
-        }
-        Ok(())
-    }
-
-    /// Install whatever is staged.
-    fn flush(&mut self) -> Result<()> {
-        if self.rows.is_empty() {
-            return Ok(());
-        }
-        (self.install)(&self.rows)?;
-        self.rows.clear();
-        self.bytes = 0;
-        Ok(())
-    }
 }
 
 /// One row's column side: everything the shared row tail reads — the

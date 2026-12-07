@@ -16,9 +16,8 @@ use relate_core::{Error, Node, Result, Value};
 use relate_markdown as md;
 use serde_json::Value as Json;
 
-use super::super::catalog;
 use super::super::convert::props_from_cypher_json;
-use super::super::model::INSTALL_SLICE_ROWS;
+use super::super::model::{seal_loaded, SealTail, INSTALL_SLICE_ROWS, READ_ONLY_SNAPSHOT_REFUSED};
 use super::journal;
 use super::manifest::{read_manifest, write_manifest, LearnedSchema, VaultManifest};
 use super::ontology;
@@ -630,10 +629,12 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
         ..VaultManifest::default()
     };
     let manifest = sidecar.as_ref().unwrap_or(&bootstrap);
-    // The same verdict the JSON codec gives its read-only marker: a
-    // sidecar claiming read-only is not a loadable snapshot.
+    // The same verdict every codec gives a read-only snapshot claim
+    // (model.rs's one spelling of the message): a sidecar claiming
+    // read-only is not a loadable snapshot. Refused before the vault
+    // walk, which the claim would otherwise waste.
     if manifest.read_only {
-        return Err(md::vault_error("read-only snapshot not supported"));
+        return Err(md::vault_error(READ_ONLY_SNAPSHOT_REFUSED));
     }
     let files = walk_vault(&*target.vfs())?;
     // One frontmatter parse per file, shared by every pass below.
@@ -697,24 +698,28 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     // the mirrored properties.
     enforce_stub_label_keys(stage, &mut canonical.files, &stubs)?;
     let loaded = load_nodes(&graph, &canonical.files, ids.ids(), value_encoding)?;
-    // The allocator's final values: the node side threaded through
-    // `restore_ids` and the stub materializer's assignments, the rel
-    // side through the link plan above.
-    graph.set_next_node_id(ids.next_fresh_id());
-    graph.set_next_rel_id(rels.next_rel_id());
-
     restore_embeddings(&graph, manifest, ids.ids(), value_encoding)?;
 
-    // The load-tail commit-timestamp policy has the one home the
-    // adjacent call owns: the recorded value is set unconditionally (0
-    // leaves the fresh graph's 0, which the floor below then raises
-    // exactly like the classic codecs), never re-spelled here.
-    graph.set_commit_ts(manifest.commit_ts);
-    // The load-tail commit-timestamp floor, shared with the JSON codec
-    // (the one home of the policy, `snapshot::ensure_commit_ts`).
-    crate::snapshot::ensure_commit_ts(&graph, loaded);
-
-    catalog::restore(&graph, manifest.catalog.clone(), manifest.theater.clone())?;
+    // The shared load tail (seal_loaded): the allocator's final values as
+    // the next-id floors (the node side threaded through `restore_ids`
+    // and the stub materializer's assignments, the rel side through the
+    // link plan above), the recorded commit timestamp set unconditionally
+    // (0 leaves the fresh graph's 0, which the tail's floor then raises
+    // exactly like the classic codecs), and the catalog restore.
+    seal_loaded(
+        &graph,
+        SealTail {
+            next_node_id: ids.next_fresh_id(),
+            next_rel_id: rels.next_rel_id(),
+            loaded: loaded > 0,
+            // The same source the guard above refused on; false here by
+            // construction once the guard passed.
+            read_only: manifest.read_only,
+            wire: manifest.catalog.clone(),
+            envelope_commit_ts: Some(manifest.commit_ts),
+            theater: manifest.theater.clone(),
+        },
+    )?;
 
     let deferred = record_expectation(
         target,
