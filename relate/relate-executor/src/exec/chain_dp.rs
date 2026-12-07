@@ -2,8 +2,9 @@
 //!
 //! Computes exact path counts for acyclic fixed-length chains (`hops.len() >= 3`,
 //! no `expand_into`, no cross-slot filters) where edge uniqueness holds
-//! automatically — either under `MatchMode::RepeatableElements` or when all hop
-//! relationship-type filters are pairwise disjoint.
+//! automatically — either under `MatchMode::RepeatableElements` or when every
+//! pair of hops is provably disjoint (by relationship-type filter or by live
+//! endpoint-label populations on the committed graph).
 //!
 //! Instead of enumerating `O(|paths|)` individual paths through `MorselPipeline`,
 //! this factorized count mode propagates per-node path multiplicities hop by hop:
@@ -35,7 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{Error, NodeId, Result};
-use relate_ir::MatchMode;
+use relate_ir::{Direction, LabelScanShape, MatchMode, NodePattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
@@ -47,6 +48,7 @@ use crate::exec::morsel_pipeline::PreparedNodeFilter;
 use crate::exec::parallel;
 use crate::exec::parallel_budget::{self, ParallelBudget};
 use crate::exec::WalkTallies;
+use crate::graph::EndpointLabelFilter;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::CandidateStream;
 use crate::store::RelTypes;
@@ -70,6 +72,115 @@ pub(crate) fn hops_pairwise_disjoint(hop_types: &[RelTypes]) -> bool {
         }
     }
     true
+}
+
+/// Resolve a chain node pattern's static label requirement into an
+/// [`EndpointLabelFilter`] against the committed store's interner.
+fn resolve_endpoint_label_filter(ctx: ExecCtx<'_>, pattern: &NodePattern) -> EndpointLabelFilter {
+    let intern = |label: &relate_names::SmallName| {
+        label.with_str(|text| ctx.graph.base().interned_label_id(text))
+    };
+    match pattern.label_scan() {
+        LabelScanShape::Conjunction => {
+            let mut req = Vec::with_capacity(pattern.labels.len());
+            for (label, token) in &pattern.labels {
+                let Some(id) = token.id_or_else(|| intern(label)) else {
+                    return EndpointLabelFilter::Empty;
+                };
+                req.push(id);
+            }
+            req.sort_unstable();
+            req.dedup();
+            EndpointLabelFilter::Match { req, any_of: None }
+        }
+        LabelScanShape::Disjunction(arms) => {
+            let mut req = Vec::with_capacity(arms.base().len());
+            for label in arms.base() {
+                let Some(id) = intern(label) else {
+                    return EndpointLabelFilter::Empty;
+                };
+                req.push(id);
+            }
+            let mut any_of = Vec::with_capacity(arms.disjuncts().len());
+            for label in arms.disjuncts() {
+                if let Some(id) = intern(label) {
+                    any_of.push(id);
+                }
+            }
+            if any_of.is_empty() {
+                return EndpointLabelFilter::Empty;
+            }
+            req.sort_unstable();
+            req.dedup();
+            any_of.sort_unstable();
+            any_of.dedup();
+            EndpointLabelFilter::Match {
+                req,
+                any_of: Some(any_of),
+            }
+        }
+        LabelScanShape::All => EndpointLabelFilter::Match {
+            req: Vec::new(),
+            any_of: None,
+        },
+    }
+}
+
+/// Return the possible `(src_node_idx, dst_node_idx)` directed orientations of
+/// a relationship bound by `hop_idx` (`left = hop_idx`, `right = hop_idx + 1`).
+#[inline]
+fn hop_orientations(hop_idx: usize, dir: Direction) -> ([(usize, usize); 2], usize) {
+    let left = hop_idx;
+    let right = hop_idx + 1;
+    match dir {
+        Direction::Outgoing => ([(left, right), (0, 0)], 1),
+        Direction::Incoming => ([(right, left), (0, 0)], 1),
+        Direction::Both => ([(left, right), (right, left)], 2),
+    }
+}
+
+/// Sound edge-uniqueness proof for `chain` under `DIFFERENT RELATIONSHIPS`:
+/// returns `true` iff every pair of hops `(i, j)` (`i < j`) cannot bind the
+/// same relationship `r: (u -> v)` on the live graph — either because their
+/// relationship-type filters are disjoint, or because every orientation pair
+/// `((src_i, dst_i), (src_j, dst_j))` has provably disjoint source or target
+/// node populations on the exact committed `label_set_counts` snapshot.
+fn hops_pairwise_disjoint_in_graph(
+    ctx: ExecCtx<'_>,
+    chain: &Chain<'_>,
+    hop_types: &[RelTypes],
+) -> bool {
+    let mut overlap_pairs: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for i in 0..hop_types.len() {
+        for j in (i + 1)..hop_types.len() {
+            if !hop_types[i].is_disjoint(&hop_types[j]) {
+                let (oi, ni) = hop_orientations(i, chain.hops[i].traverse);
+                let (oj, nj) = hop_orientations(j, chain.hops[j].traverse);
+                for &(si, di) in &oi[..ni] {
+                    for &(sj, dj) in &oj[..nj] {
+                        overlap_pairs.push((si, di, sj, dj));
+                    }
+                }
+            }
+        }
+    }
+    // Fast path: all pairs are already relationship-type disjoint (no graph
+    // metadata lock needed, and uncommitted WriteScratch overlays stay eligible).
+    if overlap_pairs.is_empty() {
+        return true;
+    }
+    if !ctx.graph.sees_exact_base_stats() {
+        return false;
+    }
+
+    let mut filters = Vec::with_capacity(chain.hops.len() + 1);
+    filters.push(resolve_endpoint_label_filter(ctx, chain.start.pattern));
+    for hop in &chain.hops {
+        filters.push(resolve_endpoint_label_filter(ctx, hop.target.pattern));
+    }
+
+    ctx.graph
+        .exact_endpoint_pairs_disjoint(&filters, &overlap_pairs)
 }
 
 #[inline]
@@ -117,7 +228,9 @@ impl ChainDpPlan {
             .iter()
             .map(|h| ctx.graph.rel_types_of(h.rel))
             .collect();
-        if match_mode != MatchMode::RepeatableElements && !hops_pairwise_disjoint(&hop_types) {
+        if match_mode != MatchMode::RepeatableElements
+            && !hops_pairwise_disjoint_in_graph(ctx, chain, &hop_types)
+        {
             return None;
         }
         let span = usize::try_from(ctx.graph.node_id_bound()).ok()?;

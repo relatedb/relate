@@ -19,7 +19,7 @@ use count_state::{CountDelta, CountStats};
 // The count-only reader's probe shape (LABS-370 round 3, F-1-5): re-exported
 // for the recognizer in `exec` — the window itself lives on `Graph`.
 pub(crate) use count_state::{CountProbe, LabelSetCount};
-pub(crate) use homogeneity::HomogeneityProof;
+pub(crate) use homogeneity::{EndpointLabelFilter, HomogeneityProof};
 
 /// A live entity addressed by kind: an id alone does not say whether it names
 /// a node or a relationship, so every kind-dependent decision takes this pair

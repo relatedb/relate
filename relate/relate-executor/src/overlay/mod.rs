@@ -180,6 +180,30 @@ impl<'a> ExecGraph<'a> {
         )
     }
 
+    /// Consistency-windowed proof that every `(src_i, dst_i, src_j, dst_j)`
+    /// endpoint orientation pair in `required_disjoint_pairs` has disjoint
+    /// source or disjoint target node populations on this snapshot.
+    ///
+    /// Returns `false` whenever the view cannot consult exact committed stats
+    /// (uncommitted `WriteScratch` changes, in-flight base write window, or
+    /// older pinned snapshot) or when any pair shares a live multi-label node.
+    pub(crate) fn exact_endpoint_pairs_disjoint(
+        &self,
+        filters: &[crate::graph::EndpointLabelFilter],
+        required_disjoint_pairs: &[(usize, usize, usize, usize)],
+    ) -> bool {
+        if !self.sees_exact_base_stats() {
+            return false;
+        }
+        self.base
+            .windowed_endpoint_pairs_disjoint(
+                || self.sees_exact_base_stats(),
+                filters,
+                required_disjoint_pairs,
+            )
+            .unwrap_or(false)
+    }
+
     /// Re-verify after an optimistic `O(V)` degree loop that no write started,
     /// committed, or aborted since `proof.write_epoch` was captured (ADR-0739).
     pub(crate) fn exact_degree_still_valid(&self, write_epoch: u64) -> bool {

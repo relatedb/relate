@@ -657,3 +657,242 @@ fn profile_parity_serial_vs_parallel() {
         "parameterized PROFILE metrics mismatch between threads=1 and threads=4"
     );
 }
+
+#[test]
+fn verbatim_lsqb_q01_untyped_hop_engages_chain_dp_and_matches_walker() {
+    let b = Builder::new();
+    let countries: Vec<_> = (0..3_i64)
+        .map(|i| b.node(&format!("co{i}"), &["Country"]))
+        .collect();
+    let cities: Vec<_> = (0..6_i64)
+        .map(|i| b.node(&format!("ci{i}"), &["City"]))
+        .collect();
+    let persons: Vec<_> = (0..12_i64)
+        .map(|i| b.node(&format!("pe{i}"), &["Person"]))
+        .collect();
+    let forums: Vec<_> = (0..16_i64)
+        .map(|i| b.node(&format!("fo{i}"), &["Forum"]))
+        .collect();
+    let posts: Vec<_> = (0..24_i64)
+        .map(|i| b.node(&format!("po{i}"), &["Post"]))
+        .collect();
+    let comments: Vec<_> = (0..36_i64)
+        .map(|i| b.node(&format!("cm{i}"), &["Comment"]))
+        .collect();
+    let tags: Vec<_> = (0..8_i64)
+        .map(|i| b.node(&format!("tg{i}"), &["Tag"]))
+        .collect();
+    let tag_classes: Vec<_> = (0..4_i64)
+        .map(|i| b.node(&format!("tc{i}"), &["TagClass"]))
+        .collect();
+
+    for (i, &ci) in cities.iter().enumerate() {
+        b.rel(
+            ci,
+            countries[i % countries.len()],
+            "City_isPartOf_Country",
+            &[],
+        );
+    }
+    for (i, &pe) in persons.iter().enumerate() {
+        b.rel(pe, cities[i % cities.len()], "Person_isLocatedIn_City", &[]);
+    }
+    for (i, &fo) in forums.iter().enumerate() {
+        b.rel(
+            fo,
+            persons[i % persons.len()],
+            "Forum_hasMember_Person",
+            &[],
+        );
+        b.rel(
+            fo,
+            persons[(i * 3 + 1) % persons.len()],
+            "Forum_hasMember_Person",
+            &[],
+        );
+    }
+    for (i, &po) in posts.iter().enumerate() {
+        b.rel(forums[i % forums.len()], po, "Forum_containerOf_Post", &[]);
+    }
+    for (i, &cm) in comments.iter().enumerate() {
+        b.rel(cm, posts[i % posts.len()], "Comment_replyOf_Post", &[]);
+        b.rel(cm, tags[i % tags.len()], "Comment_hasTag_Tag", &[]);
+        if i % 2 == 0 {
+            b.rel(cm, tags[(i + 3) % tags.len()], "Comment_hasTag_Tag", &[]);
+        }
+    }
+    for (i, &tg) in tags.iter().enumerate() {
+        b.rel(
+            tg,
+            tag_classes[i % tag_classes.len()],
+            "Tag_hasType_TagClass",
+            &[],
+        );
+    }
+    let graph = b.done();
+
+    // Exact verbatim official LSQB q01 query (note untyped `<-[Comment_replyOf_Post]-`)
+    let q01 = "MATCH (:Country)<-[:City_isPartOf_Country]-(:City)<-[:Person_isLocatedIn_City]-(:Person)<-[:Forum_hasMember_Person]-(:Forum)-[:Forum_containerOf_Post]->(:Post)<-[Comment_replyOf_Post]-(:Comment)-[:Comment_hasTag_Tag]->(:Tag)-[:Tag_hasType_TagClass]->(:TagClass) RETURN count(*) AS count";
+    assert_dp_parity(&graph, q01, true);
+
+    let actual = exec_cypher(&graph, q01);
+    let Value::Int(count) = actual.rows[0][0] else {
+        panic!("expected integer count");
+    };
+    assert!(count > 0, "expected positive verbatim LSQB q01 count");
+
+    // Fully untyped chain across disjoint single-label layers also engages DP
+    let q_all_untyped = "MATCH (:Country)<--(:City)<--(:Person)<--(:Forum)-->(:Post)<--(:Comment)-->(:Tag)-->(:TagClass) RETURN count(*) AS count";
+    assert_dp_parity(&graph, q_all_untyped, true);
+
+    let walker_graph = walk_only(graph);
+    assert_eq!(actual.rows, exec_cypher(&walker_graph, q01).rows);
+    assert_eq!(exec_cypher(&walker_graph, q_all_untyped).rows, actual.rows);
+}
+
+#[test]
+fn multi_label_node_committed_and_uncommitted_declines_chain_dp_soundly() {
+    // 1. Committed multi-label node (:Post:Tag) sharing an edge between untyped
+    //    `(:Post)<-[r]-(:Comment)` and `(:Comment)-[:HAS_TAG]->(:Tag)`.
+    let b = Builder::new();
+    let fo = b.node("fo", &["Forum"]);
+    let po = b.node("po", &["Post"]);
+    let cm = b.node("cm", &["Comment"]);
+    let tg = b.node("tg", &["Tag"]);
+    b.rel(fo, po, "CONTAINER_OF", &[]);
+    b.rel(cm, po, "REPLY_OF", &[]);
+    b.rel(cm, tg, "HAS_TAG", &[]);
+    let graph = b.done();
+
+    let q = "MATCH (:Forum)-[:CONTAINER_OF]->(:Post)<-[r]-(:Comment)-[:HAS_TAG]->(:Tag) RETURN count(*) AS c";
+
+    // Clean single-label graph: endpoint-label disjointness proves DP sound.
+    assert_dp_parity(&graph, q, true);
+
+    // 1a. Uncommitted WriteScratch overlay inserts a multi-label (:Post:Tag)
+    //     node with a shared (:Comment)-[:HAS_TAG]->(:Post:Tag) edge.
+    //     Under REPEATABLE ELEMENTS that edge would match both `<-[r]-` and
+    //     `-[:HAS_TAG]->`; under DIFFERENT RELATIONSHIPS it must NOT!
+    let ir = parse_and_lower(q).unwrap();
+    let logical = plan(ir, &mut |_| false).unwrap();
+    let params = BTreeMap::new();
+    let req = ExecRequest::new(&logical, &params, q);
+
+    let scratch = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &scratch,
+        "MATCH (fo:Forum), (cm:Comment)
+         CREATE (pt:Post:Tag)
+         CREATE (fo)-[:CONTAINER_OF]->(pt)
+         CREATE (cm)-[:HAS_TAG]->(pt)",
+    )
+    .unwrap();
+
+    let view = ExecGraph::write(&graph, &scratch);
+    let expected_overlay =
+        with_chain_dp_disabled(|| with_query_threads(1, || execute(&view, &req))).unwrap();
+    let before = chain_dp_engagements();
+    let actual_serial = with_query_threads(1, || execute(&view, &req)).unwrap();
+    let actual_par =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &req))).unwrap();
+    assert_eq!(
+        chain_dp_engagements(),
+        before,
+        "uncommitted scratch overlay must decline endpoint-label DP"
+    );
+    assert_eq!(actual_serial.rows, expected_overlay.rows);
+    assert_eq!(actual_par.rows, expected_overlay.rows);
+
+    // 1b. Commit the multi-label (:Post:Tag) node: DP must STILL decline and
+    //     return the exact DIFFERENT RELATIONSHIPS count matching the walker!
+    commit_scratch(&graph, scratch);
+    assert_dp_parity(&graph, q, false);
+    let committed_actual = exec_cypher(&graph, q).rows;
+    let q_rep = "MATCH REPEATABLE ELEMENTS (:Forum)-[:CONTAINER_OF]->(:Post)<-[r]-(:Comment)-[:HAS_TAG]->(:Tag) RETURN count(*) AS c";
+    let repeatable_count = exec_cypher(&graph, q_rep).rows;
+    let walker_expected = exec_cypher(&walk_only(graph), q).rows;
+    assert_eq!(committed_actual, walker_expected);
+    // 3 edge-distinct paths: (po,tg), (po,pt), (pt,tg); REPEATABLE ELEMENTS adds
+    // the 4th path (pt,pt) reusing (cm)-[:HAS_TAG]->(pt).
+    assert_eq!(committed_actual, vec![vec![Value::Int(3)]]);
+    assert_eq!(repeatable_count, vec![vec![Value::Int(4)]]);
+
+    // 2. Committed multi-label (:Post:Comment) with a self-loop where two
+    //    untyped hops could both bind the self-loop.
+    let b2 = Builder::new();
+    let a = b2.node("a", &["A"]);
+    let pc = b2.node("pc", &["Post", "Comment"]);
+    let p_only = b2.node("p", &["Post"]);
+    let c_only = b2.node("c", &["Comment"]);
+    b2.rel(a, pc, "E", &[]);
+    b2.rel(pc, pc, "LOOP", &[]);
+    b2.rel(a, p_only, "E", &[]);
+    b2.rel(c_only, p_only, "E", &[]);
+    b2.rel(c_only, pc, "E", &[]);
+    let g2 = b2.done();
+
+    let q2 = "MATCH (:A)-->(:Post)<-[r]-(:Comment)-->(:Post) RETURN count(*) AS c";
+    assert_dp_parity(&g2, q2, false);
+    let actual2 = exec_cypher(&g2, q2).rows;
+    let expected2 = exec_cypher(&walk_only(g2), q2).rows;
+    assert_eq!(actual2, expected2);
+}
+
+#[test]
+fn undirected_both_hop_endpoint_disjointness_soundness() {
+    // Disjoint undirected + directed untyped chain:
+    //   hop 0 (Both):     (:A, :B) or (:B, :A)
+    //   hop 1 (Outgoing): (:B, :C)
+    //   hop 2 (Outgoing): (:C, :D)
+    // On a single-label graph, every orientation pair is disjoint -> DP engages.
+    let b = Builder::new();
+    let a = b.node("a", &["A"]);
+    let b_node = b.node("b", &["B"]);
+    let c = b.node("c", &["C"]);
+    let d = b.node("d", &["D"]);
+    b.rel(b_node, a, "E", &[]);
+    b.rel(a, b_node, "E", &[]);
+    b.rel(b_node, c, "E", &[]);
+    b.rel(c, d, "E", &[]);
+    let graph = b.done();
+
+    let q_disjoint = "MATCH (:A)-[r1]-(:B)-[r2]->(:C)-[r3]->(:D) RETURN count(*) AS c";
+    assert_dp_parity(&graph, q_disjoint, true);
+    let expected_disjoint = exec_cypher(&graph, q_disjoint).rows;
+    assert_eq!(expected_disjoint, vec![vec![Value::Int(2)]]);
+
+    // Overlapping reverse orientation on Both hop:
+    //   hop 0 (Both):     (:A, :B) or (:B, :A)
+    //   hop 1 (Outgoing): (:B, :A)  <-- collides with hop 0's (:B, :A) orientation!
+    // MUST decline DP and match walker!
+    let b_rev = Builder::new();
+    let a1 = b_rev.node("a1", &["A"]);
+    let b1 = b_rev.node("b1", &["B"]);
+    let c1 = b_rev.node("c1", &["C"]);
+    b_rev.rel(b1, a1, "E", &[]);
+    b_rev.rel(a1, c1, "E", &[]);
+    let g_rev = b_rev.done();
+
+    let q_overlap = "MATCH (:A)-[r1]-(:B)-[r2]->(:A)-[r3]->(:C) RETURN count(*) AS c";
+    assert_dp_parity(&g_rev, q_overlap, false);
+    let actual_overlap = exec_cypher(&g_rev, q_overlap).rows;
+    let walker_overlap = exec_cypher(&walk_only(g_rev), q_overlap).rows;
+    assert_eq!(actual_overlap, walker_overlap);
+    assert_eq!(actual_overlap, vec![vec![Value::Int(0)]]);
+
+    // Multi-label node (:A:C) breaks q_disjoint's (:B, :A) vs (:B, :C) proof:
+    // MUST decline DP and match walker!
+    exec_autocommit(
+        &graph,
+        "MATCH (b:B), (d:D)
+         CREATE (ac:A:C)
+         CREATE (b)-[:E]->(ac)
+         CREATE (ac)-[:E]->(d)",
+    )
+    .unwrap();
+    assert_dp_parity(&graph, q_disjoint, false);
+    let actual_ml = exec_cypher(&graph, q_disjoint).rows;
+    let walker_ml = exec_cypher(&walk_only(graph), q_disjoint).rows;
+    assert_eq!(actual_ml, walker_ml);
+}

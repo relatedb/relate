@@ -22,6 +22,37 @@ pub(crate) struct HomogeneityProof {
     pub(crate) write_epoch: u64,
 }
 
+/// Resolved static label filter for a pattern node endpoint, used to prove
+/// pairwise endpoint-label disjointness against `CountStats::label_set_counts`.
+#[derive(Clone, Debug)]
+pub(crate) enum EndpointLabelFilter {
+    /// Unsatisfiable on the committed graph (e.g. requires an uninterned label
+    /// or a disjunction with zero interned arms). Matches `∅`.
+    Empty,
+    /// Requires every label in `req` and, when `any_of` is `Some(disjuncts)`,
+    /// at least one label in `disjuncts`. Empty `req` + `None` matches every
+    /// live node.
+    Match {
+        req: Vec<u32>,
+        any_of: Option<Vec<u32>>,
+    },
+}
+
+impl EndpointLabelFilter {
+    #[inline]
+    fn matches(&self, live_labels: &[u32]) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Match { req, any_of } => {
+                req.iter().all(|id| live_labels.contains(id))
+                    && any_of
+                        .as_ref()
+                        .is_none_or(|disjuncts| disjuncts.iter().any(|id| live_labels.contains(id)))
+            }
+        }
+    }
+}
+
 impl Graph {
     /// Record that `type_id`'s adjacency chunks may contain uncompacted
     /// tombstones or repositioned/reused hops until the next wholesale rebuild
@@ -111,6 +142,51 @@ impl Graph {
                 has_self_loops,
                 write_epoch: self.write_epoch_snapshot(),
             })
+        })
+    }
+
+    /// Maximum distinct label sets scanned under the `count_stats` lock when
+    /// proving endpoint-label disjointness, matching `CountStats`'s
+    /// `LABEL_SET_FLOOR` so high-cardinality label combinations decline cleanly
+    /// in `O(1)`.
+    const ENDPOINT_DISJOINT_MAX_SETS: usize = 4096;
+
+    /// Consistency-windowed proof that every `(src_i, dst_i, src_j, dst_j)`
+    /// orientation pair in `required_disjoint_pairs` (indexing into `filters`)
+    /// has disjoint source or disjoint target node populations on the live
+    /// committed graph.
+    ///
+    /// Inspects every live distinct label set in `stats.label_set_counts`
+    /// (including multi-label sets), so even a single live node carrying both
+    /// endpoint label requirements causes the intersection check to fail
+    /// soundly. Returns `None` if `exact()` fails (e.g. uncommitted scratch
+    /// overlay, in-flight base write window, or older pinned snapshot) or if
+    /// the distinct label-set count exceeds [`Self::ENDPOINT_DISJOINT_MAX_SETS`].
+    pub(crate) fn windowed_endpoint_pairs_disjoint(
+        &self,
+        exact: impl FnOnce() -> bool,
+        filters: &[EndpointLabelFilter],
+        required_disjoint_pairs: &[(usize, usize, usize, usize)],
+    ) -> Option<bool> {
+        self.windowed_read(exact, |stats| {
+            if stats.label_set_counts.len() > Self::ENDPOINT_DISJOINT_MAX_SETS {
+                return None;
+            }
+            let disjoint = |a: &EndpointLabelFilter, b: &EndpointLabelFilter| -> bool {
+                if matches!(a, EndpointLabelFilter::Empty)
+                    || matches!(b, EndpointLabelFilter::Empty)
+                {
+                    return true;
+                }
+                !stats
+                    .label_set_counts
+                    .iter()
+                    .any(|(set, &count)| count > 0 && a.matches(set) && b.matches(set))
+            };
+            let all_disjoint = required_disjoint_pairs.iter().all(|&(si, di, sj, dj)| {
+                disjoint(&filters[si], &filters[sj]) || disjoint(&filters[di], &filters[dj])
+            });
+            Some(all_disjoint)
         })
     }
 }
