@@ -1,12 +1,11 @@
 //! Morsel-batch cross-slot predicate evaluation (`a <> b`, `a = b`,
 //! `[NOT] (a)-[:T]-(b)`, `[NOT] EXISTS { (a)-[:T]-(b) }`) inside
-//! `MorselPipeline`.
-//!
-//! Each compiled [`CrossSlotFilter`] attaches to the earliest pipeline stage
-//! where both referenced node slots are bound (`max_slot == 0` at the start
-//! stage; `max_slot == j + 1` at hop `j`), with integer node comparisons sorted
-//! ahead of CSR edge-existence probes so cheap comparisons clear
-//! [`SelectionMask`] bits before any adjacency lookup.
+//! `MorselPipeline` — the evaluation half: the stage partition
+//! ([`StageCrossFilters`]) and the CSR `EdgeExists`/`HopExists`
+//! probes, with integer node comparisons sorted ahead of adjacency
+//! lookups so cheap comparisons clear [`SelectionMask`] bits first.
+//! The raw→prepared compilation lives in the sibling
+//! `cross_filter_prepared.rs`.
 
 use relate_core::{NodeId, Result};
 use relate_ir::Direction;
@@ -14,7 +13,7 @@ use relate_ir::Direction;
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::join::csr_intersect::{peer_run, CsrCache};
-use crate::exec::kernels::matcher::{CrossSlotFilter, NodeSlotCmpOp};
+use crate::exec::kernels::matcher::CrossSlotFilter;
 use crate::exec::kernels::program::InternedLabels;
 use crate::exec::morsel_node_filter::PreparedNodeFilter;
 use crate::exec::morsel_pipeline::MorselChunk;
@@ -23,41 +22,7 @@ use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 use crate::UsedSet;
 
-/// One cross-slot filter prepared with resolved labels, relationship types,
-/// and a deduplicated [`CsrCache`] type slot.
-pub(crate) enum PreparedCrossFilter<'a> {
-    NodeSlotCmp {
-        slot_a: usize,
-        slot_b: usize,
-        op: NodeSlotCmpOp,
-    },
-    EdgeExists {
-        slot_a: usize,
-        slot_b: usize,
-        dir: Direction,
-        type_slot: u16,
-        types: RelTypes,
-        labels_a: InternedLabels<'a>,
-        labels_b: InternedLabels<'a>,
-        negated: bool,
-    },
-    HopExists {
-        slot_a: usize,
-        dir: Direction,
-        type_slot: u16,
-        types: RelTypes,
-        labels_a: InternedLabels<'a>,
-        target_filter: Box<PreparedNodeFilter<'a>>,
-        negated: bool,
-    },
-}
-
-impl PreparedCrossFilter<'_> {
-    #[inline]
-    fn is_node_cmp(&self) -> bool {
-        matches!(self, Self::NodeSlotCmp { .. })
-    }
-}
+use super::cross_filter_prepared::PreparedCrossFilter;
 
 /// Cross-slot filters partitioned by pipeline stage, plus a [`CsrCache`]
 /// for `EdgeExists`/`HopExists` probes (empty when unused).
@@ -87,79 +52,17 @@ impl<'a> StageCrossFilters<'a> {
                 relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
             })
         };
-        let mut alloc_type_slot = |types: &RelTypes| -> Result<u16> {
-            let pos = unique_types
-                .iter()
-                .position(|t| t == types)
-                .unwrap_or_else(|| {
-                    let pos = unique_types.len();
-                    unique_types.push(types.clone());
-                    pos
-                });
-            u16::try_from(pos).map_err(|_| {
-                relate_core::Error::semantic("cross-slot filter type slots exceed u16")
-            })
-        };
         for raw in filters {
-            let [raw_a, raw_b] = raw.slots();
-            let slot_a = shift(raw_a)?;
-            let slot_b = shift(raw_b)?;
-            let max_slot = slot_a.max(slot_b);
+            let prepared = PreparedCrossFilter::prepare(raw, ctx, &shift, &mut unique_types)?;
+            // The raw filter owns the stage classification (`max_slot`
+            // beside `slots()` at the matcher) and `shift` is monotone,
+            // so the shifted max is the max of the shifted slots — one
+            // shifted value, never a re-derived pair.
+            let max_slot = shift(raw.max_slot())?;
             debug_assert!(
                 max_slot <= k,
                 "cross-slot filter max_slot {max_slot} exceeds pipeline hop count {k}"
             );
-
-            let prepared = match raw {
-                CrossSlotFilter::NodeSlotCmp { op, .. } => PreparedCrossFilter::NodeSlotCmp {
-                    slot_a,
-                    slot_b,
-                    op: *op,
-                },
-                CrossSlotFilter::EdgeExists {
-                    rel,
-                    dir,
-                    node_a,
-                    node_b,
-                    negated,
-                    ..
-                } => {
-                    let types = ctx.graph.rel_types_of(rel);
-                    let type_slot = alloc_type_slot(&types)?;
-                    PreparedCrossFilter::EdgeExists {
-                        slot_a,
-                        slot_b,
-                        dir: *dir,
-                        type_slot,
-                        types,
-                        labels_a: InternedLabels::resolve(ctx, node_a),
-                        labels_b: InternedLabels::resolve(ctx, node_b),
-                        negated: *negated,
-                    }
-                }
-                CrossSlotFilter::HopExists {
-                    rel,
-                    dir,
-                    node_a,
-                    target,
-                    negated,
-                    ..
-                } => {
-                    let types = ctx.graph.rel_types_of(rel);
-                    let type_slot = alloc_type_slot(&types)?;
-                    let target_filter = Box::new(PreparedNodeFilter::prepare(ctx, target)?);
-                    PreparedCrossFilter::HopExists {
-                        slot_a,
-                        dir: *dir,
-                        type_slot,
-                        types,
-                        labels_a: InternedLabels::resolve(ctx, node_a),
-                        target_filter,
-                        negated: *negated,
-                    }
-                }
-            };
-
             if max_slot == 0 {
                 start.push(prepared);
             } else {

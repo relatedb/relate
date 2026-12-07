@@ -62,8 +62,9 @@ pub(super) fn try_fold_zero_hop(
 /// - `rows` is not a single driving row,
 /// - `path` needs GPM, is not a single relationship-free node, or carries
 ///   `force_scan` / inline node predicates,
-/// - the node variable is already row-bound or its label expression is not a
-///   static conjunction/disjunction,
+/// - the node variable is already row-bound or its label expression is
+///   not a static conjunction/disjunction (a mixed base's superset scan
+///   is never counted wholesale),
 /// - any projection item is not `count(*)` / `count(var)`,
 /// - `conjuncts` is not a single range comparison seek,
 /// - every arm exceeds ADR-0493's crossover threshold (`!Seek::servable`), or
@@ -100,10 +101,13 @@ fn try_fold_zero_hop_range_count(
             .arms()
             .map(|arm| arm.map(|label| label.to_string()).collect())
             .collect(),
-        LabelScanShape::Conjunction => {
+        // The fold counts postings, never a superset: the exact
+        // conjunction shapes only — a mixed base's scan over-answers,
+        // so the shape declines to the path that filters per candidate.
+        LabelScanShape::Exact => {
             vec![np.label_names().map(|label| label.to_string()).collect()]
         }
-        LabelScanShape::All => return Ok(None),
+        LabelScanShape::Superset | LabelScanShape::All => return Ok(None),
     };
     if !output
         .items

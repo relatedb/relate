@@ -24,7 +24,8 @@ use crate::eval::eval;
 use crate::exec::join::csr_intersect::{intersect_k_slices, CsrCache};
 use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::morsel_node_filter::PreparedNodeFilter;
-use crate::exec::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner, PreparedHop};
+use crate::exec::morsel_pipeline::{MorselChunk, PipelineRunner, PreparedHop};
+use crate::exec::morsel_pipeline_sink::MorselSink;
 use crate::exec::rider::BindingSink;
 use crate::pattern_walk::{bind_node_stub, binding, pattern_node_ok, Binding, RelFilter, UsedRels};
 use crate::row::Row;
@@ -75,9 +76,7 @@ fn resolve_indexed_endpoints(
     let Some(props_expr) = pattern.properties.as_ref() else {
         return Ok(None);
     };
-    if pattern.labels.is_empty()
-        || !matches!(pattern.label_scan(), relate_ir::LabelScanShape::Conjunction)
-    {
+    if pattern.labels.is_empty() || !pattern.labels_serve_by_name() {
         return Ok(None);
     }
     let mut vars = HashSet::new();

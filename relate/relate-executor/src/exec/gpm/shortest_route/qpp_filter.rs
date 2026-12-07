@@ -62,16 +62,25 @@ impl<'a> InnerNodeFilter<'a> {
     fn prepare(ctx: ExecCtx<'a>, node: &InnerNode<'a>) -> Self {
         #[cfg(test)]
         note_qpp_plan(node.plan.kind());
-        match &node.plan {
-            InnerPlan::LabelsOnly => Self::Fast {
-                labels: InternedLabels::resolve(ctx, node.pattern),
+        // One match over both facts. The fallback plan wins regardless
+        // of label resolvability: it is produced for uncompilable
+        // property maps and inline WHERE (an outer-row reference)
+        // exactly as for a refused label resolve, and its predicates
+        // must reach the per-row evaluation — a resolvable static
+        // label never licenses the labels-only fast path. The fallback
+        // is constructed once; every other arm's value is used.
+        match (&node.plan, InternedLabels::resolve(ctx, node.pattern)) {
+            (InnerPlan::Fallback, _) | (_, None) => {
+                Self::Fallback(node.pattern, node.extra_where.clone())
+            }
+            (InnerPlan::LabelsOnly, Some(labels)) => Self::Fast {
+                labels,
                 bytecode: None,
             },
-            InnerPlan::Bytecode(code) => Self::Fast {
-                labels: InternedLabels::resolve(ctx, node.pattern),
+            (InnerPlan::Bytecode(code), Some(labels)) => Self::Fast {
+                labels,
                 bytecode: Some(Box::new(RefCell::new(LazyBytecode::new(code.clone())))),
             },
-            InnerPlan::Fallback => Self::Fallback(node.pattern, node.extra_where.clone()),
         }
     }
 

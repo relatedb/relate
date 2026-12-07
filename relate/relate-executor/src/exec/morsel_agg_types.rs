@@ -20,35 +20,49 @@ pub(super) enum VarSlot {
     Rel(usize),
 }
 
+/// The chain's binding table in pattern order — the start
+/// (`Node(0)`), then each hop `j`'s rel (`Rel(j)`) and target
+/// (`Node(j + 1)`) — the one walk of "what the chain binds and where":
+/// `resolve_var`'s lookup, the name set, and the sink's ordered bindings
+/// all read it.
+pub(super) fn chain_variables<'c>(
+    chain: &'c Chain<'_>,
+) -> impl Iterator<Item = (&'c SmallName, VarSlot)> {
+    chain
+        .start
+        .pattern
+        .variable
+        .as_ref()
+        .map(|var| (var, VarSlot::Node(0)))
+        .into_iter()
+        .chain(chain.hops.iter().enumerate().flat_map(|(j, hop)| {
+            [
+                hop.rel.variable.as_ref().map(|var| (var, VarSlot::Rel(j))),
+                hop.target
+                    .pattern
+                    .variable
+                    .as_ref()
+                    .map(|var| (var, VarSlot::Node(j + 1))),
+            ]
+            .into_iter()
+            .flatten()
+        }))
+}
+
+/// The slot `name` binds at — its first occurrence in the binding table.
+/// (A node and a relationship never share a name, so the table's
+/// rel-before-target order within a hop answers every name exactly as a
+/// target-first search would.)
 pub(super) fn resolve_var(chain: &Chain<'_>, name: &SmallName) -> Option<VarSlot> {
-    if chain.start.pattern.variable.as_ref() == Some(name) {
-        return Some(VarSlot::Node(0));
-    }
-    for (j, hop) in chain.hops.iter().enumerate() {
-        if hop.target.pattern.variable.as_ref() == Some(name) {
-            return Some(VarSlot::Node(j + 1));
-        }
-        if hop.rel.variable.as_ref() == Some(name) {
-            return Some(VarSlot::Rel(j));
-        }
-    }
-    None
+    chain_variables(chain)
+        .find(|(var, _)| *var == name)
+        .map(|(_, slot)| slot)
 }
 
 pub(super) fn chain_var_names(chain: &Chain<'_>) -> HashSet<String> {
-    let mut names = HashSet::new();
-    if let Some(v) = chain.start.pattern.variable.as_ref() {
-        names.insert(v.to_string());
-    }
-    for hop in &chain.hops {
-        if let Some(v) = hop.target.pattern.variable.as_ref() {
-            names.insert(v.to_string());
-        }
-        if let Some(v) = hop.rel.variable.as_ref() {
-            names.insert(v.to_string());
-        }
-    }
-    names
+    chain_variables(chain)
+        .map(|(var, _)| var.to_string())
+        .collect()
 }
 
 #[derive(Clone, Debug)]

@@ -50,9 +50,11 @@ pub(crate) fn rewrite_part_with_outer(
     }
 }
 
-/// Hoist inline `where_clause` from top-level non-quantified nodes with static labels
-/// into the enclosing MATCH clause's `where_clause`, provided the predicate does not
-/// reference any peer variable in the same pattern.
+/// Hoist inline `where_clause` from top-level non-quantified nodes carrying
+/// retained labels (a static conjunction's operand list, a mixed
+/// expression's positive base) into the enclosing MATCH clause's
+/// `where_clause`, provided the predicate does not reference any peer
+/// variable in the same pattern.
 fn hoist_match_inline_where(clauses: &mut [Clause]) {
     for clause in clauses {
         match clause {
@@ -321,26 +323,14 @@ fn fold_where(
     // the kept conjuncts exactly as before.
     let mut conjuncts = Vec::new();
     flatten_into(expr, &mut conjuncts);
-    // The label-conjunction folds run before the disjunction folds: a
-    // companion label conjunct beside a disjunction must land in the
-    // node's conjunction FIRST — folded after the `Or`, the conjunction
-    // fold's derivation (`static_conjunction_labels`) declines the
-    // non-conjunction expression and the scan loses the conjunction's
-    // narrowing, so statement order must not decide whether
-    // `WHERE (p:A OR p:B) AND p:C` scans `:C` (LABS-1083 review: the
+    // The canonical spine order is a construction property of the folds
+    // (each fold appends its leaf, and `commit_spine`'s partition moves
+    // the `Or` subtrees to the spine tail), so the conjuncts fold in one
+    // pass, statement order never deciding whether `WHERE (p:A OR p:B) AND
+    // p:C` carries `:C` — either order composes the same requirement,
+    // the arm extraction's documented shape (`And([C, Or([A, B])])`)
+    // and its pinned tests reading one spelling (LABS-1083 review: the
     // fold is order-independent).
-    let defers_to_disjunction_pass = |conjunct: &Expr| {
-        or_label_predicates(conjunct).is_some()
-            || matches!(
-                conjunct,
-                Expr::LabelPredicate { label_expr, .. }
-                    if static_label_disjunction(label_expr).is_some()
-            )
-    };
-    conjuncts.retain(|conjunct| {
-        defers_to_disjunction_pass(conjunct)
-            || !fold_conjunct(patterns, conjunct, bound, introduced)
-    });
     conjuncts.retain(|conjunct| !fold_conjunct(patterns, conjunct, bound, introduced));
     Expr::conjunction(conjuncts)
 }
@@ -556,44 +546,136 @@ fn try_fold_node(
     )
 }
 
+/// The names every node matching this pattern carries — the label
+/// expression's positive base ([`LabelExpr::positive_base_labels`]), the
+/// retained list's names when the pattern carries no expression: the
+/// entailment vocabulary of both label folds, never a complete
+/// requirement a fold may narrow a mixed expression to.
+fn base_names(n: &NodePattern) -> Vec<SmallName> {
+    n.label_expr.as_ref().map_or_else(
+        || n.label_names().cloned().collect(),
+        LabelExpr::positive_base_labels,
+    )
+}
+
+/// The label requirement's `And` spine — the expression's own items for
+/// a chain (grouped and flat alike), the sole expression for any other
+/// shape, the `names` as plain leaves for a pattern that carries its
+/// requirement as a list — the one rebuild base both label folds
+/// conjoin onto: appending a leaf never rewrites the leaves already
+/// there, so a negation, disjunction, wildcard or dynamic operand
+/// survives a fold verbatim.
+fn label_spine(expr: Option<LabelExpr>, names: &[SmallName]) -> Vec<LabelExpr> {
+    match expr {
+        Some(LabelExpr::And(items)) => items,
+        Some(other) => vec![other],
+        None => names.iter().cloned().map(LabelExpr::Label).collect(),
+    }
+}
+
+/// The retained label list of a rebuilt requirement — its positive
+/// base, each name beside the token the pattern already resolved for
+/// it. A name the old list did not spell (a label folded in from the
+/// WHERE: resolution ran before this rewrite and no resolver is in
+/// scope here) has no token yet, so consumers look it up by name
+/// (`Token::Unresolved`).
+fn retained(expr: &LabelExpr, tokens: &[NamedToken]) -> Vec<NamedToken> {
+    expr.positive_base_labels()
+        .into_iter()
+        .map(|name| name.with_str(|text| relate_ir::named_token(tokens, text)))
+        .collect()
+}
+
+/// The fold write-back both label folds share: the retained token list
+/// is taken once, the rebuilt spine is partitioned into its canonical
+/// order — plain operands first, the `Or` subtrees moved to the tail,
+/// one stable partition at the one install site — and the spine
+/// becomes the node's label expression through the one arity
+/// constructor ([`LabelExpr::conjunction`]: a lone item never
+/// re-emerges as `And([A])`), and the retained list is rederived from
+/// the new expression's positive base — one spelling of the install,
+/// so the two folds' write-backs cannot drift apart.
+///
+/// The canonical confluence: the requirement's plain operands
+/// precede its `Or` subtrees however the folds ran and whatever
+/// order the pattern spelled (`WHERE (p:A OR p:B) AND p:C` folding
+/// the `Or` first composes `And([C, Or([A, B])])` exactly as the
+/// reverse order does), so the arm extraction's documented shape is
+/// the only spelling a fold builds. A negation, wildcard or
+/// dynamic operand is not an `Or` subtree and keeps its place: the
+/// canonical order is the arm extraction's, never a general
+/// reshuffle.
+///
+/// The spine is never empty: `label_spine` yields at least the
+/// requirement's own item for every requirement a fold targets, and
+/// each fold appends the operand it folds — the constructor's `None`
+/// (an empty requirement) is a decline no fold's input can produce.
+fn commit_spine(n: &mut NodePattern, spine: Vec<LabelExpr>) {
+    let tokens = std::mem::take(&mut n.labels);
+    let mut ors = Vec::new();
+    let mut items = Vec::with_capacity(spine.len());
+    for item in spine {
+        if matches!(item, LabelExpr::Or(_)) {
+            ors.push(item);
+        } else {
+            items.push(item);
+        }
+    }
+    items.append(&mut ors);
+    let expr = LabelExpr::conjunction(items)
+        .expect("a fold's rebuilt spine is never empty (commit_spine)");
+    n.labels = retained(&expr, &tokens);
+    n.label_expr = Some(expr);
+}
+
 /// Fold a static label disjunction on an introduced, unbound variable
-/// into the pattern node's label expression: the node keeps its own
-/// static conjunction in `labels` (a disjunction is not a conjunction
-/// label) and its `label_expr` becomes that conjunction `AND` the folded
-/// `Or`. Semantics-preserving for every statement — the pattern matcher
-/// evaluates `label_expr` per candidate exactly as the WHERE predicate
-/// evaluated it per row — and it is what lets the seek arm later serve
-/// the disjunction from per-label indexes instead of a full scan.
+/// into the pattern node's label expression: the folded `Or` joins the
+/// requirement's `And` spine — the pattern's own leaves ahead of it,
+/// kept verbatim — and the retained list is rederived as the new
+/// expression's positive base. Semantics-preserving for every
+/// statement — the pattern matcher evaluates `label_expr` per
+/// candidate exactly as the WHERE predicate evaluated it per row — and
+/// it is what lets the seek arm later serve the disjunction from
+/// per-label indexes instead of a full scan.
 fn add_label_disjunction(
     patterns: &mut [PathPattern],
     var: &SmallName,
     disjuncts: &[SmallName],
 ) -> bool {
     try_fold_node(patterns, var, |n| {
-        // Same faithfulness guard as `add_labels`: a non-static existing
-        // label expression is left alone (this candidate declines, a
-        // later one may still take the fold). The base stays names —
-        // one list the entailment test and the final expression both
-        // read, never wrapped in `LabelExpr::Label`s only to be
-        // re-discriminated below.
-        let base: Vec<SmallName> = match n.conjunction_names() {
-            Some(names) => names,
-            None => return false,
-        };
-        // One disjunct the node already carries as a conjunction
-        // label makes the whole `Or` always true under the node's own
-        // labels — the predicate folds away entirely (the polarity
-        // inverts from the conjunction fold's per-member drop).
-        let entailed = disjuncts.iter().any(|d| base.contains(d));
-        if entailed {
+        // One disjunct the node is guaranteed to carry — a name of the
+        // requirement's positive base, which every matching node has —
+        // makes the whole `Or` always true under the node's own
+        // requirement, and the predicate folds away entirely (the
+        // polarity inverts from the conjunction fold's per-member
+        // skip).
+        let base = base_names(n);
+        if disjuncts.iter().any(|d| base.contains(d)) {
             return true;
         }
+        // A requirement that already carries a disjunction declines
+        // the fold: conjoining this `Or` onto it composes a DNF (an
+        // `And` of several `Or`s) the arm classifier declines, losing
+        // the per-arm serve the requirement's one `Or` already carries
+        // — `WHERE (p:A OR p:B) AND (p:C OR p:D)` folding both
+        // conjuncts is the class (REL8-2704 review), read through the
+        // model's own spelling
+        // ([`LabelExpr::carries_disjunction`], homed beside the
+        // classifier it is defined against). A mixed requirement — a
+        // negation beside plain labels — folds: its serve stays the
+        // base-keyed superset the per-candidate check narrows, so the
+        // decline is the second-`Or` shape, never the negation. The
+        // predicate stays in the `WHERE` clause, evaluated per row
+        // exactly as before, and the first fold's serve survives.
+        if n.label_expr
+            .as_ref()
+            .is_some_and(LabelExpr::carries_disjunction)
+        {
+            return false;
+        }
         let or = LabelExpr::Or(disjuncts.iter().cloned().map(LabelExpr::Label).collect());
-        n.label_expr = Some(if base.is_empty() {
-            or
-        } else {
-            LabelExpr::And(base.into_iter().map(LabelExpr::Label).chain([or]).collect())
-        });
+        let spine = label_spine(n.label_expr.take(), &base);
+        commit_spine(n, spine.into_iter().chain([or]).collect());
         true
     })
 }
@@ -617,41 +699,27 @@ fn eq_prop(expr: &Expr) -> Option<(SmallName, NamedToken, Expr)> {
 
 fn add_labels(patterns: &mut [PathPattern], var: &SmallName, labels: &[SmallName]) -> bool {
     try_fold_node(patterns, var, |n| {
-        // The rebuild below replaces `label_expr` with the pattern's
-        // own static label set plus the folded conjunct, so it is only
-        // faithful when that set holds every label the pattern needs: a
-        // disjunction/negation/wildcard/dynamic expression
-        // (`MATCH (n:A|B) WHERE n:C`) would be narrowed to `{C}` —
-        // `conjunction_names` is that set's one spelling, and this
-        // candidate declines when it does not answer.
-        let mut folded = match n.conjunction_names() {
-            None => return false,
-            Some(names) => names
-                .into_iter()
-                .map(|label| {
-                    let (_, token) = label.with_str(|name| relate_ir::named_token(&n.labels, name));
-                    (label, token)
-                })
-                .collect::<Vec<relate_names::NamedToken>>(),
-        };
-        // A label folded in from the WHERE has no token yet: resolution
-        // ran before this rewrite and no resolver is in scope here, so
-        // consumers look it up by name (`Token::Unresolved`).
-        for l in labels {
-            if !folded.iter().any(|(x, _)| x == l) {
-                folded.push(relate_names::unresolved(l.clone()));
+        // The rebuild conjoins the folded labels onto the requirement's
+        // `And` spine and keeps every leaf it did not add, so it is
+        // faithful for a mixed requirement exactly as for a static one
+        // — rebuilding from the folded names alone is what once
+        // narrowed `MATCH (n:A|B) WHERE n:C` to `(:C)`. A folded label
+        // already in the requirement's positive base is entailed and
+        // skipped; when every folded label is, the requirement stands
+        // unchanged and the predicate folds away.
+        let mut base = base_names(n);
+        let mut spine = label_spine(n.label_expr.take(), &base);
+        // Each folded leaf appends — the same write the disjunction
+        // fold's `Or` takes — and `commit_spine`'s partition restores
+        // the canonical order (plain operands first, `Or` subtrees to
+        // the tail), so neither fold hand-maintains a cursor.
+        for label in labels {
+            if !base.contains(label) {
+                base.push(label.clone());
+                spine.push(LabelExpr::Label(label.clone()));
             }
         }
-        // The rebuild derives the expression from the final list
-        // through the one constructor; an empty list is no
-        // requirement, and declines the fold with the candidate
-        // untouched.
-        let Some(expr) = LabelExpr::conjunction_of(folded.iter().map(|(name, _)| name.clone()))
-        else {
-            return false;
-        };
-        n.labels = folded;
-        n.label_expr = Some(expr);
+        commit_spine(n, spine);
         true
     })
 }
@@ -721,212 +789,5 @@ fn merge_prop_map(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Lower `cypher`, run the MATCH rewrite, and return the first pattern
-    /// node's flat label list plus the WHERE clause that survived.
-    fn rewritten(cypher: &str) -> (Vec<String>, Option<Expr>) {
-        let (_, labels, where_clause) = rewritten_with_label_expr(cypher);
-        (labels, where_clause)
-    }
-
-    /// The same rewrite, also surfacing the node's complete label
-    /// expression (rendered) — the disjunction fold's target.
-    fn rewritten_with_label_expr(cypher: &str) -> (Option<String>, Vec<String>, Option<Expr>) {
-        let mut query = relate_front::parse_and_lower(cypher).unwrap();
-        rewrite_part(&mut query.parts[0].clauses, &crate::NoPatternStats);
-        let Clause::Match {
-            patterns,
-            where_clause,
-            ..
-        } = &query.parts[0].clauses[0]
-        else {
-            panic!("{cypher}: expected MATCH");
-        };
-        let node = &patterns[0].nodes[0];
-        // The test helper owns String lists; labels render once.
-        (
-            node.label_expr.as_ref().map(|expr| format!("{expr:?}")),
-            node.label_names()
-                .map(|label| label.to_string())
-                .collect::<Vec<_>>(),
-            where_clause.clone(),
-        )
-    }
-
-    #[test]
-    fn static_label_conjunction_folds_into_the_pattern() {
-        let (labels, where_clause) = rewritten("MATCH (n:A) WHERE n:B RETURN n");
-        assert_eq!(labels, vec!["A".to_string(), "B".to_string()]);
-        assert!(where_clause.is_none());
-    }
-
-    /// A negation or disjunction anywhere in the label expression makes it
-    /// unfoldable: folding `(A&B)&!(B&C)` to `{A, B}` and dropping the
-    /// predicate made it match `(:A:B:C)` as well (TCK
-    /// LabelExpressionAcceptance / IsLabeledPredicateAcceptance
-    /// `(A&B)&!(B&C)`).
-    #[test]
-    fn non_conjunctive_label_expression_is_not_folded() {
-        for cypher in [
-            "MATCH (n) WHERE n:(A&B)&!(B&C) RETURN n",
-            "MATCH (n) WHERE n:(A&B)&!(C) RETURN n",
-            "MATCH (n) WHERE n:(A|B)&!(C) RETURN n",
-            "MATCH (n) WHERE n:!(A) RETURN n",
-        ] {
-            let (labels, where_clause) = rewritten(cypher);
-            assert!(labels.is_empty(), "{cypher}");
-            assert!(where_clause.is_some(), "{cypher}");
-        }
-    }
-
-    /// Folding a conjunct into a pattern that already carries a
-    /// disjunction must leave that disjunction in place: rebuilding the
-    /// expression from the folded labels alone narrowed
-    /// `MATCH (n:A|B) WHERE n:C` to `(:C)`.
-    #[test]
-    fn fold_keeps_the_patterns_own_label_expression() {
-        let (labels, where_clause) = rewritten("MATCH (n:A|B) WHERE n:C RETURN n");
-        assert!(labels.is_empty(), "{labels:?}");
-        assert!(where_clause.is_some());
-    }
-
-    /// The variables of each MATCH clause's surviving WHERE, in clause
-    /// order — the push-down's observable placement.
-    fn clause_where_vars(cypher: &str) -> Vec<Option<HashSet<String>>> {
-        let mut query = relate_front::parse_and_lower(cypher).unwrap();
-        rewrite_part(&mut query.parts[0].clauses, &crate::NoPatternStats);
-        query.parts[0]
-            .clauses
-            .iter()
-            .map(|clause| match clause {
-                Clause::Match { where_clause, .. } => where_clause.as_ref().map(|expr| {
-                    let mut vars = HashSet::new();
-                    relate_ir::expr_vars(expr, &mut vars);
-                    vars
-                }),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// A predicate moved to the earlier clause applies where its variables
-    /// become available — observable for `shortestPath()`, whose search
-    /// must choose the path against a predicate on it. A conjunct that also
-    /// reads its own clause's variables stays.
-    #[test]
-    fn match_where_conjuncts_move_to_the_earliest_clause_that_binds_them() {
-        let clauses =
-            clause_where_vars("MATCH (a) MATCH (b) WHERE a.x > 1 AND b.y > 2 RETURN a, b");
-        assert_eq!(
-            clauses,
-            vec![
-                Some(HashSet::from(["a".to_string()])),
-                Some(HashSet::from(["b".to_string()])),
-                None, // the RETURN clause
-            ]
-        );
-    }
-
-    /// An `OPTIONAL MATCH`'s WHERE belongs to the optional match, not to
-    /// the joined rows, so nothing is pushed across it.
-    #[test]
-    fn match_where_push_down_stops_at_optional_match() {
-        let clauses = clause_where_vars("MATCH (a) OPTIONAL MATCH (b) WHERE a.x > 1 RETURN a, b");
-        assert_eq!(clauses[0], None);
-        assert!(clauses[1].is_some());
-    }
-
-    /// A static label disjunction on an introduced, unbound variable folds
-    /// into the pattern node's label expression — the keyed-OR shape
-    /// (`(p:Model OR p:Source) AND p.id = $d`) stops being a plain WHERE
-    /// filter and becomes a pattern-carried label set the seek arm can
-    /// serve from per-label indexes.
-    #[test]
-    fn static_label_disjunction_folds_into_the_label_expression() {
-        let (label_expr, labels, where_clause) = rewritten_with_label_expr(
-            "MATCH (p) WHERE (p:Model OR p:Source) AND p.id = $d RETURN p",
-        );
-        assert_eq!(
-            label_expr.as_deref(),
-            Some("Or([Label(Model), Label(Source)])")
-        );
-        assert!(
-            labels.is_empty(),
-            "a disjunction is not a conjunction label: {labels:?}"
-        );
-        assert!(
-            where_clause.is_none(),
-            "the label predicate folded out of the WHERE clause"
-        );
-    }
-
-    /// The node's own labels conjoin with the folded disjunction:
-    /// `MATCH (p:C) WHERE p:A OR p:B` is `C AND (A|B)`, never `(C|A|B)`.
-    #[test]
-    fn folded_disjunction_conjoins_with_the_patterns_own_labels() {
-        let (label_expr, labels, where_clause) =
-            rewritten_with_label_expr("MATCH (p:C) WHERE p:A OR p:B RETURN p");
-        assert_eq!(
-            label_expr.as_deref(),
-            Some("And([Label(C), Or([Label(A), Label(B)])])")
-        );
-        assert_eq!(labels, vec!["C".to_string()]);
-        assert!(where_clause.is_none());
-    }
-
-    /// The fold is conjunct-order-independent (LABS-1083 review): a
-    /// label conjunct beside a label disjunction composes into the same
-    /// `And([C, Or([A, B])])` whether it reads before or after the
-    /// `Or` — folded after, the conjunction must still land in the
-    /// node, or the scan loses the `:C` narrowing.
-    #[test]
-    fn the_fold_is_conjunct_order_independent() {
-        for cypher in [
-            "MATCH (p) WHERE (p:A OR p:B) AND p:C RETURN p",
-            "MATCH (p) WHERE p:C AND (p:A OR p:B) RETURN p",
-        ] {
-            let (label_expr, labels, where_clause) = rewritten_with_label_expr(cypher);
-            assert_eq!(
-                label_expr.as_deref(),
-                Some("And([Label(C), Or([Label(A), Label(B)])])"),
-                "{cypher}: both orders compose the same shape"
-            );
-            assert_eq!(labels, vec!["C".to_string()], "{cypher}");
-            assert!(where_clause.is_none(), "{cypher}");
-        }
-    }
-
-    /// One entailed disjunct makes the whole `Or` always true under the
-    /// node's own labels: `MATCH (p:C) WHERE p:C OR p:D` matches every
-    /// `:C` node, so the predicate folds away entirely — never narrowed
-    /// to `:C:D`. Both spellings pin the fold-away.
-    #[test]
-    fn any_entailed_disjunction_folds_to_nothing() {
-        for cypher in [
-            "MATCH (p:C) WHERE p:C OR p:D RETURN p",
-            "MATCH (p:C) WHERE p:C OR p:C RETURN p",
-        ] {
-            let (label_expr, labels, where_clause) = rewritten_with_label_expr(cypher);
-            assert_eq!(
-                label_expr.as_deref(),
-                Some("Label(C)"),
-                "{cypher}: the pattern's own label expression stands"
-            );
-            assert_eq!(labels, vec!["C".to_string()], "{cypher}");
-            assert!(where_clause.is_none(), "{cypher}");
-        }
-    }
-
-    /// Mixed And/Or label trees do not fold (DNF flattening is not
-    /// attempted); the predicate stays in the WHERE clause.
-    #[test]
-    fn mixed_and_or_label_expression_is_not_folded() {
-        let (label_expr, _, where_clause) = rewritten_with_label_expr(
-            "MATCH (p) WHERE (p:A OR (p:B AND p:C)) AND p.id = $d RETURN p",
-        );
-        assert!(label_expr.is_none());
-        assert!(where_clause.is_some());
-    }
-}
+#[path = "rewrite_tests.rs"]
+mod rewrite_tests;

@@ -35,7 +35,8 @@ use super::morsel_agg_types::{
     classify_agg, classify_key, finish_accum_row, push_finished_group_rows, AggAccum, AggSpec,
     KeySpec,
 };
-use super::morsel_pipeline::{MorselChunk, MorselSink};
+use super::morsel_pipeline::MorselChunk;
+use super::morsel_pipeline_sink::MorselSink;
 use super::pushdown::flatten_and_owned;
 
 pub(super) enum SinkStorage {
@@ -585,9 +586,6 @@ fn feed_aggs(
 impl MorselSink for AggregateSink<'_> {
     fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
         let chunk_len = chunk.len();
-        if chunk_len == 0 {
-            return Ok(());
-        }
         self.fetch_batches(chunk);
 
         let feed_ctx = FeedCtx {

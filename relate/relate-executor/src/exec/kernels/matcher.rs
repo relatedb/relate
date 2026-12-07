@@ -49,7 +49,7 @@ use crate::exec::pushdown::and_conjuncts;
 use crate::exec::scope::seed_is_scope_only;
 use crate::row::Row;
 
-use super::program::{compile_node_in_scope, labels_servable, NodeTarget};
+use super::program::{compile_node_in_scope, NodeTarget};
 
 /// The most hops an exact `*k` pattern may unroll before declining to the
 /// general walker or frontier NFA (guarding against OOM on massive `*1000000` hops).
@@ -289,7 +289,10 @@ fn plain_pattern(path: &PathPattern) -> Option<()> {
         return None;
     }
     for node in &path.nodes {
-        if node.where_clause.is_some() || !labels_servable(node) {
+        // The exactness proof alone: an inline element `WHERE` already
+        // declined above (`needs_gpm`'s sweep), so this loop states only
+        // the label-servability fact it adds.
+        if !node.scan_answers_exactly() {
             return None;
         }
     }

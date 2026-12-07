@@ -46,6 +46,7 @@ pub(crate) mod chain_dp;
 #[cfg(test)]
 mod chain_dp_tests;
 pub(crate) mod create_admission;
+mod cross_filter_prepared;
 // ADR-0468's SoA chunk type layer: the types, the conversion, and the
 // operator-serving constructions the batch chain (exec/batch.rs) reads.
 pub(crate) mod chunk;
@@ -127,6 +128,7 @@ pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_node_filter;
 pub(crate) mod morsel_pipeline;
 mod morsel_pipeline_count;
+mod morsel_pipeline_sink;
 mod morsel_two_hop_intersect;
 mod morsel_zero_hop_kit;
 pub(crate) mod named_path;

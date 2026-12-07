@@ -1,5 +1,11 @@
 //! Count-fold entry points for the composable morsel pipeline, with parallel
 //! morsel work-stealing over read-only MVCC snapshots.
+//!
+//! The counting sinks (`LenTallySink`, `TerminalTallySink`,
+//! `WeightedCountSink`) live here, with the count folds that construct
+//! them; the sink contract and the rows/exists sinks live in
+//! `morsel_pipeline_sink.rs`. Every tally accumulates through the one
+//! overflow-checked add, `checked_add_tally`.
 
 use std::ops::ControlFlow;
 
@@ -15,12 +21,27 @@ use crate::exec::kernels::count_fold_tail;
 use crate::exec::kernels::matcher::{Chain, Hop};
 use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_node_filter::PreparedNodeFilter;
-use crate::exec::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner, SinkMode};
+use crate::exec::morsel_pipeline::{MorselChunk, PipelineRunner};
+use crate::exec::morsel_pipeline_sink::MorselSink;
 use crate::exec::parallel;
 use crate::exec::parallel_budget::{self, PipelineEnds};
 use crate::exec::WalkTallies;
 use crate::graph::AdjReadGuards;
 use crate::pattern_walk::CandidateStream;
+
+/// The plain length tally: every consumed chunk adds its row count —
+/// the `count(*)` fold's sink, holding the one number it answers.
+struct LenTallySink {
+    tally: u128,
+}
+
+impl MorselSink for LenTallySink {
+    fn consume(&mut self, _ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
+        // The one checked-add policy every tally in this file answers —
+        // a plain `+=` would fork it and wrap where the siblings error.
+        checked_add_tally(&mut self.tally, chunk.len() as u128)
+    }
+}
 
 /// Sink tallying `O(1)` terminal-hop completions (optionally scaled by per-row
 /// head-hop multiplicity weights when `chunk.weights` is populated).
@@ -32,11 +53,30 @@ struct TerminalTallySink<'a> {
     tally: u128,
 }
 
+impl<'a> TerminalTallySink<'a> {
+    /// The one construction: the terminal proof and the window this
+    /// drive drains — `len` hops of `chain` starting at `start_hop` (0
+    /// for the whole-prefix drive, 1 for the both-end window). The hop
+    /// slice and the overlap offset the terminal proof indexes by are
+    /// both derived from that one window, so they cannot disagree.
+    fn new(
+        terminal: &'a TerminalHopCount,
+        chain: &'a Chain<'a>,
+        start_hop: usize,
+        len: usize,
+    ) -> Self {
+        Self {
+            terminal,
+            prefix_hops: &chain.hops[start_hop..start_hop + len],
+            overlap_offset: start_hop,
+            tallies: WalkTallies::default(),
+            tally: 0,
+        }
+    }
+}
+
 impl MorselSink for TerminalTallySink<'_> {
     fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
-        if chunk.is_empty() {
-            return Ok(());
-        }
         let guards = ctx.graph.base().adj_read_guards();
         for r in 0..chunk.len() {
             ctx.graph.cancel_tick()?;
@@ -50,10 +90,10 @@ impl MorselSink for TerminalTallySink<'_> {
                 &self.tallies,
             );
             let weight = chunk.weights.get(r).copied().unwrap_or(1);
-            self.tally = self
-                .tally
-                .checked_add(u128::from(weight) * u128::from(completions))
-                .ok_or_else(|| Error::execution("count overflow"))?;
+            checked_add_tally(
+                &mut self.tally,
+                u128::from(weight) * u128::from(completions),
+            )?;
         }
         Ok(())
     }
@@ -101,13 +141,7 @@ fn morsel_both_end_count(
         |worker_ctx, source| {
             let mut runner = PipelineRunner::new_window(worker_ctx, chain, 1, middle_len, true)?;
             let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.hops[0].target)?;
-            let mut sink = TerminalTallySink {
-                terminal: &plan.terminal,
-                prefix_hops: &chain.hops[1..1 + middle_len],
-                overlap_offset: 1,
-                tallies: WalkTallies::default(),
-                tally: 0,
-            };
+            let mut sink = TerminalTallySink::new(&plan.terminal, chain, 1, middle_len);
             source.for_each_batch(worker_ctx.graph, |batch| {
                 worker_ctx.graph.cancel_tick()?;
                 runner.execute_batch(batch, &mut start_filter, Some(&head_weight), &mut sink)?;
@@ -121,13 +155,7 @@ fn morsel_both_end_count(
     }
 
     let mut runner = PipelineRunner::new_window(ctx, chain, 1, middle_len, true)?;
-    let mut sink = TerminalTallySink {
-        terminal: &plan.terminal,
-        prefix_hops: &chain.hops[1..1 + middle_len],
-        overlap_offset: 1,
-        tallies: WalkTallies::default(),
-        tally: 0,
-    };
+    let mut sink = TerminalTallySink::new(&plan.terminal, chain, 1, middle_len);
     runner.execute_stream(
         slot1_starts,
         &chain.hops[0].target,
@@ -162,9 +190,6 @@ impl<'a> WeightedCountSink<'a> {
 
 impl MorselSink for WeightedCountSink<'_> {
     fn consume(&mut self, ctx: ExecCtx<'_>, chunk: &MorselChunk) -> Result<()> {
-        if chunk.is_empty() {
-            return Ok(());
-        }
         let mut batch_sum: u128 = 0;
         if let Some(overlap) = self.self_loop_overlap {
             let src = &chunk.nodes[0];
@@ -251,6 +276,23 @@ fn morsel_head_hop_count(
     Ok(plan.is_still_valid(ctx.graph).then_some(sink.tally))
 }
 
+/// The ADR-0739 short-circuit's drive construction — the prefix
+/// runner beside its terminal tally sink, one spelling for the
+/// parallel worker and the serial fallback (the worker alone prepares
+/// the explicit start filter; the serial stream filters its own
+/// starts through `execute_stream`).
+fn terminal_folded_drive<'a>(
+    ctx: ExecCtx<'a>,
+    chain: &'a Chain<'a>,
+    prefix_len: usize,
+    terminal: &'a TerminalHopCount,
+) -> Result<(PipelineRunner<'a>, TerminalTallySink<'a>)> {
+    Ok((
+        PipelineRunner::new_prefix(ctx, chain, prefix_len)?,
+        TerminalTallySink::new(terminal, chain, 0, prefix_len),
+    ))
+}
+
 /// Execute a chain count fold via the morsel pipeline without materializing rows.
 pub(crate) fn morsel_count(
     ctx: ExecCtx<'_>,
@@ -275,15 +317,9 @@ pub(crate) fn morsel_count(
             per_worker,
             0u128,
             |worker_ctx, source| {
-                let mut runner = PipelineRunner::new_prefix(worker_ctx, chain, prefix_len)?;
+                let (mut runner, mut sink) =
+                    terminal_folded_drive(worker_ctx, chain, prefix_len, &terminal)?;
                 let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.start)?;
-                let mut sink = TerminalTallySink {
-                    terminal: &terminal,
-                    prefix_hops: &chain.hops[..prefix_len],
-                    overlap_offset: 0,
-                    tallies: WalkTallies::default(),
-                    tally: 0,
-                };
                 source.for_each_batch(worker_ctx.graph, |batch| {
                     worker_ctx.graph.cancel_tick()?;
                     runner.execute_batch(batch, &mut start_filter, None, &mut sink)?;
@@ -297,14 +333,7 @@ pub(crate) fn morsel_count(
                 return Ok(total);
             }
         } else {
-            let mut runner = PipelineRunner::new_prefix(ctx, chain, prefix_len)?;
-            let mut sink = TerminalTallySink {
-                terminal: &terminal,
-                prefix_hops: &chain.hops[..prefix_len],
-                overlap_offset: 0,
-                tallies: WalkTallies::default(),
-                tally: 0,
-            };
+            let (mut runner, mut sink) = terminal_folded_drive(ctx, chain, prefix_len, &terminal)?;
             runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
             if terminal.is_still_valid(ctx.graph) {
                 return Ok(sink.tally);
@@ -324,16 +353,13 @@ pub(crate) fn morsel_count(
         |worker_ctx, source| {
             let mut runner = PipelineRunner::new(worker_ctx, chain)?;
             let mut start_filter = PreparedNodeFilter::prepare(worker_ctx, &chain.start)?;
-            let mut sink = SinkMode::Count { tally: 0 };
+            let mut sink = LenTallySink { tally: 0 };
             source.for_each_batch(worker_ctx.graph, |batch| {
                 worker_ctx.graph.cancel_tick()?;
                 runner.execute_batch(batch, &mut start_filter, None, &mut sink)?;
                 Ok(ControlFlow::Continue(()))
             })?;
-            match sink {
-                SinkMode::Count { tally } => Ok(tally),
-                _ => unreachable!(),
-            }
+            Ok(sink.tally)
         },
         checked_add_tally,
     )? {
@@ -341,13 +367,9 @@ pub(crate) fn morsel_count(
     }
 
     let mut runner = PipelineRunner::new(ctx, chain)?;
-    let mut sink = SinkMode::Count { tally: 0 };
+    let mut sink = LenTallySink { tally: 0 };
     runner.execute_stream(&starts, &chain.start, None, &mut sink)?;
-    if let SinkMode::Count { tally } = sink {
-        Ok(tally)
-    } else {
-        unreachable!()
-    }
+    Ok(sink.tally)
 }
 
 /// Flip an acyclic `k >= 2` chain (`(n0)-[h0]-(n1)-...-(nk)` -> `(nk)-[h_{k-1}.flip()]-...-(n0)`)

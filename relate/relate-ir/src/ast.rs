@@ -20,6 +20,8 @@ mod body_descent_tests;
 mod call;
 mod expr;
 mod label_expr;
+#[cfg(test)]
+mod label_expr_fixtures;
 mod pattern;
 pub use body_descent::*;
 pub use call::*;

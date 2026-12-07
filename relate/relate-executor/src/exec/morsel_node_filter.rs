@@ -43,7 +43,7 @@ impl<'a> PreparedNodeFilter<'a> {
         target: &'a NodeTarget<'a>,
         allow_memo: bool,
     ) -> Result<Self> {
-        let labels = InternedLabels::resolve(ctx, target.pattern);
+        let labels = InternedLabels::resolve_servable(ctx, target.pattern)?;
         let check = if target.unfiltered() {
             NodeCheck::Pass
         } else if let Some(code) = target.bytecode.as_ref() {

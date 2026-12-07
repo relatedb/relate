@@ -23,10 +23,11 @@ use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 
 use super::kernels::matcher::{self, Chain, Hop};
-use super::kernels::program::{labels_servable, NodeTarget, Prog};
+use super::kernels::program::{NodeTarget, Prog};
 use super::kernels::scan_segment;
 use super::morsel_node_filter::PreparedNodeFilter;
-use super::morsel_pipeline::{MorselChunk, MorselSink};
+use super::morsel_pipeline::MorselChunk;
+use super::morsel_pipeline_sink::MorselSink;
 use super::pushdown::Residual;
 use super::WalkTallies;
 
@@ -42,12 +43,14 @@ pub(crate) struct ProvenHop {
 
 /// Whether `target` constrains only static labels (no dynamic label expression,
 /// property map, inline `WHERE`, or compiled predicate) — read from the
-/// compiled vocabulary: `compile_node` declines an inline `WHERE` and a
-/// label requirement the retained list cannot serve, and leaves `prog`
-/// bare exactly when nothing else was compiled, so a bare program over a
-/// servable pattern is the one labels-only proof.
-pub(crate) fn is_labels_only(target: &NodeTarget<'_>) -> bool {
-    labels_servable(target.pattern) && matches!(target.prog, Prog::Bare)
+/// compiled vocabulary: `compile_node` declines an inline `WHERE`, and a
+/// label requirement outside the exact keyed shapes (`Exact`, a
+/// disjunction fold) the retained list cannot answer by name, and
+/// leaves `prog` bare exactly when nothing else was compiled, so a
+/// bare program over an exactly-answering pattern is the one
+/// labels-only proof.
+fn is_labels_only(target: &NodeTarget<'_>) -> bool {
+    target.pattern.scan_answers_exactly() && matches!(target.prog, Prog::Bare)
 }
 
 impl ProvenHop {

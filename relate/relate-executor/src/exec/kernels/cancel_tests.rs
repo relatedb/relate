@@ -19,20 +19,20 @@ use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 use super::super::pushdown::Residual;
-use super::{matcher, run, KernelMode, KernelOutput};
+use super::{matcher, run_exists, run_rows};
 
 /// Run `clauses`' single `MATCH` through its contracted kernel with an
 /// already-cancelled token — the kernel entry, never the statement, so the
 /// only cancellation the run can observe is the one its own loops sample.
-/// `mode` is the run's own mode (rows or existence); `expect` is the rung the
-/// shape must compile to, so a test cannot silently exercise the other
-/// kernel.
-fn cancelled_kernel_run(
+/// `entry` is the run's own typed entry (rows or existence); `expect` is
+/// the rung the shape must compile to, so a test cannot silently exercise
+/// the other kernel.
+fn cancelled_kernel_run<T>(
     clauses: &[Clause],
     graph: &Graph,
-    mode: KernelMode<'_>,
     expect: KernelRung,
-) -> Result<KernelOutput> {
+    entry: impl FnOnce(ExecCtx<'_>, &matcher::Chain<'_>) -> Result<T>,
+) -> Result<T> {
     let token = CancelToken::new();
     token.cancel();
     let view = ExecGraph::read(graph).with_cancel(Some(&token));
@@ -54,13 +54,14 @@ fn cancelled_kernel_run(
         expect,
         "the shape compiles to the expected rung"
     );
-    run(ctx, &contract, &Residual::empty(), mode)
+    let matcher::Contract::Chain(chain) = &contract;
+    entry(ctx, chain)
 }
 
 /// The typed pin: a cancelled kernel run fails with [`Error::Cancelled`], not
 /// an `Execution` error whose text happens to read "query cancelled" — the
 /// same contract `relate/tests/cancellation.rs`'s helper states.
-fn assert_kernel_cancelled(output: Result<KernelOutput>, kernel: &str) {
+fn assert_kernel_cancelled<T>(output: Result<T>, kernel: &str) {
     match output {
         Err(error) => assert!(
             matches!(error, Error::Cancelled),
@@ -100,11 +101,8 @@ fn the_chain_kernel_observes_a_cancel_inside_a_rows_adjacency() {
     let output = cancelled_kernel_run(
         &clauses,
         &chain_fan(),
-        KernelMode::Rows {
-            want: None,
-            columns: Vec::new(),
-        },
         KernelRung::Chain { hops: 2 },
+        |ctx, chain| run_rows(ctx, chain, &Residual::empty(), None, Vec::new()),
     );
     assert_kernel_cancelled(output, "chain");
 }
@@ -122,10 +120,8 @@ fn the_chain_kernel_observes_a_cancel_inside_an_existence_scan() {
     let output = cancelled_kernel_run(
         &clauses,
         &chain_fan(),
-        KernelMode::Exists {
-            counted: Some(&items[0].expr),
-        },
         KernelRung::Chain { hops: 2 },
+        |ctx, chain| run_exists(ctx, chain, &Residual::empty(), Some(&items[0].expr)),
     );
     assert_kernel_cancelled(output, "chain-exists");
 }

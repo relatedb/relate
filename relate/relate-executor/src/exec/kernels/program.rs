@@ -86,14 +86,6 @@ impl NodeTarget<'_> {
     }
 }
 
-/// Whether `pattern`'s label requirement is served directly by
-/// [`InternedLabels`] and `CandidateStream`: a static conjunction (including
-/// no labels) or a static disjunction fold (`:A|B`, `:C&(A|B)`).
-#[inline]
-pub(crate) fn labels_servable(pattern: &NodePattern) -> bool {
-    !matches!(pattern.label_scan(), LabelScanShape::All)
-}
-
 #[inline]
 fn node_has_resolved(
     graph: &ExecGraph<'_>,
@@ -125,8 +117,23 @@ pub(crate) struct InternedLabels<'a> {
 
 impl InternedLabels<'_> {
     /// Resolve `pattern`'s static label requirement once against the store
-    /// interner (preferring planner-resolved tokens when present, ADR-0541).
-    pub(crate) fn resolve<'a>(ctx: ExecCtx<'_>, pattern: &'a NodePattern) -> InternedLabels<'a> {
+    /// interner (preferring planner-resolved tokens when present,
+    /// ADR-0541), declining — `None` — the shapes whose retained list
+    /// is not the requirement: a mixed expression's positive base
+    /// (`Superset`) or a keyless shape (`All`). Interning a base as
+    /// `required` would make `admits` over-answer (the base's
+    /// superset, the expression's residual never applied), so the
+    /// refusal is the one precondition every caller shares for free:
+    /// the gates upstream keep those shapes from the fast paths —
+    /// `compile_node` and the cross-slot endpoints through
+    /// `plain_pattern`'s `scan_answers_exactly`, the WCOJ plan
+    /// through `has_static_labels`, the shortest-route prepare through
+    /// its own resolve-or-fallback — and a caller reading `None`
+    /// declines its fast path rather than answering a superset.
+    pub(crate) fn resolve<'a>(
+        ctx: ExecCtx<'_>,
+        pattern: &'a NodePattern,
+    ) -> Option<InternedLabels<'a>> {
         let intern = |label: &'a SmallName| {
             (
                 label,
@@ -134,7 +141,9 @@ impl InternedLabels<'_> {
             )
         };
         match pattern.label_scan() {
-            LabelScanShape::Conjunction => InternedLabels {
+            // The keyed exact arm: the retained list is the whole
+            // requirement, interned as the exact required set.
+            LabelScanShape::Exact => Some(InternedLabels {
                 required: pattern
                     .labels
                     .iter()
@@ -146,14 +155,12 @@ impl InternedLabels<'_> {
                     })
                     .collect(),
                 any_of: Vec::new(),
-            },
-            LabelScanShape::Disjunction(arms) => InternedLabels {
+            }),
+            LabelScanShape::Disjunction(arms) => Some(InternedLabels {
                 required: arms.base().iter().copied().map(intern).collect(),
                 any_of: arms.disjuncts().iter().copied().map(intern).collect(),
-            },
-            LabelScanShape::All => {
-                unreachable!("InternedLabels::resolve requires labels_servable(pattern)")
-            }
+            }),
+            LabelScanShape::Superset | LabelScanShape::All => None,
         }
     }
 
@@ -161,6 +168,25 @@ impl InternedLabels<'_> {
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.required.is_empty() && self.any_of.is_empty()
+    }
+
+    /// Resolve a pattern whose servability an upstream gate has already
+    /// proven, surfacing a decline as the one internal error spelling
+    /// the shared precondition: every caller's builder gates its
+    /// pattern through `scan_answers_exactly` upstream (`compile_node` for a
+    /// `NodeTarget`, `plain_pattern` for a cross-slot endpoint), so a
+    /// `None` reaching here is a regression in that gate, never a
+    /// silent superset — the prepared forms call this instead of
+    /// re-spelling the gate message at each resolve.
+    pub(crate) fn resolve_servable<'a>(
+        ctx: ExecCtx<'_>,
+        pattern: &'a NodePattern,
+    ) -> Result<InternedLabels<'a>> {
+        Self::resolve(ctx, pattern).ok_or_else(|| {
+            relate_core::Error::internal(
+                "the pattern must pass the scan_answers_exactly gate its builder enforces upstream",
+            )
+        })
     }
 
     /// Check `node` visibility and static label requirement (all `required`
@@ -361,7 +387,7 @@ impl<'a> NodePred for &'a NodeTarget<'a> {
     type Prepared = AdmissionPrepared<'a>;
 
     fn prepare(&self, ctx: ExecCtx<'_>) -> Result<Self::Prepared> {
-        let labels = InternedLabels::resolve(ctx, self.pattern);
+        let labels = InternedLabels::resolve_servable(ctx, self.pattern)?;
         Ok(match &self.prog {
             Prog::Bare => AdmissionPrepared::Bare(labels),
             Prog::Cmp { key, op, bound } => {
@@ -417,7 +443,7 @@ pub(crate) fn compile_node_in_scope<'a>(
     grouped: &BTreeMap<SmallName, Vec<&Expr>>,
     scope: ValueScope<'_>,
 ) -> Option<NodeTarget<'a>> {
-    if pattern.where_clause.is_some() || !labels_servable(pattern) {
+    if pattern.where_clause.is_some() || !pattern.scan_answers_exactly() {
         return None;
     }
     let conjuncts = pattern

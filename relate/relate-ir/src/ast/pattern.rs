@@ -369,13 +369,24 @@ pub enum MatchMode {
 }
 
 /// The label-scan shape a node pattern's funnel serves, classified
-/// once by [`NodePattern::label_scan`]: the shapes are exclusive (a
-/// static conjunction never carries the `Or` the disjunction arms
-/// read), so every scan dispatch reads this, never two re-asked
-/// accessors.
+/// once by [`NodePattern::label_scan`]: one classification answers one
+/// arm, exhaustive over the exactness question — a scan keyed on the
+/// retained `labels` list is either the exact requirement (`Exact`) or
+/// a mixed expression's positive base (`Superset`, over-answered and
+/// narrowed per candidate) — so every scan dispatch reads this, never
+/// two re-asked accessors, and a consumer that must not over-answer
+/// even a superset reads [`NodePattern::scan_answers_exactly`]
+/// instead of the keyed arms.
 pub enum LabelScanShape<'a> {
-    /// A static conjunction the retained `labels` list serves by name.
-    Conjunction,
+    /// A label scan keyed on the retained `labels` list serving the
+    /// requirement exactly by name — a static conjunction (an untyped
+    /// node's empty list included).
+    Exact,
+    /// A label scan keyed on the retained `labels` list as a
+    /// non-foldable mixed expression's positive base — a superset the
+    /// per-candidate check narrows (a negation beside plain labels, a
+    /// dynamic beside them).
+    Superset,
     /// A disjunction fold, its per-arm views.
     Disjunction(DisjunctionArms<'a>),
     /// Neither shape — the all-nodes tail answers, the per-candidate
@@ -412,20 +423,29 @@ pub enum PathSelector {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodePattern {
     pub variable: Option<SmallName>,
-    /// The operand names of the pattern's static label conjunction,
-    /// derived from `label_expr` at lowering by
-    /// [`LabelExpr::static_conjunction_labels`] (and merged, not
-    /// rebuilt, when comma-separated MATCH parts merge their nodes) —
-    /// each name beside its token (`Unresolved` until planning
-    /// resolves the pattern against a store, ADR-0541).
+    /// The positive required base of the node's label requirement: the
+    /// plain-`Label` leaves of `label_expr`'s top-level `And` spine
+    /// ([`LabelExpr::positive_base_labels`]), derived at lowering —
+    /// the names every matching node carries whatever else the
+    /// expression requires — and merged, not rebuilt, when
+    /// comma-separated MATCH parts merge their nodes; each name beside
+    /// its token (`Unresolved` until planning resolves the pattern
+    /// against a store, ADR-0541).
     ///
-    /// An empty list means the expression names no labels, or the
-    /// expression is not a static conjunction (a disjunction,
-    /// negation, wildcard or dynamic keeps its shape only in
-    /// `label_expr`); a consumer that must tell the two apart — or
-    /// must know whether the list alone can serve the requirement —
-    /// reads [`labels_serve_by_name`](Self::labels_serve_by_name), and
-    /// one that needs the expression's own shape reads `label_expr`.
+    /// The base is a superset key, never the complete requirement: a
+    /// static conjunction's base is its whole operand list (exact,
+    /// [`labels_serve_by_name`](Self::labels_serve_by_name)), a mixed
+    /// expression's base narrows per candidate — the exactness
+    /// question is [`has_static_labels`](Self::has_static_labels), the
+    /// scan a mixed base keys is [`label_scan`](Self::label_scan)'s
+    /// `Superset` arm (gated by
+    /// [`labels_key_a_seek_population`](Self::labels_key_a_seek_population),
+    /// the crate-private predicate behind that arm), and a consumer
+    /// that needs the expression's own shape reads
+    /// `label_expr`. An empty list means no label keys a population:
+    /// no requirement at all, or an expression whose spine carries no
+    /// plain leaf (a bare negation, disjunction, wildcard or dynamic)
+    /// — such a shape keeps its requirement only in `label_expr`.
     pub labels: Vec<NamedToken>,
     /// Complete CIP-14/CIP-156 label expression.
     pub label_expr: Option<LabelExpr>,
@@ -503,11 +523,34 @@ impl NodePattern {
     /// cannot serve by name — dynamic, disjunctive, negated, or a
     /// stale empty pairing a producer left behind — keeps the
     /// expression evaluation, never a vacuous by-name match.
+    ///
+    /// The exact twin of
+    /// [`labels_key_a_seek_population`](Self::labels_key_a_seek_population):
+    /// that predicate is the crate-private gate behind
+    /// [`label_scan`](Self::label_scan)'s `Superset` arm — the
+    /// classification a consumer that may over-answer (a seek, a
+    /// scan, the pricing and narration that mirror them) reads —
+    /// while a gate that must not over-answer keeps this one.
     pub fn labels_serve_by_name(&self) -> bool {
         match &self.label_expr {
             None => true,
             Some(_) => self.has_static_labels() && !self.labels.is_empty(),
         }
+    }
+
+    /// Whether the retained `labels` list keys a seek population: the
+    /// list is non-empty — a static conjunction's whole requirement
+    /// (exact), or a mixed expression's positive base, every listed
+    /// name one a matching node carries — so a label scan or an
+    /// indexed seek keyed on the list answers a superset the
+    /// per-candidate check narrows. The gate behind `label_scan`'s
+    /// `Superset` arm and the twin of
+    /// [`labels_serve_by_name`](Self::labels_serve_by_name):
+    /// `pub(crate)`, and its one caller outside this model's own
+    /// tests is that arm — a consumer that may over-answer reads the
+    /// classification, never this predicate directly.
+    pub(crate) fn labels_key_a_seek_population(&self) -> bool {
+        !self.labels.is_empty()
     }
 
     /// Whether the node constrains nothing the label/property half could
@@ -538,7 +581,10 @@ impl NodePattern {
     /// pattern carries its requirement in the list alone); `None`
     /// declines — the expression names something a conjunction fold
     /// must not narrow it to. The one spelling of "the pattern's
-    /// existing conjunction names" the planner's two label folds read.
+    /// existing conjunction names" the degree-count hub split reads;
+    /// the WHERE label folds read the requirement's positive base
+    /// ([`LabelExpr::positive_base_labels`]) instead, so a mixed
+    /// requirement folds with its residual kept rather than declining.
     pub fn conjunction_names(&self) -> Option<Vec<SmallName>> {
         match &self.label_expr {
             None => Some(self.label_names().cloned().collect()),
@@ -546,17 +592,46 @@ impl NodePattern {
         }
     }
 
-    /// The funnel's label-scan shape, classified once: a static
-    /// conjunction the retained list serves by name, a disjunction
-    /// fold the arms serve, or neither (the all-nodes tail). Exclusive
-    /// by construction — a static conjunction never carries the `Or`
-    /// the arms read — so the scan dispatches read one classification,
-    /// never two re-asked accessors.
+    /// Whether the funnel answers this node's label requirement with
+    /// its exact matches — the exact set, derived from the one
+    /// classification ([`label_scan`](Self::label_scan)): the keyed
+    /// `Exact` arm (a requirement the retained list serves by name),
+    /// or a disjunction fold the arms serve (per arm, the base's
+    /// population never re-routing it). Any other label expression —
+    /// a mixed shape's positive base, a bare negation, a dynamic
+    /// label — scans a superset the per-candidate check filters later,
+    /// whose length says nothing about how many nodes match. The one
+    /// model predicate the executor's kernel gate and the funnel's
+    /// capped-count gate read — derived from the same classification
+    /// the scan dispatches read, so the exact predicate and the keyed
+    /// arms cannot drift apart.
+    pub fn scan_answers_exactly(&self) -> bool {
+        matches!(
+            self.label_scan(),
+            LabelScanShape::Exact | LabelScanShape::Disjunction(_)
+        )
+    }
+
+    /// The funnel's label-scan shape, classified once: a scan the
+    /// retained list serves exactly by name (a static conjunction, or
+    /// an untyped node's empty list), a disjunction fold the arms
+    /// serve — per arm, whatever the base's population, the per-arm
+    /// intersection answering exactly where a base-keyed superset scan
+    /// would not — the residual mixed shape's positive base (a
+    /// superset scan the per-candidate check narrows: a non-foldable
+    /// expression, a negation beside plain labels), or neither (the
+    /// all-nodes tail). One classification answers one arm, so the
+    /// scan dispatches read this, never two re-asked accessors; a
+    /// consumer that must not over-answer even a superset reads the
+    /// exact predicate ([`scan_answers_exactly`](Self::scan_answers_exactly))
+    /// instead of this classification.
     pub fn label_scan(&self) -> LabelScanShape<'_> {
         if self.labels_serve_by_name() {
-            LabelScanShape::Conjunction
+            LabelScanShape::Exact
         } else if let Some(arms) = self.static_disjunction_arms() {
             LabelScanShape::Disjunction(arms)
+        } else if self.labels_key_a_seek_population() {
+            LabelScanShape::Superset
         } else {
             LabelScanShape::All
         }
@@ -620,6 +695,27 @@ pub struct RelPattern {
 }
 
 impl RelPattern {
+    /// The zero shape: anonymous, untyped, outgoing, one fixed hop, no
+    /// maps or predicates — the twin of [`NodePattern::anonymous`], the
+    /// one spelling a builder extends with `..RelPattern::anonymous()`
+    /// instead of restating every default field.
+    pub fn anonymous() -> Self {
+        RelPattern {
+            variable: None,
+            types: Vec::new(),
+            type_expr: None,
+            direction: Direction::Outgoing,
+            properties: None,
+            prop_keys: Vec::new(),
+            var_length: false,
+            min_hops: 1,
+            max_hops: Some(1),
+            where_clause: None,
+            quantified: false,
+            legacy_type_separator: false,
+        }
+    }
+
     /// The type names, without their tokens.
     pub fn type_names(&self) -> impl Iterator<Item = &SmallName> {
         self.types.iter().map(|(name, _)| name)
@@ -703,104 +799,5 @@ impl Direction {
 }
 
 #[cfg(test)]
-mod tests {
-    //! The pattern-model pins: the retained-list family
-    //! (`types_are_complete_filter`, `type_expr_is_single_static_type`,
-    //! `has_static_labels`) over the `rel`/node fixtures.
-
-    use super::{Direction, LabelExpr, RelPattern, SmallName};
-
-    fn label(name: &str) -> LabelExpr {
-        LabelExpr::Label(SmallName::from_name(name))
-    }
-
-    fn rel(types: &[&str], type_expr: Option<LabelExpr>) -> RelPattern {
-        RelPattern {
-            variable: None,
-            types: types
-                .iter()
-                .map(|name| relate_names::unresolved(SmallName::from_name(name)))
-                .collect(),
-            type_expr,
-            direction: Direction::Outgoing,
-            properties: None,
-            prop_keys: Vec::new(),
-            var_length: false,
-            min_hops: 1,
-            max_hops: Some(1),
-            where_clause: None,
-            quantified: false,
-            legacy_type_separator: false,
-        }
-    }
-
-    /// The `types` list is the complete filter for an absent expression
-    /// (the untyped hop included) and for an expression spelling exactly
-    /// the non-empty list; an empty `Or` (matches nothing), a negation, or
-    /// a list the expression does not spell is not.
-    #[test]
-    fn types_are_the_complete_filter_only_when_the_list_says_all_of_it() {
-        assert!(rel(&[], None).types_are_complete_filter());
-        assert!(rel(&["A"], None).types_are_complete_filter());
-        assert!(rel(&["A"], Some(label("A"))).types_are_complete_filter());
-        assert!(rel(
-            &["A", "B"],
-            Some(LabelExpr::Or(vec![label("A"), label("B")]))
-        )
-        .types_are_complete_filter());
-        assert!(!rel(&[], Some(LabelExpr::Or(Vec::new()))).types_are_complete_filter());
-        assert!(
-            !rel(&["A"], Some(LabelExpr::Not(Box::new(label("A"))))).types_are_complete_filter()
-        );
-        assert!(!rel(&["A"], Some(label("B"))).types_are_complete_filter());
-        assert!(!rel(&[], Some(LabelExpr::Wildcard)).types_are_complete_filter());
-    }
-
-    /// `has_static_labels` is the derivation's criterion on the node:
-    /// no expression answers true, the derivation's shapes answer true
-    /// (the vocabulary table for the shapes lives in
-    /// `label_expr`'s tests), everything else false.
-    #[test]
-    fn has_static_labels_is_the_nodes_derivation_criterion() {
-        let mut np = super::NodePattern::anonymous();
-        assert!(np.has_static_labels(), "no expression: no requirement");
-        np.label_expr = Some(label("A"));
-        assert!(np.has_static_labels());
-        np.label_expr = Some(LabelExpr::And(vec![
-            LabelExpr::And(vec![label("A"), label("B")]),
-            label("C"),
-        ]));
-        assert!(np.has_static_labels(), "a grouped conjunction is static");
-        np.label_expr = Some(LabelExpr::Or(vec![label("A"), label("B")]));
-        assert!(!np.has_static_labels());
-    }
-
-    /// The single-type predicate's spec: the retained `types` list
-    /// serves an absent expression (untyped — every type) and a single
-    /// label the one-entry list spells, cross-checked against the list
-    /// (`type_expr_is_static_types`); every other expression — a
-    /// disjunction the kernel's disjunction-list reads do serve, but
-    /// not this predicate; a conjunction, which no list spells; a
-    /// negation; a wildcard; a label the list does not mirror — keeps
-    /// the walker's own evaluation.
-    #[test]
-    fn the_types_list_serves_a_single_static_type_only() {
-        assert!(rel(&[], None).type_expr_is_single_static_type());
-        assert!(rel(&["A"], Some(label("A"))).type_expr_is_single_static_type());
-        assert!(!rel(&[], Some(label("A"))).type_expr_is_single_static_type());
-        assert!(!rel(&["A", "B"], Some(label("A"))).type_expr_is_single_static_type());
-        assert!(!rel(&["A"], Some(label("B"))).type_expr_is_single_static_type());
-        assert!(!rel(
-            &["A", "B"],
-            Some(LabelExpr::Or(vec![label("A"), label("B")]))
-        )
-        .type_expr_is_single_static_type());
-        assert!(
-            !rel(&["A"], Some(LabelExpr::And(vec![label("A"), label("B")])))
-                .type_expr_is_single_static_type()
-        );
-        assert!(!rel(&["A"], Some(LabelExpr::Not(Box::new(label("A")))))
-            .type_expr_is_single_static_type());
-        assert!(!rel(&["A"], Some(LabelExpr::Wildcard)).type_expr_is_single_static_type());
-    }
-}
+#[path = "pattern_test.rs"]
+mod pattern_tests;

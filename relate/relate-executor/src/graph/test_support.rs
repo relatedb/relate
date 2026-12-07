@@ -12,14 +12,23 @@ use super::adjacency::AdjSide;
 use super::Graph;
 use crate::adjacency::COMPACTION_DELTA_FLOOR;
 
+/// One node carrying `labels` and `props`, inside the caller's open
+/// write — the one seeding primitive every suite's seeder reads:
+/// `labelled_node` for the no-props shape, the id-seeder's per-node
+/// write, and the candidates funnel's named/aged fixture.
+pub(crate) fn labelled_node_with(
+    g: &Graph,
+    labels: &[&str],
+    props: BTreeMap<String, Value>,
+) -> NodeId {
+    g.create_node(labels.iter().map(|l| l.to_string()).collect(), props)
+        .unwrap()
+}
+
 /// One node carrying `labels`, no properties, inside the caller's open
 /// write.
 pub(crate) fn labelled_node(g: &Graph, labels: &[&str]) -> NodeId {
-    g.create_node(
-        labels.iter().map(|l| l.to_string()).collect(),
-        BTreeMap::new(),
-    )
-    .unwrap()
+    labelled_node_with(g, labels, BTreeMap::new())
 }
 
 /// Seed nodes carrying `labels`, an `id` property for each item in `ids`, and
@@ -30,11 +39,10 @@ pub(crate) fn seed_id_nodes(
     ids: impl IntoIterator<Item = i64>,
     extra: &[(&str, Value)],
 ) {
-    let label_vec: Vec<String> = labels.iter().map(|l| (*l).into()).collect();
     for id in ids {
         let mut props = crate::test_support::map(extra);
         props.insert("id".into(), Value::Int(id));
-        g.create_node(label_vec.clone(), props).unwrap();
+        labelled_node_with(g, labels, props);
     }
 }
 
@@ -52,19 +60,17 @@ pub(crate) fn mixed_crossover_store() -> MixedCrossoverStore {
     let graph = Graph::default();
     graph.begin_write().unwrap();
     seed_id_nodes(&graph, &["Person"], 0..499, &[]);
-    let far_person = graph
-        .create_node(
-            vec!["Person".into()],
-            BTreeMap::from([("id".into(), Value::Int(499))]),
-        )
-        .unwrap();
+    let far_person = labelled_node_with(
+        &graph,
+        &["Person"],
+        BTreeMap::from([("id".into(), Value::Int(499))]),
+    );
     seed_id_nodes(&graph, &["Post"], 0..1299, &[]);
-    let far_post = graph
-        .create_node(
-            vec!["Post".into()],
-            BTreeMap::from([("id".into(), Value::Int(1299))]),
-        )
-        .unwrap();
+    let far_post = labelled_node_with(
+        &graph,
+        &["Post"],
+        BTreeMap::from([("id".into(), Value::Int(1299))]),
+    );
     graph.commit_write();
     range_index(&graph, "Person", "id");
     range_index(&graph, "Post", "id");
@@ -86,18 +92,14 @@ pub(crate) fn vector_doc(g: &Graph, label: &str, key: &str, dim: usize, seed: f6
             .collect::<Vec<_>>()
             .into(),
     );
-    g.create_node(
-        vec![label.into()],
-        BTreeMap::from([(key.to_string(), value)]),
-    )
-    .unwrap()
+    labelled_node_with(g, &[label], BTreeMap::from([(key.to_string(), value)]))
 }
 
 /// Two committed `:N` endpoint nodes, shared by the relationship tests.
 pub(crate) fn endpoints(g: &Graph) -> (NodeId, NodeId) {
     g.begin_write().unwrap();
-    let a = g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
-    let b = g.create_node(vec!["N".into()], BTreeMap::new()).unwrap();
+    let a = labelled_node(g, &["N"]);
+    let b = labelled_node(g, &["N"]);
     g.commit_write();
     (a, b)
 }
@@ -224,12 +226,11 @@ pub(crate) fn adversarial_multigraph(each: usize) -> AdversarialMultigraph {
     let nodes = ADVERSARIAL_NODES
         .iter()
         .map(|(name, labels)| {
-            let id = g
-                .create_node(
-                    labels.iter().map(|l| l.to_string()).collect(),
-                    BTreeMap::from([("id".into(), Value::String((*name).into()))]),
-                )
-                .unwrap();
+            let id = labelled_node_with(
+                &g,
+                labels,
+                BTreeMap::from([("id".into(), Value::String((*name).into()))]),
+            );
             ids.insert(*name, id);
             (*name, id)
         })

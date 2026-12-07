@@ -5,9 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use relate_ir::{BinaryOp, Direction, Expr, NodePattern, PathPattern, RelPattern};
+use relate_ir::{BinaryOp, Expr, LabelExpr, NodePattern, PathPattern, RelPattern};
 use relate_names::{NamedToken, SmallName};
 use relate_planner::PatternStats;
+use relate_test_support::fold_shapes::{and_beside, or_expr};
 
 use crate::stats::PlanStats;
 
@@ -29,6 +30,36 @@ pub(super) fn node(variable: Option<&str>, labels: &[&str]) -> NodePattern {
         where_clause: None,
         force_scan: false,
     }
+}
+
+/// The mixed-base node shape: the retained list keys a positive
+/// required base and the expression keeps a residual the per-candidate
+/// check narrows — what `MATCH (c:Cell&!Symbol)` carries once the
+/// lowering populates the base.
+pub(super) fn mixed_node(variable: Option<&str>, base: &str, negated: &str) -> NodePattern {
+    let mut pattern = node(variable, &[base]);
+    // `And([base, Not(negated)])` — the shared [`and_beside`] spine
+    // with the base the single retained label.
+    pattern.label_expr = Some(and_beside(
+        &[base],
+        LabelExpr::Not(Box::new(LabelExpr::Label(SmallName::from_name(negated)))),
+    ));
+    pattern
+}
+
+/// The fold's base-carrying shape (LABS-1083): `And([C, Or([A, B])])`
+/// with the base retained — the `:C` population the scan and a counted
+/// seek key on, the arms serving the union.
+pub(super) fn fold_base_node(
+    variable: Option<&str>,
+    base: &str,
+    disjuncts: &[&str],
+) -> NodePattern {
+    let mut pattern = node(variable, &[base]);
+    // `And([base, Or(disjuncts)])` — the shared [`and_beside`] spine
+    // with the base the single retained label.
+    pattern.label_expr = Some(and_beside(&[base], or_expr(disjuncts)));
+    pattern
 }
 
 /// A node pattern with a folded property map — ADR-0024's fold shape,
@@ -57,21 +88,14 @@ pub(super) fn row_bound(var: &str, prop: &str) -> Expr {
 /// One rel pattern with the given types and quantifier bounds.
 pub(super) fn rel(types: &[&str], min: u32, max: Option<u32>) -> RelPattern {
     RelPattern {
-        variable: None,
         types: types
             .iter()
             .map(|s| (SmallName::from_name(s), Default::default()))
             .collect(),
-        type_expr: None,
-        direction: Direction::Outgoing,
-        properties: None,
-        prop_keys: Vec::new(),
         var_length: max.is_some() || min > 1,
         min_hops: min,
         max_hops: max,
-        where_clause: None,
-        quantified: false,
-        legacy_type_separator: false,
+        ..RelPattern::anonymous()
     }
 }
 

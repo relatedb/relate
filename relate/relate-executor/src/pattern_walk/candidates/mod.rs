@@ -29,6 +29,10 @@ use crate::pattern_walk::PatternMapRole;
 use crate::pattern_walk::{binding, pattern_props, Binding, NodeBinding};
 use crate::row::Row;
 
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod mixed_base_tests;
 mod seek;
 #[cfg(test)]
 mod tests;
@@ -40,16 +44,6 @@ pub(crate) use seek::{id_fn_conversion, leaf_seek, IdConversion, Seek, ServedIds
 use union::{
     arm_labels, lookup_arm, materialize_union, seek_union, union_dedup, ArmSource, UnionAttempt,
 };
-
-/// Whether the funnel's scan answers `node` with its exact matches: a
-/// static label conjunction or a disjunction fold both key the label
-/// scan on the property map. Any other label expression (a negation, a
-/// dynamic label) falls to the all-nodes tail, a superset the per-candidate
-/// check filters later — its length says nothing about how many nodes
-/// match, so a capped caller must not read it as a match count.
-fn scan_answers_exactly(node: &NodePattern) -> bool {
-    !matches!(node.label_scan(), LabelScanShape::All)
-}
 
 /// Outcome of trying to answer one boolean node with indexes.
 ///
@@ -68,16 +62,16 @@ enum IndexArm {
 }
 
 /// The OR-pass chain's shared context — the evaluation inputs (graph,
-/// row, params, cypher version) plus the two pattern facts the chain
-/// adds, threading through `or_union_candidates` → `index_arm` →
-/// `index_leaf` as one argument (the label fact rides with the rest,
-/// no literal standing in for a gate the caller holds).
+/// row, params, cypher version) plus the pattern's rendered labels,
+/// threading through `or_union_candidates` → `index_arm` →
+/// `index_leaf` as one argument (the labels ride with the rest;
+/// [`Seek::servable`] derives the seek gate from the slice itself,
+/// never a literal standing in for a fact the caller holds).
 struct OrCtx<'a> {
     graph: &'a ExecGraph<'a>,
     row: &'a Row,
     params: &'a BTreeMap<String, Value>,
     labels: &'a [String],
-    label_seekable: bool,
 }
 
 fn or_union_candidates(var: &SmallName, conjuncts: &[Expr], ctx: &OrCtx<'_>) -> Option<ServedIds> {
@@ -141,17 +135,16 @@ fn index_arm(var: &SmallName, expr: &Expr, ctx: &OrCtx<'_>) -> IndexArm {
 }
 
 /// The plain serve path's one spelling: an index answers this seek when
-/// [`Seek::servable`] (the label criterion and the crossover, the caller's
-/// real facts — no literal standing in for a gate two frames up) and
-/// [`Seek::serve`] agree. A gated or unserved window is `None`.
+/// [`Seek::servable`] (the label criterion and the crossover, both read
+/// from the caller's real labels) and [`Seek::serve`] agree. A gated or
+/// unserved window is `None`.
 fn served(
     seek: &Seek,
     graph: &ExecGraph<'_>,
     labels: &[String],
-    label_seekable: bool,
     cap: Option<usize>,
 ) -> Option<ServedIds> {
-    if !seek.servable(graph, labels, label_seekable) {
+    if !seek.servable(graph, labels) {
         return None;
     }
     seek.serve(graph, labels, cap)
@@ -179,8 +172,7 @@ fn index_leaf(var: &SmallName, expr: &Expr, ctx: &OrCtx<'_>) -> IndexArm {
     let Some(seek) = leaf_seek(var, expr, ctx.graph, ctx.row, ctx.params) else {
         return IndexArm::Decline;
     };
-    served(&seek, ctx.graph, ctx.labels, ctx.label_seekable, None)
-        .map_or(IndexArm::Unserved, IndexArm::Served)
+    served(&seek, ctx.graph, ctx.labels, None).map_or(IndexArm::Unserved, IndexArm::Served)
 }
 
 /// Every residual conjunct that is a seek on `v`, cheapest rank first —
@@ -209,14 +201,14 @@ fn pattern_labels(np: &NodePattern) -> Vec<String> {
 /// One node pattern's seek-side preparation — the single derivation both
 /// funnel entries read ([`binding_arm`]'s seek strategy and the point
 /// ask's [`point_arm`]): the ranked seeks over the residual's conjuncts
-/// on `v`, the eligibility inputs, and the label-disjunction fold's arm
-/// views (LABS-1083; `None` for every shape the single keyed arm or the
+/// on `v`, the rendered labels ([`Seek::servable`]'s seek gate derives
+/// from the slice), and the label-disjunction fold's arm views
+/// (LABS-1083; `None` for every shape the single keyed arm or the
 /// scan tail already serves).
 struct Prepared<'a> {
     seeks: Vec<Seek>,
     /// Map-bridge: the graph's label lookups stay String-keyed.
     labels: Vec<String>,
-    label_seekable: bool,
     arms: Option<DisjunctionArms<'a>>,
 }
 
@@ -237,7 +229,6 @@ fn prepared<'a>(
     Some(Prepared {
         seeks: ranked_seeks(v, conjuncts, graph, row, params),
         labels: pattern_labels(np),
-        label_seekable: np.labels_serve_by_name(),
         arms: np.static_disjunction_arms(),
     })
 }
@@ -305,7 +296,7 @@ impl Prepared<'_> {
         if self.union_step(seek).is_some() {
             return None;
         }
-        served(seek, graph, &self.labels, self.label_seekable, cap)
+        served(seek, graph, &self.labels, cap)
     }
 
     /// The point-only walk ([`point_arm`]'s one question): the first seek
@@ -570,9 +561,10 @@ pub(crate) fn node_candidates_capped(
     cap: usize,
 ) -> Result<Option<Capped>> {
     // A shape whose scan is a superset of its matches answers no count a
-    // caller may trust ([`scan_answers_exactly`]) — reported before the
-    // scan runs, so no caller has to know how the funnel would answer.
-    if !scan_answers_exactly(np) {
+    // caller may trust ([`NodePattern::scan_answers_exactly`]) —
+    // reported before the scan runs, so no caller has to know how the
+    // funnel would answer.
+    if !np.scan_answers_exactly() {
         return Ok(None);
     }
     Ok(Some(cap_answer(
@@ -801,8 +793,8 @@ fn binding_arm_stream(
     // One declined arm (missing index, empty CONTAINS needle, NOT, XOR,
     // or a leaf that is not exactly this variable) abandons that
     // conjunct — including, structurally, an unseekable label
-    // conjunction: `servable` declines every indexed seek under a
-    // false label fact, the same call the ranked loop above makes.
+    // conjunction: `servable` declines every indexed seek the labels do
+    // not key, the same call the ranked loop above makes.
     // ENDS WITH is served by a text index as a contains-superset.
     // Several served OR conjuncts are AND factors, so their id lists
     // are intersected — the composite tagged exact only when every
@@ -812,7 +804,6 @@ fn binding_arm_stream(
         row,
         params,
         labels: &p.labels,
-        label_seekable: p.label_seekable,
     };
     if let Some(served) = or_union_candidates(v, conjuncts, &ctx) {
         return served
@@ -908,7 +899,10 @@ fn scan_stream(
     // two shapes are exclusive, so the `FnOnce` map evaluates at most
     // once, on the path its pattern's shape takes.
     match np.label_scan() {
-        LabelScanShape::Conjunction => {
+        // Both keyed shapes scan the retained list the same way: the
+        // Exact arm's list is the whole requirement, the Superset
+        // arm's a base the per-candidate check narrows.
+        LabelScanShape::Exact | LabelScanShape::Superset => {
             // Same render-once bridge as the seek loop above.
             let labels = pattern_labels(np);
             if let Some(ids) = graph.lookup_nodes_upto(&labels, &props()?, cap) {

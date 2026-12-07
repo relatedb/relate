@@ -476,3 +476,82 @@ fn parallel_grouped_zero_hop_fold_reports_the_matched_rows() {
         );
     }
 }
+
+/// Seed one write batch of `rows` (`(labels, ids)` pairs), create the
+/// `indexes` DDL, reset the engagement counter, and run `cypher` both
+/// fast and kernels-disabled — the staging the plain count-fold pins
+/// share (the file's other staged tests need their own variants:
+/// cancellation tokens, active write scratch, crossover windows,
+/// profile shapes). Returns the fast run's engagement count beside its
+/// answer; the fallback equality is asserted here.
+fn staged_fold_count(
+    rows: &[(&[&str], &[i64])],
+    indexes: &[&str],
+    cypher: &str,
+    params: &BTreeMap<String, Value>,
+) -> (u32, i64) {
+    let g = Graph::default();
+    g.begin_write().unwrap();
+    for (labels, ids) in rows {
+        seed_id_nodes(&g, labels, ids.iter().copied(), &[]);
+    }
+    g.commit_write();
+    for ddl in indexes {
+        exec_autocommit(&g, ddl).unwrap();
+    }
+    let _ = take_kernel_engagements();
+    let fast = count_scalar(&g, cypher, params);
+    let fallback = with_kernels_disabled(|| count_scalar(&g, cypher, params));
+    assert_eq!(fast, fallback, "the fold's answer matches the walker's");
+    (take_kernel_engagements(), fast)
+}
+
+/// A negated pattern label (`:Person&!Post`) never takes the count
+/// fold: its positive base (`Person`) keys a superset scan the fold
+/// would count wholesale, so the shape declines to the path that
+/// filters per candidate — the count stays the filtered one, fold or
+/// no fold.
+#[test]
+fn a_negated_pattern_label_declines_the_count_fold() {
+    let (engagements, fast) = staged_fold_count(
+        &[
+            (&["Person"], &[10, 20, 30]),
+            (&["Person", "Post"], &[40, 50]),
+            (&["Post"], &[60]),
+        ],
+        &["CREATE RANGE INDEX person_id FOR (n:Person) ON (n.id)"],
+        "MATCH (n:Person&!Post) WHERE n.id < $maxId RETURN count(*) AS n",
+        &BTreeMap::from([("maxId".into(), Value::Int(100))]),
+    );
+    assert_eq!(
+        engagements, 0,
+        "a mixed base's superset scan must not be counted wholesale"
+    );
+    assert_eq!(fast, 3);
+}
+
+/// The fold's arms stay per-arm (`[[C, A], [C, B]]`) — the base's
+/// population never re-routes the fold to a base-keyed count: a
+/// base-only decoy (`:Extra`, neither disjunct) stays out of the
+/// count.
+#[test]
+fn the_fold_counts_per_arm_not_its_base() {
+    let (engagements, fast) = staged_fold_count(
+        &[
+            (&["Person", "Extra"], &[6]),
+            (&["Post", "Extra"], &[7]),
+            (&["Extra"], &[8]),
+        ],
+        &[
+            "CREATE RANGE INDEX person_id FOR (n:Person) ON (n.id)",
+            "CREATE RANGE INDEX post_id FOR (n:Post) ON (n.id)",
+        ],
+        "MATCH (n:Extra&(Person|Post)) WHERE n.id < 100 RETURN count(*) AS n",
+        &BTreeMap::new(),
+    );
+    assert_eq!(engagements, 1, "the fold shape still folds");
+    assert_eq!(
+        fast, 2,
+        "the base-only decoy stays out of the per-arm count"
+    );
+}

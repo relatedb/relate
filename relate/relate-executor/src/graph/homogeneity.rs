@@ -49,11 +49,38 @@ impl EndpointLabelFilter {
         }
     }
 
+    /// Every `Some(id)` sorted and deduplicated, `None` when any entry
+    /// is uninterned — and an uninterned required label means the
+    /// committed graph answers no node: the proven-empty set the
+    /// caller returns as `Self::Empty`, never a decline.
+    fn sorted_ids(ids: impl IntoIterator<Item = Option<u32>>) -> Option<Vec<u32>> {
+        Some(Self::sorted(ids.into_iter().collect::<Option<_>>()?))
+    }
+
+    /// The `Some(id)` entries sorted and deduplicated, the uninterned ones
+    /// dropped — the disjunct list's policy. An empty answer is the
+    /// proven-empty set: the caller returns it as `Self::Empty`, never a
+    /// decline (no interned disjunct, no node matches).
+    fn sorted_filtered(ids: impl IntoIterator<Item = Option<u32>>) -> Vec<u32> {
+        Self::sorted(ids.into_iter().flatten().collect())
+    }
+
+    /// The one "sorted, deduplicated label ids" spelling both collect
+    /// policies above funnel through.
+    fn sorted(mut ids: Vec<u32>) -> Vec<u32> {
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// Resolve a pattern node's static label requirement against `graph`'s
     /// committed interner.
     ///
     /// Returns:
-    /// - `None` when `pattern.label_scan()` is `LabelScanShape::All`,
+    /// - `None` when `pattern.label_scan()` is `LabelScanShape::All`, or a
+    ///   mixed base's `Superset` (the retained list is a base the exact
+    ///   requirement's residual narrows — a requirement this filter cannot
+    ///   express without over-matching),
     /// - `Some(Self::Empty)` when a required label is uninterned or every
     ///   disjunction arm is uninterned (matches `∅` on the committed graph),
     /// - `Some(Self::Match { req, any_of })` with sorted, deduplicated label ids.
@@ -61,42 +88,40 @@ impl EndpointLabelFilter {
         let intern =
             |label: &relate_names::SmallName| label.with_str(|text| graph.interned_label_id(text));
         match pattern.label_scan() {
-            LabelScanShape::Conjunction => {
-                // `LabelScanShape::Conjunction` guarantees `labels_serve_by_name()`:
+            LabelScanShape::Exact => {
+                // `LabelScanShape::Exact` guarantees `labels_serve_by_name()`:
                 // `pattern.labels` already holds the complete static conjunction.
                 debug_assert!(pattern.labels_serve_by_name());
-                let mut req = Vec::with_capacity(pattern.labels.len());
-                for (label, token) in &pattern.labels {
-                    let Some(id) = token.id_or_else(|| intern(label)) else {
-                        return Some(Self::Empty);
-                    };
-                    req.push(id);
-                }
-                req.sort_unstable();
-                req.dedup();
+                // An uninterned required label is the proven-empty set,
+                // not a decline — the committed graph matches nothing
+                // (the documented `Self::Empty` contract).
+                let Some(req) = Self::sorted_ids(
+                    pattern
+                        .labels
+                        .iter()
+                        .map(|(label, token)| token.id_or_else(|| intern(label))),
+                ) else {
+                    return Some(Self::Empty);
+                };
                 Some(Self::Match { req, any_of: None })
             }
+            // A mixed base's retained list keys a superset the exact
+            // requirement narrows per candidate — expressing it here would
+            // over-match, so the filter declines and the caller falls back
+            // to its unproven path.
+            LabelScanShape::Superset => None,
             LabelScanShape::Disjunction(arms) => {
-                let mut req = Vec::with_capacity(arms.base().len());
-                for label in arms.base() {
-                    let Some(id) = intern(label) else {
-                        return Some(Self::Empty);
-                    };
-                    req.push(id);
-                }
-                let mut any_of = Vec::with_capacity(arms.disjuncts().len());
-                for label in arms.disjuncts() {
-                    if let Some(id) = intern(label) {
-                        any_of.push(id);
-                    }
-                }
+                // An uninterned base label is the proven-empty set,
+                // exactly the required-set arm's contract.
+                let Some(req) = Self::sorted_ids(arms.base().iter().map(|label| intern(label)))
+                else {
+                    return Some(Self::Empty);
+                };
+                let any_of =
+                    Self::sorted_filtered(arms.disjuncts().iter().map(|label| intern(label)));
                 if any_of.is_empty() {
                     return Some(Self::Empty);
                 }
-                req.sort_unstable();
-                req.dedup();
-                any_of.sort_unstable();
-                any_of.dedup();
                 Some(Self::Match {
                     req,
                     any_of: Some(any_of),
@@ -255,5 +280,110 @@ impl Graph {
             });
             Some(all_disjoint)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use relate_ir::{LabelExpr, NodePattern};
+    use relate_names::SmallName;
+    use relate_test_support::fold_shapes::{and_beside, or_expr};
+
+    use super::EndpointLabelFilter;
+    use crate::graph::test_support::labelled_node;
+    use crate::graph::Graph;
+
+    /// A store that interns `Person` and `Post` (and nothing else).
+    fn store() -> Graph {
+        let g = Graph::default();
+        g.begin_write().unwrap();
+        labelled_node(&g, &["Person"]);
+        labelled_node(&g, &["Post"]);
+        g.commit_write();
+        g
+    }
+
+    /// A node whose retained list is `base` and whose expression is `expr`.
+    fn node(base: &[&str], expr: Option<LabelExpr>) -> NodePattern {
+        NodePattern {
+            variable: Some(SmallName::from_name("n")),
+            labels: base
+                .iter()
+                .map(|l| relate_names::unresolved(SmallName::from_name(l)))
+                .collect(),
+            label_expr: expr,
+            ..NodePattern::anonymous()
+        }
+    }
+
+    fn id(g: &Graph, label: &str) -> u32 {
+        g.interned_label_id(label)
+            .expect("the store interns the label")
+    }
+
+    /// The documented contract: an uninterned *required* label proves the
+    /// endpoint empty on the committed graph (`Some(Empty)`), never the
+    /// unproven `None` decline — in both keyed arms, the exact conjunction
+    /// and a disjunction fold's base. The interned shapes resolve to their
+    /// sorted, deduplicated ids; a mixed base declines.
+    #[test]
+    fn an_uninterned_required_label_proves_the_endpoint_empty() {
+        let g = store();
+
+        // Exact: every label interned resolves to the sorted id set.
+        let exact = EndpointLabelFilter::resolve(&g, &node(&["Post", "Person", "Post"], None));
+        let mut want = vec![id(&g, "Person"), id(&g, "Post")];
+        want.sort_unstable();
+        assert!(
+            matches!(&exact, Some(EndpointLabelFilter::Match { req, any_of: None }) if *req == want),
+            "the interned conjunction resolves to its sorted, deduplicated ids: {exact:?}"
+        );
+
+        // Exact: one uninterned required label is the proven-empty set.
+        let ghost = EndpointLabelFilter::resolve(&g, &node(&["Person", "Ghost"], None));
+        assert!(
+            matches!(ghost, Some(EndpointLabelFilter::Empty)),
+            "an uninterned required label proves the endpoint empty: {ghost:?}"
+        );
+
+        // Disjunction: an uninterned base label is the proven-empty set too.
+        let fold_ghost = EndpointLabelFilter::resolve(
+            &g,
+            &node(
+                &["Ghost"],
+                Some(and_beside(&["Ghost"], or_expr(&["Person", "Post"]))),
+            ),
+        );
+        assert!(
+            matches!(fold_ghost, Some(EndpointLabelFilter::Empty)),
+            "an uninterned disjunction base proves the endpoint empty: {fold_ghost:?}"
+        );
+
+        // Disjunction: every disjunct uninterned is the proven-empty set.
+        let no_arm = EndpointLabelFilter::resolve(
+            &g,
+            &node(
+                &["Person"],
+                Some(and_beside(&["Person"], or_expr(&["Ghost", "Wraith"]))),
+            ),
+        );
+        assert!(
+            matches!(no_arm, Some(EndpointLabelFilter::Empty)),
+            "a disjunction with no interned arm proves the endpoint empty: {no_arm:?}"
+        );
+
+        // Mixed base (`Person&!Post`): a superset the filter cannot express
+        // declines, unproven.
+        let mixed = EndpointLabelFilter::resolve(
+            &g,
+            &node(
+                &["Person"],
+                Some(and_beside(
+                    &["Person"],
+                    LabelExpr::Not(Box::new(LabelExpr::Label("Post".into()))),
+                )),
+            ),
+        );
+        assert!(mixed.is_none(), "a mixed base declines: {mixed:?}");
     }
 }

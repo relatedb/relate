@@ -19,6 +19,7 @@ REFERENCES:
   - "[[adr/0375-profile-walk-start-and-store-read-kinds]]"
   - "[[adr/0474-compound-contains-seed-start-cost]]"
   - "[[adr/0493-range-seek-crossover]]"
+  - "[[adr/0795-pattern-label-positive-base-seek]]"
 ---
 
 # ADR-0486: Range-index seek starts — priced in the ladder, named in the plan tree
@@ -284,3 +285,12 @@ already serves these predicates; this decision adds pricing
 - **ADR-0622** breaks a seek-started `MATCH` into virtual children — the
   seek step and one `Expand` step per hop — beside the seek narration
   here; the seek step carries only its measured seek time and node reads.
+- **[ADR-0795](./0795-pattern-label-positive-base-seek.md)** revises this decision's plan-visibility decline
+  set: a pattern label expression whose top-level conjunction spine
+  carries a plain label (a negation beside plain labels, a disjunction
+  under a conjunction) now keys its population on that positive base —
+  the funnel scans or seeks the base and re-applies the complete
+  expression per candidate, and the narration names what the runtime
+  keys with the residual as the filter detail. Only spine-less shapes
+  (a bare negation, disjunction, wildcard or dynamic atom) keep the
+  fused-narration fallback here.

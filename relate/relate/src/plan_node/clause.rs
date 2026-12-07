@@ -136,7 +136,20 @@ pub(super) fn clause_node(
             if search.is_some() {
                 details += ", SEARCH";
             }
-            if where_clause.is_some() {
+            // The residual a mixed base carries renders exactly the
+            // WHERE clause's way: whichever narrows the population's
+            // answer per candidate — the clause's own WHERE, or the
+            // start element's mixed base ([`super::seek::mixed_base`],
+            // the same classification the seek's derivation read) —
+            // the details say `WHERE filter`. Derived from the start
+            // element's classification alone, never the narrated seek
+            // and never carried on the seek: the entry rides the
+            // seekless shape's scan exactly as it rides its WHERE
+            // twin's, so one requirement narrates identically in both
+            // spellings.
+            let start_element_mixed =
+                super::subject::start_element(patterns).is_some_and(super::seek::mixed_base);
+            if where_clause.is_some() || start_element_mixed {
                 details += ", WHERE filter";
             }
             if let Some(strategy) = match_strategy {
@@ -446,4 +459,63 @@ fn projection_node(
         d += ", limit";
     }
     ClauseNode::new(operator, d, Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use relate_ir::{Expr, LabelExpr, NodePattern, UnaryOp};
+    use relate_names::SmallName;
+
+    use super::super::fixtures::{compact, mixed_node, predicated, seeking};
+    use super::*;
+
+    /// One MATCH clause over a lone node — the shape the seek narration
+    /// reads — with an optional WHERE predicate.
+    fn match_clause(node: NodePattern, where_clause: Option<Expr>) -> Clause {
+        Clause::Match {
+            optional: false,
+            match_mode: Default::default(),
+            patterns: vec![compact(vec![node], Vec::new())],
+            where_clause,
+            using_index: Vec::new(),
+            using_join: Vec::new(),
+            search: None,
+        }
+    }
+
+    /// The mixed base's seek carries the WHERE form's filter entry: the
+    /// residual label expression narrows the seek's answer per
+    /// candidate, so the details say `WHERE filter` exactly where the
+    /// WHERE clause's own residual would — with no WHERE clause in the
+    /// statement at all, and byte-identical to the WHERE form.
+    #[test]
+    fn a_mixed_base_seek_carries_the_where_forms_filter_entry() {
+        let stats = seeking(&[("Cell", 2)], &[("Cell", "id", 1)], &[], BTreeMap::new())
+            .indexed(&[("Cell", "id")]);
+        let mut mixed = mixed_node(Some("c"), "Cell", "Symbol");
+        mixed.properties = Some(Expr::Map(vec![("id".to_string(), Expr::Int(7))]));
+        let mixed = clause_node(&match_clause(mixed, None), None, &stats);
+        assert_eq!(mixed.operator.name(), "NodeIndexSeek");
+        assert_eq!(
+            mixed.details,
+            "RANGE INDEX c:Cell(id) WHERE id = 7, WHERE filter"
+        );
+        // The WHERE form — the same point read, the residual in the
+        // clause's WHERE as `NOT c:Symbol` — renders the identical
+        // detail string.
+        let not_symbol = Expr::Unary {
+            op: UnaryOp::Not,
+            expr: Box::new(Expr::LabelPredicate {
+                expr: Box::new(Expr::Variable(SmallName::from_name("c"))),
+                label_expr: LabelExpr::Label(SmallName::from_name("Symbol")),
+                strict: true,
+            }),
+        };
+        let exact = predicated(Some("c"), "Cell", "id", Expr::Int(7));
+        let where_form = clause_node(&match_clause(exact, Some(not_symbol)), None, &stats);
+        assert_eq!(where_form.operator.name(), "NodeIndexSeek");
+        assert_eq!(mixed.details, where_form.details);
+    }
 }

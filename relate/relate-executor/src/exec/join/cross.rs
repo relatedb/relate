@@ -25,9 +25,9 @@ use crate::exec::expand::{match_node, PathMatch};
 use crate::exec::far_probe::FarProbe;
 use crate::exec::graph_stats::GraphStats;
 use crate::exec::kernels::matcher;
-use crate::exec::morsel_pipeline::{
-    binding_value, named_bindings, Binding, MorselChunk, MorselSink, PipelineRunner,
-};
+use crate::exec::morsel_agg_types::VarSlot;
+use crate::exec::morsel_pipeline::{MorselChunk, PipelineRunner};
+use crate::exec::morsel_pipeline_sink::{binding_value, named_bindings, MorselSink};
 use crate::exec::one_path::PathFilters;
 use crate::exec::pattern_policies::{MatchReduce, MatchTail};
 use crate::exec::predicate_spec;
@@ -235,7 +235,7 @@ enum MorselBuildMode {
     Multiplicity,
     Rows {
         row_names: RowNames,
-        bindings: Vec<Binding>,
+        bindings: Vec<VarSlot>,
     },
 }
 

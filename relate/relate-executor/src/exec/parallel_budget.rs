@@ -201,14 +201,19 @@ pub(super) fn rel_types_incidences(graph: &Graph, rel_types: &RelTypes, dir: Dir
 /// `O(1)` estimated node population matching `seed`'s static label filter.
 pub(super) fn seed_node_count(graph: &Graph, seed: &NodePattern) -> u64 {
     match seed.label_scan() {
-        LabelScanShape::Conjunction => seed
-            .conjunction_names()
-            .and_then(|names| {
-                names
-                    .iter()
-                    .map(|l| l.with_str(|s| graph.label_count(s)))
-                    .min()
-            })
+        // Both keyed shapes seed from the retained `labels` list:
+        // `Exact`'s list is the requirement itself (a static
+        // conjunction's base is its own operand list, the invariant the
+        // lowering populates it from), `Superset`'s is a mixed
+        // expression's positive base — the base population, an `O(1)`
+        // over-estimate that only gates parallelism volume, never a
+        // match count. An empty list (an untyped exact node) falls
+        // back to the whole graph.
+        LabelScanShape::Exact | LabelScanShape::Superset => seed
+            .labels
+            .iter()
+            .map(|(label, _)| label.with_str(|s| graph.label_count(s)))
+            .min()
             .unwrap_or_else(|| graph.approx_node_count()),
         LabelScanShape::Disjunction(arms) => {
             let union_sum = arms

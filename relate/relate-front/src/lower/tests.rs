@@ -112,6 +112,57 @@ fn preserves_dynamic_label_and_property_ir() {
     ));
 }
 
+/// A pattern-position label expression lowers with its positive base in
+/// the retained list and the complete expression beside it: a static
+/// conjunction's base is its whole operand list (a grouped spelling
+/// flattened exactly a flat chain's), a mixed expression's base is the
+/// `And` spine's plain leaves — the names every matching node carries,
+/// which a seek keys on — and a bare negation or disjunction answers an
+/// empty base, its requirement staying in the expression alone.
+#[test]
+fn pattern_label_expression_lowers_with_its_positive_base() {
+    let lowered = |cypher: &str| -> (Vec<String>, Option<String>) {
+        let query = lower(cypher);
+        let mdb::Clause::Match { patterns, .. } = &query.parts[0].clauses[0] else {
+            panic!("{cypher}: expected MATCH");
+        };
+        let node = &patterns[0].nodes[0];
+        (
+            node.label_names().map(|label| label.to_string()).collect(),
+            node.label_expr.as_ref().map(|expr| format!("{expr:?}")),
+        )
+    };
+    assert_eq!(
+        lowered("MATCH (n:A&B) RETURN n"),
+        (
+            vec!["A".to_string(), "B".to_string()],
+            Some("And([Label(A), Label(B)])".to_string())
+        )
+    );
+    assert_eq!(
+        lowered("MATCH (n:Cell&!Symbol) RETURN n"),
+        (
+            vec!["Cell".to_string()],
+            Some("And([Label(Cell), Not(Label(Symbol))])".to_string())
+        )
+    );
+    assert_eq!(
+        lowered("MATCH (n:!Symbol) RETURN n"),
+        (Vec::new(), Some("Not(Label(Symbol))".to_string()))
+    );
+    assert_eq!(
+        lowered("MATCH (n:A|B) RETURN n"),
+        (Vec::new(), Some("Or([Label(A), Label(B)])".to_string()))
+    );
+    assert_eq!(
+        lowered("MATCH (n:C&(A|B)) RETURN n"),
+        (
+            vec!["C".to_string()],
+            Some("And([Label(C), Or([Label(A), Label(B)])])".to_string())
+        )
+    );
+}
+
 #[test]
 fn preserves_simple_case_label_predicate_marker() {
     let query = lower("MATCH (n) RETURN CASE n WHEN IS LABELED A THEN 1 ELSE 0 END AS result");

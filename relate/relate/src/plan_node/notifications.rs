@@ -134,7 +134,7 @@ fn missing_index_notifications(
             let PatternPayload::Node(node) = payload else {
                 return;
             };
-            let Some(label) = super::subject::single_static_label(node) else {
+            let Some(label) = super::subject::single_scan_label(node) else {
                 return;
             };
             // Text render: the notification and its remedy speak String.

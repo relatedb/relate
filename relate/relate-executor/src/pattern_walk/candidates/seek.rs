@@ -51,19 +51,32 @@ impl Seek {
         }
     }
 
+    /// Whether a label slice keys a seek population — non-empty: a
+    /// static conjunction exactly, or a mixed expression's positive
+    /// base, whose serve is a superset the per-candidate check
+    /// narrows — the one criterion an indexed seek's eligibility
+    /// reads, spelled once so [`Seek::servable`] and the far probe's
+    /// property-map arm (the seek family the crossover never gates)
+    /// answer it from the same derivation, never a re-spelled
+    /// `!labels.is_empty()` beside it.
+    pub(crate) fn labels_key_population(labels: &[String]) -> bool {
+        !labels.is_empty()
+    }
+
     /// Whether this seek is usable at all — the funnels' ONE per-seek
     /// eligibility call, none re-assembles the compound guard. Two
-    /// criteria: an index-backed seek is only servable under a static
-    /// label conjunction (a non-indexed seek — the scan fallback — is
-    /// usable either way), and ADR-0493's crossover (a majority range
-    /// window is cheaper as the scan the funnel falls through to).
-    pub(crate) fn servable(
-        &self,
-        graph: &ExecGraph<'_>,
-        labels: &[String],
-        label_seekable: bool,
-    ) -> bool {
-        (!self.indexed() || label_seekable) && !self.crossover_declines(graph, labels)
+    /// criteria: an index-backed seek is only servable under a label
+    /// set that keys a seek population
+    /// ([`labels_key_population`](Self::labels_key_population)) —
+    /// while a non-indexed seek (the scan fallback, the ids lookup) is
+    /// usable either way, and ADR-0493's crossover (a majority range
+    /// window is cheaper as the scan the funnel falls through to)
+    /// declines either. The gate derives from the very `labels` slice
+    /// the serve reads, so no caller threads a second label fact
+    /// beside it.
+    pub(crate) fn servable(&self, graph: &ExecGraph<'_>, labels: &[String]) -> bool {
+        (!self.indexed() || Self::labels_key_population(labels))
+            && !self.crossover_declines(graph, labels)
     }
 
     /// Whether this seek is a property equality or membership lookup (`=` / `IN`).
@@ -144,7 +157,9 @@ impl Seek {
     /// static label-conjunction `arms`, declining (`Ok(None)`) when this seek
     /// is not a range comparison, when every arm exceeds ADR-0493's crossover
     /// threshold, or when the graph's range-count path declines (active write
-    /// overlay or missing index).
+    /// overlay or missing index). Every arm is a per-arm conjunction — at
+    /// least one label — so the shared [`servable`](Self::servable) gate
+    /// answers it without a second label fact.
     pub(crate) fn count_range_arms(
         &self,
         graph: &ExecGraph<'_>,
@@ -153,7 +168,7 @@ impl Seek {
         let Seek::Range(key, seek @ RangeSeek::Cmp { .. }) = self else {
             return Ok(None);
         };
-        if !arms.iter().any(|arm| !self.crossover_declines(graph, arm)) {
+        if !arms.iter().any(|arm| self.servable(graph, arm)) {
             return Ok(None);
         }
         graph.count_range_arms(arms, key, seek)
@@ -220,8 +235,11 @@ pub(crate) enum ServedIds {
 
 impl ServedIds {
     /// The ids, narrowed to the pattern's exact label/property equality
-    /// when (and only when) the serve is a superset — the ONE narrowing
-    /// site every served answer the funnel returns flows through, the
+    /// when (and only when) the serve is a superset (a mixed base's serve
+    /// keys on the same population it served from, so the expression's
+    /// negation narrows nothing — the per-candidate check owns it) — the
+    /// ONE narrowing site every served answer the funnel returns flows
+    /// through, the
     /// label-disjunction union arm excepted (LABS-1083: its per-arm
     /// serves over-answer only as each arm's serve does, the pattern's
     /// own label list is empty, and the per-candidate check stays the

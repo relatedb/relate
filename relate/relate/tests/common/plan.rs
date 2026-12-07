@@ -145,6 +145,22 @@ pub fn find_executed_node<'a>(
     find_executed_node_where(node, |node| node.operator == operator)
 }
 
+/// Neither population scan — `NodeByLabelScan` nor `AllNodesScan` —
+/// anywhere in the tree: the scan-free half of a plan-shape pin (a
+/// keyed population's test asserts its seek operator once through
+/// [`find_node`] and this, never re-spelling both absent scans per
+/// test). `context` names the statement for the failure message.
+pub fn assert_scan_free(tree: &relate::PlanNode, context: &str) {
+    assert!(
+        find_node_where(tree, |node| matches!(
+            node.operator.as_str(),
+            "NodeByLabelScan" | "AllNodesScan"
+        ))
+        .is_none(),
+        "{context}: no scan narrated anywhere: {tree:?}"
+    );
+}
+
 fn collect_scope<'a>(
     node: &'a relate::PlanNode,
     scope: ChildScope,

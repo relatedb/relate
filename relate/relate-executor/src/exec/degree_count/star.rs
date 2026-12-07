@@ -18,7 +18,7 @@ use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::kernels::matcher;
-use crate::exec::kernels::program::{compile_node_in_scope, labels_servable, NodeTarget, Prog};
+use crate::exec::kernels::program::{compile_node_in_scope, NodeTarget, Prog};
 use crate::exec::kernels::{
     count_fold_tail_consuming, count_return, kernels_stood_down, scan_stream,
 };
@@ -383,7 +383,7 @@ fn validate_arms<'a>(
         }
         if arm.leaf.properties.is_some()
             || arm.leaf.where_clause.is_some()
-            || !labels_servable(arm.leaf)
+            || !arm.leaf.scan_answers_exactly()
         {
             return None;
         }
@@ -445,8 +445,24 @@ fn prove_clause_arms(exec: ExecCtx<'_>, arms: &[RawArm<'_>]) -> Option<Vec<Prove
     Some(proven)
 }
 
+/// Whether an optional-`MATCH` hub is admissible for the star fold — the
+/// one home of that question: no property map, no inline `WHERE`, an
+/// exactly-answering label requirement (`Exact` or a disjunction fold —
+/// proven here, never lent by statement order from the required hub's
+/// compile), and the label implication from the required hub.
+fn optional_hub_admits(req_hub: &NodePattern, opt_hub: &NodePattern) -> bool {
+    opt_hub.properties.is_none()
+        && opt_hub.where_clause.is_none()
+        && opt_hub.scan_answers_exactly()
+        && hub_implies_opt_labels(req_hub, opt_hub)
+}
+
 /// Whether every node satisfying `req_hub`'s static label requirement is
-/// guaranteed to satisfy `opt_hub`'s static label requirement.
+/// guaranteed to satisfy `opt_hub`'s static label requirement. A label
+/// implication only: exactness is the caller's precondition
+/// ([`optional_hub_admits`] proves it for the optional hub), so the two
+/// early `true` arms (no requirement, the identical requirement) never
+/// stand in for it.
 fn hub_implies_opt_labels(req_hub: &NodePattern, opt_hub: &NodePattern) -> bool {
     if !opt_hub.has_label_requirement() {
         return true;
@@ -456,12 +472,16 @@ fn hub_implies_opt_labels(req_hub: &NodePattern, opt_hub: &NodePattern) -> bool 
     }
     let split = |np: &NodePattern| -> Option<(Vec<SmallName>, Vec<SmallName>)> {
         match np.label_scan() {
-            LabelScanShape::Conjunction => Some((np.conjunction_names()?, Vec::new())),
+            // The keyed exact arm: the retained list is the whole
+            // requirement. A mixed `Superset` base declines in the arm
+            // below — no implication is answered over a requirement
+            // the retained list cannot state.
+            LabelScanShape::Exact => Some((np.conjunction_names()?, Vec::new())),
             LabelScanShape::Disjunction(arms) => Some((
                 arms.base().iter().map(|&l| l.clone()).collect(),
                 arms.disjuncts().iter().map(|&l| l.clone()).collect(),
             )),
-            LabelScanShape::All => None,
+            LabelScanShape::Superset | LabelScanShape::All => None,
         }
     };
     let (Some((req_req, req_any)), Some((opt_req, opt_any))) = (split(req_hub), split(opt_hub))
@@ -583,19 +603,6 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
         };
         merged_hub = next;
     }
-    if !labels_servable(&merged_hub) {
-        return Ok(None);
-    }
-    for opt_hub in &opt_hubs {
-        if opt_hub.properties.is_some()
-            || opt_hub.where_clause.is_some()
-            || !labels_servable(opt_hub)
-            || !hub_implies_opt_labels(&merged_hub, opt_hub)
-        {
-            return Ok(None);
-        }
-    }
-
     let conjuncts = where_clause
         .as_ref()
         .map(flatten_and_owned)
@@ -615,6 +622,12 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
     let Some(hub_target) = compile_node_in_scope(&merged_hub, &grouped, ctx.value_scope) else {
         return Ok(None);
     };
+    if !opt_hubs
+        .iter()
+        .all(|opt_hub| optional_hub_admits(&merged_hub, opt_hub))
+    {
+        return Ok(None);
+    }
 
     let exec = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
     let Some(req_arms) = prove_clause_arms(exec, &req_raw_arms) else {

@@ -270,7 +270,10 @@ fn initial_probe(
 
 /// An upper bound on the ids an equality (`=` / `IN`) seek can return on a
 /// labelled node: the smallest live count among its labels (each bucket is
-/// a subset of every one of its labels' ids). `None` for any other seek, an
+/// a subset of every one of its labels' ids). The labels are the seek's
+/// keyed population — for a mixed expression's base, a superset of the
+/// pattern's matches — so the bound prices what the probe would build,
+/// never the per-candidate-filtered count. `None` for any other seek, an
 /// unlabelled node, or a count of zero — the count is a plan-time estimate
 /// (ADR-0218), never proof of emptiness, so it only ever prices the probe.
 fn equality_upper_bound(graph: &ExecGraph<'_>, labels: &[String], seek: &Seek) -> Option<usize> {
@@ -294,18 +297,19 @@ fn far_node_seeks(
     params: &BTreeMap<String, Value>,
     residual: &Residual<'_>,
 ) -> Vec<Seek> {
-    let label_seekable = node.labels_serve_by_name();
     let mut seeks = Vec::new();
-    if label_seekable {
-        // The probe is lenient by design: a malformed property map just
-        // means no property seeks (the main funnel's typed error policy
-        // lives in pattern_props itself). The property-map seeks skip
-        // `Seek::servable` deliberately: they mirror the funnel's
-        // property-map lookup (`scan_ids`' label/property arm), which
-        // ADR-0493's crossover never gates — the crossover prices a
-        // WHERE window against the label scan it replaces, and the
-        // pattern map is that scan's own lookup. The label criterion is
-        // the enclosing `if`.
+    // The label criterion the property-map arm reads is the seek
+    // family's own ([`Seek::labels_key_population`]): the retained
+    // labels key the population the map's lookups serve. The probe is
+    // lenient by design: a malformed property map just means no
+    // property seeks (the main funnel's typed error policy lives in
+    // pattern_props itself). The property-map seeks skip
+    // `Seek::servable` deliberately: they mirror the funnel's
+    // property-map lookup (`scan_ids`' label/property arm), which
+    // ADR-0493's crossover never gates — the crossover prices a
+    // WHERE window against the label scan it replaces, and the
+    // pattern map is that scan's own lookup.
+    if Seek::labels_key_population(labels) {
         if let Ok(properties) = pattern_props(
             graph,
             row,
@@ -322,7 +326,7 @@ fn far_node_seeks(
         let Some(seek) = leaf_seek(var, conjunct, graph, row, params) else {
             continue;
         };
-        if !seek.servable(graph, labels, label_seekable) {
+        if !seek.servable(graph, labels) {
             continue;
         }
         seeks.push(seek);

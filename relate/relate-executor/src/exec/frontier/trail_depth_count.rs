@@ -35,7 +35,7 @@ use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::{finish_folded_rows, fold_return, FoldOutput, FoldedReturn};
-use crate::exec::kernels::program::{compile_node_in_scope, labels_servable};
+use crate::exec::kernels::program::compile_node_in_scope;
 use crate::exec::match_folds::FoldCtx;
 use crate::exec::morsel_node_filter::PreparedNodeFilter;
 use crate::exec::pushdown::flatten_and_owned;
@@ -112,9 +112,10 @@ pub(crate) fn try_fold_directed_trail_depth_count(
     if start.variable.is_some() && start.variable == end.variable {
         return Ok(None);
     }
-    if !labels_servable(start) || !labels_servable(end) {
-        return Ok(None);
-    }
+    // The boundaries' servability gate is `compile_node_in_scope`'s own
+    // (the two compiles below); the empty-rows and `min > max` arms
+    // answer their zero-path values before it, so a boundary the
+    // compile declines never declines a shape whose answer is fixed.
 
     let Some(plan) = compile_return_plan(ctx.tail, params, path) else {
         return Ok(None);
@@ -133,6 +134,9 @@ pub(crate) fn try_fold_directed_trail_depth_count(
         }
         _ => return Ok(None),
     };
+    if min > max {
+        return finish_counts(graph, &plan, min, max, [0; 4]).map(Some);
+    }
 
     let conjuncts = where_clause
         .as_ref()
@@ -158,10 +162,6 @@ pub(crate) fn try_fold_directed_trail_depth_count(
     let Some(end_target) = compile_node_in_scope(end, &end_grouped, ctx.value_scope) else {
         return Ok(None);
     };
-
-    if min > max {
-        return finish_counts(graph, &plan, min, max, [0; 4]).map(Some);
-    }
 
     let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
     let raw_seeds = node_candidates(graph, start, entering, params, &conjuncts)?;

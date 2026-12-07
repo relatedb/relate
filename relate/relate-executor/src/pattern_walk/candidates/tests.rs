@@ -12,66 +12,17 @@ use std::collections::BTreeMap;
 use relate_core::{NodeId, Result, Value};
 use relate_ir::{BinaryOp, Expr, LabelExpr, NodePattern};
 use relate_names::SmallName;
-use relate_test_support::fold_shapes::{comparison, or_node};
 
 use crate::graph::{test_support, Graph};
 use crate::overlay::{intersect_ids, union_ids, ExecGraph};
 use crate::row::Row;
 
+use super::fixtures::{
+    and_beside_pattern, candidates, candidates_with, comparison, labeled_node, or_expr, or_node,
+    pattern,
+};
 use super::seek::ServedIds;
 use super::{node_candidates, node_candidates_capped, point_candidates_capped, Capped};
-
-/// One node with `labels` and the name/age pair the fixtures filter on —
-/// the fixture shape every test here reads. Callers batch their fixture
-/// nodes inside one `begin_write`/`commit_write` pair.
-fn labeled_node(g: &Graph, labels: &[&str], name: &str, age: i64) -> NodeId {
-    g.create_node(
-        labels.iter().map(|l| l.to_string()).collect(),
-        BTreeMap::from([
-            ("name".into(), Value::String(name.into())),
-            ("age".into(), Value::Int(age)),
-        ]),
-    )
-    .unwrap()
-}
-
-/// The pattern every funnel test reads: `labels` as a static conjunction
-/// (the planner's `add_labels` shape, what every plain
-/// `MATCH (n:A:B {…})` carries) plus an optional literal property map.
-fn pattern(variable: &str, labels: &[&str], props: Option<&[(&str, Value)]>) -> NodePattern {
-    NodePattern {
-        variable: Some(SmallName::from_name(variable)),
-        labels: labels
-            .iter()
-            .map(|l| (SmallName::from_name(l), Default::default()))
-            .collect(),
-        label_expr: Some(LabelExpr::And(
-            labels
-                .iter()
-                .map(|l| LabelExpr::Label((*l).into()))
-                .collect(),
-        )),
-        properties: props.map(|entries| {
-            Expr::Map(
-                entries
-                    .iter()
-                    .map(|(k, v)| ((*k).into(), Expr::RuntimeValue(v.clone())))
-                    .collect(),
-            )
-        }),
-        prop_keys: Vec::new(),
-        where_clause: None,
-        force_scan: false,
-    }
-}
-
-/// The candidates the funnel answers for one pattern over `g`: the
-/// unbound variable's seek strategy and scan tail, no residual
-/// conjuncts — the shape every label-only and label+property MATCH
-/// takes first.
-fn candidates(g: &Graph, np: &NodePattern) -> Vec<NodeId> {
-    node_candidates(&ExecGraph::read(g), np, &Row::new(), &BTreeMap::new(), &[]).unwrap()
-}
 
 /// The both-label population's Alice property map — the narrowing
 /// fixture's one filter.
@@ -427,45 +378,6 @@ fn a_point_ask_with_a_pattern_map_serves_in_full() {
     ));
 }
 
-/// The fold's nested shape: the pattern's own conjunction `base` carried
-/// beside the folded `Or` — `And([C, Or([A, B])])` with `np.labels` the
-/// base, the shape `MATCH (p:C) WHERE p:A OR p:B` carries after the
-/// rewrite.
-fn and_nested_pattern(variable: &str, base: &[&str], disjuncts: &[&str]) -> NodePattern {
-    let mut arms: Vec<LabelExpr> = base.iter().map(|l| LabelExpr::Label((*l).into())).collect();
-    arms.push(LabelExpr::Or(
-        disjuncts
-            .iter()
-            .map(|l| LabelExpr::Label((*l).into()))
-            .collect(),
-    ));
-    NodePattern {
-        variable: Some(SmallName::from_name(variable)),
-        labels: base
-            .iter()
-            .map(|l| (SmallName::from_name(l), Default::default()))
-            .collect(),
-        label_expr: Some(LabelExpr::And(arms)),
-        properties: None,
-        prop_keys: Vec::new(),
-        where_clause: None,
-        force_scan: false,
-    }
-}
-
-/// The funnel's answer for one pattern with residual conjuncts — the
-/// seek strategy a row-bound predicate drives.
-fn candidates_with(g: &Graph, np: &NodePattern, conjuncts: &[Expr]) -> Vec<NodeId> {
-    node_candidates(
-        &ExecGraph::read(g),
-        np,
-        &Row::new(),
-        &BTreeMap::new(),
-        conjuncts,
-    )
-    .unwrap()
-}
-
 /// LABS-1083: a static label disjunction with a keyed equality predicate
 /// serves as the union of the per-label keyed postings — every disjunct
 /// label's index consulted, the ids deduplicated so a node carrying BOTH
@@ -497,6 +409,18 @@ fn label_disjunction_seeks_as_the_deduplicated_union_of_per_label_postings() {
     );
 }
 
+/// LABS-1083's nested-composition shared fixture: the `C`-and-disjunct
+/// members (`ca`, `cb`), the `C`-alone member, and the `C`-less
+/// `A&B` decoy — the four nodes both nesting tests seed inside their
+/// own write, each test adding its own extra decoy beside them.
+fn nested_disjunction_members(g: &Graph) -> (NodeId, NodeId, NodeId) {
+    let ca = labeled_node(g, &["C", "A"], "ca", 7);
+    let cb = labeled_node(g, &["C", "B"], "cb", 7);
+    let c_only = labeled_node(g, &["C"], "c", 7);
+    let _ab = labeled_node(g, &["A", "B"], "ab", 7);
+    (ca, cb, c_only)
+}
+
 /// LABS-1083's nested composition: `And([C, Or([A, B])])` — every arm is
 /// the shared conjunction plus one disjunct, each a static conjunction
 /// the keyed arm serves; the union keeps the nodes carrying `C` and
@@ -506,10 +430,7 @@ fn label_disjunction_seeks_as_the_deduplicated_union_of_per_label_postings() {
 fn nested_disjunction_seeks_per_arm_conjunctions() {
     let g = Graph::default();
     g.begin_write().unwrap();
-    let ca = labeled_node(&g, &["C", "A"], "ca", 7);
-    let cb = labeled_node(&g, &["C", "B"], "cb", 7);
-    let _ab = labeled_node(&g, &["A", "B"], "ab", 7);
-    let _c_only = labeled_node(&g, &["C"], "c", 7);
+    let (ca, cb, _c_only) = nested_disjunction_members(&g);
     let _other_value = labeled_node(&g, &["C", "A"], "ca2", 8);
     g.commit_write();
     test_support::range_index(&g, "A", "age");
@@ -517,7 +438,7 @@ fn nested_disjunction_seeks_per_arm_conjunctions() {
 
     let ids = candidates_with(
         &g,
-        &and_nested_pattern("p", &["C"], &["A", "B"]),
+        &and_beside_pattern("p", &["C"], or_expr(&["A", "B"])),
         &[comparison("p", "age", BinaryOp::Eq, Expr::Int(7))],
     );
     let mut expected = vec![ca, cb];
@@ -644,14 +565,11 @@ fn the_folded_map_equality_serves_per_arm() {
 fn an_unserved_disjunction_scans_the_conjunction_base() {
     let g = Graph::default();
     g.begin_write().unwrap();
-    let ca = labeled_node(&g, &["C", "A"], "ca", 7);
-    let cb = labeled_node(&g, &["C", "B"], "cb", 7);
-    let c_only = labeled_node(&g, &["C"], "c", 7);
-    let _ab = labeled_node(&g, &["A", "B"], "ab", 7);
+    let (ca, cb, c_only) = nested_disjunction_members(&g);
     let _other = labeled_node(&g, &["Other"], "o", 7);
     g.commit_write();
 
-    let ids = candidates(&g, &and_nested_pattern("p", &["C"], &["A", "B"]));
+    let ids = candidates(&g, &and_beside_pattern("p", &["C"], or_expr(&["A", "B"])));
     let mut expected = vec![ca, cb, c_only];
     expected.sort_unstable();
     assert_eq!(
@@ -714,19 +632,14 @@ fn a_capped_probe_reads_cap_plus_one_for_every_scan_shape() {
     // A label and a map, no index.
     assert_eq!(probe(&pattern("p", &["Person"], Some(&name))), 17);
     // A map alone: the all-nodes scan, stopped at the bound.
-    let mut bare = pattern("p", &[], Some(&name));
-    bare.label_expr = None;
-    assert_eq!(probe(&bare), 17);
+    assert_eq!(probe(&pattern("p", &[], Some(&name))), 17);
     // A label and a map under a declared index: the posting is streamed and
     // stops at the bound, not read in full (1000 postings).
     exec_autocommit(&g, "CREATE INDEX person_name FOR (n:Person) ON (n.name)").unwrap();
     assert_eq!(probe(&pattern("p", &["Person"], Some(&name))), 17);
     // A label disjunction: one capped scan per arm.
     let mut either = pattern("p", &[], Some(&name));
-    either.label_expr = Some(LabelExpr::Or(vec![
-        LabelExpr::Label("Person".into()),
-        LabelExpr::Label("Robot".into()),
-    ]));
+    either.label_expr = Some(or_expr(&["Person", "Robot"]));
     assert_eq!(probe(&either), 34);
 }
 
@@ -735,20 +648,14 @@ fn a_capped_probe_reads_cap_plus_one_for_every_scan_shape() {
 #[test]
 fn only_exact_scan_shapes_answer_a_capped_probe() {
     let name = [("name", Value::String("Bob".into()))];
-    assert!(super::scan_answers_exactly(&pattern(
-        "p",
-        &["Person"],
-        Some(&name)
-    )));
+    let exact = pattern("p", &["Person"], Some(&name));
+    assert!(exact.scan_answers_exactly());
     let mut either = pattern("p", &[], Some(&name));
-    either.label_expr = Some(LabelExpr::Or(vec![
-        LabelExpr::Label("A".into()),
-        LabelExpr::Label("B".into()),
-    ]));
-    assert!(super::scan_answers_exactly(&either));
+    either.label_expr = Some(or_expr(&["A", "B"]));
+    assert!(either.scan_answers_exactly());
     let mut not = pattern("p", &[], Some(&name));
     not.label_expr = Some(LabelExpr::Not(Box::new(LabelExpr::Label("A".into()))));
-    assert!(!super::scan_answers_exactly(&not));
+    assert!(!not.scan_answers_exactly());
 }
 
 /// Mixed-crossover disjunction: when one arm (`Person`) exceeds ADR-0493's

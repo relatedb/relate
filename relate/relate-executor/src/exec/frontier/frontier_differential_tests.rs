@@ -643,7 +643,7 @@ fn boundary_inline_predicates_decline_through_the_walker() {
     );
     assert_eq!(seed_side.rows, vec![vec![Value::Int(6)]]);
     // A negated label expression on the target (`!Web` — outside
-    // `labels_servable`, so `compile_node` declines it): three of the
+    // `scan_answers_exactly`, so `compile_node` declines it): three of the
     // four trail endpoints — the dropped-predicate answer is 4.
     let mixed = mixed_label_ring();
     let negated = differential_declined(

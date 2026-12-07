@@ -70,7 +70,7 @@
 //! ([`bind_path_names`]/[`binds::path_name_rung`]/[`memoized_path_rung`]),
 //! the path-value reconstruction's chunk walk
 //! ([`binds::walk_rel_chunks`]), the counted node-candidate funnel
-//! ([`node_candidates`] and its `has_static_labels` criterion,
+//! ([`node_candidates`] and its label seek/exactness predicate split,
 //! [`leaf_seek`] recognizers, and the [`ServedIds`] exactness
 //! compositions every served fold reads), and
 //! the one binding-schema ladder ([`WalkLadder`], parameterized on the

@@ -242,13 +242,17 @@ pub(super) fn lower_node(n: &cl::NodePattern) -> Result<mdb::NodePattern> {
         .as_ref()
         .map(|e| lower_label_expr(e))
         .transpose()?;
-    // The retained label list is derived from the lowered expression —
-    // the one derivation (`static_conjunction_labels`), so a grouped
-    // conjunction's operands land here exactly a flat chain's do.
+    // The retained label list is the expression's positive required base
+    // (`positive_base_labels`, the `And` spine's plain-`Label` leaves):
+    // a static conjunction's whole operand list — a grouped spelling
+    // flattened exactly a flat chain's — and a mixed expression's
+    // narrowing base, the names every matching node carries. The base
+    // keys a seek population, never the complete requirement: the
+    // expression itself stays in `label_expr` for the per-candidate
+    // check, and the exactness question stays `has_static_labels`.
     let labels = label_expr
         .as_ref()
-        .and_then(mdb::LabelExpr::static_conjunction_labels)
-        .map(relate_names::unresolved_all)
+        .map(|expr| relate_names::unresolved_all(expr.positive_base_labels()))
         .unwrap_or_default();
     let properties =
         lower_element_properties(n.properties_param.as_ref(), n.has_properties, &n.properties)?;

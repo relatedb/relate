@@ -1,8 +1,8 @@
 //! The label expression vocabulary: [`LabelExpr`] — the complete
 //! label/type expression a pattern element carries beside its retained
-//! flat name list — with its static-conjunction derivation, arm
-//! classification, and the dynamic-atom quantifier. Split from
-//! [`super::pattern`] so
+//! flat name list — with its static-conjunction and positive-base
+//! derivations, arm classification, and the dynamic-atom quantifier.
+//! Split from [`super::pattern`] so
 //! the pattern model and the expression vocabulary stay one concern per
 //! file; [`super`] re-exports every item, so the public path is
 //! unchanged (`ast::call` and `ast::expr` set the same precedent).
@@ -96,6 +96,50 @@ impl LabelExpr {
         }
     }
 
+    /// The positive required base: the plain-`Label` leaves of the
+    /// expression's top-level `And` spine, grouped spellings flattened
+    /// like flat ones — every name a node matching the expression
+    /// carries whatever else the expression requires, so a label scan
+    /// or an indexed seek keyed on the base answers a superset the
+    /// per-candidate check narrows. A [`Not`](LabelExpr::Not),
+    /// [`Or`](LabelExpr::Or), [`Wildcard`](LabelExpr::Wildcard) or
+    /// [`Dynamic`](LabelExpr::Dynamic) subtree contributes nothing (an
+    /// `And` under one is off the spine), and a top-level `Or` or `Not`
+    /// answers an empty base: a bare disjunction keeps its per-arm
+    /// serve, a bare negation the all-nodes tail. A static conjunction
+    /// answers its own operand list — the base of an exact shape is
+    /// the whole requirement — so the one derivation populates the
+    /// retained `labels` list of a lowered node pattern
+    /// ([`NodePattern::labels`](super::pattern::NodePattern::labels))
+    /// for exact and mixed shapes alike.
+    ///
+    /// The base is a superset key, never the complete requirement: the
+    /// exactness question stays
+    /// [`is_static_conjunction`](Self::is_static_conjunction) and the
+    /// by-name completeness question
+    /// [`labels_serve_by_name`](super::pattern::NodePattern::labels_serve_by_name),
+    /// so a consumer pairing the base with the per-candidate check
+    /// answers the expression while a consumer treating the base as
+    /// the whole requirement re-commits the dropped-negation history
+    /// pinned above — `(A&B)&!(B&C)` answers `[A, B]` here, and the
+    /// `!(B&C)` residual still applies per candidate.
+    pub fn positive_base_labels(&self) -> Vec<SmallName> {
+        fn spine(expr: &LabelExpr, out: &mut Vec<SmallName>) {
+            match expr {
+                LabelExpr::Label(label) => out.push(label.clone()),
+                LabelExpr::And(items) => {
+                    for item in items {
+                        spine(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        spine(self, &mut out);
+        out
+    }
+
     /// The expression a plain name list denotes: one name a `Label`,
     /// more an `And` chain over them — the one constructor every fold
     /// that rebuilds a label requirement from resolved names reads
@@ -105,21 +149,30 @@ impl LabelExpr {
     /// and many never as a grouped chain. `None` for an empty list —
     /// no requirement is denoted, and the caller states its own
     /// decline; the degenerate empty `And` is not a value this
-    /// constructor can mint.
+    /// constructor can mint. Delegates each name to
+    /// [`conjunction`](Self::conjunction), the items form.
     pub fn conjunction_of(names: impl IntoIterator<Item = SmallName>) -> Option<LabelExpr> {
-        // The three literal arities, read off the slice: no name is no
-        // requirement (the caller states its own decline), one name is
-        // the single-label spelling (never `And([A])`), more are the
-        // flat chain.
-        match names.into_iter().collect::<Vec<_>>().as_slice() {
+        Self::conjunction(names.into_iter().map(LabelExpr::Label))
+    }
+
+    /// The conjunction over expression items — the items twin of
+    /// [`conjunction_of`](Self::conjunction_of), which delegates its
+    /// resolved names here: one item is the item itself (a lone leaf
+    /// never re-emerges as `And([A])`), more are the flat chain.
+    /// `None` for an empty iterator — no requirement is denoted, and
+    /// the caller states its own decline; the degenerate empty `And`
+    /// is not a value this constructor can mint. The one canonical
+    /// arity policy every conjunction build over `LabelExpr` items
+    /// reads — the planner's spine commit included — so the names
+    /// form and the items form can never disagree about `And([A])`.
+    pub fn conjunction(items: impl IntoIterator<Item = LabelExpr>) -> Option<LabelExpr> {
+        // The three literal arities, read off the slice: no item is no
+        // requirement (the caller states its own decline), one item is
+        // itself (never `And([A])`), more are the flat chain.
+        match items.into_iter().collect::<Vec<_>>().as_slice() {
             [] => None,
-            [only] => Some(LabelExpr::Label(only.clone())),
-            many => Some(LabelExpr::And(
-                many.iter()
-                    .cloned()
-                    .map(LabelExpr::Label)
-                    .collect::<Vec<_>>(),
-            )),
+            [only] => Some(only.clone()),
+            many => Some(LabelExpr::And(many.to_vec())),
         }
     }
 
@@ -207,6 +260,26 @@ impl LabelExpr {
             disjuncts: disjuncts?,
         })
     }
+
+    /// Whether a disjunction sits anywhere in the expression — a
+    /// top-level `Or`, one on an `And` spine, or one nested deeper
+    /// under a negation or a grouping. The disjunction fold's decline
+    /// predicate: conjoining a second `Or` onto an expression that
+    /// already carries one composes the DNF
+    /// [`static_disjunction_arms`](Self::static_disjunction_arms)
+    /// declines, losing the per-arm serve the requirement's one `Or`
+    /// carries, so the planner keeps the second predicate in the
+    /// `WHERE` clause instead. Homed on the model beside the
+    /// classifier it is defined against — the one spelling, never a
+    /// caller's fourth walk over the vocabulary.
+    pub fn carries_disjunction(&self) -> bool {
+        match self {
+            Self::Or(_) => true,
+            Self::And(items) => items.iter().any(Self::carries_disjunction),
+            Self::Not(inner) => inner.carries_disjunction(),
+            _ => false,
+        }
+    }
 }
 
 /// The borrowed per-arm views of a disjunction-bearing label expression
@@ -270,13 +343,13 @@ mod tests {
     //! LABS-1083's arm-classifier pins: the two fold shapes answer their
     //! per-arm views (base plus one disjunct each, borrowed), and every
     //! other shape declines — the same decline vocabulary
-    //! `is_static_conjunction` keeps for its shapes.
+    //! `is_static_conjunction` keeps for its shapes. The `LabelExpr`
+    //! leaf fixtures come from the shared `label_expr_fixtures` kit,
+    //! the one spelling this suite and the pattern suite
+    //! (`pattern_test`) build their subjects from.
 
+    use super::super::label_expr_fixtures::{dynamic, label};
     use super::{DisjunctionArms, LabelExpr, SmallName};
-
-    fn label(name: &str) -> LabelExpr {
-        LabelExpr::Label(SmallName::from_name(name))
-    }
 
     /// Operand names rendered for comparison — the one conversion every
     /// name assertion in this module reads, `rendered`'s arms included.
@@ -345,6 +418,105 @@ mod tests {
                 want.is_some(),
                 "{expr:?}: the predicate is exactly the derivation yielding names"
             );
+        }
+    }
+
+    /// The positive-base table: every shape's base — the plain-`Label`
+    /// leaves of the `And` spine, grouped spellings flattened — beside
+    /// its exactness, so each row pins the base and the fact a
+    /// non-empty base never implies it. The exact rows pin the
+    /// invariant the lowering reads: a static conjunction's base is its
+    /// own operand list, so the one derivation serves exact and mixed
+    /// shapes alike.
+    #[test]
+    fn the_positive_base_table_answers_its_derivation() {
+        let rows: Vec<(LabelExpr, Vec<&str>, bool)> = vec![
+            (label("A"), vec!["A"], true),
+            (
+                LabelExpr::And(vec![label("A"), label("B")]),
+                vec!["A", "B"],
+                true,
+            ),
+            (
+                LabelExpr::And(vec![
+                    LabelExpr::And(vec![label("A"), label("B")]),
+                    label("C"),
+                ]),
+                vec!["A", "B", "C"],
+                true,
+            ),
+            // The issue's shape: the spine's plain leaf is the base, the
+            // negated subtree contributes nothing.
+            (
+                LabelExpr::And(vec![
+                    label("Cell"),
+                    LabelExpr::Not(Box::new(label("Symbol"))),
+                ]),
+                vec!["Cell"],
+                false,
+            ),
+            // A disjunct beside a plain leaf: the Or contributes nothing.
+            (
+                LabelExpr::And(vec![
+                    LabelExpr::Or(vec![label("A"), label("B")]),
+                    label("C"),
+                ]),
+                vec!["C"],
+                false,
+            ),
+            // The pinned anti-pattern: the grouped spine keeps A and B,
+            // the negated subtree nothing, exactness false.
+            (
+                LabelExpr::And(vec![
+                    LabelExpr::And(vec![label("A"), label("B")]),
+                    LabelExpr::Not(Box::new(LabelExpr::And(vec![label("B"), label("C")]))),
+                ]),
+                vec!["A", "B"],
+                false,
+            ),
+            // Top-level Or and Not answer an empty base.
+            (LabelExpr::Not(Box::new(label("Symbol"))), Vec::new(), false),
+            (
+                LabelExpr::Or(vec![label("A"), label("B")]),
+                Vec::new(),
+                false,
+            ),
+            // An And off the spine — under a Not or an Or — contributes
+            // nothing.
+            (
+                LabelExpr::Not(Box::new(LabelExpr::And(vec![label("B"), label("C")]))),
+                Vec::new(),
+                false,
+            ),
+            (
+                LabelExpr::Or(vec![
+                    label("A"),
+                    LabelExpr::And(vec![label("B"), label("C")]),
+                ]),
+                Vec::new(),
+                false,
+            ),
+            // Wildcard, dynamic, and the degenerate empty chain.
+            (LabelExpr::Wildcard, Vec::new(), false),
+            (dynamic(), Vec::new(), false),
+            (LabelExpr::And(Vec::new()), Vec::new(), false),
+        ];
+        for (expr, want, exact) in rows {
+            let want: Vec<String> = want.into_iter().map(str::to_string).collect();
+            assert_eq!(names(expr.positive_base_labels().iter()), want, "{expr:?}");
+            assert_eq!(
+                expr.is_static_conjunction(),
+                exact,
+                "{expr:?}: a base never implies exactness"
+            );
+            if exact {
+                assert_eq!(
+                    expr.positive_base_labels(),
+                    expr.static_conjunction_labels()
+                        .expect("exactness is the derivation yielding names"),
+                    "{expr:?}: a static conjunction's base is its own operand list"
+                );
+            }
         }
     }
 
