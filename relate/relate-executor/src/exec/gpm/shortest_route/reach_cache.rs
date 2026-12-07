@@ -22,7 +22,7 @@ use relate_core::{NodeId, Result};
 use relate_ir::Direction;
 
 use crate::hash_seed::IdSet;
-use crate::shortest::Search;
+use crate::shortest::{AdmissionIdentity, EdgeAdmission, RelAdmission, Search};
 
 /// The most nodes one reach set holds. A set is `cap` ids at most (about
 /// 16 MiB), charged to the workspace ledger while it lives; a start whose
@@ -89,28 +89,41 @@ enum RelKey {
 }
 
 /// What one search reads of a start: its identity, the hop bound that
-/// shapes the reach set, and the identity of its relationship admission.
-/// The relationship types are the pattern's, fixed for the cache's life.
+/// shapes the reach set, and the identities of its relationship admission
+/// and QPP edge admission (`rels` and `edges`). The relationship types are
+/// the pattern's, fixed for the cache's life.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     start: NodeId,
     dir: Direction,
     max: u32,
+    /// The QPP edge admission orients `(head, tail)` from this.
+    reversed: bool,
     rels: RelKey,
+    edges: RelKey,
+}
+
+impl RelKey {
+    /// The one derivation: no admission, a row-invariant one every row
+    /// shares, or one scoped to its own route.
+    fn of(admission: Option<&AdmissionIdentity>) -> Self {
+        match admission {
+            None => RelKey::None,
+            Some(identity) if identity.row_invariant() => RelKey::Shared,
+            Some(identity) => RelKey::Own(identity.id()),
+        }
+    }
 }
 
 impl Key {
     fn of(search: &Search<'_, '_>, start: NodeId) -> Self {
-        let rels = match &search.rels {
-            None => RelKey::None,
-            Some(admission) if admission.row_invariant() => RelKey::Shared,
-            Some(admission) => RelKey::Own(admission.id()),
-        };
         Key {
             start,
             dir: search.dir,
             max: search.max,
-            rels,
+            reversed: search.is_reversed,
+            rels: RelKey::of(search.rels.as_ref().map(RelAdmission::identity)),
+            edges: RelKey::of(search.edges.as_ref().map(EdgeAdmission::identity)),
         }
     }
 }

@@ -131,6 +131,64 @@ pub(crate) fn cannot_fail_on(expr: &Expr, row: &Row, graph: &ExecGraph<'_>) -> b
     }
 }
 
+/// A literal or a parameter: a value expression that evaluates without a row
+/// and cannot raise.
+pub(crate) fn literal_or_parameter(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Null
+            | Expr::Bool(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::String(_)
+            | Expr::Parameter(_)
+    )
+}
+
+/// Whether evaluating the predicate `conjunct` can never raise, over whatever
+/// the caller calls `own` (its element variables; no row in hand): a
+/// boolean-typed expression — a boolean literal or null, `AND` / `OR` /
+/// `XOR` of such, or an equality / ordering comparison between literals,
+/// parameters and properties of an own variable (a comparison of
+/// incomparable values is null, never an error). A bare variable or
+/// property in predicate position raises on a non-boolean; so do unary
+/// operators, `IN`, arithmetic, regex, functions and subqueries, and a
+/// property of an outer binding.
+pub(crate) fn cannot_raise_over(conjunct: &Expr, own: &dyn Fn(&str) -> bool) -> bool {
+    fn operand(e: &Expr, own: &dyn Fn(&str) -> bool) -> bool {
+        match e {
+            e if literal_or_parameter(e) => true,
+            // Reading a bound name never raises; comparing it never does
+            // either (incomparable values compare to null).
+            Expr::Variable(_) => true,
+            Expr::Property { expr, .. } => {
+                matches!(&**expr, Expr::Variable(v) if v.with_str(own))
+            }
+            _ => false,
+        }
+    }
+    match conjunct {
+        Expr::Null | Expr::Bool(_) => true,
+        Expr::Binary {
+            op: BinaryOp::And | BinaryOp::Or | BinaryOp::Xor,
+            left,
+            right,
+        } => cannot_raise_over(left, own) && cannot_raise_over(right, own),
+        Expr::Binary {
+            op:
+                BinaryOp::Eq
+                | BinaryOp::Neq
+                | BinaryOp::Lt
+                | BinaryOp::Gt
+                | BinaryOp::Lte
+                | BinaryOp::Gte,
+            left,
+            right,
+        } => operand(left, own) && operand(right, own),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use relate_front::parse_and_lower;

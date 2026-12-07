@@ -125,6 +125,10 @@ impl<'r, 'a> TrailWalk<'r, 'a> {
                 }
                 continue;
             }
+            if !self.route.search.admits_interior(next)? {
+                self.leave();
+                continue;
+            }
             let hops = self.route.search.hops(next)?;
             levels.push(Level { hops, next: 0 });
         }

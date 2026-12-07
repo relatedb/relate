@@ -3,20 +3,24 @@
 //! its selected trails the way the GPM walker does.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use relate_core::{Error, NodeId, RelId, Result, Value};
-use relate_ir::{NodePattern, PathPattern};
+use relate_ir::{Expr, NodePattern, PathPattern, RelPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, PreparedBytecode};
-use crate::eval::predicate_holds;
+use crate::eval::{expr_vars, predicate_holds};
 use crate::exec::candidates::node_ok;
 use crate::exec::gpm::{gpm_bind_node, unbounded_dfs_cap};
 use crate::exec::kernels::program::InternedLabels;
-use crate::pattern_walk::{bind_path_names, bind_rel_stub_list, memoized_path_rung};
+use crate::exec::pushdown::conjuncts_hold;
+use crate::pattern_walk::{
+    bind_node_stub, bind_path_names, bind_rel_stub, bind_rel_stub_list, memoized_path_rung,
+};
 use crate::row::{Row, RowRung};
-use crate::shortest::{path_from_trail, Search};
+use crate::shortest::{path_from_trail, EdgeAdmission, Search};
 use crate::ExecGraph;
 
 use super::super::sink::MatchedSink;
@@ -47,6 +51,37 @@ enum PartitionArm {
     Counted(Keep),
     /// The search's own trails.
     Plain,
+}
+
+/// The "does this length run?" gate of one (s, e) pair's length ladder: the
+/// consumer's halt first, then the QPP endpoint admission — the pair's own
+/// fact, asked once at the first positive length (the zero-length path has
+/// no hop for the QPP to take) and not again at later lengths. A `false`
+/// answer ends the ladder.
+pub(super) struct LadderGate {
+    pair: (NodeId, NodeId),
+    endpoints_passed: bool,
+}
+
+impl LadderGate {
+    pub(super) fn new(pair: (NodeId, NodeId)) -> Self {
+        Self {
+            pair,
+            endpoints_passed: false,
+        }
+    }
+
+    pub(super) fn admits(&mut self, route: &Route<'_>, length: u32) -> Result<bool> {
+        if route.halted() {
+            return Ok(false);
+        }
+        if length == 0 || self.endpoints_passed {
+            return Ok(true);
+        }
+        let (s, e) = self.pair;
+        self.endpoints_passed = route.qpp_endpoints_admitted(s, e)?;
+        Ok(self.endpoints_passed)
+    }
 }
 
 /// One routed pattern evaluated against one input row.
@@ -146,12 +181,22 @@ impl<'a> Route<'a> {
             .qpp_inner
             .as_ref()
             .map(|inner| Rc::new(QppFilters::prepare(ctx, inner)));
-        let interior = qpp_filters.as_ref().map(|filters| {
-            let filters = Rc::clone(filters);
-            memoised_verdicts(move |id: NodeId| {
-                Ok(filters.head.admits(ctx, id, row)? && filters.tail.admits(ctx, id, row)?)
-            })
-        });
+        let interior = qpp_filters
+            .as_ref()
+            .filter(|filters| !(filters.head.is_unconstrained() && filters.tail.is_unconstrained()))
+            .map(|filters| {
+                let filters = Rc::clone(filters);
+                memoised_verdicts(move |id: NodeId| {
+                    Ok(filters.head.admits(ctx, id, row)? && filters.tail.admits(ctx, id, row)?)
+                })
+            });
+        let edges = shape
+            .qpp_inner
+            .as_ref()
+            .filter(|inner| !inner.edge_where.is_empty())
+            .map(|inner| {
+                build_edge_admission(ctx, inner, shape.rel, row, caches.next_admission_id())
+            });
         let rel = shape.rel;
         let search = Search {
             graph: ctx.graph,
@@ -167,6 +212,8 @@ impl<'a> Route<'a> {
             bfs: Some(&caches.bfs),
             interior,
             rels: prepared.admission,
+            edges,
+            is_reversed: false,
         };
         let route = Self {
             ctx,
@@ -416,6 +463,9 @@ impl<'a> Route<'a> {
         }
     }
 
+    /// Whether the QPP's head and tail inner filters admit the pair — the
+    /// pair's own fact, independent of any length. Ladders ask it through
+    /// [`LadderGate`]; the plain partition asks once.
     pub(super) fn qpp_endpoints_admitted(&self, head_at: NodeId, tail_at: NodeId) -> Result<bool> {
         let Some(filters) = self.qpp_filters.as_ref() else {
             return Ok(true);
@@ -493,11 +543,11 @@ impl<'a> Route<'a> {
     ) -> Result<()> {
         let max = self.walk_max();
         let mut walk = trail_walk::TrailWalk::new(self, s, e, srow);
+        let mut gate = LadderGate::new((s, e));
         for length in self.shape.min..=max {
-            // The halt fact, at the ladder head like the sibling ladders
-            // (`each_of`, the trail loop, `select_k`): once the consumer
-            // is answered, later lengths walk for nothing.
-            if self.halted() {
+            // The ladder head, like `select_k`'s: the consumer's halt, then
+            // the QPP endpoint gate.
+            if !gate.admits(self, length)? {
                 break;
             }
             if walk.any_of_length(length, out)? {
@@ -614,7 +664,7 @@ enum InnerNodeFilter<'a> {
         labels: InternedLabels<'a>,
         bytecode: Option<Box<RefCell<LazyBytecode>>>,
     },
-    Fallback(&'a NodePattern),
+    Fallback(&'a NodePattern, Vec<&'a Expr>),
 }
 
 impl<'a> InnerNodeFilter<'a> {
@@ -630,8 +680,20 @@ impl<'a> InnerNodeFilter<'a> {
                 labels: InternedLabels::resolve(ctx, node.pattern),
                 bytecode: Some(Box::new(RefCell::new(LazyBytecode::new(code.clone())))),
             },
-            InnerPlan::Fallback => Self::Fallback(node.pattern),
+            InnerPlan::Fallback => Self::Fallback(node.pattern, node.extra_where.clone()),
         }
+    }
+
+    /// Whether this inner node filter imposes neither labels nor predicates,
+    /// so every visible graph node traversed by the search is trivially admitted.
+    fn is_unconstrained(&self) -> bool {
+        matches!(
+            self,
+            Self::Fast {
+                labels,
+                bytecode: None,
+            } if labels.is_empty()
+        )
     }
 
     fn admits(&self, ctx: ExecCtx<'_>, id: NodeId, row: &Row) -> Result<bool> {
@@ -645,7 +707,7 @@ impl<'a> InnerNodeFilter<'a> {
                     None => Ok(true),
                 }
             }
-            Self::Fallback(np) => qpp_node_ok(ctx, id, np, row),
+            Self::Fallback(np, extra) => qpp_node_ok(ctx, id, np, extra, row),
         }
     }
 }
@@ -695,18 +757,79 @@ fn bind_qpp_inner(
     }
 }
 
-/// Evaluate a 1-hop QPP inner node pattern (labels, property map, and optional
-/// inline `WHERE`) against `id` using general tree evaluation.
-fn qpp_node_ok(ctx: ExecCtx<'_>, id: NodeId, np: &NodePattern, row: &Row) -> Result<bool> {
+/// Compile a 1-hop QPP's per-hop `WHERE` conjuncts into an [`EdgeAdmission`]
+/// memoised by `(head_id, rid, tail_id)`.
+fn build_edge_admission<'a>(
+    ctx: ExecCtx<'a>,
+    inner: &QppInner<'a>,
+    rel: &'a RelPattern,
+    row: &Row,
+    id: u64,
+) -> EdgeAdmission<'a> {
+    let head_var = inner.head.pattern.variable.as_ref();
+    let rel_var = rel.variable.as_ref();
+    let tail_var = inner.tail.pattern.variable.as_ref();
+    let row_invariant = inner.edge_where.iter().all(|expr| {
+        if !crate::eval::row_stable(expr) {
+            return false;
+        }
+        let mut vars = HashSet::new();
+        expr_vars(expr, &mut vars);
+        vars.iter().all(|name| {
+            head_var.is_some_and(|v| v == name.as_str())
+                || rel_var.is_some_and(|v| v == name.as_str())
+                || tail_var.is_some_and(|v| v == name.as_str())
+        })
+    });
+    let head_name = head_var.map(|v| v.to_string());
+    let rel_name = rel_var.map(|v| v.to_string());
+    let tail_name = tail_var.map(|v| v.to_string());
+    let edge_where = inner.edge_where.clone();
+    let base_row = row.clone();
+    let memo = memoised_verdicts(move |(head_id, rid, tail_id): (NodeId, RelId, NodeId)| {
+        let mut probe = base_row.clone();
+        if let Some(ref name) = head_name {
+            probe.insert(name.clone(), bind_node_stub(ctx.graph, head_id));
+        }
+        if let Some(ref name) = rel_name {
+            probe.insert(name.clone(), bind_rel_stub(ctx.graph, rid));
+        }
+        if let Some(ref name) = tail_name {
+            probe.insert(name.clone(), bind_node_stub(ctx.graph, tail_id));
+        }
+        conjuncts_hold(ctx.graph, &probe, &edge_where, ctx.params)
+    });
+    EdgeAdmission::new(
+        Rc::new(move |head_id, rid, tail_id| memo((head_id, rid, tail_id))),
+        row_invariant,
+        id,
+    )
+}
+
+/// Evaluate a 1-hop QPP inner node pattern (labels, property map, optional
+/// inline `WHERE`, and any promoted QPP-level `WHERE` conjuncts) against `id`
+/// using general tree evaluation.
+fn qpp_node_ok(
+    ctx: ExecCtx<'_>,
+    id: NodeId,
+    np: &NodePattern,
+    extra: &[&Expr],
+    row: &Row,
+) -> Result<bool> {
     if !node_ok(ctx.graph, id, np, row, ctx.params)? {
         return Ok(false);
     }
-    let Some(where_expr) = &np.where_clause else {
+    if np.where_clause.is_none() && extra.is_empty() {
         return Ok(true);
-    };
+    }
     let mut probe = row.clone();
     if !gpm_bind_node(ctx.graph, np, id, &mut probe) {
         return Ok(false);
     }
-    predicate_holds(ctx.graph, &probe, where_expr, ctx.params)
+    if let Some(where_expr) = &np.where_clause {
+        if !predicate_holds(ctx.graph, &probe, where_expr, ctx.params)? {
+            return Ok(false);
+        }
+    }
+    conjuncts_hold(ctx.graph, &probe, extra, ctx.params)
 }
