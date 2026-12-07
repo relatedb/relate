@@ -9,6 +9,7 @@ use relate_planner::{plan_with_stats, MatchStrategy};
 
 use super::intersect::{take_wcoj_engagements, with_wcoj_disabled};
 use crate::exec::graph_stats::GraphStats;
+use crate::exec::kernels::with_kernels_disabled;
 use crate::exec::parallel_budget::with_min_parallel_work_units;
 use crate::exec::test_support::{exec_cypher, profiled, same_rows, try_exec_cypher_params};
 use crate::graph::Graph;
@@ -480,4 +481,140 @@ fn fused_wcoj_parallel_vs_serial_parity() {
             "serial vs parallel mismatch for fused WCOJ query: {q}"
         );
     }
+}
+
+#[test]
+fn miniature_snowflake_parity_and_profile_db_hits_avoid_city_cartesian() {
+    // 5 countries x 6 cities/country (= 30 cities) x 5 persons/city (= 150 persons)
+    // with sparse :KNOWS edges. The naive `country -> city1 x city2 x city3`
+    // Cartesian product materializes 5 * 6^3 = 1,080 city triples and 5,400
+    // person1 tuples before checking :KNOWS; cost-based directed-fanout
+    // ordering must stay dramatically below that.
+    let g = Graph::default();
+    g.begin_write().unwrap();
+
+    let n_countries = 5usize;
+    let cities_per_country = 6usize;
+    let persons_per_city = 5usize;
+
+    let mut persons_by_country: Vec<Vec<i64>> = Vec::with_capacity(n_countries);
+    for c_idx in 0..n_countries {
+        let country = g
+            .create_node(
+                vec!["Country".into()],
+                BTreeMap::from([("id".into(), Value::Int(c_idx as i64))]),
+            )
+            .unwrap();
+        let mut country_persons = Vec::with_capacity(cities_per_country * persons_per_city);
+        for ci in 0..cities_per_country {
+            let city = g
+                .create_node(
+                    vec!["City".into()],
+                    BTreeMap::from([("id".into(), Value::Int((c_idx * 100 + ci) as i64))]),
+                )
+                .unwrap();
+            g.create_rel(city, country, "IS_PART_OF".into(), BTreeMap::new())
+                .unwrap();
+            for pi in 0..persons_per_city {
+                let person = g
+                    .create_node(
+                        vec!["Person".into()],
+                        BTreeMap::from([(
+                            "id".into(),
+                            Value::Int((c_idx * 1000 + ci * 10 + pi) as i64),
+                        )]),
+                    )
+                    .unwrap();
+                g.create_rel(person, city, "IS_LOCATED_IN".into(), BTreeMap::new())
+                    .unwrap();
+                country_persons.push(person);
+            }
+        }
+        // Two sparse triangles within each country across different cities.
+        for &(a, b, c) in &[(0usize, 5usize, 10usize), (15usize, 20usize, 25usize)] {
+            g.create_rel(
+                country_persons[a],
+                country_persons[b],
+                "KNOWS".into(),
+                BTreeMap::new(),
+            )
+            .unwrap();
+            g.create_rel(
+                country_persons[b],
+                country_persons[c],
+                "KNOWS".into(),
+                BTreeMap::new(),
+            )
+            .unwrap();
+            g.create_rel(
+                country_persons[c],
+                country_persons[a],
+                "KNOWS".into(),
+                BTreeMap::new(),
+            )
+            .unwrap();
+        }
+        persons_by_country.push(country_persons);
+    }
+
+    // Add a few cross-country KNOWS edges (must not form same-country matches).
+    for c_idx in 0..n_countries {
+        let next_c = (c_idx + 1) % n_countries;
+        g.create_rel(
+            persons_by_country[c_idx][0],
+            persons_by_country[next_c][0],
+            "KNOWS".into(),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    }
+
+    g.commit_write();
+
+    let query = "\
+        MATCH (country:Country) \
+        MATCH (city1:City)-[:IS_PART_OF]->(country) \
+        MATCH (city2:City)-[:IS_PART_OF]->(country) \
+        MATCH (city3:City)-[:IS_PART_OF]->(country) \
+        MATCH (person1:Person)-[:IS_LOCATED_IN]->(city1) \
+        MATCH (person2:Person)-[:IS_LOCATED_IN]->(city2) \
+        MATCH (person3:Person)-[:IS_LOCATED_IN]->(city3) \
+        MATCH (person1)-[:KNOWS]-(person2) \
+        MATCH (person2)-[:KNOWS]-(person3) \
+        MATCH (person3)-[:KNOWS]-(person1) \
+        RETURN count(*)";
+
+    assert_head_strategy_wcoj(&g, query);
+
+    let _ = take_wcoj_engagements();
+    let wcoj_res = exec_cypher(&g, query);
+    assert!(
+        take_wcoj_engagements() >= 1,
+        "WCOJ must engage on miniature snowflake"
+    );
+    let no_kernels_res = with_kernels_disabled(|| exec_cypher(&g, query));
+    assert!(
+        same_rows(&wcoj_res, &no_kernels_res),
+        "miniature snowflake parity mismatch: wcoj={:?}, no_kernels={:?}",
+        wcoj_res.rows,
+        no_kernels_res.rows
+    );
+    // 5 countries x 2 triangles x 6 directed permutations of (p1, p2, p3) = 60.
+    assert_eq!(wcoj_res.rows, vec![vec![Value::Int(60)]]);
+
+    let wcoj_prof = profiled(&g, query);
+    assert!(
+        !wcoj_prof
+            .iter()
+            .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
+        "miniature snowflake must not fall back to Walker"
+    );
+    let wcoj_hits: u64 = wcoj_prof.iter().map(|r| r.reads.total()).sum();
+    // Naive `country -> city1 x city2 x city3 -> person1` expands 5 * 6^3 * 5 = 5,400
+    // intermediate tuples before any :KNOWS check. Cost-based ordering stays well below
+    // that threshold.
+    assert!(
+        wcoj_hits < 1_500,
+        "cost-based WCOJ db_hits ({wcoj_hits}) must stay dramatically below naive city Cartesian product (>5,400)"
+    );
 }

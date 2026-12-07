@@ -20,6 +20,8 @@ mod strategy;
 #[cfg(test)]
 mod strategy_tests;
 mod wcoj;
+#[cfg(test)]
+mod wcoj_tests;
 
 pub use estimate::{
     best_seek, crossover_scan_rows, endpoint_estimate, plain_limit_declines_mixed_union,
