@@ -13,19 +13,22 @@
 
 use super::*;
 
-/// Endpoints resolve by label: a node reference resolves to the node's
-/// identifying label (an explicit label must spell it exactly), and a
-/// label-only endpoint is a plain label reference with no
-/// declared-type implication.
+/// Endpoints resolve by label: a node reference to a declared node type
+/// resolves to its identifying label with `implies: true` (an explicit
+/// label must spell it exactly), and a label-only endpoint is a plain
+/// label reference with no declared-type implication.
 #[test]
 fn endpoints_resolve_by_label() {
-    let doc = doc(r#","nodes":{"a":{"label":"A"},
-             "b":{"labels":{"identifier":"B"}}},
+    let doc = doc(
+        r#","nodes":{"a":{"label":"A","properties":{"p":{"type":"STRING"}}},
+             "b":{"labels":{"identifier":"B"},"properties":{"p":{"type":"STRING"}}}},
              "relationships":{
              "node-only":{"type":"R1","from":{"node":"a"},"to":{"node":"b"}},
              "labeled":{"type":"R2","from":{"node":"a","label":"A"},
                                   "to":{"node":"b","label":"B"}},
-             "label-only":{"type":"R3","from":{"label":"Trailer"},"to":{"node":"a"}}}"#);
+             "label-only":{"type":"R3","from":{"label":"Trailer"},"to":{"node":"a"}},
+             "label-only-declared":{"type":"R4","from":{"label":"A"},"to":{"node":"b"}}}"#,
+    );
     let mapping = to_graph_type_body(&doc).expect("converts");
     let endpoints: Vec<(GraphTypeElementRef, GraphTypeElementRef)> = mapping
         .body
@@ -39,7 +42,87 @@ fn endpoints_resolve_by_label() {
             (label_ref("A", true), label_ref("B", true)),
             (label_ref("A", true), label_ref("B", true)),
             (label_ref("Trailer", false), label_ref("A", true)),
+            (label_ref("A", false), label_ref("B", true)),
         ]
+    );
+}
+
+/// A node entry with no representable content is dropped from
+/// `node_types` — its constraints target the label without `implies`,
+/// and relationship endpoints referencing it must do the same so the
+/// body never carries `(:Label =>)` for an undeclared node type. Nodes
+/// that survive via implied labels or `ANY NOT NULL` keep `implies`.
+#[test]
+fn endpoints_to_dropped_nodes_stay_plain_label_refs() {
+    let doc = doc(r#","nodes":{
+             "item":{"label":"Item","properties":{"name":{"type":"STRING"}}},
+             "tag":{"label":"Tag"},
+             "other_empty":{"label":"OtherEmpty"},
+             "unrep_opt":{"label":"UnrepOpt","properties":{"misc":{"type":"ANY"}}},
+             "implied_only":{"labels":{"identifier":"ImpliedOnly","implied":["Thing"]}},
+             "unrep_req":{"label":"UnrepReq","properties":{"id":{"type":"ANY","must_exist":true}}}},
+             "relationships":{
+             "tagged":{"type":"TAGGED","from":{"node":"item"},"to":{"node":"tag"}},
+             "both_empty":{"type":"LINKED","from":{"node":"tag","label":"Tag"},"to":{"node":"other_empty"}},
+             "to_unrep_opt":{"type":"HAS_MISC","from":{"node":"item"},"to":{"node":"unrep_opt"}},
+             "to_implied":{"type":"IS_IMPLIED","from":{"node":"item"},"to":{"node":"implied_only"}},
+             "to_unrep_req":{"type":"HAS_REQ","from":{"node":"item"},"to":{"node":"unrep_req"}}}"#);
+    let mapping = to_graph_type_body(&doc).expect("converts");
+    let endpoints: Vec<(SmallName, GraphTypeElementRef, GraphTypeElementRef)> = mapping
+        .body
+        .edge_types
+        .iter()
+        .map(|edge| {
+            (
+                edge.identifying_label.clone(),
+                edge.source.clone(),
+                edge.target.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        endpoints,
+        [
+            (
+                SmallName::from_name("TAGGED"),
+                label_ref("Item", true),
+                label_ref("Tag", false),
+            ),
+            (
+                SmallName::from_name("LINKED"),
+                label_ref("Tag", false),
+                label_ref("OtherEmpty", false),
+            ),
+            (
+                SmallName::from_name("HAS_MISC"),
+                label_ref("Item", true),
+                label_ref("UnrepOpt", false),
+            ),
+            (
+                SmallName::from_name("IS_IMPLIED"),
+                label_ref("Item", true),
+                label_ref("ImpliedOnly", true),
+            ),
+            (
+                SmallName::from_name("HAS_REQ"),
+                label_ref("Item", true),
+                label_ref("UnrepReq", true),
+            ),
+        ]
+    );
+    assert!(
+        mapping
+            .skipped
+            .contains(&"element type tag has no representable content".to_owned()),
+        "{:?}",
+        mapping.skipped
+    );
+    assert!(
+        mapping
+            .skipped
+            .contains(&"element type unrep_opt has no representable content".to_owned()),
+        "{:?}",
+        mapping.skipped
     );
 }
 

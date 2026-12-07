@@ -1310,6 +1310,13 @@ CREATE GRAPH TYPE SOGraph AS {
 };
 ```
 
+A single-label node element type with no implied labels and no properties
+(`(:Tag =>)` or `(:Tag => {})`) is rejected as ineffectual — a declared
+node type must carry at least one property declaration or implied label
+(for example `(:Tag => :Thing)`). Relationship endpoints can still constrain
+a label without declaring a node type for it by using a plain label
+reference without `=>` (for example `(:Question =>)-[:TAGGED =>]->(:Tag)`).
+
 `CREATE GRAPH TYPE` only registers a named type; the database's *current*
 graph type is separate and stays empty until set (Neo4j behaves the same
 way, but offers no promotion statement). Promote a declared type with
