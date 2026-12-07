@@ -158,7 +158,7 @@ saphyr-parser = { version = "0.2", default-features = false }
 ontology-graph-spec = { version = "0.14.4", features = ["schema-validation"] }
 
 # REPL
-rustyline = "14"
+rustyline = "19"
 crossterm = "0.28"
 
 # Python bindings
