@@ -19,7 +19,7 @@ use relate_ir::{Expr, LabelScanShape, NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::BATCH_ROWS;
-use crate::eval::{eval, predicate_holds, predicate_value_holds};
+use crate::eval::predicate_holds;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::{bind_node_stub, binding, leaf_seek, node_candidate_stream, Binding};
 use crate::row::Row;
@@ -164,7 +164,7 @@ fn eval_zero_hop_batch(
         }
         let mut holds = true;
         for conj in conjuncts {
-            if !predicate_value_holds(&eval(graph, scratch_row, conj, params)?)? {
+            if !predicate_holds(graph, scratch_row, conj, params)? {
                 holds = false;
                 break;
             }

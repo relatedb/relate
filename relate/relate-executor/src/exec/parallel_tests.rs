@@ -797,9 +797,10 @@ fn parallel_call_union_arms_parity_error_overlay_and_cancel() {
     let ser_err = with_query_threads(1, || execute(&view, &err_req))
         .err()
         .expect("expected error in serial UNION arm");
-    let par_err = with_query_threads(4, || execute(&view, &err_req))
-        .err()
-        .expect("expected error in parallel UNION arm");
+    let par_err =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &err_req)))
+            .err()
+            .expect("expected error in parallel UNION arm");
     assert_eq!(ser_err.to_string(), par_err.to_string());
 
     // Uncommitted write scratch overlay sees pending writes
@@ -810,16 +811,20 @@ fn parallel_call_union_arms_parity_error_overlay_and_cancel() {
     let u_req = ExecRequest::new(&u_logical, &params, queries[0]);
     let write_view = ExecGraph::write(&graph, &pending);
     let ser = with_query_threads(1, || execute(&write_view, &u_req)).unwrap();
-    let par = with_query_threads(4, || execute(&write_view, &u_req)).unwrap();
+    let par =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&write_view, &u_req)))
+            .unwrap();
     assert_eq!(ser.rows, par.rows);
 
     // Cancellation propagation
     let cancel = CancelToken::new();
     cancel.cancel();
     let cancelled_view = ExecGraph::read(&graph).with_cancel(Some(&cancel));
-    let err = with_query_threads(4, || execute(&cancelled_view, &u_req))
-        .err()
-        .expect("expected Cancelled");
+    let err = with_min_parallel_work_units(1, || {
+        with_query_threads(4, || execute(&cancelled_view, &u_req))
+    })
+    .err()
+    .expect("expected Cancelled");
     assert!(
         matches!(err, Error::Cancelled),
         "expected Cancelled, got {err:?}"

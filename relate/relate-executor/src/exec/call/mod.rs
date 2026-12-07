@@ -575,6 +575,10 @@ fn execute_query_seeded_in_scope(
         && seeds.len() <= 1
         && seeds.iter().all(Row::is_empty)
         && scope.scope_row().is_none_or(Row::is_empty)
+        && query
+            .parts
+            .iter()
+            .any(|p| p.clauses.iter().any(|c| matches!(c, Clause::Match { .. })))
         && relate_planner::reject_subquery_expression_body(query, &mut |name| {
             crate::procedure_registry::call_is_write(graph.base(), name)
         })
@@ -584,9 +588,14 @@ fn execute_query_seeded_in_scope(
         let principal = qctx.principal;
         let has_scope = scope.scope_row().is_some();
         let empty_scope = Row::new();
+        let graph_work = graph
+            .base()
+            .approx_node_count()
+            .saturating_add(graph.base().pattern_all_rel_rows());
         super::union::try_run_union_arms_parallel(
             ExecCtx::new(graph, params).with_principal(principal),
             part_count,
+            graph_work,
             |worker_ctx, part_idx| {
                 let worker_qctx = QueryCtx::new(query_text).with_principal(principal);
                 let part = &query.parts[part_idx];

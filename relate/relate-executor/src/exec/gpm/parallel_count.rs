@@ -17,7 +17,7 @@ use relate_ir::{Expr, MatchMode, NodePattern, PathPattern, PatternElement};
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::eval::{eval, predicate_value_holds};
+use crate::eval::predicate_holds;
 use crate::exec::agg_fold::{finish_folded_rows, FoldOutput, FoldedReturn};
 use crate::exec::parallel;
 use crate::exec::parallel_budget;
@@ -89,7 +89,7 @@ fn count_gpm_seed_chunks(
             return Ok(());
         }
         for conj in conjuncts {
-            if !predicate_value_holds(&eval(ctx.graph, &state.row, conj, ctx.params)?)? {
+            if !predicate_holds(ctx.graph, &state.row, conj, ctx.params)? {
                 return Ok(());
             }
         }

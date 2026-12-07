@@ -619,16 +619,12 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
                 .iter()
                 .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)))
     }) {
-        let match_mode = match ctx.clauses.first() {
-            Some(relate_ir::Clause::Match { match_mode, .. }) => *match_mode,
-            _ => relate_ir::MatchMode::DifferentRelationships,
-        };
         return super::gpm::try_fold_gpm_parallel_count(
             graph,
             rows,
             patterns,
             where_clause,
-            match_mode,
+            ctx.match_mode,
             &output,
             params,
         );

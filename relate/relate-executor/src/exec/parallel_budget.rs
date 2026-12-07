@@ -356,11 +356,18 @@ pub(super) fn zero_hop_filter_budget(n_starts: usize, has_subquery: bool) -> Par
 }
 
 /// Budget for independent read-only `UNION` / `UNION ALL` arms: one chunk per
-/// arm, scaling workers up to `min(part_count, max_workers)`.
-pub(super) fn union_arms_budget(part_count: usize) -> ParallelBudget {
+/// arm, volume-gated by `graph_work` against `min_work_units()` so small-graph
+/// or trivial `UNION` bodies never pay thread-spawn overhead, while scaling
+/// workers up to `min(part_count, max_workers)` once above threshold.
+pub(super) fn union_arms_budget(part_count: usize, graph_work: u64) -> ParallelBudget {
     let arms = u64::try_from(part_count).unwrap_or(u64::MAX);
+    let est = if graph_work < min_work_units() {
+        graph_work
+    } else {
+        graph_work.max(arms.saturating_mul(WORK_PER_WORKER))
+    };
     ParallelBudget {
-        est_work_units: arms.saturating_mul(WORK_PER_WORKER),
+        est_work_units: est,
         min_chunk: 1,
         max_chunk: 1,
     }
@@ -528,17 +535,19 @@ mod tests {
         assert_eq!(plain.est_work_units, 1_000);
         assert_eq!(plain.decide(1_000, 4), None);
 
-        // Union arms: 1 arm declines; 2..4 arms scale to min(arms, max_workers)
-        assert_eq!(union_arms_budget(1).decide(1, 4), None);
+        // Union arms: 1 arm declines; small graph work declines; above threshold
+        // scales to min(arms, max_workers)
+        assert_eq!(union_arms_budget(1, 100_000).decide(1, 4), None);
+        assert_eq!(union_arms_budget(3, 1_000).decide(3, 8), None);
         assert_eq!(
-            union_arms_budget(3).decide(3, 8),
+            union_arms_budget(3, 100_000).decide(3, 8),
             Some(ParallelDecision {
                 workers: 3,
                 chunk_size: 1,
             })
         );
         assert_eq!(
-            union_arms_budget(6).decide(6, 4),
+            union_arms_budget(6, 100_000).decide(6, 4),
             Some(ParallelDecision {
                 workers: 4,
                 chunk_size: 1,

@@ -514,6 +514,7 @@ fn u64_weight_overflow_declines_cleanly_without_leaking() {
             params: &params,
             patterns,
             where_clause: where_clause.as_ref(),
+            match_mode: MatchMode::RepeatableElements,
             tail,
         };
         let entry = CountEntry::open_any_mode(&fold_ctx).expect("count entry");

@@ -184,6 +184,7 @@ fn retain_first_seen(rows: &mut Vec<Vec<Value>>, seen: &mut DistinctSet) -> Resu
 pub(crate) fn try_run_union_arms_parallel<F>(
     ctx: ExecCtx<'_>,
     part_count: usize,
+    graph_work: u64,
     run_arm: F,
 ) -> Result<Option<Vec<QueryResult>>>
 where
@@ -193,7 +194,7 @@ where
         return Ok(None);
     }
     let indices: Vec<usize> = (0..part_count).collect();
-    let budget = super::parallel_budget::union_arms_budget(part_count);
+    let budget = super::parallel_budget::union_arms_budget(part_count, graph_work);
     let init: Vec<Option<QueryResult>> = (0..part_count).map(|_| None).collect();
     let Some(slots) = super::parallel::run_chunks_parallel(
         ctx,

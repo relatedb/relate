@@ -91,6 +91,7 @@ pub(crate) struct FoldCtx<'a> {
     pub(super) params: &'a BTreeMap<String, Value>,
     pub(super) patterns: &'a [PathPattern],
     pub(super) where_clause: Option<&'a Expr>,
+    pub(super) match_mode: MatchMode,
     pub(super) tail: &'a [Clause],
 }
 
@@ -140,6 +141,7 @@ pub(crate) fn try_match_folds(
         params,
         patterns,
         where_clause: where_clause.as_ref(),
+        match_mode: *match_mode,
         tail,
     };
     for (rung, kernel) in ANY_MODE_RUNGS {
