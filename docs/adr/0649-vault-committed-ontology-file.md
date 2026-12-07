@@ -169,3 +169,17 @@ wait on the catalog row holding them, and a `db.ontology.apply` or
 graph-type DDL on a file-backed store changes machine state the next
 open re-wins — an eventual-consistency seam to close with provenance,
 not with a second source of truth.
+
+## Later references
+
+- [ADR-0806](./0806-vault-label-keys.md) extends the key declarations
+  this ADR binds to the labels a file *carries*, not only its
+  directory: a `labels:` entry that folds to a walked label directory
+  claims that label's declared key like a directory file does — the
+  declared key mirrors the claiming file's name segment, and the
+  identity is unique across every carrier. A declared key for a label
+  no walked directory carries stays inert at the binding: a claim a
+  wikilink stub carries enforces against the stub's own key (the
+  learned record or the default), and the declaration binds at the
+  next open, when the stub's checkpoint has walked the label's
+  directory.

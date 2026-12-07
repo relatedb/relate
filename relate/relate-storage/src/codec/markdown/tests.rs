@@ -522,52 +522,6 @@ fn fail_closed_rules() {
     assert!(err.to_string().contains("share the key value"), "{err}");
 }
 
-/// Checkpoints a one-node `Source` graph carrying `properties` and
-/// returns the refusal text.
-fn checkpoint_refusal(properties: Arc<PropertyMap>) -> String {
-    let store = crate::memory_store_with_codec(SnapshotCodecKind::Markdown).unwrap();
-    let graph = Graph::default();
-    graph
-        .load_checkpoint_node(Node {
-            id: 1,
-            labels: Arc::new(vec!["Source".into()]),
-            properties,
-        })
-        .unwrap();
-    graph.set_next_node_id(2);
-    graph.set_commit_ts(1);
-    crate::checkpoint(&store, &graph, None)
-        .unwrap_err()
-        .to_string()
-}
-
-#[test]
-fn key_choice_refusals_name_the_committed_ontology_file() {
-    // The refusals that fire on the choice of key property carry the one
-    // remedy suffix (REL8-1997): the committed ontology file declares
-    // per-label keys, so a bad learned-or-inferred key is fixable by
-    // declaration. The expected suffix is the helper's own output.
-    let remedy = super::checkpoint::key_property_remedy("Source");
-    let cases: [(&str, Arc<PropertyMap>, &str); 3] = [
-        ("missing key property", no_props(), "has no 'name' property"),
-        (
-            "non-string key value",
-            props(&[("name", int(42))]),
-            "key property 'name' must be a string",
-        ),
-        (
-            "empty key value",
-            props(&[("name", string(""))]),
-            "no representable characters",
-        ),
-    ];
-    for (case, properties, lead) in cases {
-        let err = checkpoint_refusal(properties);
-        assert!(err.contains(lead), "{case}: {err}");
-        assert!(err.ends_with(&remedy), "{case}: {err}");
-    }
-}
-
 #[test]
 fn type_and_labels_properties_round_trip_through_demotion() {
     let graph = Graph::default();
@@ -677,6 +631,8 @@ fn node_and_relationship_ids_are_stable_across_checkpoints() {
 /// The ADR-0460 body-properties suite, split from this file's shared
 /// builders (the no-1k-line rule).
 mod bodies;
+
+mod label_keys;
 
 mod legacy_adoption;
 mod normalization;

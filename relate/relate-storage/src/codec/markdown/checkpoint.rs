@@ -4,11 +4,13 @@
 //! the render, and the copy-on-write journaled apply, each one named
 //! pass below in pipeline order; [`checkpoint_at`] is the wiring.
 //!
-//! Extracted from `mod.rs` (the no-1k-line rule, LABS-311).
+//! Extracted from `mod.rs` (the no-1k-line rule, LABS-311); the
+//! label-key rule (ADR-0806) lives in [`super::label_keys`] — this
+//! file's plan loop drives its write-side wrapper.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use relate_core::{Error, Node, Relationship, Result, Value};
+use relate_core::{Error, Node, Relationship, Result};
 use relate_engine_api::{CheckpointTheater, GraphExport, IndexKindSpec};
 use relate_markdown as md;
 use serde_json::Value as Json;
@@ -18,6 +20,7 @@ use super::super::convert::props_to_cypher_json;
 use super::super::model::SnapshotContents;
 use super::super::SnapshotCodecKind;
 use super::journal;
+use super::label_keys::{extract_key_value, sanitize_key_name, Carrier, LabelKeyPlan};
 use super::manifest::{read_manifest, write_manifest, FileStat, LearnedSchema, VaultManifest};
 use super::vault::{prune_empty_dirs, vault_matches, vault_stats, walk_vault, walk_view_paths};
 use super::views;
@@ -203,35 +206,17 @@ fn plan_node_files(
     // `ada` of one label both render (and overwrite each other on
     // case-insensitive filesystems).
     let mut planned_folded: BTreeSet<String> = BTreeSet::new();
+    let mut label_keys = LabelKeyPlan::of(learned);
     for node in nodes {
         let paths = PlanPaths {
             existing_folded,
             planned_folded: &planned_folded,
         };
-        let plan = plan_node(node, learned, &paths)?;
+        let plan = plan_node(node, &mut label_keys, &paths)?;
         planned_folded.insert(md::fold_case(&plan.path));
         plans.insert(node.id, plan);
     }
     Ok(plans)
-}
-
-/// The key-choice refusals' one remedy suffix (REL8-1997): a
-/// learned-or-inferred key property is not the only spelling — the
-/// vault's committed ontology file (ADR-0649) declares per-label key
-/// properties, and its declarations bind the load and the checkpoint
-/// alike. Every refusal that fires on the *choice* of key property
-/// carries this suffix through the one helper, never a hand-spelled
-/// copy per message; the file-name spellings come from the ontology
-/// module's one table.
-pub(super) fn key_property_remedy(label: &str) -> String {
-    format!(
-        "pin another property by declaring key: true on the :{label} node type \
-         in the vault's committed ontology file ({} or {} at the vault root, or \
-         the file {}'s markdown.ontology names)",
-        super::ontology::VAULT_ONTOLOGY_YAML,
-        super::ontology::VAULT_ONTOLOGY_JSON,
-        relate_core::STORE_CONFIG_FILE
-    )
 }
 
 /// One node's key choice: the primary label, the learned key property's
@@ -243,61 +228,33 @@ struct KeyChoice<'a> {
     name: String,
 }
 
-/// The one constructor of the key-choice refusals (REL8-1997): `message`
-/// is the refusal's complete lead text (its own prefix included); the
-/// shared remedy suffix and separator are owned here, never per message.
-fn key_choice_refusal(message: String, label: &str, vault_prefixed: bool) -> Error {
-    let text = format!("{message}; {}", key_property_remedy(label));
-    if vault_prefixed {
-        md::vault_error(text)
-    } else {
-        Error::storage(text)
-    }
-}
-
 /// The node's key-choice pass: primary-label resolution, the key
-/// property lookup (missing vs non-string), and the name sanitization —
-/// the three refusals that fire on the choice of key property.
-fn key_choice<'a>(node: &'a Node, learned: &LearnedSchema) -> Result<KeyChoice<'a>> {
+/// property lookup (the plan's one fold-resolved view through
+/// [`LabelKeyPlan::key_for`] — missing vs non-string, through the one
+/// extraction [`super::label_keys::extract_key_value`] the extra-label
+/// enforcement shares), and the name sanitization — the three
+/// refusals that fire on the choice of key property. The primary key
+/// sanitizes to *derive* its name (the planned filename) through the
+/// one shared sanitize step ([`super::label_keys::sanitize_key_name`]);
+/// an extra-label carrier sanitizes inside the label-key mirror check
+/// while comparing against the planned name — the one distinction
+/// between the two crossings of the same step.
+fn key_choice<'a>(node: &'a Node, label_keys: &LabelKeyPlan) -> Result<KeyChoice<'a>> {
     let primary = primary_label(node).ok_or_else(|| {
         md::vault_error(format!(
             "node {} has no label; the markdown vault requires at least one label per node",
             node.id
         ))
     })?;
-    // The by-label inference pass keyed every labeled node, so the
-    // missing-key case is the authored error below, never a silent default.
-    let key_name = learned
-        .keys
-        .get(primary)
+    // The by-label inference pass keyed every labeled node, so every
+    // primary resolves in the plan's fold view and the missing-key
+    // case is the authored error below, never a silent default.
+    let key_name = label_keys
+        .key_for(primary)
         .expect("the by-label inference pass keyed every labeled node")
-        .clone();
-    let key_value = match node.properties.get(&key_name) {
-        Some(Value::String(value)) => value.as_ref(),
-        None => {
-            return Err(key_choice_refusal(
-                format!(
-                    "node {} of label {primary} has no '{key_name}' property; the markdown \
-                     vault requires a non-null unique '{key_name}' on :{primary}",
-                    node.id
-                ),
-                primary,
-                true,
-            ))
-        }
-        Some(_) => {
-            return Err(key_choice_refusal(
-                format!(
-                    "node {} of label {primary}: key property '{key_name}' must be a string",
-                    node.id
-                ),
-                primary,
-                true,
-            ))
-        }
-    };
-    let name = md::sanitize_name_path(key_value)
-        .map_err(|e| key_choice_refusal(format!("node {}: {e}", node.id), primary, false))?;
+        .to_string();
+    let key_value = extract_key_value(node, primary, &key_name)?;
+    let name = sanitize_key_name(Carrier::Node(node.id), primary, key_value)?;
     Ok(KeyChoice {
         primary,
         key_name,
@@ -311,17 +268,23 @@ fn key_choice<'a>(node: &'a Node, learned: &LearnedSchema) -> Result<KeyChoice<'
 /// primary-label resolution, the key-property extraction and type
 /// gate, the name/label sanitization, the placement decision (the
 /// :Vault root round-trip or a sanitized label directory, each arm
-/// validating its own precondition), the reserved-view refusal, and
-/// the fold-collision refusal. Returns the node's [`NodePlan`];
-/// read-only over the plan's two path views ([`PlanPaths`]) — the
-/// fold that calls this records each plan beside the set.
-fn plan_node(node: &Node, learned: &LearnedSchema, paths: &PlanPaths<'_>) -> Result<NodePlan> {
+/// validating its own precondition), the reserved-view refusal, the
+/// fold-collision refusal, and the label-key registration and
+/// validation ([`LabelKeyPlan::enforce`], ADR-0806). Returns the
+/// node's [`NodePlan`]; read-only over the plan's two path views
+/// ([`PlanPaths`]) — the fold that calls this records each plan
+/// beside the set.
+fn plan_node(
+    node: &Node,
+    label_keys: &mut LabelKeyPlan,
+    paths: &PlanPaths<'_>,
+) -> Result<NodePlan> {
     let KeyChoice {
         primary,
         key_name,
         key_value,
         name,
-    } = key_choice(node, learned)?;
+    } = key_choice(node, label_keys)?;
     // The placement decision, made once (ADR-0406 §2): the engine never
     // writes to the vault root — a :Vault node round-trips only into
     // the exact root path it loaded from, decided by provenance (the
@@ -395,18 +358,24 @@ fn plan_node(node: &Node, learned: &LearnedSchema, paths: &PlanPaths<'_>) -> Res
     let vault_key = vault_key(placement.link_label(), &name);
     let mut labels = node.labels.as_ref().clone();
     labels.sort();
-    // `extra_labels` slices past the primary: `primary_label` picks the
-    // alphabetically-first label and `key_choice` refused label-less
-    // nodes, so after the sort `labels[0]` is the primary — pinned
-    // here, at the slicing site, beside the invariant that elsewhere
-    // establishes it.
-    debug_assert_eq!(labels.first().map(String::as_str), Some(primary));
+    // `split_first` slices the primary off its extras once — the same
+    // slice feeds the label-key enforcement and the plan's own
+    // `extra_labels`: the sort puts the primary (the
+    // alphabetically-first label `key_choice` chose) first, and
+    // `key_choice` refused label-less nodes, so the slice is never
+    // empty; the assert pins the primary at the one site that knows
+    // the sort order.
+    let (sorted, extra_labels) = labels
+        .split_first()
+        .expect("key_choice refused label-less nodes");
+    debug_assert_eq!(sorted.as_str(), primary);
+    label_keys.enforce(node, primary, &name, extra_labels)?;
     let plan = NodePlan {
         primary: primary.to_string(),
         placement,
         name,
         vault_key,
-        extra_labels: labels[1..].to_vec(),
+        extra_labels: extra_labels.to_vec(),
         path,
     };
     Ok(plan)

@@ -593,3 +593,13 @@ those numbers.
   promised never shipped). The `raw_files` sidecar record and the
   checkpoint's raw-passthrough machinery are gone; the env-gated
   public-vault corpus only opens vaults whose frontmatter parses.
+- [ADR-0806](./0806-vault-label-keys.md) extends §2's identity rule to
+  every label a file carries: a `labels:` entry that folds to a walked
+  label directory — or to a label a wikilink stub carries, which the
+  stub's checkpoint turns into a walked directory — claims that
+  label's key like a directory file does — the key property mirrors
+  the claiming file's name segment (a missing one takes it), the
+  identity is unique across every carrier, and a full-form wikilink
+  onto a claimed identity refuses instead of stubbing a second
+  carrier. The checkpoint plan enforces the same shapes over the
+  graph.

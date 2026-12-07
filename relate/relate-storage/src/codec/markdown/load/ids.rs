@@ -18,6 +18,7 @@ use relate_markdown as md;
 
 use super::super::super::convert::props_from_cypher_json;
 use super::super::super::model::INSTALL_SLICE_ROWS;
+use super::super::label_keys::{claim_identity, ClaimTable};
 use super::super::manifest::VaultManifest;
 use super::super::vault::file_name;
 use super::super::{rel_identity, vault_key, DEFAULT_KEY_PROPERTY};
@@ -291,6 +292,59 @@ impl<'a> WalkedLabelIndex<'a> {
     }
 }
 
+/// The link pass's stub record (ADR-0806's enforced-set input): the
+/// labels the pass materialized a stub under — each with the key
+/// property its stub carries — and the stub identities under the
+/// vault's one claim relation. The label-key rule's second load stage
+/// ([`super::label_keys::enforce_stub_label_keys`]) consults it once
+/// the pass is done: a claim whose label folds to a walked directory
+/// was enforced one pass earlier, a claim whose label this record
+/// carries enforces against the stub's own key, and a label in
+/// neither is a forward declaration. The maps are private and
+/// [`StubCarriers::carried`] the only writer, mirroring
+/// [`IdAssignment`]'s one-writer shape, so the record cannot desync
+/// from the stub rows the pass installs.
+pub(super) struct StubCarriers {
+    /// fold → the stub's label spelling and the key property the stub
+    /// carries — the record [`stub_row`] itself resolved, never a
+    /// second spelling of that choice. First stub wins: fold-variant
+    /// stub spellings are one namespace, keyed by its first carrier.
+    labels: BTreeMap<String, (String, String)>,
+    /// The stub identities → the stub node's id, the duplicate
+    /// refusal's first carrier.
+    identities: ClaimTable<i64>,
+}
+
+impl StubCarriers {
+    /// The stub-carried label under a fold: its spelling and the key
+    /// property its stub carries — the second load stage's per-claim
+    /// lookup, never a second map beside the record.
+    pub(super) fn label_carrier(&self, folded: &str) -> Option<(&str, &str)> {
+        self.labels
+            .get(folded)
+            .map(|(label, key)| (label.as_str(), key.as_str()))
+    }
+
+    /// The stub node holding an identity — the duplicate refusal's
+    /// first carrier, rendered through the one designation.
+    pub(super) fn identity_of(&self, identity: &(String, String)) -> Option<i64> {
+        self.identities.get(identity).copied()
+    }
+
+    /// One materialized stub's registration — [`stub_row`] is the only
+    /// call site, so the table and the stub row cannot disagree.
+    fn carried(&mut self, label: &str, key_name: &str, name: &str, id: i64) {
+        self.labels
+            .entry(fold_case(label))
+            .or_insert_with(|| (label.to_string(), key_name.to_string()));
+        let previous = self.identities.insert(claim_identity(label, name), id);
+        debug_assert!(
+            previous.is_none(),
+            "the resolver stubs a novel identity once"
+        );
+    }
+}
+
 /// A resolved full-form target (ADR-0406 §4): the existing node, or
 /// the not-yet-materialized stub — a real node with the link's label
 /// and key value, ready to be filled in (Obsidian's
@@ -316,15 +370,17 @@ fn resolve_at(ids: &IdAssignment, namespace: &str, key: &str) -> Option<(String,
 /// The resolve-or-stub step the two miss arms share: the target key
 /// under `namespace` when the pass already holds it, else the §4 stub
 /// materialized under that same label — the one home of the decision,
-/// so neither miss arm can stub a name [`resolve_at`] can find.
+/// so neither miss arm can stub a name [`resolve_at`] can find. Every
+/// stub materialized here records itself in the pass's stub table.
 fn resolve_or_stub(
     keys: &BTreeMap<String, String>,
     ids: &mut IdAssignment,
+    stubs: &mut StubCarriers,
     namespace: &str,
     key: &str,
 ) -> ResolvedTarget {
     resolve_at(ids, namespace, key).map_or_else(
-        || stub_row(keys, ids, namespace, key),
+        || stub_row(keys, ids, stubs, namespace, key),
         |(key, id)| ResolvedTarget::Existing { key, id },
     )
 }
@@ -346,10 +402,13 @@ fn resolve_or_stub(
 /// answers, so the return is the target itself, no error channel. The
 /// stub row is returned to the caller's batch, not installed inline:
 /// nothing in this pass reads installed rows, so the slices install
-/// whole.
+/// whole. Every stub the ladder materializes records itself in
+/// `stubs`, the label-key rule's second stage reading it after the
+/// pass.
 fn resolve_full_target(
     keys: &BTreeMap<String, String>,
     ids: &mut IdAssignment,
+    stubs: &mut StubCarriers,
     labels: &WalkedLabelIndex,
     label: &str,
     key: &str,
@@ -361,7 +420,7 @@ fn resolve_full_target(
     // directory's identity, and an extra-label claim on an
     // earlier-sorted file must not redirect it.
     if let Some(named) = labels.primary.get(&folded) {
-        return resolve_or_stub(keys, ids, named, key);
+        return resolve_or_stub(keys, ids, stubs, named, key);
     }
     // A label no node carries as primary is a secondary label: §2's
     // substitution resolves it at the primary path of the first file
@@ -383,7 +442,32 @@ fn resolve_full_target(
     // alone, where the spelling is written. A hit is the pass's own
     // earlier stub for the same wikilink; the miss is the novel name
     // §4 materializes.
-    resolve_or_stub(keys, ids, label, key)
+    resolve_or_stub(keys, ids, stubs, label, key)
+}
+
+/// The label-key rule's link half (ADR-0806), one named step beside
+/// the resolution ladder: a full-form target onto an identity a walked
+/// file claims as an extra label refuses, naming the link's file and
+/// the claimer — never stubbing a second carrier over the claim. Only
+/// a claim refuses: a directory file's identity is the primary
+/// namespace the ladder below resolves, and every claim colliding with
+/// a directory file was refused one pass earlier (the label-key
+/// pass), so the ladder's primary arm alone can reach a claim this
+/// check guards. The ladder's documented contract is no error channel
+/// — which is why this check sits beside it, not inside it.
+fn refuse_claimed_identity(
+    claims: &ClaimTable<String>,
+    path: &str,
+    label: &str,
+    key: &str,
+) -> Result<()> {
+    if let Some(claimer) = claims.get(&claim_identity(label, key)) {
+        return Err(md::vault_error(format!(
+            "{path}: link target [[{label}/{key}]] is already claimed by {claimer}, which \
+             carries the label with that key value"
+        )));
+    }
+    Ok(())
 }
 
 /// One stub row (the shared miss arm): a fresh id, the label's key
@@ -393,7 +477,10 @@ fn resolve_full_target(
 /// compose is idempotent over the already-canonical spellings the
 /// primary arm passes, and heals a decomposed wikilink's spelling —
 /// the stub's file lands at the canonical name, the same checkpoint
-/// rename a decomposed filename takes.
+/// rename a decomposed filename takes. The row registers itself in the
+/// pass's stub record ([`StubCarriers::carried`]) at the same
+/// construction: the spelling, the key property, and the identity the
+/// stub carries are recorded once, where they are resolved.
 ///
 /// The stub label's key property: the learned schema's record for that
 /// exact spelling, else the default — the default is the
@@ -406,6 +493,7 @@ fn resolve_full_target(
 fn stub_row(
     keys: &BTreeMap<String, String>,
     ids: &mut IdAssignment,
+    stubs: &mut StubCarriers,
     label: &str,
     key: &str,
 ) -> ResolvedTarget {
@@ -417,6 +505,7 @@ fn stub_row(
         .cloned()
         .unwrap_or_else(|| DEFAULT_KEY_PROPERTY.to_string());
     let id = ids.assign_fresh(&target_key);
+    stubs.carried(&label, &key_name, &key, id);
     let mut stub_props = BTreeMap::new();
     stub_props.insert(key_name, Value::String(key.into()));
     ResolvedTarget::Stub {
@@ -508,28 +597,41 @@ impl ShortLinkIndex {
     }
 }
 
-/// Load phase 4 (ADR-0406 §4): relationships from outgoing links, with
+/// Load phase 3 (ADR-0406 §4): relationships from outgoing links, with
 /// unresolved full-form targets materialized as stub nodes; stable
-/// relationship ids restore from the manifest's identity map. Returns
+/// relationship ids restore from the manifest's identity map.
+/// `claims` is the label-key rule's enforced set (the first stage's
+/// output, [`super::label_keys::LabelKeyStage`]): a full-form target
+/// onto a claimed identity refuses ([`refuse_claimed_identity`])
+/// before the ladder could stub a second carrier over it. Returns
 /// the rel side's assignment state — the assigned identity map and
-/// the allocator's final next-free value. Stub and relationship rows
+/// the allocator's final next-free value — beside the pass's stub
+/// record ([`StubCarriers`]), the label-key rule's second stage's
+/// input. Stub and relationship rows
 /// install in bounded slices (the codec's one `INSTALL_SLICE_ROWS`
 /// ceiling: one store lock and one name cache per slice), flushed as
-/// the pass resolves — nothing in the pass reads an installed row, and
-/// the flush order keeps every stub ahead of the rel rows that
-/// reference it. Only the returned identity map holds state
-/// proportional to the vault.
+/// the pass resolves — nothing in the pass reads an installed row
+/// (the walked nodes install one pass later, after the label-key
+/// mirror), and the flush order keeps every stub ahead of the rel
+/// rows that reference it. Only the returned identity map holds state
+/// proportional to the vault; the stub record beside it is bounded by
+/// the stubs the pass materialized.
 pub(super) fn resolve_links_and_stubs(
     graph: &dyn relate_engine_api::GraphImport,
     canonical: &super::CanonicalVault,
+    claims: &ClaimTable<String>,
     ids: &mut IdAssignment,
     rel_ids: &BTreeMap<String, i64>,
     next_rel_id: i64,
     value_encoding: u64,
-) -> Result<RelAssignment> {
+) -> Result<(RelAssignment, StubCarriers)> {
     let parsed = &canonical.files;
     let keys = &canonical.keys;
     let labels = WalkedLabelIndex::of(canonical);
+    let mut stubs = StubCarriers {
+        labels: BTreeMap::new(),
+        identities: BTreeMap::new(),
+    };
     let mut pending = PendingSlices::new();
     let mut rels = RelAssignment::new(next_rel_id)?;
 
@@ -544,7 +646,12 @@ pub(super) fn resolve_links_and_stubs(
                 // right in the arm that produced it.
                 let (target_key, end_id) = match &entry.target {
                     md::LinkTarget::Full { label, key } => {
-                        match resolve_full_target(keys, ids, &labels, label, key) {
+                        // Check-then-resolve: the label-key rule's link
+                        // half refuses a target onto a claimed identity
+                        // before the ladder could stub a second carrier
+                        // over it.
+                        refuse_claimed_identity(claims, &file.path, label, key)?;
+                        match resolve_full_target(keys, ids, &mut stubs, &labels, label, key) {
                             ResolvedTarget::Existing { key, id } => (key, id),
                             ResolvedTarget::Stub { key, node } => {
                                 let id = node.id;
@@ -591,7 +698,7 @@ pub(super) fn resolve_links_and_stubs(
         .map(|file| file.path.as_str())
         .unwrap_or_default();
     pending.flush(graph, tail)?;
-    Ok(rels)
+    Ok((rels, stubs))
 }
 
 /// The link pass's pending install rows (load phase 4's buffering

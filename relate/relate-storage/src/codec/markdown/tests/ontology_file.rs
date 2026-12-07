@@ -220,7 +220,9 @@ fn a_file_declared_key_property_binds_where_inference_would_pick_another() {
     std::fs::write(dir.path().join("ontology.yaml"), PERSON_ONTOLOGY).unwrap();
     let refused = open(dir.path()).unwrap_err().to_string();
     assert!(
-        refused.contains("key property 'title' value 'Zed' does not match its filename 'Ada'"),
+        refused.contains(
+            "key property 'title' of label :Person value 'Zed' does not match its filename 'Ada'",
+        ),
         "the declared key binds: {refused}"
     );
 }
@@ -299,7 +301,9 @@ fn a_label_declaration_binds_through_the_identity_fold() {
     std::fs::write(dir.path().join("ontology.yaml"), ontology).unwrap();
     let refused = open(dir.path()).unwrap_err().to_string();
     assert!(
-        refused.contains("key property 'title' value 'Zed' does not match its filename 'Ada'"),
+        refused.contains(
+            "key property 'title' of label :Person value 'Zed' does not match its filename 'Ada'",
+        ),
         "the case-differing declaration binds, got {refused}"
     );
 }

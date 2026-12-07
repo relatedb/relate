@@ -4,8 +4,10 @@
 //!
 //! Extracted from `mod.rs` (the no-1k-line rule, LABS-311); the
 //! identity-resolution cluster (stable-id restoration, target
-//! resolution, the link pass) sits beside it in [`ids`], mirroring
-//! how `tests.rs` does.
+//! resolution, the link pass) sits beside it in [`ids`] and the
+//! label-key rule's load stages in [`label_keys`], mirroring how
+//! `tests.rs` does; the rule's carrier-agnostic core (ADR-0806)
+//! lives in [`super::label_keys`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,8 +30,10 @@ use crate::snapshot::{DeferredOpenAction, LoadedSnapshot};
 use crate::StoreTarget;
 
 mod ids;
+mod label_keys;
 
 use ids::{resolve_links_and_stubs, restore_ids, IdAssignment, RelAssignment};
+use label_keys::{enforce_label_keys, enforce_stub_label_keys};
 
 /// One parsed node file plus its vault identity. The key's segments
 /// are carried structured — `label` and `name` — set once where the
@@ -220,11 +224,13 @@ fn vault_identity(walked: &WalkedPath) -> Result<(String, String, String)> {
 }
 
 /// Load phase 1's output — the canonical vault: the fold-canonicalized
-/// files plus the two schema facts its later phases consult, the
+/// files plus the schema facts its later phases consult, the
 /// per-label key property map and the canonicalization pass's
 /// fold→canonical-label table (the walked-label fact's one home, which
 /// the link pass's primary-label resolution consults instead of
-/// re-deriving it).
+/// re-deriving it). The label-key rule's state never rides it — the
+/// rule's stages keep their own carrier
+/// ([`label_keys::LabelKeyStage`]).
 struct CanonicalVault {
     files: Vec<ParsedFile>,
     keys: BTreeMap<String, String>,
@@ -244,6 +250,8 @@ struct CanonicalVault {
 /// it — the whole committed feature lives inside this phase, never as
 /// branches flanking it in the orchestrator. Returns the canonical
 /// vault ([`CanonicalVault`]); `learned` accumulates the fold records.
+/// The label-key rule's first stage runs beside this phase, as a
+/// visible call in the orchestrator over the phase's three outputs.
 fn parse_and_canonicalize_files(
     frontmatter: &[Frontmatter<'_>],
     learned: &mut LearnedSchema,
@@ -362,51 +370,20 @@ fn canonicalize_by_fold(
     (canonical, label_by_fold)
 }
 
-/// One parsed file's node row (load phase 3's row policy, named): the
-/// key property mirroring the filename, the property decode, and the
-/// label merge/sort/dedup — everything a row is, separate from the
-/// slice/install orchestration that carries rows in bounded batches.
+/// One parsed file's node row (the node pass's row policy, named): the
+/// property decode and the label merge/sort/dedup — everything a row
+/// is, separate from the slice/install orchestration that carries rows
+/// in bounded batches. The key properties are already mirrored into
+/// the parsed properties (the two label-key stages own the complete
+/// key-mirror rule, walked and stub-carried alike, and both ran ahead
+/// of the node pass), so the row decodes them as they stand — no
+/// clone, no second mirror pass.
 fn node_row(
     file: &ParsedFile,
-    keys: &BTreeMap<String, String>,
     ids_by_key: &BTreeMap<String, i64>,
     value_encoding: u64,
 ) -> Result<Node> {
-    let key_name = keys
-        .get(&file.label)
-        .expect("the inference keyed every parsed label");
-    let name_path = file.name.clone();
-    let mut properties = file.doc.properties.clone();
-    // The key property mirrors its filename: the file is the
-    // identity (OKF Concept ID). A present value must be a string
-    // that sanitizes to its own filename (case-insensitively); a
-    // missing one takes the filename. Either way the inserted
-    // value is the filename's canonical spelling — one insert
-    // below, spelled once.
-    match properties.get(key_name) {
-        None => {}
-        Some(Json::String(value)) => {
-            let sanitized = md::sanitize_name_path(value)
-                .map_err(|e| Error::storage(format!("{path}: {e}", path = file.path)))?;
-            // The same case-insensitivity the identity model uses
-            // everywhere (Unicode-aware `fold_case`, never ASCII).
-            if md::fold_case(&sanitized) != md::fold_case(&name_path) {
-                return Err(md::vault_error(format!(
-                    "{}: key property '{key_name}' value '{value}' does not match \
-                 its filename '{name_path}'",
-                    file.path
-                )));
-            }
-        }
-        Some(other) => {
-            return Err(md::vault_error(format!(
-                "{}: key property '{key_name}' must be a string, found {other}",
-                file.path
-            )))
-        }
-    }
-    properties.insert(key_name.clone(), Json::String(name_path));
-    let decoded = props_from_cypher_json(&properties, value_encoding)
+    let decoded = props_from_cypher_json(&file.doc.properties, value_encoding)
         .map_err(|e| Error::storage(format!("{path}: {e}", path = file.path)))?;
     let mut labels = vec![file.label.clone()];
     labels.extend(file.doc.extra_labels.iter().cloned());
@@ -421,17 +398,19 @@ fn node_row(
     })
 }
 
-/// Load phase 3: the nodes themselves — the key property mirroring the
-/// filename, properties decoded through the store's value encoding.
-/// Rows install in bounded slices through the graph's batch entry (the
-/// codec's one `INSTALL_SLICE_ROWS` ceiling: one store lock, one catalog
-/// update and one name cache per slice, the shape the slice API
-/// documents for concurrent load workers) instead of one per-row call.
-/// Returns how many nodes loaded (the commit-timestamp floor's input).
+/// Load phase 4: the nodes themselves — the key-mirrored properties
+/// decoded through the store's value encoding, the mirrors final
+/// because the label-key stages and the link pass both ran ahead (the
+/// deferred stage sits between, so this one batched install carries
+/// every insert — no row installs twice). Rows install in bounded
+/// slices through the graph's batch entry (the codec's one
+/// `INSTALL_SLICE_ROWS` ceiling: one store lock, one catalog update
+/// and one name cache per slice, the shape the slice API documents for
+/// concurrent load workers) instead of one per-row call. Returns how
+/// many nodes loaded (the commit-timestamp floor's input).
 fn load_nodes(
     graph: &dyn relate_engine_api::GraphImport,
     parsed: &[ParsedFile],
-    keys: &BTreeMap<String, String>,
     ids_by_key: &BTreeMap<String, i64>,
     value_encoding: u64,
 ) -> Result<usize> {
@@ -441,7 +420,7 @@ fn load_nodes(
         // row of it lands, exactly as the per-row install did.
         let mut batch = Vec::with_capacity(files.len());
         for file in files {
-            batch.push(node_row(file, keys, ids_by_key, value_encoding)?);
+            batch.push(node_row(file, ids_by_key, value_encoding)?);
         }
         // An install failure is a graph-side validation over the slice
         // (row ids, not any one file's content), so it names the
@@ -686,27 +665,38 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     let mut learned = manifest.learned.clone();
     let bodies = super::resolve_bodies(target, &manifest.bodies)?;
     let recorded = super::recorded_bodies(target, &manifest.bodies);
-    let canonical =
+    let mut canonical =
         parse_and_canonicalize_files(&frontmatter, &mut learned, &bodies, vault_ontology.as_ref())?;
+    // The label-key rule's first stage (ADR-0806): the walked labels
+    // enforced over the parse phase's files, keys and walked-label
+    // folds — a visible seam in the orchestrator, beside the link
+    // pass's stub check below, its state riding the named carrier
+    // ([`label_keys::LabelKeyStage`]) the two stages and the stub
+    // check share.
+    let stage = enforce_label_keys(
+        &mut canonical.files,
+        &canonical.keys,
+        &canonical.label_folds,
+    )?;
 
     let mut ids = restore_ids(&canonical.files, manifest)?;
     let graph = G::default();
-    let loaded = load_nodes(
-        &graph,
-        &canonical.files,
-        &canonical.keys,
-        ids.ids(),
-        value_encoding,
-    )?;
     let rel_ids = manifest.rel_ids.clone();
-    let rels = resolve_links_and_stubs(
+    let (rels, stubs) = resolve_links_and_stubs(
         &graph,
         &canonical,
+        stage.claims(),
         &mut ids,
         &rel_ids,
         manifest.next_rel_id,
         value_encoding,
     )?;
+    // The label-key rule's deferred stage sits between the link pass
+    // and the node install — the earliest moment the stub-carried set
+    // exists, the latest before the one batched node install decodes
+    // the mirrored properties.
+    enforce_stub_label_keys(stage, &mut canonical.files, &stubs)?;
+    let loaded = load_nodes(&graph, &canonical.files, ids.ids(), value_encoding)?;
     // The allocator's final values: the node side threaded through
     // `restore_ids` and the stub materializer's assignments, the rel
     // side through the link plan above.

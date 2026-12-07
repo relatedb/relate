@@ -10,7 +10,10 @@
 //! the relationship identity). The pipelines live in child modules —
 //! [`load`] (parse the walked vault into the graph),
 //! [`checkpoint`] (render the graph back into the vault),
-//! [`journal`], [`manifest`], [`vault`], and [`views`].
+//! [`journal`], [`manifest`], [`vault`], and [`views`] — and the
+//! label-key rule both pipelines enforce (ADR-0806) has its one shared
+//! home in [`label_keys`], with each pipeline keeping only its
+//! per-side wrapper.
 //!
 //! ## Load
 //!
@@ -518,6 +521,7 @@ pub(crate) fn snapshot_data_bytes(target: &StoreTarget) -> Result<u64> {
 
 mod checkpoint;
 mod journal;
+mod label_keys;
 mod load;
 mod manifest;
 mod ontology;
