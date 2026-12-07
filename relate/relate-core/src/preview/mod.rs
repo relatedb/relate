@@ -453,13 +453,13 @@ preview_feature_registry! {
     (
         CollectionZip,
         "The `coll.zip` collection function, admitted at name admission \
-         (ADR-0497). Hidden (ADR-0756): the scope name resolves through \
-         no preview source, so the function name is never callable or \
-         listed — its disabled form is the ordinary unknown-function \
-         rejection, which advertises nothing.",
+         (ADR-0497): callable and `SHOW FUNCTIONS`-listed only while this \
+         feature is enabled. A name gate hides a name, never a syntax — \
+         while disabled the name answers as the registry's ordinary \
+         unknown-function rejection, never the authored opt-in error, \
+         which would advertise a name the catalogue must not list.",
         "coll-zip",
-        [GateSite::NameAdmission],
-        hidden("the `coll.zip` function is not available"),
+        [GateSite::NameAdmission]
     ),
     (
         CollectionHas,

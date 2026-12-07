@@ -443,7 +443,7 @@ Implemented beyond the openCypher function set (Neo4j Cypher 25 / GQL alignment)
 
 ### List
 
-- `coll.zip(list1, list2, ...)` — zip two or more lists into a list of per-index lists, to the length of the longest input, padding missing positions with `null`; a `null` argument returns `null`, fewer than two arguments or a non-list argument is an error. Not part of the dialect in this build (ADR-0497 §4, hidden with its scope, ADR-0756): the name answers as the ordinary unknown-function error (42N48) and `SHOW FUNCTIONS` lists no row
+- `coll.zip(list1, list2, ...)` — zip two or more lists into a list of per-index lists, to the length of the longest input, padding missing positions with `null`; a `null` argument returns `null`, fewer than two arguments or a non-list argument is an error. Preview-gated by `RELATE_PREVIEW=coll-zip` (ADR-0497 §4's name gate): callable and `SHOW FUNCTIONS`-listed while the opt-in is on; while it is off the name answers as the ordinary unknown-function error (42N48) with no catalogue row
 - `coll.hasAnyOf(list, values)` / `coll.hasAllOf(list, subset)` / `coll.hasNoneOf(list, values)` — quantifiers over the `IN` membership predicate: `any(x IN values WHERE x IN list)`, `all(x IN subset WHERE x IN list)` (set logic — duplicates in the subset are not new elements; the direction is asymmetric), and `none(x IN values WHERE x IN list)`. Equality is Cypher's (`1 = 1.0`, structural lists/maps, `NaN <> NaN`); a `null` element is an unknown value, so an undecided outcome is `null`, never a fabricated boolean; a `null` argument returns `null`. All three are not part of the dialect in this build (ADR-0497 §4, hidden with their scope, ADR-0756), with the same unknown-function disabled form
 
 ### Type

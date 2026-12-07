@@ -1414,12 +1414,16 @@ narrowed by ADR-0584).
 
 Beyond the openCypher function set, Relate adds GQL string functions (`trim(BOTH/LEADING/TRAILING x FROM s)`, `normalize(s, NFC)`, `char_length`), IEEE-conformant and hyperbolic math, the `||` string/list concatenation operator, `NULLIF`, `allReduce()`, `elementId()`, `valueType()`, aggregate set-quantifiers (`count(DISTINCT x)`), and many GQL function aliases. See the [Functions reference](./functions.md).
 
-Three further function names the engine has implemented are not part of
+Two further function names the engine has implemented are not part of
 the dialect in this build (ADR-0497 §4, hidden with their scopes,
-ADR-0756): `coll.zip`, the `coll.hasAnyOf`/`coll.hasAllOf`/`coll.hasNoneOf`
+ADR-0756): the `coll.hasAnyOf`/`coll.hasAllOf`/`coll.hasNoneOf`
 family and the GQL `stddev_samp`/`stddev_pop` spellings. Each answers as
 the ordinary unknown-function error (42N48), and the default dialect lists
-none of them in `SHOW FUNCTIONS`.
+none of them in `SHOW FUNCTIONS`. The implemented `coll.zip` is
+preview-gated instead (ADR-0497 §4's name gate):
+`RELATE_PREVIEW=coll-zip` makes it callable and `SHOW FUNCTIONS`-listed,
+and without the opt-in the name answers as the ordinary unknown-function
+error (42N48) with no catalogue row.
 
 ### Path construction and concatenation (not supported)
 

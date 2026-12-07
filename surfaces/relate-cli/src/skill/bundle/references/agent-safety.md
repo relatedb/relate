@@ -39,7 +39,10 @@ transaction. `--read-only` is the fence for that.
   description naming the sources that enabled it). Live gates:
   `local-callables` (`DEFINE PROCEDURE`/`DEFINE FUNCTION`),
   `mixed-label-syntax` (colon-conjunction, GQL label symbols and
-  `IS` may mix within a clause's label expressions — ADR-0456), and
+  `IS` may mix within a clause's label expressions — ADR-0456),
+  `coll-zip` (the `coll.zip` function, ADR-0497's name gate — while
+  off the name is the ordinary unknown-function rejection with no
+  `SHOW FUNCTIONS` row), and
   `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
   disabled they fail with
   `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits

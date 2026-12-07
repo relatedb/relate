@@ -5,16 +5,19 @@
 //! membership, so a null element acts as an unknown value exactly like
 //! `any()` / `all()` / `none()`.
 //!
-//! Both families are preview-gated at name admission (ADR-0497), and
-//! their scopes are hidden (ADR-0756): no preview source can name them,
-//! so this suite opts in through the typed open option, once per
+//! Both families are preview-gated at name admission (ADR-0497).
+//! `coll-zip` is a listed row — reopened per ADR-0756 (one row edit, no
+//! gate rewrite), so its opt-in name resolves through every preview
+//! source — while `coll-has` stays hidden: no preview source can name
+//! it. The fixtures opt in through the typed open option, once per
 //! connection — safe to share this binary's process (the closed side,
 //! the ordinary unknown-function rejection, stays its own binary,
-//! `function_preview_closed.rs`).
+//! `function_preview_closed.rs`); the name-resolved half of the
+//! reopening is pinned below.
 
 use crate::common;
 
-use common::{err_text, list, rows, scalar_one, string};
+use common::{column_strings, err_text, list, scalar_one, string};
 use relate::{PreviewFeature, Value};
 
 /// The tree's gated-fixture name over [`common::gated_connection`], with this suite's preview opt-ins:
@@ -39,6 +42,22 @@ fn eval(query: &str) -> Value {
 fn eval_err(query: &str) -> String {
     let mut conn = gated_connection();
     err_text(conn.query(query).map(|_| ()))
+}
+
+/// The coll.* family's `SHOW FUNCTIONS` rows, lowercased and sorted —
+/// the one spelling of the family's name filter and listing read this
+/// file's assertions share, over the canonical column extractor.
+fn advertised_coll_names(conn: &mut relate::Connection) -> Vec<String> {
+    let mut names: Vec<String> = column_strings(
+        conn,
+        "SHOW FUNCTIONS YIELD name WHERE toLower(name) IN ['coll.zip', 'coll.hasanyof', \
+         'coll.hasallof', 'coll.hasnoneof'] RETURN name",
+    )
+    .into_iter()
+    .map(|name| name.to_ascii_lowercase())
+    .collect();
+    names.sort();
+    names
 }
 
 #[test]
@@ -433,22 +452,8 @@ fn coll_has_functions_require_two_list_arguments() {
 #[test]
 fn coll_zip_and_has_functions_appear_in_show_functions() {
     let mut conn = gated_connection();
-    let mut names: Vec<String> = rows(
-        &mut conn,
-        "SHOW FUNCTIONS YIELD name WHERE toLower(name) IN ['coll.zip', 'coll.hasanyof', \
-         'coll.hasallof', 'coll.hasnoneof'] RETURN name",
-    )
-    .into_iter()
-    .flatten()
-    .map(|name| {
-        name.as_string()
-            .expect("SHOW FUNCTIONS name is a string")
-            .to_ascii_lowercase()
-    })
-    .collect::<Vec<_>>();
-    names.sort();
     assert_eq!(
-        names,
+        advertised_coll_names(&mut conn),
         [
             "coll.hasallof",
             "coll.hasanyof",
@@ -456,5 +461,42 @@ fn coll_zip_and_has_functions_appear_in_show_functions() {
             "coll.zip"
         ],
         "every new function must be advertised by SHOW FUNCTIONS"
+    );
+}
+
+/// The reopening's name-resolved half (ADR-0756): `coll-zip`'s name
+/// resolves through the one grammar every preview carrier shares
+/// (ADR-0719), so an opt-in spelled as the name enables exactly that
+/// row — `coll.zip` callable and listed, while the still-hidden
+/// `coll-has` scope keeps answering as unknown functions.
+#[test]
+fn the_coll_zip_opt_in_name_enables_exactly_coll_zip() {
+    // The typed open option carrying a name-parsed set — the same
+    // `PreviewFeatures::parse` grammar every name-resolved carrier
+    // resolves through (ADR-0719), so the flag a user spells is the
+    // flag tested here.
+    let mut conn = common::connection_with(relate::OpenOptions {
+        preview: relate::PreviewFeatures::parse("coll-zip").unwrap(),
+        ..Default::default()
+    });
+    assert_eq!(
+        scalar_one(&mut conn, "RETURN coll.zip([1, 2], ['a', 'b']) AS result"),
+        list(vec![
+            list(vec![i(1), string("a")]),
+            list(vec![i(2), string("b")]),
+        ])
+    );
+    // The still-hidden sibling scope answers as unknown through the same
+    // set — one flag names one capability (ADR-0497).
+    let error = err_text(conn.query("RETURN coll.hasAnyOf([1], [1]) AS x"));
+    assert!(
+        error.contains("UnknownFunction"),
+        "the hidden coll-has scope must stay unknown: {error}"
+    );
+    let listed = advertised_coll_names(&mut conn);
+    assert_eq!(
+        listed,
+        ["coll.zip"],
+        "the name-resolved opt-in must list coll.zip and nothing of coll-has"
     );
 }

@@ -3,7 +3,7 @@ type: adr
 area: cypher
 claim: dd5de9932d79f78115ef59cc06fab3419abf1471
 name: 0497-catalogue-corpus-alignment
-status: proposed
+status: accepted
 tags:
   - conformance
   - functions
