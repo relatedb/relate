@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
 use relate_ir::Clause;
-use relate_planner::LogicalPlan;
 
 use crate::consumer::StreamSink;
 use crate::ctx::{ExecCtx, PartStrategies, QueryCtx};
@@ -14,18 +13,28 @@ use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+mod handoff;
+mod pre_loop;
+pub(crate) mod read_parts;
+
+use handoff::{
+    call_product_parks, defer_produced, is_graph_reader, park_and_defer, projection_follows,
+    write_and_defer,
+};
+use pre_loop::{run_generator_batches, stats_short_circuit_gate};
+
 use super::aggregate::Aggregation;
-use super::batch_tail::{generator_seeded_tail, BatchTail, BATCH_ROWS};
+use super::batch_tail::generator_seeded_tail;
 use super::call::{
-    call_subquery_feed, concluding_part_result, exec_call_in_transactions, exec_call_subquery,
-    exec_conditional, query_writes, SubquerySpec,
+    call_subquery_feed, exec_call_in_transactions, exec_call_subquery, exec_conditional,
+    SubquerySpec,
 };
 use super::catalog::{catalog_result, execute_catalog};
 use super::catalog_show::show_indexes_result;
 use super::clause_arms::{create_from_stream, exec_delete, exec_merge, exec_remove, exec_set};
 use super::conditional_branches::ConditionalBranches;
 use super::ddl::{exec_create_index, exec_drop_index};
-use super::feed::{RowStream, StreamedFeed};
+use super::feed::RowStream;
 use super::foreach::exec_foreach;
 use super::load_csv::{exec_load_csv, load_csv_feed, LoadCsvSpec};
 use super::match_arm::exec_match_arm;
@@ -34,23 +43,22 @@ use super::match_clause::LadderFacts;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, ProfileTick};
 use super::project::{
-    maps_each_row, project_rows, return_result, stream_terminal_return, stream_with,
-    streams_mapping_with, ProjectionInput, RowSource,
+    project_rows, return_result, stream_terminal_return, stream_with, streams_mapping_with,
+    ProjectionInput, RowSource,
 };
 use super::scope::{carry_scope_bindings, star_scope_names, ProjectionFields};
-use super::stats_short_circuit::stats_short_circuit;
 use super::unwind::unwind_feed;
 use super::{QueryResult, RowFeed};
 
 /// Read/write mode for the unified clause dispatcher. Both clause loops —
 /// the write-capable [`run_clauses`] and the read-only
-/// [`execute_part_read_seeded`] — are the same loop over the same `Clause`
-/// arms; the mode only decides whether write clauses run or are rejected and
-/// which stats a `RETURN` reports. Clause-independent concerns (the loop-top
-/// cancellation check, per-clause dispatch) live in exactly one place:
-/// [`run_clauses_mode`].
+/// [`read_parts::execute_part_read_seeded`] — are the same loop over the
+/// same `Clause` arms; the mode only decides whether write clauses run or
+/// are rejected and which stats a `RETURN` reports. Clause-independent
+/// concerns (the loop-top cancellation check, per-clause dispatch) live in
+/// exactly one place: [`run_clause_loop`].
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClauseMode {
+pub(super) enum ClauseMode {
     Read,
     Write,
 }
@@ -135,11 +143,12 @@ pub(crate) fn run_nested_clauses(
 
 /// Where a clause loop's terminal `RETURN` delivers (ADR-0682): landed into
 /// the part's rows, or handed batch by batch to the statement's consumer.
-/// `Stream` is constructed only by [`execute_part_read_streamed`], over a
-/// part [`streamable_part`] admitted, with no PROFILE site and no enclosing
-/// scope — so the loop's remaining question is the per-run one: whether the
-/// RETURN's input can take the per-batch form.
-enum Terminal<'s, 'a> {
+/// `Stream` is constructed only by
+/// [`read_parts::execute_part_read_streamed`], over a part
+/// [`read_parts::streamable_part`] admitted, with no PROFILE site and no
+/// enclosing scope — so the loop's remaining question is the per-run one:
+/// whether the RETURN's input can take the per-batch form.
+pub(super) enum Terminal<'s, 'a> {
     Land,
     Stream(&'s mut StreamSink<'a>),
 }
@@ -154,7 +163,7 @@ fn run_clauses_mode(
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
     scope: Option<&Row>,
-    mut terminal: Terminal<'_, '_>,
+    terminal: Terminal<'_, '_>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     // The statement's evaluation context, built once before the clause
@@ -164,28 +173,11 @@ fn run_clauses_mode(
     let ctx = ExecCtx::new(graph, params)
         .with_principal(qctx.principal)
         .with_strategies(strategies);
-    let mut last_result: Option<QueryResult> = None;
-    // LABS-370 (v1): the count-only short-circuit — a whole-population
-    // count answers from the maintained statistics (the label counts, the
-    // rel-type counts, the (label, type, end-label) pair counts) instead
-    // of scanning its population. Only without the PROFILE site
-    // attached: a PROFILE run must observe the plan it describes, and
-    // the count operator's self-describing plan node + its 0-db-hit
-    // facts are the follow-up phase.
+    // The once-per-statement admissions, asked before the first clause
+    // runs — never per batch, never per clause.
     if profile.is_none() {
-        // The incoming seed rows ride along (round 3, F-1-3): the
-        // short-circuit answers a whole-population count — one unbound
-        // seed row. A stage seeded with the previous stage's rows (a
-        // NEXT/WHEN/ELSE body) must answer N × population, so the
-        // recognizer declines on anything but that one row.
-        // ADR-0589: the grouped label aggregates answer from the
-        // maintained label-set counts under the same exactness window.
-        // The statistics short-circuits, one ladder: the count-only
-        // operator (LABS-370), the label-set groups (ADR-0589), and the
-        // index-backed aggregates over one labeled property (ADR-0611)
-        // — tried in order behind one eligibility gate.
-        if let Some((rows, result)) = stats_short_circuit(ctx, clauses, &rows, scope)? {
-            return Ok((rows, Some(result)));
+        if let Some((rows, result)) = stats_short_circuit_gate(ctx, clauses, &rows, scope)? {
+            return Ok((rows, result));
         }
         // ADR-0641: a record generator seeding a per-row-independent tail
         // runs batch-major inside this one transaction — the generator's
@@ -198,9 +190,37 @@ fn run_clauses_mode(
         // PROFILE run stays on the ordinary path so its facts describe the
         // plan that ran.
         if let Some(head) = generator_seeded_tail(clauses) {
-            return run_generator_batches(graph, mode, head, params, rows, qctx, scope);
+            // The strategy view is rebased past the consumed `LOAD CSV`
+            // head, so the tail runs on the statement's own
+            // `MatchStrategy` table (ADR-0737) — the driver's doc records
+            // the threading.
+            return run_generator_batches(mode, ctx.at_clause_offset(1), head, rows, qctx, scope);
         }
     }
+    run_clause_loop(ctx, mode, clauses, rows, qctx, profile, scope, terminal)
+}
+
+/// The clause loop itself, shared by every entry: the two dispatcher
+/// modes ([`run_clauses_mode`]) and the ADR-0641 batch-major driver
+/// ([`run_generator_batches`]) all run their clauses through this one
+/// loop, so the loop-top cancellation check, the eager clause boundary
+/// (ADR-0793), per-clause dispatch and the shared clause-exit tail live
+/// in exactly one place. The loop takes the statement's `ctx` whole —
+/// graph and params are its fields, so no entry re-spells them.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_clause_loop(
+    ctx: ExecCtx<'_>,
+    mode: ClauseMode,
+    clauses: &[Clause],
+    rows: Vec<Row>,
+    qctx: QueryCtx<'_>,
+    profile: Option<PlanMetricsSite<'_>>,
+    scope: Option<&Row>,
+    mut terminal: Terminal<'_, '_>,
+) -> Result<(Vec<Row>, Option<QueryResult>)> {
+    let graph = ctx.graph;
+    let params = ctx.params;
+    let mut last_result: Option<QueryResult> = None;
     let mut clause_i = 0;
     // Set to `SinkProjected` when the clause just run left the next
     // projection's columns already evaluated in its rows (the match sink,
@@ -237,6 +257,22 @@ fn run_clauses_mode(
         let i = clause_i;
         let clause = &clauses[i];
         graph.check_cancelled()?;
+        // The eager clause boundary (ADR-0793): a clause that reads the
+        // graph never runs while its input stream still carries pending
+        // writes. The write barrier emits each batch lazily, so a reader
+        // dispatched over it observes only the batches pulled so far and
+        // diverges from the statement's serial semantics — a CREATE-then-
+        // MERGE creates a second node for a key whose batch has not
+        // landed. The boundary drains the stream first — every remaining
+        // write batch lands, the drained rows one retained container
+        // charged per ADR-0463 — so every clause sees the fully-written
+        // graph of all preceding clauses. A reader over a stream with no
+        // pending writes keeps streaming: the hold is paid only when
+        // writes actually pend, so the ADR-0555/0660 streaming shapes
+        // (an `UNWIND` feed into `MERGE`) are unchanged.
+        if stream.has_pending_writes() && is_graph_reader(clause) {
+            stream = RowStream::held(stream.drain()?);
+        }
         let rows_from = std::mem::replace(&mut rows_source, RowSource::Bindings);
         // The bundled PROFILE fact (ADR-0344 phase 2 + metric fields):
         // the site's presence decides the per-clause tick — the sink it
@@ -392,7 +428,7 @@ fn run_clauses_mode(
                     // once its consumer drains or stops it, never a zero
                     // probe at this tail.
                     defer_produced(out, &mut metrics_tick)
-                } else if call_product_parks(clauses.get(i + 1), query) {
+                } else if call_product_parks(clauses.get(i + 1), clause) {
                     park_and_defer(
                         call_subquery_feed(ctx, qctx, stream.drain()?, spec, record.is_some())?,
                         record,
@@ -665,56 +701,6 @@ fn run_clauses_mode(
     Ok((stream.drain()?, last_result))
 }
 
-/// The ADR-0641 batch-major driver: pull the generator's records in bounded
-/// batches and run the tail once per batch over that batch's rows, all on
-/// this statement's one scratch — no implicit per-batch commit, the redo is
-/// the transaction's own state. Each batch's rows are dropped once the tail
-/// consumed them, so the inter-clause container never exceeds one batch.
-///
-/// The admitted tail's terminal clause is a `CREATE`, which projects
-/// nothing, so the statement carries no result and the returned rows are
-/// empty: a write statement's answer is its statistics, never its rows.
-fn run_generator_batches(
-    graph: &ExecGraph<'_>,
-    mode: ClauseMode,
-    head: BatchTail<'_>,
-    params: &BTreeMap<String, Value>,
-    rows: Vec<Row>,
-    qctx: QueryCtx<'_>,
-    scope: Option<&Row>,
-) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    let ctx = ExecCtx::new(graph, params).with_principal(qctx.principal);
-    let mut feed = load_csv_feed(ctx, rows, head.generator, false)?;
-    loop {
-        graph.check_cancelled()?;
-        let batch: Vec<Row> = feed.by_ref().take(BATCH_ROWS).collect::<Result<_>>()?;
-        if batch.is_empty() {
-            break;
-        }
-        // The tail's terminal rows are the batch's own working set (a
-        // `MATCH* CREATE` passes through 1:1); the statement has no
-        // projection, so they are dropped with the batch, never held. The
-        // admitted tail projects nothing, so its result is always `None` —
-        // refused loudly where the empty return relies on it.
-        let (_, result) = run_clauses_mode(
-            graph,
-            mode,
-            head.tail,
-            params,
-            batch,
-            qctx,
-            None,
-            scope,
-            Terminal::Land,
-            None,
-        )?;
-        if result.is_some() {
-            return Err(Error::internal("the admitted tail projected a result"));
-        }
-    }
-    Ok((Vec::new(), None))
-}
-
 /// Run one `WITH`/`RETURN` projection over the clause loop's one input —
 /// the stream slot, or the `MATCH`-folded aggregation — and close a fused
 /// generator it drained. The projection's other input, the `MATCH`-folded
@@ -758,192 +744,4 @@ fn project_clause<'a>(
     let rows = project_rows(ctx, input, spec, inflate, scope)?;
     finish_parked_feed(facts, tick.as_mut());
     Ok(rows)
-}
-
-/// The one part of a plan whose answer streams from its terminal `RETURN`
-/// to a batch consumer (ADR-0682 decision 1). Only [`streamable_part`]
-/// constructs it, so holding one is the proof of the shape.
-#[derive(Clone, Copy)]
-pub(crate) struct StreamablePart<'p> {
-    clauses: &'p [Clause],
-    strategies: PartStrategies<'p>,
-}
-
-/// The plan's streamable part, when its shape streams (ADR-0682 decision
-/// 1): a single stage (no `NEXT`) with a single part (no `UNION`), ending in
-/// a `RETURN` whose projection maps each row — no aggregation, `DISTINCT`,
-/// `ORDER BY`, `SKIP` or `LIMIT`, so each pulled batch projects
-/// independently of every other. `None` keeps the materialized terminal;
-/// its result replays through the same consumer after the run.
-pub(crate) fn streamable_part(plan: &LogicalPlan) -> Result<Option<StreamablePart<'_>>> {
-    let [clauses] = plan.parts.as_slice() else {
-        return Ok(None);
-    };
-    if plan.next.is_some() {
-        return Ok(None);
-    }
-    // A `USE` routes the statement to a namespace the surface learns only
-    // from the finished result's header; a streaming surface fixes the
-    // namespace before the first row, so such a statement lands.
-    if clauses
-        .iter()
-        .any(|clause| matches!(clause, Clause::Use { .. }))
-    {
-        return Ok(None);
-    }
-    let Some(clause @ Clause::Return { .. }) = clauses.last() else {
-        return Ok(None);
-    };
-    let streams = maps_each_row(&ProjectionFields::of_projection(clause)?);
-    Ok(streams.then_some(StreamablePart {
-        clauses,
-        strategies: PartStrategies::for_part(plan, 0),
-    }))
-}
-
-/// Whether the clause after a generator is the `WITH`/`RETURN` that consumes
-/// its feed (ADR-0660): every projection takes a generated feed, deciding
-/// fold against collect from its own resolved bounds, so the dispatcher
-/// reads only whether a projection follows — never which shape folds. The
-/// one predicate every generator arm (`UNWIND`, `LOAD CSV`, `CALL { … }`)
-/// parks by.
-fn projection_follows(next: Option<&Clause>) -> bool {
-    next.and_then(ProjectionFields::from_clause).is_some()
-}
-
-/// The `CALL { … }` product's park admission — [`projection_follows`],
-/// plus this clause's own fact: a writing body never parks (see
-/// [`query_writes`]), so its semantics never depend on when the consuming
-/// projection evaluates its items.
-fn call_product_parks(next: Option<&Clause>, query: &relate_ir::Query) -> bool {
-    projection_follows(next) && !query_writes(query)
-}
-
-/// Park a clause's generator in the loop's one stream slot for the
-/// projection that follows, and close its tick — the one epilogue every
-/// parking arm (LOAD CSV, UNWIND, CALL) runs: no arm ran, the consumer's
-/// own tick covers the work, and the parked clause reports its facts when
-/// that tick closes (the taken tick is what keeps the shared tail from
-/// recording it again).
-fn park_and_defer<'a>(
-    feed: StreamedFeed<'a>,
-    record: Option<ParkedRecord<'a>>,
-    metrics_tick: &mut Option<ProfileTick<'a>>,
-) -> RowStream<'a> {
-    defer_produced(RowStream::profiled(feed, record), metrics_tick)
-}
-
-/// The write family's counterpart to the parking form: a write clause's
-/// rows cross the write barrier (ADR-0660's `pass` disposition — one batch
-/// written as it arrives, its rows handed to the consumer as the barrier's
-/// own stream), and the produced stream defers its PROFILE facts like
-/// every produced form. The one spelling of the two-layer handoff the
-/// write arms share.
-fn write_and_defer<'a>(
-    stream: RowStream<'a>,
-    record: Option<ParkedRecord<'a>>,
-    write: impl FnMut(Vec<Row>) -> Result<Vec<Row>> + 'a,
-    metrics_tick: &mut Option<ProfileTick<'a>>,
-) -> Result<RowStream<'a>> {
-    Ok(defer_produced(
-        stream.write_barrier(write, record)?,
-        metrics_tick,
-    ))
-}
-
-/// The produced-stream epilogue: a stream that carries its own PROFILE
-/// facts reports the clause when its consumer drains or stops it, so the
-/// arm hands over its tick and the shared tail never records the empty
-/// probe. The one spelling of the deferral, beside the parking form.
-fn defer_produced<'a>(
-    stream: RowStream<'a>,
-    metrics_tick: &mut Option<ProfileTick<'a>>,
-) -> RowStream<'a> {
-    drop(metrics_tick.take());
-    stream
-}
-
-pub(crate) fn execute_part_read_seeded(
-    graph: &ExecGraph<'_>,
-    clauses: &[Clause],
-    params: &BTreeMap<String, Value>,
-    rows: Vec<Row>,
-    qctx: QueryCtx<'_>,
-    profile: Option<PlanMetricsSite<'_>>,
-    strategies: Option<PartStrategies<'_>>,
-) -> Result<QueryResult> {
-    read_part(
-        graph,
-        clauses,
-        params,
-        rows,
-        qctx,
-        profile,
-        Terminal::Land,
-        strategies,
-    )
-}
-
-/// [`execute_part_read_seeded`] for the admitted streamable part (ADR-0682):
-/// the terminal `RETURN` hands its batches to `sink`. No PROFILE site — a
-/// PROFILE run keeps the materialized terminal — and no enclosing scope. It
-/// takes the statement's seed rows like its seeded twin: only the statement
-/// entry hands rows down, never a token.
-///
-/// This route never reaches the seeded entries' walk, yet its rows are
-/// produced while `read_part` runs (the consumer is fed inline by the
-/// terminal), so the probe armed around the dispatch reads a complete grade
-/// when the entry returns.
-pub(crate) fn execute_part_read_streamed(
-    graph: &ExecGraph<'_>,
-    part: StreamablePart<'_>,
-    params: &BTreeMap<String, Value>,
-    rows: Vec<Row>,
-    qctx: QueryCtx<'_>,
-    sink: &mut StreamSink<'_>,
-) -> Result<QueryResult> {
-    read_part(
-        graph,
-        part.clauses,
-        params,
-        rows,
-        qctx,
-        None,
-        Terminal::Stream(sink),
-        Some(part.strategies),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn read_part(
-    graph: &ExecGraph<'_>,
-    clauses: &[Clause],
-    params: &BTreeMap<String, Value>,
-    rows: Vec<Row>,
-    qctx: QueryCtx<'_>,
-    profile: Option<PlanMetricsSite<'_>>,
-    terminal: Terminal<'_, '_>,
-    strategies: Option<PartStrategies<'_>>,
-) -> Result<QueryResult> {
-    let (mut rows, last_result) = run_clauses_mode(
-        graph,
-        ClauseMode::Read,
-        clauses,
-        params,
-        rows,
-        qctx,
-        profile,
-        None,
-        terminal,
-        strategies,
-    )?;
-    // The read path reports no write stats; its wrapper resets stats on
-    // the way out regardless.
-    Ok(concluding_part_result(
-        graph,
-        clauses,
-        &mut rows,
-        last_result,
-        QueryStats::default(),
-    ))
 }

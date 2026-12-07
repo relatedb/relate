@@ -369,39 +369,38 @@ mod tests {
     /// each route their rows through one barrier.
     #[test]
     fn a_write_over_more_than_one_batch_answers_the_whole_input() {
-        use crate::exec::test_support::exec_autocommit;
+        use crate::exec::test_support::{count_of, exec_autocommit};
         let g = Graph::default();
         // 1500 driving rows: two batches (BATCH_ROWS = 1024).
         exec_autocommit(&g, "UNWIND range(0, 1499) AS i CREATE (:Barrier {id: i})").unwrap();
-        let count = |cypher: &str| exec_autocommit(&g, cypher).unwrap().rows;
-        assert_eq!(
-            count("MATCH (n:Barrier) SET n.touched = n.id RETURN count(*) AS c"),
-            vec![vec![Value::Int(1500)]]
-        );
-        assert_eq!(
-            count("MATCH (n:Barrier) WHERE n.touched = n.id RETURN count(*) AS c"),
-            vec![vec![Value::Int(1500)]]
-        );
-        assert_eq!(
-            count("MATCH (n:Barrier) REMOVE n.touched RETURN count(*) AS c"),
-            vec![vec![Value::Int(1500)]]
-        );
-        assert_eq!(
-            count("MATCH (n:Barrier) WHERE n.touched IS NULL RETURN count(*) AS c"),
-            vec![vec![Value::Int(1500)]]
-        );
-        assert_eq!(
-            count("UNWIND range(1500, 2999) AS i MERGE (:Barrier {id: i}) RETURN count(*) AS c"),
-            vec![vec![Value::Int(1500)]]
-        );
-        assert_eq!(
-            count("MATCH (n:Barrier) DELETE n RETURN count(*) AS c"),
-            vec![vec![Value::Int(3000)]]
-        );
-        assert_eq!(
-            count("MATCH (n:Barrier) RETURN count(*) AS c"),
-            vec![vec![Value::Int(0)]]
-        );
+        // One ordered (statement, expected) table: each statement mutates
+        // the state the next reads, so the table's order is the test.
+        for (statement, expected) in [
+            (
+                "MATCH (n:Barrier) SET n.touched = n.id RETURN count(*) AS c",
+                1500,
+            ),
+            (
+                "MATCH (n:Barrier) WHERE n.touched = n.id RETURN count(*) AS c",
+                1500,
+            ),
+            (
+                "MATCH (n:Barrier) REMOVE n.touched RETURN count(*) AS c",
+                1500,
+            ),
+            (
+                "MATCH (n:Barrier) WHERE n.touched IS NULL RETURN count(*) AS c",
+                1500,
+            ),
+            (
+                "UNWIND range(1500, 2999) AS i MERGE (:Barrier {id: i}) RETURN count(*) AS c",
+                1500,
+            ),
+            ("MATCH (n:Barrier) DELETE n RETURN count(*) AS c", 3000),
+            ("MATCH (n:Barrier) RETURN count(*) AS c", 0),
+        ] {
+            assert_eq!(count_of(&exec_autocommit(&g, statement).unwrap()), expected);
+        }
     }
 
     /// ADR-0463 round 3: when UNWIND materializes (its follower cannot fold a

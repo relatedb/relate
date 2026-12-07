@@ -12,7 +12,9 @@ use crate::metrics::PlanMetricsSite;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::dispatch::{execute_part_read_seeded, execute_part_read_streamed, streamable_part};
+use super::dispatch::read_parts::{
+    execute_part_read_seeded, execute_part_read_streamed, streamable_part,
+};
 use super::{begin_statement_entry, finish_statement, walk_statement, QueryResult, ReadAdmission};
 use crate::ctx::PartStrategies;
 

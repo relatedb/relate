@@ -62,6 +62,9 @@ pub(crate) mod ddl;
 pub(crate) mod ddl_notifications;
 pub(crate) mod ddl_options;
 pub(crate) mod dispatch;
+#[cfg(test)]
+mod eager_boundary_tests;
+pub(crate) mod evidence;
 pub(crate) mod exists_probe;
 pub(crate) mod expand;
 pub(crate) mod expand_into;

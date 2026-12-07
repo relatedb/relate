@@ -80,6 +80,23 @@ pub(crate) fn capped_ledger(cap: u64) -> TokenLedger {
     TokenLedger::new(cap, 0, Arc::new(PeakPoolDouble::new(cap)))
 }
 
+/// The one typed refusal assertion the capped-pool pins share: the
+/// charge that crossed the pool is the workspace limit, by variant and
+/// name, never a message scan. The feed's barrier pins and the eager
+/// boundary's drain pins read it alike. Forest-neutral like
+/// [`capped_ledger`] — it imports only `relate_core`'s error type — so a
+/// test tree outside `exec` reads it here.
+pub(crate) fn assert_pool_refusal(error: relate_core::Error) {
+    assert!(
+        matches!(
+            error,
+            relate_core::Error::ResourceLimit { name, .. }
+                if name == relate_core::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT
+        ),
+        "the answer's charge must be the pool's: {error}"
+    );
+}
+
 /// The layering guard of the charge-owning set modules: `source` (a module's
 /// own text) reaches neither the exec tree nor the pattern walker. Scans the
 /// code lines for the module names as path segments, so a grouped import

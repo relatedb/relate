@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
 
-use super::dispatch::streamable_part;
+use super::dispatch::read_parts::streamable_part;
 use super::test_support::build;
 use super::{execute_read_streaming_at, ExecRequest, GradeProbe, ReadAdmission};
 use crate::consumer::{BatchFlow, RowConsumer, StreamSink};

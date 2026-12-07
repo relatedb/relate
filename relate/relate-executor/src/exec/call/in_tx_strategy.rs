@@ -10,12 +10,12 @@
 use std::collections::BTreeMap;
 
 use relate_core::{Result, Value};
-use relate_ir::{walk_clauses, Clause, Query};
-use relate_planner::ClauseReadsGraph;
+use relate_ir::{Clause, Query};
 
 use super::{execute_query_seeded, row_product, scope_seed, SubquerySpec};
 use crate::ctx::QueryCtx;
 use crate::exec::call::in_transactions::ChargedRows;
+use crate::exec::evidence::clause_evidence;
 use crate::exec::row_production::body_projects_rows;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -74,55 +74,6 @@ fn body_has_ddl(query: &Query) -> bool {
     relate_planner::query_any_clause(query, &mut relate_planner::clause_is_ddl_command)
 }
 
-/// One clause slot's parity evidence (ADR-0748), read by
-/// [`clauses_need_per_row_interleaving`]: whether the clause itself
-/// reads the graph (the planner's verdict — a `MATCH`, a `MERGE`'s
-/// pattern), whether a graph-reading *expression* inside it reads, whether
-/// it writes the store, and whether a procedure call inside it leaves
-/// its reads — and, unregistered, its writes — unknown. The two read
-/// facts are kept apart because they are not the same fact: the
-/// clause's own pattern matching runs per row inside the operator
-/// (ADR-0669's pinned within-clause rule — coincident with a write at
-/// the same slot), where the batch crossing evaluates a clause's
-/// *expressions* for every row of the batch before its writes land
-/// (measured: a lone `CREATE` whose property map holds a pattern
-/// comprehension answers `[0, 0]` on the pass where Neo4j answers
-/// `[0, 1]` — never coincident, even at the same slot).
-#[derive(Default)]
-struct SlotEvidence {
-    /// Clause-verdict reads, coincident with a same-slot write.
-    reads: bool,
-    /// Graph-reading expressions, never coincident with any write.
-    expr_reads: bool,
-    writes: bool,
-    opaque: bool,
-}
-
-/// One slot's evidence: the host clause and everything nested inside
-/// it — a `CALL { … }` body, a `WHEN` branch, a `FOREACH` list, an
-/// expression subquery — all evaluate inside the host's slot (the
-/// nested driver runs per input row within its host, reads and writes
-/// alike), so their evidence lands here.
-fn slot_evidence(clause: &Clause) -> SlotEvidence {
-    let mut evidence = SlotEvidence::default();
-    walk_clauses(
-        std::slice::from_ref(clause),
-        &mut |clause| {
-            match relate_planner::clause_reads_graph(clause) {
-                ClauseReadsGraph::Reads => evidence.reads = true,
-                // Opaque: a procedure's reads are not knowable from the
-                // IR — and an unregistered procedure's writes are not
-                // either (ADR-0748: per-row outright).
-                ClauseReadsGraph::Opaque => evidence.opaque = true,
-                ClauseReadsGraph::DoesNotRead => {}
-            }
-            evidence.writes |= crate::exec::mutates_store(clause);
-        },
-        &mut |expr| evidence.expr_reads |= expr.reads_graph(),
-    );
-    evidence
-}
-
 /// The span of clause slots one kind of parity evidence covers
 /// (ADR-0748): absent, at one slot, or spread over more.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,7 +109,8 @@ impl EvidenceSpan {
 ///
 /// The input is exactly the shape it reads — the flat part's clause
 /// slice, its slots the loop positions — and each clause's evidence is
-/// [`slot_evidence`]'s own walk: everything a nested body inside it
+/// the shared [`clause_evidence`] walk's:
+/// everything a nested body inside it
 /// contributes (a `CALL { … }` body, a `WHEN` branch, a `FOREACH`
 /// list, an expression subquery) evaluates inside its host's slot, so
 /// its evidence lands there — a nested body mixing reads and writes is
@@ -172,8 +124,9 @@ impl EvidenceSpan {
 /// coincident with a write, not even the write in its own clause: the
 /// batch crossing evaluates a clause's expressions for every row of
 /// the batch before its writes land, so a lone write clause carrying a
-/// pattern comprehension interleaves too (see `SlotEvidence`'s
-/// measured record).
+/// pattern comprehension interleaves too (measured: a lone `CREATE`
+/// whose property map holds a pattern comprehension answers `[0, 0]`
+/// on the pass where Neo4j answers `[0, 1]`).
 ///
 /// Read evidence: a `MATCH` or `MERGE` clause (the planner's per-clause
 /// verdict [`clause_reads_graph`](relate_planner::clause_reads_graph),
@@ -188,7 +141,7 @@ fn clauses_need_per_row_interleaving(clauses: &[Clause]) -> bool {
     let mut reads = EvidenceSpan::Absent;
     let mut writes = EvidenceSpan::Absent;
     for (slot, clause) in clauses.iter().enumerate() {
-        let evidence = slot_evidence(clause);
+        let evidence = clause_evidence(clause);
         // A procedure call decides the predicate on its own — its
         // reads are not knowable from the IR, and an unregistered
         // procedure's writes are not either, so nothing later in the
@@ -202,9 +155,9 @@ fn clauses_need_per_row_interleaving(clauses: &[Clause]) -> bool {
         // A graph-reading expression never coincides with a write, not
         // even the write in its own clause: the batch crossing
         // evaluates the clause's expressions for every row before its
-        // writes land (see `SlotEvidence`'s measured record), so its
-        // evidence spreads — a lone write clause with a pattern
-        // comprehension interleaves too.
+        // writes land, so its evidence spreads — a lone write clause
+        // with a pattern comprehension interleaves too (the doc's
+        // measured record).
         if evidence.expr_reads {
             reads = EvidenceSpan::Spread;
         }

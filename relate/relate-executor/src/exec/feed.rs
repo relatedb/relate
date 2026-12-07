@@ -368,6 +368,37 @@ impl<'a> RowStream<'a> {
         matches!(self.rows, Source::Held(_))
     }
 
+    /// Whether pulling the stream still lands writes earlier clauses
+    /// queued — true exactly for the completing source that has not been
+    /// stopped ([`Self::emitting_to_completion`]: the write barrier's
+    /// transformed batches, the `IN TRANSACTIONS` arm's committed ones; a
+    /// stop runs the remaining work first, so a stopped stream is
+    /// settled), and for a mapped stream over one ([`Self::map_batches`]:
+    /// the mapping pulls its input as the consumer pulls it, so a
+    /// row-mapping `WITH` never settles the writes it wraps — the eager
+    /// clause boundary reads through the layer, recursively, never a
+    /// cached copy of the inner fact). The settled sources are named by
+    /// their own arms, never a catch-all: a held container's writes have
+    /// landed, and a generator spine or a plain produced sequence
+    /// produces rows without writes. The enumeration is the rule's teeth
+    /// — a future `Source` variant fails compilation here until its
+    /// pending-writes state is decided; the `Mapped` arm is the proof:
+    /// the mapping layer was this match's own addition, deciding then
+    /// that a mapping pulls — never settles — the writes it wraps.
+    /// The eager clause boundary reads it — a graph-reading clause drains
+    /// a stream that answers `true` before it runs, so every clause sees
+    /// the fully-written graph of all preceding clauses.
+    pub(crate) fn has_pending_writes(&self) -> bool {
+        if self.stopped {
+            return false;
+        }
+        match &self.rows {
+            Source::Completing(_) => true,
+            Source::Mapped(mapped) => mapped.input.has_pending_writes(),
+            Source::Held(_) | Source::Produced(_) | Source::Generator(_) => false,
+        }
+    }
+
     /// The fused generator's facts, for the consumer that reads the time
     /// it excludes from its own record after the walk. The stream may
     /// already have reported them; the handle keeps the time reachable.
@@ -681,6 +712,8 @@ fn iterator_item(generated: Result<Option<Row>>) -> Option<Result<Row>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec::test_support::batches_ledger;
+    use crate::test_support::assert_pool_refusal;
 
     #[test]
     fn batches_are_bounded_by_batch_rows() {
@@ -742,28 +775,13 @@ mod tests {
         drop(guard);
     }
 
-    /// The one typed refusal assertion the capped-pool pins share: the
-    /// charge that crossed the pool is the workspace limit, by variant and
-    /// name, never a message scan.
-    fn assert_pool_refusal(error: relate_core::Error) {
-        assert!(
-            matches!(
-                error,
-                relate_core::Error::ResourceLimit { name, .. }
-                    if name == relate_core::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT
-            ),
-            "the answer's charge must be the pool's: {error}"
-        );
-    }
-
     /// The write's transformed output streams: a write over more answer
     /// than the pool holds answers under it, because only one batch is ever
     /// in flight — the collected form is what refuses (the sibling
     /// `materialize` pin).
     #[test]
     fn the_write_barrier_streams_an_answer_past_the_pool() {
-        let one_batch = crate::workspace::retained_rows_bytes(BATCH_ROWS, 0);
-        let mut ledger = crate::test_support::capped_ledger(3 * one_batch);
+        let mut ledger = batches_ledger(3, 0);
         let guard = relate_core::tokens::LedgerGuard::install(&mut ledger);
         let rows: Vec<Row> = (0..4 * BATCH_ROWS).map(|_| Row::new()).collect();
         let mut stream = RowStream::held(rows)
@@ -785,8 +803,7 @@ mod tests {
     /// never after the whole result is already in hand.
     #[test]
     fn materialize_refuses_a_produced_answer_past_the_pool() {
-        let one_batch = crate::workspace::retained_rows_bytes(BATCH_ROWS, 0);
-        let mut ledger = crate::test_support::capped_ledger(3 * one_batch);
+        let mut ledger = batches_ledger(3, 0);
         let guard = relate_core::tokens::LedgerGuard::install(&mut ledger);
         let rows = (0..4 * BATCH_ROWS).map(|_| Ok::<Row, relate_core::Error>(Row::new()));
         assert_pool_refusal(

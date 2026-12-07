@@ -208,29 +208,6 @@ fn imported_names(
     }
 }
 
-/// Whether a `CALL { … }` body writes — any store-mutating clause
-/// anywhere in it, through the one canonical per-clause classification
-/// ([`super::mutates_store`]: the planner's table, with this layer's
-/// `LOAD CSV`-reads and procedure-registry rulings). The `walk_query`
-/// traversal descends into nested bodies, so one flat fold sees every
-/// clause.
-///
-/// The parked form runs the body lazily, one outer row at a time, so a
-/// writing body's writes would interleave with the consuming projection's
-/// per-row graph reads (a `COUNT { MATCH … }` item would see the writes
-/// of the rows pulled so far, not all of them); the materializing form
-/// runs every body before any projection row is evaluated. A writing body
-/// therefore never parks, whatever its consumer.
-pub(crate) fn query_writes(query: &Query) -> bool {
-    let mut writes = false;
-    relate_ir::walk_query(
-        query,
-        &mut |clause| writes |= super::mutates_store(clause),
-        &mut |_| {},
-    );
-    writes
-}
-
 pub(crate) fn call_subquery_row(
     graph: &ExecGraph<'_>,
     outer: &Row,

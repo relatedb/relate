@@ -482,12 +482,12 @@ fn a_folding_consumer_streams_the_shared_execution_product() {
 }
 
 /// REL8-1845 (round 3): a writing body never parks, whatever its
-/// consumer — `query_writes` is the by-construction guard, so a writing
-/// body's semantics never depend on when the consuming projection
-/// evaluates its items. The ordered window sits on the WITH — the CALL's
-/// direct follower, the clause `call_product_parks` consults — so the
-/// admission is reached and the guard is what holds this body. The
-/// asserted answer is the
+/// consumer — `call_product_parks`'s writes evidence is the
+/// by-construction guard, so a writing body's semantics never depend
+/// on when the consuming projection evaluates its items. The ordered
+/// window sits on the `WITH` — the CALL's direct follower, the clause
+/// `call_product_parks` consults — so the admission is reached and the
+/// guard is what holds this body. The asserted answer is the
 /// materializing order — every row's `COUNT { … }` sees all three
 /// writes; today's window evaluates its items after the feed drains, so
 /// the interleave the guard forecloses is not directly observable.

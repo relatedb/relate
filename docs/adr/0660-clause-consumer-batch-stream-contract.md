@@ -215,3 +215,8 @@ plus the `pokec_profile` lane (`docs/datasets.md`).
   ordering is a whole-clause invariant the write barrier's per-batch split
   broke (the spec corpus's Set scenario). The other write arms keep `pass`.
 - **ADR-0682** adds the batch consumer: the `Return` terminal hands its bounded batches to a caller-supplied consumer instead of landing them into the part's rows, for a last, unscoped read `Return`.
+- **ADR-0793** adds a boundary condition on every reader of a `pass` write
+  stream: a clause that reads the graph is never dispatched over pending
+  writes — the dispatcher drains the stream first, so the reader sees the
+  fully-written graph of all preceding clauses. The write arms keep their
+  barrier between themselves; only a reading boundary pays the hold.

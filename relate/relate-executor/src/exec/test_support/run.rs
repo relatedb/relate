@@ -120,6 +120,20 @@ pub(crate) fn error_of(result: Result<QueryResult>) -> String {
     }
 }
 
+/// A ledger with room for `batches` batches of `slots`-wide rows: the
+/// inter-clause stream pins' one construction, so a pin's pool states
+/// its capacity in the batch unit the pin reasons about — delegating to
+/// [`crate::test_support::capped_ledger`] for the byte figure (the one
+/// retained-rows walk, never a second spelling of it), so the pool's
+/// size and the ledger's capacity stay one fact. The width param is the
+/// pin's own: the driving rows a pin counts (`slots`-wide) against the
+/// batches it admits.
+pub(crate) fn batches_ledger(batches: u64, slots: usize) -> TokenLedger {
+    crate::test_support::capped_ledger(
+        batches * crate::workspace::retained_rows_bytes(crate::consumer::BATCH_ROWS, slots),
+    )
+}
+
 /// Run `f` with the thread-local disable-flag `flag` forced on, restoring
 /// it on the way out — including on unwind, so a panicking assertion
 /// inside the closure cannot leave the path disabled for every later test
