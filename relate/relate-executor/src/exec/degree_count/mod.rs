@@ -12,11 +12,11 @@ mod star_tests;
 pub(crate) use star::try_fold_star_degree_count;
 
 use relate_core::{Error, NodeId, Result};
-use relate_ir::{Direction, LabelExpr, LabelScanShape, NodePattern, RelPattern};
+use relate_ir::{Direction, RelPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
-use crate::graph::AdjReadGuards;
+use crate::graph::{AdjReadGuards, EndpointLabelFilter};
 use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
 
@@ -47,81 +47,6 @@ pub(crate) fn is_labels_only(target: &NodeTarget<'_>) -> bool {
     labels_servable(target.pattern) && matches!(target.prog, Prog::Bare)
 }
 
-/// Resolve the endpoint's static label requirement into `(req_labels, any_of_labels)`
-/// for homogeneity proving. Returns `None` if a required label has never been
-/// interned in the store and `non_empty_types` is true.
-fn resolve_endpoint_labels(
-    ctx: ExecCtx<'_>,
-    pattern: &NodePattern,
-    non_empty_types: bool,
-) -> Option<(Vec<u32>, Option<Vec<u32>>)> {
-    fn collect_expr(expr: &LabelExpr, on_label: &mut impl FnMut(&str) -> bool) -> bool {
-        match expr {
-            LabelExpr::Label(name) => name.with_str(on_label),
-            LabelExpr::And(items) if !items.is_empty() => {
-                items.iter().all(|item| collect_expr(item, on_label))
-            }
-            _ => false,
-        }
-    }
-
-    match pattern.label_scan() {
-        LabelScanShape::Conjunction => {
-            let mut req_labels = Vec::with_capacity(pattern.labels.len());
-            for (label, token) in &pattern.labels {
-                let lid = token
-                    .id_or_else(|| label.with_str(|text| ctx.graph.base().interned_label_id(text)));
-                match lid {
-                    Some(id) => req_labels.push(id),
-                    None if non_empty_types => return None,
-                    None => {}
-                }
-            }
-            if let Some(expr) = pattern.label_expr.as_ref() {
-                let ok = collect_expr(expr, &mut |text| match ctx
-                    .graph
-                    .base()
-                    .interned_label_id(text)
-                {
-                    Some(id) => {
-                        req_labels.push(id);
-                        true
-                    }
-                    None => !non_empty_types,
-                });
-                if !ok {
-                    return None;
-                }
-            }
-            req_labels.sort_unstable();
-            req_labels.dedup();
-            Some((req_labels, None))
-        }
-        LabelScanShape::Disjunction(arms) => {
-            let mut req_labels = Vec::with_capacity(arms.base().len());
-            for label in arms.base() {
-                match label.with_str(|text| ctx.graph.base().interned_label_id(text)) {
-                    Some(id) => req_labels.push(id),
-                    None if non_empty_types => return None,
-                    None => {}
-                }
-            }
-            let mut any_of = Vec::with_capacity(arms.disjuncts().len());
-            for label in arms.disjuncts() {
-                if let Some(id) = label.with_str(|text| ctx.graph.base().interned_label_id(text)) {
-                    any_of.push(id);
-                }
-            }
-            req_labels.sort_unstable();
-            req_labels.dedup();
-            any_of.sort_unstable();
-            any_of.dedup();
-            Some((req_labels, Some(any_of)))
-        }
-        LabelScanShape::All => None,
-    }
-}
-
 impl ProvenHop {
     /// Attempt to prove `O(1)` degree exactness and endpoint-label homogeneity
     /// for a hop reaching `endpoint` in `dir` (`Direction::Both` is proven only
@@ -147,7 +72,11 @@ impl ProvenHop {
         type_ids.dedup();
 
         let (req_labels, any_of) =
-            resolve_endpoint_labels(ctx, endpoint.pattern, !type_ids.is_empty())?;
+            match EndpointLabelFilter::resolve(ctx.graph.base(), endpoint.pattern)? {
+                EndpointLabelFilter::Empty if type_ids.is_empty() => (Vec::new(), None),
+                EndpointLabelFilter::Empty => return None,
+                EndpointLabelFilter::Match { req, any_of } => (req, any_of),
+            };
 
         let proof = ctx
             .graph
