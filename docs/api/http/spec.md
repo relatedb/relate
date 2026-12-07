@@ -754,7 +754,9 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   `frontier-nfa`, or `walker`), the ADR-0424 vector-scan entries on an
   operator that ran a vector similarity scan (`VectorScanValue` and
   `VectorScanCompanion` together: the scans the exact `Value` sweep and the
-  binary companion each served; the packed matrix was deleted, ADR-0786), and on the root the
+  binary companion each served — the companion's ids are approximate and its
+  scores exact, recall set by the expansion factor, ADR-0801; the packed
+  matrix was deleted, ADR-0786), and on the root the
   Neo4j-facing args (`version`, `planner*`, `runtime*`, `Memory`,
   `GlobalMemory`, `string-representation`). The metric fields above are
   projected from the same values, so both carry the metric (Neo4j's own

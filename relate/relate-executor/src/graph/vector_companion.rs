@@ -249,13 +249,6 @@ impl Companion {
         self.exact.iter().copied()
     }
 
-    /// Whether `id` is one of the carriers scored exactly because it cannot
-    /// be coded: the closing pass's membership test, so it never copies this
-    /// set per search (ADR-0555).
-    pub(crate) fn is_exact(&self, id: NodeId) -> bool {
-        self.exact.contains(&id)
-    }
-
     /// The number of coded rows — the upper bound on the stage-1 rerank width.
     pub(crate) fn len(&self) -> usize {
         self.ids.len()

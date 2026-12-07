@@ -496,15 +496,6 @@ impl TopWindow {
         }
     }
 
-    /// The worst retained score once the window is full (`None` while it has
-    /// room): the bar a candidate must beat to place.
-    pub(crate) fn worst_score(&self) -> Option<f64> {
-        if self.window == 0 || self.worst_first.len() < self.window {
-            return None;
-        }
-        self.worst_first.peek().map(|r| r.0.score)
-    }
-
     /// The retained candidates best-first, windowed by the constructor's
     /// `offset`/`limit` — the heap emits best-first already
     /// (`Reverse<Ranked>` ascending is `Ranked` best-first).

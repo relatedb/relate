@@ -1,7 +1,8 @@
-//! The companion scan's exact-rerank policy: the stage-1 rerank width, the
-//! estimator's rank bar and upper bound, the separation rule, and the
-//! [`Reranker`] that rescores into the exact window. Split from the scan
-//! orchestration in `exec::vector` so the policy has one home.
+//! The companion scan's exact-rerank policy: the stage-1 rerank width and the
+//! [`Reranker`] that rescores the overfetch window into the exact window.
+//! Split from the scan orchestration in `exec::vector` so the policy has one
+//! home. The default scan is the standard design — overfetch by estimated
+//! score, rerank the survivors exactly, nothing after (ADR-0801).
 
 use relate_core::Result;
 
@@ -14,18 +15,64 @@ use crate::vector_similarity::{value_coords, PreparedQuery};
 
 use super::node_filters_pass;
 
-/// Rows between cancellation polls in the companion's O(population) loops
-/// (ADR-0111): a cancelled statement stops at a chunk boundary instead of
-/// burning a full population scan. The poll is one atomic load; one per
-/// thousand rows keeps it off the per-row cost.
-pub(super) const CANCEL_POLL_ROWS: usize = 1024;
+/// The stride at which both O(rows) exact-rerank loops charge the engine's
+/// cancellation window: one [`ExecGraph::cancel_ticks_n`] per chunk routes
+/// the sampling policy through the engine's one window (ADR-0111) without a
+/// token poll per row.
+const CANCEL_CHARGE_ROWS: usize = 1024;
 
-/// The exact-rerank stages of one companion scan: the result window, the
-/// bounded set of ids stage 2 already rescored (the survivors; the closing
-/// pass retains nothing, ADR-0555), and the graph facts a rescore needs.
-/// Methods name the stages so the scan reads as its three steps, and
-/// [`Self::rescore`] keeps the retained set at the survivors instead of
-/// growing it to the population the closing pass may visit.
+/// Charge the engine's cancellation window when `row` starts a new chunk: the
+/// one spelling of the stage-1 and exact-rerank loops' cancellation policy.
+fn charge_cancel_ticks(graph: &ExecGraph<'_>, row: usize) -> Result<()> {
+    if row.is_multiple_of(CANCEL_CHARGE_ROWS) {
+        graph.cancel_ticks_n(CANCEL_CHARGE_ROWS)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-hooks")]
+use crate::graph::build_counter::SharedCounter;
+
+/// The process-wide count of rows the exact rerank scored, for the seam that
+/// proves the scan stops after the overfetch window (ADR-0801). The crate's
+/// `SharedCounter` is the process-wide kit (the scan runs on the facade's
+/// worker thread), and the counter lives beside its one writer below. Never
+/// compiled into a shipped build.
+#[cfg(feature = "test-hooks")]
+static RERANKED_ROWS: SharedCounter = SharedCounter::new();
+
+/// The one key the seam counts under: a scan's count is a single reader's
+/// concern, and the seam's test binary owns the process, so no per-index key
+/// is needed.
+#[cfg(feature = "test-hooks")]
+const RERANKED_KEY: &str = "companion-reranked";
+
+/// Take the number of rows the companion's exact rerank scored, in this
+/// process, resetting it. Read in a test binary that runs this seam's test
+/// alone, so no sibling search can bump it between the reset and the read.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn take_vector_companion_reranked_rows() -> u64 {
+    RERANKED_ROWS.take(RERANKED_KEY)
+}
+
+/// Count one exactly scored row.
+#[cfg(feature = "test-hooks")]
+fn note_reranked_row() {
+    RERANKED_ROWS.bump(RERANKED_KEY);
+}
+
+/// Production: the counter does not exist, and the call site keeps no gate
+/// of its own (the `note_served` twin's shape).
+#[cfg(not(feature = "test-hooks"))]
+fn note_reranked_row() {}
+
+/// One companion scan's two stages: [`Self::estimate_window`] keeps the best
+/// `expansion x limit` coded rows by estimate, and [`Self::rescore_all`]
+/// rescores exactly the ids it is handed (the survivors, then the uncodable
+/// carriers) — nothing else scores a row (ADR-0801). Both loops charge the
+/// engine's one cancellation window per [`CANCEL_CHARGE_ROWS`]-row chunk
+/// (ADR-0111).
 pub(super) struct Reranker<'a, 'g, 'f> {
     graph: &'g ExecGraph<'f>,
     property: &'a str,
@@ -33,8 +80,8 @@ pub(super) struct Reranker<'a, 'g, 'f> {
     query: &'a CompanionQuery,
     prepared: &'a PreparedQuery<'a>,
     filters: &'a [PreparedSearchFilter<'a>],
+    limit: usize,
     top: TopWindow,
-    reranked: std::collections::HashSet<i64>,
 }
 
 impl<'a, 'g, 'f> Reranker<'a, 'g, 'f> {
@@ -54,121 +101,132 @@ impl<'a, 'g, 'f> Reranker<'a, 'g, 'f> {
             query,
             prepared,
             filters,
+            limit,
             top: TopWindow::vector_window(limit),
-            reranked: std::collections::HashSet::new(),
         }
     }
 
-    /// The metric's estimate of one coded row (the stage-1 rank and the
-    /// closing pass's upper bound).
-    pub(super) fn estimate(&self, bits: &[u64], scalars: &RowScalars) -> Estimate {
-        match self.metric {
-            StorableMetric::Cosine => self.query.cosine(bits, scalars),
-            StorableMetric::Euclidean => self.query.neg_squared_distance(bits, scalars),
-        }
-    }
-
-    /// The exact user score of `id`'s stored vector, if the carrier has one.
-    fn exact_score(&self, id: i64) -> Option<f64> {
-        let value = enumerated_node_prop(self.graph, id, self.property);
-        value
-            .as_ref()
-            .and_then(value_coords)
-            .and_then(|coords| coords.score(self.metric, self.prepared))
-    }
-
-    /// Score `id` into the window, recording it so later stages skip it. The
-    /// stage-2 path, whose ids are bounded by the rerank width and the
-    /// uncodable carriers.
-    pub(super) fn rerank(&mut self, id: i64) -> Result<()> {
-        if self.reranked.insert(id) {
-            self.rescore(id)?;
-        }
-        Ok(())
-    }
-
-    /// Score `id` into the window without retaining it: the closing pass
-    /// visits each coded row at most once, so it needs no visit set and the
-    /// retained set stays bounded (ADR-0555). The stage-2 uncodable carriers
-    /// also enter through here — the companion's own `exact` set is their
-    /// membership test, never a second per-search copy.
-    pub(super) fn rescore(&mut self, id: i64) -> Result<()> {
-        let Some(score) = self.exact_score(id) else {
-            return Ok(());
-        };
+    /// Stage 1: the estimated window — the best `width` by estimate rank,
+    /// `width = expansion x limit` bounded by the coded population. It builds
+    /// its own window and mutates none of the reranker's state.
+    pub(super) fn estimate_window(
+        &self,
+        companion: &crate::graph::VectorCompanion,
+        expansion: f64,
+    ) -> Result<TopWindow> {
+        let width = companion_width(expansion, self.limit, companion.len());
         let graph = self.graph;
         let filters = self.filters;
-        self.top
-            .push_if_passes(score, id, || node_filters_pass(graph, id, filters))
+        let (metric, query) = (self.metric, self.query);
+        overfetch_fold(
+            companion
+                .rows()
+                .map(|(id, bits, scalars)| (id, estimate_row(metric, query, bits, scalars))),
+            width,
+            |row| charge_cancel_ticks(graph, row),
+            |id| node_filters_pass(graph, id, filters),
+        )
     }
 
-    /// Stage 2: the exact scores of the estimated window's survivors.
+    /// Stage 2: the exact scores of one id stream — the overfetch survivors
+    /// and then the carriers the companion could not code. The engine's
+    /// cancellation window is charged once per [`CANCEL_CHARGE_ROWS`]-row
+    /// chunk, so a configured width up to the admitted ceiling stays
+    /// interruptible without a per-row token poll.
+    pub(super) fn rescore_all(&mut self, ids: impl Iterator<Item = i64>) -> Result<()> {
+        let graph = self.graph;
+        let filters = self.filters;
+        let (property, metric, prepared) = (self.property, self.metric, self.prepared);
+        let top = &mut self.top;
+        exact_fold(
+            ids,
+            top,
+            |row| charge_cancel_ticks(graph, row),
+            |id| {
+                let score = exact_score(graph, property, metric, prepared, id);
+                if score.is_some() {
+                    note_reranked_row();
+                }
+                score
+            },
+            |id| node_filters_pass(graph, id, filters),
+        )
+    }
+
+    /// Stage 2 over the estimated window's survivors.
     pub(super) fn rerank_window(&mut self, survivors: TopWindow) -> Result<()> {
-        for (id, _) in survivors.into_sorted_rows() {
-            self.rerank(id)?;
-        }
-        Ok(())
-    }
-
-    /// The exact window's worst user score, mapped to the estimator's rank
-    /// unit (the closing pass's bar).
-    fn bar(&self) -> Option<f64> {
-        self.top.worst_score().map(|s| rank_bar(self.metric, s))
-    }
-
-    /// Stage 3, the rerank guarantee: a row outside the survivors can still
-    /// belong to the exact top-k while its estimate's upper bound reaches the
-    /// window's bar. One more pass rescored every such row, re-reading the bar
-    /// after each; a row skipped earlier stays out because the bar only rises
-    /// as better exact rows enter, so no skipped row can reach a later bar.
-    /// This replaces the former bounded pass, which dropped any row beyond a
-    /// second rerank width and so had no guarantee at all (ADR-0424).
-    ///
-    /// Resource guards. Memory is the window and the survivor id set — the
-    /// per-row estimate is recomputed here rather than retained, and the
-    /// uncodable carriers are tested against the companion's own `exact` set
-    /// (ADR-0555), one popcount pass. The exact work is one score per
-    /// qualifying row, each row visited once, so it never exceeds the exact
-    /// `Value` sweep's population rescan (the pass degrades to that scan
-    /// rather than silently missing rows). The loop polls the statement's
-    /// cancellation token every [`CANCEL_POLL_ROWS`] rows, so a cancelled
-    /// statement stops at a chunk boundary instead of finishing a full
-    /// population scan (ADR-0111).
-    ///
-    /// The separation skip: a non-survivor's estimate rank is at most the
-    /// window's worst retained rank, so its upper bound is at most that rank
-    /// plus the largest error seen. When that sum is below the exact bar no
-    /// non-survivor can enter, and the pass — and its second popcount sweep —
-    /// is skipped without weakening the guarantee. The bound uses the largest
-    /// error seen, so it separates well-separated windows (most wider ones on
-    /// real embeddings) and fails on unstructured data, where the pass runs.
-    pub(super) fn closing_pass(
-        &mut self,
-        companion: &crate::graph::VectorCompanion,
-        window_rank: Option<f64>,
-        max_err: f64,
-    ) -> Result<()> {
-        if window_separates(self.bar(), window_rank, max_err) {
-            return Ok(());
-        }
-        for (row, (id, bits, scalars)) in companion.rows().enumerate() {
-            if row % CANCEL_POLL_ROWS == 0 {
-                self.graph.check_cancelled()?;
-            }
-            if self.reranked.contains(&id) || companion.is_exact(id) {
-                continue;
-            }
-            let upper = estimate_upper(self.estimate(bits, scalars));
-            if upper_reaches_bar(upper, self.bar()) {
-                self.rescore(id)?;
-            }
-        }
-        Ok(())
+        self.rescore_all(survivors.into_sorted_rows().into_iter().map(|(id, _)| id))
     }
 
     pub(super) fn into_top(self) -> TopWindow {
         self.top
     }
+}
+
+/// The metric's estimate of one coded row (the stage-1 rank): the one
+/// spelling the scan and the measurement sweep share.
+pub(super) fn estimate_row(
+    metric: StorableMetric,
+    query: &CompanionQuery,
+    bits: &[u64],
+    scalars: &RowScalars,
+) -> Estimate {
+    match metric {
+        StorableMetric::Cosine => query.cosine(bits, scalars),
+        StorableMetric::Euclidean => query.neg_squared_distance(bits, scalars),
+    }
+}
+
+/// The exact user score of `id`'s stored vector, if the carrier has one.
+fn exact_score(
+    graph: &ExecGraph<'_>,
+    property: &str,
+    metric: StorableMetric,
+    prepared: &PreparedQuery<'_>,
+    id: i64,
+) -> Option<f64> {
+    let value = enumerated_node_prop(graph, id, property);
+    value
+        .as_ref()
+        .and_then(value_coords)
+        .and_then(|coords| coords.score(metric, prepared))
+}
+
+/// Stage 1's one fold: the best `width` rows by estimate into a
+/// [`TopWindow`], gated by `keep` (the scan's filters; the measurement sweep
+/// passes an always-true gate), charging the cancellation window per chunk
+/// through `before_row`.
+pub(super) fn overfetch_fold(
+    rows: impl Iterator<Item = (i64, Estimate)>,
+    width: usize,
+    mut before_row: impl FnMut(usize) -> Result<()>,
+    mut keep: impl FnMut(i64) -> Result<bool>,
+) -> Result<TopWindow> {
+    let mut survivors = TopWindow::vector_window(width);
+    for (row, (id, estimate)) in rows.enumerate() {
+        before_row(row)?;
+        survivors.push_if_passes(estimate.rank, id, || keep(id))?;
+    }
+    Ok(survivors)
+}
+
+/// Stage 2's one fold: score each id exactly into `top`, gated by `keep`,
+/// charging the cancellation window per chunk through `before_row`.
+pub(super) fn exact_fold(
+    ids: impl Iterator<Item = i64>,
+    top: &mut TopWindow,
+    mut before_row: impl FnMut(usize) -> Result<()>,
+    mut score: impl FnMut(i64) -> Option<f64>,
+    mut keep: impl FnMut(i64) -> Result<bool>,
+) -> Result<()> {
+    for (row, id) in ids.enumerate() {
+        before_row(row)?;
+        let Some(score) = score(id) else {
+            continue;
+        };
+        top.push_if_passes(score, id, || keep(id))?;
+    }
+    Ok(())
 }
 
 /// The stage-1 rerank width: `expansion x limit`, at least `limit`, and
@@ -181,52 +239,4 @@ impl<'a, 'g, 'f> Reranker<'a, 'g, 'f> {
 pub(super) fn companion_width(expansion: f64, limit: usize, population: usize) -> usize {
     let scaled = (expansion * limit as f64).ceil() as usize;
     scaled.max(limit).min(population.max(limit))
-}
-
-/// A value that must be finite for a bound to hold: a non-finite value means
-/// "no bound" and is treated as [`f64::INFINITY`], never dropped.
-pub(super) fn finite_or_infinity(value: f64) -> f64 {
-    if value.is_finite() {
-        value
-    } else {
-        f64::INFINITY
-    }
-}
-
-/// The estimator's upper bound on a row's rank, conservative over a non-finite
-/// estimate: a `NaN`/`inf` estimate — which the range guards in the quantizer
-/// make unreachable — is treated as "could belong" rather than silently
-/// dropped by a `NaN >= bar` comparison.
-pub(super) fn estimate_upper(e: Estimate) -> f64 {
-    finite_or_infinity(e.rank) + finite_or_infinity(e.err)
-}
-
-/// Whether the exact window provably separates the top-k: a non-survivor's
-/// estimate rank is at most the window's worst retained rank, so its upper
-/// bound is at most that rank plus the largest error seen. The window never
-/// filling means every coded row is a survivor (separated); no exact bar yet
-/// means any row could still fill the window (not separated).
-pub(super) fn window_separates(bar: Option<f64>, window_rank: Option<f64>, max_err: f64) -> bool {
-    // No exact bar yet → not separated; a bar with an unfilled window → every
-    // coded row was a survivor; otherwise the window's worst rank plus the
-    // largest error must stay below the bar.
-    bar.is_some_and(|bar| window_rank.is_none_or(|window_rank| window_rank + max_err < bar))
-}
-
-/// Whether a row's upper bound reaches the exact window's bar (`None` while
-/// the window has room lets every row in).
-pub(super) fn upper_reaches_bar(upper: f64, bar: Option<f64>) -> bool {
-    bar.is_none_or(|bar| upper >= bar)
-}
-
-/// The estimator's ranking unit at which an exact score `score` (the user
-/// scores of ADR-0256) sits, with a slack covering the float32 rounding
-/// chain: cosine ranks by the raw cosine (`score = (cosine + 1) / 2`),
-/// euclidean by the negated squared distance (`score = 1 / (1 + d^2)`).
-pub(super) fn rank_bar(metric: StorableMetric, score: f64) -> f64 {
-    const SLACK: f64 = 1e-6;
-    match metric {
-        StorableMetric::Cosine => 2.0 * score - 1.0 - SLACK,
-        StorableMetric::Euclidean => -(1.0 / score - 1.0) * (1.0 + SLACK) - SLACK,
-    }
 }

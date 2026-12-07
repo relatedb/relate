@@ -77,17 +77,22 @@ const KEY_HNSW_EF: &str = "vector.hnsw.ef_construction";
 const KEY_SEARCH_EXPANSION: &str = "vector.default_search_expansion_factor";
 
 /// The smallest rerank-width multiplier the binary companion uses (ADR-0424,
-/// ADR-0784): the stored default of 3.0 is lifted to a window wide enough to
-/// prune, and the width no longer sets recall — the closing pass rescored
-/// every row its bound admits, so the width is a stage-1 work knob.
-pub(crate) const COMPANION_MIN_EXPANSION: f64 = 6.0;
+/// ADR-0801): the stored Neo4j default of 3.0 is lifted to the smallest
+/// window whose exact rerank clears the measured recall bar on real
+/// embeddings. The 100,000-row table admits 16, but the 1,000,000-row
+/// measurement misses the per-query minimum there and at 16, so the floor is
+/// the smallest factor both sizes admit, 24. The width sets recall — the
+/// default scan reranks the overfetch window and nothing after — so raising
+/// `vector.default_search_expansion_factor` above this floor trades scan
+/// work for recall.
+pub(crate) const COMPANION_MIN_EXPANSION: f64 = 24.0;
 
 /// The largest admitted `vector.default_search_expansion_factor` (ADR-0424).
 /// The width is `expansion x limit`, so an unbounded factor turns every search
 /// into a full exact rerank (the saturating `f64 as usize` cast reaches
-/// `usize::MAX`); the factor is a tuning knob, not an exactness switch — the
-/// `RELATE_VECTOR_COMPANION` escape hatch is. A larger value is rejected at the
-/// config boundary with the typed DDL error, never silently clamped.
+/// `usize::MAX`); the factor is the recall/latency knob, not an exactness
+/// switch. A larger value is rejected at the config boundary with the typed
+/// DDL error, never silently clamped.
 pub(crate) const COMPANION_MAX_EXPANSION: f64 = 1000.0;
 
 /// The quantization type a vector index carries — the closed vocabulary

@@ -91,3 +91,9 @@ figure above is scoped to real embeddings, not a distribution-free promise.
 The companion's closing pass is now the standard rerank guarantee (every row
 whose upper bound reaches the window is rescored, no cap), the rerank width
 bounds stage-1 work rather than recall, and the expansion factor is bounded.
+
+[ADR-0801](./0801-vector-companion-overfetch-default.md): decision 4's floor
+is raised from 6 to 24 and the closing pass is deleted. Recall is again set
+by the expansion width — approximate and distribution-scoped — so the
+"at least 0.99" figure this ADR cites is a real-embedding measurement, not a
+guarantee.

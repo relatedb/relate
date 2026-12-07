@@ -7,10 +7,11 @@ companion (on by default for a BINARY-quantized index, and never for a
 NONE or SCALAR one), which prunes by estimated score and reranks the
 survivors exactly; or the exact `Value` sweep it declines to — on a view
 with uncommitted writes, a relationship or multi-label index, or a vector
-the companion cannot code. Every returned score is exact, and the closing
-pass rescored every row whose upper bound reaches the top-k window, so the
-id set is the exact top-k up to the estimator's stated error. `PROFILE`
-reports which one served: `ClauseMetrics::vector_scan` is a
+the companion cannot code. Every returned score is exact; the id set is
+approximate (ADR-0801) — the scan reranks the best
+`expansion x limit` rows by estimated score and stops, so recall is set by
+the index's `vector.default_search_expansion_factor`, floored at 24.
+`PROFILE` reports which one served: `ClauseMetrics::vector_scan` is a
 `VectorScanCounters { value_scan, companion }` counting the scans the
 clause ran by serving path. (The packed `f32` matrix this group once
 counted as a third path was deleted, ADR-0786.)

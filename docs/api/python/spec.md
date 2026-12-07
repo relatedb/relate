@@ -320,7 +320,8 @@ are stamped at the end of execution):
   counters and per-batch peaks), and the operator-specific counter groups,
   each only when its operator ran on the node: `vector_scan`
   (`{value_scan, companion}`: the vector scans by the path that served each —
-  the binary companion of ADR-0424, or the exact value sweep it declines to,
+  the binary companion of ADR-0424 (approximate ids, exact scores, recall set
+  by the expansion factor, ADR-0801), or the exact value sweep it declines to,
   so `{value_scan: 1, companion: 0}` says the companion declined; the packed
   matrix was deleted, ADR-0786), `expand_into`
   (`{probes, reversed}`) and `hash_join`

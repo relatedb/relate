@@ -31,12 +31,17 @@ use crate::vector_config::{
 use crate::vector_rabitq::CompanionQuery;
 use crate::vector_similarity::{value_coords, PreparedQuery};
 
-// The exact-rerank policy (the rerank width, the rank bar and upper bound, the
-// separation rule, and the `Reranker`) lives in its own child module so the
-// scan orchestration here stays one concern.
+// The exact-rerank policy (the rerank width and the `Reranker`) lives in its
+// own child module so the scan orchestration here stays one concern.
 mod rerank;
 
-use rerank::{companion_width, finite_or_infinity, Reranker};
+use rerank::Reranker;
+
+// The exact-rerank seam's reader: the counter lives in the child module beside
+// the one rescore that bumps it, and this re-export keeps the crate's one
+// public path (`relate_executor::take_vector_companion_reranked_rows`).
+#[cfg(feature = "test-hooks")]
+pub use rerank::take_vector_companion_reranked_rows;
 
 pub(crate) fn vector_operand(value: &Value) -> Result<Option<Vec<f64>>> {
     // The query side converts once per search (ADR-0256) through the one
@@ -308,16 +313,17 @@ fn single_label_exact_view<'a>(
     (!detail.relationship && graph.has_no_pending_writes()).then_some(label.as_str())
 }
 
-/// The binary-companion scan (ADR-0424): stage 1 estimates every coded row's
-/// score by AND-and-popcount and keeps the best `expansion x limit` by estimate
-/// (filters keep their pre-ranking semantics: a row's filters are read only
-/// when the window would retain it); stage 2 rescores those survivors, and
-/// every carrier the companion could not code, with the exact kernel from
-/// the stored coordinates; a closing pass rescores any row whose estimate's
-/// upper bound still reaches the exact window's worst score. No returned
-/// score is an estimate. `None` when the companion cannot serve this search
-/// exactly (it is off for the index, a relationship or multi-label index, a
-/// view with uncommitted writes, a zero cosine query, a query it cannot
+/// The binary-companion scan (ADR-0424, ADR-0801): stage 1 estimates every
+/// coded row's score by AND-and-popcount and keeps the best `expansion x
+/// limit` by estimate (filters keep their pre-ranking semantics: a row's
+/// filters are read only when the window would retain it); stage 2 rescores
+/// those survivors, and every carrier the companion could not code, with the
+/// exact kernel from the stored coordinates. That is the standard approximate
+/// design — overfetch, then an exact rerank of the overfetch, nothing after —
+/// so the returned ids are approximate and the width sets recall while every
+/// returned score is exact (ADR-0801). `None` when the companion cannot serve
+/// this search (it is off for the index, a relationship or multi-label index,
+/// a view with uncommitted writes, a zero cosine query, a query it cannot
 /// code, or a declined build); the caller then takes the exact `Value` scan.
 fn companion_window(
     graph: &ExecGraph<'_>,
@@ -381,41 +387,20 @@ fn companion_scan(
         property, metric, ..
     } = scan;
     let mut reranker = Reranker::new(graph, property, *metric, query, prepared, filters, limit);
-    // Stage 1: the estimated window — the best `width` by estimate rank, and
-    // the largest estimate error seen (the closing pass's separation test).
-    let width = companion_width(expansion, limit, companion.len());
-    let mut survivors = TopWindow::vector_window(width);
-    let mut max_err = 0.0f64;
-    for (row, (id, bits, scalars)) in companion.rows().enumerate() {
-        if row % rerank::CANCEL_POLL_ROWS == 0 {
-            graph.check_cancelled()?;
-        }
-        let e = reranker.estimate(bits, scalars);
-        // A non-finite error disables the separation skip below; it never
-        // narrows it (the range guards make it unreachable).
-        max_err = max_err.max(finite_or_infinity(e.err));
-        survivors.push_if_passes(e.rank, id, || node_filters_pass(graph, id, filters))?;
-    }
-    // The window's worst retained estimate rank before the window is
-    // consumed; `None` means the window never filled, so every coded row is
-    // a survivor and the closing pass has nothing to add.
-    let window_rank = survivors.worst_score();
-    // Stage 2: the exact scores of the survivors and of the uncodable
-    // carriers. The carriers are rescored without being retained — the
-    // companion's own `exact` set is their membership test in stage 3, so the
-    // per-search survivor set never carries the population.
+    // Stage 1: the estimated window (the overfetch). Stage 2: the exact scores
+    // of those survivors and of the uncodable carriers, and nothing after —
+    // the overfetch window is the whole approximate contract (ADR-0801). The
+    // rerank policy owns both loops, their cancellation charge, and the
+    // test-hooks counter (which increments at the rescore itself).
+    let survivors = reranker.estimate_window(companion, expansion)?;
     reranker.rerank_window(survivors)?;
-    for id in companion.exact_ids() {
-        reranker.rescore(id)?;
-    }
-    // Stage 3: the rerank guarantee.
-    reranker.closing_pass(companion, window_rank, max_err)?;
+    reranker.rescore_all(companion.exact_ids())?;
     Ok(reranker.into_top())
 }
 
 // The companion's ignored measurement sweep (recall/latency over synthetic
 // and real corpora): test-only, a child of this module so it sees the private
-// closing-policy helpers, never part of a shipped build or CI.
+// rerank policy, never part of a shipped build or CI.
 #[cfg(test)]
 mod vector_rabitq_sweep_tests;
 
@@ -546,9 +531,13 @@ mod tests {
             let params = BTreeMap::new();
             let ctx = ExecCtx::new(&view, &params);
             let scan = resolve_vector_index(&view, "vidx", &query).unwrap();
-            assert!(
-                scan.companion_expansion.is_some(),
-                "the BINARY index engages the companion"
+            // The DDL default factor (3.0) is raised to the measured floor:
+            // the width, not a closing pass, is the recall contract
+            // (ADR-0801).
+            assert_eq!(
+                scan.companion_expansion,
+                Some(COMPANION_MIN_EXPANSION),
+                "the BINARY index engages the companion at the floor"
             );
             assert_eq!(
                 scan_candidates(ctx, &scan, &query, 10, &[]).unwrap().len(),

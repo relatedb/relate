@@ -1697,7 +1697,8 @@ The plan representation is the `PlanNode` tree:
   the chain) with the metric set when present. `vector_scan`
   (`relate::VectorScanCounters`, ADR-0424; example: [PROFILE vector-scan path](examples/profile_vector_scan.md)) counts the vector
   similarity scans the clause ran by serving path — `companion` (the binary
-  companion's prune and exact rerank) and `value_scan` (the exact `Value`
+  companion's prune and exact rerank; approximate ids, exact scores, recall
+  set by the expansion factor, ADR-0801) and `value_scan` (the exact `Value`
   sweep it declines to; the packed `f32` matrix was deleted, ADR-0786); all
   zero on every clause that ran no scan, and the wire emits
   `VectorScanValue` and `VectorScanCompanion` together with the metric set

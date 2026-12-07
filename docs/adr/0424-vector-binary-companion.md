@@ -162,3 +162,9 @@ The same-VM measurement put the matrix at 1.38x (100,000 x 1024) and 1.45x
 +3,968 MiB RSS, and the default-on companion means a BINARY search never uses
 it; the matrix is deleted. `RELATE_VECTOR_COMPANION=off` now selects the exact
 `Value` scan for every index.
+
+[ADR-0801](./0801-vector-companion-overfetch-default.md): decision 5's rerank
+floor is 24, and the closing pass
+[ADR-0784](./0784-vector-companion-rerank-guarantee.md) added is deleted. The
+two-stage prune-then-exact-rerank design stands; recall is set by the
+expansion width.

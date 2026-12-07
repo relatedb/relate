@@ -163,6 +163,12 @@ pub use graph::take_index_rebuilds;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use graph::take_vector_companion_serves;
+// The companion's exactly rescored row count (ADR-0801), read by the facade's
+// test to prove the scan stops after the overfetch window. The counter lives
+// with its writer in the scan module; only the reader is exported.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use exec::vector::take_vector_companion_reranked_rows;
 // The graph-level fulltext corpus cache's build and serve counts (ADR-0781),
 // read by integration tests to pin cross-statement caching and selective
 // write-dirt invalidation without wall-clock.

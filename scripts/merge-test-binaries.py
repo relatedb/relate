@@ -115,6 +115,10 @@ KEEP_ALWAYS = {
         "would test the allow-list, not the default. The switch is read per "
         "search, outside the env seam's open-time serialization — a reason no "
         "text scan can see",
+        "vector_companion_window": "reads the process-wide count of rows the "
+        "companion's exact rerank scored, which every sibling search in a "
+        "shared binary would bump between the reset and the read — a reason "
+        "no text scan can see",
     },
 }
 

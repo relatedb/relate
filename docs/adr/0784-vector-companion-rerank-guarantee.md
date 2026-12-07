@@ -180,3 +180,12 @@ thirds.
   the exact top-k (up to the stated bound) or pays for the exact scan.
 - An outsized expansion factor can no longer turn every search into an
   unbounded rerank or saturate the width.
+
+## Later references
+
+[ADR-0801](./0801-vector-companion-overfetch-default.md): decision 1's
+closing pass is deleted. The default scan is the overfetch window and its
+exact rerank, nothing after; recall is approximate and distribution-scoped,
+set by the expansion factor (floored at 24), and the returned ids are no
+longer the exact top-k up to the estimator bound. The expansion-factor
+bound of decision 5 stands.

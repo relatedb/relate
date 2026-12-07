@@ -1,10 +1,10 @@
 //! PROFILE names the path that served a vector `SEARCH` (ADR-0424): the
 //! binary companion (on by default for a BINARY-quantized index), or the
-//! exact `Value` sweep it declines to. The companion reranks exactly, so the
-//! returned scores are the sweep's; the plan is the one place the choice is
-//! visible. This example shows the companion on a BINARY index, its decline
-//! under an uncommitted write, and the exact sweep a NONE-quantized index
-//! takes.
+//! exact `Value` sweep it declines to. The companion reranks its overfetch
+//! window exactly, so the returned scores are the sweep's and the ids are
+//! approximate (ADR-0801); the plan is the one place the choice is visible.
+//! This example shows the companion on a BINARY index, its decline under an
+//! uncommitted write, and the exact sweep a NONE-quantized index takes.
 //!
 //! Run with `cargo run -p relate --example profile_vector_scan`.
 

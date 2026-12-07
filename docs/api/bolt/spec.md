@@ -170,8 +170,9 @@ also carries `KernelRung` — `chain` (with `KernelHops`), `hub-star`,
 `frontier-nfa`, or `walker` — the ADR-0538 traversal-rung fact; and on an
 operator that ran a vector similarity scan, `VectorScanValue` +
 `VectorScanCompanion` together — the scans the exact `Value` sweep and the
-binary companion's prune-and-rerank each served, ADR-0424; the packed matrix
-was deleted, ADR-0786),
+binary companion's prune-and-rerank each served, ADR-0424 (approximate ids,
+exact scores, recall set by the expansion factor, ADR-0801); the packed
+matrix was deleted, ADR-0786),
 `identifiers` (list of strings, possibly empty), `children` (list of child
 dicts, absent when the operator has none), and `warnings` (list of warning
 names — `EstimationMiss`, `CartesianProduct`, `AllNodesScan`,
