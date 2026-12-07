@@ -160,3 +160,10 @@ target, `--load` is the source**.
   withdrawn (unreleased); its fetch mechanics carry over to `--load`.
 - No `OpenOptions` construction site changes — the turn-into is a value
   of the existing `mode` field.
+
+## Later references
+
+- [ADR-0807](./0807-read-only-unbootstrapped-markdown-vault-load.md) extends
+  `--load` (`OpenMode::Ephemeral`), `clone`, and read-only `serve` to load a
+  never-bootstrapped markdown vault directly into memory without requiring a
+  prior writable bootstrap and with zero mutations to the source directory.

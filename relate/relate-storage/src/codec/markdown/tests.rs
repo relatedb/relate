@@ -638,6 +638,7 @@ mod legacy_adoption;
 mod normalization;
 mod ontology_file;
 mod sidecar_bound;
+mod unbootstrapped_readonly;
 mod uuid_durability;
 mod vault_read;
 

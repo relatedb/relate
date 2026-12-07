@@ -32,6 +32,12 @@ impl Default for SnapshotCodecKind {
 }
 
 impl SnapshotCodecKind {
+    /// The codec a newly created store resolves to when no existing store
+    /// evidence names one: the caller's explicit request, or [`Self::default`].
+    pub(crate) fn created(requested: Option<Self>) -> Self {
+        requested.unwrap_or_default()
+    }
+
     /// The codec vocabulary, spelled once (the new-store default
     /// first): [`Self::compiled`] derives its build-dependent slice
     /// from it, the unknown-codec error derives its expected-name

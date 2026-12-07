@@ -22,8 +22,15 @@ separate data copy; the files you already edit are the durable store.
 
 ## Opening a vault
 
-Point `--database` at a folder and opt in with `--snapshot-format
-markdown` — a plain folder of markdown never auto-detects as a store.
+For a **writable** open, point `--database` at a folder and opt in with
+`--snapshot-format markdown` — a plain folder of markdown never
+auto-detects for a writable open. For **read-only or ephemeral queries**
+(`relate --load <dir>` or `relate -d <dir> --read-only`), an
+unbootstrapped vault auto-detects from `.md` files or a committed
+ontology (`ontology.yaml`, `ontology.json`, or `relate.yaml`
+`markdown.ontology`) and loads directly into memory with zero disk
+mutations — no `.relate/` sidecar or lock files created
+([ADR-0807](../adr/0807-read-only-unbootstrapped-markdown-vault-load.md)).
 The folder can be:
 
 - **empty** — a new vault. Write with Cypher and the notes appear:

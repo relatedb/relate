@@ -7,6 +7,8 @@
 //! Extracted from `mod.rs` (the no-1k-line rule, LABS-311).
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::VecDeque;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Condvar, Mutex};
@@ -14,7 +16,7 @@ use std::sync::{Condvar, Mutex};
 use relate_markdown as md;
 
 use super::manifest::{FileStat, VaultManifest};
-use crate::vfs::{read_to_vec, virt_join, Vfs, VfsMeta};
+use crate::vfs::{read_to_vec, virt_join, Vfs, VfsEntryKind, VfsMeta};
 use relate_core::Result;
 
 /// One walked `.md` entry: its path and the stat the walk's own
@@ -333,10 +335,12 @@ fn classify(entries: Vec<(String, VfsMeta)>) -> (Vec<String>, Vec<WalkedPath>) {
     let mut subdirs = Vec::new();
     let mut files = Vec::new();
     for (entry, meta) in entries {
-        if meta.is_dir() {
-            subdirs.push(entry);
-        } else if is_node_file(&entry) {
-            files.push(WalkedPath { path: entry, meta });
+        match meta.kind {
+            VfsEntryKind::Dir => subdirs.push(entry),
+            VfsEntryKind::File if is_node_file(&entry) => {
+                files.push(WalkedPath { path: entry, meta });
+            }
+            VfsEntryKind::File | VfsEntryKind::Symlink | VfsEntryKind::Other => {}
         }
     }
     (subdirs, files)
@@ -360,20 +364,27 @@ pub(super) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
+/// Visible (non-hidden) children of `dir` in sorted order — the one entry
+/// listing shared by the vault walk ([`walked_entries`]) and the
+/// unbootstrapped vault evidence probe ([`has_node_file`]).
+fn visible_sorted_entries(vfs: &dyn Vfs, dir: &str) -> Result<Vec<String>> {
+    let mut names = vfs.list_dir(dir)?;
+    names.sort();
+    Ok(names
+        .into_iter()
+        .map(|name| virt_join(dir, &name))
+        .filter(|entry| !is_hidden(entry))
+        .collect())
+}
+
 /// The one entry enumeration both traversals consume: names sorted for
 /// deterministic order, hidden entries skipped, symlinked entries
 /// refused — yielding each surviving entry with its stat, so every
 /// walker keeps only its own tail (node classification or directory
 /// pruning) and the classification conditionals exist once.
 pub(super) fn walked_entries(vfs: &dyn Vfs, dir: &str) -> Result<Vec<(String, VfsMeta)>> {
-    let mut names = vfs.list_dir(dir)?;
-    names.sort();
     let mut entries = Vec::new();
-    for name in names {
-        let entry = virt_join(dir, &name);
-        if is_hidden(&entry) {
-            continue;
-        }
+    for entry in visible_sorted_entries(vfs, dir)? {
         let meta = refuse_symlink(vfs, &entry)?;
         // A C0/DEL control byte in a NODE file's name is not vault
         // content: the name grammar's own set (the sanitizer's),
@@ -565,6 +576,32 @@ fn prune_dir(vfs: &dyn Vfs, dir: &str) -> Result<()> {
             .map_err(|e| md::vault_error(format!("removing empty directory {dir}: {e}")))?;
     }
     Ok(())
+}
+
+/// Whether `vfs` holds at least one non-hidden, non-reserved `.md` node file
+/// anywhere under the root.
+///
+/// The walk short-circuits on the first node file, skips hidden entries
+/// (`is_hidden`), and never follows symlinks or special entries: a symlink
+/// whose name satisfies `is_node_file` counts as vault evidence so the
+/// subsequent vault walk surfaces its typed symlink refusal rather than
+/// falling through to "not an existing database"; non-node symlinks and
+/// special entries are skipped.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_node_file(vfs: &dyn Vfs) -> Result<bool> {
+    let mut queue = VecDeque::from([String::new()]);
+    while let Some(dir) = queue.pop_front() {
+        for entry in visible_sorted_entries(vfs, &dir)? {
+            match vfs.metadata(&entry)?.kind {
+                VfsEntryKind::Dir => queue.push_back(entry),
+                VfsEntryKind::File | VfsEntryKind::Symlink if is_node_file(&entry) => {
+                    return Ok(true);
+                }
+                VfsEntryKind::File | VfsEntryKind::Symlink | VfsEntryKind::Other => {}
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

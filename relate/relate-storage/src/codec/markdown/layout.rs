@@ -44,6 +44,8 @@ pub(crate) const MANIFEST: &str = concat!(engine_dir!(), "/manifest.json");
 pub(crate) const LEGACY_MANIFEST: &str = concat!(legacy_engine_dir!(), "/manifest.json");
 /// The default WAL directory for a markdown store (ADR-0406 §3).
 pub(crate) const WAL_DIR: &str = concat!(engine_dir!(), "/wal");
+/// The pre-rename WAL directory for an un-adopted markdown store (ADR-0623).
+pub(crate) const LEGACY_WAL_DIR: &str = concat!(legacy_engine_dir!(), "/wal");
 
 /// The sidecar's spelling (ADR-0623) — the one typed value that pairs
 /// the path probed with the engine directory the probe sentence names,
@@ -59,6 +61,9 @@ pub(crate) enum SidecarSpelling {
 }
 
 impl SidecarSpelling {
+    /// Both spellings, adopted then legacy.
+    pub(crate) const ALL: [Self; 2] = [Self::Adopted, Self::Legacy];
+
     /// The engine directory this spelling names — also the directory
     /// the probe-context sentence names when probing this spelling.
     pub(crate) fn engine_dir(self) -> &'static str {
@@ -73,6 +78,14 @@ impl SidecarSpelling {
         match self {
             SidecarSpelling::Adopted => MANIFEST,
             SidecarSpelling::Legacy => LEGACY_MANIFEST,
+        }
+    }
+
+    /// The WAL directory inside this spelling's engine directory.
+    pub(crate) fn wal_dir(self) -> &'static str {
+        match self {
+            SidecarSpelling::Adopted => WAL_DIR,
+            SidecarSpelling::Legacy => LEGACY_WAL_DIR,
         }
     }
 }

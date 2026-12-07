@@ -138,10 +138,11 @@ pub(crate) struct ReplayWindow {
 /// The codec vocabulary's one behavioral surface: what the codec does at
 /// the open tail — the dirty-WAL guard plus the load's deferred open-time
 /// action — whether it sweeps orphaned store objects after open, how it
-/// writes a checkpoint, how it sizes its snapshot objects, and whether it
+/// writes a checkpoint, how it sizes its snapshot objects, whether it
 /// has already published a checkpoint image (the no-op checkpoint skip's
-/// presence probe, ADR-0646). One fn
-/// table per codec ([`codec_ops`]), so a codec's behavior is spelled once
+/// presence probe, ADR-0646), and what committed schema travels beside a
+/// publish/clone checkpoint (ADR-0719). One fn table per
+/// codec ([`codec_ops`]), so a codec's behavior is spelled once
 /// instead of one arm bolted onto every dispatch the open walk, the write
 /// path and the sizing path pass. The loader stays a generic match in
 /// `open::load_with_checkpoint_lsn`: the graph type is a type parameter, and
@@ -170,6 +171,13 @@ pub(crate) struct CodecOps {
     /// its snapshot, which the checkpoint already carried.
     pub(crate) carry_committed_schema:
         fn(&dyn Vfs, &StoreTarget, &crate::store_config::StoreConfig) -> Result<()>,
+    /// Whether a read-only caller-VFS target with no WAL at the default VFS
+    /// prefix and no published snapshot may attach a virtual empty in-memory
+    /// WAL (ADR-0807): classic codecs allow only non-durable VFS backends
+    /// (failing closed on durable WAL-less stores per ADR-0136); the markdown
+    /// codec admits any VFS that also holds no WAL segments under its engine
+    /// directory.
+    pub(crate) admits_virtual_readonly_wal: fn(&StoreTarget) -> Result<bool>,
 }
 
 /// The classic codecs' open-tail default: no dirty-WAL window (their
@@ -200,6 +208,13 @@ fn nothing_to_carry(
     Ok(())
 }
 
+/// Classic codecs' virtual-WAL admission: only non-durable VFS backends
+/// (e.g. `MemoryVfs`); durable classic stores without a WAL fail closed
+/// per ADR-0136.
+fn non_durable_vfs_only(target: &StoreTarget) -> Result<bool> {
+    Ok(!target.vfs.durable())
+}
+
 /// The one codec → ops mapping: Parquet overrides the sweep (it retires
 /// objects its newest manifest orphaned, ADR-0089), markdown overrides the
 /// open tail (the dirty-WAL guard and the deferred re-baseline, ADR-0406
@@ -215,6 +230,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             snapshot_data_bytes: snapshot::snapshot_data_bytes,
             has_published_snapshot: classic_manifest_present,
             carry_committed_schema: nothing_to_carry,
+            admits_virtual_readonly_wal: non_durable_vfs_only,
         },
         SnapshotCodecKind::Json => CodecOps {
             finish_open: admit_every_replay,
@@ -223,6 +239,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             snapshot_data_bytes: json::snapshot_data_bytes,
             has_published_snapshot: classic_manifest_present,
             carry_committed_schema: nothing_to_carry,
+            admits_virtual_readonly_wal: non_durable_vfs_only,
         },
         SnapshotCodecKind::Markdown => CodecOps {
             finish_open: markdown::finish_open,
@@ -231,6 +248,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             snapshot_data_bytes: markdown::snapshot_data_bytes,
             has_published_snapshot: markdown::has_store_files,
             carry_committed_schema: markdown::carry_committed_ontology,
+            admits_virtual_readonly_wal: markdown::admits_virtual_readonly_wal,
         },
         SnapshotCodecKind::Rkyv => CodecOps {
             finish_open: admit_every_replay,
@@ -239,6 +257,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             snapshot_data_bytes: rkyv::snapshot_data_bytes,
             has_published_snapshot: classic_manifest_present,
             carry_committed_schema: nothing_to_carry,
+            admits_virtual_readonly_wal: non_durable_vfs_only,
         },
         SnapshotCodecKind::Vortex => CodecOps {
             finish_open: admit_every_replay,
@@ -247,6 +266,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             snapshot_data_bytes: vortex::snapshot_data_bytes,
             has_published_snapshot: classic_manifest_present,
             carry_committed_schema: nothing_to_carry,
+            admits_virtual_readonly_wal: non_durable_vfs_only,
         },
     }
 }
@@ -524,9 +544,8 @@ pub(crate) fn resolve_codec(
                 "snapshot codec mismatch: directory is {have}, requested {want}"
             )))
         }
-        (Some(want), _) => want,
-        (None, Some(have)) => have,
-        (None, None) => SnapshotCodecKind::default(),
+        (_, Some(have)) => have,
+        (_, None) => SnapshotCodecKind::created(requested),
     };
     check_available(codec)?;
     Ok(codec)

@@ -7,8 +7,13 @@ loads the snapshot and WAL once, rejects writes and `.checkpoint`, and does
 not rewrite the files. On a native directory it can sit beside the process
 that is writing. A `.rl` file can be opened `--read-only` only while no
 writer has it open. `:memory:` with `--read-only` rejects writes and creates
-nothing. `--read-only=live` (the former `--follow`) is native directories
-only (refused for `.rl` and `:memory:`): it keeps applying new WAL frames
+nothing. Unbootstrapped markdown vaults (directories with `.md` files or a
+committed ontology, or any existing directory with `--snapshot-format
+markdown`) also open directly into memory under `--read-only`, `--load`,
+`clone`, and `serve --read-only` with zero disk mutations (ADR-0807).
+`--read-only=live` (the former `--follow`) is native directories
+only (refused for `.rl`, `:memory:`, and unbootstrapped markdown vaults
+because no WAL exists): it keeps applying new WAL frames
 and reloads if a checkpoint leaves a gap. The value is attached-form only
 (`--read-only live` is a usage error), and the flag is once-only.
 

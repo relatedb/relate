@@ -117,9 +117,11 @@ what the graph actually holds.
   in `columnTypes`, ADR-0224;
   `--mode toon` for the compact TOON tabular form),
   `--param N=V` (repeatable),
-  `--snapshot-format json` (empty dir only; `parquet` — whose checkpoints
-  are ADR-0553's wide-column parts — too in builds with that codec, as
-  `--help` lists),
+  `--snapshot-format json|markdown` (empty dir or unbootstrapped markdown
+  vault; `parquet` — whose checkpoints are ADR-0553's wide-column parts —
+  too in builds with that codec, as `--help` lists; `--load <dir>` and
+  `-d <dir> --read-only` also auto-detect unbootstrapped markdown vaults
+  with zero disk mutations, ADR-0807),
   `--logical-graph-size-limit SIZE`, `--concurrent-logical-workspace-limit SIZE`
   (a positive value turns query admission on; omit leaves it off, ADR-0452),
   `--max-rows N` (rows printed per statement; under an

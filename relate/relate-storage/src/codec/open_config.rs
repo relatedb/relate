@@ -93,9 +93,10 @@ impl CodecOpenConfig {
     /// The pre-lease half of the codec match, one policy for every
     /// variant: the configuration's own validation, then the codec
     /// match on `visible` — the one codec this open can see before the
-    /// lease (a bundle always resolves Parquet; a markdown sidecar or
-    /// request proves Markdown; `None` when unprovable, the WAL-layout
-    /// hint cannot name Parquet), derived at the call site. An unseen
+    /// lease (a new bundle resolves `requested.unwrap_or_default()`; a
+    /// markdown sidecar or request proves Markdown; `None` when
+    /// unprovable, the WAL-layout hint cannot name Parquet), derived at
+    /// the call site. An unseen
     /// codec refuses here, the fail-before-lease contract (ADR-0460):
     /// the configuration would be ignored, and no installer sees the
     /// open.

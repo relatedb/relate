@@ -127,8 +127,8 @@ fn common_segments() -> Vec<CommonSegment> {
                    no writer lease, never creates it; every
                    write fails. FRESHNESS is snapshot (default: a frozen
                    snapshot at open) or live: tail the WAL and
-                   follow the writer's commits; refuses .rl and :memory:.
-                   Attach the value; once per run"
+                   follow the writer's commits; refuses .rl, :memory:, and
+                   unbootstrapped vaults. Attach the value; once per run"
             .to_string(),
     });
     segments.push(CommonSegment {

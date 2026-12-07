@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use relate_markdown::is_reserved_view_file_name;
 use relate_storage::{StoreTarget, Vfs};
-use relate_test_support::vfs_walk::{virt_join, walk_vfs};
+use relate_test_support::vfs_walk::walk_vfs;
+use relate_test_support::virt_join;
 
 /// The vendored Odyssey vault fixture (ADR-0406 §7).
 pub fn fixture_dir() -> PathBuf {
@@ -50,7 +51,7 @@ pub fn vault_signature(store: &StoreTarget) -> BTreeMap<String, u64> {
 /// `.relate/` sidecar an earlier run left in a source vault — so a
 /// copied fixture is the vault's own files only, wherever it lands.
 /// `sink` receives each file's store-relative path (joined through the
-/// one store-relative join, `relate_test_support::vfs_walk::virt_join`)
+/// one store-relative join, `relate_test_support::virt_join`)
 /// and bytes.
 fn copy_tree(from: &Path, rel: &str, sink: &mut dyn FnMut(&str, &[u8])) {
     for entry in std::fs::read_dir(from).unwrap() {

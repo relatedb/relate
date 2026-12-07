@@ -369,8 +369,9 @@ fn test_help_describes_read_only_and_follow_scope() {
         "help must say :memory: --read-only creates nothing, got: {stdout}"
     );
     assert!(
-        stdout.contains("--read-only[=FRESH]") && stdout.contains("refused for .rl and :memory:"),
-        "help must say --read-only=live is directory-only, got: {stdout}"
+        stdout.contains("--read-only[=FRESH]")
+            && stdout.contains("refused for .rl, :memory:, and unbootstrapped vaults"),
+        "help must say --read-only=live is bootstrapped-directory-only, got: {stdout}"
     );
 }
 

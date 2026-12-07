@@ -9,7 +9,7 @@
                        The store to open — never a URL: a remote store is a --load
                        source
   --timings     Append the per-statement timing line to --jsonl output (default off)
-  --snapshot-format F  Snapshot codec ({codecs}); empty directory only
+  --snapshot-format F  Snapshot codec ({codecs}); empty dir or unbootstrapped vault
   --markdown-body-properties LIST  Markdown vault body properties (LIST or
                        Label=LIST; entries separated by ';'; first bare, rest as
                        ## sections; default: body)
@@ -37,6 +37,8 @@
                        is not supported. Nothing is kept: the memory target releases
                        the copy after the load, a path target removes it after the
                        clone
+                       refused for .rl, :memory:, and unbootstrapped vaults).
+                       Attach the value (--read-only=live); once per run.
   --load-csv-max-bytes SIZE  Per-file LOAD CSV byte cap, 1 to 64 MiB (bytes, mb/mib/gb/gib; default 8 MiB; overrides RELATE_LOAD_CSV_MAX_BYTES)
   --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the per-file cap, --load-csv-max-bytes, default 8 MiB)
                        system_ontologies is visible only under the

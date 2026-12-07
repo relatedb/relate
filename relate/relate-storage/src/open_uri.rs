@@ -15,28 +15,24 @@ use crate::{
     Vfs,
 };
 
+/// The pre-create codec-configuration gate: a bundle this open will
+/// create resolves [`SnapshotCodecKind::created`], so a markdown-only
+/// codec configuration is decidable — and refused — before the create
+/// materializes the bundle, the same pre-create contract the native arm's
+/// pre-lease refusal upholds. An existing bundle keeps the
+/// post-resolution install: its store, not this decision, names the codec.
+fn ensure_bundle_pre_lease(
+    requested: Option<SnapshotCodecKind>,
+    config: Option<&crate::CodecOpenConfig>,
+) -> Result<()> {
+    codec::open_config::ensure_pre_lease(config, Some(SnapshotCodecKind::created(requested)))
+}
+
 /// The `.rl` single-file arm: the pre-create codec-configuration gate,
 /// the mode's bundle open, and the target install. No native lease
 /// stands behind a bundle. The gate and the open share one `match` on
 /// the mode — a mode's gate condition and its open belong together, not
 /// bridged by a bool a new mode could desynchronize.
-/// A bundle always resolves Parquet — its snapshot is the bundle's
-/// Parquet objects, so the WAL-layout hint can never name its codec:
-/// the one spelling of the created-bundle codec this arm judges
-/// against and constructs with.
-const BUNDLE_CODEC: SnapshotCodecKind = SnapshotCodecKind::Parquet;
-
-/// The pre-create codec-configuration gate: a bundle this open will
-/// create resolves the requested codec or the build default, so a
-/// markdown-only codec configuration is decidable — and refused —
-/// before the create materializes the bundle, the same pre-create
-/// contract the native arm's pre-lease refusal upholds. An existing
-/// bundle keeps the post-resolution install: its store, not this
-/// decision, names the codec.
-fn ensure_bundle_pre_lease(config: Option<&crate::CodecOpenConfig>) -> Result<()> {
-    codec::open_config::ensure_pre_lease(config, Some(BUNDLE_CODEC))
-}
-
 pub(crate) fn open_bundle_uri(
     path: &Path,
     wal_dir: Option<PathBuf>,
@@ -59,14 +55,14 @@ pub(crate) fn open_bundle_uri(
     // bundle the open would otherwise have created.
     let (bundle, sidecar) = match mode {
         OpenMode::CreateExclusive => {
-            ensure_bundle_pre_lease(config.as_ref())?;
+            ensure_bundle_pre_lease(requested, config.as_ref())?;
             (BundleVfs::open_create_exclusive(path)?, None)
         }
         // The same emptiness fact `open_or_create` initializes on: a
         // missing or zero-length host file is a create.
         OpenMode::OpenOrCreate => {
             if BundleVfs::open_would_initialize(path)? {
-                ensure_bundle_pre_lease(config.as_ref())?;
+                ensure_bundle_pre_lease(requested, config.as_ref())?;
             }
             let sidecar = crate::store_config::BundleSidecar::read(path)?;
             (BundleVfs::open_or_create(path)?, sidecar)
@@ -74,7 +70,7 @@ pub(crate) fn open_bundle_uri(
         OpenMode::ReadOnly => (BundleVfs::open_read_only(path)?, None),
     };
     let vfs: Arc<dyn Vfs> = Arc::new(bundle);
-    let mut target = on_vfs(vfs, BUNDLE_CODEC);
+    let mut target = on_vfs(vfs, SnapshotCodecKind::created(requested));
     target.codec = codec::resolve_codec(&target, requested)?;
     // No native lease behind a bundle; the installer's own refusal
     // covers a mismatched configuration (a created-exclusive bundle is
@@ -103,11 +99,61 @@ fn rebase_legacy_wal_dir(root: &Path, wal_dir: PathBuf) -> PathBuf {
     }
 }
 
+/// Admit a never-bootstrapped native directory as a read-only markdown vault
+/// with zero disk mutations: no lease, no sidecar, and an empty in-memory WAL
+/// so `open_store_readonly` loads the `.md` tree directly. Returns `Ok(None)`
+/// whenever the path is missing, non-directory, carries bootstrap/ownership
+/// markers, carries classic store evidence, or lacks vault evidence on an
+/// unrequested open — letting the normal read-only path produce its exact
+/// existing errors.
+fn try_open_unbootstrapped_readonly_markdown(
+    path: &Path,
+    requested: Option<SnapshotCodecKind>,
+) -> Result<Option<StoreTarget>> {
+    let evidence_required = match requested {
+        Some(SnapshotCodecKind::Markdown) => false,
+        Some(_) => return Ok(None),
+        None => true,
+    };
+    if !path.is_dir()
+        || crate::native_ownership::has_bootstrap_markers(path)?
+        || codec::has_classic_store_evidence_at(path)
+    {
+        return Ok(None);
+    }
+    let dir = crate::native_ownership::resolve_readonly_root(path)?;
+    let vfs: Arc<dyn Vfs> = Arc::new(NativeVfs::new(dir.clone()));
+    if evidence_required && !codec::markdown::has_unbootstrapped_vault_evidence(&*vfs)? {
+        return Ok(None);
+    }
+    let mut target = codec::markdown::unbootstrapped_readonly_target(dir, vfs)?;
+    target.codec = codec::resolve_codec(&target, Some(SnapshotCodecKind::Markdown))?;
+    Ok(Some(target))
+}
+
+/// The read-only native pre-lease phase: first refuses an un-adopted legacy
+/// markdown sidecar (ADR-0623 pin order), then admits an unbootstrapped
+/// markdown vault directly into memory without taking a lease when no
+/// explicit WAL directory was requested. Returning `Ok(None)` falls through
+/// to the standard leased read-only path (bootstrapped stores and existing
+/// error paths).
+fn try_open_readonly_native(
+    path: &Path,
+    wal_dir: Option<&Path>,
+    requested: Option<SnapshotCodecKind>,
+) -> Result<Option<StoreTarget>> {
+    crate::native_ownership::refuse_unadopted_legacy(path)?;
+    if wal_dir.is_some() {
+        return Ok(None);
+    }
+    try_open_unbootstrapped_readonly_markdown(path, requested)
+}
+
 /// The native-directory arm: the sequenced phases before the lease —
-/// the read-only sidecar refusal, the codec hint, the pre-lease
-/// configuration gate, the legacy-layout adoption, and the WAL-path
-/// resolution with its marker legs — then the mode's lease and the
-/// store target.
+/// the read-only pre-lease phase (legacy sidecar refusal + unbootstrapped
+/// vault admission), the codec hint, the pre-lease configuration gate,
+/// the legacy-layout adoption, and the WAL-path resolution with its marker
+/// legs — then the mode's lease and the store target.
 pub(crate) fn open_native_uri(
     path: &Path,
     wal_dir: Option<PathBuf>,
@@ -115,16 +161,16 @@ pub(crate) fn open_native_uri(
     mode: OpenMode,
     config: Option<crate::CodecOpenConfig>,
 ) -> Result<StoreTarget> {
-    // ADR-0623's mode split, read-only first: a read-only open refuses
-    // an un-adopted legacy markdown sidecar before any other check —
-    // the order the pins assert. A create-exclusive open leaves the
-    // store untouched (its lease refuses a populated directory, so
-    // adoption must not mutate one first). The writable adoption runs
-    // LAST, immediately before the lease — after every check below
-    // that can still refuse this open — so a refused open never
-    // renames the user's directory.
+    // ADR-0623 / ADR-0807 read-only pre-lease phase: refuses an un-adopted
+    // legacy markdown sidecar first (the order the pins assert) and admits a
+    // never-bootstrapped markdown vault without taking a lease or mutating
+    // disk; `install_config` validates any codec config before returning.
+    // Writable adoption stays LAST, immediately before the lease, so a
+    // refused open never renames the user's directory.
     if mode == OpenMode::ReadOnly {
-        crate::native_ownership::refuse_unadopted_legacy(path)?;
+        if let Some(target) = try_open_readonly_native(path, wal_dir.as_deref(), requested)? {
+            return install_config(target, config);
+        }
     }
     // One hint decision, derived once: the codec whose evidence this open
     // proves before the lease — `Some(Markdown)` when the open is markdown
@@ -133,9 +179,10 @@ pub(crate) fn open_native_uri(
     // `wal/` layout. The either-spelling probe is what lets the
     // adoption run last: no check below needs the rename to have
     // happened. The bundle arm does not read the hint at all: a
-    // created bundle always resolves Parquet, so it hands the
-    // codec-config gate that proof directly. `resolve_codec` after the
-    // lease stays authoritative for every other conflict shape.
+    // created bundle resolves `SnapshotCodecKind::created(requested)`,
+    // so it hands the codec-config gate that proof directly.
+    // `resolve_codec` after the lease stays authoritative for every
+    // other conflict shape.
     let hint = codec::markdown::prepare_lease(path, requested)?;
     // The codec-specific open-time configuration installs — or is
     // refused — before the lease below materializes a WAL directory and

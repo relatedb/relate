@@ -325,9 +325,10 @@ fn refused_shape(probed: &ProbedFamilies) -> Option<MarkerRefusalCase> {
 /// Probe both families' pairs — refusal and owed-ness decide nothing
 /// here (the policy entry below and the read-only leg decide).
 fn classify_families(dir: &Path) -> Result<ProbedFamilies> {
+    let [lock, writer] = MarkerFamily::ALL;
     Ok(ProbedFamilies {
-        lock: marker_pair(dir, LOCK_FAMILY)?,
-        writer: marker_pair(dir, WRITER_FAMILY)?,
+        lock: marker_pair(dir, lock)?,
+        writer: marker_pair(dir, writer)?,
     })
 }
 

@@ -4,7 +4,7 @@
 
 | Form | Open as | Notes |
 |------|---------|-------|
-| Directory | `relate --database ./mydata` | WAL + snapshot (Parquet by default in builds with that codec, else JSON; `--help` lists what is compiled in). `--snapshot-format` only on an **empty** directory (values as `--help` lists); never mix codecs in one database. Parquet checkpoints are wide-column parts (ADR-0553). |
+| Directory | `relate --database ./mydata` | WAL + snapshot (Parquet by default in builds with that codec, else JSON; `--help` lists what is compiled in). `--snapshot-format` on an **empty** directory or unbootstrapped markdown vault (values as `--help` lists); never mix codecs in one database. Parquet checkpoints are wide-column parts (ADR-0553). Unbootstrapped markdown vaults open directly into memory with zero disk mutations under `--read-only`, `--load`, `clone`, and `serve --read-only` — auto-detected from `.md` files or committed ontology (`ontology.yaml`/`ontology.json`/`relate.yaml`), or on any existing directory with `--snapshot-format markdown`; `--read-only=live` is refused without a WAL (ADR-0807). |
 | Single file | `relate --database ./mydata.rl` | `.rl` bundle: WAL + snapshot inside one host file (ADR-0074). Same semantics as the directory form — copy the one file to back it up. |
 | Ephemeral | `relate` | Gone when the process exits. Default when no path is given. |
 

@@ -67,7 +67,14 @@ relate clone --to-snapshot-format markdown ./friends ./friends-vault
 ```
 
 `--snapshot-format` (or `RELATE_SNAPSHOT_FORMAT`) selects the codec for
-an **empty** directory only; existing stores keep their recorded codec.
+an **empty** directory (or first-time writable bootstrap of a markdown
+vault); existing bootstrapped stores keep their recorded codec. For
+read-only (`--read-only` / `--read-only=snapshot`) and ephemeral
+(`--load`) opens, an unbootstrapped markdown vault auto-detects from
+`.md` files or a committed ontology and loads directly into memory with
+zero disk mutations, and explicit `--snapshot-format markdown` opens any
+existing unbootstrapped directory
+([ADR-0807](../adr/0807-read-only-unbootstrapped-markdown-vault-load.md)).
 `clone --to-snapshot-format json|parquet|markdown` transcodes into a fresh
 copy — the source is never written. `:memory:` keeps its in-process form
 either way.

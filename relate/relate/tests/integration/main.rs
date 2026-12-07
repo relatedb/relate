@@ -133,6 +133,7 @@ mod load_csv;
 mod map_literal_string_key;
 mod map_projection_target;
 mod markdown_vault_e2e;
+mod markdown_vault_unbootstrapped_readonly;
 mod match_mode_bindings;
 mod match_shape_validation;
 mod match_strategy_explain;

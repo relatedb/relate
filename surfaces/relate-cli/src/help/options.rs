@@ -151,7 +151,7 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         flags: &["--fetch-params"],
     },
     OptionEntry {
-        headline: "  --snapshot-format F  Snapshot codec ({formats}); empty directory only",
+        headline: "  --snapshot-format F  Snapshot codec ({formats}); empty dir or unbootstrapped vault",
         continuation: &[],
         flags: &["--snapshot-format"],
     },
@@ -297,8 +297,8 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         continuation: &[
             "                       FRESH is snapshot (default: a frozen snapshot at open) or",
             "                       live (tail the WAL and follow the writer's commits;",
-            "                       refused for .rl and :memory:). Attach the value",
-            "                       (--read-only=live); once per run.",
+            "                       refused for .rl, :memory:, and unbootstrapped vaults).",
+            "                       Attach the value (--read-only=live); once per run.",
             "                       A native directory can be open beside a writer. A .rl file",
             "                       opens only while no writer holds it. :memory: rejects writes",
             "                       and creates nothing",

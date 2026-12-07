@@ -6,3 +6,5 @@
   --durability-mode MODE  WAL durability (full|everysecond|snapshot; default full)
                        limit, not a database limit: raising it risks a stack
                        overflow on small-stack platforms.
+                       refused for .rl and :memory:). Attach the value
+                       (--read-only=live); once per run.

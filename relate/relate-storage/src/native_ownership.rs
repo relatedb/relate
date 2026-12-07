@@ -70,6 +70,18 @@ pub(crate) struct MarkerFamily {
     pub(crate) adopted: &'static str,
 }
 
+impl MarkerFamily {
+    /// Every ownership marker family a store directory may carry (ADR-0738),
+    /// in canonical order (lock, then writer) — the single table shared by
+    /// `marker_adoption::classify_families` and [`has_bootstrap_markers`].
+    pub(crate) const ALL: [Self; 2] = [LOCK_FAMILY, WRITER_FAMILY];
+
+    /// Both spellings of this family's filename — legacy first, then adopted.
+    pub(crate) const fn spellings(self) -> [&'static str; 2] {
+        [self.legacy, self.adopted]
+    }
+}
+
 /// The lock-marker family: [`LOCK_MARKER`] / [`LEGACY_LOCK_MARKER`].
 pub(crate) const LOCK_FAMILY: MarkerFamily = MarkerFamily {
     legacy: LEGACY_LOCK_MARKER,
@@ -87,7 +99,7 @@ pub(crate) const WRITER_FAMILY: MarkerFamily = MarkerFamily {
 /// the empty-root admission. A child store not opened since the rename
 /// must stay visible to the nested-owner and reset-overlap refusals, so
 /// these sites never read the adopted spelling only.
-pub(crate) const LOCK_SPELLINGS: [&str; 2] = [LOCK_FAMILY.legacy, LOCK_FAMILY.adopted];
+pub(crate) const LOCK_SPELLINGS: [&str; 2] = LOCK_FAMILY.spellings();
 
 /// ADR-0738 + ADR-0623's writable **root** leg, one entry owning the
 /// root's sequence (the open path's WAL leg — after the WAL path is
@@ -560,6 +572,32 @@ impl Drop for LeaseBuild {
     }
 }
 
+/// Whether `root` carries any engine-owned bootstrap or ownership marker
+/// (either spelling of each marker family, the current or legacy engine
+/// directory, or an incomplete-reset sentinel). Checked by lstat so a
+/// symlinked marker still counts as present.
+pub(crate) fn has_bootstrap_markers(root: &Path) -> Result<bool> {
+    use crate::codec::markdown::{ENGINE_DIR, LEGACY_ENGINE_DIR};
+    for name in MarkerFamily::ALL
+        .into_iter()
+        .flat_map(MarkerFamily::spellings)
+        .chain([ENGINE_DIR, LEGACY_ENGINE_DIR, RESET_INCOMPLETE])
+    {
+        if identity::lstat_exists(&root.join(name))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Validate ancestor nesting and resolve the canonical identity path for a
+/// read-only root — shared by [`crate::open_uri`] (unbootstrapped vault
+/// admission) and [`lease_readonly`].
+pub(crate) fn resolve_readonly_root(path: &Path) -> Result<PathBuf> {
+    reject_nested(path)?;
+    resolve_identity_path(path)
+}
+
 /// Shared identity locks for an existing native database (ADR-0136).
 ///
 /// Creates nothing: a missing root, marker, or WAL marker is `Error::Storage`.
@@ -569,8 +607,7 @@ pub(crate) fn lease_readonly(
     root: &Path,
     wal: &Path,
 ) -> Result<(PathBuf, PathBuf, Arc<NativeLease>)> {
-    reject_nested(root)?;
-    let root = resolve_identity_path(root)?;
+    let root = resolve_readonly_root(root)?;
     if !root.is_dir() || !root.join(LOCK_MARKER).is_file() {
         return Err(Error::storage(format!(
             "read-only open requires an existing database at {}",

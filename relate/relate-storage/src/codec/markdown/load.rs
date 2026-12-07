@@ -546,29 +546,25 @@ fn resolve_value_encoding(
 /// the bootstrap skeleton when the store has none), then the
 /// publication decision below.
 fn record_expectation(
-    target: &StoreTarget,
     manifest: &VaultManifest,
     had_sidecar: bool,
     files: &[VaultFile],
     ids: IdAssignment,
     rels: RelAssignment,
     schema: LoadSchema,
-) -> Result<Option<DeferredOpenAction>> {
+) -> Option<DeferredOpenAction> {
     // Record this load's expectation (ADR-0406 §2/§5) — one step, the
     // shared fields applied once: the base is the sidecar this load
     // read (or the bootstrap skeleton the caller resolved when the
     // store has none), updated with what the load now knows — the
     // walked vault's stats, the ids it assigned or restored, the
     // learned schema, and the next free ids.
-    // A bootstrap publishes immediately: hidden engine state under
-    // `.relate/`, so the explicit schema — not a re-derivation —
-    // governs every later load and checkpoint; the vault files stay
-    // untouched. A drifted manifest is ADR-0406 §5's edit-while-closed
-    // re-baseline, and publishing it is DEFERRED — the writable open's
-    // dirty-WAL guard must first prove no WAL deltas are pending (a
-    // read-only open never publishes at all); publishing here would
-    // let pending deltas replay over an externally-edited base, the
-    // exact corruption the guard refuses.
+    // Publication is always DEFERRED — both for a bootstrap (no sidecar
+    // yet) and for a drifted manifest (ADR-0406 §5's edit-while-closed
+    // re-baseline): the writable open's `finish_open` publishes once
+    // the dirty-WAL guard proves no WAL deltas are pending, while a
+    // read-only open drops the deferred action so loading an
+    // unbootstrapped vault leaves zero sidecar state on disk.
     let stats = vault_stats(files);
     let mut expectation = manifest.clone();
     expectation.files = stats;
@@ -587,26 +583,20 @@ fn record_expectation(
     expectation.bodies = schema.recorded;
     expectation.next_node_id = next_fresh_id;
     expectation.next_rel_id = next_fresh_rel_id;
-    Ok(match had_sidecar {
-        false => {
-            write_manifest(&*target.vfs(), &expectation)?;
-            None
-        }
-        // An unchanged vault keeps the sidecar it has: the expectation
-        // is this manifest plus exactly the overwrites above, so one
-        // whole-value comparison is the drift decision — every
-        // overwritten field participates by construction (a future
-        // eighth overwrite joins the gate for free), and every field
-        // left untouched compares equal because it was cloned. The
-        // bodies stay in the raw recording form, so a pre-0460 sidecar
-        // compares equal and is never rewritten for that field alone.
-        true if &expectation == manifest => None,
-        // The re-baseline's publication is deferred: `finish_open`'s
-        // dirty-WAL guard must first prove no WAL deltas are pending.
-        true => Some(DeferredOpenAction::new(move |target| {
-            write_manifest(&*target.vfs(), &expectation)
-        })),
-    })
+    // An unchanged vault keeps the sidecar it has: the expectation is
+    // this manifest plus exactly the overwrites above, so one
+    // whole-value comparison is the drift decision — every overwritten
+    // field participates by construction (a future eighth overwrite
+    // joins the gate for free), and every field left untouched compares
+    // equal because it was cloned. The bodies stay in the raw recording
+    // form, so a pre-0460 sidecar compares equal and is never rewritten
+    // for that field alone.
+    if had_sidecar && &expectation == manifest {
+        return None;
+    }
+    Some(DeferredOpenAction::new(move |target| {
+        write_manifest(&*target.vfs(), &expectation)
+    }))
 }
 
 pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
@@ -722,14 +712,13 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     )?;
 
     let deferred = record_expectation(
-        target,
         manifest,
         sidecar.is_some(),
         &files,
         ids,
         rels,
         LoadSchema { learned, recorded },
-    )?;
+    );
     Ok(LoadedSnapshot {
         graph,
         checkpoint_lsn: manifest.checkpoint_lsn,

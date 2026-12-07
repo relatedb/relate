@@ -603,3 +603,10 @@ those numbers.
   onto a claimed identity refuses instead of stubbing a second
   carrier. The checkpoint plan enforces the same shapes over the
   graph.
+- [ADR-0807](./0807-read-only-unbootstrapped-markdown-vault-load.md) amends §5's
+  opt-in and bootstrap-load rules for read-only and ephemeral opens: a
+  never-bootstrapped vault without engine or classic markers auto-detects from
+  `.md` or committed-ontology evidence (or explicit `--snapshot-format markdown`)
+  and loads directly into memory with zero disk mutations by deferring
+  bootstrap sidecar publication to writable opens and attaching an in-memory
+  empty read-only WAL. Bootstrapped vaults keep this ADR's path unchanged.

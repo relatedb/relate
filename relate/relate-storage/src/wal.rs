@@ -734,10 +734,16 @@ mod encoded;
 mod open;
 mod rotation;
 mod scan;
+pub(crate) use open::empty_memory_wal_vfs;
 pub(crate) use scan::parse_seg_name;
 use scan::*;
 
 pub use encoded::{EncodedOps, PayloadTally};
+
+/// Whether `prefix` holds at least one WAL segment.
+pub(crate) fn has_segments(vfs: &dyn Vfs, prefix: &str) -> Result<bool> {
+    Ok(!list_segment_ids(vfs, prefix)?.is_empty())
+}
 
 /// Segment count under `prefix` (ADR-0165). Checkpoint recycles every
 /// segment it covers, so each remaining segment may hold commits past the

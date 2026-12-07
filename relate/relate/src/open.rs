@@ -14,8 +14,8 @@ use relate_core::{
 };
 use relate_executor::{CsvPolicy, Graph, PatternEngine};
 use relate_storage::{
-    open_store_notifying, open_store_readonly_with_ontology, parse_uri_opening_with_config,
-    CodecOpenConfig, SnapshotCodecKind, StoreTarget, Vfs, Wal,
+    open_store_for_mode, parse_uri_opening_with_config, CodecOpenConfig, SnapshotCodecKind,
+    StoreTarget, Vfs, Wal,
 };
 
 use super::commit_timing::commit_timing_env;
@@ -45,34 +45,29 @@ pub(crate) type ScreenedOpen = relate_storage::ReadonlyStore<Graph>;
 
 /// The one loader selection and screen for a store open — the open
 /// path and the Follow-mode reload both load through this, so both
-/// policies have one home. Every read-only-mode open (`ReadOnly`,
-/// `Follow`, or `Ephemeral`) of a **durable** store loads through the
-/// non-trimming read-only loader (ADR-0136 — it opens no WAL for
-/// append and repairs nothing); a writable open, and any open of a
-/// `:memory:`-shaped store (which has no existing WAL for the
-/// read-only loader to open), loads through the notifying writable
-/// loader, which reports each trimmed torn tail the moment it is
-/// trimmed (a trim is durable, so a failure anywhere later in the open
-/// must not swallow the durability event — the same reporting the
-/// promote path uses). The typed [`OpenMode`] — the same one the
-/// `StoreTarget` was constructed from — decides, so the loader choice
-/// cannot disagree with the construction. The screen every consumer of
-/// a loaded ontology document owes it runs once on the returned
-/// carrier, whichever loader ran: a stored document must parse before
-/// it is trusted (a corrupt or hand-crafted record surfaces here
-/// rather than at the first procedure that touches it).
+/// policies have one home. `relate_storage::open_store_for_mode` owns
+/// the mode-aware dispatch between the non-trimming read-only loader
+/// (ADR-0136) and the notifying writable loader (which reports each
+/// trimmed torn tail immediately through `report_trimmed_tail`). The
+/// typed [`OpenMode`] — the same one the `StoreTarget` was constructed
+/// from — decides, so the loader choice cannot disagree with the
+/// construction. The screen every consumer of a loaded ontology
+/// document owes it runs once on the returned carrier, whichever loader
+/// ran: a stored document must parse before it is trusted (a corrupt or
+/// hand-crafted record surfaces here rather than at the first procedure
+/// that touches it).
 pub(crate) fn open_store_screened(
     target: &StoreTarget,
     mode: OpenMode,
     wal_payload_limit: u64,
 ) -> Result<ScreenedOpen> {
-    let opened = if mode.is_read_only() && target.vfs().durable() {
-        open_store_readonly_with_ontology(target, wal_payload_limit)?
-    } else {
-        // The notify sink already reported the open's trims, so the
-        // report is not carried past the screen.
-        open_store_notifying(target, wal_payload_limit, &mut report_trimmed_tail)?.store
-    };
+    let opened = open_store_for_mode(
+        target,
+        mode.storage_mode(),
+        wal_payload_limit,
+        &mut report_trimmed_tail,
+    )?
+    .store;
     ontology::validate_stored_document(opened.ontology.as_deref())?;
     Ok(opened)
 }
@@ -361,12 +356,7 @@ impl Database {
         // for its parse): every read-only shape — frozen, follow,
         // ephemeral — is a read-only construction; follow itself is
         // refused below for a store with no native directory.
-        let mode = match opts.mode {
-            OpenMode::Writable => relate_storage::OpenMode::OpenOrCreate,
-            OpenMode::ReadOnly | OpenMode::Follow | OpenMode::Ephemeral => {
-                relate_storage::OpenMode::ReadOnly
-            }
-        };
+        let mode = opts.mode.storage_mode();
         let codec = knobs.snapshot_codec.unwrap_or_default();
         let store =
             StoreTarget::from_vfs_with_codec_opening(vfs, codec, mode, knobs.codec_config.clone())?;
@@ -442,6 +432,11 @@ impl Database {
         if follow && store.filesystem_dir().is_none() {
             return Err(Error::semantic(
                 "live freshness (WAL follow) is only supported for native directory databases",
+            ));
+        }
+        if follow && store.wal_is_memory() {
+            return Err(Error::semantic(
+                "live freshness (WAL follow) requires a bootstrapped store with a WAL",
             ));
         }
         // Every field is named: a new `OpenKnobs` field must be handled here

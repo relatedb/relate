@@ -496,9 +496,19 @@ pub enum OpenMode {
 }
 
 impl OpenMode {
+    /// Storage-layer open mode: every read-only shape (frozen, follow,
+    /// ephemeral) constructs and loads through
+    /// `relate_storage::OpenMode::ReadOnly`.
+    pub(crate) fn storage_mode(self) -> relate_storage::OpenMode {
+        match self {
+            Self::Writable => relate_storage::OpenMode::OpenOrCreate,
+            Self::ReadOnly | Self::Follow | Self::Ephemeral => relate_storage::OpenMode::ReadOnly,
+        }
+    }
+
     /// Frozen reader, follower, or the ephemeral turn-into.
     pub fn is_read_only(self) -> bool {
-        !matches!(self, Self::Writable)
+        matches!(self.storage_mode(), relate_storage::OpenMode::ReadOnly)
     }
 
     /// WAL follower.

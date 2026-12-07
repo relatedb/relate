@@ -26,12 +26,14 @@ pub mod envelope;
 pub mod fetch;
 #[cfg(feature = "fold_shapes")]
 pub mod fold_shapes;
+pub mod fs_snapshot;
 pub mod fused_seek;
 pub mod git;
 #[cfg(feature = "graph")]
 pub mod graph;
 #[cfg(any(feature = "wire", feature = "loopback"))]
 pub mod loopback;
+pub mod markdown_vault;
 #[cfg(feature = "nested_eval")]
 pub mod nested_eval;
 pub mod peak_pool;
@@ -136,42 +138,41 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The store-relative path join: an empty prefix yields the bare name,
+/// otherwise `/`-joined. The same policy as `relate-storage`'s
+/// crate-internal `vfs::virt_join` — test-support cannot link a
+/// `pub(crate)` item, so the policy's one spelling in this crate lives
+/// here and every consumer of the join (the VFS walk, the filesystem tree
+/// walks, and the storage integration fixtures' tree copier) consults it.
+/// When storage exports `virt_join` publicly, this helper deletes in favor
+/// of the engine's own.
+pub fn virt_join(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else if name.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}/{name}")
+    }
+}
+
 /// Walk `root` recursively in sorted entry order, collecting `leaf(path,
-/// rel)` for every file: `rel` is the `/`-joined path relative to `root`.
-/// A missing `root` yields an empty vector, so a store that was never
-/// created compares equal to another absent store.
+/// rel)` for every regular file or symlink: `rel` is the `/`-joined path
+/// relative to `root`. A missing `root` yields an empty vector, so a store
+/// that was never created compares equal to another absent store. Panics on
+/// any I/O error, non-UTF-8 entry name, or unsupported special entry.
 pub fn walk_tree<T>(
     root: &std::path::Path,
     mut leaf: impl FnMut(&std::path::Path, &str) -> T,
 ) -> Vec<T> {
-    fn walk<T>(
-        dir: &std::path::Path,
-        prefix: &str,
-        out: &mut Vec<T>,
-        leaf: &mut impl FnMut(&std::path::Path, &str) -> T,
-    ) {
-        let mut ents: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|ent| ent.unwrap())
-            .collect();
-        ents.sort_by_key(|ent| ent.file_name());
-        for ent in ents {
-            let name = ent.file_name().to_string_lossy().into_owned();
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if ent.file_type().unwrap().is_dir() {
-                walk(&ent.path(), &rel, out, leaf);
-            } else {
-                out.push(leaf(&ent.path(), &rel));
-            }
-        }
-    }
     let mut out = Vec::new();
     if root.exists() {
-        walk(root, "", &mut out, &mut leaf);
+        fs_snapshot::visit_tree_entries(root, |path, rel, kind| match kind {
+            fs_snapshot::TreeEntryKind::File | fs_snapshot::TreeEntryKind::Symlink => {
+                out.push(leaf(path, rel))
+            }
+            fs_snapshot::TreeEntryKind::Dir => {}
+        });
     }
     out
 }
@@ -404,6 +405,17 @@ mod tests {
     fn hex_is_lowercase_two_digits_per_byte() {
         assert_eq!(hex(&[]), "");
         assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    }
+
+    #[test]
+    fn virt_join_spells_the_store_relative_join_policy() {
+        // The engine's `vfs::virt_join` policy, spelled once for this
+        // crate: empty prefix yields the bare name (the store root has
+        // no leading `/`), and an empty name never truncates the
+        // prefix.
+        assert_eq!(virt_join("", "top.md"), "top.md");
+        assert_eq!(virt_join("wal", "segment.log"), "wal/segment.log");
+        assert_eq!(virt_join("wal", ""), "wal");
     }
 
     /// The env policy opts every harness child out of telemetry

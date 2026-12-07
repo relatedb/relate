@@ -45,6 +45,8 @@ fn file_error(file: &str, e: impl std::fmt::Display) -> Error {
 pub(super) const VAULT_ONTOLOGY_YAML: &str = "ontology.yaml";
 /// The ontology file's JSON spelling, at the vault root.
 pub(super) const VAULT_ONTOLOGY_JSON: &str = "ontology.json";
+/// The fixed root spellings for a vault-committed ontology file.
+const VAULT_ONTOLOGY_FILES: [&str; 2] = [VAULT_ONTOLOGY_YAML, VAULT_ONTOLOGY_JSON];
 
 /// One candidate source of the vault's committed ontology (ADR-0649
 /// decision 1, widened by ADR-0719 decision 2): a fixed root spelling
@@ -114,6 +116,19 @@ pub(super) struct VaultOntology {
     committed: CommittedSchema,
 }
 
+/// The fixed root ontology spellings (`VAULT_ONTOLOGY_FILES`) currently
+/// present in `vfs` — one scan shared by source resolution and vault
+/// evidence probing.
+fn existing_fixed_spellings(vfs: &dyn Vfs) -> Result<Vec<&'static str>> {
+    let mut found = Vec::new();
+    for spelling in VAULT_ONTOLOGY_FILES {
+        if vfs.exists(spelling)? {
+            found.push(spelling);
+        }
+    }
+    Ok(found)
+}
+
 /// The vault's committed ontology source — the one selection policy,
 /// shared by the load and the clone carry: the fixed spellings found on
 /// disk, then the declared locator, and one choice over them. None is no
@@ -123,12 +138,10 @@ pub(super) struct VaultOntology {
 /// spellings, so nothing falls back to them — the refusal is the config
 /// file's own, through its one wrap.
 fn resolve_ontology_source(vfs: &dyn Vfs, locator: Option<&str>) -> Result<Option<String>> {
-    let mut sources: Vec<OntologySource<'_>> = Vec::new();
-    for spelling in [VAULT_ONTOLOGY_YAML, VAULT_ONTOLOGY_JSON] {
-        if vfs.exists(spelling)? {
-            sources.push(OntologySource::Fixed(spelling));
-        }
-    }
+    let mut sources: Vec<OntologySource<'_>> = existing_fixed_spellings(vfs)?
+        .into_iter()
+        .map(OntologySource::Fixed)
+        .collect();
     if let Some(declared) = locator {
         if !vfs.exists(declared)? {
             return Err(crate::store_config::file_error(format!(
@@ -146,6 +159,19 @@ fn resolve_ontology_source(vfs: &dyn Vfs, locator: Option<&str>) -> Result<Optio
         [only] => Ok(Some(only.path().to_string())),
         _ => Err(ambiguous_source_refusal(&sources)),
     }
+}
+
+/// Whether `vfs` holds committed ontology evidence for a markdown vault:
+/// either fixed root spelling (`ontology.yaml` / `ontology.json`) or a
+/// `relate.yaml` declaring `markdown.ontology`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_committed_ontology_evidence(vfs: &dyn Vfs) -> Result<bool> {
+    if !existing_fixed_spellings(vfs)?.is_empty() {
+        return Ok(true);
+    }
+    Ok(crate::store_config::peek_vfs_config(vfs)?
+        .markdown_ontology()
+        .is_some())
 }
 
 /// The committed ontology file's bytes, through the ontology document

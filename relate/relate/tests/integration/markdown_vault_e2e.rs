@@ -369,3 +369,52 @@ fn a_dual_property_note_with_explicit_first_section_headings() {
          ## content\n\nAfter the fall of Troy, Odysseus wandered for ten years.\n"
     );
 }
+
+#[test]
+fn bootstrapped_markdown_vault_readonly_still_replays_uncheckpointed_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = relate_test_support::markdown_vault::seed_markdown_wikilink_vault(dir.path());
+    let vault_uri = relate_test_support::uri(&vault);
+
+    // Open writable once (bootstrapping `.relate/` and WAL) with auto-checkpoint off.
+    let writer = Database::open_with(vault_uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+    assert!(
+        vault
+            .join(
+                SnapshotCodecKind::Markdown
+                    .engine_dir()
+                    .expect("markdown codec declares an engine dir")
+            )
+            .is_dir(),
+        "writable open must bootstrap markdown engine dir sidecar"
+    );
+
+    // Commit a new node strictly to the WAL (no checkpoint).
+    writer
+        .connect()
+        .unwrap()
+        .execute("CREATE (:Person {name: 'Margaret'})")
+        .unwrap();
+    assert!(
+        !vault.join("Person/Margaret.md").exists(),
+        "uncheckpointed commit must live only in the WAL, not yet in .md files"
+    );
+
+    // Read-only open beside the live writer must replay the uncheckpointed WAL
+    // rather than bypassing `.relate/` and the WAL.
+    let reader = Database::open_read_only(vault_uri).unwrap();
+    let names = reader
+        .connect()
+        .unwrap()
+        .query("MATCH (p:Person) RETURN p.name AS name ORDER BY name")
+        .unwrap();
+    assert_eq!(
+        names.rows,
+        vec![
+            vec![string("Ada")],
+            vec![string("Grace")],
+            vec![string("Margaret")],
+        ]
+    );
+    drop((reader, writer));
+}

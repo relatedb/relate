@@ -115,3 +115,11 @@ to fold the pair into one flag with a freshness value.
 - Supersedes the flag *spelling* in [ADR-0136](./0136-read-only-open.md) (§ the read-only open) and
  [ADR-0306](./0306-read-only-follow-servers.md) (§1 the two serve flags, §7 the valueless pass-through) — both
   carry a Later-references note; nothing else in either decision changes.
+
+## Later references
+
+- [ADR-0807](./0807-read-only-unbootstrapped-markdown-vault-load.md) allows
+  `--read-only` (`snapshot`) to open a never-bootstrapped markdown vault
+  directly into memory with zero disk mutations; `--read-only=live`
+  (`OpenMode::Follow`) remains refused on unbootstrapped vaults because there
+  is no durable WAL to tail.

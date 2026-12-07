@@ -170,6 +170,30 @@ pub fn open_store_readonly_with_ontology<G: SnapshotGraph>(
         .unwrap_or_else(|| Error::storage("read-only open could not observe a stable snapshot")))
 }
 
+/// Mode-aware store open: dispatches directly on `mode` — a read-only open
+/// loads through [`open_store_readonly_with_ontology`] with an empty
+/// [`OpenReport`] (no append handle, no trim, no deferred write; read-only
+/// `:memory:`, non-durable VFS, and unbootstrapped markdown targets already
+/// carry a virtual empty WAL from construction), while a writable open loads
+/// through [`open_store_notifying`].
+#[doc(hidden)]
+pub fn open_store_for_mode<G: SnapshotGraph + relate_engine_api::CheckpointDirtyMarks>(
+    target: &StoreTarget,
+    mode: crate::OpenMode,
+    payload_cap: u64,
+    on_trim: &mut dyn FnMut(&crate::TrimmedTail),
+) -> Result<OpenedStore<G>> {
+    match mode {
+        crate::OpenMode::ReadOnly => Ok(OpenedStore {
+            store: open_store_readonly_with_ontology(target, payload_cap)?,
+            report: OpenReport::default(),
+        }),
+        crate::OpenMode::OpenOrCreate | crate::OpenMode::CreateExclusive => {
+            open_store_notifying(target, payload_cap, on_trim)
+        }
+    }
+}
+
 /// Open the WAL read-only at the published checkpoint, without loading the
 /// snapshot.
 ///
