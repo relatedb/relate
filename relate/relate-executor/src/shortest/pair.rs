@@ -9,6 +9,7 @@ use relate_ir::Direction;
 use crate::graph::HopBuf;
 use crate::hash_seed::IdMap;
 
+use super::layered::{CountOutcome, ShortestCount};
 use super::scratch::{BfsScratch, BidirBorrow, TreeView};
 use super::{unique_rels, Search};
 
@@ -23,6 +24,131 @@ impl Search<'_, '_> {
             Ok(pair(self, start, end)?.into_iter().collect())
         }
     }
+
+    /// The pair answer as `(depth, count)` without constructing any trail:
+    /// bidirectional DAG counting for an all-path search (`all`), or
+    /// distance-only search (`count = 1`) for a single-path search.
+    /// Same precondition as [`pair`].
+    pub(crate) fn pair_count(&self, start: NodeId, end: NodeId) -> Result<CountOutcome> {
+        if self.all {
+            self.all_shortest_count(start, end)
+        } else {
+            Ok(match pair_distance(self, start, end)? {
+                Some(depth) => CountOutcome::Some(ShortestCount { depth, count: 1 }),
+                None => CountOutcome::None,
+            })
+        }
+    }
+}
+
+/// Shortest trail length from `start` to `end` (1 to `max`) without
+/// allocating a `Vec<RelId>` trail; `None` when unreachable.
+fn pair_distance(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<u32>> {
+    debug_assert!(
+        start != end && s.min <= 1,
+        "pair search needs distinct ends and min_hops <= 1"
+    );
+    if s.max == 0 {
+        return Ok(None);
+    }
+    if s.dir != Direction::Both && s.min >= 1 && s.max <= 3 {
+        shallow_distance(s, start, end)
+    } else {
+        bidir_distance(s, start, end)
+    }
+}
+
+/// Distance-only counterpart to [`shallow`]: returns `Some(1 | 2 | 3)`
+/// without constructing any `Vec<RelId>` trail.
+fn shallow_distance(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<u32>> {
+    let s1 = s.hops(start)?;
+    if s1.iter().any(|&(n, _)| n == end) {
+        return Ok(Some(1));
+    }
+    if s.max < 2 {
+        return Ok(None);
+    }
+    let back = s.reversed();
+    let t1 = back.hops(end)?;
+    let s1 = filter_interior(s, s1)?;
+    let t1 = filter_interior(s, t1)?;
+    let t1_at: IdMap<NodeId, RelId> = t1.iter().copied().collect();
+    if s1
+        .iter()
+        .any(|&(mid, r1)| t1_at.get(&mid).is_some_and(|&r2| r1 != r2))
+    {
+        return Ok(Some(2));
+    }
+    if s.max < 3 {
+        return Ok(None);
+    }
+    let s1_at: IdMap<NodeId, RelId> = s1.iter().copied().collect();
+    let (near_search, near, far_at) = if s1.len() <= t1.len() {
+        (s.clone(), &s1, &t1_at)
+    } else {
+        (back, &t1, &s1_at)
+    };
+    let mut found = false;
+    for &(at, r_near) in near {
+        near_search.each_hop(at, |n, r2| {
+            if !found {
+                if let Some(&r_far) = far_at.get(&n) {
+                    if r_near != r2 && r2 != r_far && r_near != r_far {
+                        found = true;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if found {
+            return Ok(Some(3));
+        }
+    }
+    Ok(None)
+}
+
+/// Distance-only counterpart to [`bidir`]: finds the shortest meet length
+/// without calling [`meet_trail`] to materialize the winning trail.
+fn bidir_distance(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<u32>> {
+    let mut borrowed = s.bfs.and_then(|c| c.try_borrow_mut().ok());
+    let mut local = BfsScratch::default();
+    let allow_dense = borrowed.is_some();
+    let scratch: &mut BfsScratch = match borrowed.as_deref_mut() {
+        Some(b) => b,
+        None => &mut local,
+    };
+    let span = usize::try_from(s.graph.node_id_bound()).unwrap_or(usize::MAX);
+    let (meet, visited) = {
+        let BidirBorrow {
+            hop_buf,
+            front_q,
+            back_q,
+            front_tree,
+            back_tree,
+        } = scratch.prepare_bidir(span, allow_dense);
+        let mut front = Side::new(s.clone(), start, front_q, front_tree);
+        let mut back = Side::new(s.reversed(), end, back_q, back_tree);
+        let mut best: Option<usize> = None;
+        while let (Some(df), Some(db)) = (front.depth(), back.depth()) {
+            let next = u64::from(df) + u64::from(db) + 1;
+            if next > u64::from(s.max) || best.is_some_and(|b| next >= b as u64) {
+                break;
+            }
+            let found =
+                if (front.frontier_edges, front.q.len()) <= (back.frontier_edges, back.q.len()) {
+                    expand_layer(&mut front, &back, hop_buf, best)?
+                } else {
+                    expand_layer(&mut back, &front, hop_buf, best)?
+                };
+            if let Some(m) = found {
+                best = Some(m.len);
+            }
+        }
+        let visited = front.tree.sparse_len() + back.tree.sparse_len();
+        (best.map(|len| len as u32), visited)
+    };
+    scratch.finish_bidir(visited);
+    Ok(meet)
 }
 
 /// One shortest trail from `start` to `end`, start first, of length 1 to

@@ -94,6 +94,45 @@ pub(crate) fn fold_return<'a>(
     })
 }
 
+/// Non-aggregate counterpart to [`fold_return`]: no DISTINCT, no GROUP BY,
+/// no `RETURN *`, no aggregates, no `__` alias collision, and every `ORDER BY`
+/// key answerable from the projected row.
+pub(crate) fn fold_plain_return<'a>(
+    suffix: &'a [Clause],
+    params: &'a BTreeMap<String, Value>,
+) -> Option<FoldOutput<'a>> {
+    let Clause::Return {
+        distinct,
+        group_by,
+        items,
+        order,
+        skip,
+        limit,
+    } = suffix.first()?
+    else {
+        return None;
+    };
+    if *distinct
+        || group_by.is_some()
+        || has_star_item(items)
+        || projection_collides_with_internal_names(items)
+        || items.iter().any(|item| is_agg_expr(&item.expr))
+    {
+        return None;
+    }
+    let order = folded_order_names(order, items)?
+        .into_iter()
+        .map(|(key, source)| FoldOrderKey { key, source })
+        .collect();
+    Some(FoldOutput {
+        items,
+        order,
+        skip: skip.as_ref(),
+        limit: limit.as_ref(),
+        params,
+    })
+}
+
 /// What the RETURN gate fills and finishes through: the gated
 /// projection shape — items, ORDER BY keys and their sources, SKIP and
 /// LIMIT — beside the run's params. One struct, no

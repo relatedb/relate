@@ -26,15 +26,17 @@ type Rung = fn(&FoldCtx<'_>) -> Result<Option<FoldedReturn>>;
 
 /// The rungs that answer every match mode, in order: the boolean-count
 /// probe, the walk-count kernel (a bounded REPEATABLE ELEMENTS quantified
-/// pattern under a plain `count`), and the zero-row MS-BFS popcount /
-/// streaming `DISTINCT` fold.
-const ANY_MODE_RUNGS: [(Rung, Option<KernelRung>); 3] = [
+/// pattern under a plain `count`), the zero-row MS-BFS popcount /
+/// streaming `DISTINCT` fold, and the trail-free shortest-path count/length
+/// fold.
+const ANY_MODE_RUNGS: [(Rung, Option<KernelRung>); 4] = [
     (try_fold_boolean_count, None),
     (try_fold_walk_count, None),
     (
         super::frontier::ms_bfs::try_fold_ms_bfs_distinct,
         Some(KernelRung::FrontierNfa),
     ),
+    (super::gpm::try_fold_shortest_return, None),
 ];
 
 /// Which `MATCH` modes a fold rung admits.

@@ -41,6 +41,11 @@ pub(super) fn take_batches() -> u64 {
     BATCHES.with(|c| c.replace(0))
 }
 
+#[cfg(test)]
+pub(super) fn note_batch() {
+    BATCHES.with(|c| c.set(c.get() + 1));
+}
+
 fn enabled() -> bool {
     #[cfg(test)]
     if BATCHED_OFF.with(Cell::get) {
@@ -69,7 +74,7 @@ struct FanRun<'r> {
 /// fan binds each reached node as its own start. One value, so the way and
 /// the row cannot disagree — a refused forward origin is `None` at
 /// [`Route::bind_origin`], never a third variant here.
-enum OriginRow {
+pub(super) enum OriginRow {
     Bound(Row),
     PerMember,
 }
@@ -77,7 +82,7 @@ enum OriginRow {
 impl OriginRow {
     /// The way this bind runs — the one derivation: a bound origin row is
     /// a forward fan, a per-member binding a backward one.
-    fn way(&self) -> Way {
+    pub(super) fn way(&self) -> Way {
         match self {
             Self::Bound(_) => Way::Forward,
             Self::PerMember => Way::Backward,
@@ -99,7 +104,7 @@ enum SweepLevel {
 }
 
 /// The set bits of `mask`, as lane numbers.
-fn lanes(mut mask: u64) -> impl Iterator<Item = usize> {
+pub(super) fn lanes(mut mask: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         (mask != 0).then(|| {
             let lane = mask.trailing_zeros() as usize;
@@ -116,7 +121,11 @@ impl Route<'_> {
     /// shortest *satisfying* trail, which a distance does not decide; one
     /// origin has nothing to share; and a node-id span past the sweep's
     /// tables keeps the layered search's memory bounded by the ball.
-    fn batch_plan<'f>(&self, origins: &Side, far: Option<&'f FarSet>) -> Option<&'f FarSet> {
+    pub(super) fn batch_plan<'f>(
+        &self,
+        origins: &Side,
+        far: Option<&'f FarSet>,
+    ) -> Option<&'f FarSet> {
         far.filter(|_| {
             origins.ids().len() >= 2 && enabled() && !self.filtered() && self.search.sweep_fits()
         })
@@ -285,7 +294,7 @@ impl Route<'_> {
     /// fan abandoned); a backward fan binds no row here
     /// ([`OriginRow::PerMember`]) — each reached node is a start, bound in
     /// its own partition.
-    fn bind_origin(&self, origin: NodeId, way: Way) -> Result<Option<OriginRow>> {
+    pub(super) fn bind_origin(&self, origin: NodeId, way: Way) -> Result<Option<OriginRow>> {
         match way {
             Way::Forward => Ok(self.bind_start(origin)?.map(OriginRow::Bound)),
             Way::Backward => Ok(Some(OriginRow::PerMember)),
@@ -297,7 +306,7 @@ impl Route<'_> {
     /// batch, and a halt leaves the remaining origins unbound, unjoined
     /// too. The batch's width is at most [`LANES`] (the caller chunks to
     /// it), so the sweep's masks always fit.
-    fn bind_lanes(&self, ids: &[NodeId], way: Way) -> Result<Vec<(NodeId, OriginRow)>> {
+    pub(super) fn bind_lanes(&self, ids: &[NodeId], way: Way) -> Result<Vec<(NodeId, OriginRow)>> {
         let mut lanes = Vec::with_capacity(ids.len());
         // The route's one per-candidate loop ([`Route::each_of`]): the
         // cancellation tick and the halt short-circuit come with it.

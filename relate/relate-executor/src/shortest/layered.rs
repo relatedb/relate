@@ -6,12 +6,33 @@
 
 use std::collections::hash_map::Entry;
 
+use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, RelId, Result};
 
 use crate::hash_seed::IdMap;
 use crate::overlay::ExecGraph;
+use crate::workspace::map_entries_bytes;
 
 use super::Search;
+
+/// Summary of the shortest trails between two nodes without constructing any
+/// trail: their common length (in relationships) and exact multiplicity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShortestCount {
+    pub(crate) depth: u32,
+    pub(crate) count: u128,
+}
+
+/// Outcome of a trail-free shortest-path count query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CountOutcome {
+    /// No shortest path exists within the hop bounds.
+    None,
+    /// Shortest path(s) exist at `depth` with exact multiplicity `count`.
+    Some(ShortestCount),
+    /// The exact multiplicity exceeded `u128::MAX` (caller declines).
+    Overflow,
+}
 
 /// A layered search's result: the shortest-path predecessors of every node
 /// it reached.
@@ -53,6 +74,36 @@ impl Layer<'_> {
         );
         self.dag.trails(graph, target)
     }
+
+    /// Shortest depth and multiplicity from the search's origin to `target`
+    /// without constructing any trail. For a single-path search (`!all`),
+    /// returns `count = 1` in O(1); for an all-path search (`all`), counts
+    /// over the predecessor DAG using `memo` (amortized O(|V_dag| + |E_dag|)
+    /// across the fan).
+    pub(crate) fn count_and_depth(
+        &self,
+        graph: &ExecGraph<'_>,
+        target: NodeId,
+        all: bool,
+        memo: &mut IdMap<NodeId, u128>,
+        charge: &mut WorkspaceCharge,
+    ) -> Result<CountOutcome> {
+        debug_assert!(
+            self.nodes.contains(&target),
+            "Layer::count_and_depth: {target} is not a node of this layer"
+        );
+        let Some(depth) = self.dag.depth(target) else {
+            return Ok(CountOutcome::None);
+        };
+        if !all {
+            return Ok(CountOutcome::Some(ShortestCount { depth, count: 1 }));
+        }
+        match self.dag.count_ways(graph, target, memo, charge)? {
+            Some(0) => Ok(CountOutcome::None),
+            Some(count) => Ok(CountOutcome::Some(ShortestCount { depth, count })),
+            None => Ok(CountOutcome::Overflow),
+        }
+    }
 }
 
 /// A layered search in progress: its DAG so far, the last layer it
@@ -84,6 +135,99 @@ impl Dag {
     /// predecessors for.
     fn holds(&self, node: NodeId) -> bool {
         node == self.origin || self.first.contains_key(&node)
+    }
+
+    /// Shortest depth from `self.origin` to `node`, or `None` if unreached.
+    pub(crate) fn depth(&self, node: NodeId) -> Option<u32> {
+        if node == self.origin {
+            Some(0)
+        } else {
+            self.first.get(&node).map(|&(d, _)| d)
+        }
+    }
+
+    /// Count shortest trails from `self.origin` to `target` over the
+    /// predecessor DAG without reconstructing any trail:
+    /// `ways[origin] = 1`, `ways[v] = sum_{(u, _rid) in preds(v)} ways[u]`.
+    ///
+    /// Uses an explicit post-order stack (flat native stack) and memoizes
+    /// per-node counts in `memo` (charged to `charge`), running in
+    /// `O(|V_dag| + |E_dag|)` amortized across targets in the same DAG.
+    /// Parallel edges between the same `(u, v)` pair occupy separate entries
+    /// in `first`/`more` and each contributes `ways[u]`. Returns `Ok(None)`
+    /// on `u128` overflow.
+    pub(crate) fn count_ways(
+        &self,
+        graph: &ExecGraph<'_>,
+        target: NodeId,
+        memo: &mut IdMap<NodeId, u128>,
+        charge: &mut WorkspaceCharge,
+    ) -> Result<Option<u128>> {
+        if target == self.origin {
+            return Ok(Some(1));
+        }
+        if !self.first.contains_key(&target) {
+            return Ok(Some(0));
+        }
+        if let Some(&ways) = memo.get(&target) {
+            return Ok(Some(ways));
+        }
+        let mut stack: Vec<(NodeId, bool)> = vec![(target, false)];
+        while let Some((node, ready)) = stack.pop() {
+            graph.cancel_tick()?;
+            if node == self.origin || memo.contains_key(&node) {
+                continue;
+            }
+            let Some(&(_, (first_pred, _))) = self.first.get(&node) else {
+                continue;
+            };
+            if !ready {
+                stack.push((node, true));
+                if first_pred != self.origin && !memo.contains_key(&first_pred) {
+                    stack.push((first_pred, false));
+                }
+                if let Some(extras) = self.more.get(&node) {
+                    for &(pred, _) in extras {
+                        if pred != self.origin && !memo.contains_key(&pred) {
+                            stack.push((pred, false));
+                        }
+                    }
+                }
+            } else {
+                let mut sum: u128 = if first_pred == self.origin {
+                    1
+                } else {
+                    *memo
+                        .get(&first_pred)
+                        .expect("post-order DFS computed predecessor before node")
+                };
+                if let Some(extras) = self.more.get(&node) {
+                    for &(pred, _) in extras {
+                        let w = if pred == self.origin {
+                            1
+                        } else {
+                            *memo
+                                .get(&pred)
+                                .expect("post-order DFS computed predecessor before node")
+                        };
+                        match sum.checked_add(w) {
+                            Some(next) => sum = next,
+                            None => return Ok(None),
+                        }
+                    }
+                }
+                memo.insert(node, sum);
+                if memo.len().is_power_of_two() {
+                    charge.resize_with(|| map_entries_bytes(memo.len()))?;
+                }
+            }
+        }
+        charge.resize_with(|| map_entries_bytes(memo.len()))?;
+        Ok(Some(
+            *memo
+                .get(&target)
+                .expect("target was reached and computed above"),
+        ))
     }
 
     /// Every trail the search holds from its origin to `target`, origin
@@ -263,6 +407,71 @@ impl Search<'_, '_> {
         start: NodeId,
         end: NodeId,
     ) -> Result<Vec<Vec<RelId>>> {
+        let Some((from_start, from_end, meets)) = self.all_shortest_meet(start, end)? else {
+            return Ok(Vec::new());
+        };
+        self.join_at(&from_start, &from_end, &meets)
+    }
+
+    /// Count every shortest trail from `start` to `end` (distinct nodes) of at
+    /// most `max` relationships without enumerating a single trail: runs the
+    /// same bidirectional layered BFS as [`Self::all_shortest_trails`] and
+    /// sums `ways_start[at] * ways_end[at]` across the meeting nodes in
+    /// `O(|V_dag| + |E_dag|)`.
+    pub(crate) fn all_shortest_count(&self, start: NodeId, end: NodeId) -> Result<CountOutcome> {
+        let Some((from_start, from_end, meets)) = self.all_shortest_meet(start, end)? else {
+            return Ok(CountOutcome::None);
+        };
+        let depth = from_start.depth + from_end.depth;
+        let mut start_memo = IdMap::default();
+        let mut end_memo = IdMap::default();
+        let mut start_charge = WorkspaceCharge::empty();
+        let mut end_charge = WorkspaceCharge::empty();
+        let mut total: u128 = 0;
+        for &at in &meets {
+            debug_assert_eq!(
+                from_start.dag.depth(at).unwrap_or(0) + from_end.dag.depth(at).unwrap_or(0),
+                depth
+            );
+            let Some(heads) =
+                from_start
+                    .dag
+                    .count_ways(self.graph, at, &mut start_memo, &mut start_charge)?
+            else {
+                return Ok(CountOutcome::Overflow);
+            };
+            let Some(tails) =
+                from_end
+                    .dag
+                    .count_ways(self.graph, at, &mut end_memo, &mut end_charge)?
+            else {
+                return Ok(CountOutcome::Overflow);
+            };
+            let Some(prod) = heads.checked_mul(tails) else {
+                return Ok(CountOutcome::Overflow);
+            };
+            let Some(sum) = total.checked_add(prod) else {
+                return Ok(CountOutcome::Overflow);
+            };
+            total = sum;
+        }
+        if total == 0 {
+            Ok(CountOutcome::None)
+        } else {
+            Ok(CountOutcome::Some(ShortestCount {
+                depth,
+                count: total,
+            }))
+        }
+    }
+
+    /// Shared bidirectional layered BFS meet for [`Self::all_shortest_trails`]
+    /// and [`Self::all_shortest_count`].
+    fn all_shortest_meet(
+        &self,
+        start: NodeId,
+        end: NodeId,
+    ) -> Result<Option<(Grown, Grown, Vec<NodeId>)>> {
         if start == end || self.min > 1 || !self.all || self.skip.is_some() {
             // A caller bug, not a data condition: past these the trails
             // would be silently wrong, so the precondition fails loudly in
@@ -278,12 +487,12 @@ impl Search<'_, '_> {
         let mut end_edges = back.node_degree(end);
         loop {
             if from_start.frontier.is_empty() || from_end.frontier.is_empty() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             // The next layer's meet would make a trail this long.
             let next = u64::from(from_start.depth) + u64::from(from_end.depth) + 1;
             if next > u64::from(self.max) {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             // Cheaper frontier edge-degree sum first, then node count, then depth.
             let start_first = (start_edges, from_start.frontier.len(), from_start.depth)
@@ -302,7 +511,7 @@ impl Search<'_, '_> {
                 m
             };
             if !meets.is_empty() {
-                return self.join_at(&from_start, &from_end, &meets);
+                return Ok(Some((from_start, from_end, meets)));
             }
         }
     }
@@ -387,5 +596,64 @@ impl Search<'_, '_> {
             cap = if self.all { len as u32 } else { len as u32 - 1 };
         }
         Ok(out)
+    }
+
+    /// Count the shortest closed trails through `s` of length 1 to `max`
+    /// without reconstructing any trail: mirrors [`Self::closed`], summing
+    /// DAG ways back to `s` for each first hop at the minimum closed length.
+    pub(crate) fn closed_count(&self, s: NodeId) -> Result<CountOutcome> {
+        let mut firsts = self.hops(s)?;
+        firsts.sort_by_key(|&(x, _)| x != s);
+        let mut cap = self.max;
+        let mut best_depth: Option<u32> = None;
+        let mut total: u128 = 0;
+        let mut memo = IdMap::default();
+        let mut charge = WorkspaceCharge::empty();
+        for (x, first) in firsts {
+            if cap == 0 {
+                break;
+            }
+            if x != s && !self.admits_interior(x)? {
+                continue;
+            }
+            let back = Search {
+                max: cap - 1,
+                skip: Some(first),
+                ..self.clone()
+            };
+            let dag = back.walk(x, Some(s), |n, _| Ok(n == s), |_| Ok(false))?;
+            let Some(rest_depth) = dag.depth(s) else {
+                continue;
+            };
+            let len = rest_depth + 1;
+            let ways = if self.all {
+                memo.clear();
+                match dag.count_ways(self.graph, s, &mut memo, &mut charge)? {
+                    Some(w) => w,
+                    None => return Ok(CountOutcome::Overflow),
+                }
+            } else {
+                1
+            };
+            if best_depth.is_some_and(|d| d > len) {
+                best_depth = Some(len);
+                total = 0;
+            }
+            if best_depth.is_none() || best_depth == Some(len) {
+                best_depth = Some(len);
+                match total.checked_add(ways) {
+                    Some(sum) => total = sum,
+                    None => return Ok(CountOutcome::Overflow),
+                }
+            }
+            cap = if self.all { len } else { len - 1 };
+        }
+        match best_depth {
+            Some(depth) if total > 0 => Ok(CountOutcome::Some(ShortestCount {
+                depth,
+                count: if self.all { total } else { 1 },
+            })),
+            _ => Ok(CountOutcome::None),
+        }
     }
 }

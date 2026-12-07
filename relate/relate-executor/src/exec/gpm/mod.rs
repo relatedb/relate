@@ -47,7 +47,7 @@ use early::{early_predicates, EarlyPredicates};
 use emit::StateSink;
 use group_predicates::{deferred_predicates_hold, DeferredQpp, GroupPredicates};
 use shortest_route::match_shortest_route;
-pub(crate) use shortest_route::{fold_shortest_route, RouteCaches};
+pub(crate) use shortest_route::{fold_shortest_route, try_fold_shortest_return, RouteCaches};
 use sink::MatchedSink;
 use walk::WalkMachine;
 

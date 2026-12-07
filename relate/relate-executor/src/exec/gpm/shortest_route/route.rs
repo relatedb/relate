@@ -43,7 +43,7 @@ type PairSource = fn(NodeId, NodeId) -> Result<Vec<Vec<RelId>>>;
 /// How a (start, end) partition selects its trails, decided once per route
 /// in [`Route::try_new`].
 #[derive(Clone, Copy)]
-enum PartitionArm {
+pub(super) enum PartitionArm {
     /// An inline predicate filters the search: walk trails in ascending
     /// length and answer the first satisfying length.
     Filtered,
@@ -98,7 +98,7 @@ pub(super) struct Route<'a> {
     /// same-node pair before 51N23 can reject it.
     pub(super) filters: RouteFilters<'a>,
     /// The partition's selection arm, from the selector and the filters.
-    arm: PartitionArm,
+    pub(super) arm: PartitionArm,
     /// The unbounded DFS cap memo — the route-granularity spelling of the
     /// walk memo `GpmCtx::unbounded_dfs_cap` takes: filled on the first
     /// unbounded filtered partition, read by every later one, so the rel
@@ -116,7 +116,7 @@ pub(super) struct Route<'a> {
     /// The consumer's halt cell — a probe's verdict, or the collecting
     /// sink's cap-full cell: raised once it needs no more rows, read only
     /// through [`Self::halted`]. Every sink has one, so it is not optional.
-    halt: &'a Cell<bool>,
+    pub(super) halt: &'a Cell<bool>,
     /// The pattern-tier route caches (see [`RouteCaches`]): the last
     /// start's reach set and the filtered endpoint sides, one carrier the
     /// route reads both through.
@@ -140,13 +140,30 @@ impl<'a> Route<'a> {
         sink: &MatchedSink<'a, '_>,
         caches: &'a RouteCaches,
     ) -> Option<Self> {
-        // The route's halt cell and its path filter both come FROM the
-        // sink: the route stops when its sink halts, and the filter is
-        // the sink's residual applied to this pattern — the
-        // correspondences are established here, not by two caller-supplied
-        // arguments that must happen to agree.
-        let halt = sink.halt_cell();
-        let mut filters = RouteFilters::split(path, &shape, sink.residual());
+        Self::try_new_with(
+            ctx,
+            path,
+            row,
+            shape,
+            sink.residual(),
+            sink.halt_cell(),
+            caches,
+        )
+    }
+
+    /// Construct a route from an explicit residual and halt cell, shared by
+    /// the trail-emitting sink entry ([`Self::try_new`]) and the trail-free
+    /// consumer-aware entry ([`super::counted`]).
+    pub(super) fn try_new_with(
+        ctx: ExecCtx<'a>,
+        path: &'a PathPattern,
+        row: &'a Row,
+        shape: Shape<'a>,
+        residual: &'a crate::exec::pushdown::Residual<'a>,
+        halt: &'a Cell<bool>,
+        caches: &'a RouteCaches,
+    ) -> Option<Self> {
+        let mut filters = RouteFilters::split(path, &shape, residual);
         // The route's per-relationship admission (ADR-0776): the
         // pattern's own rel predicates plus the lowerable clause folds,
         // compiled once with one memo. The lowered conjuncts leave the
@@ -353,7 +370,7 @@ impl<'a> Route<'a> {
         filter.decidable_on(&probe)
     }
 
-    fn node_ok(&self, id: NodeId, np: &NodePattern, row: &Row) -> Result<bool> {
+    pub(super) fn node_ok(&self, id: NodeId, np: &NodePattern, row: &Row) -> Result<bool> {
         let ExecCtx { graph, params, .. } = self.ctx;
         node_ok(graph, id, np, row, params)
     }
@@ -514,7 +531,7 @@ impl<'a> Route<'a> {
     /// the policy would reject the pair but the MATCH's own WHERE drops it
     /// first, as live plans it ahead of the search — the partition emits
     /// nothing; the rejection itself is the `Err`.
-    fn common_end_dropped(&self, s: NodeId, e: NodeId, srow: &Row) -> Result<bool> {
+    pub(super) fn common_end_dropped(&self, s: NodeId, e: NodeId, srow: &Row) -> Result<bool> {
         let policy = self.shape.spelling.common_end_nodes();
         let Err(rejection) = policy.reject(s, e, self.search.min) else {
             return Ok(false);
@@ -631,6 +648,11 @@ impl<'a> Route<'a> {
     /// fact (see the `emitted` field).
     pub(super) fn emitted(&self) -> usize {
         self.emitted.get()
+    }
+
+    /// Record one emitted partition for fan-productivity tracking.
+    pub(super) fn note_emitted(&self) {
+        self.emitted.set(self.emitted.get() + 1);
     }
 }
 

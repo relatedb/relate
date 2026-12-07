@@ -26,16 +26,20 @@ use crate::row::Row;
 use crate::workspace::map_entries_bytes;
 
 mod anchor;
+mod counted;
 mod end_filter;
 mod fan_drivers;
 mod far_set;
 mod filters;
+mod fold;
 mod guard;
 mod k_select;
 mod reach_cache;
 mod rel_admission;
 mod route;
 mod trail_walk;
+
+pub(crate) use fold::try_fold_shortest_return;
 
 use reach_cache::ReachCache;
 use route::Route;
@@ -109,6 +113,8 @@ pub(super) fn memoised_verdicts<'a, K: Copy + Eq + std::hash::Hash + 'a>(
 mod anchor_tests;
 #[cfg(test)]
 mod bounded_tests;
+#[cfg(test)]
+mod counted_tests;
 #[cfg(test)]
 mod end_filter_tests;
 #[cfg(test)]

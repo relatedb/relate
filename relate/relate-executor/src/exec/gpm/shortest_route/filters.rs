@@ -174,6 +174,10 @@ pub(super) struct RouteFilters<'a> {
     /// The MATCH's bound-variable scope, the readiness rule's input: which
     /// names a conjunct reads count (see [`conjunct_ready`]).
     pub scope: &'a HashSet<String>,
+    /// True when a keyword selector has one or more clause-level `WHERE`
+    /// conjuncts that read the path or relationship variable (post-filtered
+    /// by the residual rather than during the search).
+    pub has_keyword_path_residual: bool,
 }
 
 impl<'p> RouteFilters<'p> {
@@ -212,10 +216,10 @@ impl<'p> RouteFilters<'p> {
         // a keyword selector's ride the caller's residual instead) are
         // the lowering's partition; the pattern's own inline `WHERE` and
         // the end node's are per-arrival and never lower.
-        let clause: Vec<&Expr> = if filters_search {
-            path_reading
+        let (clause, has_keyword_path_residual) = if filters_search {
+            (path_reading, false)
         } else {
-            Vec::new()
+            (Vec::new(), !path_reading.is_empty())
         };
         let inline: Vec<&Expr> = path
             .where_clause
@@ -235,6 +239,7 @@ impl<'p> RouteFilters<'p> {
             endpoint,
             path: PathFilter::new(clause, inline, scope),
             scope,
+            has_keyword_path_residual,
         }
     }
 
