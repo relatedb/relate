@@ -104,6 +104,28 @@ fn test_info_rejects_memory() {
     );
 }
 
+/// REL8-2959: a pre-verb store flag is the redirect naming the post-verb
+/// spelling — `-d PATH info` used to drop the path silently and then
+/// fail with `info requires --database`, about a database the user did
+/// pass.
+#[cfg(feature = "info")]
+#[test]
+fn test_info_redirects_a_preverb_database_to_the_postverb_spelling() {
+    let home = tempdir();
+    let db = home.path().join("graph");
+    let (status, stdout, stderr) =
+        run_cli_in_home(&["-d", db.to_str().unwrap(), "info"], home.path());
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stdout.is_empty(), "stdout: {stdout}");
+    assert!(
+        stderr.contains(
+            "Error: info takes --database after the verb, not before it \
+             (relate info --database PATH)"
+        ),
+        "{stderr}"
+    );
+}
+
 #[cfg(feature = "info")]
 #[test]
 fn test_info_rejects_a_query_and_an_access_flag() {

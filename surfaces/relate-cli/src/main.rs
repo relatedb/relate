@@ -187,8 +187,14 @@ fn main() {
         std::process::exit(1);
     }
     let open_mode = flags.open_mode();
+    // The store target's one resolution, taken before the destructure
+    // moves the fields — `open_mode`'s own precedent: the absent slot is
+    // the in-memory default, stated once in `flags` (REL8-2959 keeps the
+    // slot an `Option` so "given" and "absent" stay distinct for the
+    // rider conflict).
+    let db_path = flags.db_target().to_string();
     let flags::Flags {
-        db_path,
+        db_path: _,
         access: _,
         query,
         explicit_query,
@@ -271,9 +277,10 @@ fn main() {
         exit_flushed(&mut telemetry, 0);
     }
 
-    // A query or a pre-verb access slot riding a lifecycle command has
-    // already exited inside flags::parse — see `conflict_error`'s doc for
-    // the ADR-0306 §6 policy.
+    // A rider riding a lifecycle command line — a query, a pre-verb
+    // access flag, or a pre-verb store flag — has already exited inside
+    // the lifecycle parse, between the help pre-scan and the sub-parser;
+    // see `rider_conflict`'s doc for the ADR-0306 §6 + REL8-2959 policy.
     if let Some(cmd) = lifecycle {
         lifecycle::run_lifecycle_command(cmd, &mut telemetry, feedback_surface);
     }

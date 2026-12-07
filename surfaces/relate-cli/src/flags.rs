@@ -57,10 +57,26 @@ pub(crate) use lifecycle::reserved_word;
 #[cfg(feature = "extensions")]
 pub(crate) use lifecycle::wants_help;
 
+/// The default store target (ADR-0286): what a run with no
+/// `-d`/`--database` opens — the in-memory store. Stated once here and
+/// consulted at every resolution site (the query path's store
+/// resolution, [`Flags::open_mode`]'s load-target classification, and
+/// the `run` host's own default), so no site hand-spells it.
+pub(crate) const DEFAULT_DB_TARGET: &str = ":memory:";
+
 /// Parsed command-line state: every knob the flag loop can set, with the
 /// same defaults `main` used before the extraction.
 pub(crate) struct Flags {
-    pub db_path: String,
+    /// `-d`/`--database`'s target (ADR-0200): the store a query run
+    /// opens, or a lifecycle verb's pre-verb store sighting — the
+    /// supplied-ness is the one fact `rider_conflict` reads (a row with
+    /// a `store_home` redirects the sighting to the verb's own
+    /// post-verb spelling, REL8-2959). `None` when the flag
+    /// was not given; [`DEFAULT_DB_TARGET`] is the query path's default,
+    /// resolved once at the store resolution, never parked here — a bare
+    /// `":memory:"` default would erase the difference between "given"
+    /// and "absent".
+    pub db_path: Option<String>,
     pub query: Option<String>,
     /// The `query` verb was the first positional. With no statement, that
     /// verb is the session (stdin script or the shell). Without it, no
@@ -160,7 +176,7 @@ pub(crate) struct Flags {
 impl Default for Flags {
     fn default() -> Self {
         Self {
-            db_path: ":memory:".to_string(),
+            db_path: None,
             query: None,
             explicit_query: false,
             mode: None,
@@ -194,6 +210,17 @@ impl Default for Flags {
 }
 
 impl Flags {
+    /// The store target's one absent→default resolution (REL8-2959):
+    /// `--database`'s slot when given, [`DEFAULT_DB_TARGET`] when not —
+    /// the single spelling every in-crate consumer reads ([`Self::open_mode`]'s
+    /// load-target classification, the parse tail's `--load` conflict,
+    /// and `main`'s store resolution), so the policy is stated once and
+    /// callers never re-derive it — the `access` slot's
+    /// [`Self::open_mode`] precedent.
+    pub(crate) fn db_target(&self) -> &str {
+        resolve_db_target(self.db_path.as_deref())
+    }
+
     /// The access slot's resolution — [`parse_error::resolve_access`]'s
     /// one statement of the no-flag default (ADR-0480) — with the one
     /// implication layered on it (LABS-903, ADR-0500): a `--load` whose
@@ -208,8 +235,16 @@ impl Flags {
     /// never sees them. The only open-mode resolution the query path has:
     /// callers never re-derive the default or the implication.
     pub(crate) fn open_mode(&self) -> relate::OpenMode {
-        crate::load::access_mode(&self.db_path, self.load.is_some(), self.access)
+        crate::load::access_mode(self.db_target(), self.load.is_some(), self.access)
     }
+}
+
+/// The one absent→default resolution for a store-target slot:
+/// [`Flags::db_target`] and the `run` host's own parsed flag both
+/// resolve through this, so the in-memory default policy has exactly
+/// one statement.
+pub(crate) fn resolve_db_target(db: Option<&str>) -> &str {
+    db.unwrap_or(DEFAULT_DB_TARGET)
 }
 
 /// Advance past a flag to its value. A missing value exits through
@@ -339,9 +374,12 @@ fn apply_session_flag(
         }
         "-d" | "--database" => {
             // ADR-0200: the store is a flag, not a positional. The error
-            // names `--database` for both spellings. A value that starts
-            // with `-` is still a path (`-d -dashed`).
-            state.db_path = take_value(args, i, "--database", scope, "a path").to_string();
+            // names `--database` for both spellings (STORE_FLAG, the one
+            // vocabulary fact). A value that starts with `-` is still a
+            // path (`-d -dashed`).
+            state.db_path = Some(
+                take_value(args, i, crate::parse_error::STORE_FLAG, scope, "a path").to_string(),
+            );
             true
         }
         "--wal-dir" => {
@@ -713,10 +751,20 @@ pub(crate) fn parse(args: &[String]) -> Flags {
                         i += 1;
                         continue;
                     }
+                    // REL8-2959: the rider facts and the pending
+                    // `--version` exit ride the call so the conflict
+                    // runs inside, between the no-side-effect exits and
+                    // the sub-parser (its doc owns the ordering).
                     state.lifecycle = Some(lifecycle::parse_lifecycle_command(
                         word,
                         &args[i + 1..],
                         state.namespace,
+                        lifecycle::RiderSightings {
+                            query: state.query.is_some(),
+                            access: state.access.is_some(),
+                            store: state.db_path.is_some(),
+                        },
+                        state.show_version,
                     ));
                     break;
                 }
@@ -744,18 +792,16 @@ pub(crate) fn parse(args: &[String]) -> Flags {
     // no-side-effect exits still win — `--help` and `--version` (the
     // caller owns both) and a lifecycle verb's own help page (`Help`,
     // `RunHelp`, `NotIncluded` — `is_help_shaped`'s set, one gate with
-    // the flags') — so no conflict can precede any of them — and the two
-    // policies, the lifecycle's and `--load`'s, each contribute their
-    // answer here, one precedence for both. (`--help` breaks the parse
-    // loop above, so this stage is the first thing that can fire after
-    // it.) The lifecycle policy is `conflict_error`'s doc (ADR-0306 §6) —
-    // the sub-parsers consume everything after the verb, so nothing can
-    // change past this point; the `--load` policy is
+    // the flags') — so no conflict can precede any of them. The
+    // lifecycle riders' own conflict (ADR-0306 §6, REL8-2959) already
+    // answered inside `parse_lifecycle_command` — between the help
+    // pre-scan and the sub-parser, `rider_conflict`'s doc owns the
+    // ordering — so what remains here is the `--load` policy,
     // `load::parse_conflict`'s, stated once (LABS-903, ADR-0500) —
     // refused here at parse time, before any post-parse resolution (a
-    // `--fetch-params` source would otherwise be fetched before the usage
-    // error). This site only routes each answer through `usage_error`
-    // like every other usage error.
+    // `--fetch-params` source would otherwise be fetched before the
+    // usage error). This site only routes its answer through
+    // `usage_error` like every other usage error.
     if !(state.show_help
         || state.show_version
         || state
@@ -763,15 +809,8 @@ pub(crate) fn parse(args: &[String]) -> Flags {
             .as_ref()
             .is_some_and(LifecycleCommand::is_help_shaped))
     {
-        if let Some(cmd) = &state.lifecycle {
-            if let Some((topic, msg)) =
-                cmd.conflict_error(state.query.is_some(), state.access.is_some())
-            {
-                usage_error(HelpScope::Command(topic), &msg, None);
-            }
-        }
         if let Some(msg) =
-            crate::load::parse_conflict(&state.db_path, state.load.is_some(), state.access)
+            crate::load::parse_conflict(state.db_target(), state.load.is_some(), state.access)
         {
             usage_error(HelpScope::TopLevel, &msg, None);
         }

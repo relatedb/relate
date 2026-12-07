@@ -361,6 +361,37 @@ fn test_preverb_read_only_before_serve_is_a_usage_error() {
     );
 }
 
+/// REL8-2959's store rider on the same row: a pre-verb
+/// `-d`/`--database` before `serve` is a usage error (exit 2) naming
+/// the post-verb spelling — the sighting used to be silently dropped,
+/// so with a post-verb `--database` too, serve served the second path
+/// and ignored the first. Fires at parse, before any port binds.
+#[test]
+fn test_preverb_database_before_serve_is_a_usage_error() {
+    let home = tempdir();
+    let db = home.path().join("graph");
+    let (status, _stdout, stderr) = run_cli(
+        CliRunOptions::new(&[
+            "-d",
+            db.to_str().unwrap(),
+            "serve",
+            "--database",
+            db.to_str().unwrap(),
+            "--http",
+            "7474",
+        ])
+        .in_home(home.path()),
+    );
+    assert_eq!(status.code(), Some(2));
+    assert!(
+        stderr.contains(
+            "Error: serve takes --database after the verb, not before it \
+             (relate serve --database PATH)"
+        ),
+        "{stderr}"
+    );
+}
+
 /// LABS-903 (ADR-0500): `--load` with the `:memory:` target is the memory
 /// turn-into — serve loads the source into the in-memory store and
 /// releases it: nothing holds the bundle open or locked, so the source

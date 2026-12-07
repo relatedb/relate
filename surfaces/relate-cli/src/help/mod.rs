@@ -96,23 +96,46 @@ pub(crate) enum HelpTopic {
 /// top-level parse error prints.
 const TOP_LEVEL_USAGE: &str = "Usage: relate [OPTIONS] [--database PATH] [QUERY]";
 
-/// How a command treats the riders a lifecycle command line can carry
-/// beside its verb — a query and a pre-verb access flag (ADR-0306 §6).
+/// How a command answers the riders a lifecycle command line can carry
+/// beside its verb — a query, a pre-verb access flag (ADR-0306 §6), and a
+/// pre-verb store flag (`-d`/`--database`). `rider_conflict`'s
+/// (flags/lifecycle.rs) one evaluation derives every answer from the
+/// stance alone: an accepted row never conflicts, and a refusing row
+/// redirects a sighted rider it homes to that flag's own post-verb
+/// example, refusing the rest. A rider a row answers is never silently
+/// dropped (REL8-2959).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RiderPolicy {
-    /// The riders are input to the command (`query` runs the engine
-    /// itself); no conflict.
+    /// The riders are accepted on this row and never conflicted: either
+    /// consumed as the run's own input (`query` — the statement runs,
+    /// the access slot governs the open, the store flag names the
+    /// target) or inert, on a command that opens no store and runs no
+    /// statement for a rider to govern (`skill`, `upgrade`,
+    /// `telemetry`, `feedback`, `agent-feedback` — the accepted-and-
+    /// inert class the `--namespace` flag's spec row states for the
+    /// same commands). A row's own doc records which of the two classes
+    /// it is; the answer is the same either way, which is why one
+    /// variant states both.
     Accepted,
-    /// The command runs no query engine (`clone`, `info`, `agent-context`):
-    /// a query or any access flag is a usage error.
-    Refused,
-    /// `serve`: the access flag belongs **after** the verb, so a pre-verb
-    /// sighting gets the command's own message naming the post-verb
-    /// spelling; a query is refused like [`RiderPolicy::Refused`]. Only the
-    /// `serve` row constructs it, so it is dead code in a build without
-    /// that command.
-    #[cfg_attr(not(feature = "serve"), allow(dead_code))]
-    PostVerbAccess,
+    /// The row refuses every rider it does not home — a query or any
+    /// access flag is a usage error. A rider whose flag the command's
+    /// own grammar takes **after** the verb is homed here as that
+    /// flag's post-verb example (the flag's canonical spelling comes
+    /// from the slot that holds it, parse_error's one vocabulary fact —
+    /// never stated per row), and a sighted homed rider redirects there
+    /// instead of refusing. A storeless row (`clone`, `extension`,
+    /// `agent-context`) homes nothing and leaves a store sighting to
+    /// its own grammar.
+    Refused {
+        /// The access flag's post-verb example (`relate serve
+        /// --read-only …`); `None` when the grammar takes no access
+        /// flag — `serve` is the one row that states one.
+        access_home: Option<&'static str>,
+        /// The store flag's post-verb example (`relate serve
+        /// --database PATH`); `None` when the grammar takes no store
+        /// flag after the verb.
+        store_home: Option<&'static str>,
+    },
 }
 
 /// One compiled-in lifecycle command (ADR-0069): everything the help pages,
@@ -136,10 +159,13 @@ pub(crate) struct CommandSpec {
     pub usage: Cow<'static, str>,
     /// The one-liner the top-level `Commands:` section prints.
     pub blurb: &'static str,
-    /// What the command does with a query or a pre-verb access flag
-    /// (`--read-only[=FRESHNESS]`, ADR-0480's one spelling) on the same
-    /// command line (ADR-0306 §6) — the one policy row
-    /// `LifecycleCommand::conflict_error` matches.
+    /// What the command does with a query, a pre-verb access flag
+    /// (`--read-only[=FRESHNESS]`, ADR-0480's one spelling), or a
+    /// pre-verb store flag on the same command line (ADR-0306 §6,
+    /// REL8-2959) — the whole rider answer `rider_conflict`
+    /// (flags/lifecycle.rs) evaluates: the stance, and for a refusing
+    /// row the post-verb examples that turn a homed rider's sighting
+    /// into a redirect.
     pub riders: RiderPolicy,
     /// Every flag the command's parser accepts — long and short
     /// spellings alike (`-d` beside `--database`) — for "did you mean"
@@ -183,7 +209,10 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: clone::CLONE_USAGE.into(),
         blurb: "Copy a database into a new store and exit",
-        riders: RiderPolicy::Refused,
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: None,
+        },
         flags: Cow::Borrowed(&["--wal-dir", "--to-snapshot-format", "--markdown-body-properties"]),
         examples: &[(
             "Copy a database into a new store",
@@ -198,7 +227,13 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: info::INFO_USAGE.into(),
         blurb: "Print store metadata for a database without opening it",
-        riders: RiderPolicy::Refused,
+        // REL8-2959: the verb's own grammar takes `--database` after the
+        // verb, so a pre-verb sighting redirects there — it used to be
+        // silently dropped and the verb then demanded the flag again.
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: Some("relate info --database PATH"),
+        },
         flags: Cow::Borrowed(&["--database", "--json"]),
         examples: &[(
             "Describe a database without opening it, as JSON",
@@ -213,7 +248,15 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: pull::PULL_USAGE.into(),
         blurb: "Copy a Neo4j/Aura subgraph into a database",
-        riders: RiderPolicy::Accepted,
+        // REL8-2959: pull opens its target writable and runs no passed
+        // statement, so the access flag and a query refuse (a dropped
+        // `--read-only` used to leave the pull writing); the store flag
+        // is the verb's own post-verb `--database`, so a pre-verb
+        // sighting redirects there instead of being dropped.
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: Some("relate pull --from FILE --query Q --database PATH"),
+        },
         flags: Cow::Borrowed(&[
             "--from",
             "--query",
@@ -234,7 +277,12 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: import::IMPORT_USAGE.into(),
         blurb: "Build a new database from CSV or Parquet files",
-        riders: RiderPolicy::Refused,
+        // REL8-2959: same as info — the verb's own `--database` is the
+        // post-verb home a pre-verb sighting redirects to.
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: Some("relate import --database PATH --nodes TAG=FILE"),
+        },
         flags: Cow::Borrowed(&[
             "-d",
             "--database",
@@ -261,7 +309,12 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: push::PUSH_USAGE.into(),
         blurb: "Copy a database subgraph into Neo4j/Aura",
-        riders: RiderPolicy::Accepted,
+        // REL8-2959: pull's mirror — the access flag and a query refuse,
+        // the store flag redirects to the verb's own post-verb home.
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: Some("relate push --to CREDS --database PATH"),
+        },
         flags: Cow::Borrowed(&[
             "-d",
             "--database",
@@ -375,7 +428,15 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: run::RUN_USAGE.into(),
         blurb: "Run an installed extension action into a store the host owns",
-        riders: RiderPolicy::Accepted,
+        // REL8-2959: the verb's store flag lives in the host's own
+        // grammar after the action name, and no access flag is part of
+        // the mount anywhere (the host always opens the store writable),
+        // so a pre-verb store sighting redirects and an access flag or a
+        // query refuses — neither drops.
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: Some("relate run <name> --database PATH"),
+        },
         // The verb's own flag vocabulary: the store flag every action's
         // grammar shares. The actions' own flags are manifest data —
         // each action's page and did-you-mean derive them per name.
@@ -393,7 +454,14 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: serve::serve_usage().into(),
         blurb: "Host the HTTP Query API and MCP surfaces on a database",
-        riders: RiderPolicy::PostVerbAccess,
+        // REL8-2959: serve's own grammar takes both flags after the verb
+        // — the access flag's freshness forms and the store target — so
+        // a pre-verb sighting of either redirects there; a query refuses
+        // (ADR-0306 §6's original refusal).
+        riders: RiderPolicy::Refused {
+            access_home: Some("relate serve --read-only …"),
+            store_home: Some("relate serve --database PATH"),
+        },
         flags: serve::serve_flags().into(),
         examples: &[(
             "Serve the HTTP Query API and MCP on one store",
@@ -408,7 +476,10 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: agent_context::AGENT_CONTEXT_USAGE.into(),
         blurb: "Print the compact agent briefing (commands, flags, exit codes)",
-        riders: RiderPolicy::Refused,
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: None,
+        },
         flags: Cow::Borrowed(&[]),
         examples: &[(
             "Show one command's flags and examples",
@@ -423,7 +494,10 @@ pub(crate) fn commands() -> &'static [CommandSpec] {
         aliases: &[],
         usage: extension::extension_usage().into(),
         blurb: "Scaffold, install, check, list, or remove command extensions",
-        riders: RiderPolicy::Refused,
+        riders: RiderPolicy::Refused {
+            access_home: None,
+            store_home: None,
+        },
         flags: extension::extension_flags().into(),
         examples: extension::examples(),
         help: extension::extension_help,
@@ -557,15 +631,14 @@ pub(crate) const FLAG_ALIASES: &[(&str, &str)] = &[("--output", "--format"), ("-
 
 /// Command-word aliases, as `(alias, canonical word)` pairs: the CLI's one
 /// alias is `update` → `upgrade` (ADR-0069). The single source for the alias
-/// fact — [`find_command`] and the lifecycle parser both resolve through
-/// [`canonical_word`], so a second alias is one row here.
-// Only the upgrade dispatch and the agent-context lookup resolve aliases.
-#[cfg(any(feature = "upgrade", feature = "agent-context"))]
+/// fact — [`find_command`] resolves through [`canonical_word`] in every
+/// bundle (the lifecycle parse's rider check calls it, REL8-2959), and the
+/// upgrade dispatch and the agent-context lookup read the word directly —
+/// so a second alias is one row here.
 pub(crate) const COMMAND_WORD_ALIASES: &[(&str, &str)] = &[("update", "upgrade")];
 
 /// The canonical word for a command word a user typed (an alias resolves to
 /// its target; anything else is itself).
-#[cfg(any(feature = "upgrade", feature = "agent-context"))]
 pub(crate) fn canonical_word(word: &str) -> &str {
     COMMAND_WORD_ALIASES
         .iter()
@@ -576,9 +649,9 @@ pub(crate) fn canonical_word(word: &str) -> &str {
 
 /// The descriptor for a command word a user typed, resolving aliases
 /// ([`canonical_word`]) to the canonical spec. `None` for an unknown word or
-/// one compiled out of this build. Only the `agent-context` readout resolves
-/// words to specs today.
-#[cfg(feature = "agent-context")]
+/// one compiled out of this build — the one word→row resolution, read by
+/// the `agent-context` readout and the lifecycle parse's rider check
+/// (REL8-2959) alike.
 pub(crate) fn find_command(word: &str) -> Option<&'static CommandSpec> {
     let word = canonical_word(word);
     commands().iter().find(|spec| spec.word == word)

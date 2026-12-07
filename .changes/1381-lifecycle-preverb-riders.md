@@ -1,0 +1,7 @@
+### Fixed
+
+- `relate run` no longer silently drops riders placed before the verb. A pre-verb `--read-only` used to run the extension WRITABLE — the fence vanished with no error — and a pre-verb `-d PATH` was ignored, the run landing in `:memory:` (a `-c` statement was dropped the same way). All three now exit 2 at parse, before anything opens: the store flag's error names its post-verb home (`relate run <name> --database PATH`), and the access flag or a query refuses with the shared message — the mount offers no read-only mode (its host owns the store and opens it writable).
+
+- The same rule now covers every lifecycle verb whose grammar takes `--database` after the verb — `serve`, `info`, `import`, `pull`, `push`: a pre-verb `-d`/`--database` sighting is the redirect naming that verb's post-verb spelling (`relate -d ./mydb info` used to drop the path and then fail with `info requires --database`, about a database the user did pass), and on `pull`/`push` a pre-verb `--read-only` or query is the shared refusal — a dropped `--read-only pull` used to leave the pull writing into its target. The store-less verbs (`clone`, `extension`, `agent-context`) are unchanged, and the verbs that run no store and no statement (`skill`, `upgrade`, `telemetry`, `feedback`, `agent-feedback`) accept a rider as inert.
+
+- An explicit `-d :memory:` before the verb now counts as a given store sighting instead of being indistinguishable from the default.

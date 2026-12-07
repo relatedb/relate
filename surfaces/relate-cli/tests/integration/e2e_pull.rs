@@ -384,3 +384,50 @@ fn test_pull_rejects_preverb_namespace_flag() {
         "expected the pre-verb --namespace rejection, got: {stderr}"
     );
 }
+
+/// The two rider refusals' one scaffold (the `usage_error_after_near_miss`
+/// pattern of the sibling suites): a pull line with `rider` before the
+/// verb and the shared pull tail, pinned to exit 2 and the refusal
+/// message.
+fn refused_pull(rider: &[&str], message: &str) {
+    let home = tempdir();
+    let mut args = rider.to_vec();
+    args.extend([
+        "pull",
+        "--from",
+        "n.env",
+        "--query",
+        "MATCH (n) RETURN n LIMIT 1",
+    ]);
+    let (status, _stdout, stderr) = run_cli(Opts::new(&args).in_home(home.path()));
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(message),
+        "expected the refusal {message:?}, got: {stderr}"
+    );
+}
+
+/// REL8-2959: a pre-verb `--read-only` before `pull` is a usage error
+/// (exit 2) — the sighting used to be silently dropped while the pull
+/// opened its target writable, the exact hazard the fence was meant to
+/// prevent. The refusal fires at parse, before any connection is made.
+#[test]
+fn test_a_preverb_read_only_before_pull_is_a_usage_error_not_a_write() {
+    refused_pull(
+        &["--read-only"],
+        "Error: pull cannot be combined with a query or an access flag (--read-only)",
+    );
+}
+
+/// REL8-2959's store rider: a pre-verb `-d`/`--database` before `pull`
+/// is a usage error naming the post-verb spelling — the sighting used
+/// to be silently dropped, and the pull wrote into its own target
+/// resolution instead.
+#[test]
+fn test_a_preverb_database_before_pull_is_a_usage_error_naming_the_postverb_spelling() {
+    refused_pull(
+        &["-d", "./x"],
+        "Error: pull takes --database after the verb, not before it \
+         (relate pull --from FILE --query Q --database PATH)",
+    );
+}

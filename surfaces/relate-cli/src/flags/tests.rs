@@ -1,7 +1,7 @@
 //! Flag-parser tests (moved out of flags.rs, the skill_cmd/serve_cmd
 //! dir-module pattern, to keep both under the repo's 1k-line file budget).
 
-use super::lifecycle::{help_or, COMMAND_WORDS};
+use super::lifecycle::{help_or, rider_conflict, RiderSightings as Sightings, COMMAND_WORDS};
 use super::*;
 use crate::help::RiderPolicy;
 
@@ -15,120 +15,238 @@ fn clone_command() -> LifecycleCommand {
     }
 }
 
-/// A parsed `serve` command, built through the real grammar: the surface
-/// flag of whichever surface this build compiled in, through
-/// `serve_args`'s canonical `any_surface_flag` test helper. Compiled
-/// only beside a surface — the bare `serve` bundle (ADR-0232) has no
-/// surface flag to build a serve command with, so the helper and its
-/// one test are absent there.
-#[cfg(feature = "surface")]
-fn serve_command() -> LifecycleCommand {
-    LifecycleCommand::Serve {
-        cmd: crate::serve_args::parse_serve_args(&crate::args(&[
-            "--database",
-            "db",
-            crate::serve_args::any_surface_flag(),
-            "7474",
-        ]))
-        .expect("the serve grammar accepts this tail"),
-    }
-}
-
 #[test]
 fn clone_rejects_a_query_and_owns_its_verb() {
     let cmd = clone_command();
     // The descriptor row owns the policy (ADR-0306 §6): clone runs no
     // query engine, so its row is `RiderPolicy::Refused`.
-    assert!(HelpTopic::Clone.spec().riders == RiderPolicy::Refused);
+    assert!(matches!(
+        HelpTopic::Clone.spec().riders,
+        RiderPolicy::Refused { .. }
+    ));
     assert_eq!(cmd.name(), "clone");
 }
 
 #[test]
 fn a_refusing_command_conflicts_with_a_query_or_any_access_flag() {
-    // The parse-tail conflict decision (ADR-0306 §6's shared check): a
+    // The rider-conflict evaluation (ADR-0306 §6's shared check): a
     // command that runs no query engine refuses a query — the
     // pre-existing case — and a pre-verb access flag alike. A pre-verb
     // `--read-only` before `clone`, a command that writes, is the user's
     // fence, not a suggestion to drop.
-    let clone = clone_command();
     let conflict = "clone cannot be combined with a query or an access flag (--read-only)";
     assert_eq!(
-        clone.conflict_error(true, false),
-        Some((HelpTopic::Clone, conflict.to_string()))
+        rider_conflict(
+            HelpTopic::Clone.spec(),
+            Sightings {
+                query: true,
+                ..Default::default()
+            }
+        ),
+        Some(conflict.to_string())
     );
-    for access in [
-        Some(relate::OpenMode::ReadOnly),
-        Some(relate::OpenMode::Follow),
-    ] {
-        assert_eq!(
-            clone.conflict_error(false, access.is_some()),
-            Some((HelpTopic::Clone, conflict.to_string())),
-            "{access:?}"
-        );
-    }
-    // A clean combination conflicts with nothing.
-    assert_eq!(clone.conflict_error(false, false), None);
+    // The refusal keys on the sighting's supplied-ness, not the
+    // freshness value (ADR-0480) — the sightings fact carries no mode.
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Clone.spec(),
+            Sightings {
+                access: true,
+                ..Default::default()
+            }
+        ),
+        Some(conflict.to_string())
+    );
+    // A clean combination conflicts with nothing — the store slot
+    // included: clone's row homes no store flag, so the sighting stays
+    // its positional grammar's own business (the documented exception).
+    assert_eq!(
+        rider_conflict(HelpTopic::Clone.spec(), Sightings::default()),
+        None
+    );
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Clone.spec(),
+            Sightings {
+                store: true,
+                ..Default::default()
+            }
+        ),
+        None
+    );
+    // The walk continues past a storeless store sighting: a query
+    // riding the same line still takes its refusal — the storeless
+    // exception must not swallow the query step (REL8-2959's ordered
+    // walk).
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Clone.spec(),
+            Sightings {
+                query: true,
+                store: true,
+                ..Default::default()
+            }
+        ),
+        Some(conflict.to_string())
+    );
 }
 
 #[cfg(feature = "info")]
 #[test]
 fn info_conflicts_with_a_preverb_access_flag() {
     // `--read-only info --database X`, the second new case of the
-    // generalized check, at the decision level.
-    let cmd = LifecycleCommand::Info {
-        cmd: crate::info_cmd::InfoCmd {
-            database: "a".into(),
-            json: false,
-        },
-    };
+    // generalized check, at the evaluation level.
     assert_eq!(
-        cmd.conflict_error(false, true),
-        Some((
-            HelpTopic::Info,
-            "info cannot be combined with a query or an access flag (--read-only)".to_string()
-        ))
+        rider_conflict(
+            HelpTopic::Info.spec(),
+            Sightings {
+                access: true,
+                ..Default::default()
+            }
+        ),
+        Some("info cannot be combined with a query or an access flag (--read-only)".to_string())
+    );
+    // REL8-2959's store rider through the same row: info's own grammar
+    // takes `--database` after the verb, so a pre-verb sighting
+    // redirects there — it used to be silently dropped, and info then
+    // demanded the flag again ("info requires --database").
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Info.spec(),
+            Sightings {
+                store: true,
+                ..Default::default()
+            }
+        ),
+        Some(
+            "info takes --database after the verb, not before it \
+             (relate info --database PATH)"
+                .to_string()
+        )
+    );
+    // The ordered walk: when the access fence rides the same line as
+    // the store flag, the fence answers — info homes no access flag,
+    // so its refusal fires first and the store redirect never
+    // swallows it.
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Info.spec(),
+            Sightings {
+                access: true,
+                store: true,
+                ..Default::default()
+            }
+        ),
+        Some("info cannot be combined with a query or an access flag (--read-only)".to_string())
+    );
+    // A clean combination conflicts with nothing.
+    assert_eq!(
+        rider_conflict(HelpTopic::Info.spec(), Sightings::default()),
+        None
     );
 }
 
-#[cfg(feature = "surface")]
+#[cfg(feature = "serve")]
 #[test]
 fn serve_rejects_a_preverb_access_flag_naming_the_postverb_spelling() {
     // ADR-0306 §6: a pre-verb `--read-only` (either freshness) may not
-    // reach a writable serve; the one decision's serve arm answers it with
-    // the post-verb spelling — structurally first, even when a query rides
-    // the same line.
-    let serve = serve_command();
+    // reach a writable serve; the evaluation's serve row answers it with
+    // the post-verb spelling — structurally first, even when a query
+    // rides the same line.
     let redirect = "serve takes --read-only after the verb, not before it \
              (relate serve --read-only …)"
         .to_string();
-    // Either freshness gets the same redirect — the decision keys on the
-    // mode's read-only predicate, not the value (ADR-0480).
-    for (query, access) in [
-        (None, Some(relate::OpenMode::ReadOnly)),
-        (None, Some(relate::OpenMode::Follow)),
-        // The serve arm's precedence is structural, not call order: a
-        // query beside the pre-verb flag still gets serve's own message
-        // (and a no-flag serve with a query falls through to the shared
-        // conflict, pinned below).
-        (Some("RETURN 1"), Some(relate::OpenMode::ReadOnly)),
-    ] {
+    // The precedence is structural, not call order: a query beside the
+    // pre-verb flag still gets serve's own message (and a no-flag serve
+    // with a query falls through to the shared conflict, pinned below).
+    for query in [false, true] {
         assert_eq!(
-            serve.conflict_error(query.is_some(), access.is_some()),
-            Some((HelpTopic::Serve, redirect.clone())),
-            "{query:?} {access:?}"
+            rider_conflict(
+                HelpTopic::Serve.spec(),
+                Sightings {
+                    query,
+                    access: true,
+                    ..Default::default()
+                }
+            ),
+            Some(redirect.clone()),
+            "query={query}"
         );
     }
+    // REL8-2959's store rider, the same redirect shape: a pre-verb
+    // `-d`/`--database` sighting gets serve's own message naming the
+    // post-verb spelling — never a silently-dropped store (the access
+    // redirect keeps precedence when both ride the same line).
+    let store_redirect = "serve takes --database after the verb, not before it \
+              (relate serve --database PATH)"
+        .to_string();
     assert_eq!(
-        serve.conflict_error(true, false),
-        Some((
-            HelpTopic::Serve,
-            "serve cannot be combined with a query or an access flag (--read-only)".to_string()
-        ))
+        rider_conflict(
+            HelpTopic::Serve.spec(),
+            Sightings {
+                store: true,
+                ..Default::default()
+            }
+        ),
+        Some(store_redirect)
+    );
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Serve.spec(),
+            Sightings {
+                access: true,
+                store: true,
+                ..Default::default()
+            }
+        ),
+        Some(redirect.clone()),
+        "the access redirect outranks the store redirect structurally"
+    );
+    assert_eq!(
+        rider_conflict(
+            HelpTopic::Serve.spec(),
+            Sightings {
+                query: true,
+                ..Default::default()
+            }
+        ),
+        Some("serve cannot be combined with a query or an access flag (--read-only)".to_string())
     );
     // A clean serve conflicts with nothing; every other command's
     // pre-verb access flags stay the shared conflict's business (pinned
     // above, for clone and info).
-    assert_eq!(serve.conflict_error(false, false), None);
+    assert_eq!(
+        rider_conflict(HelpTopic::Serve.spec(), Sightings::default()),
+        None
+    );
+}
+
+/// REL8-2959's ordering pin, the `--version` half: a pending version
+/// exit is a no-side-effect exit the caller owns, so no rider conflict
+/// may precede it — `--version -d x clone …` parses (the version
+/// prints, the conflict never runs), where the conflict-first shape
+/// exited 2.
+#[test]
+fn a_pending_version_exit_wins_over_the_rider_conflict() {
+    let flags = parse(&argv(&["--version", "-d", "x", "clone", "a", "b"]));
+    assert!(flags.show_version, "the version exit must stay pending");
+    assert!(
+        matches!(flags.lifecycle, Some(LifecycleCommand::Clone { .. })),
+        "the rider-ridden clone line must parse, not exit 2 on the conflict"
+    );
+}
+
+/// The store slot's presence is the flag's supplied-ness, not its value:
+/// an explicit `-d :memory:` stays a given sighting (it must redirect on
+/// a store-homing row), which a parked `":memory:"` default would have
+/// erased (REL8-2959).
+#[test]
+fn an_explicit_memory_target_is_a_given_store_sighting() {
+    let flags = parse(&argv(&["-d", ":memory:", "RETURN 1"]));
+    assert_eq!(flags.db_path.as_deref(), Some(":memory:"));
+    // And the one resolution reads the given spelling, not the default.
+    assert_eq!(flags.db_target(), ":memory:");
+    assert_eq!(parse(&argv(&[])).db_target(), DEFAULT_DB_TARGET);
 }
 
 fn argv(args: &[&str]) -> Vec<String> {
@@ -145,22 +263,27 @@ fn query_parses_statement_and_database_in_either_order() {
     ] {
         let flags = parse(&args);
         assert!(flags.lifecycle.is_none(), "{args:?}");
-        assert_eq!(flags.db_path, "/tmp/triha/my-db");
+        assert_eq!(flags.db_path.as_deref(), Some("/tmp/triha/my-db"));
         assert_eq!(flags.query.as_deref(), Some("RETURN 2"));
     }
 }
 
 #[test]
-fn query_defaults_database_to_memory_and_statement_to_unset() {
+fn query_leaves_the_database_slot_absent_and_the_statement_unset() {
     let flags = parse(&argv(&["query"]));
     assert!(flags.lifecycle.is_none());
     assert!(flags.explicit_query);
-    assert_eq!(flags.db_path, ":memory:");
+    // The slot's absence is `None` — the `:memory:` default resolves at
+    // the query path's store resolution, so "given" and "absent" stay
+    // distinct for the rider conflict (REL8-2959).
+    assert_eq!(flags.db_path, None);
     assert!(flags.query.is_none());
+    assert_eq!(flags.db_target(), DEFAULT_DB_TARGET);
 
     let bare = parse(&argv(&[]));
     assert!(!bare.explicit_query);
     assert!(bare.query.is_none());
+    assert_eq!(bare.db_path, None);
 }
 
 #[test]
@@ -173,7 +296,7 @@ fn query_accepts_command_flag_and_session_flags() {
         "./db",
         "--json",
     ]));
-    assert_eq!(flags.db_path, "./db");
+    assert_eq!(flags.db_path.as_deref(), Some("./db"));
     assert_eq!(flags.query.as_deref(), Some("RETURN 1"));
     assert_eq!(flags.mode, Some(Mode::Json));
 }
@@ -225,12 +348,12 @@ fn markdown_body_properties_flag_parses_the_one_grammar() {
 fn database_flag_names_a_store_even_when_the_path_is_a_command_word() {
     let dotted = parse(&argv(&["--database", "./query", "RETURN 1"]));
     assert!(dotted.lifecycle.is_none());
-    assert_eq!(dotted.db_path, "./query");
+    assert_eq!(dotted.db_path.as_deref(), Some("./query"));
     assert_eq!(dotted.query.as_deref(), Some("RETURN 1"));
 
     let word = parse(&argv(&["--database", "query", "RETURN 1"]));
     assert!(word.lifecycle.is_none());
-    assert_eq!(word.db_path, "query");
+    assert_eq!(word.db_path.as_deref(), Some("query"));
     assert_eq!(word.query.as_deref(), Some("RETURN 1"));
 }
 
@@ -254,7 +377,7 @@ fn short_database_flag_is_the_store() {
     ] {
         let flags = parse(&args);
         assert!(flags.lifecycle.is_none(), "{args:?}");
-        assert_eq!(flags.db_path, "/tmp/triha/my-db");
+        assert_eq!(flags.db_path.as_deref(), Some("/tmp/triha/my-db"));
         assert_eq!(flags.query.as_deref(), Some("RETURN 2"));
     }
 }
@@ -314,13 +437,15 @@ fn snapshot_is_no_longer_a_command_word() {
 }
 
 #[test]
-fn not_included_keeps_its_word_and_allows_a_query_run() {
+fn not_included_keeps_its_word_and_stays_help_shaped() {
+    // A NotIncluded word has no compiled-in row, so `parse_lifecycle_command`'s
+    // rider lookup finds no spec and the not-included error itself answers
+    // the line (REL8-2959's check never runs for it); what this pins is the
+    // word it reports and the help-shaped exemption the end-of-parse gate
+    // reads.
     let cmd = LifecycleCommand::NotIncluded { command: "pull" };
-    // NotIncluded runs no engine and answers no conflict (ADR-0306 §6's
-    // decision consults the descriptor row, which a NotIncluded word has
-    // none of).
-    assert_eq!(cmd.conflict_error(true, false), None);
     assert_eq!(cmd.name(), "pull");
+    assert!(cmd.is_help_shaped());
 }
 
 #[cfg(feature = "info")]
@@ -332,24 +457,29 @@ fn info_rejects_a_query_and_owns_its_verb() {
             json: false,
         },
     };
-    assert!(HelpTopic::Info.spec().riders == RiderPolicy::Refused);
+    assert!(matches!(
+        HelpTopic::Info.spec().riders,
+        RiderPolicy::Refused { .. }
+    ));
     assert_eq!(cmd.name(), "info");
 }
 
 #[test]
-fn help_wins_over_the_query_conflict() {
-    let cmd = LifecycleCommand::Help {
-        topic: HelpTopic::Clone,
-    };
-    assert_eq!(
-        cmd.conflict_error(true, false),
-        None,
-        "help must print before the query/access conflict"
-    );
-    // The decision agrees: even a query and an access flag together do
-    // not conflict with help.
-    assert_eq!(cmd.conflict_error(true, true), None);
-    assert_eq!(cmd.name(), "clone");
+fn a_help_token_in_the_tail_wins_over_the_rider_conflict() {
+    // REL8-2959's ordering: the conflict runs inside the lifecycle
+    // parse, after the help pre-scan — so a rider-ridden line with a
+    // help token in the tail prints the page. The parse RETURNS (the
+    // help exit is the caller's); a conflict would have exited 2 here.
+    for args in [
+        argv(&["-d", "x", "clone", "--help"]),
+        argv(&["--read-only", "clone", "-h"]),
+    ] {
+        let flags = parse(&args);
+        assert!(
+            matches!(flags.lifecycle, Some(LifecycleCommand::Help { .. })),
+            "{args:?}: help must win over the rider conflict"
+        );
+    }
 }
 
 #[test]
@@ -426,7 +556,7 @@ fn the_load_flag_parses_and_implies_the_ephemeral_mode_for_the_memory_target() {
         Some("https://example.com/b.rl"),
         "last one wins"
     );
-    assert_eq!(flags.db_path, ":memory:", "the target default");
+    assert_eq!(flags.db_path, None, "the target default is absence");
     assert_eq!(flags.open_mode(), relate::OpenMode::Ephemeral);
 
     // Any other target keeps the access slot's resolution. (A `--read-only`

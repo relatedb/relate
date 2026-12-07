@@ -151,6 +151,12 @@ pub(crate) fn database_flag<'a>(
 /// too.
 pub(crate) const ACCESS_FLAG: &str = "--read-only";
 
+/// The store flag's canonical spelling — the name every message that
+/// names the store slot prints for both spellings (`-d` and
+/// `--database`, ADR-0200): the pre-verb riders' conflict messages. The
+/// value grammar itself is [`database_flag`]'s.
+pub(crate) const STORE_FLAG: &str = "--database";
+
 /// The `--preview` value's description (ADR-0719) — the one spelling the
 /// query session's and `serve`'s missing-value messages both name.
 pub(crate) const PREVIEW_HINT: &str = "a comma-separated list of preview feature names";

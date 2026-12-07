@@ -714,3 +714,19 @@ fn test_extension_usage_error_keeps_the_multi_line_usage_block() {
         "usage block lost its continuation lines: {stderr}"
     );
 }
+
+/// REL8-2959's ordering, the `--version` half: a pending version exit
+/// is a no-side-effect exit the caller owns, so no rider conflict may
+/// precede it — `--version -d x clone …` prints the version and exits
+/// 0 (the conflict-first shape exited 2 about a flag the version line
+/// never runs).
+#[test]
+fn test_a_pending_version_exit_wins_over_the_rider_conflict() {
+    let (status, stdout, stderr) = run_cli(Opts::new(&["--version", "-d", "x", "clone", "a", "b"]));
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stdout.starts_with("Relate v"), "the version line: {stdout}");
+    assert!(
+        !stderr.contains("clone"),
+        "no conflict may precede the version exit: {stderr}"
+    );
+}

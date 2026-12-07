@@ -1,16 +1,14 @@
 //! Lifecycle-verb parsing (ADR-0069). `query` stays in the session parser;
 //! every other first-positional command word is parsed here.
 
-use crate::help::{HelpTopic, RiderPolicy};
-// The direct `usage_error` sites in this module are the pull/push
-// `--namespace` refusals; every other exit goes through
-// `command_usage_error`, which needs no `HelpScope` of its own.
-#[cfg(any(feature = "pull", feature = "push"))]
-use crate::help::HelpScope;
+use crate::help::{HelpScope, HelpTopic};
+// The direct `usage_error` site in this module is the pre-parse rider
+// conflict (and the pull/push `--namespace` refusals); every other exit
+// goes through `command_usage_error`, which needs no `HelpScope` of its
+// own.
 use crate::parse_error::ParseError;
 
 use super::command_usage_error;
-#[cfg(any(feature = "pull", feature = "push"))]
 use super::usage_error;
 
 /// Every command word (ADR-0069, ADR-0200). The set is the same in every
@@ -136,6 +134,22 @@ pub(crate) enum LifecycleCommand {
     NotIncluded { command: &'static str },
 }
 
+/// The riders a lifecycle command line carried before its verb —
+/// supplied-ness only (the values belong to their own resolutions): the
+/// one input `rider_conflict` reads — called by
+/// `parse_lifecycle_command`, between the help pre-scan and the
+/// sub-parser — named so a call site or test cannot swap two facts
+/// compilably (REL8-2959).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RiderSightings {
+    /// A query rode the line (`-c` or a positional statement).
+    pub query: bool,
+    /// The access flag (`--read-only`, ADR-0480's one spelling).
+    pub access: bool,
+    /// The store flag (`-d`/`--database`).
+    pub store: bool,
+}
+
 impl LifecycleCommand {
     /// Whether this command is help-shaped — the `command_topic` `None`
     /// set (`Help`, `NotIncluded`, `RunHelp`): a page to print, never a
@@ -246,70 +260,92 @@ impl LifecycleCommand {
                 .word(),
         }
     }
+}
 
-    /// The parse-tail conflict decision (ADR-0306 §6): the one answer for
-    /// a query or a pre-verb access flag (`--read-only`, ADR-0480's one
-    /// spelling) riding a lifecycle command line, where the command,
-    /// query, and access slot are all final. The canonical policy
-    /// statement is the `CommandSpec` descriptor row's [`RiderPolicy`];
-    /// this decision only matches it: a `PostVerbAccess` row answers a
-    /// pre-verb sighting with the command's own message naming the
-    /// post-verb spelling (from parse_error's one `ACCESS_FLAG` fact — no
-    /// message here hand-types it), a `Refused` or `PostVerbAccess` row
-    /// answers a query or any access flag with the shared message, and
-    /// both riders are only meaningful to a query run — a command like
-    /// `clone`, which writes, must not silently drop the user's read-only
-    /// fence. Only the supplied-ness of each rider is a fact the decision
-    /// consumes — the access mode belongs to the open-time resolution
-    /// (`parse_error::resolve_access`), the query text to the run. `None`
-    /// for a clean combination, a command that runs the query engine
-    /// itself, and `Help`, which wins before the check. Pure on its
-    /// inputs so the decision is unit-tested at this level; the
-    /// end-to-end exit-2 pins are the e2e suite's.
-    pub(crate) fn conflict_error(
-        &self,
-        query_supplied: bool,
-        pre_verb_access: bool,
-    ) -> Option<(HelpTopic, String)> {
-        let topic = self.command_topic()?;
-        let spec = topic.spec();
-        let flag = crate::parse_error::ACCESS_FLAG;
-        let shared_refusal = || {
-            Some((
-                topic,
-                format!(
-                    "{} cannot be combined with a query or an access flag ({flag})",
-                    spec.word
-                ),
-            ))
-        };
-        match spec.riders {
-            RiderPolicy::Accepted => None,
-            RiderPolicy::Refused if query_supplied || pre_verb_access => shared_refusal(),
-            RiderPolicy::Refused => None,
-            // The redirect sits above the shared refusal, so the
-            // precedence is the arm's structure, not call order.
-            RiderPolicy::PostVerbAccess if pre_verb_access => Some((
-                topic,
-                format!(
-                    "{} takes {flag} after the verb, not before it (relate {} {flag} …)",
-                    spec.word, spec.word
-                ),
-            )),
-            RiderPolicy::PostVerbAccess if query_supplied => shared_refusal(),
-            RiderPolicy::PostVerbAccess => None,
-        }
+/// The rider-conflict evaluation (ADR-0306 §6, REL8-2959): the one
+/// answer, as a message, for the riders a lifecycle command line
+/// carried before its verb, derived from the command's descriptor row —
+/// the [`RiderPolicy`](crate::help::RiderPolicy) stance — stated once,
+/// as one ordered walk over the riders, each rider's answer stated by
+/// the row:
+///
+/// 1. the access flag first — its answer always fires when sighted on a
+///    refusing row: the redirect to the row's post-verb example when it
+///    homes one (`serve`), the shared refusal when it does not. A
+///    read-only fence is never swallowed by another rider's redirect:
+///    `--read-only -d PATH run …` answers the fence, not the store
+///    flag;
+/// 2. then the store flag — a sighting on a row that homes it
+///    redirects to the row's post-verb example; a sighting on a
+///    storeless row falls through to the query (that grammar owns the
+///    store, the one documented exception, REL8-2969);
+/// 3. then the query — the shared refusal.
+///
+/// An accepted row never conflicts (consumed or inert, the row's own
+/// doc records which class it is). The flag spellings come from the
+/// slot, parse_error's one vocabulary facts, never from the row. Takes
+/// the row the caller already resolved (`find_command`); the message
+/// alone comes back — the caller owns the scope. Pure on its inputs so
+/// the evaluation is unit-tested at this level;
+/// [`parse_lifecycle_command`] calls it once, between the no-effect
+/// exits and the sub-parser, and the end-to-end exit-2 pins are the
+/// e2e suite's.
+pub(super) fn rider_conflict(
+    spec: &crate::help::CommandSpec,
+    riders: RiderSightings,
+) -> Option<String> {
+    let crate::help::RiderPolicy::Refused {
+        access_home,
+        store_home,
+    } = spec.riders
+    else {
+        return None;
+    };
+    if riders.access {
+        return Some(match access_home {
+            Some(example) => redirect(spec.word, crate::parse_error::ACCESS_FLAG, example),
+            None => shared_refusal(spec.word),
+        });
     }
+    if let Some(example) = store_home.filter(|_| riders.store) {
+        return Some(redirect(spec.word, crate::parse_error::STORE_FLAG, example));
+    }
+    // A store sighting on a storeless row is that grammar's own
+    // business — the walk continues, so the query step still answers.
+    riders.query.then(|| shared_refusal(spec.word))
+}
+
+/// The redirect line, stated once for both homed riders: the flag's
+/// canonical spelling from the slot, the example from the row.
+fn redirect(word: &str, flag: &str, example: &str) -> String {
+    format!("{word} takes {flag} after the verb, not before it ({example})")
+}
+
+/// The shared refusal line (ADR-0306 §6's message, stated once): a
+/// command like `clone`, which writes, must not silently drop the
+/// user's read-only fence, and `run`'s host, which owns its store, must
+/// not silently drop either.
+fn shared_refusal(word: &str) -> String {
+    format!(
+        "{word} cannot be combined with a query or an access flag ({})",
+        crate::parse_error::ACCESS_FLAG
+    )
 }
 
 /// Parse a lifecycle command: `word` is the static [`COMMAND_WORDS`] member
-/// the caller matched at the parse site, `rest` the arguments after it. A
-/// word whose feature is not compiled in becomes
-/// [`LifecycleCommand::NotIncluded`] without looking at its arguments.
+/// the caller matched at the parse site, `rest` the arguments after it,
+/// `riders` the riders the same line carried before the verb (the one
+/// input [`rider_conflict`] reads), and `version_exit` whether the
+/// caller's `--version` no-side-effect exit is pending — an exit the
+/// caller owns, so no conflict may precede it. A word whose feature is
+/// not compiled in becomes [`LifecycleCommand::NotIncluded`] without
+/// looking at its arguments.
 pub(super) fn parse_lifecycle_command(
     word: &'static str,
     rest: &[String],
     namespace: Option<relate::Namespace>,
+    riders: RiderSightings,
+    version_exit: bool,
 ) -> LifecycleCommand {
     // Only the pull and push arms consume `namespace`; discard it
     // explicitly in builds without either feature so the signature reads
@@ -322,6 +358,22 @@ pub(super) fn parse_lifecycle_command(
     // typed word reaches `NotIncluded` unchanged.
     #[cfg(feature = "upgrade")]
     let word = crate::help::canonical_word(word);
+    // REL8-2959's ordering, stated once: the rider conflict runs after
+    // the no-side-effect exits (a help token in the tail wins through
+    // `help_or`'s rule below; a pending `--version` is the caller's)
+    // and before the sub-parser (a rider's refusal outranks the verb's
+    // own validation, so `-d x info` answers the redirect, never `info
+    // requires --database` about a database the user did pass). The row
+    // comes through the one word→descriptor resolution (`find_command`);
+    // a word whose feature is compiled out has none, and its
+    // `NotIncluded` path answers no conflict.
+    if !wants_help(rest) && !version_exit {
+        if let Some(spec) = crate::help::find_command(word) {
+            if let Some(msg) = rider_conflict(spec, riders) {
+                usage_error(HelpScope::Command(spec.topic), &msg, None);
+            }
+        }
+    }
     match word {
         #[cfg(feature = "skill")]
         "skill" => help_or(HelpTopic::Skill, rest, || parse_skill_command(rest)),

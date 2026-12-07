@@ -214,6 +214,94 @@ fn a_broken_install_fails_the_verb_closed_help_included() {
     }
 }
 
+/// The four rider refusals' one scaffold (the `refused_pull` /
+/// `usage_error_after_near_miss` shape: the line and its expected
+/// refusal): install `greet`, run the rider-ridden line in a fresh cwd,
+/// and pin the contract — exit 2, nothing on stdout, the refusal line,
+/// the run synopsis, and nothing created in the cwd whatever target the
+/// line named (asserted while the tempdir lives — a dropped tempdir
+/// would make it vacuous).
+fn refused_run(args: &[&str], refusal: &str) -> String {
+    let (tmp, xdg) = xdg_root();
+    install_greet(tmp.path());
+    let cwd = tempdir();
+    let (status, stdout, stderr) = run_cli(
+        Opts::new(args)
+            .with_envs(&[("XDG_CONFIG_HOME", xdg.as_str())])
+            .in_dir(cwd.path()),
+    );
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stdout.is_empty(), "stdout: {stdout}");
+    assert!(
+        stderr.contains(refusal),
+        "expected the refusal {refusal:?}, got: {stderr}"
+    );
+    assert!(stderr.contains(RUN_USAGE), "{stderr}");
+    let mut entries = std::fs::read_dir(cwd.path()).expect("the cwd is readable");
+    assert!(
+        entries.next().is_none(),
+        "the refused run creates nothing in its cwd"
+    );
+    stderr
+}
+
+/// REL8-2959: a pre-verb `--read-only` before `run` is a usage error
+/// (exit 2) — never a silently-writable run. The rider used to be
+/// dropped on the floor: `--read-only run pkg -d store` wrote a node
+/// into the store with exit 0, the exact hazard the fence was meant to
+/// prevent. The verb's host owns the store and always opens it
+/// writable, so the access flag has no home on the mount anywhere — the
+/// refusal says so instead of naming one. The refusal fires at parse,
+/// before the registry's child could run: no store is created.
+#[test]
+fn test_a_preverb_read_only_before_run_is_a_usage_error_not_a_write() {
+    refused_run(
+        &["--read-only", "run", "greet", "-d", "graph"],
+        "Error: run cannot be combined with a query or an access flag (--read-only)",
+    );
+}
+
+/// REL8-2959: a pre-verb `-d`/`--database` before `run` is a usage
+/// error (exit 2) naming the post-verb spelling — the flag used to be
+/// silently dropped, so `-d x run pkg` landed in `:memory:` and exit 0
+/// with `x` never created. The store flag does have a home on the verb
+/// (`relate run <name> --database PATH`, the host-owned store), so the
+/// message points there.
+#[test]
+fn test_a_preverb_database_before_run_is_a_usage_error_naming_the_postverb_spelling() {
+    refused_run(
+        &["-d", "graph", "run", "greet"],
+        "Error: run takes --database after the verb, not before it \
+         (relate run <name> --database PATH)",
+    );
+}
+
+/// REL8-2959's third rider: a query flag before the verb (`-c`) is the
+/// shared refusal too — the statement used to be silently dropped on a
+/// `run` line (exit 0, nothing run).
+#[test]
+fn test_a_query_flag_before_run_is_a_usage_error() {
+    refused_run(
+        &["-c", "RETURN 1", "run", "greet"],
+        "Error: run cannot be combined with a query or an access flag (--read-only)",
+    );
+}
+
+/// REL8-2959's ordered walk: when the access fence and the store flag
+/// ride the same `run` line, the fence answers — its refusal fires
+/// first, never swallowed by the store flag's redirect.
+#[test]
+fn test_a_read_only_fence_outranks_the_store_redirect_on_the_same_line() {
+    let stderr = refused_run(
+        &["--read-only", "-d", "graph", "run", "greet"],
+        "Error: run cannot be combined with a query or an access flag (--read-only)",
+    );
+    assert!(
+        !stderr.contains("takes --database after the verb"),
+        "the fence's refusal must not be swallowed by the store redirect: {stderr}"
+    );
+}
+
 // --- the mounted run (unix lanes: the shell fixture child, like the
 // host and protocol suites' own) ---
 

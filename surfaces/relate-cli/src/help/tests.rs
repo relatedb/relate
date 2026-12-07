@@ -400,3 +400,86 @@ fn no_help_page_carries_internal_record_ids() {
         );
     }
 }
+
+/// REL8-2959: the rider answers are row data, and the pin derives from
+/// the table it pins — no second hand-kept copy of the rows. The match
+/// over the closed `HelpTopic` enum classifies every compiled-in row's
+/// stance (a new command fails compilation here until it is classified),
+/// and each refusing row's homes are checked against its own grammar's
+/// flag vocabulary — the same `flags` list its did-you-mean suggestions
+/// read: a row whose grammar takes the store flag after the verb homes
+/// the store rider, one that takes the access flag homes the access
+/// rider. The evaluation over the rows is pinned directly
+/// (`rider_conflict`, pinned in the flags module's unit tests) and
+/// end-to-end by the e2e suite.
+#[test]
+fn the_rider_rows_state_a_stance_and_the_homes_their_grammars_take() {
+    // The one stance classification. `false` is Accepted: consumed
+    // (`query`) or inert (the store-less verbs) — the row's own doc
+    // records which class it is.
+    let refuses = |topic: HelpTopic| match topic {
+        HelpTopic::Query => false,
+        HelpTopic::Clone => true,
+        #[cfg(feature = "info")]
+        HelpTopic::Info => true,
+        #[cfg(feature = "import")]
+        HelpTopic::Import => true,
+        #[cfg(feature = "pull")]
+        HelpTopic::Pull => true,
+        #[cfg(feature = "push")]
+        HelpTopic::Push => true,
+        HelpTopic::Feedback => false,
+        HelpTopic::AgentFeedback => false,
+        #[cfg(feature = "extensions")]
+        HelpTopic::Run => true,
+        #[cfg(feature = "serve")]
+        HelpTopic::Serve => true,
+        #[cfg(feature = "agent-context")]
+        HelpTopic::AgentContext => true,
+        #[cfg(feature = "extensions")]
+        HelpTopic::Extension => true,
+        #[cfg(feature = "skill")]
+        HelpTopic::Skill => false,
+        #[cfg(feature = "upgrade")]
+        HelpTopic::Upgrade => false,
+        #[cfg(feature = "telemetry")]
+        HelpTopic::Telemetry => false,
+    };
+    for spec in commands() {
+        // The row's own flag vocabulary decides which riders it can
+        // home — both store spellings count (`-d` beside
+        // `--database`, ADR-0200).
+        let takes_store =
+            spec.flags.contains(&"-d") || spec.flags.contains(&crate::parse_error::STORE_FLAG);
+        let takes_access = spec.flags.contains(&crate::parse_error::ACCESS_FLAG);
+        match spec.riders {
+            RiderPolicy::Accepted => assert!(
+                !refuses(spec.topic),
+                "{}: the stance must be Accepted",
+                spec.word
+            ),
+            RiderPolicy::Refused {
+                access_home,
+                store_home,
+            } => {
+                assert!(
+                    refuses(spec.topic),
+                    "{}: the stance must be Refused",
+                    spec.word
+                );
+                assert_eq!(
+                    store_home.is_some(),
+                    takes_store,
+                    "{}: the store home must follow the grammar's own store flag",
+                    spec.word
+                );
+                assert_eq!(
+                    access_home.is_some(),
+                    takes_access,
+                    "{}: the access home must follow the grammar's own access flag",
+                    spec.word
+                );
+            }
+        }
+    }
+}

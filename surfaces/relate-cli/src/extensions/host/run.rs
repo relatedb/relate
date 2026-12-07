@@ -113,8 +113,10 @@ pub(crate) fn run_action(
     }
     let command = entry.command();
     // An omitted `--database` is the default in-memory target (ADR-0286),
-    // resolved once here the way `run_import` resolves it.
-    let db_path = run.db.as_deref().unwrap_or(":memory:");
+    // resolved once here the way `run_import` resolves it — through the
+    // one absent→default resolution `flags` states, never a spelling of
+    // the host's own.
+    let db_path = crate::flags::resolve_db_target(run.db.as_deref());
     let db = match Database::open(db_path) {
         Ok(db) => db,
         Err(e) => return fail(format!("Failed to open Relate: {e}")),

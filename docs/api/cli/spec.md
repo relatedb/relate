@@ -1174,7 +1174,10 @@ indexes and unrecognized constraint kinds are skipped with a stderr note and
 counted — schema replay never fails a pull. On success it prints
 `pulled N new / M reused nodes, P new / Q reused rels (+ C constraints, I indexes; S schema skipped) to PATH`. Exit codes:
 0 on success, 1 on runtime/network/engine failure, 2 for missing
-`--query` / `--database`, `:memory:`, or unknown flags — printing the `pull`
+`--query` / `--database`, `:memory:`, unknown flags, or a pre-verb rider
+— an access flag or a query takes the shared refusal (a read-only fence
+must not silently vanish on a command that writes), and a store flag
+gets the redirect naming the post-verb spelling — printing the `pull`
 usage line and a `--help` hint
 ([Help and usage errors](#help-and-usage-errors)). `NEO4J_URI` errors never
 echo the raw URI: a URI carrying userinfo — an `@` anywhere after the scheme,
@@ -1307,11 +1310,43 @@ A bare `run` is the missing-name usage error naming what is installed —
 `run requires an action name (installed: alpha, beta)` — or, in the
 shipped zero-installed state, the wording that names the same install
 path. Exit codes: **2** usage (an uninstalled name, an unknown flag, a
-manifest problem), **1** runtime (a wire or child failure — the typed
+manifest problem, a pre-verb store or access flag, or a query combined
+with the command), **1** runtime (a wire or child failure — the typed
 host errors of ADR-0430 §5), **0** success. An unknown flag near-miss
 suggests from the action's own flag table, and the action-scope synopsis
 and hint name the action — all manifest data, rendered sanitized so a
 package author cannot forge structure into the host's output.
+
+The riders a command line can carry before the verb are not part of
+`run` (exit 2 with the `run` usage line and a `--help` hint;
+[Help and usage errors](#help-and-usage-errors)):
+
+- a pre-verb store flag (`-d`/`--database` before the verb) is refused
+  with `run takes --database after the verb, not before it (relate run
+  <name> --database PATH)` — the verb's store flag is post-verb-only,
+  the host-owned store (ADR-0383);
+- a pre-verb access flag (`--read-only`, ADR-0306/ADR-0480) or a query
+  is refused with the shared `run cannot be combined with a query or an
+  access flag (--read-only)` — the mount offers no read-only mode: its
+  host owns the store and opens it writable, so a read-only fence is a
+  loud refusal, never a silently-dropped suggestion. When the fence and
+  the store flag ride the same line, the fence's refusal is the one
+  that answers — the same ordered walk every refusing verb applies.
+
+Both refusals fire at parse, before the store is opened — a pre-verb
+`--read-only run <name> -d PATH` creates no store and writes nothing.
+
+The same rider rule covers every lifecycle verb whose own grammar takes
+`--database` after the verb — `serve`, `info`, `import`, `pull`, `push`
+alike: a pre-verb store sighting on any of them is the redirect naming
+that verb's post-verb spelling (never a silently-dropped path), and on
+the pulling/pushing verbs a pre-verb `--read-only` or query is the
+shared refusal (their targets open writable). The store-less verbs
+(`clone`, `extension`, `agent-context`) take no store flag in any
+position, and the verbs that run no store and no statement (`skill`,
+`upgrade`, `telemetry`, `feedback`, `agent-feedback`) accept a rider as
+inert — the accepted-and-inert class the `--namespace` row states for
+the same commands.
 
 Telemetry reports command `run` with action `extension` — never the
 installed action's name (ADR-0429 §9, ADR-0079's anonymity rule).
@@ -1450,7 +1485,7 @@ Exit codes follow the shared envelope (ADR-0194):
 
 | Exit | `error.code` | `error.kind` | Cause |
 | --- | --- | --- | --- |
-| `2` | `usage_error` | `argument` | Bad flags or environment values, a path or glob that matches no file |
+| `2` | `usage_error` | `argument` | Bad flags or environment values, a path or glob that matches no file, or a pre-verb rider on the command line (an access flag or a query takes the shared refusal; a store flag gets the redirect naming `import`'s own post-verb `--database`) |
 | `5` | `conflict` | `conflict` | The target already exists |
 | `6` | `validation_error` | `argument` | Rejected input under `--on-error fail`, an undeclared id group, a malformed, unreadable or reordered file, or a non-success HTTP status (the message carries `file:line`) |
 | `1` | `fatal_error` | `io` | Read, write or network failure |
@@ -1571,7 +1606,9 @@ not audit remote constraint drift — a local merge key the remote does not
 enforce can still merge correctly but permits pre-existing remote
 duplicates. Exit codes: 0 success (including a dry run), 1
 runtime/remote/engine failure, 2 usage (missing `--to`/`--database`,
-`:memory:`, more than one scope selector, unknown flags) — printing the
+`:memory:`, more than one scope selector, unknown flags, or a pre-verb
+rider — an access flag or a query takes the shared refusal, a store
+flag the redirect naming the post-verb spelling) — printing the
 `push` usage line and a `--help` hint. A `--namespace` flag is rejected in
 both positions (push always reads the `neo4j` namespace).
 
@@ -1690,7 +1727,10 @@ the read beside a live writer works there), 2 for a missing or
 an extra positional, a missing `--database`, a
 duplicated `--json`, an unknown flag, `:memory:`, or a query or pre-verb
 access flag (`--read-only`, ADR-0306/ADR-0480) combined with the
-command — printing the `info` usage line and a `--help`
+command — and a pre-verb store flag is the redirect naming the
+post-verb spelling, `info takes --database after the verb, not before
+it (relate info --database PATH)`, never a silently-dropped path —
+printing the `info` usage line and a `--help`
 hint ([Help and usage errors](#help-and-usage-errors)):
 
 ```bash
@@ -1810,10 +1850,10 @@ line above, and the MCP surface keeps the `serve: MCP (streamable HTTP)
 listening on …` notice (no Neo4j counterpart to match). Exit codes:
 0 on a clean signal shutdown, 1 on startup failures (auth, open, bind),
 2 for usage errors (no surface flag, missing `--database`, an unknown
-flag, a bad port, a repeated or pre-verb `--read-only` — the
-access flags are once-only and post-verb-only, and the pre-verb error
-names the post-verb spelling (ADR-0306 §6) — and a query combined with
-the command):
+flag, a bad port, a repeated or pre-verb `--read-only`, or a pre-verb
+`-d`/`--database` — the access and store flags are once-only and
+post-verb-only, and a pre-verb error names the post-verb spelling
+(ADR-0306 §6) — and a query combined with the command):
 
 ```bash
 relate serve --database ./mydata --http 7474 --mcp 8000
