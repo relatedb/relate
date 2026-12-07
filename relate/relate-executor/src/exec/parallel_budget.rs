@@ -155,7 +155,7 @@ pub(super) fn rel_types_incidences(graph: &Graph, rel_types: &RelTypes, dir: Dir
 }
 
 /// `O(1)` estimated node population matching `seed`'s static label filter.
-fn seed_node_count(graph: &Graph, seed: &NodePattern) -> u64 {
+pub(super) fn seed_node_count(graph: &Graph, seed: &NodePattern) -> u64 {
     match seed.label_scan() {
         LabelScanShape::Conjunction => seed
             .conjunction_names()
@@ -333,6 +333,51 @@ pub(super) fn ms_bfs_chain_budget(
     ms_bfs_budget(num_sources, lanes, per_chunk_edges)
 }
 
+/// Budget for zero-hop filtered node-scan counts (`MATCH (n:Label) WHERE ...
+/// RETURN count(*)`). Predicates carrying subquery/pattern probes (`EXISTS`,
+/// `NOT EXISTS`, `COUNT { }`, `COLLECT { }`, pattern predicates) do multi-hop
+/// work per candidate and use fine chunks (`min_chunk = 4`, `max_chunk = 256`)
+/// to smooth hub degree skew; plain expression filters scale at 1 unit/node.
+pub(super) fn zero_hop_filter_budget(n_starts: usize, has_subquery: bool) -> ParallelBudget {
+    let n = u64::try_from(n_starts).unwrap_or(u64::MAX);
+    if has_subquery {
+        ParallelBudget {
+            est_work_units: n.saturating_mul(64),
+            min_chunk: 4,
+            max_chunk: 256,
+        }
+    } else {
+        ParallelBudget {
+            est_work_units: n,
+            min_chunk: 64,
+            max_chunk: BATCH_ROWS,
+        }
+    }
+}
+
+/// Budget for independent read-only `UNION` / `UNION ALL` arms: one chunk per
+/// arm, scaling workers up to `min(part_count, max_workers)`.
+pub(super) fn union_arms_budget(part_count: usize) -> ParallelBudget {
+    let arms = u64::try_from(part_count).unwrap_or(u64::MAX);
+    ParallelBudget {
+        est_work_units: arms.saturating_mul(WORK_PER_WORKER),
+        min_chunk: 1,
+        max_chunk: 1,
+    }
+}
+
+/// Budget for multi-seed GPM / frontier VLP count walks: each seed performs a
+/// multi-hop traversal, with fine chunks (`min_chunk = 4`, `max_chunk = 256`)
+/// to rebalance skewed reply/reachability trees across workers.
+pub(super) fn gpm_seed_budget(n_seeds: usize) -> ParallelBudget {
+    let n = u64::try_from(n_seeds).unwrap_or(u64::MAX);
+    ParallelBudget {
+        est_work_units: n.saturating_mul(64),
+        min_chunk: 4,
+        max_chunk: 256,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +513,42 @@ mod tests {
         assert_eq!(wcoj_budget(100, 5, 1).est_work_units, 500);
         assert_eq!(wcoj_budget(100, 5, 3).est_work_units, 2_500);
         assert_eq!(wcoj_budget(100, u64::MAX, 4).est_work_units, u64::MAX);
+    }
+
+    #[test]
+    fn zero_hop_union_and_gpm_budgets() {
+        // Subquery zero-hop scales by 64 with fine chunks; plain scales by 1
+        let sub = zero_hop_filter_budget(1_000, true);
+        assert_eq!(sub.est_work_units, 64_000);
+        assert_eq!(sub.min_chunk, 4);
+        assert_eq!(sub.max_chunk, 256);
+        assert!(sub.decide(1_000, 4).is_some());
+
+        let plain = zero_hop_filter_budget(1_000, false);
+        assert_eq!(plain.est_work_units, 1_000);
+        assert_eq!(plain.decide(1_000, 4), None);
+
+        // Union arms: 1 arm declines; 2..4 arms scale to min(arms, max_workers)
+        assert_eq!(union_arms_budget(1).decide(1, 4), None);
+        assert_eq!(
+            union_arms_budget(3).decide(3, 8),
+            Some(ParallelDecision {
+                workers: 3,
+                chunk_size: 1,
+            })
+        );
+        assert_eq!(
+            union_arms_budget(6).decide(6, 4),
+            Some(ParallelDecision {
+                workers: 4,
+                chunk_size: 1,
+            })
+        );
+
+        // GPM seed budget: 1,000 seeds -> 64k work -> parallel with fine chunks
+        let gpm = gpm_seed_budget(1_000);
+        assert_eq!(gpm.est_work_units, 64_000);
+        assert_eq!(gpm.min_chunk, 4);
+        assert!(gpm.decide(1_000, 4).is_some());
     }
 }

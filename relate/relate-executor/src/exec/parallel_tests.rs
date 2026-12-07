@@ -3,13 +3,14 @@
 
 use std::collections::BTreeMap;
 
+use relate_core::tokens::{workspace_meter, LedgerGuard, TokenLedger, CHARGE_QUANTUM_BYTES};
 use relate_core::{with_query_threads, CancelToken, Error, Value};
 use relate_front::parse_and_lower;
 use relate_planner::plan;
 
 use crate::exec::parallel_budget::with_min_parallel_work_units;
 use crate::exec::test_support::{
-    commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder,
+    commit_scratch, exec_cypher, exec_write, profiled, write_scratch, Builder, TestPool,
 };
 use crate::exec::{execute, ExecRequest};
 use crate::graph::Graph;
@@ -553,4 +554,340 @@ fn parallel_wcoj_and_cross_filter_tombstones_and_disjunctive_labels() {
             "tombstone/label threads=1 vs threads=4 mismatch for: {q}"
         );
     }
+}
+
+/// Fixture for Wave 6C-3: `:Forum` / `:Person` moderator-member-knows subgraph
+/// (LSQB Q11/Q12), multi-arm `CALL { ... UNION [ALL] ... }` (Q13/Q14), and
+/// `:Comment` reply-tree + small cycles (Q17/Q18).
+fn wave_6c3_lsqb_fixture() -> Graph {
+    let b = Builder::new();
+
+    let persons: Vec<_> = (0..40_i64)
+        .map(|i| {
+            b.prop_node(
+                &format!("p{i}"),
+                &["Person"],
+                &[("id", Value::Int(i)), ("bucket", Value::Int(i % 5))],
+            )
+        })
+        .collect();
+    for i in 0..persons.len() {
+        b.rel(
+            persons[i],
+            persons[(i + 1) % persons.len()],
+            "Person_knows_Person",
+            &[],
+        );
+        if i % 3 == 0 {
+            b.rel(
+                persons[i],
+                persons[(i + 4) % persons.len()],
+                "Person_knows_Person",
+                &[],
+            );
+        }
+    }
+
+    // 120 Forums: some have moderator knowing a member, some do not.
+    for f_idx in 0..120_i64 {
+        let f = b.prop_node(
+            &format!("f{f_idx}"),
+            &["Forum"],
+            &[("id", Value::Int(f_idx)), ("score", Value::Int(f_idx % 7))],
+        );
+        let mod_p = persons[(f_idx as usize) % persons.len()];
+        b.rel(f, mod_p, "Forum_hasModerator_Person", &[]);
+        if f_idx % 2 == 0 {
+            // Member known by moderator
+            let mem = persons[((f_idx as usize) + 1) % persons.len()];
+            b.rel(f, mem, "Forum_hasMember_Person", &[]);
+        } else {
+            // Member NOT directly known by moderator
+            let mem = persons[((f_idx as usize) + 17) % persons.len()];
+            b.rel(f, mem, "Forum_hasMember_Person", &[]);
+        }
+    }
+
+    // 96 Comments arranged as 16 reply trees of depth 3 (6 nodes each) plus
+    // a small cycle on one component to exercise DIFFERENT RELATIONSHIPS.
+    let mut comments = Vec::with_capacity(96);
+    for c_idx in 0..96_i64 {
+        comments.push(b.prop_node(
+            &format!("c{c_idx}"),
+            &["Comment"],
+            &[("id", Value::Int(c_idx)), ("len", Value::Int(c_idx % 10))],
+        ));
+    }
+    for tree in 0..16 {
+        let base = tree * 6;
+        // depth 1 -> root
+        b.rel(
+            comments[base + 1],
+            comments[base],
+            "Comment_replyOf_Comment",
+            &[],
+        );
+        b.rel(
+            comments[base + 2],
+            comments[base],
+            "Comment_replyOf_Comment",
+            &[],
+        );
+        // depth 2 -> depth 1
+        b.rel(
+            comments[base + 3],
+            comments[base + 1],
+            "Comment_replyOf_Comment",
+            &[],
+        );
+        b.rel(
+            comments[base + 4],
+            comments[base + 1],
+            "Comment_replyOf_Comment",
+            &[],
+        );
+        // depth 3 -> depth 2
+        b.rel(
+            comments[base + 5],
+            comments[base + 3],
+            "Comment_replyOf_Comment",
+            &[],
+        );
+    }
+    // Small 2-cycle on tree 0 to exercise trail uniqueness in DIFFERENT RELATIONSHIPS
+    b.rel(comments[0], comments[1], "Comment_replyOf_Comment", &[]);
+
+    b.done()
+}
+
+#[test]
+fn parallel_zero_hop_exists_count_parity_tombstones_overlay_pool_and_cancel() {
+    let graph = wave_6c3_lsqb_fixture();
+
+    let queries = [
+        // LSQB Q12 shape: zero-hop scan + multi-hop cycle EXISTS
+        "MATCH (f:Forum) \
+         WHERE EXISTS { MATCH (f)-[:Forum_hasModerator_Person]->(:Person)-[:Person_knows_Person]-(x:Person)<-[:Forum_hasMember_Person]-(f) } \
+         RETURN count(*) AS count",
+        // NOT EXISTS negation
+        "MATCH (f:Forum) \
+         WHERE NOT EXISTS { MATCH (f)-[:Forum_hasModerator_Person]->(:Person)-[:Person_knows_Person]-(x:Person)<-[:Forum_hasMember_Person]-(f) } \
+         RETURN count(f) AS count",
+        // Inline node WHERE + EXISTS + count(*)
+        "MATCH (f:Forum WHERE f.score >= 3) \
+         WHERE EXISTS { MATCH (f)-[:Forum_hasModerator_Person]->(:Person)-[:Person_knows_Person]-(x:Person)<-[:Forum_hasMember_Person]-(f) } \
+         RETURN count(*) AS count",
+        // Plain expression filter + anonymous node
+        "MATCH (:Forum) RETURN count(*) AS count",
+        "MATCH (f:Forum) WHERE f.score % 2 = 0 RETURN count(*) AS count",
+        // Disjunctive labels
+        "MATCH (n:Forum|Person) WHERE n.id < 50 RETURN count(n) AS count",
+    ];
+    for q in queries {
+        assert_serial_parallel_parity(&graph, q);
+    }
+
+    // MVCC tombstones
+    let scratch = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &scratch,
+        "MATCH (f:Forum) WHERE f.id < 10 DETACH DELETE f",
+    )
+    .unwrap();
+    commit_scratch(&graph, scratch);
+    assert_serial_parallel_parity(&graph, queries[0]);
+    assert_serial_parallel_parity(&graph, queries[1]);
+
+    // Uncommitted write scratch overlay (must decline to serial and see new forum)
+    let pending = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &pending,
+        "MATCH (p1:Person {id: 0}), (p2:Person {id: 1}) \
+         CREATE (nf:Forum {id: 999, score: 5}) \
+         CREATE (nf)-[:Forum_hasModerator_Person]->(p1) \
+         CREATE (nf)-[:Forum_hasMember_Person]->(p2)",
+    )
+    .unwrap();
+    let params = BTreeMap::new();
+    let ir = parse_and_lower(queries[0]).unwrap();
+    let logical = plan(ir, &mut |_| false).unwrap();
+    let req = ExecRequest::new(&logical, &params, queries[0]);
+    let write_view = ExecGraph::write(&graph, &pending);
+    let ser = with_query_threads(1, || execute(&write_view, &req)).unwrap();
+    let par =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&write_view, &req)))
+            .unwrap();
+    assert_eq!(ser.rows, par.rows);
+
+    // Tight TokenLedger pool (1 quantum = declines parallel fan-out cleanly, 0 leaked bytes)
+    let tight_cap = CHARGE_QUANTUM_BYTES;
+    let pool = TestPool::new(tight_cap);
+    let mut ledger = TokenLedger::new(tight_cap, 0, pool.clone());
+    {
+        let _guard = LedgerGuard::install(&mut ledger);
+        let view = ExecGraph::read(&graph);
+        let expected = with_query_threads(1, || execute(&view, &req)).unwrap();
+        let actual =
+            with_min_parallel_work_units(1, || with_query_threads(4, || execute(&view, &req)))
+                .unwrap();
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(workspace_meter().unwrap().0, 0);
+    }
+    drop(ledger);
+    assert_eq!(pool.reserved(), 0);
+
+    // Cancellation propagation
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let cancelled_view = ExecGraph::read(&graph).with_cancel(Some(&cancel));
+    let err = with_min_parallel_work_units(1, || {
+        with_query_threads(4, || execute(&cancelled_view, &req))
+    })
+    .err()
+    .expect("expected Cancelled");
+    assert!(
+        matches!(err, Error::Cancelled),
+        "expected Cancelled, got {err:?}"
+    );
+}
+
+#[test]
+fn parallel_call_union_arms_parity_error_overlay_and_cancel() {
+    let graph = wave_6c3_lsqb_fixture();
+
+    let queries = [
+        // Uncorrelated CALL { ... UNION ... } with dedup across 3 arms
+        "CALL { \
+           MATCH (p:Person) WHERE p.bucket = 0 RETURN p.id AS id \
+           UNION \
+           MATCH (p:Person) WHERE p.bucket IN [0, 1] RETURN p.id AS id \
+           UNION \
+           MATCH (p:Person) WHERE p.bucket = 2 RETURN p.id AS id \
+         } RETURN count(*) AS c",
+        // Uncorrelated CALL { ... UNION ALL ... } preserving duplicates and order
+        "CALL { \
+           MATCH (p:Person) WHERE p.bucket = 0 RETURN p.id AS id ORDER BY id \
+           UNION ALL \
+           MATCH (p:Person) WHERE p.bucket = 1 RETURN p.id AS id ORDER BY id \
+         } RETURN id",
+        // Scoped empty import CALL () { ... UNION ... } with reordered columns
+        "CALL () { \
+           MATCH (f:Forum) WHERE f.score = 0 RETURN f.id AS a, f.score AS b \
+           UNION \
+           MATCH (f:Forum) WHERE f.score = 1 RETURN f.score AS b, f.id AS a \
+         } RETURN count(*) AS c",
+    ];
+    for q in queries {
+        assert_serial_parallel_parity(&graph, q);
+    }
+
+    // Error propagation from a failing arm
+    let err_q = "CALL { \
+                   MATCH (p:Person) WHERE p.bucket = 0 RETURN p.id AS x \
+                   UNION ALL \
+                   MATCH (p:Person) WHERE p.bucket = 1 RETURN 1 / 0 AS x \
+                 } RETURN count(*) AS c";
+    let params = BTreeMap::new();
+    let err_ir = parse_and_lower(err_q).unwrap();
+    let err_logical = plan(err_ir, &mut |_| false).unwrap();
+    let err_req = ExecRequest::new(&err_logical, &params, err_q);
+    let view = ExecGraph::read(&graph);
+    let ser_err = with_query_threads(1, || execute(&view, &err_req))
+        .err()
+        .expect("expected error in serial UNION arm");
+    let par_err = with_query_threads(4, || execute(&view, &err_req))
+        .err()
+        .expect("expected error in parallel UNION arm");
+    assert_eq!(ser_err.to_string(), par_err.to_string());
+
+    // Uncommitted write scratch overlay sees pending writes
+    let pending = write_scratch(&graph);
+    exec_write(&graph, &pending, "CREATE (:Person {id: 999, bucket: 0})").unwrap();
+    let u_ir = parse_and_lower(queries[0]).unwrap();
+    let u_logical = plan(u_ir, &mut |_| false).unwrap();
+    let u_req = ExecRequest::new(&u_logical, &params, queries[0]);
+    let write_view = ExecGraph::write(&graph, &pending);
+    let ser = with_query_threads(1, || execute(&write_view, &u_req)).unwrap();
+    let par = with_query_threads(4, || execute(&write_view, &u_req)).unwrap();
+    assert_eq!(ser.rows, par.rows);
+
+    // Cancellation propagation
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let cancelled_view = ExecGraph::read(&graph).with_cancel(Some(&cancel));
+    let err = with_query_threads(4, || execute(&cancelled_view, &u_req))
+        .err()
+        .expect("expected Cancelled");
+    assert!(
+        matches!(err, Error::Cancelled),
+        "expected Cancelled, got {err:?}"
+    );
+}
+
+#[test]
+fn parallel_vlp_gpm_and_frontier_walk_count_parity_overlay_and_cancel() {
+    let graph = wave_6c3_lsqb_fixture();
+
+    let queries = [
+        // LSQB Q17/Q18 shape: multi-seed unbounded VLP (DIFFERENT RELATIONSHIPS)
+        "MATCH (c:Comment)-[:Comment_replyOf_Comment*]->(a:Comment) RETURN count(*) AS c",
+        // Unbounded VLP with WHERE predicate and count(var)
+        "MATCH (c:Comment)-[:Comment_replyOf_Comment*]->(a:Comment) WHERE c.id <> a.id RETURN count(c) AS c",
+        // Bounded VLP with 0-hop lower bound
+        "MATCH (c:Comment)-[:Comment_replyOf_Comment*0..2]->(a:Comment) RETURN count(*) AS c",
+        // Bounded REPEATABLE ELEMENTS walk-count (frontier_count parallel seed loop)
+        "MATCH REPEATABLE ELEMENTS (c:Comment)-[:Comment_replyOf_Comment*1..3]->(a:Comment) RETURN count(*) AS c",
+        // Filtered target in frontier walk-count
+        "MATCH REPEATABLE ELEMENTS (c:Comment)-[:Comment_replyOf_Comment*1..3]->(a:Comment) WHERE a.len < 5 RETURN count(*) AS c",
+    ];
+    for q in queries {
+        assert_serial_parallel_parity(&graph, q);
+    }
+
+    // MVCC tombstones
+    let scratch = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &scratch,
+        "MATCH (c:Comment) WHERE c.id IN [1, 7, 13] DETACH DELETE c",
+    )
+    .unwrap();
+    commit_scratch(&graph, scratch);
+    assert_serial_parallel_parity(&graph, queries[0]);
+    assert_serial_parallel_parity(&graph, queries[3]);
+
+    // Uncommitted write scratch overlay
+    let pending = write_scratch(&graph);
+    exec_write(
+        &graph,
+        &pending,
+        "MATCH (a:Comment {id: 0}) CREATE (nc:Comment {id: 500, len: 1})-[:Comment_replyOf_Comment]->(a)",
+    )
+    .unwrap();
+    let params = BTreeMap::new();
+    let ir = parse_and_lower(queries[0]).unwrap();
+    let logical = plan(ir, &mut |_| false).unwrap();
+    let req = ExecRequest::new(&logical, &params, queries[0]);
+    let write_view = ExecGraph::write(&graph, &pending);
+    let ser = with_query_threads(1, || execute(&write_view, &req)).unwrap();
+    let par =
+        with_min_parallel_work_units(1, || with_query_threads(4, || execute(&write_view, &req)))
+            .unwrap();
+    assert_eq!(ser.rows, par.rows);
+
+    // Cancellation propagation
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let cancelled_view = ExecGraph::read(&graph).with_cancel(Some(&cancel));
+    let err = with_min_parallel_work_units(1, || {
+        with_query_threads(4, || execute(&cancelled_view, &req))
+    })
+    .err()
+    .expect("expected Cancelled");
+    assert!(
+        matches!(err, Error::Cancelled),
+        "expected Cancelled, got {err:?}"
+    );
 }

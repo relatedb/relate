@@ -35,6 +35,7 @@
 //!   projection;
 //! - a count past `i64` declines (the DFS keeps its own semantics).
 
+use relate_core::tokens::CHARGE_QUANTUM_BYTES;
 use relate_core::{Error, NodeId, Result};
 
 use crate::hash_seed::IdMap;
@@ -47,6 +48,8 @@ use crate::row::Row;
 use super::super::agg_fold::FoldedReturn;
 use super::super::graph_stats::GraphStats;
 use super::super::match_folds::FoldCtx;
+use super::super::parallel;
+use super::super::parallel_budget;
 use super::super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::frontier_match::{compile_frontier, Consumer, FrontierContract};
 use super::frontier_run::{seeds, single_quantified};
@@ -136,18 +139,65 @@ pub(crate) fn try_fold_walk_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
 }
 
 /// Every seed's [`count_walks`], summed. The target's one prepared
-/// admission — the memo's table included — is held across the seeds: it
-/// is a stage-fixed fact. `None` is an overflow decline.
-fn count_seeds<P: NodePred>(
+/// admission — the memo's table included — is held across the seeds (per
+/// worker in parallel mode): it is a stage-fixed fact. `None` is an overflow
+/// decline.
+fn count_seeds<P: NodePred + Sync>(
     ctx: ExecCtx<'_>,
     contract: &FrontierContract<'_>,
     entering: &Row,
     residual: &Residual<'_>,
     pred: P,
 ) -> Result<Option<u128>> {
+    let seed_ids = seeds(ctx, contract, entering, residual)?;
+    if seed_ids.is_empty() {
+        return Ok(Some(0));
+    }
+    let budget = parallel_budget::gpm_seed_budget(seed_ids.len());
+    if let Some(parallel_total) = parallel::run_chunks_parallel(
+        ctx,
+        &seed_ids,
+        budget,
+        CHARGE_QUANTUM_BYTES,
+        Some(0u128),
+        |worker_ctx, source| {
+            let mut prepared: Option<P::Prepared> = None;
+            let mut local_total: Option<u128> = Some(0);
+            source.for_each_chunk(worker_ctx.graph, |chunk| {
+                for &seed in chunk {
+                    let Some(cur) = local_total else {
+                        break;
+                    };
+                    let mut facts = FrontierCounters::default();
+                    let walks = count_walks(
+                        worker_ctx,
+                        &contract.nfa,
+                        seed,
+                        pred,
+                        &mut prepared,
+                        &mut facts,
+                    )?;
+                    super::frontier_run::record_run(facts);
+                    local_total = walks.and_then(|w| cur.checked_add(w));
+                }
+                Ok(())
+            })?;
+            Ok(local_total)
+        },
+        |acc, part| {
+            *acc = match (*acc, part) {
+                (Some(a), Some(b)) => a.checked_add(b),
+                _ => None,
+            };
+            Ok(())
+        },
+    )? {
+        return Ok(parallel_total);
+    }
+
     let mut prepared: Option<P::Prepared> = None;
     let mut total: u128 = 0;
-    for seed in seeds(ctx, contract, entering, residual)? {
+    for seed in seed_ids {
         let mut facts = FrontierCounters::default();
         let walks = count_walks(ctx, &contract.nfa, seed, pred, &mut prepared, &mut facts)?;
         // The run's accounting, either way — the rider's one helper, so

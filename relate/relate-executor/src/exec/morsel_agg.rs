@@ -613,8 +613,25 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    if patterns.iter().any(|p| p.rels.iter().any(|r| r.var_length)) {
-        return Ok(None);
+    if patterns.iter().any(|p| {
+        p.rels.iter().any(|r| r.var_length)
+            || p.elements
+                .iter()
+                .any(|e| matches!(e, relate_ir::PatternElement::Quantified(_)))
+    }) {
+        let match_mode = match ctx.clauses.first() {
+            Some(relate_ir::Clause::Match { match_mode, .. }) => *match_mode,
+            _ => relate_ir::MatchMode::DifferentRelationships,
+        };
+        return super::gpm::try_fold_gpm_parallel_count(
+            graph,
+            rows,
+            patterns,
+            where_clause,
+            match_mode,
+            &output,
+            params,
+        );
     }
 
     let (hop_count, is_comma) = match patterns.len() {
@@ -657,7 +674,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
 
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     if hop_count == 0 {
-        return super::morsel_agg_zero_hop::try_fold_zero_hop_range_count(
+        return super::morsel_agg_zero_hop::try_fold_zero_hop_count(
             graph, rows, &path, &conjuncts, &output, params,
         );
     }

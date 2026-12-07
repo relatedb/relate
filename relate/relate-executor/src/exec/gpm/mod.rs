@@ -27,11 +27,14 @@ mod bind;
 mod early;
 mod emit;
 mod group_predicates;
+mod parallel_count;
 mod qpp;
 mod selector;
 mod shortest_route;
 mod sink;
 mod walk;
+
+pub(crate) use parallel_count::try_fold_gpm_parallel_count;
 
 use crate::exec::rider::Rider;
 use crate::shortest::reject_static_common_end_nodes;

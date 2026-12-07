@@ -570,57 +570,115 @@ fn execute_query_seeded_in_scope(
         arms,
         part_count > 1,
     );
-    for (part_index, part) in query.parts.iter().enumerate() {
-        // A naked body's imports are per arm (issue 50): the stage seed is
-        // the arms' union, so each arm keeps only the names its own leading
-        // importing `WITH` pulls in and an arm without one starts empty.
-        // The restricted row is both the arm's seed and its always-visible
-        // scope, so a name it does not import is neither seeded nor
-        // re-attached after a body `WITH`.
-        let naked_part = match scope {
-            BodyScope::NakedCall(seed) => Some(naked_import_row(std::iter::once(part), seed)?),
-            _ => None,
-        };
-        // The last part takes the seeds; earlier UNION parts clone them.
-        let part_seeds = match &naked_part {
-            Some(row) => vec![row.clone()],
-            None if part_index + 1 == part_count => std::mem::take(&mut seeds),
-            None => seeds.clone(),
-        };
-        let part_scope = naked_part.as_ref().or_else(|| scope.scope_row());
-        // ADR-0395: one nested clause-engine part pass — every UNION part
-        // of this body crosses the one nested boundary
-        // (`run_nested_clauses`: the budget tick, then the clause engine
-        // at the explicit `None` profile site), so a wide body costs its
-        // part count on the statement's budget instead of hiding its
-        // width inside one invocation tick. The top-level statement
-        // driver (exec/mod.rs) never enters here.
-        // ADR-0689: a part seeded with one bound row (a `CALL (x) { … }`
-        // invocation) knows its dynamic label and type operands; it runs
-        // with them resolved to static names, so the statistics
-        // short-circuit and the label-index scan serve it like a
-        // hand-written static pattern. Borrowed unchanged otherwise.
-        let clauses = match SeedShape::of(&part_seeds) {
-            SeedShape::Bound(seed) => {
-                resolve_seed_names(ExecCtx::new(graph, params), &part.clauses, seed)
-            }
-            SeedShape::Whole | SeedShape::Other => Cow::Borrowed(&part.clauses[..]),
-        };
-        let (rows, last) = match part_scope {
-            Some(scope) => {
-                run_nested_clauses_scoped(graph, &clauses, params, part_seeds, qctx, scope)?
-            }
-            None => run_nested_clauses(graph, &clauses, params, part_seeds, qctx)?,
-        };
-        let result = match last {
-            Some(result) => result,
-            None => super::rows_as_result(graph, &rows),
-        };
-        // The stage's one arm policy (computed above): strip the
-        // star-excluded imports where the caller's merge is over exported names, compare
-        // against the fold, or leave a discarded body's arms alone.
-        let (result, align) = arm_policy.apply(result, &part.clauses)?;
-        fold.merge(result, align)?;
+    let can_parallel_arms = part_count >= 2
+        && super::parallel::can_run_parallel(graph)
+        && seeds.len() <= 1
+        && seeds.iter().all(Row::is_empty)
+        && scope.scope_row().is_none_or(Row::is_empty)
+        && relate_planner::reject_subquery_expression_body(query, &mut |name| {
+            crate::procedure_registry::call_is_write(graph.base(), name)
+        })
+        .is_ok();
+    let parallel_results = if can_parallel_arms {
+        let query_text = qctx.query_text;
+        let principal = qctx.principal;
+        let has_scope = scope.scope_row().is_some();
+        let empty_scope = Row::new();
+        super::union::try_run_union_arms_parallel(
+            ExecCtx::new(graph, params).with_principal(principal),
+            part_count,
+            |worker_ctx, part_idx| {
+                let worker_qctx = QueryCtx::new(query_text).with_principal(principal);
+                let part = &query.parts[part_idx];
+                let part_seeds = seeds.clone();
+                let (rows, last) = if has_scope {
+                    run_nested_clauses_scoped(
+                        worker_ctx.graph,
+                        &part.clauses,
+                        worker_ctx.params,
+                        part_seeds,
+                        worker_qctx,
+                        &empty_scope,
+                    )?
+                } else {
+                    run_nested_clauses(
+                        worker_ctx.graph,
+                        &part.clauses,
+                        worker_ctx.params,
+                        part_seeds,
+                        worker_qctx,
+                    )?
+                };
+                Ok(match last {
+                    Some(result) => result,
+                    None => super::rows_as_result(worker_ctx.graph, &rows),
+                })
+            },
+        )?
+    } else {
+        None
+    };
+    if let Some(results) = parallel_results {
+        for _ in 0..part_count {
+            graph.nested_evals().tick()?;
+        }
+        for (part, result) in query.parts.iter().zip(results) {
+            let (result, align) = arm_policy.apply(result, &part.clauses)?;
+            fold.merge(result, align)?;
+        }
+    } else {
+        for (part_index, part) in query.parts.iter().enumerate() {
+            // A naked body's imports are per arm (issue 50): the stage seed is
+            // the arms' union, so each arm keeps only the names its own leading
+            // importing `WITH` pulls in and an arm without one starts empty.
+            // The restricted row is both the arm's seed and its always-visible
+            // scope, so a name it does not import is neither seeded nor
+            // re-attached after a body `WITH`.
+            let naked_part = match scope {
+                BodyScope::NakedCall(seed) => Some(naked_import_row(std::iter::once(part), seed)?),
+                _ => None,
+            };
+            // The last part takes the seeds; earlier UNION parts clone them.
+            let part_seeds = match &naked_part {
+                Some(row) => vec![row.clone()],
+                None if part_index + 1 == part_count => std::mem::take(&mut seeds),
+                None => seeds.clone(),
+            };
+            let part_scope = naked_part.as_ref().or_else(|| scope.scope_row());
+            // ADR-0395: one nested clause-engine part pass — every UNION part
+            // of this body crosses the one nested boundary
+            // (`run_nested_clauses`: the budget tick, then the clause engine
+            // at the explicit `None` profile site), so a wide body costs its
+            // part count on the statement's budget instead of hiding its
+            // width inside one invocation tick. The top-level statement
+            // driver (exec/mod.rs) never enters here.
+            // ADR-0689: a part seeded with one bound row (a `CALL (x) { … }`
+            // invocation) knows its dynamic label and type operands; it runs
+            // with them resolved to static names, so the statistics
+            // short-circuit and the label-index scan serve it like a
+            // hand-written static pattern. Borrowed unchanged otherwise.
+            let clauses = match SeedShape::of(&part_seeds) {
+                SeedShape::Bound(seed) => {
+                    resolve_seed_names(ExecCtx::new(graph, params), &part.clauses, seed)
+                }
+                SeedShape::Whole | SeedShape::Other => Cow::Borrowed(&part.clauses[..]),
+            };
+            let (rows, last) = match part_scope {
+                Some(scope) => {
+                    run_nested_clauses_scoped(graph, &clauses, params, part_seeds, qctx, scope)?
+                }
+                None => run_nested_clauses(graph, &clauses, params, part_seeds, qctx)?,
+            };
+            let result = match last {
+                Some(result) => result,
+                None => super::rows_as_result(graph, &rows),
+            };
+            // The stage's one arm policy (computed above): strip the
+            // star-excluded imports where the caller's merge is over exported names, compare
+            // against the fold, or leave a discarded body's arms alone.
+            let (result, align) = arm_policy.apply(result, &part.clauses)?;
+            fold.merge(result, align)?;
+        }
     }
     // A `Query` invariantly carries at least one part, so the fold always
     // produced a result.

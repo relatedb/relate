@@ -4,11 +4,13 @@
 //! the subquery walker (`call::execute_query_seeded_in_scope`) — merge
 //! through [`UnionFold`], so the dedup policy cannot drift between them.
 
+use relate_core::tokens::CHARGE_QUANTUM_BYTES;
 use relate_core::{Error, Result, Value};
 use relate_ir::Clause;
 use relate_model::name_list::same_name_multiset;
 use relate_planner::{check_union_joiners, LogicalPlan};
 
+use crate::ctx::ExecCtx;
 use crate::distinct_set::DistinctSet;
 
 use super::QueryResult;
@@ -168,4 +170,63 @@ fn retain_first_seen(rows: &mut Vec<Vec<Value>>, seen: &mut DistinctSet) -> Resu
         }
     }
     Ok(())
+}
+
+/// Run `part_count` independent read-only `UNION` / `UNION ALL` arms across
+/// scoped read-only MVCC workers via [`super::parallel::run_chunks_parallel`],
+/// returning results in exact original arm order `0..part_count` so column
+/// alignment, `UNION` first-seen dedup, and `UNION ALL` row order stay
+/// deterministic.
+///
+/// Returns `Ok(None)` when serial execution should run (`part_count < 2`,
+/// `query_threads <= 1`, already inside a parallel worker, pending writes in
+/// the overlay, tight memory pool, or `wasm32`).
+pub(crate) fn try_run_union_arms_parallel<F>(
+    ctx: ExecCtx<'_>,
+    part_count: usize,
+    run_arm: F,
+) -> Result<Option<Vec<QueryResult>>>
+where
+    F: Fn(ExecCtx<'_>, usize) -> Result<QueryResult> + Sync,
+{
+    if part_count < 2 || !super::parallel::can_run_parallel(ctx.graph) {
+        return Ok(None);
+    }
+    let indices: Vec<usize> = (0..part_count).collect();
+    let budget = super::parallel_budget::union_arms_budget(part_count);
+    let init: Vec<Option<QueryResult>> = (0..part_count).map(|_| None).collect();
+    let Some(slots) = super::parallel::run_chunks_parallel(
+        ctx,
+        &indices,
+        budget,
+        CHARGE_QUANTUM_BYTES,
+        init,
+        |worker_ctx, source| {
+            let mut produced = Vec::new();
+            source.for_each_chunk(worker_ctx.graph, |chunk| {
+                for &part_idx in chunk {
+                    worker_ctx.graph.cancel_tick()?;
+                    let res = run_arm(worker_ctx, part_idx)?;
+                    produced.push((part_idx, res));
+                }
+                Ok(())
+            })?;
+            Ok(produced)
+        },
+        |acc, produced| {
+            for (part_idx, res) in produced {
+                acc[part_idx] = Some(res);
+            }
+            Ok(())
+        },
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        slots
+            .into_iter()
+            .map(|slot| slot.expect("every UNION arm index 0..part_count ran exactly once"))
+            .collect(),
+    ))
 }

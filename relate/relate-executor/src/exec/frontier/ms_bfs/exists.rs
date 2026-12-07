@@ -144,6 +144,18 @@ pub(crate) struct BatchExistsConjunct<'a> {
     other_conjuncts: Vec<Expr>,
 }
 
+/// Whether any top-level conjunct in `conjuncts` is eligible for 64-lane MS-BFS
+/// batch `[NOT] EXISTS { (s)-[:R*]->(:T) }` evaluation on `required_var`.
+pub(crate) fn has_batch_exists_conjunct(
+    ctx: ExecCtx<'_>,
+    conjuncts: &[Expr],
+    required_var: Option<&SmallName>,
+) -> bool {
+    conjuncts
+        .iter()
+        .any(|expr| extract_batch_exists(ctx, expr, required_var).is_some())
+}
+
 /// Inspect `where_expr` for a top-level `AND` conjunct of the form
 /// `EXISTS { MATCH (s)-[:R*]->(:T) [WHERE ...] }` or its `NOT` negation
 /// whose subquery compiles via `compile_frontier(..., Consumer::Exists, ...)`

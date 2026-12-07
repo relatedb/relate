@@ -13,6 +13,8 @@
 mod distinct_fold;
 mod exists;
 
+pub(crate) use exists::has_batch_exists_conjunct;
+
 use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
 use std::ops::ControlFlow;
