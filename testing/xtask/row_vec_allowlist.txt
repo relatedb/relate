@@ -70,6 +70,7 @@ exec/label_set_groups.rs::label_set_groups_result # the final page of the groupe
 exec/match_clause.rs::match_clause # clause arm materializes its output rows; to be replaced by streaming
 exec/match_clause.rs::match_paths # clause arm materializes its output rows; to be replaced by streaming
 exec/match_clause.rs::run_match_operator_ladder # rung result handed back to the clause driver, bounded by the rung's own breaker; returns LadderRun, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up
+exec/match_clause.rs::walk_clause # the ladder's walker-fallback tail: the clause walk's rows handed back inside LadderRun with the rung that served them, bounded by match_clause's own landing; ADR-0555 follow-up
 exec/mod.rs::next_seeds # row-chunk or seed conversion at an operator boundary
 exec/mod.rs::result_seed_rows # row-chunk or seed conversion at an operator boundary
 exec/order.rs::page # ORDER BY / SKIP / LIMIT buffer bounded by the sort or limit

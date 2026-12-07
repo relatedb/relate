@@ -93,7 +93,7 @@ pub struct PlanNode {
     /// EXPLAIN can state about which rung governs the clause's gates.
     /// `None` on every other operator and on a hand-built tree; the wire
     /// emits the `PatternEngine` arg when present. The *executed* rung
-    /// (chain/hub-star/frontier/walker) is a runtime fact and lives on
+    /// (chain/hub-star/frontier/shortest-route/walker) is a runtime fact and lives on
     /// [`ClauseMetrics::kernel`].
     pub pattern_engine: Option<relate_executor::PatternEngine>,
     /// The node's child role, when it is not the pipeline's data-flow
@@ -267,8 +267,10 @@ pub struct ClauseMetrics {
     /// large `Db Hits` total.
     pub start: Option<relate_executor::WalkStart>,
     /// Which rung served the clause's `MATCH` walk (LABS-1117): the chain
-    /// kernel, the hub-star kernel, the frontier-NFA rung, or the per-row
-    /// walker. `None` exactly when no `MATCH` operator ran: a non-`MATCH`
+    /// kernel, the hub-star kernel, the frontier-NFA rung, the
+    /// shortest-path route (ADR-0814: it answered at least one of the
+    /// clause's `SHORTEST` evaluations), or the per-row walker. `None`
+    /// exactly when no `MATCH` operator ran: a non-`MATCH`
     /// clause; a `MATCH` a fold answered; a `MATCH` inside a nested
     /// evaluation; and a `MATCH` the ADR-0468 batch chain answered
     /// ([`ClauseMetrics::batched`]). A `SEARCH` `MATCH` reports `Walker`

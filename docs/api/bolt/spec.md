@@ -167,7 +167,7 @@ when admission produced a receipt the same args also carry `PeakLogicalBytes`
 (ADR-0501); on a `MATCH` operator `PatternEngine` names the store's
 `RELATE_PATTERN_ENGINE` mode, and a PROFILE tree's served `MATCH` clause
 also carries `KernelRung` — `chain` (with `KernelHops`), `hub-star`,
-`frontier-nfa`, or `walker` — the ADR-0538 traversal-rung fact; and on an
+`frontier-nfa`, `shortest-route`, or `walker` — the ADR-0538 traversal-rung fact; and on an
 operator that ran a vector similarity scan, `VectorScanValue` +
 `VectorScanCompanion` together — the scans the exact `Value` sweep and the
 binary companion's prune-and-rerank each served, ADR-0424 (approximate ids,

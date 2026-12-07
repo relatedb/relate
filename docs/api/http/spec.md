@@ -751,7 +751,7 @@ de-chunk the frames first, and inflate when gzip was negotiated.
   traversal-rung entries on a `MATCH` operator (`PatternEngine`, the
   store's `RELATE_PATTERN_ENGINE` mode; and on a PROFILE tree the served
   clause's `KernelRung` — `chain` with `KernelHops`, `hub-star`,
-  `frontier-nfa`, or `walker`), the ADR-0424 vector-scan entries on an
+  `frontier-nfa`, `shortest-route`, or `walker`), the ADR-0424 vector-scan entries on an
   operator that ran a vector similarity scan (`VectorScanValue` and
   `VectorScanCompanion` together: the scans the exact `Value` sweep and the
   binary companion each served — the companion's ids are approximate and its

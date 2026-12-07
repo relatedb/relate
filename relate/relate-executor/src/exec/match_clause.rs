@@ -56,8 +56,8 @@ pub(crate) enum MatchOperator {
     /// `Chunk`.
     BatchChain,
     /// The traversal rung that served the clause: a contracted kernel
-    /// (ADR-0473), the frontier rung (ADR-0478), or the per-row walker
-    /// (every decline's home).
+    /// (ADR-0473), the frontier rung (ADR-0478), the shortest-path route
+    /// (ADR-0814), or the per-row walker (every decline's home).
     Rung(KernelRung),
 }
 
@@ -120,6 +120,7 @@ impl MatchOperator {
             // every row before it lands, so their containers arrive
             // already charged.
             MatchOperator::Rung(KernelRung::FrontierNfa)
+            | MatchOperator::Rung(KernelRung::ShortestRoute)
             | MatchOperator::Rung(KernelRung::Walker) => false,
         }
     }
@@ -378,23 +379,71 @@ pub(crate) fn run_match_operator_ladder(
             },
         });
     }
-    // Every rung above declined: the walker is this clause's rung, and
-    // the ladder's return value carries it (LABS-1117).
+    // Every rung above declined: the per-row walk is this clause's.
+    walk_clause(
+        ctx,
+        rows,
+        clause,
+        cap.as_mut(),
+        projection,
+        fold,
+        cache,
+        frontier_decline,
+    )
+}
+
+/// The per-row walk of a clause every rung above declined, and the rung its
+/// [`LadderRun`] carries (LABS-1117): the shortest-path route when it took any
+/// of the clause's (pattern, row) evaluations inside that walk (ADR-0814), the
+/// walker otherwise. A standalone clause carries no stage cache, so the one
+/// `match_clause` would resolve for itself is built here, giving the route's
+/// served fact a home the ladder can read.
+#[allow(clippy::too_many_arguments)]
+fn walk_clause(
+    ctx: ExecCtx<'_>,
+    rows: Vec<Row>,
+    clause: MatchClauseInputs<'_>,
+    cap: Option<&mut MatchCap<'_>>,
+    projection: Option<&SinkProjection<'_>>,
+    fold: Option<&dyn RowFold>,
+    cache: Option<&MatchStageCache<'_>>,
+    frontier_decline: Option<FrontierDeclineReason>,
+) -> Result<LadderRun> {
+    let MatchClauseInputs {
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+    } = clause;
+    let owned_stage;
+    let stage = match cache {
+        Some(stage) => stage,
+        None => {
+            owned_stage = MatchStageCache::new(ctx.graph, patterns, match_mode, where_clause);
+            &owned_stage
+        }
+    };
+    let rows = match_clause(
+        ctx,
+        rows,
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+        cap,
+        projection,
+        fold,
+        Some(stage),
+    )?;
+    let rung = if stage.resolved.route_served() {
+        KernelRung::ShortestRoute
+    } else {
+        KernelRung::Walker
+    };
     Ok(LadderRun {
-        rows: match_clause(
-            ctx,
-            rows,
-            optional,
-            match_mode,
-            patterns,
-            where_clause,
-            cap.as_mut(),
-            projection,
-            fold,
-            cache,
-        )?,
+        rows,
         facts: LadderFacts {
-            operator: MatchOperator::Rung(KernelRung::Walker),
+            operator: MatchOperator::Rung(rung),
             frontier_decline,
         },
     })

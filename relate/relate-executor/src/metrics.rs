@@ -422,6 +422,9 @@ pub enum KernelRung {
     Chain { hops: usize },
     /// The frontier-NFA rung over the BFS (ADR-0478).
     FrontierNfa,
+    /// The shortest-path route (ADR-0186, ADR-0776): the clause's `SHORTEST`
+    /// patterns ran as layered breadth-first searches, not as per-row walks.
+    ShortestRoute,
     /// The per-row walker — every gate's decline.
     Walker,
 }
@@ -436,6 +439,7 @@ impl KernelRung {
         match self {
             KernelRung::Chain { .. } => relate_model::wire::KernelRungWire::CHAIN,
             KernelRung::FrontierNfa => relate_model::wire::KernelRungWire::FRONTIER_NFA,
+            KernelRung::ShortestRoute => relate_model::wire::KernelRungWire::SHORTEST_ROUTE,
             KernelRung::Walker => relate_model::wire::KernelRungWire::WALKER,
         }
     }
@@ -684,8 +688,8 @@ pub struct ClauseMetricsRecord {
     /// (LABS-369) — `None` for clauses that walk nothing.
     pub start: Option<WalkStart>,
     /// Which rung served the clause's `MATCH` walk (LABS-1117): the
-    /// chain kernel, the hub-star kernel, the frontier-NFA rung, or the
-    /// per-row walker — the operator the clause's `MATCH` ladder (or, for
+    /// chain kernel, the hub-star kernel, the frontier-NFA rung, the
+    /// shortest-path route (ADR-0814), or the per-row walker — the operator the clause's `MATCH` ladder (or, for
     /// a `SEARCH` `MATCH`, its direct walker call) returned. `None`
     /// exactly when no `MATCH` operator ran: a non-`MATCH` clause; a
     /// `MATCH` a fold answered (`try_match_folds`, a boolean or walk

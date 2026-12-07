@@ -343,6 +343,7 @@ pub fn plan_node_wire(value: &CypherValue) -> PlanNodeWire<'_> {
                     ),
                 },
                 KernelRungWire::FRONTIER_NFA => payload_free(KernelRungWire::FrontierNfa),
+                KernelRungWire::SHORTEST_ROUTE => payload_free(KernelRungWire::ShortestRoute),
                 KernelRungWire::WALKER => payload_free(KernelRungWire::Walker),
                 other => panic!(
                     "plan wire {} is one of {:?} (LABS-1117), got {other:?}",

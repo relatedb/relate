@@ -148,7 +148,8 @@ fn put_start(args: &mut BTreeMap<String, Value>, start: Option<relate_executor::
 }
 
 /// LABS-1117: which rung served the clause's MATCH walk — the chain,
-/// the hub-star, the frontier-NFA rung, or the per-row walker.
+/// the hub-star, the frontier-NFA rung, the shortest-path route, or the
+/// per-row walker.
 /// Emitted only when a rung served the clause, with the metric set;
 /// the chain's hop count rides beside it.
 fn put_kernel(args: &mut BTreeMap<String, Value>, kernel: Option<relate_executor::KernelRung>) {

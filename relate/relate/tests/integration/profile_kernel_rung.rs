@@ -1,6 +1,7 @@
 //! LABS-1117: the PROFILE plan tree names the traversal rung that served
 //! a `MATCH` clause — the chain kernel with its hop count, the hub-star,
-//! the frontier-NFA rung, or the per-row walker — and the wire args carry
+//! the frontier-NFA rung, the shortest-path route, or the per-row walker —
+//! and the wire args carry
 //! it on the same operator row. EXPLAIN carries the one static rung fact,
 //! the store's `RELATE_PATTERN_ENGINE` mode.
 //!
@@ -78,6 +79,38 @@ fn profile_names_the_frontier_rung_for_a_varlen_pattern() {
         None,
         "only the chain rung carries a hop count"
     );
+}
+
+/// ADR-0186 / ADR-0776: a `SHORTEST` pair the layered search answers names
+/// the shortest-route rung, and the same pattern the route declines (an
+/// `ACYCLIC` match mode keeps the walk) still names the walker: the record
+/// is the rung that ran, never the pattern's spelling.
+#[test]
+fn profile_names_the_shortest_route_rung_and_not_for_a_decline() {
+    let mut conn = connection();
+    ring(&mut conn);
+    let result = conn
+        .query(
+            "PROFILE MATCH p = ANY SHORTEST (a:Geo {id:'n0'})-[:LINK*]-(b:Geo {id:'n3'}) \
+             RETURN [n IN nodes(p) | n.id] AS ids",
+        )
+        .unwrap();
+    let node = served(plan(&result)).expect("a rung served the MATCH clause");
+    assert_eq!(rung(node), Some(relate::KernelRung::ShortestRoute));
+    assert_eq!(
+        wire_arg(node, "KernelRung"),
+        Some(relate::Value::String("shortest-route".into())),
+    );
+    assert_eq!(wire_arg(node, "KernelHops"), None);
+
+    let declined = conn
+        .query(
+            "PROFILE MATCH p = ANY SHORTEST ACYCLIC (a:Geo {id:'n0'})-[:LINK*]-(b:Geo {id:'n3'}) \
+             RETURN [n IN nodes(p) | n.id] AS ids",
+        )
+        .unwrap();
+    let node = served(plan(&declined)).expect("a rung served the MATCH clause");
+    assert_eq!(rung(node), Some(relate::KernelRung::Walker));
 }
 
 /// EXPLAIN cannot name the runtime rung, but it names the one static

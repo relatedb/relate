@@ -2287,7 +2287,9 @@ pattern's nested phases — zero for a clause that does no pattern work.
 `KernelRung` (LABS-1117) names the traversal rung that actually served
 a `MATCH` clause: `chain` (the unrolled fixed-k kernel), `hub-star`
 (the hub candidate intersection), `frontier-nfa` (the frontier-NFA
-rung), or `walker` (the per-row walker, every gate's decline). The
+rung), `shortest-route` (the layered shortest-path search answered at
+least one of the clause's `SHORTEST` evaluations), or `walker` (the
+per-row walker, every gate's decline). The
 chain rung emits `KernelHops` beside it; no other rung carries a hop
 count, and a non-`MATCH` clause, a `MATCH` a fold answered, or a `MATCH`
 the batch scan/filter chain answered (`Batched`) emits no `KernelRung`; a
@@ -2300,7 +2302,7 @@ runtime choices inside an operator, so EXPLAIN names the mode that
 governs the gates and PROFILE's `KernelRung` names the executed rung.
 The plan table's `Details` cell marks the executed rung
 `[kernel chain hops=3]`, `[kernel hub-star]`, `[kernel frontier-nfa]`,
-or `[kernel walker]`.
+`[kernel shortest-route]`, or `[kernel walker]`.
 
 `VectorScanValue` and `VectorScanCompanion` (ADR-0424) count the vector
 similarity scans a clause ran, by the path that served each: the binary

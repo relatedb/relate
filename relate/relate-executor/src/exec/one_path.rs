@@ -102,6 +102,15 @@ impl<'a> ResolvedPatterns<'a> {
         self.paths
     }
 
+    /// Whether the shortest-path route took any evaluation of any of the
+    /// clause's patterns.
+    pub(crate) fn route_served(&self) -> bool {
+        self.tiers.iter().any(|tier| match tier {
+            PathFilters::Gpm { caches, .. } => caches.served(),
+            PathFilters::Classic { .. } => false,
+        })
+    }
+
     /// Each pattern with its tier state, in clause order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&'a PathPattern, &PathFilters<'a>)> {
         self.paths.iter().zip(&self.tiers)

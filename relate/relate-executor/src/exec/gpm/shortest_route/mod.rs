@@ -68,9 +68,19 @@ pub(crate) struct RouteCaches {
     /// clause-scoped like the cache that compares it — never a process
     /// global, never an allocation address a later route could reuse.
     admissions: Cell<u64>,
+    /// Whether the route took at least one (pattern, input row) of this
+    /// clause: the fact the clause's PROFILE record reports as its rung. It
+    /// lives with the clause's caches, so a nested evaluation's own routes
+    /// can never mark the enclosing clause.
+    served: Cell<bool>,
 }
 
 impl RouteCaches {
+    /// Whether the route took any evaluation of this clause.
+    pub(crate) fn served(&self) -> bool {
+        self.served.get()
+    }
+
     /// The next admission's serial id: one per route, unique within this
     /// clause — the one scope the reach cache compares keys in.
     pub(super) fn next_admission_id(&self) -> u64 {
@@ -298,6 +308,7 @@ fn run_route<'a>(
     };
     let taken = route.run(&mut sink)?;
     if taken {
+        caches.served.set(true);
         note_route_run();
     }
     Ok(taken)
