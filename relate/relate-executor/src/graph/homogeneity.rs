@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use relate_ir::{Direction, LabelExpr, LabelScanShape, NodePattern};
+use relate_ir::{Direction, LabelScanShape, NodePattern};
 
 use super::count_state::{CountDelta, RelCounts};
 use super::Graph;
@@ -53,56 +53,24 @@ impl EndpointLabelFilter {
     /// committed interner.
     ///
     /// Returns:
-    /// - `None` when `pattern.label_scan()` is `LabelScanShape::All` (or an
-    ///   unsupported label expression),
+    /// - `None` when `pattern.label_scan()` is `LabelScanShape::All`,
     /// - `Some(Self::Empty)` when a required label is uninterned or every
     ///   disjunction arm is uninterned (matches `∅` on the committed graph),
     /// - `Some(Self::Match { req, any_of })` with sorted, deduplicated label ids.
     pub(crate) fn resolve(graph: &Graph, pattern: &NodePattern) -> Option<Self> {
-        enum ExprRes {
-            Ok,
-            Uninterned,
-            Unsupported,
-        }
-        fn collect_expr(graph: &Graph, expr: &LabelExpr, req: &mut Vec<u32>) -> ExprRes {
-            match expr {
-                LabelExpr::Label(name) => match name.with_str(|t| graph.interned_label_id(t)) {
-                    Some(id) => {
-                        req.push(id);
-                        ExprRes::Ok
-                    }
-                    None => ExprRes::Uninterned,
-                },
-                LabelExpr::And(items) if !items.is_empty() => {
-                    for item in items {
-                        match collect_expr(graph, item, req) {
-                            ExprRes::Ok => {}
-                            other => return other,
-                        }
-                    }
-                    ExprRes::Ok
-                }
-                _ => ExprRes::Unsupported,
-            }
-        }
-
         let intern =
             |label: &relate_names::SmallName| label.with_str(|text| graph.interned_label_id(text));
         match pattern.label_scan() {
             LabelScanShape::Conjunction => {
+                // `LabelScanShape::Conjunction` guarantees `labels_serve_by_name()`:
+                // `pattern.labels` already holds the complete static conjunction.
+                debug_assert!(pattern.labels_serve_by_name());
                 let mut req = Vec::with_capacity(pattern.labels.len());
                 for (label, token) in &pattern.labels {
                     let Some(id) = token.id_or_else(|| intern(label)) else {
                         return Some(Self::Empty);
                     };
                     req.push(id);
-                }
-                if let Some(expr) = pattern.label_expr.as_ref() {
-                    match collect_expr(graph, expr, &mut req) {
-                        ExprRes::Ok => {}
-                        ExprRes::Uninterned => return Some(Self::Empty),
-                        ExprRes::Unsupported => return None,
-                    }
                 }
                 req.sort_unstable();
                 req.dedup();
