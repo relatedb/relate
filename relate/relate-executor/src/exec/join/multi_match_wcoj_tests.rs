@@ -592,7 +592,7 @@ fn miniature_snowflake_parity_and_profile_db_hits_avoid_city_cartesian() {
         take_wcoj_engagements() >= 1,
         "WCOJ must engage on miniature snowflake"
     );
-    let no_kernels_res = with_kernels_disabled(|| exec_cypher(&g, query));
+    let no_kernels_res = with_wcoj_disabled(|| with_kernels_disabled(|| exec_cypher(&g, query)));
     assert!(
         same_rows(&wcoj_res, &no_kernels_res),
         "miniature snowflake parity mismatch: wcoj={:?}, no_kernels={:?}",

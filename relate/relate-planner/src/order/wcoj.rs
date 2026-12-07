@@ -511,8 +511,8 @@ struct StepKey {
 struct StepChoice {
     key: StepKey,
     vid: usize,
-    out_factor: f64,
     probe_work: f64,
+    next_rows: f64,
 }
 
 struct StepCost {
@@ -520,6 +520,17 @@ struct StepCost {
     out_factor: f64,
     probe_work: f64,
     next_rows: f64,
+}
+
+struct WcojCostCtx<'a> {
+    n_verts: usize,
+    patterns: &'a [&'a PathPattern],
+    raw_edges: &'a [RawEdge],
+    adj: &'a [Vec<usize>],
+    vertex_est: &'a [u128],
+    vertex_labels: &'a [Vec<NamedToken>],
+    vertex_label_pop: &'a [Option<u64>],
+    stats: &'a dyn PatternStats,
 }
 
 #[derive(Clone, Copy)]
@@ -612,21 +623,15 @@ fn directed_edge_fanout(
 /// Compute the WCOJ step cost of closing unplaced vertex `v` given the
 /// already-placed predicate `is_placed` and current simulated row count
 /// `cur_rows`. Returns `None` when `v` has no backward edge to any placed vertex.
-#[allow(clippy::too_many_arguments)]
 fn step_cost(
+    ctx: &WcojCostCtx<'_>,
     v: usize,
     cur_rows: f64,
     is_placed: impl Fn(usize) -> bool,
-    patterns: &[&PathPattern],
-    raw_edges: &[RawEdge],
-    vertex_est: &[u128],
-    vertex_labels: &[Vec<NamedToken>],
-    vertex_label_pop: &[Option<u64>],
-    stats: &dyn PatternStats,
     back_fanouts: &mut Vec<f64>,
 ) -> Option<StepCost> {
     back_fanouts.clear();
-    for e in raw_edges {
+    for e in ctx.raw_edges {
         let (from_vid, dir_from_bound) = if e.src == v && e.dst != v && is_placed(e.dst) {
             (e.dst, e.dir.flip())
         } else if e.dst == v && e.src != v && is_placed(e.src) {
@@ -634,13 +639,13 @@ fn step_cost(
         } else {
             continue;
         };
-        let rel = &patterns[e.edge.pat_idx].rels[e.edge.rel_idx];
+        let rel = &ctx.patterns[e.edge.pat_idx].rels[e.edge.rel_idx];
         back_fanouts.push(directed_edge_fanout(
-            &vertex_labels[from_vid],
-            vertex_label_pop[from_vid],
+            &ctx.vertex_labels[from_vid],
+            ctx.vertex_label_pop[from_vid],
             rel,
             dir_from_bound,
-            stats,
+            ctx.stats,
         ));
     }
     let back_count = back_fanouts.len();
@@ -653,7 +658,7 @@ fn step_cost(
         .enumerate()
         .min_by(|(_, a), (_, b)| a.total_cmp(b))?;
 
-    let v_est = vertex_est[v] as f64;
+    let v_est = ctx.vertex_est[v] as f64;
     let v_denom = v_est.max(1.0);
     let mut out_factor = min_d.min(v_est);
     for (j, &dj) in back_fanouts.iter().enumerate() {
@@ -706,22 +711,12 @@ fn dp_state_better(
 /// Exact Selinger-style connected-subset DP over `dp[mask]` for
 /// `n_verts <= EXACT_DP_MAX_VERTS`. Iterates masks in ascending integer order,
 /// which is a valid topological order of subset inclusion (`mask | (1 << v) > mask`).
-#[allow(clippy::too_many_arguments)]
-fn exact_subset_dp_order(
-    n_verts: usize,
-    patterns: &[&PathPattern],
-    raw_edges: &[RawEdge],
-    adj: &[Vec<usize>],
-    vertex_est: &[u128],
-    vertex_labels: &[Vec<NamedToken>],
-    vertex_label_pop: &[Option<u64>],
-    stats: &dyn PatternStats,
-) -> Option<(Vec<usize>, Vec<Option<usize>>)> {
-    let full_mask = (1usize << n_verts) - 1;
-    let mut dp: Vec<Option<DpState>> = vec![None; 1usize << n_verts];
+fn exact_subset_dp_order(ctx: &WcojCostCtx<'_>) -> Option<(Vec<usize>, Vec<Option<usize>>)> {
+    let full_mask = (1usize << ctx.n_verts) - 1;
+    let mut dp: Vec<Option<DpState>> = vec![None; 1usize << ctx.n_verts];
 
-    for v in 0..n_verts {
-        let start_rows = vertex_est[v] as f64;
+    for v in 0..ctx.n_verts {
+        let start_rows = ctx.vertex_est[v] as f64;
         let mut order = [0u8; EXACT_DP_MAX_VERTS];
         order[0] = v as u8;
         dp[1usize << v] = Some(DpState {
@@ -739,20 +734,15 @@ fn exact_subset_dp_order(
             continue;
         };
         let next_len = usize::from(state.len);
-        for v in 0..n_verts {
+        for v in 0..ctx.n_verts {
             if (mask & (1usize << v)) != 0 {
                 continue;
             }
             let Some(step) = step_cost(
+                ctx,
                 v,
                 state.cur_rows,
                 |u| (mask & (1usize << u)) != 0,
-                patterns,
-                raw_edges,
-                vertex_est,
-                vertex_labels,
-                vertex_label_pop,
-                stats,
                 &mut back_fanouts,
             ) else {
                 continue;
@@ -768,7 +758,7 @@ fn exact_subset_dp_order(
             let next_mask = mask | (1usize << v);
             let replace = dp[next_mask]
                 .as_ref()
-                .is_none_or(|best| dp_state_better(&cand, best, vertex_est, adj));
+                .is_none_or(|best| dp_state_better(&cand, best, ctx.vertex_est, ctx.adj));
             if replace {
                 dp[next_mask] = Some(cand);
             }
@@ -776,57 +766,41 @@ fn exact_subset_dp_order(
     }
 
     let best = dp[full_mask]?;
-    let order: Vec<usize> = best.order[..n_verts]
+    let order: Vec<usize> = best.order[..ctx.n_verts]
         .iter()
         .map(|&v| usize::from(v))
         .collect();
-    let mut level_of: Vec<Option<usize>> = vec![None; n_verts];
+    let mut level_of: Vec<Option<usize>> = vec![None; ctx.n_verts];
     for (lvl, &vid) in order.iter().enumerate() {
         level_of[vid] = Some(lvl);
     }
     Some((order, level_of))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn greedy_order_from(
-    start_vid: usize,
-    n_verts: usize,
-    patterns: &[&PathPattern],
-    raw_edges: &[RawEdge],
-    adj: &[Vec<usize>],
-    vertex_est: &[u128],
-    vertex_labels: &[Vec<NamedToken>],
-    vertex_label_pop: &[Option<u64>],
-    stats: &dyn PatternStats,
-) -> Option<OrderCandidate> {
-    let mut order: Vec<usize> = Vec::with_capacity(n_verts);
-    let mut level_of: Vec<Option<usize>> = vec![None; n_verts];
+fn greedy_order_from(ctx: &WcojCostCtx<'_>, start_vid: usize) -> Option<OrderCandidate> {
+    let mut order: Vec<usize> = Vec::with_capacity(ctx.n_verts);
+    let mut level_of: Vec<Option<usize>> = vec![None; ctx.n_verts];
     level_of[start_vid] = Some(0);
     order.push(start_vid);
 
-    let start_rows = vertex_est[start_vid] as f64;
+    let start_rows = ctx.vertex_est[start_vid] as f64;
     let mut cur_rows = start_rows.max(MIN_SIMULATED_ROWS);
     let mut total_work = start_rows;
 
     let mut back_fanouts: Vec<f64> = Vec::new();
 
-    while order.len() < n_verts {
+    while order.len() < ctx.n_verts {
         let mut best: Option<StepChoice> = None;
 
-        for v in 0..n_verts {
+        for v in 0..ctx.n_verts {
             if level_of[v].is_some() {
                 continue;
             }
             let Some(step) = step_cost(
+                ctx,
                 v,
                 cur_rows,
                 |u| level_of[u].is_some(),
-                patterns,
-                raw_edges,
-                vertex_est,
-                vertex_labels,
-                vertex_label_pop,
-                stats,
                 &mut back_fanouts,
             ) else {
                 continue;
@@ -836,16 +810,16 @@ fn greedy_order_from(
                 out_factor: OrderedF64(step.out_factor),
                 probe_work: OrderedF64(step.probe_work),
                 back_count: std::cmp::Reverse(step.back_count),
-                vertex_est: vertex_est[v],
-                degree: std::cmp::Reverse(adj[v].len()),
+                vertex_est: ctx.vertex_est[v],
+                degree: std::cmp::Reverse(ctx.adj[v].len()),
                 vid: v,
             };
             if best.as_ref().is_none_or(|b| key < b.key) {
                 best = Some(StepChoice {
                     key,
                     vid: v,
-                    out_factor: step.out_factor,
                     probe_work: step.probe_work,
+                    next_rows: step.next_rows,
                 });
             }
         }
@@ -855,7 +829,7 @@ fn greedy_order_from(
         level_of[chosen.vid] = Some(lvl);
         order.push(chosen.vid);
         total_work += chosen.probe_work;
-        cur_rows = (cur_rows * chosen.out_factor).max(MIN_SIMULATED_ROWS);
+        cur_rows = chosen.next_rows;
     }
 
     Some(OrderCandidate {
@@ -880,32 +854,24 @@ fn choose_vertex_order(
         .map(|labels| labels.iter().filter_map(|l| stats.label_rows(l)).min())
         .collect();
 
+    let ctx = WcojCostCtx {
+        n_verts,
+        patterns,
+        raw_edges,
+        adj,
+        vertex_est,
+        vertex_labels: &vertex_labels,
+        vertex_label_pop: &vertex_label_pop,
+        stats,
+    };
+
     if n_verts <= EXACT_DP_MAX_VERTS {
-        return exact_subset_dp_order(
-            n_verts,
-            patterns,
-            raw_edges,
-            adj,
-            vertex_est,
-            &vertex_labels,
-            &vertex_label_pop,
-            stats,
-        );
+        return exact_subset_dp_order(&ctx);
     }
 
     let best = (0..n_verts)
         .filter_map(|start_vid| {
-            let cand = greedy_order_from(
-                start_vid,
-                n_verts,
-                patterns,
-                raw_edges,
-                adj,
-                vertex_est,
-                &vertex_labels,
-                &vertex_label_pop,
-                stats,
-            )?;
+            let cand = greedy_order_from(&ctx, start_vid)?;
             let key = (
                 OrderedF64(cand.total_work),
                 vertex_est[start_vid],

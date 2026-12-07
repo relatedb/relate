@@ -378,3 +378,40 @@ fn missing_and_empty_stats_degrade_cleanly_without_nan() {
     let plan_empty = plan_wcoj_for_query(triangle, &empty_stats);
     assert_eq!(plan_empty.vertices.len(), 3);
 }
+
+#[test]
+fn eleven_vertex_cycle_exercises_greedy_fallback() {
+    // 11 vertices (> EXACT_DP_MAX_VERTS = 10) exercises the multi-start greedy
+    // fallback path while verifying it still avoids expanding a dense edge first.
+    let query = "\
+        MATCH (n0:N)-[:RARE]->(n1:N)-[:RARE]->(n2:N)-[:RARE]->(n3:N)\
+              -[:RARE]->(n4:N)-[:RARE]->(n5:N)-[:RARE]->(n6:N)\
+              -[:RARE]->(n7:N)-[:RARE]->(n8:N)-[:RARE]->(n9:N)\
+              -[:DENSE]->(n10:N)-[:RARE]->(n0) \
+        RETURN count(*)";
+    let stats = DirectedStubStats::new()
+        .label("N", 1_000)
+        .rel("RARE", 1_000)
+        .rel("DENSE", 50_000)
+        .out_sum("N", "RARE", 1_000)
+        .in_sum("N", "RARE", 1_000)
+        .out_sum("N", "DENSE", 50_000)
+        .in_sum("N", "DENSE", 50_000);
+
+    let plan = plan_wcoj_for_query(query, &stats);
+    let names = vertex_names(&plan);
+    assert_eq!(names.len(), 11);
+    // The closing vertex (level 10) closes the cycle with 2 backward edges;
+    // the DENSE edge (n9 -> n10) must not be expanded as the first hop.
+    let first_pair = (names[0].as_str(), names[1].as_str());
+    assert!(
+        first_pair != ("n9", "n10") && first_pair != ("n10", "n9"),
+        "11-vertex greedy fallback must not expand DENSE edge first, got: {names:?}"
+    );
+    assert!(
+        plan.vertices
+            .last()
+            .is_some_and(|v| v.backward_edges.len() >= 2),
+        "11-vertex cycle must close with >= 2 backward edges"
+    );
+}
