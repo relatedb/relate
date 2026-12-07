@@ -19,17 +19,17 @@
 //! rung-bearing binds and the path-value reconstruction they commit
 //! into live in `binds.rs`; the ladder in `ladder.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{pattern_prop_key, Expr, NodePattern, PathPattern, RelPattern};
-use relate_names::NamedToken;
+use relate_names::{NamedToken, SmallName};
 
-use crate::eval::{eval, label_expr_matches};
+use crate::eval::{eval, expr_vars, label_expr_matches};
 use crate::overlay::ExecGraph;
 use crate::props::{admit_props, props_all_match, NullPolicy};
-use crate::row::{Row, RowRung};
+use crate::row::{row_bound, Row, RowRung};
 use crate::store::RelTypes;
 
 use super::binds::{bind_rel_stub, commit_trail};
@@ -220,24 +220,87 @@ pub(crate) fn rel_predicate_row(
     predicate_row
 }
 
-/// One relationship's inline `WHERE` over its per-edge predicate row
-/// (ADR-0776): the crate's one absent gate opened exactly once, the
-/// stub row built only where a predicate reads it, and the caller's
-/// `read` as the one differing knob — the GPM walk defers an unready
-/// predicate to its completion check, the shortest route's admission
-/// answers it strictly (the guard admitted only decidable predicates,
-/// so an unready one cannot arise there).
+/// One relationship's inline `WHERE` and `extra` conjuncts over its
+/// per-edge predicate row (ADR-0776): the stub row built once and only
+/// where a predicate reads it, and the caller's `read` as the one
+/// differing knob — the GPM walk defers an unready predicate to its
+/// completion check, the shortest route's admission answers it strictly
+/// (the guard admitted only decidable predicates, so an unready one
+/// cannot arise there).
 pub(crate) fn rel_inline_where_ok(
     graph: &ExecGraph<'_>,
     row: &Row,
     rel: &RelPattern,
+    extra: &[&Expr],
     rid: RelId,
-    read: impl FnOnce(&Row, &Expr) -> Result<bool>,
+    mut read: impl FnMut(&Row, &Expr) -> Result<bool>,
 ) -> Result<bool> {
-    crate::eval::optional_gate(rel.where_clause.as_ref(), |predicate| {
-        let predicate_row = rel_predicate_row(graph, row, rel.variable.as_ref(), rid);
-        read(&predicate_row, predicate)
-    })
+    if rel.where_clause.is_none() && extra.is_empty() {
+        return Ok(true);
+    }
+    let predicate_row = rel_predicate_row(graph, row, rel.variable.as_ref(), rid);
+    for predicate in rel.where_clause.iter().chain(extra.iter().copied()) {
+        if !read(&predicate_row, predicate)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The relationship pattern's inline predicate variables: the free names
+/// its property map and inline `WHERE` read — the one collection the
+/// shortest route's admissibility check and its admission's row-invariance
+/// fact share (ADR-0776), so one policy reads one spelling.
+pub(crate) fn rel_inline_vars(rel: &RelPattern) -> HashSet<String> {
+    let mut vars = HashSet::new();
+    if let Some(props) = &rel.properties {
+        expr_vars(props, &mut vars);
+    }
+    if let Some(w) = &rel.where_clause {
+        expr_vars(w, &mut vars);
+    }
+    vars
+}
+
+/// Whether every collected name is `own` (when the element carries
+/// one): the own-name half of [`vars_read_only_own_or_bound`] — the
+/// ADR-0776 invariance question's narrower rule, so the admission's
+/// compile site reads the guard's own spelling instead of re-rolling
+/// it.
+pub(crate) fn vars_read_only_own(vars: &HashSet<String>, own: Option<&SmallName>) -> bool {
+    vars_read_only_matching(vars, |name| own.is_some_and(|v| v == name))
+}
+
+/// Whether every collected name passes `allowed`: the one read-scope
+/// rule the own-name, own-or-bound and multi-element (a 1-hop QPP's
+/// step) invariance checks specialise.
+pub(crate) fn vars_read_only_matching(
+    vars: &HashSet<String>,
+    allowed: impl Fn(&str) -> bool,
+) -> bool {
+    vars.iter().all(|name| allowed(name.as_str()))
+}
+
+/// Whether every collected name is `own` (when the element carries one)
+/// or already bound in `row`: the one own-or-bound rule the guard's
+/// element checks and the fold lowering read (ADR-0776). An empty
+/// collection is vacuously decidable, whatever `own`.
+pub(crate) fn vars_read_only_own_or_bound(
+    vars: &HashSet<String>,
+    own: Option<&SmallName>,
+    row: &Row,
+) -> bool {
+    let bound = row_bound(row);
+    vars_read_only_matching(vars, |name| own.is_some_and(|v| v == name) || bound(name))
+}
+
+/// Whether a relationship pattern's own inline predicates — its property
+/// map and inline `WHERE` — read only the rel's own variable or names
+/// already bound in `row` (ADR-0776): the shortest route can then decide
+/// them per relationship during the search. A rel carries no label
+/// expression, so its two surfaces differ from a node pattern's three.
+pub(crate) fn rel_predicates_admissible(rel: &RelPattern, row: &Row) -> bool {
+    vars_read_only_own_or_bound(&rel_inline_vars(rel), rel.variable.as_ref(), row)
 }
 
 /// One rel pattern's resolved walk facts (LABS-801), computed once at the

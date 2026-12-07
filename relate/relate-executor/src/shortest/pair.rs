@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use relate_core::{NodeId, RelId, Result};
 use relate_ir::Direction;
 
-use crate::graph::HopBuf;
+use crate::graph::{HopBuf, PeerHop};
 use crate::hash_seed::IdMap;
 
 use super::scratch::{BfsScratch, BidirBorrow, TreeView};
@@ -53,8 +53,8 @@ pub(super) fn pair(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Opt
 /// smaller one a second step for three hops.
 fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<RelId>>> {
     let s1 = s.hops(start)?;
-    if let Some(&(_, r)) = s1.iter().find(|&&(n, _)| n == end) {
-        return Ok(Some(vec![r]));
+    if let Some(hop) = s1.iter().find(|hop| hop.peer == end) {
+        return Ok(Some(vec![hop.rid]));
     }
     if s.max < 2 {
         return Ok(None);
@@ -63,15 +63,15 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
     let t1 = back.hops(end)?;
     let s1 = filter_interior(s, s1)?;
     let t1 = filter_interior(s, t1)?;
-    let t1_at: IdMap<NodeId, RelId> = t1.iter().copied().collect();
-    let two = s1.iter().find_map(|&(mid, r1)| {
-        let &r2 = t1_at.get(&mid)?;
-        (r1 != r2).then(|| vec![r1, r2])
+    let t1_at: IdMap<NodeId, RelId> = t1.iter().map(|hop| (hop.peer, hop.rid)).collect();
+    let two = s1.iter().find_map(|hop| {
+        let &r2 = t1_at.get(&hop.peer)?;
+        (hop.rid != r2).then(|| vec![hop.rid, r2])
     });
     if two.is_some() || s.max < 3 {
         return Ok(two);
     }
-    let s1_at: IdMap<NodeId, RelId> = s1.iter().copied().collect();
+    let s1_at: IdMap<NodeId, RelId> = s1.iter().map(|hop| (hop.peer, hop.rid)).collect();
     // Expand the smaller 1-hop side; `from_end` names which side the
     // near walk drives, and the hit site builds one trail near-to-far,
     // reversing it when driven from the end.
@@ -81,7 +81,11 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
         (back, &t1, &s1_at, true)
     };
     let mut hit = None;
-    for &(at, r_near) in near {
+    for &PeerHop {
+        peer: at,
+        rid: r_near,
+    } in near
+    {
         near_search.each_hop(at, |n, r2| {
             if hit.is_none() {
                 if let Some(&r_far) = far_at.get(&n) {
@@ -106,14 +110,14 @@ fn shallow(s: &Search<'_, '_>, start: NodeId, end: NodeId) -> Result<Option<Vec<
 
 /// Retain only 1-hop neighbors admitted as interior nodes (no-op when `s.interior`
 /// is `None`).
-fn filter_interior(s: &Search<'_, '_>, hops: Vec<(NodeId, RelId)>) -> Result<Vec<(NodeId, RelId)>> {
+fn filter_interior(s: &Search<'_, '_>, hops: Vec<PeerHop>) -> Result<Vec<PeerHop>> {
     if !s.filters_interior() {
         return Ok(hops);
     }
     let mut kept = Vec::with_capacity(hops.len());
-    for (node, rid) in hops {
-        if s.admits_interior(node)? {
-            kept.push((node, rid));
+    for hop in hops {
+        if s.admits_interior(hop.peer)? {
+            kept.push(hop);
         }
     }
     Ok(kept)

@@ -91,7 +91,7 @@ pub const PATTERN_ENGINE: &str = "PatternEngine";
 /// constants, and the mapping is pinned by `relate`'s
 /// `decline_and_start_reason_names_match_the_wire_tables`, like the start
 /// reasons and the run-time declines.
-pub const KERNEL_RUNGS: [&str; 3] = KernelRungWire::NAMES;
+pub const KERNEL_RUNGS: [&str; 4] = KernelRungWire::NAMES;
 /// Whether the clause ran ADR-0468's batch scan/filter/project chain
 /// over `Chunk` (LABS-359) — emitted only when true (like the start
 /// trio's presence-only-when-walked), with the metric set.

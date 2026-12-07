@@ -32,6 +32,8 @@ mod far_set;
 mod filters;
 mod guard;
 mod k_select;
+mod qpp_admission;
+mod qpp_shape;
 mod reach_cache;
 mod rel_admission;
 mod route;
@@ -57,8 +59,8 @@ pub(crate) struct RouteCaches {
     /// Reusable bidirectional BFS scratchpad hoisted across this clause's
     /// input rows.
     pub(super) bfs: RefCell<crate::shortest::BfsScratch>,
-    /// The serial ids of this clause's routes' per-relationship
-    /// admissions (ADR-0776): the reach cache names one route's
+    /// The serial ids of this clause's routes' admissions — relationship
+    /// (ADR-0776), interior node and step: the reach cache names one
     /// admission by the id it was minted, so the identity is
     /// clause-scoped like the cache that compares it — never a process
     /// global, never an allocation address a later route could reuse.
@@ -66,8 +68,9 @@ pub(crate) struct RouteCaches {
 }
 
 impl RouteCaches {
-    /// The next admission's serial id: one per route, unique within this
-    /// clause — the one scope the reach cache compares keys in.
+    /// The next admission's serial id: one per admission (rel, interior,
+    /// step), unique within this clause — the one scope the reach cache
+    /// compares keys in.
     pub(super) fn next_admission_id(&self) -> u64 {
         self.admissions.set(self.admissions.get() + 1);
         self.admissions.get()
@@ -126,6 +129,8 @@ mod postfilter_tests;
 #[cfg(test)]
 mod qpp_tests;
 #[cfg(test)]
+mod qpp_where_tests;
+#[cfg(test)]
 mod reach_tests;
 #[cfg(test)]
 mod reject_tests;
@@ -140,18 +145,18 @@ mod where_seek_tests;
 thread_local! {
     static FORCE_GPM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ROUTE_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static QPP_PLANS: std::cell::RefCell<Vec<guard::InnerPlanKind>> =
+    static QPP_PLANS: std::cell::RefCell<Vec<qpp_admission::InnerPlanKind>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
 #[inline(always)]
-pub(crate) fn note_qpp_plan(kind: guard::InnerPlanKind) {
+pub(crate) fn note_qpp_plan(kind: qpp_admission::InnerPlanKind) {
     QPP_PLANS.with(|c| c.borrow_mut().push(kind));
 }
 
 #[cfg(test)]
-pub(crate) fn take_qpp_plans() -> Vec<guard::InnerPlanKind> {
+pub(crate) fn take_qpp_plans() -> Vec<qpp_admission::InnerPlanKind> {
     QPP_PLANS.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
@@ -289,9 +294,7 @@ fn run_route<'a>(
     let Some(route) = Route::try_new(ctx, path, row, shape, &sink, caches) else {
         return Ok(false);
     };
-    let taken = route.run(&mut sink)?;
-    if taken {
-        note_route_run();
-    }
-    Ok(taken)
+    note_route_run();
+    route.run(&mut sink)?;
+    Ok(true)
 }

@@ -8,10 +8,19 @@ use std::collections::hash_map::Entry;
 
 use relate_core::{NodeId, RelId, Result};
 
+use crate::graph::PeerHop;
 use crate::hash_seed::IdMap;
 use crate::overlay::ExecGraph;
 
 use super::Search;
+
+/// How a newly reached node enters a layered DAG: skipped, recorded as a
+/// reached endpoint only, or recorded and expanded into the next frontier.
+enum Arrival {
+    Skip,
+    Record,
+    Expand,
+}
 
 /// A layered search's result: the shortest-path predecessors of every node
 /// it reached.
@@ -34,12 +43,18 @@ pub(crate) struct Dag {
 pub(crate) struct Layer<'a> {
     dag: &'a Dag,
     nodes: &'a [NodeId],
+    depth: u32,
 }
 
 impl Layer<'_> {
     /// This layer's nodes, in discovery order.
     pub(crate) fn nodes(&self) -> &[NodeId] {
         self.nodes
+    }
+
+    /// Distance in hops from the search's origin (`0` for the origin's own layer).
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
     }
 
     /// Every trail the search holds from its origin to `target`, origin
@@ -168,21 +183,39 @@ impl Search<'_, '_> {
         let mut halted = on_layer(Layer {
             dag: &grown.dag,
             nodes: &[origin],
+            depth: 0,
         })?;
         while !stopped && !halted && grown.depth < self.max {
-            stopped = self.grow(&mut grown, target, &mut stop)?;
-            // The layer is complete (or, for a first-predecessor search
-            // stopped inside it, final for every node it reached).
-            // An empty layer reports nothing: the search simply ends.
-            if grown.frontier.is_empty() {
+            let (hit_stop, layer) = self.grow(&mut grown, target, &mut stop)?;
+            stopped = hit_stop;
+            if layer.is_empty() {
                 break;
             }
             halted = on_layer(Layer {
                 dag: &grown.dag,
-                nodes: &grown.frontier,
+                nodes: &layer,
+                depth: grown.depth,
             })?;
         }
         Ok(grown.dag)
+    }
+
+    /// Classify a newly reached node `n` for [`Self::grow`]: a targeted search
+    /// records `target` without probing interior admission and skips rejected
+    /// non-targets; a fan (`target: None`) records every reached node and
+    /// expands only interior-admitted ones.
+    fn arrival(&self, n: NodeId, target: Option<NodeId>) -> Result<Arrival> {
+        if target == Some(n) {
+            return Ok(Arrival::Record);
+        }
+        if self.admits_interior(n)? {
+            return Ok(Arrival::Expand);
+        }
+        Ok(if target.is_some() {
+            Arrival::Skip
+        } else {
+            Arrival::Record
+        })
     }
 
     /// Expand `grown`'s frontier by one layer: each frontier node once,
@@ -196,9 +229,10 @@ impl Search<'_, '_> {
         grown: &mut Grown,
         target: Option<NodeId>,
         stop: &mut impl FnMut(NodeId, u32) -> Result<bool>,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Vec<NodeId>)> {
         let origin = grown.dag.origin;
         let next_depth = grown.depth + 1;
+        let mut layer = Vec::new();
         let mut next = Vec::new();
         let mut stopped = false;
         for &cur in &grown.frontier {
@@ -208,11 +242,15 @@ impl Search<'_, '_> {
                 }
                 match grown.dag.first.entry(n) {
                     Entry::Vacant(v) => {
-                        if target.is_some_and(|t| n != t) && !self.admits_interior(n)? {
+                        let arrival = self.arrival(n, target)?;
+                        if matches!(arrival, Arrival::Skip) {
                             return Ok(());
                         }
                         v.insert((next_depth, (cur, rid)));
-                        next.push(n);
+                        layer.push(n);
+                        if matches!(arrival, Arrival::Expand) {
+                            next.push(n);
+                        }
                         stopped |= stop(n, next_depth)?;
                     }
                     Entry::Occupied(o) if self.all && o.get().0 == next_depth => {
@@ -228,7 +266,7 @@ impl Search<'_, '_> {
         }
         grown.frontier = next;
         grown.depth = next_depth;
-        Ok(stopped)
+        Ok((stopped, layer))
     }
 
     /// Every shortest trail from `start` to `end` (distinct nodes) of at
@@ -303,13 +341,8 @@ impl Search<'_, '_> {
     /// Grow `side` one all-path layer and return the new layer's nodes the
     /// `other` side already holds.
     fn grow_to_meets(&self, side: &mut Grown, other: &Grown) -> Result<Vec<NodeId>> {
-        self.grow(side, Some(other.dag.origin), &mut |_, _| Ok(false))?;
-        Ok(side
-            .frontier
-            .iter()
-            .copied()
-            .filter(|&n| other.dag.holds(n))
-            .collect())
+        let (_, layer) = self.grow(side, Some(other.dag.origin), &mut |_, _| Ok(false))?;
+        Ok(layer.into_iter().filter(|&n| other.dag.holds(n)).collect())
     }
 
     /// The start-to-end trails through `meets`: per node, every start-side
@@ -347,11 +380,15 @@ impl Search<'_, '_> {
     pub(crate) fn closed(&self, s: NodeId) -> Result<Vec<Vec<RelId>>> {
         let mut firsts = self.hops(s)?;
         // Self-loops first: no closed trail is shorter.
-        firsts.sort_by_key(|&(x, _)| x != s);
+        firsts.sort_by_key(|hop| hop.peer != s);
         // The longest closed trail still wanted.
         let mut cap = self.max;
         let mut out: Vec<Vec<RelId>> = Vec::new();
-        for (x, first) in firsts {
+        for PeerHop {
+            peer: x,
+            rid: first,
+        } in firsts
+        {
             if cap == 0 {
                 break;
             }

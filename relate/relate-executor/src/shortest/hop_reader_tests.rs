@@ -59,7 +59,7 @@ fn batch_reader_matches_the_per_edge_walk_on_a_random_graph() {
                 ..search(&view, dir, 4)
             };
             for &n in &nodes {
-                let mut got = s.hops(n).unwrap();
+                let mut got: Vec<_> = s.hops(n).unwrap().iter().map(|h| (h.peer, h.rid)).collect();
                 got.sort();
                 assert_eq!(got, per_edge(&view, n, dir, &types), "{dir:?} from {n:?}");
             }

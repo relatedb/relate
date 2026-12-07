@@ -193,6 +193,23 @@ pub(super) fn gpm_bind_boundary_node(
     Ok(node_ok(graph, id, node, row, params)? && gpm_bind_node(graph, node, id, row))
 }
 
+/// The clone-on-admit spelling of [`gpm_bind_boundary_node`]: `base`
+/// with `id` bound as `np`, or `None` when `id` fails the pattern or its
+/// binding — `base` is cloned only once the admission passes.
+pub(crate) fn gpm_bind_candidate_row(
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+    np: &NodePattern,
+    id: NodeId,
+    base: &Row,
+) -> Result<Option<Row>, relate_core::Error> {
+    if !node_ok(graph, id, np, base, params)? {
+        return Ok(None);
+    }
+    let mut row = base.clone();
+    Ok(gpm_bind_node(graph, np, id, &mut row).then_some(row))
+}
+
 /// The target-side spelling of [`gpm_accept_node`]: every expansion's
 /// target accept reads this one pipeline over the stop's current node.
 pub(super) fn gpm_accept_target(

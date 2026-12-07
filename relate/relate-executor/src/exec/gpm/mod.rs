@@ -46,7 +46,7 @@ use group_predicates::{deferred_predicates_hold, DeferredQpp, GroupPredicates};
 use shortest_route::match_shortest_route;
 pub(crate) use shortest_route::{fold_shortest_route, RouteCaches};
 use sink::MatchedSink;
-use walk::WalkMachine;
+use walk::walk_gpm_path;
 
 // The family-neutral pattern policies the GPM engine and the frontier
 // family share — their exec-level home (`exec/pattern_policies.rs`),
@@ -407,9 +407,7 @@ pub(crate) fn match_gpm_path(
     tail: MatchTail<'_>,
     where_clause: &Residual<'_>,
     mut rider: Option<&mut Rider<'_, '_>>,
-) -> Result<Matched> {
-    let graph = ctx.graph;
-    let params = ctx.params;
+) -> Result<(Matched, GpmDisposition)> {
     // 51N23: a function-form shortestPath/allShortestPaths naming one node
     // variable at both ends rejects each input row before either engine
     // runs — the GPM enumeration reached here answers closed walks the
@@ -436,115 +434,28 @@ pub(crate) fn match_gpm_path(
         &mut routed,
     );
     if match_shortest_route(sink, ctx, path, filters, caches, &row, &used, match_mode)? {
-        return Ok(routed);
+        return Ok((routed, GpmDisposition::Routed));
     }
-    if path.elements.is_empty() {
-        return Ok(Vec::new());
-    }
-    let elements = &path.elements;
-    // The walk's own state — each field's meaning is documented on
-    // `WalkState` itself.
-    let walk_state = WalkState::new(path, &row, match_mode, where_clause);
-    // LABS-661: the start-point selection consults the MATCH-level WHERE
-    // residual, exactly as the classic walker's `match_node` does —
-    // `node_candidates` turns an equality/CONTAINS conjunct on the start
-    // variable into an index seek (NodeReads=1 instead of a full label
-    // scan), and `residual_ok` drops starts whose already-bound conjuncts
-    // fail. A conjunct naming a variable this walk has not bound yet is
-    // skipped (not ready) and stays with the caller's post-filter. The
-    // walk carries no residual of its own: inline element predicates are
-    // checked per element and the caller applies the WHERE afterwards.
-    // the anonymous stand-in for a path that does not open on a node
-    // element: one match, one start-point call — the one spelling of the
-    // shape, `NodePattern::anonymous()` (relate-ir, the type's home),
-    // which the front's lowering and the NFA kernel's boundary nodes
-    // build too
-    let anonymous = NodePattern::anonymous();
-    let (start, first) = match elements.first() {
-        Some(PatternElement::Node(node)) => (1, node),
-        _ => (0, &anonymous),
-    };
-    let states = gpm_start_nodes(graph, first, row, used, params, where_clause)?;
-    // The rider (`emit`): with no selector choosing across candidates, a
-    // cap or an EXISTS probe rides the walk itself — every complete state
-    // flows through the per-candidate pipeline as it emerges and the walk
-    // halts the moment the rider is answered. A selector keeps the
-    // materializing walk (its choice is cross-row); the probe then still
-    // answers from the materialized rows below, without the early exit.
-    // The rider mounts itself — one match over its vocabulary, the emit
-    // and the halt cell returned together; no rider (or a selector
-    // keeping the materializing walk) yields no emit and the local cell.
-    let mut emitted: Matched = Vec::new();
-    let (mut emit, halt) = emit::mount_rider(
+    walk_gpm_path(
         ctx,
-        rider.as_deref_mut(),
         path,
-        where_clause,
-        &walk_state.cap_halt,
+        filters,
+        row,
+        used,
+        match_mode,
         tail,
-        &mut emitted,
-    );
-    let gctx = walk_state.gctx(ctx, halt);
-    // LABS-448: the walk phase, through the one wrapper — the whole
-    // elements walk this clause performs, inclusive of its nested
-    // resolutions (the recursion nests inside the span).
-    let mut collected: Vec<GpmState> = Vec::new();
-    {
-        // The one terminal sink: a mounted rider receives each complete
-        // state through its offer (a halt it raises stops the walk); with
-        // none, the states collect for the post-walk candidate loop.
-        let mut sink = |state: GpmState| -> Result<()> {
-            match emit.as_mut() {
-                Some(emit) => emit.offer(&gctx, state),
-                None => {
-                    collected.push(state);
-                    Ok(())
-                }
-            }
-        };
-        crate::ctx::phase_walk(|| {
-            let mut machine = WalkMachine::new(&gctx, filters, &mut sink);
-            for state in states {
-                if gctx.halted() {
-                    break;
-                }
-                machine.run(start, state)?;
-            }
-            Ok(())
-        })?;
-    }
-    let states = collected;
-    // The rider consumed every complete state as it emerged (the walk's
-    // deepest element offered them and returned nothing); its rows are
-    // the answer, and the materializing tail below never runs.
-    if emit.is_some() {
-        return Ok(emitted);
-    }
+        where_clause,
+        rider,
+    )
+    .map(|rows| (rows, GpmDisposition::Walked))
+}
 
-    // A selector keeps the materializing walk (`mount_rider` declines every
-    // rider for one: the choice is cross-candidate, so the walk cannot halt
-    // mid-enumeration); the per-candidate completion and the selector's own
-    // choice are one function beside `apply_gpm_selector`.
-    let candidates = selector::complete_and_select_candidates(&gctx, path, states)?;
-    // A probe that could not ride the walk answers from the selector's
-    // chosen rows instead — no early exit, and the same filter policy (the
-    // residual pass the riding spelling applies per offered row), so the
-    // verdict is the same by construction. The cap that would otherwise
-    // ride the walk is charged here, through the same sink the shortest
-    // route pushes through, so the count and the stopping rule are one
-    // spelling for both materializing tails. An uncharged cap never fills,
-    // so the caller's row loop never breaks and a `LIMIT` prefix costs the
-    // whole input enumeration (LABS-1301).
-    let selector_halt = Cell::new(false);
-    let mut out = Matched::new();
-    let mut sink = MatchedSink::new(rider, &selector_halt, where_clause, tail, &mut out);
-    for state in candidates {
-        if sink.halted() {
-            break;
-        }
-        sink.offer(ctx, state.row, || state.used)?;
-    }
-    Ok(out)
+/// Which engine answered one GPM path match: the shortest-path route or
+/// the GPM walk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GpmDisposition {
+    Routed,
+    Walked,
 }
 
 /// The per-candidate completion pipeline every complete state runs — the

@@ -67,6 +67,30 @@ fn profile_names_the_frontier_rung_for_a_varlen_pattern() {
     );
 }
 
+#[test]
+fn profile_names_the_shortest_route_rung_and_walker_on_decline() {
+    let graph = ring_graph();
+    let records = profiled(
+        &graph,
+        "MATCH p = SHORTEST 1 (x:Geo {id:'n0'})-[:LINK]-+(y:Geo {id:'n3'}) RETURN p",
+    );
+    assert_eq!(
+        served(&records).kernel,
+        Some(KernelRung::ShortestRoute),
+        "a routed shortest pattern reports ShortestRoute"
+    );
+
+    let declined = profiled(
+        &graph,
+        "MATCH p = SHORTEST 1 (x:Geo {id:'n0'})-[:LINK]->(m:Geo)-[:LINK]-+(y:Geo {id:'n3'}) RETURN p",
+    );
+    assert_eq!(
+        served(&declined).kernel,
+        Some(KernelRung::Walker),
+        "a declined shortest pattern reports Walker"
+    );
+}
+
 /// The rung serves a clause whose driving table carries more than one
 /// row too — one frontier run per entering row — so the record names the
 /// frontier, never the walker a wider table used to fall to. Paired with

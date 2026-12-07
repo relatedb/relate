@@ -1689,7 +1689,7 @@ The plan representation is the `PlanNode` tree:
   node the dispatch loop executed on a PROFILE run (ADR-0344). `kernel`
   (`Option<KernelRung>`, LABS-1117) names the traversal rung that served
   the clause's `MATCH` walk — `Chain { hops }`, `HubStar`, `FrontierNfa`,
-  or `Walker` — `None` for every clause with no `MATCH` operator (a
+  `ShortestRoute`, or `Walker` — `None` for every clause with no `MATCH` operator (a
   non-`MATCH` clause, a folded `MATCH`, a nested `MATCH`) and for a
   `MATCH` the batch chain answered (`batched`); a `SEARCH` `MATCH` reports
   `Walker`; the `Details` cell marks

@@ -16,6 +16,7 @@ pub(crate) fn search<'a, 'g>(graph: &'a ExecGraph<'g>, dir: Direction, max: u32)
         graph,
         types: RelTypes::Any,
         dir,
+        reversed: false,
         min: 1,
         max,
         all: false,
@@ -24,6 +25,7 @@ pub(crate) fn search<'a, 'g>(graph: &'a ExecGraph<'g>, dir: Direction, max: u32)
         bfs: None,
         interior: None,
         rels: None,
+        step: None,
     }
 }
 

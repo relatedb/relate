@@ -8,7 +8,7 @@ use relate_core::{Result, Value};
 
 use super::growth::{grow_candidates, Round};
 use super::{attach_score, spec_window, RowSourceCtx, SearchEnv};
-use crate::exec::match_clause::match_clause;
+use crate::exec::match_clause::match_clause_rows;
 use crate::row::Row;
 
 /// Seed the binding with one candidate and match the pattern against it:
@@ -23,17 +23,12 @@ fn match_candidate(
     let mut seeded = input.clone();
     seeded.insert(search.binding_var.to_string(), candidate);
     attach_score(&mut seeded, search.score_var.as_ref(), Value::Float(score));
-    match_clause(
+    match_clause_rows(
         env.ctx,
         vec![seeded],
-        false,
         source.clause.match_mode,
         source.clause.patterns,
         source.clause.where_clause,
-        None,
-        None,
-        None,
-        None,
     )
 }
 

@@ -32,7 +32,7 @@ use super::frontier::ms_bfs::BatchExistsOutcome;
 use super::hash_join::hash_join_answer;
 use super::kernels;
 use super::match_stage_cache::{MatchStageCache, ScopeCache};
-use super::one_path::{match_one_path, ResolvedPatterns};
+use super::one_path::{match_one_path, ResolvedPatterns, ShortestRungFold};
 use super::pattern_policies::binds_a_null_in_any;
 use super::pattern_policies::{MatchReduce, MatchTail, ReduceSink, RowFold};
 use super::pushdown::{flatten_and_owned, MatchCap, Residual};
@@ -120,6 +120,7 @@ impl MatchOperator {
             // every row before it lands, so their containers arrive
             // already charged.
             MatchOperator::Rung(KernelRung::FrontierNfa)
+            | MatchOperator::Rung(KernelRung::ShortestRoute)
             | MatchOperator::Rung(KernelRung::Walker) => false,
         }
     }
@@ -378,23 +379,24 @@ pub(crate) fn run_match_operator_ladder(
             },
         });
     }
-    // Every rung above declined: the walker is this clause's rung, and
-    // the ladder's return value carries it (LABS-1117).
-    Ok(LadderRun {
-        rows: match_clause(
-            ctx,
-            rows,
-            optional,
-            match_mode,
-            patterns,
-            where_clause,
-            cap.as_mut(),
+    let (rows, rung) = match_clause(
+        ctx,
+        rows,
+        optional,
+        match_mode,
+        patterns,
+        where_clause,
+        MatchClauseStage {
+            cap: cap.as_mut(),
             projection,
             fold,
             cache,
-        )?,
+        },
+    )?;
+    Ok(LadderRun {
+        rows,
         facts: LadderFacts {
-            operator: MatchOperator::Rung(KernelRung::Walker),
+            operator: MatchOperator::Rung(rung),
             frontier_decline,
         },
     })
@@ -576,7 +578,36 @@ impl RowFold for TrackedFold<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The downstream knobs a `match_clause` run carries: the LIMIT cap, the
+/// sink projection, the streaming fold, and the stage's per-clause cache.
+#[derive(Default)]
+pub(crate) struct MatchClauseStage<'s, 'm, 'c> {
+    pub(crate) cap: Option<&'s mut MatchCap<'m>>,
+    pub(crate) projection: Option<&'s SinkProjection<'c>>,
+    pub(crate) fold: Option<&'s dyn RowFold>,
+    pub(crate) cache: Option<&'s MatchStageCache<'c>>,
+}
+
+/// A plain, non-optional `match_clause` run with no downstream stage.
+pub(crate) fn match_clause_rows(
+    ctx: ExecCtx<'_>,
+    rows: Vec<Row>,
+    match_mode: MatchMode,
+    patterns: &[PathPattern],
+    where_clause: Option<&Expr>,
+) -> Result<Vec<Row>> {
+    match_clause(
+        ctx,
+        rows,
+        false,
+        match_mode,
+        patterns,
+        where_clause,
+        MatchClauseStage::default(),
+    )
+    .map(|(rows, _)| rows)
+}
+
 pub(crate) fn match_clause(
     ctx: ExecCtx<'_>,
     rows: Vec<Row>,
@@ -584,11 +615,14 @@ pub(crate) fn match_clause(
     match_mode: MatchMode,
     patterns: &[PathPattern],
     where_clause: Option<&Expr>,
-    mut cap: Option<&mut MatchCap<'_>>,
-    projection: Option<&SinkProjection<'_>>,
-    fold: Option<&dyn RowFold>,
-    cache: Option<&MatchStageCache<'_>>,
-) -> Result<Vec<Row>> {
+    stage: MatchClauseStage<'_, '_, '_>,
+) -> Result<(Vec<Row>, KernelRung)> {
+    let MatchClauseStage {
+        mut cap,
+        projection,
+        fold,
+        cache,
+    } = stage;
     let ExecCtx { graph, params, .. } = ctx;
     let mut out = Vec::new();
     let mut out_retained = graph.retain_bytes(0)?;
@@ -646,6 +680,7 @@ pub(crate) fn match_clause(
         prepared
     };
 
+    let mut rung = ShortestRungFold::default();
     for row in rows {
         graph.cancel_tick()?;
         if cap.as_ref().is_some_and(|c| c.full()) {
@@ -662,7 +697,7 @@ pub(crate) fn match_clause(
         let mut matched = if binds_a_null_in_any(patterns, &row) {
             Vec::new()
         } else {
-            match_paths(
+            let (matched, row_rung) = match_paths(
                 ctx,
                 resolved,
                 match_mode,
@@ -670,7 +705,9 @@ pub(crate) fn match_clause(
                 &residual,
                 cap.as_deref_mut(),
                 reduce.as_ref(),
-            )?
+            )?;
+            rung.merge(row_rung);
+            matched
         };
         // A reduce already applied the inline predicates, the WHERE, and
         // any projection in the sink.
@@ -733,7 +770,7 @@ pub(crate) fn match_clause(
         }
     }
     Row::share_schemas(&mut out);
-    Ok(out)
+    Ok((out, rung.rung()))
 }
 
 pub(crate) fn bind_pattern_nulls(row: &mut Row, patterns: &[PathPattern]) {
@@ -766,7 +803,7 @@ pub(crate) fn match_paths(
     residual: &Residual<'_>,
     mut cap: Option<&mut MatchCap<'_>>,
     reduce: Option<&MatchReduce<'_>>,
-) -> Result<Vec<Row>> {
+) -> Result<(Vec<Row>, ShortestRungFold)> {
     // LABS-348: the base row, kept for the pattern-0→pattern-1
     // boundary's hub-join attempt below — the join's shape gate reads
     // the incoming row's bindings and its side-B enumeration seeds from
@@ -784,6 +821,7 @@ pub(crate) fn match_paths(
         crate::workspace::binding_bytes(&current)
     })?;
     let last = patterns.len().saturating_sub(1);
+    let mut rung = ShortestRungFold::default();
     for (pi, (p, filters)) in resolved.iter().enumerate() {
         // LABS-348: at the pattern-0→pattern-1 boundary, try the hub
         // join — the two-pattern comma join through one shared hub
@@ -811,7 +849,7 @@ pub(crate) fn match_paths(
                 reduce,
                 cap.as_deref_mut(),
             )? {
-                return Ok(out);
+                return Ok((out, rung));
             }
         }
         let mut next = Vec::new();
@@ -855,7 +893,7 @@ pub(crate) fn match_paths(
                 } else {
                     used
                 };
-            let mut matched = {
+            let (mut matched, disposition) = {
                 // The last pattern owns the cap/reduce and finishes its
                 // rows (the used-rel carry dropped); every earlier pattern
                 // carries `used` forward. The tail is decided once per
@@ -878,6 +916,7 @@ pub(crate) fn match_paths(
                     tail,
                 )?
             };
+            rung.absorb(disposition);
             if let Some(prior_used) = &prior_used {
                 for (_, used) in &mut matched {
                     *used = prior_used.clone();
@@ -904,9 +943,9 @@ pub(crate) fn match_paths(
         current = next;
         batch = next_charge;
         if current.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), rung));
         }
     }
     drop(batch);
-    Ok(current.into_iter().map(|(r, _)| r).collect())
+    Ok((current.into_iter().map(|(r, _)| r).collect(), rung))
 }

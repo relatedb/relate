@@ -15,12 +15,13 @@ use relate_core::Result;
 use relate_ir::{MatchMode, PathPattern};
 
 use crate::ctx::ExecCtx;
+use crate::metrics::KernelRung;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::RelFilter;
 use crate::row::Row;
 
 use super::expand::match_resolved_path;
-use super::gpm::{match_gpm_path, GpmFilters, RouteCaches};
+use super::gpm::{match_gpm_path, GpmDisposition, GpmFilters, RouteCaches};
 use super::pattern_policies::{MatchTail, Matched};
 use super::pushdown::Residual;
 use super::rider::{PathSink, Rider};
@@ -108,6 +109,38 @@ impl<'a> ResolvedPatterns<'a> {
     }
 }
 
+/// The GPM dispositions one clause's path matches produced: the clause
+/// ran on the shortest-path route only when some match routed and none
+/// walked.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ShortestRungFold {
+    routed: bool,
+    walked: bool,
+}
+
+impl ShortestRungFold {
+    pub(crate) fn absorb(&mut self, disposition: Option<GpmDisposition>) {
+        match disposition {
+            Some(GpmDisposition::Routed) => self.routed = true,
+            Some(GpmDisposition::Walked) => self.walked = true,
+            None => {}
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: ShortestRungFold) {
+        self.routed |= other.routed;
+        self.walked |= other.walked;
+    }
+
+    pub(crate) fn rung(self) -> KernelRung {
+        if self.routed && !self.walked {
+            KernelRung::ShortestRoute
+        } else {
+            KernelRung::Walker
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn match_one_path(
     ctx: ExecCtx<'_>,
@@ -119,7 +152,7 @@ pub(crate) fn match_one_path(
     residual: &Residual<'_>,
     rider: Option<&mut Rider<'_, '_>>,
     tail: MatchTail<'_>,
-) -> Result<Matched> {
+) -> Result<(Matched, Option<GpmDisposition>)> {
     // The one engine fork: GPM shapes (and REPEATABLE ELEMENTS) walk the
     // GPM engine, everything else the classic walk — the single spelling
     // of the choice (exists_probe::seek routes through here too, with a
@@ -141,6 +174,7 @@ pub(crate) fn match_one_path(
             match_gpm_path(
                 ctx, path, table, caches, row, used, match_mode, tail, residual, rider,
             )
+            .map(|(rows, disposition)| (rows, Some(disposition)))
         }
         PathFilters::Classic { rels, plans } => {
             // The classic walk's sink follows the rider — the one rider→sink
@@ -156,7 +190,7 @@ pub(crate) fn match_one_path(
             // the first rel seeks the rel directly instead of scanning every
             // node's adjacency; a Gone seek matches nothing (zero rows).
             match_resolved_path(ctx, path, rels, plans, residual, row, used, &mut sink)?;
-            Ok(out)
+            Ok((out, None))
         }
     }
 }

@@ -29,7 +29,10 @@ impl Search<'_, '_> {
                 self.each_hop(cur, |n, _| {
                     // Stop inserting at `cap + 1`: the set never holds
                     // more, whatever a hub's degree.
-                    if seen.len() <= cap && n != origin && seen.insert(n) {
+                    if seen.len() > cap || n == origin || !seen.insert(n) {
+                        return Ok(());
+                    }
+                    if self.admits_interior(n)? {
                         next.push(n);
                     }
                     Ok(())

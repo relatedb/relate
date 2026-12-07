@@ -85,3 +85,10 @@ non-PROFILEd statement pays nothing beyond the ladder's own dispatch, and
 the hot loop is untouched. The engine mode is diagnostic-only and retires
 with the switch it names; the rung vocabulary is additive and can grow
 with the rungs.
+
+## Later references
+
+[ADR-0808](./0808-shortest-route-qpp-where-anchors-and-observability.md): extends the `KernelRung` vocabulary with `ShortestRoute` (wire name
+`shortest-route`) so `MATCH` clauses served by `shortest_route` without
+falling back to the enumeration walker are distinguishable from `walker` in
+`PROFILE` output across all surfaces.

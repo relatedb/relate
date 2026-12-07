@@ -15,7 +15,7 @@ use super::{
 };
 use crate::eval::where_clause_holds;
 use crate::exec::candidates::TopWindow;
-use crate::exec::match_clause::match_clause;
+use crate::exec::match_clause::match_clause_rows;
 use crate::row::Row;
 
 /// The deferred shape: matching the pattern first and filtering each row's
@@ -40,18 +40,7 @@ pub(super) fn deferred_search_rows(
     // the score-referencing conjuncts post-filter once in
     // `search_match_clause` — the ADR-0678 split, so this probe never
     // sees a score and reads the plain row.
-    let matched = match_clause(
-        ctx,
-        vec![input.clone()],
-        false,
-        match_mode,
-        patterns,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )?;
+    let matched = match_clause_rows(ctx, vec![input.clone()], match_mode, patterns, None)?;
     // The clause's window, stated once from the input row (the window
     // expressions never read a pattern binding — the front rejects that
     // — so one statement serves every row and every growth round; see

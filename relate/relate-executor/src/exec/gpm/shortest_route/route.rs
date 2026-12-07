@@ -2,31 +2,25 @@
 //! resolved once, picks the searches; each (start, end) partition binds
 //! its selected trails the way the GPM walker does.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use relate_core::{Error, NodeId, RelId, Result, Value};
 use relate_ir::{NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::{NodeBytecode, PreparedBytecode};
-use crate::eval::predicate_holds;
 use crate::exec::candidates::node_ok;
-use crate::exec::gpm::{gpm_bind_node, unbounded_dfs_cap};
-use crate::exec::kernels::program::InternedLabels;
+use crate::exec::gpm::{gpm_bind_candidate_row, gpm_bind_node, unbounded_dfs_cap};
 use crate::pattern_walk::{bind_path_names, bind_rel_stub_list, memoized_path_rung};
 use crate::row::{Row, RowRung};
 use crate::shortest::{path_from_trail, Search};
-use crate::ExecGraph;
 
 use super::super::sink::MatchedSink;
-use super::anchor::Anchor;
+use super::anchor::{Anchor, Way};
 use super::filters::{PathFilter, RouteFilters};
-use super::guard::{InnerNode, InnerPlan, Keep, QppInner, Shape};
+use super::guard::{Keep, Shape};
 use super::k_select;
-use super::memoised_verdicts;
-#[cfg(test)]
-use super::note_qpp_plan;
+use super::qpp_admission::{self, bind_qpp_inner, PreparedQpp, QppFilters};
 use super::rel_admission;
 use super::trail_walk;
 use super::RouteCaches;
@@ -142,16 +136,17 @@ impl<'a> Route<'a> {
             (None, true) => PartitionArm::Filtered,
             (None, false) => PartitionArm::Plain,
         };
-        let qpp_filters = shape
-            .qpp_inner
-            .as_ref()
-            .map(|inner| Rc::new(QppFilters::prepare(ctx, inner)));
-        let interior = qpp_filters.as_ref().map(|filters| {
-            let filters = Rc::clone(filters);
-            memoised_verdicts(move |id: NodeId| {
-                Ok(filters.head.admits(ctx, id, row)? && filters.tail.admits(ctx, id, row)?)
-            })
-        });
+        let (qpp_filters, interior, step) = match shape.qpp_inner.as_ref() {
+            Some(inner) => {
+                let PreparedQpp {
+                    filters,
+                    interior,
+                    step,
+                } = qpp_admission::prepare(ctx, inner, row, caches);
+                (Some(filters), Some(interior), step)
+            }
+            None => (None, None, None),
+        };
         let rel = shape.rel;
         let search = Search {
             graph: ctx.graph,
@@ -159,6 +154,7 @@ impl<'a> Route<'a> {
             // table; the clone shares its Arc, never re-resolves.
             types: shape.filter.types.clone(),
             dir: rel.direction,
+            reversed: false,
             min: shape.min,
             max: shape.max.unwrap_or(u32::MAX),
             all: shape.selection.all(),
@@ -167,6 +163,7 @@ impl<'a> Route<'a> {
             bfs: Some(&caches.bfs),
             interior,
             rels: prepared.admission,
+            step,
         };
         let route = Self {
             ctx,
@@ -214,17 +211,6 @@ impl<'a> Route<'a> {
         matches!(self.arm, PartitionArm::Filtered)
     }
 
-    /// The fan drivers' productivity fact, the one home of the rule
-    /// [`retires`](super::far_set::retires) reads: a level produced a row
-    /// (`emitted` grew past `before`) and may end a first-layer spelling —
-    /// never the origins' own level (`own_level`: its depth-0 layer carries
-    /// the origin's closed trails or zero-length path, which a shorter open
-    /// trail still beats), and never a filtered route, whose shortest
-    /// *satisfying* trail can be longer than the layer's depth.
-    pub(super) fn productive(&self, own_level: bool, before: usize) -> bool {
-        !own_level && !self.filtered() && self.emitted() > before
-    }
-
     /// The deepest length a trail walk explores: the one GPM bound policy
     /// — a bounded pattern keeps its written bound, an unbounded one takes
     /// the engine's unbounded DFS cap (`unbounded_dfs_cap`), the same
@@ -243,17 +229,15 @@ impl<'a> Route<'a> {
     /// Push every selected row into `out` as it is bound: the row's
     /// anchoring, resolved once, picks the searches. A pattern whose
     /// minimum exceeds its maximum matches nothing (no row, no decline —
-    /// the route took it). Declining is the anchoring's job
-    /// ([`Route::anchor`], beside the constructor's declines), never the
-    /// run's: once an anchor exists, every row it binds is pushed. The run
-    /// stops early once the sink is halted.
-    pub(super) fn run(&self, out: &mut MatchedSink<'_, '_>) -> Result<bool> {
+    /// the route took it). Declining is the constructor's job
+    /// ([`Route::try_new`]), never the run's: the anchoring
+    /// ([`Route::anchor`]) always answers, and every row it binds is
+    /// pushed. The run stops early once the sink is halted.
+    pub(super) fn run(&self, out: &mut MatchedSink<'_, '_>) -> Result<()> {
         if self.search.min > self.search.max {
-            return Ok(true);
+            return Ok(());
         }
-        let Some(anchor) = self.anchor()? else {
-            return Ok(false);
-        };
+        let anchor = self.anchor()?;
         #[cfg(test)]
         super::anchor::note_anchor(anchor.arm());
         match anchor {
@@ -269,7 +253,7 @@ impl<'a> Route<'a> {
                 self.each_of(&starts, |s| self.self_partition(s, out))?;
             }
         };
-        Ok(true)
+        Ok(())
     }
 
     /// Whether the search can decide every predicate it must evaluate, against
@@ -280,7 +264,7 @@ impl<'a> Route<'a> {
     /// `MATCH` binds is not decidable while the search runs. The route would
     /// pick the trail it cannot check and the caller's later predicate pass
     /// would then reject that already-chosen answer, hiding a longer trail
-    /// that satisfies it — so [`Self::run`] declines such a pattern to
+    /// that satisfies it — so [`Self::try_new`] declines such a pattern to
     /// enumeration, which applies the predicate to the complete row instead of
     /// guessing at a partial one.
     fn predicates_decidable(&self, filter: &PathFilter<'_>) -> bool {
@@ -345,11 +329,7 @@ impl<'a> Route<'a> {
     /// `id` fails the pattern or its binding — the one admission-then-bind
     /// spelling the start partition and the endpoint listing share.
     pub(super) fn bind_candidate(&self, id: NodeId, np: &NodePattern) -> Result<Option<Row>> {
-        if !self.node_ok(id, np, self.row)? {
-            return Ok(None);
-        }
-        let mut row = self.row.clone();
-        Ok(gpm_bind_node(self.ctx.graph, np, id, &mut row).then_some(row))
+        gpm_bind_candidate_row(self.ctx.graph, self.ctx.params, np, id, self.row)
     }
 
     /// Both endpoints fixed, a real (s, e) pair: the pair search for
@@ -420,8 +400,23 @@ impl<'a> Route<'a> {
         let Some(filters) = self.qpp_filters.as_ref() else {
             return Ok(true);
         };
-        Ok(filters.head.admits(self.ctx, head_at, self.row)?
-            && filters.tail.admits(self.ctx, tail_at, self.row)?)
+        filters.admits_endpoints(self.ctx, head_at, tail_at, self.row)
+    }
+
+    /// Whether a fan search expands past `origin`'s own level: the
+    /// pattern allows a positive length and, for a 1-hop QPP, `origin`
+    /// passes the boundary filter of the side the fan drives from.
+    pub(super) fn origin_expands(&self, origin: NodeId, way: Way) -> Result<bool> {
+        if self.search.max == 0 {
+            return Ok(false);
+        }
+        let Some(filters) = self.qpp_filters.as_ref() else {
+            return Ok(true);
+        };
+        match way {
+            Way::Forward => filters.admits_head(self.ctx, origin, self.row),
+            Way::Backward => filters.admits_tail(self.ctx, origin, self.row),
+        }
     }
 
     /// The unselected partition: every trail the search holds between the
@@ -582,131 +577,4 @@ impl<'a> Route<'a> {
     pub(super) fn emitted(&self) -> usize {
         self.emitted.get()
     }
-}
-
-/// Lazy bytecode state: unparsed constants until the first candidate
-/// actually reaches this node's property evaluation, matching walker error
-/// semantics when zero interior nodes are visited.
-struct LazyBytecode {
-    code: NodeBytecode,
-    prep: Option<PreparedBytecode<'static>>,
-}
-
-impl LazyBytecode {
-    fn new(code: NodeBytecode) -> Self {
-        Self { code, prep: None }
-    }
-
-    fn admits(&mut self, ctx: ExecCtx<'_>, id: NodeId) -> Result<bool> {
-        let prep = match &mut self.prep {
-            Some(prep) => prep,
-            slot @ None => {
-                *slot = Some(self.code.clone().prepare_owned(ctx)?);
-                slot.as_mut().expect("assigned above")
-            }
-        };
-        prep.admits(ctx, id)
-    }
-}
-
-enum InnerNodeFilter<'a> {
-    Fast {
-        labels: InternedLabels<'a>,
-        bytecode: Option<Box<RefCell<LazyBytecode>>>,
-    },
-    Fallback(&'a NodePattern),
-}
-
-impl<'a> InnerNodeFilter<'a> {
-    fn prepare(ctx: ExecCtx<'a>, node: &InnerNode<'a>) -> Self {
-        #[cfg(test)]
-        note_qpp_plan(node.plan.kind());
-        match &node.plan {
-            InnerPlan::LabelsOnly => Self::Fast {
-                labels: InternedLabels::resolve(ctx, node.pattern),
-                bytecode: None,
-            },
-            InnerPlan::Bytecode(code) => Self::Fast {
-                labels: InternedLabels::resolve(ctx, node.pattern),
-                bytecode: Some(Box::new(RefCell::new(LazyBytecode::new(code.clone())))),
-            },
-            InnerPlan::Fallback => Self::Fallback(node.pattern),
-        }
-    }
-
-    fn admits(&self, ctx: ExecCtx<'_>, id: NodeId, row: &Row) -> Result<bool> {
-        match self {
-            Self::Fast { labels, bytecode } => {
-                if !labels.admits(ctx.graph, id) {
-                    return Ok(false);
-                }
-                match bytecode {
-                    Some(cell) => cell.borrow_mut().admits(ctx, id),
-                    None => Ok(true),
-                }
-            }
-            Self::Fallback(np) => qpp_node_ok(ctx, id, np, row),
-        }
-    }
-}
-
-/// Prepared boundary node filters for both endpoints of a 1-hop QPP unit.
-struct QppFilters<'a> {
-    head: InnerNodeFilter<'a>,
-    tail: InnerNodeFilter<'a>,
-}
-
-impl<'a> QppFilters<'a> {
-    fn prepare(ctx: ExecCtx<'a>, inner: &QppInner<'a>) -> Self {
-        let head = InnerNodeFilter::prepare(ctx, &inner.head);
-        let tail = InnerNodeFilter::prepare(ctx, &inner.tail);
-        Self { head, tail }
-    }
-}
-
-/// Bind group-variable lists for a 1-hop QPP's inner head and tail nodes along
-/// `trail`.
-fn bind_qpp_inner(
-    row: &mut Row,
-    graph: &ExecGraph<'_>,
-    inner: &QppInner<'_>,
-    s: NodeId,
-    trail: &[RelId],
-) {
-    if inner.head.pattern.variable.is_none() && inner.tail.pattern.variable.is_none() {
-        return;
-    }
-    let path = path_from_trail(graph, s, trail);
-    let node_vals: Vec<Value> = path
-        .nodes
-        .into_iter()
-        .map(|n| Value::Node(n.into()))
-        .collect();
-    let k = trail.len();
-    let heads = &node_vals[..k];
-    let tails = &node_vals[1..];
-    for (var, slice) in [
-        (inner.head.pattern.variable.as_ref(), heads),
-        (inner.tail.pattern.variable.as_ref(), tails),
-    ] {
-        if let Some(var) = var {
-            row.insert(var.to_string(), Value::List(slice.to_vec().into()));
-        }
-    }
-}
-
-/// Evaluate a 1-hop QPP inner node pattern (labels, property map, and optional
-/// inline `WHERE`) against `id` using general tree evaluation.
-fn qpp_node_ok(ctx: ExecCtx<'_>, id: NodeId, np: &NodePattern, row: &Row) -> Result<bool> {
-    if !node_ok(ctx.graph, id, np, row, ctx.params)? {
-        return Ok(false);
-    }
-    let Some(where_expr) = &np.where_clause else {
-        return Ok(true);
-    };
-    let mut probe = row.clone();
-    if !gpm_bind_node(ctx.graph, np, id, &mut probe) {
-        return Ok(false);
-    }
-    predicate_holds(ctx.graph, &probe, where_expr, ctx.params)
 }

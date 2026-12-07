@@ -422,6 +422,8 @@ pub enum KernelRung {
     Chain { hops: usize },
     /// The frontier-NFA rung over the BFS (ADR-0478).
     FrontierNfa,
+    /// The shortest-path BFS route (ADR-0186).
+    ShortestRoute,
     /// The per-row walker — every gate's decline.
     Walker,
 }
@@ -436,6 +438,7 @@ impl KernelRung {
         match self {
             KernelRung::Chain { .. } => relate_model::wire::KernelRungWire::CHAIN,
             KernelRung::FrontierNfa => relate_model::wire::KernelRungWire::FRONTIER_NFA,
+            KernelRung::ShortestRoute => relate_model::wire::KernelRungWire::SHORTEST_ROUTE,
             KernelRung::Walker => relate_model::wire::KernelRungWire::WALKER,
         }
     }

@@ -104,6 +104,30 @@ fn explain_reports_the_pattern_engine_rung() {
     );
 }
 
+#[test]
+fn profile_names_the_shortest_route_rung_for_a_shortest_pattern() {
+    let mut conn = connection();
+    ring(&mut conn);
+    let result = conn
+        .query("PROFILE MATCH p = SHORTEST 1 (x:Geo {id:'n0'})-[:LINK]-+(y:Geo {id:'n3'}) RETURN p")
+        .unwrap();
+    let node = served(plan(&result)).expect("a rung served the MATCH clause");
+    assert_eq!(
+        rung(node),
+        Some(relate::KernelRung::ShortestRoute),
+        "the shortest-path shape runs the shortest-route rung"
+    );
+    assert_eq!(
+        wire_arg(node, "KernelRung"),
+        Some(relate::Value::String("shortest-route".into())),
+    );
+    assert_eq!(
+        wire_arg(node, "KernelHops"),
+        None,
+        "only the chain rung carries a hop count"
+    );
+}
+
 /// A `SEARCH` `MATCH` runs the per-row walker directly
 /// (`search_match_clause`), never the ladder, so its record names the
 /// walker — the rung that actually served the pattern (LABS-1117).

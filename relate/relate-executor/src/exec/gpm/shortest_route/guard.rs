@@ -5,19 +5,19 @@ use std::collections::{BTreeMap, HashSet};
 
 use relate_core::Value;
 use relate_ir::{
-    label_expr_vars, pattern_prop_key, Expr, MatchMode, NodePattern, PathMode, PathPattern,
-    PathSelector, PatternElement, QuantifiedPathPattern, RelPattern,
+    MatchMode, NodePattern, PathMode, PathPattern, PathSelector, PatternElement, RelPattern,
 };
-use relate_names::NamedToken;
 
-use crate::eval::{bound_is_row_invariant, bytecode::NodeBytecode, expr_vars};
+use crate::eval::expr_vars;
 use crate::row::{row_bound, Row};
 use crate::shortest::followable;
 
 use super::super::selector::resolve_gpm_count;
 use super::super::{GpmFilters, Slot};
-use crate::pattern_walk::RelFilter;
+use crate::pattern_walk::{rel_predicates_admissible, RelFilter};
 use crate::shortest::CommonEndNodes;
+
+use super::qpp_shape::QppInner;
 
 /// Which shortest-path spelling a routed pattern is: the one fact the
 /// element decode cannot read off the lowered pattern. The function and
@@ -106,61 +106,6 @@ impl Selection {
             Selection::Single | Selection::AllShortest => None,
         }
     }
-}
-
-/// How one inner boundary node of a 1-hop QPP evaluates its predicates.
-#[derive(Clone, Debug)]
-pub(super) enum InnerPlan {
-    /// Bare node or static labels only — no property map or inline `WHERE`.
-    LabelsOnly,
-    /// Property entries and/or inline `WHERE` compiled to flat bytecode (ADR-0720).
-    Bytecode(NodeBytecode),
-    /// Predicates outside the bytecode vocabulary (e.g. outer row variable
-    /// references) or dynamic label expression; evaluated via general tree eval.
-    Fallback,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InnerPlanKind {
-    LabelsOnly,
-    Bytecode,
-    Fallback,
-}
-
-#[cfg(test)]
-impl InnerPlan {
-    pub(crate) fn kind(&self) -> InnerPlanKind {
-        match self {
-            Self::LabelsOnly => InnerPlanKind::LabelsOnly,
-            Self::Bytecode(_) => InnerPlanKind::Bytecode,
-            Self::Fallback => InnerPlanKind::Fallback,
-        }
-    }
-}
-
-/// An inner boundary node pattern paired with its compiled evaluation plan.
-#[derive(Clone)]
-pub(super) struct InnerNode<'p> {
-    pub(super) pattern: &'p NodePattern,
-    pub(super) plan: InnerPlan,
-}
-
-impl<'p> InnerNode<'p> {
-    fn new(pattern: &'p NodePattern) -> Self {
-        Self {
-            plan: compile_inner_node_plan(pattern),
-            pattern,
-        }
-    }
-}
-
-/// Inner boundary node patterns and compiled plans of a 1-hop quantified path
-/// pattern `((head)-[rel]-(tail)){m,n}`.
-#[derive(Clone)]
-pub(super) struct QppInner<'p> {
-    pub(super) head: InnerNode<'p>,
-    pub(super) tail: InnerNode<'p>,
 }
 
 /// The three elements of a routed pattern and its selector kind.
@@ -358,7 +303,7 @@ fn routed_hop<'p>(
             if let Some(rel) = qpp.implicit_var_length_rel() {
                 (rel, filter, None, qpp.min, qpp.max)
             } else {
-                let (rel, inner) = qpp_hop(path, start, end, qpp, row)?;
+                let (rel, inner) = QppInner::decode(path, start, end, qpp, row)?;
                 (rel, filter, Some(inner), qpp.min, qpp.max)
             }
         }
@@ -379,170 +324,6 @@ fn routed_hop<'p>(
         spelling,
         match_mode,
     })
-}
-
-/// Match and validate a general 1-hop QPP element `((head)-[rel]-(tail)){m,n}`
-/// eligible for shortest-route search with interior pruning.
-fn qpp_hop<'p>(
-    path: &'p PathPattern,
-    start: &'p NodePattern,
-    end: &'p NodePattern,
-    qpp: &'p QuantifiedPathPattern,
-    row: &Row,
-) -> Option<(&'p RelPattern, QppInner<'p>)> {
-    if qpp.subpath_variable.is_some() || qpp.where_clause.is_some() {
-        return None;
-    }
-    let [PatternElement::Node(head), PatternElement::Relationship(rel), PatternElement::Node(tail)] =
-        qpp.elements.as_slice()
-    else {
-        return None;
-    };
-    if rel.var_length
-        // ADR-0776: the same per-relationship decidability the outer hop
-        // gate applies — an inner rel `WHERE`/property map rides the
-        // admission when decidable, the walk otherwise.
-        || !rel_predicates_admissible(rel, row)
-        || !qpp_inner_compatible(path, start, rel, end, head, tail, row)
-    {
-        return None;
-    }
-    let head = InnerNode::new(head);
-    let tail = InnerNode::new(tail);
-    Some((rel, QppInner { head, tail }))
-}
-
-/// Compile a 1-hop QPP inner node pattern into its [`InnerPlan`].
-fn compile_inner_node_plan(np: &NodePattern) -> InnerPlan {
-    if !np.labels_serve_by_name() {
-        return InnerPlan::Fallback;
-    }
-    // One match over the property map: the entries the bytecode reads,
-    // with the labels-only case derived from what it found (no inline
-    // WHERE, no map entries).
-    let map_entries: Vec<(NamedToken, &Expr)> = match &np.properties {
-        None => Vec::new(),
-        Some(Expr::Map(entries)) => {
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, value) in entries {
-                if !bound_is_row_invariant(value) {
-                    return InnerPlan::Fallback;
-                }
-                out.push((pattern_prop_key(&np.prop_keys, key), value));
-            }
-            out
-        }
-        Some(_) => return InnerPlan::Fallback,
-    };
-    if np.where_clause.is_none() && map_entries.is_empty() {
-        return InnerPlan::LabelsOnly;
-    }
-    match NodeBytecode::compile_entries_and_exprs(
-        np.variable.as_ref(),
-        map_entries,
-        np.where_clause.as_ref(),
-    ) {
-        Some(code) => InnerPlan::Bytecode(code),
-        None => InnerPlan::Fallback,
-    }
-}
-
-/// Whether an inner node pattern's expressions (properties, inline WHERE,
-/// and label expression) read only its own variable or variables already bound in `row`.
-fn reads_only_own_or_bound(np: &NodePattern, row: &Row) -> bool {
-    let mut vars = HashSet::new();
-    if let Some(props) = &np.properties {
-        expr_vars(props, &mut vars);
-    }
-    if let Some(w) = &np.where_clause {
-        expr_vars(w, &mut vars);
-    }
-    if let Some(le) = &np.label_expr {
-        label_expr_vars(le, &mut vars);
-    }
-    vars_read_only_own_or_bound(&vars, np.variable.as_ref(), row)
-}
-
-/// The relationship pattern's inline predicate variables: the free names
-/// its property map and inline `WHERE` read — the one collection the
-/// guard's admissibility check and the admission's row-invariance fact
-/// share (ADR-0776), so one policy reads one spelling.
-pub(super) fn rel_inline_vars(rel: &RelPattern) -> HashSet<String> {
-    let mut vars = HashSet::new();
-    if let Some(props) = &rel.properties {
-        expr_vars(props, &mut vars);
-    }
-    if let Some(w) = &rel.where_clause {
-        expr_vars(w, &mut vars);
-    }
-    vars
-}
-
-/// Whether every collected name is `own` (when the element carries
-/// one): the own-name half of [`vars_read_only_own_or_bound`] — the
-/// ADR-0776 invariance question's narrower rule, so the admission's
-/// compile site reads the guard's own spelling instead of re-rolling
-/// it.
-pub(super) fn vars_read_only_own(
-    vars: &HashSet<String>,
-    own: Option<&relate_names::SmallName>,
-) -> bool {
-    vars.iter()
-        .all(|name| own.is_some_and(|v| v == name.as_str()))
-}
-
-/// Whether every collected name is `own` (when the element carries one)
-/// or already bound in `row`: the one own-or-bound rule the guard's
-/// element checks and the fold lowering read (ADR-0776). An empty
-/// collection is vacuously decidable, whatever `own`.
-pub(super) fn vars_read_only_own_or_bound(
-    vars: &HashSet<String>,
-    own: Option<&relate_names::SmallName>,
-    row: &Row,
-) -> bool {
-    let bound = row_bound(row);
-    vars.iter()
-        .all(|name| own.is_some_and(|v| v == name.as_str()) || bound(name.as_str()))
-}
-
-/// Whether a relationship pattern's own inline predicates — its property
-/// map and inline `WHERE` — read only the rel's own variable or names
-/// already bound in `row` (ADR-0776): the route can then decide them per
-/// relationship during the search. The node spelling above covers a
-/// node pattern's three surfaces; this one the rel's two — a rel
-/// carries no label expression, so the surfaces genuinely differ.
-fn rel_predicates_admissible(rel: &RelPattern, row: &Row) -> bool {
-    vars_read_only_own_or_bound(&rel_inline_vars(rel), rel.variable.as_ref(), row)
-}
-
-/// Whether `head` and `tail` of a 1-hop QPP are self-contained single-node
-/// patterns whose group variables do not collide with each other, the outer
-/// pattern, or the incoming row.
-fn qpp_inner_compatible(
-    path: &PathPattern,
-    start: &NodePattern,
-    rel: &RelPattern,
-    end: &NodePattern,
-    head: &NodePattern,
-    tail: &NodePattern,
-    row: &Row,
-) -> bool {
-    if head.variable.is_some() && head.variable == tail.variable {
-        return false;
-    }
-    let collides = |v: &relate_names::SmallName| {
-        start.variable.as_ref() == Some(v)
-            || rel.variable.as_ref() == Some(v)
-            || end.variable.as_ref() == Some(v)
-            || path.path_names().any(|p| p == v)
-            || v.with_str(row_bound(row))
-    };
-    for np in [head, tail] {
-        if np.variable.as_ref().is_some_and(collides) || !reads_only_own_or_bound(np, row) {
-            return false;
-        }
-    }
-    true
 }
 
 /// The route's reading of a resolved selector count and `GROUPS` flag. One

@@ -20,6 +20,7 @@ use relate_core::{NodeId, RelId, Result};
 use crate::exec::candidates::expect_enumerated_candidate;
 use crate::row::Row;
 use crate::shortest::class_walk::ClassWalk;
+use crate::shortest::Search;
 
 use super::super::selector::tie_break;
 use super::super::sink::MatchedSink;
@@ -42,20 +43,10 @@ pub(super) fn select_k(
     let mut walk = ClassWalk::new(&route.search, s, e);
     // Trails emitted (`Paths`) or non-empty classes completed (`Groups`).
     let mut taken = 0usize;
-    let mut endpoints_checked = false;
-    for length in route.shape.min..=max {
+    let mut class = |length: u32, out: &mut MatchedSink<'_, '_>| -> Result<bool> {
         if route.halted() {
-            break;
+            return Ok(true);
         }
-        if length > 0 && !endpoints_checked {
-            endpoints_checked = true;
-            if !route.qpp_endpoints_admitted(s, e)? {
-                break;
-            }
-        }
-        // Whether this class completed the selection: `k` trails (or
-        // groups) taken. A halted sink ends the walk through the one
-        // exit test below.
         let full = match keep {
             Keep::Groups(k) => {
                 let mut any = false;
@@ -84,11 +75,48 @@ pub(super) fn select_k(
                 taken >= k
             }
         };
-        if full || route.halted() || walk.unreachable() || walk.complete() {
+        Ok(full || route.halted() || walk.unreachable() || walk.complete())
+    };
+    if route.shape.min == 0 && class(0, out)? {
+        return Ok(());
+    }
+    if max == 0 {
+        return Ok(());
+    }
+    let Some(floor) = positive_floor(route, s, e)? else {
+        return Ok(());
+    };
+    for length in floor..=max {
+        if class(length, out)? {
             break;
         }
     }
     Ok(())
+}
+
+/// The first positive length a trail of the partition may have: `None`
+/// when the QPP endpoints are not admitted or a self-pair has no closed
+/// trail.
+fn positive_floor(route: &Route<'_>, s: NodeId, e: NodeId) -> Result<Option<u32>> {
+    if !route.qpp_endpoints_admitted(s, e)? {
+        return Ok(None);
+    }
+    let floor = route.shape.min.max(1);
+    if s != e {
+        return Ok(Some(floor));
+    }
+    Ok(shortest_closed(route, s)?.map(|len| len.max(floor)))
+}
+
+/// The length of the shortest closed trail through `s`, `None` when there is none.
+fn shortest_closed(route: &Route<'_>, s: NodeId) -> Result<Option<u32>> {
+    let search = Search {
+        all: false,
+        ..route.search.clone()
+    };
+    Ok(search.closed(s)?.first().map(|trail| {
+        u32::try_from(trail.len()).expect("a closed trail is bounded by the search's u32 max")
+    }))
 }
 
 /// One retained trail with the key the selector orders by.

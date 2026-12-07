@@ -68,6 +68,7 @@ exec/kernels/mod.rs::try_match_kernel # kernel rung result handed back to the la
 exec/label_set_groups.rs::group_label_sets # emits one row per distinct group key, bounded by the label-set map and charged to the expression budget (ADR-0589)
 exec/label_set_groups.rs::label_set_groups_result # the final page of the grouped answer, bounded by the label-set map and charged to the expression budget (ADR-0589)
 exec/match_clause.rs::match_clause # clause arm materializes its output rows; to be replaced by streaming
+exec/match_clause.rs::match_clause_rows # thin non-optional wrapper forwarding to allowlisted match_clause with MatchClauseStage::default(); no new container
 exec/match_clause.rs::match_paths # clause arm materializes its output rows; to be replaced by streaming
 exec/match_clause.rs::run_match_operator_ladder # rung result handed back to the clause driver, bounded by the rung's own breaker; returns LadderRun, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up
 exec/mod.rs::next_seeds # row-chunk or seed conversion at an operator boundary

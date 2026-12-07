@@ -15,8 +15,8 @@ use crate::shortest::test_support::counting_expands;
 use crate::UsedSet;
 
 use super::anchor::{take_anchor_arms, AnchorArm};
-pub(super) use super::guard::InnerPlanKind;
 use super::guard::{route_shape, Spelling};
+pub(super) use super::qpp_admission::InnerPlanKind;
 use super::{take_qpp_plans, take_route_runs, with_forced_gpm, GpmFilters};
 
 /// The match mode and first pattern of the statement's last `MATCH` clause.

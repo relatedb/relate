@@ -285,3 +285,8 @@ spellings' universal per-relationship clause folds, compiled into a
 per-relationship admission the shared search consults; this ADR's
 "no relationship property map, no inline relationship `WHERE`" exclusion
 is lifted by that decision.
+
+[ADR-0808](./0808-shortest-route-qpp-where-anchors-and-observability.md): 1-hop quantified path patterns now ride the route with group-level
+`WHERE` clauses (decomposed into `NodeBytecode`, `RelAdmission`, lazy
+constant checks, and direction-aware `StepAdmission`) and across `Pair`,
+`Fan`, and `Loop` anchors rather than declining to trail enumeration.

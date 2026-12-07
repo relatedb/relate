@@ -131,37 +131,50 @@ pub(crate) fn take_shortest_expands() -> u64 {
     EXPANDS.with(|c| c.replace(0))
 }
 
-/// A route's per-relationship admission (ADR-0776): the compiled
-/// predicate with its per-route memo, whether it reads only parameters
-/// (row-invariant, so the pair partition's reach cache may share its
-/// sets across the clause's rows) or the input row, and the serial id
-/// its route's clause-scoped caches minted for it — the reach cache's
-/// name for this one admission, never an allocation address a later
-/// route could reuse. One value on [`Search::rels`]; every derived
-/// search (`reversed`, a pair side, a closed-trail back search) clones
-/// it and shares the `Rc`, so one memo survives them all.
+/// A route's admission over one key — a relationship (ADR-0776), a
+/// forward-oriented step `(from, rid, to)`, or a 1-hop QPP's interior
+/// node: the compiled predicate with
+/// its per-route memo, whether it reads only parameters (row-invariant,
+/// so the pair partition's reach cache may share its sets across the
+/// clause's rows) or the input row, and the serial id its route's
+/// clause-scoped caches minted for it — the reach cache's name for this
+/// one admission, never an allocation address a later route could reuse.
+/// Every derived search (`reversed`, a pair side, a closed-trail back
+/// search) clones it and shares the `Rc`, so one memo survives them all.
 #[derive(Clone)]
-pub(crate) struct RelAdmission<'a> {
-    /// `Ok(true)` when `rid` may be followed — memoised inside, one
-    /// verdict per relationship per route whatever the searches scan.
-    check: Rc<dyn Fn(RelId) -> Result<bool> + 'a>,
-    /// Whether `check` reads only parameters (row-invariant).
+pub(crate) struct Admission<'a, K: Copy> {
+    check: AdmissionCheck<'a, K>,
     row_invariant: bool,
-    /// This admission's serial id, minted by the route's clause-scoped
-    /// caches.
     id: u64,
 }
 
-impl<'a> RelAdmission<'a> {
+/// An admission's compiled, memoised predicate over its key.
+pub(crate) type AdmissionCheck<'a, K> = Rc<dyn Fn(K) -> Result<bool> + 'a>;
+
+/// The per-relationship admission (ADR-0776).
+pub(crate) type RelAdmission<'a> = Admission<'a, RelId>;
+
+/// One followed step in the pattern's forward direction.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) struct Step {
+    pub(crate) from: NodeId,
+    pub(crate) rid: RelId,
+    pub(crate) to: NodeId,
+}
+
+/// The per-step admission over a [`Step`] in the pattern's forward
+/// direction.
+pub(crate) type StepAdmission<'a> = Admission<'a, Step>;
+
+/// The interior node admission of a 1-hop quantified path pattern.
+pub(crate) type InteriorAdmission<'a> = Admission<'a, NodeId>;
+
+impl<'a, K: Copy> Admission<'a, K> {
     /// The admission's constructor: the compiled check, its
     /// row-invariance fact (computed from the predicate's free
     /// variables — own-name-only reads parameters; a row-bound name
     /// does not), and the serial id the route's caches minted.
-    pub(crate) fn new(
-        check: Rc<dyn Fn(RelId) -> Result<bool> + 'a>,
-        row_invariant: bool,
-        id: u64,
-    ) -> Self {
+    pub(crate) fn new(check: AdmissionCheck<'a, K>, row_invariant: bool, id: u64) -> Self {
         Self {
             check,
             row_invariant,
@@ -169,9 +182,10 @@ impl<'a> RelAdmission<'a> {
         }
     }
 
-    /// Whether `rid` may be followed.
-    pub(crate) fn admits(&self, rid: RelId) -> Result<bool> {
-        (self.check)(rid)
+    /// Whether `key` is admitted — memoised inside the check when the
+    /// caller chose to memoise it.
+    pub(crate) fn admits(&self, key: K) -> Result<bool> {
+        (self.check)(key)
     }
 
     /// Whether the admission reads only parameters: row-invariant, so
@@ -199,6 +213,10 @@ pub(crate) struct Search<'a, 'g> {
     /// type.
     pub types: RelTypes,
     pub dir: Direction,
+    /// Whether this search runs opposite the pattern's forward direction
+    /// (flipped by [`Self::reversed`]); orients `(from, rid, to)` for
+    /// [`Self::step`] even when `dir` is [`Direction::Both`].
+    pub reversed: bool,
     pub min: u32,
     /// Longest trail in relationships; `u32::MAX` for no cap.
     pub max: u32,
@@ -218,13 +236,26 @@ pub(crate) struct Search<'a, 'g> {
     /// Optional admission predicate for interior nodes (used by 1-hop
     /// quantified path patterns carrying inner node labels or predicates).
     /// `None` admits every interior node without overhead.
-    pub interior: Option<Rc<dyn Fn(NodeId) -> Result<bool> + 'a>>,
+    pub interior: Option<InteriorAdmission<'a>>,
     /// Optional admission for the relationships the searches follow
     /// (ADR-0776): an inline rel `WHERE` or property map, or a lowered
     /// universal clause fold, the route compiled once. `None` admits
     /// every relationship without overhead; a set admission turns the
     /// hop reader's handoffs into one-hop batches.
     pub rels: Option<RelAdmission<'a>>,
+    /// Optional per-step admission over `(from, rid, to)` in the pattern's
+    /// forward direction.
+    pub step: Option<StepAdmission<'a>>,
+}
+
+/// Admit `key` through an optional [`Admission`]: an absent admission admits
+/// everything without overhead.
+#[inline]
+fn admits<K: Copy>(admission: Option<&Admission<'_, K>>, key: K) -> Result<bool> {
+    match admission {
+        None => Ok(true),
+        Some(admission) => admission.admits(key),
+    }
 }
 
 impl Search<'_, '_> {
@@ -235,10 +266,7 @@ impl Search<'_, '_> {
 
     /// Whether `node` may appear as an interior node on a searched path.
     pub(super) fn admits_interior(&self, node: NodeId) -> Result<bool> {
-        match &self.interior {
-            None => Ok(true),
-            Some(pred) => pred(node),
-        }
+        admits(self.interior.as_ref(), node)
     }
 
     /// Whether this search filters followed relationships through an
@@ -251,10 +279,16 @@ impl Search<'_, '_> {
     /// admission, the admission's memoised verdict otherwise.
     #[inline]
     pub(super) fn admits_rel(&self, rid: RelId) -> Result<bool> {
-        match &self.rels {
-            None => Ok(true),
-            Some(admission) => admission.admits(rid),
-        }
+        admits(self.rels.as_ref(), rid)
+    }
+
+    pub(super) fn filters_step(&self) -> bool {
+        self.step.is_some()
+    }
+
+    #[inline]
+    pub(super) fn admits_step(&self, from: NodeId, rid: RelId, to: NodeId) -> Result<bool> {
+        admits(self.step.as_ref(), Step { from, rid, to })
     }
 
     /// Degree of `node` along this search's direction and types — the
@@ -268,6 +302,7 @@ impl Search<'_, '_> {
     pub(crate) fn reversed(&self) -> Self {
         Self {
             dir: self.dir.flip(),
+            reversed: !self.reversed,
             ..self.clone()
         }
     }
@@ -275,7 +310,7 @@ impl Search<'_, '_> {
     /// Call `f` with each relationship followed out of `node` and the node
     /// it reaches.
     fn each_hop(&self, node: NodeId, mut f: impl FnMut(NodeId, RelId) -> Result<()>) -> Result<()> {
-        self.each_hop_batch_along(self.dir, node, |hops| {
+        self.each_hop_batch(node, |hops| {
             hops.iter().try_for_each(|hop| f(hop.peer, hop.rid))
         })
     }
@@ -289,33 +324,28 @@ impl Search<'_, '_> {
         node: NodeId,
         mut f: impl FnMut(NodeId, RelId) -> Result<()>,
     ) -> Result<()> {
-        self.each_hop_batch_with_buf(self.dir, buf, node, |hops| {
+        self.each_hop_batch_with_buf(buf, node, |hops| {
             hops.iter().try_for_each(|hop| f(hop.peer, hop.rid))
         })
     }
 
     /// Call `f` once per batch of at most `HOP_BATCH` relationships
-    /// followed out of `node` along `dir`, each with the node it reaches,
-    /// resolved at the snapshot. This is the one place a node entry and
-    /// the relationships it follows are polled for cancellation
+    /// followed out of `node` along `self.dir`, each with the node it
+    /// reaches, resolved at the snapshot. This is the one place a node
+    /// entry and the relationships it follows are polled for cancellation
     /// (ADR-0757): the entry ticks once, and each batch ticks once per
     /// relationship it hands out, so callers do not tick again around a
     /// call. The window therefore counts relationships, not entries — a
     /// hub's one entry can follow thousands of relationships, and the
     /// kill latency stays bounded by one window of them.
     ///
-    /// The per-relationship admission (ADR-0776) sits between the
-    /// counted batch and the consumer: every scanned relationship still
+    /// The per-relationship (ADR-0776) and per-step admissions sit between
+    /// the counted batch and the consumer: every scanned relationship still
     /// ticks and counts — the window stays conservative — while the
     /// consumer sees only admitted hops, in one-hop batches while any
     /// admission is set; the no-admission search keeps its whole-batch
     /// handoffs.
-    fn each_hop_batch_along(
-        &self,
-        dir: Direction,
-        node: NodeId,
-        f: impl FnMut(&[PeerHop]) -> Result<()>,
-    ) -> Result<()> {
+    fn each_hop_batch(&self, node: NodeId, f: impl FnMut(&[PeerHop]) -> Result<()>) -> Result<()> {
         // Prefer the clause-hoisted `HopBuf` when available and not already
         // borrowed (e.g., by an enclosing `bidir` or re-entrant callback);
         // fall back to `self.scratch` for re-entrancy safety.
@@ -323,7 +353,7 @@ impl Search<'_, '_> {
             Some(mut bfs) => (std::mem::take(bfs.hop_buf_mut()), true),
             None => (std::mem::take(&mut *self.scratch.borrow_mut()), false),
         };
-        let result = self.each_hop_batch_with_buf(dir, &mut buf, node, f);
+        let result = self.each_hop_batch_with_buf(&mut buf, node, f);
         if from_bfs {
             if let Some(mut bfs) = self.bfs.and_then(|c| c.try_borrow_mut().ok()) {
                 *bfs.hop_buf_mut() = buf;
@@ -336,21 +366,28 @@ impl Search<'_, '_> {
 
     fn each_hop_batch_with_buf(
         &self,
-        dir: Direction,
         buf: &mut HopBuf,
         node: NodeId,
         mut f: impl FnMut(&[PeerHop]) -> Result<()>,
     ) -> Result<()> {
         self.graph.cancel_tick()?;
         self.graph
-            .try_for_each_hop_batch(node, dir, &self.types, buf, |hops| {
+            .try_for_each_hop_batch(node, self.dir, &self.types, buf, |hops| {
                 self.graph.cancel_ticks_n(hops.len())?;
                 note_expands(hops.len());
-                if !self.filters_rels() {
+                if !self.filters_rels() && !self.filters_step() {
                     return f(hops);
                 }
                 for hop in hops {
-                    if self.admits_rel(hop.rid)? {
+                    if !self.admits_rel(hop.rid)? {
+                        continue;
+                    }
+                    let (from, to) = if self.reversed {
+                        (hop.peer, node)
+                    } else {
+                        (node, hop.peer)
+                    };
+                    if self.admits_step(from, hop.rid, to)? {
                         f(std::slice::from_ref(hop))?;
                     }
                 }
@@ -359,15 +396,10 @@ impl Search<'_, '_> {
     }
 
     /// Every relationship followed out of `node`, with the node it reaches.
-    pub(crate) fn hops(&self, node: NodeId) -> Result<Vec<(NodeId, RelId)>> {
-        self.hops_along(self.dir, node)
-    }
-
-    /// [`Self::hops`] along `dir`.
-    fn hops_along(&self, dir: Direction, node: NodeId) -> Result<Vec<(NodeId, RelId)>> {
+    pub(crate) fn hops(&self, node: NodeId) -> Result<Vec<PeerHop>> {
         let mut out = Vec::new();
-        self.each_hop_batch_along(dir, node, |hops| {
-            out.extend(hops.iter().map(|hop| (hop.peer, hop.rid)));
+        self.each_hop_batch(node, |hops| {
+            out.extend_from_slice(hops);
             Ok(())
         })?;
         Ok(out)

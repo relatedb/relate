@@ -14,12 +14,15 @@ use relate_ir::{Expr, PathPattern, QuantifierKind, RelPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::{expr_vars, predicate_holds};
-use crate::pattern_walk::{rel_inline_where_ok, rel_predicate_row, rel_props_ok};
+use crate::pattern_walk::{
+    rel_inline_vars, rel_inline_where_ok, rel_predicate_row, rel_props_ok, vars_read_only_own,
+    vars_read_only_own_or_bound,
+};
 use crate::row::Row;
 use crate::shortest::RelAdmission;
 
 use super::filters::PathFilter;
-use super::guard::{rel_inline_vars, vars_read_only_own, vars_read_only_own_or_bound, Shape};
+use super::guard::Shape;
 use super::{memoised_verdicts, RouteCaches};
 
 /// Which universal fold a lowered conjunct is (ADR-0776): the
@@ -81,7 +84,12 @@ pub(super) fn prepare<'a>(
     filter: Option<PathFilter<'a>>,
 ) -> Prepared<'a> {
     let rel = shape.rel;
-    let has_pattern_part = rel.properties.is_some() || rel.where_clause.is_some();
+    let extra_rel: &[&'a Expr] = shape
+        .qpp_inner
+        .as_ref()
+        .map_or(&[], |inner| inner.extra_rel.as_slice());
+    let has_pattern_part =
+        rel.properties.is_some() || rel.where_clause.is_some() || !extra_rel.is_empty();
     let mut folds = Vec::new();
     let mut filter = filter;
     if let Some(filter) = &mut filter {
@@ -102,7 +110,14 @@ pub(super) fn prepare<'a>(
     let admission = if !has_pattern_part && folds.is_empty() {
         None
     } else {
-        Some(build(ctx, rel, row, caches.next_admission_id(), folds))
+        Some(build(
+            ctx,
+            rel,
+            extra_rel.to_vec(),
+            row,
+            caches.next_admission_id(),
+            folds,
+        ))
     };
     Prepared { admission, filter }
 }
@@ -111,6 +126,7 @@ pub(super) fn prepare<'a>(
 fn build<'a>(
     ctx: ExecCtx<'a>,
     rel: &'a RelPattern,
+    extra_rel: Vec<&'a Expr>,
     row: &Row,
     id: u64,
     folds: Vec<LoweredFold<'a>>,
@@ -118,22 +134,25 @@ fn build<'a>(
     // Row-invariance — the reach cache's `Shared` key (ADR-0776) —
     // holds when every contributed predicate reads only its own
     // variable: parameters need no row, a row-bound name does.
-    let row_invariant = own_vars_only(rel, &folds);
+    let row_invariant = own_vars_only(rel, &extra_rel, &folds);
     let row = row.clone();
     let check = memoised_verdicts(move |rid: RelId| {
         Ok(rel_props_ok(ctx.graph, rid, rel, &row, ctx.params)?
-            && rel_where_holds(ctx, &row, rel, rid)?
+            && rel_inline_where_ok(ctx.graph, &row, rel, &extra_rel, rid, |r, p| {
+                predicate_holds(ctx.graph, r, p, ctx.params)
+            })?
             && folds_hold(ctx, &row, &folds, rid)?)
     });
     RelAdmission::new(check, row_invariant, id)
 }
 
 /// Whether every contributed predicate reads only its own variable —
-/// the pattern's over its rel variable, each fold's over its iteration
-/// variable, both through the guard's own-name rule — and every one is
-/// row-stable. The admission then reads only parameters and behaves
-/// identically on every row, so one route's reach sets are valid for
-/// every row of the clause. (The guard's own-or-**bound** rule is the
+/// the pattern's (inline `WHERE` and the QPP group `WHERE`'s rel-only
+/// `extra_rel` conjuncts) over its rel variable, each fold's over its
+/// iteration variable, both through the guard's own-name rule — and every
+/// one is row-stable. The admission then reads only parameters and
+/// behaves identically on every row, so one route's reach sets are valid
+/// for every row of the clause. (The guard's own-or-**bound** rule is the
 /// decidability question; this is the narrower invariance one, so the
 /// tails differ.)
 ///
@@ -141,19 +160,20 @@ fn build<'a>(
 /// union: a fold's iteration variable may shadow a row-bound name the
 /// pattern's predicate reads, and the union would excuse that read,
 /// marking a row-varying admission row-invariant and letting one row's
-/// reach set answer another row's pairs. (Today's grammar keeps the two
-/// sources on disjoint spellings — the function forms admit no
-/// quantified pattern predicate — so the pooled excuse has no reachable
-/// spelling; the per-binder check holds regardless, for the day a
-/// spelling admits both.) A nondeterministic call or scope-bearing form
-/// ([`crate::eval::row_stable`]) is likewise row-varying: its verdicts
-/// differ per row, so its reach sets cannot be shared.
-fn own_vars_only(rel: &RelPattern, folds: &[LoweredFold<'_>]) -> bool {
-    let rel_vars = rel_inline_vars(rel);
+/// reach set answer another row's pairs. A nondeterministic call or
+/// scope-bearing form ([`crate::eval::row_stable`]) is likewise
+/// row-varying: its verdicts differ per row, so its reach sets cannot be
+/// shared.
+fn own_vars_only(rel: &RelPattern, extra_rel: &[&Expr], folds: &[LoweredFold<'_>]) -> bool {
+    let mut rel_vars = rel_inline_vars(rel);
+    for expr in extra_rel {
+        expr_vars(expr, &mut rel_vars);
+    }
     let pattern_ok = vars_read_only_own(&rel_vars, rel.variable.as_ref())
         && [rel.properties.as_ref(), rel.where_clause.as_ref()]
             .into_iter()
             .flatten()
+            .chain(extra_rel.iter().copied())
             .all(crate::eval::row_stable);
     pattern_ok
         && folds.iter().all(|fold| {
@@ -161,19 +181,6 @@ fn own_vars_only(rel: &RelPattern, folds: &[LoweredFold<'_>]) -> bool {
             expr_vars(fold.body, &mut vars);
             vars_read_only_own(&vars, Some(&fold.ident)) && crate::eval::row_stable(fold.body)
         })
-}
-
-/// The pattern's inline rel `WHERE` over one relationship — the strict
-/// read: the guard admitted the predicate as decidable per relationship
-/// (its free variables are the rel's own and row-bound names), so an
-/// unbound name cannot arise and no readiness deferral is needed. The
-/// absent gate and the stub row are the shared per-edge spelling
-/// (`rel_inline_where_ok`); the GPM walk's deferring read of the same
-/// gate is its own completion-check seam.
-fn rel_where_holds(ctx: ExecCtx<'_>, row: &Row, rel: &RelPattern, rid: RelId) -> Result<bool> {
-    rel_inline_where_ok(ctx.graph, row, rel, rid, |predicate_row, predicate| {
-        predicate_holds(ctx.graph, predicate_row, predicate, ctx.params)
-    })
 }
 
 /// One relationship against every lowered fold: the fold variable bound

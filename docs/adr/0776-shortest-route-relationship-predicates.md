@@ -119,3 +119,12 @@ parity against the forced fallback.
   already narrowed by [ADR-0600](./0600-keyword-selector-where-is-a-post-filter.md).
 - The sink's residual re-applies lowered conjuncts to every emitted row,
   so a lowering that misjudges a fold costs time, never a row.
+
+## Later references
+
+[ADR-0808](./0808-shortest-route-qpp-where-anchors-and-observability.md): extends `shortest_route` admission to 1-hop QPP group-level `WHERE`
+clauses (folding relationship-only conjuncts into this ADR's `RelAdmission`,
+single-node conjuncts into `NodeBytecode`, and cross-element conjuncts into
+a direction-aware `StepAdmission` beside it in the shared hop reader), lifts
+the pair-only anchor gate for 1-hop QPPs, and widens the reach cache key to
+cover step and interior admissions alongside relationship admissions.

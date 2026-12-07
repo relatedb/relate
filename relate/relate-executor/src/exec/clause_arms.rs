@@ -159,7 +159,7 @@ pub(super) fn exec_merge(
             std::slice::from_ref(&match_pattern),
             MatchMode::DifferentRelationships,
         );
-        let matched = match_paths(
+        let (matched, _) = match_paths(
             ExecCtx::new(graph, params),
             &resolved,
             MatchMode::DifferentRelationships,

@@ -22,8 +22,8 @@
 
 use relate_core::tokens::WorkspaceCharge;
 use relate_core::{NodeId, RelId, Result};
-use relate_ir::Direction;
 
+use crate::graph::PeerHop;
 use crate::hash_seed::IdMap;
 use crate::workspace::map_entries_bytes;
 use crate::UsedSet;
@@ -35,20 +35,19 @@ use super::Search;
 const RECORDED_ENTRIES: usize = 2;
 
 /// Every hop a recording ball's growth followed, keyed by the node it
-/// reached: the relationship and the scanned node it came from. Read against
-/// the walk's direction this is the walk's own step into the ball, answered
-/// without scanning the far node's adjacency.
+/// reached: the scanned node it came from (as `peer`) and the relationship.
+/// Read against the walk's direction this is the walk's own step into the
+/// ball, answered without scanning the far node's adjacency.
 #[derive(Default)]
 struct HopLog {
-    into: IdMap<NodeId, Vec<(NodeId, RelId)>>,
+    into: IdMap<NodeId, Vec<PeerHop>>,
     count: usize,
 }
 
 /// The distances to one node, layer by layer: a breadth-first ball grown
-/// along `dir` over the walk's one [`Search`].
+/// over its oriented [`Search`].
 struct Ball<'a, 'g> {
-    search: &'a Search<'a, 'g>,
-    dir: Direction,
+    search: Search<'a, 'g>,
     depth: IdMap<NodeId, u32>,
     frontier: Vec<NodeId>,
     radius: u32,
@@ -59,17 +58,11 @@ struct Ball<'a, 'g> {
 }
 
 impl<'a, 'g> Ball<'a, 'g> {
-    fn new(
-        search: &'a Search<'a, 'g>,
-        dir: Direction,
-        origin: NodeId,
-        log: Option<HopLog>,
-    ) -> Self {
+    fn new(search: Search<'a, 'g>, origin: NodeId, log: Option<HopLog>) -> Self {
         let mut depth = IdMap::default();
         depth.insert(origin, 0);
         Self {
             search,
-            dir,
             depth,
             frontier: vec![origin],
             radius: 0,
@@ -79,13 +72,13 @@ impl<'a, 'g> Ball<'a, 'g> {
     }
 
     /// A ball that only counts distances.
-    fn counting(search: &'a Search<'a, 'g>, dir: Direction, origin: NodeId) -> Self {
-        Self::new(search, dir, origin, None)
+    fn counting(search: Search<'a, 'g>, origin: NodeId) -> Self {
+        Self::new(search, origin, None)
     }
 
     /// A ball that also logs the hops it follows.
-    fn recording(search: &'a Search<'a, 'g>, dir: Direction, origin: NodeId) -> Self {
-        Self::new(search, dir, origin, Some(HopLog::default()))
+    fn recording(search: Search<'a, 'g>, origin: NodeId) -> Self {
+        Self::new(search, origin, Some(HopLog::default()))
     }
 
     /// Whether every node the ball can reach is already in it.
@@ -101,9 +94,12 @@ impl<'a, 'g> Ball<'a, 'g> {
         let next_depth = self.radius + 1;
         let mut next = Vec::new();
         for &cur in &self.frontier {
-            for (node, rid) in self.search.hops_along(self.dir, cur)? {
+            for PeerHop { peer: node, rid } in self.search.hops(cur)? {
                 if let Some(log) = self.log.as_mut() {
-                    log.into.entry(node).or_default().push((cur, rid));
+                    log.into
+                        .entry(node)
+                        .or_default()
+                        .push(PeerHop { peer: cur, rid });
                     log.count += 1;
                 }
                 if let std::collections::hash_map::Entry::Vacant(slot) = self.depth.entry(node) {
@@ -143,7 +139,7 @@ impl<'a, 'g> Ball<'a, 'g> {
     /// lands within `left - 1` of it, so the log answers once the ball has
     /// scanned that far (`left` at most its radius) or holds everything.
     /// `None` when there is no log or it cannot answer yet.
-    fn recorded_hops(&self, node: NodeId, left: usize) -> Option<Vec<(NodeId, RelId)>> {
+    fn recorded_hops(&self, node: NodeId, left: usize) -> Option<Vec<PeerHop>> {
         let log = self.log.as_ref()?;
         (self.radius as usize >= left || self.exhausted())
             .then(|| log.into.get(&node).cloned().unwrap_or_default())
@@ -217,7 +213,7 @@ impl TrailState {
 
 /// One walk frame: the hops out of a node and how many were tried.
 struct Frame {
-    hops: Vec<(NodeId, RelId)>,
+    hops: Vec<PeerHop>,
     next: usize,
 }
 
@@ -246,8 +242,8 @@ impl<'a, 'g> ClassWalk<'a, 'g> {
             search,
             start,
             end,
-            ball: Ball::recording(search, search.dir.flip(), end),
-            start_ball: Ball::counting(search, search.dir, start),
+            ball: Ball::recording(search.reversed(), end),
+            start_ball: Ball::counting(search.clone(), start),
             cut: true,
         }
     }
@@ -296,7 +292,7 @@ impl<'a, 'g> ClassWalk<'a, 'g> {
     /// adjacency is the answer. A recorded read leaves out the neighbours
     /// beyond the scanned layers, which the ball bound would have cut: unless
     /// the ball holds everything, that is a cut ([`Self::complete`]).
-    fn walk_hops(&mut self, node: NodeId, left: usize) -> Result<Vec<(NodeId, RelId)>> {
+    fn walk_hops(&mut self, node: NodeId, left: usize) -> Result<Vec<PeerHop>> {
         match self.ball.recorded_hops(node, left) {
             Some(hops) => {
                 self.search.graph.cancel_tick()?;
@@ -361,7 +357,7 @@ impl<'a, 'g> ClassWalk<'a, 'g> {
             next: 0,
         }];
         while let Some(frame) = frames.last_mut() {
-            let Some(&(next, rid)) = frame.hops.get(frame.next) else {
+            let Some(&PeerHop { peer: next, rid }) = frame.hops.get(frame.next) else {
                 frames.pop();
                 // Leave the hop that opened this frame, if any.
                 walk.leave();

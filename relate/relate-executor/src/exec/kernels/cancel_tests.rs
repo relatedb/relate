@@ -154,16 +154,11 @@ fn the_hash_join_observes_a_cancel_inside_its_pairing_loop() {
         panic!("MATCH");
     };
     let res = crate::exec::hash_join::with_min_side_rows(0, || {
-        crate::exec::match_clause::match_clause(
+        crate::exec::match_clause::match_clause_rows(
             ctx,
             vec![Row::new()],
-            false,
             MatchMode::DifferentRelationships,
             patterns,
-            None,
-            None,
-            None,
-            None,
             None,
         )
     });

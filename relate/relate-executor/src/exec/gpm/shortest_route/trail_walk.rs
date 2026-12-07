@@ -9,6 +9,7 @@
 
 use relate_core::{NodeId, RelId, Result};
 
+use crate::graph::PeerHop;
 use crate::row::Row;
 use crate::UsedSet;
 
@@ -19,7 +20,7 @@ use super::route::Route;
 /// the cursor into them. The trail and the used-set stay on the walk
 /// (`enter`/`leave`); the frame's hop list is node-degree-bounded.
 struct Level {
-    hops: Vec<(NodeId, RelId)>,
+    hops: Vec<PeerHop>,
     next: usize,
 }
 
@@ -106,7 +107,7 @@ impl<'r, 'a> TrailWalk<'r, 'a> {
                     }
                 }
             };
-            let (next, rid) = candidate;
+            let PeerHop { peer: next, rid } = candidate;
             if !self.enter(rid) {
                 continue;
             }

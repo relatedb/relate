@@ -52,11 +52,9 @@ fn enabled() -> bool {
 /// One origin's fan run: what every layer of its search needs beside the
 /// layer itself.
 struct FanRun<'r> {
-    origin: NodeId,
-    /// The way this fan runs and where its partitions get their start row,
-    /// one value ([`OriginRow`]): the way is derived from it, so the two
-    /// cannot disagree.
-    origin_row: OriginRow,
+    /// The origin and the way/start-row binding it carries ([`Lane`]), shared
+    /// with batched lanes so the way and the row cannot disagree.
+    lane: Lane,
     /// The listed far side with this origin's reached count ([`OneLane`]):
     /// a settled counter never exists without its far set. `None`: no
     /// listed far side — each reached node is tested against the end
@@ -85,6 +83,12 @@ impl OriginRow {
     }
 }
 
+/// One lane of a batched fan: its origin and the start row it bound.
+struct Lane {
+    origin: NodeId,
+    origin_row: OriginRow,
+}
+
 /// Which level of a batched fan one `fan_level` call drives — the mode as
 /// a type, not a bool: the origins' own level (depth 0, the self-pair
 /// partitions — no trail source, and no first-layer retirement) or a
@@ -96,6 +100,22 @@ enum SweepLevel {
     Own,
     /// A level the sweep reached: real (s, e) pairs.
     Swept,
+}
+
+impl SweepLevel {
+    /// Classify a layered search depth (`0` is the origin's own level).
+    fn from_depth(depth: u32) -> Self {
+        if depth == 0 {
+            Self::Own
+        } else {
+            Self::Swept
+        }
+    }
+
+    /// Whether this is the origin's own (depth-0) level.
+    fn is_own(self) -> bool {
+        matches!(self, Self::Own)
+    }
 }
 
 /// The set bits of `mask`, as lane numbers.
@@ -186,8 +206,7 @@ impl Route<'_> {
         // the run carries, so the two cannot disagree by construction.
         let search = origin_row.way().search(&self.search);
         let run = FanRun {
-            origin,
-            origin_row,
+            lane: Lane { origin, origin_row },
             far: far.map(OneLane::new),
         };
         search.dag_layers(origin, |layer| self.fan_layer(&layer, &run, out))?;
@@ -206,11 +225,7 @@ impl Route<'_> {
         run: &FanRun<'_>,
         out: &mut MatchedSink<'_, '_>,
     ) -> Result<bool> {
-        let FanRun {
-            origin,
-            origin_row,
-            far,
-        } = run;
+        let FanRun { lane, far } = run;
         // The layer rides the route's one per-candidate loop.
         let before = self.emitted();
         self.each_of(layer.nodes(), |far_node| {
@@ -221,17 +236,37 @@ impl Route<'_> {
                 .as_ref()
                 .is_none_or(|settled| settled.settle_if_hit(far_node));
             if admitted {
-                self.fan_partition(layer, *origin, far_node, origin_row, out)?;
+                self.fan_partition(layer, lane.origin, far_node, &lane.origin_row, out)?;
             }
             Ok(())
         })?;
-        let productive = self.productive(layer.nodes() == [*origin], before);
-        Ok(self.halted()
-            || retires(
-                far.as_ref().is_some_and(OneLane::done),
-                self.shape.spelling.first_layer_only(),
-                productive,
-            ))
+        let level = SweepLevel::from_depth(layer.depth());
+        let productive = self.productive(level, before);
+        let retired = retires(
+            far.as_ref().is_some_and(OneLane::done),
+            self.shape.spelling.first_layer_only(),
+            productive,
+        );
+        Ok(self.halted() || !self.lane_runs(lane, level, retired)?)
+    }
+
+    /// Whether a fan layer was productive under the rule
+    /// [`retires`](super::far_set::retires) reads: a level produced a row
+    /// (`emitted` grew past `before`) and may end a first-layer spelling —
+    /// never the origins' own level (its depth-0 layer carries the origin's
+    /// closed trails or zero-length path, which a shorter open trail still
+    /// beats), and never a filtered route, whose shortest *satisfying* trail
+    /// can be longer than the layer's depth.
+    fn productive(&self, level: SweepLevel, before: usize) -> bool {
+        !level.is_own() && !self.filtered() && self.emitted() > before
+    }
+
+    /// Whether `lane` continues past `level`: a retired lane stops, and on
+    /// [`SweepLevel::Own`] a lane expands only when its origin is admitted for
+    /// positive-length trails.
+    fn lane_runs(&self, lane: &Lane, level: SweepLevel, retired: bool) -> Result<bool> {
+        Ok(!retired
+            && (!level.is_own() || self.origin_expands(lane.origin, lane.origin_row.way())?))
     }
 
     /// The partition of `far`, a node a fan search reached from `origin`:
@@ -292,12 +327,12 @@ impl Route<'_> {
         }
     }
 
-    /// The lanes this batch runs: one `(origin, row)` pair per origin that
+    /// The lanes this batch runs: one [`Lane`] per origin that
     /// bound — a forward lane the start pattern refuses never joins the
     /// batch, and a halt leaves the remaining origins unbound, unjoined
     /// too. The batch's width is at most [`LANES`] (the caller chunks to
     /// it), so the sweep's masks always fit.
-    fn bind_lanes(&self, ids: &[NodeId], way: Way) -> Result<Vec<(NodeId, OriginRow)>> {
+    fn bind_lanes(&self, ids: &[NodeId], way: Way) -> Result<Vec<Lane>> {
         let mut lanes = Vec::with_capacity(ids.len());
         // The route's one per-candidate loop ([`Route::each_of`]): the
         // cancellation tick and the halt short-circuit come with it.
@@ -305,12 +340,44 @@ impl Route<'_> {
             // The one origin-bind rule ([`Route::bind_origin`]): a forward
             // lane binds its origin once; a backward lane binds no row
             // here.
-            if let Some(row) = self.bind_origin(origin, way)? {
-                lanes.push((origin, row));
+            if let Some(origin_row) = self.bind_origin(origin, way)? {
+                lanes.push(Lane { origin, origin_row });
             }
             Ok(())
         })?;
         Ok(lanes)
+    }
+
+    /// Drive depth 0 for `batch`: emit every self-pair whose origin is a far
+    /// node, then return the active lane bitmask of origins that continue into
+    /// positive-length sweep levels (`0` when no lane remains active).
+    fn own_level(
+        &self,
+        batch: &[Lane],
+        settled: &Settled<'_>,
+        out: &mut MatchedSink<'_, '_>,
+    ) -> Result<u64> {
+        // Depth 0 is a level like any other: each lane's origin as a candidate
+        // self-pair partition, with `fan_level` deciding far membership and
+        // settling in one fused step (`Settled::settle_if_hit`).
+        let depth0: Vec<(NodeId, u64)> = batch
+            .iter()
+            .enumerate()
+            .map(|(lane, entry)| (entry.origin, 1u64 << lane))
+            .collect();
+        let retire = self.fan_level(batch, settled, SweepLevel::Own, &depth0, out)?;
+        // A lane runs unless its own level retired it (a halted consumer
+        // retires every lane) or its origin does not expand. No lane left
+        // to run — an empty batch included — leaves the sweep nothing to
+        // allocate its tables for.
+        let mut active = 0u64;
+        for (lane, entry) in batch.iter().enumerate() {
+            let retired = retire & (1u64 << lane) != 0;
+            if self.lane_runs(entry, SweepLevel::Own, retired)? {
+                active |= 1u64 << lane;
+            }
+        }
+        Ok(active)
     }
 
     /// One batch of at most [`LANES`] origins. Depth 0 first (an origin
@@ -326,30 +393,10 @@ impl Route<'_> {
     ) -> Result<()> {
         #[cfg(test)]
         BATCHES.with(|c| c.set(c.get() + 1));
-        let lanes = self.bind_lanes(ids, way)?;
-        debug_assert!(lanes.len() <= LANES, "a batch is at most LANES lanes wide");
-        let settled = Settled::new(lanes.len(), far);
-        // Depth 0 is a level like any other: each lane whose origin is
-        // itself a far node, its own self-pair partition and no trails.
-        let depth0: Vec<(NodeId, u64)> = lanes
-            .iter()
-            .enumerate()
-            .filter(|&(_, (origin, _))| far.contains(*origin))
-            .map(|(lane, (origin, _))| (*origin, 1u64 << lane))
-            .collect();
-        let retire = self.fan_level(&lanes, &settled, SweepLevel::Own, &depth0, out)?;
-        // Every lane of the narrowed batch runs: the mask is structural,
-        // not re-derived. An empty batch (every origin refused, or a
-        // halted bind) has nothing to sweep.
-        let mut active = if lanes.is_empty() {
-            0
-        } else {
-            u64::MAX >> (LANES - lanes.len())
-        };
-        // No lane left to run: a halted consumer retires every lane, and a
-        // depth-0 pass may finish them all — either way the sweep has
-        // nothing to allocate its tables for.
-        active &= !retire;
+        let batch = self.bind_lanes(ids, way)?;
+        debug_assert!(batch.len() <= LANES, "a batch is at most LANES lanes wide");
+        let settled = Settled::new(batch.len(), far);
+        let active = self.own_level(&batch, &settled, out)?;
         if active == 0 {
             return Ok(());
         }
@@ -357,10 +404,10 @@ impl Route<'_> {
         // narrowed list, the one index space the lanes, the settled
         // counts and the partitions share: a refused origin never shifts
         // a later lane's key.
-        let origins: Vec<NodeId> = lanes.iter().map(|&(origin, _)| origin).collect();
+        let origins: Vec<NodeId> = batch.iter().map(|entry| entry.origin).collect();
         let search = way.search(&self.search);
         search.sweep_levels(&origins, active, targets, |_, reached| {
-            self.fan_level(&lanes, &settled, SweepLevel::Swept, reached, out)
+            self.fan_level(&batch, &settled, SweepLevel::Swept, reached, out)
         })
     }
 
@@ -373,7 +420,7 @@ impl Route<'_> {
     /// beats); a swept level rebuilds each real pair's trails.
     fn fan_level(
         &self,
-        batch: &[(NodeId, OriginRow)],
+        batch: &[Lane],
         settled: &Settled<'_>,
         level: SweepLevel,
         reached: &[(NodeId, u64)],
@@ -383,14 +430,14 @@ impl Route<'_> {
         // every swept level is a real pair through the search, the
         // origins' own level the self-pair (no source, its constructed
         // trails).
-        let swept = matches!(level, SweepLevel::Swept);
+        let swept = !level.is_own();
         let any = reached.iter().fold(0, |all, &(_, mask)| all | mask);
         let mut retire = 0u64;
         for lane in lanes(any) {
             let before = self.emitted();
-            // A lane's (origin, row) pair, bound once (`bind_lanes`) — the
-            // lane's row is structural, not re-derived.
-            let (origin, origin_row) = &batch[lane];
+            // A lane, bound once (`bind_lanes`) — its row is structural,
+            // not re-derived.
+            let Lane { origin, origin_row } = &batch[lane];
             for &(node, mask) in reached {
                 if mask & (1 << lane) == 0 {
                     continue;
@@ -398,7 +445,11 @@ impl Route<'_> {
                 if self.halted() {
                     return Ok(u64::MAX);
                 }
-                settled.settle(lane);
+                if swept {
+                    settled.settle(lane);
+                } else if !settled.settle_if_hit(lane, node) {
+                    continue;
+                }
                 let trails = swept.then_some(|s: NodeId, e: NodeId| self.search.pair_trails(s, e));
                 self.fan_member(*origin, node, origin_row, out, trails)?;
             }
@@ -409,7 +460,7 @@ impl Route<'_> {
             // unfiltered half of the layered driver's precondition is
             // not restated here — `batch_plan` admits only unfiltered
             // routes, the admission's one home.
-            let productive = self.productive(!swept, before);
+            let productive = self.productive(level, before);
             let done = retires(
                 settled.done(lane),
                 self.shape.spelling.first_layer_only(),
