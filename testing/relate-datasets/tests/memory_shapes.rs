@@ -43,16 +43,21 @@ const BASE: u64 = 258;
 // REL8-280: every delta chunk's header carries the 8-byte stability
 // baseline, so each unsealed (node, type, direction) chunk charges 40 B —
 // ring and dense ring +16,000 (2,000 out+in chunks), fanout +8,000.
-const RING: u64 = 575_784;
-const FANOUT: u64 = 511_886;
+// REL8-2251: each (label, rel-type) histogram entry now carries both out
+// and in histograms, max degrees, and exact 2nd moments (HISTOGRAM_ENTRY_BYTES
+// 288 -> 504, +216 per entry) and incoming endpoints mint their own
+// (end-label, rel-type) entry — ring, dense ring, and mid-degree +216 (1 entry
+// each), fanout +720 (2 entries × 504 vs 1 × 288).
+const RING: u64 = 576_000;
+const FANOUT: u64 = 512_606;
 const FLAT: u64 = 222_688;
-const DENSE_RING: u64 = 2_130_298;
+const DENSE_RING: u64 = 2_130_514;
 /// One label set like ring and dense ring (ADR-0589's +148), one node
 /// label count entry, and the same per-relationship terms as dense ring
 /// at 91,552 relationships — the straddling ladder's smaller group
 /// (1,456 hops over 16 nodes, average 91, REL8-280). The adjacency is
 /// the dominant term: 91 average hops on both endpoints of every node.
-const MID_DEGREE: u64 = 21_170_650;
+const MID_DEGREE: u64 = 21_170_866;
 /// Flat, one attribute, one range index on `id`. `1,000 × 62` on top of [`FLAT`].
 const FLAT_RANGE: u64 = 284_688;
 /// Flat, one attribute, plus one text, one point, and one range index.
