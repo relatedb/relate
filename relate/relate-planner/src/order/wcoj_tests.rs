@@ -5,19 +5,23 @@ use std::collections::{HashMap, HashSet};
 use relate_ir::Expr;
 use relate_names::NamedToken;
 
-use crate::{ContainsCount, DegreeMoments, NoPatternStats, PatternStats};
+use crate::{
+    ContainsCount, DegreeDir, DegreeMoments, DirectionalDegreeStats, NoPatternStats, PatternStats,
+    TwoHopShape,
+};
 
 use super::wcoj::{collect_fused_wcoj_run, WcojPlan};
 
-/// Test `PatternStats` supporting both the primary directed-degree path
-/// (`degree_moments` / `in_degree_sum`, mirroring live `GraphStats`) and the
-/// secondary `rel_type_rows`-only fallback.
+/// Test `PatternStats` supporting `directional_degree_stats` / `two_hop_count`,
+/// `degree_moments` / `in_degree_sum`, and the `rel_type_rows`-only fallback.
 struct DirectedStubStats {
     labels: HashMap<String, u64>,
     rels: HashMap<String, u64>,
     eq_hits: HashMap<(String, String), u64>,
     out_sums: HashMap<(String, String), u128>,
     in_sums: HashMap<(String, String), u128>,
+    dir_stats: HashMap<(String, String, DegreeDir), DirectionalDegreeStats>,
+    two_hops: HashMap<(TwoHopShape, Option<String>, String, String), u128>,
     enable_directed_sums: bool,
 }
 
@@ -29,6 +33,8 @@ impl DirectedStubStats {
             eq_hits: HashMap::new(),
             out_sums: HashMap::new(),
             in_sums: HashMap::new(),
+            dir_stats: HashMap::new(),
+            two_hops: HashMap::new(),
             enable_directed_sums: false,
         }
     }
@@ -60,6 +66,41 @@ impl DirectedStubStats {
         self.enable_directed_sums = true;
         self.in_sums
             .insert((label.to_string(), rel.to_string()), sum);
+        self
+    }
+
+    fn dir(
+        mut self,
+        label: &str,
+        rel: &str,
+        dir: DegreeDir,
+        stats: DirectionalDegreeStats,
+    ) -> Self {
+        self.dir_stats
+            .insert((label.to_string(), rel.to_string(), dir), stats);
+        self
+    }
+
+    fn two_hop(
+        mut self,
+        shape: TwoHopShape,
+        mid_label: Option<&str>,
+        t1: &str,
+        t2: &str,
+        count: u128,
+    ) -> Self {
+        let (a, b) = match shape {
+            TwoHopShape::InOut => (t1.to_string(), t2.to_string()),
+            TwoHopShape::OutOut | TwoHopShape::InIn => {
+                if t1 <= t2 {
+                    (t1.to_string(), t2.to_string())
+                } else {
+                    (t2.to_string(), t1.to_string())
+                }
+            }
+        };
+        self.two_hops
+            .insert((shape, mid_label.map(str::to_string), a, b), count);
         self
     }
 }
@@ -136,6 +177,39 @@ impl PatternStats for DirectedStubStats {
                     .sum::<u128>()
             })
             .min()
+    }
+
+    fn directional_degree_stats(
+        &self,
+        (label, _): &NamedToken,
+        (rel, _): &NamedToken,
+        dir: DegreeDir,
+    ) -> Option<DirectionalDegreeStats> {
+        self.dir_stats
+            .get(&(label.to_string(), rel.to_string(), dir))
+            .copied()
+    }
+
+    fn two_hop_count(
+        &self,
+        shape: TwoHopShape,
+        mid_label: Option<&NamedToken>,
+        (t1, _): &NamedToken,
+        (t2, _): &NamedToken,
+    ) -> Option<u128> {
+        let mid = mid_label.map(|(n, _)| n.to_string());
+        let (a, b) = match shape {
+            TwoHopShape::InOut => (t1.to_string(), t2.to_string()),
+            TwoHopShape::OutOut | TwoHopShape::InIn => {
+                let (s1, s2) = (t1.to_string(), t2.to_string());
+                if s1 <= s2 {
+                    (s1, s2)
+                } else {
+                    (s2, s1)
+                }
+            }
+        };
+        self.two_hops.get(&(shape, mid, a, b)).copied()
     }
 }
 
@@ -413,5 +487,214 @@ fn eleven_vertex_cycle_exercises_greedy_fallback() {
             .last()
             .is_some_and(|v| v.backward_edges.len() >= 2),
         "11-vertex cycle must close with >= 2 backward edges"
+    );
+}
+
+#[test]
+fn skewed_supernode_hub_avoids_expanding_second_leg_from_hub() {
+    // 4-cycle through a skewed supernode Hub (China/India shape):
+    // Hub has only 100 nodes and moderate avg in-degree 5.0 (500 edges),
+    // BUT one supernode has 400 incoming edges (sum_sq = 160_100,
+    // size_biased_degree = 320.2, uncertainty = 80.0).
+    // Without skew-aware stats, expanding [h, a, b, c] looks cheap (5.0 * 5.0).
+    // With DirectionalDegreeStats::size_biased_degree() or two_hop_count(),
+    // expanding a second reverse leg from `h` costs ~320 per row, so WCOJ
+    // must NOT expand both `a` and `b` directly from `h` before binding `c`.
+    let query = "MATCH (a:A)-[:IN_HUB]->(h:Hub)<-[:IN_HUB]-(b:B), \
+                       (a)-[:LINK]->(c:C)<-[:LINK]-(b) \
+                 RETURN count(*)";
+
+    let base_skewed = || {
+        DirectedStubStats::new()
+            .label("Hub", 100)
+            .label("A", 500)
+            .label("B", 500)
+            .label("C", 500)
+            .rel("IN_HUB", 500)
+            .rel("LINK", 1_000)
+            .dir(
+                "Hub",
+                "IN_HUB",
+                DegreeDir::In,
+                DirectionalDegreeStats {
+                    edges: 500,
+                    label_rows: 100,
+                    max_degree: 400,
+                    tail: 256,
+                    sum_sq: 160_100,
+                },
+            )
+            .dir(
+                "A",
+                "IN_HUB",
+                DegreeDir::Out,
+                DirectionalDegreeStats {
+                    edges: 500,
+                    label_rows: 500,
+                    max_degree: 1,
+                    tail: 1,
+                    sum_sq: 500,
+                },
+            )
+            .dir(
+                "B",
+                "IN_HUB",
+                DegreeDir::Out,
+                DirectionalDegreeStats {
+                    edges: 500,
+                    label_rows: 500,
+                    max_degree: 1,
+                    tail: 1,
+                    sum_sq: 500,
+                },
+            )
+            .dir(
+                "A",
+                "LINK",
+                DegreeDir::Out,
+                DirectionalDegreeStats {
+                    edges: 1_000,
+                    label_rows: 500,
+                    max_degree: 2,
+                    tail: 2,
+                    sum_sq: 2_000,
+                },
+            )
+            .dir(
+                "B",
+                "LINK",
+                DegreeDir::Out,
+                DirectionalDegreeStats {
+                    edges: 1_000,
+                    label_rows: 500,
+                    max_degree: 2,
+                    tail: 2,
+                    sum_sq: 2_000,
+                },
+            )
+            .dir(
+                "C",
+                "LINK",
+                DegreeDir::In,
+                DirectionalDegreeStats {
+                    edges: 1_000,
+                    label_rows: 500,
+                    max_degree: 2,
+                    tail: 2,
+                    sum_sq: 2_000,
+                },
+            )
+    };
+
+    // Case 1: size_biased_degree() alone (two_hop_count = None).
+    let stats_size_biased = base_skewed();
+    // Case 2: exact Markov-2 two_hop_count(InIn, Hub, IN_HUB, IN_HUB) = 160_100.
+    let stats_two_hop =
+        base_skewed().two_hop(TwoHopShape::InIn, Some("Hub"), "IN_HUB", "IN_HUB", 160_100);
+
+    for stats in [&stats_size_biased, &stats_two_hop] {
+        let plan = plan_wcoj_for_query(query, stats);
+        let names = vertex_names(&plan);
+        let pos = |name: &str| names.iter().position(|n| n == name).unwrap();
+        // `c` must be bound before the second of `{a, b}` so that WCOJ never
+        // expands a second unclosed reverse leg out of the skewed Hub `h`.
+        let second_ab = pos("a").max(pos("b"));
+        assert!(
+            pos("c") < second_ab || pos("h") == 3,
+            "skewed supernode Hub must not expand both reverse legs before binding c, got: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn wcoj_uses_directional_rate_with_zero_degree_denominator() {
+    // Sparse A (10_000 nodes, only 500 have outgoing RARE -> rate 0.05) vs
+    // dense B/C (1_000 nodes, 50_000 DENSE -> rate 50.0).
+    // Even without degree_moments / in_degree_sum, directional_degree_stats
+    // must steer WCOJ away from expanding DENSE first.
+    let query = "MATCH (a:A)-[:RARE]->(b:B)-[:DENSE]->(c:C)-[:RARE]->(a) RETURN count(*)";
+    let stats = DirectedStubStats::new()
+        .label("A", 10_000)
+        .label("B", 1_000)
+        .label("C", 1_000)
+        .dir(
+            "A",
+            "RARE",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 500,
+                label_rows: 10_000,
+                max_degree: 1,
+                tail: 1,
+                sum_sq: 500,
+            },
+        )
+        .dir(
+            "A",
+            "RARE",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 500,
+                label_rows: 10_000,
+                max_degree: 1,
+                tail: 1,
+                sum_sq: 500,
+            },
+        )
+        .dir(
+            "B",
+            "RARE",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 500,
+                label_rows: 1_000,
+                max_degree: 1,
+                tail: 1,
+                sum_sq: 500,
+            },
+        )
+        .dir(
+            "C",
+            "RARE",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 500,
+                label_rows: 1_000,
+                max_degree: 1,
+                tail: 1,
+                sum_sq: 500,
+            },
+        )
+        .dir(
+            "B",
+            "DENSE",
+            DegreeDir::Out,
+            DirectionalDegreeStats {
+                edges: 50_000,
+                label_rows: 1_000,
+                max_degree: 50,
+                tail: 32,
+                sum_sq: 2_500_000,
+            },
+        )
+        .dir(
+            "C",
+            "DENSE",
+            DegreeDir::In,
+            DirectionalDegreeStats {
+                edges: 50_000,
+                label_rows: 1_000,
+                max_degree: 50,
+                tail: 32,
+                sum_sq: 2_500_000,
+            },
+        );
+
+    let plan = plan_wcoj_for_query(query, &stats);
+    let names = vertex_names(&plan);
+    let first_pair = (names[0].as_str(), names[1].as_str());
+    assert!(
+        first_pair != ("b", "c") && first_pair != ("c", "b"),
+        "directional_degree_stats rate() must avoid expanding DENSE first, got: {names:?}"
     );
 }

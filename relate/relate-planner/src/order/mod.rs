@@ -6,11 +6,13 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use relate_ir::{Expr, NodePattern, PathPattern, PatternElement, RelPattern};
+use relate_ir::{Direction, Expr, NodePattern, PathPattern, PatternElement, RelPattern};
 use relate_names::NamedToken;
 
-use crate::stats::{NoPatternStats, PatternStats};
+use crate::stats::{DegreeDir, DirectionalDegreeStats, NoPatternStats, PatternStats, TwoHopShape};
 
+#[cfg(test)]
+mod degree_stats_tests;
 mod estimate;
 #[cfg(test)]
 mod estimator_matrix_tests;
@@ -20,6 +22,7 @@ mod strategy;
 #[cfg(test)]
 mod strategy_tests;
 mod wcoj;
+mod wcoj_cost;
 #[cfg(test)]
 mod wcoj_tests;
 
@@ -129,15 +132,280 @@ fn reversal_safe(path: &PathPattern, bound: Bound<'_>) -> bool {
     !refs.iter().any(|var| own(var) && !bound(var.as_str()))
 }
 
+/// Total-ordered `f64` wrapper using `f64::total_cmp` for deterministic,
+/// panic-free tuple comparisons shared across pattern orientation and WCOJ
+/// cost ordering.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OrderedF64(pub(super) f64);
+
+impl PartialEq for OrderedF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for OrderedF64 {}
+
+impl PartialOrd for OrderedF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OrderedF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// Direction of a hop traversal as seen from the vertex being expanded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TraversalDir {
+    Out,
+    In,
+    Both,
+}
+
+impl TraversalDir {
+    /// Derive the traversal direction from a written `RelPattern` and
+    /// `seed_is_start` (from [`seed_on_rel_start`]).
+    pub(super) fn from_hop(rel: &RelPattern, seed_is_start: bool) -> Self {
+        match rel.direction {
+            Direction::Both => Self::Both,
+            Direction::Outgoing | Direction::Incoming => {
+                if seed_is_start {
+                    Self::Out
+                } else {
+                    Self::In
+                }
+            }
+        }
+    }
+
+    /// Convert a `Direction` already oriented away from a bound vertex.
+    pub(super) fn from_direction(dir: Direction) -> Self {
+        match dir {
+            Direction::Outgoing => Self::Out,
+            Direction::Incoming => Self::In,
+            Direction::Both => Self::Both,
+        }
+    }
+
+    /// Flip direction when viewing the same edge from its opposite endpoint.
+    pub(super) fn flip(self) -> Self {
+        match self {
+            Self::Out => Self::In,
+            Self::In => Self::Out,
+            Self::Both => Self::Both,
+        }
+    }
+}
+
+/// Direction-aware hop cardinality and skew summary from
+/// [`PatternStats::directional_degree_stats`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HopExtension {
+    /// Expected fanout per bound-label row (`edges / label_rows`, or clamped
+    /// to `<= 1.0` via [`DirectionalDegreeStats::rate_unique`] when a unique
+    /// key applies).
+    pub rate: f64,
+    /// Estimated output rows for the given input row count.
+    pub rows: u128,
+    /// Skew / uncertainty ratio `max_degree / avg_degree`, floored at `1.0`.
+    pub uncertainty: f64,
+    /// Size-biased (second-moment) expected degree `∑ d^2 / edges`.
+    pub size_biased_degree: f64,
+}
+
+/// Canonical lookup of [`DirectionalDegreeStats`] for a node's label set,
+/// single relationship type, and traversal direction. For multiple labels on
+/// the node, picks the tightest (minimum-rate) bound, mirroring `label_hits`
+/// and `degree_tail`.
+pub(super) fn directional_stats_for_labels(
+    labels: &[NamedToken],
+    rel_type: &NamedToken,
+    dir: TraversalDir,
+    stats: &dyn PatternStats,
+) -> Option<DirectionalDegreeStats> {
+    labels
+        .iter()
+        .filter_map(|label| match dir {
+            TraversalDir::Out => stats.directional_degree_stats(label, rel_type, DegreeDir::Out),
+            TraversalDir::In => stats.directional_degree_stats(label, rel_type, DegreeDir::In),
+            TraversalDir::Both => {
+                let out = stats.directional_degree_stats(label, rel_type, DegreeDir::Out)?;
+                let inbound = stats.directional_degree_stats(label, rel_type, DegreeDir::In)?;
+                Some(DirectionalDegreeStats {
+                    edges: out.edges.saturating_add(inbound.edges),
+                    label_rows: out.label_rows.max(inbound.label_rows),
+                    max_degree: out.max_degree.saturating_add(inbound.max_degree),
+                    tail: out.tail.saturating_add(inbound.tail),
+                    sum_sq: out.sum_sq.saturating_add(inbound.sum_sq),
+                })
+            }
+        })
+        .min_by(|a, b| a.rate().total_cmp(&b.rate()))
+}
+
+fn two_hop_for_single_label(
+    mid_label: Option<&NamedToken>,
+    t1: &NamedToken,
+    dir1_at_mid: TraversalDir,
+    t2: &NamedToken,
+    dir2_at_mid: TraversalDir,
+    stats: &dyn PatternStats,
+) -> Option<u128> {
+    let ask = |shape, a, b| stats.two_hop_count(shape, mid_label, a, b);
+    match (dir1_at_mid, dir2_at_mid) {
+        // ()-[:t1]->(m)-[:t2]->()
+        (TraversalDir::In, TraversalDir::Out) => ask(TwoHopShape::InOut, t1, t2),
+        // ()<-[:t1]-(m)<-[:t2]-() == ()-[:t2]->(m)-[:t1]->()
+        (TraversalDir::Out, TraversalDir::In) => ask(TwoHopShape::InOut, t2, t1),
+        // ()<-[:t1]-(m)-[:t2]->()
+        (TraversalDir::Out, TraversalDir::Out) => ask(TwoHopShape::OutOut, t1, t2),
+        // ()-[:t1]->(m)<-[:t2]-()
+        (TraversalDir::In, TraversalDir::In) => ask(TwoHopShape::InIn, t1, t2),
+        (TraversalDir::Both, TraversalDir::Out) => {
+            Some(ask(TwoHopShape::InOut, t1, t2)?.saturating_add(ask(TwoHopShape::OutOut, t1, t2)?))
+        }
+        (TraversalDir::Both, TraversalDir::In) => {
+            Some(ask(TwoHopShape::InIn, t1, t2)?.saturating_add(ask(TwoHopShape::InOut, t2, t1)?))
+        }
+        (TraversalDir::Out, TraversalDir::Both) => {
+            Some(ask(TwoHopShape::OutOut, t1, t2)?.saturating_add(ask(TwoHopShape::InOut, t2, t1)?))
+        }
+        (TraversalDir::In, TraversalDir::Both) => {
+            Some(ask(TwoHopShape::InOut, t1, t2)?.saturating_add(ask(TwoHopShape::InIn, t1, t2)?))
+        }
+        (TraversalDir::Both, TraversalDir::Both) => Some(
+            ask(TwoHopShape::InOut, t1, t2)?
+                .saturating_add(ask(TwoHopShape::InOut, t2, t1)?)
+                .saturating_add(ask(TwoHopShape::OutOut, t1, t2)?)
+                .saturating_add(ask(TwoHopShape::InIn, t1, t2)?),
+        ),
+    }
+}
+
+/// Conditional Markov-2 fanout of traversing `(t2, dir2_at_mid)` out of a
+/// middle vertex `m` that was reached via `(t1, dir1_at_mid)`, where both
+/// directions are oriented as seen from `m`.
+///
+/// Returns `two_hop_count(shape, mid_label, t1, t2) / edges(m, t1, dir1_at_mid)`,
+/// or `None` when the two-hop table or edge denominator is unavailable.
+pub(super) fn conditional_two_hop_fanout(
+    mid_labels: &[NamedToken],
+    t1: &NamedToken,
+    dir1_at_mid: TraversalDir,
+    t2: &NamedToken,
+    dir2_at_mid: TraversalDir,
+    stats: &dyn PatternStats,
+) -> Option<f64> {
+    let thc = if mid_labels.is_empty() {
+        two_hop_for_single_label(None, t1, dir1_at_mid, t2, dir2_at_mid, stats)?
+    } else {
+        mid_labels
+            .iter()
+            .filter_map(|l| {
+                two_hop_for_single_label(Some(l), t1, dir1_at_mid, t2, dir2_at_mid, stats)
+            })
+            .min()?
+    };
+
+    let prev_edges = if !mid_labels.is_empty() {
+        directional_stats_for_labels(mid_labels, t1, dir1_at_mid, stats)
+            .map(|d| u128::from(d.edges))
+    } else {
+        None
+    }
+    .or_else(|| {
+        let total = u128::from(stats.rel_type_rows(t1)?);
+        Some(match dir1_at_mid {
+            TraversalDir::Both => total.saturating_mul(2),
+            TraversalDir::Out | TraversalDir::In => total,
+        })
+    })?;
+
+    if prev_edges == 0 {
+        return (thc == 0).then_some(0.0);
+    }
+    let cond = thc as f64 / prev_edges as f64;
+    (cond.is_finite() && cond >= 0.0).then_some(cond)
+}
+
+fn scale_rate(rows: u128, rate: f64, edge_cap: Option<u64>, hop_rows: HopRows) -> u128 {
+    if rows == 0 || rate <= 0.0 || !rate.is_finite() {
+        return 0;
+    }
+    let raw = (rows as f64) * rate;
+    let rounded = if raw >= u128::MAX as f64 {
+        u128::MAX
+    } else {
+        raw.round() as u128
+    };
+    let nonzero = rounded.max(1);
+    match (hop_rows, edge_cap) {
+        (HopRows::Seeds, Some(cap)) => nonzero.min(u128::from(cap)),
+        _ => nonzero,
+    }
+}
+
+/// Direction-aware hop extension summary (`rate`, scaled `rows`, `uncertainty`,
+/// and `size_biased_degree`) when [`PatternStats::directional_degree_stats`]
+/// can price the hop. When `unique_key` is `true`, clamps the rate to `<= 1.0`
+/// via [`DirectionalDegreeStats::rate_unique`].
+pub fn hop_extension(
+    rows: u128,
+    start: &NodePattern,
+    rel: &RelPattern,
+    seed_is_start: bool,
+    unique_key: bool,
+    stats: &dyn PatternStats,
+) -> Option<HopExtension> {
+    let RelTypes::One(rel_type) = RelTypes::of(rel) else {
+        return None;
+    };
+    let dir = TraversalDir::from_hop(rel, seed_is_start);
+    let dstats = directional_stats_for_labels(&start.labels, rel_type, dir, stats)?;
+    let rate = if unique_key {
+        dstats.rate_unique()
+    } else {
+        dstats.rate()
+    };
+    let scaled = scale_rate(rows, rate, Some(dstats.edges), HopRows::Seeds);
+    Some(HopExtension {
+        rate,
+        rows: scaled,
+        uncertainty: dstats.uncertainty(),
+        size_biased_degree: dstats.size_biased_degree(),
+    })
+}
+
 /// One orientation's price: the degree-scaled walk cost, the seed's own
-/// row estimate and the basis that estimate carries — the tie-breaks need
-/// the seed side, so it is returned rather than recomputed (stellar
-/// F-2-6).
+/// row estimate, the basis that estimate carries, and the peak hop degree
+/// skew (`uncertainty >= 1.0`) — the tie-breaks need the seed side and
+/// skew, so they are returned rather than recomputed (stellar F-2-6).
 #[derive(Clone, Copy)]
 struct DirectionCost {
     walked: u128,
     seed: u128,
     basis: Basis,
+    uncertainty: OrderedF64,
+}
+
+fn walk_uncertainty<'a>(
+    hops: impl Iterator<Item = Hop<'a>>,
+    stats: &dyn PatternStats,
+) -> OrderedF64 {
+    let mut peak = 1.0_f64;
+    for (node, rel, seed_is_start) in hops {
+        if let RelTypes::One(rel_type) = RelTypes::of(rel) {
+            let dir = TraversalDir::from_hop(rel, seed_is_start);
+            if let Some(dstats) = directional_stats_for_labels(&node.labels, rel_type, dir, stats) {
+                peak = peak.max(dstats.uncertainty());
+            }
+        }
+    }
+    OrderedF64(peak)
 }
 
 /// The price of walking `path` in one direction.
@@ -153,6 +421,7 @@ fn direction_cost(
             walked: RANK_BARE,
             seed: RANK_BARE,
             basis: Basis::Rank,
+            uncertainty: OrderedF64(1.0),
         };
     }
     // The walk cost and the tie-break seed both read the one shared
@@ -168,30 +437,35 @@ fn direction_cost(
         path.nodes.first().expect("nodes is non-empty")
     };
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
-    let walked = if reversed {
-        walk_cost(
-            estimate,
+    let (walked, uncertainty) = if reversed {
+        let hops = || {
             path.nodes
                 .iter()
                 .rev()
                 .zip(path.rels.iter().rev())
-                .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, true))),
-            stats,
+                .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, true)))
+        };
+        (
+            walk_cost(estimate, hops(), stats),
+            walk_uncertainty(hops(), stats),
         )
     } else {
-        walk_cost(
-            estimate,
+        let hops = || {
             path.nodes
                 .iter()
                 .zip(path.rels.iter())
-                .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false))),
-            stats,
+                .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false)))
+        };
+        (
+            walk_cost(estimate, hops(), stats),
+            walk_uncertainty(hops(), stats),
         )
     };
     DirectionCost {
         walked,
         seed: seed_rows(estimate),
         basis: estimate.basis(),
+        uncertainty,
     }
 }
 
@@ -333,21 +607,22 @@ fn priced_degree(
     let RelTypes::One(rel_type) = RelTypes::of(rel) else {
         return None;
     };
-    // LABS-426 (the mean-to-tail flip): when the hop's seed rides the
-    // rel's START side ([`seed_is_start`], the caller's one derived fact),
-    // the fanout rides the (seed-label, rel-type) out-degree TAIL — the
-    // log2-bucket top, the conservative floor of the highest observed
-    // degree — not the mean: a label with a 53-degree mean and one
-    // 50k-degree supernode expands its seed rows by the supernode's
-    // bucket, the one plan-cost fact the mean cannot express. The min
-    // across the seed's labels — every label's tail bounds the
-    // intersection's max degree (the A:B node's fanout is inside both the
-    // (A,type) and the (B,type) histograms), so the tighter conservative
-    // bound is the min, the same discipline [`label_hits`] uses. Any
-    // other hop shape — undirected ([`seed_on_rel_start`] answers false
-    // in both orientations: no start side), or the seed on the rel's end
-    // side — keeps the mean, as does a seed with no histogram (the null
-    // stats, an unlabeled start).
+    // REL8-2353: prefer exact direction-aware degree stats when available
+    // (`rate = edges / label_rows` with zero-degree nodes in the denominator).
+    let dir = TraversalDir::from_hop(rel, seed_is_start);
+    if let Some(dstats) = directional_stats_for_labels(&start.labels, rel_type, dir, stats) {
+        if dstats.label_rows == 0 || dstats.edges == 0 {
+            return Some(0);
+        }
+        return Some(scale_rate(
+            rows,
+            dstats.rate(),
+            (hop_rows == HopRows::Seeds).then_some(dstats.edges),
+            hop_rows,
+        ));
+    }
+    // LABS-426 (the mean-to-tail flip): fallback for stats sources that carry
+    // an out-degree histogram tail without `DirectionalDegreeStats`.
     if seed_is_start {
         if let Some(tail) = start
             .labels
@@ -355,14 +630,6 @@ fn priced_degree(
             .filter_map(|label| stats.degree_tail(label, rel_type))
             .min()
         {
-            // The clamp: the seed subset's degree SUM cannot exceed the
-            // rel type's total — a whole-label scan (rows near the label
-            // population) is priced by that total, the mean's own scale,
-            // not rows x the one supernode's bucket (the sandbox's
-            // 1000 x 32768 = 32.7M priced a 53k-fanout scan and flipped
-            // the seed to the 100k-DbHits side). A small-seed seek rides
-            // the tail alone: one row matched the label's supernode is
-            // the case the mean cannot price.
             let scaled = rows.saturating_mul(u128::from(tail));
             return Some(match (hop_rows, stats.rel_type_rows(rel_type)) {
                 (HopRows::Seeds, Some(total)) => scaled.min(u128::from(total)),
@@ -400,14 +667,37 @@ pub type Hop<'a> = (&'a NodePattern, &'a RelPattern, bool);
 /// The degree-scaled walk over `hops`: one spelling of hop
 /// application, read by every walk cost via [`walk_cost`] (module-
 /// private: its only callers are in this module).
+///
+/// For consecutive typed hops `(prev_rel) -> (mid) -> (rel)`, uses the exact
+/// Markov-2 conditional rate from [`PatternStats::two_hop_count`] when
+/// available, falling back cleanly to 1-hop [`apply_degree`] when `None`.
 fn degree_walk<'a>(
     rows: u128,
     hops: impl Iterator<Item = Hop<'a>>,
     stats: &dyn PatternStats,
 ) -> u128 {
     let mut output = rows;
+    let mut prev: Option<(&RelPattern, TraversalDir)> = None;
     for (node, rel, seed_is_start) in hops {
-        output = apply_degree(output, node, rel, seed_is_start, stats);
+        let cur_dir = TraversalDir::from_hop(rel, seed_is_start);
+        let two_hop_scaled = prev.and_then(|(prev_rel, prev_dir)| {
+            let (RelTypes::One(t1), RelTypes::One(t2)) =
+                (RelTypes::of(prev_rel), RelTypes::of(rel))
+            else {
+                return None;
+            };
+            let cond =
+                conditional_two_hop_fanout(&node.labels, t1, prev_dir.flip(), t2, cur_dir, stats)?;
+            Some(scale_rate(output, cond, None, HopRows::Paths))
+        });
+        output = two_hop_scaled.unwrap_or_else(|| {
+            if prev.is_some() {
+                apply_path_degree(output, node, rel, seed_is_start, stats)
+            } else {
+                apply_degree(output, node, rel, seed_is_start, stats)
+            }
+        });
+        prev = Some((rel, cur_dir));
     }
     output
 }
@@ -481,10 +771,20 @@ fn choose_orientation(
     let flipped = direction_cost(path, true, bound, where_conjuncts, stats);
     // A strictly cheaper cost wins, then the smaller seed; a tie on both
     // goes to the seed whose estimate is the more trustworthy (a
-    // statistic over a default table). Basis never overrides a strictly
-    // cheaper price, and equal bases keep the written direction.
-    let flip = (flipped.walked, flipped.seed, Reverse(flipped.basis))
-        < (written.walked, written.seed, Reverse(written.basis));
+    // statistic over a default table); a tie on basis prefers the less
+    // skewed hop distribution (lower uncertainty). Equal everything keeps
+    // the written direction.
+    let flip = (
+        flipped.walked,
+        flipped.seed,
+        Reverse(flipped.basis),
+        flipped.uncertainty,
+    ) < (
+        written.walked,
+        written.seed,
+        Reverse(written.basis),
+        written.uncertainty,
+    );
     if flip {
         (true, flipped.walked)
     } else {
