@@ -11,7 +11,7 @@ use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::Cell;
 
-use relate_core::{NodeId, RelId, Result};
+use relate_core::{NodeId, Result};
 
 use crate::row::Row;
 use crate::shortest::layered::Layer;
@@ -39,11 +39,6 @@ pub(super) fn without_batched_fan<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 pub(super) fn take_batches() -> u64 {
     BATCHES.with(|c| c.replace(0))
-}
-
-#[cfg(test)]
-pub(super) fn note_batch() {
-    BATCHES.with(|c| c.set(c.get() + 1));
 }
 
 fn enabled() -> bool {
@@ -74,7 +69,7 @@ struct FanRun<'r> {
 /// fan binds each reached node as its own start. One value, so the way and
 /// the row cannot disagree — a refused forward origin is `None` at
 /// [`Route::bind_origin`], never a third variant here.
-pub(super) enum OriginRow {
+enum OriginRow {
     Bound(Row),
     PerMember,
 }
@@ -82,7 +77,7 @@ pub(super) enum OriginRow {
 impl OriginRow {
     /// The way this bind runs — the one derivation: a bound origin row is
     /// a forward fan, a per-member binding a backward one.
-    pub(super) fn way(&self) -> Way {
+    fn way(&self) -> Way {
         match self {
             Self::Bound(_) => Way::Forward,
             Self::PerMember => Way::Backward,
@@ -93,18 +88,96 @@ impl OriginRow {
 /// Which level of a batched fan one `fan_level` call drives — the mode as
 /// a type, not a bool: the origins' own level (depth 0, the self-pair
 /// partitions — no trail source, and no first-layer retirement) or a
-/// swept level (real pairs through the search, retiring per the one
-/// `retires` rule).
+/// swept level (real pairs through the search at the reported `depth`,
+/// retiring per the one `retires` rule).
 #[derive(Clone, Copy)]
 enum SweepLevel {
     /// The origins' own level: the (origin, origin) self-pairs.
     Own,
-    /// A level the sweep reached: real (s, e) pairs.
-    Swept,
+    /// A level the sweep reached at `depth`: real (s, e) pairs.
+    Swept(u32),
+}
+
+/// How the shared fan driver reached a `(s, e)` partition from its origin —
+/// the one vocabulary both the trail-emitting fan ([`MatchedSink`]) and the
+/// trail-free counted fan ([`super::counted`]) consume.
+pub(super) enum FanSource<'a> {
+    /// Self-pair (`s == e`, depth 0): no external source.
+    SelfPair,
+    /// Per-origin layered fan: the settled `Layer`, reached node `far`, and
+    /// traversal `way` (forward vs backward orientation).
+    Layered {
+        layer: &'a Layer<'a>,
+        far: NodeId,
+        way: Way,
+    },
+    /// Multi-source batched sweep: the exact shortest `depth` already proved
+    /// by `sweep_levels`.
+    Swept { depth: u32 },
+}
+
+/// Per-partition consumer of the shared fan driver ([`Route::fan_origins_with`]).
+pub(super) trait FanConsumer {
+    /// Whether this consumer may use the batched multi-source sweep.
+    fn allow_batched(&self, _route: &Route<'_>) -> bool {
+        true
+    }
+
+    /// Hook called before each per-origin layered fan begins (counted mode
+    /// clears its per-origin DAG memo here).
+    fn begin_origin(&mut self) {}
+
+    /// Emit or count one `(s, e)` partition with its bound start row `srow`.
+    fn partition(
+        &mut self,
+        route: &Route<'_>,
+        s: NodeId,
+        e: NodeId,
+        srow: &Row,
+        source: FanSource<'_>,
+    ) -> Result<()>;
+}
+
+/// Trail-emitting [`FanConsumer`] backed by a [`MatchedSink`].
+struct TrailFan<'r, 'a, 'b>(&'r mut MatchedSink<'a, 'b>);
+
+impl FanConsumer for TrailFan<'_, '_, '_> {
+    fn partition(
+        &mut self,
+        route: &Route<'_>,
+        s: NodeId,
+        e: NodeId,
+        srow: &Row,
+        source: FanSource<'_>,
+    ) -> Result<()> {
+        match source {
+            FanSource::SelfPair => route.partition(
+                s,
+                e,
+                srow,
+                self.0,
+                None::<fn(NodeId, NodeId) -> Result<Vec<Vec<relate_core::RelId>>>>,
+            ),
+            FanSource::Layered { layer, far, way } => route.partition(
+                s,
+                e,
+                srow,
+                self.0,
+                Some(|_, _| Ok(way.orient(layer.trails(route.ctx.graph, far)?))),
+            ),
+            FanSource::Swept { .. } => route.partition(
+                s,
+                e,
+                srow,
+                self.0,
+                Some(|s: NodeId, e: NodeId| route.search.pair_trails(s, e)),
+            ),
+        }
+    }
 }
 
 /// The set bits of `mask`, as lane numbers.
-pub(super) fn lanes(mut mask: u64) -> impl Iterator<Item = usize> {
+fn lanes(mut mask: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         (mask != 0).then(|| {
             let lane = mask.trailing_zeros() as usize;
@@ -121,21 +194,13 @@ impl Route<'_> {
     /// shortest *satisfying* trail, which a distance does not decide; one
     /// origin has nothing to share; and a node-id span past the sweep's
     /// tables keeps the layered search's memory bounded by the ball.
-    pub(super) fn batch_plan<'f>(
-        &self,
-        origins: &Side,
-        far: Option<&'f FarSet>,
-    ) -> Option<&'f FarSet> {
+    fn batch_plan<'f>(&self, origins: &Side, far: Option<&'f FarSet>) -> Option<&'f FarSet> {
         far.filter(|_| {
             origins.ids().len() >= 2 && enabled() && !self.filtered() && self.search.sweep_fits()
         })
     }
 
-    /// Answer the fan from `origins` along `way` against `far`: the
-    /// batched sweep where the plan admits it ([`Self::batch_plan`]), the
-    /// per-origin layered search otherwise — the one dispatch, beside the
-    /// two drivers it picks between, so the run's anchor arms stay one
-    /// call each.
+    /// Answer the fan from `origins` along `way` against `far` into `out`.
     pub(super) fn fan_origins(
         &self,
         origins: &Side,
@@ -143,23 +208,36 @@ impl Route<'_> {
         far: Option<&FarSet>,
         out: &mut MatchedSink<'_, '_>,
     ) -> Result<()> {
-        match self.batch_plan(origins, far) {
-            // The plan is the dispatch: a batched fan runs the sweep,
-            // anything else keeps the per-origin search.
-            Some(planned) => self.fan_batched(origins, way, planned, out),
-            None => self.each_of(origins.ids(), |origin| self.fan(origin, way, far, out)),
+        self.fan_origins_with(origins, way, far, &mut TrailFan(out))
+    }
+
+    /// Shared fan dispatch for both the trail-emitting sink and the trail-free
+    /// counted driver: the batched sweep where the plan and consumer admit it,
+    /// the per-origin layered search otherwise.
+    pub(super) fn fan_origins_with<C: FanConsumer>(
+        &self,
+        origins: &Side,
+        way: Way,
+        far: Option<&FarSet>,
+        consumer: &mut C,
+    ) -> Result<()> {
+        if consumer.allow_batched(self) {
+            if let Some(planned) = self.batch_plan(origins, far) {
+                return self.fan_batched(origins, way, planned, consumer);
+            }
         }
+        self.each_of(origins.ids(), |origin| self.fan(origin, way, far, consumer))
     }
 
     /// Answer the fan from the planned `ids` in batches, against the
     /// planned `far` set ([`Self::batch_plan`]'s one plan, the dispatch
     /// the caller already made) — before any row is pushed.
-    fn fan_batched(
+    fn fan_batched<C: FanConsumer>(
         &self,
         origins: &Side,
         way: Way,
         far: &FarSet,
-        out: &mut MatchedSink<'_, '_>,
+        consumer: &mut C,
     ) -> Result<()> {
         let targets = far.ids();
         for chunk in origins.ids().chunks(LANES) {
@@ -168,8 +246,8 @@ impl Route<'_> {
             }
             // A lone trailing origin has nothing to share: the layered fan.
             match chunk {
-                [origin] => self.fan(*origin, way, Some(far), out)?,
-                _ => self.fan_chunk(chunk, way, far, &targets, out)?,
+                [origin] => self.fan(*origin, way, Some(far), consumer)?,
+                _ => self.fan_chunk(chunk, way, far, &targets, consumer)?,
             }
         }
         Ok(())
@@ -180,17 +258,18 @@ impl Route<'_> {
     /// origin itself, is one partition — emitted as its layer of the search
     /// completes (ADR-0555), so a halted consumer stops the search before
     /// its deeper layers are expanded.
-    fn fan(
+    fn fan<C: FanConsumer>(
         &self,
         origin: NodeId,
         way: Way,
         far: Option<&FarSet>,
-        out: &mut MatchedSink<'_, '_>,
+        consumer: &mut C,
     ) -> Result<()> {
         let Some(origin_row) = self.bind_origin(origin, way)? else {
             // A forward origin the start pattern refuses abandons the fan.
             return Ok(());
         };
+        consumer.begin_origin();
         // The search's way is derived from the bound row — the one value
         // the run carries, so the two cannot disagree by construction.
         let search = origin_row.way().search(&self.search);
@@ -199,7 +278,7 @@ impl Route<'_> {
             origin_row,
             far: far.map(OneLane::new),
         };
-        search.dag_layers(origin, |layer| self.fan_layer(&layer, &run, out))?;
+        search.dag_layers(origin, |layer| self.fan_layer(&layer, &run, consumer))?;
         Ok(())
     }
 
@@ -209,11 +288,11 @@ impl Route<'_> {
     /// Returns whether the driving search should stop: the consumer
     /// halted, or the origin retired (every far node reached, or a
     /// first-layer spelling at its first productive level).
-    fn fan_layer(
+    fn fan_layer<C: FanConsumer>(
         &self,
         layer: &Layer<'_>,
         run: &FanRun<'_>,
-        out: &mut MatchedSink<'_, '_>,
+        consumer: &mut C,
     ) -> Result<bool> {
         let FanRun {
             origin,
@@ -230,7 +309,16 @@ impl Route<'_> {
                 .as_ref()
                 .is_none_or(|settled| settled.settle_if_hit(far_node));
             if admitted {
-                self.fan_partition(layer, *origin, far_node, origin_row, out)?;
+                let source = if *origin == far_node {
+                    FanSource::SelfPair
+                } else {
+                    FanSource::Layered {
+                        layer,
+                        far: far_node,
+                        way: origin_row.way(),
+                    }
+                };
+                self.fan_member(*origin, far_node, origin_row, source, consumer)?;
             }
             Ok(())
         })?;
@@ -243,39 +331,15 @@ impl Route<'_> {
             ))
     }
 
-    /// The partition of `far`, a node a fan search reached from `origin`:
-    /// the start row (the forward fan's one bound origin row, or the reached
-    /// node's own binding for a backward fan), then the trails the search
-    /// holds to `far`.
-    fn fan_partition(
-        &self,
-        layer: &Layer<'_>,
-        origin: NodeId,
-        far: NodeId,
-        origin_row: &OriginRow,
-        out: &mut MatchedSink<'_, '_>,
-    ) -> Result<()> {
-        self.fan_member(
-            origin,
-            far,
-            origin_row,
-            out,
-            Some(|_, _| Ok(origin_row.way().orient(layer.trails(self.ctx.graph, far)?))),
-        )
-    }
-
-    /// The one fan partition body: the start row, then the pair source's
-    /// trails for the oriented pair — the layered search's held trails
-    /// ([`Self::fan_partition`]) or the batched sweep's pair rebuild
-    /// ([`Self::fan_chunk`]); the origin's own layer is the self-pair,
-    /// which carries no source and constructs its trails.
-    fn fan_member(
+    /// The one fan partition body: the start row, then the consumer's
+    /// per-partition handler over the oriented pair.
+    fn fan_member<C: FanConsumer>(
         &self,
         origin: NodeId,
         far: NodeId,
         origin_row: &OriginRow,
-        out: &mut MatchedSink<'_, '_>,
-        trails: Option<impl FnOnce(NodeId, NodeId) -> Result<Vec<Vec<RelId>>>>,
+        source: FanSource<'_>,
+        consumer: &mut C,
     ) -> Result<()> {
         let (s, e) = origin_row.way().ends(origin, far);
         let srow = match origin_row {
@@ -285,7 +349,7 @@ impl Route<'_> {
                 None => return Ok(()),
             },
         };
-        self.partition(s, e, &srow, out, trails)
+        consumer.partition(self, s, e, &srow, source)
     }
 
     /// What a fan running `way` binds for `origin` — the one home of the
@@ -294,7 +358,7 @@ impl Route<'_> {
     /// fan abandoned); a backward fan binds no row here
     /// ([`OriginRow::PerMember`]) — each reached node is a start, bound in
     /// its own partition.
-    pub(super) fn bind_origin(&self, origin: NodeId, way: Way) -> Result<Option<OriginRow>> {
+    fn bind_origin(&self, origin: NodeId, way: Way) -> Result<Option<OriginRow>> {
         match way {
             Way::Forward => Ok(self.bind_start(origin)?.map(OriginRow::Bound)),
             Way::Backward => Ok(Some(OriginRow::PerMember)),
@@ -306,7 +370,7 @@ impl Route<'_> {
     /// batch, and a halt leaves the remaining origins unbound, unjoined
     /// too. The batch's width is at most [`LANES`] (the caller chunks to
     /// it), so the sweep's masks always fit.
-    pub(super) fn bind_lanes(&self, ids: &[NodeId], way: Way) -> Result<Vec<(NodeId, OriginRow)>> {
+    fn bind_lanes(&self, ids: &[NodeId], way: Way) -> Result<Vec<(NodeId, OriginRow)>> {
         let mut lanes = Vec::with_capacity(ids.len());
         // The route's one per-candidate loop ([`Route::each_of`]): the
         // cancellation tick and the halt short-circuit come with it.
@@ -325,13 +389,13 @@ impl Route<'_> {
     /// One batch of at most [`LANES`] origins. Depth 0 first (an origin
     /// that is itself a far node), then one callback per sweep level that
     /// reaches far nodes, each reached (origin, far) pair one partition.
-    fn fan_chunk(
+    fn fan_chunk<C: FanConsumer>(
         &self,
         ids: &[NodeId],
         way: Way,
         far: &FarSet,
         targets: &[NodeId],
-        out: &mut MatchedSink<'_, '_>,
+        consumer: &mut C,
     ) -> Result<()> {
         #[cfg(test)]
         BATCHES.with(|c| c.set(c.get() + 1));
@@ -346,7 +410,7 @@ impl Route<'_> {
             .filter(|&(_, (origin, _))| far.contains(*origin))
             .map(|(lane, (origin, _))| (*origin, 1u64 << lane))
             .collect();
-        let retire = self.fan_level(&lanes, &settled, SweepLevel::Own, &depth0, out)?;
+        let retire = self.fan_level(&lanes, &settled, SweepLevel::Own, &depth0, consumer)?;
         // Every lane of the narrowed batch runs: the mask is structural,
         // not re-derived. An empty batch (every origin refused, or a
         // halted bind) has nothing to sweep.
@@ -368,31 +432,29 @@ impl Route<'_> {
         // a later lane's key.
         let origins: Vec<NodeId> = lanes.iter().map(|&(origin, _)| origin).collect();
         let search = way.search(&self.search);
-        search.sweep_levels(&origins, active, targets, |_, reached| {
-            self.fan_level(&lanes, &settled, SweepLevel::Swept, reached, out)
+        search.sweep_levels(&origins, active, targets, |depth, reached| {
+            self.fan_level(
+                &lanes,
+                &settled,
+                SweepLevel::Swept(depth),
+                reached,
+                consumer,
+            )
         })
     }
 
     /// Drive one level's reached list: every `(far node, lane mask)` pair
     /// whose lane is in the mask is one partition, and the level retires
-    /// the lanes it finishes. The level's kind ([`SweepLevel`]) carries
-    /// its two consequences: the origins' own level is the self-pairs (no
-    /// trail source, and no first-layer retirement — the origin's own
-    /// layer carries its closed trails, which a shorter open trail still
-    /// beats); a swept level rebuilds each real pair's trails.
-    fn fan_level(
+    /// the lanes it finishes.
+    fn fan_level<C: FanConsumer>(
         &self,
         batch: &[(NodeId, OriginRow)],
         settled: &Settled<'_>,
         level: SweepLevel,
         reached: &[(NodeId, u64)],
-        out: &mut MatchedSink<'_, '_>,
+        consumer: &mut C,
     ) -> Result<u64> {
-        // The level's kind is invariant for the whole call, decided once:
-        // every swept level is a real pair through the search, the
-        // origins' own level the self-pair (no source, its constructed
-        // trails).
-        let swept = matches!(level, SweepLevel::Swept);
+        let swept = matches!(level, SweepLevel::Swept(_));
         let any = reached.iter().fold(0, |all, &(_, mask)| all | mask);
         let mut retire = 0u64;
         for lane in lanes(any) {
@@ -408,16 +470,12 @@ impl Route<'_> {
                     return Ok(u64::MAX);
                 }
                 settled.settle(lane);
-                let trails = swept.then_some(|s: NodeId, e: NodeId| self.search.pair_trails(s, e));
-                self.fan_member(*origin, node, origin_row, out, trails)?;
+                let source = match level {
+                    SweepLevel::Own => FanSource::SelfPair,
+                    SweepLevel::Swept(depth) => FanSource::Swept { depth },
+                };
+                self.fan_member(*origin, node, origin_row, source, consumer)?;
             }
-            // As the layered fan, one rule (`retires`): every far node
-            // reached ends the origin's search; a first-layer spelling
-            // ends it at the first level that produced a row (a swept
-            // level — the origins' own layer never ends it). The
-            // unfiltered half of the layered driver's precondition is
-            // not restated here — `batch_plan` admits only unfiltered
-            // routes, the admission's one home.
             let productive = self.productive(!swept, before);
             let done = retires(
                 settled.done(lane),

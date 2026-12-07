@@ -10,7 +10,7 @@ title: Consumer-aware shortest-path counting and length projection without trail
 REFERENCES:
   - "[[adr/0186-match-clause-shortest-path-bfs]]"
   - "[[adr/0189-shared-shortest-path-search]]"
-  - "[[adr/0463-workspace-memory-cap]]"
+  - "[[adr/0463-expression-allocation-budget]]"
   - "[[adr/0523-frontier-walk-count-consumer]]"
   - "[[adr/0555-operators-stream-rows-never-accumulate]]"
   - "[[adr/0601-bidirectional-all-shortest-pair-search]]"
@@ -31,7 +31,7 @@ Existing composable physical operators (`Scan`, `Filter`, `Expand`, `ExpandInto`
 ## Decision
 
 1. **Trail-free search primitives in `relate-executor/src/shortest/`.**
-   - `Dag::count_ways` counts shortest paths from the DAG's origin to any reached target using iterative post-order dynamic programming (`ways[origin] = 1`, `ways[v] = sum_{(u, _rid) in preds(v)} ways[u]`) with memoization charged to the workspace budget ([ADR-0463](./0463-workspace-memory-cap.md)) and cancellation ticks per frame. Parallel edges between the same `(u, v)` pair occupy distinct entries in the predecessor lists and naturally contribute their exact multiplicity.
+   - `Dag::count_ways` counts shortest paths from the DAG's origin to any reached target using iterative post-order dynamic programming (`ways[origin] = 1`, `ways[v] = sum_{(u, _rid) in preds(v)} ways[u]`) with memoization charged to the workspace budget ([ADR-0463](./0463-expression-allocation-budget.md)) and cancellation ticks per frame. Parallel edges between the same `(u, v)` pair occupy distinct entries in the predecessor lists and naturally contribute their exact multiplicity.
    - `Search::all_shortest_count` shares the bidirectional layered BFS meet of `Search::all_shortest_trails` ([ADR-0601](./0601-bidirectional-all-shortest-pair-search.md)) and sums `ways_start[at] * ways_end[at]` across the meeting nodes in `O(|V_dag| + |E_dag|)`.
    - `Search::pair_count` dispatches `all_shortest_count` for all-path searches and distance-only shallow/bidirectional BFS (`count = 1`, no `Vec<RelId>` allocation) for single-path searches.
    - `Search::closed_count` counts shortest closed trails without reconstructing trails.

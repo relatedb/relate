@@ -23,8 +23,8 @@ use crate::ctx::ExecCtx;
 use crate::distinct_set::DistinctSet;
 use crate::eval::{eval, expr_vars, extreme_offer, is_agg_expr, Extreme};
 use crate::exec::agg_fold::{
-    finish_folded_rows, fold_plain_return, fold_return, project_ranked_row, FoldOutput,
-    FoldedReturn, Rank,
+    finish_already_paged, finish_folded_rows, fold_plain_return, fold_return, project_ranked_row,
+    FoldOutput, FoldedReturn, Rank,
 };
 use crate::exec::gpm::GpmFilters;
 use crate::exec::match_folds::FoldCtx;
@@ -133,12 +133,17 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
     // 51N23 static check on non-empty entering rows (mirrors `match_gpm_path`).
     reject_static_common_end_nodes(path)?;
 
-    let driving_rows = expand_single_nodes(exec_ctx, ctx.rows, patterns, shortest_idx, &conjuncts)?;
-    let mut state = plan.init_state();
+    let (driving_rows, _prefix_charge) =
+        expand_single_nodes(exec_ctx, ctx.rows, patterns, shortest_idx, &conjuncts)?;
+    let mut state = plan.init_state(ctx.graph)?;
     let mut declined = false;
+    let mut stopped = false;
     let synth = SmallName::from_name(SYNTH_LEN_VAR);
 
     for row in driving_rows.iter() {
+        if stopped {
+            break;
+        }
         let scope = match_scope(ctx.graph, row, patterns);
         let residual = Residual {
             conjuncts: &conjuncts,
@@ -153,13 +158,18 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
             &UsedSet::default(),
             MatchMode::DifferentRelationships,
             &residual,
-            &mut |erow, depth, count| {
-                let ok = state.offer(exec_ctx, &plan, erow, &synth, depth, count)?;
-                if !ok {
-                    declined = true;
-                    return Ok(true);
+            &mut |erow, depth, count| match state
+                .offer(exec_ctx, &plan, erow, &synth, depth, count)?
+            {
+                OfferOutcome::Continue => Ok(false),
+                OfferOutcome::Stop => {
+                    stopped = true;
+                    Ok(true)
                 }
-                Ok(false)
+                OfferOutcome::Decline => {
+                    declined = true;
+                    Ok(true)
+                }
             },
         )?;
         if declined || outcome == CountedOutcome::Declined {
@@ -181,15 +191,17 @@ fn is_plain_single_node_pattern(pat: &PathPattern) -> bool {
 
 /// Expand all sibling single-node patterns (0 relationships, so `used` stays
 /// empty) before running the shortest-path pattern at `shortest_idx`.
+/// Returns the workspace charge alongside the expanded buffer so the caller
+/// keeps the charge live for the buffer's entire lifetime (ADR-0463).
 fn expand_single_nodes<'a>(
     ctx: ExecCtx<'_>,
     entering: &'a [Row],
     all_patterns: &[PathPattern],
     shortest_idx: usize,
     conjuncts: &[Expr],
-) -> Result<Cow<'a, [Row]>> {
+) -> Result<(Cow<'a, [Row]>, WorkspaceCharge)> {
     if all_patterns.len() <= 1 {
-        return Ok(Cow::Borrowed(entering));
+        return Ok((Cow::Borrowed(entering), WorkspaceCharge::empty()));
     }
     let mut current: Vec<Row> = entering.to_vec();
     let mut charge = WorkspaceCharge::empty();
@@ -226,7 +238,8 @@ fn expand_single_nodes<'a>(
             break;
         }
     }
-    Ok(Cow::Owned(current))
+    charge.resize_with(|| (current.len() as u64).saturating_mul(ROW_BYTES))?;
+    Ok((Cow::Owned(current), charge))
 }
 
 /// Compiled `RETURN` consumer plan over rewritten expressions.
@@ -307,8 +320,8 @@ impl<'a> ReturnPlan<'a> {
         })
     }
 
-    fn init_state(&self) -> FoldState {
-        match &self.kind {
+    fn init_state(&self, graph: &crate::overlay::ExecGraph<'_>) -> Result<FoldState> {
+        Ok(match &self.kind {
             PlanKind::Aggregate { keys, aggs, .. } => {
                 if keys.is_empty() {
                     FoldState::Ungrouped {
@@ -321,11 +334,27 @@ impl<'a> ReturnPlan<'a> {
                     }
                 }
             }
-            PlanKind::Plain { .. } => FoldState::Plain {
-                rows: Vec::new(),
-                charge: WorkspaceCharge::empty(),
-            },
-        }
+            PlanKind::Plain { .. } => {
+                if !self.output.has_order() {
+                    let bounds = self.output.page_bounds(graph)?;
+                    FoldState::Plain {
+                        rows: Vec::new(),
+                        charge: WorkspaceCharge::empty(),
+                        skip_remaining: bounds.skip as u128,
+                        take_remaining: bounds.limit.map(|l| l as u128),
+                        already_paged: true,
+                    }
+                } else {
+                    FoldState::Plain {
+                        rows: Vec::new(),
+                        charge: WorkspaceCharge::empty(),
+                        skip_remaining: 0,
+                        take_remaining: None,
+                        already_paged: false,
+                    }
+                }
+            }
+        })
     }
 
     fn finish_empty(&self, graph: &crate::overlay::ExecGraph<'_>) -> Result<FoldedReturn> {
@@ -549,6 +578,12 @@ fn rewrite_length_expr(
     }
 }
 
+enum OfferOutcome {
+    Continue,
+    Stop,
+    Decline,
+}
+
 enum FoldState {
     Ungrouped {
         accs: Vec<ShortAcc>,
@@ -560,6 +595,9 @@ enum FoldState {
     Plain {
         rows: Vec<Row>,
         charge: WorkspaceCharge,
+        skip_remaining: u128,
+        take_remaining: Option<u128>,
+        already_paged: bool,
     },
 }
 
@@ -572,12 +610,25 @@ impl FoldState {
         synth: &SmallName,
         depth: u32,
         count: u128,
-    ) -> Result<bool> {
+    ) -> Result<OfferOutcome> {
+        // Unordered plain fold with `LIMIT 0` or already-satisfied `LIMIT`:
+        // stop immediately without projecting or buffering any row.
+        if let FoldState::Plain {
+            take_remaining: Some(0),
+            ..
+        } = self
+        {
+            return Ok(OfferOutcome::Stop);
+        }
         let mut eval_row = erow.clone();
         eval_row.insert(synth.to_string(), Value::Int(i64::from(depth)));
         match (self, &plan.kind) {
             (FoldState::Ungrouped { accs }, PlanKind::Aggregate { aggs, .. }) => {
-                offer_accs(ctx, &eval_row, aggs, accs, count)
+                if offer_accs(ctx, &eval_row, aggs, accs, count)? {
+                    Ok(OfferOutcome::Continue)
+                } else {
+                    Ok(OfferOutcome::Decline)
+                }
             }
             (FoldState::Grouped { groups, charge }, PlanKind::Aggregate { keys, aggs, .. }) => {
                 let mut key_vals = Vec::with_capacity(keys.len());
@@ -594,13 +645,43 @@ impl FoldState {
                 if ok && groups.len().is_power_of_two() {
                     charge.resize_with(|| map_entries_bytes(groups.len()))?;
                 }
-                Ok(ok)
+                if ok {
+                    Ok(OfferOutcome::Continue)
+                } else {
+                    Ok(OfferOutcome::Decline)
+                }
             }
-            (FoldState::Plain { rows, charge }, PlanKind::Plain { exprs }) => {
+            (
+                FoldState::Plain {
+                    rows,
+                    charge,
+                    skip_remaining,
+                    take_remaining,
+                    ..
+                },
+                PlanKind::Plain { exprs },
+            ) => {
+                if *skip_remaining >= count {
+                    *skip_remaining -= count;
+                    return Ok(OfferOutcome::Continue);
+                }
+                let after_skip = count - *skip_remaining;
+                *skip_remaining = 0;
+                let emit = match take_remaining {
+                    Some(rem) => {
+                        let e = after_skip.min(*rem);
+                        *rem -= e;
+                        e
+                    }
+                    None => after_skip,
+                };
+                if emit == 0 {
+                    return Ok(OfferOutcome::Stop);
+                }
                 let projected = project_plain_row(ctx, &eval_row, plan.output.items, exprs)?;
-                for i in 0..count {
+                for i in 0..emit {
                     ctx.graph.cancel_tick()?;
-                    if i + 1 == count {
+                    if i + 1 == emit {
                         rows.push(projected);
                         break;
                     }
@@ -610,7 +691,11 @@ impl FoldState {
                     }
                 }
                 charge.resize_with(|| (rows.len() as u64).saturating_mul(ROW_BYTES))?;
-                Ok(true)
+                if *take_remaining == Some(0) {
+                    Ok(OfferOutcome::Stop)
+                } else {
+                    Ok(OfferOutcome::Continue)
+                }
             }
             _ => unreachable!("FoldState variant matches PlanKind"),
         }
@@ -621,6 +706,14 @@ impl FoldState {
         graph: &crate::overlay::ExecGraph<'_>,
         plan: &ReturnPlan<'_>,
     ) -> Result<Option<FoldedReturn>> {
+        if let FoldState::Plain {
+            rows,
+            already_paged: true,
+            ..
+        } = self
+        {
+            return Ok(Some(finish_already_paged(graph, &plan.output, rows)));
+        }
         let rows = match (self, &plan.kind) {
             (FoldState::Ungrouped { accs }, PlanKind::Aggregate { ranks, .. }) => {
                 let mut vals = Vec::with_capacity(accs.len());

@@ -120,6 +120,24 @@ fn exponential_diamond_counts_million_paths_without_enumerating_trails() {
             Value::Float(21.0),
         ]]
     );
+    // Plain length(p) with SKIP/LIMIT over 2^20 paths stops early without
+    // buffering the million rows.
+    let _ = take_counted_runs();
+    let (paged, _) = run(
+        g,
+        "MATCH p = allShortestPaths((a:N {id: 0})-[:R*]->(b:N {id: 41})) \
+         RETURN length(p) SKIP 1000000 LIMIT 5",
+    );
+    assert_eq!(paged, vec![vec![Value::Int(21)]; 5]);
+    assert!(take_counted_runs() > 0);
+
+    let _ = take_counted_runs();
+    let (empty, _) = run(
+        g,
+        "MATCH p = allShortestPaths((a:N {id: 0})-[:R*]->(b:N {id: 41})) \
+         RETURN length(p) LIMIT 0",
+    );
+    assert!(empty.is_empty());
     assert!(take_counted_runs() > 0);
 }
 

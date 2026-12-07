@@ -95,7 +95,8 @@ pub(crate) fn fold_return<'a>(
 }
 
 /// Non-aggregate counterpart to [`fold_return`]: no DISTINCT, no GROUP BY,
-/// no `RETURN *`, no aggregates, no `__` alias collision, and every `ORDER BY`
+/// no `RETURN *`, no aggregates, no `__` alias collision, no `ORDER BY ...
+/// LIMIT` (which stays on the bounded top-k window sink), and every `ORDER BY`
 /// key answerable from the projected row.
 pub(crate) fn fold_plain_return<'a>(
     suffix: &'a [Clause],
@@ -117,6 +118,7 @@ pub(crate) fn fold_plain_return<'a>(
         || has_star_item(items)
         || projection_collides_with_internal_names(items)
         || items.iter().any(|item| is_agg_expr(&item.expr))
+        || (!order.is_empty() && limit.is_some())
     {
         return None;
     }
@@ -154,6 +156,27 @@ pub(crate) struct FoldOutput<'a> {
 struct FoldOrderKey<'a> {
     key: &'a OrderItem,
     source: String,
+}
+
+impl FoldOutput<'_> {
+    pub(crate) fn has_order(&self) -> bool {
+        !self.order.is_empty()
+    }
+
+    pub(crate) fn page_bounds(&self, graph: &ExecGraph<'_>) -> Result<super::order::PageBounds> {
+        resolve_page_bounds(graph, self.params, self.skip, self.limit)
+    }
+}
+
+/// Finish a fold whose `SKIP`/`LIMIT` were already applied during emission
+/// (unordered plain fold with early-stop).
+pub(crate) fn finish_already_paged(
+    graph: &ExecGraph<'_>,
+    output: &FoldOutput<'_>,
+    out: Vec<Row>,
+) -> FoldedReturn {
+    debug_assert!(output.order.is_empty());
+    folded_return(graph, out, output.items)
 }
 
 pub(crate) fn finish_folded_rows(

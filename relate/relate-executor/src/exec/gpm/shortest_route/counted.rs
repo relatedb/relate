@@ -18,7 +18,6 @@
 //!   `ClassWalk` without tie-break heap retention or `Path` construction,
 //!   stopping early once `k` trails are counted.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -34,13 +33,11 @@ use crate::hash_seed::IdMap;
 use crate::row::Row;
 use crate::shortest::class_walk::ClassWalk;
 use crate::shortest::layered::{CountOutcome, Layer, ShortestCount};
-use crate::shortest::multi_source::LANES;
 use crate::shortest::Search;
 use crate::UsedSet;
 
-use super::anchor::{Anchor, Side, Way};
-use super::fan_drivers::{lanes, OriginRow};
-use super::far_set::{retires, FarSet, OneLane, Settled};
+use super::anchor::Anchor;
+use super::fan_drivers::{FanConsumer, FanSource};
 use super::guard::{route_shape, Keep, Spelling};
 use super::route::{PartitionArm, Route};
 use super::RouteCaches;
@@ -147,6 +144,48 @@ enum CountSource<'a> {
     SelfPair,
 }
 
+/// Trail-free [`FanConsumer`] riding the shared fan driver in `fan_drivers.rs`.
+struct CountedFan<'a, 'b> {
+    overflowed: &'a Cell<bool>,
+    on_partition: PartitionCallback<'b>,
+    memo: IdMap<NodeId, u128>,
+    charge: WorkspaceCharge,
+}
+
+impl FanConsumer for CountedFan<'_, '_> {
+    fn allow_batched(&self, route: &Route<'_>) -> bool {
+        // Multi-source sweep does not apply per-interior-node QPP filters, so
+        // keep interior-filtered fans on the per-origin path.
+        !route.search.filters_interior()
+    }
+
+    fn begin_origin(&mut self) {
+        self.memo.clear();
+    }
+
+    fn partition(
+        &mut self,
+        route: &Route<'_>,
+        s: NodeId,
+        e: NodeId,
+        srow: &Row,
+        source: FanSource<'_>,
+    ) -> Result<()> {
+        let count_source = match source {
+            FanSource::SelfPair => CountSource::SelfPair,
+            FanSource::Layered { .. } if route.search.filters_interior() => CountSource::Pair,
+            FanSource::Layered { layer, far, .. } => CountSource::Layer {
+                layer,
+                far,
+                memo: &mut self.memo,
+                charge: &mut self.charge,
+            },
+            FanSource::Swept { depth } => CountSource::Swept { depth },
+        };
+        route.partition_counted(s, e, srow, count_source, self.overflowed, self.on_partition)
+    }
+}
+
 impl Route<'_> {
     /// Whether this route can execute without building any trails: no
     /// per-trail filter, no keyword-selector path residual, and no endpoint
@@ -192,7 +231,13 @@ impl Route<'_> {
                 })?;
             }
             Anchor::Fan { origins, way, far } => {
-                self.fan_origins_counted(&origins, way, far.as_ref(), &overflowed, on_partition)?;
+                let mut fan = CountedFan {
+                    overflowed: &overflowed,
+                    on_partition,
+                    memo: IdMap::default(),
+                    charge: WorkspaceCharge::empty(),
+                };
+                self.fan_origins_with(&origins, way, far.as_ref(), &mut fan)?;
             }
             Anchor::Loop { starts } => {
                 self.each_of(&starts, |s| {
@@ -237,223 +282,6 @@ impl Route<'_> {
         self.partition_counted(s, s, &srow, CountSource::SelfPair, overflowed, on_partition)
     }
 
-    fn fan_origins_counted(
-        &self,
-        origins: &Side,
-        way: Way,
-        far: Option<&FarSet>,
-        overflowed: &Cell<bool>,
-        on_partition: PartitionCallback<'_>,
-    ) -> Result<()> {
-        // Multi-source sweep does not apply per-interior-node QPP filters, so
-        // keep interior-filtered fans on the per-origin path.
-        if !self.search.filters_interior() {
-            if let Some(planned) = self.batch_plan(origins, far) {
-                return self.fan_batched_counted(origins, way, planned, overflowed, on_partition);
-            }
-        }
-        self.each_of(origins.ids(), |origin| {
-            self.fan_counted(origin, way, far, overflowed, on_partition)
-        })
-    }
-
-    fn fan_batched_counted(
-        &self,
-        origins: &Side,
-        way: Way,
-        far: &FarSet,
-        overflowed: &Cell<bool>,
-        on_partition: PartitionCallback<'_>,
-    ) -> Result<()> {
-        let targets = far.ids();
-        for chunk in origins.ids().chunks(LANES) {
-            if self.halted() {
-                break;
-            }
-            match chunk {
-                [origin] => {
-                    self.fan_counted(*origin, way, Some(far), overflowed, on_partition)?;
-                }
-                _ => {
-                    self.fan_chunk_counted(chunk, way, far, &targets, overflowed, on_partition)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn fan_chunk_counted(
-        &self,
-        ids: &[NodeId],
-        way: Way,
-        far: &FarSet,
-        targets: &[NodeId],
-        overflowed: &Cell<bool>,
-        on_partition: PartitionCallback<'_>,
-    ) -> Result<()> {
-        #[cfg(test)]
-        super::fan_drivers::note_batch();
-        let lanes_vec = self.bind_lanes(ids, way)?;
-        let settled = Settled::new(lanes_vec.len(), far);
-        let depth0: Vec<(NodeId, u64)> = lanes_vec
-            .iter()
-            .enumerate()
-            .filter(|&(_, (origin, _))| far.contains(*origin))
-            .map(|(lane, (origin, _))| (*origin, 1u64 << lane))
-            .collect();
-        let retire = self.fan_level_counted(
-            &lanes_vec,
-            &settled,
-            None,
-            &depth0,
-            overflowed,
-            on_partition,
-        )?;
-        let mut active = if lanes_vec.is_empty() {
-            0
-        } else {
-            u64::MAX >> (LANES - lanes_vec.len())
-        };
-        active &= !retire;
-        if active == 0 {
-            return Ok(());
-        }
-        let origins: Vec<NodeId> = lanes_vec.iter().map(|&(origin, _)| origin).collect();
-        let search = way.search(&self.search);
-        search.sweep_levels(&origins, active, targets, |depth, reached| {
-            self.fan_level_counted(
-                &lanes_vec,
-                &settled,
-                Some(depth),
-                reached,
-                overflowed,
-                on_partition,
-            )
-        })
-    }
-
-    fn fan_level_counted(
-        &self,
-        batch: &[(NodeId, OriginRow)],
-        settled: &Settled<'_>,
-        swept_depth: Option<u32>,
-        reached: &[(NodeId, u64)],
-        overflowed: &Cell<bool>,
-        on_partition: PartitionCallback<'_>,
-    ) -> Result<u64> {
-        let any = reached.iter().fold(0, |all, &(_, mask)| all | mask);
-        let mut retire = 0u64;
-        for lane in lanes(any) {
-            let before = self.emitted();
-            let (origin, origin_row) = &batch[lane];
-            for &(node, mask) in reached {
-                if mask & (1 << lane) == 0 {
-                    continue;
-                }
-                if self.halted() {
-                    return Ok(u64::MAX);
-                }
-                settled.settle(lane);
-                let source = match swept_depth {
-                    Some(depth) => CountSource::Swept { depth },
-                    None => CountSource::SelfPair,
-                };
-                self.fan_member_counted(
-                    *origin,
-                    node,
-                    origin_row,
-                    source,
-                    overflowed,
-                    on_partition,
-                )?;
-            }
-            let productive = self.productive(swept_depth.is_none(), before);
-            let done = retires(
-                settled.done(lane),
-                self.shape.spelling.first_layer_only(),
-                productive,
-            );
-            retire |= u64::from(done) << lane;
-        }
-        Ok(if self.halted() { u64::MAX } else { retire })
-    }
-
-    fn fan_counted(
-        &self,
-        origin: NodeId,
-        way: Way,
-        far: Option<&FarSet>,
-        overflowed: &Cell<bool>,
-        on_partition: PartitionCallback<'_>,
-    ) -> Result<()> {
-        let Some(origin_row) = self.bind_origin(origin, way)? else {
-            return Ok(());
-        };
-        let search = origin_row.way().search(&self.search);
-        let far_lane = far.map(OneLane::new);
-        let mut memo = IdMap::default();
-        let mut charge = WorkspaceCharge::empty();
-        search.dag_layers(origin, |layer| {
-            let before = self.emitted();
-            self.each_of(layer.nodes(), |far_node| {
-                let admitted = far_lane
-                    .as_ref()
-                    .is_none_or(|settled| settled.settle_if_hit(far_node));
-                if admitted {
-                    let source = if origin == far_node {
-                        CountSource::SelfPair
-                    } else if self.search.filters_interior() {
-                        CountSource::Pair
-                    } else {
-                        CountSource::Layer {
-                            layer: &layer,
-                            far: far_node,
-                            memo: &mut memo,
-                            charge: &mut charge,
-                        }
-                    };
-                    self.fan_member_counted(
-                        origin,
-                        far_node,
-                        &origin_row,
-                        source,
-                        overflowed,
-                        on_partition,
-                    )?;
-                }
-                Ok(())
-            })?;
-            let productive = self.productive(layer.nodes() == [origin], before);
-            Ok(self.halted()
-                || retires(
-                    far_lane.as_ref().is_some_and(OneLane::done),
-                    self.shape.spelling.first_layer_only(),
-                    productive,
-                ))
-        })?;
-        Ok(())
-    }
-
-    fn fan_member_counted(
-        &self,
-        origin: NodeId,
-        far: NodeId,
-        origin_row: &OriginRow,
-        source: CountSource<'_>,
-        overflowed: &Cell<bool>,
-        on_partition: PartitionCallback<'_>,
-    ) -> Result<()> {
-        let (s, e) = origin_row.way().ends(origin, far);
-        let srow = match origin_row {
-            OriginRow::Bound(row) => Cow::Borrowed(row),
-            OriginRow::PerMember => match self.bind_start(s)? {
-                Some(row) => Cow::Owned(row),
-                None => return Ok(()),
-            },
-        };
-        self.partition_counted(s, e, &srow, source, overflowed, on_partition)
-    }
-
     fn partition_counted(
         &self,
         s: NodeId,
@@ -470,21 +298,11 @@ impl Route<'_> {
             return Ok(());
         }
         match self.arm {
-            PartitionArm::Filtered => {
-                debug_assert!(false, "filtered route must decline counted mode");
-                Ok(())
-            }
-            PartitionArm::Plain => self.plain_partition_counted(
-                s,
-                e,
-                srow,
-                self.search.all,
-                source,
-                overflowed,
-                on_partition,
-            ),
-            PartitionArm::Counted(Keep::Paths(1)) => {
-                self.plain_partition_counted(s, e, srow, false, source, overflowed, on_partition)
+            PartitionArm::Filtered => Err(Error::internal(
+                "filtered shortest-path route reached trail-free counted partition",
+            )),
+            PartitionArm::Plain | PartitionArm::Counted(Keep::Paths(1)) => {
+                self.plain_partition_counted(s, e, srow, source, overflowed, on_partition)
             }
             PartitionArm::Counted(keep) => {
                 self.select_k_counted(s, e, srow, keep, overflowed, on_partition)
@@ -492,13 +310,11 @@ impl Route<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn plain_partition_counted(
         &self,
         s: NodeId,
         e: NodeId,
         srow: &Row,
-        all: bool,
         source: CountSource<'_>,
         overflowed: &Cell<bool>,
         on_partition: PartitionCallback<'_>,
@@ -510,28 +326,14 @@ impl Route<'_> {
             return Ok(());
         }
         let outcome = if s == e {
-            let search = if self.search.all == all {
-                self.search.clone()
-            } else {
-                Search {
-                    all,
-                    ..self.search.clone()
-                }
-            };
-            search.closed_count(s)?
+            self.search.closed_count(s)?
         } else {
             match source {
                 CountSource::Pair => {
                     if self.caches.reach.unreachable(&self.search, s, e)? {
                         CountOutcome::None
-                    } else if self.search.all == all {
-                        self.search.pair_count(s, e)?
                     } else {
-                        Search {
-                            all,
-                            ..self.search.clone()
-                        }
-                        .pair_count(s, e)?
+                        self.search.pair_count(s, e)?
                     }
                 }
                 CountSource::Layer {
@@ -539,14 +341,13 @@ impl Route<'_> {
                     far,
                     memo,
                     charge,
-                } => layer.count_and_depth(self.ctx.graph, far, all, memo, charge)?,
+                } => layer.count_and_depth(self.ctx.graph, far, self.search.all, memo, charge)?,
                 CountSource::Swept { depth } => {
-                    if !all {
+                    if !self.search.all {
                         CountOutcome::Some(ShortestCount { depth, count: 1 })
                     } else {
                         Search {
                             max: depth,
-                            all: true,
                             ..self.search.clone()
                         }
                         .all_shortest_count(s, e)?
