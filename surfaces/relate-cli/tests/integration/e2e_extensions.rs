@@ -701,11 +701,6 @@ fn github_asset() -> String {
     format!("greet-1.2.3-{os}-{arch}.tar.gz")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    format!("{:x}", sha2::Sha256::digest(bytes))
-}
-
 /// The greet package artifact an e2e GitHub release serves, and its
 /// digest.
 fn github_package(world: &World) -> (Vec<u8>, String) {
@@ -713,7 +708,10 @@ fn github_package(world: &World) -> (Vec<u8>, String) {
     let dir = Path::new(&dir);
     let manifest = std::fs::read(dir.join("extension.json")).unwrap();
     let artifact = pack_extension_tarball(&manifest, &dir.join("run.sh"));
-    let digest = sha256_hex(&artifact);
+    let digest = {
+        use sha2::Digest as _;
+        relate_test_support::hex(&sha2::Sha256::digest(&artifact))
+    };
     (artifact, digest)
 }
 

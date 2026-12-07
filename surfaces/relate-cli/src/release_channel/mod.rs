@@ -87,7 +87,10 @@ pub(crate) fn seam(var: &str, default: &str) -> Result<String, ChannelError> {
 /// check (ADR-0431 §4 step 3).
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The release channel's platform vocabulary (ADR-0068): the one os/arch

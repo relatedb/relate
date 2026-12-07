@@ -145,10 +145,10 @@ quick-xml = "0.37"
 # YAML 1.2 for the ontology document format (ADR-0227 §5, the R6 record).
 # Pure safe Rust, no build script, small tree; `encoding` (non-UTF-8 input
 # decoding) is unused — documents arrive as UTF-8 text.
-saphyr = { version = "0.2", default-features = false }
+saphyr = { version = "0.4", default-features = false }
 # The event-stream parser saphyr builds on (same crate release): used
 # directly for the ontology depth screen.
-saphyr-parser = { version = "0.2", default-features = false }
+saphyr-parser = { version = "0.4", default-features = false }
 # The published Ontology Graph Spec document engine (ADR-0744 §4, the
 # R6 record): the decode/validate/encode semantics the database's own
 # ontology procedures run. Pure safe Rust on serde/indexmap; the
@@ -158,7 +158,7 @@ saphyr-parser = { version = "0.2", default-features = false }
 ontology-graph-spec = { version = "0.14.4", features = ["schema-validation"] }
 
 # REPL
-rustyline = "14"
+rustyline = "19"
 crossterm = "0.28"
 
 # Python bindings
@@ -183,7 +183,7 @@ httparse = "1.10"
 # compiles: no C toolchain, no libz-sys, no new lockfile package.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 ureq = "3.4"
-sha2 = "0.10"
+sha2 = "0.11"
 # SSHSIG verification for release `SHA256SUMS` (ADR-0115). Pure Rust, no
 # native build; `alloc` is needed for `PublicKey::verify`/`SshSig`.
 ssh-key = { version = "0.6", default-features = false, features = ["alloc", "ed25519"] }
