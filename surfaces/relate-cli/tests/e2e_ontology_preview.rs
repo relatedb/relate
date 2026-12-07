@@ -21,6 +21,7 @@ mod support;
 
 use std::process::ExitStatus;
 
+use relate_ontology::MAX_SUPPORTED_SPEC_VERSION;
 use serde_json::Value;
 use support::{run_cli, CliRunOptions};
 
@@ -299,7 +300,12 @@ fn list_capabilities_carries_the_ontology_row_only_under_the_opt_in() {
         .with_envs(GATE_ON),
     );
     assert!(status.success(), "the gate-on listing failed: {stderr}");
-    assert_eq!(stdout.trim_end(), "{\"value\":\"1.1.0\"}");
+    let listed = rows(&stdout);
+    assert_eq!(listed.len(), 1, "the listing answers one row: {stdout}");
+    assert_eq!(
+        listed[0],
+        serde_json::json!({ "value": MAX_SUPPORTED_SPEC_VERSION })
+    );
 }
 
 #[test]

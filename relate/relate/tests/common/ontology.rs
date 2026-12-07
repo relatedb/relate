@@ -27,7 +27,7 @@ pub const MOVIES: &str = include_str!("../../../relate-ontology/schema/movies.js
 /// small fixture. `DOC_YAML` in `ontology_procedures.rs` denotes the same
 /// document, and the codec's canonical form of either is byte-identical.
 pub const DOC_JSON: &str = r#"{
-  "schema": "https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json",
+  "schema": "https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json",
   "id": "twin",
   "version": "1",
   "name": "Twin",

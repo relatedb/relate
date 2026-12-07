@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use relate::{Database, Value};
-use relate_ontology::PINNED_SCHEMA_URI as SCHEMA_URI;
+use relate_ontology::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI as SCHEMA_URI};
 use relate_storage::{MemoryVfs, Vfs};
 
 use common::err_text;
@@ -26,7 +26,7 @@ const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN spec
 /// canonical form of either is byte-identical).
 const DOC_YAML: &str = "\
 # leading comment, dropped with the free formatting
-schema: https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
 id: twin
 version: \"1\"
 name: Twin
@@ -222,8 +222,8 @@ fn set_validates_before_committing() {
     );
     assert!(err.contains("the document root must be an object"), "{err}");
 
-    // A newer spec version: the version envelope, naming 1.1.0 as the
-    // highest supported.
+    // A newer spec version: the version envelope, naming the latest
+    // supported version.
     let err = err_text(set_doc(
         &mut conn,
         "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/9.9.9/schema.json\",\"id\":\"x\",\"version\":\"1\"}",
@@ -234,7 +234,9 @@ fn set_validates_before_committing() {
     );
     assert!(err.contains("9.9.9"), "{err}");
     assert!(
-        err.contains("supports up to Ontology Graph Spec 1.1.0"),
+        err.contains(&format!(
+            "supports up to Ontology Graph Spec {MAX_SUPPORTED_SPEC_VERSION}"
+        )),
         "{err}"
     );
 
@@ -337,31 +339,14 @@ fn set_drops_unknown_members() {
     assert!(!stored.contains("noods"), "{stored}");
 }
 
-/// (2c) An older released version is accepted and re-stamped: the same
-/// document naming the 1.0.0 canonical URI stores the exact canonical
-/// form the 1.1.0 submission does — the URI a reader sees is always the
-/// latest one, and the older spelling is the migration.
-#[test]
-fn set_re_stamps_an_older_released_version() {
-    common::ontology::preview_ontology();
-    let db = Database::open(":memory:").unwrap();
-    let mut conn = db.connect().unwrap();
-    let older = common::ontology::older_released(DOC_JSON, common::ontology::RETIRED_MAIN_URI);
-    set_doc(&mut conn, &older).unwrap();
-    assert_eq!(
-        get_doc(
-            &mut conn,
-            "CALL db.ontology.get('json') YIELD ontology RETURN ontology"
-        ),
-        Value::String(common::ontology::canonical(DOC_JSON).into())
-    );
-}
-
-/// (2d) An older released version through the whole family: the same
-/// document naming the 1.0.0 canonical URI sets (stored re-stamped to
-/// the canonical form), renders, and applies like a 1.1.0 document —
-/// the full set→get→apply flow on one store, the planted-store test in
-/// `ontology_store.rs` being the at-rest twin.
+/// (2c)/(2d) An older released version is accepted and re-stamped
+/// through the whole family: the same document naming the 1.0.0
+/// canonical URI stores the exact canonical form the latest submission
+/// does — the URI a reader sees is always the latest one, and the older
+/// spelling is the migration — then renders, and applies like a
+/// latest-submission document: the full set→get→apply flow on one
+/// store, the planted-store test in `ontology_store.rs` being the
+/// at-rest twin.
 #[test]
 fn an_older_released_version_flows_through_set_get_and_apply() {
     common::ontology::preview_ontology();
@@ -370,7 +355,7 @@ fn an_older_released_version_flows_through_set_get_and_apply() {
     let older = common::ontology::older_released(DOC_JSON, common::ontology::RETIRED_MAIN_URI);
     set_doc(&mut conn, &older).unwrap();
 
-    // The stored form is re-stamped: the canonical bytes the 1.1.0
+    // The stored form is re-stamped: the canonical bytes the latest
     // submission stores, and the default get renders them.
     assert_eq!(
         get_doc(
@@ -519,8 +504,9 @@ fn show_procedures_lists_the_ontology_procedures() {
 /// ADR-0741: under the same opt-in, `dbms.listCapabilities` appends the
 /// mirrored `ontology.supported.version` row to ADR-0561's four always-on
 /// rows. The value is the spec pin `db.ontology.set` validates against
-/// — `1.1.0`, the published spec ADR-0487 §1 pins; the literal here
-/// changes only with a spec bump, never on its own.
+/// — `MAX_SUPPORTED_SPEC_VERSION`, read from the library's own version
+/// facts (ADR-0744), so it changes only with a crate bump, never on its
+/// own.
 #[test]
 fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
     common::ontology::preview_ontology();
@@ -540,7 +526,10 @@ fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
             "ontology.supported.version",
         ]
     );
-    assert_eq!(result.rows[4][1], Value::String("1.1.0".into()));
+    assert_eq!(
+        result.rows[4][1],
+        Value::String(MAX_SUPPORTED_SPEC_VERSION.into())
+    );
 }
 
 /// (7) Namespace gating (ADR-0227 §1, ADR-0229 §1): routed to

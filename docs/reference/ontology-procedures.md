@@ -91,9 +91,10 @@ The same opt-in adds one row to `dbms.listCapabilities()`
 (ADR-0561's listing of the engine's own capabilities):
 `ontology.supported.version`, a STRING whose value is the highest
 Ontology Graph Spec version this engine accepts — the same pin the
-procedures validate against, today `1.1.0`
-([ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md) §1, the
-ceiling of the released-version read range
+procedures validate against, today `1.2.0` (raised to 1.1.0 by
+[ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md), to 1.2.0 by
+[ADR-0810](../adr/0810-ontology-graph-spec-1-2-0-bump.md); the ceiling
+of the released-version read range
 [ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)). The entry
 mirrors Neo4j's own capability of that name (ADR-0741), so ontology
 tooling reads the supported spec version from either engine; the value
@@ -127,9 +128,10 @@ storage behavior, and `apply`'s validate-first data check.
 `ontology` is the document as a string, in JSON or YAML 1.2 (YAML is a JSON
 superset; both syntaxes denote the same document and behave identically
 after parsing). The accepted shape is the published Ontology Graph Spec
-1.1.0 document (ADR-0364, raised to 1.1.0 by ADR-0487), accepted from
-any released version's canonical URI (today 1.0.0 and 1.1.0, re-stamped
-to the latest at `set`; ADR-0744). `set` runs the
+document (ADR-0364, raised to 1.1.0 by ADR-0487, to 1.2.0 by
+[ADR-0810](../adr/0810-ontology-graph-spec-1-2-0-bump.md)), accepted from
+any released version's canonical URI (today 1.0.0, 1.1.0 and 1.2.0,
+re-stamped to the latest at `set`; ADR-0744). `set` runs the
 document through the codec before anything is committed (ADR-0667):
 a `null` or empty argument clears the stored ontology — the same clear
 `drop` pushes — and a non-empty argument is validated and stored in the
@@ -150,17 +152,17 @@ accept, and every refusal text a submission sees is the library's.
 | Construct | Accepted shape |
 | --- | --- |
 | Root | required `schema`, `version`, `id`; `name` and `description` strings; `nodes` and `relationships` maps; `extensions`. `version` is any string, carried verbatim and never compared numerically. The root is closed: `$schema` and `$id` are not document members. |
-| Node | keyed by node id; nullable `label` (shorthand for `labels.identifier`; a `label` naming a *different* label than `labels.identifier` is carried — both members survive); `labels` with nullable `identifier`, `implied`/`optional` string arrays and `extensions`; `properties` and `constraints` maps; `extensions`; `description`, `aliases`, `reference`. No `name` member in 1.1.0. |
-| Relationship | keyed by relationship id; required `type`, `from`, `to` (a type-less entry fails validation — the library's schema requires the member); `properties` and `constraints` maps; `extensions`; `description`, `aliases`, `reference`. No `name` member in 1.1.0. |
+| Node | keyed by node id; nullable `label` (shorthand for `labels.identifier`; a `label` naming a *different* label than `labels.identifier` is carried — both members survive); `labels` with nullable `identifier`, `implied`/`optional` string arrays and `extensions`; `properties` and `constraints` maps; `extensions`; `description`, `aliases`, `reference`. No `name` member since 1.1.0. |
+| Relationship | keyed by relationship id; required `type`, `from`, `to` (a type-less entry fails validation — the library's schema requires the member); `properties` and `constraints` maps; `extensions`; `description`, `aliases`, `reference`. No `name` member since 1.1.0. |
 | Endpoint (`RelationshipTarget`) | no required members; optional `node` and `label` strings; nullable `count`, `min_count`, `max_count` integers — the core validation refuses a negative count and a `count` combined with `min_count`/`max_count`. |
 | Property | keyed by property id; optional `type` from the closed `Neo4jType` enum (absent defaults to `ANY`); nullable `dimension`; nullable `must_exist`, `unique`, `key` — a set flag expands into a constraint at decode, an explicit `false` is preserved; `one_of` array of strings or `pattern`, not both; nullable `name`; `aliases` string array (descriptive); `description`, `reference`, `pattern`; `extensions`. |
 | Constraint | id-keyed map, one shape for node and relationship owners; required `type` (`EXISTS`, `KEY`, `PROPERTY_TYPE` or `UNIQUE`) and `properties` (string array; an `EXISTS`/`PROPERTY_TYPE` entry covers exactly one property, and every listed property must be declared on the owner); nullable `name`; `extensions`. |
-| Extensions | closed objects: node `indexes` map plus optional `display` and `custom`; relationship `indexes` map and `custom`; property, labels and constraint `custom` only; document `data_source_tables` and `data_source_mappings` maps plus `custom`. A `custom` payload is booleans, integers, floats, strings, lists and maps with string keys — nulls are refused. |
+| Extensions | closed objects: node `indexes` map plus optional `display` and `custom`; relationship `indexes` map and `custom`; property, labels and constraint `custom` only; document `data_source_tables` and `data_source_mappings` maps plus `custom`; since 1.2.0 every data-source mapping entry (node, relationship, query) also carries `custom`. A `custom` payload is booleans, integers, floats, strings, lists and maps with string keys — nulls are refused. |
 
 A main-shaped document, abbreviated:
 
 ```yaml
-schema: https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
 version: "1"                     # string, not an integer
 id: movies
 nodes:
@@ -248,12 +250,12 @@ The cutover is a read range over the released spec versions
 (ADR-0364 §1's exact-URI rule, raised to 1.1.0 by ADR-0487 §1, widened by
 [ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)):
 a document whose `schema` URL names any released Ontology Graph Spec
-version at its canonical base — today 1.0.0 and 1.1.0, the list read
+version at its canonical base — today 1.0.0, 1.1.0 and 1.2.0, the list read
 from the library's own version facts — is accepted,
 with the URL read the way the published spec library reads it
 (surrounding whitespace, trailing slashes and a missing `schema.json`
 are normalized away). An accepted older version is re-stamped: `set`
-stores it in the canonical form the equivalent 1.1.0 document produces,
+stores it in the canonical form the equivalent 1.2.0 document produces,
 so the URI a reader sees is always the latest one. An unreleased or
 unknown version — or a URL at any other base, including the retired
 draft line — fails at the gate, and resubmitting a content-conforming
@@ -264,7 +266,7 @@ node `name`, a constraint `label`, `tables`/`mappings`) from the stored
 canonical form, and the typed gate behind the facade's direct set and
 the vault's committed file fails the document on that member. A stored
 older-URI document opens, renders in `get` as stored
-and `apply`s like a 1.1.0 document; the gate and structural validation
+and `apply`s like a same-shape latest document; the gate and structural validation
 are set-time policy (ADR-0364 §4) only for documents that fail them.
 
 A `set` replaces any currently stored ontology. The stored form — what
@@ -497,7 +499,7 @@ A small ontology in YAML — one node type with a key property, in the
 published document shape:
 
 ```yaml
-schema: https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
 id: example
 version: "1"
 nodes:

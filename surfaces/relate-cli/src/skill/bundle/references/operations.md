@@ -140,7 +140,7 @@ document as YAML (labels, relationship types, property names with types);
 `get('json')` returns it as JSON. Steer the generated Cypher's labels,
 relationship types, and property names from it. The procedures' contracts
 are revised (ADR-0667); the accepted document
-is the published Ontology Graph Spec 1.1.0 shape, accepted from any
+is the published Ontology Graph Spec shape, accepted from any
 released version's canonical URI and re-stamped to the latest at `set`
 (ADR-0744), and `null` from `get`
 means none is set — a document exists only after `CALL
@@ -149,7 +149,8 @@ published spec library (ADR-0744 §4): a refused document's validation
 messages are the library's own texts. Under the same opt-in,
 `CALL dbms.listCapabilities() YIELD name, value WHERE name =
 'ontology.supported.version' RETURN value` answers the highest spec
-version the engine accepts (`{"value":"1.1.0"}` today, ADR-0741) — the
+version the engine accepts (today `1.2.0`, as
+`{"value":"1.2.0"}`, ADR-0741) — the
 same pin `set` validates against, so check it before writing a document
 against a newer spec.
 The procedures act on the session database and only `neo4j` holds the

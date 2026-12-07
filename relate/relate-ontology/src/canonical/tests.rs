@@ -4,13 +4,13 @@
 
 use crate::canonicalize_ontology_document;
 use crate::parse_stored_ontology_document;
-use crate::spec::{PINNED_SCHEMA_URI, RELEASED_SPEC_VERSIONS};
+use crate::spec::{PINNED_SCHEMA_URI, RELEASED_SPEC_VERSIONS, SCHEMA_BASE};
 use crate::to_graph_type_body;
 use crate::OntologyError;
 
 /// One library document, in both syntaxes — the same logical document.
 const LIBRARY_JSON: &str = r#"{
-  "schema": "https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json",
+  "schema": "https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json",
   "version": "1",
   "id": "library",
   "name": "Library",
@@ -36,7 +36,7 @@ const LIBRARY_JSON: &str = r#"{
   }
 }"#;
 
-const LIBRARY_YAML: &str = r#"schema: "https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json"
+const LIBRARY_YAML: &str = r#"schema: "https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json"
 version: "1"
 id: library
 name: Library
@@ -74,7 +74,7 @@ relationships:
 /// names `<name>_<label>_<kind>`, the library's spellings), and nothing
 /// else.
 const LIBRARY_CANONICAL: &str = concat!(
-    r#"{"schema":"https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json","#,
+    r#"{"schema":"https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json","#,
     r#""version":"1","id":"library","name":"Library","description":"A small library model","#,
     r#""nodes":{"book":{"labels":{"identifier":"Book"},"properties":{"isbn":{"type":"STRING"}},"#,
     r#""constraints":{"key_book_isbn":{"type":"KEY","properties":["isbn"],"name":"isbn_Book_key"},"#,
@@ -143,16 +143,23 @@ fn shorthand_is_expanded() {
     );
 }
 
+/// The released version the older-released twin names: the first entry
+/// of the released set below the pin — the one fact both the twin and
+/// the tolerant-spelling row of the re-stamp test substitute.
+fn older_released_version() -> &'static str {
+    RELEASED_SPEC_VERSIONS
+        .iter()
+        .find(|version| **version != crate::spec::MAX_SUPPORTED_SPEC_VERSION)
+        .expect("the released set carries a version below the pin")
+}
+
 /// The older-released-URI twin of a fixture document (ADR-0744 §1/§2):
 /// the same bytes with the schema URI's version segment naming a
 /// released version below the pin, derived from the crate's own
 /// version facts and asserting the substitution happened.
 fn older_released(doc: &str) -> String {
     let latest = crate::spec::MAX_SUPPORTED_SPEC_VERSION;
-    let older = RELEASED_SPEC_VERSIONS
-        .iter()
-        .find(|version| **version != latest)
-        .expect("the released set carries a version below the pin");
+    let older = older_released_version();
     let twin = doc.replace(&format!("/{latest}/"), &format!("/{older}/"));
     assert_ne!(
         twin, doc,
@@ -163,13 +170,13 @@ fn older_released(doc: &str) -> String {
 
 /// An accepted older released version is re-stamped: the same document
 /// naming the 1.0.0 canonical URI — or a tolerant spelling of it —
-/// canonicalizes to the exact bytes the 1.1.0 submission does, and the
+/// canonicalizes to the exact bytes the latest submission does, and the
 /// form stays a fixed point. Every spelling is composed from the
 /// version facts, the same facts the canonical form writes.
 #[test]
 fn an_older_released_version_is_re_stamped_to_the_latest() {
     let from_latest = canonicalize_ontology_document(LIBRARY_JSON.as_bytes())
-        .expect("the 1.1.0 document canonicalizes");
+        .expect("the latest-stamped document canonicalizes");
     let latest_quoted = format!("\"{PINNED_SCHEMA_URI}\"");
     for older in [
         older_released(LIBRARY_JSON),
@@ -177,7 +184,7 @@ fn an_older_released_version_is_re_stamped_to_the_latest() {
         // file name dropped.
         LIBRARY_JSON.replace(
             &latest_quoted,
-            "\"https://neo4j.com/docs/ontology-graph-spec/1.0.0\"",
+            &format!("\"{SCHEMA_BASE}{}\"", older_released_version()),
         ),
         older_released(LIBRARY_YAML),
     ] {
@@ -469,7 +476,8 @@ fn unparsable_input_renders_the_parse_envelope() {
 /// version envelope, naming the offered document and the supported one.
 #[test]
 fn an_unsupported_version_renders_the_version_envelope() {
-    let future = older_released(LIBRARY_JSON).replace("/1.0.0/", "/9.9.9/");
+    let older_segment = format!("/{}/", older_released_version());
+    let future = older_released(LIBRARY_JSON).replace(&older_segment, "/9.9.9/");
     let text = crate::tests::refused(&future);
     assert!(
         text.starts_with("The ontology document uses an unsupported graph-spec version. "),
@@ -479,7 +487,7 @@ fn an_unsupported_version_renders_the_version_envelope() {
     assert!(!text.contains("could not be parsed"), "{text}");
     // The same refusal for the YAML twin: the JSON parse of a YAML
     // document fails first, the YAML parse reaches the gate.
-    let yaml_twin = older_released(LIBRARY_YAML).replace("/1.0.0/", "/9.9.9/");
+    let yaml_twin = older_released(LIBRARY_YAML).replace(&older_segment, "/9.9.9/");
     assert!(
         crate::tests::refused(&yaml_twin)
             .contains("The ontology document uses an unsupported graph-spec version."),

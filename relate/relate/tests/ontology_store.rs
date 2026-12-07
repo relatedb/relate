@@ -20,7 +20,7 @@ use common::store::{magics, opts, plant_ontology_record, seed_store};
 /// A small main-shape document (the gate URI, one node entry with two
 /// properties, one relationship entry).
 const DOC: &str = concat!(
-    "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json\",",
+    "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json\",",
     "\"id\":\"twin\",\"version\":\"1\",\"name\":\"Twin\",",
     "\"nodes\":{\"Person\":{\"label\":\"Person\",\"properties\":{",
     "\"id\":{\"type\":\"STRING\",\"key\":true},",
@@ -331,8 +331,8 @@ fn pre_bump_stored_document_opens_and_fails_its_readers() {
 /// canonical URI of an older released version — seeded through a raw
 /// `OntologySet` WAL record like the pre-bump one, but conforming to
 /// the latest shapes — opens, renders in `get` as stored, and applies
-/// like a 1.1.0 document: the version the URL names changes nothing
-/// but the spelling.
+/// like a latest-submission document: the version the URL names changes
+/// nothing but the spelling.
 #[test]
 fn an_older_released_stored_document_renders_and_applies() {
     common::ontology::preview_ontology();

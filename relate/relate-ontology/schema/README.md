@@ -1,18 +1,19 @@
 # Vendored Ontology Graph Spec files
 
-Pinned from `neo4j/graph-spec` tag `release-spec/v1.1.0` @
-`5ff2c20aa7e428e7c563b17f573157293959a009` (the published 1.1.0; current
-main @ `1656fb506543f78cd2f73a7897bd8437632de509` serves a byte-identical
-schema). See ADR-0487 for the bump and ADR-0364/ADR-0227 §6 for the
-original vendoring decision.
+Pinned from `neo4j/ontology-graph-spec` tag `release-spec/v1.2.0` @
+`4bd577bfc304a172a7bffa4c861b20466182b469` (the published 1.2.0, shipped
+as crate `ontology-graph-spec 0.14.3`). See ADR-0810 for the bump,
+ADR-0744 for the read-range gate and the library-as-engine swap, and
+ADR-0364/ADR-0227 §6 for the original vendoring decision.
 
 - `ontology-graph-spec.schema.json` — the JSON Schema (2020-12) for the
-  published Ontology Graph Spec 1.1.0. Its `$id` is
-  `https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json`, the
+  published Ontology Graph Spec 1.2.0. Its `$id` is
+  `https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json`, the
   canonical URI of the latest released version — the one the root
   `schema` gate re-stamps accepted documents to; the gate accepts the
-  canonical URI of every released version (today 1.0.0 and 1.1.0,
-  ADR-0744) and the validation always checks this schema's shapes. The
+  canonical URI of every released version (today 1.0.0, 1.1.0 and
+  1.2.0, ADR-0744) and the validation always checks this schema's
+  shapes. The
   runtime copy the engine validates against is the one the published
   `ontology-graph-spec` crate embeds (ADR-0744 §4) — byte-identical to
   this file at the same release; this vendored copy is the

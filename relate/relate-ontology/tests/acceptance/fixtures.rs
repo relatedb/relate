@@ -1,5 +1,7 @@
-//! The vendored fixtures: the authored 1.1.0-shape example and the schema
-//! it validates against (ADR-0364 §2/§6, ADR-0487 §2/§4) — on the
+//! The vendored fixtures: the authored 1.1.0-shape example (accepted by
+//! the gate's read range, re-stamped at decode, ADR-0744 §2) and the
+//! published 1.2.0 schema it validates against (ADR-0364 §2/§6,
+//! ADR-0487 §2/§4) — on the
 //! published model since ADR-0744 §4, which also re-pins the fixture's
 //! declarations the library's core validation now refuses (an empty
 //! existence-constraint property list, a negative endpoint count, a
@@ -153,7 +155,7 @@ fn vendored_example_document_validates() {
 }
 
 #[test]
-fn vendored_schema_is_the_published_1_1_0_schema() {
+fn vendored_schema_is_the_published_1_2_0_schema() {
     let schema = vendored_schema();
     assert_eq!(schema["$id"], PINNED_SCHEMA_URI);
     let required: Vec<&str> = schema["required"]
@@ -180,6 +182,12 @@ fn vendored_schema_is_the_published_1_1_0_schema() {
         ("Property", "aliases", true),
         ("NodeConstraint", "label", false),
         ("RelationshipConstraint", "label", false),
+        // The 1.2.0 delta: every data-source mapping entry — node,
+        // relationship and query — carries a `custom` map, the same
+        // closed-value payload the document-level `custom` takes.
+        ("NODE", "custom", true),
+        ("RELATIONSHIP", "custom", true),
+        ("QUERY", "custom", true),
     ] {
         let properties = schema["$defs"][def]["properties"]
             .as_object()

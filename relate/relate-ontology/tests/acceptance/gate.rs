@@ -4,7 +4,7 @@
 //! shape whichever URI it carries — on the published engine since
 //! ADR-0744 §4, whose schema and decode supply the refusal rows.
 
-use relate_ontology::{parse_ontology_document, PINNED_SCHEMA_URI};
+use relate_ontology::{parse_ontology_document, MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI};
 
 use crate::support::{assert_unsupported_spec_version, json_doc, json_doc_at, refused};
 
@@ -16,12 +16,6 @@ const OLD_DRAFT_URI: &str = "https://neo4j.com/ontology-graph-spec/1.0.0/schema.
 /// raised the gate past — structurally close to 1.1.0 but not the same
 /// (ADR-0487 §1).
 const RETIRED_MAIN_URI: &str = "https://neo4j.com/docs/ontology-graph-spec/1.0.0/schema.json";
-
-/// A glued spelling of the latest URI — the schema file name without
-/// its separator — which the gate's tolerance does not cover: only
-/// surrounding whitespace, trailing slashes and a *missing* file name
-/// are tolerant forms (ADR-0744 §1).
-const GLUED_LATEST_URI: &str = "https://neo4j.com/docs/ontology-graph-spec/1.1.0schema.json";
 
 // ---------------------------------------------------------------------------
 // Spec-version gate (ADR-0487 §1)
@@ -61,33 +55,43 @@ fn the_gate_accepts_the_released_canonical_uris() {
 
 #[test]
 fn the_gate_refuses_every_other_uri_spelling() {
-    // A newer version fails, naming 1.1.0 as the highest supported
+    // A newer version fails, naming the pin as the highest supported
     // version, even when the document is otherwise structurally broken
     // (the gate runs before structural validation) — the header itself
     // is deliberately incomplete.
-    let newer = "{\"schema\":\"https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json\"}";
-    let err = parse_ontology_document(newer.as_bytes()).unwrap_err();
-    assert_unsupported_spec_version(
-        &err,
-        "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json",
-    );
+    let newer_uri = "https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json";
+    // The header is deliberately incomplete — no `id`, no `version` —
+    // because the gate runs before structural validation: the refusal
+    // fires on the URI alone.
+    let incomplete = format!("{{\"schema\":\"{newer_uri}\"}}");
+    let err = parse_ontology_document(incomplete.as_bytes()).unwrap_err();
+    assert_unsupported_spec_version(&err, newer_uri);
+    // The expected envelope is composed from the same exported pins the
+    // message itself reads — `spec_version_support()`'s facts, the one
+    // composition (ADR-0744 §1) — never re-typed.
     assert_eq!(
         err.to_string(),
-        "Unsupported ontology spec version: \
-         'https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json'. \
-         This version of Relate supports up to Ontology Graph Spec 1.1.0 \
-         ('https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json')."
+        format!(
+            "Unsupported ontology spec version: '{newer_uri}'. \
+             This version of Relate supports up to Ontology Graph Spec \
+             {MAX_SUPPORTED_SPEC_VERSION} ('{PINNED_SCHEMA_URI}')."
+        )
     );
 
-    // A 1.1.0-ish but different URI fails too: the version segment and
-    // the base are both checked, so a patch or prerelease spelling of a
-    // released version — or the file name glued on without its
-    // separator — is not one of the canonical URIs.
+    // A released-version-ish but different URI fails too: the version
+    // segment and the base are both checked, so a patch or prerelease
+    // spelling of a released version — or the file name glued on
+    // without its separator, a spelling derived from the pin here so it
+    // can never name a stale version — is not one of the canonical
+    // URIs (only surrounding whitespace, trailing slashes and a
+    // *missing* file name are tolerant forms, ADR-0744 §1).
+    let glued_latest = PINNED_SCHEMA_URI.replace("/schema.json", "schema.json");
     for uri in [
         "https://neo4j.com/docs/ontology-graph-spec/1.1.1/schema.json",
         "https://neo4j.com/docs/ontology-graph-spec/1.1.0-rc.1/schema.json",
+        "https://neo4j.com/docs/ontology-graph-spec/1.2.1/schema.json",
         "https://example.com/docs/ontology-graph-spec/1.1.0/schema.json",
-        GLUED_LATEST_URI,
+        glued_latest.as_str(),
     ] {
         let err = parse_ontology_document(json_doc_at(uri, "").as_bytes()).unwrap_err();
         assert_unsupported_spec_version(&err, uri);

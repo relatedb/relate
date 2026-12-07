@@ -161,7 +161,7 @@ Used by 264 crates:
 - num-traits 0.2.19 (https://github.com/rust-num/num-traits)
 - once_cell 1.21.4 (https://github.com/matklad/once_cell)
 - once_cell_polyfill 1.70.2 (https://github.com/polyfill-rs/once_cell_polyfill)
-- ontology-graph-spec 0.14.2 (https://github.com/neo4j/ontology-graph-spec)
+- ontology-graph-spec 0.14.3 (https://github.com/neo4j/ontology-graph-spec)
 - parking_lot 0.12.5 (https://github.com/Amanieu/parking_lot)
 - parking_lot_core 0.9.12 (https://github.com/Amanieu/parking_lot)
 - parquet 60.1.0 (https://github.com/apache/arrow-rs)

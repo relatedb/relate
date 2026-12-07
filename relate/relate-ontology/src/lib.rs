@@ -12,7 +12,7 @@
 //! multi-document input, the 128-level depth cap — is enforced before
 //! anything else reads the text (ADR-0227 §4). The root `schema` field
 //! is then gated on the canonical URI of a released spec version —
-//! today 1.0.0 and 1.1.0, read with the published library's tolerance,
+//! today 1.0.0, 1.1.0 and 1.2.0, read with the published library's tolerance,
 //! the older ones accepted and re-stamped (ADR-0487 §1's exact-URI
 //! rule, widened to the released set by ADR-0744 §1/§2). The version
 //! facts are the crate's own (`ontology_graph_spec::model::version`),
@@ -106,6 +106,7 @@ pub use graph_type::{to_graph_type_body, GraphTypeMapping};
 pub use ontology_graph_spec::model::constraint::Constraint;
 pub use ontology_graph_spec::model::custom::CustomValue;
 pub use ontology_graph_spec::model::index_option::IndexOption;
+pub use ontology_graph_spec::model::mapping::Mapping;
 pub use ontology_graph_spec::model::node::{Labels, Node, NodeIndex};
 pub use ontology_graph_spec::model::property::{Neo4jType, Property};
 pub use ontology_graph_spec::model::relationship::{

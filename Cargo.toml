@@ -155,7 +155,7 @@ saphyr-parser = { version = "0.2", default-features = false }
 # `schema-validation` feature adds jsonschema with default features off
 # (no HTTP resolver) for the structural gate against the crate's own
 # embedded published schema.
-ontology-graph-spec = { version = "0.14.2", features = ["schema-validation"] }
+ontology-graph-spec = { version = "0.14.3", features = ["schema-validation"] }
 
 # REPL
 rustyline = "14"

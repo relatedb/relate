@@ -185,6 +185,10 @@ tempfile = { workspace = true }
 # are spawned as installed packages through the wire.
 relate-fs-to-graph = { workspace = true }
 relate-git-to-graph = { workspace = true }
+# The ontology e2e composes its expected `ontology.supported.version`
+# row from the pin the engine reads, so the assertion moves with a
+# spec bump instead of failing on a stale literal.
+relate-ontology = { workspace = true }
 
 # The serve e2e sends SIGINT to the spawned server (Unix only).
 [target.'cfg(unix)'.dev-dependencies]

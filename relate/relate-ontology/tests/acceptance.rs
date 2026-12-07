@@ -1,5 +1,6 @@
 //! Acceptance tests for the ontology document crate on the published
-//! Ontology Graph Spec 1.1.0 shape (ADR-0364, raised by ADR-0487).
+//! Ontology Graph Spec shape (ADR-0364, raised to 1.1.0 by ADR-0487,
+//! to 1.2.0 by ADR-0810).
 //!
 //! The coverage follows the vendored schema clause by clause: the
 //! exact-URI gate, the closed root, node/labels/property/relationship
@@ -13,6 +14,8 @@
 mod clauses;
 #[path = "acceptance/conversions.rs"]
 mod conversions;
+#[path = "acceptance/extensions.rs"]
+mod extensions;
 #[path = "acceptance/fixtures.rs"]
 mod fixtures;
 #[path = "acceptance/gate.rs"]
