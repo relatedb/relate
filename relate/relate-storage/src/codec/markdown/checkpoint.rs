@@ -19,10 +19,12 @@ use super::super::catalog;
 use super::super::convert::props_to_cypher_json;
 use super::super::model::SnapshotContents;
 use super::super::SnapshotCodecKind;
+use super::exclude::VaultExclusions;
 use super::journal;
 use super::label_keys::{extract_key_value, sanitize_key_name, Carrier, LabelKeyPlan};
 use super::manifest::{read_manifest, write_manifest, FileStat, LearnedSchema, VaultManifest};
-use super::vault::{prune_empty_dirs, vault_matches, vault_stats, walk_vault, walk_view_paths};
+use super::refusals::excluded_target_refusal;
+use super::vault::{vault_matches, vault_stats, VaultWalk};
 use super::views;
 use super::{
     infer_key_for_checkpoint, rel_identity, vault_key, MarkdownBodyProperties, NodePlan, Placement,
@@ -69,11 +71,23 @@ struct VaultCensus {
 /// walk finds was loaded as nodes at open, so all of it is
 /// engine-owned for this first checkpoint. Returns the sidecar it read
 /// (the learned schema and body configuration's input) beside the
-/// census.
-fn census_and_guard(target: &StoreTarget) -> Result<(Option<VaultManifest>, VaultCensus)> {
+/// census. The walk runs under the session's admission set (the cut's,
+/// ADR-0804) — never the sidecar's own record — so a foreign sidecar's
+/// different set surfaces as the guard's stats mismatch, and the
+/// census can never steer over files this session's graph never
+/// admitted.
+fn census_and_guard(
+    target: &StoreTarget,
+    session_exclude: &[String],
+) -> Result<(Option<VaultManifest>, VaultCensus, VaultExclusions)> {
     journal::recover(target)?;
     let previous = read_manifest(target)?;
-    let existing = walk_vault(&*target.vfs())?;
+    // The session's admission set (ADR-0804): the cut carried it — the
+    // set this session's graph was loaded under — never the sidecar's
+    // own record, so a foreign sidecar's different set surfaces as the
+    // guard's stats mismatch, never as the census's steering.
+    let exclusions = VaultExclusions::of(session_exclude);
+    let existing = VaultWalk::new(&*target.vfs(), &exclusions).vault()?;
     let stats = vault_stats(&existing);
     let by_path: BTreeMap<String, Vec<u8>> = existing
         .into_iter()
@@ -93,7 +107,7 @@ fn census_and_guard(target: &StoreTarget) -> Result<(Option<VaultManifest>, Vaul
             ));
         }
     }
-    Ok((previous, census))
+    Ok((previous, census, exclusions))
 }
 
 /// The node's primary label: the alphabetically first label — the one
@@ -176,7 +190,7 @@ fn regenerate_learned(
 }
 
 /// The plan phase's two path views, one carrier naming the policy each
-/// carries — both under the vault's one identity fold, never two
+/// carries — both under the vault's one identity fold, never
 /// same-typed positionals a caller could swap: the walked vault's
 /// existing paths (the root-file existence refusal's membership view)
 /// and the in-progress plan's decided paths (the collision view).
@@ -189,14 +203,17 @@ struct PlanPaths<'a> {
 /// reserved-view refusal, the :Vault root round-trip, and the collision
 /// check. Returns the per-node plans. A short fold over
 /// [`plan_node`]'s decisions — the load side's phase extraction
-/// (parse → canonicalize) mirrored on the write side. The plan reads
-/// only path-set membership, never the walked bytes; the planned-path
-/// set is this loop's own state — `plan_node` decides against it
+/// (parse → canonicalize) mirrored on the write side — with the write
+/// side's admission gate (ADR-0804) applied at the fold, beside the
+/// plan's own decisions, node order preserved. The plan reads only
+/// path-set membership, never the walked bytes; the planned-path set
+/// is this loop's own state — `plan_node` decides against it
 /// read-only, and the fold records each plan beside its `plans` entry.
 fn plan_node_files(
     nodes: &[Node],
     learned: &LearnedSchema,
     existing_folded: &BTreeSet<String>,
+    exclusions: &VaultExclusions,
 ) -> Result<BTreeMap<i64, NodePlan>> {
     let mut plans: BTreeMap<i64, NodePlan> = BTreeMap::new();
     // The planned paths, case-folded with the load side's own fold
@@ -213,10 +230,49 @@ fn plan_node_files(
             planned_folded: &planned_folded,
         };
         let plan = plan_node(node, &mut label_keys, &paths)?;
+        refuse_excluded_path(
+            &plan.path,
+            || {
+                format!(
+                    "node {} of label {} would render to '{}'",
+                    node.id, plan.primary, plan.path
+                )
+            },
+            "move the node or change",
+            exclusions,
+        )?;
         planned_folded.insert(md::fold_case(&plan.path));
         plans.insert(node.id, plan);
     }
     Ok(plans)
+}
+
+/// The write side's admission gate (ADR-0804 decision 5), one home for
+/// both halves — the plan fold's node files and the rendered views: a
+/// planned path the store's exclusion list keeps out of the vault walk
+/// would write data the next open cannot read back, dropped in plain
+/// sight. The gate tests BOTH spellings: the byte-exact match (the
+/// walk's semantics, ADR-0804 §2) and the case-folded match — a
+/// case-insensitive or normalizing filesystem lands a variant path
+/// inside the excluded subtree physically, where the next open's walk
+/// drops it, so the fold match refuses it up front (fail-closed: a
+/// variant write a case-sensitive filesystem would keep may be
+/// refused; one any filesystem drops never passes). `lead` builds the
+/// refusal's complete lead lazily — the target and its path, authored
+/// by the caller that knows them, paid only on the refusal — and
+/// `remedy` is the caller's own act (a node can move; a view cannot);
+/// the shared tail and the file that owns the list are
+/// [`excluded_target_refusal`]'s, stated once, never per message.
+fn refuse_excluded_path(
+    path: &str,
+    lead: impl FnOnce() -> String,
+    remedy: &str,
+    exclusions: &VaultExclusions,
+) -> Result<()> {
+    if exclusions.excludes(path) || exclusions.excludes_case_folded(path) {
+        return Err(excluded_target_refusal(lead(), remedy));
+    }
+    Ok(())
 }
 
 /// One node's key choice: the primary label, the learned key property's
@@ -270,10 +326,11 @@ fn key_choice<'a>(node: &'a Node, label_keys: &LabelKeyPlan) -> Result<KeyChoice
 /// :Vault root round-trip or a sanitized label directory, each arm
 /// validating its own precondition), the reserved-view refusal, the
 /// fold-collision refusal, and the label-key registration and
-/// validation ([`LabelKeyPlan::enforce`], ADR-0806). Returns the
-/// node's [`NodePlan`]; read-only over the plan's two path views
-/// ([`PlanPaths`]) — the fold that calls this records each plan
-/// beside the set.
+/// validation ([`LabelKeyPlan::enforce`], ADR-0806). The write side's
+/// exclusion admission gate (ADR-0804) is applied at the plan fold,
+/// beside these. Returns the node's [`NodePlan`]; read-only over the
+/// plan's two path views ([`PlanPaths`]) — the fold that calls this
+/// records each plan beside the set.
 fn plan_node(
     node: &Node,
     label_keys: &mut LabelKeyPlan,
@@ -379,6 +436,29 @@ fn plan_node(
         path,
     };
     Ok(plan)
+}
+
+/// The admission gate's view half (ADR-0804 decision 5), a named pass
+/// beside the plan fold's node half: a generated view that would land
+/// in an excluded path is refused with the node files — the engine
+/// never writes into a path it has declared outside its surface, and
+/// a view silently skipped would go stale forever. One policy, one
+/// gate, one refusal constructor, both halves named. Takes the
+/// rendered views' paths alone — the text half of the render pair
+/// never crosses this boundary.
+fn refuse_excluded_renders<'a>(
+    paths: impl Iterator<Item = &'a str>,
+    exclusions: &VaultExclusions,
+) -> Result<()> {
+    for path in paths {
+        refuse_excluded_path(
+            path,
+            || format!("the checkpoint would render the view '{path}'"),
+            "change",
+            exclusions,
+        )?;
+    }
+    Ok(())
 }
 
 /// Outgoing link lists by source node id, then relationship type.
@@ -502,8 +582,13 @@ pub(crate) fn checkpoint_at(
     let snapshot_ts = cut.snapshot_ts();
     // The dump-shape guard is `SnapshotContents::from_graph`'s own
     // pre-pass (model.rs) — every writer crosses it there, this codec
-    // included, below; the codec never re-runs it ahead.
-    let (previous, census) = census_and_guard(target)?;
+    // included, below; the codec never re-runs it ahead. The census
+    // walks under the SESSION's admission set (ADR-0804), off the cut —
+    // never the sidecar's record: a concurrently republished sidecar
+    // with a different set then fails the guard's stats comparison
+    // instead of steering the deletion phase over files this session's
+    // graph never admitted.
+    let (previous, census, exclusions) = census_and_guard(target, cut.markdown_exclude())?;
 
     let contents = SnapshotContents::from_graph(cut, snapshot_ts)?;
     let theater = cut.checkpoint_theater_for_write()?;
@@ -523,7 +608,7 @@ pub(crate) fn checkpoint_at(
     // unchanged configuration is carried forward byte-equal.
     let recorded = super::recorded_bodies(target, &previous_bodies);
 
-    let plans = plan_node_files(&contents.nodes, &learned, &census.folded_paths)?;
+    let plans = plan_node_files(&contents.nodes, &learned, &census.folded_paths, &exclusions)?;
     let (links_by_start, rel_ids) = build_links(&contents.relationships, &plans)?;
     let (mut planned, embeddings) = render_node_files(
         &contents.nodes,
@@ -546,13 +631,20 @@ pub(crate) fn checkpoint_at(
         .collect();
     let changes = changes_since(previous.as_ref(), &guarded_stats);
     let rendered_views = views::render(&plans, &changes, checkpoint_millis()?);
+    refuse_excluded_renders(
+        rendered_views.iter().map(|(path, _)| path.as_str()),
+        &exclusions,
+    )?;
     planned.extend(
         rendered_views
             .iter()
             .map(|(path, text)| (path.clone(), text.clone().into_bytes())),
     );
 
-    // The new manifest, published last.
+    // The new manifest, published last. The exclusion set carries
+    // forward from the sidecar the prelude read (ADR-0804): the
+    // open's resolution governs the whole session, and the next load
+    // re-resolves the file as ordinary drift.
     let value_encoding = contents.write_version(ontology.is_some());
     let manifest = VaultManifest {
         codec: Some(SnapshotCodecKind::Markdown),
@@ -568,6 +660,12 @@ pub(crate) fn checkpoint_at(
         learned,
         bodies: recorded,
         embeddings,
+        // The session's admission set (ADR-0804) — the cut carried it,
+        // the census walked under it — never the previous sidecar's
+        // record: a foreign sidecar's set is overwritten by the
+        // session's truth, never inherited. Recorded through the one
+        // canonical projection the load path records through too.
+        exclude: exclusions.declared(),
         files: guarded_stats,
         // The stable ids this checkpoint assigns (ADR-0406 §5): the
         // next load restores them, so id-based WAL replay addresses
@@ -597,7 +695,10 @@ pub(crate) fn checkpoint_at(
 /// of everything about to be overwritten or deleted, the writes and
 /// deletions, the manifest published last, then the schema text mirror
 /// the manifest reflects, then journal removal — one named phase of the
-/// checkpoint pipeline.
+/// checkpoint pipeline. The stale-view prune and the empty-directory
+/// prune walk under the exclusion set the manifest it is publishing
+/// records (ADR-0804): an excluded path is not engine content, never a
+/// deletion or pruning candidate.
 fn apply_checkpoint(
     target: &StoreTarget,
     graph: &dyn relate_engine_api::GraphExport,
@@ -607,6 +708,12 @@ fn apply_checkpoint(
     mut existing_by_path: BTreeMap<String, Vec<u8>>,
     manifest: VaultManifest,
 ) -> Result<()> {
+    // The set this checkpoint walked and planned under — the manifest's
+    // own recorded list, the same value the plan gate consulted.
+    let exclusions = VaultExclusions::of(&manifest.exclude);
+    // The checkpoint's own walk context: the stale-view prune and the
+    // empty-directory prune below run under it (ADR-0804).
+    let walk = VaultWalk::new(vfs, &exclusions);
     // Copy-on-write journal of everything about to be overwritten or
     // deleted, then the apply, then the manifest, then journal removal.
     // The journal's atomicity must cover the derived views too
@@ -655,13 +762,13 @@ fn apply_checkpoint(
         .iter()
         .map(|(path, _)| path.as_str())
         .collect();
-    for view in walk_view_paths(vfs)? {
+    for view in walk.view_paths()? {
         if !planned_views.contains(view.as_str()) {
             vfs.remove_file(&view)
                 .map_err(|e| md::vault_error(format!("removing stale view {view}: {e}")))?;
         }
     }
-    prune_empty_dirs(vfs)?;
+    walk.prune_empty_dirs()?;
     let manifest = with_recorded_mtimes(vfs, manifest)?;
     write_manifest(vfs, &manifest)?;
     // The shared checkpoint tail (ADR-0481 §4/§5), through the one

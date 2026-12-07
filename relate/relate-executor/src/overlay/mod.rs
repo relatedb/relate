@@ -231,19 +231,6 @@ impl<'a> ExecGraph<'a> {
         self.base.preview()
     }
 
-    /// The store's advertised serving address (ADR-0729), `None` when
-    /// embedded.
-    pub(crate) fn advertised_address(&self) -> Option<&str> {
-        self.base.advertised_address()
-    }
-
-    /// The store's resolved preview sources (ADR-0719) — the parts
-    /// behind the derived union, for the provenance `SHOW SETTINGS`
-    /// reports.
-    pub(crate) fn preview_sources(&self) -> relate_core::PreviewSources {
-        self.base.preview_sources()
-    }
-
     /// Whether `name`'s index was created inside the current write
     /// scratch — an explicit transaction's or a write statement's own
     /// uncommitted `CREATE INDEX`. A SEARCH over such an index is the
@@ -924,6 +911,7 @@ mod redo_log;
 mod rel_seek;
 mod scratch;
 mod seek;
+mod store_config;
 mod unique;
 mod validation;
 mod virtual_nodes;

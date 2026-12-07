@@ -10,12 +10,11 @@
 //! journaled contents, remove the new files, and let the WAL replay as
 //! normal over the old base).
 
+use super::exclude::VaultExclusions;
 use super::manifest::{
     write_manifest, VaultManifest, JOURNAL_DIR, JOURNAL_INTENT, JOURNAL_PREIMAGE,
 };
-use super::vault::{
-    file_name, vault_matches, vault_stats, walk_vault, walk_view_paths, walked_entries,
-};
+use super::vault::{engine_entries, file_name, vault_matches, vault_stats, VaultWalk};
 use crate::vfs::{atomic_write, read_to_vec, virt_join, Vfs};
 use crate::StoreTarget;
 use relate_core::Result;
@@ -32,7 +31,12 @@ pub(super) fn recover(target: &StoreTarget) -> Result<()> {
         let bytes = read_to_vec(&*vfs, JOURNAL_INTENT)?;
         let intent: VaultManifest = serde_json::from_slice(&bytes)
             .map_err(|e| md::vault_error(format!("invalid checkpoint intent: {e}")))?;
-        let files = walk_vault(&*vfs)?;
+        // The crashed checkpoint walked under the exclusion set its own
+        // intent manifest records (ADR-0804) — the recovery walk
+        // compiles the same set, so the roll-forward comparison sees
+        // exactly the file class the intent's stats were recorded over.
+        let exclusions = VaultExclusions::of(&intent.exclude);
+        let files = VaultWalk::new(&*vfs, &exclusions).vault()?;
         if vault_matches(&vault_stats(&files), &intent) {
             // Everything landed; publish the intent forward.
             write_manifest(&*vfs, &intent)?;
@@ -57,11 +61,22 @@ pub(super) fn recover(target: &StoreTarget) -> Result<()> {
 /// prune performs: every view file on disk absent from the pre-image
 /// is one the crashed checkpoint created — views are regenerated
 /// wholesale, never guarded, so `intent.files` never names them.
+/// The deletion walks under the intent's own recorded exclusion set
+/// (ADR-0804): the crashed run never wrote into an excluded path, so
+/// nothing there is its creation to remove — the set compiles inside,
+/// from the intent's own record, never handed in by a caller that
+/// could substitute the session's open-time set and silently change
+/// which files the rollback deletes.
 fn rollback(vfs: &dyn Vfs, intent: &VaultManifest) -> Result<()> {
+    let exclusions = VaultExclusions::of(&intent.exclude);
     let mut journaled: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     collect_journaled(vfs, JOURNAL_DIR, "", &mut journaled)?;
     let preimage = read_preimage(vfs)?;
     for (relpath, old) in &journaled {
+        // A journaled path that a later config edit moved under an
+        // exclusion still restores here: the rollback's job is the
+        // pre-crash bytes, and the next open's load applies the new
+        // exclusion to whatever is on disk.
         atomic_write(vfs, relpath, old)?;
     }
     // One deletion predicate for both candidate classes — the intent's
@@ -73,7 +88,12 @@ fn rollback(vfs: &dyn Vfs, intent: &VaultManifest) -> Result<()> {
     let remove_created = |path: &str| -> Result<bool> {
         Ok(!journaled.contains_key(path) && !preimage.contains(path) && vfs.exists(path)?)
     };
-    for path in intent.files.keys().cloned().chain(walk_view_paths(vfs)?) {
+    for path in intent
+        .files
+        .keys()
+        .cloned()
+        .chain(VaultWalk::new(vfs, &exclusions).view_paths()?)
+    {
         if remove_created(&path)? {
             vfs.remove_file(&path)
                 .map_err(|e| md::vault_error(format!("rolling back new file {path}: {e}")))?;
@@ -95,28 +115,33 @@ fn read_preimage(vfs: &dyn Vfs) -> Result<BTreeSet<String>> {
 /// recursion carries the journal-relative directory alongside the
 /// on-disk one, so the vault path is joined from the entry name —
 /// never re-derived by stripping the journal prefix off the walked
-/// path. The traversal itself is the vault walk's one entry
-/// enumeration (`walked_entries`: sorted, hidden skipped, symlinks
-/// refused) — the journal directory is engine-authored, so its entries
-/// are all restorable vault content.
+/// path. The traversal is the walk's one engine-owned-tree
+/// enumeration (`engine_entries`: sorted, hidden skipped, symlinks
+/// refused, the dir/file split the enumeration owns) over the journal
+/// directory — state the engine authored wholesale, so it enumerates
+/// with no admission policy: every entry under it is restorable vault
+/// content by construction (ADR-0804's set governs the vault walk,
+/// never the journal's own recovery payload).
 fn collect_journaled(
     vfs: &dyn Vfs,
     dir: &str,
     rel_dir: &str,
     out: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
-    for (full, meta) in walked_entries(vfs, dir)? {
+    let entries = engine_entries(vfs, dir)?;
+    for full in entries.dirs {
         let rel = virt_join(rel_dir, file_name(&full));
-        if meta.is_dir() {
-            collect_journaled(vfs, &full, &rel, out)?;
-            continue;
-        }
+        collect_journaled(vfs, &full, &rel, out)?;
+    }
+    for file in entries.files {
+        let full = file.path;
         // The journal's own metadata never restores into the vault —
         // rolling either back would write an engine-owned file into the
         // user's vault root.
         if full == JOURNAL_INTENT || full == JOURNAL_PREIMAGE {
             continue;
         }
+        let rel = virt_join(rel_dir, file_name(&full));
         out.insert(rel, read_to_vec(vfs, &full)?);
     }
     Ok(())

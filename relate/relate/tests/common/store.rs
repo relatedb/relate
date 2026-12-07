@@ -62,6 +62,28 @@ pub fn store_vfs(root: &std::path::Path) -> Box<dyn relate_storage::Vfs> {
     }
 }
 
+/// Read a store-relative snapshot JSON object through the store's own
+/// VFS, so it works for Native directory stores and `.rl` bundles
+/// alike — the reader [`edit_store_json`] builds on.
+pub fn read_store_json(root: &std::path::Path, virt_path: &str) -> serde_json::Value {
+    let vfs = store_vfs(root);
+    serde_json::from_slice(&relate_storage::read_to_vec(&*vfs, virt_path).unwrap()).unwrap()
+}
+
+/// Read a store-relative snapshot JSON object, apply `edit`, and write it
+/// back, over [`read_store_json`]. Works for Native directory stores and
+/// `.rl` bundles alike.
+pub fn edit_store_json(
+    root: &std::path::Path,
+    virt_path: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) {
+    let mut data = read_store_json(root, virt_path);
+    edit(&mut data);
+    let vfs = store_vfs(root);
+    relate_storage::atomic_write(&*vfs, virt_path, &serde_json::to_vec(&data).unwrap()).unwrap();
+}
+
 /// The store-relative name of the active (highest-numbered) WAL segment,
 /// e.g. `wal/00000001.log`.
 pub fn active_segment(vfs: &dyn relate_storage::Vfs) -> String {

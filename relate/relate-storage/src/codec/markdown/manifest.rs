@@ -126,6 +126,17 @@ pub(crate) struct VaultManifest {
     /// Embeddings (vector-indexed properties), keyed `"<vault path>#<property>"`.
     #[serde(default)]
     pub(super) embeddings: BTreeMap<String, serde_json::Value>,
+    /// The vault-admission exclusion set this store's last load
+    /// resolved (ADR-0804): the canonical `markdown.exclude` patterns
+    /// the load walked under — engine-authored state, recorded beside
+    /// the `files` stats it produced. THE ONE RECORDED-LIST CONSUMER is
+    /// the cold byte accounting (`snapshot_data_bytes`); the load and
+    /// the dirty-WAL guard read the open's resolved admission set
+    /// instead, and the checkpoint's census, plan and the journal each
+    /// compile their own session/intent copy (ADR-0804 §3). Empty when
+    /// the store declares no list, and unknown to an older engine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) exclude: Vec<String>,
     /// Every guarded node file at the last checkpoint with its length
     /// and crc32 — the dirty-WAL and external-write guard's expectation.
     #[serde(default)]
@@ -414,6 +425,14 @@ fn read_manifest_with(target: &StoreTarget, legacy: LegacyRead) -> Result<Option
 /// with the reachable repair (ADR-0623).
 pub(crate) fn read_manifest(target: &StoreTarget) -> Result<Option<VaultManifest>> {
     read_manifest_with(target, LegacyRead::Refuse)
+}
+
+/// The resolved exclusion set the sidecar's manifest records (ADR-0804)
+/// — the last load's own resolution, the value the storage wrapper's
+/// session-less callers (which just loaded under it) pass into their
+/// cut. `None` when the store carries no sidecar yet.
+pub(crate) fn manifest_exclude(target: &StoreTarget) -> Result<Option<Vec<String>>> {
+    Ok(read_manifest(target)?.map(|manifest| manifest.exclude))
 }
 
 /// The cold read's sidecar projection (ADR-0165, ADR-0623): the same

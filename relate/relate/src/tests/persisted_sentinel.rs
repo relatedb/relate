@@ -283,7 +283,7 @@ fn checkpoint_rejects_forged_part_metrics_without_replacing_old_files() {
     let ts = graph.pending_commit_ts();
     graph.abort_write();
     graph.apply_redo(ops, ts).unwrap();
-    relate_storage::checkpoint_at(&store, &graph, 0, ts, None).unwrap();
+    relate_storage::checkpoint_at(&store, &graph, 0, ts, None, &[]).unwrap();
     drop(store);
 
     let db = Database::open(uri.to_str().unwrap()).unwrap();
@@ -547,7 +547,7 @@ fn public_open_restores_last_supported_parquet_node_id() {
     let ts = graph.pending_commit_ts();
     graph.abort_write();
     graph.apply_redo(ops, ts).unwrap();
-    relate_storage::checkpoint_at(&target, &graph, 0, ts, None).unwrap();
+    relate_storage::checkpoint_at(&target, &graph, 0, ts, None, &[]).unwrap();
     drop(target);
     let db = Database::open(uri.to_str().unwrap()).unwrap();
     assert_eq!(db.inner.graph.next_node_id(), i64::MAX);
@@ -580,7 +580,7 @@ fn public_open_restores_last_supported_parquet_rel_id() {
     let ts = graph.pending_commit_ts();
     graph.abort_write();
     graph.apply_redo(ops, ts).unwrap();
-    relate_storage::checkpoint_at(&target, &graph, 0, ts, None).unwrap();
+    relate_storage::checkpoint_at(&target, &graph, 0, ts, None, &[]).unwrap();
     drop(target);
     let db = Database::open(uri.to_str().unwrap()).unwrap();
     assert!(db.inner.graph.rel(i64::MAX - 1).is_some());

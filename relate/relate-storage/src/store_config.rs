@@ -7,8 +7,9 @@
 //! ([`crate::open::load_with_checkpoint_lsn`]), beside the codec's
 //! snapshot rather than inside it, so both halves reach their owners:
 //! the preview declaration travels out to the facade's resolution
-//! union, and the markdown namespace's ontology locator threads into
-//! the markdown codec's committed-ontology discovery.
+//! union, and the markdown namespace's ontology locator and exclude
+//! patterns thread into the markdown codec's committed-ontology
+//! discovery and vault walk.
 //!
 //! The file deserializes into one typed raw model ([`RawConfig`]) —
 //! the model's fields are the format's key vocabulary, and serde's
@@ -31,24 +32,35 @@ use relate_core::{PreviewFeatures, STORE_CONFIG_FILE};
 use serde::Deserialize;
 
 use crate::vfs::Vfs;
-use crate::{Error, Result, StoreTarget};
+use crate::{Error, Result, SnapshotCodecKind, StoreTarget};
 
 /// The config format version this engine reads (ADR-0719 decision 2):
 /// the file format's own forward compatibility, never an engine pin.
 const FORMAT_VERSION: u64 = 1;
 
 /// The store's client contract as the file declared it (ADR-0719):
-/// the preview features the store asks its clients to admit, and the
-/// markdown vault's ontology-file locator. Every preview name was
-/// validated against the one registry, and the locator canonicalized,
-/// before this value exists — the fields are private so no value can
-/// skip either step, and consumers union and probe, never re-validate.
-/// A root carrying no `relate.yaml` reads as [`Default`]: no preview
-/// features, no locator — absent and empty declare the same contract.
+/// the preview features the store asks its clients to admit, the
+/// markdown vault's ontology-file locator, and the vault paths the
+/// markdown codec never admits. Every preview name was validated
+/// against the one registry, and the locator and every exclude
+/// pattern canonicalized, before this value exists — the fields are
+/// private so no value can skip either step, and consumers union and
+/// probe, never re-validate. A root carrying no `relate.yaml` reads
+/// as [`Default`]: no preview features, no locator, no exclusions —
+/// absent and empty declare the same contract.
 #[derive(Debug, Default)]
 pub struct StoreConfig {
     preview: PreviewFeatures,
     markdown_ontology: Option<String>,
+    /// The vault paths the markdown codec never admits (ADR-0804: the
+    /// `markdown.exclude` key) — the file's declared contract, as
+    /// canonical root-relative patterns validated whole by the one
+    /// reader. The load's own read of this value resolves the open's
+    /// effective set (a markdown store's list verbatim; a Follow
+    /// session keeps the set it opened with); the facade applies the
+    /// one codec gate at the row it installs. Empty when the key is
+    /// absent or the list empty.
+    markdown_exclude: Vec<String>,
 }
 
 impl StoreConfig {
@@ -66,6 +78,30 @@ impl StoreConfig {
     /// absent; consulted by no codec besides markdown.
     pub(crate) fn markdown_ontology(&self) -> Option<&str> {
         self.markdown_ontology.as_deref()
+    }
+
+    /// The file's declared `markdown.exclude` patterns (ADR-0804) — the
+    /// raw contract the load's own read resolves the effective set
+    /// from (markdown stores verbatim; a Follow session freezes its
+    /// own); the facade gates the codec at the row it installs.
+    pub fn markdown_exclude(&self) -> &[String] {
+        &self.markdown_exclude
+    }
+
+    /// The one codec-scoping decision (ADR-0804): the declared list a
+    /// markdown store's open admits under, empty on every other codec
+    /// — where the `markdown:` namespace is inert. The ONE site whose
+    /// answer is observable consults this method (the facade's
+    /// `SHOW SETTINGS` install); every other carrier — the checkpoint
+    /// cut, the publish path — threads the declared list ungated,
+    /// where it rides inertly for non-markdown codecs exactly the way
+    /// the cut's `rewrite` field rides for non-Parquet ones (the
+    /// markdown codec's dump is the list's only reader).
+    pub fn markdown_exclude_for(&self, codec: SnapshotCodecKind) -> Vec<String> {
+        match codec {
+            SnapshotCodecKind::Markdown => self.markdown_exclude.to_vec(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -88,6 +124,8 @@ struct RawConfig {
 #[serde(deny_unknown_fields)]
 struct RawMarkdown {
     ontology: Option<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 
 /// Every refusal of the file names it through this one wrap — the
@@ -104,11 +142,15 @@ fn named_file_error(file: &str, reason: impl std::fmt::Display) -> Error {
 }
 
 /// Read and validate the store's committed config, [`Default`] when the
-/// root carries no such file. The reader is codec-blind by design:
-/// shape validation is global (every present file validates whole,
-/// naming the file), while the markdown namespace's semantics are
-/// scoped where the locator is consumed — the markdown codec's load,
-/// the only arm the storage dispatch threads it into.
+/// root carries no such file — the file's declared contract, faithful:
+/// the reader is codec-blind (shape validation is global; every
+/// present file validates whole, naming the file), and the markdown
+/// namespace's effective resolution happens at the load's own read and
+/// the facade's codec gate, never by
+/// mutating this value. The load reads it once per open, inside the
+/// open, where a `.rl` bundle's imported in-band copy is already
+/// visible — the one read that can be the one read (ADR-0719 decision
+/// 8, ADR-0804).
 pub(crate) fn read(target: &StoreTarget) -> Result<StoreConfig> {
     peek_vfs_config(&*target.vfs())
 }
@@ -313,23 +355,29 @@ fn declared(bytes: &[u8], file: &str) -> Result<Option<serde_json::Value>> {
 }
 
 /// The declared document as the store's contract: the raw model, then
-/// its two typed values.
+/// its three typed values (the preview set, the ontology locator, the
+/// exclusion patterns) — one error protocol across all three: the
+/// module's canonical [`named_file_error`] takes any refusal by
+/// `Display` (the registry's typed error, a canonicalization reason),
+/// so the struct literal carries three identical `map_err` chains and
+/// no per-field adapter.
 fn config_of(document: serde_json::Value, file: &str) -> Result<StoreConfig> {
     let raw = raw_config(document, file)?;
     Ok(StoreConfig {
-        // An unknown name is the registry's semantic refusal: its reason
-        // takes the one file wrap, the locator's refusal's twin. Any other
-        // failure class propagates as itself.
-        preview: preview_of(&raw.preview).map_err(|error| match error {
-            Error::Semantic(reason) => named_file_error(file, reason),
-            other => other,
-        })?,
+        preview: preview_of(&raw.preview).map_err(|e| named_file_error(file, e))?,
         markdown_ontology: raw
             .markdown
             .ontology
             .as_deref()
-            .map(canonical_locator)
+            .map(|path| canonical_root_relative("markdown.ontology locator", path))
             .transpose()
+            .map_err(|reason| named_file_error(file, reason))?,
+        markdown_exclude: raw
+            .markdown
+            .exclude
+            .iter()
+            .map(|pattern| canonical_root_relative("markdown.exclude pattern", pattern))
+            .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|reason| named_file_error(file, reason))?,
     })
 }
@@ -354,8 +402,10 @@ fn raw_config(value: serde_json::Value, file: &str) -> Result<RawConfig> {
 /// The declared preview list, each item one name resolved against the
 /// registry — a typed list never round-trips through the comma grammar,
 /// so an item carrying a comma is one unknown name, not two features.
-/// The registry's refusal stays typed; [`config_of`] wraps its reason
-/// through the one file wrap, the same as [`canonical_locator`]'s.
+/// Returns the registry's own typed refusal; [`config_of`] wraps it
+/// through [`named_file_error`] by `Display`, the same chain as its two
+/// siblings — whatever class the registry raises becomes the file's
+/// named refusal, never a panic on the store's untrusted config path.
 fn preview_of(names: &[String]) -> Result<PreviewFeatures> {
     PreviewFeatures::from_names(
         &format!("{STORE_CONFIG_FILE} preview"),
@@ -363,16 +413,20 @@ fn preview_of(names: &[String]) -> Result<PreviewFeatures> {
     )
 }
 
-/// The locator in canonical root-relative form, through the VFS's own
-/// root-relative policy (`.` and empty segments skipped; `..`,
-/// backslashes, absolute paths and drive prefixes refused) — the
-/// spelling the VFS opens, so `./ontology.yaml` and `ontology.yaml` are
-/// one file.
-fn canonical_locator(path: &str) -> std::result::Result<String, String> {
+/// The one canonicalization shell both `markdown:` keys share — the
+/// locator's and the exclude pattern's (ADR-0804): the VFS's
+/// root-relative segment policy (`.` and empty segments skipped; `..`,
+/// backslashes, absolute paths and drive prefixes refused), so
+/// `./ontology.yaml` and `ontology.yaml` are one file and `./inbox/`
+/// and `inbox` are one pattern; the glob metacharacters (`*`, `?`) are
+/// ordinary segment bytes to the policy and pass through untouched.
+/// Refused (naming which key and which spelling) when the value is
+/// empty or escapes the root.
+fn canonical_root_relative(what: &str, path: &str) -> std::result::Result<String, String> {
     match crate::vfs::root_relative_segments(path) {
         Ok(segments) if !segments.is_empty() => Ok(segments.join("/")),
         _ => Err(format!(
-            "the markdown.ontology locator {path:?} must be a non-empty path relative \
+            "the {what} {path:?} must be a non-empty path relative \
              to the store root, without .. segments, backslashes or a drive prefix"
         )),
     }

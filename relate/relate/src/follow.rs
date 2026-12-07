@@ -257,6 +257,14 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
     }
     // The replacement is private until the swap. Queries keep reading the
     // installed graph for the whole disk load.
+    // ADR-0804: the reload's walk runs under the SESSION's frozen
+    // admission — the open's resolution, read here off the surviving
+    // services bundle — so an edited `relate.yaml` changes the next
+    // open, never this session's admission or its `SHOW SETTINGS` row
+    // (the preview set's own mid-follow rule). The reload's own config
+    // read stays the load's, inside the open.
+    let admission =
+        relate_storage::OpenAdmission::Frozen(shared.system.markdown_exclude().to_vec());
     let (
         crate::open::ScreenedOpen {
             graph,
@@ -277,6 +285,7 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
         crate::OpenMode::ReadOnly,
         shared.resolved.wal_payload_limit,
         shared.resolved.load_threads,
+        &admission,
     )?;
     crate::check_loaded_graph(&graph)?;
     // ADR-0703: a reload builds a fresh graph — the resolved opt-in

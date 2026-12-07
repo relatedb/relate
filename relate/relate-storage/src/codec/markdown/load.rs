@@ -18,10 +18,11 @@ use serde_json::Value as Json;
 
 use super::super::convert::props_from_cypher_json;
 use super::super::model::{seal_loaded, SealTail, INSTALL_SLICE_ROWS, READ_ONLY_SNAPSHOT_REFUSED};
+use super::exclude::VaultExclusions;
 use super::journal;
 use super::manifest::{read_manifest, write_manifest, LearnedSchema, VaultManifest};
 use super::ontology;
-use super::vault::{vault_stats, walk_vault, VaultFile, WalkedPath};
+use super::vault::{vault_stats, VaultFile, VaultWalk, WalkedPath};
 use super::MarkdownBodyProperties;
 use super::VAULT_LABEL;
 use crate::codec::SnapshotCodecKind;
@@ -508,15 +509,19 @@ fn restore_embeddings(
 }
 
 /// The load's resolved schema-and-configuration half, recorded into the
-/// sidecar expectation together (ADR-0406 §2, ADR-0460): the regenerated
-/// learned schema and the body-property configuration in the form the
-/// sidecar records — the **pre-materialization** form, so an unchanged
-/// vault's `bodies` compares equal (a pre-0460 sidecar stays untouched)
-/// and unconfigured stores keep omitting the field. The materialized
+/// sidecar expectation together (ADR-0406 §2, ADR-0460, ADR-0804): the
+/// regenerated learned schema and the body-property configuration in the
+/// form the sidecar records — the **pre-materialization** form, so an
+/// unchanged vault's `bodies` compares equal (a pre-0460 sidecar stays
+/// untouched) and unconfigured stores keep omitting the field — plus
+/// the exclusion list the load's walk resolved. The materialized
 /// view the phases parsed with stays a local of the open walk.
 struct LoadSchema {
     learned: LearnedSchema,
     recorded: MarkdownBodyProperties,
+    /// The resolved `markdown.exclude` patterns (ADR-0804), carried to
+    /// the expectation beside the stats they produced.
+    exclude: Vec<String>,
 }
 
 /// Resolve the vault manifest's `value_encoding` into the decode encoding
@@ -568,6 +573,13 @@ fn record_expectation(
     let stats = vault_stats(files);
     let mut expectation = manifest.clone();
     expectation.files = stats;
+    // The exclusion set this load resolved (ADR-0804), recorded beside
+    // the stats it produced — the record's one consumer is the cold
+    // byte accounting; the load and the dirty-WAL guard read the open's
+    // resolved admission set, and the checkpoint's census and the
+    // journal compile their own session/intent copies (the canonical
+    // statement lives on `VaultManifest.exclude`).
+    expectation.exclude = schema.exclude;
     // The allocator's final next-free id, read before the id map's
     // by-value handoff consumes the assignment below.
     let next_fresh_id = ids.next_fresh_id();
@@ -602,6 +614,7 @@ fn record_expectation(
 pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     target: &StoreTarget,
     ontology_locator: Option<&str>,
+    exclusions: &VaultExclusions,
 ) -> Result<LoadedSnapshot<G>> {
     journal::recover(target)?;
     let sidecar = read_manifest(target)?;
@@ -626,7 +639,15 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
     if manifest.read_only {
         return Err(md::vault_error(READ_ONLY_SNAPSHOT_REFUSED));
     }
-    let files = walk_vault(&*target.vfs())?;
+    // The open's resolved admission set (ADR-0804) arrives compiled —
+    // one compile per open, shared by the load's walk here and the
+    // open tail's dirty-WAL guard, never a re-compile per role — with
+    // the declared spellings kept beside the compilations so the
+    // expectation below records what the file said. Excluded paths are
+    // never read: a drop with malformed frontmatter under one cannot
+    // refuse this open (ADR-0746's refusal is scoped to admitted
+    // files).
+    let files = VaultWalk::new(&*target.vfs(), exclusions).vault()?;
     // One frontmatter parse per file, shared by every pass below.
     let frontmatter: Vec<Frontmatter<'_>> = files
         .iter()
@@ -717,7 +738,11 @@ pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
         &files,
         ids,
         rels,
-        LoadSchema { learned, recorded },
+        LoadSchema {
+            learned,
+            recorded,
+            exclude: exclusions.declared(),
+        },
     );
     Ok(LoadedSnapshot {
         graph,

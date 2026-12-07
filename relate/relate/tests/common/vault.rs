@@ -1,6 +1,8 @@
-//! Markdown-vault fixtures shared by the committed-ontology suites
-//! (ADR-0649, ADR-0719): one note per label directory, and the
-//! committed ontology document those suites install.
+//! Markdown-vault fixtures shared by the committed-ontology and
+//! markdown-exclusion suites (ADR-0649, ADR-0719, ADR-0804): one note
+//! per label directory, the committed ontology document those suites
+//! install, and the untrusted-drop vault the exclusion suites build
+//! from.
 
 /// One note in its label directory — the vault fixture every committed-
 /// ontology test builds from, one spelling.
@@ -10,6 +12,22 @@ pub fn vault_note(dir: &std::path::Path, label: &str, title: &str) {
     std::fs::write(
         directory.join(format!("{title}.md")),
         format!("---\ntype: {label}\ntitle: {title}\n---\nbody"),
+    )
+    .unwrap();
+}
+
+/// The ADR-0804 untrusted-drop vault: the two-file fixture the
+/// exclusion suites build from — one well-formed note and one `inbox/`
+/// clip whose frontmatter does not parse (the ADR-0746 corpus-incident
+/// shape: an unquoted `": "` in a value), the file that refuses the
+/// whole unexcluded open.
+pub fn vault_with_untrusted_drop(dir: &std::path::Path) {
+    vault_note(dir, "Person", "Ada");
+    let inbox = dir.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::write(
+        inbox.join("Clip.md"),
+        "---\ntype: Note\ntitle: Broken: title\n---\nthe pasted body\n",
     )
     .unwrap();
 }

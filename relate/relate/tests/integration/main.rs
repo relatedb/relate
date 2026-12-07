@@ -134,6 +134,7 @@ mod labs832_phase_envelope;
 mod load_csv;
 mod map_literal_string_key;
 mod map_projection_target;
+mod markdown_exclude_e2e;
 mod markdown_vault_e2e;
 mod markdown_vault_unbootstrapped_readonly;
 mod match_mode_bindings;

@@ -11,6 +11,7 @@ use crate::row::Row;
 use super::catalog::{backtick, catalog_row, constraint_binding};
 
 pub(crate) mod constraints;
+mod contract_settings;
 mod databases;
 pub(crate) mod indexes;
 mod settings;

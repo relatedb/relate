@@ -60,12 +60,14 @@ pub(crate) fn open_store_screened(
     target: &StoreTarget,
     mode: OpenMode,
     wal_payload_limit: u64,
+    admission: &relate_storage::OpenAdmission,
 ) -> Result<ScreenedOpen> {
     let opened = open_store_for_mode(
         target,
         mode.storage_mode(),
         wal_payload_limit,
         &mut report_trimmed_tail,
+        admission,
     )?
     .store;
     ontology::validate_stored_document(opened.ontology.as_deref())?;
@@ -75,16 +77,20 @@ pub(crate) fn open_store_screened(
 /// [`open_store_screened`] inside a load scope of `threads`: the load's
 /// transient allocations are charged to one fresh tracker, and its peak is
 /// returned beside the screened store. The open and the Follow gap reload
-/// both load through this.
+/// both load through this; a Follow reload passes the session's frozen
+/// markdown exclusion list (`frozen_exclude`, ADR-0804) so the reload
+/// walks under the open's resolution — an edited `relate.yaml` takes
+/// effect at the next open, never mid-session.
 pub(crate) fn open_store_scoped(
     target: &StoreTarget,
     mode: OpenMode,
     wal_payload_limit: u64,
     threads: LoadThreads,
+    admission: &relate_storage::OpenAdmission,
 ) -> Result<(ScreenedOpen, u64)> {
     let tracker = Arc::new(OpenTransientTracker::new());
     let opened = with_load_scope(threads, Arc::clone(&tracker), || {
-        open_store_screened(target, mode, wal_payload_limit)
+        open_store_screened(target, mode, wal_payload_limit, admission)
     })?;
     Ok((opened, tracker.peak_bytes()))
 }
@@ -114,7 +120,10 @@ fn resolve_vortex(opts: &OpenOptions, preview: PreviewFeatures) -> Result<bool> 
 /// codec. A build without the feature refuses here, before any lease. A
 /// Vortex snapshot format named with no opt-in still fails closed, at the
 /// codec's availability check (the registry is process-wide, so an
-/// earlier opted-in open in the same process keeps it installed).
+/// earlier opted-in open in the same process keeps it installed). The
+/// peeked config is this preflight's alone: the open's vault admission
+/// (ADR-0804) resolves later, inside the load's own read, where a `.rl`
+/// bundle's imported in-band copy is visible.
 fn install_vortex_codec_if_requested(
     opts: &OpenOptions,
     preflight: PreflightPreview,
@@ -416,6 +425,12 @@ impl Database {
     fn open_store(store: StoreTarget, opts: OpenOptions, knobs: OpenKnobs) -> Result<Self> {
         let read_only = opts.mode.is_read_only();
         let follow = opts.mode.follows();
+        // ADR-0804: this open is fresh — the load resolves the
+        // effective exclusion set from its own one config read (the
+        // only read that can be the one read: a `.rl` bundle's
+        // in-band config exists only after the open imports it), and
+        // the dirty-WAL guard reads the same value the walk admitted.
+        let admission = &relate_storage::OpenAdmission::Fresh;
         // LABS-903: an ephemeral open is `OpenMode::Ephemeral` — read-only
         // by construction and never a follower, so the illegal combinations
         // (a writable or following turn-into) are unrepresentable rather
@@ -471,7 +486,13 @@ impl Database {
                 config,
             },
             open_peak_transient_bytes,
-        ) = open_store_scoped(&store, opts.mode, wal_payload_limit, load_threads)?;
+        ) = open_store_scoped(
+            &store,
+            opts.mode,
+            wal_payload_limit,
+            load_threads,
+            admission,
+        )?;
         check_loaded_graph(&graph)?;
         graph.configure_load_csv(csv_policy);
         // ADR-0463: the per-allocation expression cap rides the same
@@ -488,6 +509,12 @@ impl Database {
         // store-level `StoreServices` bundle as the CSV policy, so every
         // namespace and session of the store gates (and lists) alike.
         graph.configure_preview(sources);
+        // ADR-0804: the markdown vault's resolved exclusion list rides
+        // the same pre-share bundle, so every namespace's `SHOW
+        // SETTINGS` reports it — the one codec gate
+        // ([`StoreConfig::markdown_exclude_for`]) applied here, at its
+        // one facade site: the install that feeds the setting row.
+        graph.configure_markdown_exclude(config.markdown_exclude_for(store.snapshot_codec()));
         // ADR-0729: the serving surface's bound address rides the same
         // pre-share bundle, so every namespace's `SHOW DATABASES` reports it.
         graph.configure_advertised_address(opts.advertised_address.clone());

@@ -30,8 +30,13 @@ pub fn publish(
         Err(e) => return Err(ImportError::fatal(e)),
     };
     // The dump's reported marker has no consumer here (the
-    // migrate-on-open report owns it, ADR-0747).
-    let written = checkpoint_at(&target, &graph, 0, graph.commit_ts(), None)
+    // migrate-on-open report owns it, ADR-0747). The cut's admission
+    // set is the empty one, honestly: `parse_uri_creating` made this
+    // destination exclusively (an existing root refuses above), so it
+    // holds no `relate.yaml` — a freshly created import destination
+    // has no contract to admit under (ADR-0804), and an imported node
+    // can never land in a path a contract excludes.
+    let written = checkpoint_at(&target, &graph, 0, graph.commit_ts(), None, &[])
         .and_then(|_| init_empty_wal(&target, 0));
     drop(target);
     written.map_err(|e| remove_created(database, ImportError::fatal(e)))?;

@@ -36,12 +36,15 @@ pub(crate) fn checkpoint_at_with_bytes(
     target_bytes: u64,
     ontology: Option<&str>,
 ) -> Result<crate::version::PublishedMarker> {
+    // ADR-0804: the Parquet writer's cut carries the session's
+    // admission set like every cut — this codec's dump ignores it.
     let cut = CheckpointCut::take(
         graph,
         checkpoint_lsn,
         snapshot_ts,
         ontology,
         Rewrite::Coalesce,
+        Vec::new(),
     )?;
     cut.dump_with_marks(|| write_generation(target, &cut, target_bytes))
 }

@@ -16,16 +16,44 @@ pub fn checkpoint(
     graph: &dyn CheckpointDirtyMarks,
     ontology: Option<&str>,
 ) -> Result<crate::version::PublishedMarker> {
-    checkpoint_at(target, graph, 0, graph.commit_ts(), ontology)
+    checkpoint_with_lsn(target, graph, 0, ontology)
 }
 
+/// [`checkpoint`] with an explicit checkpoint LSN. The convenience
+/// wrappers' admission resolution (ADR-0804): the sidecar's recorded
+/// set — the set the graph's own load walked under — falling back to
+/// the config's declared list for a store with no sidecar yet. Right
+/// exactly for callers whose graph came from this store's own latest
+/// load (the migrate-on-open path, the tests); a caller whose load
+/// resolved a DIFFERENT set (an edited `relate.yaml` between the load
+/// and this checkpoint) must call [`checkpoint_at`] with that set
+/// instead.
 pub fn checkpoint_with_lsn(
     target: &StoreTarget,
     graph: &dyn CheckpointDirtyMarks,
     checkpoint_lsn: u64,
     ontology: Option<&str>,
 ) -> Result<crate::version::PublishedMarker> {
-    checkpoint_at(target, graph, checkpoint_lsn, graph.commit_ts(), ontology)
+    // A store with no sidecar YET falls back to the config's declared
+    // list — a fresh destination whose carry (ADR-0719 decision 1)
+    // plants the contract before the checkpoint runs. A config that
+    // fails to read or parse refuses the checkpoint (never an
+    // empty-set default over a broken contract); no config at all is
+    // the absent-contract default — nothing excluded.
+    let markdown_exclude = match crate::codec::markdown::manifest_exclude(target)? {
+        Some(recorded) => recorded,
+        None => crate::store_config::peek_vfs_config(&*target.vfs())?
+            .markdown_exclude()
+            .to_vec(),
+    };
+    checkpoint_at(
+        target,
+        graph,
+        checkpoint_lsn,
+        graph.commit_ts(),
+        ontology,
+        &markdown_exclude,
+    )
 }
 
 /// Snapshot of rows visible at `snapshot_ts` (ADR-0020 / ADR-0022 / ADR-0050),
@@ -44,13 +72,25 @@ pub fn checkpoint_at(
     checkpoint_lsn: u64,
     snapshot_ts: u64,
     ontology: Option<&str>,
+    markdown_exclude: &[String],
 ) -> Result<crate::version::PublishedMarker> {
+    // The session's markdown admission set (ADR-0804) is the CALLER's
+    // — the set the graph being dumped was loaded under — an explicit
+    // argument, never inferred here: an inference from the sidecar
+    // would walk the census under the last checkpoint's record while
+    // the caller's load resolved differently (an edited `relate.yaml`
+    // between the load and this checkpoint), the exact mismatch
+    // ADR-0804's session-set rule exists to prevent. Callers that
+    // just loaded under the sidecar's own record pass it via the
+    // [`checkpoint_with_lsn`] convenience; the migrate path and the
+    // write engine thread the open's resolved set.
     let cut = CheckpointCut::take(
         graph,
         checkpoint_lsn,
         snapshot_ts,
         ontology,
         Rewrite::Coalesce,
+        markdown_exclude.to_vec(),
     )?;
     checkpoint_at_image(target, &cut)
 }

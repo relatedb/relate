@@ -72,7 +72,7 @@ fn json_checkpoint_roundtrip_preserves_the_enforced_label() {
             1,
         )
         .unwrap();
-    crate::checkpoint_at(&target, &graph, 1, 1, None).unwrap();
+    crate::checkpoint_at(&target, &graph, 1, 1, None, &[]).unwrap();
     let loaded = load(&target).unwrap();
     let def = loaded
         .named_constraints()
@@ -113,7 +113,7 @@ fn json_typed_theater_requires_every_named_enforced_label() {
             1,
         )
         .unwrap();
-    crate::checkpoint_at(&target, &graph, 1, 1, None).unwrap();
+    crate::checkpoint_at(&target, &graph, 1, 1, None, &[]).unwrap();
     let original: serde_json::Value =
         serde_json::from_slice(&get_object(&target, GRAPH_JSON).unwrap()).unwrap();
     assert_eq!(
@@ -163,7 +163,7 @@ fn json_legacy_enforced_label_import_and_invalid_theater() {
         imported.checkpoint_theater().enforced_label("rule"),
         Some("Verified")
     );
-    crate::checkpoint_at(&target, &imported, 1, 0, None).unwrap();
+    crate::checkpoint_at(&target, &imported, 1, 0, None, &[]).unwrap();
     let mut mismatch: serde_json::Value =
         serde_json::from_slice(&get_object(&target, GRAPH_JSON).unwrap()).unwrap();
     mismatch["constraints"][0]["enforced_label"] = serde_json::json!("Other");
@@ -227,7 +227,7 @@ fn published_then_dirty() -> (StoreTarget, Graph, Vec<u8>, Vec<u8>) {
     graph
         .create_node(vec!["First".into()], Default::default())
         .unwrap();
-    crate::checkpoint_at(&target, &graph, 5, 1, None).unwrap();
+    crate::checkpoint_at(&target, &graph, 5, 1, None, &[]).unwrap();
     let body = get_object(&target, GRAPH_JSON).unwrap();
     let manifest = get_object(&target, "manifest.json").unwrap();
     graph
@@ -255,7 +255,7 @@ fn assert_rejected_dump_published_nothing(
 fn dump_rejects_max_timestamp_without_changing_snapshot() {
     let (target, graph, body, manifest) = published_then_dirty();
 
-    let err = crate::checkpoint_at(&target, &graph, 6, u64::MAX, None).unwrap_err();
+    let err = crate::checkpoint_at(&target, &graph, 6, u64::MAX, None, &[]).unwrap_err();
     assert!(matches!(err, Error::Storage(_)), "{err}");
     assert_rejected_dump_published_nothing(&target, &graph, &body, &manifest);
 }
@@ -267,7 +267,7 @@ fn dump_rejects_negative_next_ids_without_replacing_checkpoint() {
     for (node, rel) in [(-1, 0), (2, -1)] {
         graph.set_next_node_id(node);
         graph.set_next_rel_id(rel);
-        let err = crate::checkpoint_at(&target, &graph, 6, 2, None).unwrap_err();
+        let err = crate::checkpoint_at(&target, &graph, 6, 2, None, &[]).unwrap_err();
         assert!(matches!(err, Error::Storage(_)), "{err}");
         assert!(err.to_string().contains("next ID"), "{err}");
         assert_rejected_dump_published_nothing(&target, &graph, &body, &manifest);

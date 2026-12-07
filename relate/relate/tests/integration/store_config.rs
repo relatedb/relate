@@ -76,6 +76,13 @@ fn an_invalid_config_refuses_the_open_naming_the_file() {
         ),
         ("version: 2\n", "format version 2"),
         ("version: 1\nextra: 1\n", "unknown field `extra`"),
+        // ADR-0804: inert is scoped to known keys — a pattern the
+        // segment policy refuses fails the open on any codec, this
+        // native store included.
+        (
+            "version: 1\nmarkdown:\n  exclude:\n    - '../up/**'\n",
+            "the markdown.exclude pattern",
+        ),
     ] {
         write_store_config(dir.path(), config);
         let refused = open(dir.path(), OpenOptions::default())
@@ -312,5 +319,71 @@ fn the_locator_renames_the_committed_ontology() {
             "the markdown.ontology locator names 'schema/vault.yaml', which does not exist"
         ),
         "the refusal names the declared target, got {refused}"
+    );
+}
+
+/// ADR-0804: a markdown vault's declared exclusion list resolves at
+/// open and reports through `SHOW SETTINGS` — the row's value is the
+/// resolved list, and the description carries the provenance — while
+/// the vault's files stay exactly the admitted set.
+#[test]
+fn a_markdown_store_reports_its_declared_exclusion_list() {
+    let dir = tempfile::tempdir().unwrap();
+    common::vault::vault_with_untrusted_drop(dir.path());
+    write_store_config(
+        dir.path(),
+        "version: 1\nmarkdown:\n  exclude:\n    - inbox/**\n    - drafts/*.md\n",
+    );
+    let db = open(dir.path(), vault_opts()).unwrap();
+    let mut conn = db.connect().unwrap();
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "SHOW SETTINGS YIELD name, value, description \
+             WHERE name = 'relate.markdown.exclude' RETURN value"
+        ),
+        Value::String("[\"inbox/**\",\"drafts/*.md\"]".into())
+    );
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "SHOW SETTINGS YIELD name, description \
+             WHERE name = 'relate.markdown.exclude' RETURN description"
+        ),
+        Value::String(
+            "The markdown vault paths kept out of the vault walk, resolved once at \
+             open; declared by the store's relate.yaml — excluded paths are never \
+             parsed, guarded or written."
+                .into()
+        )
+    );
+    // The drop beside the graph never loaded: ADR-0746's refusal is
+    // scoped to admitted files.
+    assert_eq!(
+        scalar_one(&mut conn, "MATCH (n) RETURN count(*)"),
+        Value::Int(1)
+    );
+}
+
+/// ADR-0804 decision 1, the inertness rule: on a native store the
+/// declaration rides the file without effect — no row, nothing
+/// excluded. Its shape still validates on every codec: the invalid
+/// pattern is a row of `an_invalid_config_refuses_the_open_naming_the_file`.
+#[test]
+fn the_exclude_list_is_inert_on_a_native_store() {
+    let dir = tempfile::tempdir().unwrap();
+    write_store_config(
+        dir.path(),
+        "version: 1\nmarkdown:\n  exclude:\n    - inbox/**\n",
+    );
+    let db = open(dir.path(), OpenOptions::default()).unwrap();
+    let mut conn = db.connect().unwrap();
+    assert_eq!(
+        scalar_one(
+            &mut conn,
+            "SHOW SETTINGS YIELD name WHERE name = 'relate.markdown.exclude' RETURN count(*)"
+        ),
+        Value::Int(0),
+        "the report agrees with the effect: the key is inert off the markdown codec"
     );
 }

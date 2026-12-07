@@ -1,10 +1,11 @@
-//! The concurrent vault read's tests (the striped pass `walk_vault`
-//! runs over large vaults): the striped result is exactly the serial
+//! The concurrent vault read's tests (the striped pass the walk
+//! context's `vault()` read runs over large vaults): the striped result is exactly the serial
 //! pass's — same files, same order — and a failing stripe reports the
 //! first failure in walk order.
 
+use crate::codec::markdown::exclude::VaultExclusions;
 use crate::codec::markdown::vault::read::{take_read_workers, with_read_workers};
-use crate::codec::markdown::vault::walk_vault;
+use crate::codec::markdown::vault::VaultWalk;
 use crate::codec::SnapshotCodecKind;
 
 /// A memory-store vault of `count` labeled files, each with its index
@@ -25,7 +26,8 @@ fn striped_vault(count: usize) -> crate::StoreTarget {
 /// The walk's answer as comparable pairs — path and bytes, in walk
 /// order.
 fn walked_pairs(store: &crate::StoreTarget) -> Vec<(String, Vec<u8>)> {
-    walk_vault(&*store.vfs())
+    VaultWalk::new(&*store.vfs(), &VaultExclusions::none())
+        .vault()
         .unwrap()
         .into_iter()
         .map(|file| (file.walked.path, file.bytes))
@@ -89,12 +91,14 @@ fn the_striped_read_fails_like_the_serial_pass() {
     let deny = std::fs::Permissions::from_mode(0o000);
     std::fs::set_permissions(vault.join("Person/Grace.md"), deny).unwrap();
     let read_or_die = |workers: usize| {
-        with_read_workers(workers, || match walk_vault(&*store.vfs()) {
-            Ok(files) => panic!(
-                "the unreadable vault must fail the read, got {} files",
-                files.len()
-            ),
-            Err(e) => e,
+        with_read_workers(workers, || {
+            match VaultWalk::new(&*store.vfs(), &VaultExclusions::none()).vault() {
+                Ok(files) => panic!(
+                    "the unreadable vault must fail the read, got {} files",
+                    files.len()
+                ),
+                Err(e) => e,
+            }
         })
     };
     let serial = read_or_die(1);

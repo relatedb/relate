@@ -105,6 +105,19 @@ pub struct CheckpointCut<'a> {
     /// object constants' precedent).
     #[cfg_attr(not(parquet_codec), allow(dead_code))]
     rewrite: Rewrite,
+    /// The session's markdown vault admission set (ADR-0804): the
+    /// exclusion list the graph being dumped was loaded under — the
+    /// facade's session checkpoint passes the store-level bundle's
+    /// copy, the storage wrapper the sidecar's own record (its caller
+    /// just loaded the graph under it). Only the markdown codec's
+    /// census reads it, but it rides the cut for the same reason the
+    /// rewrite does: the shared `CheckpointDump` fn type carries
+    /// exactly the cut, and the census must walk under the session's
+    /// admission — never the sidecar's — so a checkpoint can never
+    /// delete or republish files the session's graph never admitted.
+    /// (No `markdown_codec` cfg: the markdown codec is always compiled,
+    /// so the field is never dead.)
+    markdown_exclude: Vec<String>,
 }
 
 impl<'a> CheckpointCut<'a> {
@@ -119,6 +132,7 @@ impl<'a> CheckpointCut<'a> {
         snapshot_ts: u64,
         ontology: Option<&str>,
         rewrite: Rewrite,
+        markdown_exclude: Vec<String>,
     ) -> Result<Self> {
         Ok(Self {
             graph,
@@ -127,6 +141,7 @@ impl<'a> CheckpointCut<'a> {
             lsn,
             snapshot_ts,
             rewrite,
+            markdown_exclude,
         })
     }
 
@@ -140,6 +155,13 @@ impl<'a> CheckpointCut<'a> {
     #[cfg_attr(not(parquet_codec), allow(dead_code))]
     pub(crate) fn rewrite(&self) -> Rewrite {
         self.rewrite
+    }
+
+    /// The session's markdown vault admission set (ADR-0804) — the
+    /// markdown codec's census walks under it; every other codec's
+    /// dump ignores it.
+    pub(crate) fn markdown_exclude(&self) -> &[String] {
+        &self.markdown_exclude
     }
 
     pub(crate) fn snapshot_ts(&self) -> u64 {
@@ -373,8 +395,8 @@ mod tests {
     #[test]
     fn an_unwinding_dump_still_hands_the_dirty_marks_back() {
         let graph = TestGraph::new(false);
-        let cut =
-            CheckpointCut::take(&graph, 1, 1, None, Rewrite::Coalesce).expect("the cut freezes");
+        let cut = CheckpointCut::take(&graph, 1, 1, None, Rewrite::Coalesce, Vec::new())
+            .expect("the cut freezes");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _: Result<crate::version::PublishedMarker> =
                 cut.dump_with_marks(|| panic!("the dump blew up"));

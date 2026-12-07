@@ -50,6 +50,14 @@ pub(crate) struct StoreServices {
     /// SETTINGS` reports stays answerable. The union every gate reads
     /// derives in [`Graph::preview`], never stored beside its parts.
     pub(crate) preview_sources: PreviewSources,
+    /// The store's resolved markdown exclusion list (ADR-0804): the
+    /// canonical `markdown.exclude` patterns of the markdown store
+    /// that declared them, installed at open (the one resolution the
+    /// whole session uses — the storage layer carries its own copy on
+    /// the sidecar) so `SHOW SETTINGS` reports the resolved list from
+    /// the same open that walked under it. Empty on every other store
+    /// and every store that declares none.
+    pub(crate) markdown_exclude: Vec<String>,
     /// The address a serving surface advertises for the store (ADR-0729):
     /// the bound `host:port` of the Bolt or HTTP listener the store is
     /// opened for. `None` — the embedded engine, which listens nowhere —
@@ -91,6 +99,7 @@ impl Default for StoreServices {
             procedures: DashMap::default(),
             csv_policy: CsvPolicy::default(),
             preview_sources: PreviewSources::default(),
+            markdown_exclude: Vec::new(),
             advertised_address: None,
             databases: DatabasesCatalog::default(),
             expression_memory_limit: Some(crate::memory::EXPRESSION_BUDGET_BYTES),
@@ -251,6 +260,27 @@ impl Graph {
     /// SETTINGS` reports.
     pub(crate) fn preview_sources(&self) -> PreviewSources {
         self.services.preview_sources
+    }
+
+    /// Install the store's resolved markdown exclusion list (ADR-0804)
+    /// on the one bundle; same pre-share contract as
+    /// [`Graph::configure_preview`]. The facade installs it on the
+    /// markdown store whose open resolved it — never on a store whose
+    /// codec leaves the declaration inert.
+    #[doc(hidden)]
+    pub fn configure_markdown_exclude(&mut self, patterns: Vec<String>) {
+        self.services_mut().markdown_exclude = patterns;
+    }
+
+    /// The store's resolved markdown exclusion list (ADR-0804) — the
+    /// `SHOW SETTINGS` row's value; empty when the store declared none
+    /// (or is not a markdown store, where the key is inert). The
+    /// facade's follow path reads the open's frozen resolution here
+    /// (the surviving bundle's copy) so a gap reload walks under the
+    /// session's set.
+    #[doc(hidden)]
+    pub fn markdown_exclude(&self) -> &[String] {
+        &self.services.markdown_exclude
     }
 
     /// Install the store's resolved pattern-engine switch (ADR-0519) on

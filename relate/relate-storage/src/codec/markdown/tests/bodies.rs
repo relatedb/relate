@@ -193,13 +193,15 @@ fn body_properties_are_recorded_in_the_sidecar_and_survive_reopen_without_config
     // The config-free checkpoint re-renders the identical node bytes
     // (the idempotence contract, through the sidecar-carried config).
     let vfs = fresh.vfs();
-    let before: BTreeMap<String, Vec<u8>> = walk_vault(&*vfs)
+    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+        .vault()
         .unwrap()
         .into_iter()
         .map(|f| (f.walked.path, f.bytes))
         .collect();
     crate::checkpoint(&fresh, &loaded, None).unwrap();
-    let after: BTreeMap<String, Vec<u8>> = walk_vault(&*vfs)
+    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+        .vault()
         .unwrap()
         .into_iter()
         .map(|f| (f.walked.path, f.bytes))

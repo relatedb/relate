@@ -209,7 +209,8 @@ fn assert_markdown_roundtrip(store: &StoreTarget) {
     // the changelog — the first checkpoint logs the initial adds, so the
     // byte comparison runs from the second checkpoint onward.
     crate::checkpoint(store, &loaded, None).unwrap();
-    let before: BTreeMap<String, Vec<u8>> = walk_vault(&*vfs)
+    let before: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+        .vault()
         .unwrap()
         .into_iter()
         .map(|f| (f.walked.path, f.bytes))
@@ -222,7 +223,8 @@ fn assert_markdown_roundtrip(store: &StoreTarget) {
         .unwrap()
         .0;
     crate::checkpoint(store, &second, None).unwrap();
-    let after: BTreeMap<String, Vec<u8>> = walk_vault(&*vfs)
+    let after: BTreeMap<String, Vec<u8>> = VaultWalk::new(&*vfs, &VaultExclusions::none())
+        .vault()
         .unwrap()
         .into_iter()
         .map(|f| (f.walked.path, f.bytes))
@@ -437,12 +439,12 @@ fn a_byte_identical_rewrite_with_a_fresh_mtime_is_not_a_change() {
     )
     .unwrap();
     assert!(
-        !vault_changed_since_checkpoint(&store).unwrap(),
+        !vault_changed_since_checkpoint(&store, &VaultExclusions::none()).unwrap(),
         "a fresh mtime over identical bytes is not a change"
     );
     // A real content change still is.
     std::fs::write(&ada, b"changed").unwrap();
-    assert!(vault_changed_since_checkpoint(&store).unwrap());
+    assert!(vault_changed_since_checkpoint(&store, &VaultExclusions::none()).unwrap());
 }
 
 #[test]
@@ -633,6 +635,11 @@ fn node_and_relationship_ids_are_stable_across_checkpoints() {
 mod bodies;
 
 mod label_keys;
+
+/// The ADR-0804 exclusion suite, split the same way: the frozen-set
+/// override the Follow reload threads, beside the matcher's own unit
+/// tests in the implementation module.
+mod exclude;
 
 mod legacy_adoption;
 mod normalization;

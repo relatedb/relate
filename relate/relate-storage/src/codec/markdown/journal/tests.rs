@@ -2,11 +2,24 @@
 //! roll forward when everything landed, roll back (node files and the
 //! view class alike) when it did not.
 
+use super::super::exclude::VaultExclusions;
 use super::super::manifest::{read_manifest, FileStat};
 use super::super::tests::{person_graph, signature};
 use super::super::vault::crc;
 use super::*;
 use crate::codec::SnapshotCodecKind;
+
+/// The module's one "the vault's current guarded stats" oracle: the
+/// whole vault walked under the empty exclusion set, projected to the
+/// manifest's stats shape — the fixture all three recovery tests
+/// snapshot before staging their crash.
+fn vault_stats_now(vfs: &dyn Vfs) -> BTreeMap<String, FileStat> {
+    vault_stats(
+        &VaultWalk::new(vfs, &VaultExclusions::none())
+            .vault()
+            .unwrap(),
+    )
+}
 
 /// The crashed-checkpoint staging both rollback tests share: the
 /// journal's copy of the old Ada content, the pre-image listing every
@@ -22,7 +35,11 @@ fn stage_crashed_checkpoint(
 ) {
     atomic_write(vfs, &format!("{JOURNAL_DIR}/Person/Ada.md"), ada_before).unwrap();
     let mut preimage: Vec<String> = old_stats.keys().cloned().collect();
-    preimage.extend(walk_view_paths(vfs).unwrap());
+    preimage.extend(
+        VaultWalk::new(vfs, &VaultExclusions::none())
+            .view_paths()
+            .unwrap(),
+    );
     preimage.sort();
     atomic_write(
         vfs,
@@ -50,7 +67,7 @@ fn journal_recovery_rolls_back_a_partial_checkpoint() {
 
     // Simulate a crash mid-checkpoint: journal staged with the old
     // content, intent naming a new files map, one file clobbered.
-    let old_stats = vault_stats(&walk_vault(&*vfs).unwrap());
+    let old_stats = vault_stats_now(&*vfs);
     let mut intent_files = old_stats.clone();
     // The intent names the Ada file the crashed checkpoint *meant* to
     // write; the disk holds a half-updated "new" that matches neither
@@ -97,7 +114,7 @@ fn journal_rollback_deletes_a_newly_created_view_file() {
     // file and its directory view; the journal holds the old Ada
     // content, the pre-image predates the Place label, and the intent
     // names a files map the disk does not match — recovery rolls back.
-    let old_stats = vault_stats(&walk_vault(&*vfs).unwrap());
+    let old_stats = vault_stats_now(&*vfs);
     let mut intent_files = old_stats.clone();
     intent_files.insert(
         "Place/Ithaca.md".to_string(),
@@ -149,7 +166,7 @@ fn journal_recovery_publishes_forward_when_everything_landed() {
 
     // Everything the intent names is on disk (stats match); the journal
     // only never got cleaned up.
-    let stats = vault_stats(&walk_vault(&*vfs).unwrap());
+    let stats = vault_stats_now(&*vfs);
     atomic_write(
         &*vfs,
         JOURNAL_INTENT,

@@ -457,6 +457,13 @@ fn pin_dump_and_recycle(shared: &Shared, trigger: Trigger) -> Result<()> {
                 snapshot_ts,
                 ontology.as_deref(),
                 trigger.rewrite(),
+                // ADR-0804: the session's admission set, off the
+                // store-level services bundle — the census walks under
+                // the set THIS session's graph was loaded under, so a
+                // checkpoint can never act on files its admission
+                // never read, whatever a concurrently republished
+                // sidecar records.
+                shared.graph.markdown_exclude().to_vec(),
             )?,
         ))
     } else {

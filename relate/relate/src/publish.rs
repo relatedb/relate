@@ -156,6 +156,21 @@ pub(crate) fn publish_cut(source: &Database, dest: &relate_storage::StoreTarget)
     let _guard = source.inner.read_guard()?;
     let lsn = source.inner.wal.lock()?.lsn;
     let snapshot_ts = source.inner.graph.commit_ts();
+    // ADR-0804: the destination's admission for this publish is the
+    // CARRIED contract's exclusion list — the source's config's
+    // declared patterns, the exact bytes the carry below plants,
+    // re-read here the way the carry itself re-reads at the cut.
+    // Resolved before the carry lands (the fresh destination holds no
+    // config yet), so the destination's write gate is armed with the
+    // contract its next open will enforce — never an empty set that
+    // would let a node land in a path the destination then silently
+    // drops. The list rides the cut like `rewrite` does: the markdown
+    // codec's dump is its only reader, every other codec's dump
+    // ignores it — the codec gate lives where its answer is
+    // observable, the `SHOW SETTINGS` install.
+    let markdown_exclude = relate_storage::peek_vfs_config(&*source.inner.store.vfs())?
+        .markdown_exclude()
+        .to_vec();
     // ADR-0120 §7: the clone carries the source's current ontology
     // document; the destination checkpoint publishes it in `dest`'s codec.
     checkpoint_at(
@@ -164,6 +179,7 @@ pub(crate) fn publish_cut(source: &Database, dest: &relate_storage::StoreTarget)
         lsn,
         snapshot_ts,
         source.inner.ontology.get().as_deref(),
+        &markdown_exclude,
     )?;
     init_empty_wal(dest, lsn)?;
     // ADR-0719: the clone carries the source's committed files — the

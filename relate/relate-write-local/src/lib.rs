@@ -140,10 +140,20 @@ impl WriteEngine for LocalWriteEngine {
         graph: &dyn CheckpointDirtyMarks,
         lsn: u64,
         snapshot_ts: u64,
+        markdown_exclude: &[String],
     ) -> Result<()> {
         // The published marker the dump reports is the migrate-on-open
-        // report's fact (ADR-0747); this caller has no use for it.
-        relate_storage::checkpoint_at(&self.store, graph, lsn, snapshot_ts, None)?;
+        // report's fact (ADR-0747); this caller has no use for it. The
+        // cut carries the caller's admission set (ADR-0804) — the set
+        // the graph being dumped was loaded under.
+        relate_storage::checkpoint_at(
+            &self.store,
+            graph,
+            lsn,
+            snapshot_ts,
+            None,
+            markdown_exclude,
+        )?;
         Ok(())
     }
 

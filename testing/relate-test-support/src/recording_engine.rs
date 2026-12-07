@@ -71,9 +71,11 @@ impl<E: WriteEngine> WriteEngine for RecordingWriteEngine<E> {
         graph: &dyn CheckpointDirtyMarks,
         lsn: u64,
         snapshot_ts: u64,
+        markdown_exclude: &[String],
     ) -> Result<()> {
         self.forwarded(&self.checkpoints, || {
-            self.inner.checkpoint(graph, lsn, snapshot_ts)
+            self.inner
+                .checkpoint(graph, lsn, snapshot_ts, markdown_exclude)
         })
     }
 

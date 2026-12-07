@@ -19,7 +19,7 @@ use relate::Database;
 use relate_core::Error;
 use relate_storage::{read_to_vec, SnapshotCodecKind, Vfs, VfsOpen};
 
-use common::store::{active_segment, seed_store, store_vfs, wal_frame};
+use common::store::{active_segment, edit_store_json, seed_store, store_vfs, wal_frame};
 
 const UNDECODABLE_PHRASE: &str = "may have been written by a newer Relate";
 
@@ -59,18 +59,6 @@ fn read_object(vfs: &dyn Vfs, name: &str) -> Vec<u8> {
 fn append_to_segment(vfs: &dyn Vfs, segment: &str, bytes: &[u8]) {
     let mut file = vfs.open(segment, VfsOpen::append_create()).unwrap();
     file.write_all(bytes).unwrap();
-    file.sync_all().unwrap();
-}
-
-/// Read a store-relative snapshot JSON object, apply `edit`, and write it
-/// back. Works for Native directory stores and `.rl` bundles alike.
-fn edit_store_json(root: &Path, virt_path: &str, edit: impl FnOnce(&mut serde_json::Value)) {
-    let vfs = store_vfs(root);
-    let mut data: serde_json::Value =
-        serde_json::from_slice(&read_to_vec(&*vfs, virt_path).unwrap()).unwrap();
-    edit(&mut data);
-    let mut file = vfs.open(virt_path, VfsOpen::create_truncate()).unwrap();
-    file.write_all(&serde_json::to_vec(&data).unwrap()).unwrap();
     file.sync_all().unwrap();
 }
 

@@ -31,9 +31,18 @@
                     "type": "string",
                     "description": "A vault-root-relative path to the committed ontology document, replacing the fixed root spellings (ontology.yaml / ontology.json) for this store. Not absolute, no `..` segments, no backslashes; `./` and doubled slashes canonicalize. A declared locator whose target does not exist fails the open naming it — the declaration replaces the spellings, nothing falls back.",
                     "examples": ["schema/ontology.yaml"]
+                },
+                "exclude": {
+                    "type": "array",
+                    "description": "Vault-root-relative glob patterns for paths the markdown codec never admits (ADR-0804): excluded files are never parsed, guarded, journaled, rendered into, pruned or counted — so a vault can hold untrusted raw drops (clipped articles, templates, exports) beside its graph without their contents refusing the open. `*` matches within one path segment, `?` one character, a whole `**` segment matches zero or more segments; a pattern matching a path or any of its ancestor directories excludes it, so naming a directory keeps its whole subtree out. Case-sensitive. Patterns canonicalize like the locator (`./` and doubled slashes collapse; not absolute, no `..` segments, no backslashes); an invalid pattern fails the open naming the file. The checkpoint refuses a plan that would write a node or view file into an excluded path. A list item is one pattern; an empty list excludes nothing.",
+                    "items": {
+                        "type": "string",
+                        "description": "One vault-root-relative glob pattern."
+                    },
+                    "examples": [["inbox/**", "drafts/*.md"]]
                 }
             },
-            "examples": [{ "ontology": "schema/ontology.yaml" }]
+            "examples": [{ "ontology": "schema/ontology.yaml" }, { "exclude": ["inbox/**"] }]
         }
     }
 }

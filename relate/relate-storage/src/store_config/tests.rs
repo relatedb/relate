@@ -30,6 +30,7 @@ fn an_absent_file_is_none_and_a_minimal_file_parses() {
         .expect("a present file parses");
     assert_eq!(config.preview(), PreviewFeatures::none());
     assert_eq!(config.markdown_ontology(), None);
+    assert!(config.markdown_exclude().is_empty());
 }
 
 #[test]
@@ -44,6 +45,65 @@ fn the_v1_keys_parse_to_their_fields() {
         PreviewFeatures::parse("ontology").unwrap()
     );
     assert_eq!(config.markdown_ontology(), Some("schema/onto.yaml"));
+    assert!(config.markdown_exclude().is_empty());
+}
+
+/// ADR-0804: the `markdown.exclude` list parses to its canonical
+/// patterns — the declared spellings the codec's one matcher compiles
+/// — and an empty list is the no-exclusions contract, exactly the
+/// absent key's.
+#[test]
+fn the_exclude_list_parses_to_its_canonical_patterns() {
+    let config = read_vfs(&root_with(
+        "version: 1\nmarkdown:\n  exclude:\n    - inbox/**\n    - ./drafts/\n    - 'a//b.md'\n",
+    ))
+    .unwrap()
+    .expect("a present file parses");
+    assert_eq!(
+        config.markdown_exclude(),
+        ["inbox/**", "drafts", "a/b.md"].map(String::from)
+    );
+    // The other namespace keys are untouched beside it.
+    assert_eq!(config.markdown_ontology(), None);
+    let empty = read_vfs(&root_with("version: 1\nmarkdown:\n  exclude: []\n"))
+        .unwrap()
+        .expect("an empty list is the no-exclusions contract");
+    assert!(empty.markdown_exclude().is_empty());
+}
+
+/// Every invalid pattern refuses naming the key and the file — the
+/// same refusal class and segment policy as the locator's (ADR-0804
+/// decision 1), so a typo never silently excludes nothing.
+#[test]
+fn every_invalid_exclude_pattern_refuses_naming_the_key() {
+    for pattern in [
+        "/abs/inbox",
+        "C:/inbox",
+        "schema/a:b",
+        "../up/inbox",
+        "",
+        ".",
+        "a\\\\b.md",
+    ] {
+        let error = refused(&format!(
+            "version: 1\nmarkdown:\n  exclude: ['{pattern}']\n"
+        ));
+        assert!(
+            error.contains("the markdown.exclude pattern"),
+            "{pattern:?}: {error}"
+        );
+        assert!(
+            error.contains(&format!("store config file {STORE_CONFIG_FILE}:")),
+            "{pattern:?}: the refusal names the file: {error}"
+        );
+    }
+    // A wrong value type is serde's typed refusal, like every key.
+    for config in [
+        "version: 1\nmarkdown:\n  exclude: 7\n",
+        "version: 1\nmarkdown:\n  exclude: [7]\n",
+    ] {
+        assert!(refused(config).contains("invalid type"), "{config}");
+    }
 }
 
 #[test]
@@ -53,7 +113,7 @@ fn every_invalid_shape_fails_closed_naming_the_file() {
         ("version: 1\nextra: yes\n", "unknown field `extra`"),
         (
             "version: 1\nmarkdown:\n  extra: yes\n",
-            "unknown field `extra`, expected `ontology`",
+            "unknown field `extra`, expected `ontology` or `exclude`",
         ),
         (
             "version: 2\n",

@@ -58,7 +58,8 @@ pub use open::{
 #[doc(hidden)]
 pub use open::{
     open_store_for_mode, open_store_notifying, open_store_readonly_with_ontology,
-    open_store_with_report, open_writer_wal_notifying, OpenReport, OpenedStore, ReadonlyStore,
+    open_store_with_report, open_writer_wal_notifying, OpenAdmission, OpenReport, OpenedStore,
+    ReadonlyStore,
 };
 /// The preview-feature set type [`StoreConfig::preview`] returns —
 /// re-exported so the declaration's type is nameable where the config
@@ -526,7 +527,6 @@ impl StoreTarget {
     pub fn vfs(&self) -> Arc<dyn Vfs> {
         Arc::clone(&self.vfs)
     }
-
     pub(crate) fn wal_vfs(&self) -> (Arc<dyn Vfs>, &str) {
         (Arc::clone(&self.wal_vfs), self.wal_prefix.as_str())
     }
