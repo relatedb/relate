@@ -2592,9 +2592,9 @@ dependencies = [
 
 [[package]]
 name = "ontology-graph-spec"
-version = "0.14.3"
+version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d85c3b4133b72ba40efc6870d6110dad6af55808ebbe6ed2e7860fe15ed94a8e"
+checksum = "a65eb185464b6e948761c73393c3a610683f948d60595922654c96ecc00a95d8"
 dependencies = [
  "getrandom 0.3.4",
  "indexmap",

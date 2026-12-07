@@ -161,7 +161,7 @@ Used by 264 crates:
 - num-traits 0.2.19 (https://github.com/rust-num/num-traits)
 - once_cell 1.21.4 (https://github.com/matklad/once_cell)
 - once_cell_polyfill 1.70.2 (https://github.com/polyfill-rs/once_cell_polyfill)
-- ontology-graph-spec 0.14.3 (https://github.com/neo4j/ontology-graph-spec)
+- ontology-graph-spec 0.14.4 (https://github.com/neo4j/ontology-graph-spec)
 - parking_lot 0.12.5 (https://github.com/Amanieu/parking_lot)
 - parking_lot_core 0.9.12 (https://github.com/Amanieu/parking_lot)
 - parquet 60.1.0 (https://github.com/apache/arrow-rs)
@@ -189,41 +189,41 @@ Used by 264 crates:
 - regex 1.13.1 (https://github.com/rust-lang/regex)
 - regex-automata 0.4.18 (https://github.com/rust-lang/regex)
 - regex-syntax 0.8.11 (https://github.com/rust-lang/regex)
-- relate 1.5.1 (https://github.com/relatedb/relate)
+- relate 1.6.0 (https://github.com/relatedb/relate)
   - Copyright 2026 Neo4j, Inc.
-- relate-arrow 1.5.1
-- relate-auth 1.5.1 (https://github.com/relatedb/relate)
-- relate-bolt 1.5.1
-- relate-catalog 1.5.1 (https://github.com/relatedb/relate)
-- relate-cli 1.5.1
-- relate-core 1.5.1 (https://github.com/relatedb/relate)
-- relate-eggs 1.5.1
-- relate-engine-api 1.5.1 (https://github.com/relatedb/relate)
-- relate-error 1.5.1 (https://github.com/relatedb/relate)
-- relate-executor 1.5.1 (https://github.com/relatedb/relate)
-- relate-feedback 1.5.1 (https://github.com/relatedb/relate)
-- relate-ffi 1.5.1
-- relate-formatter 1.5.1
-- relate-front 1.5.1 (https://github.com/relatedb/relate)
-- relate-http 1.5.1 (https://github.com/relatedb/relate)
-- relate-import 1.5.1
-- relate-ir 1.5.1 (https://github.com/relatedb/relate)
-- relate-load 1.5.1
-- relate-markdown 1.5.1 (https://github.com/relatedb/relate)
-- relate-mcp 1.5.1 (https://github.com/relatedb/relate)
-- relate-model 1.5.1 (https://github.com/relatedb/relate)
-- relate-names 1.5.1 (https://github.com/relatedb/relate)
-- relate-ontology 1.5.1 (https://github.com/relatedb/relate)
-- relate-parser 1.5.1 (https://github.com/relatedb/relate)
-- relate-planner 1.5.1 (https://github.com/relatedb/relate)
-- relate-python 1.5.1
+- relate-arrow 1.6.0
+- relate-auth 1.6.0 (https://github.com/relatedb/relate)
+- relate-bolt 1.6.0
+- relate-catalog 1.6.0 (https://github.com/relatedb/relate)
+- relate-cli 1.6.0
+- relate-core 1.6.0 (https://github.com/relatedb/relate)
+- relate-eggs 1.6.0
+- relate-engine-api 1.6.0 (https://github.com/relatedb/relate)
+- relate-error 1.6.0 (https://github.com/relatedb/relate)
+- relate-executor 1.6.0 (https://github.com/relatedb/relate)
+- relate-feedback 1.6.0 (https://github.com/relatedb/relate)
+- relate-ffi 1.6.0
+- relate-formatter 1.6.0
+- relate-front 1.6.0 (https://github.com/relatedb/relate)
+- relate-http 1.6.0 (https://github.com/relatedb/relate)
+- relate-import 1.6.0
+- relate-ir 1.6.0 (https://github.com/relatedb/relate)
+- relate-load 1.6.0
+- relate-markdown 1.6.0 (https://github.com/relatedb/relate)
+- relate-mcp 1.6.0 (https://github.com/relatedb/relate)
+- relate-model 1.6.0 (https://github.com/relatedb/relate)
+- relate-names 1.6.0 (https://github.com/relatedb/relate)
+- relate-ontology 1.6.0 (https://github.com/relatedb/relate)
+- relate-parser 1.6.0 (https://github.com/relatedb/relate)
+- relate-planner 1.6.0 (https://github.com/relatedb/relate)
+- relate-python 1.6.0
   - Copyright 2026 Neo4j, Inc.
-- relate-serve 1.5.1 (https://github.com/relatedb/relate)
-- relate-splitter 1.5.1 (https://github.com/relatedb/relate)
-- relate-storage 1.5.1 (https://github.com/relatedb/relate)
-- relate-wasm 1.5.1
-- relate-wire 1.5.1
-- relate-write-local 1.5.1 (https://github.com/relatedb/relate)
+- relate-serve 1.6.0 (https://github.com/relatedb/relate)
+- relate-splitter 1.6.0 (https://github.com/relatedb/relate)
+- relate-storage 1.6.0 (https://github.com/relatedb/relate)
+- relate-wasm 1.6.0
+- relate-wire 1.6.0
+- relate-write-local 1.6.0 (https://github.com/relatedb/relate)
 - ring 0.17.14 (https://github.com/briansmith/ring)
   - Copyright (c) 2009 The Go Authors. All rights reserved.
   - Copyright 2015 The Chromium Authors. All rights reserved.
