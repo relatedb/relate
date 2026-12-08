@@ -396,7 +396,7 @@ fn compile_return_plan<'a>(
             return None;
         }
     }
-    if !has_count {
+    if !has_count || !grouped {
         return None;
     }
     Some(DepthCountPlan {
@@ -572,8 +572,6 @@ mod tests {
             "MATCH p = (u:User {ID: 85673})<-[:KNOWS*1..3]-(f:User) RETURN length(p) AS hops, count(*) AS paths ORDER BY hops",
             // With WHERE property filter on target
             "MATCH p = (u:User {ID: 85673})-[:KNOWS*1..3]->(f:User) WHERE f.age = 25 RETURN length(p) AS hops, count(*) AS paths ORDER BY hops",
-            // Ungrouped count(*)
-            "MATCH p = (u:User {ID: 85673})-[:KNOWS*1..3]->(f:User) RETURN count(*) AS total",
             // Unfiltered target
             "MATCH p = (u:User {ID: 85673})-[:KNOWS*1..3]->(f) RETURN length(p) AS hops, count(f) AS paths ORDER BY hops",
         ];

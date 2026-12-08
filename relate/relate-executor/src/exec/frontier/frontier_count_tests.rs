@@ -173,9 +173,8 @@ fn branching_twelve_level_count_answers_without_enumeration() {
 fn every_guard_shape_pins_its_verdict() {
     let g = &layered(3, 2);
     for (cypher, expect) in [
-        // Default pool beyond the 3-hop directed inclusion-exclusion bound declines.
         (
-            "MATCH (s:N {id: 0})-[:R*1..4]->(d) RETURN count(*) AS n",
+            "MATCH (s:N {id: 0})-[:R*1..3]->(d) RETURN count(*) AS n",
             Expect::Declines,
         ),
         // A target predicate that is not local to the arrival node (it
