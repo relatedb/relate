@@ -663,6 +663,23 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     let Some(chain) = matcher::compile_chain_in_scope(&path, &conjuncts, ctx.value_scope) else {
         return Ok(None);
     };
+    // If an entering row from a prior clause already binds a HopExists target
+    // variable, that target is correlated rather than fresh — decline cleanly.
+    if let Some(row) = rows.first() {
+        if chain.cross_filters.iter().any(|f| {
+            matches!(
+                f,
+                matcher::CrossSlotFilter::HopExists { target, .. }
+                    if target
+                        .pattern
+                        .variable
+                        .as_ref()
+                        .is_some_and(|v| v.with_str(|s| row.contains_key(s)))
+            )
+        }) {
+            return Ok(None);
+        }
+    }
 
     let mut key_specs = Vec::new();
     let mut agg_specs = Vec::new();

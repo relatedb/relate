@@ -815,5 +815,15 @@ mod tests {
             &exec_cypher(&g, q_corr),
             &exec_cypher(&g_walk, q_corr)
         ));
+
+        // Pre-bound target variable from a prior MATCH clause must decline cleanly and match walker.
+        let q_prior = "MATCH (g:User {age: 25}) \
+                       MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+                       WHERE EXISTS { MATCH (f)-[:KNOWS]->(g) } \
+                       RETURN count(f) AS friends";
+        assert!(same_rows(
+            &exec_cypher(&g, q_prior),
+            &exec_cypher(&g_walk, q_prior)
+        ));
     }
 }
