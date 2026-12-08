@@ -669,6 +669,12 @@ test-pr-classify:
 	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_state.py
 	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_classify_contract.py
 
+## test-pr-review-map: Unit-test the PR architecture review map — workspace
+##   graph parsing, auto-zoom module edges, Mermaid rendering, and sticky
+##   comment upsert (scripts/pr_review_map*.py)
+test-pr-review-map:
+	$(PYTHON) $(CURDIR)/scripts/tests/test_pr_review_map.py
+
 ## test-install-sh: Offline stub-curl harness for distribution/install.sh
 test-install-sh:
 	sh $(CURDIR)/scripts/tests/test_install_sh.sh
@@ -762,7 +768,7 @@ test-scripts: test-compare-loadtest test-install-sh test-sign-repo-metadata \
 	test-stamp-swift-package \
 	test-build-xcframework test-rename-residuals test-merge-test-binaries \
 	test-makefile-targets test-premerge-check \
-	test-load-perf-scripts test-pr-classify
+	test-load-perf-scripts test-pr-classify test-pr-review-map
 
 VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 

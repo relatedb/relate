@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar, overload
 
 GH_TIMEOUT_S = 120
 
 E = TypeVar("E", bound=Exception)
+T = TypeVar("T")
 
 
 def run_gh(args: list[str], *, error: type[E], timeout: int = GH_TIMEOUT_S) -> str:
@@ -63,16 +64,51 @@ def resolve_repo(*, error: type[E]) -> str:
     return repo
 
 
+@overload
 def field(
-    container: Any, key: str, kind: type, *, error: type[E], optional: bool = False
-) -> Any:
+    container: Any,
+    key: str,
+    kind: type[T],
+    *,
+    error: type[E],
+    optional: Literal[False] = False,
+) -> T: ...
+
+
+@overload
+def field(
+    container: Any,
+    key: str,
+    kind: type[T],
+    *,
+    error: type[E],
+    optional: Literal[True],
+) -> T | None: ...
+
+
+def _missing_error(container: Any, key: str, *, error: type[E]) -> E:
+    return error(f"entry without '{key}': {json.dumps(container)[:200]}")
+
+
+def field(
+    container: Any,
+    key: str,
+    kind: type[T],
+    *,
+    error: type[E],
+    optional: bool = False,
+) -> T | None:
     """One gh-payload field with its expected type — the one field policy
     (moved from pr_review_digest's private copy). `type(...) is kind`, not
     isinstance, so a bool never passes as an int and a str never as a
-    number; `optional` admits an explicit null (gh sends null bodies),
-    which the caller turns into its own empty value."""
-    if not isinstance(container, dict) or key not in container:
-        raise error(f"entry without '{key}': {json.dumps(container)[:200]}")
+    number; `optional` admits an omitted key or explicit null (gh omits
+    binary `patch` and sends null bodies), returning None."""
+    if not isinstance(container, dict):
+        raise _missing_error(container, key, error=error)
+    if key not in container:
+        if optional:
+            return None
+        raise _missing_error(container, key, error=error)
     value = container[key]
     if optional and value is None:
         return None
