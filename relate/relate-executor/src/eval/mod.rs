@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Error, Result, Value};
-use relate_ir::{BinaryOp, Expr};
+use relate_ir::Expr;
 use relate_names::SmallName;
 
 use crate::ctx::EvalCtx;
@@ -24,6 +24,7 @@ use crate::row::{row_bound, Row};
 
 mod aggregate;
 mod arithmetic;
+mod boolean;
 pub(crate) mod bytecode;
 mod closed;
 mod collection;
@@ -57,6 +58,7 @@ pub(crate) use aggregate::{
     fold_aggregate, needs_numbers, rewrite_horizontal_aggregates, Aggregate, FoldInput, Percentile,
     PercentileSample, StreamFold, SumAcc,
 };
+pub(crate) use boolean::{bool_operand, left_decides, predicate_value_holds, short_circuit};
 pub(crate) use closed::ClosedSlot;
 pub(crate) use fold::{extreme_offer, fold_extreme, fold_quantifier, Extreme};
 pub(crate) use items::{into_items, iterated, open_source, Elements};
@@ -76,7 +78,7 @@ pub(crate) use expr::{
     binary, binary_pure, cmp_bool, eval_case_with, in_op, in_rhs, is_membership_scalar,
     ordering_operator, unary, OrderingSide,
 };
-use expr::{case_operand_value, eval_case, prop, slice, subscript};
+use expr::{case_operand_value, eval_binary, eval_case, prop, slice, subscript};
 /// Whether every variable `expr` reads is in `allowed`.
 pub(crate) fn expr_within(expr: &Expr, allowed: &HashSet<String>) -> bool {
     all_vars_satisfy(expr, |name| allowed.contains(name))
@@ -190,64 +192,6 @@ pub(crate) fn bool_or_null(v: &Value, ctx: &str) -> Result<Option<bool>> {
         // keeps the wording identical across those sites.
         _ => Err(Error::requires_boolean(ctx)),
     }
-}
-
-/// The one boolean-operand policy of the boolean operators (`expr.rs`'s
-/// NOT/AND/OR/XOR) and, through [`predicate_value_holds`], the predicate
-/// positions (MATCH/WHERE, WITH/FILTER, HAVING, the GPM route filter, the
-/// pattern engines' per-trial WHERE, the comprehension WHEREs):
-/// [`bool_or_null`] plus the deprecated list/path conversion ADR-0458 §7 —
-/// an empty list is false, a non-empty one (and any path, which always
-/// holds at least one node) is true (ReturnAcceptance "RETURN true AND
-/// list"). Every other requiring site reads [`bool_or_null`] directly, so
-/// a list or path can never stand in for a quantifier predicate.
-pub(crate) fn bool_operand(v: &Value, ctx: &str) -> Result<Option<bool>> {
-    match v {
-        Value::List(values) => Ok(Some(!values.is_empty())),
-        Value::Path(_) => Ok(Some(true)),
-        _ => bool_or_null(v, ctx),
-    }
-}
-
-/// The connective whose decisive left value is `decisive` — the inverse of
-/// [`BinaryOp::decisive_value`], so the compiled predicate program stores the decision
-/// and still names the operator in a boolean-operand error.
-pub(crate) fn connective_for(decisive: bool) -> BinaryOp {
-    if decisive {
-        BinaryOp::Or
-    } else {
-        BinaryOp::And
-    }
-}
-
-/// Whether `left` decides the connective whose decisive value is `decisive`.
-/// A null never decides (`null AND false` is false, `null OR true` is true),
-/// and a non-boolean left raises as before — the left is read through
-/// [`bool_operand`]. The one rule the scalar evaluator and the compiled
-/// predicate program share.
-pub(crate) fn left_decides(decisive: bool, left: &Value) -> Result<bool> {
-    Ok(bool_operand(left, connective_for(decisive).as_str())? == Some(decisive))
-}
-
-/// The result `AND`/`OR` return without evaluating their right operand, or
-/// `None` for any other operator or an undecided left.
-pub(crate) fn short_circuit(op: BinaryOp, left: &Value) -> Result<Option<bool>> {
-    let Some(decisive) = op.decisive_value() else {
-        return Ok(None);
-    };
-    Ok(left_decides(decisive, left)?.then_some(decisive))
-}
-
-/// Whether an evaluated boolean-context predicate holds: the same runtime
-/// list/path conversion the boolean operators apply (an empty list is false,
-/// a non-empty list and any path true), a null never holds, and any other
-/// non-boolean is the typed `InvalidArgumentType` a statically known one is
-/// rejected with. The MATCH/WHERE, WITH/FILTER, HAVING, GPM route-filter,
-/// pattern-engine and comprehension predicate positions read this one
-/// helper; the list-quantifier's inner WHERE keeps [`bool_or_null`].
-/// Named apart from [`predicate_holds`] (the expression-level form).
-pub(crate) fn predicate_value_holds(v: &Value) -> Result<bool> {
-    Ok(bool_operand(v, "predicate")? == Some(true))
 }
 
 /// An operand of a container access (`Subscript`/`Property`/
@@ -481,30 +425,7 @@ pub fn eval(
             let v = eval(graph, row, expr, params)?;
             unary(*op, v)
         }
-        Expr::Binary { op, left, right } => {
-            // The absorbing-constant fold (`x OR true`, `x AND false`)
-            // runs here, at evaluation, not at lowering: REL8-2583 moved
-            // variable resolution to run over both operands unconditionally
-            // (`true OR zz` must still raise `UndefinedVariable`), so the
-            // fold can no longer discard the dead operand before that
-            // check sees it. Folding here instead keeps the dead operand's
-            // *runtime value* unevaluated, matching live Neo4j: `count(*)
-            // OR true` still returns `true` without ever evaluating
-            // `count(*)`. `absorbing_constant` only fires on a literal
-            // `true`/`false` operand; a dynamic left operand that decides
-            // (`n.flag OR (1 / 0 = 1)` with a true flag) is stopped by the
-            // runtime short-circuit below instead (ADR-0761).
-            if let Some(folded) = op.absorbing_constant(left, right) {
-                return Ok(Value::Bool(folded));
-            }
-            let l = eval(graph, row, left, params)?;
-            // `AND`/`OR` stop once the left operand decides (ADR-0761).
-            if let Some(decided) = short_circuit(*op, &l)? {
-                return Ok(Value::Bool(decided));
-            }
-            let r = eval(graph, row, right, params)?;
-            binary(graph, *op, l, r)
-        }
+        Expr::Binary { op, left, right } => eval_binary(graph, row, params, *op, left, right),
         Expr::Function {
             name,
             distinct,

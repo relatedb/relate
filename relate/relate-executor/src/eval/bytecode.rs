@@ -4,8 +4,10 @@
 //! (`relate_ir::is_pred_op`, including mirrored comparisons and two-property
 //! comparisons on the same node), null checks (`IS [NOT] NULL`), and
 //! multi-entry property maps over a single node variable into a flat
-//! `Vec<Op>` program. Row-invariant bounds are evaluated lazily once per stage
-//! on the first candidate that reaches the program, and a stage-owned
+//! `Vec<Op>` program. Row-invariant bounds are evaluated lazily once per stage,
+//! when the first `LoadConst` that reads one is reached (a left operand that
+//! decides every row never evaluates, and so never raises, the bound behind
+//! it), and a stage-owned
 //! `Vec<Value>` stack is reused across candidates (zero per-candidate stack
 //! allocation). Every binary and unary operation delegates to the canonical
 //! `eval::binary_pure` and `eval::unary` implementations.
@@ -34,7 +36,7 @@ const MAX_BYTECODE_DEPTH: usize = 32;
 enum Op {
     /// Push `graph.node_prop_resolved(node, &keys[idx]).unwrap_or(Value::Null)`.
     LoadProp(u16),
-    /// Push `prepared_consts[idx].clone()`.
+    /// Push `consts[idx]`, evaluating that row-invariant bound on first use.
     LoadConst(u16),
     /// Pop `(lhs, rhs)` and push `binary_pure(op, lhs, rhs)?`.
     Binary(BinaryOp),
@@ -64,7 +66,7 @@ pub(crate) struct NodeBytecode {
 /// reusable evaluation stack.
 pub(crate) struct PreparedBytecode<'a> {
     code: Cow<'a, NodeBytecode>,
-    consts: Vec<Value>,
+    consts: Vec<Option<Value>>,
     stack: Vec<Value>,
     prop_buffers: Vec<Vec<Option<Value>>>,
 }
@@ -92,14 +94,33 @@ fn operand<'e>(var: &SmallName, expr: &'e Expr, scope: ValueScope<'_>) -> Option
 }
 
 /// The once-evaluated stage parts [`PreparedBytecode`] is assembled
-/// from, as one named record: the row-invariant constants, the reused
-/// evaluation stack, and the per-key scratch buffers — three vectors of
-/// which two are `Vec<Value>` distinguished only by role, so the names
-/// carry what positions cannot.
+/// from, as one named record: the lazily-filled row-invariant constants,
+/// the reused evaluation stack, and the per-key scratch buffers.
 struct PreparedParts {
-    consts: Vec<Value>,
+    consts: Vec<Option<Value>>,
     stack: Vec<Value>,
     prop_buffers: Vec<Vec<Option<Value>>>,
+}
+
+/// The value of row-invariant bound `idx`, evaluated on the first read and
+/// cached for the rest of the stage. A raising bound surfaces here, at the
+/// `LoadConst` a row reaches, not when the stage is prepared.
+fn load_const<'c>(
+    ctx: ExecCtx<'_>,
+    exprs: &[Expr],
+    cache: &'c mut [Option<Value>],
+    idx: u16,
+) -> Result<&'c Value> {
+    let slot = &mut cache[usize::from(idx)];
+    if slot.is_none() {
+        *slot = Some(eval(
+            ctx.graph,
+            ctx.scope_seed(),
+            &exprs[usize::from(idx)],
+            ctx.params,
+        )?);
+    }
+    Ok(slot.as_ref().expect("the slot was filled just above"))
 }
 
 impl NodeBytecode {
@@ -158,41 +179,33 @@ impl NodeBytecode {
         Some(code)
     }
 
-    fn prepare_parts(&self, ctx: ExecCtx<'_>) -> Result<PreparedParts> {
-        let seed = ctx.scope_seed();
-        let mut consts = Vec::with_capacity(self.consts.len());
-        for expr in &self.consts {
-            consts.push(eval(ctx.graph, seed, expr, ctx.params)?);
-        }
+    fn prepare_parts(&self) -> PreparedParts {
+        let consts = vec![None; self.consts.len()];
         let mut prop_buffers = Vec::with_capacity(self.keys.len());
         for _ in 0..self.keys.len() {
             prop_buffers.push(Vec::new());
         }
-        Ok(PreparedParts {
+        PreparedParts {
             consts,
             stack: Vec::with_capacity(8),
             prop_buffers,
-        })
+        }
     }
 
-    /// Lazily evaluate all row-invariant constant operands once per stage.
-    pub(crate) fn prepare(&self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'_>> {
-        Ok(Self::assemble(
-            self.prepare_parts(ctx)?,
-            Cow::Borrowed(self),
-        ))
+    /// Prepare stage state; each row-invariant bound is evaluated once, on
+    /// first use, not here.
+    pub(crate) fn prepare(&self, _ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'_>> {
+        Ok(Self::assemble(self.prepare_parts(), Cow::Borrowed(self)))
     }
 
     /// Prepare a stage-owned [`PreparedBytecode`] directly from an owned [`NodeBytecode`].
-    pub(crate) fn prepare_owned(self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'static>> {
-        Ok(Self::assemble(self.prepare_parts(ctx)?, Cow::Owned(self)))
+    pub(crate) fn prepare_owned(self, _ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'static>> {
+        Ok(Self::assemble(self.prepare_parts(), Cow::Owned(self)))
     }
 
     /// The one assembly of a prepared stage: the parts a stage's
     /// predicates prepare once ([`Self::prepare_parts`]) around the code
-    /// they belong to — the borrowed ([`Self::prepare`]) and owned
-    /// ([`Self::prepare_owned`]) spellings differ in that one fact
-    /// alone, so the `PreparedParts` destructure and the
+    /// they belong to, so the `PreparedParts` destructure and the
     /// `PreparedBytecode` field set are stated once.
     fn assemble(parts: PreparedParts, code: Cow<'_, NodeBytecode>) -> PreparedBytecode<'_> {
         let PreparedParts {
@@ -342,22 +355,23 @@ impl NodeBytecode {
 
 impl PreparedBytecode<'_> {
     fn eval_program(
-        ops: &[Op],
-        consts: &[Value],
+        ctx: ExecCtx<'_>,
+        code: &NodeBytecode,
+        consts: &mut [Option<Value>],
         stack: &mut Vec<Value>,
         cancel: Option<&CancelToken>,
         mut load_prop: impl FnMut(u16) -> Value,
     ) -> Result<bool> {
         stack.clear();
         let mut pc = 0;
-        while let Some(&op) = ops.get(pc) {
+        while let Some(&op) = code.ops.get(pc) {
             pc += 1;
             match op {
                 Op::LoadProp(idx) => {
                     stack.push(load_prop(idx));
                 }
                 Op::LoadConst(idx) => {
-                    stack.push(consts[idx as usize].clone());
+                    stack.push(load_const(ctx, &code.consts, consts, idx)?.clone());
                 }
                 Op::Binary(bin_op) => {
                     let rhs = stack.pop().expect("bytecode stack underflow (rhs)");
@@ -389,8 +403,9 @@ impl PreparedBytecode<'_> {
         let keys = &self.code.keys;
         let cancel = ctx.graph.cancel_token();
         Self::eval_program(
-            &self.code.ops,
-            &self.consts,
+            ctx,
+            &self.code,
+            &mut self.consts,
             &mut self.stack,
             cancel,
             |idx| {
@@ -427,7 +442,7 @@ impl PreparedBytecode<'_> {
         if let [Op::LoadProp(k), Op::LoadConst(c), Op::Binary(bin_op)] = self.code.ops.as_slice() {
             if is_pred_op(*bin_op) {
                 let key = &self.code.keys[*k as usize];
-                let lit = &self.consts[*c as usize];
+                let lit = load_const(ctx, &self.code.consts, &mut self.consts, *c)?;
                 if ctx
                     .graph
                     .node_filter_range(ids, key, *bin_op, lit, mask.as_mut_slice())
@@ -450,8 +465,9 @@ impl PreparedBytecode<'_> {
         let snapshot = *mask;
         for idx in snapshot.iter_set(ids.len()) {
             let passed = Self::eval_program(
-                &self.code.ops,
-                &self.consts,
+                ctx,
+                &self.code,
+                &mut self.consts,
                 &mut self.stack,
                 cancel,
                 |k_idx| {

@@ -495,3 +495,47 @@ fn flag_is(var: &str, want: bool) -> Expr {
         right: Box::new(Expr::Bool(want)),
     }
 }
+
+/// A row-invariant bound that raises (`1 / $p` with `$p = 0`) is evaluated
+/// only when a row reaches it: a left operand that decides every row keeps
+/// the program from ever raising, as the scalar evaluator does.
+#[test]
+fn a_raising_bound_is_evaluated_only_when_a_row_reaches_it() {
+    let (g, bad_id, good_id) = guarded_graph();
+    let v = var_tok("n");
+    let mut params = BTreeMap::new();
+    params.insert("p".to_string(), Value::Int(0));
+    let graph = ExecGraph::read(&g);
+    let ctx = ExecCtx::new(&graph, &params);
+    let raising_cmp = Expr::Binary {
+        op: BinaryOp::Gt,
+        left: Box::new(var_prop("n", "x")),
+        right: Box::new(Expr::Binary {
+            op: BinaryOp::Div,
+            left: Box::new(Expr::Int(1)),
+            right: Box::new(Expr::Parameter("p".into())),
+        }),
+    };
+    for op in [BinaryOp::And, BinaryOp::Or] {
+        let decisive = op.decisive_value().unwrap();
+        let pred = Expr::Binary {
+            op,
+            left: Box::new(flag_is("n", !decisive)),
+            right: Box::new(raising_cmp.clone()),
+        };
+        let code = NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(&v),
+            std::iter::empty(),
+            std::slice::from_ref(&pred),
+            crate::eval::ValueScope::none(),
+        )
+        .unwrap();
+        let mut prepared = code.prepare(ctx).expect("prepare evaluates no bound");
+        assert_eq!(prepared.admits(ctx, bad_id).unwrap(), decisive);
+        let mut mask = SelectionMask::all_set(1);
+        prepared.eval_batch(ctx, &[bad_id], &mut mask).unwrap();
+        assert_eq!(mask.is_set(0), decisive);
+        // A row the left leaves undecided reaches the bound and raises.
+        assert!(prepared.admits(ctx, good_id).is_err());
+    }
+}

@@ -19,7 +19,7 @@ use super::arithmetic::{add, concat, div, mod_op, mul, pow, sub};
 use super::map_source::virtual_own_prop;
 use super::regex_cache::regex_is_match;
 use super::string::char_range;
-use super::{bool_operand, eval, predicate_value_holds};
+use super::{bool_operand, eval, predicate_value_holds, short_circuit};
 
 pub(crate) fn reject_deleted_access(graph: &ExecGraph<'_>, v: &Value) -> Result<()> {
     match v {
@@ -71,6 +71,41 @@ pub(crate) fn prop(graph: &ExecGraph<'_>, v: &Value, key: &NamedToken) -> Result
             }
         })
     })
+}
+
+/// Evaluate a binary operator over its operand expressions: the
+/// absorbing-constant fold, then the left operand, the `AND`/`OR`
+/// short-circuit, and only then the right operand.
+pub(crate) fn eval_binary(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    params: &BTreeMap<String, Value>,
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+) -> Result<Value> {
+    // The absorbing-constant fold (`x OR true`, `x AND false`)
+    // runs here, at evaluation, not at lowering: REL8-2583 moved
+    // variable resolution to run over both operands unconditionally
+    // (`true OR zz` must still raise `UndefinedVariable`), so the
+    // fold can no longer discard the dead operand before that
+    // check sees it. Folding here instead keeps the dead operand's
+    // *runtime value* unevaluated, matching live Neo4j: `count(*)
+    // OR true` still returns `true` without ever evaluating
+    // `count(*)`. `absorbing_constant` only fires on a literal
+    // `true`/`false` operand; a dynamic left operand that decides
+    // (`n.flag OR (1 / 0 = 1)` with a true flag) is stopped by the
+    // runtime short-circuit below instead (ADR-0761).
+    if let Some(folded) = op.absorbing_constant(left, right) {
+        return Ok(Value::Bool(folded));
+    }
+    let l = eval(graph, row, left, params)?;
+    // `AND`/`OR` stop once the left operand decides (ADR-0761).
+    if let Some(decided) = short_circuit(op, &l)? {
+        return Ok(Value::Bool(decided));
+    }
+    let r = eval(graph, row, right, params)?;
+    binary(graph, op, l, r)
 }
 
 pub(crate) fn unary(op: UnaryOp, v: Value) -> Result<Value> {
