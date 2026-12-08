@@ -458,6 +458,7 @@ fn plan_stages(query: Query, stats: &dyn PatternStats) -> LogicalPlan {
     } = query;
     let mut parts: Vec<Vec<Clause>> = parts.into_iter().map(|part| part.clauses).collect();
     for part in &mut parts {
+        crate::optional_anti_join::fuse_optional_match_anti_join(part);
         rewrite::rewrite_part(part, stats);
     }
     let match_strategies = plan_match_strategies(&parts, stats);
