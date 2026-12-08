@@ -69,6 +69,50 @@ pub(super) struct ParallelDecision {
     pub(super) chunk_size: usize,
 }
 
+/// Rough work units per document-field pass in a fulltext corpus build
+/// (a read, a tokenization, a handful of postings), for the budget's
+/// worker scaling (ADR-0832).
+const CORPUS_WORK_UNITS_PER_DOC_FIELD: u64 = 8;
+
+/// Estimated retained bytes per document-field in a corpus-build worker's
+/// chunk output, for the pool's per-worker headroom check (ADR-0832).
+const CORPUS_CHUNK_BYTES_PER_DOC_FIELD: u64 = 512;
+
+/// The fulltext corpus build's budget (ADR-0832): the document-field pass
+/// count as work units, chunks pinned to the build's chunk size so chunk
+/// boundaries are fixed by document count, never by worker scheduling.
+/// Returns the budget beside the per-worker retained-bytes estimate the
+/// pool's headroom check reads.
+pub(super) fn corpus_build_budget(
+    n_docs: usize,
+    n_fields: usize,
+    chunk_size: usize,
+) -> (ParallelBudget, u64) {
+    // The file's one usize→u64 conversion idiom.
+    let n_docs = u64::try_from(n_docs).unwrap_or(u64::MAX);
+    let n_fields = u64::try_from(n_fields).unwrap_or(u64::MAX);
+    (
+        ParallelBudget {
+            est_work_units: n_docs
+                .saturating_mul(n_fields)
+                .saturating_mul(CORPUS_WORK_UNITS_PER_DOC_FIELD),
+            min_chunk: chunk_size,
+            max_chunk: chunk_size,
+        },
+        // A worker's accumulator retains every chunk it pulls before the
+        // merge — with the chunk size pinned, that share is the whole
+        // output divided by the worker count. The pool never runs more
+        // workers than the configured thread ceiling, so pricing the
+        // share at the ceiling is the conservative per-worker figure:
+        // workers × share ≥ the corpus-sized total the headroom check
+        // must cover.
+        n_docs
+            .saturating_mul(n_fields)
+            .saturating_mul(CORPUS_CHUNK_BYTES_PER_DOC_FIELD)
+            / u64::try_from(relate_core::resolve_query_threads().max(1)).unwrap_or(u64::MAX),
+    )
+}
+
 /// Estimated work volume and chunk-size bounds for one parallel operator run.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ParallelBudget {

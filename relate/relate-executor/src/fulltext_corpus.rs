@@ -66,6 +66,7 @@ impl FulltextCorpusKey {
 /// leaves single-term, fuzzy, and wildcard scans touching `postings` alone
 /// (`tf = pos_end - prev_pos_end`) while phrase scans read `positions` only
 /// for surviving documents.
+#[cfg_attr(test, derive(PartialEq, Eq))]
 #[derive(Debug)]
 pub(crate) struct Posting {
     pub(crate) doc: u32,
@@ -76,6 +77,7 @@ pub(crate) struct Posting {
 /// per-document [`Posting`] headers beside one packed flat array of
 /// token positions (`positions`), where posting `i` owns
 /// `positions[prev_pos_end..postings[i].pos_end]`.
+#[cfg_attr(test, derive(PartialEq, Eq))]
 #[derive(Debug, Default)]
 pub(crate) struct TermPostings {
     postings: Vec<Posting>,
@@ -143,6 +145,29 @@ impl TermPostings {
         self.postings.push(Posting { doc, pos_end });
     }
 
+    /// Append another list built over later documents (parallel build
+    /// merge): the postings stay ascending because the caller merges
+    /// doc-ordered chunks in order; `pos_end` rebases by the positions
+    /// already held.
+    pub(crate) fn append(&mut self, other: &TermPostings) {
+        // The same invariant `push_doc` guards, over the merged total: a
+        // term holds at most u32::MAX occurrences in a field.
+        let total = self
+            .positions
+            .len()
+            .checked_add(other.positions.len())
+            .expect("positions length overflow");
+        u32::try_from(total)
+            .expect("a fulltext term holds at most u32::MAX occurrences in a field");
+        let offset = u32::try_from(self.positions.len())
+            .expect("a fulltext term holds at most u32::MAX occurrences in a field");
+        self.postings.extend(other.postings.iter().map(|p| Posting {
+            doc: p.doc,
+            pos_end: p.pos_end + offset,
+        }));
+        self.positions.extend_from_slice(&other.positions);
+    }
+
     /// Retained allocation of the posting headers and flat position array.
     pub(crate) fn heap_bytes(&self) -> usize {
         self.postings.capacity() * std::mem::size_of::<Posting>()
@@ -158,6 +183,7 @@ impl TermPostings {
 /// frequency is its posting list's length — one entry per carrying
 /// document — so the `df` table the forward corpus kept is subsumed
 /// here, not duplicated.
+#[cfg_attr(test, derive(PartialEq, Eq))]
 #[derive(Debug, Default)]
 pub(crate) struct FieldStats {
     pub(crate) docs: usize,
@@ -184,6 +210,22 @@ impl FieldStats {
         f64::from(self.lengths[doc as usize])
     }
 
+    /// Merge another build's chunk statistics into this one (ADR-0832's
+    /// in-order chunk merge): counts sum, lengths concatenate, postings
+    /// append in document order (`TermPostings::append` rebases
+    /// `pos_end`).
+    pub(crate) fn merge(&mut self, other: FieldStats) {
+        self.docs += other.docs;
+        self.total_len += other.total_len;
+        self.lengths.extend_from_slice(&other.lengths);
+        for (term, term_postings) in other.postings {
+            self.postings
+                .entry(term)
+                .or_default()
+                .append(&term_postings);
+        }
+    }
+
     /// The statistics' retained allocation: the postings map's slot
     /// array beside each term's text, each list's posting headers and
     /// packed positions, and the length column's slots.
@@ -201,6 +243,7 @@ impl FieldStats {
 /// One indexed field: its property name with its postings and
 /// statistics — one row per index definition entry, the scan's field
 /// order and its facts in a single table.
+#[cfg_attr(test, derive(PartialEq, Eq))]
 #[derive(Debug)]
 pub(crate) struct CorpusField {
     pub(crate) property: Arc<str>,
@@ -214,6 +257,7 @@ pub(crate) struct CorpusField {
 /// it lock-free across statements via `Arc` (ADR-0781). No per-document
 /// state is retained: the inner-WHERE gate reads a surviving document's
 /// record lazily at the gate.
+#[cfg_attr(test, derive(PartialEq, Eq))]
 #[derive(Debug)]
 pub(crate) struct Corpus {
     pub(crate) docs: Vec<i64>,

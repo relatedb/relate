@@ -62,14 +62,9 @@ impl SeekTables<'_, '_> {
     /// evaluation, so a pruned branch would change the answer.
     pub(super) fn state_admits(&self, state: u32, node: NodeId) -> Result<bool> {
         self.memos
-            .state_admits(self.view, self.nfa, &EMPTY_PARAMS, state, node)
+            .state_admits(self.view, self.nfa, &crate::ctx::EMPTY_PARAMS, state, node)
     }
 }
-
-/// The search's parameter set: empty, exact for the context-free guards
-/// the compile admits (`SeekTables::state_admits`).
-static EMPTY_PARAMS: std::collections::BTreeMap<String, relate_core::Value> =
-    std::collections::BTreeMap::new();
 
 /// One bounded search's per-pool policy — the one axis the rule's three
 /// searches differ on, everything else shared

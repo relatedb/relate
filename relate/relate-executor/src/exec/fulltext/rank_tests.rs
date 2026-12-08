@@ -262,7 +262,9 @@ fn walk_rank(
     if clauses.is_empty() {
         return Vec::new();
     }
-    let corpus = memo.corpus(graph, &scan.detail, scan.analyzers.index);
+    let corpus = memo
+        .corpus(graph, &scan.detail, scan.analyzers.index)
+        .unwrap();
     let resolved: Vec<ResolvedClause> = clauses
         .iter()
         .map(|clause| resolve_clause(clause, &corpus))

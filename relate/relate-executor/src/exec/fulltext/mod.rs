@@ -79,10 +79,14 @@ use crate::redo::{IndexDetailSpec, IndexKindSpec};
 use crate::row::Row;
 
 pub(crate) use corpus::CorpusMemo;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use corpus_build::take_fulltext_parallel_corpus_builds;
 use scoring::{clause_matches, resolve_clause, ClauseMatches, ResolvedClause, ENTRY_BYTES};
 
 mod analyzer;
 mod corpus;
+mod corpus_build;
 mod distance;
 mod fold;
 mod query;
@@ -254,7 +258,7 @@ fn rank(
     if clauses.is_empty() {
         return Ok(Vec::new());
     }
-    let corpus = memo.corpus(graph, detail, analyzers.index);
+    let corpus = memo.corpus(graph, detail, analyzers.index)?;
     // Each clause beside its resolved match set — the posting lists carry
     // exactly the documents a clause's terms address, and the fold
     // preserves the walk's two-level addend order bit-for-bit; the pair

@@ -175,6 +175,11 @@ pub use exec::vector::take_vector_companion_reranked_rows;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use graph::{take_fulltext_corpus_builds, take_fulltext_corpus_serves};
+// The parallel corpus build's count (ADR-0832), read by integration tests
+// to pin that a large-population cold build takes the parallel path.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use exec::fulltext::take_fulltext_parallel_corpus_builds;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use vector_config::set_vector_companion_labels_for_tests;

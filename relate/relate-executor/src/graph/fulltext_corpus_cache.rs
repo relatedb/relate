@@ -209,10 +209,6 @@ impl SlotLookup {
             Self::Existing(slot) | Self::Inserted(slot) => slot,
         }
     }
-
-    fn is_existing(&self) -> bool {
-        matches!(self, Self::Existing(_))
-    }
 }
 
 /// Four-way decision for one reader checking a cached slot at snapshot `ts`,
@@ -268,6 +264,12 @@ impl FulltextCorpusSlot {
             .expect("fulltext corpus dirty lock poisoned");
         *dirty = dirty.and_then(|span| span.clear_up_to(built_ts));
     }
+}
+
+/// The one serve policy: count the serve, hand back the shared corpus.
+fn serve(key: &FulltextCorpusKey, corpus: Arc<Corpus>) -> relate_core::Result<Option<Arc<Corpus>>> {
+    note_served(key);
+    Ok(Some(corpus))
 }
 
 impl Graph {
@@ -412,9 +414,11 @@ impl Graph {
         &self,
         key: &FulltextCorpusKey,
         ts: u64,
-        build: impl FnOnce() -> Corpus,
-    ) -> Option<Arc<Corpus>> {
-        let lookup = self.acquire_fulltext_slot(key, ts)?;
+        build: impl FnOnce() -> relate_core::Result<Corpus>,
+    ) -> relate_core::Result<Option<Arc<Corpus>>> {
+        let Some(lookup) = self.acquire_fulltext_slot(key, ts) else {
+            return Ok(None);
+        };
         let slot = lookup.slot();
 
         // Fast path: decide under the read lock — warm hits serve, behind-head
@@ -424,13 +428,14 @@ impl Graph {
         {
             let guard = slot.cached.read().expect("fulltext corpus lock poisoned");
             match slot.check(guard.as_ref(), ts) {
-                SlotCheck::Serve(corpus) => {
-                    note_served(key);
-                    return Some(corpus);
-                }
-                SlotCheck::Decline => return None,
-                SlotCheck::Cold if lookup.is_existing() && self.cannot_build_fulltext_at(ts) => {
-                    return None;
+                SlotCheck::Serve(corpus) => return serve(key, corpus),
+                SlotCheck::Decline => return Ok(None),
+                // The cold-decline policy, spelled once in both paths: a
+                // cold slot we cannot build now declines (the detach is a
+                // no-op for a slot another reader owns).
+                SlotCheck::Cold if self.cannot_build_fulltext_at(ts) => {
+                    self.detach_inserted_fulltext_slot(key, &lookup);
+                    return Ok(None);
                 }
                 SlotCheck::Rebuild | SlotCheck::Cold => {}
             }
@@ -440,33 +445,31 @@ impl Graph {
         // cold/dirty readers for the same index share one build.
         let mut guard = slot.cached.write().expect("fulltext corpus lock poisoned");
         match slot.check(guard.as_ref(), ts) {
-            SlotCheck::Serve(corpus) => {
-                note_served(key);
-                return Some(corpus);
-            }
-            SlotCheck::Decline => return None,
+            SlotCheck::Serve(corpus) => return serve(key, corpus),
+            SlotCheck::Decline => return Ok(None),
             SlotCheck::Cold => {
                 if self.cannot_build_fulltext_at(ts) {
                     self.detach_inserted_fulltext_slot(key, &lookup);
-                    return None;
+                    return Ok(None);
                 }
                 if !self.is_fulltext_slot_registered(key, slot) {
-                    return None;
+                    return Ok(None);
                 }
             }
             SlotCheck::Rebuild => {}
         }
 
+        // The count records a build the cache performed: a cancelled or
+        // failed build (the fallible closure, ADR-0832) never bumps it.
+        let corpus = Arc::new(build()?);
         note_built(key);
-        let corpus = Arc::new(build());
         slot.clear_up_to(ts);
         *guard = Some(CachedCorpus {
             built_ts: ts,
             corpus: Arc::clone(&corpus),
         });
         drop(guard);
-        note_served(key);
-        Some(corpus)
+        serve(key, corpus)
     }
 }
 
@@ -545,7 +548,8 @@ mod tests {
         let _ = take_counters(&key);
 
         assert!(g
-            .cached_fulltext_corpus(&key, 3, || empty_corpus(vec![]))
+            .cached_fulltext_corpus(&key, 3, || Ok(empty_corpus(vec![])))
+            .unwrap()
             .is_none());
         assert_eq!(slot_count(&g), 0);
         assert_eq!(
@@ -573,6 +577,7 @@ mod tests {
 
         assert!(g
             .cached_fulltext_corpus(&key, 3, || panic!("bystander must not build"))
+            .unwrap()
             .is_none());
         assert_eq!(slot_count(&g), 1);
         assert!(g.is_fulltext_slot_registered(&key, &registered));
@@ -593,10 +598,12 @@ mod tests {
         let _ = take_counters(&key);
 
         let c1 = g
-            .cached_fulltext_corpus(&key, 5, || empty_corpus(vec![1]))
+            .cached_fulltext_corpus(&key, 5, || Ok(empty_corpus(vec![1])))
+            .unwrap()
             .expect("head read caches");
         let c2 = g
             .cached_fulltext_corpus(&key, 5, || panic!("cache hit must not rebuild"))
+            .unwrap()
             .expect("second head read hits");
         assert!(Arc::ptr_eq(&c1, &c2));
         assert_eq!(
@@ -616,7 +623,8 @@ mod tests {
         let _ = take_counters(&key);
 
         let c1 = g
-            .cached_fulltext_corpus(&key, 5, || empty_corpus(vec![1]))
+            .cached_fulltext_corpus(&key, 5, || Ok(empty_corpus(vec![1])))
+            .unwrap()
             .expect("head read caches");
         assert_eq!(
             take_counters(&key),
@@ -642,11 +650,13 @@ mod tests {
             .expect("read lock held by concurrent reader");
         assert!(g
             .cached_fulltext_corpus(&key, 3, || panic!("older reader must not build"))
+            .unwrap()
             .is_none());
         drop(_held_read);
 
         let c2 = g
             .cached_fulltext_corpus(&key, 5, || panic!("warm slot must survive older decline"))
+            .unwrap()
             .expect("warm slot still serves head");
         assert!(Arc::ptr_eq(&c1, &c2));
         assert_eq!(
@@ -663,7 +673,8 @@ mod tests {
         let g = Graph::default();
         let key = node_key("FtDropEvict", "title");
         let _ = g
-            .cached_fulltext_corpus(&key, 0, || empty_corpus(vec![]))
+            .cached_fulltext_corpus(&key, 0, || Ok(empty_corpus(vec![])))
+            .unwrap()
             .expect("cached");
         assert_eq!(slot_count(&g), 1);
 
@@ -678,7 +689,8 @@ mod tests {
         assert_eq!(slot_count(&g), 0);
 
         let _ = g
-            .cached_fulltext_corpus(&key, 0, || empty_corpus(vec![]))
+            .cached_fulltext_corpus(&key, 0, || Ok(empty_corpus(vec![])))
+            .unwrap()
             .expect("re-cached");
         assert_eq!(slot_count(&g), 1);
         g.rebuild_indexes();
@@ -691,7 +703,8 @@ mod tests {
         let before = g.used_bytes();
         let key = node_key("FtUninternedLabel", "ft_uninterned_prop");
         let _ = g
-            .cached_fulltext_corpus(&key, 0, || empty_corpus(vec![]))
+            .cached_fulltext_corpus(&key, 0, || Ok(empty_corpus(vec![])))
+            .unwrap()
             .expect("cached");
         assert_eq!(g.used_bytes(), before);
         assert!(g.label_id("FtUninternedLabel").is_none());

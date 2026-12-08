@@ -258,7 +258,7 @@ pub(crate) fn ranked_candidates(
 /// The presence invariant of an enumerated node: the enumeration named it,
 /// so it must exist in the read snapshot — the shared panic, without
 /// fetching the record.
-fn expect_enumerated_node(graph: &ExecGraph<'_>, id: NodeId) {
+pub(crate) fn expect_enumerated_node(graph: &ExecGraph<'_>, id: NodeId) {
     if !graph.node_exists(id) {
         vanished_enumerated_candidate(id);
     }

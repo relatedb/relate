@@ -271,6 +271,10 @@ pub(crate) fn empty_row() -> &'static Row {
     EMPTY.get_or_init(Row::new)
 }
 
+/// The one empty parameter map: contexts that evaluate nothing (a
+/// parameterless build, a context-free guard) share it.
+pub(crate) static EMPTY_PARAMS: BTreeMap<String, Value> = BTreeMap::new();
+
 impl<'a> ExecCtx<'a> {
     pub(crate) fn new(graph: &'a ExecGraph<'a>, params: &'a BTreeMap<String, Value>) -> Self {
         Self {
@@ -280,6 +284,13 @@ impl<'a> ExecCtx<'a> {
             scope_consts: empty_row(),
             strategies: None,
         }
+    }
+
+    /// No parameters, no principal, no strategies: the context for a
+    /// build that evaluates nothing (the fulltext corpus build's pool
+    /// driver, ADR-0832).
+    pub(crate) fn of_graph(graph: &'a ExecGraph<'a>) -> Self {
+        Self::new(graph, &EMPTY_PARAMS)
     }
 
     /// ADR-0273: attach the connection's authenticated principal.
