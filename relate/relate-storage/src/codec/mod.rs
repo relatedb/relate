@@ -26,38 +26,66 @@ pub(crate) use model::ensure_dump_shape;
 pub(crate) mod open_config;
 #[cfg(parquet_codec)]
 pub(crate) mod parquet;
+macro_rules! unavailable_codec {
+    ($name:ident, $kind:ident) => {
+        pub(crate) mod $name {
+            use super::{codec_unavailable, SnapshotCodecKind};
+            use crate::snapshot::LoadedSnapshot;
+            use crate::{Result, StoreTarget};
+
+            pub(crate) fn dump(
+                _: &StoreTarget,
+                _: &super::cut::CheckpointCut<'_>,
+            ) -> Result<crate::version::PublishedMarker> {
+                Err(codec_unavailable(SnapshotCodecKind::$kind))
+            }
+
+            pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
+                _: &StoreTarget,
+            ) -> Result<LoadedSnapshot<G>> {
+                Err(codec_unavailable(SnapshotCodecKind::$kind))
+            }
+
+            pub(crate) fn snapshot_data_bytes(_: &StoreTarget) -> Result<u64> {
+                Err(codec_unavailable(SnapshotCodecKind::$kind))
+            }
+
+            /// No evidence in a build without this codec (an uncompiled codec's
+            /// store files cannot be its evidence).
+            #[cfg(not(target_arch = "wasm32"))]
+            pub(crate) fn has_store_files(_: &StoreTarget) -> Result<bool> {
+                Ok(false)
+            }
+        }
+    };
+}
+
 #[cfg(rkyv_codec)]
 pub(crate) mod rkyv;
 #[cfg(not(rkyv_codec))]
-pub(crate) mod rkyv {
-    use super::{codec_unavailable, SnapshotCodecKind};
-    use crate::snapshot::LoadedSnapshot;
-    use crate::{Result, StoreTarget};
+unavailable_codec!(rkyv, Rkyv);
 
-    pub(crate) fn dump(
-        _: &StoreTarget,
-        _: &super::cut::CheckpointCut<'_>,
-    ) -> Result<crate::version::PublishedMarker> {
-        Err(codec_unavailable(SnapshotCodecKind::Rkyv))
-    }
+/// The filesystem Apache Iceberg v2 codec (ADR-0829), compiled only behind
+/// `iceberg-codec`. A build without it resolves the same names to a stub
+/// that fails closed through [`codec_unavailable`], so the dispatch arms stay
+/// cfg-free.
+#[cfg(iceberg_codec)]
+pub(crate) mod iceberg;
+#[cfg(not(iceberg_codec))]
+unavailable_codec!(iceberg, Iceberg);
 
-    pub(crate) fn load_with_checkpoint_lsn<G: relate_engine_api::SnapshotGraph>(
-        _: &StoreTarget,
-    ) -> Result<LoadedSnapshot<G>> {
-        Err(codec_unavailable(SnapshotCodecKind::Rkyv))
-    }
-
-    pub(crate) fn snapshot_data_bytes(_: &StoreTarget) -> Result<u64> {
-        Err(codec_unavailable(SnapshotCodecKind::Rkyv))
-    }
-
-    /// No evidence in a build without this codec (an uncompiled codec's
-    /// store files cannot be its evidence).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_store_files(_: &StoreTarget) -> Result<bool> {
-        Ok(false)
-    }
-}
+/// The Iceberg payload pointer (ADR-0829): the checkpoint LSN, value
+/// encoding, next ids and ontology the two Iceberg tables do not carry. Its
+/// staging and backup names follow the fixed-name payload policy.
+pub(crate) const GRAPH_ICEBERG_META: &str = "graph.iceberg.json";
+/// The directory holding the Iceberg codec's two tables (ADR-0829). It sits
+/// under `iceberg/` rather than at the root because the Parquet codec's
+/// evidence probe reads a root `nodes/` or `relationships/` as Parquet.
+pub(crate) const ICEBERG_DIR: &str = "iceberg";
+#[cfg_attr(not(iceberg_codec), allow(dead_code))]
+pub(crate) const GRAPH_ICEBERG_META_STAGING: &str = "graph.iceberg.json.new";
+#[cfg_attr(not(iceberg_codec), allow(dead_code))]
+pub(crate) const GRAPH_ICEBERG_META_BACKUP: &str = "graph.iceberg.json.old";
 
 mod shard_codec;
 /// The experimental Vortex codec's storage-general half (ADR-0665): the
@@ -232,15 +260,7 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             carry_committed_schema: nothing_to_carry,
             admits_virtual_readonly_wal: non_durable_vfs_only,
         },
-        SnapshotCodecKind::Json => CodecOps {
-            finish_open: admit_every_replay,
-            sweep_after_open: nothing_to_sweep,
-            dump: json::dump,
-            snapshot_data_bytes: json::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
-        },
+        SnapshotCodecKind::Json => envelope_ops(json::dump, json::snapshot_data_bytes),
         SnapshotCodecKind::Markdown => CodecOps {
             finish_open: markdown::finish_open,
             sweep_after_open: nothing_to_sweep,
@@ -250,24 +270,28 @@ pub(crate) fn codec_ops(codec: SnapshotCodecKind) -> CodecOps {
             carry_committed_schema: markdown::carry_committed_ontology,
             admits_virtual_readonly_wal: markdown::admits_virtual_readonly_wal,
         },
-        SnapshotCodecKind::Rkyv => CodecOps {
-            finish_open: admit_every_replay,
-            sweep_after_open: nothing_to_sweep,
-            dump: rkyv::dump,
-            snapshot_data_bytes: rkyv::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
-        },
-        SnapshotCodecKind::Vortex => CodecOps {
-            finish_open: admit_every_replay,
-            sweep_after_open: nothing_to_sweep,
-            dump: vortex::dump,
-            snapshot_data_bytes: vortex::snapshot_data_bytes,
-            has_published_snapshot: classic_manifest_present,
-            carry_committed_schema: nothing_to_carry,
-            admits_virtual_readonly_wal: non_durable_vfs_only,
-        },
+        SnapshotCodecKind::Rkyv => envelope_ops(rkyv::dump, rkyv::snapshot_data_bytes),
+        SnapshotCodecKind::Vortex => envelope_ops(vortex::dump, vortex::snapshot_data_bytes),
+        // The Iceberg tables keep every retained snapshot's files for
+        // time travel, so the checkpoint never sweeps (ADR-0829).
+        SnapshotCodecKind::Iceberg => envelope_ops(iceberg::dump, iceberg::snapshot_data_bytes),
+    }
+}
+
+/// The shared [`CodecOps`] row for envelope-based codecs: five of the seven
+/// hooks are the same defaults, and only `dump` and `snapshot_data_bytes` vary.
+fn envelope_ops(
+    dump: fn(&StoreTarget, &cut::CheckpointCut<'_>) -> Result<crate::version::PublishedMarker>,
+    snapshot_data_bytes: fn(&StoreTarget) -> Result<u64>,
+) -> CodecOps {
+    CodecOps {
+        finish_open: admit_every_replay,
+        sweep_after_open: nothing_to_sweep,
+        dump,
+        snapshot_data_bytes,
+        has_published_snapshot: classic_manifest_present,
+        carry_committed_schema: nothing_to_carry,
+        admits_virtual_readonly_wal: non_durable_vfs_only,
     }
 }
 
@@ -423,7 +447,10 @@ fn classic_evidence_at(path: &std::path::Path, kind: SnapshotCodecKind) -> bool 
         // object itself is the parse-classified row in
         // `has_classic_store_evidence_at` — a vault folder's own
         // unrelated manifest.json is not engine evidence.
-        SnapshotCodecKind::Json | SnapshotCodecKind::Rkyv | SnapshotCodecKind::Vortex => kind
+        SnapshotCodecKind::Json
+        | SnapshotCodecKind::Rkyv
+        | SnapshotCodecKind::Vortex
+        | SnapshotCodecKind::Iceberg => kind
             .checkpoint_objects()
             .iter()
             .filter(|object| **object != snapshot::MANIFEST_JSON)
@@ -499,6 +526,9 @@ pub(crate) fn resolve_codec(
     // The Vortex codec's evidence is its payload manifest, through the
     // codec's own named probe (the stub answers "no evidence" without it).
     let has_vortex = vortex::has_store_files(target)?;
+    // The Iceberg codec's evidence is its payload pointer (ADR-0829), through
+    // the codec's own probe (the stub answers "no evidence" without it).
+    let has_iceberg = iceberg::has_store_files(target)?;
     // The markdown store's evidence is its sidecar manifest at either
     // spelling (ADR-0406 §5, ADR-0623): the codec's side-effect-free
     // presence probe — the classification and its refusals stay the
@@ -523,6 +553,7 @@ pub(crate) fn resolve_codec(
         has_parquet.then_some(SnapshotCodecKind::Parquet),
         has_rkyv.then_some(SnapshotCodecKind::Rkyv),
         has_vortex.then_some(SnapshotCodecKind::Vortex),
+        has_iceberg.then_some(SnapshotCodecKind::Iceberg),
     ]
     .into_iter()
     .flatten()
@@ -559,7 +590,7 @@ pub(crate) fn check_available(codec: SnapshotCodecKind) -> Result<()> {
     }
 }
 
-#[cfg(all(test, rkyv_codec))]
+#[cfg(all(test, any(rkyv_codec, iceberg_codec)))]
 mod experimental_tests;
 #[cfg(test)]
 mod tests;

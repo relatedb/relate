@@ -24,6 +24,9 @@ research = ["relate-executor/research"]
 # the storage codec's shard serialization. The runtime opt-in is the
 # `vortex-store` preview row or `OpenOptions::vortex_store`.
 vortex-store = ["relate-executor/vortex-store", "relate-storage/vortex-store"]
+# EXPERIMENTAL, default off (ADR-0829): the filesystem Apache Iceberg v2
+# snapshot codec. Implies `parquet`, because its data files are Parquet.
+iceberg-codec = ["relate-storage/iceberg-codec", "parquet"]
 
 [dependencies]
 # ADR-0509 §4: the facade reads IR name fields (SmallName).
