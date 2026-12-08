@@ -3,9 +3,11 @@
 //! as the whole statement, outside an explicit transaction and not under the
 //! READ access mode; a read-only handle refuses it like `Database::checkpoint`.
 
+use crate::common;
+
 use relate::{AccessMode, Database, Value};
 
-use crate::common::{connection, err_text};
+use common::{connection, err_text};
 
 fn store() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
