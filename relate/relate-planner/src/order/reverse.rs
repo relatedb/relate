@@ -16,35 +16,24 @@ fn is_reversible_quantified(qpp: &QuantifiedPathPattern) -> bool {
         .is_some_and(|r| r.variable.is_none() && r.properties.is_none() && r.where_clause.is_none())
 }
 
-/// Whether `path` is an `elements`-backed chain containing at least one
-/// reversible quantified step (no path-level GPM features such as selectors,
-/// path modes, or path-level `WHERE`).
+/// Whether `path` is a single-quantifier `elements`-backed chain
+/// `[Node, Quantified(qpp), Node]` with a reversible quantifier (no
+/// path-level GPM features such as selectors, path modes, or path-level
+/// `WHERE`). Multi-step mixed chains (`(a)-[:R*1..2]->(m)-[:S]->(b)`) stay
+/// on `order/junction.rs` so junction splitting and mid-node predicate
+/// pruning keep their written orientation.
 pub(super) fn has_reversible_quantified_elements(path: &PathPattern) -> bool {
     if path.mode.is_some() || path.selector.is_some() || path.where_clause.is_some() {
         return false;
     }
-    if path.elements.len() < 3 || path.elements.len().is_multiple_of(2) {
-        return false;
-    }
-    let mut saw_quantified = false;
-    for (i, el) in path.elements.iter().enumerate() {
-        match (i % 2, el) {
-            (0, PatternElement::Node(_)) => {}
-            (1, PatternElement::Relationship(r)) => {
-                if r.var_length && r.variable.is_some() {
-                    return false;
-                }
-            }
-            (1, PatternElement::Quantified(qpp)) => {
-                if !is_reversible_quantified(qpp) {
-                    return false;
-                }
-                saw_quantified = true;
-            }
-            _ => return false,
-        }
-    }
-    saw_quantified
+    matches!(
+        path.elements.as_slice(),
+        [
+            PatternElement::Node(_),
+            PatternElement::Quantified(qpp),
+            PatternElement::Node(_),
+        ] if is_reversible_quantified(qpp)
+    )
 }
 
 /// The first and last node patterns of `path`, reading the compact `nodes`
