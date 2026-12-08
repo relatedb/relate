@@ -6,7 +6,7 @@
 //! `avg(u.x)`, `min(u.x)`, and `max(u.x)` — by partitioning [`CandidateStream`]
 //! morsels across read-only MVCC workers via [`super::parallel::run_stream_parallel`],
 //! filtering batches through `NodeBytecode` (`PreparedNodeFilter`, ADR-0720)
-//! when compilable, accumulating into per-worker `IndexMap` group tables with
+//! when compilable, accumulating into per-worker `TableStorage` tables with
 //! strict `RetainedTotal` + `WorkspaceCharge` accounting, and merging on the
 //! coordinator via [`AggAccum::merge_from`].
 
@@ -40,93 +40,82 @@ use super::morsel_pipeline::PreparedNodeFilter;
 use super::parallel;
 use super::parallel_budget;
 
-enum ZeroHopKey<'a> {
+/// One 0-hop operand shared by grouping keys and aggregate arguments.
+enum ZeroHopOperand<'a> {
+    Star,
     Node,
-    NodeProp(NamedToken),
+    Prop(NamedToken),
     Expr(&'a Expr),
 }
 
-enum ZeroHopAgg<'a> {
-    CountStar,
-    CountNode,
-    CountNodeProp(NamedToken),
-    CountExpr(&'a Expr),
-    SumNodeProp(NamedToken),
-    SumExpr(&'a Expr),
-    AvgNodeProp(NamedToken),
-    AvgExpr(&'a Expr),
-    MinNodeProp(NamedToken),
-    MinExpr(&'a Expr),
-    MaxNodeProp(NamedToken),
-    MaxExpr(&'a Expr),
-}
-
-impl ZeroHopAgg<'_> {
-    fn new_accum(&self) -> AggAccum {
-        match self {
-            Self::CountStar => AggAccum::CountStar(0),
-            Self::CountNode | Self::CountNodeProp(_) | Self::CountExpr(_) => AggAccum::Count(0),
-            Self::SumNodeProp(_) | Self::SumExpr(_) => AggAccum::Sum {
-                acc: SumAcc::new(Aggregate::Sum),
-                distinct: None,
-            },
-            Self::AvgNodeProp(_) | Self::AvgExpr(_) => AggAccum::Avg {
-                acc: SumAcc::new(Aggregate::Avg),
-                distinct: None,
-            },
-            Self::MinNodeProp(_) | Self::MinExpr(_) => AggAccum::Extreme {
-                kind: Extreme::Min,
-                best: None,
-            },
-            Self::MaxNodeProp(_) | Self::MaxExpr(_) => AggAccum::Extreme {
-                kind: Extreme::Max,
-                best: None,
-            },
-        }
-    }
-
+impl ZeroHopOperand<'_> {
     fn prop_token(&self) -> Option<&NamedToken> {
         match self {
-            Self::CountNodeProp(p)
-            | Self::SumNodeProp(p)
-            | Self::AvgNodeProp(p)
-            | Self::MinNodeProp(p)
-            | Self::MaxNodeProp(p) => Some(p),
+            Self::Prop(p) => Some(p),
             _ => None,
         }
     }
 
     fn needs_row(&self) -> bool {
-        matches!(
-            self,
-            Self::CountExpr(_)
-                | Self::SumExpr(_)
-                | Self::AvgExpr(_)
-                | Self::MinExpr(_)
-                | Self::MaxExpr(_)
-        )
+        matches!(self, Self::Expr(_))
     }
 }
 
-fn classify_zero_hop_key<'a>(expr: &'a Expr, var: Option<&SmallName>) -> ZeroHopKey<'a> {
+struct ZeroHopAgg<'a> {
+    kind: AggregateKind,
+    operand: ZeroHopOperand<'a>,
+}
+
+impl ZeroHopAgg<'_> {
+    fn new_accum(&self) -> AggAccum {
+        match self.kind {
+            AggregateKind::Count if matches!(self.operand, ZeroHopOperand::Star) => {
+                AggAccum::CountStar(0)
+            }
+            AggregateKind::Count => AggAccum::Count(0),
+            AggregateKind::Sum => AggAccum::Sum {
+                acc: SumAcc::new(Aggregate::Sum),
+                distinct: None,
+            },
+            AggregateKind::Avg => AggAccum::Avg {
+                acc: SumAcc::new(Aggregate::Avg),
+                distinct: None,
+            },
+            AggregateKind::Min => AggAccum::Extreme {
+                kind: Extreme::Min,
+                best: None,
+            },
+            AggregateKind::Max => AggAccum::Extreme {
+                kind: Extreme::Max,
+                best: None,
+            },
+            _ => unreachable!("classify_zero_hop_agg only admits Count/Sum/Avg/Min/Max"),
+        }
+    }
+}
+
+fn classify_operand<'a>(expr: &'a Expr, var: Option<&SmallName>) -> ZeroHopOperand<'a> {
     if let Some(v) = var {
         if let Expr::Variable(name) = expr {
             if name == v {
-                return ZeroHopKey::Node;
+                return ZeroHopOperand::Node;
             }
         }
         if let Some((owner, prop)) = var_prop_named(expr) {
             if owner == v {
-                return ZeroHopKey::NodeProp(prop);
+                return ZeroHopOperand::Prop(prop);
             }
         }
     }
-    ZeroHopKey::Expr(expr)
+    ZeroHopOperand::Expr(expr)
 }
 
 fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<ZeroHopAgg<'a>> {
     match expr {
-        Expr::CountStar => Some(ZeroHopAgg::CountStar),
+        Expr::CountStar => Some(ZeroHopAgg {
+            kind: AggregateKind::Count,
+            operand: ZeroHopOperand::Star,
+        }),
         Expr::Function {
             name,
             args,
@@ -136,69 +125,55 @@ fn classify_zero_hop_agg<'a>(expr: &'a Expr, var: Option<&SmallName>) -> Option<
                 return None;
             }
             let kind = name.with_str(classify_aggregate)?;
+            if !matches!(
+                kind,
+                AggregateKind::Count
+                    | AggregateKind::Sum
+                    | AggregateKind::Avg
+                    | AggregateKind::Min
+                    | AggregateKind::Max
+            ) {
+                return None;
+            }
             let arg = &args[0];
             if is_agg_expr(arg) {
                 return None;
             }
-            let prop_opt = var.and_then(|v| {
-                var_prop_named(arg).and_then(|(owner, prop)| (owner == v).then_some(prop))
-            });
-            match kind {
-                AggregateKind::Count => {
-                    if let (Some(v), Expr::Variable(name)) = (var, arg) {
-                        if name == v {
-                            return Some(ZeroHopAgg::CountNode);
-                        }
-                    }
-                    if let Some(prop) = prop_opt {
-                        Some(ZeroHopAgg::CountNodeProp(prop))
-                    } else {
-                        Some(ZeroHopAgg::CountExpr(arg))
-                    }
-                }
-                AggregateKind::Sum => Some(match prop_opt {
-                    Some(prop) => ZeroHopAgg::SumNodeProp(prop),
-                    None => ZeroHopAgg::SumExpr(arg),
-                }),
-                AggregateKind::Avg => Some(match prop_opt {
-                    Some(prop) => ZeroHopAgg::AvgNodeProp(prop),
-                    None => ZeroHopAgg::AvgExpr(arg),
-                }),
-                AggregateKind::Min => Some(match prop_opt {
-                    Some(prop) => ZeroHopAgg::MinNodeProp(prop),
-                    None => ZeroHopAgg::MinExpr(arg),
-                }),
-                AggregateKind::Max => Some(match prop_opt {
-                    Some(prop) => ZeroHopAgg::MaxNodeProp(prop),
-                    None => ZeroHopAgg::MaxExpr(arg),
-                }),
-                _ => None,
+            let operand = classify_operand(arg, var);
+            // Non-count aggregates over a bare node variable decline to the
+            // general evaluator's typed error path.
+            if kind != AggregateKind::Count && matches!(operand, ZeroHopOperand::Node) {
+                return None;
             }
+            Some(ZeroHopAgg { kind, operand })
         }
         _ => None,
     }
 }
 
+enum TableStorage {
+    Ungrouped(Vec<AggAccum>),
+    Grouped(IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>),
+}
+
 struct PartialTable {
-    ungrouped: Option<Vec<AggAccum>>,
-    groups: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)>,
+    storage: TableStorage,
     retained: RetainedTotal,
     charge: WorkspaceCharge,
 }
 
 impl PartialTable {
-    fn new(graph: &ExecGraph<'_>, grouped: bool, aggs: &[ZeroHopAgg<'_>]) -> Result<Self> {
+    fn new(graph: &ExecGraph<'_>, has_keys: bool, aggs: &[ZeroHopAgg<'_>]) -> Result<Self> {
         let mut retained = graph.retain_bytes(0)?;
-        let ungrouped = if grouped {
-            None
+        let storage = if has_keys {
+            TableStorage::Grouped(IndexMap::new())
         } else {
             retained.add_group_landing(graph, 0, &[], 0, SeatShape::of::<AggAccum>(aggs.len()))?;
-            Some(aggs.iter().map(ZeroHopAgg::new_accum).collect())
+            TableStorage::Ungrouped(aggs.iter().map(ZeroHopAgg::new_accum).collect())
         };
         let charge = WorkspaceCharge::retain_with(|| retained.total())?;
         Ok(Self {
-            ungrouped,
-            groups: IndexMap::new(),
+            storage,
             retained,
             charge,
         })
@@ -206,40 +181,43 @@ impl PartialTable {
 
     fn merge_from(&mut self, graph: &ExecGraph<'_>, agg_count: usize, other: Self) -> Result<()> {
         let Self {
-            ungrouped,
-            groups,
+            storage: other_storage,
             charge,
             ..
         } = other;
-        if let (Some(dst), Some(src)) = (self.ungrouped.as_mut(), ungrouped) {
-            for (a, b) in dst.iter_mut().zip(src) {
-                a.merge_from(b, &mut self.retained, graph)?;
+        match (&mut self.storage, other_storage) {
+            (TableStorage::Ungrouped(dst), TableStorage::Ungrouped(src)) => {
+                for (a, b) in dst.iter_mut().zip(src) {
+                    a.merge_from(b, &mut self.retained, graph)?;
+                }
             }
-        } else {
-            for (group_keys, (key_vals, src_accs)) in groups {
-                let map_slots = self.groups.len();
-                match self.groups.entry(group_keys) {
-                    Entry::Occupied(mut entry) => {
-                        let (_, dst_accs) = entry.get_mut();
-                        for (a, b) in dst_accs.iter_mut().zip(src_accs) {
-                            a.merge_from(b, &mut self.retained, graph)?;
+            (TableStorage::Grouped(dst), TableStorage::Grouped(src)) => {
+                for (group_keys, (key_vals, src_accs)) in src {
+                    let map_slots = dst.len();
+                    match dst.entry(group_keys) {
+                        Entry::Occupied(mut entry) => {
+                            let (_, dst_accs) = entry.get_mut();
+                            for (a, b) in dst_accs.iter_mut().zip(src_accs) {
+                                a.merge_from(b, &mut self.retained, graph)?;
+                            }
                         }
-                    }
-                    Entry::Vacant(entry) => {
-                        self.retained.add_group_landing(
-                            graph,
-                            map_slots,
-                            entry.key(),
-                            key_vals.len(),
-                            SeatShape::of::<AggAccum>(agg_count),
-                        )?;
-                        for acc in &src_accs {
-                            acc.charge_moved_payload(&mut self.retained, graph)?;
+                        Entry::Vacant(entry) => {
+                            self.retained.add_group_landing(
+                                graph,
+                                map_slots,
+                                entry.key(),
+                                key_vals.len(),
+                                SeatShape::of::<AggAccum>(agg_count),
+                            )?;
+                            for acc in &src_accs {
+                                acc.charge_moved_payload(&mut self.retained, graph)?;
+                            }
+                            entry.insert((key_vals, src_accs));
                         }
-                        entry.insert((key_vals, src_accs));
                     }
                 }
             }
+            _ => unreachable!("worker and coordinator PartialTable shapes always match"),
         }
         sync_group_charge(&self.retained, &mut self.charge)?;
         drop(charge);
@@ -249,39 +227,49 @@ impl PartialTable {
 
 struct WorkerScratch {
     surviving: Vec<NodeId>,
-    key_bufs: Vec<Vec<Option<Value>>>,
-    agg_bufs: Vec<Vec<Option<Value>>>,
+    key_bufs: Vec<Option<Vec<Option<Value>>>>,
+    agg_bufs: Vec<Option<Vec<Option<Value>>>>,
+    key_vals: Vec<Value>,
+    group_keys: Vec<GroupKey>,
     row: Row,
+    needs_row: bool,
     _charge: WorkspaceCharge,
 }
 
 impl WorkerScratch {
-    fn new(keys: &[ZeroHopKey<'_>], aggs: &[ZeroHopAgg<'_>], entering: &Row) -> Result<Self> {
-        let mut buf_bytes = (BATCH_ROWS * std::mem::size_of::<NodeId>()) as u64;
-        let mut key_bufs = Vec::with_capacity(keys.len());
-        for k in keys {
-            if matches!(k, ZeroHopKey::NodeProp(_)) {
-                key_bufs.push(vec![None; BATCH_ROWS]);
-                buf_bytes += crate::workspace::value_buffer_bytes(BATCH_ROWS);
-            } else {
-                key_bufs.push(Vec::new());
-            }
-        }
-        let mut agg_bufs = Vec::with_capacity(aggs.len());
-        for a in aggs {
-            if a.prop_token().is_some() {
-                agg_bufs.push(vec![None; BATCH_ROWS]);
-                buf_bytes += crate::workspace::value_buffer_bytes(BATCH_ROWS);
-            } else {
-                agg_bufs.push(Vec::new());
-            }
-        }
+    fn byte_size(keys: &[ZeroHopOperand<'_>], aggs: &[ZeroHopAgg<'_>]) -> u64 {
+        let prop_bufs = keys.iter().filter(|k| k.prop_token().is_some()).count()
+            + aggs
+                .iter()
+                .filter(|a| a.operand.prop_token().is_some())
+                .count();
+        (BATCH_ROWS * std::mem::size_of::<NodeId>()) as u64
+            + (prop_bufs as u64) * crate::workspace::value_buffer_bytes(BATCH_ROWS)
+            + crate::workspace::value_buffer_bytes(keys.len())
+            + (keys.len() * std::mem::size_of::<GroupKey>()) as u64
+    }
+
+    fn new(keys: &[ZeroHopOperand<'_>], aggs: &[ZeroHopAgg<'_>], entering: &Row) -> Result<Self> {
+        let buf_bytes = Self::byte_size(keys, aggs);
         let _charge = WorkspaceCharge::retain(buf_bytes)?;
+        let key_bufs = keys
+            .iter()
+            .map(|k| k.prop_token().map(|_| vec![None; BATCH_ROWS]))
+            .collect();
+        let agg_bufs = aggs
+            .iter()
+            .map(|a| a.operand.prop_token().map(|_| vec![None; BATCH_ROWS]))
+            .collect();
+        let needs_row = keys.iter().any(ZeroHopOperand::needs_row)
+            || aggs.iter().any(|a| a.operand.needs_row());
         Ok(Self {
             surviving: Vec::with_capacity(BATCH_ROWS),
             key_bufs,
             agg_bufs,
+            key_vals: Vec::with_capacity(keys.len()),
+            group_keys: Vec::with_capacity(keys.len()),
             row: entering.clone(),
+            needs_row,
             _charge,
         })
     }
@@ -311,7 +299,7 @@ fn try_compile_zero_hop_target<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_grouped_batch(
+fn select_surviving(
     ctx: ExecCtx<'_>,
     batch: &[NodeId],
     np: &NodePattern,
@@ -319,12 +307,8 @@ fn eval_grouped_batch(
     entering: &Row,
     conjuncts: &[Expr],
     compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
-    keys: &[ZeroHopKey<'_>],
-    aggs: &[ZeroHopAgg<'_>],
-    needs_row: bool,
     scratch: &mut WorkerScratch,
-    table: &mut PartialTable,
-) -> Result<ControlFlow<()>> {
+) -> Result<usize> {
     let graph = ctx.graph;
     let params = ctx.params;
     scratch.surviving.clear();
@@ -333,9 +317,6 @@ fn eval_grouped_batch(
         graph.cancel_tick()?;
         let mut mask = SelectionMask::all_set(batch.len());
         filter.filter_batch(ctx, batch, &mut mask)?;
-        if mask.count_ones(batch.len()) == 0 {
-            return Ok(ControlFlow::Continue(()));
-        }
         for idx in mask.iter_set(batch.len()) {
             scratch.surviving.push(batch[idx]);
         }
@@ -367,28 +348,107 @@ fn eval_grouped_batch(
             }
         }
     }
+    Ok(scratch.surviving.len())
+}
 
-    let n = scratch.surviving.len();
+#[allow(clippy::too_many_arguments)]
+fn slot_for_row<'t>(
+    graph: &ExecGraph<'_>,
+    params: &BTreeMap<String, Value>,
+    id: NodeId,
+    row_idx: usize,
+    keys: &[ZeroHopOperand<'_>],
+    aggs: &[ZeroHopAgg<'_>],
+    scratch: &mut WorkerScratch,
+    storage: &'t mut TableStorage,
+    retained: &mut RetainedTotal,
+) -> Result<&'t mut [AggAccum]> {
+    match storage {
+        TableStorage::Ungrouped(accs) => Ok(accs.as_mut_slice()),
+        TableStorage::Grouped(groups) => {
+            scratch.key_vals.clear();
+            scratch.group_keys.clear();
+            for (k_idx, key) in keys.iter().enumerate() {
+                let val = match key {
+                    ZeroHopOperand::Node => bind_node_stub(graph, id),
+                    ZeroHopOperand::Prop(_) => scratch.key_bufs[k_idx].as_mut().expect("prop buf")
+                        [row_idx]
+                        .take()
+                        .unwrap_or(Value::Null),
+                    ZeroHopOperand::Expr(expr) => eval(graph, &scratch.row, expr, params)?,
+                    ZeroHopOperand::Star => unreachable!("keys never hold Star"),
+                };
+                scratch.group_keys.push(GroupKey::new(&val));
+                scratch.key_vals.push(val);
+            }
+            let map_slots = groups.len();
+            let gk = std::mem::replace(&mut scratch.group_keys, Vec::with_capacity(keys.len()));
+            match groups.entry(gk) {
+                Entry::Occupied(entry) => Ok(entry.into_mut().1.as_mut_slice()),
+                Entry::Vacant(entry) => {
+                    retained.add_group_landing(
+                        graph,
+                        map_slots,
+                        entry.key(),
+                        scratch.key_vals.len(),
+                        SeatShape::of::<AggAccum>(aggs.len()),
+                    )?;
+                    let kv =
+                        std::mem::replace(&mut scratch.key_vals, Vec::with_capacity(keys.len()));
+                    let new_accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
+                    Ok(entry.insert((kv, new_accs)).1.as_mut_slice())
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_grouped_batch(
+    ctx: ExecCtx<'_>,
+    batch: &[NodeId],
+    np: &NodePattern,
+    var_name: Option<&str>,
+    entering: &Row,
+    conjuncts: &[Expr],
+    compiled_filter: &mut Option<PreparedNodeFilter<'_>>,
+    keys: &[ZeroHopOperand<'_>],
+    aggs: &[ZeroHopAgg<'_>],
+    scratch: &mut WorkerScratch,
+    table: &mut PartialTable,
+) -> Result<ControlFlow<()>> {
+    let n = select_surviving(
+        ctx,
+        batch,
+        np,
+        var_name,
+        entering,
+        conjuncts,
+        compiled_filter,
+        scratch,
+    )?;
     if n == 0 {
         return Ok(ControlFlow::Continue(()));
     }
 
+    let graph = ctx.graph;
+    let params = ctx.params;
     for (k_idx, key) in keys.iter().enumerate() {
-        if let ZeroHopKey::NodeProp(prop) = key {
-            graph.node_prop_batch(&scratch.surviving, prop, &mut scratch.key_bufs[k_idx][..n]);
+        if let Some(prop) = key.prop_token() {
+            let buf = scratch.key_bufs[k_idx].as_mut().expect("prop buf");
+            graph.node_prop_batch(&scratch.surviving, prop, &mut buf[..n]);
         }
     }
     for (a_idx, agg) in aggs.iter().enumerate() {
-        if let Some(prop) = agg.prop_token() {
-            graph.node_prop_batch(&scratch.surviving, prop, &mut scratch.agg_bufs[a_idx][..n]);
+        if let Some(prop) = agg.operand.prop_token() {
+            let buf = scratch.agg_bufs[a_idx].as_mut().expect("prop buf");
+            graph.node_prop_batch(&scratch.surviving, prop, &mut buf[..n]);
         }
     }
 
-    let mut key_vals_scratch = Vec::with_capacity(keys.len());
-    let mut group_keys_scratch = Vec::with_capacity(keys.len());
     for i in 0..n {
         let id = scratch.surviving[i];
-        if needs_row {
+        if scratch.needs_row {
             if let Some(name) = var_name {
                 scratch
                     .row
@@ -396,70 +456,30 @@ fn eval_grouped_batch(
             }
         }
 
-        let accs: &mut [AggAccum] = if let Some(ungrouped) = table.ungrouped.as_mut() {
-            ungrouped.as_mut_slice()
-        } else {
-            key_vals_scratch.clear();
-            group_keys_scratch.clear();
-            for (k_idx, key) in keys.iter().enumerate() {
-                let val = match key {
-                    ZeroHopKey::Node => bind_node_stub(graph, id),
-                    ZeroHopKey::NodeProp(_) => {
-                        scratch.key_bufs[k_idx][i].take().unwrap_or(Value::Null)
-                    }
-                    ZeroHopKey::Expr(expr) => eval(graph, &scratch.row, expr, params)?,
-                };
-                group_keys_scratch.push(GroupKey::new(&val));
-                key_vals_scratch.push(val);
-            }
-            if !table.groups.contains_key(&group_keys_scratch) {
-                table.retained.add_group_landing(
-                    graph,
-                    table.groups.len(),
-                    &group_keys_scratch,
-                    key_vals_scratch.len(),
-                    SeatShape::of::<AggAccum>(aggs.len()),
-                )?;
-                let gk = std::mem::replace(&mut group_keys_scratch, Vec::with_capacity(keys.len()));
-                let kv = std::mem::replace(&mut key_vals_scratch, Vec::with_capacity(keys.len()));
-                let new_accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
-                table.groups.insert(gk, (kv, new_accs));
-                table
-                    .groups
-                    .last_mut()
-                    .expect("just inserted")
-                    .1
-                     .1
-                    .as_mut_slice()
-            } else {
-                table
-                    .groups
-                    .get_mut(&group_keys_scratch)
-                    .expect("checked contains_key")
-                    .1
-                    .as_mut_slice()
-            }
-        };
-
+        let accs = slot_for_row(
+            graph,
+            params,
+            id,
+            i,
+            keys,
+            aggs,
+            scratch,
+            &mut table.storage,
+            &mut table.retained,
+        )?;
         for (a_idx, agg) in aggs.iter().enumerate() {
-            match agg {
-                ZeroHopAgg::CountStar => accs[a_idx].add_count(1)?,
-                ZeroHopAgg::CountNode => {
+            match &agg.operand {
+                ZeroHopOperand::Star => accs[a_idx].add_count(1)?,
+                ZeroHopOperand::Node => {
                     accs[a_idx].offer_node(graph, id, &mut table.retained)?;
                 }
-                ZeroHopAgg::CountNodeProp(_)
-                | ZeroHopAgg::SumNodeProp(_)
-                | ZeroHopAgg::AvgNodeProp(_)
-                | ZeroHopAgg::MinNodeProp(_)
-                | ZeroHopAgg::MaxNodeProp(_) => {
-                    let val = scratch.agg_bufs[a_idx][i].take().unwrap_or(Value::Null);
+                ZeroHopOperand::Prop(_) => {
+                    let val = scratch.agg_bufs[a_idx].as_mut().expect("prop buf")[i]
+                        .take()
+                        .unwrap_or(Value::Null);
                     accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }
-                ZeroHopAgg::CountExpr(expr)
-                | ZeroHopAgg::SumExpr(expr)
-                | ZeroHopAgg::AvgExpr(expr)
-                | ZeroHopAgg::MinExpr(expr)
-                | ZeroHopAgg::MaxExpr(expr) => {
+                ZeroHopOperand::Expr(expr) => {
                     let val = eval(graph, &scratch.row, expr, params)?;
                     accs[a_idx].offer_val(graph, &val, &mut table.retained)?;
                 }
@@ -511,7 +531,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
             aggs.push(agg);
         } else {
             ranks.push(Rank::Key(keys.len()));
-            keys.push(classify_zero_hop_key(&item.expr, var_opt));
+            keys.push(classify_operand(&item.expr, var_opt));
         }
     }
     if aggs.is_empty() {
@@ -543,10 +563,10 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     }
 
     let stream = node_candidate_stream(graph, np, entering, params, conjuncts)?;
-    let grouped = !keys.is_empty();
+    let has_keys = !keys.is_empty();
 
     if stream.is_empty() {
-        let out = if grouped {
+        let out = if has_keys {
             Vec::new()
         } else {
             let accs: Vec<AggAccum> = aggs.iter().map(ZeroHopAgg::new_accum).collect();
@@ -562,21 +582,11 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     }
 
     let compiled_target = try_compile_zero_hop_target(np, conjuncts, var_opt, entering);
-    let needs_row = keys.iter().any(|k| matches!(k, ZeroHopKey::Expr(_)))
-        || aggs.iter().any(ZeroHopAgg::needs_row);
     let n_starts = parallel_budget::stream_estimated_len(&stream, graph);
     let budget = parallel_budget::zero_hop_filter_budget(n_starts, has_subquery);
+    let per_worker = WorkerScratch::byte_size(&keys, &aggs).max(CHARGE_QUANTUM_BYTES);
 
-    let prop_buf_count = keys
-        .iter()
-        .filter(|k| matches!(k, ZeroHopKey::NodeProp(_)))
-        .count()
-        + aggs.iter().filter(|a| a.prop_token().is_some()).count();
-    let per_worker = ((BATCH_ROWS * std::mem::size_of::<NodeId>()) as u64
-        + (prop_buf_count as u64) * crate::workspace::value_buffer_bytes(BATCH_ROWS))
-    .max(CHARGE_QUANTUM_BYTES);
-
-    let coordinator = PartialTable::new(graph, grouped, &aggs)?;
+    let coordinator = PartialTable::new(graph, has_keys, &aggs)?;
     let final_table = if let Some(merged) = parallel::run_stream_parallel(
         exec_ctx,
         &stream,
@@ -584,7 +594,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         per_worker,
         coordinator,
         |worker_ctx, source| {
-            let mut local = PartialTable::new(worker_ctx.graph, grouped, &aggs)?;
+            let mut local = PartialTable::new(worker_ctx.graph, has_keys, &aggs)?;
             let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
             let mut filter = match &compiled_target {
                 Some(target) => Some(PreparedNodeFilter::prepare(worker_ctx, target)?),
@@ -601,7 +611,6 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
                     &mut filter,
                     &keys,
                     &aggs,
-                    needs_row,
                     &mut scratch,
                     &mut local,
                 )
@@ -612,7 +621,7 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
     )? {
         merged
     } else {
-        let mut serial = PartialTable::new(graph, grouped, &aggs)?;
+        let mut serial = PartialTable::new(graph, has_keys, &aggs)?;
         let mut scratch = WorkerScratch::new(&keys, &aggs, entering)?;
         let mut filter = match &compiled_target {
             Some(target) => Some(PreparedNodeFilter::prepare(exec_ctx, target)?),
@@ -629,7 +638,6 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
                 &mut filter,
                 &keys,
                 &aggs,
-                needs_row,
                 &mut scratch,
                 &mut serial,
             )
@@ -637,26 +645,29 @@ pub(super) fn try_fold_zero_hop_parallel_grouped(
         serial
     };
 
-    let out: Vec<Row> = if let Some(ungrouped) = final_table.ungrouped {
-        let vals: Vec<Value> = ungrouped
-            .into_iter()
-            .map(AggAccum::finish)
-            .collect::<Result<_>>()?;
-        vec![project_ranked_row(output.items, &ranks, &[], |a| {
-            vals[a].clone()
-        })]
-    } else {
-        let mut out_rows = Vec::with_capacity(final_table.groups.len());
-        for (key_vals, accs) in final_table.groups.into_values() {
+    let out: Vec<Row> = match final_table.storage {
+        TableStorage::Ungrouped(accs) => {
             let vals: Vec<Value> = accs
                 .into_iter()
                 .map(AggAccum::finish)
                 .collect::<Result<_>>()?;
-            out_rows.push(project_ranked_row(output.items, &ranks, &key_vals, |a| {
+            vec![project_ranked_row(output.items, &ranks, &[], |a| {
                 vals[a].clone()
-            }));
+            })]
         }
-        out_rows
+        TableStorage::Grouped(groups) => {
+            let mut out_rows = Vec::with_capacity(groups.len());
+            for (key_vals, accs) in groups.into_values() {
+                let vals: Vec<Value> = accs
+                    .into_iter()
+                    .map(AggAccum::finish)
+                    .collect::<Result<_>>()?;
+                out_rows.push(project_ranked_row(output.items, &ranks, &key_vals, |a| {
+                    vals[a].clone()
+                }));
+            }
+            out_rows
+        }
     };
 
     Ok(Some(finish_folded_rows(graph, output, out)?))

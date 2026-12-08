@@ -201,7 +201,9 @@ fn parallel_zero_hop_grouped_pokec_q03_q10_and_multi_agg_parity() {
 
     for q in queries {
         let serial = relate_core::with_query_threads(1, || run_query(&g, q, &BTreeMap::new()));
-        let parallel = relate_core::with_query_threads(4, || run_query(&g, q, &BTreeMap::new()));
+        let parallel = crate::exec::parallel_budget::with_min_parallel_work_units(1, || {
+            relate_core::with_query_threads(4, || run_query(&g, q, &BTreeMap::new()))
+        });
         assert_eq!(
             parallel.rows, serial.rows,
             "serial vs parallel mismatch on: {q}"
@@ -209,7 +211,9 @@ fn parallel_zero_hop_grouped_pokec_q03_q10_and_multi_agg_parity() {
     }
 
     // Verify exact Pokec q03 counts: 5000 nodes -> 1000 NULL, 2000 gender=0, 2000 gender=1.
-    let q03 = relate_core::with_query_threads(4, || run_query(&g, queries[0], &BTreeMap::new()));
+    let q03 = crate::exec::parallel_budget::with_min_parallel_work_units(1, || {
+        relate_core::with_query_threads(4, || run_query(&g, queries[0], &BTreeMap::new()))
+    });
     assert_eq!(
         q03.rows,
         vec![
@@ -219,7 +223,9 @@ fn parallel_zero_hop_grouped_pokec_q03_q10_and_multi_agg_parity() {
     );
 
     // Verify exact Pokec q10 counts: 5000 nodes -> 1250 each for 2008, 2009, 2010.
-    let q10 = relate_core::with_query_threads(4, || run_query(&g, queries[1], &BTreeMap::new()));
+    let q10 = crate::exec::parallel_budget::with_min_parallel_work_units(1, || {
+        relate_core::with_query_threads(4, || run_query(&g, queries[1], &BTreeMap::new()))
+    });
     assert_eq!(
         q10.rows,
         vec![
@@ -233,7 +239,9 @@ fn parallel_zero_hop_grouped_pokec_q03_q10_and_multi_agg_parity() {
     let token = CancelToken::new();
     token.cancel();
     let eg = ExecGraph::read(&g).with_cancel(Some(&token));
-    let err = relate_core::with_query_threads(4, || error_of(try_exec_cypher_on(&eg, queries[0])));
+    let err = crate::exec::parallel_budget::with_min_parallel_work_units(1, || {
+        relate_core::with_query_threads(4, || error_of(try_exec_cypher_on(&eg, queries[0])))
+    });
     assert!(
         err.contains("query cancelled"),
         "expected cancellation error, got {err}"

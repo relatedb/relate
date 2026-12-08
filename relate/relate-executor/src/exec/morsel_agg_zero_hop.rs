@@ -1,14 +1,15 @@
-//! 0-hop count fast paths dispatched from [`super::morsel_agg`]:
+//! 0-hop aggregate fast paths dispatched from [`super::morsel_agg`]:
 //! 1. Range-indexed count (`try_fold_zero_hop_range_count`): answers ungrouped
 //!    pure-count projections (`count(*)` / `count(var)`) over a single range
 //!    comparison on a static label conjunction or disjunction by streaming
 //!    declared range postings through [`ExecGraph::count_range_arms`].
 //! 2. Parallel filtered node-scan count (`try_fold_zero_hop_parallel_count`):
 //!    answers ungrouped pure-count projections (`count(*)` / `count(var)`) over
-//!    a 0-hop `MATCH (n:Label) WHERE <pred>` — including predicates carrying
-//!    `EXISTS { ... }` / `NOT EXISTS { ... }` / `COUNT { ... }` / arbitrary
-//!    read-only expressions — by partitioning [`CandidateStream`] morsels
-//!    across read-only MVCC workers via [`super::parallel::run_stream_parallel`].
+//!    a 0-hop `MATCH (n:Label) WHERE <pred>` by partitioning [`CandidateStream`]
+//!    morsels across read-only MVCC workers via [`super::parallel::run_stream_parallel`].
+//! 3. Parallel grouped / multi-aggregate (`try_fold_zero_hop_parallel_grouped`):
+//!    answers 0-hop grouped and non-count ungrouped aggregates over read-only
+//!    MVCC snapshots with `NodeBytecode` batching and coordinator merge.
 
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
@@ -30,9 +31,9 @@ use super::parallel;
 use super::parallel_budget;
 use super::shortcut_common::{count_value, is_node_count, node_has_no_inline_predicates};
 
-/// Try to fold a 0-hop ungrouped pure-count `MATCH`: range-indexed count first,
-/// then parallel filtered node-scan count over read-only MVCC snapshots.
-pub(super) fn try_fold_zero_hop_count(
+/// Try to fold a 0-hop aggregate `MATCH`: range-indexed count first, then
+/// parallel ungrouped pure-count, then parallel grouped / multi-aggregate.
+pub(super) fn try_fold_zero_hop(
     graph: &ExecGraph<'_>,
     rows: &[Row],
     path: &PathPattern,
