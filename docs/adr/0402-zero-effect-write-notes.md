@@ -319,3 +319,7 @@ byte-for-byte stable. The policy forks below were agreed with the maintainer on
   `docs/api/rust/spec.md` with a runnable example; no Bolt / HTTP / MCP field
   and no client-ABI behavior changes. A later suppression flag, or a `--strict`
   mode reporting per-statement counters, is a new ADR.
+
+## Later references
+
+- [ADR-0820](./0820-call-subquery-classified-by-body.md): a top-level `CALL { … }` is now classified by its body (read-only body → `r`; `IN TRANSACTIONS` stays a write), superseding the outright write classification this record describes.

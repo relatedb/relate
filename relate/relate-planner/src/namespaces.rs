@@ -22,10 +22,9 @@ use crate::LogicalPlan;
 
 /// The write classifier is a projection of the one shared clause fold
 /// ([`crate::access::plan_access`]): each part's TOP-LEVEL clauses (plus
-/// `NEXT` stages and `WHEN`/`ELSE` branch bodies) only — it deliberately
-/// does NOT descend into `CALL { … }` bodies or expression subqueries,
-/// because the fold already classifies a top-level `CALL { … }` as a
-/// write outright and a read-only `CALL { … }` nested in an
+/// `NEXT` stages, `WHEN`/`ELSE` branch bodies and `CALL { … }` bodies,
+/// ADR-0820) — it deliberately does NOT descend into expression
+/// subqueries, because a read-only `CALL { … }` nested in an
 /// `EXISTS`/`COUNT`/`COLLECT` expression must not reclassify the statement
 /// as a write. Schema (index/constraint DDL) counts as a write here; see
 /// [`crate::access::Access::is_write`].

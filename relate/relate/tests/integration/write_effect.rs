@@ -49,22 +49,30 @@ fn a_catalog_change_is_a_write_that_applied() {
     assert!(!result.effect.changed_nothing());
 }
 
-/// A read-only statement the planner conservatively routes as a write ran no
-/// mutation operator, so it is a read to the note policy.
+/// A read-only `CALL { … }` classifies `r` (ADR-0820); a read-only body under
+/// `IN TRANSACTIONS` stays write-routed but ran no mutation operator, so
+/// both are reads to the note policy.
 #[test]
 fn a_read_only_call_subquery_is_a_read_to_the_policy() {
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
-    let result = conn.query("CALL { MATCH (n) RETURN n } RETURN n").unwrap();
+    let plain = conn.query("CALL { MATCH (n) RETURN n } RETURN n").unwrap();
+    assert_eq!(plain.header.query_type, relate::QueryType::Read);
+    assert!(!plain.effect.attempted());
+    assert!(!plain.effect.changed_nothing());
+
+    let batched = conn
+        .query("CALL { MATCH (n) RETURN n } IN TRANSACTIONS RETURN n")
+        .unwrap();
     assert!(
         matches!(
-            result.header.query_type,
+            batched.header.query_type,
             relate::QueryType::Write | relate::QueryType::ReadWrite
         ),
-        "the planner classifies a top-level CALL subquery conservatively"
+        "IN TRANSACTIONS stays a conservative write"
     );
-    assert!(!result.effect.attempted());
-    assert!(!result.effect.changed_nothing());
+    assert!(!batched.effect.attempted());
+    assert!(!batched.effect.changed_nothing());
 }
 
 /// `EXPLAIN` does not execute, so it stamps no effect at all.

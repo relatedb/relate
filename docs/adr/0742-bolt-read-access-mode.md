@@ -114,3 +114,7 @@ and the same request arriving over Bolt got no check at all.
   `CALL { … }` is not probed here either; this ADR admits it (the
   mutation-fact key), because refusing a read-only subquery would break
   driver `execute_read` blocks that legitimately use subqueries.
+
+## Later references
+
+- [ADR-0820](./0820-call-subquery-classified-by-body.md): a top-level `CALL { … }` is now classified by its body (read-only body → `r`; `IN TRANSACTIONS` stays a write), superseding the outright write classification this record describes.

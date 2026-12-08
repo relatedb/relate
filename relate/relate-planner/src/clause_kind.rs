@@ -54,7 +54,7 @@ pub(crate) fn ir_clause_keyword(clause: &relate_ir::Clause) -> &'static str {
 /// WHEN/ELSE are [`ClauseClass::Read`] here: the consumers classify those
 /// differently by design — `validate.rs` rejects writes in subquery
 /// expressions (inspecting CALL bodies), the access fold classifies a
-/// top-level CALL { … } outright.
+/// top-level CALL { … } by its body (ADR-0820).
 ///
 /// [`clause_mutates_store`] is the published per-clause reading of this
 /// table; the table itself (this enum and [`clause_class`]) stays

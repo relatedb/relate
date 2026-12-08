@@ -443,6 +443,60 @@ fn stdio_read_cypher_serves_an_optional_match_read() {
     );
 }
 
+/// Issue #1343: the read gate keys on the planner's classification, so a
+/// `CALL { … }` subquery whose body only reads is served (ADR-0820), while a
+/// writing body and `IN TRANSACTIONS` keep the `Only MATCH queries` refusal.
+#[test]
+fn stdio_read_cypher_serves_a_read_only_call_subquery() {
+    let mut session = StdioSession::spawn();
+    session.initialize();
+    let created = session.call_tool(
+        2,
+        "write_cypher",
+        json!({"statement": "CREATE (:A {id: 1})-[:R]->(:B {id: 2})"}),
+    );
+    assert_eq!(created["result"]["isError"], json!(false));
+
+    for (id, statement) in [
+        (
+            3,
+            "MATCH (a:A) CALL (a) { MATCH (a)-[:R]->(b:B) RETURN b.id AS y } RETURN y",
+        ),
+        (
+            4,
+            "MATCH (a:A) CALL { MATCH (b:B) RETURN b.id AS y } RETURN y",
+        ),
+        (
+            5,
+            "MATCH (a:A) OPTIONAL CALL (a) { MATCH (a)-[:R]->(b:B) RETURN b.id AS y } RETURN y",
+        ),
+    ] {
+        let read = session.call_tool(id, "read_cypher", json!({ "statement": statement }));
+        assert_eq!(read["result"]["isError"], json!(false), "{statement}");
+        let envelope: Value = serde_json::from_str(tool_text(&read)).unwrap();
+        assert_eq!(envelope["rows"], json!([{"y": 2}]), "{statement}");
+    }
+
+    for (id, statement) in [
+        (
+            6,
+            "MATCH (a:A) CALL (a) { CREATE (:C) RETURN 1 AS y } RETURN y",
+        ),
+        (
+            7,
+            "CALL { MATCH (b:B) RETURN b.id AS y } IN TRANSACTIONS RETURN y",
+        ),
+    ] {
+        let read = session.call_tool(id, "read_cypher", json!({ "statement": statement }));
+        assert_eq!(read["result"]["isError"], json!(true), "{statement}");
+        assert_eq!(
+            tool_text(&read),
+            "Only MATCH queries are allowed for read-query",
+            "{statement}"
+        );
+    }
+}
+
 #[test]
 fn stdio_protocol_errors_use_the_json_rpc_error_envelope() {
     let mut session = StdioSession::spawn();

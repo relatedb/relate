@@ -337,7 +337,7 @@ counters — both are wrong for real statements:
   preview-gated `CALL db.ontology.set(…)` / `CALL db.ontology.drop()` are
   writes that applied a change and print nothing;
 - a **read-only statement the planner conservatively classifies `w` / `rw`** —
-  a top-level `CALL { … }` with a read-only body, or a bare `LOAD CSV …
+  a `CALL { … } IN TRANSACTIONS` with a read-only body, or a bare `LOAD CSV …
   RETURN` — ran no mutation operator, so it prints nothing too (and a
   transaction holding only such statements prints no summary).
 

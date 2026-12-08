@@ -142,19 +142,32 @@ fn node_texts(node: &crate::PlanNode) -> Vec<String> {
     out
 }
 
-/// `CALL { … }` subqueries and `FOREACH` are the session's conservative
-/// exclusions: they run correctly, repeatedly, without entries.
+/// A read-only `CALL { … }` classifies `r` (ADR-0820), so it is cacheable
+/// and answers correctly across literal changes; a writing `CALL { … }`,
+/// `CALL { … } IN TRANSACTIONS` and `FOREACH` keep the conservative
+/// exclusion: they run correctly, repeatedly, without entries.
 #[test]
-fn call_subqueries_and_foreach_stay_uncached_and_correct() {
+fn read_only_call_subqueries_cache_and_writing_forms_stay_uncached() {
+    let (db, mut c) = users();
+    for (id, expect) in [(1, "ada"), (2, "bob"), (1, "ada")] {
+        let r = c
+            .query(&format!(
+                "CALL {{ MATCH (n:User {{id: {id}}}) RETURN n.name AS name }} RETURN name"
+            ))
+            .unwrap();
+        assert_eq!(rows(&r), vec![vec![Value::String(expect.into())]]);
+    }
+    assert_eq!(crate::plan_cache::lock(&db.inner).len(), 1);
+
     let (db, mut c) = users();
     for _ in 0..2 {
-        let r = c
-            .query("CALL { MATCH (n:User) RETURN n.id AS id } RETURN max(id) AS m")
+        c.query("CALL { MATCH (n:User) RETURN n.id AS id } IN TRANSACTIONS RETURN max(id) AS m")
             .unwrap();
-        assert_eq!(rows(&r), vec![vec![Value::Int(3)]]);
+        c.query("CALL { CREATE (:Tmp) }").unwrap();
+        c.query("MATCH (n:User {id: 1}) FOREACH (x IN [1] | SET n.seen = x)")
+            .unwrap();
     }
-    let entries = crate::plan_cache::lock(&db.inner);
-    assert_eq!(entries.len(), 0);
+    assert_eq!(crate::plan_cache::lock(&db.inner).len(), 0);
 }
 
 /// A caller parameter named with the reserved prefix disables the cache

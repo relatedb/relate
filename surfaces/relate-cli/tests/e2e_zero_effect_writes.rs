@@ -6,8 +6,8 @@
 //! as much as the positive one: a catalog change that leaves every mutation
 //! counter at zero (`ALTER DATABASE`, the graph-type DDL, the ontology
 //! procedures) applied something and stays silent, and so does a read-only
-//! statement the planner conservatively classifies as a write (`CALL { … }`
-//! with a read-only body, `LOAD CSV … RETURN`).
+//! statement the planner conservatively classifies as a write (`CALL { … } IN
+//! TRANSACTIONS` with a read-only body, `LOAD CSV … RETURN`).
 
 #[allow(dead_code)]
 mod support;
@@ -471,15 +471,15 @@ fn test_preview_gated_catalog_writes_are_not_reported() {
 }
 
 /// ADR-0402 Decision 2: the plan-derived query type is conservative, so a
-/// read-only `CALL { … }` body and `LOAD CSV` are write-routed while mutating
+/// read-only `CALL { … } IN TRANSACTIONS` body and `LOAD CSV` are write-routed while mutating
 /// nothing. The engine's effect record says so: neither reports, and a
 /// transaction holding only them prints no commit summary.
 #[test]
 fn test_read_only_statements_classified_as_writes_are_silent() {
     let dir = tempdir();
     for statement in [
-        "CALL { MATCH (n) RETURN n } RETURN n",
-        "CALL { MATCH (n) WITH n LIMIT 1 RETURN n } RETURN n",
+        "CALL { MATCH (n) RETURN n } IN TRANSACTIONS RETURN n",
+        "CALL { MATCH (n) WITH n LIMIT 1 RETURN n } IN TRANSACTIONS RETURN n",
     ] {
         let (status, stdout, stderr) = run_in(dir.path(), statement);
         assert_eq!(status.code(), Some(0), "{statement}: {stderr}");
