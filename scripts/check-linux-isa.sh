@@ -16,8 +16,16 @@
 # default is therefore fail-closed. The release lane accepts the state
 # explicitly, with --pinned-toolchain, as its vouch that the build ran
 # in the pinned container whose workflow also pins
-# -C target-cpu=x86-64 — the compiler-level control the note channel
-# cannot provide.
+# -C target-cpu=x86-64.
+#
+# This check is the static half only. The note cannot show what the
+# compiler emitted, so the release lane pairs it with
+# scripts/check-x86-baseline-exec.sh, which executes the artifact under a
+# baseline CPU model (no POPCNT/SSE4.x/AVX) and traps on any instruction
+# above the baseline. That execution gate is what catches a raised
+# target-cpu on a note-less build and an ungated target_feature kernel;
+# this check still refuses a note that declares x86-64-v2/v3/v4 even when
+# the offending instruction never happens to run.
 #
 # Usage: check-linux-isa.sh [--pinned-toolchain] BINARY
 set -euo pipefail
