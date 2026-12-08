@@ -430,3 +430,71 @@ fn the_default_stored_kind_scores_identically_to_float32_when_exact() {
         }
     }
 }
+
+/// The hardware block widen is the scalar model decode, eight coordinates at a
+/// time: exhaustive over every 16-bit pattern, a NaN compared by NaN-ness (the
+/// contract the score already uses). A baseline host resolves no capability
+/// and the loop does not run; the exhaustive case must never enter the kernel
+/// there (the x86-64 CI ISA gate).
+#[test]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn exhaustive_widen_matches_the_scalar_decode() {
+    let Some(widen) = widen::capability() else {
+        return;
+    };
+    for pattern in 0..=u16::MAX {
+        let hardware = widen.block(&[pattern; 8]);
+        let scalar = f16_bits_to_f32(pattern);
+        for (lane, &hw) in hardware.iter().enumerate() {
+            assert!(
+                (hw.is_nan() && scalar.is_nan()) || hw.to_bits() == scalar.to_bits(),
+                "pattern {pattern:#06x} lane {lane}: {hw:?} vs {scalar:?}"
+            );
+        }
+    }
+}
+
+/// The FLOAT16 score kernels agree on every host, for both metrics at aligned
+/// and tail-carrying lengths: the fused scalar kernel
+/// (`similarity_packed` with `f16_bits_to_f32`), the reader path (the same
+/// widen), the production dispatch, and — where the host has the conversion —
+/// the hardware block kernel. The hand-kept block kernel therefore never
+/// escapes comparison to the scalar one on any machine; a baseline host (the
+/// x86-64 CI ISA gate) runs the scalar path only.
+#[test]
+fn half_width_kernels_match_the_reader_path() {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let widen = widen::capability();
+    let dims = [1, 7, 8, 9, 64, 65, 384, 1024, 1025];
+    let mut state = 0x016b_10dd_ba11_f16b_u64;
+    for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+        for &d in &dims {
+            for trial in 0..20 {
+                let query: Vec<f64> = (0..d).map(|_| lcg(&mut state)).collect();
+                let prepared = PreparedQuery::prepare(&query);
+                let bits: Vec<u16> = (0..d)
+                    .map(|_| finite_pattern(Half::F16, &mut state))
+                    .collect();
+                let coords = VectorCoords::from_f16_bits(bits.clone());
+                let packed_scalar =
+                    similarity_packed(metric, &prepared, &bits, f16_bits_to_f32).map(f64::to_bits);
+                let reader = reader_path(metric, &prepared, &coords).map(f64::to_bits);
+                assert_eq!(
+                    packed_scalar, reader,
+                    "scalar kernel {metric:?} d={d} trial={trial}"
+                );
+                assert_eq!(
+                    similarity_coords(metric, &prepared, &coords).map(f64::to_bits),
+                    reader,
+                    "production {metric:?} d={d} trial={trial}"
+                );
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                if let Some(widen) = widen {
+                    let hardware = widen::similarity_f16_block(metric, &prepared, &bits, widen)
+                        .map(f64::to_bits);
+                    assert_eq!(hardware, reader, "hardware {metric:?} d={d} trial={trial}");
+                }
+            }
+        }
+    }
+}

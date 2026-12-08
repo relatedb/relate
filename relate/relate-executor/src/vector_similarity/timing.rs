@@ -7,10 +7,12 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use relate_model::VectorCoords;
+use relate_model::{f16_bits_to_f32, VectorCoords};
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+use super::super::widen;
 use super::super::{similarity, similarity_coords};
-use super::super::{similarity_row, PreparedQuery};
+use super::super::{similarity_packed, similarity_row, PreparedQuery};
 use super::{finite_pattern, lcg, normal_pattern, pack, Half};
 use crate::vector_config::StorableMetric;
 
@@ -44,17 +46,33 @@ struct Variant {
     rows: Vec<VectorCoords>,
 }
 
-/// Time one variant once, over its rows, through the production
-/// [`similarity_coords`] dispatch every family shares.
-fn time_variant(variant: &Variant, metric: StorableMetric, prepared: &PreparedQuery<'_>) -> f64 {
+/// One entry in the tiered harness: its label and the closure that times one
+/// pass over that variant's corpus.
+type TimedVariant<'a> = (&'static str, Box<dyn Fn() -> f64 + 'a>);
+
+/// Time one corpus once through `score`, the file's one timing loop: every row
+/// must score (a skipped row means the corpus is wrong, not the kernel fast).
+fn time_rows<T>(rows: &[T], score: impl Fn(&T) -> Option<f64>) -> f64 {
     let start = Instant::now();
     let mut acc = 0.0;
-    for coords in &variant.rows {
-        acc += similarity_coords(metric, prepared, coords)
-            .expect("timed rows are dimension-matched and non-zero");
+    for row in rows {
+        acc += score(row).expect("timed rows are dimension-matched and non-zero");
     }
     black_box(acc);
     start.elapsed().as_secs_f64()
+}
+
+/// The file's one seconds→ns-per-row conversion.
+fn ns_per_row(seconds: f64, rows: usize) -> f64 {
+    seconds * 1e9 / rows as f64
+}
+
+/// Time one variant once, through the production [`similarity_coords`]
+/// dispatch every family shares.
+fn time_variant(variant: &Variant, metric: StorableMetric, prepared: &PreparedQuery<'_>) -> f64 {
+    time_rows(&variant.rows, |coords| {
+        similarity_coords(metric, prepared, coords)
+    })
 }
 
 /// Per-row exact-rescore cost by stored family at dim 1024, with every variant
@@ -97,7 +115,6 @@ fn half_width_rescore_ns_per_row() {
                 *slot = slot.min(seconds);
             }
         }
-        let ns_per_row = |seconds: f64, rows: usize| seconds * 1e9 / rows as f64;
         let f32_ns = ns_per_row(best[0], variants[0].rows.len());
         for (variant, seconds) in variants.iter().zip(&best) {
             let per_row = ns_per_row(*seconds, variant.rows.len());
@@ -106,6 +123,76 @@ fn half_width_rescore_ns_per_row() {
                 variant.label,
                 per_row,
                 per_row / f32_ns
+            );
+        }
+    }
+}
+
+/// Per-row exact-rescore cost of the FLOAT16 widen tiers against `f32` at dim
+/// [`DIM`]: the scalar model decode every target has, and — as an optional
+/// variant present only where the host has it — the hardware block conversion.
+/// Every variant is timed in one interleaved round, so a load burst hits them
+/// all alike and the least-disturbed round is kept per variant.
+#[test]
+#[ignore = "timing harness, run explicitly in release"]
+fn f16_widen_tier_ns_per_row() {
+    let mut state = 0x7f16_7f16_7f16_7f16u64;
+    let query: Vec<f64> = (0..DIM).map(|_| lcg(&mut state)).collect();
+    let prepared = PreparedQuery::prepare(&query);
+    let f32rows = f32_rows(&mut state);
+    let f16rows: Vec<Vec<u16>> = (0..ROWS)
+        .map(|_| {
+            (0..DIM)
+                .map(|_| normal_pattern(Half::F16, &mut state))
+                .collect()
+        })
+        .collect();
+    let (f32rows, f16rows, prepared) = (&f32rows, &f16rows, &prepared);
+    for metric in [StorableMetric::Cosine, StorableMetric::Euclidean] {
+        // One entry per variant; the hardware tier is an optional entry, not a
+        // parallel accumulator, so a target without it needs no placeholder.
+        let mut variants: Vec<TimedVariant<'_>> = vec![
+            (
+                "f32",
+                Box::new(move || {
+                    time_rows(f32rows, |coords| {
+                        similarity_coords(metric, prepared, coords)
+                    })
+                }),
+            ),
+            (
+                "f16 scalar",
+                Box::new(move || {
+                    time_rows(f16rows, |row| {
+                        similarity_packed(metric, prepared, row, f16_bits_to_f32)
+                    })
+                }),
+            ),
+        ];
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(widen) = widen::capability() {
+            variants.push((
+                "f16 hardware",
+                Box::new(move || {
+                    time_rows(f16rows, |row| {
+                        widen::similarity_f16_block(metric, prepared, row, widen)
+                    })
+                }),
+            ));
+        }
+        let mut best = vec![f64::MAX; variants.len()];
+        for _round in 0..ROUNDS {
+            for ((_, run), slot) in variants.iter().zip(best.iter_mut()) {
+                *slot = slot.min(run());
+            }
+        }
+        let f32_ns = ns_per_row(best[0], ROWS);
+        println!("dim={DIM} {metric:?}: f32 {f32_ns:.1} ns/row (1.00x)");
+        for ((label, _), seconds) in variants.iter().zip(&best).skip(1) {
+            let row_ns = ns_per_row(*seconds, ROWS);
+            println!(
+                "  {label}: {row_ns:.1} ns/row ({:.2}x f32)",
+                row_ns / f32_ns
             );
         }
     }

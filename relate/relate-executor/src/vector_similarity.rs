@@ -9,6 +9,9 @@ use relate_model::{bf16_bits_to_f32, f16_bits_to_f32, VectorCoords};
 
 use crate::vector_config::StorableMetric;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod widen;
+
 fn round_f32(x: f64) -> f64 {
     x as f32 as f64
 }
@@ -51,37 +54,106 @@ pub(crate) fn similarity_values(
     })
 }
 
+/// One candidate coordinate source both the reader and the packed scorers
+/// share: its dimension and its two raw metric kernels (the cosine,
+/// pre-rounding, and the squared euclidean distance) over the query. The
+/// dimension rides the same value as the kernels, so the length guard can
+/// never validate a length the lane loop does not also zip. `None` keeps each
+/// source's own skip (an all-zero candidate for cosine, a non-finite reader
+/// coordinate for either).
+trait PackedLanes {
+    fn len(&self) -> usize;
+    fn cosine_raw(&self, query: &PreparedQuery<'_>) -> Option<f64>;
+    fn euclidean_raw(&self, query: &PreparedQuery<'_>) -> Option<f64>;
+}
+
+/// A packed coordinate row scored through the family's fused per-element
+/// widen — the scalar kernel.
+struct FusedRow<'a, T: Copy, W: Fn(T) -> f32> {
+    row: &'a [T],
+    widen: W,
+}
+
+impl<T: Copy, W: Fn(T) -> f32> PackedLanes for FusedRow<'_, T, W> {
+    fn len(&self) -> usize {
+        self.row.len()
+    }
+
+    fn cosine_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
+        let (dot, norm_sq) = cosine_lanes_packed(query.coords, self.row, &self.widen);
+        // A squared `f32`-exact coordinate cannot underflow in `f64`, so
+        // `norm_sq == 0.0` holds exactly when every coordinate is zero — the
+        // all-zero cosine candidate's skip.
+        (norm_sq != 0.0).then(|| cosine_from_parts(dot, norm_sq, query.norm))
+    }
+
+    fn euclidean_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
+        Some(euclidean_squared_lanes_packed(
+            query.coords,
+            self.row,
+            &self.widen,
+        ))
+    }
+}
+
+/// A reader-parameterized coordinate source — the generic path the `Value`
+/// list and the wide `f64`/integer families take. Each kernel keeps the
+/// reader's own skip (`None` for a non-finite coordinate and the all-zero
+/// cosine candidate).
+struct ReaderRow<F> {
+    len: usize,
+    reader: F,
+}
+
+impl<F: Fn(usize) -> Option<f64>> PackedLanes for ReaderRow<F> {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn cosine_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
+        cosine_lanes(query.coords, query.norm, self.len, &self.reader)
+    }
+
+    fn euclidean_raw(&self, query: &PreparedQuery<'_>) -> Option<f64> {
+        euclidean_squared_lanes(query.coords, self.len, &self.reader)
+    }
+}
+
+/// The one scoring shell every entry point shares (ADR-0705; the reader path
+/// and the packed kernels alike): the query's length and zero guards, the
+/// exhaustive metric dispatch, and the CIP-121/CIP-214 rounding chains. Each
+/// coordinate source supplies its own raw kernels through [`PackedLanes`] and
+/// its own skips; the query-level skips are [`query_fits`] (empty or
+/// length-mismatched query) and a zero query's cosine.
+fn score_packed(
+    metric: StorableMetric,
+    query: &PreparedQuery<'_>,
+    lanes: &impl PackedLanes,
+) -> Option<f64> {
+    if !query_fits(query, lanes.len()) {
+        return None;
+    }
+    match metric {
+        StorableMetric::Cosine if query.zero => None,
+        StorableMetric::Cosine => Some(cosine_score(lanes.cosine_raw(query)?)),
+        StorableMetric::Euclidean => Some(euclidean_score(lanes.euclidean_raw(query)?)),
+    }
+}
+
 /// The scan score of one packed row — the slice kernel of ADR-0706:
 /// [`similarity_values`](self::similarity_values)' twin over a packed
-/// coordinate buffer, one kernel
-/// ([`cosine_lanes_packed`], [`euclidean_squared_lanes_packed`]) that keeps
-/// the eight-lane accumulation order of the reader kernels, so the score is
-/// bit-identical. `widen` maps each element to the `f32` its family holds —
-/// the identity for an `f32` row, the model's decode for a two-byte family —
-/// and is monomorphized, so each family keeps its own codegen, not a
-/// hand-kept twin. The skip contracts left here are the query's guards and
-/// the all-zero cosine candidate.
+/// coordinate buffer, one kernel that keeps the eight-lane accumulation order
+/// of the reader kernels, so the score is bit-identical. `widen` maps each
+/// element to the `f32` its family holds — the identity for an `f32` row, the
+/// model's decode for a two-byte family — and is monomorphized, so each family
+/// keeps its own codegen, not a hand-kept twin.
 fn similarity_packed<T: Copy>(
     metric: StorableMetric,
     query: &PreparedQuery<'_>,
     row: &[T],
     widen: impl Fn(T) -> f32,
 ) -> Option<f64> {
-    if !query_fits(query, row.len()) {
-        return None;
-    }
-    match metric {
-        StorableMetric::Cosine if query.zero => None,
-        StorableMetric::Cosine => {
-            let (dot, norm_sq) = cosine_lanes_packed(query.coords, row, &widen);
-            cosine_from_parts(dot, norm_sq, query.norm)
-        }
-        StorableMetric::Euclidean => Some(euclidean_score(euclidean_squared_lanes_packed(
-            query.coords,
-            row,
-            &widen,
-        ))),
-    }
+    score_packed(metric, query, &FusedRow { row, widen })
 }
 
 /// The scan score of one packed `f32` row (an `f32`-family `VECTOR` value):
@@ -98,10 +170,12 @@ pub(crate) fn similarity_row(
 /// The scan score of a packed `VECTOR` value's own coordinates
 /// (ADR-0706): [`similarity_values`](self::similarity_values)' twin over the
 /// value's stored family. The family is matched once: an `f32` buffer and the
-/// two two-byte families run the one packed kernel with their own widen
-/// (widening each pattern in place, without a per-row allocation); the `f64`
-/// and integer families widen each coordinate (an integer coordinate's was
-/// `as f64`), so every score is bit-identical to the `Value` walk's.
+/// bfloat16 family run the per-element packed kernel, a FLOAT16 buffer takes
+/// the hardware block kernel when the host has the conversion (the exact model
+/// decode otherwise); every widen is in place, without a per-row allocation.
+/// The `f64` and integer families widen each coordinate (an integer
+/// coordinate's was `as f64`), so every score is bit-identical to the `Value`
+/// walk's.
 pub(crate) fn similarity_coords(
     metric: StorableMetric,
     query: &PreparedQuery<'_>,
@@ -109,8 +183,21 @@ pub(crate) fn similarity_coords(
 ) -> Option<f64> {
     match coords {
         VectorCoords::F32(row) => similarity_row(metric, query, row),
-        VectorCoords::F16(bits) => similarity_packed(metric, query, bits, f16_bits_to_f32),
         VectorCoords::Bf16(bits) => similarity_packed(metric, query, bits, bf16_bits_to_f32),
+        VectorCoords::F16(bits) => {
+            // The tier decision lives in one place: `widen::similarity_f16`
+            // (hardware block kernel when the host has the conversion, the
+            // exact model decode otherwise). Where the conversion is not
+            // compiled in, the scalar decode is the only path.
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            {
+                widen::similarity_f16(metric, query, bits)
+            }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            {
+                similarity_packed(metric, query, bits, f16_bits_to_f32)
+            }
+        }
         VectorCoords::F64(_) | VectorCoords::Int(_) => {
             similarity(metric, query, coords.len(), |i| Some(coords.coord_f64(i)))
         }
@@ -123,41 +210,19 @@ fn query_fits(query: &PreparedQuery<'_>, len: usize) -> bool {
     !query.coords.is_empty() && query.coords.len() == len
 }
 
-/// The one scan score (ADR-0705): the query's length and zero guards,
-/// the exhaustive [`StorableMetric`] dispatch and the CIP-121/CIP-214
-/// rounding chains, over a reader-parameterized coordinate source — the
-/// `Value` walk's fallible [`value_coord`] or the packed row's
-/// infallible widen. Monomorphized per entry point, so the two
-/// coordinate sources keep their own codegen and stay bit-identical by
-/// construction, not by maintenance. The skip contracts are [`query_fits`]
-/// (an empty or length-mismatched query), a non-finite coordinate, and the
-/// all-zero cosine candidate (the packed-row twin spells that last one in
-/// [`cosine_from_parts`]); all skip (None). The zero-query guard is
-/// cosine's only (a zero query has no direction; euclidean distance
-/// stays defined).
+/// The scan score over a reader-parameterized coordinate source — the `Value`
+/// walk's fallible [`value_coord`] or the wide families' packed walk. It runs
+/// the one [`score_packed`] shell through a [`ReaderRow`], so the reader path
+/// and the packed kernels share the guard, dispatch, and rounding chain. The
+/// skip contracts are [`query_fits`], a non-finite coordinate (the reader's
+/// `None`), and the all-zero cosine candidate; a zero query skips cosine only.
 fn similarity(
     metric: StorableMetric,
     query: &PreparedQuery<'_>,
     len: usize,
     reader: impl Fn(usize) -> Option<f64>,
 ) -> Option<f64> {
-    if !query_fits(query, len) {
-        return None;
-    }
-    match metric {
-        StorableMetric::Cosine if query.zero => None,
-        StorableMetric::Cosine => Some(cosine_score(cosine_lanes(
-            query.coords,
-            query.norm,
-            len,
-            reader,
-        )?)),
-        StorableMetric::Euclidean => Some(euclidean_score(euclidean_squared_lanes(
-            query.coords,
-            len,
-            reader,
-        )?)),
-    }
+    score_packed(metric, query, &ReaderRow { len, reader })
 }
 
 /// The one eight-lane cosine pass (ADR-0705): dot lanes and
@@ -198,14 +263,21 @@ fn cosine_lanes(
     if !any_nonzero {
         return None;
     }
-    Some(dot_sum / (query_norm * norm_sum.sqrt()))
+    Some(cosine_from_parts(dot_sum, norm_sum, query_norm))
+}
+
+/// The raw cosine from a candidate's dot product and squared norm — the one
+/// finish the reader, fused-row, and block kernels share. Callers own the
+/// zero-candidate skip: a norm of zero has no direction.
+fn cosine_from_parts(dot: f64, norm_sq: f64, query_norm: f64) -> f64 {
+    dot / (query_norm * norm_sq.sqrt())
 }
 
 /// A packed row's dot and squared norm in one fused pass, in the reader
 /// kernel's eight-lane accumulation order, so the pair equals the reader
 /// kernel's bit for bit. `widen` maps each element to the `f32` its family
 /// holds — the identity for an `f32` row, the model's decode for a two-byte
-/// family — and is monomorphized, so each caller keeps its own codegen. The
+/// family — and is fused into the accumulation (monomorphized per caller). The
 /// caller guarantees `query.len() == row.len()`.
 fn cosine_lanes_packed<T: Copy>(query: &[f64], row: &[T], widen: &impl Fn(T) -> f32) -> (f64, f64) {
     let mut dot = [0.0f64; 8];
@@ -229,20 +301,8 @@ fn cosine_lanes_packed<T: Copy>(query: &[f64], row: &[T], widen: &impl Fn(T) -> 
     (dot_sum, norm_sum)
 }
 
-/// The cosine from a packed row's dot and squared norm, with the all-zero
-/// candidate skip (`None`). The reader kernel reaches the same skip through
-/// its per-coordinate `any_nonzero` flag; a squared `f32`-exact coordinate
-/// cannot underflow in `f64`, so `norm_sq == 0.0` holds exactly when every
-/// coordinate is zero and the two spellings agree on every row.
-fn cosine_from_parts(dot: f64, norm_sq: f64, query_norm: f64) -> Option<f64> {
-    if norm_sq == 0.0 {
-        return None;
-    }
-    Some(cosine_score(dot / (query_norm * norm_sq.sqrt())))
-}
-
 /// [`cosine_lanes_packed`]'s squared-euclidean twin (the same lanes, order,
-/// and element widen).
+/// and fused element widen).
 fn euclidean_squared_lanes_packed<T: Copy>(
     query: &[f64],
     row: &[T],
@@ -382,11 +442,10 @@ fn query_norm(query: &[f64]) -> f64 {
 }
 
 /// The per-search query facts, built once (stellar round 2, std-3): the
-/// coordinates, their norm, and the all-zero guard travel together as
-/// one type, so no caller can pass a bool that contradicts the slice.
-/// (The zero guard is the exact `all(|v| *v == 0.0)` — denormal
-/// underflow can zero the norm of a nonzero query, so the norm must not
-/// derive the guard.)
+/// coordinates, their norm, and the all-zero guard travel together as one type,
+/// so no caller can pass a bool that contradicts the slice.
+/// (The zero guard is the exact `all(|v| *v == 0.0)` — denormal underflow can
+/// zero the norm of a nonzero query, so the norm must not derive the guard.)
 pub(crate) struct PreparedQuery<'a> {
     coords: &'a [f64],
     norm: f64,
