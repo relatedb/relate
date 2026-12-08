@@ -211,11 +211,16 @@ pub(crate) fn checkpoint_with(shared: &Shared, trigger: Trigger) -> Result<()> {
 }
 
 /// The explicit checkpoint (`Database::checkpoint`, `CALL db.checkpoint()`,
-/// ADR-0839): the writable gate, then the explicit trigger — the one home
-/// of that pair.
+/// ADR-0839): [`writable`] under the explicit trigger.
 pub(crate) fn explicit(shared: &Shared) -> Result<()> {
+    writable(shared, Trigger::Explicit)
+}
+
+/// The writable gate, then the trigger's checkpoint — the one home of that
+/// pair, shared by the explicit entry and the close-shaped ones.
+pub(crate) fn writable(shared: &Shared, trigger: Trigger) -> Result<()> {
     crate::shared::ensure_writable(shared)?;
-    checkpoint_with(shared, Trigger::Explicit)
+    checkpoint_with(shared, trigger)
 }
 
 pub(crate) fn wait_checkpoint_idle(shared: &Shared) -> Result<()> {

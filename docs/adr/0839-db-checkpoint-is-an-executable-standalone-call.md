@@ -55,6 +55,11 @@ An in-memory store answers like any checkpoint there (recycle only).
 
 ## Consequences
 
+- Any client allowed to run statements can trigger a checkpoint, so a
+  served store's cost bound is the same as for any write: authentication,
+  `--read-only`, and the READ access mode (which refuses the call). The
+  checkpoint serializes with other checkpoints and is not bounded by a
+  statement budget.
 - The catalogue row is truthful: listed, executable, with the declared
   columns.
 - The other rows ADR-0557 names as embedded-relevant stay catalog-only until

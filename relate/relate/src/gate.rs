@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use crate::connection::Connection;
 use crate::procedures::{call_is_write, plan_mutates_store, validate_calls};
 use crate::{Error, Result, Value};
-use relate_core::{ce_messages, ErrorKind, ListedNamespace};
+use relate_core::{ce_messages, ListedNamespace};
 use relate_executor::{is_ontology_store_op, is_ontology_write_procedure, CHECKPOINT_PROCEDURE};
 use relate_ir::{Clause, Query};
 use relate_planner::{
@@ -257,7 +257,7 @@ impl Connection {
             .all
             .iter()
             .any(|name| name == CHECKPOINT_PROCEDURE);
-        passes(self.checkpoint_gate_error(logical, namespace, calls_checkpoint))?;
+        passes(self.checkpoint_gate_error(logical, calls_checkpoint))?;
         // ADR-0116 §2 (2026-11-04): the 42N79 auto-routing gate — after
         // CALL validation (a doubly-invalid statement reports the
         // procedure error, the ordering the namespace gates below keep)
@@ -288,7 +288,7 @@ impl Connection {
         // (plan-based, like its siblings). See `access_mode_gate_error`
         // for the key — the statement's one write-attempt fact, never the
         // query type.
-        passes(self.access_mode_gate_error(logical, namespace))?;
+        passes(self.access_mode_gate_error(logical, namespace, calls_checkpoint))?;
         // The statement's transaction-mixing class (ADR-0667), then the
         // mixing gate that reads it against the open transaction's
         // history at the sequence's tail — the one gate that reads
@@ -335,31 +335,22 @@ impl Connection {
     /// checkpoint the statement's own rows never waited for), outside an
     /// explicit transaction (a checkpoint cannot publish an uncommitted
     /// overlay), and not on a connection armed [`crate::AccessMode::Read`]
-    /// (it writes the store's files).
+    /// (it writes the store's files; the access-mode gate below owns that
+    /// refusal).
     fn checkpoint_gate_error(
         &self,
         logical: &LogicalPlan,
-        namespace: ListedNamespace,
         calls_checkpoint: bool,
     ) -> Option<Error> {
         if !calls_checkpoint {
-            return None;
-        }
-        let refusal = if !logical.is_standalone_call_shape() {
-            "db.checkpoint can only be called as a standalone statement"
+            None
+        } else if !logical.is_standalone_call_shape() {
+            Some(ce_messages::checkpoint_standalone_only())
         } else if self.in_transaction() {
-            "db.checkpoint cannot run in an explicit transaction"
-        } else if self.access_mode == crate::AccessMode::Read {
-            return Some(ce_messages::write_in_read_access_mode(
-                namespace.namespace().as_str(),
-            ));
+            Some(ce_messages::checkpoint_in_transaction())
         } else {
-            return None;
-        };
-        Some(Error::semantic(format!(
-            "{}: {refusal}",
-            ErrorKind::ProcedureError.as_str()
-        )))
+            None
+        }
     }
 
     /// ADR-0742: the READ access-mode gate — a connection armed
@@ -384,8 +375,13 @@ impl Connection {
         &self,
         logical: &LogicalPlan,
         namespace: ListedNamespace,
+        calls_checkpoint: bool,
     ) -> Option<Error> {
-        (self.access_mode == crate::AccessMode::Read && plan_mutates_store(logical))
+        // `db.checkpoint` writes the store's files without mutating the
+        // graph (ADR-0839), so `plan_mutates_store` answers false for it;
+        // the one write-attempt fact is the two together.
+        (self.access_mode == crate::AccessMode::Read
+            && (plan_mutates_store(logical) || calls_checkpoint))
             .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
     }
 

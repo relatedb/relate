@@ -650,8 +650,7 @@ impl Database {
         if self.is_read_only() {
             Ok(())
         } else {
-            ensure_writable(&self.inner)?;
-            checkpoint::checkpoint_with(&self.inner, trigger)
+            checkpoint::writable(&self.inner, trigger)
         }
     }
 
