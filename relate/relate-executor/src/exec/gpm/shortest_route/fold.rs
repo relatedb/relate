@@ -124,7 +124,7 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
         else {
             return Ok(None);
         };
-        if route.filters.path.is_some() || route.filters.has_keyword_path_residual {
+        if route.admits_counted(path).is_none() {
             return Ok(None);
         }
         return plan.finish_empty(ctx.graph).map(Some);
@@ -287,6 +287,31 @@ impl<'a> ReturnPlan<'a> {
         })
     }
 
+    /// Whether this `RETURN` plan reads any variable other than `SYNTH_LEN_VAR`
+    /// (or is a non-aggregate `Plain` projection). When `false`, the consumer
+    /// depends only on `(depth, count)` and can accumulate exact counts per
+    /// depth without cloning `Row`s or hashing group keys on every partition.
+    pub(super) fn needs_row(&self) -> bool {
+        let PlanKind::Aggregate { keys, aggs, .. } = &self.kind else {
+            return true;
+        };
+        let mut vars = HashSet::new();
+        for k in keys {
+            expr_vars(k, &mut vars);
+        }
+        for agg in aggs {
+            match agg {
+                ShortAggSpec::CountAlways => {}
+                ShortAggSpec::CountNonNull(e)
+                | ShortAggSpec::CountDistinct(e)
+                | ShortAggSpec::Extreme(_, e)
+                | ShortAggSpec::Sum(e)
+                | ShortAggSpec::Avg(e) => expr_vars(e, &mut vars),
+            }
+        }
+        vars.iter().any(|v| v != SYNTH_LEN_VAR)
+    }
+
     pub(super) fn init_state(&self, graph: &crate::overlay::ExecGraph<'_>) -> Result<FoldState> {
         Ok(match &self.kind {
             PlanKind::Aggregate { keys, aggs, .. } => {
@@ -426,7 +451,7 @@ fn compile_agg(
 /// Rewrite `length(p)`, `size(relationships(p))`, and `size(nodes(p))` into
 /// `synth` (or `synth + 1`), declining (`None`) if any forbidden variable
 /// (path, relationship, or QPP inner variable) is read in any other way.
-fn rewrite_length_expr(
+pub(super) fn rewrite_length_expr(
     expr: &Expr,
     path_names: &HashSet<String>,
     forbidden: &HashSet<String>,

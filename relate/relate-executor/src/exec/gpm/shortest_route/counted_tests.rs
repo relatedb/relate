@@ -280,8 +280,8 @@ fn path_materializing_and_path_predicate_queries_decline_cleanly() {
         "MATCH p = shortestPath((a:N {id: 0})-[r:A*]->(b:N {id: 4})) RETURN r",
         // Path-dependent WHERE predicate
         "MATCH p = allShortestPaths((a:N {id: 0})-[:A*]->(b:N {id: 3})) WHERE any(n IN nodes(p) WHERE n.id = 2) RETURN count(*)",
-        // Keyword selector with clause-level path WHERE (post-filtered)
-        "MATCH p = ALL SHORTEST (a:N {id: 0})-[:A*]->(b:N) WHERE length(p) > 1 RETURN count(*)",
+        // Keyword selector with non-length path WHERE (inspects path nodes)
+        "MATCH p = ALL SHORTEST (a:N {id: 0})-[:A*]->(b:N) WHERE any(n IN nodes(p) WHERE n.id = 2) RETURN count(*)",
     ];
 
     for query in declining {
@@ -323,4 +323,41 @@ fn empty_input_rows_and_51n23_preserve_exact_semantics() {
         err.to_string().contains("ShortestPathCommonEndNodes"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn pokec_q26_q27_q28_q32_depth_only_and_length_residual_counted_fold() {
+    let g = multigraph();
+    let queries = [
+        // q26 shape: SHORTEST 1 fan with a <> b grouped by length(p)
+        "MATCH p = SHORTEST 1 (a:N {id: 0})-[:A*..2]-(b:N) WHERE a <> b RETURN length(p) AS hops, count(*) AS users ORDER BY hops",
+        // q27 shape: SHORTEST 1 fan with a <> b AND endpoint property filter
+        "MATCH p = SHORTEST 1 (a:N {id: 0})-[:A*..2]-(b:N) WHERE a <> b AND b.id >= 2 RETURN length(p) AS hops, count(*) AS users ORDER BY hops",
+        // q28 shape: SHORTEST 1 fan with a <> b AND endpoint property filter AND length(p) >= 2
+        "MATCH p = SHORTEST 1 (a:N {id: 0})-[:A*..2]-(b:N) WHERE a <> b AND b.id >= 2 AND length(p) >= 2 RETURN length(p) AS hops, count(*) AS users ORDER BY hops",
+        // q32 shape: ALL SHORTEST fan with a <> b grouped by length(p)
+        "MATCH p = ALL SHORTEST (a:N {id: 0})-[:A*..2]-(b:N) WHERE a <> b RETURN length(p) AS hops, count(*) AS paths ORDER BY hops",
+        // ALL SHORTEST with length(p) > 1 post-filter
+        "MATCH p = ALL SHORTEST (a:N {id: 0})-[:A*]->(b:N) WHERE length(p) > 1 RETURN count(*)",
+        // Row-dependent length residual + endpoint key (`needs_row = true`)
+        "MATCH p = SHORTEST 1 (a:N {id: 0})-[:A*..3]->(b:N) WHERE length(p) + b.id > 3 RETURN b.id, length(p), count(*) ORDER BY b.id",
+    ];
+
+    for query in queries {
+        let _ = take_counted_runs();
+        let (fast, _) = run(&g, query);
+        let engaged = take_counted_runs();
+        assert!(engaged > 0, "counted fold must engage for: {query}");
+
+        let (trail_route, _) = without_shortest_count(|| run(&g, query));
+        assert_eq!(
+            fast, trail_route,
+            "counted vs trail-route mismatch on: {query}"
+        );
+        assert_eq!(
+            sorted(fast),
+            gpm(&g, query),
+            "counted vs GPM mismatch on: {query}"
+        );
+    }
 }

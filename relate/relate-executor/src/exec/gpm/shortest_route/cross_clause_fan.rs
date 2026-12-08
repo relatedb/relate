@@ -12,6 +12,8 @@
 //! 64-lane multi-source BFS fan (ADR-0612) enumerates only reachable targets
 //! without materializing the `|P| × |N|` Cartesian product.
 
+use std::collections::BTreeMap;
+
 use relate_core::Result;
 use relate_ir::{
     BinaryOp, Clause, Expr, MatchMode, NodePattern, PathPattern, PatternElement, UnaryOp,
@@ -48,6 +50,13 @@ pub(super) fn drive_counted_fold(
     let mut declined = false;
     let mut stopped = false;
     let synth = SmallName::from_name(SYNTH_LEN_VAR);
+    let needs_row = plan.needs_row();
+    // Depth-only aggregate fast path: accumulate exact path counts per depth
+    // directly in a flat array (zero Row clones, zero GroupKey hashing per
+    // partition) and replay the few distinct depths once at the end.
+    const FAST_DEPTH_BUCKETS: usize = 64;
+    let mut fast_depths: Vec<u128> = Vec::new();
+    let mut deep_depths: BTreeMap<u32, u128> = BTreeMap::new();
 
     for row in driving_rows {
         if stopped {
@@ -67,22 +76,68 @@ pub(super) fn drive_counted_fold(
             &UsedSet::default(),
             MatchMode::DifferentRelationships,
             &residual,
-            &mut |erow, depth, count| match state
-                .offer(exec_ctx, plan, erow, &synth, depth, count)?
-            {
-                OfferOutcome::Continue => Ok(false),
-                OfferOutcome::Stop => {
-                    stopped = true;
-                    Ok(true)
+            needs_row,
+            &mut |erow, depth, count| {
+                if !needs_row {
+                    let d = depth as usize;
+                    if d < FAST_DEPTH_BUCKETS {
+                        if fast_depths.len() <= d {
+                            fast_depths.resize(d + 1, 0);
+                        }
+                        let Some(next) = fast_depths[d].checked_add(count) else {
+                            declined = true;
+                            return Ok(true);
+                        };
+                        fast_depths[d] = next;
+                    } else {
+                        let entry = deep_depths.entry(depth).or_insert(0);
+                        let Some(next) = entry.checked_add(count) else {
+                            declined = true;
+                            return Ok(true);
+                        };
+                        *entry = next;
+                    }
+                    return Ok(false);
                 }
-                OfferOutcome::Decline => {
-                    declined = true;
-                    Ok(true)
+                match state.offer(exec_ctx, plan, erow, &synth, depth, count)? {
+                    OfferOutcome::Continue => Ok(false),
+                    OfferOutcome::Stop => {
+                        stopped = true;
+                        Ok(true)
+                    }
+                    OfferOutcome::Decline => {
+                        declined = true;
+                        Ok(true)
+                    }
                 }
             },
         )?;
         if declined || outcome == CountedOutcome::Declined {
             return Ok(None);
+        }
+    }
+
+    if !needs_row {
+        let empty = Row::new();
+        for (d, &total) in fast_depths.iter().enumerate() {
+            if total == 0 {
+                continue;
+            }
+            match state.offer(exec_ctx, plan, &empty, &synth, d as u32, total)? {
+                OfferOutcome::Continue => {}
+                OfferOutcome::Stop => break,
+                OfferOutcome::Decline => return Ok(None),
+            }
+        }
+        for (depth, total) in deep_depths {
+            if total == 0 {
+                continue;
+            }
+            match state.offer(exec_ctx, plan, &empty, &synth, depth, total)? {
+                OfferOutcome::Continue => {}
+                OfferOutcome::Stop => break,
+                OfferOutcome::Decline => return Ok(None),
+            }
         }
     }
 
@@ -205,7 +260,7 @@ pub(super) fn try_fold_cross_clause_shortest_return(
 
     let gpm_filters = GpmFilters::resolve(ctx.graph, &fused_path);
     let caches = RouteCaches::default();
-    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params);
+    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
     let fused_slice = std::slice::from_ref(&fused_path);
     let Some(mut folded) = drive_counted_fold(
         exec_ctx,
@@ -242,7 +297,7 @@ fn endpoint_vars(path: &PathPattern) -> Option<(SmallName, SmallName)> {
     Some((first.variable.clone()?, last.variable.clone()?))
 }
 
-fn is_var_neq(expr: &Expr, a: &str, b: &str) -> bool {
+pub(super) fn is_var_neq(expr: &Expr, a: &str, b: &str) -> bool {
     match expr {
         Expr::Binary {
             op: BinaryOp::Neq,
