@@ -446,7 +446,7 @@ jobs:
       - name: Rename binary
         run: cp target/x86_64-unknown-linux-gnu/release/relate relate-linux-amd64
 
-      # The lane's vouch: the pinned container's rustc+gcc link emits no
+      # The static half: the pinned container's rustc+gcc link emits no
       # "x86 ISA needed" GNU property note at baseline, so the gate runs
       # with --pinned-toolchain — the one caller that may pass a
       # note-less binary. A note listing x86-64-v2/v3/v4 fails the
@@ -462,6 +462,47 @@ jobs:
         with:
           name: relate-linux-amd64
           path: relate-linux-amd64
+
+  # The execution half of the amd64 ISA gate, as a job of its own. It checks
+  # out the workflow's tree (never the stamped release ref) and touches the
+  # stamped build only as the downloaded `relate-linux-amd64` artifact, so no
+  # repo script runs out of a ref-overridden checkout — the same rule the
+  # build job's installer follows. The note check in that job stays the
+  # static half; this job is what catches a build raised past the baseline
+  # target-cpu or an ungated target_feature kernel.
+  cli-linux-amd64-isa:
+    name: x86-64 baseline execution (amd64 CLI)
+    needs: [cli-linux-amd64]
+    runs-on: ubuntu-latest
+    # Checkout and artifact download only.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: relate-linux-amd64
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          sccache: "false"
+          mold: "false"
+          free-disk: "false"
+          cache: "false"
+
+      - name: Install qemu-user
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-user binutils
+
+      # The model's name is not trusted: the canary must trap first.
+      - name: Prove the baseline CPU model traps POPCNT
+        run: bash scripts/check-x86-baseline-exec.sh --self-check
+
+      # One statement through the whole engine: enough for a raised
+      # target-cpu or an ungated kernel to execute its instruction, and the
+      # canary above proves the model would trap it.
+      - name: Run the amd64 CLI on the x86-64 baseline CPU
+        run: bash scripts/check-x86-baseline-exec.sh ./relate-linux-amd64 query "RETURN 1 AS n"
 
   # The Linux arm64 CLI, same pinned-container reasoning as
   # cli-linux-amd64 above: a leg that builds on the ubuntu-latest runner
@@ -545,7 +586,7 @@ jobs:
     # cli-linux-arm64 (not cli): both Linux CLI binaries come from the
     # pinned-container jobs, each lane's .deb stamped with its own
     # arch's derived floor.
-    needs: [release-owner, version, swift-stamp, cli-linux-amd64, cli-linux-arm64]
+    needs: [release-owner, version, swift-stamp, cli-linux-amd64, cli-linux-arm64, cli-linux-amd64-isa]
     # Like every secret-using publish job (ADR-0630): REPO_GPG_KEY is
     # environment-scoped, and the `release` environment's branch policy is
     # what gates a run dispatched from a non-main ref to it.
@@ -612,7 +653,7 @@ jobs:
   # a released tree, so the tag is bumped deliberately, never by drift.
   rpm-repo:
     name: RPM repository (signed)
-    needs: [release-owner, version, swift-stamp, cli-linux-amd64]
+    needs: [release-owner, version, swift-stamp, cli-linux-amd64, cli-linux-amd64-isa]
     # Same binding as apt-repo above, for the same key.
     environment: release
     runs-on: ubuntu-latest
@@ -1518,7 +1559,7 @@ jobs:
     # published tag pointing at a release commit. The npm pack jobs are part
     # of the invariant: a broken npm package blocks the tag like every other
     # artifact, so the published npm version always equals the tag.
-    needs: [version, swift-stamp, cli, cli-linux-amd64, cli-linux-arm64, apt-repo, rpm-repo, ffi, ffi-linux, android, python, java, dotnet-nupkg, npm-platform, npm-wasm, npm-main]
+    needs: [version, swift-stamp, cli, cli-linux-amd64, cli-linux-arm64, cli-linux-amd64-isa, apt-repo, rpm-repo, ffi, ffi-linux, android, python, java, dotnet-nupkg, npm-platform, npm-wasm, npm-main]
     runs-on: ubuntu-latest
     permissions:
       contents: write

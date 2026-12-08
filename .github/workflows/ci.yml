@@ -114,6 +114,10 @@ jobs:
     outputs:
       code: ${{ steps.detect.outputs.code }}
       full_ci: ${{ steps.full.outputs.full }}
+      # The ISA-baseline execution gate's path filter: the bit kernel and the
+      # build pin that governs it. Kept separate from `code` so the qemu lane
+      # runs only when the kernel (or its build pin) can have changed.
+      isa: ${{ steps.detect.outputs.isa }}
     steps:
       - name: Patch CVE-2026-111943 (eMudhra CA compromise)
         if: runner.os == 'Linux'
@@ -150,9 +154,10 @@ jobs:
         name: Detect non-doc changes
         run: |
           set -euo pipefail
-          # Manual runs always take the full suite.
+          # Manual runs always take the full suite, the ISA gate included.
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "isa=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
@@ -171,8 +176,25 @@ jobs:
           echo "changed files:"; echo "${files:-<none>}"
 
           code=false
+          isa=false
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
+            # The x86-64 baseline execution gate's scope: the bit kernel that
+            # carries a target_feature tier, the build pin that decides the
+            # compiled ISA, and the gates themselves. A change anywhere else
+            # cannot alter what the kernel emits.
+            case "$f" in
+              # Every vector kernel file, present and future, plus the vector
+              # exec tree: a new SIMD kernel in either must arm this gate.
+              relate/relate-executor/src/vector_*.rs) isa=true ;;
+              relate/relate-executor/src/exec/vector.rs) isa=true ;;
+              relate/relate-executor/src/exec/vector/**) isa=true ;;
+              scripts/check-x86-baseline-exec.sh) isa=true ;;
+              scripts/isa-baseline-canary.rs) isa=true ;;
+              scripts/check-linux-isa.sh) isa=true ;;
+              .cargo/config.toml) isa=true ;;
+              .github/workflows/ci.yml) isa=true ;;
+            esac
             case "$f" in
               # Documentation and planning trees do not affect the product.
               # docs/api/bolt is the exception: its documented examples
@@ -205,6 +227,7 @@ jobs:
           done <<< "$files"
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "isa=$isa" >> "$GITHUB_OUTPUT"
       - name: Disk headroom (telemetry)
         if: always() && runner.os == 'Linux'
         run: scripts/report-disk.sh
@@ -495,6 +518,83 @@ jobs:
       - name: Clippy (light crates)
         run: |
           cargo clippy -p relate-core -p relate-catalog             -p relate-model -p relate-parser -p relate-error             -p relate-splitter -p relate-front -p relate-formatter             -p relate-feedback             --all-targets -- -D warnings
+
+  # The bit kernel's execution gate, in one lane with two targets.
+  #
+  # x86-64: scripts/check-linux-isa.sh reads the ELF "x86 ISA needed" note,
+  # which rustc emits at no target-cpu, so it can see neither a raised
+  # target-cpu nor an ungated target_feature kernel. This lane executes the
+  # kernel under qemu-user's `qemu64` model (no POPCNT, no SSE4.x, no AVX):
+  # an instruction above the baseline traps as SIGILL.
+  #
+  # aarch64: the NEON tier is the aarch64 dispatch and has no other runtime
+  # coverage. No Linux arm64 runner label exists in this repository's CI, and
+  # the macOS lanes are barred from selecting relate-executor by the OS-matrix
+  # policy (ADR-0251 §2, scripts/check-os-matrix.py), so the tier runs as an
+  # aarch64 cross-build executed under qemu-user's cortex-a53 model (ASIMD
+  # present, as on every aarch64 CPU).
+  #
+  # Path-filtered to the kernel and its build pin, so it costs nothing on
+  # unrelated PRs; it is a full-matrix lane like the rest (a draft's executor
+  # compiles wait for ready-for-review).
+  isa-baseline:
+    name: ISA execution (x86-64 baseline, aarch64 NEON)
+    needs: [changes]
+    if: needs.changes.outputs.full_ci == 'true' && needs.changes.outputs.isa == 'true'
+    runs-on: linux-4-core-x86
+    # Checkout only; qemu-user, binutils and the aarch64 cross toolchain come
+    # from the distro mirror.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # mold: false is load-bearing — the action exports an env RUSTFLAGS,
+      # which would replace .cargo/config.toml's x86-64 baseline target-cpu
+      # pin. The gate must compile the tree exactly as the release lane does.
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          sccache: "false"
+          mold: "false"
+          free-disk: "false"
+          toolchain-targets: "aarch64-unknown-linux-gnu"
+          cache-shared-key: dev-v2
+          cache-save-if-cold-only: "true"
+          cache-workspace-crates: "true"
+
+      - name: Install qemu-user and the aarch64 cross toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            qemu-user binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            libgcc-s1-arm64-cross
+
+      # The gate must not trust the model name: a QEMU version whose qemu64
+      # gained a feature would silently blind it. The canary's only job is to
+      # execute POPCNT, and it must SIGILL under this model, or this fails.
+      - name: Prove the baseline CPU model traps POPCNT
+        run: bash scripts/check-x86-baseline-exec.sh --self-check
+
+      # The runner wrapper is prepended to the test binary's argv, so the
+      # test harness itself runs under the baseline CPU model. One named
+      # test: the differential oracle match, which executes whichever tier
+      # the model's CPUID selects (the scalar oracle here). A dropped
+      # is_x86_feature_detected guard therefore runs POPCNT and traps.
+      - name: Popcount tiers on an x86-64 baseline CPU (no POPCNT)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "bash ${{ github.workspace }}/scripts/check-x86-baseline-exec.sh"
+        run: cargo test -p relate-executor --lib -- every_tier_equals_the_scalar_oracle
+
+      # The aarch64 host libraries live under the cross sysroot the runner
+      # cannot see at the absolute interpreter path; QEMU_LD_PREFIX remaps it.
+      - name: Popcount tiers on aarch64 (NEON)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: "qemu-aarch64 -cpu cortex-a53"
+          QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
+        run: cargo test -p relate-executor --lib --target aarch64-unknown-linux-gnu -- every_tier_equals_the_scalar_oracle
 
   # The merge bar is the merged tree, not the head (AGENTS.md): PR CI builds
   # the head, the squash merge lands the head applied to main as it is at
