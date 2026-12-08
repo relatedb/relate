@@ -7,7 +7,8 @@
 //! runner, left with the corpora's move to the spec harness (ADR-0520:
 //! the harness's verifier splits in Python). A single lexical scan
 //! backs [`split_statements`], [`split_executable_statements`], and
-//! [`input_is_complete`], so they never diverge.
+//! [`input_is_complete`], so they never diverge. A single leading UTF-8
+//! byte-order mark is stripped from the input before scanning.
 
 /// Lexical scan state for statement boundaries.
 ///
@@ -26,6 +27,21 @@ struct LexState {
     in_backtick: bool,
     in_line_comment: bool,
     in_block_comment: bool,
+}
+
+/// A single leading UTF-8 byte-order mark (U+FEFF), stripped from script
+/// input before scanning.
+///
+/// Windows PowerShell prepends one when piping UTF-8 text to a program
+/// (`Get-Content -Raw q.cypher | relate query …`), and Windows editors
+/// write `.cypher` files with one. Every script-input path — CLI one-shot
+/// and piped stdin, the engine's script runner, the load surfaces' `--query`
+/// file/stdin, the REPL buffer — flows through this scanner, so the policy
+/// lives here, once. Exactly one is stripped, only at the very start: a
+/// BOM anywhere else (after leading whitespace, mid-script, doubled) is
+/// left in place for the parser to reject as `InvalidUnicodeCharacter`.
+fn strip_leading_bom(input: &str) -> &str {
+    input.strip_prefix('\u{feff}').unwrap_or(input)
 }
 
 /// A statement the scan terminated.
@@ -64,6 +80,10 @@ struct Scan {
 /// `;`-terminated, and any comment/whitespace text before it is discarded from
 /// the emitted statement.
 fn scan(input: &str) -> Scan {
+    // A single leading BOM is input decoration, not statement content
+    // (see [`strip_leading_bom`]); strip it before any scanning so it never
+    // reaches a statement's text.
+    let input = strip_leading_bom(input);
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut st = LexState::default();
@@ -516,5 +536,55 @@ mod tests {
         // block comment: `RETURN 1 /* open\n.begin` has an open comment, so it
         // must stay incomplete rather than completing on the trailing `.begin`.
         assert!(!input_is_complete("RETURN 1 /* open\n.begin"));
+    }
+
+    #[test]
+    fn test_leading_bom_is_stripped_once_at_the_start() {
+        // REL8-3054: Windows PowerShell prepends a UTF-8 BOM when piping a
+        // script; a single leading one is input decoration, not content, and
+        // never reaches a statement's text.
+        let stmts = split_statements("\u{feff}CREATE (:A); RETURN 1");
+        assert_eq!(stmts, vec!["CREATE (:A)", "RETURN 1"], "got {stmts:?}");
+        // A BOM before a dot-command still leaves the command recognizable.
+        assert_eq!(split_statements("\u{feff}.help\n"), vec![".help"]);
+        // A BOM-only script holds nothing to execute, like a whitespace-only
+        // one, and is complete.
+        assert!(split_executable_statements("\u{feff}").is_empty());
+        assert!(input_is_complete("\u{feff}"));
+        assert!(input_is_complete("\u{feff}RETURN 1;"));
+        assert!(!input_is_complete("\u{feff}MATCH (n)"));
+        assert!(input_is_complete("\u{feff}.help"));
+        // Exactly one is stripped: a doubled BOM leaves the second in the
+        // statement text, for the parser to reject as InvalidUnicodeCharacter.
+        assert_eq!(
+            split_executable_statements("\u{feff}\u{feff}RETURN 1"),
+            vec!["\u{feff}RETURN 1"]
+        );
+    }
+
+    #[test]
+    fn test_bom_elsewhere_is_kept_verbatim() {
+        // Not at the very start: after leading whitespace, mid-script (a
+        // later statement), inside a string, inside a comment — all stay
+        // verbatim (statements are whitespace-trimmed as usual, so the
+        // BOM survives the trim as statement content); the parser rejects
+        // the top-level ones as InvalidUnicodeCharacter.
+        assert_eq!(
+            split_statements(" \u{feff}RETURN 1"),
+            vec!["\u{feff}RETURN 1"]
+        );
+        assert_eq!(
+            split_statements("RETURN 1; \u{feff}RETURN 2"),
+            vec!["RETURN 1", "\u{feff}RETURN 2"]
+        );
+        assert_eq!(
+            split_statements("RETURN '\u{feff}' AS s"),
+            vec!["RETURN '\u{feff}' AS s"]
+        );
+        assert_eq!(
+            split_statements("// \u{feff}note\nRETURN 1;"),
+            vec!["// \u{feff}note\nRETURN 1"]
+        );
+        assert!(!input_is_complete(" \u{feff}RETURN 1"));
     }
 }

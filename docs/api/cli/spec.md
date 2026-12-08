@@ -184,6 +184,13 @@ relate --database ./friends "MATCH (p:Person) RETURN p.name"
 A directory named `query` is `--database query` or `--database ./query`. The
 word `query` as the first positional is the command.
 
+Script input — the positional `STATEMENT`, piped stdin, or a script file fed
+to `pull`/`push` `--query` — is split into statements by the shared scanner,
+which strips a single leading UTF-8 byte-order mark (U+FEFF) before parsing:
+PowerShell prepends one when piping a script, and Windows editors write
+`.cypher` files with one. A U+FEFF anywhere else is still a syntax error
+(`InvalidUnicodeCharacter`).
+
 The bare form is the same session (ADR-0231): `relate` with no statement
 and no command word opens the interactive shell when stdin is a terminal —
 `--database PATH` still selects the store — and prints the top-level help

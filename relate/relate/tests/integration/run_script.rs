@@ -61,3 +61,32 @@ fn a_parameter_map_with_a_type_key_stays_a_map() {
     );
     assert_eq!(envelopes[0]["rows"][0]["t"], "point");
 }
+
+#[test]
+fn a_single_leading_bom_is_stripped_not_parsed() {
+    // REL8-3054: a UTF-8 byte-order mark at the start of a script (Windows
+    // PowerShell prepends one when piping) is input decoration — stripped
+    // once, before splitting, so no statement ever sees it.
+    let (_db, mut conn) = conn();
+    let envelopes = run_script_wire(&mut conn, "\u{feff}CREATE (:A); RETURN 1 AS n", None);
+    assert_eq!(envelopes.len(), 2);
+    assert!(envelopes.iter().all(|e| e["error"].is_null()));
+}
+
+#[test]
+fn a_bom_elsewhere_is_still_a_syntax_error() {
+    // Only a *leading* BOM is decoration: mid-script (here, starting a
+    // later statement) it is content, and the parser rejects it as an
+    // invalid unicode character.
+    let (_db, mut conn) = conn();
+    let envelopes = run_script_wire(&mut conn, "RETURN 1; \u{feff}RETURN 2", None);
+    assert_eq!(envelopes.len(), 2);
+    assert!(envelopes[0]["error"].is_null());
+    let error = envelopes[1]["error"]
+        .as_str()
+        .expect("error envelope is a string");
+    assert!(
+        error.contains("invalid unicode character"),
+        "expected an invalid-unicode rejection, got: {error}"
+    );
+}
