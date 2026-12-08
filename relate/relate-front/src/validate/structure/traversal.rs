@@ -37,8 +37,8 @@ pub fn validate_traversal_bounds(
             continue;
         };
         let match_mode = match clause {
-            Clause::Match(mc) => mc.match_mode,
-            _ => MatchMode::DifferentRelationships,
+            Clause::Match(mc) => Some(mc.match_mode),
+            _ => None,
         };
         for path in patterns {
             if is_shortest_path_exempt(path, match_mode, false) {
@@ -63,11 +63,7 @@ pub fn validate_expr_traversal_bounds(
     let Some(path) = crate::ast::collect::pattern_of_expr(expr) else {
         return Ok(());
     };
-    if is_shortest_path_exempt(
-        path,
-        MatchMode::DifferentRelationships,
-        matches!(expr.kind, ExprKind::ShortestPath(_)),
-    ) {
+    if is_shortest_path_exempt(path, None, matches!(expr.kind, ExprKind::ShortestPath(_))) {
         return Ok(());
     }
     check_path_traversal_bounds(path, max_traversal_depth)
@@ -79,22 +75,29 @@ pub fn validate_expr_traversal_bounds(
 /// shortest-route engine rather than general DFS enumeration.
 fn is_shortest_path_exempt(
     path: &PatternPath,
-    match_mode: MatchMode,
+    match_mode: Option<MatchMode>,
     is_shortest_expr: bool,
 ) -> bool {
-    if match_mode == MatchMode::RepeatableElements || matches!(path.mode, Some(PathMode::Walk)) {
+    if matches!(path.mode, Some(PathMode::Walk)) {
         return false;
     }
-    is_shortest_expr
-        || path.is_shortest_path_function
-        || matches!(
-            path.selector,
-            Some(
-                PathSelector::AnyShortest
-                    | PathSelector::AllShortest
-                    | PathSelector::Shortest { .. }
-            )
-        )
+    if is_shortest_expr {
+        return true;
+    }
+    match match_mode {
+        Some(MatchMode::DifferentRelationships) => {
+            path.is_shortest_path_function
+                || matches!(
+                    path.selector,
+                    Some(
+                        PathSelector::AnyShortest
+                            | PathSelector::AllShortest
+                            | PathSelector::Shortest { .. }
+                    )
+                )
+        }
+        Some(MatchMode::RepeatableElements) | None => false,
+    }
 }
 
 fn check_path_traversal_bounds(

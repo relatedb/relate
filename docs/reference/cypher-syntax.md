@@ -89,13 +89,15 @@ RETURN n;
 ```
 
 An explicit upper bound above the traversal-depth admission limit
-(500 hops by default) is rejected at admission with
-`TraversalDepthExceeded`, a safety limit protecting against a stack
-overflow rather than a database limit. Raise it with
-`--max-traversal-depth N` (1 through 10000) or
+(500 hops by default) on a general enumeration pattern is rejected at
+admission with `TraversalDepthExceeded`, a traversal-work safety limit
+rather than a database limit. Trail-or-stricter shortest-path selectors
+and `shortestPath()` / `allShortestPaths()` expressions are exempt. Raise
+the limit with `--max-traversal-depth N` (1 through 10000) or
 `RELATE_MAX_TRAVERSAL_DEPTH`; an unbounded upper bound (`*`, `*1..`)
 is exempt because a classic walk already stops at 32 hops. See
-[ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md)
+[ADR-0466](https://github.com/relatedb/relate/blob/main/docs/adr/0466-traversal-depth-admission-limit.md),
+[ADR-0843](https://github.com/relatedb/relate/blob/main/docs/adr/0843-engine-aware-traversal-depth-limit.md),
 and [Limitations](../limitations.md#traversal-depth).
 
 #### Named paths
