@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 description = "Query-latency suite on the graph-benchmark-ldbc workload (ADR-0243)"
+# Seven binaries live here; the suite is the one a bare `cargo run -p` means
+# (the Background cadences workflow and the Makefile targets spell it that way).
+default-run = "query-latency"
 publish = false
 license.workspace = true
 
