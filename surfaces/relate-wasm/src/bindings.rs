@@ -423,7 +423,7 @@ mod tests {
         // never silently lands in the invisible parked memory store.
         let envelope = handle.execute("CREATE (:NeverLanded)", None);
         assert!(
-            envelope.contains("database is read-only"),
+            envelope.contains("in read-only mode on this Neo4j instance"),
             "the write fails closed, envelope: {envelope}"
         );
     }
@@ -437,7 +437,7 @@ mod tests {
         handle.reset().unwrap();
         let envelope = handle.execute("CREATE (:Landed)", None);
         assert!(
-            !envelope.contains("database is read-only"),
+            !envelope.contains("in read-only mode on this Neo4j instance"),
             "the fresh memory database is writable, envelope: {envelope}"
         );
         let found = handle.execute("MATCH (n:Landed) RETURN count(n) AS c", None);
