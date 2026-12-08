@@ -69,6 +69,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$out" ] || { echo "usage: $0 assemble|publish --out DIR [--natives DIR] [--dry-run]" >&2; exit 2; }
+# $out is absolute from the first use on: publish() zips the bundle from
+# inside a `cd` under $out, so a relative --out would resolve the output
+# zip against that subdirectory instead of the caller's working directory
+# — the spelling both release workflows pass, and the one the first
+# Central publish (v1.6.0) died on. One normalization at the boundary
+# where the argument is consumed, replacing assemble's own, in the
+# repo's canonical argument-path form.
+mkdir -p "$out"; out="$(CDPATH= cd -- "$out" && pwd)"
 version="$(project_version)"
 
 assemble() {
@@ -83,7 +91,6 @@ assemble() {
     [ -s "$JAVA/target/relate-$version-$kind.jar" ] \
       || { echo "missing clients/java/target/relate-$version-$kind.jar (build with the sources and javadoc goals)" >&2; exit 1; }
   done
-  mkdir -p "$out"; out="$(cd "$out" && pwd)"
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' RETURN
   mkdir -p "$work/aar/jni" "$work/stage"
