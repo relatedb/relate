@@ -169,14 +169,16 @@ pub(crate) fn match_resolved_path(
     // The used-set enters in its set form (the caller's pattern-chain
     // carrier) and walks in its arena form from here down.
     let used = UsedRels::from_set(&used);
-    if super::morsel_two_hop_intersect::try_walk_two_hop_csr_intersect(
-        ctx,
-        path,
-        rel_filters,
-        &row,
-        &used,
-        sink,
-    )? {
+    if residual.conjuncts.is_empty()
+        && super::morsel_two_hop_intersect::try_walk_two_hop_csr_intersect(
+            ctx,
+            path,
+            rel_filters,
+            &row,
+            &used,
+            sink,
+        )?
+    {
         return Ok(());
     }
     // LABS-801: the path's rel-type filters arrive resolved — the caller
