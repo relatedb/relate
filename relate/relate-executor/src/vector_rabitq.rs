@@ -14,7 +14,7 @@
 //! padded dimension, two rounds with a permutation between), not a dense
 //! random orthogonal matrix, which would be `D x D` per index.
 
-use crate::vector_popcount::and_popcount;
+use crate::vector_popcount::AndPopcount;
 
 /// Bits of the quantized query (the paper's `B_q`).
 const QUERY_BITS: usize = 4;
@@ -256,6 +256,9 @@ pub(crate) struct CompanionQuery {
     norm_qa: f64,
     q_dot_c: f64,
     q_norm: f64,
+    /// The AND-popcount tier resolved once for this search: the scan calls it
+    /// once per plane per row, so the CPU probe must not repeat there.
+    popcount: AndPopcount,
 }
 
 /// The estimator's output for one row, in the ranking's units (higher is
@@ -345,17 +348,18 @@ impl CompanionQuery {
             norm_qa,
             q_dot_c,
             q_norm,
+            popcount: AndPopcount::detect(),
         })
     }
 
     /// The estimate of the unit inner product `<o, q>` (centered, unit
     /// vectors) from one row's bits and correction factor.
     fn unit_inner_product(&self, bits: &[u64], factor: f32) -> f64 {
-        let ones = f64::from(and_popcount(bits, bits));
+        let ones = self.popcount.count(bits, bits) as f64;
         let mut weighted = 0.0f64;
         for j in 0..QUERY_BITS {
             let plane = &self.planes[j * self.words..(j + 1) * self.words];
-            weighted += f64::from(and_popcount(bits, plane)) * f64::from(1u32 << j);
+            weighted += (self.popcount.count(bits, plane) as f64) * f64::from(1u32 << j);
         }
         let sum_signed = 2.0 * (self.v_l * ones + self.delta * weighted)
             - (self.dp as f64 * self.v_l + self.delta * self.sum_qu);
