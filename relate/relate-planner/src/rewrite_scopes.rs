@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use relate_ir::{CallArgs, CallScope, Clause, Expr, MapProjectionItem, Query};
+use relate_ir::{CallArgs, CallScope, ChildScope, Clause, Expr, Query};
 use relate_names::SmallName;
 
 use crate::rewrite::{flatten_into, rewrite_part_with_outer};
@@ -30,14 +30,30 @@ use crate::stats::PatternStats;
 ///   the `WITH` (and non-empty, matching `push_match_where_down`).
 pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
     for i in 1..clauses.len() {
-        let Some((has_wildcard, passthrough)) = passthrough_with_vars(&clauses[i]) else {
+        let (left, right) = clauses.split_at_mut(i);
+        let prev = &mut left[i - 1];
+        let curr = &mut right[0];
+        let Clause::Match {
+            optional: false,
+            search: None,
+            patterns,
+            where_clause: match_where,
+            ..
+        } = prev
+        else {
             continue;
         };
-        if !preceding_match_accepts_with_where(&clauses[i - 1]) {
+        if patterns
+            .iter()
+            .any(|p| p.selector.is_some() || p.is_shortest_path_function)
+        {
             continue;
         }
-        let Clause::With { where_clause, .. } = &mut clauses[i] else {
-            unreachable!("validated by passthrough_with_vars");
+        let Some((has_wildcard, passthrough)) = passthrough_with_vars(curr) else {
+            continue;
+        };
+        let Clause::With { where_clause, .. } = curr else {
+            continue;
         };
         let Some(expr) = where_clause.take() else {
             continue;
@@ -59,13 +75,6 @@ pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
         }
         *where_clause = Expr::conjunction(kept);
         if !pushed.is_empty() {
-            let Clause::Match {
-                where_clause: match_where,
-                ..
-            } = &mut clauses[i - 1]
-            else {
-                unreachable!("validated by preceding_match_accepts_with_where");
-            };
             let mut combined = Vec::new();
             if let Some(existing) = match_where.take() {
                 flatten_into(existing, &mut combined);
@@ -112,21 +121,6 @@ fn passthrough_with_vars(clause: &Clause) -> Option<(bool, HashSet<String>)> {
         }
     }
     Some((has_wildcard, names))
-}
-
-fn preceding_match_accepts_with_where(clause: &Clause) -> bool {
-    let Clause::Match {
-        optional: false,
-        search: None,
-        patterns,
-        ..
-    } = clause
-    else {
-        return false;
-    };
-    !patterns
-        .iter()
-        .any(|p| p.selector.is_some() || p.is_shortest_path_function)
 }
 
 /// Rewrite every `SingleQuery` part and `NEXT` stage of `query`, seeding each
@@ -374,154 +368,43 @@ fn rewrite_expr_subqueries(
                 rewrite_query_with_outer(query, scope, bound, stats);
             }
         }
-        Expr::RuntimeValue(_)
-        | Expr::Null
-        | Expr::Bool(_)
-        | Expr::Int(_)
-        | Expr::Float(_)
-        | Expr::String(_)
-        | Expr::Parameter(_)
-        | Expr::Variable(_)
-        | Expr::Star
-        | Expr::CountStar
-        | Expr::DistanceMetric(_) => {}
-        Expr::Property { expr, .. }
-        | Expr::LabelPredicate { expr, .. }
-        | Expr::Unary { expr, .. }
-        | Expr::IsType { expr, .. }
-        | Expr::IsNormalized { expr, .. } => {
-            rewrite_expr_subqueries(expr, scope, bound, stats);
-        }
-        Expr::DynamicProperty { expr, key } => {
-            rewrite_expr_subqueries(expr, scope, bound, stats);
-            rewrite_expr_subqueries(key, scope, bound, stats);
-        }
-        Expr::Binary { left, right, .. } | Expr::ChronoCompare { left, right, .. } => {
-            rewrite_expr_subqueries(left, scope, bound, stats);
-            rewrite_expr_subqueries(right, scope, bound, stats);
-        }
-        Expr::Map(entries) => {
-            for (_, v) in entries {
-                rewrite_expr_subqueries(v, scope, bound, stats);
-            }
-        }
-        Expr::List(items) | Expr::PathConstruct { elements: items } => {
-            for item in items {
-                rewrite_expr_subqueries(item, scope, bound, stats);
-            }
-        }
-        Expr::Function { args, .. } => {
-            for arg in args {
-                rewrite_expr_subqueries(arg, scope, bound, stats);
-            }
-        }
-        Expr::Case {
-            when_then,
-            else_expr,
-        } => {
-            for (cond, then_e) in when_then {
-                rewrite_expr_subqueries(cond, scope, bound, stats);
-                rewrite_expr_subqueries(then_e, scope, bound, stats);
-            }
-            if let Some(e) = else_expr {
-                rewrite_expr_subqueries(e, scope, bound, stats);
-            }
-        }
-        Expr::Subscript { expr, index } => {
-            rewrite_expr_subqueries(expr, scope, bound, stats);
-            rewrite_expr_subqueries(index, scope, bound, stats);
-        }
-        Expr::Slice { expr, start, end } => {
-            rewrite_expr_subqueries(expr, scope, bound, stats);
-            if let Some(s) = start {
-                rewrite_expr_subqueries(s, scope, bound, stats);
-            }
-            if let Some(e) = end {
-                rewrite_expr_subqueries(e, scope, bound, stats);
-            }
-        }
-        Expr::ListComp {
-            ident,
-            list,
-            predicate,
-            projection,
-        } => {
-            rewrite_expr_subqueries(list, scope, bound, stats);
-            let (inner_scope, inner_bound) = extend_scope(scope, bound, &[ident]);
-            if let Some(p) = predicate {
-                rewrite_expr_subqueries(p, &inner_scope, &inner_bound, stats);
-            }
-            rewrite_expr_subqueries(projection, &inner_scope, &inner_bound, stats);
-        }
-        Expr::MapComp {
-            key_ident,
-            value_ident,
-            source,
-            predicate,
-            key_expr,
-            value_expr,
-        } => {
-            rewrite_expr_subqueries(source, scope, bound, stats);
-            let mut names: Vec<&SmallName> = vec![value_ident];
-            if let Some(k) = key_ident {
-                names.push(k);
-            }
-            let (inner_scope, inner_bound) = extend_scope(scope, bound, &names);
-            if let Some(p) = predicate {
-                rewrite_expr_subqueries(p, &inner_scope, &inner_bound, stats);
-            }
-            rewrite_expr_subqueries(key_expr, &inner_scope, &inner_bound, stats);
-            rewrite_expr_subqueries(value_expr, &inner_scope, &inner_bound, stats);
-        }
-        Expr::Quantifier {
-            ident,
-            list,
-            predicate,
-            ..
-        } => {
-            rewrite_expr_subqueries(list, scope, bound, stats);
-            let (inner_scope, inner_bound) = extend_scope(scope, bound, &[ident]);
-            rewrite_expr_subqueries(predicate, &inner_scope, &inner_bound, stats);
-        }
-        Expr::Reduce {
-            accumulator,
-            initial,
-            ident,
-            list,
-            expression,
-        } => {
-            rewrite_expr_subqueries(initial, scope, bound, stats);
-            rewrite_expr_subqueries(list, scope, bound, stats);
-            let (inner_scope, inner_bound) = extend_scope(scope, bound, &[accumulator, ident]);
-            rewrite_expr_subqueries(expression, &inner_scope, &inner_bound, stats);
-        }
-        Expr::AllReduce {
-            accumulator,
-            initial,
-            ident,
-            list,
-            expression,
-            predicate,
-        } => {
-            rewrite_expr_subqueries(initial, scope, bound, stats);
-            rewrite_expr_subqueries(list, scope, bound, stats);
-            let (inner_scope, inner_bound) = extend_scope(scope, bound, &[accumulator, ident]);
-            rewrite_expr_subqueries(expression, &inner_scope, &inner_bound, stats);
-            rewrite_expr_subqueries(predicate, &inner_scope, &inner_bound, stats);
-        }
-        Expr::MapProjection { expr, items } => {
-            rewrite_expr_subqueries(expr, scope, bound, stats);
-            for item in items {
-                if let MapProjectionItem::KeyValue { value, .. } = item {
-                    rewrite_expr_subqueries(value, scope, bound, stats);
-                }
-            }
-        }
         Expr::PatternPred { path } | Expr::ShortestPath { path, .. } => {
             rewrite_pattern_exprs(path, &mut |e| {
                 rewrite_expr_subqueries(e, scope, bound, stats);
                 true
             });
+        }
+        other => {
+            if !other.any(&mut |e| {
+                matches!(
+                    e,
+                    Expr::ExistsSubquery { .. }
+                        | Expr::CountSubquery { .. }
+                        | Expr::CollectSubquery { .. }
+                        | Expr::PatternPred { .. }
+                        | Expr::ShortestPath { .. }
+                )
+            }) {
+                return;
+            }
+            let Ok(mapped) = relate_ir::try_map_scope_children::<std::convert::Infallible>(
+                other,
+                &mut |child, child_scope| {
+                    let mut owned = child.clone();
+                    match child_scope {
+                        ChildScope::Enclosing => {
+                            rewrite_expr_subqueries(&mut owned, scope, bound, stats);
+                        }
+                        ChildScope::Element(names) => {
+                            let refs: Vec<&SmallName> = names.iter().collect();
+                            let (inner_scope, inner_bound) = extend_scope(scope, bound, &refs);
+                            rewrite_expr_subqueries(&mut owned, &inner_scope, &inner_bound, stats);
+                        }
+                    }
+                    Ok(owned)
+                },
+            );
+            *other = mapped;
         }
     }
 }
