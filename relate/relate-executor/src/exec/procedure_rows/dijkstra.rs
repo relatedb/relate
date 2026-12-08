@@ -4,11 +4,12 @@
 
 use std::cmp::Ordering as CmpOrdering;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use relate_core::tokens::{workspace_accounting, WorkspaceCharge};
 use relate_core::{Error, NodeId, Path, RelId, Result, Value};
 use relate_ir::Direction;
+use rustc_hash::FxHashMap;
 
 use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
@@ -226,8 +227,8 @@ pub(super) fn dijkstra_rows(
     let account = workspace_accounting();
     let mut charge = WorkspaceCharge::empty();
 
-    let mut dist: HashMap<NodeId, f64> = HashMap::new();
-    let mut prev: HashMap<NodeId, (NodeId, RelId)> = HashMap::new();
+    let mut dist: FxHashMap<NodeId, f64> = FxHashMap::default();
+    let mut prev: FxHashMap<NodeId, (NodeId, RelId)> = FxHashMap::default();
     let mut heap: BinaryHeap<Reverse<(OrderedCost, NodeId)>> = BinaryHeap::new();
 
     dist.insert(start_id, 0.0);
@@ -237,7 +238,8 @@ pub(super) fn dijkstra_rows(
     }
 
     let mut found_cost: Option<f64> = None;
-    let mut pops: usize = 0;
+    let mut expansions: usize = 0;
+    let mut insertions: usize = 0;
 
     while let Some(Reverse((OrderedCost(cost), u))) = heap.pop() {
         graph.cancel_tick()?;
@@ -250,9 +252,12 @@ pub(super) fn dijkstra_rows(
             found_cost = Some(cost);
             break;
         }
-        pops += 1;
         for filter in &filters {
             graph.try_for_each_neighbor_resolved(u, filter.dir, &filter.types, |rid| {
+                expansions += 1;
+                if (expansions & 0xff) == 0 {
+                    graph.cancel_tick()?;
+                }
                 let Some((src, dst)) = graph.rel_ends(rid) else {
                     return Ok(());
                 };
@@ -277,13 +282,17 @@ pub(super) fn dijkstra_rows(
                     dist.insert(peer, next_cost);
                     prev.insert(peer, (u, rid));
                     heap.push(Reverse((OrderedCost(next_cost), peer)));
+                    insertions += 1;
+                    if account && (insertions & 0x3f) == 0 {
+                        charge.resize(state_bytes(dist.len(), prev.len(), heap.len()))?;
+                    }
                 }
                 Ok(())
             })?;
         }
-        if account && (pops & 0x3f) == 0 {
-            charge.resize(state_bytes(dist.len(), prev.len(), heap.len()))?;
-        }
+    }
+    if account {
+        charge.resize(state_bytes(dist.len(), prev.len(), heap.len()))?;
     }
 
     let Some(total_weight) = found_cost else {
@@ -297,7 +306,9 @@ pub(super) fn dijkstra_rows(
     node_ids.push(cur);
     while cur != start_id {
         let Some(&(p_node, p_rel)) = prev.get(&cur) else {
-            return Ok(Vec::new());
+            return Err(Error::internal(
+                "apoc.algo.dijkstra: missing predecessor during path reconstruction",
+            ));
         };
         rel_ids.push(p_rel);
         node_ids.push(p_node);
@@ -309,14 +320,18 @@ pub(super) fn dijkstra_rows(
     let mut nodes = Vec::with_capacity(node_ids.len());
     for nid in node_ids {
         let Some(node) = graph.node(nid) else {
-            return Ok(Vec::new());
+            return Err(Error::internal(
+                "apoc.algo.dijkstra: reached node missing from graph snapshot",
+            ));
         };
         nodes.push(node);
     }
     let mut relationships = Vec::with_capacity(rel_ids.len());
     for rid in rel_ids {
         let Some(rel) = graph.rel(rid) else {
-            return Ok(Vec::new());
+            return Err(Error::internal(
+                "apoc.algo.dijkstra: reached relationship missing from graph snapshot",
+            ));
         };
         relationships.push(rel);
     }
