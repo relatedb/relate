@@ -251,7 +251,7 @@ CORS behavior:
   when that origin is allowlisted, and no such header otherwise (a 403 for
   a non-allowlisted origin stays unreadable by the browser).
 - `OPTIONS` on any route is a preflight: **204**, unauthenticated and
-  body-free, with `Access-Control-Allow-Methods: GET, POST, OPTIONS` and
+  body-free, with `Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS` and
   `Access-Control-Allow-Headers: Authorization, Content-Type, sentry-trace, baggage`, plus the
   ACAO echo when the origin is allowlisted.
 
