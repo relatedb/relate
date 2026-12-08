@@ -22,11 +22,9 @@ use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::gpm::GpmFilters;
 use crate::exec::match_folds::FoldCtx;
-use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
-use crate::UsedSet;
+use crate::exec::pushdown::flatten_and_owned;
 
-use super::counted::{run_counted_route, CountedOutcome};
-use super::fold::{is_plain_single_node_pattern, OfferOutcome, ReturnPlan, SYNTH_LEN_VAR};
+use super::fold::{drive_counted_fold, is_plain_single_node_pattern, ReturnPlan};
 use super::guard::Spelling;
 use super::RouteCaches;
 
@@ -149,38 +147,17 @@ pub(super) fn try_fold_cross_clause_shortest_return(
     let caches = RouteCaches::default();
     let exec_ctx = ExecCtx::new(ctx.graph, ctx.params);
     let fused_slice = std::slice::from_ref(&fused_path);
-    let scope = match_scope(ctx.graph, entering, fused_slice);
-    let residual = Residual {
-        conjuncts: &residual_conjuncts,
-        scope: &scope,
-    };
-
-    let mut state = plan.init_state(ctx.graph)?;
-    let mut declined = false;
-    let synth = SmallName::from_name(SYNTH_LEN_VAR);
-    let outcome = run_counted_route(
+    let Some(mut folded) = drive_counted_fold(
         exec_ctx,
+        &plan,
         &fused_path,
         &gpm_filters,
         &caches,
-        entering,
-        &UsedSet::default(),
-        MatchMode::DifferentRelationships,
-        &residual,
-        &mut |erow, depth, count| match state.offer(exec_ctx, &plan, erow, &synth, depth, count)? {
-            OfferOutcome::Continue => Ok(false),
-            OfferOutcome::Stop => Ok(true),
-            OfferOutcome::Decline => {
-                declined = true;
-                Ok(true)
-            }
-        },
-    )?;
-    if declined || outcome == CountedOutcome::Declined {
-        return Ok(None);
-    }
-
-    let Some(mut folded) = state.finish_return(ctx.graph, &plan)? else {
+        std::slice::from_ref(entering),
+        fused_slice,
+        &residual_conjuncts,
+    )?
+    else {
         return Ok(None);
     };
     // We consumed `clauses[1]` (the shortest-path MATCH) in addition to the

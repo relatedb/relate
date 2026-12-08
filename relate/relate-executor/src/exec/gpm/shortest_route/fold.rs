@@ -135,31 +135,56 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
 
     let (driving_rows, _prefix_charge) =
         expand_single_nodes(exec_ctx, ctx.rows, patterns, shortest_idx, &conjuncts)?;
-    let mut state = plan.init_state(ctx.graph)?;
+    drive_counted_fold(
+        exec_ctx,
+        &plan,
+        path,
+        &gpm_filters,
+        &caches,
+        driving_rows.as_ref(),
+        patterns,
+        &conjuncts,
+    )
+}
+
+/// Shared offer-driving adapter for single-clause (`fold.rs`) and cross-clause
+/// (`cross_clause_fan.rs`) trail-free shortest-path folds.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn drive_counted_fold(
+    exec_ctx: ExecCtx<'_>,
+    plan: &ReturnPlan<'_>,
+    path: &PathPattern,
+    gpm_filters: &GpmFilters,
+    caches: &RouteCaches,
+    driving_rows: &[Row],
+    scope_patterns: &[PathPattern],
+    conjuncts: &[Expr],
+) -> Result<Option<FoldedReturn>> {
+    let mut state = plan.init_state(exec_ctx.graph)?;
     let mut declined = false;
     let mut stopped = false;
     let synth = SmallName::from_name(SYNTH_LEN_VAR);
 
-    for row in driving_rows.iter() {
+    for row in driving_rows {
         if stopped {
             break;
         }
-        let scope = match_scope(ctx.graph, row, patterns);
+        let scope = match_scope(exec_ctx.graph, row, scope_patterns);
         let residual = Residual {
-            conjuncts: &conjuncts,
+            conjuncts,
             scope: &scope,
         };
         let outcome = run_counted_route(
             exec_ctx,
             path,
-            &gpm_filters,
-            &caches,
+            gpm_filters,
+            caches,
             row,
             &UsedSet::default(),
             MatchMode::DifferentRelationships,
             &residual,
             &mut |erow, depth, count| match state
-                .offer(exec_ctx, &plan, erow, &synth, depth, count)?
+                .offer(exec_ctx, plan, erow, &synth, depth, count)?
             {
                 OfferOutcome::Continue => Ok(false),
                 OfferOutcome::Stop => {
@@ -177,7 +202,7 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
         }
     }
 
-    state.finish_return(ctx.graph, &plan)
+    state.finish_return(exec_ctx.graph, plan)
 }
 
 pub(super) fn is_plain_single_node_pattern(pat: &PathPattern) -> bool {
