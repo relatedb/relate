@@ -49,29 +49,33 @@ pub(crate) fn f32_to_f16_bits(f: f32) -> u16 {
 
 /// Widening of an IEEE-754 binary16 bit pattern back to f32, subnormals
 /// included.
-pub(crate) fn f16_bits_to_f32(h: u16) -> f32 {
+///
+/// The one binary16 widen, shared by the model's coordinate reads and the
+/// executor's packed half-width score kernel (which decodes every coordinate
+/// in place instead of copying the row). `#[inline]` so the cross-crate
+/// kernel monomorphizes to a direct decode rather than a per-coordinate
+/// call.
+#[inline]
+pub fn f16_bits_to_f32(h: u16) -> f32 {
     let sign = u32::from(h & 0x8000) << 16;
     let man = u32::from(h & 0x03ff);
     let exp = u32::from((h >> 10) & 0x1f);
-    let bits = if exp == 0 {
-        if man == 0 {
-            sign
-        } else {
-            // Normalise the subnormal: half subnormals are `man * 2^-24`.
-            let mut m = man;
-            let mut e = 113;
-            while m & 0x0400 == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            sign | (e << 23) | ((m & 0x03ff) << 13)
-        }
+    if exp == 0 {
+        // Normalise a subnormal without a data-dependent loop: `k` is the
+        // index of the highest set mantissa bit, so the value is
+        // `(1.m) * 2^(k - 24)` and the binary32 exponent field is `103 + k`.
+        // `saturating_sub` keeps a zero mantissa from underflowing; that case
+        // selects the plain signed zero. The straight-line form (no `while`)
+        // is what lets the score kernel's dot/L2 loops vectorise.
+        let k = 31u32.saturating_sub(man.leading_zeros());
+        let subnormal = sign | ((103 + k) << 23) | ((man << (23 - k)) & 0x007f_ffff);
+        let subnormal = if man == 0 { sign } else { subnormal };
+        f32::from_bits(subnormal)
     } else if exp == 0x1f {
-        sign | 0x7f80_0000 | (man << 13)
+        f32::from_bits(sign | 0x7f80_0000 | (man << 13))
     } else {
-        sign | ((exp + 112) << 23) | (man << 13)
-    };
-    f32::from_bits(bits)
+        f32::from_bits(sign | ((exp + 112) << 23) | (man << 13))
+    }
 }
 
 /// The half-width widenings' one home (ADR-0736): a 16-bit pattern read as
@@ -105,8 +109,10 @@ pub(crate) fn f32_to_bf16_bits(f: f32) -> u16 {
 }
 
 /// Widening of a stored bfloat16 bit pattern back to f32 — exact: the
-/// pattern is the top half of a binary32.
-pub(crate) fn bf16_bits_to_f32(b: u16) -> f32 {
+/// pattern is the top half of a binary32. The bfloat16 twin of
+/// [`f16_bits_to_f32`], `#[inline]` for the same cross-crate kernel.
+#[inline]
+pub fn bf16_bits_to_f32(b: u16) -> f32 {
     f32::from_bits(u32::from(b) << 16)
 }
 
@@ -196,6 +202,43 @@ mod tests {
         assert_eq!(f16_bits_to_f32(0x7c00), f32::INFINITY);
         assert_eq!(f16_bits_to_f32(0xfc00), f32::NEG_INFINITY);
         assert!(f16_bits_to_f32(0x7e00).is_nan());
+    }
+
+    /// The branchless subnormal normalisation is exactly the earlier
+    /// data-dependent-loop form, over every binary16 pattern (zeros,
+    /// subnormals, normals, both infinities, and NaN payloads).
+    #[test]
+    fn f16_widen_matches_the_normalising_reference_for_every_pattern() {
+        fn reference(h: u16) -> f32 {
+            let sign = u32::from(h & 0x8000) << 16;
+            let man = u32::from(h & 0x03ff);
+            let exp = u32::from((h >> 10) & 0x1f);
+            let bits = if exp == 0 {
+                if man == 0 {
+                    sign
+                } else {
+                    let mut m = man;
+                    let mut e = 113;
+                    while m & 0x0400 == 0 {
+                        m <<= 1;
+                        e -= 1;
+                    }
+                    sign | (e << 23) | ((m & 0x03ff) << 13)
+                }
+            } else if exp == 0x1f {
+                sign | 0x7f80_0000 | (man << 13)
+            } else {
+                sign | ((exp + 112) << 23) | (man << 13)
+            };
+            f32::from_bits(bits)
+        }
+        for h in 0..=u16::MAX {
+            assert_eq!(
+                f16_bits_to_f32(h).to_bits(),
+                reference(h).to_bits(),
+                "pattern {h:#06x}"
+            );
+        }
     }
 
     #[test]

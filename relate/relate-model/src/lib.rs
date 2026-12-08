@@ -26,3 +26,4 @@ pub use vector::coordinates::{dimension_range_text, VectorCoordToken, VECTOR_DIM
 pub use vector::coords::{Coord, PackError, VectorCoords, DEFAULT_STORED_VECTOR_KIND};
 pub use vector::durable::{decode_durable, decode_durable_bytes, DurableError};
 pub use vector::family::VectorFamily;
+pub use vector::float16::{bf16_bits_to_f32, f16_bits_to_f32};
