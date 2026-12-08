@@ -36,7 +36,7 @@ const result = conn.query("RETURN 1 AS n");
 // result.bookmark: string | null // "relate:<n>" after an auto-commit
 //                           // write; null when it committed nothing
 // result.queryType: "r" | "w" | "rw" | "s"   (ADR-0162 wire code)
-// result.namespace: "neo4j" | "system" | "system_ontologies" (resolved)
+// result.namespace: "neo4j" | "system" (resolved)
 // result.plan: object | null — the relate.plan/v1 document (ADR-0381)
 // a seek-started MATCH nests display-only fused children (ADR-0622) — ordinary `children` entries; the wire plan marks them with `FusedInto`; this document adds `fused_into`/`fused_metrics` (null on a real operator)
 // a PROFILE operator's `actual.memo` — {probes, hits, inserts, refused, bytes, disabled_count[, kinds on the root]} — exists only when an expression memo was probed (ADR-0654); `bytes` is not part of `memory_bytes`

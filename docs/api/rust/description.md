@@ -62,7 +62,7 @@ admitted with a pinned safe graph timestamp and schema snapshot can complete
 after a later fence, without waiting for the WAL barrier. SHOW INDEXES,
 SHOW CONSTRAINTS, SHOW GRAPH TYPE, SHOW CURRENT GRAPH TYPE and SHOW DATABASES
 use the schema and theater captured with that pin; the database rows in that
-metadata are the settings of the three fixed namespaces of ADR-0116, the
+metadata are the settings of the fixed namespaces of ADR-0116, the
 only database state the catalog holds. Explicit transactions keep
 their begin-time entity pin and check health and capture committed schema and
 theater at each statement admission; their own DDL metadata stays private in
@@ -421,12 +421,10 @@ executor's validated graph configuration.
 `CREATE` / `DROP` / `SHOW INDEX` name a `(label, property)` pair in the
 catalog (ADR-0040). MATCH still seeks without them.
 
-Every store carries three fixed namespaces (ADR-0116): `neo4j` (the user
-data graph and the only writable one), `system` (the CE system database —
-SHOW commands, supported administration commands and procedure calls only,
-holding no graph data) and `system_ontologies` (visible only under the `RELATE_PREVIEW=ontology` opt-in (ADR-0593; without it the namespace is invisible — unlisted, and every route to the name fails as an unknown database, 42N00)) and not
-queryable, ADR-0229: every statement routed to it, reads included, fails
-with 42N17, except the ADR-0116 §2 administration commands). A connection's session
+Every store exposes two fixed namespaces (ADR-0116, ADR-0830): `neo4j`
+(the user data graph and the only writable one) and `system` (the CE
+system database — SHOW commands, supported administration commands and
+procedure calls only, holding no graph data). A connection's session
 namespace (`Database::connect_namespace` —
 or `Database::connect_typed` with a typed `Namespace` (ADR-0150) —
 `Connection::set_namespace` between transactions) selects where its

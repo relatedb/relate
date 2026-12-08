@@ -2,9 +2,8 @@ import Relate
 
 let db = try Database.inMemory()
 
-// connect() is connect(namespace: .neo4j); the other fixed namespaces are
-// .system and .systemOntologies (ADR-0117) — the latter visible only under
-// the `ontology` preview opt-in (ADR-0593).
+// connect() is connect(namespace: .neo4j); the other namespace is .system
+// (ADR-0117).
 let conn = try db.connect()
 try conn.query("CREATE (:Item)")
 

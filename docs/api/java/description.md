@@ -12,8 +12,8 @@ classes with 64-bit natives (ADR-0750).
 Every jar also carries the library skill for AI agents at
 `.agents/skills/relate/SKILL.md`. See `examples/BundledNative.java`.
 
-Sessions live in one of the three fixed namespaces (`neo4j`, `system`,
-`system_ontologies`; ADR-0116/ADR-0117): pick one at connect time with
+Sessions live in one of the fixed namespaces (`neo4j`, `system`;
+ADR-0116/ADR-0117): pick one at connect time with
 `Database.connect(String)` or switch between transactions with
 `Connection.setNamespace(String)`. See `examples/Namespace.java`.
 

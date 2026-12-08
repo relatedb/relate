@@ -68,13 +68,12 @@ public class DatabaseTest {
         conn.setNamespace("SYSTEM");
         conn.setNamespace("neo4j");
         assertEquals(1, ((Number) conn.query("RETURN 1 AS n").rows().get(0).get(0)).intValue());
-        // ADR-0593: system_ontologies is invisible without the `ontology`
-        // opt-in (this test process runs ungated), so the switch fails like
-        // an unknown name — and the rejection names the canonical
-        // lowercase spelling whatever case the input carried.
+        // ADR-0830: system_ontologies is hidden whatever the preview set,
+        // so the switch fails exactly like an unknown name — the rejection
+        // echoes the caller's spelling, as it does for any unknown name.
         RelateException e =
                 assertThrows(RelateException.class, () -> conn.setNamespace("System_Ontologies"));
-        assertTrue(e.getMessage().endsWith("Graph not found: system_ontologies"),
+        assertTrue(e.getMessage().endsWith("Graph not found: System_Ontologies"),
                 "unexpected message: " + e.getMessage());
     }
 

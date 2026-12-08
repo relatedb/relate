@@ -16,7 +16,7 @@ parameter semantics.
 The surface is deliberately the charter's minimal subset: no managed
 transactions, no routing or discovery endpoints, no batching. Each request is
 an independent auto-commit statement against one of the fixed namespaces
-(`neo4j`, `system`, `system_ontologies`, ADR-0116).
+(`neo4j`, `system`, ADR-0116).
 
 Authentication is the same generated-token basic-auth story as Bolt
 (ADR-0126, ADR-0232 §1): one credential — from `--auth`,

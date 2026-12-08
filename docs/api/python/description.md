@@ -7,7 +7,7 @@ releases via trusted publishing (`import relate`).
 The DB-API connection selects its session namespace at connect time
 (`relate.connect(database=":memory:", namespace="neo4j")`) and switches it
 between transactions with `Connection.set_namespace(name)`; the fixed
-namespaces are `neo4j`, `system` and `system_ontologies` (ADR-0117 §4).
+namespaces are `neo4j` and `system` (ADR-0117 §4).
 
 Every native `QueryResult` also reports *its own* statement metadata
 (ADR-0285): `result.namespace` is the statement's resolved namespace — the

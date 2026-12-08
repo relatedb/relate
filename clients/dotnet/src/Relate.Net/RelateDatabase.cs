@@ -98,8 +98,8 @@ public sealed class RelateDatabase : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Opens a connection. <paramref name="namespace"/> is the session namespace for statements
-    /// without a <c>USE</c> clause: <c>neo4j</c> (default), <c>system</c> or
-    /// <c>system_ontologies</c>, matched case-insensitively.
+    /// without a <c>USE</c> clause: <c>neo4j</c> (default) or <c>system</c>, matched
+    /// case-insensitively.
     /// </summary>
     /// <exception cref="RelateException">The namespace does not exist.</exception>
     /// <exception cref="ObjectDisposedException">The database has been disposed.</exception>

@@ -1,4 +1,4 @@
-//! The process-wide preview-opt-in test fixture (ADR-0378, ADR-0593).
+//! The process-wide preview-opt-in test fixture (ADR-0378).
 //!
 //! `Database::open` reads `RELATE_PREVIEW` once per open, and a test
 //! binary runs its tests on threads sharing one environment — so the
@@ -17,10 +17,9 @@ pub fn set_preview_once(features: &str) {
     ONCE.call_once(|| std::env::set_var("RELATE_PREVIEW", features));
 }
 
-/// Opt this test process into the `ontology` preview feature
-/// (ADR-0378/ADR-0593): the fixed-argument spelling of
-/// [`set_preview_once`], for the feature row gating the `db.ontology.*`
-/// procedures and the `system_ontologies` namespace visibility.
+/// Opt this test process into the `ontology` preview feature (ADR-0378):
+/// the fixed-argument spelling of [`set_preview_once`], for the feature
+/// row gating the `db.ontology.*` procedures.
 pub fn preview_ontology() {
     set_preview_once("ontology");
 }

@@ -412,10 +412,8 @@ the cap) until the next such operation or shutdown.
 
 ## Namespaces and expected client noise
 
-`{databaseName}` selects one of the fixed namespaces `neo4j`, `system`,
-`system_ontologies` (ADR-0116). `system_ontologies` is visible only under
-`RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in selecting it fails
-the same way. An unknown name fails with **404** and code
+`{databaseName}` selects one of the fixed namespaces `neo4j` or `system`
+(ADR-0116, ADR-0830). An unknown name fails with **404** and code
 `42N00` in the error envelope.
 
 Expected client noise: Neo4j Browser probes `https://<host>:<port>/` before
@@ -835,7 +833,7 @@ HTTP status and `code` by failure:
 | 400 | `42N02` | a statement references a parameter missing from `parameters` |
 | 400 | `22G03` | type error |
 | 400 | `51N27` | unsupported database-administration command (ADR-0116) |
-| 400 | `42N18` | write against the read-only `system_ontologies` namespace |
+| 400 | `42N18` | write against a read-only store |
 | 400 | `22N20` / `22N21` / `22N23` / `22N24` / `22G03` | a `point()` map rejection at its own site: dimension mismatch, unknown srid or crs, latitude out of range, non-finite coordinate, wrong-typed argument (code `Neo.ClientError.Statement.ArgumentError`, ADR-0559) |
 | 400 | `42000` | any other caller-facing engine error |
 | 507 | `42000` | engine `Capacity`: the graph cap, the 256 MiB expression cap, or the 64 MiB per-commit WAL payload cap (ADR-0494) — the message names the cap and, for the commit cap, the batching remedy (`CALL { … } IN TRANSACTIONS OF n ROWS` or client-side batches); never the generic 500. Inside a transaction the commit cap is refused on the statement that takes the transaction's redo over it (ADR-0604), so the reply carries the refusal, not the later commit |

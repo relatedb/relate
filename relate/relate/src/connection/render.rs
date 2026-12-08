@@ -33,7 +33,7 @@ use relate_planner::LogicalPlan;
 pub(super) struct RenderFacts<'a> {
     pub(super) logical: &'a LogicalPlan,
     pub(super) admin: bool,
-    pub(super) namespace: relate_core::Namespace,
+    pub(super) namespace: relate_core::ListedNamespace,
     /// ADR-0221's statement clock and the admission's measured timing —
     /// the EXPLAIN render stamps its result from them.
     pub(super) started: Instant,
@@ -108,7 +108,7 @@ impl Connection {
         // The estimates (ADR-0218) read the store under a read guard, like
         // the plan's own admission above.
         let _read = self.inner.read_guard()?;
-        let view = self.notification_view(&_read, facts)?;
+        let view = self.notification_view(&_read, facts);
         let stats = crate::stats::GraphPatternStats::new(&self.inner.graph, params);
         let timing = || {
             // LABS-1120: the EXPLAIN path carves nothing out of its
@@ -138,7 +138,7 @@ impl Connection {
         .derive(facts.logical)?;
         Ok(explain::explain_result(
             facts.logical,
-            facts.namespace,
+            facts.namespace.into(),
             facts.qtype,
             timing,
             &stats,
@@ -182,10 +182,9 @@ impl Connection {
     ///
     /// The enrichment is a **rendering detail and never discards the
     /// finished result** (ADR-0319: the statement admitted its read and
-    /// its rows came off its own pinned snapshot): a refused guard, an
-    /// unresolved namespace or a failed notification derivation keeps
-    /// the rows un-enriched — one policy, stated here, at its three
-    /// fallback sites.
+    /// its rows came off its own pinned snapshot): a refused guard or a
+    /// failed notification derivation keeps the rows un-enriched — one
+    /// policy, stated here, at its two fallback sites.
     fn profile_enrich(
         &self,
         facts: &RenderFacts<'_>,
@@ -197,10 +196,7 @@ impl Connection {
         let Some(_read) = self.inner.read_guard().ok() else {
             return result;
         };
-        let view = match self.notification_view(&_read, facts) {
-            Ok(view) => view,
-            Err(_) => return result,
-        };
+        let view = self.notification_view(&_read, facts);
         let statement = match (explain::NotificationInputs {
             view: &view,
             params,

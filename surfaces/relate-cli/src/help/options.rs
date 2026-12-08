@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use crate::flags::codec_names;
+use crate::flags::{codec_names, namespace_names};
 
 /// One entry of the query-run options block: the headline line and its
 /// continuation lines, kept together so a mid-block insertion cannot
@@ -322,19 +322,8 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
         flags: &["--load-csv-remote"],
     },
     OptionEntry {
-        headline: "  --namespace NAME     Session namespace (neo4j|system|system_ontologies; default neo4j)",
-        continuation: &[
-            "                       system_ontologies is visible only under the",
-            "                       ontology preview opt-in (RELATE_PREVIEW,",
-            "                       --preview, or the store's relate.yaml):",
-            "                       without it the store opens but the session",
-            "                       connect fails with",
-            "                       'Graph not found: system_ontologies' (exit 6) and",
-            "                       SHOW DATABASES lists the two Community Edition",
-            "                       rows; with it the namespace is visible but not",
-            "                       queryable (only the administration commands run",
-            "                       from there)",
-        ],
+        headline: "  --namespace NAME     Session namespace ({namespaces}; default neo4j)",
+        continuation: &[],
         flags: &["--namespace"],
     },
     OptionEntry {
@@ -460,6 +449,8 @@ pub(crate) const PLACEHOLDERS: &[(&str, PlaceholderProvider)] = &[
     // The flag's values — the codec names, from the one vocabulary list
     // (flags::snapshot_format).
     ("{formats}", |_| codec_names("|")),
+    // The listed namespaces (ADR-0830: a hidden one is never named).
+    ("{namespaces}", |_| namespace_names("|")),
 ];
 
 /// Fill an entry line's build- and caller-dependent placeholders from

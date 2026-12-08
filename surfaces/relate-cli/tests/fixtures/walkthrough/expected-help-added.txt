@@ -41,13 +41,4 @@
                        Attach the value (--read-only=live); once per run.
   --load-csv-max-bytes SIZE  Per-file LOAD CSV byte cap, 1 to 64 MiB (bytes, mb/mib/gb/gib; default 8 MiB; overrides RELATE_LOAD_CSV_MAX_BYTES)
   --load-csv-remote    Allow LOAD CSV to fetch http(s) URLs (default denied; redirects followed, an https URL never downgrades; read under the per-file cap, --load-csv-max-bytes, default 8 MiB)
-                       system_ontologies is visible only under the
-                       ontology preview opt-in (RELATE_PREVIEW,
-                       --preview, or the store's relate.yaml):
-                       without it the store opens but the session
-                       connect fails with
-                       'Graph not found: system_ontologies' (exit 6) and
-                       SHOW DATABASES lists the two Community Edition
-                       rows; with it the namespace is visible but not
-                       queryable (only the administration commands run
-                       from there)
+  --namespace NAME     Session namespace (neo4j|system; default neo4j)

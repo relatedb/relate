@@ -8,3 +8,4 @@
                        overflow on small-stack platforms.
                        refused for .rl and :memory:). Attach the value
                        (--read-only=live); once per run.
+  --namespace NAME     Session namespace (neo4j|system|system_ontologies; default neo4j)

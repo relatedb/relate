@@ -8,25 +8,19 @@
 //! error naming the known names — never a silent ignore.
 //!
 //! Only syntax-extending features gate: a purely additive function name
-//! never needs the opt-in, so it never lands in this registry. Four
+//! never needs the opt-in, so it never lands in this registry. Three
 //! gate classes are recorded exceptions. (a) ADR-0378, widened by
-//! ADR-0593 and ADR-0741: a built-in surface whose contract tracks a
-//! non-final external spec — the `ontology` row gates the
-//! `db.ontology.*` procedure family, the `dbms.listCapabilities` row
-//! `ontology.supported_version`, and, through the namespace registry's
-//! one fixed-namespace → feature mapping, the `system_ontologies`
-//! namespace's visibility. (b) ADR-0497: a
+//! ADR-0741: a built-in surface whose contract tracks a non-final
+//! external spec — the `ontology` row gates the `db.ontology.*`
+//! procedure family and the `dbms.listCapabilities` row
+//! `ontology.supported_version`. (b) ADR-0497: a
 //! *name admission* gate — a function name an approved CIP adds that no
 //! reference release ships, or one the corpus records as unreachable
 //! (`coll-zip`, `coll-has`, `gql-stddev-aliases`). A name
 //! gate hides a name; it never widens grammar, and its disabled form is the
 //! registry's ordinary unknown-function rejection rather than the authored
 //! error below: a name that must not exist cannot be named in an error
-//! without advertising it. (c) ADR-0593: a fixed namespace's visibility —
-//! the name-gate rule in namespace form, so a hidden database is
-//! indistinguishable from an unknown one at every resolution site: listed
-//! by no catalog, rejected by the site's own unknown-database path, never
-//! the authored error. (d) ADR-0703: a *storage representation* — the
+//! without advertising it. (c) ADR-0703: a *storage representation* — the
 //! `vortex-store` row gates an experimental property store's attach at
 //! `Database::open` itself, so its disabled form is not an error at all:
 //! the default compact records answer unchanged, and no statement can ask
@@ -127,8 +121,6 @@ pub enum GateSite {
     NameAdmission,
     /// Procedure dispatch gates a built-in procedure family.
     ProcedureDispatch,
-    /// The namespace registry hides a fixed namespace.
-    Namespace,
     /// A `dbms.listCapabilities` row lists only while the opt-in is set —
     /// a row-content gate, not a call gate: the procedure stays callable
     /// and its always-on rows are unchanged.
@@ -143,9 +135,8 @@ pub enum GateSite {
 /// the site is declared and no consumer re-lists the sites it does not
 /// own. The front owns the parse options, the AST detectors and the one
 /// graph-type walk; everything else belongs to a consumer outside the
-/// front (function admission, procedure dispatch, the namespace
-/// mapping, the capability-row producer, the evaluator, the open-time
-/// attach).
+/// front (function admission, procedure dispatch, the capability-row
+/// producer, the evaluator, the open-time attach).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GateOwner {
     /// [`GateSite::ParseOption`]'s owner.
@@ -170,7 +161,6 @@ impl GateSite {
             GateSite::GraphTypeMembership => GateOwner::GraphTypeWalk,
             GateSite::NameAdmission
             | GateSite::ProcedureDispatch
-            | GateSite::Namespace
             | GateSite::CapabilityListing
             | GateSite::GatedElsewhere => GateOwner::External,
         }
@@ -187,7 +177,6 @@ impl GateSite {
         GateSite::GraphTypeMembership,
         GateSite::NameAdmission,
         GateSite::ProcedureDispatch,
-        GateSite::Namespace,
         GateSite::CapabilityListing,
         GateSite::GatedElsewhere,
     ];
@@ -391,18 +380,16 @@ preview_feature_registry! {
     ),
     (
         Ontology,
-        "The ontology feature's whole dialect surface: the `db.ontology.*` procedures \
+        "The ontology feature's dialect surface: the `db.ontology.*` procedures \
          (ADR-0378: the first non-syntax extension of ADR-0371's scope policy — the \
-         family's contract tracks the non-final Ontology Graph Spec and CIP-287), the \
-         `system_ontologies` namespace's visibility through the namespace registry's \
-         mapping (ADR-0593 — the namespace exists to host this feature's stored \
-         document, so its listing advertises the same non-final surface the procedures \
-         do), and the `dbms.listCapabilities` row `ontology.supported_version` \
-         (ADR-0741 — the supported-spec-version fact ontology tooling reads, absent \
-         while the opt-in is off like every other surface of the feature). Row, \
-         mapping and gates are removed once the spec and CIP-287 are final.",
+         family's contract tracks the non-final Ontology Graph Spec and ontology-privileges \
+         proposal) and the \
+         `dbms.listCapabilities` row `ontology.supported_version` (ADR-0741 — the \
+         supported-spec-version fact ontology tooling reads, absent while the opt-in is \
+         off like every other surface of the feature). Row and gates are removed once \
+         the spec and the proposal are final.",
         "ontology",
-        [GateSite::ProcedureDispatch, GateSite::Namespace, GateSite::CapabilityListing]
+        [GateSite::ProcedureDispatch, GateSite::CapabilityListing]
     ),
     (
         ObfuscatedLiterals,

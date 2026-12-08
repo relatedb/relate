@@ -1,6 +1,6 @@
 //! The pinned Neo4j CE error-text suffixes for the fixed-namespace tests
 //! (testdata/ce-errors/neo4j-ce.json) and the authored texts the suites
-//! pin (the not-queryable refusal, the conclude rule).
+//! pin (the conclude rule).
 
 /// The 42NA9 family's one sentence — the single literal behind both
 /// [`WITH_ON_SYSTEM_SUFFIX`] and [`CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX`]
@@ -14,18 +14,6 @@ macro_rules! clauses_not_allowed_on_system {
 /// CE 42N17 suffix (ADR-0116 §4; testdata/ce-errors/neo4j-ce.json
 /// `system_data_clause`).
 pub const SYSTEM_CLAUSES_SUFFIX: &str = "The system database supports a restricted set of Cypher clauses. The supported clause structure for procedure calls is: CALL, YIELD, RETURN. YIELD and RETURN clauses are optional. The order of the clauses is fixed and each can only occur once.";
-/// CE 42N18 text (ADR-0116 §4/§9; CE appends "on this Neo4j instance." to
-/// the ADR wording — testdata/ce-errors/neo4j-ce.json `read_only_write`).
-/// Still the recorded CE text for read-only databases; the
-/// `system_ontologies` gate no longer uses it (ADR-0229 §2).
-pub const READ_ONLY_SUFFIX: &str =
-    "No write operations are allowed on this database. The database is in read-only mode on this Neo4j instance.";
-/// The authored 42N17 text every non-administration statement routed to
-/// `system_ontologies` fails with (ADR-0229 §2: reads included,
-/// EXPLAIN-wrapped included). Not CE-pinned — live CE allows reads on the
-/// namespace, so the fixture carries no case for it.
-pub const NOT_QUERYABLE_SUFFIX: &str =
-    "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead.";
 /// The conclude rule's refusal — the engine's 42N71-family spelling, the
 /// family CE names "Query cannot conclude with CALL" (REL8-2594 pins the
 /// result-returning subquery call beside the feeding tails and the
@@ -65,3 +53,13 @@ pub const USE_WITH_ADMIN_SUFFIX: &str =
 /// is appended by the caller.
 pub const NEEDS_SYSTEM_DATABASE_SUFFIX: &str =
     "This is an administration command and it should be executed against the system database: ";
+
+/// CE 42NA7 text (ADR-0116 §3, §7; testdata/ce-errors/neo4j-ce.json
+/// `byelementid_unknown`): an element id naming no database, echoed inside
+/// CE's backticks — the one spelling the `USE` routing suite and the
+/// hidden-namespace assertion share.
+pub fn element_id_no_namespace_suffix(id: &str) -> String {
+    format!(
+        "No database is corresponding to `graph.byElementId({id})`. Verify that the elementId is correct."
+    )
+}

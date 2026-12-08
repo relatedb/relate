@@ -123,7 +123,7 @@ public final class Database: Sendable {
     }
 
     /// A new connection whose session namespace is `namespace` (ADR-0117):
-    /// one of the three fixed namespaces.
+    /// `.neo4j` or `.system`; a hidden namespace fails as unknown.
     public func connect(namespace: DatabaseNamespace) throws(RelateError) -> Connection {
         try connect(namespaceNamed: namespace.rawValue)
     }
@@ -228,8 +228,8 @@ public final class Connection {
         _ = relate_disconnect(handle)
     }
 
-    /// Changes the session namespace to one of the three fixed namespaces;
-    /// only allowed between transactions.
+    /// Changes the session namespace to `.neo4j` or `.system`; only
+    /// allowed between transactions.
     public func setNamespace(_ namespace: DatabaseNamespace) throws(RelateError) {
         try setNamespace(named: namespace.rawValue)
     }

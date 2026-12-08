@@ -22,8 +22,8 @@
 //! - [`access`] — the one read/write/schema clause fold over a statement,
 //!   shared by [`namespaces`] and [`query_type`]
 //! - [`namespaces`] — the ADR-0116 namespace classifiers (§2
-//!   database-administration commands, §4 `system` / `system_ontologies`
-//!   gates, read/write classification); the §3 `USE` rules live in
+//!   database-administration commands, §4 `system` gate, read/write
+//!   classification); the §3 `USE` rules live in
 //!   [`use_target`]
 //! - [`query_type`] — the Neo4j Query API v2 `queryType` classifier
 //!   (r / w / rw / s), a projection of the shared [`access`] fold plus the

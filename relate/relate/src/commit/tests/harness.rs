@@ -107,7 +107,7 @@ impl Vfs for FaultVfs {
 /// A `Connection` built by hand for tests that probe internals
 /// (`shared` must stay alive while the connection is used).
 pub(super) fn raw_connection(shared: &Arc<Shared>) -> crate::Connection {
-    crate::connection::fresh(Arc::clone(shared), relate_core::Namespace::Neo4j)
+    crate::connection::fresh(Arc::clone(shared), relate_core::ListedNamespace::Neo4j)
 }
 
 /// The number of racing sides the ADR-0439 race helpers drive.

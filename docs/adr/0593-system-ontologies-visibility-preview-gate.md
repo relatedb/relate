@@ -3,7 +3,8 @@ type: adr
 area: engine
 claim: 1a477fc2a38fd2b9a1f1dbf41b2e066877a51ef2
 name: 0593-system-ontologies-visibility-preview-gate
-status: proposed
+status: superseded
+status_note: by [ADR-0830](./0830-hidden-namespaces.md)
 tags:
   - namespaces
   - ontology
@@ -13,6 +14,7 @@ REFERENCES:
   - "[[adr/0229-remove-system-ontologies-cypher-surface]]"
   - "[[adr/0371-preview-feature-gating]]"
   - "[[adr/0378-ontology-procedures-preview-gate]]"
+  - "[[adr/0830-hidden-namespaces]]"
 ---
 
 # ADR-0593: Hide the `system_ontologies` namespace behind the ontology preview opt-in
@@ -114,3 +116,9 @@ invisible everywhere the dialect can name, list or select a database.
 - **Client surfaces need no code change:** names stay valid wire shape
   and the engine refusal renders as the ordinary connect error. Docs,
   examples and the CLI skill references change in the same change.
+
+## Later references
+
+[ADR-0830](./0830-hidden-namespaces.md) supersedes this decision: `system_ontologies` is hidden
+always, whatever the preview set, and the `ontology` opt-in no longer
+touches namespace visibility.

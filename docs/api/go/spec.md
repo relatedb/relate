@@ -18,7 +18,7 @@ result, err := conn.QueryParams("RETURN $n AS n", map[string]any{"n": 1})
 // result.Columns []string
 // result.Rows [][]any            — decoded cells, see "Values" below
 // result.QueryType QueryType     — QueryTypeRead | QueryTypeWrite | QueryTypeReadWrite | QueryTypeSchema (ADR-0162)
-// result.Namespace Namespace     — NamespaceNeo4j | NamespaceSystem | NamespaceSystemOntologies (ADR-0117)
+// result.Namespace Namespace     — NamespaceNeo4j | NamespaceSystem (ADR-0117)
 // result.Bookmark string         — auto-commit bookmark, or "" (ADR-0502 §7)
 // result.Stats Stats             — the 11 mutation counters, zeros included (ADR-0216)
 // result.Plan *PlanDocument      — the relate.plan/v1 document (ADR-0381), nil on a plain run
@@ -211,8 +211,7 @@ alive:
   reports `QueryTypeWrite` and creates nothing.
 - `Result.Namespace` — the statement's *resolved* namespace (ADR-0117 §7)
   as the typed `Namespace` vocabulary: exactly `NamespaceNeo4j`
-  (`"neo4j"`), `NamespaceSystem` (`"system"`) or
-  `NamespaceSystemOntologies` (`"system_ontologies"`); the decoder refuses
+  (`"neo4j"`) or `NamespaceSystem` (`"system"`); the decoder refuses
   any other value as an ABI contract violation. This is the `USE`
   target when the statement carries a `USE` clause, otherwise the session
   namespace; a `USE`-routed statement reports its target without changing
@@ -293,13 +292,10 @@ See [`examples/classify.go`](examples/classify.go).
 
 **Byte arrays (ADR-0327).** The engine's statement-scoped byte array enters only through Bolt or a Rust `Value::Bytes` parameter, never through this surface's own parameters. A result value holding one renders as a list of integers 0–255 (the `value_to_cypher` crossing) and its column stamps `BINARY`; byte arrays cannot be stored as properties.
 
-Namespaces (ADR-0117) are the fixed set `neo4j`, `system`,
-`system_ontologies`, matched case-insensitively; the namespace is the session
-default for statements without a `USE` clause. An unknown name fails with a
-message ending `Graph not found: <name>` (ADR-0146). `system_ontologies` is
-visible only under `RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in
-`ConnectNamespace`/`SetNamespace` with it fail with the same rejection, and
-`SHOW DATABASES` lists the two CE rows.
+Namespaces (ADR-0117) are the fixed set `neo4j` and `system`, matched
+case-insensitively; the namespace is the session default for statements
+without a `USE` clause. Any other name fails with a message ending `Graph
+not found: <name>` (ADR-0146).
 `SetNamespace` fails while an explicit transaction is open with a message
 ending `Cannot change the namespace while a transaction is open.`
 

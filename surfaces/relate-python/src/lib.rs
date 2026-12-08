@@ -204,12 +204,8 @@ fn native_error(
 /// each commit and is checkpointed by `flush()` / `close()`.
 ///
 /// The optional second argument selects the session namespace (ADR-0117 §4):
-/// `"neo4j"` (default), `"system"` or `"system_ontologies"`, matched
-/// case-insensitively. `system_ontologies` is visible only under the
-/// `ontology` preview opt-in (ADR-0593) — `RELATE_PREVIEW`, this class's
-/// `preview` keyword (ADR-0719), or the store's `relate.yaml`: without the
-/// opt-in connecting to it fails with the ordinary `Graph not found`
-/// rejection, like an unknown name.
+/// `"neo4j"` (default) or `"system"`, matched case-insensitively. Any
+/// other name fails with the ordinary `Graph not found` rejection.
 ///
 /// The keyword-only `preview` argument is the typed preview opt-in
 /// (ADR-0719): a comma-separated feature-name list, the same grammar as
@@ -516,8 +512,7 @@ impl Database {
     }
 
     /// The session namespace this connection's statements run in when they
-    /// carry no `USE` clause (ADR-0117 §4): `neo4j`, `system` or
-    /// `system_ontologies`.
+    /// carry no `USE` clause (ADR-0117 §4): `neo4j` or `system`.
     fn namespace(&self, py: Python<'_>) -> PyResult<String> {
         Ok(self.lock_conn(py)?.namespace().to_string())
     }

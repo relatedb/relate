@@ -170,6 +170,42 @@ def notification_smoke(driver):
     print("notification smoke: ending summary carries the cartesian notification")
 
 
+def assert_database_not_found(call, name):
+    """Run `call` and pin the CE unknown-database failure the driver sees:
+    the `Graph not found: <name>` text with Neo4j's DatabaseNotFound code."""
+    try:
+        call()
+    except ClientError as e:
+        assert f"Graph not found: {name}" in str(e), e
+        assert e.code == "Neo.ClientError.Database.DatabaseNotFound", e
+        return
+    raise AssertionError(f"a query routed to {name!r} must fail")
+
+
+def namespace_smoke(driver):
+    # ADR-0117 §7: `database_` selects the namespace per query; `system`
+    # lists the two listed namespaces (ADR-0830: a hidden one never shows,
+    # whatever the preview set).
+    records, _, _ = driver.execute_query("SHOW DATABASES", database_="system")
+    assert sorted(r["name"] for r in records) == ["neo4j", "system"], records
+    # A hidden namespace is unknown to the driver's database selection —
+    # the same DatabaseNotFound failure as a name that never existed.
+    assert_database_not_found(
+        lambda: driver.execute_query(
+            "MATCH (n) RETURN count(n) AS c", database_="system_ontologies"
+        ),
+        "system_ontologies",
+    )
+
+    # An unknown database surfaces the CE text to the driver, with Neo4j's
+    # DatabaseNotFound code (LABS-323 finding D-46).
+    def unknown_session():
+        with driver.session(database="nosuch") as session:
+            session.run("RETURN 1 AS n").consume()
+
+    assert_database_not_found(unknown_session, "nosuch")
+
+
 def main():
     driver = GraphDatabase.driver(bolt_uri("RELATE_BOLT_PORT_IDENTITY"),
                                   auth=("neo4j", "unused"))
@@ -191,33 +227,7 @@ def main():
     path_smoke(driver)
     plan_smoke(driver)
     notification_smoke(driver)
-    # ADR-0117 §7 + ADR-0229 §1/§2: `database_` selects the namespace per
-    # query — the one statement kind that still runs while routed to
-    # `system_ontologies` is the administration set (ADR-0116 §2), and a
-    # data query routed there fails with the 42N17 text.
-    records, _, _ = driver.execute_query(
-        "SHOW DATABASES", database_="system_ontologies"
-    )
-    assert len(records) == 3
-    try:
-        driver.execute_query(
-            "MATCH (n) RETURN count(n) AS c", database_="system_ontologies"
-        )
-        raise AssertionError("a data query on system_ontologies must fail")
-    except ClientError as e:
-        assert (
-            "This database is not queryable. Use the db.ontology.* procedures "
-            "on the user database 'neo4j' instead." in str(e)
-        ), e
-    # An unknown database surfaces the CE text to the driver, with Neo4j's
-    # DatabaseNotFound code (LABS-323 finding D-46).
-    try:
-        with driver.session(database="nosuch") as session:
-            session.run("RETURN 1 AS n").consume()
-        raise AssertionError("session(database='nosuch') must fail")
-    except ClientError as e:
-        assert "Graph not found: nosuch" in str(e), e
-        assert e.code == "Neo.ClientError.Database.DatabaseNotFound", e
+    namespace_smoke(driver)
     # The LABS-323 compat fixes the official driver can observe, each
     # block tagged with its finding ids (tests/compat_driver_smoke.py).
     compat_driver_smoke.run(driver)

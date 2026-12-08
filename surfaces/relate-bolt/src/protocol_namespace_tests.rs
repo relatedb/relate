@@ -1,8 +1,9 @@
 //! Namespace / db-routing protocol tests (ADR-0117 §7): the RUN/BEGIN `db`
 //! extra, absent/null/empty `db` fallbacks, no carry-over between requests,
 //! BEGIN-time transaction namespace inheritance, `db` no-ops while a
-//! transaction is open, unknown-db FAILUREs, non-canonical casing,
-//! USE-target echo, and DISCARD `db`.
+//! transaction is open, unknown-db FAILUREs (a hidden namespace's name
+//! included, ADR-0830), non-canonical casing, USE-target echo, and DISCARD
+//! `db`.
 use super::*;
 use crate::failures::REQUEST_INVALID_CODE;
 use crate::packstream::Pack;
@@ -47,14 +48,15 @@ fn run_and_pull(client: &mut TcpStream, cypher: &str, shape: RunShape) -> RunAnd
     (records, success_map(summary))
 }
 
-/// Assert `fields` is the unknown-database FAILURE with the CE text.
-fn assert_unknown_db_failure(fields: &Pack) {
+/// Assert `fields` is the unknown-database FAILURE with the CE text for
+/// `name`.
+fn assert_unknown_db_failure(fields: &Pack, name: &str) {
     assert_eq!(
         field(fields, "code"),
         "Neo.ClientError.Database.DatabaseNotFound"
     );
     assert!(
-        field(fields, "message").ends_with("Graph not found: nosuch"),
+        field(fields, "message").ends_with(&format!("Graph not found: {name}")),
         "FAILURE message must end with the CE text: {}",
         field(fields, "message")
     );
@@ -81,12 +83,12 @@ fn run_extra_db_selects_the_namespace_for_that_request() {
     let (records, pull) = run_and_pull(
         &mut client,
         "SHOW DATABASES",
-        RunShape::ThreeField(db_extra(Pack::String("system_ontologies".into()))),
+        RunShape::ThreeField(db_extra(Pack::String("system".into()))),
     );
-    // ADR-0229: system_ontologies answers administration commands, not
-    // graph queries.
-    assert_eq!(records.len(), 3);
-    assert_eq!(success_db(&pull), "system_ontologies");
+    // `system` answers administration commands, not graph queries; the
+    // listing is the two listed namespaces (ADR-0830).
+    assert_eq!(records.len(), 2);
+    assert_eq!(success_db(&pull), "system");
 
     // No carry-over: the next RUN without `db` is back in `neo4j`.
     let (_, pull) = run_and_pull(&mut client, "MATCH (n) RETURN count(n)", RunShape::TwoField);
@@ -117,17 +119,14 @@ fn run_extra_db_absent_null_or_empty_means_neo4j() {
 fn begin_extra_db_selects_the_transaction_namespace() {
     let mut client = crate::testutil::connected_client();
 
-    send_begin(
-        &mut client,
-        db_extra(Pack::String("system_ontologies".into())),
-    );
+    send_begin(&mut client, db_extra(Pack::String("system".into())));
     success_map(read_msg(&mut client));
 
     // A RUN inside the transaction carries no `db` and runs in the
     // BEGIN-time namespace.
     let (records, pull) = run_and_pull(&mut client, "SHOW DATABASES", RunShape::TwoField);
-    assert_eq!(records.len(), 3);
-    assert_eq!(success_db(&pull), "system_ontologies");
+    assert_eq!(records.len(), 2);
+    assert_eq!(success_db(&pull), "system");
 
     send_commit(&mut client);
     success_map(read_msg(&mut client));
@@ -139,27 +138,49 @@ fn begin_extra_db_selects_the_transaction_namespace() {
 
 #[test]
 fn unknown_db_on_run_or_begin_fails_with_the_ce_text() {
+    // ADR-0830: a hidden namespace is unknown to the `db` extra exactly
+    // like a name that never existed — the same FAILURE, under the
+    // fixture's `ontology` opt-in too (the opt-in never makes it visible).
     let mut client = crate::testutil::connected_client();
+    for name in ["nosuch", "system_ontologies", "SYSTEM_ONTOLOGIES"] {
+        // Unknown db on an auto-commit RUN.
+        send_run_with(
+            &mut client,
+            "RETURN 1 AS n",
+            db_extra(Pack::String(name.into())),
+        );
+        assert_unknown_db_failure(&failure_map(read_msg(&mut client)), name);
 
-    // Unknown db on an auto-commit RUN.
-    send_run_with(
+        // RESET clears the failed state; an unknown db on BEGIN fails the same.
+        send_reset(&mut client);
+        success_map(read_msg(&mut client));
+        send_begin(&mut client, db_extra(Pack::String(name.into())));
+        assert_unknown_db_failure(&failure_map(read_msg(&mut client)), name);
+
+        // RESET, then the session is usable again in `neo4j`.
+        send_reset(&mut client);
+        success_map(read_msg(&mut client));
+        let (_, pull) = run_and_pull(&mut client, "RETURN 1 AS n", RunShape::TwoField);
+        assert_eq!(success_db(&pull), "neo4j");
+    }
+}
+
+#[test]
+fn the_hidden_db_is_never_listed() {
+    let mut client = crate::testutil::connected_client();
+    // Nothing lists it: SHOW DATABASES from `system` is the two listed rows.
+    let (records, _) = run_and_pull(
         &mut client,
-        "RETURN 1 AS n",
-        db_extra(Pack::String("nosuch".into())),
+        "SHOW DATABASES YIELD name RETURN name",
+        RunShape::ThreeField(db_extra(Pack::String("system".into()))),
     );
-    assert_unknown_db_failure(&failure_map(read_msg(&mut client)));
-
-    // RESET clears the failed state; an unknown db on BEGIN fails the same.
-    send_reset(&mut client);
-    success_map(read_msg(&mut client));
-    send_begin(&mut client, db_extra(Pack::String("nosuch".into())));
-    assert_unknown_db_failure(&failure_map(read_msg(&mut client)));
-
-    // RESET, then the session is usable again in `neo4j`.
-    send_reset(&mut client);
-    success_map(read_msg(&mut client));
-    let (_, pull) = run_and_pull(&mut client, "RETURN 1 AS n", RunShape::TwoField);
-    assert_eq!(success_db(&pull), "neo4j");
+    assert_eq!(
+        records,
+        vec![
+            vec![Pack::String("neo4j".into())],
+            vec![Pack::String("system".into())]
+        ]
+    );
 }
 
 #[test]
@@ -206,10 +227,6 @@ fn use_target_query_echoes_the_namespace_the_query_ran_in() {
     assert_eq!(records, vec![vec![Pack::String("system".into())]]);
     assert_eq!(success_db(&pull), "system");
 
-    // ADR-0229 closed `system_ontologies` to statement-level USE probes
-    // (nothing composes there — even SHOW fails the USE composition), so
-    // the `system` half above is the pin.
-
     // DISCARD with a pending result also echoes the USE target, not the
     // session namespace.
     send_run_legacy(
@@ -231,9 +248,6 @@ fn use_target_query_echoes_the_namespace_the_query_ran_in() {
 
 #[test]
 fn discard_success_carries_db_and_hello_is_unchanged() {
-    // The fixture's own store (its opt-in is the fixture's precondition,
-    // ADR-0593) — a bespoke open would miss it under nextest's
-    // one-process-per-test model.
     let mut client = crate::testutil::handshaken(ConnConfig::default());
 
     // HELLO is unchanged (ADR-0117 §7): `server`, no `db`.
@@ -251,13 +265,13 @@ fn discard_success_carries_db_and_hello_is_unchanged() {
     send_run_with(
         &mut client,
         "SHOW DATABASES",
-        db_extra(Pack::String("system_ontologies".into())),
+        db_extra(Pack::String("system".into())),
     );
     success_map(read_msg(&mut client));
 
     send_pull(&mut client, Message::Discard, vec![]);
     let discard = success_map(read_msg(&mut client));
-    assert_eq!(success_db(&discard), "system_ontologies");
+    assert_eq!(success_db(&discard), "system");
 }
 
 #[test]
@@ -271,13 +285,13 @@ fn run_extra_db_inside_a_transaction_is_ignored() {
     // it carries a `db` (ADR-0117 §7): the namespace cannot change while a
     // transaction is open, so the extra is ignored rather than applied.
     // (The probe is an administration command: `system` answers those, not
-    // graph queries — ADR-0116/ADR-0229.)
+    // graph queries — ADR-0116.)
     let (records, pull) = run_and_pull(
         &mut client,
         "SHOW DATABASES",
         RunShape::ThreeField(db_extra(Pack::String("neo4j".into()))),
     );
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 2);
     assert_eq!(success_db(&pull), "system");
 
     send_rollback(&mut client);
@@ -288,10 +302,7 @@ fn run_extra_db_inside_a_transaction_is_ignored() {
 fn nested_begin_is_a_breach_before_its_extra_db_is_applied() {
     let mut client = crate::testutil::connected_client();
 
-    send_begin(
-        &mut client,
-        db_extra(Pack::String("system_ontologies".into())),
-    );
+    send_begin(&mut client, db_extra(Pack::String("system".into())));
     success_map(read_msg(&mut client));
 
     // A nested BEGIN is a protocol breach (ADR-0314), detected from the

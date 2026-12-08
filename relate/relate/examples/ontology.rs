@@ -6,9 +6,9 @@
 //! applied model's name, the constraints created and dropped, and the
 //! parts without a graph-type equivalent), and `drop` removes it — with
 //! `set(null)` and `set('')` clearing it like `drop`. The stored document
-//! is the sole source of truth: the `system_ontologies` namespace is
-//! visible under this opt-in (ADR-0593) and not queryable — every other
-//! statement routed to it fails with 42N17 (ADR-0229).
+//! is the sole source of truth: no graph is derived from it, and the
+//! `system_ontologies` namespace that keeps it in the store is hidden
+//! (ADR-0830) — the opt-in gates only the procedures.
 //!
 //! Run with `cargo run -p relate --example ontology`.
 
@@ -60,19 +60,17 @@ fn main() -> relate::Result<()> {
     let result = conn.query("CALL db.ontology.get('json') YIELD ontology RETURN ontology")?;
     assert!(matches!(&result.rows[0][0], Value::String(json) if json.starts_with('{')));
 
-    // system_ontologies is visible under this opt-in (ADR-0593) and not
-    // queryable: the stored document is reachable only through the
-    // procedures, so an ordinary read routed there fails with the 42N17
-    // text (ADR-0229 §1/§2). Without the opt-in the namespace is
-    // invisible — unlisted, and refused by `USE` as an unknown name.
+    // The stored document is reachable only through the procedures:
+    // `system_ontologies` stays hidden under the opt-in too (ADR-0830) —
+    // unlisted, and refused by `USE` as an unknown name.
     let result = conn.query("SHOW DATABASES YIELD name RETURN name")?;
-    assert_eq!(result.rows[2][0], Value::String("system_ontologies".into()));
+    assert_eq!(result.rows.len(), 2);
     let err = conn
         .query("USE system_ontologies MATCH (n) RETURN count(n) AS c")
         .unwrap_err();
-    assert!(err.to_string().ends_with(
-        "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
-    ));
+    assert!(err
+        .to_string()
+        .ends_with("Graph not found: system_ontologies"));
 
     // apply sets the current graph type from the ontology and answers its
     // delta row; data violating it (a Person without the key property id)

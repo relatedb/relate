@@ -44,7 +44,7 @@ struct Rows {
     /// so a handle's address is stable for the result's lifetime.
     cells: Vec<Vec<relate_value>>,
     /// The statement's resolved namespace (ADR-0117 §7), stamped at
-    /// construction: `"neo4j"`, `"system"` or `"system_ontologies"`.
+    /// construction: `"neo4j"` or `"system"`.
     namespace: CString,
     /// The statement's query type (ADR-0162), stamped at construction:
     /// `"r"` (read), `"w"` (a write with no returned columns), `"rw"` (a

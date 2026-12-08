@@ -731,16 +731,14 @@ RELATE_PREVIEW=<name>` error. The registry (`relate-core/src/preview.rs`)
 is the single feature-name table — a feature PR adds its row there and
 gates at the parse/dispatch point. Only syntax-extending features gate
 (additive function names don't); ADR-0497's name-admission gates are the
-recorded exception, and its taxonomy records the four gate-location
-exceptions. The `db.ontology.*` procedure family and the
-`system_ontologies` namespace visibility (feature name `ontology`) are one
-of them: the family gates at procedure dispatch and the namespace through
-the namespace registry's one mapping (ADR-0378, ADR-0593), tracking a
-non-final external spec — while off, every call fails with the authored
-`semantic error: SemanticError: preview feature 'ontology' is not enabled:
-set RELATE_PREVIEW=ontology` error, `SHOW PROCEDURES` omits the four rows,
-and the namespace is invisible (see Database administration below); on,
-the rows are listed and callable and the namespace is visible.
+recorded exception, and its taxonomy records the three gate-location
+exceptions. The `db.ontology.*` procedure family (feature name
+`ontology`) is one of them: it gates at procedure dispatch (ADR-0378),
+tracking a non-final external spec — while off, every call fails with the
+authored `semantic error: SemanticError: preview feature 'ontology' is not
+enabled: set RELATE_PREVIEW=ontology` error and `SHOW PROCEDURES` omits
+the four rows; on, the rows are listed and callable. The opt-in does not
+touch namespace visibility (ADR-0830).
 
 Name gates hide a name, not a syntax: while off, a call fails with the
 registry's ordinary `UnknownFunction` rejection (42N48) and `SHOW
@@ -770,24 +768,20 @@ its failing backlog never blocks a PR, while a currently-passing scenario
 newly failing is a red regression like any other, ADR-0661).
 
 Database administration (ADR-0116): every store has three fixed namespaces
-— `neo4j`, `system`, `system_ontologies`; `USE` routes the statement,
+— `neo4j`, `system` and the hidden `system_ontologies`; `USE` routes the statement,
 unknown name fails (42N00). Supported commands = `SHOW DATABASE[S]`, `SHOW
 DEFAULT/HOME DATABASE`, `SHOW SETTINGS`, `ALTER DATABASE … SET DEFAULT
 LANGUAGE` only —
 everything else (`CREATE`/`DROP`/`ALTER DATABASE` otherwise,
-`START`/`STOP`, aliases, composite forms) fails 51N27. `system_ontologies`
-is visible only under the `ontology` opt-in (ADR-0593): without it the
-namespace is invisible — `SHOW DATABASES` lists the two CE rows, and
-`USE`, session connect and `ALTER DATABASE` treat the name as unknown
-(42N00, never the authored preview error; the mapping in
-relate-core/src/namespace.rs is the one table). With the opt-in it is
-visible and not queryable (ADR-0229): every statement routed there —
-reads included, `EXPLAIN`-wrapped included — fails with the authored 42N17
-text (`This database is not queryable. Use the db.ontology.* procedures on
-the user database 'neo4j' instead.`); only the ADR-0116 §2
-database-administration commands run from there; the stored ontology
-document is reachable only via `db.ontology.*` procedures, and no graph is
-derived from it. `SHOW ROLES/SERVERS/USERS` stays out of the merge gate
+`START`/`STOP`, aliases, composite forms) fails 51N27. A fixed namespace
+is listed or hidden — one table in relate-core/src/namespace.rs
+(ADR-0830). `system_ontologies` is hidden always, whatever the preview
+set: `SHOW DATABASES` lists the two CE rows, and `USE`, session connect,
+`set_namespace`, `ALTER DATABASE` and every surface's namespace input
+treat the name as unknown (42N00); it has no element-id segment. The store
+keeps its durable catalog entry; the stored ontology document is reachable
+only via `db.ontology.*` procedures on `neo4j`, and no graph is derived
+from it. `SHOW ROLES/SERVERS/USERS` stays out of the merge gate
 unless a later ADR brings it back. Bolt = transport (ADR-0057), not Neo4j
 feature parity.
 

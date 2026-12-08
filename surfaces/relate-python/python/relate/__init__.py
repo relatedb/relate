@@ -178,9 +178,8 @@ def connect(
         database: Path to the database file, or ":memory:" for an in-memory
             database.
         namespace: Session namespace the connection's statements run in when
-            they carry no ``USE`` clause: ``"neo4j"`` (default), ``"system"``
-            or ``"system_ontologies"``, matched case-insensitively
-            (ADR-0117).
+            they carry no ``USE`` clause: ``"neo4j"`` (default) or
+            ``"system"``, matched case-insensitively (ADR-0117).
         read_only: When true, load once and refuse writes and checkpoints
             (ADR-0136). A missing store is not created. Default false keeps
             the writable open.

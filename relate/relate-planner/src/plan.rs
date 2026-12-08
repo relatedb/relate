@@ -63,7 +63,7 @@ pub struct LogicalPlan {
     /// targets 42NA5, unresolvable element id 42NA7) are `plan` errors.
     /// Always `None` on nested `NEXT`-stage plans; the top-level plan's
     /// resolution walks the whole statement.
-    pub use_target: Option<relate_core::Namespace>,
+    pub use_target: Option<relate_core::ListedNamespace>,
     /// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
     /// for `MATCH` clauses in this stage (ADR-0737).
     pub match_strategies: MatchStrategyMap,

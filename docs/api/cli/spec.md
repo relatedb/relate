@@ -2841,7 +2841,7 @@ See the [executable help example](examples/help.md).
 | `--load-csv-dir PATH` | denied (`RELATE_LOAD_CSV_DIR` fallback) | Allow local `LOAD CSV` only for regular files under this canonical directory; flag overrides env (ADR-0081) |
 | `--load-csv-max-bytes SIZE` | `8 MiB` (`RELATE_LOAD_CSV_MAX_BYTES` fallback) | Per-file byte cap for a `LOAD CSV` source, local or remote (ADR-0081): bytes or mb/mib/gb/gib, `1` through 64 MiB (the ceiling; the default is 8 MiB). A source over the cap fails with `LOAD CSV file exceeds byte limit: the per-file cap is <cap>; split the file, raise it with --load-csv-max-bytes or RELATE_LOAD_CSV_MAX_BYTES (up to 64 MiB), or build a new store with relate import` — the configured cap named, never the source's path. `0`, an over-ceiling value, and a bad SIZE exit 2 naming the flag |
 | `--load-csv-remote` | off (no environment fallback) | Allow `LOAD CSV` to read `http://` and `https://` URLs through the CLI's fetcher (ADR-0723). Redirects are followed up to 10 hops, and an `https` URL is pinned to `https` on every hop, so a redirect to plaintext is refused; one 60 s timeout covers the request. The per-source byte limit is the local file's (`--load-csv-max-bytes`, default 8 MiB). A URL carrying credentials is refused. Needs the `load-csv-remote` feature (`full`, `agent`): the flag parses in every build, and a build without it exits 1 with `--load-csv-remote is not compiled into this build (enable the "load-csv-remote" feature)`; `--help` lists it only when compiled in. Not accepted by `relate serve`. It enables no local file access, and `--load-csv-dir` enables no URL. See [Remote sources](#load-csv-remote-sources) |
-| `--namespace neo4j\|system\|system_ontologies` | `neo4j` | Session namespace for the run (ADR-0118): every statement without `USE` targets it, in one-shot, piped and interactive use. Names match case-insensitively; any other value exits 2 with the top-level usage line and the `--help` hint before the store opens ([Help and usage errors](#help-and-usage-errors)). `system_ontologies` is visible only under the `ontology` preview opt-in (ADR-0593; ADR-0719's sources: `RELATE_PREVIEW`, `--preview`, or the store's `relate.yaml`): without the opt-in the store opens but the session connect fails with `Graph not found: system_ontologies` (exit 6) and `SHOW DATABASES` lists the two CE rows; with it the namespace is visible but not queryable (ADR-0242 — only the ADR-0116 §2 administration commands run from there — `SHOW DATABASES`, `SHOW DEFAULT/HOME DATABASE`, `SHOW SETTINGS` (ADR-0719) and `ALTER DATABASE … SET DEFAULT LANGUAGE` — every other statement exits 6 with 42N17's not-queryable text). No short form, env var or dot-command; not accepted by `pull`, in either flag position (exit 2). `skill`/`upgrade`/`telemetry` never open a store, so a pre-verb `--namespace` is accepted and inert there. |
+| `--namespace neo4j\|system` | `neo4j` | Session namespace for the run (ADR-0118): every statement without `USE` targets it, in one-shot, piped and interactive use. Names match case-insensitively; any other value exits 2 with `unknown namespace`, the top-level usage line and the `--help` hint before the store opens ([Help and usage errors](#help-and-usage-errors)). No short form, env var or dot-command; not accepted by `pull`, in either flag position (exit 2). `skill`/`upgrade`/`telemetry` never open a store, so a pre-verb `--namespace` is accepted and inert there. |
 | `--` | | Treat all following arguments as positional |
 | `-h, --help` / `--version` | | Usage / version. `--version` prints two lines — `Relate v<version>` then `License: Apache 2.0 (binary)` — in every mode but `json` (`--csv` and `--jsonl` included, ADR-0432); `--version --json` prints one compact JSON object on one line with the members `arch`, `license`, `name`, `os`, `version` — `arch` and `os` name the machine the binary runs on, `name` is `relate`, `version` is the release, and `license` is the one contract-bearing value, `Apache 2.0 (binary)`, by name only, never the license text (ADR-0193, ADR-0432); the concrete recordings stay in [`docs/reference/cli-flags.md`](../../reference/cli-flags.md) and [`examples/agents.md`](examples/agents.md). After a command word, `relate <command> --help` prints that command's help ([Help and usage errors](#help-and-usage-errors)) |
 
@@ -2892,14 +2892,11 @@ before opening the database or executing the query. Very large decimal
 literals parsed as finite JSON floats bind as floats instead of integers. See the
 [executable parameter example](examples/params.md).
 
-`--namespace` selects the session namespace — one of the store's three fixed
-namespaces `neo4j` (user data, the default), `system` (SHOW/administration
-commands) and `system_ontologies` (visible only under the `RELATE_PREVIEW=ontology` opt-in (ADR-0593; without it the namespace is invisible — unlisted, and every route to the name fails as an unknown database, 42N00)) and not
-queryable, ADR-0242: every
-statement routed to it fails with 42N17, except the ADR-0116 §2
-administration commands) — matched case-insensitively
-(ADR-0116/ADR-0118/ADR-0242). An unknown name prints
-`Error: invalid --namespace: unknown namespace '<name>' (expected neo4j, system or system_ontologies)`
+`--namespace` selects the session namespace — one of the store's fixed
+namespaces `neo4j` (user data, the default) and `system`
+(SHOW/administration commands) — matched case-insensitively
+(ADR-0116/ADR-0118, ADR-0830). Any other name prints
+`Error: invalid --namespace: unknown namespace '<name>' (expected neo4j or system)`
 plus the top-level usage line and the `--help` hint to stderr and exits **2**
 before the store is opened ([Help and usage errors](#help-and-usage-errors)).
 `pull` does

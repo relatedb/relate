@@ -8,10 +8,6 @@ import (
 )
 
 func main() {
-	// ADR-0593: system_ontologies is visible only under the `ontology`
-	// preview opt-in; set RELATE_PREVIEW before the open (it is read
-	// once, at open).
-	os.Setenv("RELATE_PREVIEW", "ontology")
 	db, err := relate.Open(":memory:")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -21,11 +17,8 @@ func main() {
 
 	// Open a session in a named fixed namespace (ADR-0117); names match
 	// case-insensitively. db.Connect() is ConnectNamespace("neo4j").
-	// system_ontologies is visible under the `ontology` opt-in
-	// (ADR-0593) and not queryable (ADR-0229): the one statement kind
-	// that still runs there is the administration set (ADR-0116 §2) —
-	// SHOW DATABASES.
-	conn, err := db.ConnectNamespace("system_ontologies")
+	// system runs the administration set (ADR-0116 §2): SHOW DATABASES.
+	conn, err := db.ConnectNamespace("SYSTEM")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -36,7 +29,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println("SHOW DATABASES rows:", len(res.Rows))
+	fmt.Println("SHOW DATABASES rows:", len(res.Rows), "in", res.Namespace)
+
+	// An unknown name fails with "Graph not found: <name>".
+	if _, err := db.ConnectNamespace("nope"); err == nil {
+		fmt.Fprintln(os.Stderr, "expected unknown-namespace error")
+		os.Exit(1)
+	}
 
 	// Switch the session namespace between transactions.
 	if err := conn.SetNamespace("neo4j"); err != nil {

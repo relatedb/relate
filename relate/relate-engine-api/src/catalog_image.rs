@@ -55,16 +55,17 @@ impl From<DatabaseEntry> for (u32, bool) {
 
 /// ADR-0116 §8: record a namespace's default language in `map`. The redo
 /// name is the serde/replay boundary: it matches the fixed namespaces
-/// case-insensitively and is stored under the typed key; entries for any
-/// other name (written by earlier `CREATE DATABASE` calls or an older
-/// binary) are dropped here.
+/// through [`Namespace::from_stored_name`] (hidden ones included,
+/// ADR-0830) and is stored under the typed key;
+/// entries for any other name (written by earlier `CREATE DATABASE` calls
+/// or an older binary) are dropped here.
 pub fn map_put_database(
     map: &mut BTreeMap<Namespace, DatabaseEntry>,
     name: &str,
     language: u32,
     composite: bool,
 ) {
-    if let Some(ns) = Namespace::parse(name) {
+    if let Some(ns) = Namespace::from_stored_name(name) {
         map.insert(
             ns,
             DatabaseEntry {

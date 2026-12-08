@@ -6,23 +6,23 @@
 //! is the one supported alteration (ADR-0584 narrowed it from `CYPHER
 //! 5|25`: every other integer fails with the authored
 //! unsupported-version error), and `SHOW DATABASES` reports the
-//! three fixed namespaces — this suite opts into the `ontology`
-//! preview feature (`common::ontology::preview_ontology`) so `system_ontologies`
-//! stays visible; ADR-0593 hides it while the opt-in is off. Amended 2026-11-04: a `USE` clause targeting a
+//! listed fixed namespaces, `neo4j` and `system` — `system_ontologies` is
+//! hidden (ADR-0830; its hidden-name coverage is
+//! `common::namespace::assert_system_ontologies_hidden`, run with and
+//! without the `ontology` opt-in). Amended 2026-11-04: a `USE` clause targeting a
 //! non-system namespace on an administration-command statement is
 //! rejected with CE's 42N79 auto-routing text, and a `WITH` composing an
 //! administration command on `system` is rejected with CE's
 //! composability text (the §4 whitelist completed) — both pinned against
 //! live CE 2026.09 (testdata/ce-errors/neo4j-ce.json).
 
-use relate::{Database, Namespace, Value};
+use relate::{Database, Value};
 
-mod common;
+use crate::common;
 
 use common::ce_errors::{
     NEEDS_SYSTEM_DATABASE_SUFFIX, USE_WITH_ADMIN_SUFFIX, WITH_ON_SYSTEM_SUFFIX,
 };
-use common::ontology::preview_ontology;
 use common::{
     assert_ce_rejection, assert_ce_rejection_with_params, connection, connection_in, err_text,
     params,
@@ -60,15 +60,16 @@ fn unsupported_administration_commands_echo_the_statement() {
 }
 
 #[test]
-fn alter_database_set_default_language_succeeds_on_every_fixed_namespace() {
-    preview_ontology();
+fn alter_database_set_default_language_succeeds_on_every_listed_namespace() {
     let mut conn = connection();
-    for name in [
-        "neo4j",
-        "system",
-        "system_ontologies",
-        // Names match case-insensitively (ADR-0116 §1).
-        "NEO4J",
+    // (spelled, canonical): names match case-insensitively (ADR-0116 §1),
+    // and the row reports the canonical name — a literal here, not the
+    // resolver under test.
+    for (name, canonical) in [
+        ("neo4j", "neo4j"),
+        ("system", "system"),
+        ("NEO4J", "neo4j"),
+        ("System", "system"),
     ] {
         conn.query(&format!(
             "ALTER DATABASE {name} SET DEFAULT LANGUAGE CYPHER 25"
@@ -80,12 +81,7 @@ fn alter_database_set_default_language_succeeds_on_every_fixed_namespace() {
         assert_eq!(
             shown.rows,
             vec![vec![
-                Value::String(
-                    Namespace::parse(name)
-                        .unwrap_or_else(|| panic!("unexpected namespace {name}"))
-                        .as_str()
-                        .into(),
-                ),
+                Value::String(canonical.into()),
                 Value::String("CYPHER 25".into()),
             ]],
             "wrong row after ALTER DATABASE {name}"
@@ -141,8 +137,7 @@ fn alter_database_unknown_name_fails_unless_if_exists() {
 }
 
 #[test]
-fn show_databases_reports_the_three_fixed_namespaces() {
-    preview_ontology();
+fn show_databases_reports_the_listed_fixed_namespaces() {
     let mut conn = connection();
     let result = conn
         .query(
@@ -171,13 +166,6 @@ fn show_databases_reports_the_three_fixed_namespaces() {
         vec![
             row("neo4j", "standard", "read-write", true, "CYPHER 25"),
             row("system", "system", "read-write", false, "CYPHER 25"),
-            row(
-                "system_ontologies",
-                "standard",
-                "read-only",
-                false,
-                "CYPHER 25"
-            ),
         ]
     );
 }
@@ -281,11 +269,10 @@ fn show_default_and_home_database_return_neo4j() {
 
 #[test]
 fn show_database_matches_case_insensitively_and_unknown_names_return_no_rows() {
-    preview_ontology();
     let mut conn = connection();
     for src in [
         "SHOW DATABASE NEO4J YIELD name RETURN name",
-        "SHOW DATABASE System_Ontologies YIELD name RETURN name",
+        "SHOW DATABASE System YIELD name RETURN name",
     ] {
         let result = conn.query(src).unwrap();
         assert_eq!(result.rows.len(), 1, "{src}");
@@ -364,11 +351,11 @@ fn with_composing_a_show_command_is_rejected_on_system() {
 /// non-system namespace on a statement headed by a database-administration
 /// command is CE's 42N79 auto-routing rejection. Bare and
 /// `YIELD … RETURN …`-composed heads alike (live CE rejects both), on
-/// every §2 command, for both non-system targets — and through EXPLAIN,
-/// since the gate is plan-based.
+/// every §2 command — and through EXPLAIN, since the gate is plan-based.
+/// (`USE system_ontologies SHOW DATABASES` never reaches this rule: the
+/// hidden name is an unknown database, ADR-0830.)
 #[test]
 fn use_targeting_non_system_with_administration_command_is_rejected() {
-    preview_ontology();
     let mut conn = connection();
     for src in [
         "USE neo4j SHOW DATABASES",
@@ -381,7 +368,6 @@ fn use_targeting_non_system_with_administration_command_is_rejected() {
         // (live CE 2026.09 answers 42N79 for this shape).
         "USE neo4j SHOW DATABASES YIELD name AS a RETURN a \
          UNION SHOW DATABASES YIELD name AS a RETURN a",
-        "USE system_ontologies SHOW DATABASES",
         "EXPLAIN USE neo4j SHOW DATABASES",
     ] {
         assert_ce_rejection(
@@ -408,7 +394,6 @@ fn use_targeting_non_system_with_administration_command_is_rejected() {
 /// `USE system` + §2 surface runnable (ADR-0116 §2's Later references).
 #[test]
 fn use_system_with_administration_command_stays_accepted() {
-    preview_ontology();
     let mut conn = connection();
     for src in [
         "USE system SHOW DATABASES",
@@ -424,12 +409,12 @@ fn use_system_with_administration_command_stays_accepted() {
             .unwrap_or_else(|e| panic!("{src} should stay accepted: {e}"));
     }
     // The rows are real, not just tolerated: the composed SHOW carries
-    // the three fixed namespaces, and the DEFAULT DATABASE × DATABASES
+    // the two listed namespaces, and the DEFAULT DATABASE × DATABASES
     // cross-join (the harness pin) carries the one matching row.
     let result = conn
         .query("USE system SHOW DATABASES YIELD name RETURN name")
         .unwrap();
-    assert_eq!(result.rows.len(), 3);
+    assert_eq!(result.rows.len(), 2);
     let result = conn
         .query(
             "USE system SHOW DEFAULT DATABASE YIELD name AS defaultDb \
@@ -573,10 +558,9 @@ fn a_nested_administration_command_is_rejected_off_system() {
 /// `neo4j` as well).
 #[test]
 fn bare_administration_commands_still_run_on_the_user_namespace() {
-    preview_ontology();
     let mut conn = connection();
     for (src, expected_rows) in [
-        ("SHOW DATABASES", 3),
+        ("SHOW DATABASES", 2),
         ("SHOW DEFAULT DATABASE", 1),
         ("SHOW HOME DATABASE", 1),
     ] {

@@ -46,8 +46,8 @@ public class Database implements AutoCloseable {
     }
 
     /**
-     * Connect with a session namespace (ADR-0117): "neo4j", "system" or
-     * "system_ontologies", matched case-insensitively. The namespace is the
+     * Connect with a session namespace (ADR-0117): "neo4j" or "system",
+     * matched case-insensitively. The namespace is the
      * session default for statements that carry no USE clause.
      * connect() is equivalent to connect("neo4j").
      */
@@ -319,7 +319,7 @@ public class Database implements AutoCloseable {
         public QueryType getQueryType() { return queryType; }
         /**
          * The statement's resolved namespace (ADR-0117, ADR-0285):
-         * {@code NEO4J}, {@code SYSTEM} or {@code SYSTEM_ONTOLOGIES}. This is the USE target
+         * {@code NEO4J} or {@code SYSTEM}. This is the USE target
          * when the statement carries a USE clause, otherwise the session
          * namespace.
          */

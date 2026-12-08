@@ -1,13 +1,14 @@
 package ai.relatedb;
 
-/** The three fixed namespaces of every store (ADR-0117), a closed enum. */
+/**
+ * A statement's resolved namespace (ADR-0117), a closed enum: {@link #NEO4J}
+ * or {@link #SYSTEM}.
+ */
 public enum Namespace implements WireEnum {
     /** The user database ({@code "neo4j"}). */
     NEO4J("neo4j"),
     /** The system database ({@code "system"}). */
-    SYSTEM("system"),
-    /** The ontologies database ({@code "system_ontologies"}). */
-    SYSTEM_ONTOLOGIES("system_ontologies");
+    SYSTEM("system");
 
     private final String wire;
 

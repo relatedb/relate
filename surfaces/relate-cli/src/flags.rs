@@ -264,6 +264,17 @@ fn take_value<'a>(
     &args[*i]
 }
 
+/// The caller-nameable namespaces joined by `sep` (`neo4j or system`,
+/// `neo4j|system`), derived from [`relate::Namespace::listed`] so a hidden
+/// namespace (ADR-0830) is never advertised — the one vocabulary the
+/// `--namespace` usage errors and its `--help` headline both render.
+pub(crate) fn namespace_names(sep: &str) -> String {
+    relate::Namespace::listed()
+        .map(|ns| ns.as_str())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
 /// The single writer of the query slot: `--command` and the positional
 /// `QUERY` are mutually exclusive in either argument order, so both route
 /// through here.
@@ -505,20 +516,16 @@ fn apply_session_flag(
         }
         "--namespace" => {
             // ADR-0118: an unknown name fails here, before the store is
-            // opened, with the caller's usage scope.
-            let value = take_value(
-                args,
-                i,
-                arg,
-                scope,
-                "a value (neo4j, system or system_ontologies)",
-            );
+            // opened, with the caller's usage scope. A hidden namespace
+            // (ADR-0830) is unknown to `Namespace::parse` and never listed.
+            let listed = namespace_names(" or ");
+            let value = take_value(args, i, arg, scope, &format!("a value ({listed})"));
             match relate::Namespace::parse(value) {
                 Some(ns) => state.namespace = Some(ns),
                 None => usage_error(
                     scope,
                     &format!(
-                        "invalid --namespace: unknown namespace '{value}' (expected neo4j, system or system_ontologies)"
+                        "invalid --namespace: unknown namespace '{value}' (expected {listed})"
                     ),
                     None,
                 ),

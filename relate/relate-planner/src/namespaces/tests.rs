@@ -39,8 +39,7 @@ fn read_only_call_in_expression_subqueries_classifies_as_read() {
     // Regression: `is_write` must not descend into expression
     // subqueries — a read-only `CALL { … }` there is legal (plan-time
     // validation only rejects actual writes), and classifying the
-    // statement as a write would reject a pure read on the read-only
-    // `system_ontologies` namespace and misroute it on `neo4j`.
+    // statement as a write would misroute a pure read on `neo4j`.
     for cypher in [
         "RETURN EXISTS { CALL { RETURN 1 AS x } } AS x",
         "RETURN COUNT { CALL { RETURN 1 AS x } } AS x",

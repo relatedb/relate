@@ -1,11 +1,11 @@
 //! The `db.ontology.*` preview opt-in and document helpers.
 
-/// Opt this test process into the `ontology` preview feature (ADR-0378,
-/// ADR-0593): the `db.ontology.*` procedures are gated behind
-/// `RELATE_PREVIEW=ontology`, and the same row gates the
-/// `system_ontologies` namespace's visibility; `Database::open` reads the
-/// variable once per open. Every test in the enabled-gate ontology crates
-/// and the visible-namespace suites calls this before its first open.
+/// Opt this test process into the `ontology` preview feature (ADR-0378):
+/// the `db.ontology.*` procedures are gated behind
+/// `RELATE_PREVIEW=ontology`; `Database::open` reads the variable once per
+/// open. The opt-in does not touch namespace visibility (ADR-0830). Every
+/// test in the enabled-gate ontology crates calls this before its first
+/// open.
 pub fn preview_ontology() {
     relate_test_support::preview::preview_ontology();
 }

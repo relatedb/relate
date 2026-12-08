@@ -287,19 +287,19 @@ func TestQueryTypeVocabularyIsClosed(t *testing.T) {
 }
 
 // The namespace vocabulary is closed (ADR-0117): the decoder accepts the
-// three fixed names, typed, and refuses everything else.
+// listed names, typed, and refuses everything else — a hidden namespace's
+// name included (ADR-0830).
 func TestNamespaceVocabularyIsClosed(t *testing.T) {
 	for raw, want := range map[string]relate.Namespace{
-		"neo4j":             relate.NamespaceNeo4j,
-		"system":            relate.NamespaceSystem,
-		"system_ontologies": relate.NamespaceSystemOntologies,
+		"neo4j":  relate.NamespaceNeo4j,
+		"system": relate.NamespaceSystem,
 	} {
 		ns, err := relate.DecodeNamespaceForTest(raw)
 		if err != nil || ns != want {
 			t.Fatalf("decoding namespace %q: got (%q, %v), want %q", raw, ns, err, want)
 		}
 	}
-	for _, raw := range []string{"", "Neo4j", "main"} {
+	for _, raw := range []string{"", "Neo4j", "main", "system_ontologies"} {
 		if ns, err := relate.DecodeNamespaceForTest(raw); err == nil {
 			t.Fatalf("decoding namespace %q: got %q, want an error", raw, ns)
 		}

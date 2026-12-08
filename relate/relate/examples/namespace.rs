@@ -7,14 +7,6 @@
 use relate::{Database, Namespace, Result, Value};
 
 fn main() -> Result<()> {
-    // The `system_ontologies` namespace's visibility is gated behind the
-    // preview opt-in (ADR-0593), together with the `db.ontology.*`
-    // procedures (ADR-0378). This in-process mutation is example-only: a
-    // library must not set the process environment. Library callers
-    // instead have the process owner set RELATE_PREVIEW=ontology before
-    // open — the documented deployment path. The variable is read once,
-    // at open, so it must be set before the call below.
-    std::env::set_var("RELATE_PREVIEW", "ontology");
     let db = Database::open(":memory:")?;
 
     // The default session namespace is `neo4j`, the user data graph.
@@ -33,30 +25,31 @@ fn main() -> Result<()> {
     assert_eq!(system.namespace(), Namespace::System);
     // `system` runs SHOW commands, administration commands and procedure
     // calls only; it holds no graph data (ADR-0116 §4).
+    // It lists the two fixed namespaces callers can name: `neo4j` and
+    // `system` (`system_ontologies` is hidden, ADR-0830).
     let databases = system.query("SHOW DATABASES")?;
-    assert!(!databases.rows.is_empty());
+    assert_eq!(databases.rows.len(), 2);
     assert_eq!(databases.header.namespace, Namespace::System);
 
     // A typed `Namespace` connects without any name parsing (ADR-0150).
-    let typed = db.connect_typed(Namespace::SystemOntologies)?;
-    assert_eq!(typed.namespace(), Namespace::SystemOntologies);
+    let typed = db.connect_typed(Namespace::System)?;
+    assert_eq!(typed.namespace(), Namespace::System);
 
     // The session namespace changes only between transactions (ADR-0116 §5).
-    conn.set_namespace("system_ontologies")?;
-    // `system_ontologies` is visible under the `ontology` opt-in
-    // (ADR-0593) and not queryable (ADR-0229): selecting it works, and
-    // the one statement kind that still runs there is the
-    // database-administration set (ADR-0116 §2) — every other statement,
-    // reads included, fails with the 42N17 text.
+    conn.set_namespace("system")?;
     let result = conn.query("SHOW DATABASES")?;
-    assert_eq!(result.header.namespace, Namespace::SystemOntologies);
-    let err = conn
-        .query("MATCH (n) RETURN count(n) AS c")
-        .expect_err("system_ontologies is not queryable");
-    assert!(err.to_string().ends_with(
-        "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
-    ));
+    assert_eq!(result.header.namespace, Namespace::System);
     conn.set_namespace("neo4j")?;
+
+    // A hidden namespace answers like a name that never existed
+    // (ADR-0830): every way of naming it fails with `Graph not found`.
+    let err = conn
+        .set_namespace("system_ontologies")
+        .expect_err("system_ontologies is hidden");
+    assert!(err
+        .to_string()
+        .ends_with("Graph not found: system_ontologies"));
+    assert_eq!(conn.namespace(), Namespace::Neo4j);
 
     println!(
         "namespaces ok: {} SHOW DATABASES rows on system",

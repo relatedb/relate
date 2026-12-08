@@ -1,29 +1,27 @@
-//! Namespace sessions (ADR-0116 §1-§5, §10, ADR-0117 §2, §7, ADR-0229):
+//! Namespace sessions (ADR-0116 §1-§5, §10, ADR-0117 §2, §7, ADR-0830):
 //! connecting with a session namespace, switching between transactions,
-//! and the per-namespace statement rules for `system` and
-//! `system_ontologies` — the former restricted to SHOW/administration
-//! commands and standalone procedure calls (42N17), the latter listed but
-//! not queryable (ADR-0229 §1/§2: every non-administration statement
-//! routed there — reads included — fails with the authored 42N17 text).
+//! and the per-namespace statement rules for `system` — restricted to
+//! SHOW/administration commands and standalone procedure calls (42N17).
+//! `system_ontologies` is hidden (ADR-0830): no session can select it, so
+//! it has no statement rules of its own (the hidden-name contract is
+//! `common::namespace::assert_system_ontologies_hidden`).
 
 use std::collections::BTreeMap;
 
 use relate::{Database, Namespace, Procedure, Value};
 
-mod common;
+use crate::common;
 
 use common::assert_ce_rejection;
 use common::ce_errors::{
     CLAUSES_NOT_ALLOWED_ON_SYSTEM_PREFIX, MUST_CONCLUDE_SUFFIX,
-    NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN, NOT_QUERYABLE_SUFFIX, SYSTEM_CLAUSES_SUFFIX,
+    NOT_ALLOWED_ON_SYSTEM_DATABASE_TOKEN, SYSTEM_CLAUSES_SUFFIX,
 };
 use common::err_text;
-use common::ontology::preview_ontology;
 use std::sync::Arc;
 
 #[test]
 fn connect_defaults_to_neo4j_and_namespace_is_case_insensitive() {
-    preview_ontology();
     let db = Database::open(":memory:").unwrap();
     let conn = db.connect().unwrap();
     assert_eq!(conn.namespace(), Namespace::Neo4j);
@@ -32,12 +30,10 @@ fn connect_defaults_to_neo4j_and_namespace_is_case_insensitive() {
     assert_eq!(conn.namespace(), Namespace::Neo4j);
     let conn = db.connect_namespace("SYSTEM").unwrap();
     assert_eq!(conn.namespace(), Namespace::System);
-    // ADR-0229 §1, under the `ontology` opt-in (ADR-0593): the name stays
-    // accepted everywhere a namespace name is parsed — selection works;
-    // the queries fail in the gate below. Without the opt-in the connect
-    // itself fails as an unknown name.
-    let conn = db.connect_namespace("System_Ontologies").unwrap();
-    assert_eq!(conn.namespace(), Namespace::SystemOntologies);
+    // ADR-0830: the hidden namespace matches no name, in any case — the
+    // connect fails as for a name that never existed.
+    let err = err_text(db.connect_namespace("System_Ontologies"));
+    assert!(err.ends_with("Graph not found: System_Ontologies"), "{err}");
 }
 
 #[test]
@@ -132,7 +128,6 @@ fn system_session_allows_show_commands_and_procedure_calls() {
 
 #[test]
 fn explain_is_gated_by_the_namespace_rules_like_profile() {
-    preview_ontology();
     // Regression: EXPLAIN's early-return bypassed the ADR-0116 §4 namespace
     // gates in dispatch, so EXPLAIN of a statement that plain execution and
     // PROFILE reject with 42N17 succeeded. CE raises the gates at
@@ -150,30 +145,13 @@ fn explain_is_gated_by_the_namespace_rules_like_profile() {
         assert!(err.ends_with(SYSTEM_CLAUSES_SUFFIX), "{statement}: {err}");
     }
 
-    // ADR-0229 §2 on `system_ontologies`: reads fail too, EXPLAIN-wrapped
-    // included.
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
-    for statement in [
-        "EXPLAIN MATCH (n) RETURN n",
-        "PROFILE MATCH (n) RETURN n",
-        "EXPLAIN CREATE (n)",
-        "PROFILE CREATE (n)",
-    ] {
-        let err = err_text(conn.query(statement));
-        assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{statement}: {err}");
-    }
-
     // Administration commands are exempt (ADR-0116 §2) and still EXPLAIN
-    // fine on both namespaces.
-    let mut conn = db.connect_namespace("system").unwrap();
-    conn.query("EXPLAIN SHOW DATABASES").unwrap();
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
+    // fine.
     conn.query("EXPLAIN SHOW DATABASES").unwrap();
 }
 
 #[test]
 fn explain_matches_execute_error_precedence_and_gates_in_transactions() {
-    preview_ontology();
     // EXPLAIN validates procedure calls before gating, exactly like execution
     // and PROFILE: a doubly-invalid statement reports the procedure error on
     // every path.
@@ -188,21 +166,15 @@ fn explain_matches_execute_error_precedence_and_gates_in_transactions() {
         assert!(err.contains("ProcedureNotFound"), "{statement}: {err}");
     }
 
-    // The gates apply inside explicit transactions too — on `system`
-    // (42N17) and on `system_ontologies` (ADR-0229 §2, reads included).
+    // The 42N17 gate applies inside explicit transactions too.
     let mut conn = db.connect_namespace("system").unwrap();
-    conn.begin().unwrap();
-    let err = err_text(conn.query("EXPLAIN MATCH (n) RETURN n"));
-    assert!(err.ends_with(SYSTEM_CLAUSES_SUFFIX), "{err}");
-    conn.rollback().unwrap();
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
     conn.begin().unwrap();
     // Administration commands still run inside the transaction (§2)…
     conn.query("EXPLAIN SHOW DATABASES").unwrap();
     // …and the failing read fails the transaction, so a rollback follows
     // (ADR-0028's failed-transaction rule).
     let err = err_text(conn.query("EXPLAIN MATCH (n) RETURN n"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    assert!(err.ends_with(SYSTEM_CLAUSES_SUFFIX), "{err}");
     let err = err_text(conn.query("EXPLAIN SHOW DATABASES"));
     assert!(
         err.contains("transaction failed; rollback required"),
@@ -275,76 +247,10 @@ fn system_rejects_a_composed_graph_type_on_both_routes() {
 }
 
 #[test]
-fn system_ontologies_session_rejects_every_non_administration_statement() {
-    preview_ontology();
-    // ADR-0229 §1/§2: the namespace is listed and selectable, but every
-    // statement routed to it — reads and writes, data clauses, DDL,
-    // procedure and function calls, EXPLAIN/PROFILE-wrapped — fails with
-    // the authored 42N17 text. Only the ADR-0116 §2
-    // database-administration commands still run from there.
+fn write_procedures_nested_in_branches_subqueries_and_stages_run_on_neo4j() {
+    // Write procedures in WHEN/ELSE branches, CALL subqueries and NEXT
+    // stages run on the writable namespace.
     let db = Database::open(":memory:").unwrap();
-    db.register_procedure(Procedure {
-        name: "custom.touch".to_string(),
-        arg_names: vec![],
-        arg_types: vec![],
-        yield_names: vec!["ok".to_string()],
-        rows: vec![BTreeMap::from([("ok".to_string(), Value::Bool(true))])],
-    })
-    .unwrap();
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
-
-    for statement in [
-        // Reads.
-        "MATCH (n) RETURN count(n) AS c",
-        "RETURN 1 AS one",
-        "CALL db.info()",
-        "EXPLAIN MATCH (n) RETURN n",
-        "PROFILE RETURN 1 AS one",
-        // Writes: data clauses, DDL, write procedures — user-registered
-        // procedures included (ADR-0116 §4).
-        "CREATE ()",
-        "CREATE INDEX i FOR (n:N) ON (n.p)",
-        "CREATE CONSTRAINT c FOR (n:N) REQUIRE n.id IS UNIQUE",
-        "CALL db.createLabel('X')",
-        "CALL custom.touch()",
-    ] {
-        let err = err_text(conn.query(statement));
-        assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{statement}: {err}");
-    }
-
-    // Administration commands still run (ADR-0116 §2's carve-out).
-    conn.query("ALTER DATABASE neo4j SET DEFAULT LANGUAGE CYPHER 25")
-        .unwrap();
-    let result = conn.query("SHOW DATABASES").unwrap();
-    assert_eq!(result.header.namespace, Namespace::SystemOntologies);
-}
-
-#[test]
-fn system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs() {
-    preview_ontology();
-    // The gate is unconditional (ADR-0229 §1), so nothing can nest its way
-    // past it: write procedures in WHEN/ELSE branches, CALL subqueries, NEXT
-    // stages and dynamic label expressions all fail with the same 42N17
-    // text. A FOREACH body is not among them: it admits only updating
-    // clauses, so a procedure call cannot appear there (42I01, live Neo4j)
-    // and can never reach the gate.
-    let db = Database::open(":memory:").unwrap();
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
-
-    for statement in [
-        "WHEN true THEN { CALL db.createLabel('X') }",
-        "WHEN false THEN { RETURN 1 AS x } ELSE { CALL db.createLabel('X') RETURN 1 AS x }",
-        "CALL { CALL db.createLabel('X') }",
-        "RETURN 1 AS x NEXT CALL db.createLabel('X')",
-        "CALL { CREATE (n) }",
-        "MATCH (n) REMOVE n:$(COUNT { CALL db.createLabel('X') }) RETURN n",
-        "MATCH ((n:$(COUNT { CALL db.createLabel('X') }))-->(x))+ RETURN n",
-    ] {
-        let err = err_text(conn.query(statement));
-        assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{statement}: {err}");
-    }
-
-    // The same statements still succeed on a writable namespace.
     let mut conn = db.connect_namespace("neo4j").unwrap();
     for statement in [
         "WHEN true THEN { CALL db.createLabel('X') }",
@@ -358,16 +264,14 @@ fn system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs() {
 }
 
 /// A result-returning subquery call concluding the statement never
-/// reaches the ADR-0229 gate: the stage validation's conclude rule
-/// (REL8-2594) refuses it first — the order every other conclude
+/// reaches the `system` namespace gate: the stage validation's conclude
+/// rule (REL8-2594) refuses it first — the order every other conclude
 /// violation already had (a bare `MATCH (n)` tail), and the order CE
 /// itself gives read-only servers (the semantic check's 42N71 fires
-/// before read-only enforcement, the ce-errors fixture's capture). The
-/// unit-call shapes of the test above keep their 42N17 answer.
+/// before read-only enforcement, the ce-errors fixture's capture).
 #[test]
 fn a_result_returning_call_subquery_is_refused_before_the_gate() {
-    preview_ontology();
-    let mut conn = common::connection_in("system_ontologies");
+    let mut conn = common::connection_in("system");
     for statement in ["CALL { RETURN 1 AS x }", "CALL { MATCH (n) RETURN n }"] {
         assert_ce_rejection(&mut conn, statement, MUST_CONCLUDE_SUFFIX, "SyntaxError");
     }
@@ -375,17 +279,10 @@ fn a_result_returning_call_subquery_is_refused_before_the_gate() {
 
 #[test]
 fn read_only_call_in_expression_subqueries_stays_on_the_read_path_on_neo4j() {
-    preview_ontology();
     // Regression: `is_write` must not descend into expression subqueries —
     // a read-only `CALL { … }` inside EXISTS/COUNT/COLLECT is a pure read
-    // and must stay on the read path (no write stats). Routed to
-    // `system_ontologies` it now fails the 42N17 gate like everything else
-    // (ADR-0229), so the read-path pin lives on `neo4j`.
+    // and must stay on the read path (no write stats).
     let db = Database::open(":memory:").unwrap();
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
-    let err = err_text(conn.query("RETURN EXISTS { CALL { RETURN 1 AS x } } AS x"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
-
     let mut conn = db.connect_namespace("neo4j").unwrap();
     let result = conn
         .query("RETURN EXISTS { CALL { RETURN 1 AS x } } AS x")
@@ -398,14 +295,13 @@ fn read_only_call_in_expression_subqueries_stays_on_the_read_path_on_neo4j() {
 
 #[test]
 fn write_procedure_nested_in_expression_subquery_is_rejected_at_plan_time() {
-    preview_ontology();
     // Reverse-hole pin: a write procedure inside a `CALL { … }` nested in
     // an expression subquery never reaches a namespace gate — plan-time
     // validation rejects writes in subquery expressions first
     // (`expr_check` → `clause_is_write` → `query_contains_write`), on every
-    // namespace, before the ADR-0229 gate could fire.
+    // namespace, before the `system` 42N17 gate could fire.
     let db = Database::open(":memory:").unwrap();
-    for namespace in ["neo4j", "system_ontologies"] {
+    for namespace in ["neo4j", "system"] {
         let mut conn = db.connect_namespace(namespace).unwrap();
         let err = err_text(conn.query("RETURN EXISTS { CALL { CALL db.createLabel('X') } } AS x"));
         assert!(
@@ -431,26 +327,6 @@ fn catalog_write_nested_in_expression_subquery_is_rejected_at_plan_time() {
         err.contains("writes are not allowed in subquery expressions"),
         "{err}"
     );
-}
-
-#[test]
-fn neo4j_writes_are_invisible_to_system_ontologies_sessions() {
-    preview_ontology();
-    // ADR-0229 §1: the namespace rejects every read routed to it, so
-    // `neo4j`'s data is invisible there by construction — and `system`
-    // holds no graph data at all (ADR-0116 §1).
-    let db = Database::open(":memory:").unwrap();
-    let mut neo4j = db.connect().unwrap();
-    neo4j.query("CREATE (:Thing {name: 'data'})").unwrap();
-
-    let mut ontologies = db.connect_namespace("system_ontologies").unwrap();
-    let err = err_text(ontologies.query("MATCH (n) RETURN count(n) AS c"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
-
-    let mut system = db.connect_namespace("system").unwrap();
-    system.query("SHOW DATABASES").unwrap();
-    let result = neo4j.query("MATCH (n) RETURN count(n) AS c").unwrap();
-    assert_eq!(result.rows[0][0], Value::Int(1));
 }
 
 #[test]
@@ -508,18 +384,16 @@ fn system_session_element_id_on_procedure_node_is_a_typed_error_not_a_panic() {
 
 #[test]
 fn query_result_reports_the_session_namespace() {
-    preview_ontology();
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
     let result = conn.query("RETURN 1 AS one").unwrap();
     assert_eq!(result.header.namespace, Namespace::Neo4j);
 
-    // A `system_ontologies` session reports its namespace on the one
-    // statement kind that still runs there (ADR-0116 §2), and the
-    // selection itself keeps working (ADR-0229 §1).
-    conn.set_namespace("system_ontologies").unwrap();
+    // A `system` session reports its namespace on an administration
+    // command, which runs on the store's catalog (ADR-0116 §2).
+    conn.set_namespace("system").unwrap();
     let result = conn.query("SHOW DATABASES").unwrap();
-    assert_eq!(result.header.namespace, Namespace::SystemOntologies);
+    assert_eq!(result.header.namespace, Namespace::System);
 
     // EXPLAIN and PROFILE results carry the namespace too.
     conn.set_namespace("neo4j").unwrap();
@@ -531,7 +405,6 @@ fn query_result_reports_the_session_namespace() {
 
 #[test]
 fn db_info_reports_the_session_namespace() {
-    preview_ontology();
     // ADR-0116 §7: db.info() id/name is the namespace the statement targets.
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
@@ -539,26 +412,25 @@ fn db_info_reports_the_session_namespace() {
     assert_eq!(result.rows[0][0], Value::String("neo4j".into()));
     assert_eq!(result.rows[0][1], Value::String("neo4j".into()));
 
-    // Routed to `system_ontologies`, db.info() is a procedure call, not an
-    // administration command, so ADR-0229 §1's gate rejects it.
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
-    let err = err_text(conn.query("CALL db.info()"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    // A standalone call runs on `system` (ADR-0116 §4) and names it.
+    let mut conn = db.connect_namespace("system").unwrap();
+    let result = conn.query("CALL db.info()").unwrap();
+    assert_eq!(result.rows[0][0], Value::String("system".into()));
+    assert_eq!(result.rows[0][1], Value::String("system".into()));
 }
 
 #[test]
 fn namespace_survives_explicit_transactions() {
-    preview_ontology();
     let db = Database::open(":memory:").unwrap();
-    let mut conn = db.connect_namespace("system_ontologies").unwrap();
+    let mut conn = db.connect_namespace("system").unwrap();
     conn.begin().unwrap();
-    // The transaction keeps its BEGIN-time namespace; the one statement
-    // kind that runs there reports it (ADR-0116 §2, §5).
+    // The transaction keeps its BEGIN-time namespace, and its statements
+    // report it (ADR-0116 §2, §5).
     let result = conn.query("SHOW DATABASES").unwrap();
-    assert_eq!(result.header.namespace, Namespace::SystemOntologies);
+    assert_eq!(result.header.namespace, Namespace::System);
     conn.commit().unwrap();
-    assert_eq!(conn.namespace(), Namespace::SystemOntologies);
-    // Reads fail the ADR-0229 gate in and out of transactions alike.
+    assert_eq!(conn.namespace(), Namespace::System);
+    // Reads fail the 42N17 gate in and out of transactions alike.
     let err = err_text(conn.query("MATCH (n) RETURN count(n) AS c"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    assert!(err.ends_with(SYSTEM_CLAUSES_SUFFIX), "{err}");
 }

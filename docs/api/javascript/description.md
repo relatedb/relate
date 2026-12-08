@@ -38,7 +38,7 @@ transactions.
 
 Connections run in a session namespace (ADR-0117): `db.connect(namespace)`
 picks one of the fixed namespaces (`"neo4j"`, `"system"`,
-`"system_ontologies"`, case-insensitive) and `conn.setNamespace(name)`
+case-insensitive) and `conn.setNamespace(name)`
 switches it between transactions. Omitting the argument keeps `"neo4j"`.
 
 Handles are caller-owned (the ABI's ownership rules): `conn.close()`

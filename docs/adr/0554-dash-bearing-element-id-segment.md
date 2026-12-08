@@ -9,6 +9,7 @@ tags:
 title: The element-id namespace segment is dash-bearing
 REFERENCES:
   - "[[adr/0116-fixed-namespaces-community-edition-semantics]]"
+  - "[[adr/0830-hidden-namespaces]]"
 ---
 
 # ADR-0554: The element-id namespace segment is dash-bearing
@@ -74,3 +75,8 @@ node actually clicked. Clients that matched an earlier segment spelling
 `graph.byElementId` follow the shared table and keep their failures for
 anything else. [ADR-0116](./0116-fixed-namespaces-community-edition-semantics.md)'s pre-rename `cypherlite` spelling remains as
 written; this ADR is the current record.
+
+## Later references
+
+[ADR-0830](./0830-hidden-namespaces.md) retires the `rl-onto` segment: a hidden namespace has no
+element-id segment, so `system_ontologies` emits and resolves none.

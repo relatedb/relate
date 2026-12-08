@@ -20,7 +20,7 @@ use relate_executor::{
     ReadAdmission, WriteScratch,
 };
 
-use relate_core::Namespace;
+use relate_core::ListedNamespace;
 use relate_error::{error_info, TYPE_ERROR_CODE};
 use relate_parser::PreambleMode;
 use relate_planner::{is_show_databases_with_next, LogicalPlan};
@@ -499,10 +499,9 @@ impl Connection {
     /// target namespace (ADR-0116 §3, §4, §10; ADR-0117 §2): the resolved
     /// `USE` target, or the session namespace when the statement carries no
     /// `USE`. Only `neo4j` and `system` targets (and administration
-    /// commands, which always use the `neo4j` catalog) reach here — every
-    /// non-administration statement routed to `system_ontologies` was
-    /// rejected by the namespace gate above the dispatch split
-    /// (ADR-0229 §1). Each arm produces the raw executor result, its
+    /// commands, which always use the `neo4j` catalog) reach here — a
+    /// hidden namespace was refused by the namespace gate above the
+    /// dispatch split (ADR-0830). Each arm produces the raw executor result, its
     /// admission flag, and — for the auto-commit write arm — the commit
     /// sequence the statement's WAL commit was assigned (ADR-0502 §7);
     /// the `stamp` metadata derived above the
@@ -618,8 +617,13 @@ impl Connection {
                 result,
                 commit_sequence,
             }) => Executed::Rows(
-                QueryResult::from_exec(result, ctx.stamp.namespace, ctx.stamp.qtype, stamp_tail)
-                    .with_commit_sequence(commit_sequence),
+                QueryResult::from_exec(
+                    result,
+                    ctx.stamp.namespace.into(),
+                    ctx.stamp.qtype,
+                    stamp_tail,
+                )
+                .with_commit_sequence(commit_sequence),
             ),
             // `staged` derives the planned output names (the UNION
             // column-agreement check ran in `plan`), so a planned statement
@@ -664,7 +668,7 @@ impl Connection {
         // the capture is an `Arc` pointer clone, not a document copy.
         let admit = || -> Result<_> {
             let _read = self.inner.read_guard()?;
-            let target = self.dispatch_target(admin, namespace)?;
+            let target = self.dispatch_target(admin, namespace);
             let ontology_document = self.inner.ontology.get();
             let pin = target.pin_now()?;
             Ok((target, ontology_document, pin, target.schema_snapshot()))
@@ -717,10 +721,7 @@ impl Connection {
         // `begin` pinned the transaction's view, and that pin keeps the
         // GraphCell from being replaced for the transaction's lifetime,
         // so deriving the target here is safe without a fresh guard.
-        let target = match self.dispatch_target(ctx.admin, ctx.stamp.namespace) {
-            Ok(target) => target,
-            Err(e) => return ArmRun::Refused(e),
-        };
+        let target = self.dispatch_target(ctx.admin, ctx.stamp.namespace);
         let shared = &self.inner;
         // A write statement on a non-writable handle is refused here, at
         // the statement, as the auto-commit arm refuses it — not at COMMIT
@@ -791,35 +792,27 @@ impl Connection {
         &'a self,
         _read: &'a crate::shared::ReadGuard<'_>,
         facts: &RenderFacts<'_>,
-    ) -> Result<ExecGraph<'a>> {
-        let target = self.dispatch_target(facts.admin, facts.namespace)?;
-        Ok(Self::statement_view(
-            target,
-            self.txn.as_ref().map(|txn| &txn.scratch),
-        ))
+    ) -> ExecGraph<'a> {
+        let target = self.dispatch_target(facts.admin, facts.namespace);
+        Self::statement_view(target, self.txn.as_ref().map(|txn| &txn.scratch))
     }
 
     /// The graph a statement in an explicit transaction runs against
     /// (ADR-0116 §3/§10): administration commands always use the store's
     /// `neo4j` graph from any namespace (ADR-0116 §2); a `system` session
-    /// reads the store's empty `system` graph. A `system_ontologies`
-    /// statement never reaches here — the namespace gate in
-    /// `plan_gate_classify` rejected every non-administration statement
-    /// routed there (ADR-0229 §1) — so that arm fails closed instead of
-    /// guessing a graph. The `neo4j` arm derefs the GraphCell, so call
+    /// reads the store's empty `system` graph. The namespace is listed by
+    /// type (ADR-0830), so a hidden one has no arm. The `neo4j` arm derefs
+    /// the GraphCell, so call
     /// only with a read guard held or a live pin (ADR-0137). (The
     /// auto-commit read path selects its target in `query_read`.)
     fn dispatch_target(
         &self,
         admin: bool,
-        namespace: Namespace,
-    ) -> Result<&crate::engines::LiveQuery> {
+        namespace: ListedNamespace,
+    ) -> &crate::engines::LiveQuery {
         match (admin, namespace) {
-            (true, _) | (false, Namespace::Neo4j) => Ok(&self.inner.graph),
-            (false, Namespace::System) => Ok(&self.inner.system),
-            (false, Namespace::SystemOntologies) => {
-                Err(Error::internal("system_ontologies is not queryable"))
-            }
+            (true, _) | (false, ListedNamespace::Neo4j) => &self.inner.graph,
+            (false, ListedNamespace::System) => &self.inner.system,
         }
     }
 }

@@ -201,26 +201,10 @@ pub fn administration_command_needs_system_database(command: &str) -> Error {
     ))
 }
 
-/// ADR-0229 §1/§2: every statement routed to the `system_ontologies`
-/// namespace other than the ADR-0116 §2 database-administration commands —
-/// reads included, `EXPLAIN`/`PROFILE`-wrapped included (GQLSTATUS 42N17,
-/// the family of [`unsupported_system_clauses`]). Authored text, not
-/// CE-pinned: live Neo4j CE 2026.09 allows reads on the namespace, so the
-/// fixture (`testdata/ce-errors/neo4j-ce.json`) carries no case for it and
-/// this wording is the source of truth (ADR-0229 Consequences).
-pub fn system_ontologies_not_queryable() -> Error {
-    Error::semantic(format!(
-        "{}: This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead.",
-        TckErrorClass::SemanticError.as_str()
-    ))
-}
-
 /// ADR-0116 §4/§9: any write in a read-only database (GQLSTATUS 42N18),
 /// the recorded CE text for read-only databases. CE appends "on this Neo4j
 /// instance." to the wording quoted in the ADR
-/// (`testdata/ce-errors/neo4j-ce.json` `read_only_write`). The
-/// `system_ontologies` gate no longer uses this text
-/// ([`system_ontologies_not_queryable`] replaced it, ADR-0229 §2).
+/// (`testdata/ce-errors/neo4j-ce.json` `read_only_write`).
 pub fn read_only_write() -> Error {
     Error::semantic(format!(
         "{}: No write operations are allowed on this database. The database is in read-only mode on this Neo4j instance.",
@@ -572,17 +556,6 @@ mod tests {
         assert_ce_text(
             &write_in_read_access_mode("neo4j"),
             "AccessMode: Writing in read access mode not allowed. Attempted write to neo4j",
-        );
-    }
-
-    /// The authored 42N17-family text of ADR-0229 §2, pinned exactly: the
-    /// engine renders `semantic error: SemanticError: This database is not
-    /// queryable. …`.
-    #[test]
-    fn system_ontologies_not_queryable_text_is_stable() {
-        assert_ce_text(
-            &system_ontologies_not_queryable(),
-            "SemanticError: This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead.",
         );
     }
 

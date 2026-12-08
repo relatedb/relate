@@ -160,11 +160,8 @@ _KIND_TO_EXCEPTION = {
     # EntityNotFound class -> a runtime/operational condition.
     "EntityNotFound": OperationalError,
     "DeletedEntityAccess": OperationalError,
-    # Fixed-namespace errors (ADR-0116 / ADR-0117 / ADR-0229). Selecting an
-    # unknown namespace, any statement routed to the not-queryable
-    # `system_ontologies` namespace (the kind scan recovers its
-    # `SemanticError` class token), or writing to a read-only database is
-    # operational; an unsupported administration command is not supported;
+    # Fixed-namespace errors (ADR-0116 / ADR-0117). Selecting an unknown
+    # namespace or writing to a read-only database is operational; an unsupported administration command is not supported;
     # changing the namespace with an open transaction is operational.
     "DatabaseNotFound": OperationalError,
     "WriteOnReadOnlyAccessDatabase": OperationalError,

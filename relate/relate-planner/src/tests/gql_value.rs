@@ -1,4 +1,4 @@
-use relate_core::Namespace;
+use relate_core::ListedNamespace;
 use relate_ir::body_descent_fixtures::return_clause;
 use relate_ir::{
     BinaryOp, CallScope, Clause, Expr, InTransactions, Projection, Query, SingleQuery,
@@ -262,7 +262,7 @@ fn rule3_rejects_importing_with_call_with_value_in_body_or_enclosing_scope() {
 #[test]
 fn rule4_value_before_use_and_dynamic_use_scope_checking() {
     let p = plan_of("VALUE x = 1 USE neo4j RETURN x");
-    assert_eq!(p.use_target, Some(Namespace::Neo4j));
+    assert_eq!(p.use_target, Some(ListedNamespace::Neo4j));
 
     let err = rejection("VALUE myGraph = 'neo4j' USE graph.byName(myGraph) RETURN 1");
     assert!(

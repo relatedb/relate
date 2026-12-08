@@ -103,7 +103,7 @@ public sealed class RelateConnection : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Changes the session namespace (<c>neo4j</c>, <c>system</c> or <c>system_ontologies</c>).
+    /// Changes the session namespace (<c>neo4j</c> or <c>system</c>).
     /// Not allowed while a transaction is open.
     /// </summary>
     /// <exception cref="RelateException">The namespace does not exist or a transaction is open.</exception>

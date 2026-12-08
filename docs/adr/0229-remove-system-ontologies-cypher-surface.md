@@ -20,6 +20,7 @@ REFERENCES:
   - "[[adr/0227-ontology-document-format]]"
   - "[[adr/0228-ontology-list-property-types-closed]]"
   - "[[adr/0593-system-ontologies-visibility-preview-gate]]"
+  - "[[adr/0830-hidden-namespaces]]"
 SUPERSEDES:
   - "[[adr/0116-fixed-namespaces-community-edition-semantics]]"
   - "[[adr/0120-ontology-document-persistence]]"
@@ -240,3 +241,8 @@ while the opt-in is off the namespace is unlisted and every route to the
 name fails as an unknown database (42N00). This ADR's not-queryable gate
 (§1/§2) then applies only with the opt-in set, unchanged in text and
 position.
+
+[ADR-0830](./0830-hidden-namespaces.md) replaces the "listed" premise outright: `system_ontologies` is a
+hidden namespace, unlisted and unaddressable with or without the
+`ontology` opt-in, so this ADR's not-queryable gate (§1/§2) and its
+42N17 text are retired.

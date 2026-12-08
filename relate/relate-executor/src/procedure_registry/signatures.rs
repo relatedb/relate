@@ -311,9 +311,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
     // `writes: true` on set/drop/apply routes their statements to the
     // write path (the facade's `write_route`, ADR-0121);
     // `store_level: true` on set/drop alone is the store-op classification
-    // the facade's statement-level gates read (ADR-0120 §3); statements
-    // routed to `system_ontologies` fail ADR-0229 §1's gate before
-    // `writes` could matter there.
+    // the facade's statement-level gates read (ADR-0120 §3).
     ProcSignature::schema("db.ontology.apply")
         .described(
             "Apply the stored ontology of the current database to its graph type, replacing the existing \

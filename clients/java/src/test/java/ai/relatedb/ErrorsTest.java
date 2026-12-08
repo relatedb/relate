@@ -174,14 +174,14 @@ public class ErrorsTest {
         for (Namespace ns : Namespace.values()) {
             assertEquals(ns, ResultReader.decodeNamespace(ns.wire()));
         }
-        assertEquals(Namespace.SYSTEM_ONTOLOGIES, ResultReader.decodeNamespace("system_ontologies"));
         for (String bad : new String[] {"", "R", "x", null}) {
             RelateException e = assertThrows(RelateException.class,
                     () -> ResultReader.decodeQueryType(bad));
             assertTrue(e.getMessage().startsWith("ABI contract violated: query type"),
                     e.getMessage());
         }
-        for (String bad : new String[] {"", "Neo4j", "other", null}) {
+        // A hidden namespace's name (ADR-0830) is as unknown as any other.
+        for (String bad : new String[] {"", "Neo4j", "other", "system_ontologies", null}) {
             RelateException e = assertThrows(RelateException.class,
                     () -> ResultReader.decodeNamespace(bad));
             assertTrue(e.getMessage().startsWith("ABI contract violated: namespace"),

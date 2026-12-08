@@ -15,8 +15,8 @@
 /** The plan-time statement classification (ADR-0162 wire code). */
 export type QueryType = "r" | "w" | "rw" | "s";
 
-/** A statement's resolved namespace (ADR-0117): one of the three fixed databases. */
-export type Namespace = "neo4j" | "system" | "system_ontologies";
+/** A statement's resolved namespace (ADR-0117): "neo4j" or "system". */
+export type Namespace = "neo4j" | "system";
 
 /**
  * Where an error's failure happened (ADR-0502 §2): `"compile"` (parse/plan),
@@ -327,7 +327,7 @@ export function float(value: number): CypherFloat;
 /** The metadata of one executed statement (Result#consume()). */
 export class ResultSummary {
   readonly counters: Stats;
-  /** The statement's resolved namespace: "neo4j", "system" or "system_ontologies". */
+  /** The statement's resolved namespace: "neo4j" or "system". */
   readonly namespace: Namespace;
   /** The plan-time classification. */
   readonly queryType: QueryType;
@@ -416,7 +416,7 @@ export class Database {
    * handles per path are allowed, one writer.
    */
   static open(uri: string, options?: { readOnly?: boolean }): Database;
-  /** A connection; `namespace` is "neo4j" (default), "system" or "system_ontologies". */
+  /** A connection; `namespace` is "neo4j" (default) or "system". */
   connect(namespace?: string): Connection;
   /** Flush pending changes to disk (checkpoint). */
   checkpoint(): void;

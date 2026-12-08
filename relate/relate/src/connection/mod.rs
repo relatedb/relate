@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use relate_core::{ce_messages, Namespace};
+use relate_core::{ce_messages, ListedNamespace, Namespace};
 use relate_executor::ExecGraph;
 
 use crate::query_worker::Heartbeat;
@@ -101,7 +101,9 @@ pub struct Connection {
     /// Display-only: read by `dbms.showCurrentUser`; it confers no
     /// authorization. `None` on every surface with no notion of identity.
     pub(crate) principal: Option<String>,
-    pub(crate) namespace: Namespace,
+    /// The session namespace — listed by type (ADR-0830), so a hidden one
+    /// can never be the session's.
+    pub(crate) namespace: ListedNamespace,
     /// ADR-0259: one 64 MiB worker for every query on this connection.
     /// `None` until the first query. Dropped (and joined) with the connection.
     #[cfg(not(target_arch = "wasm32"))]
@@ -143,7 +145,7 @@ mod dispatch;
 use outcome::QueryOutcome;
 
 /// A connection with no open transaction and no query worker yet.
-pub(crate) fn fresh(inner: Arc<Shared>, namespace: Namespace) -> Connection {
+pub(crate) fn fresh(inner: Arc<Shared>, namespace: ListedNamespace) -> Connection {
     Connection {
         inner,
         txn: None,
@@ -165,11 +167,12 @@ pub(crate) fn fresh(inner: Arc<Shared>, namespace: Namespace) -> Connection {
 }
 
 /// Parse a session namespace name (ADR-0117 §2). Names match
-/// case-insensitively; an unknown name fails with `DatabaseNotFound` and
-/// CE's live text `Graph not found: <name>` (ADR-0146) — the one path both
-/// `Database::connect_namespace` and `Connection::set_namespace` use.
-pub(crate) fn parse_session_namespace(name: &str) -> Result<Namespace> {
-    Namespace::parse(name).ok_or_else(|| ce_messages::database_does_not_exist(name))
+/// case-insensitively; an unknown or hidden (ADR-0830) name fails with
+/// `DatabaseNotFound` and CE's live text `Graph not found: <name>`
+/// (ADR-0146) — the one path both `Database::connect_namespace` and
+/// `Connection::set_namespace` use.
+pub(crate) fn parse_session_namespace(name: &str) -> Result<ListedNamespace> {
+    Namespace::resolve(name).ok_or_else(|| ce_messages::database_does_not_exist(name))
 }
 
 /// Whether `error` is a retryable resource refusal (ADR-0333): the work
@@ -412,17 +415,16 @@ impl Connection {
 
     /// The session namespace this connection's statements run in when they
     /// carry no `USE` clause (ADR-0117 §2), typed (ADR-0147):
-    /// `Namespace::Neo4j`, `Namespace::System` or
-    /// `Namespace::SystemOntologies`.
+    /// `Namespace::Neo4j` or `Namespace::System` — never a hidden
+    /// namespace (ADR-0830).
     pub fn namespace(&self) -> Namespace {
-        self.namespace
+        self.namespace.namespace()
     }
 
     /// Change the session namespace (ADR-0117 §2). Names match
     /// case-insensitively; an unknown name fails with `DatabaseNotFound`
-    /// (`Graph not found: <name>`, ADR-0146), and a namespace hidden by
-    /// the preview set (ADR-0593: `system_ontologies` while the
-    /// `ontology` opt-in is off) fails the same way. A session
+    /// (`Graph not found: <name>`, ADR-0146), and a hidden namespace
+    /// (ADR-0830: `system_ontologies`) fails the same way. A session
     /// namespace changes only between transactions (ADR-0116 §5): while an
     /// explicit transaction is open this fails with `Cannot change the
     /// namespace while a transaction is open.`
@@ -444,11 +446,7 @@ impl Connection {
             return Err(ce_messages::namespace_change_in_transaction());
         }
         let namespace = parse_session_namespace(name)?;
-        // ADR-0593: a namespace hidden by the preview set is refused here
-        // too, with the same ordinary rejection the parse above produces
-        // for an unknown name — through the one guarded spelling both
-        // connect paths share.
-        self.inner.require_namespace_visible(namespace)?;
+        self.inner.check_healthy()?;
         self.namespace = namespace;
         Ok(())
     }

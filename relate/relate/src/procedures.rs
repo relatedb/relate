@@ -5,9 +5,7 @@
 //! The ADR-0116 namespace classifiers (read/write routing, the §2
 //! database-administration classifier, the §4 `system` gate) live in
 //! `relate_planner::namespaces` — the one home for the namespace rules,
-//! next to the §3 `USE` rules; the `system_ontologies` gate is ADR-0229's
-//! fixed rejection (one text, no classifier), raised in
-//! `crate::gate::Connection::namespace_gate_error`. The
+//! next to the §3 `USE` rules. The
 //! executor-registry predicate [`call_is_write`] lives in the executor
 //! beside the registry it reads (`relate_executor::call_is_write`), so
 //! the executor's ADR-0402 statement write-attempt walk and this crate's

@@ -248,3 +248,17 @@ pub(crate) unsafe fn take_error_json(error_json: *mut c_char) -> serde_json::Val
         serde_json::from_str(&text).expect("the error channel carries JSON")
     }
 }
+
+/// Assert a parsed error shape is the CE unknown-database rejection for
+/// `name`: the `Graph not found: <name>` message and Neo4j's
+/// DatabaseNotFound code — the one check unknown and hidden (ADR-0830)
+/// namespace names share.
+pub(crate) fn assert_database_not_found(shape: &serde_json::Value, name: &str) {
+    assert!(
+        shape["message"]
+            .as_str()
+            .is_some_and(|m| m.ends_with(&format!("Graph not found: {name}"))),
+        "error shape: {shape}"
+    );
+    assert_eq!(shape["code"], "Neo.ClientError.Database.DatabaseNotFound");
+}

@@ -1,15 +1,13 @@
 //! `USE` routing (ADR-0116 §3, §5): a statement targets the namespace named
 //! by its `USE` clause, resolved eagerly before execution, else the session
-//! namespace (ADR-0117 §2). The `system_ontologies` routes opt into the
-//! `ontology` preview feature (`preview_ontology`): ADR-0593 hides the
-//! namespace while the opt-in is off.
+//! namespace (ADR-0117 §2). `system_ontologies` is hidden (ADR-0830):
+//! every route to it fails as an unknown name.
 
 use relate::{Database, Namespace, Value};
 
-mod common;
+use crate::common;
 
-use common::ce_errors::{NOT_QUERYABLE_SUFFIX, SYSTEM_CLAUSES_SUFFIX};
-use common::ontology::preview_ontology;
+use common::ce_errors::{element_id_no_namespace_suffix, SYSTEM_CLAUSES_SUFFIX};
 use common::{connection, err_text};
 
 /// CE 42NA5 text (ADR-0116 §3); CE names the attempted graph on a second
@@ -18,27 +16,24 @@ const MULTIPLE_GRAPHS_PREFIX: &str = "Multiple graphs in the same query not allo
 /// CE 42N72 text (ADR-0116 §3); CE names the attempted graph reference on a
 /// second line (testdata/ce-errors/neo4j-ce.json `use_graph_byname`).
 const COMPOSITE_ONLY_PREFIX: &str = "Dynamic graph lookup not allowed here. This feature is only available on composite databases.\nAttempted to access graph ";
-/// CE 42NA7 text (ADR-0116 §3, §7; testdata/ce-errors/neo4j-ce.json
-/// `byelementid_unknown`).
-fn element_id_no_namespace_suffix(id: &str) -> String {
-    format!(
-        "No database is corresponding to `graph.byElementId({id})`. Verify that the elementId is correct."
-    )
-}
 
 #[test]
 fn use_routes_reads_and_writes_to_the_target_namespace() {
-    preview_ontology();
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect_namespace("neo4j").unwrap();
 
-    // ADR-0229 §1: the ontology namespace is listed and routable but not
-    // queryable — every statement routed there, reads included, fails
-    // with the authored 42N17 text.
-    let err = err_text(conn.query("USE system_ontologies MATCH (n) RETURN count(n) AS c"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
-    let err = err_text(conn.query("USE system_ontologies CREATE ()"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    // ADR-0830: the hidden namespace is no route at all — reads and
+    // writes alike fail as an unknown name.
+    for statement in [
+        "USE system_ontologies MATCH (n) RETURN count(n) AS c",
+        "USE system_ontologies CREATE ()",
+    ] {
+        let err = err_text(conn.query(statement));
+        assert!(
+            err.ends_with("Graph not found: system_ontologies"),
+            "{statement}: {err}"
+        );
+    }
 
     // `USE neo4j` reads and writes the user data graph.
     conn.query("USE neo4j CREATE (:T)").unwrap();
@@ -133,20 +128,21 @@ fn graph_by_element_id_is_42n72_in_expression_position() {
 
 #[test]
 fn use_graph_by_element_id_resolves_the_id_namespace() {
-    preview_ontology();
     let mut conn = connection();
 
-    // ADR-0229 §5: the `system_ontologies` segment still decodes and routes
-    // the statement to the namespace, which then rejects it (§1/§2).
-    let err = err_text(
-        conn.query("USE graph.byElementId('4:rl-onto:n1') MATCH (n) RETURN count(n) AS c"),
-    );
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
-
-    // The same id as a bare `USE` target (no MATCH) fails that namespace's
-    // gate the same way (ADR-0229 §5).
-    let err = err_text(conn.query("USE graph.byElementId('4:rl-onto:n1') RETURN 1 AS one"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    // ADR-0830: the retired `rl-onto` segment names no database, so the id
+    // fails with CE's 42NA7 text, with or without a MATCH.
+    let id = "4:rl-onto:n1";
+    for statement in [
+        format!("USE graph.byElementId('{id}') MATCH (n) RETURN count(n) AS c"),
+        format!("USE graph.byElementId('{id}') RETURN 1 AS one"),
+    ] {
+        let err = err_text(conn.query(&statement));
+        assert!(
+            err.ends_with(&element_id_no_namespace_suffix(id)),
+            "{statement}: {err}"
+        );
+    }
 
     // The `rl-id` segment is `neo4j` (ADR-0116 §7, ADR-0554).
     let result = conn
@@ -163,7 +159,6 @@ fn use_graph_by_element_id_resolves_the_id_namespace() {
 
 #[test]
 fn distinct_targets_in_one_statement_are_42na5() {
-    preview_ontology();
     let mut conn = connection();
 
     for (cypher, attempted) in [
@@ -202,25 +197,24 @@ fn distinct_targets_in_one_statement_are_42na5() {
     assert_eq!(result.rows.len(), 1);
     // One explicit target repeated across UNION arms is one target, even
     // outside `neo4j`: the statement below is NOT 42NA5 — it fails the
-    // routed namespace's own gate instead (ADR-0229 §1).
+    // routed namespace's own gate instead (42N17, ADR-0116 §4).
     let err = err_text(conn.query(
-        "USE system_ontologies MATCH (n) RETURN count(n) AS x \
-         UNION USE system_ontologies MATCH (n) RETURN count(n) AS x",
+        "USE system MATCH (n) RETURN count(n) AS x \
+         UNION USE system MATCH (n) RETURN count(n) AS x",
     ));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    assert!(err.ends_with(SYSTEM_CLAUSES_SUFFIX), "{err}");
 }
 
 #[test]
 fn use_routing_inside_an_explicit_transaction() {
-    preview_ontology();
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect_namespace("neo4j").unwrap();
 
     conn.begin().unwrap();
-    // A USE-routed read of `system_ontologies` fails the ADR-0229 §1 gate
-    // inside the transaction too, and fails the transaction (ADR-0028).
-    let err = err_text(conn.query("USE system_ontologies MATCH (n) RETURN count(n) AS c"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    // A USE-routed read of `system` fails its 42N17 gate inside the
+    // transaction too, and fails the transaction (ADR-0028).
+    let err = err_text(conn.query("USE system MATCH (n) RETURN count(n) AS c"));
+    assert!(err.ends_with(SYSTEM_CLAUSES_SUFFIX), "{err}");
     let err = err_text(conn.query("RETURN 1 AS x"));
     assert!(
         err.contains("transaction failed; rollback required"),
@@ -235,7 +229,7 @@ fn use_routing_inside_an_explicit_transaction() {
     let result = conn.query("MATCH (n:Txn) RETURN count(n) AS c").unwrap();
     assert_eq!(result.rows[0][0], Value::Int(1));
     let err = err_text(conn.query("USE system_ontologies MATCH (n) RETURN count(n) AS c"));
-    assert!(err.ends_with(NOT_QUERYABLE_SUFFIX), "{err}");
+    assert!(err.ends_with("Graph not found: system_ontologies"), "{err}");
 }
 
 #[test]

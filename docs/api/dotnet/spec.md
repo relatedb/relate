@@ -70,8 +70,7 @@ enumerators run before taking the connection lock. If the transaction identity
 changes during preparation (including auto-commit to an explicit transaction),
 the pending query throws `InvalidOperationException` instead of changing scope.
 
-Namespaces are `neo4j` and `system`; `system_ontologies` is available only when
-`RELATE_PREVIEW=ontology` was set before opening the database. A statement's
+Namespaces are `neo4j` and `system`. A statement's
 `USE` target is reported by the result and does not change the session default.
 
 ## Parameters and input validation

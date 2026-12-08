@@ -755,9 +755,7 @@ require `RELATE_PREVIEW=ontology` (ADR-0378; ADR-0371's opt-in): with it
 off, every call fails with `SemanticError: preview feature 'ontology' is not
 enabled: set RELATE_PREVIEW=ontology` and `SHOW PROCEDURES` omits them;
 the stored document and the store's open/replay path are unaffected. The
-same opt-in gates the `system_ontologies` namespace's visibility
-(ADR-0593 — see below). The procedures
-act on the session or `USE`-target database, which must be `neo4j`:
+procedures act on the session or `USE`-target database, which must be `neo4j`:
 
 ```cypher
 CALL db.ontology.set($ontology);        -- validate + store a JSON or YAML document (a null or empty argument clears)
@@ -772,23 +770,12 @@ CALL db.ontology.drop();                -- remove the stored ontology (succeeds 
 is `must_exist`, and `constraints` is an id-keyed map with `type: EXISTS |
 KEY | UNIQUE | PROPERTY_TYPE`. A pre-bump document (including the 1.0.0
 main dialect) fails at `set`; there is no dual gate or migration.
-The `system_ontologies` namespace is visible only under the same
-`RELATE_PREVIEW=ontology` opt-in (ADR-0593): without it the namespace is
-invisible — `SHOW DATABASES` lists the two CE rows, and `USE
-system_ontologies …` (the `rl-onto` element-id route included), session
-connect and `ALTER DATABASE system_ontologies` all fail with the site's
-ordinary unknown-database rejection (42N00 `Graph not found:
-system_ontologies` for `USE` and connect), never the authored preview
-error. With the opt-in the namespace is visible but not queryable
-(ADR-0229): every statement routed to it — `USE
-system_ontologies MATCH (n) RETURN n` included, `EXPLAIN`-wrapped included —
-fails with 42N17 `This database is not queryable. Use the db.ontology.*
-procedures on the user database 'neo4j' instead.`; only the ADR-0116 §2
-database-administration commands still run from there, and the stored
-document is reachable only through the procedures. See the
+The stored document is reachable only through the procedures: the opt-in
+adds no database, and `SHOW DATABASES` lists the two CE rows with it set
+as without it (ADR-0830). See the
 [ontology procedures reference](ontology-procedures.md) for the preview
-and namespace gates, the accepted document shape, the storage behavior
-and runnable examples.
+gate, the accepted document shape, the storage behavior and runnable
+examples.
 
 `db.schema.nodeTypeProperties()` infers the property schema of the stored node
 categories by scanning the data (ADR-0112). `nodeType` is the full sorted label
@@ -1527,4 +1514,4 @@ gives `null`; a non-path operand is an invalid argument type error.
 
 ### Scope note
 
-Server- and multi-user-oriented Cypher (RBAC & privileges, user auth, remote/composite/sharded databases, clustering) is intentionally **not** implemented — Relate is a single-process embedded engine. Multi-database surface follows Neo4j Community Edition over three fixed namespaces (`neo4j`, `system`, `system_ontologies`; ADR-0116): `USE` routes a statement to one of them (unknown names fail with 42N00), composite forms (`USE graph.byName`, composite databases) fail with 42N72/51N27, and `SHOW DATABASES` lists the fixed rows — two by default, since `system_ontologies` is visible only under `RELATE_PREVIEW=ontology` (ADR-0593: CE's own listing is exactly the two). `SHOW` commands are supported over local metadata with a stable column subset. The CIP-derived evaluation suite in the spec harness tracks this scope per CIP (`features/cip-eval`, ADR-0482, ADR-0520).
+Server- and multi-user-oriented Cypher (RBAC & privileges, user auth, remote/composite/sharded databases, clustering) is intentionally **not** implemented — Relate is a single-process embedded engine. Multi-database surface follows Neo4j Community Edition over two fixed namespaces (`neo4j`, `system`; ADR-0116, ADR-0830): `USE` routes a statement to one of them (unknown names fail with 42N00), composite forms (`USE graph.byName`, composite databases) fail with 42N72/51N27, and `SHOW DATABASES` lists the two fixed rows, as CE does. `SHOW` commands are supported over local metadata with a stable column subset. The CIP-derived evaluation suite in the spec harness tracks this scope per CIP (`features/cip-eval`, ADR-0482, ADR-0520).

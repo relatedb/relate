@@ -89,8 +89,7 @@ depth); an unsupported Java type throws `IllegalArgumentException`.
 
 - `getQueryType()` — `QueryType` enum `READ`, `WRITE`, `READ_WRITE` or `SCHEMA` (plan-time; `EXPLAIN`
   reports the wrapped statement's type without running it).
-- `getNamespace()` — the resolved namespace: `Namespace` enum `NEO4J`, `SYSTEM` or
-  `SYSTEM_ONTOLOGIES`.
+- `getNamespace()` — the resolved namespace: `Namespace` enum `NEO4J` or `SYSTEM`.
 - `getBookmark()` — `"relate:<n>"` after an auto-commit write, `null`
   when the statement committed nothing. Order bookmarks by the numeric
   `n`, not string order (`"relate:10"` sorts before `"relate:9"`).

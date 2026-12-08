@@ -381,17 +381,6 @@ mod tests {
         assert_eq!(neo4j_rows.len(), 1);
         assert_eq!(neo4j_rows[0]["id"], string("neo4j"));
         assert_eq!(neo4j_rows[0]["name"], string("neo4j"));
-
-        // A graph tagged with the system_ontologies namespace reports it
-        // (ADR-0116 §7; the facade's ADR-0229 gate now rejects every
-        // statement routed there before it can reach this, but the
-        // graph-level identity rule is unchanged).
-        let mut ontologies = Graph::default();
-        ontologies.set_namespace(relate_core::Namespace::SystemOntologies);
-        let ontologies_rows = rows(&ontologies, "db.info");
-        assert_eq!(ontologies_rows.len(), 1);
-        assert_eq!(ontologies_rows[0]["id"], string("system_ontologies"));
-        assert_eq!(ontologies_rows[0]["name"], string("system_ontologies"));
     }
 
     #[test]

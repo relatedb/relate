@@ -199,8 +199,8 @@ func (d *Database) Connect() (*Connection, error) {
 }
 
 // ConnectNamespace opens a connection in the named session namespace
-// (ADR-0117): "neo4j", "system" or "system_ontologies", matched
-// case-insensitively. Connect is ConnectNamespace("neo4j").
+// (ADR-0117): "neo4j" or "system", matched case-insensitively; any other
+// name fails with "Graph not found: <name>". Connect is ConnectNamespace("neo4j").
 func (d *Database) ConnectNamespace(name string) (*Connection, error) {
 	return withCString("namespace name", name, d.connect)
 }

@@ -3,8 +3,9 @@
 //! general-purpose helpers they share, and one submodule per family):
 //! `builtin_arguments` (the statically-typed builtin-argument suites'
 //! compile-time-rejection assertion), `ce_errors` (the pinned CE error
-//! texts), `ontology` (the `ontology`
-//! preview opt-in and the `db.ontology.*` document helpers), `store` (WAL
+//! texts), `namespace` (the hidden-namespace contract assertion, ADR-0830),
+//! `ontology` (the `ontology` preview opt-in and the `db.ontology.*`
+//! document helpers), `store` (WAL
 //! segment readers, the frame encoder, the crash-seeded store fixtures,
 //! the test-store open policy), `checkpoint` (the ADR-0120 format-marker
 //! assertion), `env_seam` (the reentrant lock every env pin and test
@@ -24,6 +25,7 @@ pub mod checkpoint;
 pub mod companion;
 pub mod env_seam;
 pub mod fulltext;
+pub mod namespace;
 pub mod ontology;
 pub mod plan;
 pub mod show_variants;

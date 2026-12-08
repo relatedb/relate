@@ -312,7 +312,7 @@ client, not the server.
   clearly distinguishable from Neo4j's `['5.26.32']`), `CALL
   db.info()`, `SHOW DATABASES`, `SHOW INDEXES`. The procedure shapes
   are pinned by `relate/relate/tests/integration/dbms_procedures.rs` and
-  `relate/relate/tests/namespace.rs`.
+  `relate/relate/tests/integration/namespace.rs`.
 - **The Bolt 5 handshake extras are harmless — no workaround
   (LABS-598).** None of neo4j-go-driver v5.28.5's Bolt 5 handshake
   extras break Relate's 4.4 path: the manifest-marker proposal

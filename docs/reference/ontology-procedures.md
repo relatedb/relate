@@ -2,9 +2,8 @@
 
 The `db.ontology.*` procedures manage the store's single ontology document:
 one Ontology Graph Spec document for the user database `neo4j` — the sole
-stored source of truth; no graph is derived from it, and
-the `system_ontologies` namespace is visible only under the same
-`RELATE_PREVIEW=ontology` opt-in (ADR-0593) and not queryable
+stored source of truth; no graph is derived from it, and no database
+exposes it
 ([ADR-0116](../adr/0116-fixed-namespaces-community-edition-semantics.md),
 [ADR-0120](../adr/0120-ontology-document-persistence.md),
 [ADR-0121](../adr/0121-ontology-procedures.md),
@@ -15,7 +14,8 @@ the `system_ontologies` namespace is visible only under the same
 [ADR-0364](../adr/0364-ontology-spec-main-gate.md),
 [ADR-0378](../adr/0378-ontology-procedures-preview-gate.md),
 [ADR-0667](../adr/0667-ontology-procedure-parity.md),
-[ADR-0744](../adr/0744-ontology-spec-read-range-gate.md)). No database
+[ADR-0744](../adr/0744-ontology-spec-read-range-gate.md),
+[ADR-0830](../adr/0830-hidden-namespaces.md)). No database
 argument — each procedure acts on the database it is executed against
 (the session database or the `USE` target). The procedures' code ships
 in every build: all CLI bundles, the Rust crate, the language bindings,
@@ -34,7 +34,7 @@ are revised
 ([ADR-0667](../adr/0667-ontology-procedure-parity.md)): `SHOW
 PROCEDURES` is the live rendering of the signatures and modes, and this
 reference documents what the signatures do not: the
-preview and namespace gates, the accepted document shape, the storage
+preview gate, the namespace rule, the accepted document shape, the storage
 and checkpoint behavior, and `apply`'s validate-first data check. Since
 [ADR-0744](../adr/0744-ontology-spec-read-range-gate.md) §4 the document
 engine behind the procedures is the published spec library
@@ -72,18 +72,11 @@ reloads with the gate off, and the stored document is served again once the
 store is reopened with the opt-in. WASM builds have no process environment,
 so they cannot enable the feature; the procedures are unreachable there
 until a programmatic opt-in exists. The code itself still ships in every
-build — no Cargo feature and no `cfg` — and the ADR-0229 42N17 text is
-unchanged.
+build — no Cargo feature and no `cfg`.
 
-The same registry row gates the `system_ontologies` namespace's visibility
-(ADR-0593): while the feature is off the namespace is invisible — `SHOW
-DATABASES` lists the two CE rows, and every route to the name (`USE`, the
-`rl-onto` element-id segment, session connect, `set_namespace`, `ALTER
-DATABASE`) fails with that site's ordinary unknown-database rejection,
-never the authored preview error above — ADR-0371's name-gate rule: an
-error must not advertise a name the catalog does not list. The durable
-catalog entry is untouched (the opt-in is per-open, not durable), so an
-existing store lists two rows while off and three once the opt-in is set.
+The opt-in gates the procedures and the capability row below only; it
+adds no database. `SHOW DATABASES` lists the two CE rows, `neo4j` and
+`system`, with the feature on or off (ADR-0830).
 
 ## Capability listing
 
@@ -360,14 +353,6 @@ Each procedure acts on the database it is executed against — the session
 database or the `USE` target (ADR-0227 §1) — which must be `neo4j`
 (ADR-0121 §2):
 
-- Executed against `system_ontologies` (visible only under the
-  `ontology` opt-in, ADR-0593), every procedure — `get` included —
-  fails that namespace's not-queryable gate first (ADR-0229 §1/§2), with
-  `SemanticError: This database is not queryable. Use the db.ontology.*
-  procedures on the user database 'neo4j' instead.` (GQLSTATUS 42N17,
-  `EXPLAIN`/`PROFILE`-wrapped included). While the opt-in is off the
-  namespace itself is invisible — the route fails as an unknown database
-  before the procedure surface is reached.
 - Executed against `system`, the procedures fail with
   `Ontologies can only be stored for the user database 'neo4j'.`
 - An unknown `USE` target fails at routing with 42N00 before the procedure
@@ -384,48 +369,17 @@ database or the `USE` target (ADR-0227 §1) — which must be `neo4j`
 - `get` reads the document the calling transaction sees (see above).
 - `apply` writes only `neo4j` and may run in explicit transactions.
 
-## The `system_ontologies` namespace: gated visibility, never queryable
+## No ontology database
 
-`system_ontologies` stays a fixed namespace of every store — its durable
-catalog row is always written — but its dialect visibility rides the
-`ontology` preview row (ADR-0593):
-
-- **Opt-in off (the default): the namespace is invisible.** `SHOW
-  DATABASES` lists the two CE rows, and every route to the name fails
-  with the site's ordinary unknown-database rejection — `USE
-  system_ontologies` (and `graph.byElementId` on the `rl-onto` segment)
-  with `Graph not found: system_ontologies` (42N00), session-namespace
-  connect and `set_namespace` the same, `ALTER DATABASE
-  system_ontologies` as an unknown target (a no-op under `IF EXISTS`).
-  The name-shape stays valid — the CLI `--namespace` flag and the client
-  wire vocabularies still accept the spelling — and the refusal moves to
-  the post-open connect. Never the authored preview error: an error must
-  not advertise a name the catalog does not list (ADR-0371's name-gate
-  rule).
-- **Opt-in on: the namespace is visible and selectable** everywhere a
-  namespace name is parsed — `SHOW DATABASES` keeps its row (ADR-0116
-  §6's values), session-namespace selection over the embedding APIs and
-  Bolt, a static `USE` target, the CLI `--namespace` flag, and
-  `graph.byElementId` keeps decoding the `rl-onto` element-id segment to
-  it. But every statement routed to it — reads
-  included, `EXPLAIN`/`PROFILE`-wrapped included — fails at the plan-based
-  semantic gate with (ADR-0229 §1/§2):
-
-```text
-semantic error: SemanticError: This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead.
-```
-
-(GQLSTATUS 42N17.) What still runs while routed to `system_ontologies` is
-exactly the ADR-0116 §2 database-administration commands — `SHOW
-DATABASE[S] [name]`, `SHOW DEFAULT DATABASE`, `SHOW HOME DATABASE`,
-`ALTER DATABASE … SET DEFAULT LANGUAGE`. No graph is derived from the stored
-document (ADR-0229 §3 supersedes ADR-0120 §2): the document is reachable
-only through the `db.ontology.*` procedures above — `get` reads it, and
-`apply` turns it into `neo4j`'s current graph type. The ADR-0226 §1
-document→graph mapping is not shipped; it is revived from git history when
-Neo4j publishes its mapping. The divergence from live Neo4j CE 2026.09 —
-which allows reads on `system_ontologies` — is deliberate and recorded in
-ADR-0229.
+The stored document has no database of its own (ADR-0830): the store
+keeps an internal catalog entry for it, but no caller can name it — `SHOW
+DATABASES` lists only `neo4j` and `system`, with the opt-in on or off.
+No graph is derived from the stored document (ADR-0229 §3 supersedes
+ADR-0120 §2): the document is reachable only through the
+`db.ontology.*` procedures above — `get` reads it, and `apply` turns it
+into `neo4j`'s current graph type. The ADR-0226 §1 document→graph mapping
+is not shipped; it is revived from git history when Neo4j publishes its
+mapping.
 
 ## Storage behavior
 
@@ -529,15 +483,10 @@ CALL db.ontology.get() YIELD ontology RETURN ontology;
 CALL db.ontology.get('json') YIELD ontology RETURN ontology;
 ```
 
-The `system_ontologies` namespace is visible only under the same
-`RELATE_PREVIEW=ontology` opt-in (ADR-0593) and not queryable — every other
-statement routed there, reads included, fails with the 42N17 text above
-(ADR-0229). Without the opt-in the namespace is invisible: two rows, and
-`USE` fails as an unknown database:
+The opt-in adds no database (ADR-0830):
 
 ```cypher
-SHOW DATABASES YIELD name RETURN name;   -- two rows without the opt-in (ADR-0593), three with it
-USE system_ontologies MATCH (n) RETURN count(n) AS c;  -- opt-in on: fails 42N17, not queryable; off: 42N00, unknown database
+SHOW DATABASES YIELD name RETURN name;   -- neo4j, system: with the opt-in as without it
 ```
 
 Apply the ontology as the database's current graph type. The call answers

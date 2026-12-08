@@ -2,8 +2,7 @@
 
 ``relate.connect(database=..., namespace=...)`` picks the namespace the
 connection's statements run in when they carry no ``USE`` clause:
-``"neo4j"`` (default), ``"system"`` or ``"system_ontologies"``, matched
-case-insensitively. ``Connection.namespace`` reports it and
+``"neo4j"`` (default) or ``"system"``, matched case-insensitively. ``Connection.namespace`` reports it and
 ``Connection.set_namespace(name)`` changes it between transactions.
 """
 
@@ -103,27 +102,32 @@ def test_namespace_error_kinds_map_to_dbapi_classes():
     assert exception_for("TransactionError", "TransactionError") is OperationalError
 
 
-def test_statement_in_system_ontologies_is_operational_error(monkeypatch):
-    # ADR-0229 under the `ontology` opt-in (ADR-0593): `system_ontologies`
-    # is visible but not queryable — every non-administration statement
-    # routed there fails with the 42N17 SemanticError text, reads
-    # included. The kind maps to OperationalError
-    # (ADR-0116/ADR-0117), and administration commands still run from
-    # there (ADR-0116 §2). The opt-in is scoped to this test through
-    # monkeypatch — a module-level setdefault would leak into every other
-    # module's stores, since pytest imports them all up front and the
-    # engine re-reads the variable at each open.
-    monkeypatch.setenv("RELATE_PREVIEW", "ontology")
-    db = relate.connect(":memory:", namespace="system_ontologies")
+@pytest.mark.parametrize("preview", [None, "ontology"])
+@pytest.mark.parametrize("name", ["system_ontologies", "SYSTEM_ONTOLOGIES"])
+def test_hidden_namespace_is_unknown(monkeypatch, preview, name):
+    # ADR-0830: `system_ontologies` is hidden whatever the preview set —
+    # connect, `set_namespace` and `USE` fail with the ordinary unknown
+    # name rejection, and `SHOW DATABASES` never lists it. The opt-in is
+    # scoped to this test through monkeypatch: the engine re-reads the
+    # variable at each open.
+    monkeypatch.setenv("RELATE_PREVIEW", preview or "")
+    with pytest.raises(relate.OperationalError) as exc_info:
+        relate.connect(":memory:", namespace=name)
+    assert exc_info.value.args[0].endswith(f"Graph not found: {name}")
+
+    db = relate.connect(":memory:")
     try:
-        for statement in ["CREATE (:N)", "MATCH (n) RETURN count(n) AS n"]:
-            with pytest.raises(relate.OperationalError) as exc_info:
-                db.execute(statement)
-            assert exc_info.value.args[0].endswith(
-                "This database is not queryable. Use the db.ontology.* "
-                "procedures on the user database 'neo4j' instead."
-            )
-        db.execute("SHOW DATABASES")
+        with pytest.raises(relate.OperationalError) as exc_info:
+            db.set_namespace(name)
+        assert exc_info.value.args[0].endswith(f"Graph not found: {name}")
+        assert db.namespace == "neo4j"
+
+        with pytest.raises(relate.OperationalError) as exc_info:
+            db.execute(f"USE {name} MATCH (n) RETURN count(n) AS n")
+        assert exc_info.value.args[0].endswith(f"Graph not found: {name}")
+
+        cursor = db.execute("SHOW DATABASES YIELD name RETURN name")
+        assert sorted(row["name"] for row in cursor.fetchall()) == ["neo4j", "system"]
     finally:
         db.close()
 

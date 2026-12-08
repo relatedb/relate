@@ -82,7 +82,7 @@ pub use memory_limit::{
 };
 pub use namespace::{
     is_graph_selector_function_name, node_element_id, parse_node_element_id, parse_rel_element_id,
-    rel_element_id, ElementIdRef, Namespace, GRAPH_SELECTOR_FUNCTIONS,
+    rel_element_id, ElementIdRef, ListedNamespace, Namespace, GRAPH_SELECTOR_FUNCTIONS,
     GRAPH_SELECTOR_FUNCTION_NAMES,
 };
 pub use output_safety::{escape_unsafe_output, is_unsafe_output_char, quote_message};

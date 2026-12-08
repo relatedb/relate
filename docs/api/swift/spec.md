@@ -29,7 +29,7 @@ public final class Database: Sendable {
     public let path: String
     public let isReadOnly: Bool
     public func connect() throws(RelateError) -> Connection                              // namespace "neo4j"
-    public func connect(namespace: DatabaseNamespace) throws(RelateError) -> Connection  // .neo4j | .system | .systemOntologies (ADR-0117)
+    public func connect(namespace: DatabaseNamespace) throws(RelateError) -> Connection  // .neo4j | .system (ADR-0117)
     @available(*, deprecated) public func connect(namespace: String?) throws(RelateError) -> Connection  // by name; use the typed form
     public func checkpoint() throws(RelateError)
 
@@ -81,7 +81,7 @@ public struct QueryResult: Sendable {
                                                  // nil for a read, an empty write pipeline, EXPLAIN, a statement
                                                  // inside an explicit transaction, or an error result
     public let queryType: QueryType              // ADR-0162: .read "r" | .write "w" | .readWrite "rw" | .schema "s"
-    public let namespace: DatabaseNamespace      // ADR-0117: .neo4j | .system | .systemOntologies (USE target, else session)
+    public let namespace: DatabaseNamespace      // ADR-0117: .neo4j | .system (USE target, else session)
     public let stats: QueryStats                 // ADR-0216: the canonical 11 counters
     public let notifications: [QueryNotification] // ADR-0363: [] on a plain run
     public let plan: PlanDocument?               // ADR-0381: relate.plan/v1; nil on a plain run
@@ -201,7 +201,7 @@ depth: a map that merely looks like a node stays `.map`, a path nested in a
 list stays `.path`, and `value.kind` (``CypherValueKind``) reads it back. An
 enumerator this client does not know (a later, additive ABI) is a defined
 `.decoding` error, never a silent null. The result metadata is closed the same
-way: a `query_type` outside `r`/`w`/`rw`/`s` or a `namespace` outside the three
+way: a `query_type` outside `r`/`w`/`rw`/`s` or a `namespace` outside the
 fixed names is a `.decoding` error reading `ABI contract violated: ...`, and so
 is a notification `severity` outside the closed `NotificationSeverity` enum
 (`.information`, `.warning`) or a `category` outside the closed `NotificationCategory` enum

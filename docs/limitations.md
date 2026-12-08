@@ -6,13 +6,9 @@ columnar warehouse. Several of these are scope choices, not bugs.
 
 ## Fixed namespaces; one graph per statement (no cross-graph queries)
 
-A Relate store holds exactly the three fixed namespaces of ADR-0116 —
-`neo4j` (the user data graph), `system` (no graph data) and
-`system_ontologies` (visible only under the `RELATE_PREVIEW=ontology` opt-in (ADR-0593; without it the namespace is invisible — unlisted, and every route to the name fails as an unknown database, 42N00)) and not
-queryable, ADR-0229: every statement routed to it, reads included, fails
-with 42N17; only the database
-administration commands still run from there) — and a single query always
-runs against a single graph:
+A Relate store exposes exactly two fixed namespaces (ADR-0116, ADR-0830) —
+`neo4j` (the user data graph) and `system` (no graph data) — and a single
+query always runs against a single graph:
 
 - Multi-database switching is withdrawn: you cannot open several databases in
   a session and switch between them (the shell's `.open` / `.attach` / `.use`
@@ -23,10 +19,9 @@ runs against a single graph:
   composite-only and fail with 42N72; several distinct `USE` targets in one
   statement (across `UNION` arms, `CALL` subqueries or `NEXT`) fail with
   42NA5.
-- `SHOW DATABASES` returns exactly the three fixed-namespace rows: `neo4j`
-  (standard, read-write, `default` and `home`), `system` (system,
-  read-write) and `system_ontologies` (standard, read-only), all `online`
-  with empty `aliases`/`constituents`. `SHOW DEFAULT DATABASE` and
+- `SHOW DATABASES` returns exactly the two fixed-namespace rows: `neo4j`
+  (standard, read-write, `default` and `home`) and `system` (system,
+  read-write), both `online` with empty `aliases`/`constituents`. `SHOW DEFAULT DATABASE` and
   `SHOW HOME DATABASE` return `neo4j`; an unknown name returns no rows.
   Database administration follows Neo4j Community Edition: only
   `SHOW DATABASE[S]`, `SHOW DEFAULT/HOME DATABASE` and

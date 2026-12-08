@@ -32,12 +32,12 @@ private enum HostileDecodable: String, Decodable {
         // The closed vocabularies (ADR-0162, ADR-0117): every listed value
         // decodes, anything else is an ABI contract violation.
         for raw in ["r", "w", "rw", "s"] { _ = try QueryType.decode(raw) }
-        for raw in ["neo4j", "system", "system_ontologies"] { _ = try DatabaseNamespace.decode(raw) }
-        #expect(try DatabaseNamespace.decode("system_ontologies") == .systemOntologies)
+        for raw in ["neo4j", "system"] { _ = try DatabaseNamespace.decode(raw) }
         for bad in ["", "R", "x", "read"] {
             #expect(throws: RelateError.self) { try QueryType.decode(bad) }
         }
-        for bad in ["", "Neo4j", "other"] {
+        // A hidden namespace's name (ADR-0830) is as unknown as any other.
+        for bad in ["", "Neo4j", "other", "system_ontologies"] {
             #expect(throws: RelateError.self) { try DatabaseNamespace.decode(bad) }
         }
         do {

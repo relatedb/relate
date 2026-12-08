@@ -2,27 +2,30 @@
 //!
 //! Every store has exactly three namespaces: [`Namespace::Neo4j`] (the user
 //! data graph), [`Namespace::System`] (CE system database; holds no graph
-//! data) and [`Namespace::SystemOntologies`] (the read-only ontology graph).
-//! None can be created, dropped or renamed, and names match
-//! case-insensitively. A namespace whose visibility tracks a preview
-//! feature (today [`Namespace::SystemOntologies`], ADR-0593) is invisible
-//! while that feature is disabled: listed by no catalog, resolved by no
-//! name — see [`namespace_preview_feature`].
+//! data) and [`Namespace::SystemOntologies`] (holds no graph; the ontology
+//! document lives behind the `db.ontology.*` procedures on `neo4j`). None
+//! can be created, dropped or renamed, and names match case-insensitively.
+//!
+//! A namespace is listed or hidden (ADR-0830), one table:
+//! [`Namespace::listed_form`]. A hidden namespace exists for the store —
+//! its durable catalog entry and stored-name matching
+//! ([`Namespace::from_stored_name`]) are unchanged — but no caller can
+//! name it: no listing shows it, caller-facing resolution
+//! ([`Namespace::resolve`], [`Namespace::parse`]) does not resolve it, and
+//! it has no element-id segment. Sessions and statement routing carry a
+//! [`ListedNamespace`], so a hidden namespace has no routing arm at all.
 
 use std::fmt;
 use std::str::FromStr;
 
-use crate::preview::{PreviewFeature, PreviewFeatures};
 use crate::{ce_messages, Error};
 
 /// One of the three fixed namespaces of a store.
 ///
 /// Element ids name their namespace through the middle segment of
 /// `<kind>:<segment>:<n|r><id>` (ADR-0116 §7, ADR-0554): the segment is
-/// dash-bearing and names the database — `rl-id` for `neo4j`,
-/// `rl-onto` for `system_ontologies` — and `system` has
-/// no elements and no
-/// segment.
+/// dash-bearing and names the database — `rl-id` for `neo4j`. `system`
+/// has no elements, and a hidden namespace has no segment (ADR-0830).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Namespace {
     /// The user data graph. The only namespace Cypher can write.
@@ -30,16 +33,46 @@ pub enum Namespace {
     /// The CE system database: SHOW commands, supported administration
     /// commands and procedure calls only. Holds no graph data.
     System,
-    /// The read-only ontology graph, written only through the `db.ontology.*`
-    /// procedures. Its dialect visibility gates behind the `ontology`
-    /// preview feature (ADR-0593): invisible — unlisted, unaddressable —
-    /// while the opt-in is off.
+    /// Holds no graph; kept for the store's durable databases catalog.
+    /// Hidden (ADR-0830): unlisted and unaddressable by every caller.
     SystemOntologies,
+}
+
+/// A listed namespace (ADR-0830): the only kind a caller can name, a
+/// session can sit in, or a statement can be routed to — proof, by type,
+/// that the visibility table admitted it. Built only through
+/// [`Namespace::listed_form`] (and the resolvers over it). Engine routing
+/// machinery, not facade API — hence `doc(hidden)` here and on the
+/// methods that produce it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListedNamespace {
+    /// [`Namespace::Neo4j`].
+    Neo4j,
+    /// [`Namespace::System`].
+    System,
+}
+
+impl ListedNamespace {
+    /// The namespace this listed form stands for.
+    pub fn namespace(self) -> Namespace {
+        match self {
+            ListedNamespace::Neo4j => Namespace::Neo4j,
+            ListedNamespace::System => Namespace::System,
+        }
+    }
+}
+
+impl From<ListedNamespace> for Namespace {
+    fn from(listed: ListedNamespace) -> Self {
+        listed.namespace()
+    }
 }
 
 impl Namespace {
     /// Every namespace, in canonical order: `neo4j`, `system`,
-    /// `system_ontologies`.
+    /// `system_ontologies` — the store's full vocabulary, hidden ones
+    /// included. Caller-facing listings use [`Namespace::listed`].
     pub const ALL: [Namespace; 3] = [
         Namespace::Neo4j,
         Namespace::System,
@@ -55,13 +88,72 @@ impl Namespace {
         }
     }
 
-    /// Parses a namespace name, case-insensitively (ADR-0116 §1). Returns
-    /// `None` for any other name.
-    pub fn parse(name: &str) -> Option<Namespace> {
+    /// The one visibility table (ADR-0830): the [`ListedNamespace`] a
+    /// listed namespace routes as, or `None` for a hidden one. A hidden
+    /// namespace exists for the store only: listed nowhere, resolved by no
+    /// caller-facing name, routed nowhere, with no element-id segment. A
+    /// future hidden namespace adds its `None` arm here; every resolver,
+    /// listing and the routing type follow without new machinery.
+    #[doc(hidden)]
+    pub fn listed_form(self) -> Option<ListedNamespace> {
+        match self {
+            Namespace::Neo4j => Some(ListedNamespace::Neo4j),
+            Namespace::System => Some(ListedNamespace::System),
+            Namespace::SystemOntologies => None,
+        }
+    }
+
+    /// Whether this namespace is hidden from callers
+    /// ([`Namespace::listed_form`]).
+    pub fn is_hidden(self) -> bool {
+        self.listed_form().is_none()
+    }
+
+    /// The listed namespaces, in canonical order: what `SHOW DATABASES`
+    /// and every caller-facing enumeration shows.
+    pub fn listed() -> impl Iterator<Item = Namespace> {
+        Namespace::listed_forms().map(Namespace::from)
+    }
+
+    /// [`Namespace::listed`] in routable form, derived from the one
+    /// visibility table — for engine consumers that build per-namespace
+    /// output and must never see a hidden namespace (`SHOW DATABASES`).
+    #[doc(hidden)]
+    pub fn listed_forms() -> impl Iterator<Item = ListedNamespace> {
         Namespace::ALL
-            .iter()
+            .into_iter()
+            .filter_map(Namespace::listed_form)
+    }
+
+    /// Resolves a caller-supplied namespace name, case-insensitively
+    /// (ADR-0116 §1), to its routable form. Returns `None` for any other
+    /// name and for a hidden namespace's name (ADR-0830): every
+    /// caller-facing resolution site (`USE`, connect, `set_namespace`)
+    /// goes through here.
+    #[doc(hidden)]
+    pub fn resolve(name: &str) -> Option<ListedNamespace> {
+        Namespace::from_stored_name(name).and_then(Namespace::listed_form)
+    }
+
+    /// Resolves a caller-supplied namespace name, case-insensitively, to
+    /// the namespace itself; `None` for any other name and for a hidden
+    /// one (ADR-0830) — for the sites that read a name without routing
+    /// (`ALTER DATABASE`, `SHOW DATABASE <name>`, surface flags).
+    pub fn parse(name: &str) -> Option<Namespace> {
+        Namespace::from_stored_name(name).filter(|ns| !ns.is_hidden())
+    }
+
+    /// Matches a stored databases-catalog name (a checkpoint image key or a
+    /// replayed redo name) against every namespace, hidden ones included,
+    /// case-insensitively — the one matching rule, which [`Namespace::parse`]
+    /// narrows to listed names. Store-side only: the catalog keeps hidden
+    /// namespaces' entries; no caller-facing site resolves names through
+    /// it, hence `doc(hidden)`.
+    #[doc(hidden)]
+    pub fn from_stored_name(name: &str) -> Option<Namespace> {
+        Namespace::ALL
+            .into_iter()
             .find(|ns| name.eq_ignore_ascii_case(ns.as_str()))
-            .copied()
     }
 
     /// Whether Cypher can write this namespace. Only `neo4j` is writable
@@ -70,46 +162,29 @@ impl Namespace {
         matches!(self, Namespace::Neo4j)
     }
 
-    /// Whether this namespace is read-only to Cypher. Only
-    /// `system_ontologies` is (ADR-0116 §1).
-    pub fn is_read_only(&self) -> bool {
-        matches!(self, Namespace::SystemOntologies)
-    }
-
-    /// Whether this namespace is visible under `preview` (ADR-0593): a
-    /// namespace gated by [`namespace_preview_feature`] stays invisible
-    /// until its feature's opt-in is set; the ungated namespaces are
-    /// always visible. The one predicate every visibility consumer
-    /// derives from — the `SHOW DATABASES` listing, `USE` and connect
-    /// resolution, `ALTER DATABASE` targets.
-    pub fn visible_under(self, preview: PreviewFeatures) -> bool {
-        namespace_preview_feature(self).is_none_or(|feature| preview.enabled(feature))
-    }
-
-    /// The visibility gate (ADR-0593): `Ok(())` when
-    /// [`Self::visible_under`] holds, otherwise the ordinary
-    /// unknown-database rejection (42N00, [`ce_messages::graph_not_found`])
-    /// — the name-gate form ADR-0371 prescribes for hidden names: never
-    /// the authored preview error, which would advertise a name the
-    /// catalog must not list.
-    pub fn require_visible(self, preview: PreviewFeatures) -> Result<(), Error> {
-        if self.visible_under(preview) {
-            Ok(())
-        } else {
-            Err(ce_messages::graph_not_found(self.as_str()))
-        }
+    /// The routable form of a listed namespace; for a hidden one the
+    /// ordinary unknown-database rejection (42N00,
+    /// [`ce_messages::graph_not_found`]), so a hidden namespace is
+    /// indistinguishable from a name that never existed. The guard for
+    /// typed entry points that skip [`Namespace::resolve`]
+    /// (`Database::connect_typed`).
+    #[doc(hidden)]
+    pub fn require_listed(self) -> Result<ListedNamespace, Error> {
+        self.listed_form()
+            .ok_or_else(|| ce_messages::graph_not_found(self.as_str()))
     }
 
     /// The element-id middle segment for this namespace (ADR-0116 §7,
-    /// ADR-0554), or `None` for `system`, which has no elements. The
+    /// ADR-0554), or `None` for `system`, which has no elements, and for
+    /// every hidden namespace (ADR-0830: an id must not name it — pinned
+    /// over the whole vocabulary by this module's tests). The
     /// segment is dash-bearing and names the database, as Neo4j's UUID
     /// segment does — clients classify an id as an element id by that
     /// observable dash (ADR-0554's Context).
     pub fn element_id_segment(&self) -> Option<&'static str> {
         match self {
             Namespace::Neo4j => Some("rl-id"),
-            Namespace::System => None,
-            Namespace::SystemOntologies => Some("rl-onto"),
+            Namespace::System | Namespace::SystemOntologies => None,
         }
     }
 
@@ -121,23 +196,6 @@ impl Namespace {
             .iter()
             .find(|ns| ns.element_id_segment() == Some(segment))
             .copied()
-    }
-}
-
-/// The one fixed-namespace → preview-feature mapping (ADR-0593): a
-/// namespace whose dialect visibility tracks a preview feature's opt-in.
-/// Today exactly one row — `system_ontologies` behind the `ontology` row
-/// (ADR-0378's feature; its contract tracks a non-final external spec,
-/// and the namespace exists to host that feature's stored document) —
-/// and the shape is the registry pattern, the namespace twin of the
-/// executor's procedure-to-feature mapping: a future gated namespace
-/// adds its row here, and every consumer — [`Namespace::visible_under`],
-/// [`Namespace::require_visible`] and the resolution sites that consult
-/// them — follows without new machinery.
-fn namespace_preview_feature(namespace: Namespace) -> Option<PreviewFeature> {
-    match namespace {
-        Namespace::SystemOntologies => Some(PreviewFeature::Ontology),
-        Namespace::Neo4j | Namespace::System => None,
     }
 }
 
@@ -202,7 +260,7 @@ pub struct ElementIdRef<'a> {
     /// The first segment: the element kind (`4` node, `5` relationship).
     pub kind: &'a str,
     /// The middle segment: names the namespace, dash-bearing
-    /// (ADR-0554): `rl-id` or `rl-onto`.
+    /// (ADR-0554): `rl-id`.
     pub segment: &'a str,
     /// The third segment: the entity reference (`n<id>` / `r<id>`), opaque.
     pub id: &'a str,
@@ -339,15 +397,7 @@ mod tests {
         assert_eq!(Namespace::parse("Neo4j"), Some(Namespace::Neo4j));
         assert_eq!(Namespace::parse("NEO4J"), Some(Namespace::Neo4j));
         assert_eq!(Namespace::parse("SYSTEM"), Some(Namespace::System));
-        assert_eq!(
-            Namespace::parse("System_Ontologies"),
-            Some(Namespace::SystemOntologies)
-        );
         assert_eq!("neo4j".parse::<Namespace>(), Ok(Namespace::Neo4j));
-        assert_eq!(
-            "SYSTEM_ONTOLOGIES".parse::<Namespace>(),
-            Ok(Namespace::SystemOntologies)
-        );
     }
 
     #[test]
@@ -377,76 +427,65 @@ mod tests {
     }
 
     #[test]
-    fn only_system_ontologies_is_read_only() {
-        assert!(!Namespace::Neo4j.is_read_only());
-        assert!(!Namespace::System.is_read_only());
-        assert!(Namespace::SystemOntologies.is_read_only());
-    }
-
-    #[test]
-    fn system_ontologies_is_the_only_preview_gated_namespace() {
-        // The pinned mapping, mirroring the executor's procedure-gate
-        // test: the gated set is derived over the full vocabulary, so a
-        // namespace added to the enum fails this pin until its gating is
-        // decided here, and one moved in or out of the mapping fails the
-        // equality.
-        assert_eq!(
-            namespace_preview_feature(Namespace::SystemOntologies),
-            Some(PreviewFeature::Ontology)
-        );
-        let gated: Vec<Namespace> = Namespace::ALL
-            .iter()
-            .copied()
-            .filter(|ns| namespace_preview_feature(*ns).is_some())
+    fn system_ontologies_is_the_only_hidden_namespace() {
+        // Derived over the full vocabulary: a namespace added to the enum
+        // fails this pin until its visibility is decided in the table.
+        let hidden: Vec<Namespace> = Namespace::ALL
+            .into_iter()
+            .filter(|ns| ns.is_hidden())
             .collect();
-        assert_eq!(gated, [Namespace::SystemOntologies]);
+        assert_eq!(hidden, [Namespace::SystemOntologies]);
+        assert_eq!(
+            Namespace::listed().collect::<Vec<_>>(),
+            [Namespace::Neo4j, Namespace::System]
+        );
     }
 
     #[test]
-    fn visibility_follows_the_mapping_and_hides_with_the_ordinary_rejection() {
-        let off = PreviewFeatures::none();
-        let on = PreviewFeatures::parse("ontology").unwrap();
-        assert!(!Namespace::SystemOntologies.visible_under(off));
-        assert!(Namespace::SystemOntologies.visible_under(on));
-        // The ungated set is the mapping's complement over the full
-        // vocabulary, never a hand-spelled subset: a namespace added to
-        // the enum is pinned always-visible until its gating is decided.
-        for ungated in Namespace::ALL
-            .iter()
-            .copied()
-            .filter(|ns| namespace_preview_feature(*ns).is_none())
-        {
-            assert!(ungated.visible_under(off), "{ungated}");
-            assert!(ungated.visible_under(on), "{ungated}");
+    fn every_hidden_namespace_is_unnameable_and_every_listed_one_resolves() {
+        for ns in Namespace::ALL {
+            // Store-side matching sees every namespace, any case.
+            assert_eq!(Namespace::from_stored_name(ns.as_str()), Some(ns));
+            assert_eq!(
+                Namespace::from_stored_name(&ns.as_str().to_ascii_uppercase()),
+                Some(ns)
+            );
+            if ns.is_hidden() {
+                assert_eq!(Namespace::parse(ns.as_str()), None, "{ns}");
+                assert_eq!(Namespace::resolve(ns.as_str()), None, "{ns}");
+                assert!(ns.as_str().parse::<Namespace>().is_err(), "{ns}");
+                assert_eq!(ns.element_id_segment(), None, "{ns}");
+                // The ordinary unknown-database rejection, nothing that
+                // advertises the name as special.
+                let err = ns.require_listed().unwrap_err();
+                assert!(
+                    matches!(&err, Error::DatabaseNotFound { name } if name == ns.as_str()),
+                    "{err}"
+                );
+            } else {
+                assert_eq!(Namespace::parse(ns.as_str()), Some(ns), "{ns}");
+                // The routable form round-trips to the namespace itself.
+                let listed = ns.require_listed().unwrap();
+                assert_eq!(listed.namespace(), ns, "{ns}");
+                assert_eq!(Namespace::resolve(ns.as_str()), Some(listed), "{ns}");
+            }
         }
-        // The gate's disabled form is the ordinary unknown-database
-        // rejection — never the authored preview error, which would
-        // advertise the hidden name (ADR-0371's name-gate rule).
-        let err = Namespace::SystemOntologies
-            .require_visible(off)
-            .unwrap_err();
-        assert!(
-            matches!(&err, Error::DatabaseNotFound { name } if name == "system_ontologies"),
-            "{err}"
-        );
-        assert!(Namespace::SystemOntologies.require_visible(on).is_ok());
     }
 
     #[test]
     fn element_id_segments_round_trip() {
         assert_eq!(Namespace::Neo4j.element_id_segment(), Some("rl-id"));
         assert_eq!(Namespace::System.element_id_segment(), None);
-        assert_eq!(
-            Namespace::SystemOntologies.element_id_segment(),
-            Some("rl-onto")
-        );
+        assert_eq!(Namespace::SystemOntologies.element_id_segment(), None);
         for ns in Namespace::ALL {
             if let Some(segment) = ns.element_id_segment() {
                 assert_eq!(Namespace::from_element_id_segment(segment), Some(ns));
             }
         }
-        // `system` has no segment, and unknown segments map to nothing.
+        // `system` has no segment, the retired hidden-namespace segment
+        // names nothing (ADR-0830), and unknown segments map to nothing.
         assert_eq!(Namespace::from_element_id_segment("system"), None);
+        assert_eq!(Namespace::from_element_id_segment("rl-onto"), None);
         assert_eq!(Namespace::from_element_id_segment("rl-id.system"), None);
         assert_eq!(Namespace::from_element_id_segment("neo4j"), None);
         assert_eq!(Namespace::from_element_id_segment(""), None);
@@ -469,11 +508,15 @@ mod tests {
 
     #[test]
     fn element_id_ref_parses_the_three_part_shape() {
-        let parsed = ElementIdRef::parse("4:rl-onto:r9").unwrap();
+        let parsed = ElementIdRef::parse("4:rl-id:r9").unwrap();
         assert_eq!(parsed.kind, "4");
-        assert_eq!(parsed.segment, "rl-onto");
+        assert_eq!(parsed.segment, "rl-id");
         assert_eq!(parsed.id, "r9");
-        assert_eq!(parsed.namespace(), Some(Namespace::SystemOntologies));
+        assert_eq!(parsed.namespace(), Some(Namespace::Neo4j));
+        assert_eq!(
+            ElementIdRef::parse("4:rl-onto:n1").unwrap().namespace(),
+            None
+        );
         assert_eq!(
             ElementIdRef::parse("5:rl-id:n1").unwrap().namespace(),
             Some(Namespace::Neo4j)

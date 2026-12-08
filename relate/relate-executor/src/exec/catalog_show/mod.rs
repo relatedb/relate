@@ -227,20 +227,9 @@ mod tests {
 
     /// Runs a SHOW DATABASES statement through the real catalog path
     /// (the shared [`show_catalog_rows`](crate::exec::test_support)
-    /// harness) against a theater opted into the `ontology` preview
-    /// feature, so it carries all three fixed namespaces.
+    /// harness) against a default theater.
     fn show_databases(query: &str) -> Vec<Row> {
-        // ADR-0593: the pinned three-row shape is the `ontology`-on
-        // listing — the fixture's graph opts in exactly the way the
-        // show-catalog fixtures do. The flag-off two-row listing (CE's
-        // own) is pinned by the test below and the engine's preview-gate
-        // suite.
-        let mut graph = Graph::default();
-        graph.configure_preview(relate_core::PreviewSources {
-            env: relate_core::PreviewFeatures::parse("ontology").unwrap(),
-            ..relate_core::PreviewSources::default()
-        });
-        crate::exec::test_support::show_catalog_rows(&graph, query)
+        crate::exec::test_support::show_catalog_rows(&Graph::default(), query)
     }
 
     fn row_named<'a>(rows: &'a [Row], name: &str) -> &'a Row {
@@ -252,12 +241,13 @@ mod tests {
     /// Pins the ADR-0142 Browser/Desktop-compat values *and* types
     /// on every row of an embedded store: strings for access/role/requestedStatus/
     /// currentStatus/statusMessage, a null `address` (no surface serves the
-    /// store, ADR-0729), booleans for writer/default/home.
-    /// `access` is the one namespace-dependent value (ADR-0116 §4:
-    /// `system_ontologies` is read-only).
-    fn assert_browser_compat_row(row: &Row, is_default: bool, expected_access: &str) {
+    /// store, ADR-0729), booleans for writer/default/home. Only
+    /// `default`/`home` vary by namespace.
+    fn assert_browser_compat_row(row: &Row, is_default: bool) {
+        // Every listed namespace is read-write (ADR-0830: the one
+        // read-only namespace is hidden).
         assert!(
-            matches!(row.get("access"), Some(Value::String(s)) if &**s == expected_access),
+            matches!(row.get("access"), Some(Value::String(s)) if &**s == "read-write"),
             "access: {:?}",
             row.get("access")
         );
@@ -291,15 +281,13 @@ mod tests {
         assert_eq!(row.get("home"), Some(&Value::Bool(is_default)));
     }
 
-    /// The `ontology`-on listing carries exactly the three fixed
-    /// namespaces (ADR-0116 §1): `neo4j` (default/home), `system` and
-    /// `system_ontologies` (read-only, visible under the opt-in,
-    /// ADR-0593); every row must carry the Browser-compat values.
+    /// The listing carries exactly the listed namespaces (ADR-0830):
+    /// `neo4j` (default/home) and `system` — CE's two rows; every row
+    /// must carry the Browser-compat values.
     fn assert_fixed_namespace_rows(rows: &[Row]) {
-        assert_eq!(rows.len(), 3);
-        assert_browser_compat_row(row_named(rows, "neo4j"), true, "read-write");
-        assert_browser_compat_row(row_named(rows, "system"), false, "read-write");
-        assert_browser_compat_row(row_named(rows, "system_ontologies"), false, "read-only");
+        assert_eq!(rows.len(), 2);
+        assert_browser_compat_row(row_named(rows, "neo4j"), true);
+        assert_browser_compat_row(row_named(rows, "system"), false);
     }
 
     #[test]
@@ -328,23 +316,35 @@ mod tests {
         assert_fixed_namespace_rows(&show_databases("SHOW DATABASES YIELD *"));
     }
 
-    /// ADR-0593: the flag-off listing is CE's exact two rows — the
-    /// `system_ontologies` row returns with the opt-in (the fixture
-    /// above).
+    /// ADR-0830: a hidden namespace stays out of the listing whatever
+    /// the preview set — the `ontology` opt-in no longer shows it — and
+    /// the named form finds nothing for it, as for an unknown name.
     #[test]
-    fn show_databases_without_the_opt_in_lists_the_two_ce_rows() {
-        let graph = Graph::default();
+    fn hidden_namespaces_are_never_listed() {
+        let mut graph = Graph::default();
+        graph.configure_preview(relate_core::PreviewSources {
+            env: relate_core::PreviewFeatures::parse("ontology").unwrap(),
+            ..relate_core::PreviewSources::default()
+        });
         let rows = crate::exec::test_support::show_catalog_rows(&graph, "SHOW DATABASES");
-        assert_eq!(rows.len(), 2);
-        assert_browser_compat_row(row_named(&rows, "neo4j"), true, "read-write");
-        assert_browser_compat_row(row_named(&rows, "system"), false, "read-write");
+        assert_fixed_namespace_rows(&rows);
+        for hidden in relate_core::Namespace::ALL
+            .into_iter()
+            .filter(|ns| ns.is_hidden())
+        {
+            let named = format!("SHOW DATABASE {}", hidden.as_str());
+            assert!(
+                crate::exec::test_support::show_catalog_rows(&graph, &named).is_empty(),
+                "{named}"
+            );
+        }
     }
 
     #[test]
     fn show_default_database_row_marks_neo4j_default_and_home() {
         let rows = show_databases("SHOW DEFAULT DATABASE");
         assert_eq!(rows.len(), 1);
-        assert_browser_compat_row(row_named(&rows, "neo4j"), true, "read-write");
+        assert_browser_compat_row(row_named(&rows, "neo4j"), true);
     }
 
     /// Pins the load-bearing YIELD-* invariant: `show_databases_rows`

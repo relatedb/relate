@@ -176,6 +176,7 @@ pub use token_budget::TokenPoolSnapshot;
 
 use checkpoint::Trigger;
 use commit_timing::{format_commit_timing, CommitTimingBuf};
+use relate_core::ListedNamespace;
 /// The redo vocabulary a replicated record carries — the element type of
 /// [`Database::apply_replicated`]'s argument, so it needs the public path a
 /// public signature requires.
@@ -533,20 +534,18 @@ impl Database {
     }
 
     /// Connect with a typed session namespace (ADR-0117 §2, ADR-0150): no
-    /// name parsing — a typed [`Namespace`] always exists. A namespace
-    /// whose gating preview feature is disabled (ADR-0593: today
-    /// `system_ontologies` behind `ontology`) refuses the connect with
-    /// the ordinary unknown-database rejection, so a hidden namespace is
-    /// indistinguishable from an unknown one.
+    /// name parsing. A hidden namespace (ADR-0830: today
+    /// `system_ontologies`) refuses the connect with the ordinary
+    /// unknown-database rejection, so it is indistinguishable from an
+    /// unknown one.
     ///
     /// ```
     /// # use relate::{Database, Namespace};
-    /// # relate::test_opts::assert_preview_unset();
     /// let db = Database::open(":memory:").unwrap();
     /// let conn = db.connect_typed(Namespace::System).unwrap();
     /// assert_eq!(conn.namespace(), Namespace::System);
-    /// // system_ontologies is invisible without the `ontology` opt-in
-    /// // (ADR-0593): the connect fails with the ordinary rejection.
+    /// // system_ontologies is hidden (ADR-0830): the connect fails with
+    /// // the ordinary rejection.
     /// // `.err().expect` over `unwrap_err`: `Connection` is not `Debug`.
     /// let err = db
     ///     .connect_typed(Namespace::SystemOntologies)
@@ -555,15 +554,21 @@ impl Database {
     /// assert!(err.to_string().contains("Graph not found: system_ontologies"));
     /// ```
     pub fn connect_typed(&self, namespace: Namespace) -> Result<Connection> {
-        // ADR-0593, through the one guarded spelling both connect paths
-        // share (which also checks store health under its guard).
-        self.inner.require_namespace_visible(namespace)?;
+        // The one entry a namespace reaches without `Namespace::resolve`
+        // (ADR-0830: a hidden one fails as unknown).
+        self.connect_listed(namespace.require_listed()?)
+    }
+
+    /// The connect both public forms end in: store health, then a fresh
+    /// connection in an already-listed session namespace.
+    fn connect_listed(&self, namespace: ListedNamespace) -> Result<Connection> {
+        self.inner.check_healthy()?;
         Ok(connection::fresh(Arc::clone(&self.inner), namespace))
     }
 
-    /// Connect with a session namespace (ADR-0117 §2): `neo4j`, `system` or
-    /// `system_ontologies` (ADR-0116 §1). Names match case-insensitively;
-    /// any other name fails with `DatabaseNotFound` and CE's live text
+    /// Connect with a session namespace (ADR-0117 §2): `neo4j` or `system`
+    /// (ADR-0116 §1, ADR-0830). Names match case-insensitively; any other
+    /// name fails with `DatabaseNotFound` and CE's live text
     /// `Graph not found: <name>` (ADR-0146).
     ///
     /// ```
@@ -574,8 +579,7 @@ impl Database {
     /// assert!(db.connect_namespace("movies").is_err());
     /// ```
     pub fn connect_namespace(&self, name: &str) -> Result<Connection> {
-        let namespace = connection::parse_session_namespace(name)?;
-        self.connect_typed(namespace)
+        self.connect_listed(connection::parse_session_namespace(name)?)
     }
 
     pub fn checkpoint(&self) -> Result<()> {

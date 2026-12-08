@@ -42,8 +42,8 @@ func decodeQueryType(raw string) (QueryType, error) {
 	return decodeClosed(queryTypeVocabulary, raw)
 }
 
-// Namespace is a statement's resolved session namespace (ADR-0117): one
-// of the three fixed databases. Input names (ConnectNamespace,
+// Namespace is a statement's resolved session namespace (ADR-0117):
+// NamespaceNeo4j or NamespaceSystem. Input names (ConnectNamespace,
 // SetNamespace, USE) match case-insensitively; the resolved value is
 // always the canonical spelling of one of these constants.
 type Namespace string
@@ -53,16 +53,14 @@ const (
 	NamespaceNeo4j Namespace = "neo4j"
 	// NamespaceSystem is the administration database.
 	NamespaceSystem Namespace = "system"
-	// NamespaceSystemOntologies is the stored-ontology database.
-	NamespaceSystemOntologies Namespace = "system_ontologies"
 )
 
 // namespaceVocabulary is Namespace's closed vocabulary.
 var namespaceVocabulary = vocabulary[Namespace]{"namespace",
-	[]Namespace{NamespaceNeo4j, NamespaceSystem, NamespaceSystemOntologies}}
+	[]Namespace{NamespaceNeo4j, NamespaceSystem}}
 
 // decodeNamespace types the C ABI's namespace accessor (ADR-0117). The
-// contract is the three fixed namespaces; any other value is an ABI
+// contract is the listed namespaces (ADR-0830); any other value is an ABI
 // contract violation and an error, so every closed-vocabulary accessor in
 // readResult fails loudly on a wire break.
 func decodeNamespace(raw string) (Namespace, error) {
@@ -81,9 +79,9 @@ type Result struct {
 	// report the wrapped statement's type.
 	QueryType QueryType
 	// Namespace is the statement's resolved namespace (ADR-0117) as a
-	// typed Namespace: NamespaceNeo4j, NamespaceSystem or
-	// NamespaceSystemOntologies. It is the USE target when the statement
-	// carries a USE clause, otherwise the session namespace.
+	// typed Namespace: NamespaceNeo4j or NamespaceSystem. It is the USE
+	// target when the statement carries a USE clause, otherwise the
+	// session namespace.
 	Namespace Namespace
 	// Bookmark is the auto-commit bookmark, "relate:<n>" (ADR-0310), or
 	// "" when the statement committed nothing: a read, an EXPLAIN, or any

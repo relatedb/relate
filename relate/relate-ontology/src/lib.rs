@@ -55,9 +55,9 @@
 //! enforceable/descriptive split of ADR-0226 §2, re-based on main's
 //! shapes by ADR-0364 §5, on the published 1.1.0 shapes by ADR-0487
 //! §3, and on the library's model by ADR-0744 §4. The document →
-//! `system_ontologies` graph mapping (ADR-0226 §1) is deleted — the
-//! namespace is listed but not queryable (ADR-0229), so no graph is
-//! derived from a stored document.
+//! `system_ontologies` graph mapping (ADR-0226 §1) is deleted (ADR-0229;
+//! the namespace is hidden, ADR-0830), so no graph is derived from a
+//! stored document.
 //!
 //! ```
 //! let doc = relate_ontology::parse_ontology_document(

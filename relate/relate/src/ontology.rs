@@ -4,9 +4,9 @@
 //! ADR-0364) call into.
 //!
 //! The document is the source of truth and is kept verbatim; no
-//! `system_ontologies` graph is derived from it — the namespace is
-//! listed but not queryable, reachable only through the procedures
-//! (ADR-0229 §3).
+//! `system_ontologies` graph is derived from it (ADR-0229 §3) — the
+//! namespace is hidden (ADR-0830), and the document is reachable only
+//! through the procedures.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};

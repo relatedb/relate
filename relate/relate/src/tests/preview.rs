@@ -5,9 +5,7 @@
 //! `RELATE_PREVIEW=ontology`); the fixture calls the resolved set
 //! directly so every registry row stays pinned.
 
-use relate_core::{
-    GateOwner, GateSite, Namespace, PreviewFeature, PreviewFeatures, PREVIEW_FEATURES,
-};
+use relate_core::{GateOwner, GateSite, PreviewFeature, PreviewFeatures, PREVIEW_FEATURES};
 use relate_executor::{
     procedure_preview_feature, BUILTIN_PROCEDURE_SIGNATURES, GATED_CAPABILITIES,
 };
@@ -94,11 +92,6 @@ fn consumer_features(site: GateSite) -> Option<Vec<PreviewFeature>> {
             BUILTIN_PROCEDURE_SIGNATURES
                 .iter()
                 .any(|signature| procedure_preview_feature(signature.name) == Some(feature))
-        })),
-        GateSite::Namespace => Some(features_where(|feature| {
-            Namespace::ALL
-                .iter()
-                .any(|namespace| changed_by_opt_in(feature, |set| namespace.visible_under(set)))
         })),
         GateSite::CapabilityListing => Some(features_where(|feature| {
             GATED_CAPABILITIES

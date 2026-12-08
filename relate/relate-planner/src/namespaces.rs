@@ -4,10 +4,8 @@
 //! classification they build on. This module is the one home for the
 //! namespace rules — the sibling §3 `USE` rules live in
 //! [`crate::use_target`]; the facade (`relate::connection`) calls here
-//! and keeps only `CALL`-shape validation. The `system_ontologies` gate is
-//! ADR-0229's — every non-administration statement routed there fails with
-//! one fixed text, so it needs no classifier here (the facade raises it in
-//! `Connection::namespace_gate_error`).
+//! and keeps only `CALL`-shape validation. A hidden namespace (ADR-0830)
+//! has no rules here: no statement can be routed to it.
 //!
 //! The procedure-aware check ([`plan_calls_write_procedure`]) takes the
 //! write-procedure predicate as an argument: the canonical procedure
@@ -181,8 +179,8 @@ pub fn composed_show_databases(plan: &LogicalPlan) -> Option<&'static str> {
 /// USER YIELD user MATCH (n) RETURN n`). Same shape rule as
 /// [`composed_show_databases`], but a *composition-only* classifier: the
 /// ADR-0116 §2 vocabulary ([`DatabaseAdminCommand`]) is untouched, so the
-/// bare command's behaviour and the `system_ontologies` exemption
-/// ([`is_database_admin_command`]) do not move. `SHOW USERS`/`ROLES`/
+/// bare command's behaviour ([`is_database_admin_command`]) does not
+/// move. `SHOW USERS`/`ROLES`/
 /// `SERVERS` are not covered: they were not probed (`SHOW USERS` does not
 /// compose on live at all — a parse error).
 pub fn composed_show_current_user(plan: &LogicalPlan) -> Option<&'static str> {

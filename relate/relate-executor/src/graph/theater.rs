@@ -73,14 +73,12 @@ impl DatabasesCatalog {
     pub(crate) fn sanitize(
         map: &BTreeMap<String, DatabaseEntry>,
     ) -> BTreeMap<Namespace, DatabaseEntry> {
-        // One matching rule (`Namespace::parse`, as in `map_put_database`):
-        // fold the image's entries over the seeded defaults, keeping only
-        // the fixed namespaces.
+        // One matching rule — `map_put_database`'s, hidden namespaces
+        // included (ADR-0830): fold the image's entries over the seeded
+        // defaults, keeping only the fixed namespaces.
         let mut out = Self::seeded();
         for (name, entry) in map {
-            if let Some(ns) = Namespace::parse(name) {
-                out.insert(ns, *entry);
-            }
+            map_put_database(&mut out, name, entry.default_language, entry.composite);
         }
         out
     }

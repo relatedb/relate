@@ -12,8 +12,6 @@ use std::collections::BTreeSet;
 use relate::{Database, Value};
 use serde::Deserialize;
 
-mod common;
-
 const FIXTURE_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/ce-errors/neo4j-ce.json"
@@ -30,22 +28,19 @@ const SKIPPED_CASES: &[(&str, &str)] = &[
     ),
     (
         "read_only_write",
-        "Relate has no queryable read-only namespace: ADR-0229 §1 makes \
-         system_ontologies fail every non-administration statement routed to it — \
-         reads included — with the authored 42N17 text (the deliberate divergence \
-         from live CE, which allows reads), so the CE 42N18 write case has no engine \
-         namespace to run on; pinned by \
-         system_ontologies_session_rejects_every_non_administration_statement in \
-         tests/namespace.rs",
+        "Relate has no read-only namespace to run on: system_ontologies, the one \
+         ADR-0116 §4 named, is hidden (ADR-0830) — no statement routes to it, \
+         reads or writes — so the CE 42N18 write case has no engine namespace; \
+         pinned by common::namespace::assert_system_ontologies_hidden",
     ),
     (
         "read_only_call_subquery_return",
         "CE rejects a read-only top-level CALL { } at semantic-check time with 42N71 \
          (a query may not conclude with CALL), before read-only enforcement. Relate \
          refuses the same statement at the same layer — the conclude rule (REL8-2594) \
-         fails it before the ADR-0229 gate runs, the order every other conclude \
+         fails it before any namespace gate runs, the order every other conclude \
          violation already had — with the engine's own composition text; pinned by \
-         system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs in \
+         a_result_returning_call_subquery_is_refused_before_the_gate in \
          tests/namespace.rs",
     ),
     (
@@ -53,19 +48,17 @@ const SKIPPED_CASES: &[(&str, &str)] = &[
         "CE rejects a read-only top-level CALL { } at semantic-check time with 42N71 \
          (a query may not conclude with CALL), before read-only enforcement. Relate \
          refuses the same statement at the same layer — the conclude rule (REL8-2594) \
-         fails it before the ADR-0229 gate runs, the order every other conclude \
+         fails it before any namespace gate runs, the order every other conclude \
          violation already had — with the engine's own composition text; pinned by \
-         system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs in \
+         a_result_returning_call_subquery_is_refused_before_the_gate in \
          tests/namespace.rs",
     ),
     (
         "read_only_call_subquery_create",
-        "Relate has no queryable read-only namespace: ADR-0229 §1 makes \
-         system_ontologies fail every non-administration statement routed to it \
-         with the authored 42N17 text, so the CE 42N18 write case has no engine \
-         namespace to run on; pinned by \
-         system_ontologies_rejects_writes_nested_in_subqueries_and_label_exprs in \
-         tests/namespace.rs",
+        "Relate has no read-only namespace to run on: system_ontologies, the one \
+         ADR-0116 §4 named, is hidden (ADR-0830), so the CE 42N18 write case has \
+         no engine namespace; pinned by \
+         common::namespace::assert_system_ontologies_hidden",
     ),
 ];
 
@@ -89,11 +82,9 @@ enum Harness {
     /// CE's read-only case needs a server started with
     /// `server.databases.read_only=neo4j`. Relate once stood in with
     /// `system_ontologies` (ADR-0116 §4's read-only namespace); ADR-0229
-    /// §1 made that namespace not queryable — every non-administration
-    /// statement routed to it fails with the authored 42N17 text, reads
-    /// included — so every fixture case with this harness is in
-    /// [`SKIPPED_CASES`] and this arm no longer selects a namespace at
-    /// runtime.
+    /// made it not queryable and ADR-0830 hid it, so Relate has no
+    /// read-only namespace: every fixture case with this harness is in
+    /// [`SKIPPED_CASES`], and running one is a fixture/skip-list drift.
     ReadOnlyNamespace,
 }
 
@@ -187,10 +178,6 @@ fn load_fixture() -> Fixture {
 /// case is exercised comes from the fixture's `harness` field (emitted by
 /// scripts/ce_error_fixtures.py's HARNESS map), not from case ids here.
 fn run_case(case: &Case) -> Result<(), String> {
-    // The read-only-namespace cases run on `system_ontologies`, which is
-    // hidden without the `ontology` opt-in (ADR-0593) — the CE fixture is
-    // captured against the visible namespace, so the runner opts in.
-    common::ontology::preview_ontology();
     let db = Database::open(":memory:").unwrap();
     let namespace = match case.harness {
         Some(Harness::ConnectNamespace) => {
@@ -199,7 +186,11 @@ fn run_case(case: &Case) -> Result<(), String> {
                 .map(|_| ())
                 .map_err(|e| e.to_string());
         }
-        Some(Harness::ReadOnlyNamespace) => "system_ontologies",
+        Some(Harness::ReadOnlyNamespace) => panic!(
+            "{}: a read-only-namespace case must be in SKIPPED_CASES (Relate has no \
+             read-only namespace)",
+            case.id
+        ),
         None => case.database.as_str(),
     };
     let mut conn = db

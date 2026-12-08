@@ -14,6 +14,7 @@ use relate_storage::{MemoryVfs, SnapshotCodecKind, Vfs};
 
 use common::checkpoint::{assert_checkpoint_format, ExpectedOntology};
 use common::err_text;
+use common::namespace::assert_system_ontologies_hidden;
 use common::ontology::{get_doc, set_doc};
 use common::store::{magics, opts, plant_ontology_record, seed_store};
 
@@ -210,28 +211,18 @@ fn invalid_document_is_refused() {
     assert_eq!(db.ontology_document().unwrap(), None);
 }
 
-/// ADR-0229 §3: no graph is derived from the stored document, so a
-/// `system_ontologies` session sees nothing queryable after a set — the
-/// document is reachable only through the `db.ontology.*` procedures.
+/// ADR-0229 §3, ADR-0830: no graph is derived from the stored document —
+/// the user graph stays empty and `system_ontologies` stays hidden — so
+/// the document is reachable only through the `db.ontology.*` procedures.
 #[test]
 fn stored_document_derives_no_queryable_graph() {
     common::ontology::preview_ontology();
     let db = Database::open(":memory:").unwrap();
     db.commit_ontology_set(DOC.to_string()).unwrap();
     let mut conn = db.connect().unwrap();
-    for cypher in [
-        "USE system_ontologies MATCH (n) RETURN count(n) AS c",
-        "USE system_ontologies MATCH (n:Ontology) RETURN n.id AS id",
-        "USE system_ontologies SHOW CURRENT GRAPH TYPE",
-    ] {
-        let err = err_text(conn.query(cypher));
-        assert!(
-            err.ends_with(
-                "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
-            ),
-            "{cypher}: {err}"
-        );
-    }
+    let result = conn.query("MATCH (n) RETURN count(n) AS c").unwrap();
+    assert_eq!(result.rows[0][0], Value::Int(0));
+    assert_system_ontologies_hidden(&db);
     // The procedures on `neo4j` still reach it.
     let result = conn
         .query("CALL db.ontology.get('json') YIELD ontology RETURN ontology")

@@ -2,7 +2,7 @@
 
 Package `relate` uses cgo to call `librelate_ffi`. It is the embed API for Go
 programs. Sessions connect into one of the fixed namespaces (ADR-0117) —
-`neo4j` (the default via `Connect`), `system` or `system_ontologies` — via
+`neo4j` (the default via `Connect`) or `system` — via
 `ConnectNamespace`, and switch between transactions via `SetNamespace`.
 Every `Result` also reports *its own* statement metadata (ADR-0285):
 `result.Namespace` is the statement's resolved namespace — one of the typed

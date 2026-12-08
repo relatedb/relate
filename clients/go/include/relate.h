@@ -152,7 +152,7 @@ relate_status relate_database_close(relate_database db);
 
 /*
  * The one connect entry point (ADR-0220), with a session namespace
- * (ADR-0117): "neo4j", "system" or "system_ontologies", matched
+ * (ADR-0117): "neo4j" or "system", matched
  * case-insensitively. The namespace is the session default for statements
  * that carry no USE clause. A NULL name selects the default "neo4j"
  * namespace.
@@ -301,8 +301,8 @@ const char *relate_column_name(relate_query_result result, long long col);
 const char *relate_result_query_type(relate_query_result result);
 
 /*
- * The statement's resolved namespace (ADR-0117): exactly "neo4j", "system"
- * or "system_ontologies". This is the namespace the statement ran in -- the
+ * The statement's resolved namespace (ADR-0117): exactly "neo4j" or
+ * "system". This is the namespace the statement ran in -- the
  * USE target when the statement carries a USE clause, otherwise the session
  * namespace; it never reflects a session-namespace change by itself.
  *

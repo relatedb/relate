@@ -145,16 +145,10 @@ what the graph actually holds.
   operator-scoped entries). The plan table's `Warnings` column and footer
   already cover the three plan-warning kinds, so do not expect them in the
   block.
-- Namespaces: every store has three fixed namespaces — `neo4j` (user data,
-  the default), `system` (SHOW/administration commands) and
-  `system_ontologies` (visible only under `RELATE_PREVIEW=ontology`,
-  ADR-0593: without it the connect fails "Graph not found:
-  system_ontologies" and `SHOW DATABASES` lists the two CE rows; with it,
-  every non-administration statement routed there fails with 42N17
-  `This database is not queryable. Use the db.ontology.* procedures on
-  the user database 'neo4j' instead.`
-  — read the stored ontology through `CALL db.ontology.get()` on `neo4j`,
-  with the same opt-in set).
+- Namespaces: `neo4j` (user data, the default) and `system`
+  (SHOW/administration commands). Any other name fails "Graph not found".
+  The stored ontology is read through `CALL db.ontology.get()` on `neo4j`
+  (needs `RELATE_PREVIEW=ontology`).
   `--namespace NAME` (case-insensitive) sets the session namespace for the
   whole run; `USE <name>` inside a statement switches it for that
   statement. Example:

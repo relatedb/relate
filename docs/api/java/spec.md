@@ -12,7 +12,7 @@ try (Database db = Database.open(":memory:");        // AutoCloseable
     result.columns();      // List<String>
     result.rows();         // List<List<Object>> — typed values (see below)
     result.getQueryType(); // QueryType: READ | WRITE | READ_WRITE | SCHEMA
-    result.getNamespace(); // Namespace: NEO4J | SYSTEM | SYSTEM_ONTOLOGIES
+    result.getNamespace(); // Namespace: NEO4J | SYSTEM
     result.getBookmark();  // "relate:<n>" after an auto-commit write, else null
     result.getNotifications(); // List<Notification>, [] on a plain run
 } // close() is real: a file store reopens in the same JVM afterwards
@@ -388,10 +388,10 @@ native result is alive (`relate_result_query_type` /
   creates nothing. Any other value from the ABI is a contract violation: a
   `RelateException` reading `ABI contract violated: query type ...`.
 - `Result.getNamespace()` — the statement's *resolved* namespace: exactly
-  `"neo4j"`, `"system"` or `"system_ontologies"`. This is the `USE` target
+  `"neo4j"` or `"system"`. This is the `USE` target
   when the statement carries a `USE` clause, otherwise the session
-  namespace; it never reflects a session-namespace change by itself. A value
-  outside the three is a `RelateException` reading
+  namespace; it never reflects a session-namespace change by itself. An
+  unrecognized value is a `RelateException` reading
   `ABI contract violated: namespace ...`.
 
 Both refusals echo the offending value sanitized: control and other
@@ -495,12 +495,9 @@ See `examples/ResultMetadata.java`.
 
 ## Namespaces (ADR-0117)
 
-Every store has three fixed namespaces: `neo4j`, `system` and
-`system_ontologies` (ADR-0116). The namespace is the session default for
-statements that carry no `USE` clause. `system_ontologies` is visible only
-under `RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in
-`connect`/`setNamespace` with it fail with the same `Graph not found`
-rejection as an unknown name, and `SHOW DATABASES` lists the two CE rows.
+Every store has two fixed namespaces: `neo4j` and `system` (ADR-0116,
+ADR-0830). The namespace is the session default for statements that carry
+no `USE` clause.
 
 ```java
 Connection conn = db.connect("system"); // connect() == connect("neo4j")

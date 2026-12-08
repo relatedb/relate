@@ -203,9 +203,7 @@ class Connection:
     @property
     def namespace(self) -> str:
         """The session namespace this connection's statements run in when
-        they carry no ``USE`` clause: ``"neo4j"``, ``"system"`` or
-        ``"system_ontologies"`` (the latter visible only under
-        ``RELATE_PREVIEW=ontology``, ADR-0593)."""
+        they carry no ``USE`` clause: ``"neo4j"`` or ``"system"``."""
         self._check_closed()
         return self._db.namespace()
 

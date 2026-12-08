@@ -654,9 +654,8 @@ mod tests {
     #[test]
     fn writes_flag_marks_exactly_the_graph_or_catalog_mutating_builtins() {
         // ADR-0116 §4: this set is the single source of truth for the
-        // write-procedure classification the `system_ontologies` read-only
-        // check reads — a name added to or dropped from the table must flip
-        // here, not in a second list.
+        // write-procedure classification — a name added to or dropped from
+        // the table must flip here, not in a second list.
         let writes: Vec<&str> = BUILTIN_PROCEDURE_SIGNATURES
             .iter()
             .filter(|s| s.writes)

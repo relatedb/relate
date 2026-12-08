@@ -193,12 +193,9 @@ message `semantic error: ParameterMissing: Expected parameter(s): <names>`
 `relate.connect(database=":memory:", namespace="neo4j")` and
 `relate.Connection(database, namespace=...)` select the session namespace
 the connection's statements run in when they carry no `USE` clause:
-`"neo4j"` (default), `"system"` or `"system_ontologies"`, matched
-case-insensitively. Any other name fails with `OperationalError` whose message
-ends with `Graph not found: <name>` (ADR-0146). `system_ontologies` is
-visible only under `RELATE_PREVIEW=ontology` (ADR-0593): without the
-opt-in, connecting to it or switching to it fails with the same
-`Graph not found` rejection, indistinguishable from an unknown name.
+`"neo4j"` (default) or `"system"`, matched case-insensitively. Any other
+name fails with `OperationalError` whose message ends with `Graph not found:
+<name>` (ADR-0146).
 
 - `Connection.namespace` — read-only property returning the current session
   namespace.
@@ -265,8 +262,7 @@ are stamped at the end of execution):
 
 - `QueryResult.namespace` (`str`) — the statement's *resolved* namespace
   (ADR-0117 §7): the `USE` target when the statement carries a `USE` clause,
-  else the session namespace. One of `"neo4j"`, `"system"` or
-  `"system_ontologies"`. This is per-statement: a `USE`-routed statement
+  else the session namespace. One of `"neo4j"` or `"system"`. This is per-statement: a `USE`-routed statement
   reports its target without changing the session namespace
   (`Connection.namespace`).
 - `QueryResult.query_type` (`str`) — the statement's plan-time classification
@@ -462,8 +458,7 @@ to consume here). A result with no graph entities returns an empty
 neo4j-viz-style consumers: `element_id` and `items()` (the property pairs).
 `element_id` is exactly what Cypher `elementId()` returns for the entity
 (ADR-0502 §6) — `4:rl-id:n<id>` for a node, `5:rl-id:r<id>` for a
-relationship in the `neo4j` namespace (`4:rl-onto:n<id>`
-in `system_ontologies`; the result's resolved namespace decides) — so
+relationship in the `neo4j` namespace — so
 `WHERE elementId(n) = $id` round-trips and node 0 never collides with
 relationship 0. A relationship also carries `start_node_element_id` /
 `end_node_element_id`, its endpoints' `elementId()`. All three are always

@@ -105,12 +105,11 @@ extension QueryType: CustomStringConvertible {
     }
 }
 
-/// The statement's resolved namespace (ADR-0117): one of the three fixed
-/// databases. Any other value is an ABI contract violation at decode.
+/// The statement's resolved namespace (ADR-0117): `neo4j` or `system`.
+/// Any other value is an ABI contract violation at decode.
 public enum DatabaseNamespace: String, Sendable, Hashable {
     case neo4j
     case system
-    case systemOntologies = "system_ontologies"
 }
 
 /// The statement's mutation counters (ADR-0216).

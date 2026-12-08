@@ -1,7 +1,6 @@
-// ADR-0593: the system_ontologies legs below need the `ontology` preview
-// opt-in — without it the namespace is invisible and connect/setNamespace
-// fail as unknown names. Set before the first Database.open (the variable
-// is read once, at open).
+// The `ontology` preview opt-in, set before the first Database.open (the
+// variable is read once, at open): the hidden-namespace legs below pin
+// that it never makes system_ontologies visible (ADR-0830).
 process.env.RELATE_PREVIEW = "ontology";
 
 const { Database } = require("./index");
@@ -55,22 +54,25 @@ const after = other.query("MATCH (n:Txn) RETURN n.name AS name");
 if (after.rows[0].name !== "Bob") {
   throw new Error("commit not visible");
 }
-// Namespace API (ADR-0117). system_ontologies is visible under the
-// opt-in above (ADR-0593) and not queryable (ADR-0229): selecting it
-// works; any query fails 42N17.
+// Namespace API (ADR-0117).
 const defaultConn = db.connect(); // omitting the argument keeps "neo4j"
 assert.strictEqual(defaultConn.query("RETURN 1 AS n").rows[0].n, 1);
-const sysConn = db.connect("system_ontologies");
-assertRejectsSuffix(
-  () => sysConn.query("RETURN 1 AS n"),
-  "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
-);
+const sysConn = db.connect("system");
+const listed = sysConn.query("SHOW DATABASES YIELD name RETURN name");
+assert.strictEqual(listed.namespace, "system");
+assert.deepStrictEqual(listed.rows.map((row) => row.name), ["neo4j", "system"]);
 // setNamespace is case-insensitive.
 sysConn.setNamespace("NEO4J");
-sysConn.setNamespace("System_Ontologies");
+sysConn.setNamespace("System");
 // Unknown namespace name rejects.
 assertRejectsSuffix(() => db.connect("nope"), "Graph not found: nope");
 assertRejectsSuffix(() => sysConn.setNamespace("nope"), "Graph not found: nope");
+// A hidden namespace (ADR-0830) rejects exactly like an unknown name,
+// under the opt-in above too.
+for (const name of ["system_ontologies", "System_Ontologies"]) {
+  assertRejectsSuffix(() => db.connect(name), `Graph not found: ${name}`);
+  assertRejectsSuffix(() => sysConn.setNamespace(name), `Graph not found: ${name}`);
+}
 // Namespace cannot change while an explicit transaction is open.
 sysConn.begin();
 assertRejectsSuffix(
@@ -359,7 +361,8 @@ for (const ns of NAMESPACES) {
 for (const bad of ["", "R", "x", null]) {
   assert.throws(() => decodeQueryType(bad), /ABI contract violated: query type/);
 }
-for (const bad of ["", "Neo4j", "other", null]) {
+// A hidden namespace's name (ADR-0830) is as unknown as any other.
+for (const bad of ["", "Neo4j", "other", "system_ontologies", null]) {
   assert.throws(() => decodeNamespace(bad), /ABI contract violated: namespace/);
 }
 // The runtime tables and the d.ts unions are one vocabulary: pin each

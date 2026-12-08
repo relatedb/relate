@@ -40,7 +40,7 @@ const result = conn.query("RETURN 1 AS n");
 //                                     values (the table below)
 // result.stats: Stats                 the 11 mutation counters, zeros included
 // result.queryType: "r" | "w" | "rw" | "s"
-// result.namespace: "neo4j" | "system" | "system_ontologies"
+// result.namespace: "neo4j" | "system"
 // result.bookmark: string | null      "relate:<n>" after an auto-commit
 //                                     write, null when it committed nothing
 // result.plan: PlanDocument | null   the relate.plan/v1 document
@@ -341,12 +341,9 @@ string).
 ## Namespaces (ADR-0117)
 
 A connection's session namespace is the default graph for statements
-without a `USE` clause. Fixed namespaces: `"neo4j"` (default), `"system"`,
-`"system_ontologies"`, matched case-insensitively. `system_ontologies` is
-visible only under `RELATE_PREVIEW=ontology` (ADR-0593): without the
-opt-in, `connect`/`setNamespace` with it fail with the same `Graph not
-found` rejection as an unknown name, and `SHOW DATABASES` lists the two
-CE rows.
+without a `USE` clause. Fixed namespaces: `"neo4j"` (default) and
+`"system"`, matched case-insensitively; any other name fails with `Graph
+not found: <name>`.
 
 - `db.connect(namespace?)` — omitting `namespace` keeps `"neo4j"` (same as
   the zero-argument `connect()` before ADR-0117). Both forms wrap the
@@ -386,8 +383,8 @@ them during marshalling):
 
 - `result.namespace` (`string`) — the statement's *resolved* namespace
   (ADR-0117 §7): the `USE` target when the statement carries a `USE`
-  clause, else the session namespace. One of `"neo4j"`, `"system"` or
-  `"system_ontologies"` (any other value is an `ABI contract violated: namespace ...`
+  clause, else the session namespace. One of `"neo4j"` or `"system"`
+  (any other value is an `ABI contract violated: namespace ...`
   error, like Go). This is per-statement: a `USE`-routed statement
   reports its target without changing the connection's session
   namespace.

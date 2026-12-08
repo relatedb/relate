@@ -12,8 +12,8 @@ const { decodeClosed } = require("./errors");
 
 /// The plan-time statement classification (ADR-0162 wire code).
 const QUERY_TYPES = Object.freeze(["r", "w", "rw", "s"]);
-/// The three fixed namespaces (ADR-0117).
-const NAMESPACES = Object.freeze(["neo4j", "system", "system_ontologies"]);
+/// The listed namespaces (ADR-0117, ADR-0830).
+const NAMESPACES = Object.freeze(["neo4j", "system"]);
 
 const decodeQueryType = (raw) => decodeClosed(QUERY_TYPES, "query type", raw);
 const decodeNamespace = (raw) => decodeClosed(NAMESPACES, "namespace", raw);

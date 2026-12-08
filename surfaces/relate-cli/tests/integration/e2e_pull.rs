@@ -343,7 +343,7 @@ fn test_pull_rejects_namespace_flag() {
         Opts::new(&[
             "pull",
             "--namespace",
-            "system_ontologies",
+            "system",
             "--query",
             "MATCH (n) RETURN n",
             "--database",

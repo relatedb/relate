@@ -71,7 +71,7 @@ endElementId, startId, endId, properties}`, paths as alternating arrays,
 `CypherVector`. `result.stats` carries the 11 mutation counters
 (snake_case, zeros included). `result.queryType` is `"r"` / `"w"` /
 `"rw"` / `"s"` and `result.namespace` the resolved namespace
-(`"neo4j"`, `"system"`, `"system_ontologies"`). `result.bookmark` is the
+(`"neo4j"` or `"system"`). `result.bookmark` is the
 auto-commit bookmark (`"relate:<n>"`) or null.
 `result.notifications` is the engine-native query
 notification list (ADR-0363) — always an array: `[]` on a plain run, the

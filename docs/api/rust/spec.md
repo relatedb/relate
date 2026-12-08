@@ -27,8 +27,8 @@ Crate: `relate`. Errors: `relate::Error` / `relate::Result<T>`.
 | `Database::connect()` | New connection sharing the in-memory graph. Read-only queries check health, pin `commit_ts`, and copy named indexes, constraints and theater state (including the fixed namespaces' settings, ADR-0116 §8) under a short publication read guard, then execute without holding that guard (ADR-0013, ADR-0018, ADR-0094). A concurrent schema commit cannot change admitted SHOW INDEXES / SHOW CONSTRAINTS / SHOW GRAPH TYPE / SHOW CURRENT GRAPH TYPE / SHOW DATABASES rows. Writes execute on a private overlay of their snapshot (ADR-0016); `commit_ts` is assigned after conflict/capacity selection. Independent eligible waiters share one `sync_all`; success follows sync and application (ADR-0019). In `Full`, independent waiters share one barrier and SUCCESS waits for it; relaxed modes acknowledge after apply and rely on the later barrier/checkpoint (ADR-0077). |
 | `Database::apply_replicated(commit_ts, ops)` | Replica write path: the source commit timestamp and its redo. Under the exclusive publication boundary, checks the prospective destination LSN, advancing nonzero source `commit_ts` (below `u64::MAX`), all persisted IDs, exact bounded WAL JSON and ordered graph/catalog applicability before append; a missing or previously deleted relationship endpoint, duplicate schema or invalid options rejects the entire record with its typed graph error, unchanged WAL and graph. A new named node/relationship label-existence constraint requires matching nonempty derived enforcement metadata in the same record or existing theater; missing/mismatched metadata returns `Error::Storage` before append, leaving the WAL unchanged. Historical WAL replay still accepts old unaccompanied constraints. Invalid IDs/timestamps return `Error::Storage`, and a record over the per-record 64 MiB WAL payload cap returns the capacity refusal `Error::Capacity { kind: CapacityKind::WalPayload, .. }` (ADR-0492, reclassified ADR-0494); missing endpoints return `Error::Semantic`. Then follows the configured durability mode: appends once, barriers once for `Full` (relaxed modes acknowledge after apply and use the later barrier/checkpoint), and applies the same redo, including pull identities. Returns the assigned destination LSN. Growing redo can return `Error::Capacity`; Physical write, barrier, rotation or unexpected post-sync apply errors fence the handle with a distinguishable `Error::Storage` containing `uncertain WAL outcome`; close and reopen rather than retry in-process (ADR-0094). |
 | `Database::register_procedure(proc)` | Register a TCK / user procedure visible to later `query` calls. The registry is store-level (ADR-0116 §10): the procedure is callable from every namespace session. |
-| `Database::connect_namespace(name)` | New connection whose session namespace is `name` (ADR-0117 §2): `neo4j`, `system` or `system_ontologies` (ADR-0116 §1), matched case-insensitively. Any other name is `Error::DatabaseNotFound { name }`, whose `Display` is `semantic error: DatabaseNotFound: Graph not found: <name>` (ADR-0146, ADR-0307). `system_ontologies` is visible only under `RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in the connect fails with the same `DatabaseNotFound` rejection, indistinguishable from an unknown name. Parses `name`, then delegates to `connect_typed`. See the [runnable namespace example](examples/namespace.md). |
-| `Database::connect_typed(namespace)` | New connection in the typed session namespace (ADR-0150): no parsing — but a namespace gated invisible by the preview set (ADR-0593: `system_ontologies` while the `ontology` opt-in is off) still fails with `Error::DatabaseNotFound`, indistinguishable from an unknown name. The canonical constructor — `connect()` is `connect_typed(Namespace::Neo4j)`. |
+| `Database::connect_namespace(name)` | New connection whose session namespace is `name` (ADR-0117 §2): `neo4j` or `system` (ADR-0116 §1, ADR-0830), matched case-insensitively. Any other name is `Error::DatabaseNotFound { name }`, whose `Display` is `semantic error: DatabaseNotFound: Graph not found: <name>` (ADR-0146, ADR-0307). Parses `name`, then delegates to `connect_typed`. See the [runnable namespace example](examples/namespace.md). |
+| `Database::connect_typed(namespace)` | New connection in the typed session namespace (ADR-0150): no parsing — but a hidden namespace (ADR-0830: `Namespace::SystemOntologies`) still fails with `Error::DatabaseNotFound`, indistinguishable from an unknown name. The canonical constructor — `connect()` is `connect_typed(Namespace::Neo4j)`. |
 
 When `RELATE_COMMIT_TIMING=1`, each commit records histograms for six
 rows — parse+plan, overlay execute, wal_lock wait, encode+write, `sync_all`,
@@ -58,8 +58,8 @@ stderr on last handle drop unless already reported.
 | `in_transaction()` | `true` after `begin` until `commit`, `rollback`, or drop. A pipelined write batch (ADR-0642) is not a transaction and leaves it `false`. |
 | `set_principal(principal: Option<&str>)` | Set (or clear, with `None`) the connection's authenticated principal (ADR-0273). **Display-only**: reported as the `username` column of `dbms.showCurrentUser()`; confers no authorization — Relate has no engine-level access control. Set it only with an identity the caller has itself verified (the Bolt server sets it after a validated HELLO); surfaces with no notion of identity never call it. `Database::connect()` yields a principal-less connection. |
 | `principal() -> Option<&str>` | The principal set on this connection, if any. When unset, `dbms.showCurrentUser()` reports the documented placeholder `'relate'`. |
-| `namespace()` | The session namespace, typed `Namespace` (ADR-0147): `Namespace::Neo4j`, `Namespace::System` or `Namespace::SystemOntologies` (ADR-0117 §2). A statement without a `USE` clause runs in this namespace. |
-| `set_namespace(name)` | Change the session namespace between transactions (ADR-0116 §5, ADR-0117 §2). Names match case-insensitively; an unknown name is `Error::DatabaseNotFound { name }`, `Display` ending `DatabaseNotFound: Graph not found: <name>` (ADR-0146, ADR-0307) — and a namespace gated invisible by the preview set (ADR-0593: `system_ontologies` while the `ontology` opt-in is off) fails the same way, through the one guarded spelling `connect_typed` shares. While an explicit transaction is open it fails with `Error::Semantic` ending `TransactionError: Cannot change the namespace while a transaction is open.` |
+| `namespace()` | The session namespace, typed `Namespace` (ADR-0147): `Namespace::Neo4j` or `Namespace::System` (ADR-0117 §2) — never a hidden namespace (ADR-0830). A statement without a `USE` clause runs in this namespace. |
+| `set_namespace(name)` | Change the session namespace between transactions (ADR-0116 §5, ADR-0117 §2). Names match case-insensitively; an unknown name is `Error::DatabaseNotFound { name }`, `Display` ending `DatabaseNotFound: Graph not found: <name>` (ADR-0146, ADR-0307) — and a hidden namespace's name (ADR-0830) fails the same way. While an explicit transaction is open it fails with `Error::Semantic` ending `TransactionError: Cannot change the namespace while a transaction is open.` |
 | `pull_lookup(source, kind, remote_id)` | `Result<Option<i64>>`. Local id for a pulled remote element if it still exists, checked against the current transaction overlay first, then committed graph state (ADR-0080). `Ok(None)` means no live mapping for this element; a poisoned/fenced handle returns `Error::Storage` and is never collapsed into `Ok(None)` (ADR-0099). |
 
 ## Schema (ADR-0040)
@@ -132,8 +132,8 @@ behavior stays reachable on.
 | `DurabilityMode` | `Full` (default), `EverySecond`, or `Snapshot`. `EverySecond` may lose the latest approximately one second of acknowledged writes; `Snapshot` may lose all writes since the latest completed checkpoint. |
 | `RedoOp` | One physical redo operation. The element type of `apply_replicated`'s redo. |
 | `DEFAULT_CHECKPOINT_INTERVAL_SECS` | `300`. Used when `RELATE_CHECKPOINT_INTERVAL_SECS` is unset. |
-| `Namespace` | One of the three fixed namespaces of a store (ADR-0116 §1): `Namespace::Neo4j`, `Namespace::System`, `Namespace::SystemOntologies`. `Namespace::parse` / `FromStr` match names case-insensitively; `as_str` / `Display` give the canonical lowercase name; `is_writable()` is true only for `neo4j` and `is_read_only()` only for `system_ontologies`; `Namespace::ALL` lists all three. `visible_under(preview)` / `require_visible(preview)` are the ADR-0593 visibility gate: a namespace gated by the registry's one namespace→feature mapping (today `system_ontologies` behind `ontology`) is invisible while the feature is off, and `require_visible` rejects with the ordinary `DatabaseNotFound` — every resolution site (listing, `USE`, connect, `ALTER DATABASE`) consults it. The `PreviewFeatures` argument (re-exported beside `Namespace`; see its row below) is the resolved `RELATE_PREVIEW` opt-in set. Session APIs take `&str` names (see `Database::connect_namespace`) or a typed `Namespace` (see `Database::connect_typed`, ADR-0150). |
-| `PreviewFeatures` | The resolved `RELATE_PREVIEW` opt-in set (ADR-0371) — the argument of `Namespace::visible_under` / `require_visible`, re-exported by this crate beside `Namespace`. `PreviewFeatures::parse` reads the comma-separated kebab-case feature list (an unknown name is a loud fail-closed error naming the registered features); `PreviewFeatures::none()` disables every gated feature. `PreviewFeature` is the registered-feature enum; `ontology` (ADR-0378/ADR-0593) gates the `db.ontology.*` procedures and the `system_ontologies` visibility, and `vortex-store` (ADR-0703) attaches the experimental property store at open. |
+| `Namespace` | One of the three fixed namespaces of a store (ADR-0116 §1): `Namespace::Neo4j`, `Namespace::System`, `Namespace::SystemOntologies`. A namespace is listed or hidden (ADR-0830); `SystemOntologies` is hidden — kept for the store's durable catalog, never nameable by callers. `Namespace::parse` / `FromStr` match listed names case-insensitively and return `None` for a hidden one; `as_str` / `Display` give the canonical lowercase name; `is_writable()` is true only for `neo4j`; `is_hidden()` reports the visibility; `Namespace::listed()` iterates the listed namespaces (`neo4j`, `system`) and `Namespace::ALL` all three. Session APIs take `&str` names (see `Database::connect_namespace`) or a typed `Namespace` (see `Database::connect_typed`, ADR-0150). |
+| `PreviewFeatures` | The resolved `RELATE_PREVIEW` opt-in set (ADR-0371), re-exported by this crate beside `PreviewFeature` (the `OpenOptions.preview` field's type). `PreviewFeatures::parse` reads the comma-separated kebab-case feature list (an unknown name is a loud fail-closed error naming the registered features); `PreviewFeatures::none()` disables every gated feature. `PreviewFeature` is the registered-feature enum; `ontology` (ADR-0378) gates the `db.ontology.*` procedures, and `vortex-store` (ADR-0703) attaches the experimental property store at open. |
 | `QueryType` | The statement's Neo4j Query API v2 `queryType` (ADR-0162): `QueryType::Read`, `QueryType::Write`, `QueryType::ReadWrite` or `QueryType::Schema`. `as_str()` / `Display` give the wire code — `"r"`, `"w"`, `"rw"`, `"s"` — exactly Neo4j's value set; a future fifth Neo4j value is a new ADR, not silent enum growth. Re-exported from `relate_planner`; carried by `QueryResult::header.query_type`. |
 | `StreamEvent` / `BatchFlow` | The `query_streaming` consumer's vocabulary (ADR-0682): `StreamEvent::Columns(Vec<String>)` is delivered exactly once, before the first batch; `StreamEvent::Batch(Vec<Vec<Value>>)` carries one bounded batch of result rows in row order. The consumer answers each batch with `BatchFlow::Continue` (next batch) or `BatchFlow::Stop` (end the walk; the statement fails with `Error::Cancelled`); the answer to the `Columns` event carries no flow decision and is ignored, so a consumer that wants out answers `Stop` at the first batch. `BatchFlow` is re-exported from `relate_executor`. |
 | `StatementEffect` | The engine's truthful write effect (ADR-0402 Decision 2), one of exactly three states: `None` (the statement's plan holds no mutation operator — a read), `Attempted` (the statement's plan holds a mutation operator and the engine applied nothing) and `Applied` (at least one change reached the write redo). That zero state has exactly one spelling, `StatementEffect::None`. `merge()` — the join a transaction ledger folds its statements through — is an explicit three-state table, so no variant order is load-bearing; `from_facts(attempted, applied)` builds an effect from a statement boundary's two execution facts. The accessors `attempted()`, `applied()` and `changed_nothing()` (`attempted` without `applied`, the CLI note's criterion) read the state. Re-exported from `relate_executor`; named at the statement boundary and carried by `QueryResult::effect`. |
@@ -367,24 +367,30 @@ not compile, while the `examples/` build and run standalone.
 
 ## Namespaces (ADR-0116, ADR-0117)
 
-Every store has three fixed namespaces; none can be created, dropped or
+Every store exposes two fixed namespaces; neither can be created, dropped or
 renamed, and names match case-insensitively (`relate::Namespace`):
 
 | Namespace | Behaviour |
 | --- | --- |
 | `neo4j` | The user data graph; the only namespace Cypher can write. Existing stores are this namespace. |
 | `system` | CE system database: SHOW commands, supported administration commands (`SHOW DATABASES`, `ALTER DATABASE … SET DEFAULT LANGUAGE`) and standalone procedure calls (`CALL … [YIELD …] [RETURN …]`) only. Anything else fails with `Error::Semantic` ending `SemanticError: The following unsupported clauses were used: <clauses>. \nThe system database supports a restricted set of Cypher clauses. The supported clause structure for procedure calls is: CALL, YIELD, RETURN. YIELD and RETURN clauses are optional. The order of the clauses is fixed and each can only occur once.` (the space before the newline is CE's) — except a `WITH` composing an administration command (`… YIELD … WITH … RETURN …`, in either order), which fails with `Error::Semantic` ending `SemanticError: The following clauses are not allowed on a system database: WITH.` It holds no graph data. |
-| `system_ontologies` | Visible only under `RELATE_PREVIEW=ontology` (ADR-0593): without the opt-in the namespace is invisible — `SHOW DATABASES` lists the two CE rows, and `USE`, `connect_typed`/`connect_namespace`, `set_namespace` and `ALTER DATABASE` all fail with the ordinary `DatabaseNotFound` rejection (never the authored preview error). With the opt-in the name is accepted everywhere a namespace name is parsed and `SHOW DATABASES` keeps its row, but every statement routed to it — reads included, `EXPLAIN`/`PROFILE`-wrapped included — fails with `Error::Semantic` ending `SemanticError: This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead.` (GQLSTATUS 42N17). Only the ADR-0116 §2 database-administration commands (`SHOW DATABASES`, `SHOW DEFAULT DATABASE`, `SHOW HOME DATABASE`, `ALTER DATABASE … SET DEFAULT LANGUAGE`) still run from there; the stored ontology document is reachable only through the `db.ontology.*` procedures. |
+
+The store also keeps a hidden namespace (ADR-0830), `Namespace::SystemOntologies`,
+for its durable catalog only: `SHOW DATABASES` does not list it, and `USE`,
+`connect_typed`/`connect_namespace`, `set_namespace` and `ALTER DATABASE`
+treat its name as unknown (`Error::DatabaseNotFound`). The stored ontology
+document is reachable only through the `db.ontology.*` procedures on
+`neo4j`.
 
 A connection's session namespace selects the namespace its statements run in
 (`Database::connect_namespace`, `Connection::set_namespace`,
 `Connection::namespace`). A statement's `USE` clause overrides it for that
 statement (ADR-0116 §3): the target is resolved before execution — a static
-name must be one of the three namespaces (anything else fails with
+name must be `neo4j` or `system` (anything else fails with
 `Error::DatabaseNotFound { name }`, ending `DatabaseNotFound: Graph not found: <name>`),
 `graph.byElementId('<kind>:rl-id:<n|r><id>')`
-resolves through the element id's dash-bearing middle segment
-(`rl-onto` for the ontology namespace) (an id naming no namespace
+resolves through the element id's dash-bearing middle segment (an id
+naming no namespace
 fails ending ``SemanticError: No database is corresponding to `graph.byElementId(<id>)`. Verify that the elementId is correct.``, with `<id>` echoed as written), and `graph.byName` / `graph.names` / `graph.propertiesByName`
 fail ending `SemanticError: Dynamic graph lookup not allowed here. This
 feature is only available on composite databases.\nAttempted to access graph
@@ -395,9 +401,8 @@ query not allowed here. This feature is only available on composite
 databases.\nAttempted to access graph <second distinct target>`.
 Database-administration commands run from any
 namespace against the store's catalog — except through an explicit `USE`
-clause targeting a non-system namespace (`USE neo4j SHOW DATABASES`,
-`USE system_ontologies …` under the `ontology` opt-in — without it the
-`USE` itself fails as an unknown database, ADR-0593), which fails with
+clause targeting a non-system namespace (`USE neo4j SHOW DATABASES`),
+which fails with
 `Error::Syntax` ending
 ``UseClauseWithAdministrationCommand: The `USE` clause is not required for
 administration commands. Retry your query without the `USE` clause, and it
@@ -447,14 +452,7 @@ live signatures and modes, and the
 [ontology procedures reference](../../reference/ontology-procedures.md)
 documents the framing the signatures do not cover. No database argument
 — each acts on the session or `USE`-target namespace, which must be
-`neo4j`; executed against `system_ontologies` (visible only under
-`RELATE_PREVIEW=ontology`, ADR-0593 — without the opt-in every route to
-the namespace fails as an unknown database before the procedure surface
-is reached) every procedure fails that namespace's not-queryable gate
-first, with `Error::Semantic` ending `SemanticError: This database is
-not queryable. Use the db.ontology.* procedures on the user database
-'neo4j' instead.` (ADR-0229 §1/§2), and executed against `system` they
-fail with `Error::Semantic` ending `SemanticError: Ontologies can only
+`neo4j`; executed against `system` they fail with `Error::Semantic` ending `SemanticError: Ontologies can only
 be stored for the user database 'neo4j'.` The four procedures require
 `RELATE_PREVIEW=ontology` (ADR-0378): `Database::open` resolves the
 comma-separated `RELATE_PREVIEW` list once (ADR-0371). With the feature

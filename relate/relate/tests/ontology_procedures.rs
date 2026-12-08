@@ -16,6 +16,7 @@ use relate_ontology::{MAX_SUPPORTED_SPEC_VERSION, PINNED_SCHEMA_URI as SCHEMA_UR
 use relate_storage::{MemoryVfs, Vfs};
 
 use common::err_text;
+use common::namespace::assert_system_ontologies_hidden;
 use common::ontology::{canonical, get_doc, set_doc, DOC_JSON, MOVIES};
 
 /// The one read of the current graph type's specification.
@@ -532,33 +533,16 @@ fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
     );
 }
 
-/// (7) Namespace gating (ADR-0227 §1, ADR-0229 §1): routed to
-/// `system_ontologies` every procedure — `get` included — fails the
-/// namespace's not-queryable gate with the 42N17 text, BEFORE the
-/// neo4j-only text of ADR-0227 §1, which now fires only on `system`.
+/// (7) Namespace gating (ADR-0227 §1, ADR-0830): on `system` every
+/// procedure passes the 42N17 standalone-call shape and fails at
+/// ADR-0227 §1's neo4j-only text; the hidden `system_ontologies` is no
+/// target at all — a session cannot select it and a `USE` route fails as
+/// an unknown name, before any procedure gate.
 #[test]
 fn namespace_gating() {
     common::ontology::preview_ontology();
     let db = Database::open(":memory:").unwrap();
     set_doc(&mut db.connect().unwrap(), DOC_JSON).unwrap();
-
-    let mut ontologies = db.connect_namespace("system_ontologies").unwrap();
-    for cypher in [
-        "CALL db.ontology.set('x')",
-        "CALL db.ontology.drop()",
-        "CALL db.ontology.apply()",
-        "CALL db.ontology.get() YIELD ontology RETURN ontology",
-    ] {
-        let err = err_text(ontologies.query(cypher));
-        assert!(
-            err.ends_with(
-                "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
-            ),
-            "{cypher}: {err}"
-        );
-    }
-    // Administration commands still run from there (ADR-0116 §2).
-    ontologies.query("SHOW DATABASES").unwrap();
 
     let mut system = db.connect_namespace("system").unwrap();
     // The existing system gate (42N17) still rejects data clauses.
@@ -568,7 +552,7 @@ fn namespace_gating() {
         "{err}"
     );
     // The ontology procedures (standalone calls pass the 42N17 shape gate)
-    // then fail at the target-namespace check.
+    // then fail at the target-namespace check, `USE`-routed alike.
     for cypher in [
         "CALL db.ontology.get() YIELD ontology RETURN ontology",
         "CALL db.ontology.drop()",
@@ -579,50 +563,49 @@ fn namespace_gating() {
             "{cypher}: {err}"
         );
     }
-
-    // The same gate fires through USE routing on a neo4j session — before
-    // the ontology target text there too.
     let mut conn = db.connect().unwrap();
-    let err = err_text(conn.query("USE system_ontologies CALL db.ontology.drop()"));
+    let err = err_text(conn.query("USE system CALL db.ontology.drop()"));
     assert!(
-        err.ends_with(
-            "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
-        ),
+        err.contains("Ontologies can only be stored for the user database 'neo4j'."),
         "{err}"
     );
-    let err = err_text(
-        conn.query("USE system_ontologies CALL db.ontology.get() YIELD ontology RETURN ontology"),
-    );
-    assert!(
-        err.ends_with(
-            "This database is not queryable. Use the db.ontology.* procedures on the user database 'neo4j' instead."
+
+    // The hidden namespace (the rest of its contract is
+    // `assert_system_ontologies_hidden`): procedure `USE` routes fail as
+    // unknown.
+    for cypher in [
+        "USE system_ontologies CALL db.ontology.drop()",
+        "USE system_ontologies CALL db.ontology.get() YIELD ontology RETURN ontology",
+    ] {
+        let err = err_text(conn.query(cypher));
+        assert!(
+            err.ends_with("Graph not found: system_ontologies"),
+            "{cypher}: {err}"
+        );
+    }
+    // The refused routes changed nothing: the document is still stored.
+    assert_eq!(
+        get_doc(
+            &mut conn,
+            "CALL db.ontology.get('json') YIELD ontology RETURN ontology"
         ),
-        "{err}"
+        Value::String(canonical(DOC_JSON).into())
     );
 }
 
-/// (8) ADR-0229 §1/§3: after `set` the `system_ontologies` namespace stays
-/// not queryable — no graph is derived from the stored document — while the
-/// procedures against `neo4j` keep working on it.
+/// (8) ADR-0830: with the `ontology` opt-in set and a document stored,
+/// `system_ontologies` stays hidden — the same contract the closed-gate
+/// crate pins with the opt-in absent — no graph is derived from the
+/// stored document, and the procedures against `neo4j` keep working on
+/// it.
 #[test]
-fn system_ontologies_is_not_queryable_after_set() {
+fn system_ontologies_stays_hidden_with_the_opt_in_after_set() {
     common::ontology::preview_ontology();
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, DOC_JSON).unwrap();
 
-    // The stored ontology is reachable only through the procedures.
-    for cypher in [
-        "USE system_ontologies MATCH (n:Ontology) RETURN n.ontology AS db, n.id AS id",
-        "USE system_ontologies MATCH (n) RETURN count(n) AS c",
-        "USE system_ontologies CREATE (:Nope)",
-    ] {
-        let err = err_text(conn.query(cypher));
-        assert!(
-            err.ends_with(common::ce_errors::NOT_QUERYABLE_SUFFIX),
-            "{cypher}: {err}"
-        );
-    }
+    assert_system_ontologies_hidden(&db);
 
     // The procedures against `neo4j` are unaffected: get returns the
     // stored document and apply still works on it.

@@ -1,5 +1,5 @@
 //! The compile-time plan gates (ADR-0116 §2/§3/§4, ADR-0121 §3, ADR-0227 §1,
-//! ADR-0229 §1/§2, ADR-0378) and the query-type/write-route
+//! ADR-0378, ADR-0830) and the query-type/write-route
 //! classification, extracted from `connection.rs` to keep it under the
 //! repository's file-size budget. `Connection::plan_gate_classify` is the
 //! one entry point: it plans, enforces the preview gate, validates `CALL`s,
@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use crate::connection::Connection;
 use crate::procedures::{call_is_write, plan_mutates_store, validate_calls};
 use crate::{Error, Result, Value};
-use relate_core::{ce_messages, Namespace};
+use relate_core::{ce_messages, ListedNamespace};
 use relate_executor::{is_ontology_store_op, is_ontology_write_procedure};
 use relate_ir::{Clause, Query};
 use relate_planner::{
@@ -58,7 +58,7 @@ pub(crate) enum MixClass {
 /// carried into `dispatch` as one bundle.
 #[derive(Clone, Copy)]
 pub(crate) struct ResultStamp {
-    pub(crate) namespace: Namespace,
+    pub(crate) namespace: ListedNamespace,
     pub(crate) qtype: QueryType,
     pub(crate) write_route: bool,
     /// The statement's transaction-mixing class (ADR-0667) — exclusive
@@ -126,10 +126,7 @@ impl Connection {
     /// the graph otherwise, ADR-0137). The guard is dropped before
     /// dispatch, so admission semantics are unchanged. The preview gate
     /// precedes compile-time CALL validation and the namespace gates on
-    /// every path (ADR-0378); the namespace visibility gate (ADR-0593)
-    /// follows it and precedes CALL validation and every later gate, so a
-    /// namespace hidden by the preview set behaves exactly like a name that
-    /// never resolved; CALL validation in turn precedes the
+    /// every path (ADR-0378); CALL validation in turn precedes the
     /// namespace gates, so a doubly-invalid statement reports the procedure
     /// error. All run exactly once here, above the EXPLAIN early-return and
     /// the normal dispatch, so no future early-return path can skip them.
@@ -238,27 +235,14 @@ impl Connection {
         // ADR-0378: the preview gate runs BEFORE compile-time CALL
         // validation and every later gate (see `preview_gate_error`), so a
         // disabled `db.ontology.*` call reports the authored preview error
-        // even when it is also malformed or routed to `system_ontologies`.
+        // even when it is also malformed.
         passes(self.preview_gate_error(&call_names))?;
         // ADR-0116 §3: `USE` routes the statement; the planner resolved
         // the target eagerly, so the resolved target picks the graph and
         // the namespace rules it runs under. Derived once here — the one
         // spelling every namespace-consuming gate below takes as input
-        // (the visibility gate, the §4 gates, the ontology gates and the
-        // stamp).
+        // (the §4 gates, the ontology gates and the stamp).
         let namespace = logical.use_target.unwrap_or(self.namespace);
-        // ADR-0593: the namespace visibility gate, immediately after the
-        // procedures preview gate (ADR-0378's pinned first position stands)
-        // and before CALL validation and every later gate — so a namespace
-        // hidden by the preview set is indistinguishable from a name that
-        // never resolved: the 42N79 admin gate, the §4 namespace gates and
-        // dispatch never see it. `require_visible`'s fail-closed form is
-        // the ordinary unknown-database rejection (42N00), never the
-        // authored preview error — ADR-0371's name-gate rule: an error
-        // must not advertise a name the catalog does not list. The
-        // element-id `USE` route lands here too, on the resolved
-        // namespace.
-        namespace.require_visible(self.inner.graph.preview())?;
         validate_calls(&self.inner.graph, logical, params)?;
         // Every builtin call resolves against the executor's registry
         // here, not first when a row evaluates it: a call the statement
@@ -268,12 +252,9 @@ impl Connection {
         // ADR-0116 §2 (2026-11-04): the 42N79 auto-routing gate — after
         // CALL validation (a doubly-invalid statement reports the
         // procedure error, the ordering the namespace gates below keep)
-        // and before the §4 namespace gates. For a `USE system_ontologies`
-        // target both this gate and the §4 not-queryable arm match the
-        // same statement (`USE system_ontologies SHOW DATABASES YIELD …
-        // RETURN …`); this order is the precedence, deliberate and pinned
-        // by use_targeting_non_system_with_administration_command_is_rejected:
-        // the explicit-`USE` rejection outranks the routed-namespace gate.
+        // and before the §4 namespace gates: the explicit-`USE` rejection
+        // outranks the routed-namespace gate, deliberate and pinned by
+        // use_targeting_non_system_with_administration_command_is_rejected.
         // `logical` is already a reference: the cache serves the same plan
         // the fresh path plans.
         passes(self.admin_use_gate_error(logical))?;
@@ -281,9 +262,7 @@ impl Connection {
         // semantic-check time), so they apply to EXPLAIN too.
         passes(self.namespace_gate_error(logical, namespace))?;
         // ADR-0121/ADR-0227: the ontology-procedure gates run after the §4
-        // namespace gates — after ADR-0229 §1 every procedure routed to
-        // `system_ontologies` fails 42N17 there, before the ontology
-        // target text, which now fires only on `system`.
+        // namespace gates; the ontology target text fires on `system`.
         passes(self.ontology_gate_error(logical, namespace, &call_names))?;
         // ADR-0162: the query type is plan-based and total, classified
         // under the same read guard, so EXPLAIN/PROFILE report the
@@ -358,9 +337,13 @@ impl Connection {
     /// The walk runs only under the mode it answers for: the default
     /// `Write` path never pays it. The one access-mode decision point —
     /// every statement's admission runs through this gate.
-    fn access_mode_gate_error(&self, logical: &LogicalPlan, namespace: Namespace) -> Option<Error> {
+    fn access_mode_gate_error(
+        &self,
+        logical: &LogicalPlan,
+        namespace: ListedNamespace,
+    ) -> Option<Error> {
         (self.access_mode == crate::AccessMode::Read && plan_mutates_store(logical))
-            .then(|| ce_messages::write_in_read_access_mode(namespace.as_str()))
+            .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
     }
 
     /// ADR-0667: the transaction-mixing gate — the one gate that reads
@@ -393,7 +376,7 @@ impl Connection {
     /// `plan_gate_classify` calls this before `validate_calls` and the
     /// namespace/ontology gates, the ADR-0378 position: a disabled
     /// `db.ontology.*` call reports the authored preview error even when it
-    /// is also malformed or routed to `system_ontologies`.
+    /// is also malformed.
     fn preview_gate_error(&self, calls: &PlanCallNames) -> Option<Error> {
         let preview = self.inner.graph.preview();
         calls.all.iter().find_map(|name| {
@@ -417,18 +400,17 @@ impl Connection {
     fn ontology_gate_error(
         &self,
         logical: &LogicalPlan,
-        namespace: Namespace,
+        namespace: ListedNamespace,
         calls: &PlanCallNames,
     ) -> Option<Error> {
         if calls.ontology.is_empty() {
             return None;
         }
         // ADR-0227 §1: each procedure acts on the session/USE-target
-        // database, which must be `neo4j`. Routed to `system_ontologies`
-        // every procedure already failed 42N17 in `namespace_gate_error`
-        // (ADR-0229 §1); this arm is what every procedure hits on `system`
-        // once the 42N17 standalone-call shape passes.
-        if namespace != Namespace::Neo4j {
+        // database, which must be `neo4j`; this arm is what every
+        // procedure hits on `system` once the 42N17 standalone-call shape
+        // passes.
+        if namespace != ListedNamespace::Neo4j {
             return Some(ce_messages::ontology_neo4j_only());
         }
         // The no-mixed-writes arm below applies to a statement calling a
@@ -482,7 +464,7 @@ impl Connection {
     ///   below, which knows the namespace they resolved to (ADR-0590).
     fn admin_use_gate_error(&self, logical: &LogicalPlan) -> Option<Error> {
         let target = logical.use_target?;
-        if target == Namespace::System || !admin_command_heads_statement(logical) {
+        if target == ListedNamespace::System || !admin_command_heads_statement(logical) {
             return None;
         }
         Some(ce_messages::use_clause_with_administration_command())
@@ -490,18 +472,19 @@ impl Connection {
 
     /// ADR-0116 §4 namespace gates: on a `system` session only SHOW
     /// commands, supported administration commands and standalone procedure
-    /// calls run (42N17); on a `system_ontologies` session every statement
-    /// fails — reads included — with ADR-0229 §2's 42N17 text (the ADR-0116
-    /// §4 42N18 write arm is superseded); and off `system` a composed
-    /// administration command is CE's 51N28 (ADR-0590). All three are
+    /// calls run (42N17); and off `system` a composed administration
+    /// command is CE's 51N28 (ADR-0590). Both are
     /// plan-based — CE raises them at semantic-check time — so
     /// `plan_gate_classify` enforces this gate once, above the EXPLAIN
     /// early-return and the dispatch split; database-administration
-    /// commands are exempt (ADR-0116 §2, and the only thing that still runs
-    /// while routed to `system_ontologies`, ADR-0229 §1). The exemption is
+    /// commands are exempt (ADR-0116 §2). The exemption is
     /// computed here from the plan (`is_database_admin_command(logical)`, a
     /// pure function of the `LogicalPlan` the gate already takes).
-    fn namespace_gate_error(&self, logical: &LogicalPlan, namespace: Namespace) -> Option<Error> {
+    fn namespace_gate_error(
+        &self,
+        logical: &LogicalPlan,
+        namespace: ListedNamespace,
+    ) -> Option<Error> {
         if is_database_admin_command(logical) {
             return None;
         }
@@ -515,7 +498,7 @@ impl Connection {
             // `NotAllowedOnSystemDatabase` composition); then a `CALL` beside
             // a schema catalog (42NA9 again). Only a part with none of these
             // offences falls through to the 42N17 whitelist.
-            Namespace::System => composed_system_offence(logical)
+            ListedNamespace::System => composed_system_offence(logical)
                 .map(|offence| match offence {
                     SystemComposition::ClausesNotAllowed(clause) => {
                         ce_messages::clauses_not_allowed_on_system_database(clause)
@@ -528,14 +511,13 @@ impl Connection {
                     unsupported_system_clause_names(logical)
                         .map(|clauses| ce_messages::unsupported_system_clauses(&clauses))
                 }),
-            Namespace::SystemOntologies => Some(ce_messages::system_ontologies_not_queryable()),
             // ADR-0590: off `system`, a composed administration command is
             // CE's 51N28 — the command belongs to the namespace this gate
             // resolved as *not* that one, whether the routing came from a
             // `USE` clause or from the session. (The explicit-`USE` spelling
             // was already answered 42N79 by `admin_use_gate_error` above, and
             // a `system` target is answered by §4's whitelist arm.)
-            Namespace::Neo4j => composed_show_databases(logical)
+            ListedNamespace::Neo4j => composed_show_databases(logical)
                 .or_else(|| composed_show_current_user(logical))
                 .map(ce_messages::administration_command_needs_system_database),
         }

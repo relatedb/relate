@@ -214,9 +214,8 @@ pub(crate) struct Shared {
     /// (ADR-0116 §10), behind a cell so a follower can replace it (ADR-0137).
     pub(crate) graph: GraphCell,
     /// The `system` namespace slot (ADR-0116 §10): an empty graph. The
-    /// `system_ontologies` namespace has no slot — it is listed but not
-    /// queryable (ADR-0229 §1/§3), every non-administration statement
-    /// routed to it failing in `Connection::namespace_gate_error`, so no
+    /// `system_ontologies` namespace has no slot — it is hidden
+    /// (ADR-0830): no statement or session can be routed to it, so no
     /// graph can ever be installed there.
     ///
     /// This slot is never replaced by a follow reload, so it is also the
@@ -642,15 +641,6 @@ impl Shared {
         let guard = self.publication.read()?;
         self.check_healthy()?;
         Ok(guard)
-    }
-
-    /// The ADR-0593 namespace visibility gate for the connect paths: the
-    /// resolved preview set read under the publication read guard (the
-    /// GraphCell deref contract, ADR-0137) — the one guarded spelling
-    /// `Database::connect_typed` and `Connection::set_namespace` share.
-    pub(crate) fn require_namespace_visible(&self, namespace: Namespace) -> Result<()> {
-        let _read = self.read_guard()?;
-        namespace.require_visible(self.graph.preview())
     }
 
     /// The store's current commit timestamp, read under the publication

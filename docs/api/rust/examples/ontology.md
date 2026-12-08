@@ -18,7 +18,6 @@ the host or server environment, the typed `OpenOptions.preview` field
 `relate.yaml` with `preview: [ontology]` committed beside the store.
 
 The `db.ontology.*` procedures (ADR-0121, ADR-0226, ADR-0227, ADR-0229,
-The `db.ontology.*` procedures (ADR-0121, ADR-0226, ADR-0227, ADR-0229,
 ADR-0378) manage the store's single ontology document, their contracts
 revised (ADR-0667 — see the
 [ontology procedures reference](../../../reference/ontology-procedures.md)).
@@ -35,10 +34,7 @@ document declares across several `relationships` entries — one type,
 several endpoint pairs — defines no graph type at all: the document
 applies, the type still seeds the vocabulary, and its relationships stay
 writable under any labels, with no endpoint or property rows enforced for
-it (ADR-0668). The stored document is the sole source of truth — the
-`system_ontologies` namespace is visible under the same
-`RELATE_PREVIEW=ontology` opt-in (ADR-0593) and not queryable
-(ADR-0229): every other statement routed there, reads included, fails
-with 42N17, so the example reads the namespace's listing and pins that
-failure. Without the opt-in the namespace is invisible — the listing
-shows the two CE rows and `USE` fails as an unknown database.
+it (ADR-0668). The stored document is the sole source of truth,
+reachable only through the procedures on `neo4j`: the opt-in adds no
+namespace (ADR-0830), so `SHOW DATABASES` lists the two CE rows with it
+set as without it.

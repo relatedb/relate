@@ -345,8 +345,8 @@ class Database {
     if (openFn(uri, out, err) !== 0) throw takeError("database_open", err);
     return new Database(out[0]);
   }
-  // connect(namespace?) — namespace is "neo4j" (default), "system" or
-  // "system_ontologies", matched case-insensitively (ADR-0117). Omitting it
+  // connect(namespace?) — namespace is "neo4j" (default) or "system",
+  // matched case-insensitively (ADR-0117). Omitting it
   // is equivalent to connect("neo4j"): a null name reaches the ABI as NULL,
   // which relate_connect_namespace treats as "neo4j" (ADR-0220).
   connect(namespace) {

@@ -553,12 +553,12 @@ mod tests {
     #[test]
     fn element_id_uses_the_graphs_namespace_segment() {
         let mut g = Graph::default();
-        g.set_namespace(Namespace::SystemOntologies);
+        g.set_namespace(Namespace::Neo4j);
         let graph = ExecGraph::read(&g);
         let row = element_id_row();
         let params = BTreeMap::new();
 
-        // Nodes and relationships carry the system_ontologies segment, keep
+        // Nodes and relationships carry the namespace's segment, keep
         // the 4/5 kind prefix, and stay exactly three colon-separated parts
         // (ADR-0116 §7).
         let node_id = element_id_fn(
@@ -569,7 +569,7 @@ mod tests {
             Expr::Variable("n".into()),
         )
         .unwrap();
-        assert_eq!(node_id, Value::String("4:rl-onto:n7".into()));
+        assert_eq!(node_id, Value::String("4:rl-id:n7".into()));
         let rel_id = element_id_fn(
             &graph,
             &row,
@@ -578,7 +578,7 @@ mod tests {
             Expr::Variable("r".into()),
         )
         .unwrap();
-        assert_eq!(rel_id, Value::String("5:rl-onto:r9".into()));
+        assert_eq!(rel_id, Value::String("5:rl-id:r9".into()));
         for id in [node_id, rel_id] {
             let Value::String(id) = id else {
                 unreachable!()
@@ -586,16 +586,38 @@ mod tests {
             assert_eq!(id.split(':').count(), 3, "{id}");
         }
 
-        // db.nameFromElementId maps the system_ontologies segment back.
+        // db.nameFromElementId maps the segment back.
         let name = element_id_fn(
             &graph,
             &row,
             &params,
             "db.nameFromElementId",
-            Expr::String("5:rl-onto:r9".to_string()),
+            Expr::String("5:rl-id:r9".to_string()),
         )
         .unwrap();
-        assert_eq!(name, Value::String("system_ontologies".into()));
+        assert_eq!(name, Value::String("neo4j".into()));
+    }
+
+    #[test]
+    fn name_from_element_id_never_names_a_hidden_namespace() {
+        // ADR-0830: the retired `rl-onto` segment names no database, so
+        // the id reads like any other well-formed id naming none.
+        let g = Graph::default();
+        let graph = ExecGraph::read(&g);
+        let err = element_id_fn(
+            &graph,
+            &element_id_row(),
+            &BTreeMap::new(),
+            "db.nameFromElementId",
+            Expr::String("5:rl-onto:r9".to_string()),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "EntityNotFound: Database corresponding to element id not found: 5:rl-onto:r9"
+            ),
+            "{err}"
+        );
     }
 
     #[test]

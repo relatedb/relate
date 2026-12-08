@@ -1,8 +1,6 @@
 //! Crate-internal namespace tests (ADR-0116 §5, §10): namespace identity
-//! of the slots and the closed `system_ontologies` visibility gate
-//! (ADR-0593 — this binary must never opt into a preview feature; the
-//! visible-namespace rules, ADR-0229's 42N17 gate included, live in
-//! `tests/namespace.rs` under the opt-in).
+//! of the slots. The hidden `system_ontologies` contract (ADR-0830) is the
+//! integration suites' shared `assert_system_ontologies_hidden`.
 
 use relate_core::Namespace;
 
@@ -14,41 +12,6 @@ fn namespace_slots_have_their_namespace_identity() {
     let shared = db.shared();
     assert_eq!(shared.graph.namespace(), Namespace::Neo4j);
     assert_eq!(shared.system.namespace(), Namespace::System);
-}
-
-#[test]
-fn system_ontologies_is_invisible_without_the_ontology_opt_in() {
-    // ADR-0593: while the `ontology` preview feature is off the namespace
-    // is invisible — the connect refuses with the ordinary
-    // unknown-database rejection, and every `USE` route fails the same
-    // way (before the 42N79 admin gate and the ADR-0229 42N17 gate, so
-    // a hidden namespace behaves exactly like a name that never
-    // resolved). The 42N17 gate itself is unchanged and only reachable
-    // with the opt-in; its pins live in tests/namespace.rs.
-    crate::test_opts::assert_preview_unset();
-    let db = Database::open(":memory:").unwrap();
-    // `.err().expect` over `expect_err`: `Connection` is not `Debug`.
-    let err = db
-        .connect_namespace("system_ontologies")
-        .err()
-        .expect("the hidden namespace must refuse the connect");
-    assert!(
-        err.to_string()
-            .ends_with("Graph not found: system_ontologies"),
-        "{err}"
-    );
-    let mut conn = db.connect().unwrap();
-    for statement in [
-        "USE system_ontologies MATCH (n) RETURN count(n) AS c",
-        "USE system_ontologies SHOW DATABASES",
-    ] {
-        let err = conn.query(statement).expect_err("must fail");
-        assert!(
-            err.to_string()
-                .ends_with("Graph not found: system_ontologies"),
-            "{statement}: {err}"
-        );
-    }
 }
 
 #[test]

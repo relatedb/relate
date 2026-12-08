@@ -1,7 +1,6 @@
 > Repository integration: use the [source build instructions](../README.md).
 > The community NuGet package below predates this integration; this branch does not publish it.
 > C-string inputs reject embedded NUL; string values preserve it.
-> `system_ontologies` requires `RELATE_PREVIEW=ontology` before opening a database.
 
 # Relate.Net User Guide
 
@@ -104,7 +103,7 @@ If a database can't be opened (for example, a read-only open of a missing store)
 
 ```csharp
 using var conn = db.Connect();              // session namespace "neo4j"
-using var sys  = db.Connect("system");      // "neo4j", "system" or "system_ontologies"
+using var sys  = db.Connect("system");      // "neo4j" or "system"
 
 conn.ChangeNamespace("system");             // not allowed while a transaction is open
 Console.WriteLine(conn.Namespace);          // "system"

@@ -152,7 +152,7 @@ fn test_push_rejects_namespace() {
         Opts::new(&[
             "push",
             "--namespace",
-            "system_ontologies",
+            "system",
             "--to",
             "n.env",
             "--database",

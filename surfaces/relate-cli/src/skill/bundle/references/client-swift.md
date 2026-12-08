@@ -29,7 +29,7 @@ try conn.run("MATCH (b:Book {key: \(key)}) SET b += \(try CypherValue(encoding: 
 let books = try r.decode(Book.self)              // Decodable by column; decode(_:column:) for a node
 r.columns; r.rows; r.records                     // [String], [[CypherValue]], [Record] (record.dictionary for a plain map)
 r.queryType      // .read | .write | .readWrite | .schema   (ADR-0162)
-r.namespace      // .neo4j | .system | .systemOntologies, resolved (ADR-0117)
+r.namespace      // .neo4j | .system, resolved (ADR-0117)
 r.stats          // QueryStats, the 11 counters
 r.notifications  // [] on a plain run; EXPLAIN / PROFILE populate it
 r.plan           // PlanDocument? (relate.plan/v1)

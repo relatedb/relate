@@ -186,7 +186,7 @@ result has no cells).
 | `relate_result_error_json(result)` | `const char *` | the error shape on an error result, NULL on a good result |
 | `relate_result_bookmark(result)` | `const char *` | the auto-commit bookmark (see Bookmarks) |
 | `relate_result_query_type(result)` | `const char *` | the query type (ADR-0162): exactly `"r"`, `"w"`, `"rw"` or `"s"`, classified from the plan; EXPLAIN/PROFILE report the wrapped statement's type |
-| `relate_result_namespace(result)` | `const char *` | the resolved namespace (ADR-0117): exactly `"neo4j"`, `"system"` or `"system_ontologies"` — the `USE` target when the statement carries one, otherwise the session namespace |
+| `relate_result_namespace(result)` | `const char *` | the resolved namespace (ADR-0117): exactly `"neo4j"` or `"system"` — the `USE` target when the statement carries one, otherwise the session namespace |
 | `relate_result_stats(result)` | `const char *` | the mutation counters as a JSON object string (ADR-0216): the canonical 11, snake_case, zeros included |
 | `relate_result_notifications(result)` | `const char *` | the query notifications as a JSON array string (ADR-0363), always present on a good result, `[]` on a plain run |
 | `relate_result_plan_json(result)` | `const char *` | the structured plan as a `relate.plan/v1` document (ADR-0381), NULL when the statement carried no plan |
@@ -391,14 +391,10 @@ See [`examples/bookmarks.c`](examples/bookmarks.c).
 
 ## Namespaces (ADR-0117)
 
-Every store has the fixed namespaces `neo4j`, `system` and
-`system_ontologies` (ADR-0116). A connection's session namespace — `neo4j`
+Every store has the fixed namespaces `neo4j` and `system` (ADR-0116,
+ADR-0830). A connection's session namespace — `neo4j`
 by default — is where its statements run when they carry no `USE` clause; a
 `USE` clause routes one statement only. Names match case-insensitively.
-`system_ontologies` is visible only under the `RELATE_PREVIEW=ontology` opt-in (ADR-0593; without it the namespace is invisible — unlisted, and every route to the name fails as an unknown database, 42N00) and not
-queryable (ADR-0229): every statement
-routed there — reads included — fails as an error result with the 42N17
-text; only the ADR-0116 §2 administration commands run from there.
 
 - `relate_connect_namespace(db, name, &conn, &err)` opens a connection
   whose session namespace is `name`; a NULL name selects `neo4j`.

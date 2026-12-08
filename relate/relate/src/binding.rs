@@ -826,7 +826,6 @@ mod tests {
                 "SemanticError",
             ),
             (ce::use_clause_with_administration_command(), "SyntaxError"),
-            (ce::system_ontologies_not_queryable(), "SemanticError"),
             (ce::read_only_write(), "WriteOnReadOnlyAccessDatabase"),
             // ADR-0649's committed-source write policy: a statement-level
             // semantic rejection, the read-only twin's class.

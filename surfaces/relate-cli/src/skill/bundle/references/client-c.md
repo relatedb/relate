@@ -94,13 +94,12 @@ explicit transaction — `"relate:<n>"`, the engine's commit sequence.
 - **One connection, one thread at a time** — a `relate_database` may be
   shared across threads; a `relate_connection` (and a params builder)
   must not. A caught panic poisons the handle: close it and open a new one.
-- **`system_ontologies` is visible only under the `ontology` preview
-  opt-in (ADR-0593; ADR-0719's sources: `RELATE_PREVIEW`, the
-  embedder's `OpenOptions.preview`, or the store's `relate.yaml`)**
-  — without the opt-in the connect fails "Graph not found:
-  system_ontologies" and `SHOW DATABASES` lists two rows; with it, statements
-  routed there fail as error results (42N17 text) — use the `db.ontology.*`
-  procedures on `neo4j` instead. Unknown names fail "Graph not found".
+- **Namespaces are `neo4j` and `system`** — any other name fails the
+  connect "Graph not found: <name>"; `SHOW DATABASES` lists those two
+  rows. The stored ontology is read through the `db.ontology.*`
+  procedures on `neo4j` (the `ontology` preview opt-in, ADR-0719's
+  sources: `RELATE_PREVIEW`, the embedder's `OpenOptions.preview`, or
+  the store's `relate.yaml`).
 
 Full contract: `docs/api/c/spec.md` (symbol table, ownership, walker, params
 builder, bookmarks, threading, panic safety).
