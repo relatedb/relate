@@ -257,6 +257,16 @@ pub fn recorded_body_properties(target: &StoreTarget) -> Result<MarkdownBodyProp
         .unwrap_or_default())
 }
 
+/// The label → key property pairs the sidecar records as learned (the
+/// property each label's node files are named by): empty when the store
+/// has no sidecar yet. The open tail turns each pair into the label's
+/// implicit uniqueness constraint (ADR-0406 §2).
+pub fn recorded_label_keys(target: &StoreTarget) -> Result<BTreeMap<String, String>> {
+    Ok(read_manifest(target)?
+        .map(|manifest| manifest.learned.keys)
+        .unwrap_or_default())
+}
+
 /// The sidecar manifest's recorded body-property configuration — the
 /// one mapping from a manifest to its `bodies`, wrapped by
 /// [`recorded_body_properties`] (which reads it from disk) and called

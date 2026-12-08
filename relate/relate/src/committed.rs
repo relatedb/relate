@@ -150,6 +150,43 @@ pub(crate) fn apply_facts(
     // next open: the advance does not accumulate without a checkpoint.
     // The overflow is the typed error the commit pipeline gives the
     // same counter (never a panic over a corrupt sidecar's u64::MAX).
+    apply_open_tail_ops(graph, ops)
+}
+
+/// Install the implicit key constraints of a markdown store (ADR-0406
+/// §2) against `graph`: one uniqueness constraint per label the sidecar
+/// records a learned key for, so the write-time check (ADR-0765) refuses
+/// a duplicate key before it commits. Applied like the committed schema
+/// — through the redo path at the open tail, nothing appended to the WAL
+/// — and idempotent: a label the catalog already constrains on its key
+/// adds nothing. A store of any other codec, and a vault with no sidecar
+/// yet, install nothing.
+pub(crate) fn apply_implicit_keys(
+    graph: &Graph,
+    store: &relate_storage::StoreTarget,
+) -> Result<()> {
+    if store.snapshot_codec() != relate_storage::SnapshotCodecKind::Markdown {
+        return Ok(());
+    }
+    let keys = relate_storage::recorded_label_keys(store)?;
+    let ops = relate_executor::implicit_key_constraint_ops(
+        &graph.named_constraints(),
+        &graph.named_indexes(),
+        &keys,
+    )?;
+    apply_open_tail_ops(graph, ops)
+}
+
+/// The open tail's one redo application: the group's timestamp advances
+/// past the loaded state (the applier's ordering invariant) and nothing
+/// is appended to the WAL — the advance is in-memory state, recorded by
+/// the next publishing checkpoint. An empty group is skipped — no advance,
+/// no dirty mark — so an open with nothing to apply is untouched. The
+/// overflow is the typed error the commit pipeline gives the same counter.
+fn apply_open_tail_ops(graph: &Graph, ops: Vec<relate_executor::RedoOp>) -> Result<()> {
+    if ops.is_empty() {
+        return Ok(());
+    }
     let ts = graph
         .commit_ts()
         .checked_add(1)

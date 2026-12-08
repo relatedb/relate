@@ -696,6 +696,10 @@ fn finish_open(
     if let Some(committed) = committed {
         crate::committed::apply(shared, &committed)?;
     }
+    // ADR-0406 §2: a markdown store's learned key properties are its
+    // implicit uniqueness constraints, applied after the committed schema
+    // so a key the ontology already constrains is left alone.
+    crate::committed::apply_implicit_keys(&shared.graph, &shared.store)?;
     // ADR-0687: the state this open installed — the WAL replay and the
     // committed schema above — is the token table's baseline, not a change:
     // no plan can predate the open, so the mutation sites' reports are

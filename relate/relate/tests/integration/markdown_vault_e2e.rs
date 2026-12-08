@@ -455,3 +455,37 @@ fn a_vector_indexed_property_stays_out_of_the_note_and_survives_reopen() {
         .unwrap();
     assert_eq!(kept.rows, vec![vec![Value::Bool(true)]]);
 }
+
+/// ADR-0406 §2: a label's learned key is an implicit uniqueness
+/// constraint — a CREATE that duplicates it is refused at write time and
+/// commits nothing, so later writes still reach the vault.
+#[test]
+fn a_duplicate_label_key_is_refused_at_write_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let uri = relate_test_support::uri(&vault);
+
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query("CREATE (:Person {name: 'Ann'}), (:Person {name: 'Bob'})")
+            .unwrap();
+    }
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        let err = conn
+            .query("CREATE (:Person {name: 'Ann', body: 'second Ann'})")
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("ConstraintValidationFailed"),
+            "{err}"
+        );
+        conn.query("CREATE (:Person {name: 'Cy'})").unwrap();
+        assert_eq!(
+            row(&mut conn, "MATCH (p:Person) RETURN count(p) AS n"),
+            vec![Value::Int(3)]
+        );
+    }
+    assert!(vault.join("Person").join("Cy.md").exists());
+}

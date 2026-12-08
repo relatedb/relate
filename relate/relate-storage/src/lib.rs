@@ -35,8 +35,8 @@ pub use checkpoint::{
     init_empty_wal, published_checkpoint_lsn, snapshot_data_bytes,
 };
 pub use codec::cut::{CheckpointCut, Rewrite};
-pub use codec::markdown::recorded_body_properties;
 pub use codec::markdown::MarkdownBodyProperties;
+pub use codec::markdown::{recorded_body_properties, recorded_label_keys};
 pub use codec::open_config::CodecOpenConfig;
 pub use codec::vortex::shard_object_name;
 /// The Vortex shard codec's install hook (ADR-0665), compiled only behind

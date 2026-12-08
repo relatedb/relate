@@ -321,6 +321,7 @@ pub(crate) fn reload(shared: &Shared) -> Result<()> {
     if let Some(committed) = &committed {
         committed.apply_facts(&graph)?;
     }
+    crate::committed::apply_implicit_keys(&graph, &shared.store)?;
     // The reloaded document state is decided before the swap and
     // installed with the WAL's segment magic by the one paired installer.
     let installed = crate::committed::installed_document(committed.as_ref(), ontology);

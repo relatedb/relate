@@ -118,6 +118,7 @@ pub use exec::ddl_options::{
     committed_catalog_ops, resolve_committed_index_options, CommittedIndexFact,
 };
 pub use exec::graph_stats::GraphStats;
+pub use exec::implicit_keys::implicit_key_constraint_ops;
 pub use exec::procedures::{check_explicit_arity, check_implicit_passing_mode};
 pub use exec::{
     catalog_create_statements, ddl_notifications::ddl_notifications, deferred_existence_owed,
