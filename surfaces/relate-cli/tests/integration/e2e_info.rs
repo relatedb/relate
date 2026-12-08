@@ -415,7 +415,10 @@ fn assert_seeded_json(stdout: &str, layout: &str, nodes: u64, rels: u64) -> serd
     assert!(value["total_bytes"].as_u64().unwrap() > 0, "{value}");
     assert!(value["wal_segments"].is_u64(), "{value}");
     // A UNIQUE constraint auto-creates its backing index, so the catalog
-    // holds two indexes: the constraint's and the explicit one.
+    // holds two indexes: the constraint's and the explicit one. Both rows
+    // name the schema — the bare property, the kind in `type` — never the
+    // legacy `{property}#{KIND}#{name}` storage encoding the constraint's
+    // backing row carries in the manifest (REL8-1208).
     let indexes = value["indexes"].as_array().unwrap();
     assert_eq!(indexes.len(), 2, "{value}");
     assert!(
@@ -423,6 +426,7 @@ fn assert_seeded_json(stdout: &str, layout: &str, nodes: u64, rels: u64) -> serd
             "name": "person_name",
             "label": "Person",
             "property": "name",
+            "type": "RANGE",
         })),
         "{value}"
     );
@@ -430,7 +434,8 @@ fn assert_seeded_json(stdout: &str, layout: &str, nodes: u64, rels: u64) -> serd
         indexes.contains(&serde_json::json!({
             "name": "person_id_unique",
             "label": "Person",
-            "property": "id#RANGE#person_id_unique",
+            "property": "id",
+            "type": "RANGE",
         })),
         "{value}"
     );

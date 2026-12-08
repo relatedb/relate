@@ -12,8 +12,8 @@ use crate::Value;
 
 /// One node `(label, property)` pair a RANGE index serves — the typed fact
 /// the `MissingIndex` notification reads (ADR-0363). The label and the bare
-/// property are separate fields, so no caller re-parses an `index_text()`
-/// string.
+/// property are separate fields, so no caller re-parses a
+/// `:Label(property)` schema-text string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RangeIndexedProperty {
     pub(crate) label: String,

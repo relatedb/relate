@@ -1724,7 +1724,12 @@ The JSON object carries the same fields with snake_case names: `layout`
 (`"native_dir"` or `"bundle"`), `superblock_version` (number for a bundle,
 `null` for a native directory), `codec`, `format_version`, `checkpoint_lsn`,
 `commit_ts`, `total_bytes`, `wal_segments`, `node_count`, `rel_count`,
-`indexes` (`[{name, label, property}]`), and `constraints` (`[{name, kind,
+`indexes` (`[{name, label, property, type}]` — `property` is the bare
+property name (comma-joined for a composite index row) and `type` the
+index kind's `SHOW INDEXES` spelling (`RANGE`,
+`POINT`, `TEXT`, `FULLTEXT`, `LOOKUP`, `VECTOR`), both decoded from the
+manifest row, never the legacy `{property}#{KIND}#{name}` storage encoding
+a constraint-backed index row carries), and `constraints` (`[{name, kind,
 label, relationship, properties, property_type, enforced_label}]`; a
 constraint kind that carries no enforced label emits `null`). A JSON-codec store keeps
 only the codec envelope in `manifest.json` — counts and the catalog live in

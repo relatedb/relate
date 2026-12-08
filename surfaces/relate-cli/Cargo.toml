@@ -55,6 +55,11 @@ relate-mcp = { workspace = true, optional = true }
 # Non-optional: the ungated `.info` store block renders the manifest catalog
 # types through the shared store-info projection (ADR-0165).
 relate-catalog = { workspace = true }
+# Non-optional beside it: the store-info projection decodes the manifest
+# index rows' legacy `{property}#{KIND}#{name}` property encoding through
+# the redo family's one canonical decoder (already linked transitively by
+# relate-storage's manifest types, so no build grows a crate).
+relate-engine-api = { workspace = true }
 ureq = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 ssh-key = { workspace = true, optional = true }

@@ -8,7 +8,11 @@
 //! every build, so this module does too; only the renderers exclusive
 //! to the `info` command (`catalog_lines`, `to_json`) are feature-gated.
 
+#[cfg(feature = "info")]
+use relate_catalog::index_schema_text;
 use relate_catalog::{ConstraintDef, IndexDef};
+#[cfg(feature = "info")]
+use relate_engine_api::IndexKindSpec;
 #[cfg(feature = "info")]
 use relate_formatter::sanitize_error_text;
 use relate_storage::{SnapshotCodecKind, StoreInfo, StoreLayout, StoreSnapshot};
@@ -277,15 +281,17 @@ impl InfoReport {
                 lines.push(format!("indexes: {}", indexes.len()));
                 for index in indexes {
                     // The index's `:Label(property)` schema text through
-                    // the catalog's one spelling (`IndexDef::index_text`):
-                    // the bare property, never the legacy
+                    // the catalog's one text spelling (`index_schema_text`),
+                    // the property from the one decode both renderers
+                    // share: the bare property, never the legacy
                     // `{property}#{KIND}#{name}` storage encoding a
                     // constraint-backed index carries — the manifest names
                     // the schema, not the encoding.
+                    let (property, _) = IndexKindSpec::from_legacy_property(&index.property);
                     lines.push(format!(
                         "  {}: {}",
                         sanitize_error_text(&index.name),
-                        sanitize_error_text(&index.index_text())
+                        sanitize_error_text(&index_schema_text(&index.label, property))
                     ));
                 }
                 lines.push(format!("constraints: {}", constraints.len()));
@@ -332,24 +338,8 @@ impl InfoReport {
             "wal_segments": self.wal_segments,
             "node_count": counts.map(|(nodes, _)| nodes),
             "rel_count": counts.map(|(_, rels)| rels),
-            "indexes": indexes.map(|indexes| indexes.iter().map(|index| {
-                serde_json::json!({
-                    "name": index.name,
-                    "label": index.label,
-                    "property": index.property,
-                })
-            }).collect::<Vec<_>>()),
-            "constraints": constraints.map(|constraints| constraints.iter().map(|c| {
-                serde_json::json!({
-                    "name": c.name,
-                    "kind": c.kind,
-                    "label": c.label,
-                    "relationship": c.relationship,
-                    "properties": c.properties,
-                    "property_type": c.property_type,
-                    "enforced_label": c.enforced_label,
-                })
-            }).collect::<Vec<_>>()),
+            "indexes": indexes.map(|indexes| indexes.iter().map(index_row_json).collect::<Vec<_>>()),
+            "constraints": constraints.map(|constraints| constraints.iter().map(constraint_row_json).collect::<Vec<_>>()),
         })
     }
 
@@ -413,6 +403,44 @@ impl<'a> From<&'a SnapshotInfo> for SnapshotJson<'a> {
             },
         }
     }
+}
+
+/// One manifest index row's JSON object — the twin of the table form's
+/// index line: the row names the schema, never the storage
+/// encoding. `IndexDef.property` is dual-encoded in the catalog (bare for
+/// IR-path `CREATE INDEX` rows, legacy `{property}#{KIND}#{name}` for
+/// constraint-backed and catalog-path rows), so the row decodes through
+/// the one canonical pair decoder both renderers share — the bare
+/// property in `property`, the kind in `type` spelled as `SHOW INDEXES`
+/// spells its `type` column. The kind comes from the encoding, not a
+/// theater detail join: every producer writes the encoding and its
+/// detail from the same clause kind, so they cannot disagree.
+#[cfg(feature = "info")]
+fn index_row_json(index: &IndexDef) -> serde_json::Value {
+    let (property, kind) = IndexKindSpec::from_legacy_property(&index.property);
+    serde_json::json!({
+        "name": index.name,
+        "label": index.label,
+        "property": property,
+        "type": kind.display_name(),
+    })
+}
+
+/// One manifest constraint row's JSON object — [`index_row_json`]'s
+/// twin: the fixed seven-key literal in its own named item, so a new
+/// constraint field lands here, beside its key-sequence test, never as
+/// an edit inside the `to_json` macro's closure.
+#[cfg(feature = "info")]
+fn constraint_row_json(constraint: &ConstraintDef) -> serde_json::Value {
+    serde_json::json!({
+        "name": constraint.name,
+        "kind": constraint.kind,
+        "label": constraint.label,
+        "relationship": constraint.relationship,
+        "properties": constraint.properties,
+        "property_type": constraint.property_type,
+        "enforced_label": constraint.enforced_label,
+    })
 }
 
 /// The constraint schema text, sanitized for the manifest line
@@ -704,6 +732,66 @@ mod tests {
             parquet["constraints"][0]["enforced_label"],
             serde_json::Value::Null,
             "an absent enforced label maps to null like the other unavailable fields"
+        );
+    }
+
+    /// REL8-1208: a constraint-backed index row carries the legacy
+    /// `{property}#{KIND}#{name}` storage encoding in `IndexDef.property`;
+    /// the JSON row decodes it — the bare property, the kind in its own
+    /// `type` field — matching the table form and `SHOW INDEXES`, never
+    /// leaking the encoding. A bare row (the IR-path `CREATE INDEX` form,
+    /// no kind segment) resolves RANGE by history. The fixture derives
+    /// from `manifest()` with only the index rows replaced, so the
+    /// manifest envelope stays single-sourced.
+    #[cfg(feature = "info")]
+    #[test]
+    fn json_index_rows_name_the_schema_never_the_storage_encoding() {
+        let mut encoded = manifest();
+        encoded.indexes = serde_json::from_str(
+            r#"[
+                {"name": "person_name", "label": "Person", "property": "name"},
+                {"name": "person_email_unique", "label": "Person", "property": "email#RANGE#person_email_unique"},
+                {"name": "person_bio", "label": "Person", "property": "bio#FULLTEXT#person_bio"}
+            ]"#,
+        )
+        .expect("index fixture rows parse");
+        let report = InfoReport::from_store_info(&info(StoreSnapshot::Parquet(encoded)));
+        assert_eq!(
+            report.to_json()["indexes"],
+            serde_json::json!([
+                {"name": "person_name", "label": "Person", "property": "name", "type": "RANGE"},
+                {"name": "person_email_unique", "label": "Person", "property": "email", "type": "RANGE"},
+                {"name": "person_bio", "label": "Person", "property": "bio", "type": "FULLTEXT"},
+            ])
+        );
+        // The table form prints the same bare schema for the encoded row —
+        // the two renderers cannot drift.
+        assert!(
+            report
+                .catalog_lines()
+                .contains(&"  person_email_unique: :Person(email)".to_string()),
+            "the table form decodes the encoding too: {:?}",
+            report.catalog_lines()
+        );
+    }
+
+    /// ADR-0634: the JSON serializes in construction order, so the index
+    /// row's key set is pinned as a sequence like the object's own.
+    #[cfg(feature = "info")]
+    #[test]
+    fn json_index_object_carries_the_fixed_key_sequence() {
+        let parquet =
+            InfoReport::from_store_info(&info(StoreSnapshot::Parquet(manifest()))).to_json();
+        let keys: Vec<&str> = parquet["indexes"][0]
+            .as_object()
+            .expect("one index object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["name", "label", "property", "type"],
+            "the index row's key sequence is fixed"
         );
     }
 }

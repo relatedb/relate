@@ -14,33 +14,14 @@ pub struct IndexDef {
 }
 
 /// The `:Label(property)` schema text of one index pair — the one
-/// spelling every render of an index target reads ([`IndexDef::
-/// index_text`]'s own text, the `LabelDisjunctionScan` warning's per-label pairs), never a
-/// per-site `format!`.
+/// spelling every render of an index target reads (the store-info
+/// table's index lines, the `LabelDisjunctionScan` warning's per-label
+/// pairs), never a per-site `format!`. The property renders bare: a
+/// caller hands in the head of the one legacy-encoding decode
+/// (`IndexKindSpec::from_legacy_property`), never the encoded
+/// `IndexDef.property` string itself.
 pub fn index_schema_text(label: &str, property: &str) -> String {
     format!(":{label}({property})")
-}
-
-impl IndexDef {
-    /// The index's `:Label(property)` schema text — the one spelling the
-    /// schema-naming reads render (the warnings that name an existing index, the store
-    /// manifest's index lines), never a per-site `format!`. The property renders its bare name:
-    /// `IndexDef.property` is dual-encoded in the catalog (bare for
-    /// `CREATE INDEX` rows, legacy `{property}#{KIND}#{name}` for
-    /// constraint-backed index rows), and this text names the schema,
-    /// not the encoding — the head of the encoding, which is the whole
-    /// property when it is bare. The executor's `redo` module owns the
-    /// full typed decoder (`split_legacy_property_encoding`); this is
-    /// its head half, the one fact the catalog's own render reads: the
-    /// schema text never shows the legacy storage encoding.
-    pub fn index_text(&self) -> String {
-        let property = self
-            .property
-            .split('#')
-            .next()
-            .expect("a split yields a head");
-        index_schema_text(&self.label, property)
-    }
 }
 
 /// Named uniqueness / existence constraint.
@@ -154,7 +135,7 @@ impl ConstraintDef {
 
     /// The constraint's schema text — `kind node|relationship :Label(props)
     /// [:: TYPE] [=> :EnforcedLabel]` — the one spelling the store
-    /// manifest's constraint line renders (the [`IndexDef::index_text`]
+    /// manifest's constraint line renders (the [`index_schema_text`]
     /// twin). Presentation sanitization stays with the caller.
     pub fn schema_text(&self) -> String {
         let target = if self.relationship {

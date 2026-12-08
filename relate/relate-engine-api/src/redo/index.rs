@@ -99,6 +99,24 @@ impl IndexKindSpec {
         matches!(self, IndexKindSpec::Lookup)
     }
 
+    /// The `(bare property, kind)` pair one legacy `IndexDef.property`
+    /// encoding holds, with the RANGE-by-history default applied — the
+    /// detail-less arm of [`Self::resolve`], spelled once for the kind
+    /// readers that want both halves of the one decode (the cold
+    /// store-info projection's index rows). The RANGE default covers
+    /// exactly the encoding's two no-kind shapes: the bare pre-encoding
+    /// form (`name`, written before kinds existed — RANGE by history, the
+    /// only kind that era stored) and an unparseable kind segment
+    /// (`name#NOTAKIND#idx`, pinned to no kind by the redo decoder's own
+    /// tests). The second cannot occur in a store this engine wrote —
+    /// [`legacy_property_encoding`] only ever embeds a valid
+    /// [`IndexKindSpec`] — so the default never fabricates a kind over a
+    /// reachable row.
+    pub fn from_legacy_property(property: &str) -> (&str, Self) {
+        let (property, kind) = split_legacy_property_encoding(property);
+        (property, kind.unwrap_or(Self::Range))
+    }
+
     /// The kind of one index row, resolved once — the detail's kind when the
     /// detail join hits, else the legacy `{props}#{KIND}#{name}` encoding's
     /// kind for a detail-less legacy WAL/checkpoint row (`catalog_create_index`
@@ -106,19 +124,13 @@ impl IndexKindSpec {
     /// resolution every kind reader consults — the kind filter, the row's
     /// type/provider columns and LOOKUP nulling, the createStatement's own
     /// `detail.kind`, and the planner-IR diagnostic table's `type` cell.
-    /// The RANGE default covers exactly the encoding's two no-kind shapes:
-    /// the bare pre-encoding form (`name`, written before kinds existed —
-    /// RANGE by history, the only kind that era stored) and an unparseable
-    /// kind segment (`name#NOTAKIND#idx`, pinned to no kind by the redo
-    /// decoder's own tests). The second cannot occur in a store this engine
-    /// wrote — [`legacy_property_encoding`] only ever embeds a valid
-    /// [`IndexKindSpec`] — so the default never fabricates a kind over a
-    /// reachable row.
+    /// The detail-less tail is [`Self::from_legacy_property`]'s kind half,
+    /// where the RANGE-by-history default and its two no-kind shapes are
+    /// spelled once.
     pub fn resolve(detail: Option<&IndexDetailSpec>, legacy_property: &str) -> Self {
         detail
             .map(|detail| detail.kind)
-            .or_else(|| split_legacy_property_encoding(legacy_property).1)
-            .unwrap_or(IndexKindSpec::Range)
+            .unwrap_or_else(|| Self::from_legacy_property(legacy_property).1)
     }
 }
 

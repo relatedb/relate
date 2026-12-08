@@ -643,6 +643,48 @@ fn split_legacy_property_encoding_decodes_bare_and_unknown_kind() {
 }
 
 #[test]
+fn from_legacy_property_pairs_the_decode_with_the_range_default() {
+    // An encoded row yields its head and its kind in one decode.
+    assert_eq!(
+        IndexKindSpec::from_legacy_property("email#RANGE#person_email_unique"),
+        ("email", IndexKindSpec::Range)
+    );
+    assert_eq!(
+        IndexKindSpec::from_legacy_property("bio#FULLTEXT#person_bio"),
+        ("bio", IndexKindSpec::Fulltext)
+    );
+    // The two no-kind shapes — a bare pre-encoding row, an unparseable
+    // kind segment — take the RANGE-by-history default, head intact.
+    assert_eq!(
+        IndexKindSpec::from_legacy_property("name"),
+        ("name", IndexKindSpec::Range)
+    );
+    assert_eq!(
+        IndexKindSpec::from_legacy_property("name#NOTAKIND#idx"),
+        ("name", IndexKindSpec::Range)
+    );
+    // `resolve`'s detail-less tail is this pair decode's kind half — the
+    // default is spelled once, here.
+    assert_eq!(
+        IndexKindSpec::resolve(None, "bio#FULLTEXT#person_bio"),
+        IndexKindSpec::from_legacy_property("bio#FULLTEXT#person_bio").1
+    );
+    // A detail join still outranks the encoding.
+    assert_eq!(
+        IndexKindSpec::resolve(
+            Some(&detail(
+                false,
+                &["Person"],
+                &["embedding"],
+                IndexKindSpec::Vector
+            )),
+            "bio#FULLTEXT#person_bio"
+        ),
+        IndexKindSpec::Vector
+    );
+}
+
+#[test]
 fn legacy_property_names_decodes_head_bare_and_comma_joined() {
     // A bare property name (no `#`) is its own one-element list.
     assert_eq!(legacy_property_names("name"), vec!["name".to_string()]);

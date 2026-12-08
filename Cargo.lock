@@ -3351,6 +3351,7 @@ dependencies = [
  "relate-catalog",
  "relate-core",
  "relate-eggs",
+ "relate-engine-api",
  "relate-feedback",
  "relate-formatter",
  "relate-fs-to-graph",
