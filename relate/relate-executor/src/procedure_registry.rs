@@ -33,6 +33,7 @@ use crate::catalog_meta::{DeprecatedBy, ProcArgMeta};
 /// `args`/`returns`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RowProducer {
+    ApocAlgoDijkstra,
     TxGetMetaData,
     DbmsComponents,
     DbPing,

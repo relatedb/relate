@@ -15,6 +15,7 @@ use crate::procedure_registry::ProcSignature;
 
 mod dbms;
 pub(crate) use dbms::DBMS_INFO_ID;
+mod dijkstra;
 mod graph_counts;
 mod schema;
 mod stats;
@@ -132,6 +133,7 @@ impl crate::procedure_registry::RowProducer {
         // and the single trailing `Ok` wraps them. A per-arm `Ok` would hide
         // which arm is the fallible one.
         let rows = match self {
+            Self::ApocAlgoDijkstra => dijkstra::dijkstra_rows(graph, args)?,
             Self::TxGetMetaData => tx_get_metadata_rows(),
             Self::DbmsComponents => dbms::dbms_components_rows(),
             Self::DbPing => ping_rows(),
