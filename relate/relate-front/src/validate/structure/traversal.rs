@@ -36,12 +36,12 @@ pub fn validate_traversal_bounds(
         let Some(patterns) = crate::ast::collect::clause_patterns(clause) else {
             continue;
         };
-        let match_mode = match clause {
-            Clause::Match(mc) => Some(mc.match_mode),
-            _ => None,
+        let context = match clause {
+            Clause::Match(mc) => TraversalContext::Match(mc.match_mode),
+            _ => TraversalContext::NonMatchClause,
         };
         for path in patterns {
-            if is_shortest_path_exempt(path, match_mode, false) {
+            if is_shortest_path_exempt(path, context) {
                 continue;
             }
             check_path_traversal_bounds(path, max_traversal_depth)?;
@@ -63,29 +63,36 @@ pub fn validate_expr_traversal_bounds(
     let Some(path) = crate::ast::collect::pattern_of_expr(expr) else {
         return Ok(());
     };
-    if is_shortest_path_exempt(path, None, matches!(expr.kind, ExprKind::ShortestPath(_))) {
+    let context = if matches!(expr.kind, ExprKind::ShortestPath(_)) {
+        TraversalContext::ShortestPathExpr
+    } else {
+        TraversalContext::PatternExpr
+    };
+    if is_shortest_path_exempt(path, context) {
         return Ok(());
     }
     check_path_traversal_bounds(path, max_traversal_depth)
+}
+
+#[derive(Clone, Copy)]
+enum TraversalContext {
+    Match(MatchMode),
+    NonMatchClause,
+    ShortestPathExpr,
+    PatternExpr,
 }
 
 /// The one policy predicate for ADR-0843: whether `path` is a shortest-path
 /// query under trail-or-stricter semantics (neither `REPEATABLE ELEMENTS`
 /// match mode nor explicit `WALK` path mode), so it runs on the iterative BFS
 /// shortest-route engine rather than general DFS enumeration.
-fn is_shortest_path_exempt(
-    path: &PatternPath,
-    match_mode: Option<MatchMode>,
-    is_shortest_expr: bool,
-) -> bool {
+fn is_shortest_path_exempt(path: &PatternPath, context: TraversalContext) -> bool {
     if matches!(path.mode, Some(PathMode::Walk)) {
         return false;
     }
-    if is_shortest_expr {
-        return true;
-    }
-    match match_mode {
-        Some(MatchMode::DifferentRelationships) => {
+    match context {
+        TraversalContext::ShortestPathExpr => true,
+        TraversalContext::Match(MatchMode::DifferentRelationships) => {
             path.is_shortest_path_function
                 || matches!(
                     path.selector,
@@ -96,7 +103,9 @@ fn is_shortest_path_exempt(
                     )
                 )
         }
-        Some(MatchMode::RepeatableElements) | None => false,
+        TraversalContext::Match(MatchMode::RepeatableElements)
+        | TraversalContext::NonMatchClause
+        | TraversalContext::PatternExpr => false,
     }
 }
 
