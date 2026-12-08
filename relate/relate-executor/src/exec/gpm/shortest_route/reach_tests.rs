@@ -117,9 +117,14 @@ fn one_reach_set_per_start_and_fewer_expansions() {
     let q =
         "MATCH (a:X), (b:Y) MATCH p = ANY SHORTEST (a)-[:R*1..3]-(b) RETURN a.id, b.id, length(p)";
     let _ = take_reach_counts();
-    let (cached, with) = counting(|| exec_cypher(&g, q).rows);
+    // Disable the cross-clause counted BFS fan (ADR-0833) so this unit test
+    // exercises the per-pair `ReachCache` directly.
+    let (cached, with) =
+        super::counted::without_shortest_count(|| counting(|| exec_cypher(&g, q).rows));
     let (builds, skips) = take_reach_counts();
-    let (refused, without) = counting(|| with_reach_cap(0, || exec_cypher(&g, q).rows));
+    let (refused, without) = super::counted::without_shortest_count(|| {
+        counting(|| with_reach_cap(0, || exec_cypher(&g, q).rows))
+    });
     let _ = take_reach_counts();
     assert_eq!(cached, refused);
     // 720 pairs; the clause runs per batch of input rows, each batch
@@ -160,11 +165,17 @@ fn a_start_over_the_cap_is_refused_once_and_searched_per_pair() {
     let q =
         "MATCH (a:X), (b:Y) MATCH p = ANY SHORTEST (a)-[:R*1..9]-(b) RETURN a.id, b.id, length(p)";
     let _ = take_reach_counts();
-    let capped = with_reach_cap(3, || exec_cypher(&g, q).rows);
+    // Disable the cross-clause counted BFS fan (ADR-0833) so this unit test
+    // exercises the per-pair `ReachCache` refusal cap directly.
+    let capped =
+        super::counted::without_shortest_count(|| with_reach_cap(3, || exec_cypher(&g, q).rows));
     let (builds, skips) = take_reach_counts();
     assert_eq!(builds, 2, "one refused build per start, not one per row");
     assert_eq!(skips, 0);
-    assert_eq!(capped, exec_cypher(&g, q).rows);
+    assert_eq!(
+        capped,
+        super::counted::without_shortest_count(|| exec_cypher(&g, q).rows)
+    );
     assert_eq!(capped.len(), 16);
 }
 
@@ -176,7 +187,10 @@ fn peak_with(ends: usize) -> u64 {
     let g = labelled(x, x + linked + ends, &rels);
     let q = "MATCH (a:X), (b:Y) MATCH p = ANY SHORTEST (a)-[:R*1..3]-(b) \
              RETURN count(*) AS pairs, sum(length(p)) AS hops";
-    let (rows, peak) = run_metered(&g, q);
+    // Disable the cross-clause counted BFS fan (ADR-0833) so this unit test
+    // measures `ReachCache` workspace charge directly (the batched multi-source
+    // sweep allocates O(V) dense bitset tables per ADR-0612).
+    let (rows, peak) = super::counted::without_shortest_count(|| run_metered(&g, q));
     assert!(matches!(rows[0][0], Value::Int(n) if n > 0));
     peak
 }
@@ -199,7 +213,9 @@ fn a_set_past_its_budget_is_retried_later_not_built_per_pair() {
     let g = labelled(1, 221, &rels);
     let q = "MATCH (a:X), (b:Y) MATCH p = ANY SHORTEST (a)-[:R*]-(b) RETURN count(*) AS n";
     let _ = take_reach_counts();
-    let rows = exec_cypher(&g, q).rows;
+    // Disable the cross-clause counted BFS fan (ADR-0833) so this unit test
+    // exercises the per-pair `ReachCache` retry budget directly.
+    let rows = super::counted::without_shortest_count(|| exec_cypher(&g, q).rows);
     let (builds, skips) = take_reach_counts();
     assert_eq!(rows[0][0], Value::Int(200));
     assert_eq!(builds, 2, "one failed attempt, then the set");
