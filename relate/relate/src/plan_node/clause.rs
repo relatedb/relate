@@ -151,6 +151,7 @@ pub(super) fn clause_node(
                     where_clause.as_ref(),
                     stats,
                     seek.as_ref(),
+                    search.as_deref(),
                 ),
                 notifications: super::notifications::match_notifications(patterns, stats),
                 pattern_engine: stats.pattern_engine(),

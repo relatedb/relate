@@ -280,6 +280,38 @@ fn explain_all_nodes_scan_projects_the_warning_text_to_a_notification() {
     );
 }
 
+/// REL8-2999 (gh#1136): a label-less `MATCH (n)` whose `SEARCH` clause
+/// binds `n` starts from the index (the plan's `start: index-N`, one db
+/// hit) — no `AllNodesScan` notification, since adding a label changes
+/// nothing in cost.
+#[test]
+fn explain_search_driven_scan_emits_no_all_nodes_scan() {
+    let mut conn = connection();
+    conn.query("CREATE FULLTEXT INDEX names FOR (n:Person) ON EACH [n.name]")
+        .unwrap();
+    conn.query("CALL db.awaitIndexes()").unwrap();
+    conn.query("CREATE (:Person {name: 'Delta Norte'})")
+        .unwrap();
+    // The same store without the SEARCH warns — the pair is the guard.
+    let plain = conn.query("EXPLAIN MATCH (n) RETURN n").unwrap();
+    assert!(
+        has_notification(&plain, NotificationKind::AllNodesScan),
+        "the label-less scan still warns without the SEARCH: {:?}",
+        plain.notifications()
+    );
+    let explained = conn
+        .query(
+            "EXPLAIN MATCH (n) SEARCH n IN (FULLTEXT INDEX names FOR 'delta' LIMIT 5) \
+             SCORE AS s RETURN n.name",
+        )
+        .unwrap();
+    assert!(
+        !has_notification(&explained, NotificationKind::AllNodesScan),
+        "the SEARCH drives the scan from its index: {:?}",
+        explained.notifications()
+    );
+}
+
 /// LABS-1083: the folded label disjunction that no seek serves carries
 /// its OWN typed `LabelDisjunctionScan` warning — the scan answers per
 /// disjunct label, never every node, so the `AllNodesScan` payload

@@ -104,6 +104,7 @@ pub(super) struct Seeking {
     equalities: Vec<(&'static str, &'static str, u64)>,
     ranges: Vec<(&'static str, &'static str, u64)>,
     indexed: Vec<(&'static str, &'static str)>,
+    property_indexed: bool,
     params: BTreeMap<String, crate::Value>,
 }
 
@@ -119,6 +120,7 @@ pub(super) fn seeking(
         equalities: equalities.to_vec(),
         ranges: ranges.to_vec(),
         indexed: Vec::new(),
+        property_indexed: false,
         params,
     }
 }
@@ -130,11 +132,18 @@ impl Seeking {
         self.indexed = pairs.to_vec();
         self
     }
+
+    /// Whether the stub's store carries a property index — the
+    /// `AllNodesScan` gate (REL8-2999's SEARCH-driven scan test).
+    pub(super) fn with_property_index(mut self) -> Self {
+        self.property_indexed = true;
+        self
+    }
 }
 
 impl PlanStats for Seeking {
     fn has_property_index(&self) -> bool {
-        false
+        self.property_indexed
     }
     fn range_indexed_properties(&self) -> Vec<crate::stats::RangeIndexedProperty> {
         self.indexed
