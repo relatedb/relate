@@ -138,3 +138,9 @@ rendered form chosen once.
 - **Line/column stored on nodes instead of a byte range.** Duplicates what
   the range plus source already determine and invites the column-unit
   mismatch (byte vs char) `ParseError` already had to fix.
+
+## Later references
+
+- [ADR-0824](./0824-located-error-position-resolved-at-connection.md) settles
+  who supplies the statement text for the renderer: the engine resolves the
+  position once at the connection boundary and the surfaces read it.
