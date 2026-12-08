@@ -409,12 +409,13 @@ impl MorselSink for SinkMode {
 }
 
 /// One hop stage prepared for morsel traversal.
-struct PreparedHop<'a> {
-    types: RelTypes,
-    traverse: Direction,
-    expand_into: Option<usize>,
+pub(super) struct PreparedHop<'a> {
+    pub(super) types: RelTypes,
+    pub(super) traverse: Direction,
+    pub(super) expand_into: Option<usize>,
     both_seen: crate::UsedSet,
-    filter: PreparedNodeFilter<'a>,
+    pub(super) filter: PreparedNodeFilter<'a>,
+    pub(super) pattern: &'a relate_ir::NodePattern,
 }
 
 /// Pipeline core state without chunks.
@@ -781,6 +782,7 @@ impl<'a> PipelineRunner<'a> {
                 expand_into,
                 both_seen: crate::UsedSet::default(),
                 filter: PreparedNodeFilter::prepare_hop(ctx, &hop.target)?,
+                pattern: hop.target.pattern,
             });
         }
         let cross_filters = StageCrossFilters::prepare(ctx, &chain.cross_filters, k, start_hop)?;
@@ -833,6 +835,19 @@ impl<'a> PipelineRunner<'a> {
             return Ok(());
         }
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
+        if self.core.k == 2
+            && super::morsel_two_hop_intersect::try_two_hop_csr_intersect(
+                self.ctx,
+                starts,
+                &mut start_filter,
+                &mut self.core.hops,
+                &mut self.core.cross_filters,
+                &mut self.stage_chunks[2],
+                sink,
+            )?
+        {
+            return Ok(());
+        }
         for batch in starts.chunks(BATCH_ROWS) {
             self.ctx.graph.cancel_tick()?;
             if sink.halted() {

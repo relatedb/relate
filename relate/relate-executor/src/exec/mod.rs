@@ -115,6 +115,7 @@ mod morsel_agg_zero_hop;
 pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_pipeline;
 mod morsel_pipeline_count;
+mod morsel_two_hop_intersect;
 pub(crate) mod named_path;
 pub(crate) mod parallel;
 mod parallel_budget;
