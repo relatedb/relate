@@ -191,6 +191,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::cell::Cell;
+    use std::num::NonZeroU32;
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
     use std::sync::{mpsc, Condvar};
     use std::thread;
@@ -204,7 +205,10 @@ mod native {
     }
 
     pub(super) static POOL: LoadPool = LoadPool {
-        slots: Mutex::new(Vec::new()),
+        slots: Mutex::new(Slots {
+            pid: None,
+            senders: Vec::new(),
+        }),
     };
 
     pub(super) fn on_worker() -> bool {
@@ -213,7 +217,18 @@ mod native {
 
     /// Persistent worker threads, one per slot, spawned on first use.
     pub(super) struct LoadPool {
-        pub(super) slots: Mutex<Vec<mpsc::Sender<Job>>>,
+        pub(super) slots: Mutex<Slots>,
+    }
+
+    /// The senders to this process's load workers, and the process that
+    /// spawned them. A child created by `fork()` inherits the senders but not
+    /// the threads behind them: a job sent there is never run, and the open
+    /// that sent it waits forever. A pid that is not ours means the senders
+    /// belong to a parent and are forgotten (without touching the parent's
+    /// channels) before any slot is used.
+    pub(super) struct Slots {
+        pid: Option<NonZeroU32>,
+        pub(super) senders: Vec<mpsc::Sender<Job>>,
     }
 
     /// The results of one `run`, and how many of its jobs are unfinished.
@@ -256,9 +271,20 @@ mod native {
     }
 
     impl LoadPool {
-        fn sender(&self, slot: usize) -> mpsc::Sender<Job> {
-            let mut slots = lock(&self.slots);
-            while slots.len() <= slot {
+        /// Senders for slots `0..lanes`, spawning missing workers; one lock
+        /// acquisition per `run`, which is also where a fork is detected.
+        fn senders(&self, lanes: usize) -> Vec<mpsc::Sender<Job>> {
+            let mut guard = lock(&self.slots);
+            let pid = NonZeroU32::new(std::process::id()).expect("a process id is never zero");
+            if guard.pid.is_some_and(|owner| owner != pid) {
+                // Forked: forget the parent's senders rather than drop them,
+                // since dropping touches channel state that the parent's
+                // threads own.
+                std::mem::forget(std::mem::take(&mut guard.senders));
+            }
+            guard.pid = Some(pid);
+            let slots = &mut guard.senders;
+            while slots.len() < lanes {
                 let (tx, rx) = mpsc::channel::<Job>();
                 thread::Builder::new()
                     .name(format!("relate-load-{}", slots.len()))
@@ -269,7 +295,7 @@ mod native {
                     .expect("spawn load worker");
                 slots.push(tx);
             }
-            slots[slot].clone()
+            slots[..lanes].to_vec()
         }
 
         pub(super) fn run<'a, T: Send + 'a, F: FnOnce() -> T + Send + 'a>(
@@ -285,9 +311,10 @@ mod native {
                 }),
                 done: Condvar::new(),
             });
+            let senders = self.senders(lanes);
             let wait = WaitOnDrop(&batch);
             for (index, task) in tasks.into_iter().enumerate() {
-                let sender = self.sender(index % lanes);
+                let sender = &senders[index % lanes];
                 let (done, scope) = (Arc::clone(&batch), scope.clone());
                 let job: Box<dyn FnOnce() + Send + 'a> = Box::new(move || {
                     let _scope = enter(scope);
@@ -322,10 +349,25 @@ mod tests {
     use std::collections::HashSet;
     use std::ffi::OsString;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::Barrier;
+    use std::sync::{Barrier, RwLock, RwLockReadGuard};
     use std::thread::{self, ThreadId};
 
     use super::*;
+
+    /// Pool tests share the process-global pool. They hold the read side;
+    /// the fork test holds the write side, so no sibling test can hold the
+    /// pool's mutex at the instant of `fork()` and leave the child with a
+    /// lock nobody will release.
+    static POOL_TESTS: RwLock<()> = RwLock::new(());
+
+    fn pool_tests_shared() -> RwLockReadGuard<'static, ()> {
+        POOL_TESTS.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(unix)]
+    fn pool_tests_exclusive() -> std::sync::RwLockWriteGuard<'static, ()> {
+        POOL_TESTS.write().unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn threads(n: usize) -> LoadThreads {
         resolve_load_threads(Some(n)).unwrap()
@@ -381,6 +423,7 @@ mod tests {
 
     #[test]
     fn load_pool_slots_are_reused_and_capped_by_scope() {
+        let _pool = pool_tests_shared();
         let seen: Mutex<HashSet<(ThreadId, String)>> = Mutex::default();
         thread::scope(|s| {
             for _ in 0..4 {
@@ -398,11 +441,47 @@ mod tests {
         assert!(seen
             .iter()
             .all(|(_, name)| name == "relate-load-0" || name == "relate-load-1"));
-        assert!(lock(&native::POOL.slots).len() <= 2);
+        assert!(lock(&native::POOL.slots).senders.len() <= 2);
+    }
+
+    /// A child made by `fork()` inherits the pool's senders but not its
+    /// threads; its first parallel load must run on fresh workers.
+    #[cfg(unix)]
+    #[test]
+    fn load_pool_runs_in_a_forked_child() {
+        let _pool = pool_tests_exclusive();
+        let tracker = Arc::default();
+        let parent = scope_with(2, &tracker, || run_load_tasks(vec![|| 1_u8, || 2]));
+        assert_eq!(parent, [1, 2]);
+
+        // SAFETY: the child only runs the load pool and then `_exit`s.
+        // SAFETY: `fork` has no memory-safety preconditions; the exclusive
+        // pool guard keeps sibling tests off the pool's mutex meanwhile.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            // The alarm turns a regression's hang into a failed test.
+            // SAFETY: `alarm` only arms a timer for this process.
+            unsafe { libc::alarm(10) };
+            let tracker = Arc::default();
+            let child = scope_with(2, &tracker, || run_load_tasks(vec![|| 3_u8, || 4]));
+            // SAFETY: `_exit` ends the child without running parent state's
+            // destructors, which is the point.
+            unsafe { libc::_exit(if child == [3, 4] { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        // SAFETY: `status` is a live local the call writes through.
+        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert_eq!(waited, pid);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "the forked child's load did not finish (status {status})"
+        );
     }
 
     #[test]
     fn load_pool_borrows_stack_and_resumes_panics_after_all_finish() {
+        let _pool = pool_tests_shared();
         let finished = AtomicUsize::new(0);
         let data = [1_u64, 2, 3, 4];
         let tracker = Arc::default();
@@ -437,6 +516,7 @@ mod tests {
 
     #[test]
     fn load_pool_nested_calls_run_inline_on_the_worker() {
+        let _pool = pool_tests_shared();
         let tracker = Arc::default();
         let nested = scope_with(2, &tracker, || {
             run_load_tasks(
@@ -460,6 +540,7 @@ mod tests {
 
     #[test]
     fn load_pool_tracker_peaks_are_isolated_per_scope() {
+        let _pool = pool_tests_shared();
         let trackers: Vec<Arc<OpenTransientTracker>> = (0..2).map(|_| Arc::default()).collect();
         thread::scope(|s| {
             for (tracker, bytes) in trackers.iter().zip([100_u64, 7]) {
