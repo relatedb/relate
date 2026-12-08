@@ -56,31 +56,82 @@ impl Database {
         if relate_storage::is_memory_uri(source) {
             return Err(Error::storage(SOURCE_STORE));
         }
-        if relate_storage::is_memory_uri(dest) {
-            return Err(Error::storage(DEST_STORE));
-        }
-        let source_db = Database::open_with(
-            source,
-            OpenOptions {
-                wal_dir: opts.wal_dir.clone(),
-                mode: OpenMode::ReadOnly,
-                ..OpenOptions::default()
-            },
-        )?;
-        // A directory destination must not be the source directory. A bundle
-        // source has no `filesystem_dir`; cloning it onto its own path is
-        // refused by the existing-destination check in publish.
-        if let Some(source_dir) = source_db.inner.store.filesystem_dir() {
-            reject_same_source(source_dir, uri_path(dest))?;
-        }
-        // The destination codec is resolved once, here, and travels
-        // with its configuration — publish_into never re-derives it.
-        let dest_codec = opts
-            .to_snapshot_format
-            .unwrap_or_else(|| source_db.inner.store.snapshot_codec());
-        let codec_config = clone_codec_config(&opts, &source_db, dest_codec)?;
-        publish_into(dest, &source_db, "clone", dest_codec, codec_config)
+        let source_db = Database::open_with(source, clone_source_options(dest, &opts)?)?;
+        publish_clone(&source_db, dest, &opts)
     }
+
+    /// Copy the database a `.rl` bundle's bytes carry into a new store
+    /// (ADR-0282, ADR-0835): `bytes` are the exact contents of a `.rl`
+    /// single-file bundle — a downloaded file, an attachment, an
+    /// in-process buffer — opened in memory as [`Database::clone`]'s
+    /// frozen source (read-only, snapshot loaded, in-bundle WAL replayed)
+    /// and published into `dest` by the same machinery. The bytes are
+    /// untrusted input and are treated exactly as a host file's bytes
+    /// are: the container, its embedded WAL, and any committed config all
+    /// validate before the destination is created, and a failure removes
+    /// what the clone created. `dest` follows [`Database::clone`]'s
+    /// contract exactly — suffix-inferred format, exclusive create
+    /// (ADR-0161), the source codec kept unless
+    /// [`CloneOptions::to_snapshot_format`] names another, failure
+    /// cleanup, next commit at the loaded LSN plus one. `wal_dir` is
+    /// [`Error::Storage`] — a bundle embeds its WAL — and `:memory:` is
+    /// refused on `dest`.
+    ///
+    /// ```
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let bundle = dir.path().join("backup.rl");
+    /// let writer = relate::Database::open(bundle.to_str().unwrap()).unwrap();
+    /// writer.connect().unwrap().query("CREATE (:Tracked)").unwrap();
+    /// drop(writer);
+    /// let bytes = std::fs::read(&bundle).unwrap();
+    /// let dest = dir.path().join("clone");
+    /// relate::Database::clone_from_bytes(&bytes, dest.to_str().unwrap(), relate::CloneOptions::default()).unwrap();
+    /// let clone = relate::Database::open(dest.to_str().unwrap()).unwrap();
+    /// let rows = clone.connect().unwrap().query("MATCH (n:Tracked) RETURN count(n) AS n").unwrap();
+    /// assert_eq!(rows.rows[0][0].as_int(), Some(1));
+    /// # Ok::<(), relate::Error>(())
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clone_from_bytes(bytes: &[u8], dest: &str, opts: CloneOptions) -> Result<()> {
+        let source_db =
+            Database::open_bundle_bytes_inner(bytes, clone_source_options(dest, &opts)?)?;
+        publish_clone(&source_db, dest, &opts)
+    }
+}
+
+/// The clone head both grammars share (ADR-0282): refuse a memory
+/// destination, then build the frozen source's open options — read-only,
+/// carrying the caller's `wal_dir` (a bundle source's embedding refusal
+/// comes from storage, the one home of that check).
+fn clone_source_options(dest: &str, opts: &CloneOptions) -> Result<OpenOptions> {
+    if relate_storage::is_memory_uri(dest) {
+        return Err(Error::storage(DEST_STORE));
+    }
+    Ok(OpenOptions {
+        mode: OpenMode::ReadOnly,
+        wal_dir: opts.wal_dir.clone(),
+        ..OpenOptions::default()
+    })
+}
+
+/// The publish half every clone grammar shares once its source is open
+/// (ADR-0282): the same-source refusal for a directory destination, the
+/// once-resolved destination codec and its configuration, and the
+/// exclusive-create publish with failure cleanup.
+fn publish_clone(source_db: &Database, dest: &str, opts: &CloneOptions) -> Result<()> {
+    // A directory destination must not be the source directory. A bundle
+    // source has no `filesystem_dir`; cloning it onto its own path is
+    // refused by the existing-destination check in publish.
+    if let Some(source_dir) = source_db.inner.store.filesystem_dir() {
+        reject_same_source(source_dir, uri_path(dest))?;
+    }
+    // The destination codec is resolved once, here, and travels
+    // with its configuration — publish_into never re-derives it.
+    let dest_codec = opts
+        .to_snapshot_format
+        .unwrap_or_else(|| source_db.inner.store.snapshot_codec());
+    let codec_config = clone_codec_config(opts, source_db, dest_codec)?;
+    publish_into(dest, source_db, "clone", dest_codec, codec_config)
 }
 
 /// The clone's codec-specific open-time configuration (ADR-0460), the

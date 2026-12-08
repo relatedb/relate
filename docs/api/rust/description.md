@@ -168,6 +168,19 @@ rejected for a `.rl` source — a bundle embeds its WAL. A writer-held `.rl`
 source fails with `Error::Locked`. See the
 [runnable clone round-trip example](examples/clone_roundtrip.md).
 
+A `.rl` bundle's bytes also open directly, with no file behind them.
+`Database::open_bundle_bytes(bytes, opts)` (ADR-0835) is the ephemeral
+grammar: a downloaded bundle, an attachment, or an in-process buffer loads
+into a read-only view with no host file, no lock, and no filesystem touch —
+the snapshot loads, any in-bundle WAL past the checkpoint replays, writes
+are refused exactly like a read-only open, and the bytes are released once
+the load completes. `Database::clone_from_bytes(bytes, dest, opts)` is the
+durable grammar: the same in-memory source published by clone's machinery
+into a new store, for a writable copy. The bytes are untrusted input either
+way — the container, its embedded WAL, and any committed `relate.yaml`
+validate before anything loads or is created, and a malformed bundle is a
+typed error, never an empty database.
+
 Older Native roots with an untyped direct `wal/` cannot be safely reopened or
 reset automatically: a closed independent root at that path can have the same
 WAL segment layout. The storage crate provides an explicit offline adoption

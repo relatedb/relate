@@ -2,10 +2,12 @@
 //! virtual tree as Native/Memory.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 #[cfg(test)]
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions};
+use std::io::SeekFrom;
+#[cfg(test)]
+use std::io::{Read, Seek, Write};
+#[cfg(test)]
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -14,12 +16,13 @@ use relate_core::{Error, Result};
 mod alloc;
 mod catalog;
 mod host;
+mod io;
 
-use super::host::host_durability_barrier;
 use super::{is_virtual_prefix, virtual_entry_meta, Vfs, VfsFile, VfsMeta, VfsOpen};
 use alloc::{alloc_pages, free_pages, merge_adjacent_freelist};
 use catalog::{encode_catalog, pages_for, wal_tail_hint, write_superblock};
 pub(crate) use host::HostAdmit;
+use io::BundleIo;
 
 // Container markers live in the store-version registry (ADR-0127), re-exported for `catalog`.
 pub(crate) use crate::version::bundle::{CURRENT_MAGIC as MAGIC, CURRENT_VERSION as VERSION};
@@ -61,7 +64,7 @@ struct Inode {
 }
 
 struct Bundle {
-    file: File,
+    io: BundleIo,
     generation: u64,
     next_page: u32,
     next_inode: u32,
@@ -100,6 +103,7 @@ impl Bundle {
     }
 
     fn writable(&self) -> Result<()> {
+        self.io.writable()?;
         if self.publication_failed {
             Err(Error::storage(
                 ".rl publication failed; reopen to select the durable generation",
@@ -118,7 +122,7 @@ impl Bundle {
         }
     }
 
-    fn data_page(&mut self, page: u32, data: &[u8], wal: bool) -> Result<()> {
+    fn data_page(&mut self, page: u32, data: &[u8; PAGE], wal: bool) -> Result<()> {
         #[cfg(not(test))]
         let _ = wal;
         #[cfg(test)]
@@ -128,38 +132,39 @@ impl Bundle {
                 self.io_counts.wal_writes += 1;
                 let stage = format!("wal_tear_{}", self.io_counts.wal_writes);
                 if self.fail_at == Some(stage.as_str()) {
-                    self.file
-                        .seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
-                    self.file.write_all(&data[..PAGE / 2])?;
+                    let host = self.io.host_mut();
+                    host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
+                    host.write_all(&data[..PAGE / 2])?;
                     return Err(Error::storage(format!("injected {stage} failure")));
                 }
             }
         }
-        write_page(&mut self.file, page, data)
+        write_page(&mut self.io, page, data)
+    }
+
+    /// The one barrier protocol both publication stages share: the
+    /// fault-injection seams around the backing's durability barrier, with
+    /// the stage names the injected failures (and the counter) key on.
+    fn barrier(&mut self, before: &'static str, after: &'static str) -> Result<()> {
+        #[cfg(not(test))]
+        let _ = (before, after);
+        #[cfg(test)]
+        {
+            self.io_counts.barriers += 1;
+            self.fail(before)?;
+        }
+        self.io.durability_barrier()?;
+        #[cfg(test)]
+        self.fail(after)?;
+        Ok(())
     }
 
     fn contents_barrier(&mut self) -> Result<()> {
-        #[cfg(test)]
-        {
-            self.io_counts.barriers += 1;
-            self.fail("contents_sync")?;
-        }
-        host_durability_barrier(&self.file)?;
-        #[cfg(test)]
-        self.fail("contents_sync_after")?;
-        Ok(())
+        self.barrier("contents_sync", "contents_sync_after")
     }
 
     fn publication_barrier(&mut self) -> Result<()> {
-        #[cfg(test)]
-        {
-            self.io_counts.barriers += 1;
-            self.fail("super_sync")?;
-        }
-        host_durability_barrier(&self.file)?;
-        #[cfg(test)]
-        self.fail("super_sync_after")?;
-        Ok(())
+        self.barrier("super_sync", "super_sync_after")
     }
 }
 
@@ -172,28 +177,15 @@ struct IoCounts {
     copies: usize,
 }
 
-impl Drop for Bundle {
-    fn drop(&mut self) {
-        // Match NativeLease's final handoff: on macOS closing the locked
-        // descriptor alone can briefly leave an immediate reopen contended.
-        let _ = fs4::FileExt::unlock(&self.file);
-    }
-}
-
 struct Inner {
     bundle: Mutex<Bundle>,
 }
 
 pub struct BundleVfs {
     inner: Arc<Inner>,
-    path: PathBuf,
 }
 
 impl BundleVfs {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, Bundle> {
         self.inner.bundle.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -217,17 +209,20 @@ fn commit_catalog(b: &mut Bundle) -> Result<Option<Extent>> {
         let page = root
             .checked_add(i)
             .ok_or_else(|| Error::storage(".rl catalog page overflow"))?;
+        // The resize above proves the page slice is PAGE bytes.
+        let data: &[u8; PAGE] = padded[s..s + PAGE].try_into().expect("padded catalog page");
         #[cfg(test)]
         {
             b.io_counts.writes += 1;
             if b.fail_at == Some("catalog_tear") {
-                b.file.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
-                b.file.write_all(&padded[s..s + PAGE / 2])?;
+                let host = b.io.host_mut();
+                host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
+                host.write_all(&data[..PAGE / 2])?;
                 return Err(Error::storage("injected catalog_tear failure"));
             }
             b.fail("catalog_write")?;
         }
-        write_page(&mut b.file, page, &padded[s..s + PAGE])?;
+        write_page(&mut b.io, page, data)?;
     }
     b.catalog_root = root;
     b.catalog_len = bytes.len() as u32;
@@ -365,7 +360,7 @@ fn write_bytes(b: &mut Bundle, path: &str, pos: u64, buf: &[u8]) -> Result<u64> 
     // page's gap still needs a read of its existing live prefix.
     let mut first_page = if end > inode_capacity(inode)? && start % PAGE_U64 != 0 {
         let page = map_offset(inode, start)?.0;
-        Some((page, read_page(&mut b.file, page)?))
+        Some((page, read_page(&mut b.io, page)?))
     } else {
         None
     };
@@ -396,7 +391,7 @@ fn write_bytes(b: &mut Bundle, path: &str, pos: u64, buf: &[u8]) -> Result<u64> 
             {
                 first_page.take().unwrap().1
             } else {
-                read_page(&mut b.file, page)?
+                read_page(&mut b.io, page)?
             }
         };
         pg[within..within + gap].fill(0);
@@ -415,7 +410,7 @@ fn write_bytes(b: &mut Bundle, path: &str, pos: u64, buf: &[u8]) -> Result<u64> 
             // A full overwrite still copies first: an unreadable selected
             // page must not be silently replaced with zeros.
             if within == 0 && n == PAGE {
-                read_page(&mut b.file, page)?;
+                read_page(&mut b.io, page)?;
             }
             let new = alloc_pages(b, 1)?;
             #[cfg(test)]
@@ -456,7 +451,7 @@ fn read_bytes(b: &mut Bundle, path: &str, mut pos: u64, buf: &mut [u8]) -> Resul
     while done < buf.len() {
         let inode = b.inodes.get(path).unwrap();
         let (page, within) = map_offset(inode, pos)?;
-        let pg = read_page(&mut b.file, page)?;
+        let pg = read_page(&mut b.io, page)?;
         let n = (PAGE - within).min(buf.len() - done);
         buf[done..done + n].copy_from_slice(&pg[within..within + n]);
         done += n;
@@ -465,18 +460,14 @@ fn read_bytes(b: &mut Bundle, path: &str, mut pos: u64, buf: &mut [u8]) -> Resul
     Ok(pos)
 }
 
-fn read_page(file: &mut File, page: u32) -> Result<[u8; PAGE]> {
-    file.seek(SeekFrom::Start(page as u64 * PAGE_U64))?;
+fn read_page(io: &mut BundleIo, page: u32) -> Result<[u8; PAGE]> {
     let mut buf = [0u8; PAGE];
-    file.read_exact(&mut buf)?;
+    io.read_exact_at(u64::from(page) * PAGE_U64, &mut buf)?;
     Ok(buf)
 }
 
-fn write_page(file: &mut File, page: u32, data: &[u8]) -> Result<()> {
-    debug_assert_eq!(data.len(), PAGE);
-    file.seek(SeekFrom::Start(page as u64 * PAGE_U64))?;
-    file.write_all(data)?;
-    Ok(())
+fn write_page(io: &mut BundleIo, page: u32, data: &[u8; PAGE]) -> Result<()> {
+    io.write_all_at(u64::from(page) * PAGE_U64, data)
 }
 
 fn ensure_inode(b: &mut Bundle, path: &str, create: bool, truncate: bool) -> Result<()> {
@@ -816,6 +807,7 @@ impl VfsFile for BundleFile {
 
     fn set_len(&mut self, len: u64) -> Result<()> {
         let mut b = self.lock();
+        b.writable()?;
         truncate_inode(&mut b, &self.path, len)?;
         drop(b);
         self.pos = self.pos.min(len);

@@ -19,6 +19,7 @@ REFERENCES:
   - "[[adr/0091-bundle-generation-page-quarantine]]"
   - "[[adr/0093-bundle-wal-page-ownership]]"
   - "[[adr/0098-safe-atomic-replacement]]"
+  - "[[adr/0835-open-and-clone-from-bundle-bytes]]"
 ---
 
 # 0074. Single-file bundle VFS selected by `.cl` path
@@ -98,6 +99,13 @@ remains inside the single `.cl` host file; no sidecar is introduced.
 the selected old superblock until its replacement has passed a durability
 barrier; the earlier statement that unreachable pages immediately join the
 freelist does not license reuse of pages still needed by the old generation.
+
+[ADR-0835](./0835-open-and-clone-from-bundle-bytes.md) generalizes the container's backing to
+`BundleIo::Host(File) | Bytes(Box<[u8]>)`: the durable form stays the one
+host file this ADR decides, and a read-only open can now parse the same
+container from in-memory bytes with no host file at all — same superblock
+selection, catalog validation, and ownership checks, every mutation
+refused.
 This does not protect a live partial WAL page from a torn in-place append;
 the [ADR-0074](./0074-single-file-bundle-vfs.md)/[ADR-0077](./0077-embedded-durability-boundary.md) WAL-tail path remains a separate unresolved durability
 boundary. The bundle remains one host file with the same on-disk format.

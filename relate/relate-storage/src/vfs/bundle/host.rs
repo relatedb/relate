@@ -1,4 +1,5 @@
-//! Host-file open and locking for the single-file bundle.
+//! Host-file open and locking for the single-file bundle, plus its
+//! in-memory bytes form (ADR-0835).
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use crate::native_ownership::reject_nested;
 use super::super::native::lease::{take_lock, LockMode, OpenAdmit};
 use super::super::native::{native_entry_kind, NativeEntryKind, NativeVfs};
 use super::catalog::{init_empty, load_existing, load_peek};
-use super::{Bundle, BundleVfs, Inner};
+use super::{Bundle, BundleIo, BundleVfs, Inner};
 
 /// How the host path is admitted before the lock is taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,33 +118,36 @@ fn open_shared_readonly(path: &Path) -> Result<File> {
     NativeVfs::open_checked_existing(path, &opts)
 }
 
-/// A zero-length host file carries no superblock yet: opening it
-/// initializes a fresh bundle.
-fn host_len_is_uninitialized(len: u64) -> bool {
+/// A zero-length backing — host file or bytes buffer — carries no
+/// superblock yet: a writable host open initializes a fresh bundle, and
+/// the read-only constructors refuse one.
+fn backing_len_is_uninitialized(len: u64) -> bool {
     len == 0
 }
 
 impl BundleVfs {
     pub fn open_or_create(path: impl Into<PathBuf>) -> Result<Self> {
         // Lock the very handle used for initialization, before reading or
-        // writing even the first superblock; no host-side .rl sidecar.
-        let (path, mut file) = Self::lock_host(&path.into(), HostAdmit::Create)?;
-        let meta = file.metadata()?;
-        let bundle = if host_len_is_uninitialized(meta.len()) {
-            init_empty(&mut file)?
+        // writing even the first superblock; no host-side .rl sidecar. The
+        // handle moves into the backing: it is the exact handle that
+        // acquired the lock, never a clone.
+        let (_, file) = Self::lock_host(&path.into(), HostAdmit::Create)?;
+        let io = BundleIo::Host(file);
+        let bundle = if backing_len_is_uninitialized(io.len()?) {
+            init_empty(io)?
         } else {
-            load_existing(&mut file)?
+            load_existing(io)?
         };
-        Ok(Self::from_host_parts(path, file, bundle))
+        Ok(Self::from_parts(bundle))
     }
 
     /// Whether [`open_or_create`](Self::open_or_create) on `path` would
     /// initialize a fresh bundle: the host file is missing or empty. The
     /// pre-open decision and the open consult the one emptiness fact
-    /// ([`host_len_is_uninitialized`]).
+    /// ([`backing_len_is_uninitialized`]).
     pub(crate) fn open_would_initialize(path: &Path) -> Result<bool> {
         match std::fs::metadata(path) {
-            Ok(meta) => Ok(host_len_is_uninitialized(meta.len())),
+            Ok(meta) => Ok(backing_len_is_uninitialized(meta.len())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
             Err(e) => Err(e.into()),
         }
@@ -160,33 +164,50 @@ impl BundleVfs {
     /// race never opens or deletes the winner's bundle.
     pub fn open_create_exclusive(path: impl Into<PathBuf>) -> Result<Self> {
         // Lock the very handle used for initialization, before writing even
-        // the first superblock; no host-side .rl sidecar.
-        let (path, mut file) = Self::lock_host(&path.into(), HostAdmit::CreateExclusive)?;
+        // the first superblock; no host-side .rl sidecar. The handle moves
+        // into the backing: it is the exact handle that acquired the lock.
+        let (_, file) = Self::lock_host(&path.into(), HostAdmit::CreateExclusive)?;
         // An exclusively created file is empty, so initialization always
         // starts from a fresh catalog.
-        let bundle = init_empty(&mut file)?;
-        Ok(Self::from_host_parts(path, file, bundle))
+        let bundle = init_empty(BundleIo::Host(file))?;
+        Ok(Self::from_parts(bundle))
     }
 
     /// Shared lock on an existing bundle (ADR-0136). Does not create the host
     /// file. The writable opener still holds `LOCK_EX`, so this fails with
     /// [`Error::Locked`] while a writer has the bundle open.
     pub fn open_read_only(path: impl Into<PathBuf>) -> Result<Self> {
-        let (path, mut file) = Self::lock_host(&path.into(), HostAdmit::Shared)?;
-        let meta = file.metadata()?;
-        if meta.len() == 0 {
+        let (_, file) = Self::lock_host(&path.into(), HostAdmit::Shared)?;
+        // The lock rides the handle, which moves into the backing: an error
+        // path drops the bundle and closing the descriptor releases the
+        // shared lock — the same drop-based release `open_or_create` relies
+        // on for its `?` paths.
+        Self::open_peeked_read_only(BundleIo::Host(file))
+    }
+
+    /// The bytes form of a read-only open (ADR-0835): `bytes` are the exact
+    /// contents of a `.rl` single-file bundle, parsed in memory with no
+    /// host file and no lock. The same [`load_peek`] validation and
+    /// ownership checks run, the same empty-bundle refusal
+    /// [`open_read_only`](Self::open_read_only) raises, and every mutating
+    /// operation on the returned VFS is refused — the bytes form is
+    /// read-only by construction.
+    pub(crate) fn open_read_only_bytes(bytes: Box<[u8]>) -> Result<Self> {
+        Self::open_peeked_read_only(BundleIo::Bytes(bytes))
+    }
+
+    /// The read-only bundle load both read-only constructors share: the
+    /// one emptiness refusal ([`backing_len_is_uninitialized`]) and the
+    /// peek load — which never truncates, the physical-tail truncation
+    /// being the lock-holding, writable `load_existing`'s alone.
+    fn open_peeked_read_only(io: BundleIo) -> Result<Self> {
+        if backing_len_is_uninitialized(io.len()?) {
             return Err(Error::storage(
                 "read-only open requires an existing database",
             ));
         }
-        // The lock rides the handle: an error path drops `file` and closing
-        // the descriptor releases the shared lock — the same drop-based
-        // release `open_or_create` relies on for its `?` paths. A read-only
-        // open must never truncate: it peeks, keeping just the bundle (the
-        // physical-tail truncation belongs to the lock-holding, writable
-        // `load_existing` alone).
-        let (bundle, _, _) = load_peek(&mut file)?;
-        Ok(Self::from_host_parts(path, file, bundle))
+        let (bundle, _, _) = load_peek(io)?;
+        Ok(Self::from_parts(bundle))
     }
 
     /// Lock-free read-only peek at an existing bundle (ADR-0165). Unlike
@@ -205,25 +226,22 @@ impl BundleVfs {
     /// returns (ADR-0136).
     pub(crate) fn open_peek(path: &Path) -> Result<(Self, u32, u64)> {
         let path = resolve_bundle_path(path, HostAdmit::Shared)?;
-        let mut file = open_shared_readonly(&path)?;
+        let file = open_shared_readonly(&path)?;
         #[cfg(windows)]
         windows_lock_probe(&file, &path)?;
-        let (bundle, version, host_len) = load_peek(&mut file)?;
-        Ok((Self::from_host_parts(path, file, bundle), version, host_len))
+        let (bundle, version, host_len) = load_peek(BundleIo::Host(file))?;
+        Ok((Self::from_parts(bundle), version, host_len))
     }
 
-    /// Owns the "bundle.file is the exact handle that acquired the lock"
-    /// invariant: a temporary cloned descriptor is used during
-    /// initialization, but closing the original on Windows could otherwise
-    /// release its lock. The lock-free peek ([`open_peek`](Self::open_peek))
-    /// shares the constructor; its handle holds no lock to release.
-    fn from_host_parts(path: PathBuf, file: File, mut bundle: Bundle) -> Self {
-        bundle.file = file;
+    /// The one constructor tail: wrap a parsed bundle in its `Inner`. The
+    /// moved-in backing is already the exact handle that acquired the
+    /// bundle's lock — no clone exists to close (on Windows, closing a
+    /// cloned descriptor could otherwise release the original's lock).
+    fn from_parts(bundle: Bundle) -> Self {
         Self {
             inner: Arc::new(Inner {
                 bundle: Mutex::new(bundle),
             }),
-            path,
         }
     }
 

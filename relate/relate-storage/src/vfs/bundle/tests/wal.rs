@@ -1,5 +1,7 @@
 use super::super::*;
-use super::{catalog, forged_bundle, host_bytes, host_page, reject_unchanged};
+use super::{
+    catalog, forged_bundle, host_bytes, host_page, raw_read_page, raw_write_page, reject_unchanged,
+};
 
 #[test]
 fn bundle_wal_cow_faults_keep_selected_prefix_and_fence_failed_handle() {
@@ -25,12 +27,12 @@ fn bundle_wal_cow_faults_keep_selected_prefix_and_fence_failed_handle() {
         let (old_page, old_bytes, catalog_page, catalog_bytes) = {
             let b = vfs.lock();
             let page = b.inodes["wal/00000001.log"].extents[0].page;
-            let mut host = b.file.try_clone().unwrap();
+            let mut host = b.io.host().try_clone().unwrap();
             (
                 page,
-                read_page(&mut host, page).unwrap(),
+                raw_read_page(&mut host, page),
                 b.catalog_root,
-                read_page(&mut host, b.catalog_root).unwrap(),
+                raw_read_page(&mut host, b.catalog_root),
             )
         };
         {
@@ -84,7 +86,7 @@ fn bundle_wal_cow_read_failure_never_replaces_selected_bytes() {
     let mut wal = crate::wal::Wal::open(vfs.clone(), "wal", 0).unwrap();
     wal.append_commit(1, &[]).unwrap();
     let before = host_bytes(&vfs);
-    vfs.lock().file = OpenOptions::new().write(true).open(&path).unwrap();
+    vfs.lock().io = BundleIo::Host(OpenOptions::new().write(true).open(&path).unwrap());
     assert!(wal.append_record(2, &[]).is_err());
     assert!(vfs.lock().publication_failed);
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -209,12 +211,12 @@ fn bundle_v1_stale_catalog_wal_length_reopens_and_cows() {
         .write(true)
         .open(&path)
         .unwrap();
-    let mut cat = read_page(&mut host, catalog_page).unwrap();
+    let mut cat = raw_read_page(&mut host, catalog_page);
     let name = b"wal/00000001.log";
     let len_offset = 4 + 4 + name.len() + 4;
     assert_eq!(&cat[8..8 + name.len()], name);
     cat[len_offset..len_offset + 8].copy_from_slice(&(MAGIC.len() as u64).to_le_bytes());
-    write_page(&mut host, catalog_page, &cat).unwrap();
+    raw_write_page(&mut host, catalog_page, &cat);
     drop(host);
 
     let reopened = Arc::new(BundleVfs::open_or_create(&path).unwrap());

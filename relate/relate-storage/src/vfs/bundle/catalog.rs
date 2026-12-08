@@ -1,10 +1,10 @@
 //! On-disk v1 catalog/superblock selection, ownership and orphan recovery.
 use super::*;
 
-pub(super) fn init_empty(file: &mut File) -> Result<Bundle> {
-    file.set_len(PAGE_U64 * 2)?;
+pub(super) fn init_empty(mut io: BundleIo) -> Result<Bundle> {
+    io.set_len(PAGE_U64 * 2)?;
     let mut b = Bundle {
-        file: file.try_clone()?,
+        io,
         generation: 1,
         next_page: 2,
         next_inode: 1,
@@ -24,7 +24,7 @@ pub(super) fn init_empty(file: &mut File) -> Result<Bundle> {
         extents_dirty: false,
     };
     write_superblock(&mut b)?;
-    host_durability_barrier(&b.file)?;
+    b.contents_barrier()?;
     Ok(b)
 }
 
@@ -41,8 +41,8 @@ pub(super) fn init_empty(file: &mut File) -> Result<Bundle> {
 /// read-only open never allocates (its fd refuses the growing `set_len` at
 /// the OS), and the next writable open truncates the tail before any
 /// allocation can map it.
-pub(super) fn load_existing(file: &mut File) -> Result<Bundle> {
-    let (bundle, _, host_len) = load_peek(file)?;
+pub(super) fn load_existing(io: BundleIo) -> Result<Bundle> {
+    let (mut bundle, _, host_len) = load_peek(io)?;
     // Pages beyond the selected superblock's file_pages have no committed
     // owner (including no WAL-tail owner). set_len on a later allocation does
     // not clear existing host bytes, so discard the uncommitted physical tail
@@ -54,36 +54,41 @@ pub(super) fn load_existing(file: &mut File) -> Result<Bundle> {
     // mutate the file.
     let committed_len = u64::from(bundle.next_page) * PAGE_U64;
     if host_len != committed_len {
-        bundle.file.set_len(committed_len)?;
+        bundle.io.set_len(committed_len)?;
     }
     Ok(bundle)
 }
 
 /// Superblock selection and catalog validation shared by the locking
-/// [`load_existing`] and the lock-free peek ([`BundleVfs::open_peek`],
-/// ADR-0165). Never mutates the host file — a live writer may own it; the
-/// physical-tail truncation is [`load_existing`]'s alone. Returns the
-/// selected superblock's `VERSION` and the host file length (statted once,
+/// [`load_existing`], the lock-free peek ([`BundleVfs::open_peek`],
+/// ADR-0165), and the in-memory bytes form ([`BundleVfs::open_read_only_bytes`],
+/// ADR-0835). Never mutates the backing — a live writer may own it; the
+/// physical-tail truncation is [`load_existing`]'s alone. Takes the backing
+/// by value and installs it in the returned `Bundle`: for a host open that
+/// moved-in handle is the exact handle that acquired the lock. Returns the
+/// selected superblock's `VERSION` and the backing's length (measured once,
 /// here) alongside the catalog.
-pub(super) fn load_peek(file: &mut File) -> Result<(Bundle, u32, u64)> {
-    let host_len = file.metadata()?.len();
+pub(super) fn load_peek(mut io: BundleIo) -> Result<(Bundle, u32, u64)> {
+    let host_len = io.len()?;
     let host_pages = host_len / PAGE_U64;
     if host_pages < 2 {
         // A short non-bundle is a missing-magic error, but a bundle with a
         // truncated superblock is a different kind of corruption. Propagate
         // read errors rather than treating an unreadable file as bad magic.
-        file.seek(SeekFrom::Start(0))?;
+        // host_len < 2 * PAGE here, so the narrowing cannot fail.
+        let short = usize::try_from(host_len).expect("host length under two pages");
+        let probe = short.min(MAGIC.len());
         let mut magic = [0; MAGIC.len()];
-        file.read_exact(&mut magic[..host_len.min(MAGIC.len() as u64) as usize])?;
-        if host_len < MAGIC.len() as u64 || &magic != MAGIC {
+        io.read_exact_at(0, &mut magic[..probe])?;
+        if probe < MAGIC.len() || magic[..probe] != MAGIC[..probe] {
             return Err(Error::storage(
                 "not a Relate .rl bundle (missing magic MDBCLB01)",
             ));
         }
         return Err(Error::storage("truncated .rl superblock pages"));
     }
-    let a = read_super(file, SUPER_A)?;
-    let sb = read_super(file, SUPER_B)?;
+    let a = read_super(&mut io, SUPER_A)?;
+    let sb = read_super(&mut io, SUPER_B)?;
     let chosen = match (a, sb) {
         (Some(a), Some(b)) => {
             if a.generation >= b.generation {
@@ -117,7 +122,7 @@ pub(super) fn load_peek(file: &mut File) -> Result<(Bundle, u32, u64)> {
         }
     };
     let mut bundle = Bundle {
-        file: file.try_clone()?,
+        io,
         generation: chosen.generation,
         next_page: 2,
         next_inode: 1,
@@ -165,8 +170,8 @@ pub(super) struct Super {
     wal_len: u64,
 }
 
-pub(super) fn read_super(file: &mut File, page: u32) -> Result<Option<Super>> {
-    let buf = read_page(file, page)?;
+pub(super) fn read_super(io: &mut BundleIo, page: u32) -> Result<Option<Super>> {
+    let buf = read_page(io, page)?;
     let magic: [u8; 8] = buf[OFF_MAGIC..OFF_MAGIC + 8].try_into().unwrap();
     if &magic != MAGIC {
         return Ok(None);
@@ -235,13 +240,14 @@ pub(super) fn write_superblock(b: &mut Bundle) -> Result<()> {
     {
         b.io_counts.writes += 1;
         if b.fail_at == Some("super_tear") {
-            b.file.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
+            let host = b.io.host_mut();
+            host.seek(SeekFrom::Start(u64::from(page) * PAGE_U64))?;
             // Tear before the CRC field, leaving this slot checksum-invalid.
-            b.file.write_all(&buf[..OFF_CHECKSUM])?;
+            host.write_all(&buf[..OFF_CHECKSUM])?;
             return Err(Error::storage("injected super_tear failure"));
         }
     }
-    write_page(&mut b.file, page, &buf)
+    write_page(&mut b.io, page, &buf)
 }
 
 pub(super) fn wal_tail_hint(b: &Bundle) -> (u32, u64) {
@@ -480,7 +486,7 @@ pub(super) fn take_u64(i: &mut usize, bytes: &[u8]) -> Result<u64> {
 
 pub(super) fn load_catalog(b: &mut Bundle, root: u32, len: u32, file_pages: u32) -> Result<()> {
     let mut bytes = vec![0u8; len as usize];
-    read_extent_bytes(&mut b.file, root, pages_for(len as u64)?, &mut bytes)?;
+    read_extent_bytes(&mut b.io, root, pages_for(u64::from(len))?, &mut bytes)?;
     let mut i = 0usize;
     let n = take_u32(&mut i, &bytes)?;
     // Each inode needs at least a name length, id, logical length and extent count.
@@ -564,14 +570,14 @@ pub(super) fn load_catalog(b: &mut Bundle, root: u32, len: u32, file_pages: u32)
     b.next_inode = next_inode;
     // Catalog allocation itself follows serialization of next_page in the writer.
     b.next_page = next_page.max(
-        root.checked_add(pages_for(len as u64)?)
+        root.checked_add(pages_for(u64::from(len))?)
             .ok_or_else(|| Error::storage(".rl catalog range overflow"))?,
     );
     Ok(())
 }
 
 pub(super) fn read_extent_bytes(
-    file: &mut File,
+    io: &mut BundleIo,
     root: u32,
     npages: u32,
     out: &mut [u8],
@@ -582,7 +588,7 @@ pub(super) fn read_extent_bytes(
     let mut done = 0usize;
     for i in 0..npages {
         let page = read_page(
-            file,
+            io,
             root.checked_add(i)
                 .ok_or_else(|| Error::storage(".rl catalog page overflow"))?,
         )?;

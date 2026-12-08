@@ -255,6 +255,35 @@ pub fn parse_uri_creating_with_config(
     parse_uri_inner(uri, wal_dir, requested, OpenMode::CreateExclusive, config)
 }
 
+/// The bytes form of a `.rl` bundle open (ADR-0835), container half:
+/// `bytes` are the exact contents of a `.rl` single-file bundle, parsed
+/// into an in-memory bundle VFS — no host file, no lock, no filesystem
+/// touch. `wal_dir` is refused exactly as a `.rl` path open refuses it.
+/// A malformed container is a typed [`Error::Storage`], never an empty
+/// database. The concrete `BundleVfs` keeps the bytes-form provenance in
+/// the type; the caller owns the sequencing between this and
+/// [`parse_bundle_bytes_with_vfs`]: a store-committed config peeked
+/// through the returned VFS may need to act (the Vortex shard-codec
+/// install) before the target half resolves the codec.
+#[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bundle_bytes_vfs(bytes: &[u8], wal_dir: Option<PathBuf>) -> Result<Arc<BundleVfs>> {
+    open_uri::open_bundle_bytes_vfs(bytes, wal_dir)
+}
+
+/// The bytes form's target half: the store target over the VFS
+/// [`bundle_bytes_vfs`] returned — the same evidence-resolved codec and
+/// codec-configuration install the `.rl` path arm runs.
+#[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_bundle_bytes_with_vfs(
+    vfs: Arc<BundleVfs>,
+    requested: Option<SnapshotCodecKind>,
+    config: Option<CodecOpenConfig>,
+) -> Result<StoreTarget> {
+    open_uri::bundle_store_target(vfs, requested, config)
+}
+
 fn parse_uri_inner(
     uri: &str,
     wal_dir: Option<PathBuf>,

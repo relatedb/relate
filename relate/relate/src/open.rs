@@ -340,12 +340,7 @@ impl Database {
     /// adopts it, and a legacy `.cypherlite/` without the manifest (a
     /// classic store's schema mirror alone) is inert, opened unchanged.
     pub fn open_vfs(vfs: Arc<dyn Vfs>, opts: OpenOptions) -> Result<Self> {
-        let knobs = Self::open_preflight(&opts)?;
-        install_vortex_codec_if_requested(
-            &opts,
-            knobs.preview,
-            &relate_storage::peek_vfs_config(&*vfs)?,
-        )?;
+        let knobs = Self::preflight_and_install_codec(&opts, &*vfs)?;
         // No lease to protect here (the VFS is caller-supplied): the
         // construction itself gates the codec configuration before its
         // pre-read step, so a config-refused open never reaches the
@@ -361,6 +356,85 @@ impl Database {
         let store =
             StoreTarget::from_vfs_with_codec_opening(vfs, codec, mode, knobs.codec_config.clone())?;
         Self::open_store(store, opts, knobs)
+    }
+
+    /// Open the store a `.rl` bundle's bytes carry, as an ephemeral
+    /// read-only view (ADR-0835): `bytes` are the exact contents of a
+    /// `.rl` single-file bundle — a downloaded file, an attachment, an
+    /// in-process buffer — parsed in memory with no host file, no lock,
+    /// and no filesystem touch. The snapshot loads and any in-bundle WAL
+    /// past the checkpoint replays exactly as a `.rl` path open does, and
+    /// writes and checkpoints are refused exactly like
+    /// [`OpenMode::ReadOnly`]: the open is read-only by construction —
+    /// `opts.mode` is not consulted (the mode is ephemeral), and a
+    /// durable copy is [`Database::clone_from_bytes`]. Every other
+    /// [`OpenOptions`] knob applies, and `opts.wal_dir` is refused like a
+    /// `.rl` path's (a bundle embeds its WAL). The bytes are released
+    /// once the load completes: the handle holds nothing open, and the
+    /// buffer it read is free.
+    ///
+    /// ```
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let path = dir.path().join("backup.rl");
+    /// let writer = relate::Database::open(path.to_str().unwrap()).unwrap();
+    /// writer.connect().unwrap().query("CREATE (:Tracked)").unwrap();
+    /// drop(writer);
+    /// let bytes = std::fs::read(&path).unwrap();
+    /// let db = relate::Database::open_bundle_bytes(&bytes, relate::OpenOptions::default()).unwrap();
+    /// assert!(db.is_read_only());
+    /// let mut conn = db.connect().unwrap();
+    /// let rows = conn.query("MATCH (n:Tracked) RETURN count(n) AS n").unwrap();
+    /// assert_eq!(rows.rows[0][0].as_int(), Some(1));
+    /// assert!(conn.query("CREATE (:Nope)").is_err());
+    /// # Ok::<(), relate::Error>(())
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_bundle_bytes(bytes: &[u8], opts: OpenOptions) -> Result<Self> {
+        Self::open_bundle_bytes_inner(
+            bytes,
+            OpenOptions {
+                mode: OpenMode::Ephemeral,
+                ..opts
+            },
+        )
+    }
+
+    /// The one bytes-open construction: [`Database::open_bundle_bytes`]'s
+    /// ephemeral form and [`Database::clone_from_bytes`]'s frozen source
+    /// over one path, the mode read from `opts` exactly as `open_with`
+    /// reads it. Both grammars are read-only shapes, so the store is
+    /// read-only by construction whatever mode chose it — the mode only
+    /// decides whether the loaded source is released afterwards.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_bundle_bytes_inner(bytes: &[u8], opts: OpenOptions) -> Result<Self> {
+        let vfs = relate_storage::bundle_bytes_vfs(bytes, opts.wal_dir.clone())?;
+        let knobs = Self::preflight_and_install_codec(&opts, &*vfs)?;
+        // The path open's install-before-resolve order, over the bytes
+        // container: the target half's codec resolution consults the shard
+        // registry the preamble may just have installed — a vortex bundle
+        // on a feature build would otherwise be refused where the path
+        // open succeeds.
+        let store = relate_storage::parse_bundle_bytes_with_vfs(
+            vfs,
+            knobs.snapshot_codec,
+            knobs.codec_config.clone(),
+        )?;
+        Self::open_store(store, opts, knobs)
+    }
+
+    /// The vfs-backed open preamble `open_vfs` and the bytes arm share:
+    /// the fail-before-lease preflight, the store-committed config peeked
+    /// through the VFS, and the Vortex shard-codec install the peek's
+    /// declaration may require (ADR-0703) — the two arms differ only in
+    /// how the store is built.
+    fn preflight_and_install_codec(opts: &OpenOptions, vfs: &dyn Vfs) -> Result<OpenKnobs> {
+        let knobs = Self::open_preflight(opts)?;
+        install_vortex_codec_if_requested(
+            opts,
+            knobs.preview,
+            &relate_storage::peek_vfs_config(vfs)?,
+        )?;
+        Ok(knobs)
     }
 
     /// LOAD CSV root and byte limit from `opts` — the root with

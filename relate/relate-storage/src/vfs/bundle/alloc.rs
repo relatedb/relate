@@ -68,7 +68,7 @@ pub(super) fn alloc_pages(b: &mut Bundle, n: u32) -> Result<u32> {
     let next = page
         .checked_add(n)
         .ok_or_else(|| Error::storage(".rl page allocation overflow"))?;
-    b.file.set_len(PAGE_U64 * u64::from(next))?;
+    b.io.set_len(PAGE_U64 * u64::from(next))?;
     b.next_page = next;
     b.extents_dirty = true;
     Ok(page)

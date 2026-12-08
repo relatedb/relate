@@ -1,7 +1,9 @@
-//! The two arms of [`parse_filesystem_uri`](crate::parse_filesystem_uri)
-//! — the `.rl` single-file bundle open and the native-directory open —
+//! The arms of [`parse_filesystem_uri`](crate::parse_filesystem_uri) —
+//! the `.rl` single-file bundle open and the native-directory open — plus
+//! the bytes form of the bundle open ([`open_bundle_bytes_vfs`], ADR-0835) —
 //! kept out of the crate root so the entry point stays the two-arm
-//! dispatch it is. Both arms carry the open's mode and codec
+//! dispatch it is. Both bundle entries carry the open's mode (or, for the
+//! bytes form, its fixed read-only construction) and codec
 //! configuration; the native arm owns the pre-lease phase sequence
 //! (ADR-0623, ADR-0738) and the lease.
 
@@ -28,6 +30,33 @@ fn ensure_bundle_pre_lease(
     codec::open_config::ensure_pre_lease(config, Some(SnapshotCodecKind::created(requested)))
 }
 
+/// The bundle arm's own precondition, beside its every other rule: a
+/// bundle open never carries a caller-supplied WAL directory. One home for
+/// the refusal, shared by the path arm and the bytes arm.
+fn reject_bundle_wal_dir(wal_dir: Option<PathBuf>) -> Result<()> {
+    if wal_dir.is_some() {
+        return Err(relate_core::Error::storage(
+            "wal_dir is not supported for .rl single-file databases",
+        ));
+    }
+    Ok(())
+}
+
+/// The bundle store-target tail both bundle arms run once the VFS exists:
+/// the created-codec base, the store's own evidence resolving the codec,
+/// and the codec-configuration install. No native lease stands behind a
+/// bundle; the installer's own refusal covers a mismatched configuration
+/// (a created-exclusive bundle is removed by the publish path's cleanup).
+pub(crate) fn bundle_store_target(
+    vfs: Arc<dyn Vfs>,
+    requested: Option<SnapshotCodecKind>,
+    config: Option<crate::CodecOpenConfig>,
+) -> Result<StoreTarget> {
+    let mut target = on_vfs(vfs, SnapshotCodecKind::created(requested));
+    target.codec = codec::resolve_codec(&target, requested)?;
+    install_config(target, config)
+}
+
 /// The `.rl` single-file arm: the pre-create codec-configuration gate,
 /// the mode's bundle open, and the target install. No native lease
 /// stands behind a bundle. The gate and the open share one `match` on
@@ -42,11 +71,7 @@ pub(crate) fn open_bundle_uri(
 ) -> Result<StoreTarget> {
     // The bundle arm's own precondition, beside its every other rule: a
     // bundle open never carries a caller-supplied WAL directory.
-    if wal_dir.is_some() {
-        return Err(relate_core::Error::storage(
-            "wal_dir is not supported for .rl single-file databases",
-        ));
-    }
+    reject_bundle_wal_dir(wal_dir)?;
     // The `.rl` sidecar import (ADR-0719 decision 8) is the writable
     // adopt-or-create open's alone: a read-only open leaves the sidecar
     // for the next writable one, and a create-exclusive open is a
@@ -69,19 +94,31 @@ pub(crate) fn open_bundle_uri(
         }
         OpenMode::ReadOnly => (BundleVfs::open_read_only(path)?, None),
     };
-    let vfs: Arc<dyn Vfs> = Arc::new(bundle);
-    let mut target = on_vfs(vfs, SnapshotCodecKind::created(requested));
-    target.codec = codec::resolve_codec(&target, requested)?;
-    // No native lease behind a bundle; the installer's own refusal
-    // covers a mismatched configuration (a created-exclusive bundle is
-    // removed by the publish path's cleanup).
-    let target = install_config(target, config)?;
-    // Last, under the bundle's exclusive lock, before the load reads
-    // the config: the validated sidecar becomes the in-band copy.
+    let target = bundle_store_target(Arc::new(bundle), requested, config)?;
+    // Last, under the bundle's exclusive lock, before the load reads the
+    // config: the validated sidecar becomes the in-band copy.
     if let Some(sidecar) = sidecar {
         sidecar.apply(&*target.vfs)?;
     }
     Ok(target)
+}
+
+/// The `.rl` bytes arm (ADR-0835), in the two halves the engine sequences
+/// like the path open's peek → install → parse order: this is the
+/// container half — the in-memory bundle VFS, no host file, no lock, no
+/// filesystem touch. The bytes are unvalidated input and are treated
+/// exactly as a host file's bytes are: superblock selection, catalog
+/// validation, and ownership checks all refuse a malformed container. The
+/// bytes form is read-only by construction; a writable store comes from
+/// cloning the bytes into a destination.
+pub(crate) fn open_bundle_bytes_vfs(
+    bytes: &[u8],
+    wal_dir: Option<PathBuf>,
+) -> Result<Arc<BundleVfs>> {
+    reject_bundle_wal_dir(wal_dir)?;
+    Ok(Arc::new(BundleVfs::open_read_only_bytes(
+        bytes.to_vec().into_boxed_slice(),
+    )?))
 }
 
 /// Rebase a caller-supplied WAL directory that spells the legacy engine

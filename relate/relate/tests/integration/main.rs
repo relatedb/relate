@@ -28,6 +28,7 @@ mod boolean_position_derived_types;
 mod boolean_short_circuit;
 mod builtin_static_argument_template_hits;
 mod builtin_static_argument_types;
+mod bundle_bytes;
 mod bytes_value;
 mod call_in_transactions_batch_pass;
 mod call_in_transactions_profile;

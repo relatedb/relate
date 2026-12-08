@@ -1,5 +1,5 @@
 use super::super::*;
-use super::host_page;
+use super::{host_page, raw_read_page};
 
 #[test]
 fn bundle_failed_manifest_publication_preserves_selected_manifest_and_wal() {
@@ -25,9 +25,9 @@ fn bundle_failed_manifest_publication_preserves_selected_manifest_and_wal() {
             let b = vfs.lock();
             let manifest_page = b.inodes["manifest.json"].extents[0].page;
             let wal_page = b.inodes["wal/00000001.log"].extents[0].page;
-            let mut file = b.file.try_clone().unwrap();
+            let mut file = b.io.host().try_clone().unwrap();
             [manifest_page, wal_page, b.catalog_root]
-                .map(|page| (page, read_page(&mut file, page).unwrap()))
+                .map(|page| (page, raw_read_page(&mut file, page)))
         };
         vfs.lock().fail_at = Some(failure);
         let error = vfs.rename("next-manifest", "manifest.json").unwrap_err();
@@ -79,7 +79,7 @@ fn bundle_failed_remove_preserves_selected_inode_and_ambiguous_barrier_fences_wr
         assert!(file.write_all(b"blocked").is_err());
         drop((file, vfs));
         let mut host = OpenOptions::new().read(true).open(&path).unwrap();
-        assert_eq!(read_page(&mut host, page).unwrap(), old_bytes);
+        assert_eq!(raw_read_page(&mut host, page), old_bytes);
 
         // An error before the superblock write selects the old catalog;
         // an error after writing it is ambiguous, so reopen selects the
