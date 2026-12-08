@@ -303,6 +303,7 @@ pub fn hop_extension(
 /// skew, so they are returned rather than recomputed (stellar F-2-6).
 #[derive(Clone, Copy)]
 struct DirectionCost {
+    work: u128,
     walked: u128,
     seed: u128,
     basis: Basis,
@@ -336,6 +337,7 @@ fn direction_cost(
     if path.nodes.is_empty() {
         if !has_reversible_quantified_elements(path) {
             return DirectionCost {
+                work: RANK_BARE,
                 walked: RANK_BARE,
                 seed: RANK_BARE,
                 basis: Basis::Rank,
@@ -344,6 +346,7 @@ fn direction_cost(
         }
         let Some((first, last)) = path_endpoints(path) else {
             return DirectionCost {
+                work: RANK_BARE,
                 walked: RANK_BARE,
                 seed: RANK_BARE,
                 basis: Basis::Rank,
@@ -353,8 +356,10 @@ fn direction_cost(
         let seed = if reversed { last } else { first };
         let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
         let hops = element_hops(path, reversed);
+        let walked = walk_cost(estimate, hops.into_iter(), stats);
         return DirectionCost {
-            walked: walk_cost(estimate, hops.into_iter(), stats),
+            work: walked,
+            walked,
             seed: seed_rows(estimate),
             basis: estimate.basis(),
             uncertainty: walk_uncertainty(hops.into_iter(), stats),
@@ -367,13 +372,20 @@ fn direction_cost(
     // build per call: the seed endpoint is the walk's first node in the
     // walked direction, the hop chain zips nodes with rels in it, and
     // the orientation fact is derived beside both.
-    let seed = if reversed {
-        path.nodes.last().expect("nodes is non-empty")
+    let (seed, dest) = if reversed {
+        (
+            path.nodes.last().expect("nodes is non-empty"),
+            path.nodes.first().expect("nodes is non-empty"),
+        )
     } else {
-        path.nodes.first().expect("nodes is non-empty")
+        (
+            path.nodes.first().expect("nodes is non-empty"),
+            path.nodes.last().expect("nodes is non-empty"),
+        )
     };
     let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
-    let (walked, uncertainty) = if reversed {
+    let end_bound = endpoint_bound(dest, bound);
+    let (work, walked, uncertainty) = if reversed {
         let hops = || {
             path.nodes
                 .iter()
@@ -381,10 +393,13 @@ fn direction_cost(
                 .zip(path.rels.iter().rev())
                 .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, true)))
         };
-        (
-            walk_cost(estimate, hops(), stats),
-            walk_uncertainty(hops(), stats),
-        )
+        let walked = walk_cost(estimate, hops(), stats);
+        let work = if path.rels.len() >= 2 {
+            walk_work(estimate, hops(), path.rels.len(), end_bound, stats)
+        } else {
+            walked
+        };
+        (work, walked, walk_uncertainty(hops(), stats))
     } else {
         let hops = || {
             path.nodes
@@ -392,12 +407,16 @@ fn direction_cost(
                 .zip(path.rels.iter())
                 .map(|(node, rel)| (node, rel, seed_on_rel_start(rel, false)))
         };
-        (
-            walk_cost(estimate, hops(), stats),
-            walk_uncertainty(hops(), stats),
-        )
+        let walked = walk_cost(estimate, hops(), stats);
+        let work = if path.rels.len() >= 2 {
+            walk_work(estimate, hops(), path.rels.len(), end_bound, stats)
+        } else {
+            walked
+        };
+        (work, walked, walk_uncertainty(hops(), stats))
     };
     DirectionCost {
+        work,
         walked,
         seed: seed_rows(estimate),
         basis: estimate.basis(),
@@ -607,14 +626,31 @@ pub type Hop<'a> = (&'a NodePattern, &'a RelPattern, bool);
 /// For consecutive typed hops `(prev_rel) -> (mid) -> (rel)`, uses the exact
 /// Markov-2 conditional rate from [`PatternStats::two_hop_count`] when
 /// available, falling back cleanly to 1-hop [`apply_degree`] when `None`.
-fn degree_walk<'a>(
+/// Fixed-point multiplier for [`walk_work`] so bound-endpoint seeds (`rows = 1`)
+/// preserve sub-unit degree ratios (`rel_rows / node_count`) instead of
+/// truncating every low-density hop to `1`.
+const WORK_SCALE: u128 = 1_000;
+
+/// Single hop-scaling core shared by [`degree_walk`] (final output cardinality)
+/// and [`walk_work`] (cumulative intermediate work for orientation choice).
+fn walk_hops<'a>(
     rows: u128,
     hops: impl Iterator<Item = Hop<'a>>,
+    hop_count: Option<usize>,
+    end_bound: bool,
     stats: &dyn PatternStats,
-) -> u128 {
+) -> (u128, u128) {
     let mut output = rows;
+    let mut work = rows;
     let mut prev: Option<(&RelPattern, TraversalDir)> = None;
-    for (node, rel, seed_is_start) in hops {
+    for (idx, (node, rel, seed_is_start)) in hops.enumerate() {
+        // When the final endpoint of a multi-hop walk is already bound, the
+        // closing hop is an `ExpandInto` probe against that bound node, not an
+        // unconstrained fanout: charge the rows entering the probe and stop.
+        if end_bound && hop_count.is_some_and(|n| idx + 1 == n) {
+            work = work.saturating_add(output);
+            break;
+        }
         let cur_dir = TraversalDir::from_hop(rel, seed_is_start);
         let two_hop_scaled = prev.and_then(|(prev_rel, prev_dir)| {
             let (RelTypes::One(t1), RelTypes::One(t2)) =
@@ -630,12 +666,58 @@ fn degree_walk<'a>(
             if prev.is_some() {
                 apply_path_degree(output, node, rel, seed_is_start, stats)
             } else {
-                apply_degree(output, node, rel, seed_is_start, stats)
+                let stepped = apply_degree(output, node, rel, seed_is_start, stats);
+                // Inside orientation work scoring (`hop_count.is_some()`), an
+                // unlabeled bound seed (e.g. `(f)` inside `EXISTS { MATCH (f)-[:R]->... }`)
+                // has no label-scoped degree stat; if `any_degree_tail` is also
+                // absent, fall back to the rel type's total row count so a sparse
+                // rel type (`hasModerator`) still beats a dense one (`hasMember`).
+                if hop_count.is_some() && stepped == output && node.labels.is_empty() {
+                    if let RelTypes::One(rel_type) = RelTypes::of(rel) {
+                        if let Some(rel_rows) = stats.rel_type_rows(rel_type) {
+                            return output.saturating_mul(u128::from(rel_rows).max(1));
+                        }
+                    }
+                }
+                stepped
             }
         });
+        work = work.saturating_add(output);
         prev = Some((rel, cur_dir));
     }
-    output
+    (output, work)
+}
+
+fn degree_walk<'a>(
+    rows: u128,
+    hops: impl Iterator<Item = Hop<'a>>,
+    stats: &dyn PatternStats,
+) -> u128 {
+    walk_hops(rows, hops, None, false, stats).0
+}
+
+fn walk_work<'a>(
+    estimate: Estimate,
+    hops: impl Iterator<Item = Hop<'a>>,
+    hop_count: usize,
+    end_bound: bool,
+    stats: &dyn PatternStats,
+) -> u128 {
+    match estimate {
+        Estimate::Measured(rows) => {
+            let scaled = rows.saturating_mul(WORK_SCALE);
+            walk_hops(scaled, hops, Some(hop_count), end_bound, stats)
+                .1
+                .max(scaled)
+        }
+        Estimate::Scanned { rows, scan, .. } => {
+            let scaled = rows.saturating_mul(WORK_SCALE);
+            walk_hops(scaled, hops, Some(hop_count), end_bound, stats)
+                .1
+                .max(scan.saturating_mul(WORK_SCALE))
+        }
+        Estimate::Rank(rows) => rows,
+    }
 }
 
 /// The walk cost of an endpoint estimate over `hops` — the ONE model
@@ -711,11 +793,13 @@ fn choose_orientation(
     // skewed hop distribution (lower uncertainty). Equal everything keeps
     // the written direction.
     let flip = (
+        flipped.work,
         flipped.walked,
         flipped.seed,
         Reverse(flipped.basis),
         flipped.uncertainty,
     ) < (
+        written.work,
         written.walked,
         written.seed,
         Reverse(written.basis),

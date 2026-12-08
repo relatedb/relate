@@ -574,3 +574,37 @@ fn q1_q2_q8_q9_hop_estimates_match_actuals() {
         "Q9 2-hop undirected KNOWS estimate vs actual"
     );
 }
+
+#[test]
+fn lsqb_q12_bound_cycle_prefers_low_fanout_first_hop_over_bound_expand_into_tail() {
+    // LSQB q12 inner EXISTS pattern: both endpoints are bound `f` (unlabeled
+    // inside EXISTS). `Forum_hasModerator_Person` has fanout ~1 per Forum while
+    // `Forum_hasMember_Person` has fanout ~50 per Forum. Because the closing hop
+    // into bound `f` is an ExpandInto probe, orientation must minimize
+    // intermediate work (start with `hasModerator`), not flip to `hasMember`.
+    let stats = DirectionalStubStats::new()
+        .label("Forum", 13_750)
+        .label("Person", 1_528)
+        .rel("Forum_hasModerator_Person", 13_750)
+        .rel("Forum_hasMember_Person", 600_000)
+        .rel("Person_knows_Person", 20_000);
+
+    let bound = |name: &str| name == "f";
+    let written = parse_path(
+        "MATCH (f)-[:Forum_hasModerator_Person]->(:Person)-[:Person_knows_Person]-(x:Person)<-[:Forum_hasMember_Person]-(f) RETURN x",
+    );
+    let (rev_written, _) = choose_orientation(&written, &bound, &[], &stats);
+    assert!(
+        !rev_written,
+        "LSQB q12 must keep Forum_hasModerator_Person first instead of flipping to Forum_hasMember_Person"
+    );
+
+    let backwards = parse_path(
+        "MATCH (f)-[:Forum_hasMember_Person]->(x:Person)-[:Person_knows_Person]-(:Person)<-[:Forum_hasModerator_Person]-(f) RETURN x",
+    );
+    let (rev_backwards, _) = choose_orientation(&backwards, &bound, &[], &stats);
+    assert!(
+        rev_backwards,
+        "reversed LSQB q12 should flip to start from low-fanout Forum_hasModerator_Person"
+    );
+}
