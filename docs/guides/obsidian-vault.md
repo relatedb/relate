@@ -51,8 +51,8 @@ The folder can be:
 is `OpenOptions::snapshot_codec`. Once a vault has a
 `.relate/manifest.json`, it opens as a markdown store from then on
 without the flag. Without the opt-in, a first open of a folder that
-already holds notes refuses with `ambiguous legacy storage role …
-explicit offline migration required` — add the flag and open again.
+already holds notes refuses with `<path> holds files but is not a
+relate store; …` — add the flag and open again.
 
 ### Copying an existing store into a vault
 

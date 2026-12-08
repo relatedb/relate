@@ -598,6 +598,9 @@ mod reset_refusal;
 #[path = "tests_reset_process.rs"]
 mod reset_process;
 
+#[path = "tests_preflight.rs"]
+mod preflight;
+
 #[test]
 fn native_writable_files_retain_both_leases_after_vfs_and_target_drop() {
     let dir = tempfile::tempdir().unwrap();
