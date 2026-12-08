@@ -56,6 +56,15 @@ const result = conn.query("RETURN 1 AS n");
 and checkpoints (ADR-0136) — a missing store is an error. Omitting the
 options keeps the writable open, which creates a missing store at open.
 
+**Choosing a store form (ADR-0136).** A native **directory** store admits
+one writer plus any number of `{ readOnly: true }` readers in other
+processes. A single-file **`.rl`** bundle admits one process at a time: a
+read-only open beside a live writer throws a `RelateError` with
+`stage: "internal"`, `kind: "StorageError"`, `retryable: false` and the
+engine's `message` (`storage locked: <path>`), and succeeds only once the
+writer closes. Use a directory store when an inspection command must read
+the store while an application holds it open for writing.
+
 ## Experimental storage preview (ADR-0703)
 
 The Vortex columnar property store (ADR-0665) is experimental: an

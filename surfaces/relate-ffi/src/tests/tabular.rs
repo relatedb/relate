@@ -309,3 +309,58 @@ fn ffi_read_only_open_rejects_writes() {
         relate_database_close(writable);
     }
 }
+
+/// A `.rl` bundle admits one process at a time (ADR-0136): a read-only
+/// open beside a live writer fails on the open's own error channel with
+/// the typed storage-locked shape — the stage, the `StorageError` kind and
+/// the engine's `storage locked: <path>` message — not the fixed
+/// `internal error`. A native directory store admits the same reader.
+#[test]
+fn ffi_read_only_open_of_a_writer_held_bundle_is_a_typed_locked_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = CString::new(dir.path().join("held.rl").to_str().unwrap()).unwrap();
+    let native = CString::new(dir.path().join("held").to_str().unwrap()).unwrap();
+    // SAFETY: test drives the FFI with handles, strings and out-params it
+    // owns.
+    unsafe {
+        for (uri, reader_admitted) in [(&native, true), (&bundle, false)] {
+            let mut writer: *mut relate_database = ptr::null_mut();
+            assert!(matches!(
+                relate_database_open(uri.as_ptr(), &mut writer, ptr::null_mut()),
+                relate_status::RELATE_OK
+            ));
+            let mut wconn: *mut relate_connection = ptr::null_mut();
+            assert!(matches!(
+                relate_connect_namespace(writer, ptr::null(), &mut wconn, ptr::null_mut()),
+                relate_status::RELATE_OK
+            ));
+            let seeded = run(wconn, "CREATE (:Seed)");
+            assert_eq!(relate_result_is_error(seeded), 0);
+            relate_destroy_result(seeded);
+            relate_disconnect(wconn);
+
+            let mut reader: *mut relate_database = ptr::null_mut();
+            let mut error: *mut c_char = ptr::null_mut();
+            let status = relate_database_open_read_only(uri.as_ptr(), &mut reader, &mut error);
+            if reader_admitted {
+                assert!(matches!(status, relate_status::RELATE_OK));
+                assert!(error.is_null());
+                relate_database_close(reader);
+            } else {
+                assert!(matches!(status, relate_status::RELATE_ERROR));
+                assert!(reader.is_null());
+                let shape = take_error_json(error);
+                assert_eq!(shape["stage"], "internal", "{shape}");
+                assert_eq!(shape["kind"], "StorageError", "{shape}");
+                assert_eq!(shape["retryable"], false, "{shape}");
+                assert!(
+                    shape["message"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with("storage locked: ")),
+                    "the engine's locked message rides the shape: {shape}"
+                );
+            }
+            relate_database_close(writer);
+        }
+    }
+}

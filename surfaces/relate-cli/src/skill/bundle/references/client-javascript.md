@@ -74,6 +74,10 @@ shared (acyclic) reference binds at each place it appears.
 
 ## Gotchas
 
+- **`{ readOnly: true }` beside a writer needs a directory store** — a `.rl`
+  bundle admits one process at a time, so the read-only open throws
+  `RelateError` (`kind: "StorageError"`, message `storage locked: <path>`)
+  until the writer closes.
 - A result map key containing an interior NUL is refused with an error (the C ABI looks keys up NUL-terminated); string values keep their NULs.
 - **Native library resolution** — the platform optional-dependency
   (`@relate/<platform>-<arch>`) is the normal path;

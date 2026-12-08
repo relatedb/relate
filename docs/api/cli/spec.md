@@ -2903,6 +2903,22 @@ or executing a query. Invalid storage/permissions
 produce their respective storage or I/O open error, not a lock-contention
 message. No lock flag is required.
 
+**Choosing a store form (ADR-0136).** The two persistent forms differ in who
+may share the store:
+
+| Form | Writer | Read-only readers beside a live writer |
+| --- | --- | --- |
+| native directory (`-d ./store`) | one | any number (`--read-only`) |
+| `.rl` bundle (`-d ./store.rl`) | one | **none** — one process at a time |
+
+A `.rl` bundle rewrites pages inside one host file in place, so a reader
+cannot share it with a writer; `relate -d store.rl --read-only …` while
+`relate serve -d store.rl` is running fails with `storage locked: <path>`
+(exit 5). Pick a directory store when a reader (an inspection command, a
+second tool) must run beside a long-lived writer; pick a `.rl` bundle for a
+single-owner, copy-and-ship artifact. The same rule holds on every client
+surface (Rust `Error::Locked`, Python, JavaScript, C).
+
 Fields follow RFC 4180 double-quoting: a field wrapped in `"` may contain the
 delimiter and newlines (a quoted record can span physical lines, and `""`
 inside a quoted field is one `"`), for the header row and data rows alike,

@@ -38,6 +38,11 @@ store's recorded codec pick the form.
 - **`.rl` bundle** — the whole store compressed into one file
   ([ADR-0074](../adr/0074-single-file-bundle-vfs.md)). Any path ending in
   `.rl` opens as a bundle; clone into one to ship a self-contained database.
+  A bundle admits **one process at a time** — a read-only open beside a
+  live writer fails `storage locked` — whereas a directory store admits one
+  writer plus any number of read-only readers
+  ([ADR-0136](../adr/0136-read-only-open.md)); choose a directory store
+  when a reader must run beside a long-lived writer.
   `.rl` is the extension Relate writes, and `.cl` bundles from v0.16 and
   earlier stay accepted as the legacy extension
   ([ADR-0517 §5](../adr/0517-rename-to-relate.md)).

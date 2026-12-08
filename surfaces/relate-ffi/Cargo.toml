@@ -17,6 +17,8 @@ rkyv-codec = ["relate/rkyv-codec"]
 # The one workspace home of the process-wide preview-opt-in test fixture
 # (ADR-0593); no features — the preview module is un-gated.
 relate-test-support = { workspace = true }
+# Scratch stores for the locked-open tests.
+tempfile = { workspace = true }
 
 [dependencies]
 chrono = { workspace = true }

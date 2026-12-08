@@ -38,7 +38,10 @@ transaction's bookmark (`relate:<n>`, the engine's commit sequence,
 increasing per store; `None` if nothing was written); an auto-commit
 write's bookmark is `cursor.consume().bookmark`. Read-only access (multiple readers
 per database, no writes or checkpoints):
-`relate.connect(path, read_only=True)` — the store must exist.
+`relate.connect(path, read_only=True)` — the store must exist. Readers
+share a **directory** store with one writer; a `.rl` bundle admits one
+process at a time, so a reader beside a live writer fails
+`storage locked: <path>`.
 
 Preview opt-in (keyword-only, ADR-0719): `relate.connect(path,
 preview="ontology")` / `relate.Database(path, preview="ontology")` —

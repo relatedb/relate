@@ -82,7 +82,9 @@ exact sweep; `companion: 1` is the binary companion, ADR-0424);
 - **Thread-affine connections** (`threadsafety` 1) — use a connection only
   on the thread that opened it; others get `ProgrammingError`.
 - **One writer process per database**; `read_only=True` opens are
-  unlimited. `:memory:` vanishes on close.
+  unlimited beside a writer for a **directory** store only — a `.rl`
+  bundle admits one process at a time, so a reader beside a live writer
+  fails `storage locked: <path>`. `:memory:` vanishes on close.
 - **Experimental Vortex store (ADR-0703)** — set
   `os.environ["RELATE_PREVIEW"] = "vortex-store"` before the **first**
   open: the variable is process-global, so every `relate.connect` /
