@@ -24,6 +24,8 @@ fail-closed error, and the opt-in survives `reset()`. `SHOW SETTINGS` reports th
 rows (`relate.preview.<name>`, enabled features only).
 `reset`, `flush`, and dropping a read-only handle skip checkpoint; `close()` takes the
 ADR-0646 close shape, so a writable open + close with nothing pending writes no byte.
+A write statement on a read-only connection raises `WriteOnReadOnlyAccessDatabase` at the
+statement, in auto-commit and inside an explicit transaction alike (the refusal fails that transaction: roll it back).
 Empty directories honor `RELATE_SNAPSHOT_FORMAT`.
 See the user book [Python Library](../../reference/python-library.md).
 

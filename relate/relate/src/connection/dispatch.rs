@@ -35,6 +35,7 @@ use super::Connection;
 use crate::commit::commit_write;
 use crate::gate::ResultStamp;
 use crate::phase_timing::TimingStamp;
+use crate::procedures::plan_mutates_store;
 use crate::{CancelToken, Error, QueryResult, Result, Value};
 
 /// The dispatch-only inputs bundled so `dispatch` stays under
@@ -699,10 +700,11 @@ impl Connection {
         ArmRun::Admitted(result.map(ArmOutput::read))
     }
 
-    /// The explicit-transaction arm: derive the target and admit the read
-    /// under the read guard, then run in the transaction's overlay. A
-    /// refused admission is [`ArmRun::Refused`], the read arm's one refusal
-    /// path.
+    /// The explicit-transaction arm: refuse a write statement on a
+    /// non-writable handle at the statement (the writability gate), derive
+    /// the target and admit the read under the read guard, then run in the
+    /// transaction's overlay. A refused admission is [`ArmRun::Refused`],
+    /// the read arm's one refusal path.
     fn txn_arm(
         &self,
         txn: &OpenTxn,
@@ -720,6 +722,19 @@ impl Connection {
             Err(e) => return ArmRun::Refused(e),
         };
         let shared = &self.inner;
+        // A write statement on a non-writable handle is refused here, at
+        // the statement, as the auto-commit arm refuses it — not at COMMIT
+        // after the overlay has accepted it and served it back to later
+        // statements (ADR-0136 §4). The same admission gate the commit path
+        // calls, so the two cannot drift.
+        // Keyed on the statement's write-attempt fact (`plan_mutates_store`,
+        // the access-mode gate's key), not the routing class: a read-only
+        // `LOAD CSV` or subquery is a read here.
+        if plan_mutates_store(logical) {
+            if let Err(e) = crate::ensure_writable(shared) {
+                return ArmRun::Refused(e);
+            }
+        }
         // `begin` already pinned the transaction's view. Only admission
         // must be serialized with poison publication, not its execution.
         let schema = match shared.read_guard() {

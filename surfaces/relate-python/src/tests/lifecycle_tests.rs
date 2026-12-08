@@ -179,6 +179,19 @@ fn read_only_rejects_writes_and_skips_checkpoint() {
     });
 }
 
+/// REL8-1212 (GitHub #1389): a write inside an explicit transaction on a
+/// read-only connection is refused at the statement, like auto-commit.
+#[test]
+fn read_only_refuses_a_write_inside_an_explicit_transaction() {
+    with_py(|py| {
+        let db = try_new_database_mode(":memory:", "neo4j", true).unwrap();
+        db.begin_transaction(py).unwrap();
+        let err = db.execute(py, "CREATE ()", None).unwrap_err();
+        assert_eq!(err_attr(&err, py, "kind"), "WriteOnReadOnlyAccessDatabase");
+        db.rollback_transaction(py).unwrap();
+    });
+}
+
 // LABS-680 (ADR-0477) safe mode is an engine-level opt-in; the Python binding
 // never sets it, so there is nothing binding-specific to assert here (the
 // engine default is covered by `labs680_safe_mode` in the engine crate).

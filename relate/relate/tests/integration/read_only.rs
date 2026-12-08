@@ -1,5 +1,7 @@
 //! Frozen read-only open (ADR-0136).
 
+use crate::common;
+
 use std::fs;
 use std::path::Path;
 
@@ -190,4 +192,46 @@ fn memory_read_only_rejects_writes() {
     let db = Database::open_with(":memory:", read_only()).unwrap();
     let err = db.connect().unwrap().execute("CREATE ()").unwrap_err();
     assert!(matches!(err, Error::Semantic(_)), "{err}");
+}
+
+/// REL8-1212 (GitHub #1389): a write statement inside an explicit
+/// transaction on a read-only handle is refused at the statement with the
+/// auto-commit error — not accepted, served back to later statements, and
+/// refused only at `COMMIT`. The refusal fails the transaction like any
+/// failed statement; a read-only transaction still runs.
+#[test]
+fn read_only_refuses_a_write_inside_an_explicit_transaction_at_the_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let writer = Database::open_with(uri(&path), writable()).unwrap();
+    writer.connect().unwrap().execute("CREATE (:Item)").unwrap();
+    drop(writer);
+
+    let db = Database::open_with(uri(&path), read_only()).unwrap();
+    let mut conn = db.connect().unwrap();
+
+    let auto = common::err_text(conn.query("CREATE (:Item)"));
+    assert!(auto.contains("WriteOnReadOnlyAccessDatabase"), "{auto}");
+
+    conn.begin().unwrap();
+    let in_txn = common::err_text(conn.query("CREATE (:Item)"));
+    assert_eq!(in_txn, auto, "the same refusal as auto-commit");
+    // The refused statement fails the transaction like any failed
+    // statement: nothing was accepted, and only rollback recovers it.
+    let after = common::err_text(conn.query("MATCH (n:Item) RETURN count(n)"));
+    assert!(after.contains("rollback required"), "{after}");
+    conn.rollback().unwrap();
+
+    // A transaction that only reads runs and commits.
+    conn.begin().unwrap();
+    let seen = conn.query("MATCH (n:Item) RETURN count(n)").unwrap();
+    assert_eq!(seen.rows[0][0], relate::Value::Int(1));
+    // A read-only subquery is a read, not a write attempt.
+    let sub = conn
+        .query("CALL { MATCH (n:Item) RETURN n } RETURN count(n)")
+        .unwrap();
+    assert_eq!(sub.rows[0][0], relate::Value::Int(1));
+    conn.commit().unwrap();
+
+    assert_eq!(count(&db, "Item"), 1);
 }
