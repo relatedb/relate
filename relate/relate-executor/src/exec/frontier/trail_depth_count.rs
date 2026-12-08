@@ -340,18 +340,13 @@ fn count_seed_directed_trails(
     let mut raw_hop3: u128 = 0;
     for (&v2, &c2) in w2.iter() {
         graph.cancel_tick()?;
-        let deg_target: u128 = if unfiltered_target {
-            graph.typed_adj_len_resolved(v2, dir, types) as u128
-        } else {
-            let mut n: u128 = 0;
-            graph.try_for_each_hop_resolved::<Error>(v2, dir, types, |_, v3| {
-                if admits_single(ctx, end_filter, v3)? {
-                    n += 1;
-                }
-                Ok(())
-            })?;
-            n
-        };
+        let mut deg_target: u128 = 0;
+        graph.try_for_each_hop_resolved::<Error>(v2, dir, types, |_, v3| {
+            if unfiltered_target || admits_single(ctx, end_filter, v3)? {
+                deg_target += 1;
+            }
+            Ok(())
+        })?;
         let Some(next) = c2
             .checked_mul(deg_target)
             .and_then(|p| raw_hop3.checked_add(p))
