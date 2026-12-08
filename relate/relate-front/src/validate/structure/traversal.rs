@@ -105,10 +105,7 @@ fn check_hop_bound(bound: u32, max_traversal_depth: u32) -> Result<(), EngineErr
     if bound > max_traversal_depth {
         return Err(EngineError::semantic(
             ErrorKind::TraversalDepthExceeded,
-            relate_core::traversal_depth_exceeded_message(
-                bound,
-                relate_core::MAX_TRAVERSAL_DEPTH_CEILING,
-            ),
+            relate_core::traversal_depth_exceeded_message(bound, max_traversal_depth),
         ));
     }
     Ok(())
