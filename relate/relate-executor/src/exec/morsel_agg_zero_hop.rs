@@ -45,7 +45,14 @@ pub(super) fn try_fold_zero_hop_count(
     {
         return Ok(Some(folded));
     }
-    try_fold_zero_hop_parallel_count(graph, rows, path, conjuncts, output, params)
+    if let Some(folded) =
+        try_fold_zero_hop_parallel_count(graph, rows, path, conjuncts, output, params)?
+    {
+        return Ok(Some(folded));
+    }
+    super::morsel_agg_zero_hop_grouped::try_fold_zero_hop_parallel_grouped(
+        graph, rows, path, conjuncts, output, params,
+    )
 }
 
 fn finish_zero_hop_count(

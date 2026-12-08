@@ -149,3 +149,93 @@ fn broad_window_above_crossover_declines_to_streaming_pipeline() {
     );
     assert_eq!(count, 500);
 }
+
+#[test]
+fn parallel_zero_hop_grouped_pokec_q03_q10_and_multi_agg_parity() {
+    use crate::exec::test_support::Builder;
+
+    let b = Builder::new();
+    // 5,000 :User nodes (> parallel threshold) with gender, registration, age, and NULLs.
+    for i in 0..5_000 {
+        let gender = match i % 5 {
+            0 => Value::Null,
+            1 | 2 => Value::Int(0),
+            _ => Value::Int(1),
+        };
+        let reg = match i % 4 {
+            0 => Value::Null,
+            1 => Value::String("2008-03-14".into()),
+            2 => Value::String("2009-11-01".into()),
+            _ => Value::String("2010-05-22".into()),
+        };
+        let age = if i % 7 == 0 {
+            Value::Null
+        } else {
+            Value::Int((i % 60) as i64)
+        };
+        b.prop_node(
+            &format!("u{i}"),
+            &["User"],
+            &[("gender", gender), ("registration", reg), ("age", age)],
+        );
+    }
+    let g = b.done();
+
+    let queries = [
+        // Pokec q03: NodeProp key + NodeBytecode IS NOT NULL filter + count(*)
+        "MATCH (u:User) WHERE u.gender IS NOT NULL \
+         RETURN u.gender AS gender, count(*) AS users ORDER BY gender",
+        // Pokec q10: Expr key (substring) + NodeBytecode IS NOT NULL filter + count(*)
+        "MATCH (u:User) WHERE u.registration IS NOT NULL \
+         RETURN substring(u.registration, 0, 4) AS year, count(*) AS users ORDER BY year",
+        // Multi-key + NULL group + sum/avg/min/max/count
+        "MATCH (u:User) \
+         RETURN u.gender AS g, substring(u.registration, 0, 4) AS y, \
+                count(*) AS c, count(u.age) AS ca, sum(u.age) AS sa, \
+                avg(u.age) AS aa, min(u.age) AS mina, max(u.age) AS maxa \
+         ORDER BY g, y",
+        // Ungrouped non-count aggregates
+        "MATCH (u:User) WHERE u.age IS NOT NULL \
+         RETURN count(*) AS c, sum(u.age) AS s, min(u.age) AS lo, max(u.age) AS hi",
+    ];
+
+    for q in queries {
+        let serial = relate_core::with_query_threads(1, || run_query(&g, q, &BTreeMap::new()));
+        let parallel = relate_core::with_query_threads(4, || run_query(&g, q, &BTreeMap::new()));
+        assert_eq!(
+            parallel.rows, serial.rows,
+            "serial vs parallel mismatch on: {q}"
+        );
+    }
+
+    // Verify exact Pokec q03 counts: 5000 nodes -> 1000 NULL, 2000 gender=0, 2000 gender=1.
+    let q03 = relate_core::with_query_threads(4, || run_query(&g, queries[0], &BTreeMap::new()));
+    assert_eq!(
+        q03.rows,
+        vec![
+            vec![Value::Int(0), Value::Int(2000)],
+            vec![Value::Int(1), Value::Int(2000)],
+        ]
+    );
+
+    // Verify exact Pokec q10 counts: 5000 nodes -> 1250 each for 2008, 2009, 2010.
+    let q10 = relate_core::with_query_threads(4, || run_query(&g, queries[1], &BTreeMap::new()));
+    assert_eq!(
+        q10.rows,
+        vec![
+            vec![Value::String("2008".into()), Value::Int(1250)],
+            vec![Value::String("2009".into()), Value::Int(1250)],
+            vec![Value::String("2010".into()), Value::Int(1250)],
+        ]
+    );
+
+    // Verify cancellation stops parallel grouped scan cleanly.
+    let token = CancelToken::new();
+    token.cancel();
+    let eg = ExecGraph::read(&g).with_cancel(Some(&token));
+    let err = relate_core::with_query_threads(4, || error_of(try_exec_cypher_on(&eg, queries[0])));
+    assert!(
+        err.contains("query cancelled"),
+        "expected cancellation error, got {err}"
+    );
+}
