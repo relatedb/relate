@@ -88,7 +88,7 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
         .unwrap_or_default();
     let gpm_filters = GpmFilters::resolve(ctx.graph, path);
     let caches = RouteCaches::default();
-    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params);
+    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
 
     // Empty entering-row fast path (also exercised by `fold_would_take`).
     // Only claim mid-pipeline clauses in `fold_would_take` for all-path
@@ -111,7 +111,7 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
             MatchMode::DifferentRelationships,
             &UsedSet::default(),
             &probe,
-            ctx.params,
+            exec_ctx,
             Spelling::of(path),
         ) else {
             return Ok(None);

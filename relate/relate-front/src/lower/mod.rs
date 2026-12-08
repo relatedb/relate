@@ -173,28 +173,45 @@ fn lower_statement_impl(stmt: &cl::Statement) -> Result<mdb::Query> {
     lower_statement_stages(stmt).map(next_fuse::fuse_next_returns)
 }
 
+fn lower_value_defs(value_defs: &[cl::ValueClause]) -> Result<Vec<mdb::ValueClause>> {
+    value_defs
+        .iter()
+        .map(|vc| {
+            Ok(mdb::ValueClause {
+                bindings: vc
+                    .bindings
+                    .iter()
+                    .map(|b| {
+                        Ok(mdb::ValueBinding {
+                            name: b.name.clone(),
+                            expr: lower_expr(&b.expr)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            })
+        })
+        .collect()
+}
+
 /// A statement lowered with every `NEXT` stage kept as its own stage. A
 /// subquery-expression body (`EXISTS`/`COUNT`/`COLLECT`) reads this form:
 /// the planner's mid-chain shadowing rule (42N07) inspects each stage's
 /// export, which a fused boundary would no longer show.
 fn lower_statement_stages(stmt: &cl::Statement) -> Result<mdb::Query> {
-    // The `EXPLAIN`/`PROFILE` preamble (`stmt.preamble`) is not lowered:
-    // it rides out of band on `LoweredStatement`
-    // (`crate::parse_and_lower_statement`) and is honored by the connection
-    // layer, which renders the plan without executing (EXPLAIN) or with
-    // statistics (PROFILE). Lowering always produces the wrapped statement's
-    // real query.
     let mut parts = vec![mdb::SingleQuery {
+        value_defs: lower_value_defs(&stmt.arm_value_defs)?,
         clauses: lower_clauses(&stmt.clauses)?,
     }];
     let mut union_all = Vec::new();
-    for (arm, all) in crate::ast::collect::union_arms(stmt.union.as_deref()) {
-        union_all.push(all);
+    for (arm, kind) in crate::ast::collect::union_arms(stmt.union.as_deref()) {
+        union_all.push(kind == crate::ast::collect::UnionKind::All);
         parts.push(mdb::SingleQuery {
+            value_defs: lower_value_defs(&arm.arm_value_defs)?,
             clauses: lower_clauses(&arm.clauses)?,
         });
     }
     Ok(mdb::Query {
+        value_defs: lower_value_defs(&stmt.value_defs)?,
         parts,
         union_all,
         next: lower_boxed(stmt.next.as_deref(), lower_statement_stages)?,

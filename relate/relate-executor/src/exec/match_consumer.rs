@@ -30,7 +30,7 @@ use super::match_chain::{Landing, LandingKind};
 use super::match_clause::charge_and_fold;
 use super::pattern_policies::RowFold;
 use super::post_merge::{LandedTail, OutputContainer};
-use super::project::RowSource;
+use super::project::{classed_with_shape, RowSource};
 use super::scope::ProjectionFields;
 use super::sink::{finish_match_row, SinkProjection};
 
@@ -238,7 +238,12 @@ pub(crate) fn open_sink<'a>(
     if !bounds_are_provable(&fields) {
         return Ok(None);
     }
-    let class = class_slot.get_or_init(|| ProjectionClass::new(graph, &fields, shape));
+    // The class construction rides the one seam
+    // ([`super::project::classed_with_shape`], threading the shape this
+    // gate already decided) with no scope: the sink's landing facts
+    // describe a named projection — the `*` shape declined above — so
+    // no VALUE scope's star exclusion applies to it.
+    let class = class_slot.get_or_init(|| classed_with_shape(graph, &fields, shape, None));
     let bounds = class.page_bounds(graph, params)?;
     // A provably empty page needs no rows: the count-only sink, so no input
     // row is projected or keyed for an answer known to be empty.

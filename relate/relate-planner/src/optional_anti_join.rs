@@ -300,7 +300,12 @@ mod tests {
     use crate::plan_of;
 
     fn plan_clauses(cypher: &str) -> Vec<Clause> {
-        plan_of(cypher).parts.into_iter().next().expect("one part")
+        plan_of(cypher)
+            .parts
+            .into_iter()
+            .next()
+            .expect("one part")
+            .clauses
     }
 
     #[test]

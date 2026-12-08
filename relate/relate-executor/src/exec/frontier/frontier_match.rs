@@ -24,7 +24,7 @@
 //!   broken alternation, an uninterned type name, overflowing bounds. The
 //!   boundary nodes' own admission rides the kernel layer's closed
 //!   predicate vocabulary ([`NodeTarget`] — the chain/hub-star matcher's
-//!   own fold, [`super::matcher::compile_node`]), plus one pair
+//!   own fold, [`compile_node_in_scope`]), plus one pair
 //!   comparison between the two boundary variables ([`BoundaryPair`],
 //!   `n <> p`) that the distinct-endpoint consumer decides per
 //!   (seed, endpoint) pair.
@@ -69,7 +69,7 @@ use super::super::match_cap::return_with_suffix;
 use super::super::pattern_policies::{gpm_group_vocabulary, inlined_all_reduces};
 use super::frontier_cost::frontier_engages;
 use super::nfa::{self, FrontierNfa, Pool};
-use crate::exec::kernels::program::{compile_node, NodeTarget};
+use crate::exec::kernels::program::{compile_node_in_scope, NodeTarget};
 
 /// The answer shapes the frontier serves (ADR-0478 Decision 2): the
 /// consumers whose answers are functions of the (node, state) pair, not
@@ -401,8 +401,11 @@ pub(crate) fn compile_frontier<'a>(
         }
         grouped.entry(var).or_default().push(conjunct);
     }
-    let start = compile_node(start_node, &grouped).ok_or(FrontierDecline::Conjunct)?;
-    let target = compile_node(target_node, &grouped).ok_or(FrontierDecline::Conjunct)?;
+    let none = crate::eval::ValueScope::none();
+    let start =
+        compile_node_in_scope(start_node, &grouped, none).ok_or(FrontierDecline::Conjunct)?;
+    let target =
+        compile_node_in_scope(target_node, &grouped, none).ok_or(FrontierDecline::Conjunct)?;
     // The diagnostic switch (ADR-0519), resolved once here for the two
     // facts it decides: the NFA compiler's rung (the forced rung compiles
     // the gap classes) and the cost gate below.

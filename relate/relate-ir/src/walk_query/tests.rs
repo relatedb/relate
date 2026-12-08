@@ -1,0 +1,419 @@
+//! The clause-tree walker's tests (split out of `walk_query.rs`, the
+//! size gate).
+
+use super::*;
+use crate::{
+    body_descent_fixtures::body, path_pattern_mentions, Direction, DynamicLabelQuantifier,
+    MatchMode, NodePattern, PatternElement, QuantifiedPathPattern, RelPattern,
+};
+
+fn var(name: &str) -> Expr {
+    Expr::Variable(name.into())
+}
+
+fn use_clause(name: &str) -> Clause {
+    Clause::Use {
+        graph: Expr::Variable(name.into()),
+    }
+}
+
+/// The module's one node-pattern builder: every `NodePattern` the tests
+/// build comes from here, the unspecified fields defaulted.
+fn node_pattern(
+    variable: Option<&str>,
+    label_expr: Option<LabelExpr>,
+    properties: Option<Expr>,
+    where_clause: Option<Expr>,
+) -> NodePattern {
+    NodePattern {
+        variable: variable.map(Into::into),
+        labels: Vec::new(),
+        label_expr,
+        properties,
+        prop_keys: Vec::new(),
+        where_clause,
+        force_scan: false,
+    }
+}
+
+/// The module's one rel-pattern builder — [`node_pattern`]'s twin.
+fn rel_pattern(
+    variable: Option<&str>,
+    type_expr: Option<LabelExpr>,
+    where_clause: Option<Expr>,
+) -> RelPattern {
+    RelPattern {
+        variable: variable.map(Into::into),
+        types: Vec::new(),
+        type_expr,
+        direction: Direction::Outgoing,
+        properties: None,
+        prop_keys: Vec::new(),
+        var_length: false,
+        min_hops: 1,
+        max_hops: None,
+        where_clause,
+        quantified: false,
+        legacy_type_separator: false,
+    }
+}
+
+/// A dynamic `$(COUNT { USE <name> … })` label expression.
+fn dynamic_label(name: &str) -> LabelExpr {
+    LabelExpr::Dynamic {
+        expr: Box::new(Expr::CountSubquery {
+            query: body(vec![use_clause(name)]),
+        }),
+        quantifier: DynamicLabelQuantifier::Default,
+    }
+}
+
+/// The module's one VALUE-definition builder, beside [`node_pattern`]/
+/// [`rel_pattern`]: a single `<binding> = <expr>` initializer, the name
+/// and the expression the caller's shape names.
+fn value_clause(name: &str, expr: Expr) -> crate::ValueClause {
+    crate::ValueClause {
+        bindings: vec![crate::ValueBinding {
+            name: name.into(),
+            expr,
+        }],
+    }
+}
+
+/// The `USE` graph names the walk sees, in walk order.
+fn seen_use_graphs(query: &Query) -> Vec<String> {
+    let mut seen = Vec::new();
+    walk_query(
+        query,
+        &mut |clause| {
+            if let Clause::Use {
+                graph: Expr::Variable(name),
+            } = clause
+            {
+                seen.push(name.to_string());
+            }
+        },
+        &mut |_| {},
+        &mut |_| {},
+    );
+    seen
+}
+
+#[test]
+fn walk_query_descends_into_set_and_remove_label_payloads() {
+    // Regression: SetItem::Labels / RemoveItem::Labels carry a
+    // Vec<LabelExpr> whose dynamic $(…) forms can hold nested queries;
+    // skipping the payload lets a nested USE escape resolution.
+    let top = body(vec![
+        Clause::Set {
+            items: vec![SetItem::Labels {
+                target: Expr::Variable("n".into()),
+                labels: vec![dynamic_label("set_inner")],
+            }],
+        },
+        Clause::Remove {
+            items: vec![RemoveItem::Labels {
+                target: Expr::Variable("n".into()),
+                labels: vec![dynamic_label("remove_inner")],
+            }],
+        },
+    ]);
+    assert_eq!(
+        seen_use_graphs(&top),
+        vec!["set_inner".to_string(), "remove_inner".to_string()]
+    );
+}
+
+#[test]
+fn walk_query_descends_into_pattern_element_label_exprs() {
+    // Regression: lowering clears the compact `nodes`/`rels` repr for
+    // quantified (non-compact) patterns, so the `elements` sequence is
+    // the surviving representation — its label_expr/type_expr payloads
+    // must be walked too.
+    let pattern = PathPattern {
+        variable: None,
+        subpath_variable: None,
+        length_variable: None,
+        nodes: Vec::new(),
+        rels: Vec::new(),
+        elements: vec![
+            PatternElement::Node(node_pattern(
+                None,
+                Some(dynamic_label("node_label")),
+                None,
+                None,
+            )),
+            PatternElement::Relationship(rel_pattern(None, Some(dynamic_label("rel_type")), None)),
+            PatternElement::Quantified(QuantifiedPathPattern {
+                subpath_variable: None,
+                elements: vec![PatternElement::Node(node_pattern(
+                    None,
+                    Some(dynamic_label("quantified_node")),
+                    None,
+                    None,
+                ))],
+                where_clause: None,
+                min: 1,
+                max: None,
+            }),
+        ],
+        where_clause: None,
+        mode: None,
+        selector: None,
+        is_shortest_path_function: false,
+    };
+    let top = body(vec![Clause::Match {
+        optional: false,
+        match_mode: MatchMode::DifferentRelationships,
+        patterns: vec![pattern],
+        where_clause: None,
+        using_index: Vec::new(),
+        using_join: Vec::new(),
+        search: None,
+    }]);
+    assert_eq!(
+        seen_use_graphs(&top),
+        vec![
+            "node_label".to_string(),
+            "rel_type".to_string(),
+            "quantified_node".to_string()
+        ]
+    );
+}
+
+#[test]
+fn walk_pattern_visits_compact_pattern_payloads_exactly_once() {
+    // Regression: a lowered compact pattern carries both the `elements`
+    // sequence and the cloned compact `nodes`/`rels` view (`lower_path`
+    // in relate-front); walking both representations double-visits
+    // every label_expr/properties payload. The post-rewrite precedence
+    // reads the compact view once for a non-GPM shape.
+    let node = node_pattern(None, Some(dynamic_label("node_label")), None, None);
+    let pattern = PathPattern {
+        variable: None,
+        subpath_variable: None,
+        length_variable: None,
+        nodes: vec![node.clone()],
+        rels: Vec::new(),
+        elements: vec![PatternElement::Node(node)],
+        where_clause: None,
+        mode: None,
+        selector: None,
+        is_shortest_path_function: false,
+    };
+    let top = body(vec![Clause::Match {
+        optional: false,
+        match_mode: MatchMode::DifferentRelationships,
+        patterns: vec![pattern],
+        where_clause: None,
+        using_index: Vec::new(),
+        using_join: Vec::new(),
+        search: None,
+    }]);
+    assert_eq!(seen_use_graphs(&top), vec!["node_label".to_string()]);
+}
+
+#[test]
+fn walk_query_descends_into_subqueries_and_next_stages() {
+    // USE clauses nested in a CALL subquery, a COUNT expression
+    // subquery (which `Expr::children` skips) and a NEXT stage are all
+    // seen by the clause-tree walk.
+    let mut top = body(vec![
+        Clause::CallSubquery {
+            query: Box::new(body(vec![use_clause("call_inner")])),
+            optional: false,
+            scope: crate::CallScope::Wildcard,
+            in_transactions: None,
+            origin: crate::CallOrigin::Written,
+        },
+        Clause::Return {
+            distinct: false,
+            group_by: None,
+            items: vec![Projection {
+                expr: Expr::CountSubquery {
+                    query: body(vec![use_clause("count_inner")]),
+                },
+                alias: None,
+                source_text: None,
+            }],
+            order: Vec::new(),
+            skip: None,
+            limit: None,
+        },
+    ]);
+    top.next = Some(Box::new(body(vec![use_clause("next_stage")])));
+    let mut seen: Vec<String> = Vec::new();
+    walk_query(
+        &top,
+        &mut |clause| {
+            if let Clause::Use { graph } = clause {
+                seen.push(format!("{graph:?}"));
+            }
+        },
+        &mut |_| {},
+        &mut |_| {},
+    );
+    assert_eq!(seen.len(), 3, "expected all three USE clauses: {seen:?}");
+}
+
+#[test]
+fn query_any_value_def_finds_defs_at_every_nesting() {
+    // No definitions anywhere: the plain query answers false.
+    assert!(!query_any_value_def(&body(vec![use_clause("u")])));
+
+    let mut query_level = body(vec![]);
+    query_level.value_defs.push(value_clause("v", var("v")));
+    assert!(query_any_value_def(&query_level));
+
+    let mut part_level = body(vec![]);
+    part_level.parts[0]
+        .value_defs
+        .push(value_clause("v", var("v")));
+    assert!(query_any_value_def(&part_level));
+
+    let mut nested = body(vec![]);
+    nested.value_defs.push(value_clause("v", var("v")));
+    let nested_call = body(vec![Clause::CallSubquery {
+        query: Box::new(nested),
+        optional: false,
+        scope: crate::CallScope::Wildcard,
+        in_transactions: None,
+        origin: crate::CallOrigin::Written,
+    }]);
+    assert!(query_any_value_def(&nested_call));
+
+    let mut next = body(vec![]);
+    next.parts[0].value_defs.push(value_clause("v", var("v")));
+    let mut chained = body(vec![]);
+    chained.next = Some(Box::new(next));
+    assert!(query_any_value_def(&chained));
+
+    let mut in_subquery_expr = body(vec![]);
+    in_subquery_expr
+        .value_defs
+        .push(value_clause("v", var("v")));
+    let expression_subquery = body(vec![Clause::Return {
+        distinct: false,
+        group_by: None,
+        items: vec![Projection {
+            expr: Expr::CountSubquery {
+                query: in_subquery_expr,
+            },
+            alias: None,
+            source_text: None,
+        }],
+        order: Vec::new(),
+        skip: None,
+        limit: None,
+    }]);
+    assert!(query_any_value_def(&expression_subquery));
+}
+
+#[test]
+fn walk_query_value_defs_stops_at_the_first_break() {
+    let mut query = body(vec![]);
+    query
+        .value_defs
+        .push(value_clause("query_level", var("query_level")));
+    query.parts[0]
+        .value_defs
+        .push(value_clause("part_level", var("part_level")));
+    let mut visited = Vec::new();
+    let flow = walk_query_value_defs(&query, &mut |def| {
+        visited.push(def.bindings[0].name.to_string());
+        ControlFlow::Continue(())
+    });
+    assert!(flow.is_continue());
+    assert_eq!(
+        visited,
+        ["query_level".to_string(), "part_level".to_string()]
+    );
+
+    let mut visited = Vec::new();
+    let flow = walk_query_value_defs(&query, &mut |def| {
+        visited.push(def.bindings[0].name.to_string());
+        ControlFlow::Break(())
+    });
+    assert!(flow.is_break());
+    // The early exit never walks past its hit: the part-level definition
+    // behind the broken-on first one stays unvisited.
+    assert_eq!(visited, ["query_level".to_string()]);
+}
+
+#[test]
+fn walk_query_descends_into_query_and_part_value_defs() {
+    let mut top = body(vec![]);
+    top.value_defs.push(value_clause(
+        "a",
+        Expr::CountSubquery {
+            query: body(vec![use_clause("query_val")]),
+        },
+    ));
+    top.parts[0].value_defs.push(value_clause(
+        "b",
+        Expr::CountSubquery {
+            query: body(vec![use_clause("part_val")]),
+        },
+    ));
+    assert!(!top.is_single_flat_part());
+    assert_eq!(
+        seen_use_graphs(&top),
+        vec!["query_val".to_string(), "part_val".to_string()]
+    );
+}
+
+#[test]
+fn path_pattern_mentions_covers_bindings_predicates_and_compact_view() {
+    let path = PathPattern {
+        variable: None,
+        subpath_variable: None,
+        length_variable: None,
+        elements: vec![],
+        nodes: vec![node_pattern(
+            Some("n"),
+            Some(LabelExpr::Dynamic {
+                expr: Box::new(var("lbl")),
+                quantifier: crate::DynamicLabelQuantifier::Default,
+            }),
+            Some(var("props")),
+            Some(var("nw")),
+        )],
+        rels: vec![rel_pattern(Some("r"), None, Some(var("rw")))],
+        where_clause: Some(Box::new(var("pw"))),
+        mode: None,
+        selector: None,
+        is_shortest_path_function: false,
+    };
+    let mut out = HashSet::new();
+    path_pattern_mentions(&path, &mut out);
+    for expected in ["n", "r", "lbl", "props", "nw", "rw", "pw"] {
+        assert!(out.contains(expected), "missing mention {expected}");
+    }
+    assert!(!out.contains("other"));
+
+    // Elements view: quantified subpaths recurse.
+    let path = PathPattern {
+        variable: None,
+        subpath_variable: None,
+        length_variable: None,
+        elements: vec![PatternElement::Quantified(crate::QuantifiedPathPattern {
+            subpath_variable: Some("q".into()),
+            elements: vec![PatternElement::Node(node_pattern(None, None, None, None))],
+            where_clause: Some(var("qw")),
+            min: 1,
+            max: None,
+        })],
+        nodes: vec![],
+        rels: vec![],
+        where_clause: None,
+        mode: None,
+        selector: None,
+        is_shortest_path_function: false,
+    };
+    let mut out = HashSet::new();
+    path_pattern_mentions(&path, &mut out);
+    for expected in ["q", "qw"] {
+        assert!(out.contains(expected), "missing mention {expected}");
+    }
+    assert!(!out.contains("n"));
+}

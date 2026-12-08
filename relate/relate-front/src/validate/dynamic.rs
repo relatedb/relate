@@ -169,21 +169,37 @@ pub(crate) fn validate_scoped_operands(
 /// [`walk_clause_operands`]) the WHEN/ELSE bodies of a top-level
 /// `Conditional`. Every one of them is lowered and executed, so a write site
 /// inside one must be admitted by the same rule — the clause-only walk
-/// silently skipped them.
+/// silently skipped them. The statement-body ladder itself is the one
+/// payload-generic [`walk_statement_scoped`](crate::ast::collect::walk_statement_scoped)
+/// the scope-ordered walks ride, so this pass and theirs cannot drift on
+/// statement shape.
 fn walk_statement_operands(stmt: &Statement, env: &mut OperandEnv<'_>) -> Result<(), EngineError> {
-    walk_clause_operands(&stmt.clauses, env)?;
-    // Each UNION arm is its own statement scope, seeing the head's bindings;
-    // the arm's own `union` chain recurses here.
-    if let Some(union) = stmt.union.as_deref() {
-        let mut arm_env = env.clone();
-        walk_statement_operands(&union.statement, &mut arm_env)?;
-    }
-    // A NEXT stage sees the previous stage's bindings.
-    if let Some(next) = &stmt.next {
-        let mut next_env = env.clone();
-        walk_statement_operands(next, &mut next_env)?;
-    }
+    *env = crate::ast::collect::walk_statement_scoped(
+        stmt,
+        env,
+        &|defs, env| {
+            bind_value_defs_operands(defs, env);
+            Ok(())
+        },
+        &walk_clause_operands,
+    )?;
     Ok(())
+}
+
+fn bind_value_defs_operands(value_defs: &[relate_parser::ValueClause], env: &mut OperandEnv<'_>) {
+    for vc in value_defs {
+        let mut next_bindings = Vec::with_capacity(vc.bindings.len());
+        for binding in &vc.bindings {
+            let operand = static_operand(&binding.expr, env).map(BoundOperand::from);
+            next_bindings.push((binding.name.clone(), operand));
+        }
+        for (name, operand) in next_bindings {
+            env.vars.remove(&name);
+            if let Some(operand) = operand {
+                env.vars.insert(name, operand);
+            }
+        }
+    }
 }
 
 fn check_operand(

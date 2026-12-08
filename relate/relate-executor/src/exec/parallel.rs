@@ -784,8 +784,7 @@ where
     Merge: FnMut(&mut Acc, Out) -> Result<()>,
 {
     let flags = native::WorkerProfileFlags::capture();
-    let params = ctx.params;
-    let principal = ctx.principal;
+    let carried = ctx.for_worker();
 
     // SAFETY: `spawn_workers` does not own or drop the caller's `LedgerGuard`;
     // the coordinator's guard remains installed for the entire `std::thread::scope`.
@@ -800,8 +799,7 @@ where
                             let _nest = native::WorkerNestGuard::enter();
                             let profile = native::WorkerProfileGuard::enter(flags);
                             let worker_graph = shared.materialize();
-                            let worker_ctx =
-                                ExecCtx::new(&worker_graph, params).with_principal(principal);
+                            let worker_ctx = carried.over_graph(&worker_graph);
                             let out = work(worker_ctx)?;
                             abort_guard.disarm();
                             // `work` has returned, so all worker-local `WalkTallies` and

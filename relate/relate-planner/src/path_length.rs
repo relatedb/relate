@@ -733,6 +733,7 @@ fn subquery_mentions_or_star(query: &Query, target: &SmallName) -> bool {
             }
             _ => {}
         },
+        &mut |_| {},
     );
     hit.get()
 }
@@ -809,8 +810,26 @@ fn collect_all_names(clauses: &[Clause]) -> HashSet<String> {
             }
             _ => {}
         },
+        &mut |_| {},
     );
     names.into_inner()
+}
+
+/// One nested body's name collection: every binding the body's whole
+/// clause tree introduces joins the live scope — a `CALL { … }` body's
+/// and each conditional arm body's, the one spelling both container
+/// arms of [`advance_scope`] read.
+fn collect_body_names(query: &Query, in_scope: &mut HashSet<SmallName>) {
+    relate_ir::walk_query(
+        query,
+        &mut |c| {
+            for_each_clause_binding(c, &mut |name| {
+                in_scope.insert(name.clone());
+            });
+        },
+        &mut |_| {},
+        &mut |_| {},
+    );
 }
 
 fn advance_scope(clause: &Clause, in_scope: &mut HashSet<SmallName>) {
@@ -829,42 +848,13 @@ fn advance_scope(clause: &Clause, in_scope: &mut HashSet<SmallName>) {
         Clause::Return { .. } => {
             in_scope.clear();
         }
-        Clause::CallSubquery { query, .. } => {
-            relate_ir::walk_query(
-                query,
-                &mut |c| {
-                    for_each_clause_binding(c, &mut |name| {
-                        in_scope.insert(name.clone());
-                    });
-                },
-                &mut |_| {},
-            );
-        }
+        Clause::CallSubquery { query, .. } => collect_body_names(query, in_scope),
         Clause::Conditional {
             branches,
             else_query,
         } => {
-            for (_, body) in branches {
-                relate_ir::walk_query(
-                    body,
-                    &mut |c| {
-                        for_each_clause_binding(c, &mut |name| {
-                            in_scope.insert(name.clone());
-                        });
-                    },
-                    &mut |_| {},
-                );
-            }
-            if let Some(body) = else_query {
-                relate_ir::walk_query(
-                    body,
-                    &mut |c| {
-                        for_each_clause_binding(c, &mut |name| {
-                            in_scope.insert(name.clone());
-                        });
-                    },
-                    &mut |_| {},
-                );
+            for body in relate_ir::conditional_arm_queries(branches, else_query.as_deref()) {
+                collect_body_names(body, in_scope);
             }
         }
         other => {

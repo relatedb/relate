@@ -6,13 +6,16 @@
 
 use relate_core::tokens::CHARGE_QUANTUM_BYTES;
 use relate_core::{Error, Result, Value};
-use relate_ir::Clause;
+use relate_ir::{Clause, Query};
 use relate_model::name_list::same_name_multiset;
-use relate_planner::{check_union_joiners, LogicalPlan};
+use relate_planner::{check_union_joiners, LogicalPlan, PlanPart};
 
 use crate::ctx::ExecCtx;
 use crate::distinct_set::DistinctSet;
+use crate::overlay::ExecGraph;
+use crate::row::Row;
 
+use super::scope::ExecScope;
 use super::QueryResult;
 
 /// The stage's union mode. The planner forbids mixing `UNION` and
@@ -97,13 +100,21 @@ impl UnionFold {
     }
 }
 
+/// Fold a plan's parts through the one UNION fold. The callback receives
+/// the part itself — its clause list *and* its brace-isolated VALUE
+/// definitions, the facts the runner reads — plus its index (the PROFILE
+/// site's and the strategy view's key) and `is_last`, the position fact
+/// the iterator that owns the visit order decides: the last part takes
+/// the caller's seeds whole, earlier parts copy them.
 pub(crate) fn fold_parts(
     plan: &LogicalPlan,
-    mut run: impl FnMut(usize, &[Clause]) -> Result<QueryResult>,
+    mut run: impl FnMut(usize, &PlanPart, bool) -> Result<QueryResult>,
 ) -> Result<QueryResult> {
     let mut fold = UnionFold::new(union_mode(&plan.union_all)?);
+    let part_count = plan.parts.len();
     for (i, part) in plan.parts.iter().enumerate() {
-        let r = run(i, part)?;
+        let is_last = i + 1 == part_count;
+        let r = run(i, part, is_last)?;
         fold.merge(r, Align::Compare)?;
     }
     Ok(fold.finish())
@@ -170,6 +181,39 @@ fn retain_first_seen(rows: &mut Vec<Vec<Value>>, seen: &mut DistinctSet) -> Resu
         }
     }
     Ok(())
+}
+
+/// Whether a stage's UNION arms run on the parallel rung
+/// ([`try_run_union_arms_parallel`] below): two or more arms, the
+/// parallel machinery available, no VALUE scope or per-part VALUE
+/// definitions in force (an arm running on a worker would need the
+/// scope's frame pushed on that worker's view), at most one empty seed
+/// row, no importing scope row, at least one arm with a `MATCH` (the
+/// rung is a read-parallel shape), and a body shape the
+/// expression-subquery admission accepts. Stated here, beside the rung
+/// it authorizes, so the policy and the rung cannot drift apart.
+pub(super) fn arms_run_parallel(
+    graph: &ExecGraph<'_>,
+    query: &Query,
+    stage_values: &ExecScope,
+    seeds: &[Row],
+    imports: Option<&Row>,
+) -> bool {
+    query.parts.len() >= 2
+        && super::parallel::can_run_parallel(graph)
+        && stage_values.is_empty()
+        && query.parts.iter().all(|p| p.value_defs.is_empty())
+        && seeds.len() <= 1
+        && seeds.iter().all(Row::is_empty)
+        && imports.is_none_or(Row::is_empty)
+        && query
+            .parts
+            .iter()
+            .any(|p| p.clauses.iter().any(|c| matches!(c, Clause::Match { .. })))
+        && relate_planner::reject_subquery_expression_body(query, &mut |name| {
+            crate::procedure_registry::call_is_write(graph.base(), name)
+        })
+        .is_ok()
 }
 
 /// Run `part_count` independent read-only `UNION` / `UNION ALL` arms across

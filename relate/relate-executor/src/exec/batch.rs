@@ -72,7 +72,8 @@ use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, SelectionMask};
-use crate::eval::{binary_pure, bound_is_row_invariant, eval};
+use crate::eval::ValueScope;
+use crate::eval::{binary_pure, eval};
 use crate::metrics::WalkStart;
 use crate::overlay::ExecGraph;
 use crate::pattern_walk::node_candidates_for_want;
@@ -81,6 +82,7 @@ use crate::row::Row;
 use super::candidates::node_ok;
 use super::chunk::{Chunk, Column, ColumnZone, CHUNK_ROWS};
 use super::pushdown::flatten_and_owned;
+use super::scope::{carry_scope_bindings, seed_is_scope_only};
 
 /// The chunk's binding slot: column 0 carries the scan variable's node
 /// binding, the predicate property columns follow. The breaker's
@@ -122,7 +124,14 @@ pub(crate) fn try_scan_filter_batch(
         return Ok(None);
     }
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-    let Some(plan) = compile(rows, optional, match_mode, patterns, &conjuncts) else {
+    let Some(plan) = compile(
+        rows,
+        optional,
+        match_mode,
+        patterns,
+        &conjuncts,
+        ctx.value_scope(),
+    ) else {
         return Ok(None);
     };
     #[cfg(test)]
@@ -166,10 +175,15 @@ pub(crate) fn try_scan_filter_batch(
         #[cfg(test)]
         batch_scanned(batch.len());
         let chunk = scan_chunk(graph, &plan, &batch);
-        let survivors = filter_chunk(ctx, &plan, &chunk, &batch)?;
+        let survivors = filter_chunk(ctx, seed, &plan, &chunk, &batch)?;
         let kept = chunk.retain_rows(&survivors);
         let bound = kept.select_columns(&[VAR_SLOT]);
-        out.extend(bound.to_rows());
+        let mut chunk_rows = bound.to_rows();
+        // The one carry spelling, unguarded: an empty seed row makes the
+        // carry's own row loop a no-op, so a branch around it changes no
+        // answer — and would invite a fourth copy of the policy.
+        carry_scope_bindings(&mut chunk_rows, seed);
+        out.extend(chunk_rows);
     }
     if let Some(w) = want {
         out.truncate(w);
@@ -244,8 +258,9 @@ fn compile<'a>(
     match_mode: MatchMode,
     patterns: &'a [PathPattern],
     conjuncts: &[Expr],
+    scope: ValueScope<'_>,
 ) -> Option<BatchPlan<'a>> {
-    if rows.len() != 1 || !rows[0].is_empty() {
+    if rows.len() != 1 || !seed_is_scope_only(&rows[0], scope) {
         return None;
     }
     if optional || match_mode != MatchMode::DifferentRelationships {
@@ -264,6 +279,13 @@ fn compile<'a>(
     }
     let node = &path.nodes[0];
     let var = node.variable.as_ref()?;
+    // The scope-constant form of the collision test ([`ValueScope::binds`]):
+    // the seed row was proven to hold nothing but the scope's constants,
+    // so the variable colliding with a row binding is it being a VALUE
+    // binding — never a second, hand-rolled test against the row.
+    if scope.binds(var) {
+        return None;
+    }
     if node.properties.is_some() || node.where_clause.is_some() || !node.labels_serve_by_name() {
         return None;
     }
@@ -275,7 +297,7 @@ fn compile<'a>(
     };
     for conjunct in conjuncts {
         plan.preds
-            .push(compile_pred(conjunct, var, &mut plan.keys)?);
+            .push(compile_pred(conjunct, var, &mut plan.keys, scope)?);
     }
     Some(plan)
 }
@@ -287,7 +309,12 @@ fn compile<'a>(
 /// comparisons, two-property comparisons) compile to [`BatchPred::Bytecode`]
 /// (ADR-0720). `None` declines the whole clause when bytecode compilation
 /// declines (e.g. functions over the row, cross-variable predicates).
-fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Option<BatchPred> {
+fn compile_pred(
+    expr: &Expr,
+    var: &SmallName,
+    keys: &mut Vec<NamedToken>,
+    scope: ValueScope<'_>,
+) -> Option<BatchPred> {
     /// The chunk slot a predicate's key reads: an already-seen key keeps
     /// its column, a new one claims the next scratch slot.
     fn slot_of(key: NamedToken, keys: &mut Vec<NamedToken>) -> usize {
@@ -316,7 +343,7 @@ fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Opt
         }
         Expr::Binary { op, left, right } if is_pred_op(*op) => {
             if let Some((v, key)) = var_prop_named(left) {
-                if v == var && bound_is_row_invariant(right) {
+                if v == var && scope.admits_bound(right, var) {
                     return Some(BatchPred::Cmp {
                         slot: slot_of(key, keys),
                         op: *op,
@@ -327,10 +354,11 @@ fn compile_pred(expr: &Expr, var: &SmallName, keys: &mut Vec<NamedToken>) -> Opt
         }
         _ => {}
     }
-    NodeBytecode::compile_entries_and_exprs(
+    NodeBytecode::compile_entries_and_exprs_in_scope(
         Some(var),
         std::iter::empty(),
         std::slice::from_ref(expr),
+        scope,
     )
     .map(BatchPred::Bytecode)
 }
@@ -369,16 +397,12 @@ fn scan_chunk(graph: &ExecGraph<'_>, plan: &BatchPlan<'_>, batch: &[NodeId]) -> 
 /// gone before the next conjunct runs.
 fn filter_chunk(
     ctx: ExecCtx<'_>,
+    seed: &Row,
     plan: &BatchPlan<'_>,
     chunk: &Chunk,
     batch: &[NodeId],
 ) -> Result<Vec<usize>> {
     let ExecCtx { graph, params, .. } = ctx;
-    // The bound evaluates against a row with no bindings — it is
-    // variable-free by the gate, so the row it cannot read is inert; this
-    // is the seed-row evaluation the per-row path makes against each
-    // matched row, minus the row it never reads.
-    let seed = Row::new();
     let mut survivors: Vec<usize> = (0..chunk.len()).collect();
     for pred in &plan.preds {
         if survivors.is_empty() {
@@ -389,7 +413,7 @@ fn filter_chunk(
                 survivors = apply_null(chunk.column(*slot), *is_null, survivors);
             }
             BatchPred::Cmp { slot, op, bound } => {
-                let bound_value = eval(graph, &seed, bound, params)?;
+                let bound_value = eval(graph, seed, bound, params)?;
                 if bound_value.is_null() {
                     // A null bound makes every comparison null, and a
                     // `WHERE` drops null — every row goes, here, without

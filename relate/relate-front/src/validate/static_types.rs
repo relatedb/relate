@@ -17,7 +17,8 @@ use relate_parser::{Clause, Expr, ExprKind};
 
 use crate::ast::boolean_slot::{for_each_boolean_slot, BooleanSlot};
 use crate::ast::collect::for_each_pattern_where;
-use crate::ast::tree::{walk_clause_list_tree_with_clauses, SubqueryDescent};
+use crate::ast::stmt_ref::StmtRef;
+use crate::ast::tree::{walk_clause_list_tree_with_clauses, walk_value_def_exprs, SubqueryDescent};
 
 use super::boolean_position::{reject_boolean_operand, reject_boolean_predicate};
 use super::static_arithmetic::check_quantifier_arithmetic;
@@ -140,12 +141,24 @@ fn reject_string_slice_operand(operand: &Expr) -> Result<(), EngineError> {
 ///   — a union over operands of unknown type (`WHERE null * 2`: `Float,
 ///   Integer or Duration`) — whatever the row count
 ///   ([`super::static_result`]).
+///
+/// Apply this module's static operator checks to one statement node: the
+/// VALUE-definition binding expressions and the node's clauses — the
+/// pairing the per-statement battery reads once, here, never as two
+/// call-site halves whose order is policy the battery owns.
 pub fn validate_static_operator_types(
-    clauses: &[Clause],
+    stmt: StmtRef<'_>,
     preview: PreviewFeatures,
 ) -> Result<(), EngineError> {
+    // The VALUE-definition expressions first (the historical battery
+    // order): an operand-level gate has already located its own
+    // rejection; the node's span is the fallback for a rule that names
+    // no operand (ADR-0800), the same contract the clause walk keeps.
+    walk_value_def_exprs(stmt.all_value_defs(), &mut |e| {
+        at_node(e, check_static_operator_types(e, preview))
+    })?;
     walk_clause_list_tree_with_clauses(
-        clauses,
+        stmt.clauses(),
         SubqueryDescent::Opaque,
         // An operand-level gate has already located its own rejection; the
         // node's span is the fallback for a rule that names no operand
@@ -272,7 +285,7 @@ fn check_static_operator_types(e: &Expr, preview: PreviewFeatures) -> Result<(),
 #[cfg(test)]
 pub(super) fn parse_and_check_static_ops(query: &str) -> Result<(), EngineError> {
     let stmt = relate_parser::parse(query).expect("parse");
-    validate_static_operator_types(&stmt.clauses, PreviewFeatures::none())
+    validate_static_operator_types(StmtRef::Real(&stmt), PreviewFeatures::none())
 }
 
 /// The shared contract every static-rule rejection asserts, stated once:

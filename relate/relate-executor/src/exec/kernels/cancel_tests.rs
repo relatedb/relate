@@ -41,11 +41,12 @@ fn cancelled_kernel_run(
     let Clause::Match { patterns, .. } = &clauses[0] else {
         panic!("the test statement opens on a MATCH");
     };
-    let contract = matcher::compile(
+    let contract = matcher::compile_in_scope(
         patterns,
         MatchMode::DifferentRelationships,
         &Row::new(),
         &[],
+        crate::eval::ValueScope::none(),
     )
     .expect("the shape is a kernel contract");
     assert_eq!(

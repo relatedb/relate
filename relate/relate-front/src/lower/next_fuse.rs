@@ -35,17 +35,28 @@ fn boundary_is_fusable(query: &mdb::Query) -> bool {
     let (Some(next), [part]) = (query.next.as_deref(), query.parts.as_slice()) else {
         return false;
     };
+    let [next_part] = next.parts.as_slice() else {
+        return false;
+    };
+    // The VALUE-isolation rule of the boundary, one spelling over both
+    // sides: a brace-isolated list on either side's part, or a
+    // statement-level list opening the next stage, keeps the stage (the
+    // definitions scope over their own statement; a fused `WITH` cannot
+    // carry them). This side's statement-level list does not: it scopes
+    // over the whole NEXT chain, so the fused clauses stay inside it.
+    if !part.value_defs.is_empty()
+        || !next.value_defs.is_empty()
+        || !next_part.value_defs.is_empty()
+    {
+        return false;
+    }
     let Some(mdb::Clause::Return { items, .. }) = part.clauses.last() else {
         return false;
     };
-    // `RETURN *` stays a stage: its empty-scope refusal is the planner's.
     let named = items.iter().all(|item| {
         !matches!(item.expr, mdb::Expr::Star)
             && (item.alias.is_some() || mdb::canonical_name(&item.expr).is_some())
     });
-    let [next_part] = next.parts.as_slice() else {
-        return false;
-    };
     named
         && !matches!(
             next_part.clauses.first(),
@@ -163,8 +174,19 @@ mod tests {
             "RETURN 1 AS a NEXT USE neo4j RETURN a AS b",
             // A conditional next stage evaluates per row.
             "RETURN 1 AS a NEXT WHEN a > 0 THEN { RETURN 1 AS x } ELSE { RETURN 2 AS x }",
+            // Braced VALUE definitions isolate their stage from fusion.
+            "{ VALUE x = 1 RETURN 2 AS a } NEXT RETURN a",
+            "RETURN 2 AS a NEXT { VALUE y = 3 RETURN a + y AS b }",
         ] {
             assert!(lowered(cypher).next.is_some(), "{cypher}");
         }
+    }
+
+    #[test]
+    fn procedure_level_value_keeps_next_stage_fusable() {
+        let q = lowered("VALUE x = 1 RETURN 2 AS a NEXT RETURN a + x AS y");
+        assert!(q.next.is_none());
+        assert_eq!(q.value_defs.len(), 1);
+        assert_eq!(clause_kinds(&q.parts[0]), ["with", "return"]);
     }
 }

@@ -28,6 +28,7 @@ use super::profile_tick::StreamedClause;
 use super::project::RowSource;
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
 use super::scope::carry_scope_bindings;
+use super::scope::ExecScope;
 use super::search::search_match_clause;
 use super::sink::sinkable_projection;
 use super::QueryResult;
@@ -68,9 +69,10 @@ pub(super) fn exec_match_arm<'a>(
     clauses: &'a [Clause],
     i: usize,
     slots: &'a ClassSlots<'a>,
-    scope: Option<&'a Row>,
+    scope: Option<&ExecScope>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<MatchArm<'a>> {
+    let value_scope = ctx.value_scope();
     let planned_strategy = ctx.strategy(i);
     let ExecCtx { graph, params, .. } = ctx;
     let Clause::Match {
@@ -192,7 +194,7 @@ pub(super) fn exec_match_arm<'a>(
         let folded = if let Some(folded) = wcoj_folded {
             Some((folded, None))
         } else if !optional && !skip_folds_for_join {
-            try_match_folds(graph, &rows, &clauses[i..], params)?
+            try_match_folds(graph, &rows, &clauses[i..], params, value_scope)?
         } else {
             None
         };
@@ -205,7 +207,7 @@ pub(super) fn exec_match_arm<'a>(
                     }
                     FoldedResult::IntermediateWith => {
                         if let Some(scope) = scope {
-                            carry_scope_bindings(&mut rows, scope);
+                            carry_scope_bindings(&mut rows, scope.bindings());
                         }
                     }
                 }
@@ -331,7 +333,7 @@ fn open_match_tail<'a>(
     where_clause: Option<&'a relate_ir::Expr>,
     entering_len: usize,
     slots: &'a ClassSlots<'a>,
-    scope: Option<&'a Row>,
+    scope: Option<&ExecScope>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<MatchTailPlan<'a>> {
     let ExecCtx { graph, params, .. } = ctx;
@@ -433,7 +435,7 @@ fn try_fused_wcoj_arm<'a>(
     clauses: &'a [Clause],
     i: usize,
     slots: &'a ClassSlots<'a>,
-    scope: Option<&'a Row>,
+    scope: Option<&ExecScope>,
     profile: Option<PlanMetricsSite<'a>>,
 ) -> Result<Option<MatchArm<'a>>> {
     let [entering] = rows else {

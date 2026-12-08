@@ -30,6 +30,6 @@ pub(crate) use group::{aggregate_ex, Aggregation, GroupSubclauses};
 #[cfg(test)]
 pub(crate) use eval::{agg_eval, AggScope, FoldedGroup};
 #[cfg(test)]
-pub(crate) use group::desugar_star_keys;
+pub(crate) use group::desugar_star_keys_over;
 #[cfg(test)]
 pub(crate) use stream::{discover, GroupAccs};

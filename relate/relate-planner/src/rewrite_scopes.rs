@@ -418,7 +418,7 @@ mod tests {
     fn plan_clauses(cypher: &str) -> Vec<Clause> {
         let ir = relate_front::parse_and_lower(cypher).expect("parse_and_lower");
         let plan = crate::plan(ir, &mut |_| false).expect("plan");
-        plan.parts.into_iter().next().unwrap()
+        plan.parts.into_iter().next().unwrap().clauses
     }
 
     #[test]

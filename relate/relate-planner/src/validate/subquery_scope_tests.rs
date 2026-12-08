@@ -115,6 +115,7 @@ fn body_exports(
             env,
             seed_names.to_vec(),
             import_names.clone(),
+            false,
         ),
         &mut |_| false,
         crate::validate::chain::ConcludingScope::Body,

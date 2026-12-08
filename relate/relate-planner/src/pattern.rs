@@ -5,127 +5,207 @@ use std::collections::HashSet;
 
 use relate_core::{Error, Result};
 use relate_front::validate::WriteClause;
-use relate_ir::{any_pattern_payload, expr_vars, PathPattern, PatternElement, PatternPayload};
+use relate_ir::{
+    any_pattern_payload, expr_vars, walk_pattern_elements, walk_pattern_payloads, PathPattern,
+    PatternElement, PatternPayload,
+};
 use relate_names::SmallName;
 
 use crate::binding::{require_bound, Binding, Env, EnvBridge};
-use crate::expr_check::{check_expr, check_pred};
+use crate::expr_check::{check_expr, check_pred, ExprCtx};
 
 pub(crate) fn check_path_exprs(
-    env: &Env,
+    ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     p: &PathPattern,
 ) -> Result<()> {
-    for n in &p.nodes {
-        if let Some(e) = &n.properties {
-            check_expr(env, is_write_procedure, e)?;
+    // Exactly one view is validated, selected by the IR's own
+    // post-rewrite payload precedence ([`walk_pattern_payloads`]): the
+    // compact `nodes`/`rels` legs when they are the authoritative view
+    // (a folded pattern — and the only view hand-built legacy IR
+    // carries), the lossless `elements` sequence for quantified/GPM
+    // shapes. Never both: a parsed pattern populates both views, so the
+    // compact loops this replaces re-validated every payload the
+    // element walk visited and read the pre-fold twins.
+    //
+    // The quantified arm keeps the per-group env recursion
+    // ([`check_quantified_group`]): a group's inner payloads check
+    // against the group-local env, which a flat walk cannot thread, so
+    // the arm recurses itself — and the walk's own descent into the
+    // group would re-validate those inner payloads against the outer
+    // env (falsely rejecting the group's inner names). The addresses
+    // the arm's recursion covers are skipped when the walk delivers
+    // them, collected by the same element walk that delivers them.
+    let mut error: Option<Error> = None;
+    let mut group_inner: Vec<usize> = Vec::new();
+    walk_pattern_payloads(p, &mut |payload| {
+        if error.is_some() || group_inner.contains(&payload_addr(payload)) {
+            return;
         }
-    }
-    for r in &p.rels {
-        if let Some(e) = &r.properties {
-            check_expr(env, is_write_procedure, e)?;
+        let checked = match payload {
+            PatternPayload::Node(node) => check_node_payload(ctx, is_write_procedure, node),
+            PatternPayload::Relationship(rel) => check_rel_payload(ctx, is_write_procedure, rel),
+            PatternPayload::Quantified(qpp) => {
+                walk_pattern_elements(&qpp.elements, &mut |inner| {
+                    group_inner.push(payload_addr(inner));
+                });
+                check_quantified_group(ctx, is_write_procedure, qpp)
+            }
+        };
+        if let Err(err) = checked {
+            error = Some(err);
         }
+    });
+    if let Some(err) = error {
+        return Err(err);
     }
-    check_gpm_element_exprs(env, is_write_procedure, &p.elements)?;
     if let Some(predicate) = &p.where_clause {
-        check_pred(env, is_write_procedure, predicate)?;
+        check_pred(ctx, is_write_procedure, predicate)?;
     }
     Ok(())
 }
 
+/// One payload's address — the identity the quantified arm's skip set
+/// reads: a payload the group recursion already validated against its
+/// group-local env is not re-validated by the walk's own descent into
+/// the group.
+fn payload_addr(payload: PatternPayload<'_>) -> usize {
+    match payload {
+        PatternPayload::Node(node) => std::ptr::from_ref(node) as usize,
+        PatternPayload::Relationship(rel) => std::ptr::from_ref(rel) as usize,
+        PatternPayload::Quantified(qpp) => std::ptr::from_ref(qpp) as usize,
+    }
+}
+
+/// One node payload's expression checks: its property map and its inline
+/// predicate, against the env the caller's view carries — the arm both
+/// payload views share.
+fn check_node_payload(
+    ctx: ExprCtx<'_>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    node: &relate_ir::NodePattern,
+) -> Result<()> {
+    if let Some(expr) = &node.properties {
+        check_expr(ctx, is_write_procedure, expr)?;
+    }
+    if let Some(predicate) = &node.where_clause {
+        check_pred(ctx, is_write_procedure, predicate)?;
+    }
+    Ok(())
+}
+
+/// One relationship payload's expression checks — the arm both payload
+/// views share. A quantified relationship's inline predicate is checked
+/// against a local env carrying its own variable, the per-element rule
+/// the group arms read.
+fn check_rel_payload(
+    ctx: ExprCtx<'_>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    rel: &relate_ir::RelPattern,
+) -> Result<()> {
+    if let Some(expr) = &rel.properties {
+        check_expr(ctx, is_write_procedure, expr)?;
+    }
+    if let Some(predicate) = &rel.where_clause {
+        if rel.quantified {
+            let mut local = ctx.env.clone();
+            if let Some(name) = &rel.variable {
+                local.insert_name(name.clone(), Binding::Rel);
+            }
+            check_pred(ctx.with_env(&local), is_write_procedure, predicate)?;
+        } else {
+            check_pred(ctx, is_write_procedure, predicate)?;
+        }
+    }
+    Ok(())
+}
+
+/// One quantified group's checks — the quantified arm both views share:
+/// the group's non-local group-variable refusal, then its inner
+/// payloads against the group-local env (the per-group recursion
+/// [`check_gpm_element_exprs`]), then the group's own predicate. The
+/// group's local names, predicate variables and local binding env all
+/// derive from ONE pass over its element vocabulary — each element
+/// matched once.
+fn check_quantified_group(
+    ctx: ExprCtx<'_>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    qpp: &relate_ir::QuantifiedPathPattern,
+) -> Result<()> {
+    let mut local_names: HashSet<SmallName> = HashSet::new();
+    let mut predicate_var_names: HashSet<String> = HashSet::new();
+    let mut local = ctx.env.clone();
+    for inner in &qpp.elements {
+        match inner {
+            PatternElement::Node(node) => {
+                if let Some(name) = &node.variable {
+                    local_names.insert(name.clone());
+                    local.insert_name(name.clone(), Binding::Node);
+                }
+                if let Some(predicate) = &node.where_clause {
+                    expr_vars(predicate, &mut predicate_var_names);
+                }
+            }
+            PatternElement::Relationship(rel) => {
+                if let Some(name) = &rel.variable {
+                    local_names.insert(name.clone());
+                    local.insert_name(name.clone(), Binding::Rel);
+                }
+                if let Some(predicate) = &rel.where_clause {
+                    expr_vars(predicate, &mut predicate_var_names);
+                }
+            }
+            PatternElement::Quantified(nested) => {
+                if let Some(name) = &nested.subpath_variable {
+                    local_names.insert(name.clone());
+                }
+            }
+        }
+    }
+    if let Some(name) = &qpp.subpath_variable {
+        local_names.insert(name.clone());
+    }
+    if let Some(predicate) = &qpp.where_clause {
+        expr_vars(predicate, &mut predicate_var_names);
+    }
+    // Classify once at the sink: the IR walk collects reads as text (its
+    // collecting signature), and the verdict's vocabulary is the typed
+    // one — the one conversion happens here, so the verdict compares
+    // typed names directly and carries no `from_name` round-trip.
+    let predicate_vars: HashSet<SmallName> = predicate_var_names
+        .iter()
+        .map(|name| SmallName::from_name(name.as_str()))
+        .collect();
+    if predicate_vars
+        .iter()
+        .any(|name| !local_names.contains(name) && ctx.env.get_name(name) == Some(&Binding::Group))
+    {
+        return Err(Error::syntax(
+            "NonLocalGroupVariableReference: quantified predicates cannot reference another group variable",
+        ));
+    }
+    let local_ctx = ctx.with_env(&local);
+    check_gpm_element_exprs(local_ctx, is_write_procedure, &qpp.elements)?;
+    if let Some(predicate) = &qpp.where_clause {
+        check_pred(local_ctx, is_write_procedure, predicate)?;
+    }
+    Ok(())
+}
+
+/// The per-group env recursion — one element list's payloads through
+/// the shared payload arms, each nested quantified group through
+/// [`check_quantified_group`] with its own local env.
 fn check_gpm_element_exprs(
-    env: &Env,
+    ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     elements: &[PatternElement],
 ) -> Result<()> {
     for element in elements {
         match element {
-            PatternElement::Node(node) => {
-                if let Some(expr) = &node.properties {
-                    check_expr(env, is_write_procedure, expr)?;
-                }
-                if let Some(predicate) = &node.where_clause {
-                    check_pred(env, is_write_procedure, predicate)?;
-                }
-            }
-            PatternElement::Relationship(rel) => {
-                if let Some(expr) = &rel.properties {
-                    check_expr(env, is_write_procedure, expr)?;
-                }
-                if let Some(predicate) = &rel.where_clause {
-                    if rel.quantified {
-                        let mut local = env.clone();
-                        if let Some(name) = &rel.variable {
-                            local.insert_name(name.clone(), Binding::Rel);
-                        }
-                        check_pred(&local, is_write_procedure, predicate)?;
-                    } else {
-                        check_pred(env, is_write_procedure, predicate)?;
-                    }
-                }
-            }
+            PatternElement::Node(node) => check_node_payload(ctx, is_write_procedure, node)?,
+            PatternElement::Relationship(rel) => check_rel_payload(ctx, is_write_procedure, rel)?,
             PatternElement::Quantified(qpp) => {
-                let local_names: std::collections::HashSet<SmallName> = qpp
-                    .elements
-                    .iter()
-                    .filter_map(|inner| match inner {
-                        PatternElement::Node(node) => node.variable.clone(),
-                        PatternElement::Relationship(rel) => rel.variable.clone(),
-                        PatternElement::Quantified(nested) => nested.subpath_variable.clone(),
-                    })
-                    .chain(qpp.subpath_variable.iter().cloned())
-                    .collect();
-                let mut predicate_vars = std::collections::HashSet::new();
-                if let Some(predicate) = &qpp.where_clause {
-                    expr_vars(predicate, &mut predicate_vars);
-                }
-                for inner in &qpp.elements {
-                    match inner {
-                        PatternElement::Node(node) => {
-                            if let Some(predicate) = &node.where_clause {
-                                expr_vars(predicate, &mut predicate_vars);
-                            }
-                        }
-                        PatternElement::Relationship(rel) => {
-                            if let Some(predicate) = &rel.where_clause {
-                                expr_vars(predicate, &mut predicate_vars);
-                            }
-                        }
-                        PatternElement::Quantified(_) => {}
-                    }
-                }
-                if predicate_vars.iter().any(|name| {
-                    // predicate_vars is the expr_vars String sink; the
-                    // name-domain membership probes read through the text
-                    // bridge.
-                    !local_names.contains(&SmallName::from_name(name.as_str()))
-                        && env.get_name(&SmallName::from_name(name.as_str()))
-                            == Some(&Binding::Group)
-                }) {
-                    return Err(Error::syntax(
-                        "NonLocalGroupVariableReference: quantified predicates cannot reference another group variable",
-                    ));
-                }
-                let mut local = env.clone();
-                for inner in &qpp.elements {
-                    match inner {
-                        PatternElement::Node(node) => {
-                            if let Some(name) = &node.variable {
-                                local.insert_name(name.clone(), Binding::Node);
-                            }
-                        }
-                        PatternElement::Relationship(rel) => {
-                            if let Some(name) = &rel.variable {
-                                local.insert_name(name.clone(), Binding::Rel);
-                            }
-                        }
-                        PatternElement::Quantified(_) => {}
-                    }
-                }
-                check_gpm_element_exprs(&local, is_write_procedure, &qpp.elements)?;
-                if let Some(predicate) = &qpp.where_clause {
-                    check_pred(&local, is_write_procedure, predicate)?;
-                }
+                check_quantified_group(ctx, is_write_procedure, qpp)?
             }
         }
     }
@@ -133,21 +213,21 @@ fn check_gpm_element_exprs(
 }
 
 pub(crate) fn check_write_label_exprs(
-    env: &Env,
+    ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     p: &PathPattern,
 ) -> Result<()> {
     fn check_label(
-        env: &Env,
+        ctx: ExprCtx<'_>,
         is_write_procedure: &mut impl FnMut(&str) -> bool,
         expr: &relate_ir::LabelExpr,
     ) -> Result<()> {
         match expr {
-            relate_ir::LabelExpr::Dynamic { expr, .. } => check_expr(env, is_write_procedure, expr),
-            relate_ir::LabelExpr::Not(inner) => check_label(env, is_write_procedure, inner),
+            relate_ir::LabelExpr::Dynamic { expr, .. } => check_expr(ctx, is_write_procedure, expr),
+            relate_ir::LabelExpr::Not(inner) => check_label(ctx, is_write_procedure, inner),
             relate_ir::LabelExpr::And(items) | relate_ir::LabelExpr::Or(items) => {
                 for item in items {
-                    check_label(env, is_write_procedure, item)?;
+                    check_label(ctx, is_write_procedure, item)?;
                 }
                 Ok(())
             }
@@ -156,12 +236,12 @@ pub(crate) fn check_write_label_exprs(
     }
     for node in &p.nodes {
         if let Some(expr) = &node.label_expr {
-            check_label(env, is_write_procedure, expr)?;
+            check_label(ctx, is_write_procedure, expr)?;
         }
     }
     for rel in &p.rels {
         if let Some(expr) = &rel.type_expr {
-            check_label(env, is_write_procedure, expr)?;
+            check_label(ctx, is_write_procedure, expr)?;
         }
     }
     Ok(())
@@ -169,27 +249,27 @@ pub(crate) fn check_write_label_exprs(
 
 /// Named variables in a pattern predicate / shortestPath must already be bound.
 pub(crate) fn check_pattern_pred_vars(
-    env: &Env,
+    ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     p: &PathPattern,
 ) -> Result<()> {
     for name in p.path_names() {
-        require_bound(env, name)?;
+        require_bound(ctx.env, name)?;
     }
     for n in &p.nodes {
         if let Some(v) = &n.variable {
-            require_bound(env, v)?;
+            require_bound(ctx.env, v)?;
         }
         if let Some(e) = &n.properties {
-            check_expr(env, is_write_procedure, e)?;
+            check_expr(ctx, is_write_procedure, e)?;
         }
     }
     for r in &p.rels {
         if let Some(v) = &r.variable {
-            require_bound(env, v)?;
+            require_bound(ctx.env, v)?;
         }
         if let Some(e) = &r.properties {
-            check_expr(env, is_write_procedure, e)?;
+            check_expr(ctx, is_write_procedure, e)?;
         }
     }
     Ok(())

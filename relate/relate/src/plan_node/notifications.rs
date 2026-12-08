@@ -544,38 +544,12 @@ mod tests {
     }
 
     /// A MATCH scanning `:Person` feeding `RETURN count(*)` — the tree shape
-    /// whose input estimate the eager threshold reads.
+    /// whose input estimate the eager threshold reads, built the way the
+    /// sibling plan-node tests build their plans (parse and plan), so a
+    /// plan-model change never has to be patched into this fixture.
     fn aggregating_plan() -> relate_planner::LogicalPlan {
-        use relate_ir::{Clause, Expr, MatchMode, Projection};
-        relate_planner::LogicalPlan {
-            parts: vec![vec![
-                Clause::Match {
-                    optional: false,
-                    match_mode: MatchMode::DifferentRelationships,
-                    patterns: vec![compact(vec![node(Some("n"), &["Person"])], Vec::new())],
-                    where_clause: None,
-                    using_index: Vec::new(),
-                    using_join: Vec::new(),
-                    search: None,
-                },
-                Clause::Return {
-                    distinct: false,
-                    group_by: None,
-                    items: vec![Projection {
-                        expr: Expr::CountStar,
-                        alias: None,
-                        source_text: None,
-                    }],
-                    order: Vec::new(),
-                    skip: None,
-                    limit: None,
-                },
-            ]],
-            union_all: Vec::new(),
-            next: None,
-            use_target: None,
-            match_strategies: std::collections::BTreeMap::new(),
-        }
+        let query = relate_front::parse_and_lower("MATCH (n:Person) RETURN count(*)").unwrap();
+        relate_planner::plan(query, &mut |_| false).unwrap()
     }
 
     /// Stats stub: one label count, no indexes.

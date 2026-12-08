@@ -149,7 +149,9 @@ fn exists_body(counted: Counted<'_>) -> mdb::Query {
     match counted {
         Counted::Count(query) => query.clone(),
         Counted::Comprehension(match_clause) => mdb::Query {
+            value_defs: Vec::new(),
             parts: vec![mdb::SingleQuery {
+                value_defs: Vec::new(),
                 clauses: vec![match_clause.clone()],
             }],
             union_all: Vec::new(),

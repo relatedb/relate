@@ -16,7 +16,7 @@ use super::program::{NodeTarget, Prog};
 fn planned(cypher: &str) -> (Vec<PathPattern>, Vec<Expr>) {
     let query = parse_and_lower(cypher).unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    match &plan.parts[0][0] {
+    match &plan.parts[0].clauses[0] {
         Clause::Match {
             patterns,
             where_clause: Some(w),
@@ -30,13 +30,32 @@ fn planned(cypher: &str) -> (Vec<PathPattern>, Vec<Expr>) {
     }
 }
 
+/// The one compile step every gate assertion and family probe reads:
+/// the planned patterns and conjuncts compiled in scope over `row` in
+/// `mode`, under no VALUE scope — the two facts that differ per proof
+/// are this helper's parameters, everything else is stated once.
+fn contract<'p>(
+    patterns: &'p [PathPattern],
+    conjuncts: &'p [Expr],
+    row: &Row,
+    mode: MatchMode,
+) -> Option<Contract<'p>> {
+    compile_in_scope(
+        patterns,
+        mode,
+        row,
+        conjuncts,
+        crate::eval::ValueScope::none(),
+    )
+}
+
 fn family_of(cypher: &str) -> Option<&'static str> {
     let (patterns, conjuncts) = planned(cypher);
-    match compile(
+    match contract(
         &patterns,
-        MatchMode::DifferentRelationships,
-        &Row::new(),
         &conjuncts,
+        &Row::new(),
+        MatchMode::DifferentRelationships,
     ) {
         Some(Contract::Chain(_)) => Some("chain"),
         None => None,
@@ -160,25 +179,25 @@ fn unmatched_plan_shapes() {
 fn row_and_mode_gates_decline() {
     let (patterns, conjuncts) = planned("MATCH (a)-[:x]->(b)-[:y]->(c) RETURN a");
     let carrying = Row::from_iter(vec![("outer".to_string(), relate_core::Value::Null)]);
-    assert!(compile(
+    assert!(contract(
         &patterns,
-        MatchMode::DifferentRelationships,
+        &conjuncts,
         &carrying,
-        &conjuncts
+        MatchMode::DifferentRelationships
     )
     .is_none());
-    assert!(compile(
+    assert!(contract(
         &patterns,
-        MatchMode::RepeatableElements,
+        &conjuncts,
         &Row::new(),
-        &conjuncts
+        MatchMode::RepeatableElements
     )
     .is_none());
-    assert!(compile(
+    assert!(contract(
         &patterns,
-        MatchMode::DifferentRelationships,
+        &conjuncts,
         &Row::new(),
-        &conjuncts
+        MatchMode::DifferentRelationships
     )
     .is_some());
 }
@@ -191,11 +210,11 @@ fn chain_hops_carry_seed_and_target_patterns() {
         "MATCH (a:Person)-[:knows]->(b)-[:studyAt]->(o:Organisation) \
          WHERE o.name = 'MIT' RETURN a",
     );
-    let Some(Contract::Chain(chain)) = compile(
+    let Some(Contract::Chain(chain)) = contract(
         &patterns,
-        MatchMode::DifferentRelationships,
-        &Row::new(),
         &conjuncts,
+        &Row::new(),
+        MatchMode::DifferentRelationships,
     ) else {
         panic!("the chain shape compiles");
     };
@@ -242,14 +261,14 @@ fn two_pattern_queries_decline_contracted_kernels() {
         "MATCH (c:Comment)-[:hasCreator]->(p:Person), \
          (c)-[:replyOf]->(post:Post)-[:postHasCreator]->(p) RETURN c",
     );
-    let contract = compile(
+    let compiled = contract(
         &patterns,
-        MatchMode::DifferentRelationships,
-        &Row::new(),
         &conjuncts,
+        &Row::new(),
+        MatchMode::DifferentRelationships,
     );
     assert!(
-        contract.is_none(),
+        compiled.is_none(),
         "two patterns decline kernel compilation"
     );
 }
@@ -260,11 +279,11 @@ fn hub_conjunct_declines_kernel_to_hash_join() {
         "MATCH (c:Comment)-[:hasTag]->(t:Tag), (c)-[:locatedIn]->(l:Place) \
          WHERE c.k > 1 RETURN c",
     );
-    let contract = compile(
+    let compiled = contract(
         &patterns,
-        MatchMode::DifferentRelationships,
-        &Row::new(),
         &conjuncts,
+        &Row::new(),
+        MatchMode::DifferentRelationships,
     );
-    assert!(contract.is_none(), "hub star declines to hash join");
+    assert!(compiled.is_none(), "hub star declines to hash join");
 }

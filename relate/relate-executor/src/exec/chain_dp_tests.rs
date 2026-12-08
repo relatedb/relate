@@ -484,7 +484,7 @@ fn u64_weight_overflow_declines_cleanly_without_leaking() {
 
     let ir = parse_and_lower(&pattern).unwrap();
     let logical = plan(ir, &mut |_| false).unwrap();
-    let clauses = logical.parts[0].as_slice();
+    let clauses = logical.parts[0].clauses.as_slice();
     let Some((
         Clause::Match {
             patterns,
@@ -516,6 +516,7 @@ fn u64_weight_overflow_declines_cleanly_without_leaking() {
             where_clause: where_clause.as_ref(),
             match_mode: MatchMode::RepeatableElements,
             tail,
+            value_scope: crate::eval::ValueScope::none(),
         };
         let entry = CountEntry::open_any_mode(&fold_ctx).expect("count entry");
         let contract = entry.chain().expect("chain contract");

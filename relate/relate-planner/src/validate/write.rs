@@ -62,6 +62,7 @@ fn clause_is_write_by(
                     if crate::clause_kind::procedure_call_writes(name, is_write_procedure));
         },
         &mut |_| {},
+        &mut |_| {},
     );
     writes
 }
@@ -206,6 +207,17 @@ impl ClausePosition<'_> {
     /// alike, so the two never disagree on a part's shape.
     pub(crate) fn is_terminal(&self) -> bool {
         self.clauses[self.index + 1..]
+            .iter()
+            .all(crate::clause_kind::clause_is_routing)
+    }
+
+    /// Whether only routing clauses precede this clause in its part —
+    /// the routing-shape fact in the direction `is_terminal` does not
+    /// carry, owned beside it so the two directions of "where does this
+    /// clause sit among its part's substantive clauses" never disagree.
+    /// The `USE` placement rule reads it.
+    pub(crate) fn only_routing_before(&self) -> bool {
+        self.clauses[..self.index]
             .iter()
             .all(crate::clause_kind::clause_is_routing)
     }

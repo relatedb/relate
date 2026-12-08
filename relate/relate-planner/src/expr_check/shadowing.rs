@@ -21,15 +21,12 @@ use crate::binding::Env;
 /// a.p) AS b RETURN b }` reads outer `a`). An uncorrelated body may not
 /// shadow at all (`VariableAlreadyBound`).
 fn body_imports_other_outer(query: &Query, env: &Env, shadowed: &SmallName) -> bool {
-    let mut correlated = false;
-    relate_ir::walk_query(query, &mut |_| {}, &mut |e| {
-        if let Expr::Variable(v) = e {
-            if v != shadowed && env.contains_name(v) {
-                correlated = true;
-            }
-        }
-    });
-    correlated
+    // The one walk-and-accumulate boolean over query expressions — a
+    // classifier stays a one-line predicate, never its own accumulator.
+    crate::plan::query_any_expr(
+        query,
+        &mut |expr| matches!(expr, Expr::Variable(v) if v != shadowed && env.contains_name(v)),
+    )
 }
 
 /// 42N07 over a subquery-expression body's `WITH`/`RETURN` projections: a

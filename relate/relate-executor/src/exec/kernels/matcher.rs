@@ -38,15 +38,17 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use relate_ir::{
-    pattern_node_anchor_variables, single_var_of, BinaryOp, Clause, Direction, Expr, MatchMode,
-    NodePattern, PathPattern, PatternElement, RelPattern, UnaryOp,
+    pattern_node_anchor_variables, BinaryOp, Clause, Direction, Expr, MatchMode, NodePattern,
+    PathPattern, PatternElement, RelPattern, UnaryOp,
 };
 use relate_names::SmallName;
 use relate_planner::seed_on_rel_start;
 
+use crate::eval::ValueScope;
+use crate::exec::scope::seed_is_scope_only;
 use crate::row::Row;
 
-use super::program::{compile_node, labels_servable, NodeTarget};
+use super::program::{compile_node_in_scope, labels_servable, NodeTarget};
 
 /// The most hops an exact `*k` pattern may unroll before declining to the
 /// general walker or frontier NFA (guarding against OOM on massive `*1000000` hops).
@@ -203,25 +205,52 @@ pub(crate) struct Chain<'a> {
 
 /// Recognize a contracted family over the planned patterns — the
 /// plan-time half of engagement (ADR-0473). `None` declines: the shape is
-/// not one of the families, the driving row carries bindings (a mid-statement
-/// clause keeps the walker's per-row semantics), or the mode is not
-/// `DIFFERENT RELATIONSHIPS` (relationship uniqueness would not apply).
+/// not one of the families, the driving row carries bindings beyond the
+/// VALUE scope (a mid-statement clause keeps the walker's per-row
+/// semantics), or the mode is not `DIFFERENT RELATIONSHIPS` (relationship
+/// uniqueness would not apply). `scope` carries the VALUE constants the
+/// clause runs under — [`ValueScope::none`] at every scope-free site.
 ///
 /// Linear in pattern size: one pass over nodes and rels per pattern, plus
 /// one pass over the conjuncts. Nothing here reads the graph.
-pub(crate) fn compile<'a>(
+pub(crate) fn compile_in_scope<'a>(
     patterns: &'a [PathPattern],
     match_mode: MatchMode,
     row: &Row,
     conjuncts: &'a [Expr],
+    scope: ValueScope<'_>,
 ) -> Option<Contract<'a>> {
-    if match_mode != MatchMode::DifferentRelationships || !row.is_empty() {
+    if match_mode != MatchMode::DifferentRelationships || !seed_is_scope_only(row, scope) {
+        return None;
+    }
+    // `seed_is_scope_only` has proven the driving row carries nothing
+    // beyond this scope's constants, so "a pattern name pre-bound in the
+    // row" is "a pattern name the VALUE scope binds" — the scope's one
+    // predicate for that question (`ValueScope::binds`), never a second
+    // membership walk over the row (and no row-emptiness guard to skip:
+    // an empty scope binds nothing).
+    if pattern_binds_value(patterns, scope) {
         return None;
     }
     match patterns.len() {
-        1 => compile_chain(&patterns[0], conjuncts).map(|c| Contract::Chain(Box::new(c))),
+        1 => compile_chain_in_scope(&patterns[0], conjuncts, scope)
+            .map(|c| Contract::Chain(Box::new(c))),
         _ => None,
     }
+}
+
+/// Whether any name a pattern BINDS is already a VALUE binding of this
+/// scope — a VALUE binding is a value, not a store node, so no kernel
+/// can match it. [`ValueScope::binds`] is the one predicate; this walk
+/// only reaches every pattern-bound name to it.
+fn pattern_binds_value(patterns: &[PathPattern], scope: ValueScope<'_>) -> bool {
+    patterns.iter().any(|path| {
+        let mut hit = false;
+        crate::exec::scope::for_each_pattern_bound_name(path, &mut |name| {
+            hit |= scope.binds(&SmallName::from_name(name));
+        });
+        hit
+    })
 }
 
 /// The rel-spelling facts the pattern gates share: no quantified
@@ -517,6 +546,7 @@ struct PartitionedConjuncts<'a> {
 fn partition_conjuncts<'a>(
     node_var_slots: &BTreeMap<&SmallName, usize>,
     conjuncts: &'a [Expr],
+    scope: ValueScope<'_>,
 ) -> Option<PartitionedConjuncts<'a>> {
     let mut node_exprs: BTreeMap<SmallName, Vec<&'a Expr>> = BTreeMap::new();
     let mut cross_filters: Vec<CrossSlotFilter<'a>> = Vec::new();
@@ -525,7 +555,7 @@ fn partition_conjuncts<'a>(
             cross_filters.push(filter);
             continue;
         }
-        let var = single_var_of(conjunct)?;
+        let var = scope.sole_pattern_var(conjunct)?;
         if !node_var_slots.contains_key(&var) {
             return None;
         }
@@ -568,13 +598,15 @@ fn rel_vars_unique(patterns: &[PathPattern]) -> bool {
 /// The chain family: one pattern, fixed single hops (k >= 1), every
 /// node variable occurring at most once per slot or repeating an earlier slot (cycles / ExpandInto),
 /// every conjunct compiled.
-pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &'a [Expr]) -> Option<Chain<'a>> {
+pub(crate) fn compile_chain_in_scope<'a>(
+    path: &'a PathPattern,
+    conjuncts: &'a [Expr],
+    scope: ValueScope<'_>,
+) -> Option<Chain<'a>> {
     plain_pattern(path)?;
     if path.rels.is_empty() || path.rels.len() > MAX_UNROLL_HOPS {
         return None;
     }
-    // Track node variable bindings: a variable repeating an earlier node
-    // is an ExpandInto hop targeting that earlier node slot.
     let mut node_var_slots: BTreeMap<&SmallName, usize> = BTreeMap::new();
     if let Some(var) = path.nodes[0].variable.as_ref() {
         node_var_slots.insert(var, 0);
@@ -598,8 +630,8 @@ pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &'a [Expr]) ->
     let PartitionedConjuncts {
         node_exprs: grouped,
         cross_filters,
-    } = partition_conjuncts(&node_var_slots, conjuncts)?;
-    let start = compile_node(&path.nodes[0], &grouped)?;
+    } = partition_conjuncts(&node_var_slots, conjuncts, scope)?;
+    let start = compile_node_in_scope(&path.nodes[0], &grouped, scope)?;
     let hops = path
         .rels
         .iter()
@@ -607,10 +639,8 @@ pub(crate) fn compile_chain<'a>(path: &'a PathPattern, conjuncts: &'a [Expr]) ->
         .map(|(j, rel)| {
             Some(Hop {
                 rel,
-                // The chain walks the pattern as written, from the
-                // planner-oriented selective end.
                 traverse: rel.direction,
-                target: compile_node(&path.nodes[j + 1], &grouped)?,
+                target: compile_node_in_scope(&path.nodes[j + 1], &grouped, scope)?,
                 seed: &path.nodes[j],
                 seed_on_start: seed_on_rel_start(rel, false),
                 expand_into: expand_intos[j],

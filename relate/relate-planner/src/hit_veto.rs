@@ -20,10 +20,11 @@
 //!   whose uniform element kind the values decide, anywhere but as a
 //!   terminal `RETURN` item — the cold compile types the read.
 //!
-//! The last three read ONE pinned-scope walk ([`collect_value_pins`]): one
-//! pass over the plan's clauses collecting every alias whose kind the
-//! values decide, each pin carrying BOTH payload derivations — the
-//! [`Binding`] the property-access and rejected-kinds rules pin, and the
+//! The last three read ONE pinned-scope walk ([`collect_value_pins`]):
+//! one pass over the plan's VALUE definitions and clauses collecting
+//! every alias whose kind the values decide, each pin carrying BOTH
+//! payload derivations — the [`Binding`] the property-access and
+//! rejected-kinds rules pin, and the
 //! [`StaticArgKind`] the typed-builtin-argument rule pins — so the two
 //! name-scoped models cannot drift (F-1-3/F-1-4/F-1-5's consolidation:
 //! the two payload policies differ on purpose, recorded at the
@@ -49,14 +50,16 @@
 //! safe direction); an under-veto would serve a plan the cold compile
 //! rejects, which is the bug this gate exists to prevent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{LiteralValueKind, StaticArgKind, Value};
-use relate_ir::{AggregateKind, BinaryOp, Clause, Expr, UnaryOp};
+use relate_ir::{AggregateKind, BinaryOp, Clause, Expr, Projection, UnaryOp};
 use relate_names::SmallName;
 
 use crate::binding::Binding;
-use crate::plan::{plan_any_expr, walk_plan_clauses, LogicalPlan};
+use crate::plan::{
+    plan_any_expr, plan_terminal_return_exprs, walk_plan_clauses, walk_plan_value_defs, LogicalPlan,
+};
 
 /// Whether `plan`'s validity turns on the parameter values in a way the
 /// template text does not capture — the one hit-veto verb the facade's
@@ -86,28 +89,23 @@ pub fn plan_has_bound_value_dependent_site(
 /// never reach the type-error retry. A terminal item is only output, so
 /// a literal-subscript projection (`RETURN [10, 20, 30][1]`) keeps its
 /// hits, as does a caller's list parameter (the parameter typing carries
-/// no element kind).
+/// no element kind). The terminal exemption is
+/// [`crate::plan::plan_terminal_return_exprs`]' canonical final-stage
+/// derivation, precomputed once as a typed identity set — the walk's
+/// predicate answers membership directly, never a re-derivation or a
+/// per-expression scan of the item list.
 fn plan_has_bound_list_subscript(
     plan: &LogicalPlan,
     pins: &Pins,
     params: &BTreeMap<String, Value>,
 ) -> bool {
-    let terminal_items: Vec<&Expr> = match plan.next {
-        Some(_) => Vec::new(),
-        None => plan
-            .parts
-            .iter()
-            .filter_map(|part| match part.last() {
-                Some(Clause::Return { items, .. }) => Some(items),
-                _ => None,
-            })
-            .flatten()
-            .map(|item| &item.expr)
-            .collect(),
-    };
+    let terminal_items: HashSet<*const Expr> = plan_terminal_return_exprs(plan)
+        .into_iter()
+        .map(|expr| expr as *const Expr)
+        .collect();
     plan_any_expr(plan, &mut |expr| {
         bound_list_subscript(expr, &pins.pins, params)
-            && !terminal_items.iter().any(|item| std::ptr::eq(*item, expr))
+            && !terminal_items.contains(&(expr as *const Expr))
     })
 }
 
@@ -168,21 +166,62 @@ enum PinSource {
     Projection,
 }
 
+/// One binding list's pins under the incoming-scope snapshot rule: every
+/// entry resolved against the pins incoming to its list (`pins[..marker]`
+/// — a boundary in the same vector, never a clone of the accumulated
+/// pins — an item or binding never reads an earlier one of the same
+/// list), the outputs appended after the whole list resolves. The shared
+/// body of a `WITH`/`LET`/`RETURN` projection's items and a VALUE
+/// clause's bindings, whose value-decided bindings are the same pins.
+fn snapshot_pins<'a>(
+    entries: impl Iterator<Item = (&'a Expr, SmallName)>,
+    pins: &mut Vec<ValuePin>,
+    params: &BTreeMap<String, Value>,
+) {
+    let marker = pins.len();
+    let mut out = Vec::new();
+    for (expr, name) in entries {
+        out.extend(item_pins(expr, &name, &pins[..marker], params));
+    }
+    pins.extend(out);
+}
+
+/// One projection's pins: every item resolved against the incoming
+/// snapshot and the outputs appended — [`snapshot_pins`] over the
+/// items' output names.
+fn projection_pins(
+    items: &[Projection],
+    pins: &mut Vec<ValuePin>,
+    params: &BTreeMap<String, Value>,
+) {
+    snapshot_pins(
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (&item.expr, SmallName::from_name(&item.output_name(index)))),
+        pins,
+        params,
+    );
+}
+
 /// The one pinned-scope walk: every alias whose kind the statement's
-/// values decide, collected by one pass over the plan's clauses — an
-/// UNWIND/FOR source's elements, a WITH/LET or RETURN item projected
-/// from a parameter, a placeholder or a pinned alias (the
-/// incoming-scope snapshot rule: items read the INCOMING pins, never an
-/// earlier item of the same projection; a RETURN's items are the same
-/// value-decided bindings a WITH's are — a nested body's terminal
-/// RETURN exports them, a top-level terminal one's pins are inert) —
-/// plus every name a pattern binds as a list (the var-length reuse
-/// gate's input). Pins are appended, never removed — and a re-bind
-/// with no decided fact (both payloads undecided) pins nothing, so the
-/// earlier decided pin stays the name's last: undecided never masks
-/// decided, the push-only dialect of the front's clear-on-undecided
-/// rule. The reads follow the same safety direction — the
-/// pass-through and the property/kind gates read the LAST or ANY
+/// values decide, collected by one pass over the plan's VALUE
+/// definitions ([`walk_plan_value_defs`], the same traversal coverage
+/// the clause half below rides — every stage, part and nested body) and
+/// one over its clauses — a VALUE binding, an UNWIND/FOR source's
+/// elements, a WITH/LET or RETURN item projected from a parameter, a
+/// placeholder or a pinned alias (the incoming-scope snapshot rule:
+/// items and bindings read the INCOMING pins, never an earlier item of
+/// the same projection or binding of the same VALUE clause; a RETURN's
+/// items are the same value-decided bindings a WITH's are — a nested
+/// body's terminal RETURN exports them, a top-level terminal one's pins
+/// are inert) — plus every name a pattern binds as a list (the
+/// var-length reuse gate's input). Pins are appended, never removed —
+/// and a re-bind with no decided fact (both payloads undecided) pins
+/// nothing, so the earlier decided pin stays the name's last: undecided
+/// never masks decided, the push-only dialect of the front's
+/// clear-on-undecided rule. The reads follow the same safety direction —
+/// the pass-through and the property/kind gates read the LAST or ANY
 /// decided entry by name, the typed-builtin-argument rule every
 /// decided kind the name carries — a collision over-vetoes into one
 /// uncached compile (a wasted compile, the safe direction); a mask
@@ -191,6 +230,16 @@ enum PinSource {
 fn collect_value_pins(plan: &LogicalPlan, params: &BTreeMap<String, Value>) -> Pins {
     let mut pins: Vec<ValuePin> = Vec::new();
     let mut varlen_reused: Vec<SmallName> = Vec::new();
+    walk_plan_value_defs(plan, &mut |value_clause| {
+        snapshot_pins(
+            value_clause
+                .bindings
+                .iter()
+                .map(|binding| (&binding.expr, binding.name.clone())),
+            &mut pins,
+            params,
+        );
+    });
     walk_plan_clauses(plan, &mut |clause| match clause {
         Clause::Unwind { expression, alias } => {
             // Only a statically-resolved list pins — a caller parameter
@@ -235,15 +284,7 @@ fn collect_value_pins(plan: &LogicalPlan, params: &BTreeMap<String, Value>) -> P
             // The projection's scope rule: every item reads the INCOMING
             // pins, never an earlier item of the same WITH — resolve
             // against the snapshot, extend the pins with the outputs.
-            let incoming = pins.clone();
-            for (index, item) in items.iter().enumerate() {
-                pins.extend(item_pins(
-                    &item.expr,
-                    &SmallName::from_name(&item.output_name(index)),
-                    &incoming,
-                    params,
-                ));
-            }
+            projection_pins(items, &mut pins, params);
         }
         Clause::Return { items, .. } => {
             // A RETURN's items are the same value-decided bindings a
@@ -254,15 +295,7 @@ fn collect_value_pins(plan: &LogicalPlan, params: &BTreeMap<String, Value>) -> P
             // the walk's push-only, name-scoped rule keeps a body-local
             // collision on the over-veto side (the same reading the
             // WITH arm gives).
-            let incoming = pins.clone();
-            for (index, item) in items.iter().enumerate() {
-                pins.extend(item_pins(
-                    &item.expr,
-                    &SmallName::from_name(&item.output_name(index)),
-                    &incoming,
-                    params,
-                ));
-            }
+            projection_pins(items, &mut pins, params);
         }
         Clause::Match { patterns, .. } => {
             // The reuse gate's own classification: every name a pattern

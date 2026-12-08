@@ -2,16 +2,14 @@
 //! out of the dispatcher (the dispatch arm is a one-line delegation, like
 //! the DDL arms).
 
-use std::collections::BTreeMap;
-
-use relate_core::{Result, Value};
+use relate_core::Result;
 use relate_ir::{Clause, Expr};
 use relate_names::SmallName;
 
 use super::dispatch::run_nested_clauses;
-use crate::ctx::QueryCtx;
+use super::scope::ExecScope;
+use crate::ctx::{ExecCtx, QueryCtx};
 use crate::eval::{eval, iterated};
-use crate::overlay::ExecGraph;
 use crate::row::Row;
 
 /// Run a FOREACH clause over `rows`: the body is side effects, and its
@@ -30,24 +28,32 @@ use crate::row::Row;
 /// row, so a wide list compounds on the statement's budget like any other
 /// nesting. FOREACH clauses are not the statement's operators: the nested
 /// boundary is the explicit `None` site — no PROFILE facts cross it, and
-/// no produced rows or statement result crosses it either.
+/// no produced rows or statement result crosses it either. The body runs
+/// under the enclosing scope with the loop variable's shadowing dropped
+/// (`without_shadowed`): an importing or VALUE binding the body names
+/// stays visible; the loop variable's own spelling is the body's.
 pub(crate) fn exec_foreach(
-    graph: &ExecGraph<'_>,
+    ctx: ExecCtx<'_>,
     rows: &[Row],
     variable: &SmallName,
     list: &Expr,
     clauses: &[Clause],
-    params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
+    outer_scope: Option<&ExecScope>,
 ) -> Result<()> {
+    let inner_scope = outer_scope.map(|s| s.without_shadowed(variable));
     for row in rows {
-        // Neo4j treats a non-list expression as a one-element list (the
-        // harness pins `FOREACH(v IN 1 | …)` and `FOREACH(v IN <boolean
-        // expression> | …)`); only null iterates zero times.
-        for value in iterated(eval(graph, row, list, params)?) {
+        for value in iterated(eval(ctx.graph, row, list, ctx.params)?) {
             let mut inner = row.clone();
             inner.insert(variable.to_string(), value);
-            let _ = run_nested_clauses(graph, clauses, params, vec![inner], qctx)?;
+            run_nested_clauses(
+                ctx.graph,
+                clauses,
+                ctx.params,
+                vec![inner],
+                qctx,
+                inner_scope.as_ref(),
+            )?;
         }
     }
     Ok(())

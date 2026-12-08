@@ -50,11 +50,7 @@ fn billed(groups: i64, extra: usize, make_key: impl Fn(i64) -> Value) -> u64 {
         &items,
         None,
         &params,
-        GroupSubclauses {
-            order: &order,
-            where_mode: None,
-            import_scope: None,
-        },
+        GroupSubclauses::bare(&order),
     )
     .expect("opened");
     let mut names = vec!["k".to_string()];
@@ -350,11 +346,7 @@ fn a_collect_reserves_its_operands_on_the_workspace_ledger() {
         &items,
         None,
         &params,
-        GroupSubclauses {
-            order: &order,
-            where_mode: None,
-            import_scope: None,
-        },
+        GroupSubclauses::bare(&order),
     )
     .expect("opened");
     let opened = workspace_meter().expect("ledger installed").0;

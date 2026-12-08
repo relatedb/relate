@@ -33,7 +33,7 @@ use crate::row::Row;
 
 use super::agg_fold::{finish_folded_rows, project_ranked_row, FoldOutput, FoldedReturn, Rank};
 use super::candidates::node_ok;
-use super::kernels::program::{compile_node, NodeTarget};
+use super::kernels::program::{compile_node_in_scope, NodeTarget};
 use super::morsel_agg::sync_group_charge;
 use super::morsel_agg_types::AggAccum;
 use super::morsel_pipeline::PreparedNodeFilter;
@@ -295,7 +295,7 @@ fn try_compile_zero_hop_target<'a>(
         }
         grouped.entry(v.clone()).or_default().push(conj);
     }
-    compile_node(np, &grouped)
+    compile_node_in_scope(np, &grouped, crate::eval::ValueScope::none())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -39,6 +39,12 @@ pub(crate) struct CountEntry<'a> {
     /// The patterns with an exact `*k` spelling unrolled onto fixed hops;
     /// the unrolled pattern lives as long as the compile.
     compiled: Cow<'a, [PathPattern]>,
+    /// The clause's VALUE scope — the ladder's
+    /// ([`FoldCtx::value_scope`]), carried so the contract compile the
+    /// entry opens later reads it, never a fabricated empty one, and so
+    /// [`Self::exec_ctx`] — the one context every step the entry runs
+    /// under takes — derives from the same scope.
+    value_scope: crate::eval::ValueScope<'a>,
 }
 
 impl<'a> CountEntry<'a> {
@@ -96,6 +102,7 @@ impl<'a> CountEntry<'a> {
             // The spelling gate lives in the matcher, beside the
             // plain-pattern proof it shares facts with.
             compiled: matcher::chain_spelling(patterns),
+            value_scope: ctx.value_scope,
         })
     }
 
@@ -120,12 +127,16 @@ impl<'a> CountEntry<'a> {
         let [path] = &*self.compiled else {
             return None;
         };
-        matcher::compile_chain(path, &self.conjuncts).map(Box::new)
+        matcher::compile_chain_in_scope(path, &self.conjuncts, self.value_scope).map(Box::new)
     }
 
-    /// The execution context for this entry.
+    /// The execution context for this entry — built from the VALUE
+    /// scope the contract compile reads ([`Self::chain`]), so the
+    /// compile and every step the entry runs under (the scans, the
+    /// tallies, the degree count) read one scope, never the field by
+    /// hand beside a context that dropped it.
     pub(crate) fn exec_ctx(&self) -> ExecCtx<'a> {
-        ExecCtx::new(self.graph, self.params)
+        ExecCtx::new(self.graph, self.params).with_value_scope(self.value_scope)
     }
 
     /// Build the clause's [`Residual`] once and pass it with [`ExecCtx`] to `f`.

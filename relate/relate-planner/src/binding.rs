@@ -351,6 +351,35 @@ pub(crate) fn projected_item_binding(
     Some((item.output_name(index), incoming(v)?))
 }
 
+/// The one pass-through rule a projection item over a VALUE-constant
+/// name obeys: the constant's name survives a projection boundary only
+/// as the bare variable it names — every other expression re-binds the
+/// constant. [`refuse_value_const_rebind`] (the rule's refusal) and the
+/// binding-kind readers consult it; each refusing caller keeps its own
+/// site context, never a second copy of the rule.
+pub(crate) fn value_const_passthrough(name: &str, expr: &Expr) -> bool {
+    matches!(expr, Expr::Variable(v) if v == name)
+}
+
+/// The one spelling of the VALUE-constant rebind refusal a projection
+/// item obeys: a name the scope's VALUE constants holds may be
+/// re-exported only as the constant's own pass-through spelling
+/// ([`value_const_passthrough`]) — every other expression over the name
+/// silently re-spells the constant and is refused. The `WITH`
+/// projection rule and the `NEXT`-tail rule read it, item for item;
+/// `consts` is the constants' name set (the binding kinds live in the
+/// caller's `env`, the one carrier).
+pub(crate) fn refuse_value_const_rebind(
+    consts: &std::collections::HashSet<String>,
+    name: &str,
+    expr: &Expr,
+) -> Result<()> {
+    if consts.contains(name) && !value_const_passthrough(name, expr) {
+        return Err(Error::duplicate_variable(name));
+    }
+    Ok(())
+}
+
 /// The bindings a projection's non-`*` items re-bind, as one scope map —
 /// the projection's own scope-continuation rule, read by both projection
 /// checkers: a `WITH`'s post-clause scope and the `WITH`/`RETURN`

@@ -16,7 +16,10 @@ use crate::overlay::ExecGraph;
 use crate::pattern_engine::PatternEngine;
 use crate::test_support::PeakPoolDouble;
 
-use super::super::{execute, execute_read_at, ExecRequest, QueryResult, ReadAdmission};
+use super::super::{
+    execute, execute_read_at, execute_read_streaming_at, ExecRequest, QueryResult, ReadAdmission,
+};
+use crate::consumer::StreamSink;
 
 /// Parse a statement into the flat clause list the statement-shape
 /// recognizers take, against the statement's opening stage (one unbound
@@ -24,6 +27,29 @@ use super::super::{execute, execute_read_at, ExecRequest, QueryResult, ReadAdmis
 pub(crate) fn clauses_of(cypher: &str) -> Vec<relate_ir::Clause> {
     let q = parse_and_lower(cypher).unwrap();
     q.parts.into_iter().flat_map(|p| p.clauses).collect()
+}
+
+/// The one `RowConsumer` test double the streamed-read tests share: the
+/// result columns, the batch count, and the row count — a consumer that
+/// counts what a streamed read emitted and never stops early.
+#[derive(Default)]
+pub(crate) struct CountingConsumer {
+    pub(crate) columns: Vec<String>,
+    pub(crate) batches: usize,
+    pub(crate) rows: usize,
+}
+
+impl crate::consumer::RowConsumer for CountingConsumer {
+    fn columns(&mut self, columns: &[String]) -> Result<()> {
+        self.columns = columns.to_vec();
+        Ok(())
+    }
+
+    fn batch(&mut self, rows: Vec<Vec<Value>>) -> Result<crate::consumer::BatchFlow> {
+        self.batches += 1;
+        self.rows += rows.len();
+        Ok(crate::consumer::BatchFlow::Continue)
+    }
 }
 
 /// Run an already-lowered `Query` (tests that hand-build or rewrite IR —
@@ -46,6 +72,29 @@ fn try_exec_lowered(
     run_planned(g, &plan(q, &mut |_| false)?, cypher, params, None)
 }
 
+/// The one pin/schema/admission scaffold every planned run reads: the
+/// snapshot pin and its schema snapshot beside the `ReadAdmission` that
+/// carries them, handed to `run` while both are alive — built once
+/// here, so the materialized entry ([`run_planned`]) and the streamed
+/// entry ([`run_planned_streaming`]) — and every test that pins a route
+/// through either — never re-spell it beside them.
+fn with_planned_admission<T>(
+    g: &Graph,
+    request: ExecRequest<'_>,
+    run: impl FnOnce(&ReadAdmission<'_>) -> Result<T>,
+) -> Result<T> {
+    let pin = g.pin_now()?;
+    let schema = g.schema_snapshot();
+    run(&ReadAdmission {
+        graph: g,
+        snapshot_ts: pin.ts(),
+        schema: &schema,
+        request,
+        cancel: None,
+        ontology_document: None,
+    })
+}
+
 /// The canonical run scaffold over an already-planned query, with a
 /// plan-metrics sink attached — the one spelling [`try_exec_lowered`]
 /// reads with `None` and [`profiled`] with its recorder, so the scaffold
@@ -58,17 +107,25 @@ pub(crate) fn run_planned(
     params: &BTreeMap<String, Value>,
     plan_metrics: Option<&dyn PlanMetricsSink>,
 ) -> Result<QueryResult> {
-    let pin = g.pin_now()?;
-    let schema = g.schema_snapshot();
     let mut request = ExecRequest::new(p, params, cypher);
     request.plan_metrics = plan_metrics;
-    execute_read_at(&ReadAdmission {
-        graph: g,
-        snapshot_ts: pin.ts(),
-        schema: &schema,
-        request,
-        cancel: None,
-        ontology_document: None,
+    with_planned_admission(g, request, execute_read_at)
+}
+
+/// [`run_planned`]'s streaming twin (ADR-0682): the same scaffold over
+/// the streamed-read entry — the terminal `RETURN` hands its batches to
+/// `sink` instead of landing them. The one spelling the streamed-read
+/// tests ride (the plan-grade route pin, the gql-value streamed
+/// terminal), so the admission literal is never rebuilt beside them.
+pub(crate) fn run_planned_streaming(
+    g: &Graph,
+    p: &LogicalPlan,
+    cypher: &str,
+    params: &BTreeMap<String, Value>,
+    sink: &mut StreamSink<'_>,
+) -> Result<QueryResult> {
+    with_planned_admission(g, ExecRequest::new(p, params, cypher), |admission| {
+        execute_read_streaming_at(admission, sink)
     })
 }
 

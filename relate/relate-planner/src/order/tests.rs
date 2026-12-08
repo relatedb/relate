@@ -159,10 +159,13 @@ impl PatternStats for Stub {
     }
 }
 
-fn patterns_of(cypher: &str, stats: &dyn PatternStats) -> Vec<PathPattern> {
+/// Parse `cypher`, plan it with `stats`, and return the leading MATCH's
+/// patterns — the `order` test tree's shared recipe (the estimator
+/// matrix tests read a planned first hop through it too).
+pub(super) fn patterns_of(cypher: &str, stats: &dyn PatternStats) -> Vec<PathPattern> {
     let query = relate_front::parse_and_lower(cypher).unwrap();
     let plan = plan_with_stats(query, &mut |_| false, stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
         panic!("expected a leading MATCH");
     };
     patterns.clone()
@@ -677,7 +680,7 @@ fn bound_node_still_wins_over_cardinality() {
         relate_front::parse_and_lower("MATCH (h:Hub) WITH h MATCH (h)-[:R]->(t:Target) RETURN t")
             .unwrap();
     let plan = plan_with_stats(query, &mut |_| false, &stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][2] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[2] else {
         panic!("expected the second MATCH");
     };
     assert_eq!(
@@ -804,7 +807,7 @@ fn right_bound_quantified_and_var_length_patterns_reverse_to_bound_endpoint() {
     ] {
         let stmt = relate_front::parse_and_lower(query).expect("parse");
         let plan = plan_with_stats(stmt, &mut |_| false, &stats).expect("plan");
-        let second_match = match &plan.parts[0][1] {
+        let second_match = match &plan.parts[0].clauses[1] {
             relate_ir::Clause::Match { patterns, .. } => &patterns[0],
             other => panic!("expected second MATCH for {query}, got {other:?}"),
         };

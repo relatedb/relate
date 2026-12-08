@@ -160,6 +160,7 @@ fn where_and_multi_label_spellings_resolve() {
         &params,
         vec![Row::new()],
         crate::ctx::QueryCtx::new(""),
+        None,
     )
     .unwrap();
     assert_eq!(last.expect("result").rows[0][0], static_rows[0][0]);

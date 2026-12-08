@@ -213,7 +213,9 @@ pub(crate) fn complete_graph() -> Graph {
 /// decisions read (the one planning prologue every matcher test shares).
 pub(crate) fn planned_clauses(cypher: &str) -> Vec<Clause> {
     let query = parse_and_lower(cypher).unwrap();
-    relate_planner::plan(query, &mut |_| false).unwrap().parts[0].clone()
+    relate_planner::plan(query, &mut |_| false).unwrap().parts[0]
+        .clauses
+        .clone()
 }
 
 /// A planned statement's leading `MATCH` and the clauses after it — the

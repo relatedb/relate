@@ -16,6 +16,7 @@ use crate::row::Row;
 mod budget;
 mod idlists;
 mod spelled;
+mod value_frame;
 
 pub(crate) use spelled::is_internal_column;
 
@@ -27,6 +28,8 @@ pub(crate) use budget::{
 };
 pub(crate) use idlists::{intersect_ids, union_ids};
 use spelled::SpelledNames;
+use value_frame::ActiveValueStack;
+pub(crate) use value_frame::{ActiveValueFrame, ValueScopeGuard};
 
 /// The distinct labels of `labels`, in first-occurrence order — the one
 /// dedup every label-accounting walk rides (live-label bumps, net
@@ -98,6 +101,7 @@ pub struct ExecGraph<'a> {
     /// executor's synthetic columns can be told from a user's binding
     /// that spells the same prefix (REL8-1732).
     spelled: SpelledNames,
+    active_values: ActiveValueStack,
     /// The attached property store resolved for this statement (ADR-0665
     /// A/B, the per-read chain's one resolution): filled by the first
     /// property read and reused for the statement's lifetime — the
@@ -338,6 +342,7 @@ impl<'a> ExecGraph<'a> {
             transaction_clock: None,
             csv: CsvReader::new(base.csv_policy()),
             spelled: SpelledNames::default(),
+            active_values: ActiveValueStack::default(),
             serving_store: std::cell::OnceCell::new(),
         }
     }
@@ -531,12 +536,22 @@ impl<'a> ExecGraph<'a> {
     /// statement. Every statement entry calls this and nothing else; the
     /// budget tests call it with an empty plan for the reset alone.
     ///
+    /// The active VALUE stack is NOT reset here: every publication of it
+    /// is an RAII guard that pops in `Drop`, so the stack is empty at
+    /// every statement entry by construction — stated as the entry's own
+    /// assertion, so a leaked guard fails at its source instead of being
+    /// papered over by the next statement's cleanup.
+    ///
     /// The returned row is the statement's single root seed — the row its
     /// driving operator starts from, minted here so both entries take it from
     /// one home instead of fabricating it inline. A statement root drives
     /// exactly one row (ADR-0687 decision 6), which is why the plan grade
     /// measures store reads per execution and divides by no input count.
     pub(crate) fn begin_statement(&self, plan: &LogicalPlan) -> Row {
+        debug_assert!(
+            self.active_values.is_empty(),
+            "the active VALUE stack is empty at statement entry — a publication leaked its guard"
+        );
         self.csv.begin_statement();
         self.reset_statement();
         self.nested_evals().reset();

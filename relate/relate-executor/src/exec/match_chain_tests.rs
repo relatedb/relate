@@ -508,7 +508,7 @@ fn a_finished_container_is_charged_only_when_the_fold_asks() {
         .configure_expression_memory_limit(Some(8 * 1024));
     let query = parse_and_lower("MATCH (n:N) WHERE n.id > 3 RETURN count(*) AS c").unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    let clauses = &plan.parts[0];
+    let clauses = &plan.parts[0].clauses;
     let Clause::Match {
         match_mode,
         patterns,
@@ -592,7 +592,7 @@ fn rung_container_refused(query: &str) -> bool {
         .configure_expression_memory_limit(Some(64 * 1024));
     let query = parse_and_lower(query).unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    let clauses = &plan.parts[0];
+    let clauses = &plan.parts[0].clauses;
     let view = ExecGraph::read(&built.graph);
     let params = BTreeMap::new();
     let slots = ClassSlots::for_part(clauses.len());
@@ -649,7 +649,7 @@ fn a_cancelled_statement_stops_at_the_next_batch() {
     )
     .unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    let clauses = &plan.parts[0];
+    let clauses = &plan.parts[0].clauses;
     let token = CancelToken::new();
     let view = ExecGraph::read(&built.graph).with_cancel(Some(&token));
     let params = BTreeMap::new();
@@ -776,7 +776,7 @@ fn multi_batch_match_chain_reuses_stage_cache_and_matches_held() {
     //    1 start-plan miss and (n_a - 1) hits across all batches.
     let query = parse_and_lower("MATCH (b:B)<-[:R]-(a:A) RETURN b").unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    let clauses = &plan.parts[0];
+    let clauses = &plan.parts[0].clauses;
     let Clause::Match {
         match_mode,
         patterns,

@@ -4,8 +4,10 @@
 //! entry and a `CALL { … }` body reach it through. Split from the
 //! clause-validation walk so the chain policy has one home.
 
+use std::collections::HashSet;
+
 use relate_core::{Error, Result};
-use relate_ir::{Clause, Query};
+use relate_ir::{Clause, Expr, Query};
 
 use crate::binding::{next_stage_scope, Env};
 
@@ -32,11 +34,19 @@ const CONCLUDE_REFUSAL: &str =
 ///   upstream's acceptance corpus pins the opposite there — an
 ///   exporting call ending a body, and ending a `UNION` arm another
 ///   arm's `RETURN` follows — so the arm stands down for the body's
-///   whole chain.
+///   whole chain;
+/// - [`ConcludingScope::Expression`] — an expression-subquery body's
+///   chain (`EXISTS`/`COUNT`/`COLLECT`): the whole conclude rule stands
+///   down, per-part feeding check and final arm alike — a pattern-only
+///   body (`EXISTS { (n)-[:T]->(m) }`) or one concluding with a
+///   subquery call is the expression's own shape, judged by the
+///   expression's rules (the write/`FINISH` battery ran ahead of the
+///   chain), never the statement conclusion discipline.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConcludingScope {
     Judged,
     Body,
+    Expression,
 }
 
 /// The seed one whole `NEXT` chain (a planned statement, or a `CALL { … }`
@@ -68,20 +78,11 @@ pub(crate) enum ConcludingScope {
 /// body, deriving the scope-clause fact from the scope itself), and
 /// [`Self::successor`] (the one chain-advance policy).
 pub(crate) struct StageSeed {
-    pub(crate) env: Env,
+    pub(crate) scope: Scope,
     pub(crate) names: Vec<String>,
-    pub(crate) excluded_imports: std::collections::HashSet<String>,
+    pub(crate) excluded_imports: HashSet<String>,
     pub(crate) scope_clause: bool,
     pub(crate) write_history: WriteHistory,
-    /// The chain's own aggregation-import set ([`super::Scope::imports`]):
-    /// fixed once at the chain's seed and threaded unchanged through
-    /// every later stage — empty for a planned statement, a `CALL { … }`
-    /// body's declared (or whole-row) imports for a body. Never
-    /// re-derived from a later stage's `env`: a `NEXT` stage's seed
-    /// bindings already include the previous stage's exported columns
-    /// (REL8-2585), which are ordinary non-grouping variables, not
-    /// imports.
-    imports: crate::agg::Imports,
 }
 
 impl StageSeed {
@@ -89,12 +90,15 @@ impl StageSeed {
     /// write behind — the planner's entry, and nothing else.
     pub(crate) fn statement() -> Self {
         Self {
-            env: Env::new(),
+            scope: Scope::stage(
+                Env::new(),
+                crate::agg::Imports::new(),
+                super::ValueFacts::default(),
+            ),
             names: Vec::new(),
             excluded_imports: crate::names::no_excluded_imports(),
             scope_clause: false,
             write_history: WriteHistory::empty(),
-            imports: crate::agg::Imports::new(),
         }
     }
 
@@ -107,21 +111,31 @@ impl StageSeed {
     /// whole row for a naked body) — captured once, here, so a later
     /// `NEXT` stage of the body keeps exactly this set
     /// ([`Self::successor`]) rather than one re-derived from its own
-    /// larger seed.
+    /// larger seed. `enclosing` states whether VALUE definitions enclose
+    /// the body — the importing-`WITH` boundary reads it; the body's own
+    /// VALUE constants start empty here, its VALUE clauses add them as
+    /// they validate.
     pub(crate) fn body(
         scope: &relate_ir::CallScope,
         env: Env,
         names: Vec<String>,
-        excluded_imports: std::collections::HashSet<String>,
+        excluded_imports: HashSet<String>,
+        enclosing: bool,
     ) -> Self {
         let imports = env.keys().cloned().collect();
         Self {
-            env,
+            scope: Scope::stage(
+                env,
+                imports,
+                super::ValueFacts {
+                    enclosing,
+                    ..super::ValueFacts::default()
+                },
+            ),
             names,
             excluded_imports,
             scope_clause: scope.has_scope_clause(),
             write_history: WriteHistory::empty(),
-            imports,
         }
     }
 
@@ -129,13 +143,32 @@ impl StageSeed {
     /// scope wholesale — its chain starts fresh (no write behind), its
     /// own `RETURN *` expansion order is the same empty-seed derivation
     /// the arm's output names always used, no import exclusion, no scope
-    /// clause, and nothing an aggregation import
-    /// ([`Self::statement`]'s empty `imports`, which this seed keeps):
-    /// the branch shares the enclosing scope's bindings but is a fresh
-    /// stage, never one of the enclosing scope's own imports.
-    pub(crate) fn branch(env: Env) -> Self {
+    /// clause — and the enclosing VALUE constants are the exception: they
+    /// ride as the arm's aggregation imports, the arm body seeing the
+    /// VALUE bindings the enclosing statement defined, their star
+    /// exclusion carried with them. The branch shares the enclosing
+    /// scope's bindings but is a fresh stage, never one of the enclosing
+    /// scope's own imports.
+    pub(crate) fn branch(outer: &Scope) -> Self {
+        let imports = outer.value.consts.iter().cloned().collect();
         Self {
-            env,
+            scope: Scope::stage(outer.env.clone(), imports, outer.value.clone()),
+            ..Self::statement()
+        }
+    }
+
+    /// An expression-subquery body's seed (`EXISTS`/`COUNT`/`COLLECT`):
+    /// the body scope the expression checker already built (every outer
+    /// name an import, the non-entity ones shadowable — a VALUE binding
+    /// excepted), no scope clause, no import exclusion, no write behind
+    /// — and no name seed: a body-level `RETURN *` expands what the body
+    /// itself introduces, never the enclosing bindings it imports
+    /// implicitly. The body's chain validates through the same driver a
+    /// planned statement does, so the one chain-advance policy governs
+    /// it.
+    pub(crate) fn expression_body(scope: Scope) -> Self {
+        Self {
+            scope,
             ..Self::statement()
         }
     }
@@ -143,29 +176,27 @@ impl StageSeed {
     /// The seed the `NEXT` stage validates from — the one chain-advance
     /// policy: the previous stage's exported columns plus this seed's
     /// inherited names (the chained statement keeps the imported names
-    /// visible in *every* of its parts), the same exclusion set and
-    /// scope-clause fact, and `write_behind` — the previous stage's 42I25
-    /// answer. `imports` carries over unchanged (REL8-2585): a `NEXT`
-    /// stage's own exported columns join `env`/`names` to stay visible,
-    /// but they are ordinary non-grouping variables, never aggregation
-    /// imports — only the chain's original import set (empty for a
-    /// statement, a `CALL` body's declared or whole-row imports) stays
-    /// exempt from the grouping-key discipline in every later stage.
-    pub(crate) fn successor(self, output_names: &[String], write_behind: WriteHistory) -> Self {
-        let (env, names) = next_stage_scope(&self.env, &self.names, output_names);
-        Self {
-            env,
-            names,
-            write_history: write_behind,
-            ..self
-        }
-    }
-
-    /// The per-part scope this seed's `env`/`imports` build — the one
-    /// pairing of the two facts the seed owns, so a later field added
-    /// beside them has one call site to update, not every consumer.
-    pub(crate) fn stage_scope(&self) -> Scope {
-        Scope::stage(self.env.clone(), self.imports.clone())
+    /// visible in *every* of its parts), the scope-clause fact, and
+    /// `write_behind` — the previous stage's 42I25 answer. The VALUE
+    /// facts advance with the chain through the one projection transition
+    /// ([`Scope::advance_projection`]): the stage's VALUE constants stay
+    /// in `env` (visible to every later stage), and the star exclusion is
+    /// re-derived as the VALUE constants the stage did not export by
+    /// name — a later `RETURN *` expands to them again only when the
+    /// stage exported them. `imports` carries over unchanged (REL8-2585):
+    /// a `NEXT` stage's own exported columns join `env`/`names` to stay
+    /// visible, but they are ordinary non-grouping variables, never
+    /// aggregation imports — only the chain's original import set (empty
+    /// for a statement, a `CALL` body's declared or whole-row imports)
+    /// stays exempt from the grouping-key discipline in every later
+    /// stage.
+    pub(crate) fn successor(mut self, output_names: &[String], write_behind: WriteHistory) -> Self {
+        let (env, mut names) = next_stage_scope(&self.scope.env, &self.names, output_names);
+        self.scope.advance_projection(env, output_names);
+        names.retain(|name| !self.scope.value.star_excluded.contains(name));
+        self.names = names;
+        self.write_history = write_behind;
+        self
     }
 }
 
@@ -212,6 +243,7 @@ fn validate_stage_with_env(
     query: &Query,
     seed: &StageSeed,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
+    concluding: ConcludingScope,
 ) -> Result<StageValidation> {
     // No empty-`parts` arm: a `Query` invariantly carries at least one
     // part (the IR's own invariant — the shared body-descent skeleton's
@@ -232,25 +264,23 @@ fn validate_stage_with_env(
             )));
         }
     }
-    // The successor's write history folds from the parts' answers alone:
-    // each already carries the seed's incoming history (the one spelling
-    // of the fact entering the fold).
     let mut write_behind = WriteHistory::empty();
     for part in &query.parts {
+        let mut part_scope = seed.scope.clone();
+        if super::validate_value_defs(&part.value_defs, &mut part_scope, is_write_procedure)? {
+            super::in_transactions::reject_part_direct_in_transactions(part)?;
+        }
         write_behind = write_behind.union(super::validate_clauses_with_env(
             &part.clauses,
-            seed.stage_scope(),
+            part_scope,
             seed.write_history,
             is_write_procedure,
         )?);
-        // The conclude rule's clause-shaped half: a feeding clause
-        // (`clause_feeds_stream`) cannot end a part wherever the part
-        // sits. The rule's subquery arm is NOT this check's — it is the
-        // chain driver's, scoped to the conclusions live Neo4j judges.
-        if part
-            .clauses
-            .last()
-            .is_some_and(crate::clause_kind::clause_feeds_stream)
+        if concluding != ConcludingScope::Expression
+            && part
+                .clauses
+                .last()
+                .is_some_and(crate::clause_kind::clause_feeds_stream)
         {
             return Err(Error::syntax(CONCLUDE_REFUSAL));
         }
@@ -294,36 +324,27 @@ fn validate_stage_with_env(
 /// through the chain, whose later stages still see the same imports.
 pub(crate) fn validate_query_with_env(
     query: &Query,
-    seed: StageSeed,
+    mut seed: StageSeed,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     concluding: ConcludingScope,
 ) -> Result<Vec<String>> {
+    if super::validate_value_defs(&query.value_defs, &mut seed.scope, is_write_procedure)? {
+        super::in_transactions::reject_direct_in_transactions(query)?;
+    }
     let StageValidation {
         output_names,
         write_behind,
-    } = validate_stage_with_env(query, &seed, is_write_procedure)?;
-    // The scope-clause star rule for this stage, folded into the one chain
-    // walk: a scope-clause body's star arm must expand at least one name
-    // the body itself introduces. The rule is the CALL-scope export
-    // policy's (it lives in `subquery.rs`); this driver invokes it as its
-    // per-stage hook, gated by the seed's carried scope-clause fact —
-    // `CallScope::has_scope_clause()`'s answer, not a re-derivation from
-    // the exclusion set's emptiness. Running it here (rather than in a
-    // second recursion over the same chain) walks each stage once and
-    // reuses the seed names this walk already carries.
+    } = validate_stage_with_env(query, &seed, is_write_procedure, concluding)?;
     if seed.scope_clause {
         validate_stage_star_rule(query, &seed.names, &seed.excluded_imports)?;
     }
     match query.next.as_deref() {
-        // The `NEXT` tail's terminal-alias rule, once per stage — the one
-        // shared spelling, this site's text; the driver is where "a NEXT
-        // follows" is known, so the rule never rides the per-arm fold
-        // above.
         Some(next) => {
             super::refuse_unaliased_terminal_returns(
                 query,
                 "NoExpressionAlias: expression in RETURN followed by NEXT must use AS",
             )?;
+            refuse_value_const_rebind_before_next(query, &seed.scope.value.consts)?;
             validate_query_with_env(
                 next,
                 seed.successor(&output_names, write_behind),
@@ -331,9 +352,6 @@ pub(crate) fn validate_query_with_env(
                 concluding,
             )
         }
-        // The conclude rule's subquery arm, at the chain's own final
-        // stage (this driver is where that is known) and only where the
-        // caller's [`ConcludingScope`] says the conclusion is judged.
         None => {
             if concluding == ConcludingScope::Judged {
                 refuse_concluding_result_subquery(query)?;
@@ -341,6 +359,31 @@ pub(crate) fn validate_query_with_env(
             Ok(output_names)
         }
     }
+}
+
+/// The `NEXT` tail's VALUE-constant rebind rule: every terminal `RETURN`
+/// item of the stage about to hand its successor the scope — the one
+/// enumeration [`crate::names::terminal_query_return_items`] spells,
+/// conditional arm tails included — may re-export a VALUE constant only
+/// as the constant's own pass-through spelling
+/// ([`crate::binding::refuse_value_const_rebind`], the rule's one
+/// spelling, shared with the `WITH` projection boundary, which answers
+/// `Ok(())` for an empty constant set itself).
+pub(crate) fn refuse_value_const_rebind_before_next(
+    query: &Query,
+    value_consts: &HashSet<String>,
+) -> Result<()> {
+    for (index, item) in crate::names::terminal_query_return_items(query) {
+        if matches!(item.expr, Expr::Star) {
+            continue;
+        }
+        crate::binding::refuse_value_const_rebind(
+            value_consts,
+            &item.output_name(index),
+            &item.expr,
+        )?;
+    }
+    Ok(())
 }
 
 /// The conclude rule's subquery arm: the final stage's last part — the

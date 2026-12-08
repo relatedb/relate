@@ -11,11 +11,11 @@ use relate_ir::Query;
 
 use crate::ctx::QueryCtx;
 
-use super::{execute_query_seeded_in_scope, project_row, ArmColumns, BodyScope};
+use super::{execute_query_seeded_in_scope, project_row, ArmColumns, BodyEntry, BodyScope};
 use crate::eval::{bool_or_null, eval};
 use crate::exec::conditional_branches::ConditionalBranches;
 use crate::exec::row_production::body_projects_rows;
-use crate::exec::scope::refresh_rows;
+use crate::exec::scope::{refresh_rows, ExecScope};
 use crate::exec::{materialize_rows_strict, QueryResult};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
@@ -28,51 +28,37 @@ use crate::row::Row;
 /// exactly as for a non-empty one. The derivation is the planner's
 /// [`relate_planner::conditional_declared_columns`], whose empty seed is
 /// the same one the conditional's validation uses, so the executor's
-/// materialization and the plan agree by construction.
+/// materialization and the plan agree by construction. `outer_scope` — the
+/// enclosing VALUE scope whole — builds each taken branch's per-row scope
+/// through the one constructor ([`ExecScope::lifted_from`]), so the arm
+/// bodies see the VALUE bindings the enclosing statement defined.
 pub(in crate::exec) fn exec_conditional(
     graph: &ExecGraph<'_>,
     rows: Vec<Row>,
     branches: &ConditionalBranches<'_>,
     params: &BTreeMap<String, Value>,
     qctx: QueryCtx<'_>,
+    outer_scope: Option<&ExecScope>,
 ) -> Result<(Vec<Row>, QueryResult)> {
-    // One bucket per branch plus `ELSE`: the conditional's output is grouped
-    // by branch in the branches' written order (Neo4j's observed order),
-    // while each row is still driven on its own. The buckets are a
-    // retaining container: each driving row's production is charged to the
-    // running total before its rows land (ADR-0463), the same per-row
-    // charge the feed spine's hold bills.
     let mut buckets: Vec<Vec<Row>> = vec![Vec::new(); branches.bucket_count()];
     let mut retained = graph.retain_bytes(0)?;
-    // CIP-135's conditional is a per-row operator: a driving row's branch
-    // predicate is evaluated against the state its predecessors left (the
-    // taken branch body ran already), so a branch that writes is visible to
-    // the next row's `WHEN` and a branch aggregates one incoming row at a
-    // time — the NEXT-stage scenarios' "sees updates made by the branch of a
-    // previous row" shape.
     for mut row in rows {
-        // The row's element bindings were captured by the previous stage;
-        // a predecessor's branch may have relabelled or changed them since,
-        // so the predicate and the body read them again from the graph.
         refresh_rows(graph, std::slice::from_mut(&mut row));
         let Some((index, query)) = taken_branch(graph, &row, branches, params)? else {
             continue;
         };
-        // The driving row is the branch body's importing scope: its bindings
-        // stay visible through the body's whole NEXT chain (CIP-213), exactly
-        // as a `CALL (…) { … }` body's imports do
-        // (`NextStatementAcceptance` "By-table semantics: CALL and WHEN no
-        // special behavior"). No import exclusion applies, so the branch runs
-        // the body-scope core directly under `RowScope` — never the CALL
-        // clause's form ([`super::call_body`]).
+        let branch_values = outer_scope.map(|scope| scope.lifted_from(&row));
         let result = execute_query_seeded_in_scope(
             graph,
             query,
             params,
             vec![row.clone()],
             qctx,
-            BodyScope::RowScope(&row),
-            ArmColumns::DeclaredOnly(&row),
+            BodyEntry {
+                scope: BodyScope::RowScope(&row),
+                values: branch_values.as_ref(),
+                arms: ArmColumns::DeclaredOnly(&row),
+            },
         )?;
         // A body that projects no statement result (a write-only / `FINISH`
         // / DDL body) contributes no rows: its surviving seed row is a

@@ -164,6 +164,22 @@ pub(crate) fn stage_output_names<'a>(
     Ok(expected.unwrap_or_default())
 }
 
+/// Whether a `*` over `names` with `excluded` in force expands to
+/// nothing — the star-expansion relation's emptiness half, stated once
+/// in this module beside [`part_output_names`], the fold that derives
+/// the same relation over a part's accumulated scope. The two star
+/// rules read the relation from this one home, never a second
+/// hand-derivation at the rule site: the planner's
+/// `RETURN *`-requires-variables-in-scope check through this predicate
+/// over the live scope's names, and the CALL-scope body's arm rule
+/// through [`part_output_names`]' export fold.
+pub(crate) fn star_expands_nothing<'a>(
+    names: impl IntoIterator<Item = &'a String>,
+    excluded: &HashSet<String>,
+) -> bool {
+    names.into_iter().all(|name| excluded.contains(name))
+}
+
 /// Output names of one UNION arm, given the scope it starts from: the
 /// per-clause scan [`stage_output_names`] folds over the arms. A `RETURN *`
 /// expands the running scope, so the result is the arm's *exported* names —
@@ -270,6 +286,49 @@ pub(crate) fn conditional_output_names(
 /// the executor's result materialization and the plan agree by construction.
 pub fn conditional_declared_columns(branches: &[(Expr, Query)]) -> Result<Vec<String>> {
     conditional_output_names(branches, Vec::new(), &HashSet::new())
+}
+
+/// The one terminal-`RETURN` enumeration over a clause list: the last
+/// clause's `RETURN` items — the positions that are only output, never
+/// an operand of anything further — or, a part whose last clause is a
+/// conditional being a tail of arm bodies, every arm body's final
+/// stage's terminal `RETURN`s, recursively (the same arm-body descent
+/// [`conditional_output_names`] stands in for the output-name fold).
+/// The recursion set is the policy itself, never a listed variant arm:
+/// an arm body's own earlier `NEXT` boundaries are its body's own
+/// validation's, so only the arm's final stage projects into the
+/// enclosing stage's successor; a `CALL { … }` body, an expression
+/// subquery and a `FOREACH` body export through their own rules, never
+/// a terminal `RETURN` of the enclosing part. Shared by the validate
+/// layer's tail rules (the `NEXT` tail's alias and VALUE-rebind rules,
+/// [`terminal_query_return_items`]) and the planner's terminal-item
+/// derivation (`plan::plan_terminal_return_exprs`), so the one notion
+/// of "the statement's terminal `RETURN`" has one enumeration.
+pub(crate) fn terminal_clauses_return_items<'a>(
+    clauses: &'a [Clause],
+) -> Box<dyn Iterator<Item = (usize, &'a Projection)> + 'a> {
+    match clauses.last() {
+        Some(Clause::Return { items, .. }) => Box::new(items.iter().enumerate()),
+        Some(Clause::Conditional {
+            branches,
+            else_query,
+        }) => Box::new(
+            relate_ir::conditional_arm_queries(branches, else_query.as_deref())
+                .flat_map(|body| terminal_query_return_items(body.final_stage())),
+        ),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
+/// [`terminal_clauses_return_items`] over every part of `query`'s one
+/// stage — the validate layer's tail rules read this form.
+pub(crate) fn terminal_query_return_items<'a>(
+    query: &'a Query,
+) -> impl Iterator<Item = (usize, &'a Projection)> + 'a {
+    query
+        .parts
+        .iter()
+        .flat_map(|part| terminal_clauses_return_items(&part.clauses))
 }
 
 /// The declared output names of one UNION arm of a `WHEN` branch body: the

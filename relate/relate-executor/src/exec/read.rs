@@ -15,6 +15,7 @@ use crate::row::Row;
 use super::dispatch::read_parts::{
     execute_part_read_seeded, execute_part_read_streamed, streamable_part,
 };
+use super::scope::ExecScope;
 use super::{begin_statement_entry, finish_statement, walk_statement, QueryResult, ReadAdmission};
 use crate::ctx::PartStrategies;
 
@@ -84,6 +85,7 @@ fn execute_read_inner(
     let mut stream = sink.filter(|_| admission.request.plan_metrics.is_none());
     let run_part = |part_clauses: &[Clause],
                     part_seeds: Vec<Row>,
+                    part_scope: Option<&ExecScope>,
                     site: Option<PlanMetricsSite<'_>>,
                     strategies: PartStrategies<'_>| {
         execute_part_read_seeded(
@@ -93,28 +95,37 @@ fn execute_read_inner(
             part_seeds,
             entry.ctx,
             site,
+            part_scope,
             Some(strategies),
         )
     };
-    let mut result = match stream.as_deref_mut() {
+    // The one terminal-walk seam: the streamed entry answers only when a
+    // consumer is attached and the plan's shape streams (its seed row is
+    // a copy — the walk's arm owns the entry's root); every other
+    // combination runs the stage walk once, here.
+    let streamed = match stream.as_deref_mut() {
         Some(sink) => match streamable_part(plan)? {
-            Some(part) => {
-                execute_part_read_streamed(&view, part, params, vec![entry.root], entry.ctx, sink)?
-            }
-            None => walk_statement(
+            Some(part) => Some(execute_part_read_streamed(
                 &view,
-                plan,
-                vec![entry.root],
-                admission.request.plan_metrics,
-                run_part,
-            )?,
+                part,
+                params,
+                vec![entry.root.clone()],
+                entry.ctx,
+                sink,
+            )?),
+            None => None,
         },
+        None => None,
+    };
+    let mut result = match streamed {
+        Some(streamed) => streamed,
         None => walk_statement(
             &view,
             plan,
+            params,
             vec![entry.root],
             admission.request.plan_metrics,
-            run_part,
+            &run_part,
         )?,
     };
     result.stats = QueryStats::default();

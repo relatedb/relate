@@ -162,6 +162,7 @@ pub(crate) fn statement_notifications(
             part,
             &mut |clause, nested| group.push((clause, nested)),
             &mut |expr, role| exprs.push((expr, role)),
+            &mut |_| {},
         );
         staged.push((part, group));
     });

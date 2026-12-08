@@ -48,7 +48,10 @@ mod temporal;
 #[cfg(test)]
 mod tests;
 mod typematch;
+mod value_scope;
 mod vector;
+
+pub(crate) use value_scope::ValueScope;
 
 pub(crate) use aggregate::{
     fold_aggregate, needs_numbers, rewrite_horizontal_aggregates, Aggregate, FoldInput, Percentile,

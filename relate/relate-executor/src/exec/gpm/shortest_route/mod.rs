@@ -296,8 +296,7 @@ fn run_route<'a>(
     if FORCE_GPM.with(|c| c.get()) {
         return Ok(false);
     }
-    let Some(shape) = route_shape(path, filters, match_mode, used, row, ctx.params, spelling)
-    else {
+    let Some(shape) = route_shape(path, filters, match_mode, used, row, ctx, spelling) else {
         return Ok(false);
     };
     // The constructor declines (`None`) before the sink is touched, and

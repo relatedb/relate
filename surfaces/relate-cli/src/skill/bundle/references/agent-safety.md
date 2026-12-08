@@ -47,7 +47,8 @@ transaction. `--read-only` is the fence for that.
   `IS` may mix within a clause's label expressions — ADR-0456),
   `coll-zip` (the `coll.zip` function, ADR-0497's name gate — while
   off the name is the ordinary unknown-function rejection with no
-  `SHOW FUNCTIONS` row), and
+  `SHOW FUNCTIONS` row), `gql-value` (`VALUE x = 1, y = 2` constant
+  bindings at the head of a statement block, ADR-0811), and
   `ontology` — the four `db.ontology.*` procedures (ADR-0378); while it is
   disabled they fail with
   `preview feature 'ontology' is not enabled`, `SHOW PROCEDURES` omits

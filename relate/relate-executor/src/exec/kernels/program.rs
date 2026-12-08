@@ -37,9 +37,9 @@ use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{NodeBytecode, PreparedBytecode};
-use crate::eval::{binary_pure, bound_is_row_invariant, eval, orient, predicate_value_holds};
+use crate::eval::ValueScope;
+use crate::eval::{binary_pure, eval, orient, predicate_value_holds};
 use crate::overlay::ExecGraph;
-use crate::row::Row;
 
 /// One node's compiled property predicate: the bound stays an expression
 /// until the stage prepares it (the lazy, once-per-stage evaluation).
@@ -365,7 +365,8 @@ impl<'a> NodePred for &'a NodeTarget<'a> {
         Ok(match &self.prog {
             Prog::Bare => AdmissionPrepared::Bare(labels),
             Prog::Cmp { key, op, bound } => {
-                let value = eval(ctx.graph, &Row::new(), bound, ctx.params)?;
+                let seed = ctx.scope_seed();
+                let value = eval(ctx.graph, seed, bound, ctx.params)?;
                 AdmissionPrepared::Cmp(PreparedPred {
                     labels,
                     check: CmpCheck {
@@ -411,9 +412,10 @@ impl<'a> NodePred for &'a NodeTarget<'a> {
 /// `NodeTarget` reads neither, so riding one would silently drop the check.
 /// Every kernel family (chains, hub-stars, and the frontier boundary matcher)
 /// compiles node targets through this one function.
-pub(crate) fn compile_node<'a>(
+pub(crate) fn compile_node_in_scope<'a>(
     pattern: &'a NodePattern,
     grouped: &BTreeMap<SmallName, Vec<&Expr>>,
+    scope: ValueScope<'_>,
 ) -> Option<NodeTarget<'a>> {
     if pattern.where_clause.is_some() || !labels_servable(pattern) {
         return None;
@@ -429,14 +431,13 @@ pub(crate) fn compile_node<'a>(
         Some(Expr::Map(entries)) => {
             let mut out = Vec::with_capacity(entries.len());
             for (key, value) in entries {
-                if !bound_is_row_invariant(value) {
+                if !scope.bound_invariant(value) {
                     return None;
                 }
                 out.push((pattern_prop_key(&pattern.prop_keys, key), value));
             }
             out
         }
-        // A non-map property expression stays with the walker's `map_from_expr`.
         Some(_) => return None,
     };
     let prog = match (map_entries.as_slice(), conjuncts) {
@@ -447,20 +448,22 @@ pub(crate) fn compile_node<'a>(
             bound: (*value).clone(),
         },
         ([], [only]) => {
-            if let Some((_, prog)) = decode_conjunct(only) {
+            if let Some((_, prog)) = decode_conjunct_in_scope(only, scope) {
                 prog
             } else {
-                Prog::Bytecode(NodeBytecode::compile_entries_and_exprs(
+                Prog::Bytecode(NodeBytecode::compile_entries_and_exprs_in_scope(
                     pattern.variable.as_ref(),
                     std::iter::empty(),
                     std::iter::once(*only),
+                    scope,
                 )?)
             }
         }
-        _ => Prog::Bytecode(NodeBytecode::compile_entries_and_exprs(
+        _ => Prog::Bytecode(NodeBytecode::compile_entries_and_exprs_in_scope(
             pattern.variable.as_ref(),
             map_entries,
             conjuncts.iter().copied(),
+            scope,
         )?),
     };
     let bytecode = match &prog {
@@ -485,10 +488,18 @@ pub(crate) fn compile_node<'a>(
 /// row-invariant bound: the mirror policy is the shared `orient`
 /// (a property on the right of a symmetric comparison flips the operator;
 /// a property on the right of an operand-asymmetric one — `IN`, the string
-/// predicates — declines), and the bound's row-invariance, determinism,
-/// and scope-freedom are proven here once. The scan-filter chain's gate
-/// (`exec/batch.rs`) reads the same proof for its own bounds.
-pub(crate) fn decode_conjunct(expr: &Expr) -> Option<(String, Prog)> {
+/// predicates — declines), and the admission is proven here once, in both
+/// arms — the comparison's bound through [`ValueScope::admits_bound`]
+/// (invariant over the scope's constants, and the conjunct's own
+/// variable not a VALUE binding), the null check's variable through
+/// [`ValueScope::binds`] alone (it has no bound of its own) — a VALUE
+/// binding is a value, not a store node, so no kernel can read its
+/// property. The scan-filter chain's gate (`exec/batch.rs`) reads the
+/// same proof for its own bounds.
+pub(crate) fn decode_conjunct_in_scope(
+    expr: &Expr,
+    scope: ValueScope<'_>,
+) -> Option<(String, Prog)> {
     match expr {
         Expr::Unary { op, expr } => {
             let is_null = match op {
@@ -497,11 +508,14 @@ pub(crate) fn decode_conjunct(expr: &Expr) -> Option<(String, Prog)> {
                 _ => return None,
             };
             let (var, key) = var_prop_named(expr)?;
+            if scope.binds(var) {
+                return None;
+            }
             Some((var.to_string(), Prog::Null { key, is_null }))
         }
         Expr::Binary { op, left, right } if is_pred_op(*op) => {
             let ((var, key), other, op) = orient(var_prop_named, left, right, *op)?;
-            if !bound_is_row_invariant(other) {
+            if !scope.admits_bound(other, var) {
                 return None;
             }
             Some((
@@ -528,7 +542,7 @@ mod tests {
     fn where_conjuncts(cypher: &str) -> Vec<Expr> {
         let query = parse_and_lower(cypher).unwrap();
         let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-        match &plan.parts[0][0] {
+        match &plan.parts[0].clauses[0] {
             Clause::Match {
                 where_clause: Some(w),
                 ..
@@ -538,9 +552,10 @@ mod tests {
     }
 
     fn decoded(cypher: &str) -> Vec<Option<(String, Prog)>> {
+        let none = ValueScope::none();
         where_conjuncts(cypher)
             .iter()
-            .map(decode_conjunct)
+            .map(|conjunct| decode_conjunct_in_scope(conjunct, none))
             .collect()
     }
 

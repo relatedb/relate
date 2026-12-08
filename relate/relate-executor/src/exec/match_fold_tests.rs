@@ -350,7 +350,7 @@ fn a_declining_frontier_rung_offers_the_fold_nothing() {
     let query =
         parse_and_lower("MATCH (x:N)-[:T*1..]->(y:N) RETURN count(DISTINCT y) AS c").unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    let clauses = &plan.parts[0];
+    let clauses = &plan.parts[0].clauses;
     let Clause::Match {
         match_mode,
         patterns,
@@ -414,7 +414,7 @@ fn parked_fold_pairs_are_charged_against_the_expression_limit() {
         parse_and_lower("MATCH (x:N {id: 0})-[:E*1..]->(y:N) RETURN count(DISTINCT y) AS c")
             .unwrap();
     let plan = relate_planner::plan(query, &mut |_| false).unwrap();
-    let clauses = &plan.parts[0];
+    let clauses = &plan.parts[0].clauses;
     let Clause::Match {
         match_mode,
         patterns,

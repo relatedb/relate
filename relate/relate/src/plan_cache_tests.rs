@@ -416,7 +416,7 @@ fn statement_tree_holds_no_resolved_tokens() {
         .iter()
         .all(|r| r.types.iter().all(|(_, t)| *t == Token::Unresolved)));
 
-    let relate_ir::Clause::Match { patterns, .. } = &resolved.parts[0][0] else {
+    let relate_ir::Clause::Match { patterns, .. } = &resolved.parts[0].clauses[0] else {
         panic!("expected MATCH first");
     };
     assert_eq!(patterns[0].nodes[0].labels[0].1, Token::Id(TokenId(7)));

@@ -10,18 +10,6 @@
 
 use super::*;
 
-/// `check_agg_projections` under implicit grouping — the fixed scope
-/// every no-key case hands it.
-fn implicit(items: &[Projection]) -> Result<()> {
-    check_agg_projections(items, None, &Imports::new(), &Default::default())
-}
-
-/// [`implicit`]'s key-taking sibling: the same fixed imports and scope
-/// under an explicit key list.
-fn grouped_by(items: &[Projection], keys: &[Expr]) -> Result<()> {
-    check_agg_projections(items, Some(keys), &Imports::new(), &Default::default())
-}
-
 /// [`implicit`] over one aggregating item — `count(*)` composed with
 /// `expr` — the one admission call every case below makes, accepted or
 /// rejected by its two combinator wrappers.

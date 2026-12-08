@@ -244,6 +244,7 @@ pub(super) fn import_invariant_body(query: &Query, check: &HashSet<String>) -> b
         &mut |expr| {
             exprs_clean &= !crate::eval::is_row_unstable_node(expr);
         },
+        &mut |_| {},
     );
     clauses_clean && exprs_clean
 }

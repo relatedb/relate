@@ -1,7 +1,7 @@
 //! SumAcc / agg_eval tests (F-1-19: the test module outgrew the
 //! implementation file).
 
-use super::aggregate::desugar_star_keys;
+use super::aggregate::desugar_star_keys_over;
 use super::test_support::{
     agg_eval_rows, agg_fn, duration, group_with_vals, group_with_xs, percentile_fn,
 };
@@ -12,7 +12,7 @@ use crate::test_support::ints;
 use relate_core::{Error, Value};
 use relate_ir::Expr;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// The fallible form of [`run`]: the agg_eval error propagates so tests
 /// can assert it.
@@ -315,29 +315,42 @@ fn star_key_desugar_preserves_borrows_scope_and_empty_inputs() {
         ("__agg_0".into(), Value::Int(9)),
         ("a".into(), Value::Int(1)),
     ])];
-    let expanded = desugar_star_keys(
+    let nothing_excluded = HashSet::new();
+    let expanded = desugar_star_keys_over(
         &graph,
         vec![Cow::Borrowed(&star), Cow::Borrowed(&key)],
         &rows,
+        &nothing_excluded,
     );
     assert!(matches!(&expanded[0], Cow::Owned(Expr::Variable(n)) if n == "a"));
     assert!(matches!(&expanded[1], Cow::Owned(Expr::Variable(n)) if n == "b"));
     assert!(matches!(&expanded[2], Cow::Borrowed(e) if std::ptr::eq(*e, &key)));
 
-    let repeated = desugar_star_keys(&graph, vec![Cow::Borrowed(&star); 2], &rows);
+    let repeated = desugar_star_keys_over(
+        &graph,
+        vec![Cow::Borrowed(&star); 2],
+        &rows,
+        &nothing_excluded,
+    );
     assert_eq!(repeated.len(), 4);
     assert_eq!(&repeated[..2], &repeated[2..]);
 
-    let empty = desugar_star_keys(&graph, vec![Cow::Borrowed(&star)], &[]);
+    let empty = desugar_star_keys_over(&graph, vec![Cow::Borrowed(&star)], &[], &nothing_excluded);
     assert!(matches!(empty.as_slice(), [Cow::Borrowed(Expr::Star)]));
-    assert!(desugar_star_keys(&graph, vec![], &[]).is_empty());
-    assert!(desugar_star_keys(&graph, vec![Cow::Borrowed(&star)], &[Row::new()]).is_empty());
-    let no_star = desugar_star_keys(&graph, vec![Cow::Borrowed(&key)], &[]);
+    assert!(desugar_star_keys_over(&graph, vec![], &[], &nothing_excluded).is_empty());
+    assert!(desugar_star_keys_over(
+        &graph,
+        vec![Cow::Borrowed(&star)],
+        &[Row::new()],
+        &nothing_excluded
+    )
+    .is_empty());
+    let no_star = desugar_star_keys_over(&graph, vec![Cow::Borrowed(&key)], &[], &nothing_excluded);
     assert!(matches!(no_star.as_slice(), [Cow::Borrowed(e)] if std::ptr::eq(*e, &key)));
 
     let no_star = vec![Cow::Borrowed(&key)];
     let allocation = no_star.as_ptr();
-    let no_star = desugar_star_keys(&graph, no_star, &rows);
+    let no_star = desugar_star_keys_over(&graph, no_star, &rows, &nothing_excluded);
     assert_eq!(no_star.as_ptr(), allocation);
     assert!(matches!(no_star.as_slice(), [Cow::Borrowed(e)] if std::ptr::eq(*e, &key)));
 }

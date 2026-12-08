@@ -31,7 +31,10 @@ use relate_parser::{
 };
 use std::collections::BTreeMap;
 
-use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDescent};
+use crate::ast::stmt_ref::StmtRef;
+use crate::ast::tree::{
+    unparen, walk_clause_list_tree_with_clauses, walk_value_def_exprs, SubqueryDescent,
+};
 
 use super::boolean_position::boolean_operand_check;
 use super::static_arithmetic::expr_is_bare_var;
@@ -42,12 +45,20 @@ use super::static_literal::{
     MAP_OR_NULL, STRING_OR_NULL,
 };
 
-/// Apply this module's static argument checks to one statement node's
-/// clauses (the module contract above).
+/// Apply this module's static argument checks to one statement node: the
+/// VALUE-definition binding expressions and the node's clauses — the
+/// pairing the per-statement battery reads once, here, never as two
+/// call-site halves whose order is policy the battery owns.
 pub fn validate_static_call_types(
-    clauses: &[Clause],
+    stmt: StmtRef<'_>,
     preview: PreviewFeatures,
 ) -> Result<(), EngineError> {
+    // The VALUE-definition expressions first (the historical battery
+    // order): the node's span is the position of a call rule that names
+    // no operand (ADR-0800), the same contract the clause walk keeps.
+    walk_value_def_exprs(stmt.all_value_defs(), &mut |e| {
+        at_node(e, check_static_call(e, preview))
+    })?;
     // Every expression of this node's clause shapes (the page stages
     // included) and the two clause-shaped checks (path selectors, `IN
     // TRANSACTIONS` concurrency) — one walk, one traversal. Nested
@@ -55,7 +66,7 @@ pub fn validate_static_call_types(
     // visits each as its own node, so entering them would re-check every
     // body once per ancestor.
     walk_clause_list_tree_with_clauses(
-        clauses,
+        stmt.clauses(),
         SubqueryDescent::Opaque,
         // The node's span is the position of a call rule that names no
         // operand (ADR-0800).
@@ -424,7 +435,7 @@ mod tests {
 
     fn parse_and_check_static_calls(query: &str) -> Result<(), EngineError> {
         let stmt = relate_parser::parse(query).expect("parse");
-        validate_static_call_types(&stmt.clauses, PreviewFeatures::none())
+        validate_static_call_types(StmtRef::Real(&stmt), PreviewFeatures::none())
     }
 
     fn assert_rejected(queries: &[&str]) {

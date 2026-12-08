@@ -872,6 +872,7 @@ mod show;
 mod spans;
 mod statement;
 mod types;
+mod value_defs;
 
 // The map-literal key grammar lives in its own leaf; imported here so
 // the subtree's `use super::*` glob imports see it unchanged.

@@ -8,8 +8,8 @@ use relate_ir::{Clause, LabelExpr};
 use relate_names::{SmallName, Token};
 use relate_planner::{clause_mutates_store, clause_writes_store, plan_any_clause, LogicalPlan};
 
-use crate::metrics::{PlanMetricsSink, PlanMetricsSite};
-
+use crate::ctx::PartStrategies;
+use crate::metrics::PlanMetricsSite;
 use crate::row::Row;
 
 // The instrumentation cluster (LABS-448's extraction) — one private
@@ -150,6 +150,7 @@ mod seeded_count;
 mod seeded_count_tests;
 pub(crate) mod shortest_eval;
 pub(crate) mod sink;
+mod stage_walk;
 mod stats_short_circuit;
 pub(crate) mod subquery_eval;
 pub(crate) mod top_k;
@@ -232,30 +233,36 @@ pub fn plan_mutates_store(plan: &LogicalPlan) -> bool {
 }
 
 /// Record on the statement's view every name the plan declares — the one
-/// per-clause vocabulary ([`scope::clause_declared_names`]) folded
-/// cumulatively over the same canonical plan walk
-/// ([`plan_mutates_store`]'s `plan_any_clause`), nested bodies (`CALL { … }`,
-/// `FOREACH`, expression subqueries) included, so the set is complete
-/// before any clause runs and does not depend on which body has run. A
-/// name declared only in a nested body is therefore declared
-/// statement-wide; no synthetic column can carry it, because every
-/// synthetic prefix is chosen past the declared set
-/// ([`ExecGraph::uncolliding_prefix`]). Cumulative: a name dropped by a
-/// later `WITH` stays declared, since rows between the two still carry it.
-/// Called only by [`ExecGraph::begin_statement`], so the reset and this
-/// seeding are one operation no entry can split.
+/// per-clause vocabulary ([`scope::clause_declared_names`]) and every
+/// VALUE definition binding, both folded over the one canonical plan
+/// descent: [`relate_planner::walk_plan`]'s clause sink and binding sink
+/// (the IR walk's own VALUE-binding coverage — stage, part and
+/// nested-body alike), so the set is complete before any clause runs and
+/// does not depend on which body has run. A name declared only in a
+/// nested body is therefore declared statement-wide; no synthetic
+/// column can carry it, because every synthetic prefix is chosen past
+/// the declared set ([`ExecGraph::uncolliding_prefix`]). Cumulative: a
+/// name dropped by a later `WITH` stays declared, since rows between
+/// the two still carry it. Called only by [`ExecGraph::begin_statement`],
+/// so the reset and this seeding are one operation no entry can split.
 pub(crate) fn declare_plan_names(graph: &ExecGraph<'_>, plan: &LogicalPlan) {
-    plan_any_clause(plan, &mut |clause| {
-        let names = scope::clause_declared_names(clause);
-        graph.declare_names(names.iter().map(String::as_str));
-        false
-    });
+    relate_planner::walk_plan(
+        plan,
+        &mut |clause| {
+            let names = scope::clause_declared_names(clause);
+            graph.declare_names(names.iter().map(String::as_str));
+        },
+        &mut |_| {},
+        &mut |name| {
+            name.with_str(|text| graph.declare_names(std::iter::once(text)));
+        },
+    );
 }
 
-use crate::ctx::PartStrategies;
 use dispatch::run_clauses;
-use scope::visible_keys;
+use scope::{visible_keys, ExecScope};
 pub(crate) use shortest_eval::{eval_shortest, ShortestWant};
+use stage_walk::walk_statement;
 pub(crate) use subquery_eval::{eval_collect_query, eval_count_query, eval_exists_query};
 
 use crate::ctx::QueryCtx;
@@ -470,29 +477,37 @@ fn execute_at(
 /// [`finish_statement`] unchanged.
 fn run_statement(graph: &ExecGraph<'_>, request: &ExecRequest<'_>) -> Result<(QueryResult, bool)> {
     let entry = begin_statement_entry(graph, request)?;
+    let run_part = |part_clauses: &[Clause],
+                    part_seeds: Vec<Row>,
+                    part_scope: Option<&ExecScope>,
+                    site: Option<PlanMetricsSite<'_>>,
+                    strategies: PartStrategies<'_>|
+     -> Result<QueryResult> {
+        let (mut rows, last) = run_clauses(
+            graph,
+            part_clauses,
+            request.params,
+            part_seeds,
+            entry.ctx,
+            site,
+            part_scope,
+            Some(strategies),
+        )?;
+        Ok(call::concluding_part_result(
+            graph,
+            part_clauses,
+            &mut rows,
+            last,
+            graph.stats(),
+        ))
+    };
     let result = walk_statement(
         graph,
         request.plan,
+        request.params,
         vec![entry.root],
         request.plan_metrics,
-        |part_clauses, part_seeds, site, strategies| {
-            let (mut rows, last) = run_clauses(
-                graph,
-                part_clauses,
-                request.params,
-                part_seeds,
-                entry.ctx,
-                site,
-                Some(strategies),
-            )?;
-            Ok(call::concluding_part_result(
-                graph,
-                part_clauses,
-                &mut rows,
-                last,
-                graph.stats(),
-            ))
-        },
+        &run_part,
     )?;
     Ok((result, entry.attempted))
 }
@@ -725,102 +740,6 @@ impl<'a> RowFeed<'a> {
     }
 }
 
-/// One statement's stage walk — the one spelling both statement entries run
-/// after their prelude (ADR-0344 phase 2 review): the walk starts at the
-/// plan's root stage over the entry's seeds, folds each stage's parts
-/// through the entry's per-part runner, and recurses into the NEXT stage with
-/// the shared seeding policy (ADR-0287) and the stage count (the tree's stage
-/// numbering: the root is stage 1, every NEXT link one later). Each part's
-/// PROFILE site is derived here, where the `(stage, part)` key is known — the
-/// sink the admission attached and the part's own numbers, one fact — and
-/// the statement's constructor-memo facts are reported once the walk
-/// finished. The entries supply only the per-part runner: the write path's
-/// clause loop with its concluding result, the read path's read part.
-fn walk_statement(
-    graph: &ExecGraph<'_>,
-    plan: &LogicalPlan,
-    seeds: Vec<Row>,
-    sink: Option<&dyn PlanMetricsSink>,
-    run_part: impl Fn(
-        &[Clause],
-        Vec<Row>,
-        Option<PlanMetricsSite<'_>>,
-        PartStrategies<'_>,
-    ) -> Result<QueryResult>,
-) -> Result<QueryResult> {
-    fn walk_stages(
-        plan: &LogicalPlan,
-        stage: usize,
-        seeds: Vec<Row>,
-        sink: Option<&dyn PlanMetricsSink>,
-        run_part: &impl Fn(
-            &[Clause],
-            Vec<Row>,
-            Option<PlanMetricsSite<'_>>,
-            PartStrategies<'_>,
-        ) -> Result<QueryResult>,
-    ) -> Result<QueryResult> {
-        let site = |part: usize| sink.map(|sink| PlanMetricsSite::at(sink, stage, part));
-        // A stage with one part consumes the seeds. Later parts of a UNION
-        // each need the same bag, so those plans still clone it.
-        let result = if plan.parts.len() == 1 {
-            run_part(
-                plan.parts[0].as_slice(),
-                seeds,
-                site(0),
-                PartStrategies::for_part(plan, 0),
-            )?
-        } else {
-            union::fold_parts(plan, |part, part_clauses| {
-                run_part(
-                    part_clauses,
-                    seeds.clone(),
-                    site(part),
-                    PartStrategies::for_part(plan, part),
-                )
-            })?
-        };
-        match &plan.next {
-            Some(next) => walk_stages(
-                next,
-                stage + 1,
-                next_seeds(&result, plan.parts.iter().map(|p| p.as_slice())),
-                sink,
-                run_part,
-            ),
-            None => Ok(result),
-        }
-    }
-    let result = walk_stages(plan, 1, seeds, sink, &run_part)?;
-    report_statement_memos(graph, sink);
-    Ok(result)
-}
-
-/// Hand the statement's constructor-memo facts (ADR-0654 §3) to the
-/// PROFILE sink once the statement finished: they serve any expression, so
-/// they belong to the statement, not to an operator. A non-PROFILE
-/// statement has no sink and reads nothing.
-fn report_statement_memos(graph: &ExecGraph<'_>, sink: Option<&dyn PlanMetricsSink>) {
-    if let Some(sink) = sink {
-        sink.record_statement_memos(graph.construct_memo_record());
-    }
-}
-
-/// The NEXT-stage seeding policy (one spelling, every NEXT-chain walker
-/// reads it — both pass their parts iterator, plan-level or subquery):
-/// the stage's result rows, or — for a stage whose unit output is a
-/// single row (ADR-0287) — one empty seed so the next stage still runs.
-pub(crate) fn next_seeds<'p>(
-    result: &QueryResult,
-    parts: impl Iterator<Item = &'p [Clause]>,
-) -> Vec<Row> {
-    let mut seeds = result_seed_rows(result);
-    if seeds.is_empty() && row_production::parts_have_unit_output(parts) {
-        seeds.push(Row::new());
-    }
-    seeds
-}
-
 #[cfg(test)]
 mod aggregate_avg_tests;
 #[cfg(test)]
@@ -859,6 +778,8 @@ mod far_node_tests;
 mod foreach;
 #[cfg(test)]
 mod foreach_tests;
+#[cfg(test)]
+mod gql_value_tests;
 pub mod graph_stats;
 #[cfg(test)]
 mod graph_stats_key_tests;

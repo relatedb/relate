@@ -9,6 +9,7 @@ mod conditionals;
 mod cypher_prefix;
 mod expressions;
 mod gql_for;
+mod gql_value;
 mod graph_types;
 mod hybrid_search;
 mod insert;

@@ -6,28 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use relate_core::{Result, Value};
-
 use super::dispatch::read_parts::streamable_part;
-use super::test_support::build;
-use super::{execute_read_streaming_at, ExecRequest, GradeProbe, ReadAdmission};
-use crate::consumer::{BatchFlow, RowConsumer, StreamSink};
-
-/// The consumer a streamed read's rows reach: counts them, never stops.
-struct CountingConsumer {
-    rows: usize,
-}
-
-impl RowConsumer for CountingConsumer {
-    fn columns(&mut self, _columns: &[String]) -> Result<()> {
-        Ok(())
-    }
-
-    fn batch(&mut self, rows: Vec<Vec<Value>>) -> Result<BatchFlow> {
-        self.rows += rows.len();
-        Ok(BatchFlow::Continue)
-    }
-}
+use super::test_support::{build, run_planned_streaming, CountingConsumer};
+use super::GradeProbe;
+use crate::consumer::StreamSink;
 
 /// A streamed scan bypasses the seeded entries, yet every store read it
 /// performs lands before the probe's reading is taken — never a zero reading
@@ -47,23 +29,10 @@ fn a_streamed_scan_reads_the_store_before_the_reading_is_taken() {
         streamable_part(&plan).unwrap().is_some(),
         "the fixture must route through the streamed part this test pins"
     );
-    let pin = built.graph.pin_now().unwrap();
-    let schema = built.graph.schema_snapshot();
-    let mut consumer = CountingConsumer { rows: 0 };
+    let mut consumer = CountingConsumer::default();
     let mut sink = StreamSink::new(&mut consumer);
     let probe = GradeProbe::begin();
-    execute_read_streaming_at(
-        &ReadAdmission {
-            graph: &built.graph,
-            snapshot_ts: pin.ts(),
-            schema: &schema,
-            request: ExecRequest::new(&plan, &BTreeMap::new(), cypher),
-            cancel: None,
-            ontology_document: None,
-        },
-        &mut sink,
-    )
-    .unwrap();
+    run_planned_streaming(&built.graph, &plan, cypher, &BTreeMap::new(), &mut sink).unwrap();
     let reads = probe.finish();
     assert_eq!(consumer.rows, 3, "the streamed terminal fed every row");
     assert!(

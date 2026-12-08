@@ -8,7 +8,7 @@
 //! - `MorselPipeline` / `FrontierNfa` / `Walker` on remaining shapes.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use relate_ir::{is_agg_expr, path_pattern_vars, Clause, Expr, MatchMode, PathPattern, Projection};
 use relate_names::{NamedToken, SmallName};
@@ -200,14 +200,16 @@ fn per_row_expand_cost(
     apply_hop_bound(1, start_node, rel, seed_is_start, stats).max(1)
 }
 
-/// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` map for one stage's parts.
+/// Populate the per-`(part_idx, clause_idx)` `MatchStrategy` map for one
+/// stage's parts — [`crate::plan::MatchStrategyMap`], the table's one
+/// type spelling, on the producing side too.
 pub(crate) fn plan_match_strategies(
-    parts: &[Vec<Clause>],
+    parts: &[crate::plan::PlanPart],
     stats: &dyn PatternStats,
-) -> BTreeMap<(usize, usize), MatchStrategy> {
-    let mut strategies = BTreeMap::new();
-    for (part_idx, clauses) in parts.iter().enumerate() {
-        plan_part_strategies(part_idx, clauses, stats, &mut strategies);
+) -> crate::plan::MatchStrategyMap {
+    let mut strategies = crate::plan::MatchStrategyMap::new();
+    for (part_idx, part) in parts.iter().enumerate() {
+        plan_part_strategies(part_idx, &part.clauses, stats, &mut strategies);
     }
     strategies
 }
@@ -300,7 +302,7 @@ fn plan_part_strategies(
     part_idx: usize,
     clauses: &[Clause],
     stats: &dyn PatternStats,
-    out: &mut BTreeMap<(usize, usize), MatchStrategy>,
+    out: &mut crate::plan::MatchStrategyMap,
 ) {
     let mut scope: Vec<String> = Vec::new();
     let mut bound: HashSet<String> = HashSet::new();

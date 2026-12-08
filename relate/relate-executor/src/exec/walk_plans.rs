@@ -225,6 +225,7 @@ mod tests {
             where_clause,
             ..
         } = plan.parts[0]
+            .clauses
             .iter()
             .find(|c| matches!(c, Clause::Match { .. }))
             .expect("expected MATCH clause")

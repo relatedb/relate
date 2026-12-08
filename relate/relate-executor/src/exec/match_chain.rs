@@ -67,8 +67,7 @@ use crate::row::Row;
 use super::match_arm::hash_join_disabled;
 
 use super::aggregate::Aggregation;
-use super::classification::{ProjectionClass, ProjectionShape};
-use super::feed::RowStream;
+use super::classification::ProjectionClass;
 use super::match_clause::{
     charge_and_fold, run_match_operator_ladder, LadderRun, MatchClauseInputs,
 };
@@ -78,13 +77,12 @@ use super::match_stage_cache::MatchStageCache;
 use super::pattern_policies::{MatchFold, RowFold};
 use super::profile_chain::{CountingFold, StageStats};
 use super::project::{
-    maps_each_row, open_match_fold, project_classed, streams_into_projection, ProjectionInput,
-    RowSource,
+    maps_each_row, open_match_fold, project_scoped_batch, streams_into_projection, RowSource,
 };
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
-use super::scope::{carry_scope_bindings, ProjectionFields};
+use super::scope::{ExecScope, ProjectionFields};
 use super::sink::{sinkable_projection, SinkProjection};
-use super::{RowFeed, StageDelta};
+use super::StageDelta;
 
 /// The most rows a stage buffers before it runs its transform over them
 /// (ADR-0555: bounded batches, low hundreds by default).
@@ -117,11 +115,17 @@ enum Transform<'a> {
         /// declines) shared across all streaming batches of this read-only stage.
         cache: Box<MatchStageCache<'a>>,
     },
-    /// A projection-only `WITH`.
+    /// A projection-only `WITH`: the classification (carrying this
+    /// stage's star exclusion) and the clause-loop scope the stage runs
+    /// under, owned — the stage outlives the arm that classified it, so
+    /// a borrowed scope would pin the clause loop's working copy against
+    /// its WITH-boundary advance. The owned scope is the run's advanced
+    /// working copy ([`stage_run`] steps its star exclusion after each
+    /// accepted `WITH`), so the class's exclusion and the scope's are
+    /// one fact, never a snapshot beside a cursor.
     With {
         class: ProjectionClass<'a>,
-        /// The importing subquery's scope bindings a `WITH` must keep.
-        scope: Option<&'a Row>,
+        scope: Option<ExecScope>,
     },
 }
 
@@ -233,12 +237,15 @@ pub(crate) struct MatchChain<'a> {
 /// A plain `MATCH` is a stage unless the held path serves it better: the
 /// fold family taking it with its aggregate, a limit cap stopping its walk,
 /// or any shape a per-batch run would not serve identically. A `WITH` is a
-/// stage when it only maps rows.
+/// stage when it only maps rows; its class reads the star exclusion off
+/// the working scope the run advances — the one authority, never a
+/// separately stepped cursor.
 fn stage_transform<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
-    scope: Option<&'a Row>,
+    scope: Option<&ExecScope>,
 ) -> Result<Option<Transform<'a>>> {
+    let value_scope = ctx.value_scope();
     match &clauses[0] {
         Clause::Match {
             optional,
@@ -279,7 +286,7 @@ fn stage_transform<'a>(
                 // The fold family answers a `MATCH` plus its aggregate in one
                 // pass over the whole entering row set; a rung that would take
                 // this clause keeps it out of the streaming stages.
-                if fold_would_take(graph, clauses, params)? {
+                if fold_would_take(graph, clauses, params, value_scope)? {
                     return Ok(None);
                 }
             }
@@ -303,10 +310,11 @@ fn stage_transform<'a>(
             if !maps_each_row(&spec) {
                 return Ok(None);
             }
-            // One classification for the run: every batch projects through
-            // it, so a closed item evaluates once per run (ADR-0768).
-            let class = ProjectionClass::new(ctx.graph, &spec, ProjectionShape::decide(&spec)?);
-            Ok(Some(Transform::With { class, scope }))
+            let class = super::project::classed(ctx.graph, &spec, scope)?;
+            Ok(Some(Transform::With {
+                class,
+                scope: scope.cloned(),
+            }))
         }
         _ => Ok(None),
     }
@@ -319,24 +327,52 @@ fn stage_transform<'a>(
 fn stage_run<'a>(
     ctx: ExecCtx<'a>,
     clauses: &'a [Clause],
-    scope: Option<&'a Row>,
-) -> Result<Vec<Transform<'a>>> {
+    scope: Option<&ExecScope>,
+) -> Result<(Vec<Transform<'a>>, Option<ExecScope>)> {
+    // The run's working scope: cloned from the entry scope once and its
+    // star exclusion advanced after each accepted `WITH` stage through
+    // the scope's own classification-time advance
+    // ([`ExecScope::advance_exclusion_for_with`] — the same stepping
+    // [`ExecScope::advance_for_with`] performs, without the frame
+    // re-publish: the chain classifies before it runs). The `WITH` a
+    // stage owns is this advanced scope, so the class's exclusion and
+    // the scope's are one fact — and the run's final scope is returned,
+    // never dropped: the barrier after the chain consumes clauses whose
+    // classification must see the advances the chain already made.
+    let mut cur_scope = scope.cloned();
     let mut run = Vec::new();
     while run.len() < MAX_STAGES {
         let Some(rest) = clauses.get(run.len()..).filter(|rest| !rest.is_empty()) else {
             break;
         };
-        let Some(transform) = stage_transform(ctx.at_clause_offset(run.len()), rest, scope)? else {
+        let Some(transform) =
+            stage_transform(ctx.at_clause_offset(run.len()), rest, cur_scope.as_ref())?
+        else {
             break;
         };
+        if let (Some(cur), Transform::With { class, .. }) = (&mut cur_scope, &transform) {
+            cur.advance_exclusion_for_with(class.fields.items);
+        }
         run.push(transform);
     }
+    let mut popped = false;
     while matches!(run.last(), Some(Transform::With { .. }))
         && !streams_into_projection(clauses.get(run.len()))
     {
         run.pop();
+        popped = true;
     }
-    Ok(run)
+    if popped {
+        cur_scope = scope.cloned();
+        if let Some(cur) = &mut cur_scope {
+            for transform in &run {
+                if let Transform::With { class, .. } = transform {
+                    cur.advance_exclusion_for_with(class.fields.items);
+                }
+            }
+        }
+    }
+    Ok((run, cur_scope))
 }
 
 /// Per-clause classification slots for one query part.
@@ -380,23 +416,30 @@ pub(crate) fn open_match_chain<'a>(
     clauses: &'a [Clause],
     slots: &'a ClassSlots<'a>,
     base_idx: usize,
-    scope: Option<&'a Row>,
+    scope: Option<&ExecScope>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchChain<'a>>> {
-    let mut transforms = stage_run(ctx.at_clause_offset(1), &clauses[1..], scope)?;
+    let (mut transforms, run_scope) = stage_run(ctx.at_clause_offset(1), &clauses[1..], scope)?;
     let stages = transforms.len();
     if stages == 0 {
         return Ok(None);
     }
     let ExecCtx { graph, params, .. } = ctx;
-    // The run's consumer: the barrier after it. An aggregating clause is
-    // fed directly; any other receives the last stage's bounded sink or
-    // retained output.
     let after = clauses.get(1 + stages);
     let after_idx = base_idx + 1 + stages;
     let terminal = match after {
         Some(next) => {
-            match open_match_fold(graph, Some(next), slots.slot(after_idx), params, scope)? {
+            // The barrier's fold classifies under the run's advanced
+            // scope — the WITH boundaries the chain consumed are already
+            // stepped past it, exactly as the clause loop's own scope
+            // will be when the barrier's clause runs.
+            match open_match_fold(
+                graph,
+                Some(next),
+                slots.slot(after_idx),
+                params,
+                run_scope.as_ref(),
+            )? {
                 Some(fold) => Next::Fold(Box::new(fold)),
                 None => {
                     // A last `MATCH` owns the barrier's sink projection. When that
@@ -552,18 +595,12 @@ impl<'a> Stage<'a> {
                 rows
             }
             Transform::With { class, scope } => {
-                let mut rows = project_classed(
-                    self.ctx,
-                    class,
-                    ProjectionInput::Feed(RowFeed::Held(RowStream::held(batch))),
-                    false,
-                    *scope,
-                )?;
-                // An importing subquery's scope bindings survive a `WITH`.
-                if let Some(scope) = scope {
-                    carry_scope_bindings(&mut rows, scope);
-                }
-                rows
+                // The frame is published from the transform's own scope —
+                // the one authority the run advances — never the class's
+                // classification-time snapshot of the same set: the one
+                // scoped-batch seam ([`super::project::project_scoped_batch`])
+                // states it.
+                project_scoped_batch(self.ctx, class, scope.as_ref(), batch)?
             }
         };
         rows.into_iter()
@@ -754,7 +791,7 @@ pub(crate) fn open_match_consumer<'a>(
     clauses: &'a [Clause],
     slots: &'a ClassSlots<'a>,
     base_idx: usize,
-    scope: Option<&'a Row>,
+    scope: Option<&ExecScope>,
     record: Option<ParkedRecord<'a>>,
 ) -> Result<Option<MatchConsumer<'a>>> {
     let ExecCtx { graph, params, .. } = ctx;

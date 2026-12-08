@@ -17,10 +17,9 @@ use relate_ir::{is_pred_op, var_prop_named, BinaryOp, Expr, UnaryOp};
 use relate_names::{NamedToken, SmallName};
 
 use crate::ctx::ExecCtx;
-use crate::eval::{
-    binary_pure, bound_is_row_invariant, eval, flip_cmp, left_decides, predicate_value_holds, unary,
-};
-use crate::row::Row;
+use crate::eval::ValueScope;
+use crate::eval::{binary_pure, eval, flip_cmp, left_decides};
+use crate::eval::{predicate_value_holds, unary};
 
 /// Maximum instruction count admitted by a single compiled node predicate.
 /// Expressions exceeding this budget decline cleanly to the general walker.
@@ -50,8 +49,10 @@ enum Op {
     JumpIfDecided { decisive: bool, target: u16 },
 }
 
-/// A compiled single-node predicate program over one variable.
-#[derive(Clone, Debug)]
+/// A compiled single-node predicate program over one variable. The
+/// empty program every constructor starts from is [`Self::default`], the
+/// one spelling of the zeroed program.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct NodeBytecode {
     ops: Vec<Op>,
     keys: Vec<NamedToken>,
@@ -73,67 +74,80 @@ enum Operand<'e> {
     Bound(&'e Expr),
 }
 
-fn operand<'e>(var: &SmallName, expr: &'e Expr) -> Option<Operand<'e>> {
+/// One comparison operand: the node's own property, or a bound the scope
+/// admits ([`ValueScope::admits_bound`] — invariant, and not a VALUE
+/// binding of the node's own variable).
+fn operand<'e>(var: &SmallName, expr: &'e Expr, scope: ValueScope<'_>) -> Option<Operand<'e>> {
     if let Some((v, key)) = var_prop_named(expr) {
         if v == var {
             Some(Operand::Prop(key))
         } else {
             None
         }
-    } else if bound_is_row_invariant(expr) {
+    } else if scope.admits_bound(expr, var) {
         Some(Operand::Bound(expr))
     } else {
         None
     }
 }
 
-type PreparedParts = (Vec<Value>, Vec<Value>, Vec<Vec<Option<Value>>>);
+/// The once-evaluated stage parts [`PreparedBytecode`] is assembled
+/// from, as one named record: the row-invariant constants, the reused
+/// evaluation stack, and the per-key scratch buffers — three vectors of
+/// which two are `Vec<Value>` distinguished only by role, so the names
+/// carry what positions cannot.
+struct PreparedParts {
+    consts: Vec<Value>,
+    stack: Vec<Value>,
+    prop_buffers: Vec<Vec<Option<Value>>>,
+}
 
 impl NodeBytecode {
     /// Compile a list of `(key, value)` property-map equality entries plus
-    /// optional additional conjuncts (all over `var`) into one [`NodeBytecode`].
+    /// optional additional conjuncts (all over `var`) into one
+    /// [`NodeBytecode`], against the VALUE `scope` the clause runs under.
     ///
     /// `var` may be `None` when the node pattern is anonymous and only
     /// property-map entries are present; if any `conjuncts` are supplied
     /// without a variable name, compilation declines (`None`).
-    pub(crate) fn compile_entries_and_exprs<'a>(
+    pub(crate) fn compile_entries_and_exprs_in_scope<'a>(
         var: Option<&SmallName>,
         entries: impl IntoIterator<Item = (NamedToken, &'a Expr)>,
         conjuncts: impl IntoIterator<Item = &'a Expr>,
+        scope: ValueScope<'_>,
     ) -> Option<Self> {
-        let mut code = Self {
-            ops: Vec::new(),
-            keys: Vec::new(),
-            consts: Vec::new(),
-        };
+        let mut code = Self::default();
         for (key, value) in entries {
+            // The entry protocol's one admission: a map entry's bound has
+            // no conjunct variable of its own, so scope-invariance is the
+            // whole proof — stated here, at the protocol's entry, never
+            // re-proven deeper in the compiler.
+            if !scope.bound_invariant(value) {
+                return None;
+            }
             code.emit_conjunct(|c| c.emit_prop_cmp(key, BinaryOp::Eq, value))?;
         }
         for expr in conjuncts {
             let var = var?;
-            code.emit_conjunct(|c| c.emit_bool(var, expr, 0))?;
+            code.emit_conjunct(|c| c.emit_bool(var, expr, 0, scope))?;
         }
         (!code.ops.is_empty()).then_some(code)
     }
 
-    /// Compile a single comparison predicate into bytecode.
+    /// Compile a single comparison predicate into bytecode. The bound
+    /// arrives admission-proven — the kernel's entry collection
+    /// (`exec/kernels/program.rs`) proves
+    /// [`ValueScope::bound_invariant`] once beside the `Prog::Cmp` form
+    /// it compiles to the same bound.
     pub(crate) fn from_cmp(key: NamedToken, op: BinaryOp, bound: &Expr) -> Option<Self> {
-        let mut code = Self {
-            ops: Vec::new(),
-            keys: Vec::new(),
-            consts: Vec::new(),
-        };
+        let mut code = Self::default();
         code.emit_prop_cmp(key, op, bound)?;
         Some(code)
     }
 
     /// Compile a single null-check predicate into bytecode.
     pub(crate) fn from_null(key: NamedToken, is_null: bool) -> Option<Self> {
-        let mut code = Self {
-            ops: Vec::new(),
-            keys: Vec::new(),
-            consts: Vec::new(),
-        };
+        let mut code = Self::default();
         let k = code.intern_key(key)?;
         code.push_op(Op::LoadProp(k))?;
         code.push_op(Op::Unary(if is_null {
@@ -145,38 +159,53 @@ impl NodeBytecode {
     }
 
     fn prepare_parts(&self, ctx: ExecCtx<'_>) -> Result<PreparedParts> {
-        let empty = Row::new();
+        let seed = ctx.scope_seed();
         let mut consts = Vec::with_capacity(self.consts.len());
         for expr in &self.consts {
-            consts.push(eval(ctx.graph, &empty, expr, ctx.params)?);
+            consts.push(eval(ctx.graph, seed, expr, ctx.params)?);
         }
         let mut prop_buffers = Vec::with_capacity(self.keys.len());
         for _ in 0..self.keys.len() {
             prop_buffers.push(Vec::new());
         }
-        Ok((consts, Vec::with_capacity(8), prop_buffers))
+        Ok(PreparedParts {
+            consts,
+            stack: Vec::with_capacity(8),
+            prop_buffers,
+        })
     }
 
     /// Lazily evaluate all row-invariant constant operands once per stage.
     pub(crate) fn prepare(&self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'_>> {
-        let (consts, stack, prop_buffers) = self.prepare_parts(ctx)?;
-        Ok(PreparedBytecode {
-            code: Cow::Borrowed(self),
-            consts,
-            stack,
-            prop_buffers,
-        })
+        Ok(Self::assemble(
+            self.prepare_parts(ctx)?,
+            Cow::Borrowed(self),
+        ))
     }
 
     /// Prepare a stage-owned [`PreparedBytecode`] directly from an owned [`NodeBytecode`].
     pub(crate) fn prepare_owned(self, ctx: ExecCtx<'_>) -> Result<PreparedBytecode<'static>> {
-        let (consts, stack, prop_buffers) = self.prepare_parts(ctx)?;
-        Ok(PreparedBytecode {
-            code: Cow::Owned(self),
+        Ok(Self::assemble(self.prepare_parts(ctx)?, Cow::Owned(self)))
+    }
+
+    /// The one assembly of a prepared stage: the parts a stage's
+    /// predicates prepare once ([`Self::prepare_parts`]) around the code
+    /// they belong to — the borrowed ([`Self::prepare`]) and owned
+    /// ([`Self::prepare_owned`]) spellings differ in that one fact
+    /// alone, so the `PreparedParts` destructure and the
+    /// `PreparedBytecode` field set are stated once.
+    fn assemble(parts: PreparedParts, code: Cow<'_, NodeBytecode>) -> PreparedBytecode<'_> {
+        let PreparedParts {
             consts,
             stack,
             prop_buffers,
-        })
+        } = parts;
+        PreparedBytecode {
+            code,
+            consts,
+            stack,
+            prop_buffers,
+        }
     }
 
     fn push_op(&mut self, op: Op) -> Option<()> {
@@ -235,10 +264,15 @@ impl NodeBytecode {
         Some(idx)
     }
 
+    /// Emit one property-vs-bound comparison. The bound arrives
+    /// admission-proven by each protocol at its entry — the entry
+    /// collection ([`Self::compile_entries_and_exprs_in_scope`]) and
+    /// [`Self::from_cmp`] prove
+    /// [`ValueScope::bound_invariant`] once, the comparison arms of
+    /// [`Self::emit_bool`] through [`operand`]'s
+    /// [`ValueScope::admits_bound`] — so the shared emitter states the
+    /// proof's contract and never re-runs it.
     fn emit_prop_cmp(&mut self, key: NamedToken, op: BinaryOp, bound: &Expr) -> Option<()> {
-        if !bound_is_row_invariant(bound) {
-            return None;
-        }
         let k = self.intern_key(key)?;
         let c = self.push_const(bound.clone())?;
         self.push_op(Op::LoadProp(k))?;
@@ -246,7 +280,13 @@ impl NodeBytecode {
         self.push_op(Op::Binary(op))
     }
 
-    fn emit_bool(&mut self, var: &SmallName, expr: &Expr, depth: usize) -> Option<()> {
+    fn emit_bool(
+        &mut self,
+        var: &SmallName,
+        expr: &Expr,
+        depth: usize,
+        scope: ValueScope<'_>,
+    ) -> Option<()> {
         if depth >= MAX_BYTECODE_DEPTH {
             return None;
         }
@@ -256,14 +296,14 @@ impl NodeBytecode {
                 left,
                 right,
             } => {
-                self.emit_bool(var, left, depth + 1)?;
-                self.emit_short_circuit(*op, |c| c.emit_bool(var, right, depth + 1))
+                self.emit_bool(var, left, depth + 1, scope)?;
+                self.emit_short_circuit(*op, |c| c.emit_bool(var, right, depth + 1, scope))
             }
             Expr::Unary {
                 op: UnaryOp::Not,
                 expr: inner,
             } => {
-                self.emit_bool(var, inner, depth + 1)?;
+                self.emit_bool(var, inner, depth + 1, scope)?;
                 self.push_op(Op::Unary(UnaryOp::Not))
             }
             Expr::Unary {
@@ -279,7 +319,7 @@ impl NodeBytecode {
                 self.push_op(Op::Unary(*op))
             }
             Expr::Binary { op, left, right } if is_pred_op(*op) => {
-                match (operand(var, left)?, operand(var, right)?) {
+                match (operand(var, left, scope)?, operand(var, right, scope)?) {
                     (Operand::Prop(lk), Operand::Prop(rk)) => {
                         let lk_idx = self.intern_key(lk)?;
                         let rk_idx = self.intern_key(rk)?;

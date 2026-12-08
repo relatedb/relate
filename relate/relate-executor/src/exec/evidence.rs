@@ -67,6 +67,7 @@ pub(crate) fn clause_evidence(clause: &Clause) -> ClauseEvidence {
             evidence.writes |= mutates_store(clause);
         },
         &mut |expr| evidence.expr_reads |= expr.reads_graph(),
+        &mut |_| {},
     );
     evidence
 }

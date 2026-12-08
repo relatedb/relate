@@ -60,7 +60,6 @@ exec/dispatch/pre_loop.rs::run_generator_batches # batch-major generator driver 
 exec/dispatch/pre_loop.rs::stats_short_circuit_gate # pre-loop statistics short-circuit extracted from run_clauses_mode; bounded by its own short-circuit answer (ADR-0589, ADR-0611)
 exec/dispatch/mod.rs::project_clause # the projection driver hands the rows its one input produced to the held stream; the same materializing tail `project_rows` is allowlisted for, to be replaced by streaming
 exec/dispatch/mod.rs::run_nested_clauses # clause driver hands its driving table to the next clause; to be replaced by streaming
-exec/dispatch/mod.rs::run_nested_clauses_scoped # clause driver hands its driving table to the next clause; to be replaced by streaming
 exec/graph_type_schema.rs::alter_current_graph_type # bounded catalog/admin/procedure result, not graph-sized
 exec/graph_type_schema.rs::catalog_create_graph_type # bounded catalog/admin/procedure result, not graph-sized
 exec/frontier/frontier_run.rs::try_frontier_rows # rung result handed back to the ladder, bounded by the rung's own breaker; returns FrontierRows, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up
@@ -71,8 +70,8 @@ exec/match_clause.rs::match_clause # clause arm materializes its output rows; to
 exec/match_clause.rs::match_paths # clause arm materializes its output rows; to be replaced by streaming
 exec/match_clause.rs::run_match_operator_ladder # rung result handed back to the clause driver, bounded by the rung's own breaker; returns LadderRun, a ROW_VEC_CARRIERS wrapper; ADR-0555 follow-up
 exec/match_clause.rs::walk_clause # the ladder's walker-fallback tail: the clause walk's rows handed back inside LadderRun with the rung that served them, bounded by match_clause's own landing; ADR-0555 follow-up
-exec/mod.rs::next_seeds # row-chunk or seed conversion at an operator boundary
 exec/mod.rs::result_seed_rows # row-chunk or seed conversion at an operator boundary
+exec/stage_walk.rs::next_seeds # row-chunk or seed conversion at an operator boundary
 exec/order.rs::page # ORDER BY / SKIP / LIMIT buffer bounded by the sort or limit
 exec/order.rs::take_parked_top_k # ORDER BY / SKIP / LIMIT buffer bounded by the sort or limit
 exec/project.rs::aggregate_rows # projection/filter stage materializes its rows; to be replaced by streaming
@@ -82,7 +81,7 @@ exec/post_merge.rs::filter_parked_having # the aggregate-predicate (HAVING) twin
 exec/post_merge.rs::output_rows # the tail's output stage: the star shape's unparked rows, or the declared-column rebuild, to be replaced by streaming
 exec/project.rs::project_rows # projection/filter stage materializes its rows; to be replaced by streaming
 exec/project.rs::project_classed # projection/filter stage materializes its rows; the pre-classed body carved out of the allowlisted project_rows, to be replaced by streaming
-exec/project.rs::stream_with # the mapping WITH's per-batch projection: each pulled batch (at most one BATCH_ROWS, ADR-0555) is wrapped held for `project_classed`, and the output is emitted as a stream by `RowStream::map_batches` — no container grows with the input
+exec/project.rs::project_scoped_batch # the scoped WITH's one per-batch projection (the streaming `stream_with`'s and the chain stage's shared spelling): each batch (at most one BATCH_ROWS, ADR-0555) is wrapped held for `project_classed` and answered as one projected batch — no container grows with the input
 exec/post_merge.rs::retain_distinct # projection/filter stage materializes its rows; to be replaced by streaming
 exec/search.rs::search_match_clause # emits each matched row into a folding consumer; the returned vector is the un-streamed clause's held form (ADR-0660)
 exec/search/deferred.rs::deferred_search_rows # clause arm materializes its output rows; to be replaced by streaming

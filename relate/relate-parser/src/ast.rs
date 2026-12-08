@@ -84,13 +84,22 @@ pub struct Statement {
     /// the derived and hand-written constructors of un-gated statements
     /// are unchanged.
     pub definitions: Vec<LocalDefinition>,
+    /// Procedure-specification-level `VALUE` definitions, scoping across the
+    /// whole statement block (`clauses`, `union` arms, and `next` stages).
+    pub value_defs: Vec<ValueClause>,
+    /// Brace-isolated `VALUE` definitions on a single-part arm, scoping only
+    /// over `clauses` of this arm.
+    pub arm_value_defs: Vec<ValueClause>,
 }
 
-/// Manual `PartialEq`: deliberately ignores `brace_wrapped`. The unwrap
-/// rule -- and the parser tests pinning it (`test_brace_enclosed_top_level_query_is_transparent` and friends) --
+/// Manual `PartialEq`: every field participates except `brace_wrapped`,
+/// the one deliberate exclusion — a field added to `Statement` joins this
+/// comparison or the omission is a bug. `brace_wrapped` stays out because
+/// the unwrap rule -- and the parser tests pinning it
+/// (`test_brace_enclosed_top_level_query_is_transparent` and friends) --
 /// treat a brace-wrapped `SingleQuery` as producing an AST indistinguishable
-/// from its unbraced spelling; `brace_wrapped` is out-of-band provenance a
-/// couple of CIP-242 composability checks read directly off the field
+/// from its unbraced spelling; it is out-of-band provenance a couple of
+/// CIP-242 composability checks read directly off the field
 /// (`validate_show_composability`), not part of that observable-content
 /// equivalence.
 impl Statement {
@@ -100,6 +109,17 @@ impl Statement {
         let mut stage = self;
         while let Some(next) = &stage.next {
             stage = next;
+        }
+        stage
+    }
+
+    /// The mutable end of this statement's `NEXT` chain — [`Self::tail_stage`]'s
+    /// mutable twin, the one accessor every "walk to the chain's tail and
+    /// append" site routes through.
+    pub fn tail_stage_mut(&mut self) -> &mut Statement {
+        let mut stage = self;
+        while stage.next.is_some() {
+            stage = stage.next.as_deref_mut().expect("next checked is_some");
         }
         stage
     }
@@ -148,6 +168,33 @@ impl Statement {
             _ => false,
         }
     }
+
+    /// Whether this arm carries brace-isolated `VALUE` definitions: the
+    /// arm-scope marker, stated as a named fact rather than inferred from
+    /// `arm_value_defs` emptiness at each reader. Such an arm's constants
+    /// scope over its own clauses only — never over sibling `UNION` arms,
+    /// whose seeds start beneath them.
+    pub fn is_value_isolated_arm(&self) -> bool {
+        !self.arm_value_defs.is_empty()
+    }
+
+    /// This statement's whole VALUE-definition list — the
+    /// procedure-specification-level `value_defs` then the brace-isolated
+    /// `arm_value_defs` — the one enumeration every VALUE pass walks (the
+    /// validators, the lowering and the resolver alike), so the two
+    /// lists' order and pairing are stated once, never re-split per
+    /// consumer.
+    pub fn all_value_defs(&self) -> impl Iterator<Item = &ValueClause> {
+        self.value_defs.iter().chain(&self.arm_value_defs)
+    }
+
+    /// [`Self::all_value_defs`]'s mutable twin — the one enumeration the
+    /// passes that *rewrite* VALUE definitions walk (the local-callable
+    /// resolver's expression rewrite), beside the read side so the pair
+    /// has one home.
+    pub fn all_value_defs_mut(&mut self) -> impl Iterator<Item = &mut ValueClause> {
+        self.value_defs.iter_mut().chain(&mut self.arm_value_defs)
+    }
 }
 
 impl PartialEq for Statement {
@@ -157,7 +204,23 @@ impl PartialEq for Statement {
             && self.preamble == other.preamble
             && self.next == other.next
             && self.definitions == other.definitions
+            && self.value_defs == other.value_defs
+            && self.arm_value_defs == other.arm_value_defs
     }
+}
+
+/// One `<value initializer>` (`<binding variable> = <value expression>`) inside
+/// a GQL `VALUE` definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueBinding {
+    pub name: SmallName,
+    pub expr: Expr,
+}
+
+/// One `VALUE <binding> = <expr> [, <binding> = <expr> ...]` definition clause.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueClause {
+    pub bindings: Vec<ValueBinding>,
 }
 
 /// CIP-231 `DEFINE` block entry: one local callable definition, parsed at

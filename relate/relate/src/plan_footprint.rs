@@ -281,6 +281,7 @@ pub(crate) fn plan_footprint(plan: &LogicalPlan, stats: &dyn PatternStats) -> Pl
                     expr_absent |= key_id.id().is_none();
                 }
             },
+            &mut |_| {},
         );
     });
     let mut prop_keys = pattern_keys;

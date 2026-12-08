@@ -1,14 +1,18 @@
 //! The `CALL { … }` subquery clause: scope-clause imports, the
 //! CALL-scope export rules (the star rule the chain driver invokes as its
 //! per-stage hook, and the importing-WITH shape rule), and the 42I28 bare
-//! redeclaration rule. The `CALL IN TRANSACTIONS` modifier battery lives
-//! in [`super::in_transactions`]; the body's shadowing policy is
+//! redeclaration rule. The `CALL IN TRANSACTIONS` rules — the modifier
+//! battery and the composition family — live in
+//! [`super::in_transactions`]; the body's shadowing policy is
 //! [`crate::expr_check`]'s, shared with every other subquery body.
 
 use std::collections::HashSet;
 
 use relate_core::{Error, Result};
-use relate_ir::{CallScope, Clause, Expr, InTransactions, Projection, Query, SingleQuery};
+use relate_ir::{
+    CallScope, Clause, Expr, InTransactions, LeadingWith, Projection, Query, SingleQuery,
+    ValueClause,
+};
 use relate_names::SmallName;
 
 use crate::binding::{resolve_bound, Binding, Env, EnvBridge};
@@ -16,9 +20,9 @@ use crate::expr_text::expr_text;
 use crate::names::{explicit_return_names, query_with_persistent_imports};
 
 use super::chain::{validate_query_with_env, ConcludingScope, StageSeed};
-use super::in_transactions::check_in_transactions_modifiers;
-use super::query_contains_in_transactions;
+use super::in_transactions::{check_in_transactions_modifiers, contains_in_transactions, Depth};
 use super::write::ClausePosition;
+use super::Scope;
 
 /// The environment a `CALL` body imports: a scope clause declares its
 /// imports (undefined and duplicate names rejected), the naked body imports
@@ -46,6 +50,75 @@ fn imported_scope(env: &Env, scope: &CallScope) -> Result<Env> {
     Ok(imported)
 }
 
+/// The one "this importing WITH references the enclosing scope" fact:
+/// any item pulls it in with `*` or references one of `names`
+/// ([`relate_ir::references_any`]'s policy — comprehension-bound
+/// identifiers do not count, and a subquery expression's correlated
+/// references are internal to its own scope).
+/// [`importing_with`]'s composition reads it behind both importing-WITH
+/// rules.
+fn with_references(outer: &LeadingWith<'_>, names: &HashSet<String>) -> bool {
+    outer.items.iter().any(|item| match &item.expr {
+        Expr::Star => true,
+        other => relate_ir::references_any(other, names),
+    })
+}
+
+/// The one "a leading importing WITH that references `names`" fact,
+/// stated once: the part's leading `WITH`
+/// ([`SingleQuery::leading_importing_with`]) when any item pulls the
+/// enclosing scope in with `*` or references one of `names`
+/// ([`with_references`]' policy). Both importing-WITH rules read this
+/// one composition: the VALUE boundary's part probe (`.is_some()`) and
+/// the 42I28 shape rule ([`reject_invalid_importing_with`], which
+/// continues from the returned `WITH`).
+fn importing_with<'a>(part: &'a SingleQuery, names: &HashSet<String>) -> Option<LeadingWith<'a>> {
+    let with = part.leading_importing_with()?;
+    with_references(&with, names).then_some(with)
+}
+
+/// Drop one definition list's binding names from a name set — the VALUE
+/// boundary's one removal step, used for the body's own stage-level
+/// definitions and each part's.
+fn remove_value_bindings(names: &mut HashSet<String>, defs: &[ValueClause]) {
+    for vc in defs {
+        for binding in &vc.bindings {
+            binding.name.with_str(|text| {
+                names.remove(text);
+            });
+        }
+    }
+}
+
+/// The VALUE boundary's closed-body fact: a naked `CALL { … }` body is
+/// closed to the enclosing scope when VALUE definitions enclose the
+/// call (`outer.value.enclosing`) or the body itself carries any — the
+/// boundary that both the importing-WITH refusal and the empty-env
+/// substitution below read.
+fn value_closed_body(outer: &Scope, scope: &CallScope, query: &Query) -> bool {
+    !scope.has_scope_clause() && (outer.value.enclosing || relate_ir::query_any_value_def(query))
+}
+
+/// The VALUE boundary's importing-WITH refusal: a closed body admits no
+/// importing `WITH` in any part — a leading `WITH` that pulls the
+/// enclosing scope in with `*` or a reference to an outer name, the
+/// body's own VALUE definitions' spellings excepted (they name the
+/// constants, not the enclosing row).
+fn refuse_value_importing_with(outer: &Scope, query: &Query) -> Result<()> {
+    let mut outer_names: HashSet<String> = outer.env.keys().cloned().collect();
+    remove_value_bindings(&mut outer_names, &query.value_defs);
+    for part in &query.parts {
+        let mut part_outer = outer_names.clone();
+        remove_value_bindings(&mut part_outer, &part.value_defs);
+        if importing_with(part, &part_outer).is_some() {
+            return Err(Error::syntax(
+                "InvalidClauseComposition: VALUE cannot be combined with an importing WITH subquery call",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The `CALL { … }` subquery clause checker. The clause's
 /// [`ClausePosition`] carries the 42I25 write history reaching it — the
 /// chain's incoming fact (an unbatched write in an earlier `NEXT` stage)
@@ -55,14 +128,14 @@ fn imported_scope(env: &Env, scope: &CallScope) -> Result<Env> {
 /// parameters are the module's convention — the caller destructures the
 /// arm it already matched — so the variant is proven once, at the match.
 pub(super) fn check_call_subquery_clause(
-    env: &mut Env,
+    outer: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     position: ClausePosition<'_>,
     query: &Query,
     scope: &CallScope,
     in_transactions: Option<&InTransactions>,
 ) -> Result<()> {
-    if query_contains_in_transactions(query) {
+    if contains_in_transactions(query, Depth::Nested) {
         return Err(Error::syntax(
             "NestedCallInTransactions: CALL IN TRANSACTIONS cannot be nested",
         ));
@@ -72,80 +145,56 @@ pub(super) fn check_call_subquery_clause(
             "WriteBeforeCallInTransactions: a write cannot precede CALL IN TRANSACTIONS",
         ));
     }
-    let imported = imported_scope(env, scope)?;
-    // The body's two name lists — one derivation read everywhere below (the
-    // shadowing check, the star rule, validation, and the export-set
-    // insertion): the seed is what the body sees (the whole outer scope for
-    // a naked `CALL { … }`, whose `RETURN *` expands it), while the CIP-218
-    // star-exclusion set is non-empty only for a scope clause.
+    let closed_body = value_closed_body(outer, scope, query);
+    if closed_body {
+        refuse_value_importing_with(outer, query)?;
+    }
+    let imported = if closed_body {
+        Env::new()
+    } else {
+        imported_scope(&outer.env, scope)?
+    };
     let incoming: Vec<String> = imported.keys().cloned().collect();
     let (seed_names, import_names) = crate::names::call_body_names(scope, &incoming);
-    // 42N07: the one shadowing policy, shared with every other subquery
-    // body (a body projection may not re-alias an imported name). Scoped to
-    // a scope clause's declared imports: a naked body's aliasing is the
-    // 42I28 rule below.
     let declared_imports: Vec<String> = import_names.iter().cloned().collect();
     crate::expr_check::shadowing::reject_shadowing_projections(query, &declared_imports)?;
-    // Only a *naked* CALL body has the legacy importing-WITH rule: a scope
-    // clause declares its imports explicitly, so the body's leading WITH is
-    // an ordinary projection (`CALL (i) { WITH i AS j RETURN j }` is legal,
-    // live-verified). Every UNION arm is a body of its own, so each part's
-    // opening clause is checked.
     if !scope.has_scope_clause() {
         let imported_names: HashSet<String> = imported.keys().cloned().collect();
         for part in &query.parts {
             reject_invalid_importing_with(part, &imported_names)?;
         }
     }
-    // The rewrite appends one projection per import, so it takes the names
-    // in a stable order. For a scope clause the exclusion set is exactly the
-    // body seed, which carries the declared order; a naked body has none.
     let persistent_imports: Vec<String> = if scope.has_scope_clause() {
         seed_names.clone()
     } else {
         Vec::new()
     };
     let scoped_query = query_with_persistent_imports(query, &persistent_imports);
-    // Validate the body against the imports it may read — the same
-    // stage driver the planner runs, without planning anything. The seed
-    // is what the body's own `RETURN *` expands (the whole outer scope
-    // for a naked body); the import list is the scope-clause import set,
-    // so a scope clause's star arms do not re-expand the imports and
-    // every UNION arm agrees on the export shape. Its returned names are
-    // the body's export set, read again below — the walk is not
-    // repeated, and both lists come from the one `call_body_names`
-    // derivation.
     let output_names = validate_query_with_env(
         &scoped_query,
-        StageSeed::body(scope, imported, seed_names, import_names),
+        StageSeed::body(
+            scope,
+            imported,
+            seed_names,
+            import_names,
+            outer.value.encloses_clause_list(),
+        ),
         is_write_procedure,
-        // A body's own conclusion is not the query's — upstream's
-        // acceptance corpus pins an exporting call ending a `CALL` body
-        // — so the conclude rule's subquery arm stands down here.
         ConcludingScope::Body,
     )?;
     if let Some(tx) = in_transactions {
-        check_in_transactions_modifiers(tx, env, is_write_procedure, position)?;
+        check_in_transactions_modifiers(tx, outer, is_write_procedure, position)?;
     }
-    // The post-CALL name space, computed once: the body's exports in both
-    // spellings (the explicit RETURN names and the computed export set the
-    // star arms contribute to) plus `REPORT STATUS`'s variable. One
-    // collision check — against the enclosing scope and within the set —
-    // runs before anything is inserted, so a body export can neither shadow
-    // an enclosing binding nor silently overwrite the status binding.
     let explicit = explicit_return_names(&scoped_query);
     let status_name = in_transactions
         .as_ref()
         .and_then(|tx| tx.report_status.as_ref());
-    reject_post_call_collisions(env, &explicit, &output_names, status_name)?;
-    // The import exclusion shapes the body's export set: the exclusion is part of
-    // the name computation (the walk just run), so the `RETURN *` arms agree
-    // with their explicit siblings and no imported name survives in it.
+    reject_post_call_collisions(&outer.env, &explicit, &output_names, status_name)?;
     for name in output_names {
-        env.insert(name, Binding::Value);
+        outer.env.insert(name, Binding::Value);
     }
     if let Some(status) = status_name {
-        env.insert(status.to_string(), Binding::Map);
+        outer.env.insert(status.to_string(), Binding::Map);
     }
 
     Ok(())
@@ -221,22 +270,10 @@ fn classify_leading_item(item: &Projection, imported: &HashSet<String>) -> Leadi
 /// of a subquery" scenarios). Live-verified against
 /// neo4j:2026.09-enterprise; a `USE` clause may precede the WITH.
 fn reject_invalid_importing_with(part: &SingleQuery, imported: &HashSet<String>) -> Result<()> {
-    let Some(with) = part.leading_importing_with() else {
+    let Some(with) = importing_with(part, imported) else {
         return Ok(());
     };
     let items = with.items;
-    // "Importing" is about *referencing* the enclosing scope anywhere in an
-    // item, not only as a bare variable (`WITH n + 1 AS x` is importing).
-    // Comprehension-bound identifiers do not count, and a subquery
-    // expression's correlated references are internal to its own scope —
-    // both are `references_any`'s policy.
-    let references_outer = items.iter().any(|item| match &item.expr {
-        Expr::Star => true,
-        other => relate_ir::references_any(other, imported),
-    });
-    if !references_outer {
-        return Ok(());
-    }
     let refuse = |what: &str| {
         Error::syntax(format!(
             "InvalidImportingWith: importing WITH can consist only of direct references to outside variables; '{what}' is not allowed"

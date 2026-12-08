@@ -1283,6 +1283,58 @@ Rules (CIP-231):
   `YIELD` maps the body's columns (a `FINISH` body needs none). `YIELD …
   WHERE` on a local procedure call is not supported yet (an authored error)
 
+### GQL VALUE definitions (VALUE, preview)
+
+`VALUE` names a query's own constants (GQL's value variable
+definitions, behind the `RELATE_PREVIEW=gql-value` preview gate,
+ADR-0371 / ADR-0811). One or more `VALUE` clauses head a statement
+block — the top level, or a braced body (`CALL { … }` / `CALL (…) { … }`,
+a conditional arm, a subquery expression, a braced `NEXT` statement) —
+ahead of every clause including `USE`:
+
+```cypher
+VALUE minAge = 18, scale = 2
+MATCH (p:Person)
+WHERE p.age >= minAge
+RETURN p.age * scale AS scaled;
+```
+
+Bindings are scope constants, evaluated once per scope entry: a
+statement-level `VALUE` evaluates once for the whole statement — shared
+across `UNION` arms and the `NEXT` chain, so `VALUE x = rand() RETURN x
+UNION RETURN x` yields one value — while a `VALUE` inside a braced body
+evaluates on every entry (per outer row for a correlated `CALL`), and a
+binding inside a braced statement crosses `NEXT` only through that
+stage's `RETURN`. From their clause onward, bindings read like
+parameters: usable inside aggregating projections without grouping by
+them, and a later `VALUE` clause can read an earlier binding
+(`VALUE x = 1 VALUE y = x + 1`; `VALUE x = 1, y = x` is rejected —
+bindings of one clause cannot read each other).
+
+Rules:
+
+- `VALUE` sits only at the head, before every clause (`USE g VALUE x = 1`
+  and `RETURN 1 NEXT VALUE y = 2` are syntax errors; `VALUE x = 1 USE
+  neo4j RETURN x` is fine)
+- binding names must be new — a collision with a name already in scope,
+  or within the same clause, is rejected; inside a `CALL () { … }` body
+  a `VALUE` binding may shadow a descoped outer name
+- an initializer may not directly contain an aggregating function; any
+  other expression runs, including graph-reading subquery expressions
+  (`VALUE x = EXISTS { (:A)-[:R]->(:B) }`)
+- `RETURN *` / `WITH *` never expand `VALUE` bindings — name them
+  explicitly (`RETURN *, x`), or let a projection that lists them carry
+  them (`WITH x RETURN *` expands `x`)
+- the deprecated importing-`WITH` subquery call and `VALUE` cannot be
+  combined, from either side; `CALL { … } IN TRANSACTIONS` cannot sit
+  directly in a statement block carrying `VALUE` (a `VALUE` inside such
+  a call's inner body is fine)
+- `EXPLAIN`/`PROFILE` show the definitions as a `Value` plan node
+  naming the bindings
+
+A `VALUE` initializer may call a local function
+([above](#local-callables-define-preview)) when both gates are on.
+
 ### Vector type
 
 ```cypher

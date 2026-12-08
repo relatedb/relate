@@ -60,6 +60,7 @@ pub(in crate::eval) fn eval_list_comp(
     let Some(items) = list_argument(eval(graph, row, list, params)?, COMPREHENSION_SOURCE)? else {
         return Ok(Value::Null);
     };
+    let _guard = graph.push_shadowed_value_names(&[ident]);
     let rows = into_items(items).map(move |item| bind_element(row, ident, item));
     retain_projected(graph, params, rows, predicate, projection)
 }
@@ -80,29 +81,35 @@ pub(in crate::eval) fn eval_map_comp(
 ) -> Result<Value> {
     let EvalCtx { graph, row, params } = ctx;
     match (eval(graph, row, source, params)?, key_ident) {
-        (Value::Map(m), Some(k)) => retain_projected_map(
-            ctx,
-            Some(k),
-            value_ident,
-            predicate,
-            key_expr,
-            value_expr,
-            Arc::unwrap_or_clone(m)
-                .into_iter()
-                .map(|(key, value)| MapBinding::Entry {
-                    key: Value::String(key.into()),
-                    value,
-                }),
-        ),
-        (Value::List(xs), None) => retain_projected_map(
-            ctx,
-            None,
-            value_ident,
-            predicate,
-            key_expr,
-            value_expr,
-            into_items(xs).map(MapBinding::Item),
-        ),
+        (Value::Map(m), Some(k)) => {
+            let _guard = graph.push_shadowed_value_names(&[k, value_ident]);
+            retain_projected_map(
+                ctx,
+                Some(k),
+                value_ident,
+                predicate,
+                key_expr,
+                value_expr,
+                Arc::unwrap_or_clone(m)
+                    .into_iter()
+                    .map(|(key, value)| MapBinding::Entry {
+                        key: Value::String(key.into()),
+                        value,
+                    }),
+            )
+        }
+        (Value::List(xs), None) => {
+            let _guard = graph.push_shadowed_value_names(&[value_ident]);
+            retain_projected_map(
+                ctx,
+                None,
+                value_ident,
+                predicate,
+                key_expr,
+                value_expr,
+                into_items(xs).map(MapBinding::Item),
+            )
+        }
         (Value::Null, _) => Ok(Value::Null),
         (Value::Map(_), None) => Err(Error::ty(
             "map comprehension with a list binding needs a LIST source",

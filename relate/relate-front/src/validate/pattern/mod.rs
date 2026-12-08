@@ -10,15 +10,14 @@
 //! serves every value position, and one WHERE-side walk
 //! ([`validate_expr_in_where`]) validates the predicate positions.
 
-use crate::ident_hash::IdentHashSet;
-use relate_names::SmallName;
-
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Expr, ExprKind, PatternPath};
 
 use super::scope::{ExprScope, VarType};
 use crate::ast::boolean_slot::is_boolean_operator;
-use crate::ast::collect::{check_name_defined, check_pattern_vars_allowed, has_relationship};
+use crate::ast::collect::{
+    check_name_defined, check_pattern_vars_allowed, has_relationship, NameSet,
+};
 use crate::ast::tree::{unparen, walk_expr, walk_expr_with};
 
 /// Check that an expression used in WHERE doesn't violate pattern
@@ -44,16 +43,14 @@ pub(super) fn validate_expr_in_where(expr: &Expr, scope: &ExprScope) -> Result<(
     walk_expr_with(
         expr,
         &mut |e| match &e.kind {
-            ExprKind::PatternPredicate(pp) => {
-                validate_pattern_predicate(&pp.pattern, scope.names())
-            }
+            ExprKind::PatternPredicate(pp) => validate_pattern_predicate(&pp.pattern, scope),
             ExprKind::Paren(inner) => match &inner.as_ref().kind {
                 // A name the carrier classifies as an entity
                 // ([`VarType::is_entity`]) reads as a single-node
                 // pattern; every other name is a value whose parens are
                 // grouping.
                 ExprKind::Variable(v) if scope.kind_of(v).is_some_and(VarType::is_entity) => {
-                    check_name_defined(v, scope.names())?;
+                    check_name_defined(v, scope)?;
                     Err(single_node_predicate_error())
                 }
                 _ => Ok(()),
@@ -112,7 +109,7 @@ fn check_size_over_pattern(expr: &Expr) -> Result<(), EngineError> {
 /// - Must not introduce new unbound variables.
 fn validate_pattern_predicate(
     pattern: &PatternPath,
-    scope: &IdentHashSet<SmallName>,
+    scope: &impl NameSet,
 ) -> Result<(), EngineError> {
     // Check: single-node pattern predicate like `(n)` is invalid — the
     // canonical relationship-bearing test, the same depth model the
@@ -124,7 +121,7 @@ fn validate_pattern_predicate(
     // Check for unbound variables introduced by the pattern predicate: the
     // canonical pattern-variable walk gated by the canonical
     // every-name-must-be-allowed fold.
-    check_pattern_vars_allowed(std::slice::from_ref(pattern), |v| scope.contains(v))
+    check_pattern_vars_allowed(std::slice::from_ref(pattern), |v| scope.contains_name(v))
 }
 
 /// The one "a single node is not a valid pattern predicate" rejection: the

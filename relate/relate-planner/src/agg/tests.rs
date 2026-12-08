@@ -6,6 +6,49 @@ mod leaf_classification;
 
 use super::subclause::{check_post_projection_leaves, is_projected_item, SubclauseScope};
 use super::*;
+
+/// `check_agg_projections_scoped` under implicit grouping — the fixed
+/// scope every no-key case hands it. Hoisted from (and shared with) the
+/// sibling [`leaf_classification`] battery, whose `use super::*` reads
+/// them too, so every call site in the module is one call, never the
+/// three constant arguments spelled by hand.
+fn implicit(items: &[Projection]) -> Result<()> {
+    check_agg_projections_scoped(
+        items,
+        None,
+        &Imports::new(),
+        &Default::default(),
+        &ValueFacts::default(),
+    )
+}
+
+/// [`implicit`]'s key-taking sibling: the same fixed imports and scope
+/// under an explicit key list.
+fn grouped_by(items: &[Projection], keys: &[Expr]) -> Result<()> {
+    check_agg_projections_scoped(
+        items,
+        Some(keys),
+        &Imports::new(),
+        &Default::default(),
+        &ValueFacts::default(),
+    )
+}
+
+/// [`grouped_by`] over a live scope's name set — the star rules whose
+/// answer the scope's contents decide.
+fn grouped_in_scope(
+    items: &[Projection],
+    keys: &[Expr],
+    outer: &crate::binding::Env,
+) -> Result<()> {
+    check_agg_projections_scoped(
+        items,
+        Some(keys),
+        &Imports::new(),
+        outer,
+        &ValueFacts::default(),
+    )
+}
 /// Every scope-name test entry: the aggregation checks read only the
 /// environment's keys, so any binding kind serves.
 fn scope_binding(name: &str) -> (String, crate::binding::Binding) {
@@ -103,25 +146,12 @@ fn item(expr: Expr) -> Projection {
 fn non_aggregating_items_must_be_grouping_keys() {
     let items = || vec![item(var("a")), item(var("b")), item(collect(var("c")))];
     // `GROUP BY a` leaves `b` uncovered.
-    let err = check_agg_projections(
-        &items(),
-        Some(&[var("a")]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .unwrap_err();
+    let err = grouped_by(&items(), &[var("a")]).unwrap_err();
     assert!(err.to_string().contains("`b`"), "got: {err}");
     // `GROUP BY a, b` covers every non-aggregating item.
-    check_agg_projections(
-        &items(),
-        Some(&[var("a"), var("b")]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .unwrap();
+    grouped_by(&items(), &[var("a"), var("b")]).unwrap();
     // `GROUP BY ()` has no keys, so every non-constant item is rejected.
-    let err = check_agg_projections(&items(), Some(&[]), &Imports::new(), &Default::default())
-        .unwrap_err();
+    let err = grouped_by(&items(), &[]).unwrap_err();
     assert!(err.to_string().contains("`a`"), "got: {err}");
 }
 
@@ -131,36 +161,16 @@ fn non_aggregating_items_must_be_grouping_keys() {
 fn keys_are_recognized_verbatim_or_through_a_bare_variable() {
     let complex = || vec![item(plus(plus(var("b"), Expr::Int(1)), Expr::Int(1)))];
     let key = plus(var("b"), Expr::Int(1));
-    let err = check_agg_projections(
-        &complex(),
-        Some(std::slice::from_ref(&key)),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .unwrap_err();
+    let err = grouped_by(&complex(), std::slice::from_ref(&key)).unwrap_err();
     assert!(err.to_string().contains("`b`"), "got: {err}");
     // Verbatim the key is fine.
-    check_agg_projections(
-        &[item(key.clone())],
-        Some(std::slice::from_ref(&key)),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .unwrap();
+    grouped_by(&[item(key.clone())], std::slice::from_ref(&key)).unwrap();
     // A property of a bare key is fine; a property of a complex key's
     // variable is not ([68]/[70]-style).
-    check_agg_projections(
-        &[item(plus(prop("a", "p"), Expr::Int(1)))],
-        Some(&[var("a")]),
-        &Imports::new(),
-        &Default::default(),
-    )
-    .unwrap();
-    let err = check_agg_projections(
+    grouped_by(&[item(plus(prop("a", "p"), Expr::Int(1)))], &[var("a")]).unwrap();
+    let err = grouped_by(
         &[item(prop("a", "q"))],
-        Some(&[plus(prop("a", "p"), Expr::Int(0))]),
-        &Imports::new(),
-        &Default::default(),
+        &[plus(prop("a", "p"), Expr::Int(0))],
     )
     .unwrap_err();
     assert!(err.to_string().contains("`a`"), "got: {err}");
@@ -205,7 +215,7 @@ fn star_covers_variable_leaves() {
         item(Expr::Star),
         item(plus(collect(prop("n", "x")), Expr::List(vec![var("z")]))),
     ];
-    check_agg_projections(&items, None, &Imports::new(), &Default::default()).unwrap();
+    implicit(&items).unwrap();
 }
 
 // `*` projects the variables, not their property expressions: the
@@ -219,8 +229,7 @@ fn star_does_not_cover_property_leaves() {
             Expr::List(vec![prop("n", "y")]),
         )),
     ];
-    let err =
-        check_agg_projections(&items, None, &Imports::new(), &Default::default()).unwrap_err();
+    let err = implicit(&items).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -246,8 +255,7 @@ fn unprojected_variable_leaf_stays_rejected() {
         collect(prop("n", "x")),
         Expr::List(vec![var("y")]),
     ))];
-    let err =
-        check_agg_projections(&items, None, &Imports::new(), &Default::default()).unwrap_err();
+    let err = implicit(&items).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -261,8 +269,7 @@ fn unprojected_variable_leaf_stays_rejected() {
 fn star_with_explicit_group_by_keys_rejected() {
     let items = vec![item(Expr::Star), item(Expr::CountStar)];
     let keys = vec![prop("n", "x")];
-    let err = check_agg_projections(&items, Some(&keys), &Imports::new(), &Default::default())
-        .unwrap_err();
+    let err = grouped_by(&items, &keys).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -278,9 +285,9 @@ fn star_with_explicit_keys_covering_scope_allowed() {
     let items = vec![item(Expr::Star), item(Expr::CountStar)];
     let scope: crate::binding::Env = ["a", "b"].into_iter().map(scope_binding).collect();
     let keys = vec![var("a"), var("b")];
-    check_agg_projections(&items, Some(&keys), &Imports::new(), &scope).unwrap();
+    grouped_in_scope(&items, &keys, &scope).unwrap();
     let keys = vec![var("a")];
-    let err = check_agg_projections(&items, Some(&keys), &Imports::new(), &scope).unwrap_err();
+    let err = grouped_in_scope(&items, &keys, &scope).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -292,8 +299,7 @@ fn star_with_explicit_keys_covering_scope_allowed() {
 #[test]
 fn star_with_empty_grouping_set_rejected() {
     let items = vec![item(Expr::Star), item(Expr::CountStar)];
-    let err =
-        check_agg_projections(&items, Some(&[]), &Imports::new(), &Default::default()).unwrap_err();
+    let err = grouped_by(&items, &[]).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -307,8 +313,7 @@ fn star_with_empty_grouping_set_rejected() {
 fn star_with_explicit_group_by_no_aggregate_rejected() {
     let items = vec![item(Expr::Star), item(var("n"))];
     let keys = vec![var("n")];
-    let err = check_agg_projections(&items, Some(&keys), &Imports::new(), &Default::default())
-        .unwrap_err();
+    let err = grouped_by(&items, &keys).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -322,7 +327,7 @@ fn star_with_explicit_group_by_no_aggregate_rejected() {
 fn group_by_all_star_allowed() {
     let items = vec![item(Expr::Star), item(Expr::CountStar)];
     let keys = vec![Expr::Star];
-    check_agg_projections(&items, Some(&keys), &Imports::new(), &Default::default()).unwrap();
+    grouped_by(&items, &keys).unwrap();
 }
 
 // Implicit grouping (no GROUP BY clause) keeps the ADR-0198 ruling-1
@@ -330,7 +335,7 @@ fn group_by_all_star_allowed() {
 #[test]
 fn implicit_grouping_star_allowed() {
     let items = vec![item(Expr::Star), item(Expr::CountStar)];
-    check_agg_projections(&items, None, &Imports::new(), &Default::default()).unwrap();
+    implicit(&items).unwrap();
 }
 
 // The zero-aggregate form takes the DISTINCT path and stays rejected even
@@ -341,7 +346,7 @@ fn star_with_covering_keys_and_no_aggregate_rejected() {
     let items = vec![item(Expr::Star), item(var("n"))];
     let scope: crate::binding::Env = ["n"].into_iter().map(scope_binding).collect();
     let keys = vec![var("n")];
-    let err = check_agg_projections(&items, Some(&keys), &Imports::new(), &scope).unwrap_err();
+    let err = grouped_in_scope(&items, &keys, &scope).unwrap_err();
     assert!(
         err.to_string().contains("AmbiguousAggregationExpression"),
         "got: {err}"
@@ -356,11 +361,9 @@ fn a_dynamic_grouping_key_does_not_exempt_its_base_variable() {
     // the shape that would ask the question — an explicit dynamic key —
     // leaves `a` to the walk, which rejects it as a non-grouping read
     // naming `a`.
-    let err = check_agg_projections(
+    let err = grouped_by(
         &[item(var("a")), item(collect(var("c")))],
-        Some(&[dyn_prop(var("a"), Expr::Parameter("k".into()))]),
-        &Imports::new(),
-        &Default::default(),
+        &[dyn_prop(var("a"), Expr::Parameter("k".into()))],
     )
     .expect_err("the bare base is not exempted by the dynamic key");
     assert!(

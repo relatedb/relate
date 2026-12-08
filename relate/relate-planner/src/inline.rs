@@ -270,10 +270,6 @@ fn clause_escalates(clause: &Clause) -> bool {
 /// variables connect. Nested bodies (subqueries, branches, `FOREACH`)
 /// need no descent here: their clauses already escalate by arm above.
 fn cartesian_join_graph(plan: &LogicalPlan) -> bool {
-    // Whether any stage still follows the one being walked — only then is
-    // the stage's seed needed; the final stage's output names are
-    // discarded otherwise.
-    let stages: Vec<&LogicalPlan> = plan.stages().collect();
     // The deepest pipeline hop count through the previous stage — a later
     // stage's patterns expand every row the earlier stages produced, so
     // the compounding depth carries forward (the maximum over the stage's
@@ -285,11 +281,11 @@ fn cartesian_join_graph(plan: &LogicalPlan) -> bool {
     // dropped name is a fresh binding). Empty for the first stage:
     // nothing flows in yet.
     let mut seed_names: Vec<String> = Vec::new();
-    for (index, stage) in stages.iter().enumerate() {
+    for stage in plan.stages() {
         let seed_variables: Vec<&str> = seed_names.iter().map(String::as_str).collect();
         let mut stage_hops: usize = 0;
         for part in &stage.parts {
-            let (product, hops) = part_products(part, &seed_variables, carried_hops);
+            let (product, hops) = part_products(&part.clauses, &seed_variables, carried_hops);
             if product || hops >= MULTI_HOP_ESCALATION_HOPS {
                 return true;
             }
@@ -298,13 +294,15 @@ fn cartesian_join_graph(plan: &LogicalPlan) -> bool {
         carried_hops = stage_hops;
         // This stage's projection is the next stage's seed: the exported
         // column names. Computed only when a next stage exists — the
-        // final stage's names are never read. A planned statement's
+        // final stage's names are never read; the model carries the
+        // does-a-successor-exist fact as `stage.next`, so the walk never
+        // collects the stages to count them. A planned statement's
         // per-stage names always derive (the UNION column-agreement check
         // ran in `plan`), the same expect policy
         // `plan_output_names_expect` states.
-        if index + 1 < stages.len() {
+        if stage.next.is_some() {
             seed_names = stage_output_names(
-                stage.parts.iter().map(Vec::as_slice),
+                stage.parts.iter().map(|part| part.clauses.as_slice()),
                 std::mem::take(&mut seed_names),
                 &std::collections::HashSet::new(),
             )

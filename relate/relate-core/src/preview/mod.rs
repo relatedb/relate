@@ -104,6 +104,7 @@ closed_vocabulary!(
         Float16,
         PathConstruction,
         Chronological,
+        GqlValue,
     ]
 );
 
@@ -545,6 +546,14 @@ preview_feature_registry! {
          there is no authored disabled-error.",
         "vortex-store",
         [GateSite::GatedElsewhere]
+    ),
+    (
+        GqlValue,
+        "GQL `VALUE` definitions: leading `VALUE <binding> = <expr>` \
+         constant definitions at the head of a procedure specification. \
+         Detected on the parsed AST.",
+        "gql-value",
+        [GateSite::AstDetector(DetectorKind::GqlValue)]
     ),
 }
 

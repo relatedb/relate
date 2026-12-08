@@ -11,6 +11,7 @@ use crate::row::Row;
 
 use super::super::batch_tail::{BatchTail, BATCH_ROWS};
 use super::super::load_csv::load_csv_feed;
+use super::super::scope::ExecScope;
 use super::super::stats_short_circuit::stats_short_circuit;
 use super::super::QueryResult;
 use super::{run_clause_loop, ClauseMode, Terminal};
@@ -38,7 +39,7 @@ pub(super) fn stats_short_circuit_gate(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
     seed_rows: &[Row],
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
 ) -> Result<Option<(Vec<Row>, Option<QueryResult>)>> {
     Ok(stats_short_circuit(ctx, clauses, seed_rows, scope)?
         .map(|(rows, result)| (rows, Some(result))))
@@ -67,7 +68,7 @@ pub(super) fn run_generator_batches(
     head: BatchTail<'_>,
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     let mut feed = load_csv_feed(ctx, rows, head.generator, false)?;
     loop {

@@ -1,7 +1,7 @@
 //! The route's one guard: the patterns ADR-0186's Decision sends to BFS.
 
 use crate::UsedSet;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use relate_core::Value;
 use relate_ir::{
@@ -10,7 +10,8 @@ use relate_ir::{
 };
 use relate_names::NamedToken;
 
-use crate::eval::{bound_is_row_invariant, bytecode::NodeBytecode, expr_vars};
+use crate::ctx::ExecCtx;
+use crate::eval::{bytecode::NodeBytecode, expr_vars};
 use crate::row::{row_bound, Row};
 use crate::shortest::followable;
 
@@ -149,9 +150,13 @@ pub(super) struct InnerNode<'p> {
 }
 
 impl<'p> InnerNode<'p> {
-    fn new(pattern: &'p NodePattern, extra_where: Vec<&'p Expr>) -> Self {
+    fn new(
+        pattern: &'p NodePattern,
+        extra_where: Vec<&'p Expr>,
+        value_scope: crate::eval::ValueScope<'_>,
+    ) -> Self {
         Self {
-            plan: compile_inner_node_plan(pattern, &extra_where),
+            plan: compile_inner_node_plan(pattern, &extra_where, value_scope),
             pattern,
             extra_where,
         }
@@ -211,7 +216,7 @@ pub(super) fn route_shape<'p>(
     match_mode: MatchMode,
     used: &UsedSet,
     row: &Row,
-    params: &BTreeMap<String, Value>,
+    ctx: ExecCtx<'_>,
     spelling: Spelling,
 ) -> Option<Shape<'p>> {
     // The route takes the `None`, `WALK` and `TRAIL` path modes only — the
@@ -239,7 +244,7 @@ pub(super) fn route_shape<'p>(
         // matching `exec/gpm/selector.rs`): a count that does not resolve or
         // is zero stays on GPM, which owns the selector's count errors.
         PathSelector::Shortest { count, group } => {
-            let n = resolve_gpm_count(count.as_ref(), 1, params).ok()?;
+            let n = resolve_gpm_count(count.as_ref(), 1, ctx.params).ok()?;
             counted(n, *group)?
         }
         // `ANY` / `ANY k` keeps the `k` shortest with the engine's tie-break
@@ -248,12 +253,20 @@ pub(super) fn route_shape<'p>(
         // tie-break parity with GPM.
         PathSelector::Any(None) => Selection::Count(Keep::Paths(1)),
         PathSelector::Any(Some(count)) => {
-            let n = resolve_gpm_count(Some(count), 1, params).ok()?;
+            let n = resolve_gpm_count(Some(count), 1, ctx.params).ok()?;
             counted(n, false)?
         }
         PathSelector::All => return None,
     };
-    let mut hop = routed_hop(path, filters, selection, spelling, match_mode, row)?;
+    let mut hop = routed_hop(
+        path,
+        filters,
+        selection,
+        spelling,
+        match_mode,
+        row,
+        ctx.value_scope(),
+    )?;
     // 1-hop QPP single-path selectors (`ANY SHORTEST`, `SHORTEST 1`, `ANY 1`)
     // route through `Keep::Paths(1)` so equal-length ties keep deterministic
     // ADR-0203 tie-break parity with GPM (matching bare `ANY`).
@@ -354,6 +367,7 @@ fn routed_hop<'p>(
     spelling: Spelling,
     match_mode: MatchMode,
     row: &Row,
+    value_scope: crate::eval::ValueScope<'_>,
 ) -> Option<Shape<'p>> {
     let [PatternElement::Node(start), _, PatternElement::Node(end)] = path.elements.as_slice()
     else {
@@ -374,7 +388,7 @@ fn routed_hop<'p>(
             if let Some(rel) = qpp.implicit_var_length_rel() {
                 (rel, filter, None, qpp.min, qpp.max)
             } else {
-                let (rel, inner) = qpp_hop(path, start, end, qpp, row)?;
+                let (rel, inner) = qpp_hop(path, start, end, qpp, row, value_scope)?;
                 (rel, filter, Some(inner), qpp.min, qpp.max)
             }
         }
@@ -406,6 +420,7 @@ fn qpp_hop<'p>(
     end: &'p NodePattern,
     qpp: &'p QuantifiedPathPattern,
     row: &Row,
+    value_scope: crate::eval::ValueScope<'_>,
 ) -> Option<(&'p RelPattern, QppInner<'p>)> {
     if qpp.subpath_variable.is_some() {
         return None;
@@ -425,7 +440,7 @@ fn qpp_hop<'p>(
         return None;
     }
     let buckets = match &qpp.where_clause {
-        Some(where_expr) => qpp_where_buckets(where_expr, (head, rel, tail), row)?,
+        Some(where_expr) => qpp_where_buckets(where_expr, (head, rel, tail), row, value_scope)?,
         None => WhereBuckets::default(),
     };
     let WhereBuckets {
@@ -433,8 +448,8 @@ fn qpp_hop<'p>(
         tail: tail_extra,
         edge: edge_where,
     } = buckets;
-    let head = InnerNode::new(head, head_extra);
-    let tail = InnerNode::new(tail, tail_extra);
+    let head = InnerNode::new(head, head_extra, value_scope);
+    let tail = InnerNode::new(tail, tail_extra, value_scope);
     Some((
         rel,
         QppInner {
@@ -504,6 +519,7 @@ fn qpp_where_buckets<'p>(
     where_expr: &'p Expr,
     (head, rel, tail): (&'p NodePattern, &'p RelPattern, &'p NodePattern),
     row: &Row,
+    value_scope: crate::eval::ValueScope<'_>,
 ) -> Option<WhereBuckets<'p>> {
     let own = qpp_own_vars(head, rel, tail);
     if !inner_predicates_cannot_raise(head, rel, tail) {
@@ -537,9 +553,14 @@ fn qpp_where_buckets<'p>(
         expr_vars(conjunct, &mut vars);
         let only_var = |v: Option<&relate_names::SmallName>| {
             v.is_some_and(|v| {
-                !vars.is_empty()
-                    && vars_read_only_own(&vars, Some(v))
-                    && NodeBytecode::compile_entries_and_exprs(Some(v), [], [conjunct]).is_some()
+                v.with_str(|name| vars.contains(name))
+                    && NodeBytecode::compile_entries_and_exprs_in_scope(
+                        Some(v),
+                        [],
+                        [conjunct],
+                        value_scope,
+                    )
+                    .is_some()
             })
         };
         if only_var(head.variable.as_ref()) {
@@ -554,35 +575,36 @@ fn qpp_where_buckets<'p>(
 }
 
 /// Compile a 1-hop QPP inner node pattern (plus any promoted QPP-level
-/// `WHERE` conjuncts) into its [`InnerPlan`].
-fn compile_inner_node_plan(np: &NodePattern, extra_where: &[&Expr]) -> InnerPlan {
+/// `WHERE` conjuncts) into its [`InnerPlan`]: the labels-only case derives
+/// from what the entry match found (no inline `WHERE`, no map entries),
+/// every other shape is the one admission
+/// [`NodeBytecode::compile_entries_and_exprs_in_scope`] performs — a
+/// bound the constructor does not admit falls back, never a pre-check
+/// re-proving it here.
+fn compile_inner_node_plan(
+    np: &NodePattern,
+    extra_where: &[&Expr],
+    value_scope: crate::eval::ValueScope<'_>,
+) -> InnerPlan {
     if !np.labels_serve_by_name() {
         return InnerPlan::Fallback;
     }
-    // One match over the property map: the entries the bytecode reads,
-    // with the labels-only case derived from what it found (no inline
-    // WHERE, no map entries).
     let map_entries: Vec<(NamedToken, &Expr)> = match &np.properties {
         None => Vec::new(),
-        Some(Expr::Map(entries)) => {
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, value) in entries {
-                if !bound_is_row_invariant(value) {
-                    return InnerPlan::Fallback;
-                }
-                out.push((pattern_prop_key(&np.prop_keys, key), value));
-            }
-            out
-        }
+        Some(Expr::Map(entries)) => entries
+            .iter()
+            .map(|(key, value)| (pattern_prop_key(&np.prop_keys, key), value))
+            .collect(),
         Some(_) => return InnerPlan::Fallback,
     };
     if np.where_clause.is_none() && extra_where.is_empty() && map_entries.is_empty() {
         return InnerPlan::LabelsOnly;
     }
-    match NodeBytecode::compile_entries_and_exprs(
+    match NodeBytecode::compile_entries_and_exprs_in_scope(
         np.variable.as_ref(),
         map_entries,
         np.where_clause.iter().chain(extra_where.iter().copied()),
+        value_scope,
     ) {
         Some(code) => InnerPlan::Bytecode(code),
         None => InnerPlan::Fallback,

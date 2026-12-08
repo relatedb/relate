@@ -58,7 +58,7 @@ pub(super) fn guard_accepts_with(cypher: &str, used: &UsedSet, row: &Row) -> boo
         mode,
         used,
         row,
-        &BTreeMap::new(),
+        crate::ctx::ExecCtx::new(&view, &BTreeMap::new()),
         Spelling::of(&path),
     )
     .is_some()

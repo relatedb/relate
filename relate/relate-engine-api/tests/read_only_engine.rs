@@ -35,6 +35,7 @@ fn read_at<E: QueryEngine>(engine: &E, snapshot_ts: u64) -> Result<E::Output> {
         show: ShowSchema::capture(BTreeMap::new(), &TheaterData::default()),
     };
     let plan = LogicalPlan {
+        value_defs: Vec::new(),
         parts: Vec::new(),
         union_all: Vec::new(),
         next: None,

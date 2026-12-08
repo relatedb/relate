@@ -35,9 +35,8 @@ pub use qpp::{
     qpp_predicate_split, qpp_predicates, QppPredicateSplit,
 };
 pub use vars::{
-    all_vars_satisfy, correlated_reads, exists_outer_vars, expr_row_vars, expr_vars,
-    label_expr_vars, map_projection_shorthand_names, path_pattern_vars, references_any,
-    single_var_of,
+    all_vars_satisfy, expr_row_vars, expr_vars, label_expr_vars, map_projection_shorthand_names,
+    path_pattern_mentions, path_pattern_vars, references_any, single_var_of, single_var_of_besides,
 };
 
 impl Expr {
@@ -531,19 +530,10 @@ impl Expr {
     /// re-spells its scaffolding. Crate-internal: the public shape is
     /// its consumer (`contains_deep`).
     pub(crate) fn any_deep(&self, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
-        crate::walk_query::walk_expr(
-            self,
-            crate::walk_query::ExprRole::Read,
-            &mut |_, _| {},
-            &mut |expr, _| {
-                if pred(expr) {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            },
-        )
-        .is_break()
+        // The clause-walker adapter lives with its siblings in
+        // `walk_query` (the module that already imports this one);
+        // this module keeps the probe's published shape only.
+        crate::walk_query::expr_any_deep(self, pred)
     }
 
     /// Whether `self` contains `needle` as itself or as a subexpression

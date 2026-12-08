@@ -16,11 +16,10 @@ use crate::group_key::{row_key, GroupKey};
 use crate::overlay::{ExecGraph, RetainedTotal};
 use crate::row::Row;
 
-use super::classification::{ProjectionClass, ProjectionShape};
 use super::order::park_order_keys;
 use super::pattern_policies::node_occurrence_counts;
-use super::project::{project_classed, return_result, ProjectionInput};
-use super::scope::ProjectionFields;
+use super::project::{classed, project_classed, return_result, ProjectionInput};
+use super::scope::{ExecScope, ProjectionFields};
 use super::QueryResult;
 
 /// The population a pattern node's own shape can answer a whole-count
@@ -191,14 +190,17 @@ pub(super) struct GroupedPage<'a> {
 /// the source instead of fabricating projections it can evaluate) — with
 /// an identity projection of the output columns declaring the column
 /// shape the projector's class reads, the ORDER BY already rewritten
-/// onto them.
+/// onto them. The scope is the importing scope the clause runs under,
+/// like every sibling entry: the classification and the result columns
+/// both read it through the one seam — never a fabricated empty
+/// exclusion beside a scope-less column walk.
 pub(super) fn finish_grouped_rows(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
     items: &[Projection],
     page: GroupedPage<'_>,
     mut grouped: Vec<Row>,
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
 ) -> Result<(Vec<Row>, QueryResult)> {
     // The identity projection is a column declaration only — one
     // `Variable` per output name, never evaluated — and the names come
@@ -214,7 +216,7 @@ pub(super) fn finish_grouped_rows(
         .collect();
     // The clause's one classification — built once here, parked through
     // and handed to the projection whole: the class's own parked-key plan
-    // ([`ProjectionClass::order_keys`]) both writes the grouped rows'
+    // (`ProjectionClass::order_keys`) both writes the grouped rows'
     // `__ord*` columns (every key already rewritten onto an output column,
     // so parking copies the column) and is the plan the projection reads
     // them back by, so the two cannot drift apart as two derived plans
@@ -228,7 +230,7 @@ pub(super) fn finish_grouped_rows(
         limit: page.limit,
         where_clause: None,
     };
-    let class = ProjectionClass::new(ctx.graph, &fields, ProjectionShape::decide(&fields)?);
+    let class = classed(ctx.graph, &fields, scope)?;
     for row in &mut grouped {
         park_order_keys(&class.order_keys, row, |expr, scope| {
             crate::eval::eval(ctx.graph, scope, expr, ctx.params)
@@ -239,9 +241,9 @@ pub(super) fn finish_grouped_rows(
         &class,
         ProjectionInput::SinkProjected(grouped),
         true,
-        scope,
+        scope.map(ExecScope::bindings),
     )?;
-    let result = return_result(ctx.graph, items, clauses, &mut rows)?;
+    let result = return_result(ctx.graph, items, clauses, &mut rows, scope)?;
     Ok((rows, result))
 }
 

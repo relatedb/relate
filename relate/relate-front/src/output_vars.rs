@@ -57,7 +57,7 @@ pub(crate) fn compute_subquery_output_vars_seeded(
 /// NEXT-chain recursion: it needs precisely *this* stage's own
 /// contribution to seed the next one, where recursing further would
 /// compute something about a *later* stage's own downstream chain.
-fn local_stage_output_vars(
+pub(crate) fn local_stage_output_vars(
     stmt: &Statement,
     seed: &IdentHashSet<SmallName>,
 ) -> Option<IdentHashSet<SmallName>> {

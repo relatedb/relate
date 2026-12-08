@@ -110,7 +110,7 @@ fn sampled_contains_seeds_q19_on_the_tag_side_without_a_text_index() {
     )
     .unwrap();
     let plan = plan_with_stats(query, &mut |_| false, &stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
         panic!("expected a leading MATCH");
     };
     // The Tag pattern seeds (its 2 CONTAINS survivors beat Place's 30
@@ -210,7 +210,7 @@ fn sampled_contains_floor_never_undercuts_an_equality_seeded_start() {
     )
     .unwrap();
     let plan = plan_with_stats(query, &mut |_| false, &stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
         panic!("expected a leading MATCH");
     };
     // The equality-served Person keeps the written start; the Post side
@@ -273,7 +273,7 @@ fn the_range_window_seeds_the_pattern_through_the_live_stats() {
     )
     .unwrap();
     let plan = plan_with_stats(query, &mut |_| false, &stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
         panic!("expected a leading MATCH");
     };
     // The Q side's degree-scaled window (4) beats the P side's
@@ -318,7 +318,7 @@ fn the_crossover_flips_the_majority_window_to_the_scan_side() {
     )
     .unwrap();
     let plan = plan_with_stats(query, &mut |_| false, &stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
         panic!("expected a leading MATCH");
     };
     assert_eq!(
@@ -439,7 +439,7 @@ fn sampled_contains_scan_floor_flips_q8_to_the_person_side() {
     )
     .unwrap();
     let plan = plan_with_stats(query, &mut |_| false, &stats).unwrap();
-    let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+    let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
         panic!("expected a leading MATCH");
     };
     // Person owns the start: its 10-row scan wins the seed tie-break

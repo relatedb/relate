@@ -1,11 +1,13 @@
 //! Plan types and the `plan` entry point: consume a lowered `Query`,
 //! validate it, and build the `LogicalPlan` the executor interprets
-//! (ADR-0009), with MATCH rewrites applied after bind (ADR-0024).
+//! (ADR-0009), with MATCH rewrites applied after bind (ADR-0024). The
+//! plan-descent seam set (the walks and their derived predicates) lives
+//! in [`walk`], reachable through this module's re-exports.
 
 use std::collections::BTreeMap;
 
 use relate_core::Result;
-use relate_ir::{Clause, Expr, Query};
+use relate_ir::{Clause, Expr, Query, ValueClause};
 use relate_names::TokenResolver;
 
 use crate::names::stage_output_names;
@@ -15,6 +17,33 @@ use crate::rewrite;
 use crate::stats::{NoPatternStats, PatternStats, StatsMemo};
 use crate::validate::chain::{validate_query_with_env, ConcludingScope, StageSeed};
 
+mod walk;
+
+pub use walk::{
+    plan_any_clause, plan_missing_parameters, plan_parameter_names, query_any_clause,
+    try_walk_plan_exprs, walk_plan, walk_plan_clauses, walk_plan_parts, walk_query_parts,
+};
+pub(crate) use walk::{
+    plan_any_expr, plan_terminal_return_exprs, query_any_expr, walk_plan_value_defs,
+};
+
+/// One `UNION` arm of a plan stage: the part's clause pipeline with its
+/// brace-isolated VALUE definitions — the plan-side twin of
+/// `relate_ir::SingleQuery`, so the pairing the IR types survives into
+/// the plan and no consumer re-correlates index-aligned sibling
+/// vectors.
+#[derive(Debug, Clone)]
+pub struct PlanPart {
+    pub value_defs: Vec<ValueClause>,
+    pub clauses: Vec<Clause>,
+}
+
+/// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
+/// for `MATCH` clauses in this stage (ADR-0737) — the one spelling of the
+/// table's type every reader (the executor's context view, the plan
+/// tree's per-part strategies) borrows.
+pub type MatchStrategyMap = BTreeMap<(usize, usize), MatchStrategy>;
+
 /// Logical plan is a pipeline of clauses (plus UNION).
 ///
 /// Built by `plan`, which consumes the lowered `Query`: the plan owns the
@@ -22,7 +51,8 @@ use crate::validate::chain::{validate_query_with_env, ConcludingScope, StageSeed
 /// mutates them in place.
 #[derive(Debug, Clone)]
 pub struct LogicalPlan {
-    pub parts: Vec<Vec<Clause>>,
+    pub value_defs: Vec<ValueClause>,
+    pub parts: Vec<PlanPart>,
     pub union_all: Vec<bool>,
     pub next: Option<Box<LogicalPlan>>,
     /// The statement's resolved `USE` target (ADR-0116 §3), lifted into the
@@ -36,43 +66,59 @@ pub struct LogicalPlan {
     pub use_target: Option<relate_core::Namespace>,
     /// Planner-selected physical `MatchStrategy` per `(part_idx, clause_idx)`
     /// for `MATCH` clauses in this stage (ADR-0737).
-    pub match_strategies: BTreeMap<(usize, usize), MatchStrategy>,
+    pub match_strategies: MatchStrategyMap,
 }
 
 impl LogicalPlan {
+    /// Whether this plan is one flat part with no `NEXT` stage and no
+    /// `VALUE` definitions — no `UNION` arms, no stage chain, no
+    /// scope-constant prelude. The planner-side mirror of
+    /// `relate_ir::Query::is_single_flat_part`, consulted by
+    /// [`Self::single_part`] and every whole-statement gate (the
+    /// create-only batch gate, the ADR-0116 §2 admin classifier), so the
+    /// VALUE exclusion is stated once and the fast paths derive from it.
+    pub(crate) fn is_single_flat_part(&self) -> bool {
+        self.value_defs.is_empty()
+            && self.next.is_none()
+            && self.parts.len() == 1
+            && self.parts[0].value_defs.is_empty()
+    }
+
     /// Look up the planned [`MatchStrategy`] for `clause_idx` in `part_idx` of
     /// this stage, if one was selected.
     pub fn match_strategy(&self, part_idx: usize, clause_idx: usize) -> Option<MatchStrategy> {
         self.match_strategies.get(&(part_idx, clause_idx)).copied()
     }
+
     /// Every stage of this plan, top-level first: the plan itself, then each
     /// `NEXT` stage. The one place the stage-level recursion lives — the
-    /// stage-level walk ([`plan_output_names`]) rides it; part-level walks
-    /// ride [`Self::parts`].
+    /// stage-level walk ([`plan_output_names`]) and the facade's per-stage
+    /// charges ride it; part-level walks ride [`Self::parts`].
     pub(crate) fn stages(&self) -> impl Iterator<Item = &LogicalPlan> {
         std::iter::successors(Some(self), |stage| stage.next.as_deref())
     }
 
     /// Every part of every stage, top-level first: the one place the
-    /// stage→parts flatten lives. The part-level walks ([`walk_plan`],
-    /// [`walk_plan_parts`]) and the namespaces classifiers
-    /// ([`crate::namespaces::is_show_databases_with_next`]) ride it.
-    pub(crate) fn parts(&self) -> impl Iterator<Item = &[Clause]> {
-        self.stages()
-            .flat_map(|stage| stage.parts.iter().map(Vec::as_slice))
+    /// stage→parts flatten lives, yielding the part bundle — its
+    /// brace-isolated VALUE definitions ([`PlanPart::value_defs`]) beside
+    /// its clause pipeline, never the clause slice alone, so a
+    /// definitions-aware traversal rides the same enumeration a
+    /// clause-only one does. The part-level walks ([`walk_plan`],
+    /// [`walk_plan_parts`], [`walk_plan_value_defs`]) and the namespaces
+    /// classifiers ([`crate::namespaces::is_show_databases_with_next`])
+    /// ride it; a clause-only reader takes the part's `clauses` slice.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = &PlanPart> {
+        self.stages().flat_map(|stage| stage.parts.iter())
     }
 
-    /// The plan's one part, when it has exactly one with no `UNION` and no
-    /// `NEXT` — the whole-statement shape a fast path requires (a bulk write,
-    /// an EXISTS probe, the create-only batch gate). The one home of the
-    /// parts/`union_all`/`next` test: a `UNION` arm is a second part and a
-    /// `NEXT` stage is a second plan, so either disqualifies it. Returning
-    /// the part keeps the shape test and the right to index `parts[0]` one
-    /// value, so a caller cannot pass the guard and then reach in.
+    /// The plan's one part, when it has exactly one with no `UNION`, no
+    /// `NEXT`, and no `VALUE` definitions — the whole-statement shape a fast
+    /// path requires (a bulk write, an EXISTS probe, the create-only batch
+    /// gate). [`Self::is_single_flat_part`]'s guard holds `parts.len() ==
+    /// 1`, so the one part is indexed directly.
     pub fn single_part(&self) -> Option<&[Clause]> {
-        (self.union_all.is_empty() && self.next.is_none())
-            .then(|| self.parts.first().map(Vec::as_slice))
-            .flatten()
+        self.is_single_flat_part()
+            .then(|| self.parts[0].clauses.as_slice())
     }
 
     /// Whether the statement has the standalone call shape: the
@@ -102,7 +148,7 @@ impl LogicalPlan {
 pub fn plan_output_names(plan: &LogicalPlan) -> Result<Vec<String>> {
     plan.stages().try_fold(Vec::new(), |names, stage| {
         stage_output_names(
-            stage.parts.iter().map(Vec::as_slice),
+            stage.parts.iter().map(|part| part.clauses.as_slice()),
             names,
             &crate::names::no_excluded_imports(),
         )
@@ -116,170 +162,6 @@ pub fn plan_output_names(plan: &LogicalPlan) -> Result<Vec<String>> {
 /// (ADR-0319, ADR-0332).
 pub fn plan_output_names_expect(plan: &LogicalPlan) -> Vec<String> {
     plan_output_names(plan).expect("a planned statement's UNION columns agree")
-}
-
-/// The canonical way to visit every clause of a [`LogicalPlan`]: each
-/// part's clause tree via [`relate_ir::walk_clauses`] — UNION arms are
-/// parts, and `CALL { … }` subqueries, `WHEN`/`ELSE` branches, `FOREACH`
-/// bodies and expression subqueries are all descended into — recursing
-/// into `NEXT` stages. Hand-rolling a `plan.parts` + `plan.next` recursion
-/// instead of calling this is how coverage of a nesting position gets
-/// dropped.
-pub fn walk_plan_clauses<'a>(plan: &'a LogicalPlan, on_clause: &mut impl FnMut(&'a Clause)) {
-    walk_plan(plan, on_clause, &mut |_| {});
-}
-
-/// [`walk_plan_clauses`]' full-descent walk, seeing every expression of
-/// the plan (the expression half of the private [`walk_plan`]): the same
-/// coverage — UNION arms, `NEXT` stages, subqueries, branches, `FOREACH`
-/// bodies and pattern payloads — one expression at a time. The
-/// connection-thread fast path's predicate (ADR-0504, `crate::inline`)
-/// reads it; clause-granular analyses keep [`walk_plan_clauses`].
-pub(crate) fn walk_plan_exprs<'a>(plan: &'a LogicalPlan, on_expr: &mut impl FnMut(&'a Expr)) {
-    walk_plan(plan, &mut |_| {}, on_expr);
-}
-
-/// The fallible form of [`walk_plan_exprs`]: `on_expr` judges each
-/// expression of the plan, and the first error is the walk's answer (the
-/// later expressions are not judged). The executor's compile-time
-/// builtin-call check reads it.
-pub fn try_walk_plan_exprs<'a>(
-    plan: &'a LogicalPlan,
-    on_expr: &mut impl FnMut(&'a Expr) -> Result<()>,
-) -> Result<()> {
-    let mut result = Ok(());
-    walk_plan_exprs(plan, &mut |expr| {
-        if result.is_ok() {
-            result = on_expr(expr);
-        }
-    });
-    result
-}
-
-/// [`walk_plan_clauses`]' full-descent walk, seeing every expression of
-/// the plan as well as every clause. Rides [`LogicalPlan::parts`], the one
-/// stage→parts flatten.
-fn walk_plan<'a>(
-    plan: &'a LogicalPlan,
-    on_clause: &mut impl FnMut(&'a Clause),
-    on_expr: &mut impl FnMut(&'a Expr),
-) {
-    for part in plan.parts() {
-        relate_ir::walk_clauses(part, on_clause, on_expr);
-    }
-}
-
-/// The parameter names `plan` references (`$name`), each once, in the
-/// order of first appearance in the full-descent walk ([`walk_plan_clauses`]'
-/// coverage: UNION arms, `NEXT` stages, subqueries, branches, `FOREACH`
-/// bodies and pattern payloads). The facade checks them against the
-/// supplied parameters before dispatch (ADR-0308).
-pub fn plan_parameter_names(plan: &LogicalPlan) -> Vec<&str> {
-    let mut names: Vec<&str> = Vec::new();
-    walk_plan(plan, &mut |_| {}, &mut |expr| {
-        if let Expr::Parameter(name) = expr {
-            if !names.contains(&name.as_str()) {
-                names.push(name);
-            }
-        }
-    });
-    names
-}
-
-/// The parameters `plan` references but `params` does not supply — the
-/// ADR-0308 predicate, in one place. Two consumers read it: the facade's
-/// admission gate, which refuses the statement (`connection::dispatch::
-/// post_explain_gates`), and the `01N60` notice the notification derivation
-/// raises under `EXPLAIN` (ADR-0363), so the refusal and the notice can
-/// never disagree about which names are unbound.
-///
-/// The order is [`plan_parameter_names`]' — first appearance, each once.
-pub fn plan_missing_parameters<'a>(
-    plan: &'a LogicalPlan,
-    params: &std::collections::BTreeMap<String, relate_core::Value>,
-) -> Vec<&'a str> {
-    plan_parameter_names(plan)
-        .into_iter()
-        .filter(|name| !params.contains_key(*name))
-        .collect()
-}
-
-/// The canonical way to visit a [`LogicalPlan`] PART BY PART: each part's
-/// TOP-LEVEL clause slice (UNION arms are parts), recursing into `NEXT`
-/// stages — with no descent into `CALL { … }` bodies, `WHEN`/`ELSE`
-/// branches, `FOREACH` bodies or expression subqueries.
-///
-/// This is deliberately NOT [`walk_plan_clauses`]'s coverage: analyses that
-/// reason per part over top-level clauses only (e.g. the `system`-namespace
-/// 42N17 offender collection, where a read MATCH nested in an expression
-/// subquery attached to a standalone CALL stays allowed) must use this walk
-/// so the part-vs-`NEXT` recursion lives in exactly one place. If your
-/// analysis needs the nested positions, use [`walk_plan_clauses`] instead.
-pub fn walk_plan_parts<'a>(plan: &'a LogicalPlan, on_part: &mut impl FnMut(&'a [Clause])) {
-    for part in plan.parts() {
-        on_part(part);
-    }
-}
-
-/// The canonical way to visit a not-yet-planned [`Query`] PART BY PART —
-/// the `ir::Query` analog of [`walk_plan_parts`]: each part's TOP-LEVEL
-/// clause slice (UNION arms are parts), recursing into `NEXT` stages —
-/// with no descent into `CALL { … }` bodies, `WHEN`/`ELSE` branches,
-/// `FOREACH` bodies or expression subqueries.
-///
-/// Analyses that reason per part over the pre-plan IR (the access fold in
-/// [`crate::access`], the validate.rs write / IN TRANSACTIONS sweeps) must
-/// use this walk so the part-vs-`NEXT` recursion lives in exactly one
-/// place. Queries nested inside a clause (`WHEN`/`ELSE` branch bodies,
-/// `CALL { … }`, `FOREACH`) are the CALLER's recursion: the walk yields
-/// the clause slices, and the clause handler decides which nested
-/// [`Query`]s to descend into (as [`crate::access`]'s `WHEN`/`ELSE`
-/// handling does).
-pub fn walk_query_parts<'a>(query: &'a Query, on_part: &mut impl FnMut(&'a [Clause])) {
-    for part in &query.parts {
-        on_part(&part.clauses);
-    }
-    if let Some(next) = query.next.as_deref() {
-        walk_query_parts(next, on_part);
-    }
-}
-
-/// Whether any clause of `plan` (via [`walk_plan_clauses`]) satisfies
-/// `pred` — the one walk-and-accumulate boolean over plan clauses, so
-/// classifiers stay one-line predicates instead of hand-rolling
-/// `let mut found = false; … found |= …; found`.
-pub fn plan_any_clause(plan: &LogicalPlan, pred: &mut impl FnMut(&Clause) -> bool) -> bool {
-    let mut found = false;
-    walk_plan_clauses(plan, &mut |clause| found |= pred(clause));
-    found
-}
-
-/// [`plan_any_clause`]' expression half — the one walk-and-accumulate
-/// boolean over plan expressions (the full-descent coverage of
-/// [`walk_plan_exprs`]), so expression classifiers stay one-line
-/// predicates the same way clause classifiers do.
-pub(crate) fn plan_any_expr(plan: &LogicalPlan, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
-    let mut found = false;
-    walk_plan_exprs(plan, &mut |expr| found |= pred(expr));
-    found
-}
-
-/// The not-yet-planned [`Query`] analog of [`plan_any_clause`], riding
-/// [`walk_query_parts`] (top-level clauses per part, `NEXT` stages; the
-/// caller's predicate decides which nested queries to descend into).
-pub fn query_any_clause(query: &Query, pred: &mut impl FnMut(&Clause) -> bool) -> bool {
-    let mut found = false;
-    walk_query_parts(query, &mut |part| found |= part.iter().any(&mut *pred));
-    found
-}
-
-/// The not-yet-planned [`Query`] analog of [`plan_any_expr`]: whether any
-/// expression of the query satisfies `pred`, riding
-/// [`relate_ir::walk_query`]'s full descent (subquery bodies included).
-pub(crate) fn query_any_expr(query: &Query, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
-    let mut found = false;
-    relate_ir::walk_query(query, &mut |_| {}, &mut |expr| found |= pred(expr));
-    found
 }
 
 /// ADR-0210: whether the plan carries `CALL { … } IN TRANSACTIONS`
@@ -432,44 +314,94 @@ pub(crate) fn plan_checked(
         is_write_procedure,
         ConcludingScope::Judged,
     )?;
-    // Both rewrites read no incoming scope, so they run on the statement's
-    // first stage only: a `NEXT` stage can import a bound variable, which
-    // turns its `MATCH (n)` from a scan into a lookup and gives a leading
-    // `WITH` entering rows.
-    let mut query = query;
-    for part in &mut query.parts {
-        crate::const_with::propagate_and_elide_leading_const_with(&mut part.clauses);
-        crate::path_length::rewrite_length_only_paths(&mut part.clauses);
-        crate::scan_order::drop_id_order_over_node_scan(&mut part.clauses);
-    }
-    Ok(plan_stages(query, stats))
+    Ok(plan_stages(query, stats, false))
 }
 
-/// The planner's stage recursion: rewrite each stage's MATCH parts
-/// (ADR-0024) and assemble the `NEXT` chain into the `LogicalPlan`
-/// (ADR-0009). Infallible by construction — the whole-chain validation in
+/// The part-level facts the one per-part rewrite pipeline reads, named at
+/// the call instead of two positional mode booleans: `entering_rows`
+/// states whether this stage's parts receive the previous stage's rows
+/// (the stage's chain position, threaded down the recursion from
+/// [`plan_stages`]), and `has_value_consts` is the VALUE-constant fact
+/// the const-`WITH` elision reads — whether the part's stage or the part
+/// itself carries VALUE definitions, the fact that declines the elision
+/// outright.
+#[derive(Clone, Copy)]
+struct PartFacts {
+    entering_rows: bool,
+    has_value_consts: bool,
+}
+
+/// The planner's stage recursion: rewrite each stage's parts
+/// ([`rewrite_part_pipeline`], the one per-part rewrite entry) and
+/// assemble the `NEXT` chain into the `LogicalPlan` (ADR-0009).
+/// Infallible by construction — the whole-chain validation in
 /// [`plan_checked`] has already accepted every stage, and the rewrite is
 /// total — so the recursion carries no scope and returns no `Result`.
-fn plan_stages(query: Query, stats: &dyn PatternStats) -> LogicalPlan {
+/// Each part's VALUE definitions ride inside its [`PlanPart`],
+/// brace-isolated from its `UNION` siblings. `entering_rows` states
+/// whether this stage's parts receive the previous stage's rows — the
+/// first stage's do not — the fact the pipeline's entering-row-free
+/// rewrites read.
+fn plan_stages(query: Query, stats: &dyn PatternStats, entering_rows: bool) -> LogicalPlan {
     let Query {
+        value_defs,
         parts,
         union_all,
         next,
     } = query;
-    let mut parts: Vec<Vec<Clause>> = parts.into_iter().map(|part| part.clauses).collect();
+    let stage_has_value_defs = !value_defs.is_empty();
+    let mut parts: Vec<PlanPart> = parts
+        .into_iter()
+        .map(|part| PlanPart {
+            value_defs: part.value_defs,
+            clauses: part.clauses,
+        })
+        .collect();
     for part in &mut parts {
-        crate::optional_anti_join::fuse_optional_match_anti_join(part);
-        rewrite::rewrite_part(part, stats);
+        rewrite_part_pipeline(
+            &mut part.clauses,
+            PartFacts {
+                entering_rows,
+                has_value_consts: stage_has_value_defs || !part.value_defs.is_empty(),
+            },
+            stats,
+        );
     }
     let match_strategies = plan_match_strategies(&parts, stats);
-    let next = next.map(|next| Box::new(plan_stages(*next, stats)));
+    let next = next.map(|next| Box::new(plan_stages(*next, stats, true)));
     LogicalPlan {
+        value_defs,
         parts,
         union_all,
         next,
         use_target: None,
         match_strategies,
     }
+}
+
+/// The one per-part rewrite pipeline — every rewrite a planned part's
+/// clause list passes through, in order, from the one place that owns
+/// the part loop ([`plan_stages`]): the leading constant-`WITH`
+/// propagation and elision, the length-only path rewrite, the
+/// id-order-over-node-scan drop, and the MATCH rewrites (ADR-0024). The
+/// first three are entering-row-free-part rewrites — run only when the
+/// part's stage receives no rows, the first stage's parts; a `NEXT`
+/// stage's part receives the previous stage's rows, and the elision's
+/// and the path rewrite's equivalence arguments are proven for row-free
+/// parts (their modules' docs) — while the MATCH rewrites run on every
+/// part. `facts.has_value_consts` is the VALUE-constant fact the
+/// const-`WITH` elision reads.
+fn rewrite_part_pipeline(clauses: &mut Vec<Clause>, facts: PartFacts, stats: &dyn PatternStats) {
+    // The OPTIONAL MATCH anti-join fusion (REL8-317) runs on the raw part
+    // shape, unconditionally — rows entering the part or not — and ahead
+    // of every other part rewrite.
+    crate::optional_anti_join::fuse_optional_match_anti_join(clauses);
+    if !facts.entering_rows {
+        crate::const_with::propagate_and_elide_leading_const_with(clauses, facts.has_value_consts);
+        crate::path_length::rewrite_length_only_paths(clauses);
+        crate::scan_order::drop_id_order_over_node_scan(clauses);
+    }
+    rewrite::rewrite_part(clauses, stats);
 }
 
 #[cfg(test)]

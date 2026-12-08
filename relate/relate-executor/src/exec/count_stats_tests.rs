@@ -283,7 +283,12 @@ fn count_only_declines_seeded_rows_beyond_one_unbound_seed() {
     // included), never a hand-stripped shape no pipeline stage produces.
     let q = relate_front::parse_and_lower("MATCH (a:A) RETURN count(*) AS n").unwrap();
     let planned = relate_planner::plan(q, &mut |_| false).unwrap();
-    let clauses: Vec<Clause> = planned.parts.iter().flatten().cloned().collect();
+    let clauses: Vec<Clause> = planned
+        .parts
+        .iter()
+        .flat_map(|part| part.clauses.iter())
+        .cloned()
+        .collect();
     let view = ExecGraph::read(&g);
     // The statement's opening stage: exactly one row, no bindings — the
     // one shape the short-circuit answers.

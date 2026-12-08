@@ -86,6 +86,7 @@ fn the_skeleton_surfaces_an_empty_parts_list() {
 fn the_skeleton_surfaces_an_empty_clause_list() {
     stage_projects_rows(
         &[SingleQuery {
+            value_defs: Vec::new(),
             clauses: Vec::new(),
         }],
         &projects_columns_concluding,

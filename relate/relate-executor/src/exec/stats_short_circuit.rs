@@ -14,6 +14,7 @@ use crate::row::Row;
 use super::count_stats::count_only_stats_result;
 use super::index_aggregates::index_aggregates_result;
 use super::label_set_groups::label_set_groups_result;
+use super::scope::ExecScope;
 use super::seeded_count::seeded_count_result;
 use super::QueryResult;
 
@@ -65,7 +66,7 @@ pub(super) fn stats_short_circuit(
     ctx: ExecCtx<'_>,
     clauses: &[Clause],
     seed_rows: &[Row],
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
 ) -> Result<Option<(Vec<Row>, QueryResult)>> {
     // ADR-0689: one bound seed row (a `CALL (x) { … }` body invocation)
     // answers only the count-only rung (its dynamic names were resolved

@@ -21,9 +21,11 @@
 //!   statement at every depth, so every clause's expressions (CREATE/MERGE
 //!   property maps, SET values, DELETE/REMOVE targets, CALL arguments, …) are
 //!   covered without a second clause enumeration here.
-//! - [`validate_clause_slots`] owns the two *clause-level*
-//!   slots — an `UNWIND` source and a CIP-135 `WHEN` predicate — which are
-//!   not expression-node slots, so the expression visitor cannot see them.
+//! - [`validate_clause_slots`] owns one statement node's clause-level
+//!   slots — the VALUE-definition binding expressions (through the one
+//!   VALUE-definition traversal), an `UNWIND` source and a CIP-135 `WHEN`
+//!   predicate — which are not expression-node slots, so the expression
+//!   visitor cannot see them.
 //!
 //! The reject test is [`contains_aggregation_anywhere`] (the full reach), so
 //! an aggregate nested in an `IN` operand, a literal, a `CASE` arm or a
@@ -33,12 +35,22 @@ use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, ExprKind};
 
 use crate::agg::contains_aggregation_anywhere;
+use crate::ast::stmt_ref::StmtRef;
+use crate::ast::tree::walk_value_def_exprs;
 
-/// The clause-level half: the `UNWIND` source and the CIP-135 `WHEN`
-/// predicate. Everything else is an expression-node slot judged by
-/// [`validate_expression_slots`].
-pub fn validate_clause_slots(clauses: &[Clause]) -> Result<(), EngineError> {
-    for clause in clauses {
+/// The clause-level half of the policy over one statement node — the
+/// pairing the per-statement battery reads once, here: every
+/// VALUE-definition binding's expression, the `UNWIND` source and the
+/// CIP-135 `WHEN` predicate (the two clause-level slots that are not
+/// expression-node slots, so the expression visitor cannot see them).
+pub fn validate_clause_slots(stmt: StmtRef<'_>) -> Result<(), EngineError> {
+    // The VALUE-definition expressions first (the historical battery
+    // order), through the one VALUE-definition traversal the
+    // find-and-check passes ride.
+    walk_value_def_exprs(stmt.all_value_defs(), &mut |e| {
+        reject_aggregate_in(e, "a VALUE definition")
+    })?;
+    for clause in stmt.clauses() {
         match clause {
             Clause::Unwind(unwind) => {
                 reject_aggregate_in(&unwind.expr, "an UNWIND source")?;

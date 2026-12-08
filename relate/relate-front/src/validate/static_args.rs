@@ -45,10 +45,9 @@ use std::collections::BTreeMap;
 use relate_core::{StaticArgKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, ExprKind, LiteralValue, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, ExprKind, LiteralValue, Statement};
 
 use crate::ast::collect::binder_names;
-use crate::ast::naming::effective_expr;
 use crate::ast::tree::{unparen, walk_expr};
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 
@@ -71,13 +70,13 @@ struct ArgTypeVisit<'a> {
 impl<'a> ScopeOrderedVisit<StaticArgKind> for ArgTypeVisit<'a> {
     fn item_payload(
         &self,
-        item: &ReturnItem,
+        expr: &Expr,
         incoming: &IdentHashMap<SmallName, StaticArgKind>,
     ) -> Option<StaticArgKind> {
         // The empty shadow set: a projection item is a clause position,
         // not an expression-local binder's body.
         resolve_arg(
-            effective_expr(item),
+            unparen(expr),
             incoming,
             self.params,
             &IdentHashSet::default(),
@@ -285,8 +284,9 @@ pub(super) fn validate_scoped_static_arguments(
     params: &BTreeMap<String, Value>,
 ) -> Result<(), EngineError> {
     let visit = ArgTypeVisit { params };
-    let mut bindings = IdentHashMap::default();
-    walk_scope_ordered(stmt, &mut bindings, &visit)
+    let bindings = IdentHashMap::default();
+    walk_scope_ordered(stmt, &bindings, &visit)?;
+    Ok(())
 }
 
 /// Every expression node of one root: the typed-builtin calls are judged

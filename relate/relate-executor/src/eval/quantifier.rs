@@ -10,7 +10,7 @@ use crate::ctx::EvalCtx;
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
-use super::items::list_argument;
+use super::items::{bind_element, list_argument};
 use super::{bool_or_null, eval, fold_quantifier, into_items};
 
 /// How the fold advances its accumulator, classified once from the update
@@ -135,10 +135,9 @@ pub(crate) fn eval_quantifier(
     else {
         return Ok(Value::Null);
     };
+    let _guard = graph.push_shadowed_value_names(&[ident]);
     fold_quantifier(kind, into_items(items), |item| {
-        let mut r = row.clone();
-        r.insert(ident.to_string(), item);
-        let p = eval(graph, &r, predicate, params)?;
+        let p = eval(graph, &bind_element(row, ident, item), predicate, params)?;
         bool_or_null(&p, "quantifier WHERE")
     })
 }
@@ -157,6 +156,7 @@ pub(crate) fn eval_reduce(
     else {
         return Ok(Value::Null);
     };
+    let _guard = graph.push_shadowed_value_names(&[accumulator, ident]);
     // The reduce loop drives the same fold the allReduce step does: the
     // accumulator advance — bindings, update, growth charge — is one
     // implementation ([`AllReduceFold::advance`]).
@@ -186,6 +186,7 @@ pub(crate) fn eval_all_reduce(
     else {
         return Ok(Value::Null);
     };
+    let _guard = graph.push_shadowed_value_names(&[accumulator, ident]);
     let mut fold = AllReduceFold::start(acc, accumulator, ident, expression);
     let mut saw_null = false;
     let mut inner = row.clone();

@@ -41,6 +41,7 @@ pub(in crate::validate::aggregation) fn check_projection_subclauses(
     parts: &ProjectionParts,
     grouping_key_exprs: &[&Expr],
     scope: &IdentHashSet<SmallName>,
+    value_consts: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     let mode = projection_mode(parts);
     if matches!(mode, ProjectionMode::Plain)
@@ -48,20 +49,24 @@ pub(in crate::validate::aggregation) fn check_projection_subclauses(
     {
         return Ok(());
     }
-    // The projected row's column names, resolved once for both subclauses:
-    // the canonical `projected_names` projection — a `*` item carries the
-    // incoming scope through and every explicit item lands (pre-star items
-    // included, exactly as the engine projects them), so `WITH *, min(1)
-    // AS m WHERE p IS NOT NULL` keeps `p` visible after the projection
-    // (verified live Neo4j 2026.09).
-    let projected = projected_names(parts.items, scope);
-    let restatable = post_projection_restatable(parts, projected, scope, grouping_key_exprs);
-    // The ambiguity model still owns the mixed aggregation policy
-    // (ADR-0198, ADR-0453); the visibility rule owns which names the
-    // subclause may read.
+    // The VALUE constants' one merge onto the clause's view, stated once
+    // here: the constants ride on top of the incoming scope (an
+    // aggregation's arguments resolve against them) and of the projected
+    // row (a narrowing projection does not delist them) — the fact the
+    // plain `advance_scope` fold drops, re-added by no other channel.
+    let mut incoming = scope.clone();
+    incoming.extend(value_consts.iter().cloned());
+    let mut projected = projected_names(parts.items, &incoming);
+    projected.extend(value_consts.iter().cloned());
+    let restatable = post_projection_restatable(parts, projected, &incoming, grouping_key_exprs);
     let ambiguous_keys = matches!(mode, ProjectionMode::Aggregating).then(|| {
-        GroupingKeys::new(grouping_key_exprs)
-            .with_aliases(parts.items.iter().filter_map(|i| i.alias.as_ref().cloned()))
+        GroupingKeys::new(grouping_key_exprs).with_aliases(
+            parts
+                .items
+                .iter()
+                .filter_map(|i| i.alias.as_ref().cloned())
+                .chain(value_consts.iter().cloned()),
+        )
     });
     for ob in parts.order_by {
         check_post_projection_expr(&ob.expr, &restatable)?;
@@ -252,28 +257,48 @@ fn check_subquery_correlation(
     projected: &IdentHashSet<SmallName>,
     incoming: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
-    let mut used = IdentHashSet::default();
-    let mut introduced = IdentHashSet::default();
-    let mut no_stmt = |_: StmtRef<'_>| Ok(());
-    let mut collect_introduced = |clause: &Clause| {
-        introduced.extend(clause_introduced_names(clause));
+    // One visitor, one introduced set: the clause-introduced and the
+    // VALUE-definition names extend the same set directly — the two
+    // introducing callbacks the three-closure walk hands out share it
+    // through interior mutability (the walk cannot give two closures the
+    // same `&mut`), so the second set and its post-walk merge this
+    // replaced could never drift apart.
+    struct CorrelationVisitor {
+        used: IdentHashSet<SmallName>,
+        introduced: std::cell::RefCell<IdentHashSet<SmallName>>,
+    }
+    let mut visitor = CorrelationVisitor {
+        used: IdentHashSet::default(),
+        introduced: std::cell::RefCell::new(IdentHashSet::default()),
+    };
+    let mut collect_stmt = |node: StmtRef<'_>| {
+        node.extend_value_def_names(&mut visitor.introduced.borrow_mut());
+        Ok(())
+    };
+    let mut collect_clause = |clause: &Clause| {
+        visitor
+            .introduced
+            .borrow_mut()
+            .extend(clause_introduced_names(clause));
         Ok(())
     };
     let mut collect_used = |node: &Expr| {
         if let ExprKind::Variable(v) = &node.kind {
-            used.insert(v.clone());
+            visitor.used.insert(v.clone());
         }
         Ok(())
     };
     walk_statement_tree(
         statement,
-        &mut no_stmt,
-        &mut collect_introduced,
+        &mut collect_stmt,
+        &mut collect_clause,
         &mut collect_used,
     )?;
+    let introduced = visitor.introduced.into_inner();
     // The sorted-first offender (`SmallName`'s `Ord` is name-text order,
     // ADR-0505 §4).
-    let offender = used
+    let offender = visitor
+        .used
         .iter()
         .filter(|v| incoming.contains(*v) && !projected.contains(*v) && !introduced.contains(*v))
         .min();

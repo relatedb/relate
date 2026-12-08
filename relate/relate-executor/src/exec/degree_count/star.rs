@@ -18,7 +18,7 @@ use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::kernels::matcher;
-use crate::exec::kernels::program::{compile_node, labels_servable, NodeTarget, Prog};
+use crate::exec::kernels::program::{compile_node_in_scope, labels_servable, NodeTarget, Prog};
 use crate::exec::kernels::{
     count_fold_tail_consuming, count_return, kernels_stood_down, scan_stream,
 };
@@ -612,11 +612,11 @@ pub(crate) fn try_fold_star_degree_count(ctx: &FoldCtx<'_>) -> Result<Option<Fol
         }
         grouped.insert(hv.clone(), conjuncts.iter().collect());
     }
-    let Some(hub_target) = compile_node(&merged_hub, &grouped) else {
+    let Some(hub_target) = compile_node_in_scope(&merged_hub, &grouped, ctx.value_scope) else {
         return Ok(None);
     };
 
-    let exec = ExecCtx::new(ctx.graph, ctx.params);
+    let exec = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
     let Some(req_arms) = prove_clause_arms(exec, &req_raw_arms) else {
         return Ok(None);
     };

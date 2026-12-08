@@ -4,7 +4,7 @@ use crate::plan_of;
 
 fn first_match_pattern(cypher: &str) -> PathPattern {
     let plan = plan_of(cypher);
-    for clause in &plan.parts[0] {
+    for clause in &plan.parts[0].clauses {
         if let Clause::Match { patterns, .. } = clause {
             return patterns[0].clone();
         }
@@ -14,7 +14,7 @@ fn first_match_pattern(cypher: &str) -> PathPattern {
 
 fn return_items(cypher: &str) -> Vec<Projection> {
     let plan = plan_of(cypher);
-    for clause in &plan.parts[0] {
+    for clause in &plan.parts[0].clauses {
         if let Clause::Return { items, .. } = clause {
             return items.clone();
         }
@@ -73,6 +73,7 @@ fn optional_match_fixed_and_varlen_use_length_variable_not_constant() {
     ] {
         let plan = plan_of(cypher);
         let opt_pat = plan.parts[0]
+            .clauses
             .iter()
             .find_map(|c| match c {
                 Clause::Match {
@@ -108,6 +109,7 @@ fn bails_out_on_unused_wildcard_non_length_uses_shortest_path_and_qpp() {
     ] {
         let plan = plan_of(cypher);
         let pat = plan.parts[0]
+            .clauses
             .iter()
             .find_map(|c| match c {
                 Clause::Match { patterns, .. } => patterns.iter().find(|p| p.has_path_name()),

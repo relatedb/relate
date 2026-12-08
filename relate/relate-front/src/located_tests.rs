@@ -58,3 +58,22 @@ fn an_inlined_local_function_body_points_into_its_definition() {
         "13"
     );
 }
+
+#[test]
+fn a_value_definition_operand_points_at_the_operand() {
+    // A GQL `VALUE` binding's expression is checked by the same static
+    // gates the clause walk runs, so its rejection carries the same
+    // located contract (ADR-0800): the span is the offending operand,
+    // here the `1` of a string||integer concatenation.
+    let enabled = relate_core::PreviewFeatures::parse("gql-value").unwrap();
+    let src = "VALUE x = 'a' || 1 RETURN x";
+    let err = match crate::parse_and_lower_statement_with_preview(src, enabled) {
+        Ok(_) => panic!("`{src}` must be rejected"),
+        Err(err) => err,
+    };
+    let span = err
+        .span()
+        .unwrap_or_else(|| panic!("`{src}` must carry a span, got {err:?}"));
+    assert_eq!(err.to_string(), err.unlocated().to_string());
+    assert_eq!(&src[span.start() as usize..span.end() as usize], "1");
+}

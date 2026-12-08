@@ -122,13 +122,12 @@ impl SharedBody {
                 count_shared_body_run();
                 // The set the plan reduced at construction is the one the
                 // body form and the arm strip both read.
-                let body = super::call_body(scope.has_scope_clause().then_some(&self.check));
                 let executed = super::execute_query_scoped(
                     ctx.graph,
                     query,
                     ctx.params,
                     self.plan.seed.clone(),
-                    body,
+                    scope.has_scope_clause().then_some(&self.check),
                     qctx,
                 )?;
                 self.body.insert(Box::new(executed))

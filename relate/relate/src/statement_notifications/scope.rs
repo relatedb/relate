@@ -57,6 +57,7 @@ pub(super) fn observe_subquery_scopes(ctx: &mut ShapeCtx<'_>, parts: &[&[Clause]
                     expression_bodies.push(query);
                 }
             },
+            &mut |_| {},
         );
     }
     subqueries += expression_bodies.len();

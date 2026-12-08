@@ -4,7 +4,9 @@
 //! static-kind rule family, run at every expression position this walk
 //! validates), and undefined-variable checks for the expression
 //! positions they appear in. The DELETE-target admission policy lives in
-//! its own concern module, [`delete`].
+//! its own concern module, [`delete`]; the expression-subquery body
+//! family (the scope-aware visitor and the nested-body read walk) in
+//! [`subquery`]; the static-kind rules in [`kind_rules`].
 
 use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
@@ -13,16 +15,21 @@ use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, ExprKind, PatternElement, Statement};
 
 use super::delete::check_delete_expr;
-use super::scope::{leading_import_form, ExprScope};
+use super::scope::ExprScope;
 use super::writes::{walk_write_elements, WriteClause};
 use crate::agg::contains_aggregation;
 use crate::ast::collect::{
     check_expr_vars_defined, check_name_defined, clause_introduced_names, interp_embeds,
-    union_chain, walk_expr_scoped, BinderStack, ScopedExprVisitor,
+    stage_chain, union_chain, walk_expr_scoped, NameBinding, NameSet, StagePos,
 };
-use crate::ast::tree::{
-    contains_call_matching, walk_clause_expr_roots, walk_expr, walk_with_expr_positions,
-};
+use crate::ast::stmt_ref::{extend_value_def_names, StmtRef};
+use crate::ast::tree::{contains_call_matching, walk_expr};
+use crate::call_scope::{arm_seed, ArmBoundary};
+
+mod kind_rules;
+mod subquery;
+use kind_rules::check_static_kind_rules;
+use subquery::{validate_subquery_expressions, SubqueryExprVisitor};
 
 /// Validate expression-position constraints:
 /// - Pattern predicates in WHERE must not introduce new (unbound) variables for relationships
@@ -47,7 +54,27 @@ use crate::ast::tree::{
 ///   predicates.
 pub fn validate_expression_constraints(stmt: &Statement) -> Result<(), EngineError> {
     let mut scope = ExprScope::default();
+    validate_value_defs(StmtRef::Real(stmt).all_value_defs(), &mut scope)?;
     validate_expression_constraints_in_clauses(&stmt.clauses, &mut scope)
+}
+
+fn validate_value_defs<'a>(
+    value_defs: impl IntoIterator<Item = &'a relate_parser::ValueClause>,
+    scope: &mut ExprScope,
+) -> Result<(), EngineError> {
+    for vc in value_defs {
+        let mut clause_bindings = Vec::with_capacity(vc.bindings.len());
+        for binding in &vc.bindings {
+            let mut visitor = SubqueryExprVisitor::new(scope.subquery_item_seed());
+            walk_expr_scoped(&binding.expr, &mut visitor)?;
+            check_value_position_rules(&binding.expr, "VALUE definition", scope)?;
+            clause_bindings.push((binding.name.clone(), scope.classify_expr(&binding.expr)));
+        }
+        for (name, kind) in clause_bindings {
+            scope.bind_value_const(name, kind);
+        }
+    }
+    Ok(())
 }
 
 /// The clause-list walk behind [`validate_expression_constraints`], factored
@@ -80,136 +107,42 @@ fn validate_expression_constraints_in_clauses(
                 validate_return_clause(rc, scope)?;
             }
             Clause::Unwind(uw) => {
-                validate_unwind_clause(uw, scope.names_mut())?;
+                validate_unwind_clause(uw, scope)?;
             }
             Clause::LoadCSV(lc) => {
-                validate_loadcsv_clause(lc, scope.names_mut())?;
+                validate_loadcsv_clause(lc, scope)?;
             }
             Clause::Create(cc) => {
-                validate_create_clause(cc, scope.names_mut())?;
+                validate_create_clause(cc, scope)?;
             }
             Clause::Set(sc) => {
-                validate_set_clause(sc, scope.names_mut())?;
+                validate_set_clause(sc, scope)?;
             }
             Clause::Remove(rc) => {
-                validate_remove_clause(rc, scope.names())?;
+                validate_remove_clause(rc, scope)?;
             }
             Clause::Delete(dc) => {
-                validate_delete_clause(dc, scope.names_mut())?;
+                validate_delete_clause(dc, scope)?;
             }
             Clause::CallProcedure(cp) => {
-                validate_callprocedure_clause(cp, scope.names_mut())?;
+                validate_callprocedure_clause(cp, scope)?;
             }
             // The row-producing catalog commands, through the one catalog
             // classification (the same guard the scope walkers use): each
             // introduces its effective output columns into scope.
             c if crate::show_columns::is_catalog_clause(c) => {
-                scope.names_mut().extend(clause_introduced_names(c));
+                scope.bind_names(clause_introduced_names(c));
             }
             Clause::CallSubquery(csq) => {
                 // The body is checked against the scope *before* the CALL's
                 // own exports join it.
                 validate_call_body(csq, scope)?;
-                validate_callsubquery_clause(csq, scope.names_mut())?;
+                validate_callsubquery_clause(csq, scope)?;
             }
             Clause::Merge(mc) => {
-                validate_merge_clause(mc, scope.names_mut())?;
+                validate_merge_clause(mc, scope)?;
             }
             _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// The scope-aware expression visitor behind [`validate_subquery_expressions`]:
-/// it validates each subquery body inline, against the seed scope its
-/// expression position actually has plus the comprehension/quantifier/
-/// `reduce` binders open where it sits (REL8-2028). The binder events carry
-/// no rule of their own, so the shared [`BinderStack`] only records them.
-struct SubqueryExprVisitor {
-    seed: ExprScope,
-    binders: BinderStack,
-}
-
-impl SubqueryExprVisitor {
-    fn new(seed: ExprScope) -> Self {
-        Self {
-            seed,
-            binders: BinderStack::default(),
-        }
-    }
-}
-
-impl ScopedExprVisitor for SubqueryExprVisitor {
-    // `enter_expr` is the one required event; this consumer's rule has no
-    // shape inside an expression, only the bodies it validates.
-    fn enter_expr(&mut self, _expr: &Expr) -> Result<(), EngineError> {
-        Ok(())
-    }
-
-    fn bind_name(&mut self, name: &SmallName) -> Result<(), EngineError> {
-        self.binders.bind(name);
-        Ok(())
-    }
-
-    fn unbind_name(&mut self) -> Result<(), EngineError> {
-        self.binders.unbind();
-        Ok(())
-    }
-
-    fn subquery_body(&mut self, statement: &Statement) -> Result<(), EngineError> {
-        let mut inner = self.seed.clone();
-        // The binders open at the body (a comprehension's element, a
-        // quantifier's or `reduce`'s variables) are in scope for it.
-        inner
-            .names_mut()
-            .extend(self.binders.names().iter().cloned());
-        // Captured before the walk below: it commits projections into
-        // its own carrier, and the body's read walk must seed from the
-        // position's view, not the walk's end state.
-        let enclosing = inner.names().clone();
-        validate_expression_constraints_in_clauses(&statement.clauses, &mut inner)?;
-        // The body's projection items also resolve through the one
-        // sound read walk (UNION arms, nested bodies and `NEXT` stages
-        // carried; the isolated frame's shadowing untouched), seeded
-        // from the same view — an unbound name in an item, including
-        // one inside the operand a boolean constant fold later
-        // discards, is the compile-time `UndefinedVariable` here like
-        // everywhere else.
-        crate::call_scope::validate_subquery_body_items(statement, &enclosing)
-    }
-}
-
-/// Walk one clause's expression roots with the scope-aware visitor, which
-/// validates every subquery body it meets from the scope that expression
-/// position actually sees: the clause's expression view (the input plus the
-/// clause's own bindings, plus a WITH's projection for its WHERE and ORDER
-/// BY) — except the one input-sensitive position, a WITH's projection items,
-/// whose bodies seed from the clause's input (the items evaluate against it,
-/// never against the projection their sibling items define). The CALL
-/// boundary is cleared either way: an expression subquery sees the enclosing
-/// row, no boundary to enforce.
-fn validate_subquery_expressions(clause: &Clause, scope: &ExprScope) -> Result<(), EngineError> {
-    match clause {
-        // The position-sensitive clause: the projection items under the
-        // input, the WHERE/ORDER BY/SKIP/LIMIT expressions under the
-        // projection view.
-        Clause::With(wc) => {
-            let mut items = SubqueryExprVisitor::new(scope.subquery_item_seed());
-            let mut rest = SubqueryExprVisitor::new(scope.subquery_body_seed(clause));
-            walk_with_expr_positions(
-                wc,
-                &mut |expr| walk_expr_scoped(expr, &mut items),
-                &mut |expr| walk_expr_scoped(expr, &mut rest),
-            )?;
-        }
-        // Every other clause's expressions all read one scope: the
-        // post-bind carrier (its expression view).
-        _ => {
-            let mut visitor = SubqueryExprVisitor::new(scope.subquery_body_seed(clause));
-            let mut roots =
-                |expr: &Expr| -> Result<(), EngineError> { walk_expr_scoped(expr, &mut visitor) };
-            walk_clause_expr_roots(clause, &mut roots)?;
         }
     }
     Ok(())
@@ -225,35 +158,13 @@ fn validate_call_body(
     csq: &relate_parser::CallSubqueryClause,
     caller: &ExprScope,
 ) -> Result<(), EngineError> {
-    use relate_parser::CallScope;
+    // The caller's names, one snapshot every arm's seed derivation reads.
+    let caller_names = caller.name_snapshot();
     for arm in union_chain(&csq.statement) {
         // The scope clause decides the arm's whole visibility mode in one
-        // match: which names it starts from, and whether they stay visible
-        // past a body `WITH` (a scope clause's imports do, REL8-2023 issue
-        // 51; the naked form's importing `WITH` is an ordinary projection,
-        // so its imports end at the next `WITH`).
-        let (seed_names, keep_visible): (IdentHashSet<SmallName>, bool) = match &csq.scope {
-            // A scope clause's imports stay visible for the whole body,
-            // so a later WITH dropping one is not a leak; the planner's
-            // binder owns unimported names there.
-            CallScope::Vars(vars) => (vars.iter().cloned().collect(), true),
-            CallScope::Wildcard => (caller.names().clone(), true),
-            // The importing WITH is evaluated against the outer row and
-            // then replaces the scope; an arm without one imports
-            // nothing, and an outer name read past either boundary is
-            // the leak the carrier's boundary rule rejects. The leading
-            // import is the one USE-skipping probe
-            // ([`leading_import_form`]), the same value the CIP-218
-            // collision check reads.
-            CallScope::None => {
-                let names = if leading_import_form(&arm.clauses).is_some() {
-                    caller.names().clone()
-                } else {
-                    IdentHashSet::default()
-                };
-                (names, false)
-            }
-        };
+        // classification — the CALL-scope home's [`arm_seed`]: the names
+        // it starts from, and how they survive a body `WITH`.
+        let seed = arm_seed(&csq.scope, &arm.clauses, &caller_names);
         // One carrier for the whole arm: the stage chain (`NEXT` stages)
         // threads it exactly as the name scope threads, so a name an
         // earlier stage classified — a WITH's carried alias — keeps its
@@ -263,31 +174,43 @@ fn validate_call_body(
         // the import boundary (a scope clause's imports stay visible for
         // the whole body; the planner's binder owns unimported names
         // there).
-        let mut scope = ExprScope::seeded(seed_names, caller);
-        if keep_visible {
-            scope.keep_visible();
-        } else {
-            scope.carry_outer_boundary(caller.names().clone());
-        }
-        let mut stage = arm;
-        loop {
-            validate_expression_constraints_in_clauses(&stage.clauses, &mut scope)?;
-            match &stage.next {
-                Some(next) => stage = next,
-                None => break,
+        let mut scope = ExprScope::seeded(seed.names, caller);
+        match seed.boundary {
+            ArmBoundary::Sticky => scope.keep_visible(),
+            ArmBoundary::ImportingWith => {
+                scope.carry_outer_boundary(caller.name_snapshot());
             }
+        }
+        // The statement-level VALUE definitions scope over every arm of
+        // the body's UNION chain: each arm's fresh seed binds them.
+        validate_value_defs(&csq.statement.value_defs, &mut scope)?;
+        for (stage, pos) in stage_chain(arm) {
+            // The head stage's own statement-level definitions are the
+            // ones the arm seed above just bound; a non-head stage's are
+            // its own (the parser places block-level `VALUE` on the head
+            // only, and braces every composite stage into a `CALL`).
+            if pos == StagePos::Next {
+                validate_value_defs(&stage.value_defs, &mut scope)?;
+            }
+            let mut arm_consts = IdentHashSet::default();
+            extend_value_def_names(&stage.arm_value_defs, &mut arm_consts);
+            validate_value_defs(&stage.arm_value_defs, &mut scope)?;
+            validate_expression_constraints_in_clauses(&stage.clauses, &mut scope)?;
+            // The stage-local constants' NEXT-boundary retention — the
+            // one fold, retained set and enclosing exception inside it.
+            scope.drop_stage_value_consts(stage, &arm_consts);
         }
     }
     Ok(())
 }
 
 /// The Match clause's expression constraints: the body of the clause
-/// dispatch above, over the shared scope carrier. The pattern's names and
-/// kinds (and the SEARCH score variable) are already bound — the
-/// dispatch's pre-arm step — so the arm only checks.
+/// dispatch above. The pattern's names and kinds (and the SEARCH score
+/// variable) are already bound — the dispatch's pre-arm step — so the
+/// arm only checks, against the committed carrier.
 fn validate_match_clause(
     mc: &relate_parser::MatchClause,
-    scope: &mut ExprScope,
+    scope: &ExprScope,
 ) -> Result<(), EngineError> {
     // Collect bound variables from match pattern
     //
@@ -327,7 +250,7 @@ fn validate_match_clause(
                 PatternElement::Quantified(_) => None,
             };
             if let Some(where_expr) = where_expr {
-                check_expr_vars_defined(where_expr, scope.names())?;
+                check_expr_vars_defined(where_expr, scope)?;
                 check_static_kind_rules(where_expr, scope)?;
             }
         }
@@ -338,7 +261,7 @@ fn validate_match_clause(
         // singleton variables of the same MATCH -- all already
         // present in `scope` -- but not an undeclared variable.
         if let Some(where_expr) = &path.where_expr {
-            check_expr_vars_defined(where_expr, scope.names())?;
+            check_expr_vars_defined(where_expr, scope)?;
             check_static_kind_rules(where_expr, scope)?;
         }
     }
@@ -349,17 +272,31 @@ fn validate_match_clause(
     if let Some(where_expr) = &mc.where_expr {
         super::pattern::validate_expr_in_where(where_expr, scope)?;
         // Check for undefined variables in WHERE
-        check_expr_vars_defined(where_expr, scope.names())?;
+        check_expr_vars_defined(where_expr, scope)?;
         check_static_kind_rules(where_expr, scope)?;
     }
     Ok(())
 }
 
-/// The projection-item policy a WITH and a RETURN share, spelled once:
-/// no pattern predicate in a value position, no unimported outer
-/// reference inside a CALL-subquery body (the carrier's boundary rule),
-/// and the static-kind rule family — the same three kind rules as every
-/// other expression position. `position` names the value position in the
+/// The one per-expression value-position trio every value position
+/// shares — a WITH/RETURN projection item and a VALUE binding alike: no
+/// pattern predicate in a value position, no unimported outer reference
+/// inside a CALL-subquery body (the carrier's boundary rule), and the
+/// static-kind rule family. `position` names the value position in the
+/// pattern rejection text and is the only per-site input.
+fn check_value_position_rules(
+    expr: &Expr,
+    position: &str,
+    scope: &ExprScope,
+) -> Result<(), EngineError> {
+    super::pattern::check_no_pattern_in_value_position(expr, position)?;
+    scope.reject_unimported_outer_refs(expr)?;
+    check_static_kind_rules(expr, scope)
+}
+
+/// The projection-item policy a WITH and a RETURN share, spelled once
+/// over [`check_value_position_rules`]: the value-position trio for
+/// every non-star item. `position` names the value position in the
 /// pattern rejection text (`WITH projection`, `RETURN projection`) and
 /// is the only per-clause input.
 fn check_projection_items(
@@ -369,11 +306,7 @@ fn check_projection_items(
 ) -> Result<(), EngineError> {
     for item in items {
         if !item.all {
-            super::pattern::check_no_pattern_in_value_position(&item.expr, position)?;
-            // Inside a CALL-subquery body, an outer name the body never
-            // imported must not fall through to the enclosing row.
-            scope.reject_unimported_outer_refs(&item.expr)?;
-            check_static_kind_rules(&item.expr, scope)?;
+            check_value_position_rules(&item.expr, position, scope)?;
         }
     }
     Ok(())
@@ -388,9 +321,10 @@ fn validate_with_clause(
     // The projection items, against the input's kinds — the
     // classification the items themselves are read under.
     check_projection_items(&wc.items, "WITH projection", scope)?;
-    // The projection's committed carrier, derived once before the WHERE
-    // reads it — the WHERE's same-clause-alias view and the tail's commit
-    // below share one derivation, so the two can never disagree.
+    // The projection's committed carrier, derived ONCE: the tail's commit
+    // below and the WHERE's same-clause-alias view
+    // ([`ExprScope::with_projection`]) both consume it, so the two can
+    // never disagree and the fold never runs twice.
     let projected = scope.projected(&wc.items);
     // WITH WHERE can have pattern predicates, checked against the WHERE's
     // view: the clause's input plus this projection's own output — a
@@ -424,9 +358,9 @@ fn validate_return_clause(
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_unwind_clause(
     uw: &relate_parser::UnwindClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
-    scope.insert(uw.alias.clone());
+    scope.bind_name(uw.alias.clone());
     Ok(())
 }
 
@@ -434,22 +368,23 @@ fn validate_unwind_clause(
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_loadcsv_clause(
     lc: &relate_parser::LoadCSVClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
-    scope.insert(lc.alias.clone());
+    scope.bind_name(lc.alias.clone());
     Ok(())
 }
 
 /// The Create clause's expression constraints: the body of the clause
-/// dispatch above, over the shared scope and path-variable sets.
+/// dispatch above. The pattern's names and kinds are already bound —
+/// the dispatch's pre-arm step ([`ExprScope::bind_clause`] binds every
+/// pattern-bearing clause; the path variable rides the pattern usages,
+/// the element variables [`walk_write_elements`]' own re-bind) — so the
+/// arm only checks its write shapes.
 fn validate_create_clause(
     cc: &relate_parser::CreateClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
     for path in &cc.pattern {
-        if let Some(pv) = &path.variable {
-            scope.insert(pv.clone());
-        }
         walk_write_elements(&path.elements, WriteClause::Create, scope)?;
     }
     Ok(())
@@ -459,7 +394,7 @@ fn validate_create_clause(
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_set_clause(
     sc: &relate_parser::SetClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
     // The one SET-item rule, shared with MERGE's ON CREATE/ON MATCH SET.
     check_set_items(&sc.items, scope)
@@ -469,7 +404,7 @@ fn validate_set_clause(
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_delete_clause(
     dc: &relate_parser::DeleteClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &ExprScope,
 ) -> Result<(), EngineError> {
     // Check undefined variables and invalid argument types in DELETE
     for expr in &dc.expressions {
@@ -502,13 +437,13 @@ pub(crate) fn reject_aggregate_call_args(args: &[Expr]) -> Result<(), EngineErro
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_callprocedure_clause(
     cp: &relate_parser::CallProcedureClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
     reject_aggregate_call_args(&cp.args)?;
     // Add yielded variables to scope (the effective post-alias
     // name comes from the one YieldList model)
     for name in cp.yields.effective_names() {
-        scope.insert(name.clone());
+        scope.bind_name(name);
     }
     Ok(())
 }
@@ -517,21 +452,21 @@ fn validate_callprocedure_clause(
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_callsubquery_clause(
     csq: &relate_parser::CallSubqueryClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
     // CIP-141/CIP-218: what a CALL clause exports depends on
     // its scope clause (a scope-clause `RETURN *` excludes
     // imported names per the star exclusion); delegate to the shared
     // analysis rather than assuming `RETURN *` always inherits
     // outer scope (only true for a naked `CALL { ... }`).
-    let exports = crate::call_scope::call_subquery_exports(csq, scope);
-    scope.extend(exports);
+    let exports = crate::call_scope::call_subquery_exports(csq, &scope.name_snapshot());
+    scope.bind_names(exports);
     // `REPORT STATUS AS <var>` binds `<var>` into scope
     // for every clause after the CALL (newness of the name
     // itself is checked separately by `validate_variable_types`;
     // the extraction is the one shared `status_binding`).
     if let Some(var) = crate::call_scope::status_binding(csq) {
-        scope.insert(var.clone());
+        scope.bind_name(var.clone());
     }
     // A `DISJOINT BY` key partitions the batch's rows by
     // value, which only holds when the key is deterministic per row —
@@ -562,13 +497,9 @@ fn validate_callsubquery_clause(
 /// dispatch above, over the shared scope and path-variable sets.
 fn validate_merge_clause(
     mc: &relate_parser::MergeClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut ExprScope,
 ) -> Result<(), EngineError> {
     reject_merge_subquery_expressions(mc)?;
-    // Add MERGE pattern variables to scope
-    if let Some(pv) = &mc.pattern.variable {
-        scope.insert(pv.clone());
-    }
     walk_write_elements(&mc.pattern.elements, WriteClause::Merge, scope)?;
     // The ON CREATE SET / ON MATCH SET checks are one rule
     // over two item lists (the clause's own two fields).
@@ -632,7 +563,7 @@ fn reject_merge_subquery_expressions(mc: &relate_parser::MergeClause) -> Result<
 /// property access's variable or a bare variable — must be too.
 fn check_set_items(
     items: &[relate_parser::SetItem],
-    scope: &IdentHashSet<SmallName>,
+    scope: &impl NameSet,
 ) -> Result<(), EngineError> {
     for item in items {
         if let Some(val) = &item.value {
@@ -653,7 +584,7 @@ fn check_set_items(
 /// property root must be bound (the SET policy's mirror for `REMOVE n:$(x)`).
 fn validate_remove_clause(
     rc: &relate_parser::RemoveClause,
-    scope: &IdentHashSet<SmallName>,
+    scope: &ExprScope,
 ) -> Result<(), EngineError> {
     for item in &rc.items {
         check_write_item(
@@ -673,7 +604,7 @@ fn check_write_item(
     labels: &[relate_parser::LabelExpr],
     property: Option<&relate_parser::PropertyAccess>,
     variable: Option<&SmallName>,
-    scope: &IdentHashSet<SmallName>,
+    scope: &impl NameSet,
 ) -> Result<(), EngineError> {
     check_dynamic_label_expressions(labels, scope)?;
     if let Some(prop) = property {
@@ -691,7 +622,7 @@ fn check_write_item(
 /// end's `UndefinedVariable` (live 2026.10: "Variable `expr` not defined").
 fn check_dynamic_label_expressions(
     labels: &[relate_parser::LabelExpr],
-    scope: &IdentHashSet<SmallName>,
+    scope: &impl NameSet,
 ) -> Result<(), EngineError> {
     for label in labels {
         if let relate_parser::LabelExpr::Dynamic(dynamic) = label {
@@ -712,9 +643,6 @@ fn find_root_variable(expr: &Expr) -> Option<SmallName> {
         _ => None,
     }
 }
-
-mod kind_rules;
-use kind_rules::check_static_kind_rules;
 
 #[cfg(test)]
 mod tests;

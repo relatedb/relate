@@ -2,6 +2,7 @@
 //! The helpers they share (`plan_of`, `rejection`) live in the crate root.
 
 mod function_args;
+mod gql_value;
 mod next_stage_aggregation;
 mod semantic_error_corpus;
 mod set_label_target;
@@ -292,7 +293,9 @@ fn group_by_key_in_aggregate_expr_is_valid() {
     // with an optional explicit grouping-key set.
     fn query(group_by: Option<Vec<Expr>>) -> relate_ir::Query {
         relate_ir::Query {
+            value_defs: vec![],
             parts: vec![relate_ir::SingleQuery {
+                value_defs: vec![],
                 clauses: vec![
                     Clause::Unwind {
                         expression: Expr::List(vec![Expr::Int(1), Expr::Int(1), Expr::Int(2)]),
@@ -504,6 +507,7 @@ fn with_star_keeps_create_variables() {
 
 fn first_match(p: &LogicalPlan) -> &relate_ir::Clause {
     p.parts[0]
+        .clauses
         .iter()
         .find(|c| matches!(c, Clause::Match { .. }))
         .expect("MATCH")

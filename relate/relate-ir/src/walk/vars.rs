@@ -1,11 +1,15 @@
-//! The name-collection family of the expression walkers
-//! ([`references_any`], [`expr_vars`], [`label_expr_vars`],
-//! [`path_pattern_vars`]): the folds over the scope model
+//! The name-collection family: the folds over the scope model
 //! ([`walk_scope_children`](super::walk_scope_children)) that read which
-//! names an expression uses — split from the `Expr` traversal core in
-//! the parent (the LABS-311 size gate).
+//! names an expression uses ([`references_any`], [`expr_vars`],
+//! [`label_expr_vars`]) and the pattern-name collectors
+//! ([`path_pattern_vars`], [`path_pattern_mentions`]) — split from the
+//! `Expr` traversal core in the parent (the LABS-311 size gate). The
+//! clause-tree sinks over whole queries (the subquery-name walks
+//! [`crate::exists_outer_vars`] and [`crate::correlated_reads`]) live in
+//! the clause-tree module (`crate::walk_query`) that owns the descent
+//! they ride; this module keeps the expression and pattern collectors
+//! its doc names.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::ops::ControlFlow;
 
@@ -13,10 +17,9 @@ use relate_names::SmallName;
 
 use super::{each_label_expr_child, reads, try_walk_scope_children, ChildScope};
 use crate::walk_query::{
-    clause_patterns, path_pattern_mentions, pattern_anchor_variables, walk_query_with_roles,
-    ExprRole,
+    exists_outer_vars, pattern_anchor_variables, walk_pattern, ExprRole, ExprVarSink,
 };
-use crate::{Bearing, CallScope, Clause, Expr, LabelExpr, MapProjectionItem, PathPattern, Query};
+use crate::{Bearing, Expr, LabelExpr, MapProjectionItem, PathPattern};
 
 /// The names a map projection's shorthand items read (`{n, .name, k: v}` reads
 /// `n`; `k: v` reads only what `v` reads). One policy both free-variable
@@ -225,20 +228,40 @@ pub fn expr_vars(expr: &Expr, out: &mut HashSet<String>) {
 /// zero variables or two or more distinct variables. Short-circuits on the
 /// second distinct variable without allocating a set.
 pub fn single_var_of(expr: &Expr) -> Option<SmallName> {
+    sole_var(expr, |_| false)
+}
+
+/// [`single_var_of`] over every variable but the ones `excluded` rules
+/// out — a VALUE scope's bound names, tested by membership so the caller
+/// carries no materialized set: the sole variable `expr` references
+/// besides the excluded names, or `None` when zero or two or more
+/// distinct variables remain. An `excluded` that names nothing is the
+/// plain [`single_var_of`].
+pub fn single_var_of_besides(
+    expr: &Expr,
+    excluded: impl Fn(&SmallName) -> bool,
+) -> Option<SmallName> {
+    sole_var(expr, excluded)
+}
+
+/// The `single_var_*` probes over the one fold: the first distinct
+/// variable the `excluded` predicate does not rule out wins, a second
+/// breaks — no collected set.
+fn sole_var(expr: &Expr, excluded: impl Fn(&SmallName) -> bool) -> Option<SmallName> {
     let mut found: Option<SmallName> = None;
-    let single = own_scope_reads(
-        expr,
-        &mut Vec::new(),
-        WHOLE_EXPR,
-        &mut |name| match &found {
+    let single = own_scope_reads(expr, &mut Vec::new(), WHOLE_EXPR, &mut |name| {
+        if excluded(name) {
+            return ControlFlow::Continue(());
+        }
+        match &found {
             None => {
                 found = Some(name.clone());
                 ControlFlow::Continue(())
             }
             Some(existing) if existing == name => ControlFlow::Continue(()),
             Some(_) => ControlFlow::Break(()),
-        },
-    );
+        }
+    });
     if single.is_continue() {
         found
     } else {
@@ -283,86 +306,23 @@ pub fn path_pattern_vars(path: &PathPattern) -> impl Iterator<Item = &SmallName>
         .chain(path.rels.iter().filter_map(|r| r.variable.as_ref()))
 }
 
-/// Every name a subquery body mentions — the over-approximation
-/// documented on [`expr_vars`]. The scan is the canonical clause walk,
-/// not a slot list: every Read-role expression ([`walk_query_with_roles`]
-/// owns the slot enumeration — a projection's `group_by`, a CALL's
-/// `where`, a search spec, a `SET` value, and the UNION arms, `NEXT`
-/// stages and nested bodies a hand-enumerated parts walk cannot reach),
-/// plus every name a clause's patterns mention ([`path_pattern_mentions`]:
-/// a pattern's names are values the expression needs from the surrounding
-/// row, `expr_vars`'s documented rule — a `CREATE`/`MERGE` target pattern
-/// included, whose WriteTarget payload the Read filter skips by design).
-///
-/// The sink is typed and ordered: a [`BTreeSet`] of [`SmallName`], so a
-/// caller reads names in the one deterministic (text) order and never
-/// re-parses a `String` back into a name.
-pub fn exists_outer_vars(query: &Query, out: &mut BTreeSet<SmallName>) {
-    // Both walk callbacks feed the one collection; the `RefCell` is what
-    // lets two closures share it (the borrows never overlap: each call
-    // inserts and returns).
-    let mentioned = RefCell::new(HashSet::new());
-    walk_query_with_roles(
-        query,
-        &mut |clause| {
-            // The patterns the clause carries (the one clause→patterns
-            // selection) and a `CALL (vars) { }` scope clause's import list —
-            // a read of the enclosing row the body may reach only through
-            // the import (`COUNT { CALL (n) { RETURN 1 AS q } RETURN q }`
-            // mentions `n` nowhere else, REL8-2028).
-            let mut names = mentioned.borrow_mut();
-            for path in clause_patterns(clause) {
-                path_pattern_mentions(path, &mut names);
-            }
-            if let Clause::CallSubquery {
-                scope: CallScope::Vars(vars),
-                ..
-            } = clause
-            {
-                names.extend(vars.iter().map(SmallName::to_string));
-            }
-        },
-        &mut |expr, role| {
-            if matches!(role, ExprRole::Read) {
-                expr_vars(expr, &mut mentioned.borrow_mut());
-            }
-        },
-    );
+/// Every variable name a path pattern *mentions*: each bound variable
+/// (path, node, relationship, quantified subpath — a bound name equal to
+/// an already-bound outer name is a correlation predicate, not a fresh
+/// binding — the canonical [`pattern_anchor_variables`] list, the one
+/// home of the binding set) plus every variable its expressions
+/// reference (property maps, dynamic label/type expressions, element and
+/// path predicates — the pattern-expression walk's feed over the
+/// canonical [`crate::walk_query::walk_pattern`] dispatch). Beside
+/// [`path_pattern_vars`], the pattern-name collectors' one home; the
+/// expression feed is the clause-tree walk's own
+/// [`crate::walk_query::walk_pattern`], ridden through the one
+/// expr-collecting sink.
+pub fn path_pattern_mentions(path: &PathPattern, out: &mut HashSet<String>) {
     out.extend(
-        mentioned
-            .into_inner()
-            .iter()
-            .map(|name| SmallName::from_name(name)),
-    );
-}
-
-/// The names a subquery body **correlates** on: every name it reads or
-/// mentions ([`exists_outer_vars`]) minus the names its own patterns bind
-/// ([`pattern_anchor_variables`] per [`clause_patterns`]) — the one IR fact
-/// behind a caller that must hand a body's enclosing row the columns it
-/// reads without pre-binding what it binds for itself (an aggregating
-/// projection's seed; REL8-2023 issue 64).
-pub fn correlated_reads(query: &Query, out: &mut HashSet<String>) {
-    let mut reads = BTreeSet::new();
-    exists_outer_vars(query, &mut reads);
-    let mut bound = HashSet::new();
-    walk_query_with_roles(
-        query,
-        &mut |clause| {
-            for path in clause_patterns(clause) {
-                bound.extend(
-                    pattern_anchor_variables(path)
-                        .into_iter()
-                        .map(|n| n.to_string()),
-                );
-            }
-        },
-        &mut |_, _| {},
-    );
-    out.extend(
-        reads
+        pattern_anchor_variables(path)
             .into_iter()
-            .map(|name| name.to_string())
-            .filter(|name| !bound.contains(name)),
+            .map(|name| name.to_string()),
     );
+    let _ = walk_pattern(path, ExprRole::Read, &mut ExprVarSink { out });
 }

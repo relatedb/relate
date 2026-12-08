@@ -43,10 +43,10 @@ use super::match_clause::LadderFacts;
 use super::procedures::{exec_call_clause, CallClauseOut, CallPipeline, CallSpec};
 use super::profile_tick::{finish_parked_feed, profile_tick, ProfileTick};
 use super::project::{
-    project_rows, return_result, stream_terminal_return, stream_with, streams_mapping_with,
-    ProjectionInput, RowSource,
+    classed, project_rows, return_result, stream_terminal_return, stream_with,
+    streams_mapping_with, ProjectionInput, RowSource, TerminalProjection,
 };
-use super::scope::{carry_scope_bindings, star_scope_names, ProjectionFields};
+use super::scope::{carry_scope_bindings, star_scope_names, ExecScope, ProjectionFields};
 use super::unwind::unwind_feed;
 use super::{QueryResult, RowFeed};
 
@@ -69,6 +69,7 @@ impl ClauseMode {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_clauses(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
@@ -76,6 +77,7 @@ pub(crate) fn run_clauses(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
+    scope: Option<&ExecScope>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     run_clauses_mode(
@@ -86,7 +88,7 @@ pub(crate) fn run_clauses(
         rows,
         qctx,
         profile,
-        None,
+        scope,
         Terminal::Land,
         strategies,
     )
@@ -94,20 +96,22 @@ pub(crate) fn run_clauses(
 
 /// The subquery-body variant of [`run_clauses`]: `scope` carries the
 /// bindings an importing subquery (`CALL (vars) { … }`, `CALL(*) { … }`,
-/// an expression subquery) keeps visible for the whole body. Cypher does
-/// not let a body `WITH` drop them, and the value is constant across the
-/// body's rows, so the clause loop re-attaches a missing scope binding
-/// after every `WITH` projection (`carry_scope_bindings`). Threading the
-/// items through the `WITH` instead would make an injected import a
-/// grouping key, which loses the keyless aggregation's identity row over
-/// an emptied input.
-pub(crate) fn run_nested_clauses_scoped(
+/// an expression subquery) keeps visible for the whole body — an
+/// [`ExecScope`], so VALUE definitions surrounding or inside the body ride
+/// the same channel, their names and star exclusion beside the bindings.
+/// Cypher does not let a body `WITH` drop them, and the value is constant
+/// across the body's rows, so the clause loop re-attaches a missing scope
+/// binding after every `WITH` projection (`carry_scope_bindings`).
+/// Threading the items through the `WITH` instead would make an injected
+/// import a grouping key, which loses the keyless aggregation's identity
+/// row over an emptied input.
+pub(crate) fn run_nested_clauses(
     graph: &ExecGraph<'_>,
     clauses: &[Clause],
     params: &BTreeMap<String, Value>,
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
-    scope: &Row,
+    scope: Option<&ExecScope>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     graph.nested_evals().tick()?;
     run_clauses_mode(
@@ -118,27 +122,10 @@ pub(crate) fn run_nested_clauses_scoped(
         rows,
         qctx,
         None,
-        Some(scope),
+        scope,
         Terminal::Land,
         None,
     )
-}
-
-/// One nested clause-engine pass (ADR-0395): tick the statement's budget
-/// counter, then run the clause engine. The direct nested entries — the
-/// EXISTS/COUNT clause-engine paths (`subquery_eval`) and the FOREACH arm
-/// — all enter through here; the seeded statement engine
-/// (`execute_query_seeded`) ticks its own entry. The nested boundary is
-/// the explicit `None` profile site — no PROFILE facts cross it.
-pub(crate) fn run_nested_clauses(
-    graph: &ExecGraph<'_>,
-    clauses: &[Clause],
-    params: &BTreeMap<String, Value>,
-    rows: Vec<Row>,
-    qctx: QueryCtx<'_>,
-) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    graph.nested_evals().tick()?;
-    run_clauses(graph, clauses, params, rows, qctx, None, None)
 }
 
 /// Where a clause loop's terminal `RETURN` delivers (ADR-0682): landed into
@@ -162,52 +149,42 @@ fn run_clauses_mode(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
     terminal: Terminal<'_, '_>,
     strategies: Option<PartStrategies<'_>>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
-    // The statement's evaluation context, built once before the clause
-    // loop (stellar round 2, F-2-21): the authenticated principal
-    // (ADR-0273) travels with it, so every clause arm consumes the same
-    // context — no per-arm construction.
+    let scope = scope.filter(|scope| !scope.is_empty());
+    let value_consts = scope.map(ExecScope::value_consts_row);
     let ctx = ExecCtx::new(graph, params)
         .with_principal(qctx.principal)
-        .with_strategies(strategies);
-    // The once-per-statement admissions, asked before the first clause
-    // runs — never per batch, never per clause.
+        .with_strategies(strategies)
+        .with_scope_consts(value_consts.as_ref().unwrap_or(crate::ctx::empty_row()));
     if profile.is_none() {
         if let Some((rows, result)) = stats_short_circuit_gate(ctx, clauses, &rows, scope)? {
             return Ok((rows, result));
         }
-        // ADR-0641: a record generator seeding a per-row-independent tail
-        // runs batch-major inside this one transaction — the generator's
-        // records are pulled in bounded batches and the tail clauses run
-        // once per batch over that batch's rows, so the driving rows never
-        // exceed one batch (the pokec load's 656 k rows × CSV-record width
-        // is the 13.1 GiB boundary ADR-0463 charges). The tail's own
-        // containers (a MATCH fan-out) stay charged by ADR-0463, not
-        // bounded by the batch. One pre-loop gate, one PROFILE policy: a
-        // PROFILE run stays on the ordinary path so its facts describe the
-        // plan that ran.
         if let Some(head) = generator_seeded_tail(clauses) {
-            // The strategy view is rebased past the consumed `LOAD CSV`
-            // head, so the tail runs on the statement's own
-            // `MatchStrategy` table (ADR-0737) — the driver's doc records
-            // the threading.
             return run_generator_batches(mode, ctx.at_clause_offset(1), head, rows, qctx, scope);
         }
     }
     run_clause_loop(ctx, mode, clauses, rows, qctx, profile, scope, terminal)
 }
 
+#[allow(clippy::too_many_arguments)]
 /// The clause loop itself, shared by every entry: the two dispatcher
 /// modes ([`run_clauses_mode`]) and the ADR-0641 batch-major driver
 /// ([`run_generator_batches`]) all run their clauses through this one
 /// loop, so the loop-top cancellation check, the eager clause boundary
 /// (ADR-0793), per-clause dispatch and the shared clause-exit tail live
 /// in exactly one place. The loop takes the statement's `ctx` whole —
-/// graph and params are its fields, so no entry re-spells them.
-#[allow(clippy::too_many_arguments)]
+/// graph and params are its fields, so no entry re-spells them — and
+/// owns the one working [`ExecScope`] its clauses run under: seeded from
+/// the entry's scope, its star exclusion advanced once per consumed
+/// `WITH` at the loop tail ([`ExecScope::advance_for_with`], which
+/// re-publishes the graph's active value frame in the same operation),
+/// and passed whole to every arm — an importing subquery's or VALUE
+/// definitions' bindings re-attached after every `WITH` and the
+/// exclusion kept current as the clauses advance.
 pub(super) fn run_clause_loop(
     ctx: ExecCtx<'_>,
     mode: ClauseMode,
@@ -215,11 +192,13 @@ pub(super) fn run_clause_loop(
     rows: Vec<Row>,
     qctx: QueryCtx<'_>,
     profile: Option<PlanMetricsSite<'_>>,
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
     mut terminal: Terminal<'_, '_>,
 ) -> Result<(Vec<Row>, Option<QueryResult>)> {
     let graph = ctx.graph;
     let params = ctx.params;
+    let mut scope = scope.filter(|scope| !scope.is_empty()).cloned();
+    let _value_guard = scope.as_ref().map(|scope| scope.publish(graph));
     let mut last_result: Option<QueryResult> = None;
     let mut clause_i = 0;
     // Set to `SinkProjected` when the clause just run left the next
@@ -448,6 +427,7 @@ pub(super) fn run_clause_loop(
                     &ConditionalBranches::new(branches, else_query.as_deref()),
                     params,
                     qctx,
+                    scope.as_ref(),
                 )?;
                 last_result = Some(result);
                 RowStream::held(new_rows)
@@ -457,14 +437,20 @@ pub(super) fn run_clause_loop(
                 list,
                 clauses,
             } => {
-                // ADR-0660's `pass` disposition: the side effects apply one
-                // batch at a time and the batch's rows pass through
-                // unchanged, so the arm never holds the whole input.
+                let foreach_scope = scope.clone();
                 write_and_defer(
                     stream,
                     record,
-                    |rows| {
-                        exec_foreach(graph, &rows, variable, list, clauses, params, qctx)?;
+                    move |rows| {
+                        exec_foreach(
+                            ctx,
+                            &rows,
+                            variable,
+                            list,
+                            clauses,
+                            qctx,
+                            foreach_scope.as_ref(),
+                        )?;
                         Ok(rows)
                     },
                     &mut metrics_tick,
@@ -472,8 +458,15 @@ pub(super) fn run_clause_loop(
             }
             Clause::Use { .. } => stream,
             Clause::Match { .. } => {
-                let mut arm =
-                    exec_match_arm(ctx, stream.drain()?, clauses, i, &slots, scope, profile)?;
+                let mut arm = exec_match_arm(
+                    ctx,
+                    stream.drain()?,
+                    clauses,
+                    i,
+                    &slots,
+                    scope.as_ref(),
+                    profile,
+                )?;
                 last_result = arm.last_result.or(last_result);
                 skip = arm.skip;
                 clause_ladder = arm.ladder;
@@ -606,17 +599,11 @@ pub(super) fn run_clause_loop(
             }
             Clause::With { .. } => {
                 let spec = ProjectionFields::of_projection(clause)?;
-                // A row-mapping `WITH` over a produced stream is itself a
-                // stream: the next clause pulls its rows, so the output is
-                // never held (ADR-0555).
-                if streams_mapping_with(
-                    rows_from,
-                    folded.is_some(),
-                    scope.is_some(),
-                    &stream,
-                    &spec,
-                ) {
-                    defer_produced(stream_with(ctx, stream, &spec, record)?, &mut metrics_tick)
+                if streams_mapping_with(rows_from, folded.is_some(), &stream, &spec) {
+                    defer_produced(
+                        stream_with(ctx, stream, &spec, scope.as_ref(), record)?,
+                        &mut metrics_tick,
+                    )
                 } else {
                     let mut rows = project_clause(
                         ctx,
@@ -625,27 +612,17 @@ pub(super) fn run_clause_loop(
                         &spec,
                         false,
                         rows_from,
-                        scope,
+                        scope.as_ref(),
                         &mut metrics_tick,
                     )?;
-                    // An importing subquery's scope bindings survive a `WITH`
-                    // (Cypher never lets a body projection drop them);
-                    // re-attach the ones it did drop.
-                    if let Some(scope) = scope {
-                        carry_scope_bindings(&mut rows, scope);
+                    if let Some(scope) = scope.as_ref().filter(|s| !s.is_empty()) {
+                        carry_scope_bindings(&mut rows, scope.bindings());
                     }
                     RowStream::held(rows)
                 }
             }
             Clause::Return { items, .. } => {
                 let spec = ProjectionFields::of_projection(clause)?;
-                // ADR-0682: a streamed terminal hands its batches to the
-                // caller's consumer — the static shape was admitted once
-                // (`streamable_part`); what is left is the run's own input:
-                // no folded MATCH aggregation beside it, and an input the
-                // per-batch form can take (a landed sink's tail facts have
-                // no per-batch reading). Every other RETURN keeps landing
-                // into the part's rows.
                 let streamed_to = match &mut terminal {
                     Terminal::Stream(sink)
                         if folded.is_none() && !matches!(rows_from, RowSource::SinkLanded(_)) =>
@@ -656,10 +633,16 @@ pub(super) fn run_clause_loop(
                 };
                 if let Some(sink) = streamed_to {
                     last_result = Some(stream_terminal_return(
-                        ctx, stream, sink, &spec, items, clauses, rows_from,
+                        ctx,
+                        stream,
+                        sink,
+                        &TerminalProjection {
+                            class: classed(graph, &spec, scope.as_ref())?,
+                            scope: scope.as_ref(),
+                            clauses,
+                        },
+                        rows_from,
                     )?);
-                    // The terminal consumed the stream; the loop tail's
-                    // probe reads the empty held container.
                     RowStream::held(Vec::new())
                 } else {
                     let mut rows = project_clause(
@@ -669,22 +652,36 @@ pub(super) fn run_clause_loop(
                         &spec,
                         true,
                         rows_from,
-                        scope,
+                        scope.as_ref(),
                         &mut metrics_tick,
                     )?;
-                    // `RETURN` moves its cells into the query result below, so
-                    // the clause is recorded here, while the values are still in
-                    // the rows; the tick is then taken, so the shared tail's
-                    // "the tick is still live" is the one fact that says the
-                    // clause is unrecorded.
                     if let Some(tick) = metrics_tick.take() {
                         tick.record(i, &rows, clause_ladder);
                     }
-                    last_result = Some(return_result(graph, items, clauses, &mut rows)?);
+                    last_result = Some(return_result(
+                        graph,
+                        items,
+                        clauses,
+                        &mut rows,
+                        scope.as_ref(),
+                    )?);
                     RowStream::held(rows)
                 }
             }
         };
+        // The loop's one scope bookkeeping: every clause the dispatch just
+        // consumed (`i` plus whatever a MATCH fast path swallowed past it)
+        // advances the working scope past its `WITH` boundaries — the
+        // in-arm advances and the fast path's replay are this one tail, and
+        // the advance itself is the one operation that recomputes the
+        // exclusion and re-publishes the graph's active value frame.
+        if let Some(scope) = scope.as_mut() {
+            for consumed in &clauses[i..=i + skip] {
+                if let Clause::With { items, .. } = consumed {
+                    scope.advance_for_with(graph, items);
+                }
+            }
+        }
         // ADR-0344 phase 2 + metric fields + ADR-0463: report one clause
         // operator's metrics — rows produced, store accesses and their read
         // kinds, phase times, expression bytes, row-materialization bytes,
@@ -714,25 +711,17 @@ fn project_clause<'a>(
     spec: &ProjectionFields<'a>,
     inflate: bool,
     rows_from: RowSource,
-    scope: Option<&Row>,
+    scope: Option<&ExecScope>,
     tick: &mut Option<ProfileTick<'a>>,
 ) -> Result<Vec<Row>> {
-    // The fused generator's facts must outlive the stream the projection
-    // consumes: the projection's own record excludes the generator's time,
-    // and the generator's clause record closes here.
     let facts = stream.facts();
     let input = match folded.take() {
         Some(aggregation) => {
-            // The fold consumed every input row, so the stream beside it is
-            // the empty held container. Any other form is an engine wiring
-            // error that would drop rows silently.
             if !stream.is_empty_held() {
                 return Err(Error::internal("a folded MATCH met a non-empty feed"));
             }
             ProjectionInput::Feed(RowFeed::Folded(Box::new(aggregation)))
         }
-        // A pre-projected sink owns its rows, so it is taken off the stream;
-        // the one refusal of a produced stream lives in `into_held`.
         None => match rows_from {
             RowSource::SinkProjected => ProjectionInput::SinkProjected(stream.into_held()?),
             RowSource::SinkLanded(tail) => {

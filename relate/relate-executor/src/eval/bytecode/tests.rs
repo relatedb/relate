@@ -174,158 +174,122 @@ fn eval_batch_differential_against_scalar_admits() {
     let mut params = BTreeMap::new();
     params.insert("thresh".into(), Value::Int(18));
 
-    // 1. Single property comparison: n.age > 20
-    let pred1 = Expr::Binary {
-        op: BinaryOp::Gt,
-        left: Box::new(var_prop("n", "age")),
-        right: Box::new(Expr::Int(20)),
-    };
-    let code1 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred1),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code1, &params);
+    // One table: every predicate shape the batch path must answer
+    // exactly as the scalar `admits` walk does — a compile that declines
+    // and a divergence at a node index both report the shape's name.
+    let preds: Vec<(&str, Expr)> = vec![
+        (
+            "single property comparison: n.age > 20",
+            Expr::Binary {
+                op: BinaryOp::Gt,
+                left: Box::new(var_prop("n", "age")),
+                right: Box::new(Expr::Int(20)),
+            },
+        ),
+        (
+            "negative numbers: n.age < 0",
+            Expr::Binary {
+                op: BinaryOp::Lt,
+                left: Box::new(var_prop("n", "age")),
+                right: Box::new(Expr::Int(0)),
+            },
+        ),
+        (
+            "mirrored comparison: 20 < n.age",
+            Expr::Binary {
+                op: BinaryOp::Lt,
+                left: Box::new(Expr::Int(20)),
+                right: Box::new(var_prop("n", "age")),
+            },
+        ),
+        (
+            "string comparison: n.tag = 'alpha'",
+            Expr::Binary {
+                op: BinaryOp::Eq,
+                left: Box::new(var_prop("n", "tag")),
+                right: Box::new(Expr::String("alpha".into())),
+            },
+        ),
+        (
+            "two-property comparison on same node: n.score > n.min_score",
+            Expr::Binary {
+                op: BinaryOp::Gt,
+                left: Box::new(var_prop("n", "score")),
+                right: Box::new(var_prop("n", "min_score")),
+            },
+        ),
+        (
+            "boolean OR: n.age > 20 OR n.score < 5",
+            Expr::Binary {
+                op: BinaryOp::Or,
+                left: Box::new(Expr::Binary {
+                    op: BinaryOp::Gt,
+                    left: Box::new(var_prop("n", "age")),
+                    right: Box::new(Expr::Int(20)),
+                }),
+                right: Box::new(Expr::Binary {
+                    op: BinaryOp::Lt,
+                    left: Box::new(var_prop("n", "score")),
+                    right: Box::new(Expr::Int(5)),
+                }),
+            },
+        ),
+        (
+            "boolean NOT: NOT (n.age <= 20)",
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr: Box::new(Expr::Binary {
+                    op: BinaryOp::Lte,
+                    left: Box::new(var_prop("n", "age")),
+                    right: Box::new(Expr::Int(20)),
+                }),
+            },
+        ),
+        (
+            "parameter comparison: n.age > $thresh",
+            Expr::Binary {
+                op: BinaryOp::Gt,
+                left: Box::new(var_prop("n", "age")),
+                right: Box::new(Expr::Parameter("thresh".into())),
+            },
+        ),
+        (
+            "regex (ADR-0763): `=~` declines the store's vectorized filter — its per-value \
+             evaluation can run a bounded backtracking match, and the store's row loop has \
+             no cancellation cadence — so the batch path evaluates it per row through the \
+             bytecode, and the differential pins that the per-row answers equal the scalar ones",
+            Expr::Binary {
+                op: BinaryOp::Regex,
+                left: Box::new(var_prop("n", "tag")),
+                right: Box::new(Expr::String("al.*|be.*".into())),
+            },
+        ),
+    ];
+    for (name, pred) in preds {
+        let code = NodeBytecode::compile_entries_and_exprs_in_scope(
+            Some(&v),
+            std::iter::empty(),
+            std::slice::from_ref(&pred),
+            crate::eval::ValueScope::none(),
+        )
+        .unwrap_or_else(|| panic!("{name}: the predicate must compile"));
+        check_differential(&g, &ids, &code, &params);
+    }
 
-    // 2. Negative numbers: n.age < 0
-    let pred2 = Expr::Binary {
-        op: BinaryOp::Lt,
-        left: Box::new(var_prop("n", "age")),
-        right: Box::new(Expr::Int(0)),
-    };
-    let code2 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred2),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code2, &params);
-
-    // 3. Mirrored comparison: 20 < n.age
-    let pred3 = Expr::Binary {
-        op: BinaryOp::Lt,
-        left: Box::new(Expr::Int(20)),
-        right: Box::new(var_prop("n", "age")),
-    };
-    let code3 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred3),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code3, &params);
-
-    // 4. String comparison: n.tag = "alpha"
-    let pred4 = Expr::Binary {
-        op: BinaryOp::Eq,
-        left: Box::new(var_prop("n", "tag")),
-        right: Box::new(Expr::String("alpha".into())),
-    };
-    let code4 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred4),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code4, &params);
-
-    // 5. Two-property comparison on same node: n.score > n.min_score
-    let pred5 = Expr::Binary {
-        op: BinaryOp::Gt,
-        left: Box::new(var_prop("n", "score")),
-        right: Box::new(var_prop("n", "min_score")),
-    };
-    let code5 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred5),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code5, &params);
-
-    // 6. Boolean OR: n.age > 20 OR n.score < 5
-    let pred6 = Expr::Binary {
-        op: BinaryOp::Or,
-        left: Box::new(Expr::Binary {
-            op: BinaryOp::Gt,
-            left: Box::new(var_prop("n", "age")),
-            right: Box::new(Expr::Int(20)),
-        }),
-        right: Box::new(Expr::Binary {
-            op: BinaryOp::Lt,
-            left: Box::new(var_prop("n", "score")),
-            right: Box::new(Expr::Int(5)),
-        }),
-    };
-    let code6 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred6),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code6, &params);
-
-    // 7. Boolean NOT: NOT (n.age <= 20)
-    let pred7 = Expr::Unary {
-        op: UnaryOp::Not,
-        expr: Box::new(Expr::Binary {
-            op: BinaryOp::Lte,
-            left: Box::new(var_prop("n", "age")),
-            right: Box::new(Expr::Int(20)),
-        }),
-    };
-    let code7 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred7),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code7, &params);
-
-    // 8. Parameter comparison: n.age > $thresh
-    let pred8 = Expr::Binary {
-        op: BinaryOp::Gt,
-        left: Box::new(var_prop("n", "age")),
-        right: Box::new(Expr::Parameter("thresh".into())),
-    };
-    let code8 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred8),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code8, &params);
-
-    // 9. Multi-property map entries: {age: 25, score: 10}
-    let code9 = NodeBytecode::compile_entries_and_exprs(
+    // Multi-property map entries ({age: 25, score: 10}) are a second
+    // compile shape (the entries path, not the conjunct path): one
+    // differential over it beside the table.
+    let code = NodeBytecode::compile_entries_and_exprs_in_scope(
         Some(&v),
         vec![
             (named_tok("age"), &Expr::Int(25)),
             (named_tok("score"), &Expr::Int(10)),
         ],
         std::iter::empty(),
+        crate::eval::ValueScope::none(),
     )
-    .unwrap();
-    check_differential(&g, &ids, &code9, &params);
-
-    // 10. Regex (ADR-0763): `=~` declines the store's vectorized filter —
-    // its per-value evaluation can run a bounded backtracking match, and
-    // the store's row loop has no cancellation cadence — so the batch
-    // path evaluates it per row through the bytecode, and the
-    // differential pins that the per-row answers equal the scalar ones.
-    let pred10 = Expr::Binary {
-        op: BinaryOp::Regex,
-        left: Box::new(var_prop("n", "tag")),
-        right: Box::new(Expr::String("al.*|be.*".into())),
-    };
-    let code10 = NodeBytecode::compile_entries_and_exprs(
-        Some(&v),
-        std::iter::empty(),
-        std::slice::from_ref(&pred10),
-    )
-    .unwrap();
-    check_differential(&g, &ids, &code10, &params);
+    .expect("the map entries must compile");
+    check_differential(&g, &ids, &code, &params);
 }
 
 /// ADR-0763: a cancelled statement refuses a batch regex predicate
@@ -344,10 +308,11 @@ fn a_cancelled_batch_regex_refuses_before_the_match() {
         left: Box::new(var_prop("n", "tag")),
         right: Box::new(Expr::String("(?=a)al.*".into())),
     };
-    let code = NodeBytecode::compile_entries_and_exprs(
+    let code = NodeBytecode::compile_entries_and_exprs_in_scope(
         Some(&v),
         std::iter::empty(),
         std::slice::from_ref(&pred),
+        crate::eval::ValueScope::none(),
     )
     .unwrap();
     let token = relate_core::CancelToken::new();
@@ -401,10 +366,11 @@ fn eval_batch_respects_uncommitted_write_overlay() {
         left: Box::new(var_prop("n", "age")),
         right: Box::new(Expr::Int(20)),
     };
-    let code = NodeBytecode::compile_entries_and_exprs(
+    let code = NodeBytecode::compile_entries_and_exprs_in_scope(
         Some(&v),
         std::iter::empty(),
         std::slice::from_ref(&pred),
+        crate::eval::ValueScope::none(),
     )
     .unwrap();
 
@@ -483,10 +449,11 @@ fn and_or_jump_past_a_right_operand_the_left_decides() {
             left: Box::new(flag_is("n", !decisive)),
             right: Box::new(x_in_v()),
         };
-        let code = NodeBytecode::compile_entries_and_exprs(
+        let code = NodeBytecode::compile_entries_and_exprs_in_scope(
             Some(&v),
             std::iter::empty(),
             std::slice::from_ref(&pred),
+            crate::eval::ValueScope::none(),
         )
         .unwrap();
         let mut prepared = code.prepare(ctx).unwrap();
@@ -508,10 +475,11 @@ fn a_conjunct_chain_skips_later_conjuncts_once_one_is_false() {
     let ctx = ExecCtx::new(&graph, &params);
     let ok = Expr::Bool(true);
     let conjuncts = [x_in_v()];
-    let code = NodeBytecode::compile_entries_and_exprs(
+    let code = NodeBytecode::compile_entries_and_exprs_in_scope(
         Some(&v),
         [(named_tok("ok"), &ok)],
         conjuncts.iter(),
+        crate::eval::ValueScope::none(),
     )
     .unwrap();
     let mut prepared = code.prepare(ctx).unwrap();

@@ -188,8 +188,8 @@ pub(crate) enum KernelMode<'a> {
     /// the frontier's capped emission: LIMIT without ORDER BY promises a
     /// count, not a selection. The count's WHERE-exactness rests on the
     /// kernels' own admissions — a conjunct outside the closed vocabulary
-    /// declines the kernel ([`matcher::compile`]), so only kept rows
-    /// land and no sink filter runs on this path.
+    /// declines the kernel ([`matcher::compile_in_scope`]), so only kept
+    /// rows land and no sink filter runs on this path.
     Rows { want: Option<usize> },
     /// Existence: stop at the first complete binding whose counted
     /// expression is non-null. `None` counts every complete binding (an
@@ -237,7 +237,13 @@ pub(crate) fn try_match_kernel(
         return Ok(None);
     }
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
-    let Some(contract) = matcher::compile(patterns, match_mode, &rows[0], &conjuncts) else {
+    let Some(contract) = matcher::compile_in_scope(
+        patterns,
+        match_mode,
+        &rows[0],
+        &conjuncts,
+        ctx.value_scope(),
+    ) else {
         return Ok(None);
     };
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
@@ -247,9 +253,13 @@ pub(crate) fn try_match_kernel(
     let rung = contract.rung();
     #[cfg(test)]
     kernel_engaged();
+    // The clause's VALUE constants reach this entry through ONE carrier:
+    // the context's scope-constant row — the residual's name scope is
+    // built from it (not from the driving row, a second copy of the same
+    // constants) and the emitted rows are re-attached from it below.
     let residual = Residual {
         conjuncts: &conjuncts,
-        scope: &match_scope(ctx.graph, &rows[0], patterns),
+        scope: &match_scope(ctx.graph, ctx.scope_consts, patterns),
     };
     let output = run(
         ctx,
@@ -258,9 +268,15 @@ pub(crate) fn try_match_kernel(
         KernelMode::Rows { want: cap_want },
     )?;
     Ok(Some(match output {
-        KernelOutput::Rows(rows) => (rows, rung),
-        // `run` answers Rows for the rows mode — the two halves of the
-        // enum pair up at the two entry points, never across them.
+        KernelOutput::Rows(mut out) => {
+            // The scope is the kernel's one VALUE carrier: the seed row was
+            // proven to hold nothing but its constants
+            // (`seed_is_scope_only`), so the sink re-attaches the constants
+            // themselves, never the redundant row — an empty consts row
+            // (no VALUE constants) carries nothing, the carry's own no-op.
+            super::scope::carry_scope_bindings(&mut out, ctx.scope_consts);
+            (out, rung)
+        }
         KernelOutput::Exists(_) => {
             unreachable!("the row entry never asks for existence")
         }
@@ -318,7 +334,9 @@ pub(crate) fn try_exists_kernel(
     }
     let conjuncts: Vec<Expr> = wheres.iter().flat_map(flatten_and_owned).collect();
     let stats = GraphStats::new(ctx.graph.base(), ctx.params);
-    if let Some(contract) = matcher::compile(patterns, match_mode, row, &conjuncts) {
+    if let Some(contract) =
+        matcher::compile_in_scope(patterns, match_mode, row, &conjuncts, ctx.value_scope())
+    {
         if engages(&stats, &conjuncts, &contract, true) {
             #[cfg(test)]
             kernel_engaged();
@@ -363,10 +381,11 @@ pub(crate) fn scan_stream(
     target: &NodeTarget<'_>,
     residual: &Residual<'_>,
 ) -> Result<CandidateStream> {
+    let seed = ctx.scope_seed();
     node_candidate_stream(
         ctx.graph,
         target.pattern,
-        &Row::new(),
+        seed,
         ctx.params,
         residual.conjuncts,
     )
@@ -380,10 +399,11 @@ pub(crate) fn scan_segment(
     target: &NodeTarget<'_>,
     residual: &Residual<'_>,
 ) -> Result<Vec<NodeId>> {
+    let seed = ctx.scope_seed();
     let candidates = node_candidates(
         ctx.graph,
         target.pattern,
-        &Row::new(),
+        seed,
         ctx.params,
         residual.conjuncts,
     )?;

@@ -40,11 +40,12 @@ fn per_allocation_refusal_is_exact_and_stateless() {
 /// so nothing is declared — the reset is the only effect.
 fn empty_plan() -> LogicalPlan {
     LogicalPlan {
+        value_defs: Vec::new(),
         parts: Vec::new(),
         union_all: Vec::new(),
         next: None,
         use_target: None,
-        match_strategies: std::collections::BTreeMap::new(),
+        match_strategies: relate_planner::MatchStrategyMap::new(),
     }
 }
 

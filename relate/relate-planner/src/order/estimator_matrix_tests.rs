@@ -432,11 +432,7 @@ fn measured_seed_scan_floor_keeps_indexed_start_past_degree_256_hub() {
         let q = "MATCH (c:Case {id: 'C1'})-[r:CITES]->(m:Case)<-[o:OVERRULES]-(by:Case) \
                  WHERE m.status IS NOT NULL AND by.year >= c.year AND by.id <> c.id \
                  RETURN m.id AS m, by.id AS by";
-        let ir = relate_front::parse_and_lower(q).expect("valid");
-        let planned = crate::plan_with_stats(ir, &mut |_| false, &stats).expect("planned");
-        let relate_ir::Clause::Match { patterns, .. } = &planned.parts[0][0] else {
-            panic!("expected MATCH");
-        };
+        let patterns = super::tests::patterns_of(q, &stats);
         assert_eq!(
             patterns[0].nodes[0]
                 .variable

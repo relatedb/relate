@@ -90,6 +90,8 @@ mod fulltext_phrases;
 mod fulltext_query_strictness;
 mod fulltext_search_semantics;
 mod generator_batch_tail;
+mod gql_value;
+mod gql_value_plan_shape;
 mod graph_type_trio;
 mod having_filters_the_page;
 mod hybrid_search;

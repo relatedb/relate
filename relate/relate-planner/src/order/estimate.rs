@@ -3,13 +3,11 @@
 //! sentinels, and the seek picks the plan tree narrates from the same
 //! derivation.
 
-use relate_ir::{
-    orient, pattern_prop_key, var_prop_token, walk_clauses, BinaryOp, Clause, Expr, NodePattern,
-};
+use relate_ir::{orient, pattern_prop_key, var_prop_token, BinaryOp, Clause, Expr, NodePattern};
 use relate_names::{NamedToken, SmallName, Token};
 
 use super::selectivity::{self, SelectivityBucket};
-use crate::plan::{walk_plan_parts, LogicalPlan};
+use crate::plan::{walk_plan_clauses, LogicalPlan};
 use crate::stats::{ContainsCount, PatternStats, Provenance};
 
 /// Synthetic row counts for the rank fallback. A higher rank is cheaper,
@@ -536,27 +534,23 @@ pub fn plan_value_buckets(
     stats: &dyn PatternStats,
 ) -> Vec<Option<SelectivityBucket>> {
     let mut buckets = Vec::new();
-    walk_plan_parts(plan, &mut |part| {
-        walk_clauses(
-            part,
-            &mut |clause| {
-                let Clause::Match {
-                    patterns,
-                    where_clause,
-                    ..
-                } = clause
-                else {
-                    return;
-                };
-                let conjuncts = where_conjuncts_of(where_clause.as_ref());
-                for pattern in patterns {
-                    for node in &pattern.nodes {
-                        buckets.extend(node_value_buckets(node, conjuncts.iter().copied(), stats));
-                    }
-                }
-            },
-            &mut |_| {},
-        );
+    // The canonical full-plan clause walk — one call, no hand-rolled
+    // part-outer plus nested-walk spelling with no-op callbacks.
+    walk_plan_clauses(plan, &mut |clause| {
+        let Clause::Match {
+            patterns,
+            where_clause,
+            ..
+        } = clause
+        else {
+            return;
+        };
+        let conjuncts = where_conjuncts_of(where_clause.as_ref());
+        for pattern in patterns {
+            for node in &pattern.nodes {
+                buckets.extend(node_value_buckets(node, conjuncts.iter().copied(), stats));
+            }
+        }
     });
     buckets
 }

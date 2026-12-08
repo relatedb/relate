@@ -5,7 +5,7 @@
 //! three: the merge paths stay in `project.rs`, the classification lives
 //! in `classification.rs`, and the container and the tail live here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
 use relate_ir::Expr;
@@ -23,7 +23,7 @@ use super::feed::RowStream;
 use super::order::{
     page, park_order_keys, sort_rows_by_parked_keys, unpark_order_keys, PageBounds, PageCursor,
 };
-use super::scope::{visible_keys, ProjectionFields};
+use super::scope::{star_distinct_columns, star_keeps_binding};
 use super::top_k::TopKWindow;
 use super::{missing_column_error, read_declared_columns, take_declared_columns, Missing};
 
@@ -57,10 +57,11 @@ fn distinct_columns<'r>(row: &'r Row, names: &[String]) -> Result<std::borrow::C
 /// spelling of the key read and the membership decision — the landing
 /// container's gate ([`land_feed`]) and the post-merge vector pass
 /// ([`retain_distinct`]) both keep rows through [`keep`][Self::keep]. The
-/// key columns are the
-/// projection's own output names, or — for a `*` shape — the first row's
-/// visible keys, resolved once because every row of one projection carries
-/// the same scope.
+/// key columns are the projection's own output names, or — for a `*`
+/// shape — the star-row keep relation's columns
+/// ([`star_distinct_columns`]), resolved once because every row of one
+/// projection carries the same scope. The star exclusion is the class's
+/// own ([`ProjectionClass::star_excluded`]).
 struct DistinctPass<'a> {
     class: &'a ProjectionClass<'a>,
     seen: DistinctSet,
@@ -86,9 +87,9 @@ impl<'a> DistinctPass<'a> {
     /// membership decision, whose charge the set owns.
     fn keep(&mut self, graph: &ExecGraph<'_>, row: &Row) -> Result<bool> {
         let keys = if self.class.shape.star() {
-            let columns = self
-                .star_columns
-                .get_or_insert_with(|| visible_keys(graph, row));
+            let columns = self.star_columns.get_or_insert_with(|| {
+                star_distinct_columns(graph, row, &self.class.star_excluded, &self.class.out_names)
+            });
             distinct_columns(row, columns)?
         } else {
             distinct_columns(row, &self.class.out_names)?
@@ -154,6 +155,29 @@ impl LandedTail {
         Self::Collected {
             distinct_ran: false,
         }
+    }
+
+    /// Whether the finish tail still sorts the landed rows: the window
+    /// shape's rows arrive already ordered and bounded by the heap, so
+    /// only the shapes that merge unordered rows sort here — on the one
+    /// cutoff the window decision reads too
+    /// ([`ProjectionClass::sort_cut`]).
+    fn sorts_here(&self) -> bool {
+        matches!(self, LandedTail::Collected { .. })
+    }
+
+    /// Whether the finish tail still owes the DISTINCT pass the landing
+    /// container did not run: the class asks for one
+    /// (`ProjectionFields::distinct`) and neither the page container —
+    /// which answered the whole tail on the stream — nor a collected
+    /// container that already deduped (`distinct_ran`) owes it.
+    fn runs_distinct_pass(&self, class: &ProjectionClass<'_>) -> bool {
+        class.fields.distinct
+            && match self {
+                LandedTail::Window => true,
+                LandedTail::Collected { distinct_ran } => !distinct_ran,
+                LandedTail::Page => false,
+            }
     }
 
     /// The landing the seam carried, with its rows.
@@ -611,31 +635,26 @@ impl LandedTail {
         rows: Vec<Row>,
         bounds: PageBounds,
     ) -> Result<Vec<Row>> {
-        let (windowed, streamed_distinct) = match self {
-            LandedTail::Page => return output_rows(class, rows, None),
-            LandedTail::Window => (true, false),
-            LandedTail::Collected { distinct_ran } => (false, distinct_ran),
-        };
-        let ProjectionFields { distinct, .. } = class.fields;
+        // The page container answered the whole tail on the stream: only
+        // the result extraction is left.
+        if matches!(self, LandedTail::Page) {
+            return output_rows(class, rows, None);
+        }
         let page_bounds = if class.eager_paged {
             PageBounds::unpaged()
         } else {
             bounds
         };
-        // The window shape's rows arrive already ordered and bounded by the
-        // heap, so only the shapes that merge unordered rows sort here — on
-        // the one cutoff the window decision reads too
-        // ([`ProjectionClass::sort_cut`]).
         let mut merged = rows;
-        if !windowed {
+        if self.sorts_here() {
             sort_rows_by_parked_keys(&class.order_keys, &mut merged, class.sort_cut(bounds))?;
         }
         // The DISTINCT pass's row-buffer charge: Option-held from
         // [`retain_distinct`] — it exists only on the shapes the landing
         // funnel did not already dedup. Every stage that shrinks the table
-        // re-measures it through [`TailRows::remeasure`], so one `Option` is
-        // hand-sized once, not once per stage.
-        let mut merged = if distinct && !streamed_distinct {
+        // re-measures it through [`TailRows::narrow_with`], so one `Option`
+        // is hand-sized once, not once per stage.
+        let mut merged = if self.runs_distinct_pass(class) {
             let (kept, charge) = retain_distinct(graph, class, merged)?;
             TailRows {
                 rows: kept,
@@ -648,29 +667,14 @@ impl LandedTail {
             }
         };
         merged.remeasure()?;
-        merged.rows = page(merged.rows, page_bounds);
-        merged.remeasure()?;
-        // The grammar's one trailing WHERE, applied to the page the
-        // projection body produced — `WITH projection [ORDER BY] [SKIP]
-        // [LIMIT] [WHERE]` — on every shape the tail owns: the window's
-        // selected rows and the collected shape's paged rows alike. The
-        // mode is one fact, so the stage is one: the HAVING form reads
-        // the per-group value the aggregation parked under its hidden
-        // column (not-true drops, a non-boolean is the typed rejection
-        // 22N01 — the one predicate policy, ADR-0458 §7), the plain form
-        // evaluates on the row, and no WHERE at all passes the page
-        // through untouched.
-        merged.rows = match class.where_mode.as_ref() {
-            Some(WhereMode::Having(plan)) => filter_parked_having(plan.parked(), merged.rows)?,
-            // The plain predicate's one canonical home is the class's
-            // own `plain_where()` — this arm names which mode it serves,
-            // never a second derivation of the predicate.
+        merged.narrow_with(|rows| Ok(page(rows, page_bounds)))?;
+        merged.narrow_with(|rows| match class.where_mode.as_ref() {
+            Some(WhereMode::Having(plan)) => filter_parked_having(plan.parked(), rows),
             Some(WhereMode::Plain(_)) => {
-                filter_rows_where_clause(graph, params, class.plain_where(), merged.rows)?
+                filter_rows_where_clause(graph, params, class.plain_where(), rows)
             }
-            None => merged.rows,
-        };
-        merged.remeasure()?;
+            None => Ok(rows),
+        })?;
         output_rows(class, merged.rows, merged.charge.as_mut())
     }
 }
@@ -697,8 +701,10 @@ fn filter_parked_having(parked: &str, rows: Vec<Row>) -> Result<Vec<Row>> {
 }
 
 /// The finish tail's table beside the row-buffer reservation it holds: the
-/// stages that shrink the table re-measure through [`Self::remeasure`], so
-/// the `Option<WorkspaceCharge>` bookkeeping lives once.
+/// stages that shrink the table go through [`Self::narrow_with`], which
+/// replaces the rows and re-measures in the one operation, so the
+/// `Option<WorkspaceCharge>` bookkeeping lives once and no stage can
+/// forget the re-measure its shrink owes.
 struct TailRows {
     rows: Vec<Row>,
     charge: Option<relate_core::tokens::WorkspaceCharge>,
@@ -708,6 +714,15 @@ impl TailRows {
     /// Re-price the held table, when this shape reserved a row buffer.
     fn remeasure(&mut self) -> Result<()> {
         remeasure_rows(self.charge.as_mut(), &self.rows)
+    }
+
+    /// The tail's one shrinking step: hand the rows through `narrow` and
+    /// re-price the reservation in the same operation — the page and the
+    /// trailing WHERE filter both ride it, so a new tail stage cannot
+    /// shrink without re-measuring.
+    fn narrow_with(&mut self, narrow: impl FnOnce(Vec<Row>) -> Result<Vec<Row>>) -> Result<()> {
+        self.rows = narrow(std::mem::take(&mut self.rows))?;
+        self.remeasure()
     }
 }
 
@@ -739,6 +754,12 @@ fn output_rows(
 ) -> Result<Vec<Row>> {
     if class.shape.star() {
         unpark_order_keys(&class.order_keys, &mut merged);
+        if !class.star_excluded.is_empty() {
+            let kept: HashSet<String> = class.out_names.iter().cloned().collect();
+            for row in &mut merged {
+                row.retain(|k, _| star_keeps_binding(k, &class.star_excluded, &kept));
+            }
+        }
         return Ok(merged);
     }
     let names = RowNames::new(&class.out_names);

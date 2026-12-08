@@ -9,7 +9,7 @@ use std::cell::Cell;
 
 use relate_core::{str_logical_bytes, Value};
 use relate_ir::{
-    walk_clauses, walk_pattern_payloads, walk_query, Clause, Expr, MapProjectionItem, PathPattern,
+    walk_pattern_payloads, walk_query, Clause, Expr, MapProjectionItem, PathPattern,
     PatternPayload, Query,
 };
 use relate_names::{SmallName, Token, TokenId};
@@ -89,36 +89,52 @@ fn seek_bytes(seek: &SeekRecord) -> u64 {
 }
 
 /// Logical bytes of the plan an original compile keeps while it runs.
+/// Every clause, expression and VALUE-definition binding the plan's full
+/// descent ([`relate_planner::walk_plan`]) visits is charged through the
+/// one [`charge_clause`]/[`charge_expr`]/[`charge_binding`] policy — the
+/// nested bodies' VALUE bindings included, exactly as their expressions
+/// always were.
 pub(crate) fn plan_bytes(plan: &LogicalPlan) -> u64 {
-    let mut bytes = NODE_BYTES;
-    let mut stage = Some(plan);
-    while let Some(current) = stage {
-        for part in &current.parts {
-            add_clauses(part, &mut bytes);
-        }
-        stage = current.next.as_deref();
-    }
-    bytes
-}
-
-fn query_bytes(query: &Query) -> u64 {
     let bytes = Cell::new(NODE_BYTES);
-    walk_query(
-        query,
-        &mut |clause| add(&bytes, NODE_BYTES.saturating_add(clause_payload(clause))),
-        &mut |expr| add(&bytes, NODE_BYTES.saturating_add(expr_payload(expr))),
+    relate_planner::walk_plan(
+        plan,
+        &mut |clause| charge_clause(&bytes, clause),
+        &mut |expr| charge_expr(&bytes, expr),
+        &mut |name| charge_binding(&bytes, name),
     );
     bytes.get()
 }
 
-fn add_clauses(clauses: &[Clause], total: &mut u64) {
-    let bytes = Cell::new(0u64);
-    walk_clauses(
-        clauses,
-        &mut |clause| add(&bytes, NODE_BYTES.saturating_add(clause_payload(clause))),
-        &mut |expr| add(&bytes, NODE_BYTES.saturating_add(expr_payload(expr))),
+/// Logical bytes of the lowered query an entry keeps — the same charge
+/// [`plan_bytes`] makes of the plan, over [`walk_query`]'s descent of the
+/// query (the two walks' VALUE coverage is the same one, so neither fold
+/// keeps a second stage loop).
+fn query_bytes(query: &Query) -> u64 {
+    let bytes = Cell::new(NODE_BYTES);
+    walk_query(
+        query,
+        &mut |clause| charge_clause(&bytes, clause),
+        &mut |expr| charge_expr(&bytes, expr),
+        &mut |name| charge_binding(&bytes, name),
     );
-    *total = total.saturating_add(bytes.get());
+    bytes.get()
+}
+
+/// The one per-item charge both retained-size folds hand their walk:
+/// [`NODE_BYTES`] plus the clause's payload — never a second fold.
+fn charge_clause(bytes: &Cell<u64>, clause: &Clause) {
+    add(bytes, NODE_BYTES.saturating_add(clause_payload(clause)));
+}
+
+/// [`charge_clause`]'s expression twin.
+fn charge_expr(bytes: &Cell<u64>, expr: &Expr) {
+    add(bytes, NODE_BYTES.saturating_add(expr_payload(expr)));
+}
+
+/// [`charge_clause`]'s VALUE-binding twin: a binding is one retained node
+/// plus its name.
+fn charge_binding(bytes: &Cell<u64>, name: &SmallName) {
+    add(bytes, NODE_BYTES.saturating_add(name_bytes(name)));
 }
 
 fn add(bytes: &Cell<u64>, more: u64) {
@@ -363,7 +379,6 @@ mod tests {
         );
     }
 
-    /// A property access carries one token beside its key name.
     #[test]
     fn property_expression_counts_its_key_token() {
         let entry = std::mem::size_of::<Token>() as u64;
@@ -372,5 +387,27 @@ mod tests {
             expr_payload(&expr),
             name_bytes(&SmallName::from_name("name")) + entry
         );
+    }
+
+    #[test]
+    fn plan_bytes_charges_query_and_part_value_defs() {
+        let base_query = relate_front::parse_and_lower("RETURN 1 AS x").unwrap();
+        let base_plan = relate_planner::plan(base_query, &mut |_| false).unwrap();
+        let val_query = relate_front::parse_and_lower(
+            "VALUE long_const_name = 'payload' RETURN long_const_name AS x",
+        )
+        .unwrap();
+        let val_plan = relate_planner::plan(val_query, &mut |_| false).unwrap();
+        assert!(plan_bytes(&val_plan) > plan_bytes(&base_plan));
+
+        let union_query = relate_front::parse_and_lower(
+            "{ VALUE a = 'one' RETURN a } UNION { VALUE b = 'two' RETURN b AS a }",
+        )
+        .unwrap();
+        let union_plan = relate_planner::plan(union_query, &mut |_| false).unwrap();
+        let plain_union_query =
+            relate_front::parse_and_lower("RETURN 'one' AS a UNION RETURN 'two' AS a").unwrap();
+        let plain_union_plan = relate_planner::plan(plain_union_query, &mut |_| false).unwrap();
+        assert!(plan_bytes(&union_plan) > plan_bytes(&plain_union_plan));
     }
 }

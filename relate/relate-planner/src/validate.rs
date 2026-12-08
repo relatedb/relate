@@ -3,17 +3,19 @@
 //! The `NEXT`-chain driver and its seed live in [`chain`]; the 42I25
 //! write-classification family in [`write`].
 
+use std::collections::HashSet;
+
 use relate_core::{Error, Result};
-use relate_ir::{Clause, Query, SingleQuery};
+use relate_ir::{Clause, Expr, Query, ValueClause};
 use relate_names::SmallName;
 
-use crate::binding::{Binding, Env, EnvBridge};
-use crate::expr_check::{check_expr, reject_label_target_on_non_node};
+use crate::binding::{resolve_bound, Binding, Env, EnvBridge};
+use crate::expr_check::{check_expr, ExprCtx};
 
 pub(crate) mod chain;
 mod clause;
 mod conditional;
-mod in_transactions;
+pub(crate) mod in_transactions;
 mod subquery;
 pub(crate) mod write;
 
@@ -21,24 +23,65 @@ use clause::*;
 use subquery::*;
 use write::{ClausePosition, WriteHistory};
 
-/// The scope one validation pass runs over. The three parts travel
-/// together because every boundary derives them from *one* fact — what
-/// the body may see — and passing them as three parallel arguments let a
-/// call site pair the wrong import or shadowable set with an environment.
-/// Each boundary has a named constructor.
+/// The VALUE facts one validation scope carries, as one value: the VALUE
+/// constants in force (`consts`, the names the scope's VALUE definitions
+/// bound — their binding kinds live in the scope's `env`, the one
+/// carrier, re-seated by [`Scope::advance_projection`]), the names a `*`
+/// never expands to (`star_excluded`, always a subset of `consts`), and
+/// whether VALUE definitions enclose the scope at all (`enclosing`).
+/// Grouped so the three travel as one fact and advance through one
+/// transition ([`Scope::advance_projection`]) instead of three
+/// hand-maintained parallel sets.
+#[derive(Clone, Default)]
+pub(crate) struct ValueFacts {
+    pub(crate) consts: HashSet<String>,
+    pub(crate) star_excluded: HashSet<String>,
+    pub(crate) enclosing: bool,
+}
+
+impl ValueFacts {
+    /// Whether a VALUE preamble encloses the block a clause list belongs
+    /// to — the VALUE boundary's composition fact in the feature's own
+    /// vocabulary: an enclosed block composes every clause after its
+    /// preamble, so no clause of it stands alone. The DDL composition
+    /// gate ([`refuse_composed_ddl`]) and the CALL-body seed ask the
+    /// boundary through this accessor, never the raw flag.
+    pub(crate) fn encloses_clause_list(&self) -> bool {
+        self.enclosing
+    }
+}
+
+/// The one body-shadowable rule both body scopes apply: the base is the
+/// caller's (an expression body's imported non-entity names —
+/// [`crate::binding::shadowable_imports`]; a FOREACH body's whole
+/// enclosing scope, whose CREATE/MERGE declarations may re-bind entity
+/// names), and the VALUE exception is stated once here — a name the
+/// scope's VALUE constants holds is never shadowable by a nested body's
+/// own declarations, its definition's spelling owns the name for the
+/// whole body.
+fn without_value_consts(
+    mut shadowable: HashSet<String>,
+    consts: &HashSet<String>,
+) -> HashSet<String> {
+    shadowable.retain(|name| !consts.contains(name));
+    shadowable
+}
+
+/// The scope one validation pass runs over. The parts travel together
+/// because every boundary derives them from *one* fact — what the body
+/// may see — and passing them as parallel arguments let a call site pair
+/// the wrong import or shadowable set with an environment. Each boundary
+/// has a named constructor.
 ///
 /// Walk state is not scope state: the 42I25 write history a validation
 /// walk accumulates is the walk's own ([`WriteHistory`], threaded by the
 /// clause and stage loops), never a field here.
 #[derive(Clone)]
 pub(crate) struct Scope {
-    /// The bindings the body starts from.
     pub(crate) env: Env,
-    /// The names the body's aggregation expressions may read without
-    /// grouping by them.
     pub(crate) imports: crate::agg::Imports,
-    /// The non-entity imports the body's own pattern may rebind.
-    pub(crate) shadowable: std::collections::HashSet<String>,
+    pub(crate) shadowable: HashSet<String>,
+    pub(crate) value: ValueFacts,
 }
 
 impl Scope {
@@ -47,24 +90,29 @@ impl Scope {
     /// is its declared (or whole-row) imports, fixed at the body's seed
     /// and threaded unchanged through its own `NEXT` stages
     /// ([`chain::StageSeed::imports`]'s doc). Nothing is shadowable (a
-    /// same-scope rebinding is a type conflict).
-    pub(crate) fn stage(env: Env, imports: crate::agg::Imports) -> Self {
+    /// same-scope rebinding is a type conflict). The VALUE facts ride
+    /// with it as one value.
+    pub(crate) fn stage(env: Env, imports: crate::agg::Imports, value: ValueFacts) -> Self {
         Self {
             env,
             imports,
-            shadowable: std::collections::HashSet::new(),
+            shadowable: HashSet::new(),
+            value,
         }
     }
 
     /// An expression-subquery body (`EXISTS`/`COUNT`/`COLLECT`): every outer
-    /// name is an import, and the non-entity ones are shadowable.
-    pub(crate) fn expression_body(env: Env) -> Self {
+    /// name is an import, and the non-entity ones are shadowable — a VALUE
+    /// binding excepted, by [`without_value_consts`]' one rule.
+    pub(crate) fn expression_body(env: Env, value: ValueFacts) -> Self {
         let imports = env.keys().cloned().collect();
-        let shadowable = crate::binding::shadowable_imports(&env);
+        let shadowable =
+            without_value_consts(crate::binding::shadowable_imports(&env), &value.consts);
         Self {
             env,
             imports,
             shadowable,
+            value,
         }
     }
 
@@ -73,32 +121,215 @@ impl Scope {
     /// join, so it shadows an outer name of the same spelling whatever
     /// that name's kind — the name is therefore not an import at all
     /// (the plan-time twin of the runtime seed's own filter), and the
-    /// body's MATCH binds it freely.
-    pub(crate) fn comprehension_body(mut env: Env, path_shadow: Option<&SmallName>) -> Self {
+    /// body's MATCH binds it freely. `path_shadow` is that variable:
+    /// once the body scope is built it is dropped from every name table
+    /// the scope carries ([`Self::drop_name`]).
+    pub(crate) fn comprehension_body(
+        env: Env,
+        value: ValueFacts,
+        path_shadow: Option<&SmallName>,
+    ) -> Self {
+        let mut scope = Self::expression_body(env, value);
         if let Some(name) = path_shadow {
-            env.remove_name(name);
+            scope.drop_name(name);
         }
-        Self::expression_body(env)
+        scope
     }
 
     /// A FOREACH body: it shares the enclosing scope (`outer`), so nothing is
     /// an aggregation import; the enclosing names are shadowable by the
-    /// body's own CREATE/MERGE declarations, while the loop variable —
+    /// body's own CREATE/MERGE declarations — a VALUE constant excepted,
+    /// by [`without_value_consts`]' one rule — while the loop variable —
     /// declared in the body's own scope, even when an enclosing scope bound
-    /// the same name — is not.
-    pub(crate) fn foreach_body(outer: &Env, loop_variable: &SmallName) -> Self {
-        let mut shadowable: std::collections::HashSet<String> = outer.keys().cloned().collect();
-        loop_variable.with_str(|text| {
-            shadowable.remove(text);
+    /// the same name — is not. The enclosing VALUE facts carry over, the
+    /// loop variable's own spelling dropped from them.
+    pub(crate) fn foreach_body(outer: &Scope, loop_variable: &SmallName) -> Self {
+        let mut scope = outer.clone();
+        scope.imports = crate::agg::Imports::new();
+        scope.shadowable =
+            without_value_consts(outer.env.keys().cloned().collect(), &outer.value.consts);
+        scope.drop_name(loop_variable);
+        scope.env.insert_name(loop_variable.clone(), Binding::Value);
+        scope
+    }
+
+    /// Drop one name from every table the scope carries — the env, the
+    /// VALUE constants, the star exclusion, the aggregation imports and
+    /// the shadowable set alike — the one removal step a synthesized
+    /// binding (a comprehension's path variable, a FOREACH loop
+    /// variable) needs so no table still names it.
+    pub(crate) fn drop_name(&mut self, name: &SmallName) {
+        name.with_str(|text| {
+            self.imports.remove(text);
+            self.shadowable.remove(text);
+            self.value.consts.remove(text);
+            self.value.star_excluded.remove(text);
         });
-        let mut env = outer.clone();
-        env.insert_name(loop_variable.clone(), Binding::Value);
-        Self {
-            env,
-            imports: crate::agg::Imports::new(),
-            shadowable,
+        self.env.remove_name(name);
+    }
+
+    /// The projection-boundary transition every clause that projects a
+    /// new scope shares — a `WITH`, a conditional's arms, a `NEXT` stage's
+    /// successor: assigns the boundary's new `env` and advances the VALUE
+    /// facts in the same step — the VALUE constants stay in `env`
+    /// (visible to every later clause), their kinds read from the
+    /// incoming `env` (the one carrier) and re-seated in the boundary's,
+    /// and the star exclusion is re-derived as the constants `exported`
+    /// did not list by name — a later `RETURN *` expands to them again
+    /// only when the boundary exported them. The one transition the
+    /// three boundaries ride ([`chain::StageSeed::successor`]'s chain
+    /// form): no caller sequences the env assignment and the VALUE
+    /// advance by hand.
+    pub(crate) fn advance_projection(&mut self, env: Env, exported: &[String]) {
+        let mut env = env;
+        for name in &self.value.consts {
+            let binding = self
+                .env
+                .get(name)
+                .copied()
+                .expect("a VALUE constant is always bound in the scope's env");
+            env.insert(name.clone(), binding);
+        }
+        self.env = env;
+        self.value.star_excluded = self
+            .value
+            .consts
+            .iter()
+            .filter(|name| !exported.contains(*name))
+            .cloned()
+            .collect();
+    }
+
+    /// The `WITH` boundary's projection advance, end to end: derives the
+    /// boundary's exported set — the projected names, plus under `*` the
+    /// VALUE constants the star re-exports (the current exclusion's
+    /// complement, so a later `RETURN *` expands them again) — and the
+    /// continuation env (under `*` the incoming scope extended with the
+    /// projections, else the projections alone), then rides
+    /// [`Self::advance_projection`]'s one transition. The star exclusion
+    /// is derived once, in one direction, inside the scope: no caller
+    /// spells the exported set a projection boundary implies.
+    pub(crate) fn advance_with_projection(&mut self, projected: Env, has_star: bool) {
+        let mut exported: Vec<String> = projected.keys().cloned().collect();
+        if has_star {
+            exported.extend(
+                self.value
+                    .consts
+                    .iter()
+                    .filter(|name| !self.value.star_excluded.contains(*name))
+                    .cloned(),
+            );
+        }
+        let env = if has_star {
+            let mut env = self.env.clone();
+            env.extend(projected);
+            env
+        } else {
+            projected
+        };
+        self.advance_projection(env, &exported);
+    }
+
+    /// The VALUE-constant shadow refusal one binding clause obeys: a
+    /// name the scope's VALUE constants hold is never (re)bound here —
+    /// the definition's spelling owns the name for the whole scope. The
+    /// UNWIND alias and the LOAD CSV variable read it — one rule, one
+    /// spelling. No shadowable exception exists: a constant's name can
+    /// never sit in the scope's shadowable set —
+    /// [`without_value_consts`] removes the constants at body-scope
+    /// construction, the front end refuses a VALUE declaration of any
+    /// name an enclosing scope already declared, and
+    /// [`name_is_admissible`] refuses a name the scope's `env` already
+    /// carries — so a shadowable constant is not representable, and the
+    /// rule needs no second conjunct.
+    pub(crate) fn refuse_value_const_shadow(&self, name: &SmallName) -> Result<()> {
+        if name.with_str(|text| self.value.consts.contains(text)) {
+            return Err(name.with_str(Error::duplicate_variable));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expr_ctx(&self) -> ExprCtx<'_> {
+        ExprCtx {
+            env: &self.env,
+            value: &self.value,
         }
     }
+}
+
+/// The admission question every binding list asks — may `name` bind
+/// here: no scope binding already carries it, and no earlier binding of
+/// the same list took it (`seen`). One modelled spelling for the VALUE
+/// binding list and a CALL's YIELD names, the two sites whose refusal
+/// is the duplicate-variable error, instead of the fused `||` whose
+/// second operand mutates `seen` inside a truthiness test.
+fn name_is_admissible(env: &Env, seen: &mut HashSet<String>, name: &SmallName) -> bool {
+    !env.contains_name(name) && name.with_str(|text| seen.insert(text.to_string()))
+}
+
+/// The per-level VALUE-definition binder/validator, shared by
+/// `Query.value_defs` (the stage level) and `SingleQuery.value_defs`
+/// (the part level): every binding checked, classified and entered into
+/// the scope as a VALUE constant. Returns whether the list carried
+/// definitions — the level fact the VALUE-boundary composition rules
+/// read (the direct `IN TRANSACTIONS` refusal), so "this level carries
+/// VALUE definitions" is derived once, here, never re-guarded at the
+/// call sites. An empty list is a no-op that answers `false`.
+///
+/// The constants enter `env`/`value.consts`/`value.star_excluded` only —
+/// never the scope's `imports` (the chain's declared set is fixed at
+/// its seed; the aggregation checks admit the constants as per-row
+/// constants through [`crate::agg::relaxed_imports`], their own
+/// boundary). A binding's expression sees the scope's imports plus the
+/// constants already bound: a later definition reads an earlier one,
+/// and a body's definitions read the body's imports.
+pub(crate) fn validate_value_defs(
+    value_defs: &[ValueClause],
+    scope: &mut Scope,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+) -> Result<bool> {
+    let saw_defs = !value_defs.is_empty();
+    if saw_defs {
+        scope.value.enclosing = true;
+    }
+    for clause in value_defs {
+        // The visible name set is the aggregation boundary's own union —
+        // the declared imports plus the VALUE constants — derived through
+        // [`crate::agg::relaxed_imports`], the one spelling of that rule.
+        let visible = crate::agg::relaxed_imports(&scope.imports, &scope.value.consts);
+        let const_env: Env = scope
+            .env
+            .iter()
+            .filter(|(k, _)| visible.contains(k.as_str()))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let mut clause_bindings: Vec<(SmallName, Binding)> =
+            Vec::with_capacity(clause.bindings.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(clause.bindings.len());
+        for binding in &clause.bindings {
+            if !name_is_admissible(&scope.env, &mut seen, &binding.name) {
+                return Err(binding.name.with_str(Error::duplicate_variable));
+            }
+            crate::agg::refuse_aggregation(&binding.expr, "VALUE")?;
+            check_expr(
+                scope.expr_ctx().with_env(&const_env),
+                is_write_procedure,
+                &binding.expr,
+            )?;
+            let kind = match &binding.expr {
+                Expr::Variable(v) => resolve_bound(&const_env, v)?,
+                other => Binding::of_static_expr(other).unwrap_or(Binding::Value),
+            };
+            clause_bindings.push((binding.name.clone(), kind));
+        }
+        for (name, kind) in clause_bindings {
+            let key = name.to_string();
+            scope.env.insert(key.clone(), kind);
+            scope.value.consts.insert(key.clone());
+            scope.value.star_excluded.insert(key);
+        }
+    }
+    Ok(saw_defs)
 }
 
 /// Refuse an empty query part — the rule every part validation opens
@@ -159,6 +390,29 @@ pub fn refuse_empty_body(query: &Query) -> Result<()> {
     Ok(())
 }
 
+/// The DDL standalone rule, one named gate: a schema or
+/// database-alteration command must stand alone — the block's one
+/// substantive clause (a routing `USE` does not count,
+/// [`crate::clause_kind::query_clause_count`]) in a block no VALUE
+/// definitions enclose. The VALUE-enclosure fact is asked through the
+/// feature's own vocabulary ([`ValueFacts::encloses_clause_list`], the
+/// boundary's one composition answer, threaded by the scope): a VALUE
+/// preamble composes every clause after it, so no clause of an enclosed
+/// block stands alone — stated here, beside the count it joins, never
+/// inlined into the shared clause-slice walk.
+fn refuse_composed_ddl(clauses: &[Clause], substantive: usize, value: &ValueFacts) -> Result<()> {
+    if clauses
+        .iter()
+        .any(crate::clause_kind::clause_is_ddl_command)
+        && (substantive != 1 || value.encloses_clause_list())
+    {
+        return Err(Error::syntax(
+            "InvalidClauseComposition: schema and database-alteration commands must be standalone clauses",
+        ));
+    }
+    Ok(())
+}
+
 /// The clause-slice core of the stage driver's part validation
 /// ([`chain::validate_part_with_env`]): a FOREACH body validates its
 /// borrowed clauses through it without cloning them into an owned
@@ -166,49 +420,19 @@ pub fn refuse_empty_body(query: &Query) -> Result<()> {
 /// history folded with this list's own unbatched writes.
 pub(crate) fn validate_clauses_with_env(
     clauses: &[Clause],
-    scope: Scope,
+    mut scope: Scope,
     mut write_history: WriteHistory,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> Result<WriteHistory> {
-    let Scope {
-        mut env,
-        imports,
-        shadowable,
-    } = scope;
     refuse_empty_part(clauses)?;
-    // A grammar-ending DDL command is standalone whichever AST carries
-    // it (the family is `clause_kind::clause_is_ddl_command`'s — schema
-    // DDL plus `ALTER DATABASE`): every continuation (`WITH`, `SET`,
-    // `RETURN`, `FINISH`) is a syntax error on live 2026.10.1 (probed
-    // 2026-11-08). `USE` is routing, not a continuation (ADR-0116: an
-    // administration command runs from any namespace), so it never
-    // counts against the command's standaloneness.
     let substantive = crate::clause_kind::query_clause_count(clauses);
-    if clauses
-        .iter()
-        .any(crate::clause_kind::clause_is_ddl_command)
-        && substantive != 1
-    {
-        return Err(Error::syntax(
-            "InvalidClauseComposition: schema and database-alteration commands must be standalone clauses",
-        ));
-    }
+    refuse_composed_ddl(clauses, substantive, &scope.value)?;
     for (clause_index, c) in clauses.iter().enumerate() {
-        // The one position value the checks below read: this clause's
-        // index, its part, and the 42I25 history the walk has
-        // accumulated to this point.
         let position = ClausePosition {
             clauses,
             index: clause_index,
             write_history,
         };
-        // The terminal clauses are part-level composition facts, not
-        // per-clause checks: a `RETURN` or `FINISH` must be its part's
-        // last *substantive* clause — the one terminality fact
-        // ([`ClausePosition::is_terminal`]; trailing routing `USE`s do
-        // not count, the `USE` placement rule owns rejecting one there),
-        // and anything else following is rejected here, once, for both
-        // spellings.
         if matches!(c, Clause::Return { .. } | Clause::Finish) && !position.is_terminal() {
             return Err(Error::syntax(format!(
                 "InvalidClauseComposition: {} must terminate its query",
@@ -216,23 +440,19 @@ pub(crate) fn validate_clauses_with_env(
             )));
         }
         match c {
-            Clause::Catalog(command) => check_catalog_clause(&mut env, command)?,
-            Clause::Match { .. } => {
-                check_match_clause(&mut env, &shadowable, is_write_procedure, c)?
-            }
+            Clause::Catalog(command) => check_catalog_clause(&mut scope.env, command)?,
+            Clause::Match { .. } => check_match_clause(&mut scope, is_write_procedure, c)?,
             Clause::Create { patterns } => {
-                check_create_clause(&mut env, &shadowable, is_write_procedure, patterns)?
+                check_create_clause(&mut scope, is_write_procedure, patterns)?
             }
-            Clause::Merge { .. } => {
-                check_merge_clause(&mut env, &shadowable, is_write_procedure, c)?
-            }
+            Clause::Merge { .. } => check_merge_clause(&mut scope, is_write_procedure, c)?,
             Clause::Call {
                 args,
                 yield_items,
                 where_clause,
                 ..
             } => check_call_clause(
-                &mut env,
+                &mut scope,
                 is_write_procedure,
                 position,
                 args,
@@ -240,55 +460,43 @@ pub(crate) fn validate_clauses_with_env(
                 where_clause.as_ref(),
             )?,
             Clause::Delete { expressions, .. } => {
-                check_delete_clause(&mut env, is_write_procedure, expressions)?
+                check_delete_clause(&scope, is_write_procedure, expressions)?
             }
-            Clause::Set { items } => check_set_clause(&mut env, is_write_procedure, items)?,
-            Clause::Remove { items } => check_remove_clause(&mut env, is_write_procedure, items)?,
-            Clause::With { .. } => check_with_clause(&mut env, is_write_procedure, &imports, c)?,
-            Clause::Return { .. } => {
-                check_return_clause(&mut env, is_write_procedure, &imports, c)?
-            }
+            Clause::Set { items } => check_set_clause(&scope, is_write_procedure, items)?,
+            Clause::Remove { items } => check_remove_clause(&scope, is_write_procedure, items)?,
+            Clause::With { .. } => check_with_clause(&mut scope, is_write_procedure, c)?,
+            Clause::Return { .. } => check_return_clause(&scope, is_write_procedure, c)?,
             Clause::Unwind { expression, alias } => {
-                check_unwind_clause(&mut env, is_write_procedure, expression, alias)?
+                check_unwind_clause(&mut scope, is_write_procedure, expression, alias)?
             }
             Clause::CreateIndex { .. } | Clause::DropIndex { .. } | Clause::ShowIndexes => {}
-            // `FINISH` owns no per-clause rule: its terminality is the
-            // part-level check above, and what may precede it is the
-            // DDL-standalone rule's answer.
             Clause::Finish => {}
             Clause::LoadCsv { url, variable, .. } => {
-                check_load_csv_clause(&mut env, is_write_procedure, url, variable)?
+                check_load_csv_clause(&mut scope, is_write_procedure, url, variable)?
             }
             Clause::CallSubquery {
                 query,
-                scope,
+                scope: call_scope,
                 in_transactions,
                 ..
             } => check_call_subquery_clause(
-                &mut env,
+                &mut scope,
                 is_write_procedure,
                 position,
                 query,
-                scope,
+                call_scope,
                 in_transactions.as_ref(),
             )?,
             Clause::Conditional { .. } => {
-                check_conditional_clause(&mut env, is_write_procedure, c)?
+                check_conditional_clause(&mut scope, is_write_procedure, c)?
             }
             Clause::Foreach {
                 variable,
                 list,
                 clauses: body,
-            } => check_foreach_clause(&mut env, is_write_procedure, variable, list, body)?,
-            Clause::Use { graph } => {
-                check_use_clause(&mut env, is_write_procedure, position, graph)?
-            }
+            } => check_foreach_clause(&scope, is_write_procedure, variable, list, body)?,
+            Clause::Use { graph } => check_use_clause(&scope, is_write_procedure, position, graph)?,
         }
-        // The 42I25 history accumulates as the part is walked: this
-        // clause's unbatched writes join for every later clause's
-        // batched-subquery check (a `CALL { … } IN TRANSACTIONS` clause
-        // contributes nothing — its writes run in its batches' own
-        // transactions).
         write_history = write_history.after(c, is_write_procedure);
     }
     Ok(write_history)
@@ -309,104 +517,31 @@ pub fn check_union_joiners(union_all: &[bool]) -> Result<()> {
     }
 }
 
-/// The one spelling of the projection alias rule the `NEXT` tail, a
-/// conditional branch and a `WITH` share: an item with no `AS` must be
-/// canonically named ([`relate_ir::canonical_name`]: a bare variable,
-/// `*`, or a map projection over a variable — the shapes that name
-/// their own column, so an unaliased `WITH n {.*}` passes exactly like
-/// `WITH n`); any other expression needs its alias. Each site keeps its
-/// own text.
+/// The projection alias rule the `NEXT` tail, a conditional branch and a
+/// `WITH` share, one spelling: an item with no `AS` must be canonically
+/// named ([`relate_ir::canonical_name`]: a bare variable, `*`, or a map
+/// projection over a variable — the shapes that name their own column,
+/// so an unaliased `WITH n {.*}` passes exactly like `WITH n`); any
+/// other expression needs its alias. Each site keeps its own text.
 fn is_unaliased_expression(item: &relate_ir::Projection) -> bool {
     item.alias.is_none() && relate_ir::canonical_name(&item.expr).is_none()
 }
 
-/// Whether the part's terminal `RETURN` carries an unaliased expression.
-fn last_return_has_unaliased_expression(part: &SingleQuery) -> bool {
-    matches!(
-        part.clauses.last(),
-        Some(Clause::Return { items, .. }) if items.iter().any(is_unaliased_expression)
-    )
-}
-
-/// The terminal-RETURN alias rule, one spelling over a query's parts:
-/// every arm's terminal `RETURN` must name its expression columns
-/// ([`is_unaliased_expression`]'s policy — the shared predicate; each
-/// caller keeps its own refusal text, the pattern the predicate's own
-/// doc states). The `NEXT` tail and the conditional branches are the
-/// two sites.
+/// The terminal-RETURN alias rule, one spelling over the one
+/// terminal-`RETURN` enumeration ([`crate::names::terminal_query_return_items`]:
+/// each part's terminal `RETURN` items, the conditional arm bodies'
+/// final stages' included): every terminal item must name its
+/// expression columns ([`is_unaliased_expression`], the shared
+/// predicate; each caller keeps its own refusal text, the pattern the
+/// predicate's own doc states). The `NEXT` tail and the conditional
+/// branches are the two sites.
 fn refuse_unaliased_terminal_returns(query: &Query, text: &str) -> Result<()> {
-    if query.parts.iter().any(last_return_has_unaliased_expression) {
+    if crate::names::terminal_query_return_items(query)
+        .any(|(_, item)| is_unaliased_expression(item))
+    {
         return Err(Error::syntax(text));
     }
     Ok(())
-}
-
-/// `SET x:Label` / `SET labels(x) = …`'s compile-time non-node rejection
-/// text (REL8-2781): a label target whose binding is a statically-known
-/// non-node kind rejects at plan time — the phase and class the
-/// reference's semantic analysis rejects with (live 2026.10.1, probed:
-/// `Neo.ClientError.Statement.SyntaxError`, worded `Type mismatch:
-/// expected Node but was <kind>` there) — so a zero-row statement fails
-/// exactly like a matching one. Owned here, the gate's one home: the
-/// executor's resolver answers the runtime half (a per-row `TypeError`
-/// naming the found value) and never reads this text.
-const SET_LABEL_TARGET_ERR: &str = "SET labels() requires a node";
-
-/// `REMOVE x:Label`'s twin of [`SET_LABEL_TARGET_ERR`]: the reference
-/// rejects the REMOVE spelling with the same phase, class and sentence
-/// shape as SET's (probed), so the gate keeps the per-verb authored pair.
-const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
-
-fn check_set_item(
-    env: &Env,
-    is_write_procedure: &mut impl FnMut(&str) -> bool,
-    item: &relate_ir::SetItem,
-) -> Result<()> {
-    match item {
-        relate_ir::SetItem::Property { target, value }
-        | relate_ir::SetItem::ReplaceAll { target, value }
-        | relate_ir::SetItem::MergeMap { target, value } => {
-            check_expr(env, is_write_procedure, target)?;
-            check_expr(env, is_write_procedure, value)?;
-        }
-        relate_ir::SetItem::Labels { target, .. } => {
-            check_expr(env, is_write_procedure, target)?;
-            reject_label_target_on_non_node(env, target, SET_LABEL_TARGET_ERR)?;
-        }
-        relate_ir::SetItem::LabelsFunction { target, value, .. } => {
-            check_expr(env, is_write_procedure, target)?;
-            reject_label_target_on_non_node(env, target, SET_LABEL_TARGET_ERR)?;
-            check_expr(env, is_write_procedure, value)?;
-        }
-    }
-    Ok(())
-}
-
-fn check_remove_item(
-    env: &Env,
-    is_write_procedure: &mut impl FnMut(&str) -> bool,
-    item: &relate_ir::RemoveItem,
-) -> Result<()> {
-    match item {
-        relate_ir::RemoveItem::Property { target } => {
-            check_expr(env, is_write_procedure, target)?;
-        }
-        relate_ir::RemoveItem::Labels { target, .. } => {
-            check_expr(env, is_write_procedure, target)?;
-            reject_label_target_on_non_node(env, target, REMOVE_LABEL_TARGET_ERR)?;
-        }
-    }
-    Ok(())
-}
-
-fn query_contains_in_transactions(query: &Query) -> bool {
-    crate::query_any_clause(query, &mut |clause| {
-        crate::clause_kind::clause_is_in_transactions(clause)
-            || matches!(
-                clause,
-                Clause::CallSubquery { query, .. } if query_contains_in_transactions(query)
-            )
-    })
 }
 
 #[cfg(test)]

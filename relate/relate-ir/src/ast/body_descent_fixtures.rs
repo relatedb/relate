@@ -29,11 +29,23 @@ fn call_subquery(query: Query, in_transactions: Option<InTransactions>) -> Claus
     }
 }
 
+/// The one `SingleQuery` arm: the part-level constructor `body` and
+/// `union_arms` build their parts from, so the arm's field set is
+/// spelled once — the kit's one-constructor discipline, one level down
+/// from `body`.
+fn single(clauses: Vec<Clause>) -> SingleQuery {
+    SingleQuery {
+        value_defs: Vec::new(),
+        clauses,
+    }
+}
+
 /// A one-arm body of `clauses` — the fixture every body-descent test
 /// builds its nesting shapes from.
 pub fn body(clauses: Vec<Clause>) -> Query {
     Query {
-        parts: vec![SingleQuery { clauses }],
+        value_defs: Vec::new(),
+        parts: vec![single(clauses)],
         union_all: Vec::new(),
         next: None,
     }
@@ -113,34 +125,25 @@ pub fn batched_call_clause(query: Query) -> Clause {
 /// A `NEXT`-chained body: a first stage whose one arm concludes in
 /// `first_concluding`, chained to `last` — the shape the FINAL-stage
 /// cursor tests judge (the first stage's answer never reaches the
-/// verdict, in either direction).
+/// verdict, in either direction). Built from [`body`], so the stage's
+/// own field set is spelled there.
 pub fn next_chain(first_concluding: Clause, last: Query) -> Query {
-    Query {
-        parts: vec![SingleQuery {
-            clauses: vec![first_concluding],
-        }],
-        union_all: Vec::new(),
-        next: Some(Box::new(last)),
-    }
+    let mut chain = body(vec![first_concluding]);
+    chain.next = Some(Box::new(last));
+    chain
 }
 
 /// A two-arm `UNION` stage: one arm concluding in `first`, one in
 /// `second`, plain `UNION` joiner — the shape the any-arm fold tests
 /// judge (on a validated body the arms agree; the kit spells the
-/// representative-disagreement shape validation refuses).
+/// representative-disagreement shape validation refuses). The second
+/// arm extends [`body`]'s first through [`single`], the one arm
+/// constructor.
 pub fn union_arms(first: Clause, second: Clause) -> Query {
-    Query {
-        parts: vec![
-            SingleQuery {
-                clauses: vec![first],
-            },
-            SingleQuery {
-                clauses: vec![second],
-            },
-        ],
-        union_all: vec![false],
-        next: None,
-    }
+    let mut arms = body(vec![first]);
+    arms.parts.push(single(vec![second]));
+    arms.union_all = vec![false];
+    arms
 }
 
 /// A `WHEN … THEN … / ELSE` over `branches` with an optional `ELSE`

@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use relate_core::{NodeId, RelId, Result};
-use relate_ir::{expr_vars, pattern_prop_key, Direction, Expr, PathPattern};
+use relate_ir::{pattern_prop_key, Direction, Expr, PathPattern};
 use relate_names::{NamedToken, SmallName};
 use relate_planner::WcojPlan;
 
@@ -151,24 +151,25 @@ impl<'a> CompiledWcoj<'a> {
             all_conjuncts.extend(flatten_and_owned(w));
         }
 
-        // Partition clause WHERE conjuncts into single-vertex vs multi-variable residual.
+        // Partition clause WHERE conjuncts into single-vertex vs
+        // multi-variable residual — the scope-aware policy: the clause's
+        // VALUE scope decides which names are constants
+        // ([`ValueScope::sole_pattern_var`]), so a conjunct naming a
+        // constant beside its one pattern variable is still
+        // single-vertex, never a second hand-rolled `expr_vars` count
+        // that would treat the constant as a pattern variable.
         let mut single_var_conjuncts: Vec<Vec<&Expr>> = vec![Vec::new(); plan.vertices.len()];
         let mut residual_conjuncts: Vec<Expr> = Vec::new();
-        let mut vars_buf: HashSet<String> = HashSet::new();
+        let scope = ctx.value_scope();
 
         for c in &all_conjuncts {
-            vars_buf.clear();
-            expr_vars(c, &mut vars_buf);
-            if vars_buf.len() == 1 {
-                let only = vars_buf.iter().next().expect("len == 1");
-                if let Some(lvl) = plan
-                    .vertices
+            if let Some(lvl) = scope.sole_pattern_var(c).and_then(|var| {
+                plan.vertices
                     .iter()
-                    .position(|v| v.variable.as_ref().is_some_and(|n| n == only.as_str()))
-                {
-                    single_var_conjuncts[lvl].push(c);
-                    continue;
-                }
+                    .position(|v| v.variable.as_ref() == Some(&var))
+            }) {
+                single_var_conjuncts[lvl].push(c);
+                continue;
             }
             residual_conjuncts.push(c.clone());
         }
@@ -206,10 +207,11 @@ impl<'a> CompiledWcoj<'a> {
             // Compile property entries + single-vertex WHERE predicates via NodeBytecode.
             let mut compiled_exprs: Vec<&Expr> = Vec::new();
             for &expr in inline_where.iter().chain(single_var_conjuncts[lvl].iter()) {
-                if NodeBytecode::compile_entries_and_exprs(
+                if NodeBytecode::compile_entries_and_exprs_in_scope(
                     vp.variable.as_ref(),
                     std::iter::empty(),
                     std::iter::once(expr),
+                    scope,
                 )
                 .is_some()
                 {
@@ -220,10 +222,11 @@ impl<'a> CompiledWcoj<'a> {
             }
 
             let bytecode = if !prop_entries.is_empty() || !compiled_exprs.is_empty() {
-                let Some(code) = NodeBytecode::compile_entries_and_exprs(
+                let Some(code) = NodeBytecode::compile_entries_and_exprs_in_scope(
                     vp.variable.as_ref(),
                     prop_entries.iter().cloned(),
                     compiled_exprs.iter().copied(),
+                    scope,
                 ) else {
                     return Ok(None);
                 };
@@ -348,11 +351,11 @@ impl<'g> WcojReadAccess<'g> {
 impl WcojState<'_, '_, '_> {
     pub(super) fn run(&mut self, patterns: &[&PathPattern]) -> Result<()> {
         let (pi, ni) = self.program.start_occ;
-        let empty = Row::new();
+        let seed = self.ctx.scope_seed();
         let candidates = node_candidates(
             self.ctx.graph,
             &patterns[pi].nodes[ni],
-            &empty,
+            seed,
             self.ctx.params,
             &self.program.all_conjuncts,
         )?;

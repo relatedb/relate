@@ -1,7 +1,7 @@
 use super::*;
 use relate_error::ErrorKind;
 use relate_names::SmallName;
-use relate_parser::Clause;
+use relate_parser::{Clause, ExprKind};
 
 pub(crate) fn return_expr_of(query: &str) -> Expr {
     let stmt = relate_parser::parse(query).unwrap();

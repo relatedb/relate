@@ -47,11 +47,10 @@
 use relate_core::{PreviewFeatures, StaticArgKind};
 use relate_error::EngineError;
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, LoadCSVClause, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, LoadCSVClause, Statement};
 
 use crate::ast::boolean_slot::{for_each_boolean_slot, BooleanSlot};
 use crate::ast::collect::binder_names;
-use crate::ast::naming::effective_expr;
 use crate::ast::tree::walk_expr;
 use crate::ident_hash::{IdentHashMap, IdentHashSet};
 
@@ -89,10 +88,12 @@ impl ShadowedEnv<'_> {
 impl ScopeOrderedVisit<DerivedType> for BooleanScopeVisit {
     fn item_payload(
         &self,
-        item: &ReturnItem,
+        expr: &Expr,
         incoming: &IdentHashMap<SmallName, DerivedType>,
     ) -> Option<DerivedType> {
-        derived_type_in(effective_expr(item), &|name| incoming.get(name).cloned())
+        derived_type_in(crate::ast::tree::unparen(expr), &|name| {
+            incoming.get(name).cloned()
+        })
     }
 
     fn unwind_payload(
@@ -244,8 +245,9 @@ pub(super) fn validate_scoped_boolean_positions(
     preview: PreviewFeatures,
 ) -> Result<(), EngineError> {
     let visit = BooleanScopeVisit { preview };
-    let mut bindings = IdentHashMap::default();
-    walk_scope_ordered(stmt, &mut bindings, &visit)
+    let bindings = IdentHashMap::default();
+    walk_scope_ordered(stmt, &bindings, &visit)?;
+    Ok(())
 }
 
 #[cfg(test)]

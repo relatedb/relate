@@ -660,7 +660,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
             graph, rows, &path, &conjuncts, &output, params,
         );
     }
-    let Some(chain) = matcher::compile_chain(&path, &conjuncts) else {
+    let Some(chain) = matcher::compile_chain_in_scope(&path, &conjuncts, ctx.value_scope) else {
         return Ok(None);
     };
 
@@ -701,7 +701,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(Some(finish_folded_rows(graph, &output, out)?));
     }
 
-    let exec_ctx = ExecCtx::new(graph, params);
+    let exec_ctx = ExecCtx::new(graph, params).with_value_scope(ctx.value_scope);
 
     if let [row] = rows {
         if let Some(bound_nodes) = extract_bound_nodes(&chain, row, nslots) {

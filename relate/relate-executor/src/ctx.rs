@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::thread::LocalKey;
 
 use relate_core::{Result, Value};
-use relate_planner::{LogicalPlan, MatchStrategy};
+use relate_planner::{LogicalPlan, MatchStrategy, MatchStrategyMap};
 use web_time::Instant;
 
 use crate::metrics::PhaseTimes;
@@ -214,7 +214,7 @@ impl<'a> QueryCtx<'a> {
 /// Per-part view of the planner's `MatchStrategy` table for one stage part (ADR-0737).
 #[derive(Clone, Copy)]
 pub(crate) struct PartStrategies<'p> {
-    map: &'p BTreeMap<(usize, usize), MatchStrategy>,
+    map: &'p MatchStrategyMap,
     part_idx: usize,
     clause_offset: usize,
 }
@@ -252,7 +252,23 @@ pub(crate) struct ExecCtx<'a> {
     pub graph: &'a ExecGraph<'a>,
     pub params: &'a BTreeMap<String, Value>,
     pub principal: Option<&'a str>,
+    /// The VALUE scope-constant row the clause runs under — the empty
+    /// row ([`empty_row`]) when it runs under none. No reader
+    /// distinguishes absence from an empty row ([`scope_seed`] hands
+    /// the row straight to the evaluators, [`value_scope`] answers
+    /// every admission question the same), so the field carries the
+    /// row, never a nullable mode.
+    pub scope_consts: &'a Row,
     strategies: Option<PartStrategies<'a>>,
+}
+
+/// The one shared empty row — the absent spelling of every row-typed
+/// optional fact: an empty row answers every read the same way absence
+/// does, so a field that would otherwise be an `Option<&Row>` no reader
+/// distinguishes points here instead.
+pub(crate) fn empty_row() -> &'static Row {
+    static EMPTY: std::sync::OnceLock<Row> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(Row::new)
 }
 
 impl<'a> ExecCtx<'a> {
@@ -261,6 +277,7 @@ impl<'a> ExecCtx<'a> {
             graph,
             params,
             principal: None,
+            scope_consts: empty_row(),
             strategies: None,
         }
     }
@@ -269,6 +286,65 @@ impl<'a> ExecCtx<'a> {
     pub(crate) fn with_principal(mut self, principal: Option<&'a str>) -> Self {
         self.principal = principal;
         self
+    }
+
+    pub(crate) fn with_scope_consts(mut self, scope_consts: &'a Row) -> Self {
+        self.scope_consts = scope_consts;
+        self
+    }
+
+    /// The context a VALUE-scoped entry runs under: the scope-constant
+    /// row a [`ValueScope`](crate::eval::ValueScope) carries, the empty
+    /// row for none — the one derivation the count folds' entry and the
+    /// shortest-route fold rung take, so the context every step runs
+    /// under and the scope the contract compiles with are one value.
+    pub(crate) fn with_value_scope(mut self, scope: crate::eval::ValueScope<'a>) -> Self {
+        self.scope_consts = scope.consts().unwrap_or(empty_row());
+        self
+    }
+
+    /// The statement-level fields a parallel worker inherits from this
+    /// context, as one `Send` value: the coordinator's graph view is the
+    /// one field a worker cannot carry (it is `!Sync` and each worker
+    /// materializes its own from the shared read view), and the
+    /// exhaustive destructure below names every other field — a field a
+    /// later change adds fails to compile here until it rides, never
+    /// silently defaulting in a worker.
+    pub(crate) fn for_worker(self) -> WorkerCtx<'a> {
+        let ExecCtx {
+            graph: _,
+            params,
+            principal,
+            scope_consts,
+            strategies,
+        } = self;
+        WorkerCtx {
+            params,
+            principal,
+            scope_consts,
+            strategies,
+        }
+    }
+
+    /// The scope-constants row as the evaluation seed: the VALUE
+    /// bindings when the clause runs under them, an empty row otherwise
+    /// — the one derivation every seed-reading site (the candidate
+    /// funnels, the bytecode and comparison prepares) takes, never a
+    /// fabricated local.
+    pub(crate) fn scope_seed(&self) -> &'a Row {
+        self.scope_consts
+    }
+
+    /// The clause's VALUE scope as the predicate compilers read it —
+    /// the one [`ValueScope`](crate::eval::ValueScope) derivation: the
+    /// scope-constant row itself (an empty row is the scope every
+    /// question answers the same as none), built the one way so the
+    /// scan-filter chain (`exec/batch.rs`), the kernel compiler
+    /// (`exec/kernels/mod.rs`), the join (`exec/join/intersect.rs`) and
+    /// the fold ladder (`exec/match_folds.rs`) all read it off the
+    /// context here, never the scope-consts field by hand.
+    pub(crate) fn value_scope(&self) -> crate::eval::ValueScope<'a> {
+        crate::eval::ValueScope::of_consts(self.scope_consts)
     }
 
     /// ADR-0737: attach the planner's per-part `MatchStrategy` view.
@@ -288,6 +364,38 @@ impl<'a> ExecCtx<'a> {
     /// context's clause base, if planned.
     pub(crate) fn strategy(self, clause_idx: usize) -> Option<MatchStrategy> {
         self.strategies.and_then(|s| s.get(clause_idx))
+    }
+}
+
+/// A parallel worker's starting context: the statement-level fields it
+/// inherits from the coordinator's [`ExecCtx`] — the parameters, the
+/// authenticated principal, the VALUE scope constants and the planner's
+/// per-part strategy view — with the worker's own materialized graph
+/// view re-attached by [`Self::over_graph`]. It exists because the
+/// coordinator's context itself cannot cross the thread boundary (its
+/// graph view is `!Sync`); the field set is exactly the coordinator's
+/// minus that view, kept whole by [`ExecCtx::for_worker`]'s exhaustive
+/// destructure.
+#[derive(Clone, Copy)]
+pub(crate) struct WorkerCtx<'a> {
+    params: &'a BTreeMap<String, Value>,
+    principal: Option<&'a str>,
+    scope_consts: &'a Row,
+    strategies: Option<PartStrategies<'a>>,
+}
+
+impl<'a> WorkerCtx<'a> {
+    /// The worker's context: the inherited fields over the worker's own
+    /// graph view — the one rebase constructor, riding the same builder
+    /// path every other context construction takes (never a second
+    /// positional literal spelling the four fields again), so a worker
+    /// can never run on a hand-copied subset of what the coordinator
+    /// carried.
+    pub(crate) fn over_graph(self, graph: &'a ExecGraph<'a>) -> ExecCtx<'a> {
+        ExecCtx::new(graph, self.params)
+            .with_principal(self.principal)
+            .with_scope_consts(self.scope_consts)
+            .with_strategies(self.strategies)
     }
 }
 

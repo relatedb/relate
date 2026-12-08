@@ -45,13 +45,171 @@ use relate_parser::{
 use crate::ast::collect::{
     check_expr_vars_defined, clause_introduced_names, pattern_vars, projected_names, union_chain,
 };
-use crate::ast::naming::item_needs_alias;
+use crate::ast::naming::{item_needs_alias, item_variable};
 use crate::ident_hash::{IdentBuildHasher, IdentHashSet};
 
 mod walk;
 
 pub use walk::validate_call_scope_clauses;
-pub(crate) use walk::validate_subquery_body_items;
+pub(crate) use walk::{bind_value_clauses, readd_carried, seeded_with_value_defs};
+
+/// CIP-141 "legacy importing WITH": `CALL { WITH a, b ... }` (no scope-clause
+/// parens) is the pre-CIP-141 idiom for correlating outer variables into a
+/// subquery — a bare WITH of plain, unaliased variable references as the
+/// subquery's very first clause. When the subquery's terminal projection
+/// re-exposes one of those imported names, the CALL block's output column
+/// collides with the already-bound outer variable on the join back
+/// (per CIP-218: Neo4j rejects this with "already declared in outer scope").
+/// `WITH *` alone is also a valid legacy importing form — it pulls in every
+/// outer variable, same as naming them all explicitly (interaction [3]) —
+/// and is the one predicate that picks both the import set and the seeded
+/// output computation.
+///
+/// The legacy-importing form a subquery's leading WITH takes: a lone `*`
+/// item imports every outer variable, a list of plain unaliased variable
+/// references imports exactly those, and any other shape is not the
+/// legacy form. Classified once, so the imported set and the seeded vs.
+/// unseeded output computation follow one match — not a bool plus an
+/// `Option` that silently degrades into "not the legacy form".
+pub(crate) enum LegacyImportForm {
+    Star,
+    Named(IdentHashSet<SmallName>),
+}
+
+/// Classify a leading WITH's items into the legacy-importing form above,
+/// or `None` when it is not one (an aliased or non-variable item, or an
+/// empty list). The variable test reads [`item_variable`] —
+/// paren-transparent (LABS-1615/1616): `CALL { WITH (n) ... }` imports
+/// `n`, the paren-free spelling of `WITH n`, the lowered item being the
+/// bare variable. A star item is the `ExprKind::Star` marker and cannot match
+/// the variable arm, so the AST invariant (`all` ⇒ `Star`) needs no
+/// explicit guard here.
+fn legacy_import_form(items: &[ReturnItem]) -> Option<LegacyImportForm> {
+    if items.len() == 1 && items[0].all {
+        return Some(LegacyImportForm::Star);
+    }
+    let mut named = IdentHashSet::default();
+    for item in items {
+        // Two linear guards, both failures the same fact — not the legacy
+        // importing form: an aliased item, or a non-variable one.
+        if item.alias.is_some() {
+            return None;
+        }
+        named.insert(item_variable(item)?.clone());
+    }
+    (!named.is_empty()).then_some(LegacyImportForm::Named(named))
+}
+
+/// The import form a subquery body's leading clause takes, USE-skipping:
+/// the one home of "how does this body start" — the CALL-scope boundary
+/// both the constraints walk's CALL seed and the CIP-218 collision check
+/// (`validate::scope`) read. One three-state vocabulary, not an `Option`
+/// over an enum with an inert arm: a body whose first non-`USE` clause
+/// is not a `WITH` imports nothing; a `WITH` that is not the legacy
+/// importing form is an ordinary leading projection, still evaluated
+/// against the outer row, so the walk seeds the outer scope beneath it;
+/// the legacy form (a lone `*` or a list of plain unaliased variables)
+/// imports outer names, and a terminal re-exposure of one is the CIP-218
+/// collision.
+pub(crate) enum LeadingImport {
+    /// The body's first non-`USE` clause is not a `WITH` (or the body is
+    /// empty): nothing is imported.
+    NoImport,
+    /// An ordinary leading `WITH`: evaluated against the outer row, but
+    /// not the legacy importing form.
+    OrdinaryWith,
+    /// The legacy importing form ([`LegacyImportForm`]).
+    Legacy(LegacyImportForm),
+}
+
+impl LeadingImport {
+    /// Whether the body's leading clause is a `WITH` at all (either
+    /// form) — the fact the naked-CALL arm's inheritance probe reads:
+    /// a leading `WITH` evaluates against the outer row, so the arm
+    /// starts from the caller's scope beneath it.
+    pub(crate) fn has_leading_with(&self) -> bool {
+        !matches!(self, LeadingImport::NoImport)
+    }
+}
+
+/// Classify a subquery body's leading import, USE-skipping, through the
+/// one [`LeadingImport`] vocabulary above — the shared probe of the
+/// constraints walk's CALL seed and the CIP-218 collision check.
+pub(crate) fn leading_import(clauses: &[Clause]) -> LeadingImport {
+    let Some(first) = clauses
+        .iter()
+        .find(|clause| !matches!(clause, Clause::Use(_)))
+    else {
+        return LeadingImport::NoImport;
+    };
+    let Clause::With(first) = first else {
+        return LeadingImport::NoImport;
+    };
+    match legacy_import_form(&first.items) {
+        Some(form) => LeadingImport::Legacy(form),
+        None => LeadingImport::OrdinaryWith,
+    }
+}
+
+/// A `CALL { … }` body arm's starting scope, one value: the names the
+/// arm starts from and how they survive a body `WITH` — the mode as a
+/// type, so no call site can invent a third interpretation of it.
+pub(crate) struct ArmSeed {
+    /// The names the arm's first clause sees.
+    pub(crate) names: IdentHashSet<SmallName>,
+    /// The arm's visibility mode.
+    pub(crate) boundary: ArmBoundary,
+}
+
+/// How an arm's starting names survive a body `WITH` (see [`ArmSeed`]).
+pub(crate) enum ArmBoundary {
+    /// The names stay visible for the whole body — a scope clause's
+    /// imports (REL8-2023 issue 51); a later `WITH` dropping one is not
+    /// a leak, and the planner's binder owns unimported names there.
+    Sticky,
+    /// The names end at the next `WITH` — a naked arm's leading
+    /// importing `WITH` is an ordinary projection, and an outer name
+    /// read past that boundary is the leak the carrier's boundary rule
+    /// rejects.
+    ImportingWith,
+}
+
+/// The CALL-scope import model's per-arm classification, one home beside
+/// [`leading_import`]: the [`ArmSeed`] a `CALL { … }` body's arm starts
+/// from, over the caller's names.
+pub(crate) fn arm_seed(
+    scope: &CallScope,
+    arm_clauses: &[Clause],
+    caller_names: &IdentHashSet<SmallName>,
+) -> ArmSeed {
+    match scope {
+        // A scope clause's imports stay visible for the whole body,
+        // so a later WITH dropping one is not a leak; the planner's
+        // binder owns unimported names there.
+        CallScope::Vars(vars) => ArmSeed {
+            names: vars.iter().cloned().collect(),
+            boundary: ArmBoundary::Sticky,
+        },
+        CallScope::Wildcard => ArmSeed {
+            names: caller_names.clone(),
+            boundary: ArmBoundary::Sticky,
+        },
+        // The importing WITH is evaluated against the outer row and
+        // then replaces the scope; an arm without one imports nothing,
+        // and an outer name read past either boundary is the leak the
+        // carrier's boundary rule rejects. The leading import is the
+        // one USE-skipping probe ([`leading_import`]), the same value
+        // the CIP-218 collision check reads.
+        CallScope::None => ArmSeed {
+            names: if leading_import(arm_clauses).has_leading_with() {
+                caller_names.clone()
+            } else {
+                IdentHashSet::default()
+            },
+            boundary: ArmBoundary::ImportingWith,
+        },
+    }
+}
 
 /// The `REPORT STATUS AS <var>` binding a CALL subquery's trailing `IN
 /// TRANSACTIONS` production adds to the enclosing scope (CIP-30): the
@@ -198,7 +356,7 @@ fn bind_pattern_vars_checked(
 /// conditional walks share — the check_return recursion, the scope walk
 /// and the nested-call walk all read it instead of re-spelling the
 /// branches-then-else chain.
-fn conditional_bodies(cc: &ConditionalClause) -> impl Iterator<Item = &Statement> {
+pub(crate) fn conditional_bodies(cc: &ConditionalClause) -> impl Iterator<Item = &Statement> {
     cc.branches
         .iter()
         .map(|b| &b.body)
@@ -242,6 +400,23 @@ fn check_order_and_page(
     Ok(())
 }
 
+/// The one pre-sized union of two name sets (ADR-0505 §4: the sum of
+/// the two lengths is an exact upper bound): the "trailing view =
+/// incoming scope ∪ projection output names" policy — the trailing
+/// expressions of both projection checks below, the branch seed
+/// (`walk::branch_seed`: a body's starting names) and every other
+/// two-set union this family spells, so the pre-sizing and the union
+/// rule are stated once.
+pub(crate) fn union_name_sets(
+    a: &IdentHashSet<SmallName>,
+    b: &IdentHashSet<SmallName>,
+) -> IdentHashSet<SmallName> {
+    let mut out = IdentHashSet::with_capacity_and_hasher(a.len() + b.len(), IdentBuildHasher);
+    out.extend(a.iter().cloned());
+    out.extend(b.iter().cloned());
+    out
+}
+
 /// The strict reference checks a `WITH` projection owes, read-only over
 /// the clause's input scope: every non-star item's expression resolves
 /// against the input, and so do the trailing expressions — the `WHERE`,
@@ -249,19 +424,13 @@ fn check_order_and_page(
 /// (`WITH p AS z WHERE z < 2`), and the `ORDER BY` / `SKIP` / `LIMIT`,
 /// which read that same union. One spelling, shared by the strict
 /// scope-clause bodies ([`apply_with_to_scope`]) and the top-level walk.
-fn check_with_references(
+pub(crate) fn check_with_references(
     wc: &WithClause,
     local_scope: &IdentHashSet<SmallName>,
     projected: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     check_non_star_items_defined(&wc.items, local_scope)?;
-    // Pre-sized (ADR-0505 §4): the union of two known-length sets.
-    let mut trailing = IdentHashSet::with_capacity_and_hasher(
-        local_scope.len() + wc.items.len(),
-        IdentBuildHasher,
-    );
-    trailing.extend(local_scope.iter().cloned());
-    trailing.extend(projected.iter().cloned());
+    let trailing = union_name_sets(local_scope, projected);
     if let Some(w) = &wc.where_expr {
         check_expr_vars_defined(w, &trailing)?;
     }
@@ -274,17 +443,13 @@ fn check_with_references(
 /// names (an alias is orderable: `RETURN 1 AS a ORDER BY a`). One
 /// spelling, shared by the strict bodies' `return_exports` (walk.rs)
 /// and the top-level walk.
-fn check_return_references(
+pub(crate) fn check_return_references(
     rc: &ReturnClause,
     scope: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
     check_non_star_items_defined(&rc.items, scope)?;
     let projected = projected_names(&rc.items, &IdentHashSet::default());
-    // Pre-sized (ADR-0505 §4): the union of two known-length sets.
-    let mut trailing =
-        IdentHashSet::with_capacity_and_hasher(scope.len() + projected.len(), IdentBuildHasher);
-    trailing.extend(scope.iter().cloned());
-    trailing.extend(projected.iter().cloned());
+    let trailing = union_name_sets(scope, &projected);
     check_order_and_page(&rc.order_by, &rc.skip, &rc.limit, &trailing)
 }
 

@@ -4,7 +4,7 @@
 //! key desugaring both paths share.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use relate_core::{Result, Value};
 use relate_ir::{Expr, Projection};
@@ -17,7 +17,7 @@ use crate::row::Row;
 use super::super::classification::WhereMode;
 use super::super::feed::RowStream;
 use super::super::order::{park_order_keys, OrderKeys};
-use super::super::scope::visible_keys;
+use super::super::scope::visible_keys_excluding;
 use super::bill::{GroupBill, InputBill};
 use super::eval::{agg_eval, AggScope};
 use super::key::KeyTuple;
@@ -56,8 +56,15 @@ pub(crate) struct GroupSubclauses<'a> {
     /// ADR-0453: an importing subquery's scope row — the seed the phantom
     /// keyless group over an emptied input uses, so a non-aggregate leaf
     /// naming an import (`sum(y) + tax` with no rows left) reads the
-    /// import's value instead of null. `None` at every other scope.
-    pub import_scope: Option<&'a Row>,
+    /// import's value instead of null. `None` at every other scope. A
+    /// [`Cow`]: the merge paths borrow the row they were handed, and a
+    /// streamed `MATCH` fold owns its snapshot — the fold outlives the
+    /// clause loop's working scope, whose bindings the borrow would
+    /// otherwise pin.
+    pub import_scope: Option<std::borrow::Cow<'a, Row>>,
+    /// The star-excluded VALUE bindings — the projection class's own
+    /// set, empty when nothing is excluded.
+    pub star_excluded: &'a HashSet<String>,
 }
 
 impl<'a> GroupSubclauses<'a> {
@@ -69,6 +76,22 @@ impl<'a> GroupSubclauses<'a> {
         self.order
             .exprs()
             .chain(self.where_mode.map(WhereMode::predicate))
+    }
+
+    /// The test construction: no trailing WHERE, no import scope,
+    /// nothing star-excluded — the defaults every hand-built group in
+    /// the test modules runs with, the empty exclusion set being the
+    /// one shared [`empty_name_set`](super::super::scope::empty_name_set),
+    /// so a new field lands here once instead of in every test module's
+    /// literal.
+    #[cfg(test)]
+    pub(crate) fn bare(order: &'a OrderKeys<'a>) -> Self {
+        Self {
+            order,
+            where_mode: None,
+            import_scope: None,
+            star_excluded: super::super::scope::empty_name_set(),
+        }
     }
 }
 /// One aggregating projection, fed a row at a time: [`Self::open`] does the
@@ -124,7 +147,7 @@ impl<'a> Aggregation<'a> {
         // The grouping strategy is loop-invariant: decide once whether the
         // key comes from the explicit `group_by` expressions or from the
         // inferred non-aggregating projection items.
-        let key_exprs = desugar_star_keys(
+        let key_exprs = desugar_star_keys_over(
             graph,
             match group_by {
                 Some(keys) => keys.iter().map(Cow::Borrowed).collect(),
@@ -135,6 +158,7 @@ impl<'a> Aggregation<'a> {
                     .collect(),
             },
             rows,
+            subclauses.star_excluded,
         );
         // One row for an empty input only when there are no grouping keys
         // at all: implicit grouping over an all-aggregate projection, an
@@ -272,6 +296,7 @@ impl<'a> Aggregation<'a> {
             order,
             where_mode,
             import_scope,
+            star_excluded: _,
         } = &subclauses;
         let having = where_mode.and_then(WhereMode::having);
         let mut out = Vec::new();
@@ -303,7 +328,7 @@ impl<'a> Aggregation<'a> {
                 row: seed,
                 keys: key_values,
             } = seeds.take(group);
-            let seed_row = seed.as_ref().or(*import_scope);
+            let seed_row = seed.as_ref().or(import_scope.as_deref());
             let mut n = seed_row.cloned().unwrap_or_default();
             let folded = accs.finish_group(group, graph, seed.as_ref(), params);
             if has_star {
@@ -400,7 +425,9 @@ pub(crate) fn aggregate_ex<'a>(
 /// ADR-0198 ruling 1: desugar a `*` key ONCE, before the row loop, into
 /// one `Expr::Variable` key per visible column of the FIRST row, sorted
 /// by name so the key does not depend on column insertion order (the
-/// same expansion the non-aggregating projection path does). Pipeline
+/// same expansion the non-aggregating projection path does), with the
+/// star-excluded VALUE bindings dropped from the carried keys — the
+/// class's own exclusion set, empty when nothing is excluded. Pipeline
 /// rows carry a uniform scope per clause, so every row in one
 /// aggregation input has the same visible column set -- the positional
 /// key vector already relies on that homogeneity. Expanding here keeps
@@ -408,10 +435,11 @@ pub(crate) fn aggregate_ex<'a>(
 /// per-row collect+sort. Empty input has no first row to expand from;
 /// the unexpanded `*` then only keeps `keyless` false (a star key means
 /// keys exist), and the row loop never runs.
-pub(crate) fn desugar_star_keys<'a>(
+pub(crate) fn desugar_star_keys_over<'a>(
     graph: &ExecGraph<'_>,
     key_exprs: Vec<Cow<'a, Expr>>,
     rows: &[Row],
+    star_excluded: &HashSet<String>,
 ) -> Vec<Cow<'a, Expr>> {
     let Some(first) = rows.first() else {
         return key_exprs;
@@ -419,7 +447,7 @@ pub(crate) fn desugar_star_keys<'a>(
     if !key_exprs.iter().any(|k| matches!(&**k, Expr::Star)) {
         return key_exprs;
     }
-    let mut carried = visible_keys(graph, first);
+    let mut carried = visible_keys_excluding(graph, first, star_excluded);
     carried.sort();
     // Row keys (String) enter the IR's name domain at construction.
     let star_keys: Vec<Expr> = carried

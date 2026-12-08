@@ -17,7 +17,8 @@
 use std::collections::BTreeMap;
 
 use relate_core::{Error, Result, Value};
-use relate_ir::{CallArgs, CallScope, Clause, Expr, MatchMode, Query, SingleQuery, YieldItems};
+use relate_ir::body_descent_fixtures::body;
+use relate_ir::{CallArgs, CallScope, Clause, Expr, MatchMode, Query, YieldItems};
 use relate_names::SmallName;
 
 use super::subquery_eval::eval_count_query;
@@ -33,9 +34,10 @@ use crate::row::Row;
 /// classification reads).
 fn run_count(parts: Vec<Vec<Clause>>, union_all: Vec<bool>) -> Result<Value> {
     let query = Query {
+        value_defs: Vec::new(),
         parts: parts
             .into_iter()
-            .map(|clauses| SingleQuery { clauses })
+            .flat_map(|clauses| body(clauses).parts)
             .collect(),
         union_all,
         next: None,
@@ -160,41 +162,24 @@ fn the_conclusion_scan_rejects_a_feeding_arm_defense_in_depth() {
 /// and the executor's seam is the only gate left to pin.
 fn run_exists(graph: &Graph, clauses: Vec<Clause>) -> Result<Value> {
     let view = ExecGraph::read(graph);
-    super::subquery_eval::eval_exists_query(
-        &view,
-        &Row::new(),
-        &BTreeMap::new(),
-        &single_part(clauses),
-    )
-}
-
-/// One single-part query over `clauses` — the nested-body builder the
-/// admission battery's `CALL { … }` shape needs.
-fn single_part(clauses: Vec<Clause>) -> Query {
-    Query {
-        parts: vec![SingleQuery { clauses }],
-        union_all: Vec::new(),
-        next: None,
-    }
+    super::subquery_eval::eval_exists_query(&view, &Row::new(), &BTreeMap::new(), &body(clauses))
 }
 
 /// The `nested_body` admission asks the planner's canonical question —
 /// the `FINISH` gate, and `query_contains_write`'s conservative table
 /// with nested-body descent and the `call_is_write` registry predicate —
-/// so the four shapes the seam's old per-clause spelling let past are
-/// refused here exactly as validation refuses their parsed spellings: a
-/// write nested inside a `CALL { … }` body, a top-level `FINISH`, a
-/// `LOAD CSV`, and a store-registered procedure call (registration alone
-/// counts). The void-call body — this seam's own unit-row family —
-/// still runs.
+/// so the shapes the seam's old per-clause spelling let past are refused
+/// here exactly as validation refuses their parsed spellings, one proof
+/// per clause shape below.
+///
+/// A write nested inside a `CALL { … }` body: the Read-class subquery
+/// clause itself passes a per-clause gate; the admission's walk descends
+/// into the body and finds the `CREATE`.
 #[test]
-fn the_admission_refuses_what_the_planner_refuses() {
+fn a_nested_write_in_a_call_body_is_refused() {
     let g = Graph::default();
-    // A write nested inside a CALL { … } body: the Read-class subquery
-    // clause itself passes a per-clause gate; the admission's walk
-    // descends into the body and finds the CREATE.
     let nested_write = vec![Clause::CallSubquery {
-        query: Box::new(single_part(vec![Clause::Create {
+        query: Box::new(body(vec![Clause::Create {
             patterns: Vec::new(),
         }])),
         optional: false,
@@ -208,15 +193,24 @@ fn the_admission_refuses_what_the_planner_refuses() {
         err.to_string(),
         "syntax error: InvalidClauseComposition: writes are not allowed in subquery expressions"
     );
-    // A FINISH body: the planner's own gate, at the seam.
+}
+
+/// A `FINISH` body: the planner's own gate, at the seam.
+#[test]
+fn a_finish_body_is_refused() {
+    let g = Graph::default();
     let err: Error = run_exists(&g, vec![Clause::Finish]).expect_err("a FINISH body is refused");
     assert_eq!(
         err.to_string(),
         "syntax error: InvalidClauseComposition: FINISH is not allowed in a subquery expression"
     );
-    // A LOAD CSV body: the conservative table the planner reads counts
-    // it (ADR-0332), where the composition table the old seam read did
-    // not.
+}
+
+/// A `LOAD CSV` body: the conservative table the planner reads counts it
+/// (ADR-0332), where the composition table the old seam read did not.
+#[test]
+fn a_load_csv_body_is_refused() {
+    let g = Graph::default();
     let load_csv = vec![Clause::LoadCsv {
         with_headers: false,
         url: Expr::String("file:///probe.csv".to_string()),
@@ -228,9 +222,13 @@ fn the_admission_refuses_what_the_planner_refuses() {
         err.to_string(),
         "syntax error: InvalidClauseComposition: writes are not allowed in subquery expressions"
     );
-    // A store-registered procedure call: the registry predicate counts
-    // registration alone (the namespace gates' question), where the
-    // effect predicate the old seam read saw only built-in flags.
+}
+
+/// A store-registered procedure call: the registry predicate counts
+/// registration alone (the namespace gates' question), where the effect
+/// predicate the old seam read saw only built-in flags.
+#[test]
+fn a_store_registered_call_is_refused() {
     let g = Graph::default();
     g.register_procedure(Procedure {
         name: "probe.rows".to_string(),
@@ -249,8 +247,12 @@ fn the_admission_refuses_what_the_planner_refuses() {
         err.to_string(),
         "syntax error: InvalidClauseComposition: writes are not allowed in subquery expressions"
     );
-    // The control: a void call — no YIELD, no write — still runs, and
-    // the body keeps its one unit row.
+}
+
+/// The control: a void call — no `YIELD`, no write — is this seam's own
+/// unit-row family, and the body keeps its one unit row.
+#[test]
+fn a_void_call_body_still_runs() {
     let void_call = vec![Clause::Call {
         name: SmallName::from("db.awaitIndexes"),
         args: CallArgs::Implicit,

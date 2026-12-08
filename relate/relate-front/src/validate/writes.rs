@@ -8,7 +8,9 @@
 use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
-use crate::ast::collect::{check_expr_vars_defined, has_relationship, pattern_of_expr};
+use crate::ast::collect::{
+    check_expr_vars_defined, has_relationship, pattern_of_expr, NameBinding,
+};
 use crate::ast::tree::walk_label_expr;
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{Clause, Expr, LabelExpr, PatternElement, PatternPath};
@@ -199,7 +201,7 @@ impl WriteClause {
 pub(crate) fn walk_write_elements(
     elements: &[PatternElement],
     clause: WriteClause,
-    scope: &mut IdentHashSet<SmallName>,
+    scope: &mut impl NameBinding,
 ) -> Result<(), EngineError> {
     for elem in elements {
         // One body over the shared element shape: the where-expression,
@@ -239,7 +241,7 @@ pub(crate) fn walk_write_elements(
             }
         }
         if let Some(v) = variable {
-            scope.insert(v.clone());
+            scope.bind_name(v.clone());
         }
     }
     Ok(())

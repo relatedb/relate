@@ -12,6 +12,8 @@ use relate_ir::{
 };
 use relate_names::SmallName;
 
+use crate::validate::ValueFacts;
+
 mod subclause;
 
 pub(crate) use subclause::{
@@ -26,10 +28,47 @@ pub(crate) use subclause::{
 /// value imported into a CALL subquery"). Empty at every other scope.
 pub(crate) type Imports = std::collections::HashSet<String>;
 
+/// ADR-0453's per-row-constant leaf set, formed once at the aggregation
+/// boundary: the declared imports plus the names of the scope's VALUE
+/// constants (their binding kinds live in the scope's `env`, the one
+/// carrier) — a VALUE constant is a per-row constant exactly the way a
+/// CALL-subquery import is, but it never rides the scope's import set
+/// (the chain's declared set is fixed at its seed, while constants
+/// accumulate as VALUE clauses validate), so the union is stated here,
+/// once, and a scope's import set never carries a constant's name.
+pub(crate) fn relaxed_imports(
+    imports: &Imports,
+    consts: &std::collections::HashSet<String>,
+) -> Imports {
+    imports.iter().chain(consts.iter()).cloned().collect()
+}
+
+/// The one aggregation-position refusal a binding site spells through:
+/// the expression a binding clause binds may not aggregate — `position`
+/// names the site in the refusal's text (VALUE, LET, CALL arguments).
+/// The subclause family's pre-existing WHERE spelling
+/// ([`subclause::reject_agg_in_pred`]) is the same policy at the
+/// predicate sites; it folds into this gate when that module next
+/// opens — until then this is the one gate every binding site calls,
+/// never a fresh inline text.
+pub(crate) fn refuse_aggregation(expr: &Expr, position: &str) -> Result<()> {
+    if is_agg_expr(expr) {
+        return Err(Error::syntax(format!(
+            "InvalidAggregation: aggregations are not allowed in {position}"
+        )));
+    }
+    Ok(())
+}
+
 /// Whether an explicit `GROUP BY` key list names exactly the variables a
 /// `*` item expands to (ADR-0198): non-empty, every key a bare variable,
-/// and the key set equal to the incoming scope's name set.
-fn explicit_keys_cover_star_scope(keys: &[Expr], outer_names: &crate::binding::Env) -> bool {
+/// and the key set equal to the incoming scope's name set — the
+/// star-excluded VALUE bindings aside, which a `*` never expands to.
+fn explicit_keys_cover_star_scope(
+    keys: &[Expr],
+    outer_names: &crate::binding::Env,
+    star_excluded: &std::collections::HashSet<String>,
+) -> bool {
     let names: Option<std::collections::HashSet<String>> = keys
         .iter()
         .map(|k| match k {
@@ -37,9 +76,17 @@ fn explicit_keys_cover_star_scope(keys: &[Expr], outer_names: &crate::binding::E
             _ => None,
         })
         .collect();
+    let star_count = outer_names
+        .keys()
+        .filter(|s| !star_excluded.contains(*s))
+        .count();
     !keys.is_empty()
         && names.is_some_and(|names| {
-            names.len() == outer_names.len() && outer_names.keys().all(|s| names.contains(s))
+            names.len() == star_count
+                && outer_names
+                    .keys()
+                    .filter(|s| !star_excluded.contains(*s))
+                    .all(|s| names.contains(s))
         })
 }
 
@@ -47,42 +94,20 @@ fn explicit_keys_cover_star_scope(keys: &[Expr], outer_names: &crate::binding::E
 // scope's binding environment: the checks read its keys as the scope's
 // name set (membership, length, iteration), never a materialized
 // per-clause clone of them.
-pub(crate) fn check_agg_projections(
+//
+// `value` is the scope's VALUE facts as one value — the star exclusion
+// the `*` rules read and the constants the relaxed leaf set
+// ([`relaxed_imports`]) admits — so the VALUE side of the boundary
+// travels as its own typed fact, never as a second bare name set a
+// caller could swap for the imports.
+pub(crate) fn check_agg_projections_scoped(
     items: &[Projection],
     group_by: Option<&[Expr]>,
     imports: &Imports,
     outer_names: &crate::binding::Env,
+    value: &ValueFacts,
 ) -> Result<()> {
-    // A `*` projection item is only a grouping key under implicit grouping
-    // or `GROUP BY ALL` — the latter lowers the star into the key list,
-    // where the executor expands it to the carried variables. With an
-    // explicit key list (`GROUP BY k, ...`) or the empty grouping set
-    // (`GROUP BY ()`) the star is not among the keys, and its carried
-    // non-key variables would silently project first-row-of-group values
-    // (ADR-0198 *Later references*). This check must run before the
-    // no-aggregates early return below: an explicit GROUP BY without
-    // aggregate items still takes the aggregation path (it acts as
-    // DISTINCT), so `WITH *, n GROUP BY n` is the same wrong-answer hole.
-    //
-    // An *aggregating* projection whose explicit key list names exactly the
-    // variables `*` expands to is the same grouping, so the star stays legal
-    // there (GroupByAcceptance [52] `RETURN *, count(*) AS cnt GROUP BY a, b`);
-    // a key list missing one of them, or built from expressions, is not. The
-    // zero-aggregate form stays rejected: it takes the DISTINCT path and
-    // Relate pins the rejection (CollectListConcat s23 `WITH *, n GROUP
-    // BY n`).
-    if let Some(keys) = group_by {
-        let star_item = items.iter().any(|i| matches!(i.expr, Expr::Star));
-        if star_item && !keys.iter().any(|k| matches!(k, Expr::Star)) {
-            let covers_scope = items.iter().any(|i| is_agg_expr(&i.expr))
-                && explicit_keys_cover_star_scope(keys, outer_names);
-            if !covers_scope {
-                return Err(Error::syntax(
-                    "AmbiguousAggregationExpression: `*` projection is not allowed with an explicit GROUP BY",
-                ));
-            }
-        }
-    }
+    reject_star_with_uncovered_explicit_keys(items, group_by, outer_names, value)?;
     // A projection is an aggregating context when it carries an aggregate
     // item or an explicit `GROUP BY` (which aggregates even with no
     // aggregate items: it acts as DISTINCT). A plain projection carries no
@@ -90,6 +115,7 @@ pub(crate) fn check_agg_projections(
     if !items.iter().any(|i| is_agg_expr(&i.expr)) && group_by.is_none() {
         return Ok(());
     }
+    let relaxed = relaxed_imports(imports, &value.consts);
     let group_keys = grouping_keys(items, group_by);
     for item in items {
         // Aggregating items carry the discipline everywhere; a
@@ -111,7 +137,48 @@ pub(crate) fn check_agg_projections(
         {
             continue;
         }
-        check_item_grouping(&item.expr, &group_keys, imports, outer_names)?;
+        check_item_grouping(&item.expr, &group_keys, &relaxed, outer_names)?;
+    }
+    Ok(())
+}
+
+/// ADR-0198's `*`-with-explicit-`GROUP BY` rule, one named gate at the
+/// head of the projection checker: a `*` item is only legal under
+/// implicit grouping or a key list that covers the surviving scope —
+/// `GROUP BY ALL` lowers the star into the key list, where the executor
+/// expands it to the carried variables, while with an explicit key list
+/// (`GROUP BY k, ...`) or the empty grouping set (`GROUP BY ()`) the
+/// star is not among the keys and its carried non-key variables would
+/// silently project first-row-of-group values. The gate runs before the
+/// no-aggregates early return: an explicit GROUP BY without aggregate
+/// items still takes the aggregation path (it acts as DISTINCT), so
+/// `WITH *, n GROUP BY n` is the same wrong-answer hole. An
+/// *aggregating* projection whose explicit key list names exactly the
+/// variables `*` expands to is the same grouping, so the star stays
+/// legal there (GroupByAcceptance [52] `RETURN *, count(*) AS cnt GROUP
+/// BY a, b`); a key list missing one of them, or built from
+/// expressions, is not. The zero-aggregate form stays rejected: it
+/// takes the DISTINCT path and Relate pins the rejection
+/// (CollectListConcat s23 `WITH *, n GROUP BY n`).
+fn reject_star_with_uncovered_explicit_keys(
+    items: &[Projection],
+    group_by: Option<&[Expr]>,
+    outer_names: &crate::binding::Env,
+    value: &ValueFacts,
+) -> Result<()> {
+    let Some(keys) = group_by else {
+        return Ok(());
+    };
+    let star_item = items.iter().any(|i| matches!(i.expr, Expr::Star));
+    if !star_item || keys.iter().any(|k| matches!(k, Expr::Star)) {
+        return Ok(());
+    }
+    let covers_scope = items.iter().any(|i| is_agg_expr(&i.expr))
+        && explicit_keys_cover_star_scope(keys, outer_names, &value.star_excluded);
+    if !covers_scope {
+        return Err(Error::syntax(
+            "AmbiguousAggregationExpression: `*` projection is not allowed with an explicit GROUP BY",
+        ));
     }
     Ok(())
 }

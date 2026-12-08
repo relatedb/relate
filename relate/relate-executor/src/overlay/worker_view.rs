@@ -18,6 +18,7 @@ use crate::graph::{Graph, PropStore, SchemaSnapshot};
 
 use super::budget::{ExpressionBudgetCounter, MemoLive, NestedEvalCounter};
 use super::spelled::SpelledNames;
+use super::value_frame::ActiveValueStack;
 use super::ExecGraph;
 
 /// Immutable, `Send + Sync` read-only view of a committed MVCC snapshot,
@@ -65,6 +66,7 @@ impl<'a> SharedReadView<'a> {
             transaction_clock: self.transaction_clock,
             csv: CsvReader::new(self.base.csv_policy()),
             spelled: SpelledNames::default(),
+            active_values: ActiveValueStack::default(),
             serving_store,
         }
     }

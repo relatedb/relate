@@ -22,13 +22,23 @@ use relate_names::{NamedToken, SmallName, Token, TokenResolver};
 
 /// Resolve every covered name in `query` against `resolver`.
 pub(crate) fn resolve_query(query: &mut Query, resolver: &dyn TokenResolver) {
+    resolve_value_defs(&mut query.value_defs, resolver);
     for part in &mut query.parts {
+        resolve_value_defs(&mut part.value_defs, resolver);
         for clause in &mut part.clauses {
             resolve_clause(clause, resolver);
         }
     }
     if let Some(next) = query.next.as_deref_mut() {
         resolve_query(next, resolver);
+    }
+}
+
+fn resolve_value_defs(value_defs: &mut [relate_ir::ValueClause], resolver: &dyn TokenResolver) {
+    for clause in value_defs {
+        for binding in &mut clause.bindings {
+            resolve_expr_in_place(&mut binding.expr, resolver);
+        }
     }
 }
 
@@ -230,7 +240,7 @@ mod tests {
 
     /// The first MATCH pattern's node and rel of a planned one-hop query.
     fn first_hop(plan: &LogicalPlan) -> (&NodePattern, &RelPattern) {
-        let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+        let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
             panic!("expected MATCH first");
         };
         let path = &patterns[0];
@@ -242,7 +252,7 @@ mod tests {
     #[test]
     fn where_label_fold_keeps_resolved_label_tokens() {
         let plan = plan_of("MATCH (n:Person) WHERE n:Employee RETURN n");
-        let Clause::Match { patterns, .. } = &plan.parts[0][0] else {
+        let Clause::Match { patterns, .. } = &plan.parts[0].clauses[0] else {
             panic!("expected MATCH first");
         };
         let labels = &patterns[0].nodes[0].labels;
@@ -261,7 +271,7 @@ mod tests {
         let Clause::Match {
             where_clause: Some(Expr::Binary { left, .. }),
             ..
-        } = &plan.parts[0][0]
+        } = &plan.parts[0].clauses[0]
         else {
             panic!("expected a WHERE comparison");
         };
@@ -277,7 +287,7 @@ mod tests {
         let Clause::Match {
             where_clause: Some(Expr::Binary { left, .. }),
             ..
-        } = &absent.parts[0][0]
+        } = &absent.parts[0].clauses[0]
         else {
             panic!("expected a WHERE comparison");
         };

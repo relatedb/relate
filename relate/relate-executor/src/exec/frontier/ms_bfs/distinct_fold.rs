@@ -24,11 +24,14 @@ use relate_names::SmallName;
 use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::{FoldedResult, FoldedReturn};
 use crate::exec::graph_stats::GraphStats;
-use crate::exec::kernels::matcher::{compile_chain, Chain, CrossSlotFilter, NodeSlotCmpOp};
+use crate::exec::kernels::matcher::{
+    compile_chain_in_scope, Chain, CrossSlotFilter, NodeSlotCmpOp,
+};
 use crate::exec::kernels::memo::Memoized;
 use crate::exec::kernels::program::{NodePred, NodeTarget};
 use crate::exec::match_folds::FoldCtx;
 use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
+use crate::exec::scope::seed_is_scope_only;
 use crate::exec::QueryResult;
 use crate::exec::{parallel, parallel_budget};
 use crate::metrics::FrontierCounters;
@@ -378,7 +381,7 @@ pub(crate) fn try_fold_ms_bfs_distinct(ctx: &FoldCtx<'_>) -> Result<Option<Folde
     let [entering] = ctx.rows else {
         return Ok(None);
     };
-    if !entering.is_empty() {
+    if !seed_is_scope_only(entering, ctx.value_scope) {
         return Ok(None);
     }
     let Some(Clause::Match { match_mode, .. }) = ctx.clauses.first() else {
@@ -432,7 +435,7 @@ fn try_fold_quantified(
         return Ok(None);
     }
 
-    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params);
+    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
     let residual = Residual {
         conjuncts: &conjuncts,
         scope: &match_scope(ctx.graph, entering, ctx.patterns),
@@ -561,7 +564,7 @@ fn try_fold_fixed_chain(
         return Ok(None);
     }
     let conjuncts = ctx.where_clause.map(flatten_and_owned).unwrap_or_default();
-    let Some(chain) = compile_chain(pattern, &conjuncts) else {
+    let Some(chain) = compile_chain_in_scope(pattern, &conjuncts, ctx.value_scope) else {
         return Ok(None);
     };
     if chain.hops.len() < 2 || chain.hops.iter().any(|h| h.expand_into.is_some()) {
@@ -598,7 +601,7 @@ fn try_fold_fixed_chain(
         return Ok(None);
     }
 
-    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params);
+    let exec_ctx = ExecCtx::new(ctx.graph, ctx.params).with_value_scope(ctx.value_scope);
     let residual = Residual {
         conjuncts: &conjuncts,
         scope: &match_scope(ctx.graph, entering, ctx.patterns),

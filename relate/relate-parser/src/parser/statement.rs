@@ -266,12 +266,14 @@ impl<'a> Parser<'a> {
     /// True if the current token is the CIP-213 `NEXT` contextual keyword --
     /// a non-reserved word (per the CIP's own grammar), recognized by
     /// spelling on a plain `Identifier` token, the same technique already
-    /// used for `SHOW`/`USE`/`LET`/`FILTER`/`FINISH`. Only ever checked at
-    /// clause-list-loop boundaries (`parse_statement`'s stop condition) and
-    /// at the top of `parse_statement_block`'s own loop -- never inside
-    /// `parse_clause_inner` -- so `next` remains usable as an ordinary
-    /// variable/label name everywhere else (e.g. `MATCH (next) RETURN
-    /// next`).
+    /// used for `SHOW`/`USE`/`LET`/`FILTER`/`FINISH`. Read through the one
+    /// statement-boundary predicate (`cannot_begin_statement`) at every
+    /// clause-list-loop boundary (`parse_statement`'s stop condition, the
+    /// `VALUE`-definition refusal), and checked directly at the top of
+    /// `parse_statement_block`'s own loop and in its immediately-following
+    /// refusal -- never inside `parse_clause_inner` -- so `next` remains
+    /// usable as an ordinary variable/label name everywhere else (e.g.
+    /// `MATCH (next) RETURN next`).
     pub(in crate::parser) fn at_next_keyword(&self) -> bool {
         self.peek_is_ident("next")
     }
@@ -308,6 +310,42 @@ impl<'a> Parser<'a> {
         self.with_block_depth(Self::parse_statement_block_at_current_depth)
     }
 
+    /// The statement-boundary vocabulary, one predicate every consumer
+    /// of the boundary consults: the five tokens that can never begin
+    /// the statement a `VALUE`-definition list or a consumed `NEXT`
+    /// requires, plus the contextual `NEXT` keyword itself (a block
+    /// boundary, never a clause) — the clause loop's stop condition,
+    /// both `NEXT` refusals (each keeps its own message, the
+    /// immediately-following-NEXT one checked first) and
+    /// `parse_value_definitions`' refusal all read this one answer
+    /// instead of re-spelling the token set or the `||` composition.
+    pub(super) fn cannot_begin_statement(&self) -> bool {
+        self.at_next_keyword()
+            || matches!(
+                self.peek_type(),
+                TokenType::EOF
+                    | TokenType::Semicolon
+                    | TokenType::RightBrace
+                    | TokenType::UNION
+                    | TokenType::ELSE
+            )
+    }
+
+    /// The WHEN-branch-body flag's balanced zeroing for a statement
+    /// block: a block's own statements parse outside every WHEN arm, so
+    /// the flag is cleared for the block's body and restored on every
+    /// exit — the `with_block_depth` shape, so an early return (or a
+    /// later edit adding one) can never leave the flag cleared.
+    fn with_in_when_branch_body_cleared<T>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        let saved = std::mem::take(&mut self.in_when_branch_body);
+        let result = body(self);
+        self.in_when_branch_body = saved;
+        result
+    }
+
     pub(in crate::parser) fn parse_statement_block_at_current_depth(
         &mut self,
     ) -> ParseResult<Statement> {
@@ -316,48 +354,38 @@ impl<'a> Parser<'a> {
                 self.error("InvalidNextStatement: NEXT must follow a statement, not begin one")
             );
         }
-        // Every "full regular query" embedding context (CALL/EXISTS/COUNT/
-        // COLLECT bodies, brace-enclosed nested procedure specifications)
-        // starts a *fresh* scope for `in_when_branch_body` -- that flag
-        // only exists to let a bare (non-brace) WHEN/THEN body's own
-        // clause loop stop at a sibling `WHEN`, and must not leak into an
-        // unrelated nested body parsed while it happens to be set (e.g. a
-        // `CALL { ... }` subquery embedded inside a bare THEN body, whose
-        // own bare `MATCH (n) WHEN ...` must still be a hard error per
-        // CIP-135, not silently treated as a statement-block boundary).
-        let saved_in_when_branch_body = std::mem::take(&mut self.in_when_branch_body);
-        // CIP-231: the optional `<definition block>` heads every
-        // `<procedure specification>` -- top level and every braced nested
-        // body (this is the one choke point all of them funnel through, so
-        // definitions parse in exactly the grammar's positions and nowhere
-        // else). Parsed before the statement proper; the resolver in the
-        // front end rewrites definitions and their call sites away before
-        // lowering.
-        let definitions = self.parse_local_definitions()?;
-        let result = self.parse_statement_block_inner();
-        self.in_when_branch_body = saved_in_when_branch_body;
-        let mut result = result?;
-        // `extend`, not assign: a block that starts with its own DEFINE
-        // statements can still parse into a braced inner body carrying
-        // definitions of its own (`DEFINE ... { DEFINE ... ... }`); the
-        // outer block's own (possibly empty) definitions come first in
-        // declaration order, the inner body's after them.
-        result.definitions.splice(0..0, definitions);
-        Ok(result)
+        self.with_in_when_branch_body_cleared(|parser| {
+            let definitions = parser.parse_local_definitions()?;
+            let value_defs = parser.parse_value_definitions()?;
+            let mut result = parser.parse_statement_block_inner()?;
+            result.definitions.splice(0..0, definitions);
+            result.value_defs.splice(0..0, value_defs);
+            Ok(result)
+        })
+    }
+
+    /// The brace-exit VALUE rule's composite half: a braced statement
+    /// that kept its `VALUE` definitions at statement level
+    /// ([`carries_braced_value_defs`]) is a composite body — the
+    /// complement of the single-part arm-shape fact ([`is_single_part`]),
+    /// whose splice ([`isolate_braced_value_defs`]) emptied the
+    /// single-part arms — so before a `NEXT` stage attaches it is
+    /// wrapped into an opaque synthetic `CALL (*) { … }`, and the
+    /// definitions' scope and the chain's carry can never collide on one
+    /// node. Both positions of the NEXT loop — the leading statement and
+    /// every parsed stage — route through here.
+    fn wrap_braced_value_arm_before_next(&self, stmt: Statement) -> Statement {
+        if self.at_next_keyword() && carries_braced_value_defs(&stmt) {
+            Self::maybe_wrap_composite_union_arm(stmt)
+        } else {
+            stmt
+        }
     }
 
     pub(in crate::parser) fn parse_statement_block_inner(&mut self) -> ParseResult<Statement> {
-        let mut stmt = self.parse_regular_query()?;
-        // `stmt` may already carry its own `.next` chain -- e.g. a
-        // brace-enclosed nested procedure specification
-        // (`parse_braced_single_query`) whose own content is itself a
-        // multi-stage NEXT chain (CIP-213). Find the *true* current
-        // tail before appending anything more, so an outer NEXT here
-        // extends that chain instead of clobbering it.
-        let mut tail = &mut stmt;
-        while tail.next.is_some() {
-            tail = tail.next.as_mut().unwrap();
-        }
+        let parsed = self.parse_regular_query()?;
+        let mut stmt = self.wrap_braced_value_arm_before_next(parsed);
+        let mut tail = stmt.tail_stage_mut();
         while self.at_next_keyword() {
             self.next_token(); // consume NEXT
             if self.at_next_keyword() {
@@ -365,17 +393,19 @@ impl<'a> Parser<'a> {
                     "InvalidNextStatement: NEXT cannot be immediately followed by another NEXT",
                 ));
             }
-            if matches!(
-                self.peek_type(),
-                TokenType::EOF | TokenType::Semicolon | TokenType::RightBrace | TokenType::UNION
-            ) {
+            if self.cannot_begin_statement() {
                 return Err(
                     self.error("InvalidNextStatement: NEXT must be followed by a statement")
                 );
             }
-            let next_stmt = self.parse_regular_query()?;
+            let parsed = self.parse_regular_query()?;
+            let next_stmt = self.wrap_braced_value_arm_before_next(parsed);
             tail.next = Some(Box::new(next_stmt));
-            tail = tail.next.as_mut().unwrap();
+            tail = tail
+                .next
+                .as_deref_mut()
+                .expect("next stage just inserted")
+                .tail_stage_mut();
         }
         Ok(stmt)
     }
@@ -385,7 +415,7 @@ impl<'a> Parser<'a> {
     /// body whose own content was itself a UNION chain -- into
     /// `CALL (*) { arm } RETURN *` (arm ends in a tabular RETURN) or
     /// `CALL (*) { arm } FINISH` (arm's result is omitted, e.g. every leaf
-    /// arm is CREATE-only). A linear `arm` (`.union.is_none()`) is returned
+    /// arm is CREATE-only). A linear `arm` ([`is_single_part`]) is returned
     /// unchanged, since splicing it directly into the outer chain is already
     /// observably identical to wrapping it.
     ///
@@ -402,14 +432,10 @@ impl<'a> Parser<'a> {
     /// `.next`-free node before any sibling UNION arm is ever attached to
     /// it, so the two concepts never collide.
     pub(in crate::parser) fn maybe_wrap_composite_union_arm(arm: Statement) -> Statement {
-        if arm.union.is_none() && arm.next.is_none() {
+        if is_single_part(&arm) {
             return arm;
         }
-        let mut tail = &arm;
-        while let Some(next_stmt) = &tail.next {
-            tail = next_stmt;
-        }
-        let tabular = tail.clauses.iter().any(|c| matches!(c, Clause::Return(_)));
+        let tabular = arm.tail_stage().projects_columns();
         let trailer = if tabular {
             Clause::Return(ReturnClause {
                 group_by: None,
@@ -438,11 +464,7 @@ impl<'a> Parser<'a> {
                 }),
                 trailer,
             ],
-            union: None,
-            preamble: PreambleMode::Execute,
-            next: None,
-            brace_wrapped: false,
-            definitions: Vec::new(),
+            ..Statement::default()
         }
     }
 
@@ -500,6 +522,7 @@ impl<'a> Parser<'a> {
         let mut inner = self.parse_statement_block()?;
         self.expect(TokenType::RightBrace)?;
         inner.brace_wrapped = true;
+        isolate_braced_value_defs(&mut inner);
 
         if let Some(graph_expr) = use_prefix {
             let mut cur = &mut inner;
@@ -611,32 +634,27 @@ impl<'a> Parser<'a> {
         // is scoped relative to this statement-nesting depth.
         loop {
             match self.peek_type() {
-                TokenType::EOF
-                | TokenType::Semicolon
-                | TokenType::UNION
-                | TokenType::RightBrace
-                // CIP-135: a bare (non-brace) WHEN/THEN body -- e.g.
-                // `WHEN a = 1 THEN RETURN 2 AS a ELSE RETURN 3 AS a` --
-                // must stop before the following `ELSE`, the same way a
-                // brace already stops it, rather than trying to parse
-                // `ELSE` as the start of a new clause. `WHEN` is
-                // deliberately *not* added here (see `parse_regular_query`'s
-                // doc comment): a bare `WHEN` appearing after an ordinary
-                // clause must remain a hard parse error, not silently
-                // become a new statement-block boundary.
-                | TokenType::ELSE => {
+                // The one statement-boundary predicate (the five tokens
+                // plus the contextual `NEXT`): the block's clause loop
+                // stops here so the enclosing `parse_statement_block`
+                // can consume the NEXT, and the bracketed forms end the
+                // statement. CIP-135: a bare (non-brace) WHEN/THEN body
+                // -- e.g. `WHEN a = 1 THEN RETURN 2 AS a ELSE RETURN 3
+                // AS a` -- must stop before the following `ELSE`, the
+                // same way a brace already stops it, rather than trying
+                // to parse `ELSE` as the start of a new clause. `WHEN`
+                // is deliberately *not* a boundary (see
+                // `parse_regular_query`'s doc comment): a bare `WHEN`
+                // appearing after an ordinary clause must remain a hard
+                // parse error, not silently become a new statement-block
+                // boundary.
+                _ if self.cannot_begin_statement() => {
                     if self.peek_type() == TokenType::Semicolon {
                         self.next_token();
                     }
                     break;
                 }
                 TokenType::WHEN if self.in_when_branch_body > 0 => break,
-                // CIP-213: `NEXT` is a statement-block boundary, not a
-                // clause -- stop the clause loop here so the enclosing
-                // `parse_statement_block` can consume it. No real clause
-                // ever starts with the bare word "next", so this can never
-                // misfire mid-clause (see `at_next_keyword`'s doc comment).
-                _ if self.at_next_keyword() => break,
                 _ => {
                     let clause = self.parse_clause()?;
                     stmt.clauses.push(clause);
@@ -704,5 +722,45 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// A brace-wrapped body whose `VALUE` definitions would escape its
+/// braces — the one precondition of the brace-exit VALUE rule, spelled
+/// in full (brace provenance and statement-level definitions) at each
+/// of its two mechanisms. The arm-shape fact ([`is_single_part`])
+/// partitions what happens next, and each half names the other: a
+/// single-part body's definitions move to arm scope at the brace exit
+/// ([`isolate_braced_value_defs`]); a composite body's stay at
+/// statement level until a chain attach wraps the whole body into an
+/// opaque `CALL` ([`Parser::wrap_braced_value_arm_before_next` over
+/// `Parser::maybe_wrap_composite_union_arm`]).
+fn carries_braced_value_defs(stmt: &Statement) -> bool {
+    stmt.brace_wrapped && !stmt.value_defs.is_empty()
+}
+
+/// Whether a statement is one single part — no UNION arms, no `NEXT`
+/// stages: the one arm-shape fact the brace-exit VALUE rule and the
+/// composite-arm wrap both turn on. The single-part half
+/// ([`isolate_braced_value_defs`]) scopes a brace-wrapped arm's VALUE
+/// definitions to its own clauses; the complement — the composite arms
+/// [`Parser::wrap_braced_value_arm_before_next`] wraps — is the only shape
+/// that can still carry statement-level `value_defs` past the brace
+/// parse.
+fn is_single_part(stmt: &Statement) -> bool {
+    stmt.union.is_none() && stmt.next.is_none()
+}
+
+/// The brace-exit VALUE rule's single-part half: a brace-wrapped body
+/// that is one single part keeps its `VALUE` definitions scoped to its
+/// own clauses — they move to `arm_value_defs`, so they never escape the
+/// braces into the enclosing statement's scope (sibling `UNION` arms,
+/// outer `NEXT` stages). The composite half is
+/// [`Parser::wrap_braced_value_arm_before_next`]'s wrap.
+fn isolate_braced_value_defs(inner: &mut Statement) {
+    if carries_braced_value_defs(inner) && is_single_part(inner) {
+        inner
+            .arm_value_defs
+            .splice(0..0, std::mem::take(&mut inner.value_defs));
     }
 }

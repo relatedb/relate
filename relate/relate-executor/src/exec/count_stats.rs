@@ -198,6 +198,6 @@ pub(super) fn count_only_stats_result(
     // The same result boundary the ladder's other two rungs finish
     // through — columns, the strict cell move, the view's own stats.
     let mut rows = vec![Row::from([(item.output_name(0), value)])];
-    let result = return_result(graph, std::slice::from_ref(item), clauses, &mut rows)?;
+    let result = return_result(graph, std::slice::from_ref(item), clauses, &mut rows, None)?;
     Ok(Some((rows, result)))
 }

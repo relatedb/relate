@@ -14,7 +14,7 @@ use relate_parser::{
     branch_shape, BranchShape, Clause, PatternElement, PatternPath, ReturnItem, Statement,
 };
 
-use crate::ast::collect::{union_arms, union_chain};
+use crate::ast::collect::union_arms;
 use crate::ast::naming::{effective_name, item_needs_alias};
 
 mod expression_body;
@@ -299,19 +299,34 @@ pub fn validate_union_columns(stmt: StmtRef<'_>) -> Result<(), EngineError> {
 /// statement tree the parser did not itself screen (a hand-built AST, a
 /// future grammar gap).
 pub fn validate_count_subquery_union_shapes(body: &Statement) -> Result<(), EngineError> {
-    // The same classification the executor's per-row scan spells, in one
-    // spelling over every branch (head plus arms): a lone branch is never
-    // mixed and has no joiners, which the classification itself answers.
-    let any_distinct = union_arms(body.union.as_deref()).any(|(_, all)| !all);
-    let branches: Vec<&Statement> = union_chain(body).collect();
-    // A CIP-135 conditional part is explicit when its branch bodies return:
-    // its own clause list has no `Clause::Return` of its own (the same
-    // classification `relate_parser::branch_shape` owns).
-    let explicit = branches
-        .iter()
-        .filter(|branch| !matches!(branch_shape(&branch.clauses), BranchShape::Omitted))
-        .count();
-    if explicit > 0 && explicit < branches.len() {
+    // One pass over the whole chain — the head, then every arm with the
+    // kind of its link — folding the classification the rule wants (how
+    // many branches are explicit, whether any join is a plain `UNION`)
+    // and the first refused conclusion in the same descent, never three
+    // enumerations of one chain. A CIP-135 conditional part is explicit
+    // when its branch bodies return: its own clause list has no
+    // `Clause::Return` of its own (the same classification
+    // `relate_parser::branch_shape` owns).
+    let mut any_distinct = false;
+    let mut total = 0usize;
+    let mut explicit = 0usize;
+    let mut first_refused: Option<&'static str> = None;
+    for (branch, kind) in std::iter::once((body, None))
+        .chain(union_arms(body.union.as_deref()).map(|(arm, kind)| (arm, Some(kind))))
+    {
+        any_distinct |= kind == Some(crate::ast::collect::UnionKind::Distinct);
+        total += 1;
+        if !matches!(branch_shape(&branch.clauses), BranchShape::Omitted) {
+            explicit += 1;
+        }
+        if first_refused.is_none() {
+            first_refused = relate_parser::first_refused_arm_conclusion(std::iter::once(branch));
+        }
+    }
+    // The classification itself: every branch omitted, every one
+    // explicit, or mixed (a lone branch is never mixed and has no
+    // joiners, which the counts answer).
+    if explicit > 0 && explicit < total {
         return Err(EngineError::semantic(
             ErrorKind::DifferentColumnsInUnion,
             COUNT_UNION_MIX_MESSAGE,
@@ -324,7 +339,7 @@ pub fn validate_count_subquery_union_shapes(body: &Statement) -> Result<(), Engi
         // refusal (REL8-2678: live 2026.10.2 judges the arms this way,
         // not by a blanket explicit-RETURN rule) — the same one fold the
         // parser's COUNT-site screen reads.
-        if let Some(keyword) = relate_parser::first_refused_arm_conclusion(branches.into_iter()) {
+        if let Some(keyword) = first_refused {
             return Err(EngineError::semantic(
                 ErrorKind::IncompleteQuery,
                 relate_parser::error::conclusion_refusal_message(keyword),

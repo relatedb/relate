@@ -109,8 +109,7 @@ pub(super) fn run_counted_route<'a>(
         return Ok(CountedOutcome::Declined);
     }
     let spelling = Spelling::of(path);
-    let Some(shape) = route_shape(path, filters, match_mode, used, row, ctx.params, spelling)
-    else {
+    let Some(shape) = route_shape(path, filters, match_mode, used, row, ctx, spelling) else {
         return Ok(CountedOutcome::Declined);
     };
     let halt = Cell::new(false);

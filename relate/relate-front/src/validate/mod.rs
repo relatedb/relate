@@ -138,7 +138,7 @@ pub use self::show::{
     validate_show_requires_yield_before_return, validate_show_system_graph_reads,
 };
 pub use self::static_calls::validate_static_call_types;
-pub(crate) use self::static_types::validate_static_operator_types;
+pub use self::static_types::validate_static_operator_types;
 pub(crate) use self::structure::validate_projection_names;
 pub use self::structure::{
     validate_count_subquery_union_shapes, validate_expr_traversal_bounds, validate_foreach_body,
@@ -311,6 +311,18 @@ pub(crate) fn statement_uses_path_construction(stmt: &Statement) -> Result<bool,
     statement_any_expr(stmt, |expr| {
         matches!(&expr.kind, ExprKind::PathConstruct(_))
     })
+}
+
+/// Whether the statement's AST carries a GQL `VALUE` definition anywhere —
+/// a `VALUE` clause at any statement-block head, brace-isolated arm or
+/// nested body, at any subquery depth. The one predicate the ADR-0371
+/// `gql-value` preview gate checks AND the local-callable resolver reads
+/// (its rewrites take the VALUE-isolating wrapper for a body that carries
+/// one), derived from the one accessor — [`StmtRef::all_value_defs`],
+/// the same list every VALUE pass walks — so the gate cannot drift from
+/// the lists the passes themselves read.
+pub(crate) fn statement_uses_gql_value(stmt: &Statement) -> Result<bool, EngineError> {
+    statement_any_hit(stmt, |node| node.has_value_defs(), |_| false)
 }
 
 // ---- ADR-0257 nesting-depth guard and whole-tree validation ----
@@ -688,12 +700,15 @@ fn validate_statement_node(
     // The call-argument rules before the operator rules: semantic
     // analysis types an operand bottom-up, so a call's own arity or
     // argument rejection is the reference engine's first answer, ahead of
-    // the boolean position the call's declared return then fails.
-    validate_static_call_types(clauses, options.preview)?;
-    validate_static_operator_types(clauses, options.preview)?;
+    // the boolean position the call's declared return then fails. Each
+    // entry covers its rule's two expression sources — the VALUE
+    // definitions and the clauses — in this one order, so the pairing is
+    // the rules' own, never the battery's.
+    validate_static_call_types(stmt, options.preview)?;
+    validate_static_operator_types(stmt, options.preview)?;
     validate_limit_skip(clauses)?;
     validate_union_columns(stmt)?;
-    validate_clause_slots(clauses)?;
+    validate_clause_slots(stmt)?;
     // LABS-610: appended so every historical validator keeps its
     // first-error precedence. The expression-embedded half (pattern
     // predicates, pattern comprehensions, `shortestPath()`) rides the

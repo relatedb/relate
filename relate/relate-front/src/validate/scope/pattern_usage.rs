@@ -4,49 +4,48 @@
 //! list. The type vocabulary ([`VarType`], [`reuse_error_kind`]) is the
 //! parent's; this module owns the pattern walk and its conflict rules —
 //! and, as the one home of that walk, the shared surface every other
-//! consumer reads it through: [`bind_clause_var_kinds`], the per-clause
+//! consumer reads it through: [`bind_clause_var_infos`], the per-clause
 //! kind fold the constraints walk's kind-tagged scope binds with (the
 //! walk without the conflict rules, which stay this module's own).
 
-use crate::ident_hash::{IdentHashMap, IdentHashSet};
+use crate::ident_hash::IdentHashMap;
 use relate_core::StaticArgKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
 use relate_parser::{Clause, PatternElement, PatternPath};
 
-use super::{reuse_error_kind, VarType};
-use crate::ast::collect::{clause_patterns, pattern_vars};
+use super::{reuse_error_kind, NameInfo, VarType};
+use crate::ast::collect::clause_patterns;
 
 /// The clause-level hook into the canonical kind classification: every
 /// variable a pattern-bearing clause binds — through
 /// [`clause_patterns`]'s one clause→pattern-list mapping — with the kind
 /// its pattern position gives it (a node element's a Node, a
 /// relationship element's a Relationship — var-length and
-/// quantified-group alike — a path's own name a Path), folded into a
-/// name set and a kind map *together*: kinds ⊆ names by construction,
-/// the names through the canonical pattern-name enumeration
-/// ([`pattern_vars`], which also visits a quantified group's subpath
-/// variable — a name with no kind: it binds a list of the sub-paths
-/// its group matched, a value the planner binds as `Binding::List`,
-/// the SEARCH score variable's shape). [`validate_match_patterns`]'s
-/// conflict rules stay this module's own; the fold is the same walk,
-/// pure, for the passes that consume the classification per clause. A
-/// clause with no pattern binds nothing.
-pub(crate) fn bind_clause_var_kinds(
+/// quantified-group alike — a path's own name a Path), folded into the
+/// constraints carrier's entry map *together*: one entry per name, the
+/// kind from the position — undecided (`None`) for the positions whose
+/// shape the walk does not decide (a quantified group's subpath
+/// variable binds a list of the sub-paths its group matched, a value
+/// the planner binds as `Binding::List`, the SEARCH score variable's
+/// shape; every name inside a quantified path pattern stays undecided,
+/// its group variables' shapes unprobed) — never carrying: a pattern
+/// never binds a VALUE constant. One fold over the one enumeration
+/// ([`collect_pattern_usages`]), so presence and kind cannot come from
+/// two walks. [`validate_match_patterns`]'s conflict rules stay this
+/// module's own; the fold is the same walk, pure, for the passes that
+/// consume the classification per clause. A clause with no pattern
+/// binds nothing.
+pub(crate) fn bind_clause_var_infos(
     clause: &Clause,
-    names: &mut IdentHashSet<SmallName>,
-    kinds: &mut IdentHashMap<SmallName, VarType>,
+    entries: &mut IdentHashMap<SmallName, NameInfo>,
 ) -> Result<(), EngineError> {
-    let Some(patterns) = clause_patterns(clause) else {
-        return Ok(());
-    };
-    for name in pattern_vars(patterns) {
-        names.insert(name.clone());
-    }
-    for usage in collect_pattern_usages(patterns)? {
-        kinds.insert(usage.name, usage.var_type);
-    }
-    Ok(())
+    for_each_clause_usage(clause, &mut |usage| {
+        let info = entries.entry(usage.name).or_default();
+        if let Some(kind) = usage.var_type {
+            info.kind = Some(kind);
+        }
+    })
 }
 
 /// The argument-kind fold over the same one pattern walk: every usage's
@@ -63,13 +62,29 @@ pub(crate) fn bind_clause_arg_kinds(
     clause: &Clause,
     kinds: &mut IdentHashMap<SmallName, StaticArgKind>,
 ) -> Result<(), EngineError> {
+    for_each_clause_usage(clause, &mut |usage| {
+        if let Some(kind) = usage.arg_kind {
+            kinds.insert(usage.name, kind);
+        }
+    })
+}
+
+/// The one per-clause fold over the pattern walk: the clause's pattern
+/// list through [`clause_patterns`]'s one clause→list mapping, every
+/// usage of the one [`collect_pattern_usages`] walk handed to `visit`
+/// in binding order — the per-clause kind folds
+/// ([`bind_clause_var_infos`], [`bind_clause_arg_kinds`]) ride it, so
+/// the guard and the walk are spelled once and the two payloads cannot
+/// disagree about a position. A clause with no pattern binds nothing.
+fn for_each_clause_usage(
+    clause: &Clause,
+    visit: &mut impl FnMut(PatternUsage),
+) -> Result<(), EngineError> {
     let Some(patterns) = clause_patterns(clause) else {
         return Ok(());
     };
     for usage in collect_pattern_usages(patterns)? {
-        if let Some(kind) = usage.arg_kind {
-            kinds.insert(usage.name, kind);
-        }
+        visit(usage);
     }
     Ok(())
 }
@@ -81,30 +96,50 @@ pub(crate) fn bind_clause_arg_kinds(
 /// - Relationship positions => VarType::Relationship
 /// - Named path variables => VarType::Path
 ///
-/// If a variable already has a different type, it's a conflict.
+/// If a variable already has a different type, it's a conflict. An
+/// undecided position (a quantified group's subpath variable) commits
+/// nothing and conflicts with nothing — its shape is the runtime's.
 pub(super) fn validate_match_patterns(
     patterns: &[PatternPath],
-    var_types: &mut IdentHashMap<SmallName, VarType>,
+    entries: &mut IdentHashMap<SmallName, NameInfo>,
 ) -> Result<(), EngineError> {
     let usages = collect_pattern_usages(patterns)?;
-    check_usage_conflicts(&usages, var_types)?;
+    let decided = decided_usages(usages);
+    check_usage_conflicts(&decided, entries)?;
     // Commit all new types.
-    for usage in usages {
-        var_types.insert(usage.name, usage.var_type);
+    for (name, kind, _) in &decided {
+        entries.entry(name.clone()).or_default().kind = Some(*kind);
     }
     Ok(())
 }
 
+/// The decided usages as plain `(name, type, varlen)` triples, in the
+/// walk's binding order — the "is this usage decided?" question answered
+/// once at the head, so the conflict checks and the commit below read
+/// plain values instead of re-asking it per gate. An undecided usage (a
+/// quantified group's subpath variable, every name inside a quantified
+/// pattern) drops here: it commits nothing and conflicts with nothing,
+/// so the filter is behaviour-preserving for both.
+fn decided_usages(usages: Vec<PatternUsage>) -> Vec<(SmallName, VarType, bool)> {
+    usages
+        .into_iter()
+        .filter_map(|usage| {
+            let kind = usage.var_type?;
+            Some((usage.name, kind, usage.is_varlen))
+        })
+        .collect()
+}
+
 /// One variable usage a MATCH pattern introduces: the name, the type its
-/// pattern position gives it, the argument-kind the same position gives
-/// the statically-typed builtin arguments (the one walk's second
-/// payload: a variable-length relationship binds the list it matched,
-/// a quantified pattern's inner names stay undecided), and whether a
-/// variable-length relationship bound it (the scalar→varlen rebinding
-/// exception [`check_usage_conflicts`] honors).
+/// pattern position gives it (`None` the undecided positions — a
+/// quantified group's subpath variable, every name inside a quantified
+/// pattern), the argument-kind the same position gives the
+/// statically-typed builtin arguments, and whether a variable-length
+/// relationship bound it (the scalar→varlen rebinding exception
+/// [`check_usage_conflicts`] honors).
 struct PatternUsage {
     name: SmallName,
-    var_type: VarType,
+    var_type: Option<VarType>,
     arg_kind: Option<StaticArgKind>,
     is_varlen: bool,
 }
@@ -113,11 +148,12 @@ struct PatternUsage {
 /// any type is committed — in binding order, a path's element variables
 /// (nodes/relationships) before the path variable that names the whole
 /// pattern, and a quantified path's inner elements as group variables
-/// (CIP-28; the group-specific reuse rules are enforced on the lowered IR
-/// by the planner's quantified-path binding, `GroupVariableReuse` in
-/// `relate-planner`). A nested quantified path is the typed
-/// `NestedQuantification` error here (the parser rejects it — CIP-28 Rule
-/// 4 — but a hand-built AST can still reach this validator, LABS-70).
+/// (the group-specific reuse rules are enforced on the lowered IR by the
+/// planner's quantified-path binding, `GroupVariableReuse` in
+/// `relate-planner`) with its subpath variable an undecided usage. A
+/// nested quantified path is the typed `NestedQuantification` error here
+/// (the parser rejects it, but a hand-built AST can still reach this
+/// validator).
 fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>, EngineError> {
     let mut usages = Vec::new();
     for path in patterns {
@@ -141,7 +177,7 @@ fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>,
         for name in path.path_names() {
             usages.push(PatternUsage {
                 name: name.clone(),
-                var_type: VarType::Path,
+                var_type: Some(VarType::Path),
                 arg_kind: Some(StaticArgKind::Path),
                 is_varlen: false,
             });
@@ -155,7 +191,9 @@ fn collect_pattern_usages(patterns: &[PatternPath]) -> Result<Vec<PatternUsage>,
 /// the top-level walk and a quantified path's inner walk alike: a
 /// `qpp_inner` relationship is a group variable (CIP-28), never varlen,
 /// its argument kind undecided, and a quantified path nested inside
-/// another is the typed rejection above.
+/// another is the typed rejection above. A quantified group's own
+/// subpath variable is an undecided usage — the one name the walk
+/// yields with no kind, the list-of-subpaths shape the planner binds.
 fn collect_element_usages(
     elem: &PatternElement,
     qpp_inner: bool,
@@ -166,7 +204,7 @@ fn collect_element_usages(
             if let Some(var) = &np.variable {
                 usages.push(PatternUsage {
                     name: var.clone(),
-                    var_type: VarType::Node,
+                    var_type: Some(VarType::Node),
                     // A quantified pattern's inner node name is a group
                     // variable whose shape is unprobed — undecided, like
                     // its inner relationships; only a top-level element's
@@ -200,7 +238,7 @@ fn collect_element_usages(
                 };
                 usages.push(PatternUsage {
                     name: var.clone(),
-                    var_type: VarType::Relationship,
+                    var_type: Some(VarType::Relationship),
                     arg_kind,
                     is_varlen,
                 });
@@ -220,34 +258,40 @@ fn collect_element_usages(
             for inner in &qpp.elements {
                 collect_element_usages(inner, true, usages)?;
             }
+            // The group's own subpath variable: an undecided usage (the
+            // list-of-subpaths shape), the one name the top-level walk
+            // used to yield only through a second enumeration.
+            if let Some(var) = &qpp.subpath_variable {
+                usages.push(PatternUsage {
+                    name: var.clone(),
+                    var_type: None,
+                    arg_kind: None,
+                    is_varlen: false,
+                });
+            }
             Ok(())
         }
     }
 }
 
-/// Phases two and three over the collected usages: the cross-clause check
-/// against types earlier clauses established, then the within-MATCH check
-/// against earlier usages of the same list — the current usage is the
-/// later one (the reuse), so its type keys the error kind in both
-/// ([`reuse_error_kind`]).
+/// Phases two and three over the decided usages ([`decided_usages`]'
+/// triples): the cross-clause check against types earlier clauses
+/// established, then the within-MATCH check against earlier usages of
+/// the same list — the current usage is the later one (the reuse), so
+/// its type keys the error kind in both ([`reuse_error_kind`]). Every
+/// usage here is decided; the undecided ones never reach it.
 fn check_usage_conflicts(
-    usages: &[PatternUsage],
-    var_types: &IdentHashMap<SmallName, VarType>,
+    decided: &[(SmallName, VarType, bool)],
+    entries: &IdentHashMap<SmallName, NameInfo>,
 ) -> Result<(), EngineError> {
-    for (i, usage) in usages.iter().enumerate() {
-        let PatternUsage {
-            name: var,
-            var_type: new_type,
-            arg_kind: _,
-            is_varlen,
-        } = usage;
+    for (i, (var, new_type, is_varlen)) in decided.iter().enumerate() {
         // Check against already-established types from previous clauses
-        if let Some(existing_type) = var_types.get(var) {
-            if *existing_type != *new_type {
+        if let Some(existing_type) = entries.get(var).and_then(|info| info.kind) {
+            if existing_type != *new_type {
                 // A Scalar variable from WITH can be rebound as a Relationship
                 // in a variable-length pattern (e.g., WITH [r1, r2] AS rs ... [rs*])
                 // because variable-length rel patterns accept list variables.
-                let allowed = *existing_type == VarType::Scalar
+                let allowed = existing_type == VarType::Scalar
                     && *new_type == VarType::Relationship
                     && *is_varlen;
                 if !allowed {
@@ -270,8 +314,8 @@ fn check_usage_conflicts(
         // current usage is the later one (the reuse), so its type keys the
         // error kind — reused as a path is VariableAlreadyBound (Match6 23/24),
         // reused as a node/relationship is VariableTypeConflict (Match1 10).
-        for other in &usages[..i] {
-            if other.name == *var && other.var_type != *new_type {
+        for (other, other_type, _) in &decided[..i] {
+            if other == var && *other_type != *new_type {
                 let kind = reuse_error_kind(*new_type);
                 return Err(EngineError::semantic(
                     kind,
@@ -279,7 +323,7 @@ fn check_usage_conflicts(
                         "variable '{}' is used as both a {} and a {} in the same pattern",
                         var,
                         new_type.name(),
-                        other.var_type.name(),
+                        other_type.name(),
                     ),
                 ));
             }

@@ -26,6 +26,7 @@ fn declared_gate_sites_behave_as_named() {
             DetectorKind::Float16 => "RETURN vector([1.0], 1, FLOAT16)",
             DetectorKind::PathConstruction => PATH_CONSTRUCT_QUERY,
             DetectorKind::Chronological => "RETURN date() IS BEFORE date()",
+            DetectorKind::GqlValue => GQL_VALUE_QUERY,
         }
     }
     fn graph_type_probe(feature: PreviewFeature) -> &'static str {
@@ -370,6 +371,140 @@ fn complex_search_patterns_lower_under_the_default_dialect() {
         graduated.to_string().contains("unknown preview feature"),
         "{graduated}"
     );
+}
+
+const GQL_VALUE_QUERY: &str = "VALUE x = 1 RETURN x";
+
+#[test]
+fn gql_value_gate_fails_closed_without_the_opt_in() {
+    assert_preview_gate_closed(GQL_VALUE_QUERY, relate_core::PreviewFeature::GqlValue);
+}
+
+#[test]
+fn gql_value_gate_admits_the_opt_in() {
+    let enabled = relate_core::PreviewFeatures::parse("gql-value").unwrap();
+    let lowered = parse_and_lower_statement_with_preview(GQL_VALUE_QUERY, enabled)
+        .expect("the gated entry lowers VALUE under the opt-in");
+    assert_eq!(lowered.query.value_defs.len(), 1);
+    assert_eq!(lowered.query.value_defs[0].bindings.len(), 1);
+    assert_eq!(lowered.query.value_defs[0].bindings[0].name, "x");
+}
+
+#[test]
+fn gql_value_gate_detects_nested_value_definitions() {
+    for query in [
+        "{ VALUE x = 1 RETURN x }",
+        "CALL () { VALUE x = 1 RETURN x } RETURN x",
+        "RETURN EXISTS { VALUE x = 1 RETURN x } AS res",
+        "WHEN true THEN { VALUE x = 1 RETURN x }",
+    ] {
+        assert_preview_gate_closed(query, relate_core::PreviewFeature::GqlValue);
+    }
+}
+
+#[test]
+fn gql_value_local_callables_resolve_and_lower() {
+    let enabled = relate_core::PreviewFeatures::parse("local-callables,gql-value").unwrap();
+    for query in [
+        "DEFINE FUNCTION func(a) = a + 1 VALUE x = 1 VALUE y = func(x) RETURN y",
+        "DEFINE FUNCTION func(a) { RETURN a + 1 AS b LIMIT 1 } VALUE x = 1 VALUE y = func(x) RETURN y",
+        "DEFINE FUNCTION func(a) { VALUE k = a + 1 RETURN k LIMIT 1 } RETURN func(5)",
+        "DEFINE PROCEDURE p(a) { VALUE k = a + 1 RETURN k AS a } CALL p(5) YIELD a RETURN a",
+        "DEFINE PROCEDURE p(a) { VALUE k = a + 1 RETURN k AS b } CALL p(5) YIELD b AS a RETURN a",
+    ] {
+        parse_and_lower_statement_with_preview(query, enabled)
+            .unwrap_or_else(|e| panic!("failed to lower `{query}`: {e}"));
+    }
+}
+
+#[test]
+fn gql_value_unions_isolate_their_definitions() {
+    let union = parse_and_lower("{ VALUE x = 1 RETURN x } UNION { VALUE x = 1 RETURN x }").unwrap();
+    assert!(union.value_defs.is_empty());
+    assert_eq!(union.parts.len(), 2);
+    assert_eq!(union.parts[0].value_defs.len(), 1);
+    assert_eq!(union.parts[1].value_defs.len(), 1);
+}
+
+#[test]
+fn gql_value_front_rules_accept_the_valid_shapes() {
+    for ok_query in [
+        "VALUE x = 1 VALUE y = x + 1 RETURN x + y AS z",
+        "VALUE x = 1 UNWIND [1, 2, 3] AS n WITH count(*) AS cnt RETURN cnt + x AS total",
+        "VALUE x = 1 UNWIND [1, 2, 3] AS n RETURN count(*) + x AS total",
+        "VALUE x = 1 UNWIND [1, 2] AS n RETURN count(*) AS c ORDER BY c + x",
+        "VALUE x = 1 CALL (x) { RETURN x + 1 AS y } RETURN x + y AS z",
+        "UNWIND [1, 2] AS r CALL (r) { VALUE x = r + 1 RETURN x } RETURN r, x",
+        "VALUE x = COUNT { MATCH (n) RETURN count(n) } RETURN x",
+        "VALUE x = EXISTS { MATCH (n) RETURN n } RETURN x",
+        "VALUE x = 1 USE neo4j RETURN x",
+        "CALL () { RETURN 1 AS a NEXT { VALUE y = 2 RETURN a + y AS b NEXT RETURN EXISTS { RETURN y } AS c } } RETURN c",
+        "RETURN EXISTS { RETURN 1 AS a NEXT { VALUE y = 2 RETURN a + y AS b NEXT RETURN b + y AS c } } AS res",
+        "RETURN EXISTS { { VALUE x = 1 RETURN x } NEXT RETURN x } AS res",
+        "RETURN EXISTS { { VALUE x = 1 WITH x RETURN * } NEXT RETURN x } AS res",
+        "CALL () { { VALUE x = 1 WITH x RETURN * } NEXT RETURN x } RETURN x",
+        "WITH 1 AS x CALL { VALUE x = 2 RETURN x AS y } RETURN x, y",
+        "VALUE x = 1 CALL { VALUE x = 2 RETURN x AS y } RETURN x, y",
+        "MATCH (n) CALL () { VALUE n = 'hello' RETURN left(n, 1) AS x } RETURN n, x",
+        "MATCH (n) CALL () { VALUE n = true RETURN n AND true AS x } RETURN n, x",
+        "WITH 1 AS k CALL () { VALUE k = 'prop' MATCH (n) SET n[k] = 1 RETURN n } RETURN n",
+    ] {
+        parse_and_lower(ok_query).unwrap_or_else(|e| panic!("expected ok for `{ok_query}`: {e}"));
+    }
+}
+
+#[test]
+fn gql_value_front_rules_reject_the_invalid_shapes() {
+    for (bad_query, expected) in [
+        ("VALUE x = count(*) RETURN x", "InvalidAggregation"),
+        (
+            "VALUE x = 1 VALUE y = count(x) RETURN x, y",
+            "InvalidAggregation",
+        ),
+        ("VALUE x = unk RETURN x", "UndefinedVariable"),
+        ("VALUE x = 1, y = x RETURN x, y", "UndefinedVariable"),
+        (
+            "VALUE x = 1 CALL () { RETURN x + 1 AS y } RETURN y",
+            "UndefinedVariable",
+        ),
+        ("VALUE x = 1 VALUE x = 2 RETURN x", "VariableAlreadyBound"),
+        ("VALUE x = 1, x = 2 RETURN x", "VariableAlreadyBound"),
+        ("VALUE x = 1 MATCH (x) RETURN x", "VariableTypeConflict"),
+        (
+            "VALUE x = 1 UNWIND [1] AS x RETURN x",
+            "VariableAlreadyBound",
+        ),
+        (
+            "CALL () { VALUE x = true RETURN * } RETURN x",
+            "NoVariablesInScope",
+        ),
+        ("VALUE x = ()-->() RETURN x", "pattern"),
+        ("VALUE x = coll.zip([1], [2]) RETURN x", "UnknownFunction"),
+        (
+            "CALL () { RETURN 1 AS a NEXT { VALUE x = ()-->() RETURN x UNION RETURN 2 AS x } } RETURN x",
+            "pattern",
+        ),
+        (
+            "CALL () { { VALUE x = 1 RETURN 2 AS a } NEXT MATCH (n) WHERE n.p = x RETURN a } RETURN a",
+            "UndefinedVariable",
+        ),
+        (
+            "RETURN EXISTS { { VALUE x = 1 RETURN 2 AS a } NEXT RETURN x } AS res",
+            "UndefinedVariable",
+        ),
+        (
+            "WITH 1 AS x CALL { VALUE y = x RETURN y } RETURN x, y",
+            "UndefinedVariable",
+        ),
+    ] {
+        let err = parse_and_lower(bad_query)
+            .expect_err(&format!("expected error for `{bad_query}`"))
+            .to_string();
+        assert!(
+            err.to_lowercase().contains(&expected.to_lowercase()),
+            "wrong error for `{bad_query}` (expected `{expected}`): {err}"
+        );
+    }
 }
 
 #[test]

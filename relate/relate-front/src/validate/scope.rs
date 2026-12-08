@@ -25,8 +25,8 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    CallSubqueryClause, Clause, CreateClause, ExprKind, ForeachClause, LiteralValue, MatchClause,
-    MergeClause, ReturnItem, Statement, WithClause,
+    CallSubqueryClause, Clause, CreateClause, Expr, ExprKind, ForeachClause, LiteralValue,
+    MatchClause, MergeClause, ReturnItem, Statement, WithClause,
 };
 
 // `pattern_usage` is the canonical pattern→kind walk's home — its own
@@ -51,11 +51,12 @@ use super::writes::{
     declare_new_name, validate_create_bindings, validate_dynamic_label_no_any,
     validate_dynamic_label_scope, validate_merge_bindings,
 };
-use crate::ast::collect::{
-    bind_pattern_vars, clause_introduced_names, project_with, projected_names,
+use crate::ast::collect::{clause_introduced_names, pattern_vars, project_with};
+use crate::ast::naming::{effective_expr, effective_name};
+use crate::ast::stmt_ref::StmtRef;
+use crate::call_scope::{
+    duplicate_outer_variable, leading_import, LeadingImport, LegacyImportForm,
 };
-use crate::ast::naming::{effective_expr, effective_name, item_variable};
-use crate::call_scope::duplicate_outer_variable;
 use crate::output_vars::{compute_subquery_output_vars, compute_subquery_output_vars_seeded};
 use crate::show_columns::{catalog_output_names, is_catalog_clause};
 
@@ -103,6 +104,54 @@ pub(crate) enum VarType {
     Scalar,
 }
 
+/// How a name survives a `WITH` that does not project it — the one
+/// survival vocabulary, on the entry (one carrier, one collection: no
+/// second scope-level set):
+/// - [`Carry::Value`]: a VALUE constant — always survives, and lends its
+///   kind when the projection re-emits the name undecided (the
+///   constant's value is still that kind, only its binding expression
+///   re-derived).
+/// - [`Carry::Visible`]: a scope clause's import or an expression
+///   subquery's enclosing scope — survives only where the projection
+///   dropped it, its kind re-decided by a projection that re-emits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Carry {
+    Value,
+    Visible,
+}
+
+/// One in-scope name's payload in the constraints walk's entry map
+/// (`expr_scope`'s carrier): the kind the walk classified the name to
+/// (`None` the unconstrained name; presence in the map IS the name set)
+/// and how it survives a `WITH` that does not project it
+/// ([`Carry`], `None` the ordinary name that a dropped projection
+/// delists). The scope home's shared vocabulary: the carrier holds the
+/// map, `pattern_usage`'s fold writes it, the classification folds read
+/// it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NameInfo {
+    pub(super) kind: Option<VarType>,
+    pub(super) carry: Option<Carry>,
+}
+
+impl NameInfo {
+    /// The VALUE-binding payload write, the one rule on this payload
+    /// type: the name becomes a VALUE constant ([`Carry::Value`], the
+    /// carry a `WITH` that does not project it keeps), and the kind is
+    /// written only when the classifier decided one (`None` leaves an
+    /// existing classification — or the absence of one — untouched).
+    /// The scope home's two VALUE binders — the constraints walk's
+    /// `ExprScope::bind_value_const` and the type pass's
+    /// `bind_value_defs_types` commit loop — both ride it, so the two
+    /// carriers' payloads cannot drift.
+    pub(super) fn mark_value_const(&mut self, kind: Option<VarType>) {
+        self.carry = Some(Carry::Value);
+        if let Some(kind) = kind {
+            self.kind = Some(kind);
+        }
+    }
+}
+
 impl VarType {
     fn name(&self) -> &'static str {
         match self {
@@ -123,6 +172,45 @@ impl VarType {
     }
 }
 
+/// The type-conflict pass's one scope value, mirroring the constraints
+/// walk's `ExprScope` shape: one entry map holding every bound name
+/// (presence IS the name set — no lockstep second collection) with the
+/// kind each was classified to ([`NameInfo::kind`], `None` the
+/// unconstrained name) and whether it is a VALUE constant that survives
+/// a `WITH` ([`Carry::Value`], through the one shared carry fold
+/// [`projected_entries`]), plus the shadowable boundary a FOREACH
+/// body's CREATE/MERGE declarations may shadow — one value mutated
+/// through the clause arms, so the next scope dimension does not widen
+/// every arm's signature.
+#[derive(Clone, Default)]
+struct TypeScope {
+    entries: IdentHashMap<SmallName, NameInfo>,
+    shadowable: IdentHashSet<SmallName>,
+}
+
+impl TypeScope {
+    /// The bound-name view the pre-existing write-gate helpers and the
+    /// shared admission rule read (the `&IdentHashSet`-shaped snapshot
+    /// of the entry map's keys).
+    fn bound_names(&self) -> IdentHashSet<SmallName> {
+        self.entries.keys().cloned().collect()
+    }
+
+    /// The kind a name was classified to — `None` for an unconstrained
+    /// name and for a name out of scope.
+    fn kind_of(&self, name: &SmallName) -> Option<VarType> {
+        self.entries.get(name).and_then(|info| info.kind)
+    }
+
+    /// Bind names into the entry map: presence without a kind (a name
+    /// already classified keeps its classification).
+    fn bind_names(&mut self, names: impl IntoIterator<Item = SmallName>) {
+        for name in names {
+            self.entries.entry(name).or_default();
+        }
+    }
+}
+
 /// Validate a statement for variable type conflicts and VariableAlreadyBound errors.
 ///
 /// Returns `Ok(())` if valid, or `Err(..)` with a `VariableTypeConflict` /
@@ -132,14 +220,40 @@ impl VarType {
 /// `VariableTypeConflict` (a path's element variables are treated as bound
 /// before the path variable — see the ordering note in the collection loop).
 pub fn validate_variable_types(stmt: &Statement) -> Result<(), EngineError> {
-    let mut var_types: IdentHashMap<SmallName, VarType> = IdentHashMap::default();
-    // Track all variables that are "bound" (defined by MATCH/CREATE/UNWIND/WITH)
-    let mut bound_vars: IdentHashSet<SmallName> = IdentHashSet::default();
-    // At the top level nothing is shadowable: every bound name is declared in
-    // the statement's own scope, so a CREATE/MERGE that re-declares one is
-    // `VariableAlreadyBound`.
-    let shadowable: IdentHashSet<SmallName> = IdentHashSet::default();
-    validate_variable_types_in_clauses(&stmt.clauses, &mut var_types, &mut bound_vars, &shadowable)
+    let mut scope = TypeScope::default();
+    bind_value_defs_types(&mut scope, StmtRef::Real(stmt).all_value_defs())?;
+    validate_variable_types_in_clauses(&stmt.clauses, &mut scope)
+}
+
+fn bind_value_defs_types<'a>(
+    scope: &mut TypeScope,
+    value_defs: impl IntoIterator<Item = &'a relate_parser::ValueClause>,
+) -> Result<(), EngineError> {
+    for vc in value_defs {
+        let mut clause_names: IdentHashSet<SmallName> = IdentHashSet::default();
+        // Two-phase per clause, the classification's own visibility rule:
+        // a binding's kind reads the pre-clause kinds, so a same-clause
+        // sibling (`VALUE x = 1, y = x`) is invisible to the classifier
+        // and a sequential clause (`VALUE x = 1 VALUE y = x`) is not.
+        let mut clause_kinds: Vec<(SmallName, Option<VarType>)> =
+            Vec::with_capacity(vc.bindings.len());
+        let seen = scope.bound_names();
+        for binding in &vc.bindings {
+            crate::ast::collect::admit_value_binding(&binding.name, &seen, &mut clause_names)?;
+            clause_kinds.push((
+                binding.name.clone(),
+                expr_var_type(&binding.expr, |name| scope.kind_of(name)),
+            ));
+        }
+        for (name, kind) in clause_kinds {
+            scope
+                .entries
+                .entry(name)
+                .or_default()
+                .mark_value_const(kind);
+        }
+    }
+    Ok(())
 }
 
 /// The clause-list body of [`validate_variable_types`], factored out so
@@ -148,53 +262,38 @@ pub fn validate_variable_types(stmt: &Statement) -> Result<(), EngineError> {
 /// of skipping every check (LABS-81: a `FOREACH` body used to lower even
 /// when the same clause was rejected at top level).
 ///
-/// `shadowable` names the variables a CREATE/MERGE declaration may *shadow*
-/// instead of colliding with: the names every enclosing scope bound. A
-/// `FOREACH` body starts a new scope holding only its loop variable, so the
-/// enclosing names become shadowable there (Neo4j `ForeachAcceptance`
-/// "Shadow outer variable in CREATE/MERGE"), while the loop variable itself
-/// — declared in the body's own scope — stays non-shadowable (the same
-/// suite's "Variable already defined in CREATE/MERGE").
+/// `scope.shadowable` names the variables a CREATE/MERGE declaration may
+/// *shadow* instead of colliding with: the names every enclosing scope
+/// bound. A `FOREACH` body starts a new scope holding only its loop
+/// variable, so the enclosing names become shadowable there (Neo4j
+/// `ForeachAcceptance` "Shadow outer variable in CREATE/MERGE"), while the
+/// loop variable itself — declared in the body's own scope — stays
+/// non-shadowable (the same suite's "Variable already defined in
+/// CREATE/MERGE").
 fn validate_variable_types_in_clauses(
     clauses: &[Clause],
-    var_types: &mut IdentHashMap<SmallName, VarType>,
-    bound_vars: &mut IdentHashSet<SmallName>,
-    shadowable: &IdentHashSet<SmallName>,
+    scope: &mut TypeScope,
 ) -> Result<(), EngineError> {
     for clause in clauses {
         match clause {
-            Clause::Match(mc) => apply_match(clause, mc, var_types, bound_vars)?,
-            Clause::With(wc) => apply_with(wc, var_types, bound_vars),
+            Clause::Match(mc) => apply_match(clause, mc, scope)?,
+            Clause::With(wc) => apply_with(wc, scope),
             Clause::Unwind(uw) => {
-                declare_binding(&uw.alias, clause, bound_vars, shadowable)?;
+                declare_binding(&uw.alias, clause, scope)?;
             }
             Clause::LoadCSV(lc) => {
-                declare_binding(&lc.alias, clause, bound_vars, shadowable)?;
+                declare_binding(&lc.alias, clause, scope)?;
             }
-            Clause::Create(cc) => apply_create(cc, bound_vars, shadowable)?,
-            Clause::Merge(mc) => apply_merge(mc, bound_vars, shadowable)?,
-            // A `CALL proc() YIELD …`'s yielded names (alias-resolved) follow
-            // the one yield-binding policy; the standalone-only `YIELD *` is a
-            // call-site rule (`validate_statement_call_sites`).
+            Clause::Create(cc) => apply_create(cc, scope)?,
+            Clause::Merge(mc) => apply_merge(mc, scope)?,
             Clause::CallProcedure(cp) => {
-                check_yield_names_not_bound(cp.yields.effective_names(), bound_vars)?
+                check_yield_names_not_bound(cp.yields.effective_names(), scope)?
             }
-            Clause::CallSubquery(csq) => apply_call_subquery(csq, bound_vars)?,
-            // A SHOW/TERMINATE clause's output columns are new bindings,
-            // exactly like a `CALL proc() YIELD ...`'s (see the
-            // `CallProcedure` arm above, which this mirrors): a
-            // name that's already bound by an earlier clause in this same
-            // statement (a preceding
-            // `MATCH`'s pattern variable colliding with a plain or
-            // `AS`-aliased YIELD column) is a compile-time
-            // VariableAlreadyBound error, not a silent shadow.
+            Clause::CallSubquery(csq) => apply_call_subquery(csq, scope)?,
             c if is_catalog_clause(c) => {
-                check_yield_names_not_bound(catalog_output_names(c), bound_vars)?;
+                check_yield_names_not_bound(catalog_output_names(c), scope)?;
             }
-            // A FOREACH body shares the enclosing scope (it is not an
-            // isolated subquery): the body policy recurses with a cloned
-            // state (see `apply_foreach`).
-            Clause::Foreach(f) => apply_foreach(f, var_types, bound_vars)?,
+            Clause::Foreach(f) => apply_foreach(f, scope)?,
             _ => {}
         }
     }
@@ -208,72 +307,86 @@ fn validate_variable_types_in_clauses(
 fn apply_match(
     clause: &Clause,
     mc: &MatchClause,
-    var_types: &mut IdentHashMap<SmallName, VarType>,
-    bound_vars: &mut IdentHashSet<SmallName>,
+    scope: &mut TypeScope,
 ) -> Result<(), EngineError> {
-    validate_match_patterns(&mc.pattern, var_types)?;
-    bound_vars.extend(clause_introduced_names(clause));
+    validate_match_patterns(&mc.pattern, &mut scope.entries)?;
+    scope.bind_names(clause_introduced_names(clause));
     Ok(())
 }
 
-/// The variable-kind fold a WITH/RETURN item list projects: a `*` item
-/// passes every incoming kind through, a bare (paren-transparent)
-/// variable passes its own kind under its alias, and a scalar-shaped
-/// expression (a non-null literal, list literal, map literal, or a
-/// non-null plan-cache parameter) projects `Scalar` — everything else
-/// leaves its name unconstrained (absent; its value is decided per row).
-/// One fold, two consumers: the type-conflict pass's WITH arm
-/// ([`apply_with`]) and the constraints walk's kind-tagged scope commit,
-/// so the two passes' projections cannot drift — and the kind payload's
-/// instantiation of [`project_with`], the one star/pacing projection
-/// skeleton every payload fold shares.
-pub(crate) fn projected_var_types(
-    items: &[ReturnItem],
-    bound: &IdentHashMap<SmallName, VarType>,
-) -> IdentHashMap<SmallName, VarType> {
-    project_with(items, bound, |item| {
-        let alias = effective_name(item)?;
-        // The kind of the projected expression — through the
-        // paren-transparent form (LABS-1615/1616), so `WITH (n)` passes
-        // the variable's kind through exactly like `WITH n`. A null
-        // literal constrains nothing (null is compatible with any type);
-        // an expression whose kind is decided per row (a function call,
-        // `coalesce(b, c)`, …) leaves the name unconstrained — absent,
-        // not `Scalar`.
-        let kind = match &effective_expr(item).kind {
-            ExprKind::Variable(v) => bound.get(v).copied()?,
-            ExprKind::Literal(LiteralValue::Null) => return None,
-            // Known scalar types: literals, list literals, map literals.
-            // These definitely can't be nodes or relationships.
-            ExprKind::Literal(_) | ExprKind::List(_) | ExprKind::Map(_) => VarType::Scalar,
-            // The literal a plan-cache placeholder replaced. Null still
-            // constrains nothing.
-            ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
-                Some(value) if !value.is_null() => VarType::Scalar,
-                _ => return None,
-            },
-            // For function calls and other complex expressions we can't
-            // determine the type at compile time (e.g., coalesce(b, c)
-            // could return a node)
-            _ => return None,
-        };
-        Some((alias, kind))
-    })
+/// The kind of an expression — through the paren-transparent form
+/// (LABS-1615/1616), so `WITH (n)` passes the variable's kind through
+/// exactly like `WITH n`. A null literal constrains nothing (null is
+/// compatible with any type); an expression whose kind is decided per row
+/// (a function call, `coalesce(b, c)`, …) leaves the name unconstrained —
+/// absent, not `Scalar`.
+pub(crate) fn expr_var_type(
+    expr: &Expr,
+    kind_of: impl Fn(&SmallName) -> Option<VarType>,
+) -> Option<VarType> {
+    match &crate::ast::tree::unparen(expr).kind {
+        ExprKind::Variable(v) => kind_of(v),
+        ExprKind::Literal(LiteralValue::Null) => None,
+        // Known scalar types: literals, list literals, map literals.
+        // These definitely can't be nodes or relationships.
+        ExprKind::Literal(_) | ExprKind::List(_) | ExprKind::Map(_) => Some(VarType::Scalar),
+        // The literal a plan-cache placeholder replaced. Null still
+        // constrains nothing.
+        ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
+            Some(value) if !value.is_null() => Some(VarType::Scalar),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
-/// The WITH policy: the projection replaces the kind map through
-/// [`projected_var_types`] and the bound-name set through the canonical
-/// WITH/RETURN projection rule — the same skeleton every other scope
-/// walk uses (a `*` passes the incoming names through, an item
-/// contributes its effective name) — so the name set and the kind map
-/// can never disagree on what the clause projected.
-fn apply_with(
-    wc: &WithClause,
-    var_types: &mut IdentHashMap<SmallName, VarType>,
-    bound_vars: &mut IdentHashSet<SmallName>,
-) {
-    *var_types = projected_var_types(&wc.items, var_types);
-    *bound_vars = projected_names(&wc.items, bound_vars);
+/// The one WITH/RETURN projection over a kind-carrying entry map — the
+/// [`project_with`] skeleton's [`NameInfo`] payload instantiation,
+/// carried by both scope carriers' projections (this pass's
+/// [`apply_with`], the constraints walk's `ExprScope::projected`), so
+/// the two passes' projections cannot drift: a `*` passes every entry
+/// through (name, kind and carry together), every other item
+/// contributes its effective name with the kind its expression
+/// classified to, its carry read from the input. The carried names then
+/// survive a projection that does not project them, one carry rule for
+/// both sources: a VALUE constant keeps its name and its kind (the
+/// constant's value is still that kind, only its binding expression
+/// re-derived), while an always-visible import is re-added only where
+/// the projection dropped it, its kind re-decided by a projection that
+/// re-emits it.
+pub(crate) fn projected_entries(
+    items: &[ReturnItem],
+    source: &IdentHashMap<SmallName, NameInfo>,
+) -> IdentHashMap<SmallName, NameInfo> {
+    let mut entries = project_with(items, source, |item| {
+        let alias = effective_name(item)?;
+        let kind = expr_var_type(effective_expr(item), |name| {
+            source.get(name).and_then(|info| info.kind)
+        });
+        let carry = source.get(&alias).and_then(|info| info.carry);
+        Some((alias, NameInfo { kind, carry }))
+    });
+    for (name, info) in source {
+        // One insertion rule for both carry sources: the carried name is
+        // re-added where the projection dropped it, and a VALUE constant
+        // additionally lends its kind to a projection that re-emits it
+        // undecided.
+        if let Some(carry) = info.carry {
+            let out = entries.entry(name.clone()).or_insert_with(|| info.clone());
+            if carry == Carry::Value && out.kind.is_none() && info.kind.is_some() {
+                out.kind = info.kind;
+            }
+        }
+    }
+    entries
+}
+
+/// The WITH policy: the projection replaces the entry map through the
+/// one shared [`projected_entries`] fold — the same skeleton and the
+/// same carry rule the constraints walk's carrier projects through — so
+/// the two passes cannot disagree on what the clause projected.
+fn apply_with(wc: &WithClause, scope: &mut TypeScope) {
+    scope.entries = projected_entries(&wc.items, &scope.entries);
 }
 
 /// The UNWIND / LOAD CSV policy: a binding clause introduces a NEW
@@ -285,91 +398,91 @@ fn apply_with(
 fn declare_binding(
     alias: &SmallName,
     clause: &Clause,
-    bound_vars: &mut IdentHashSet<SmallName>,
-    shadowable: &IdentHashSet<SmallName>,
+    scope: &mut TypeScope,
 ) -> Result<(), EngineError> {
     declare_new_name(
         alias,
-        |name| bound_vars.contains(name),
-        |name| shadowable.contains(name),
+        |name| scope.entries.contains_key(name),
+        |name| scope.shadowable.contains(name),
         false,
     )?;
-    bound_vars.extend(clause_introduced_names(clause));
+    scope.bind_names(clause_introduced_names(clause));
     Ok(())
 }
 
 /// The CREATE policy: the binding, dynamic-label and 42I58 self-reference
 /// gates, then the pattern's names become bound. Every gate takes the
 /// clause's patterns.
-fn apply_create(
-    cc: &CreateClause,
-    bound_vars: &mut IdentHashSet<SmallName>,
-    shadowable: &IdentHashSet<SmallName>,
-) -> Result<(), EngineError> {
+fn apply_create(cc: &CreateClause, scope: &mut TypeScope) -> Result<(), EngineError> {
+    // The bound-name view the pre-existing write-gate helpers read.
+    let bound = scope.bound_names();
     // Check for VariableAlreadyBound: if a variable used in CREATE
     // for a node is already bound (from MATCH/previous CREATE), error
-    validate_create_bindings(&cc.pattern, bound_vars, shadowable)?;
+    validate_create_bindings(&cc.pattern, &bound, &scope.shadowable)?;
     // CIP-156: `$any()` is a MATCH-only disjunction quantifier;
     // a dynamic label/type expression can't reference a
     // variable this very CREATE clause creates.
     validate_dynamic_label_no_any(&cc.pattern)?;
-    validate_dynamic_label_scope(&cc.pattern, bound_vars)?;
+    validate_dynamic_label_scope(&cc.pattern, &bound)?;
     // 42I58 (Cypher 25): the property values may not read an
     // entity this clause creates. This pass knows the exact
     // enclosing bindings -- and reaches `FOREACH` bodies with
     // them -- so a bare element variable the enclosing scope
     // already binds is a reference, not a declaration.
-    validate_create_self_reference(&cc.pattern, bound_vars)?;
+    validate_create_self_reference(&cc.pattern, &bound)?;
     // Track new variables created by CREATE
-    bind_pattern_vars(&cc.pattern, bound_vars);
+    scope.bind_names(pattern_vars(&cc.pattern).into_iter().cloned());
     Ok(())
 }
 
 /// The MERGE policy: the same binding and dynamic-label gates as CREATE
 /// (see `apply_create`), then the pattern's names become bound.
-fn apply_merge(
-    mc: &MergeClause,
-    bound_vars: &mut IdentHashSet<SmallName>,
-    shadowable: &IdentHashSet<SmallName>,
-) -> Result<(), EngineError> {
+fn apply_merge(mc: &MergeClause, scope: &mut TypeScope) -> Result<(), EngineError> {
+    // The bound-name view the pre-existing write-gate helpers read.
+    let bound = scope.bound_names();
     // Check for VariableAlreadyBound in MERGE: node/rel variables that
     // are already bound should not be redefined
-    validate_merge_bindings(&mc.pattern, bound_vars, shadowable)?;
+    validate_merge_bindings(&mc.pattern, &bound, &scope.shadowable)?;
     // CIP-156: same rules as CREATE (see above).
     let merge_pattern = std::slice::from_ref(&mc.pattern);
     validate_dynamic_label_no_any(merge_pattern)?;
-    validate_dynamic_label_scope(merge_pattern, bound_vars)?;
+    validate_dynamic_label_scope(merge_pattern, &bound)?;
     // 42I58 (Cypher 25): the same-clause reference rule CREATE applies --
     // the merged entity's own property map and ON CREATE/ON MATCH SET values
     // may not read it when the clause declares it.
-    validate_create_self_reference(merge_pattern, bound_vars)?;
+    validate_create_self_reference(merge_pattern, &bound)?;
     // Track new variables from MERGE
-    bind_pattern_vars(merge_pattern, bound_vars);
+    scope.bind_names(pattern_vars(merge_pattern).into_iter().cloned());
     Ok(())
 }
 
 /// The CALL-subquery policy: the legacy-importing collision check, then
 /// the subquery's exported names (canonical lenient derivation) and an
 /// `IN TRANSACTIONS … REPORT STATUS` variable become bound.
-fn apply_call_subquery(
-    csq: &CallSubqueryClause,
-    bound_vars: &mut IdentHashSet<SmallName>,
-) -> Result<(), EngineError> {
-    validate_legacy_import_collision(csq, bound_vars)?;
+fn apply_call_subquery(csq: &CallSubqueryClause, scope: &mut TypeScope) -> Result<(), EngineError> {
+    // The bound-name view the pre-existing collision check and the
+    // lenient export derivation read.
+    let bound = scope.bound_names();
+    validate_legacy_import_collision(csq, &bound)?;
 
     // Bind the names the subquery exports through the canonical
     // lenient derivation (the same one the expression validator's
     // CALL arm and the SEARCH scope walk use).
-    let exports = crate::call_scope::call_subquery_exports(csq, bound_vars);
-    bound_vars.extend(exports);
+    let exports = crate::call_scope::call_subquery_exports(csq, &bound);
+    scope.bind_names(exports);
 
     // `REPORT STATUS AS <var>` must bind a
     // NEW variable name -- one not already in scope when the
     // CALL clause is reached. The extraction is the one shared
     // `status_binding` (call_scope), the new-name policy this walk's.
     if let Some(var) = crate::call_scope::status_binding(csq) {
-        declare_new_name(var, |name| bound_vars.contains(name), |_| false, false)?;
-        bound_vars.insert(var.clone());
+        declare_new_name(
+            var,
+            |name| scope.entries.contains_key(name),
+            |_| false,
+            false,
+        )?;
+        scope.bind_names([var.clone()]);
     }
     Ok(())
 }
@@ -379,38 +492,22 @@ fn apply_call_subquery(
 /// enclosing bindings plus the loop variable. Bindings the body creates
 /// do not escape (FOREACH exports nothing), so the body is walked with a
 /// cloned state.
-fn apply_foreach(
-    f: &ForeachClause,
-    var_types: &IdentHashMap<SmallName, VarType>,
-    bound_vars: &IdentHashSet<SmallName>,
-) -> Result<(), EngineError> {
-    let mut body_types = var_types.clone();
-    let mut body_bound = bound_vars.clone();
-    body_bound.insert(f.variable.clone());
-    // The body is a fresh scope: its own declarations (the loop
-    // variable and whatever the body creates) are non-shadowable,
-    // but every enclosing name is. The loop variable is declared
-    // in the body's own scope even when an enclosing scope bound
-    // the same name (`MATCH p = (n) FOREACH (n IN … | CREATE (n))`
-    // is `VariableAlreadyBound`), so it is excluded.
-    let mut body_shadowable = body_bound.clone();
-    body_shadowable.remove(&f.variable);
-    validate_variable_types_in_clauses(
-        &f.clauses,
-        &mut body_types,
-        &mut body_bound,
-        &body_shadowable,
-    )
+fn apply_foreach(f: &ForeachClause, scope: &TypeScope) -> Result<(), EngineError> {
+    let mut body = scope.clone();
+    body.bind_names([f.variable.clone()]);
+    body.shadowable = body.entries.keys().cloned().collect();
+    body.shadowable.remove(&f.variable);
+    validate_variable_types_in_clauses(&f.clauses, &mut body)
 }
 
 /// The one yield-binding policy of `validate_variable_types`, shared by a
 /// `CALL … YIELD` and by every SHOW/TERMINATE arm: `cols` (already
-/// alias-resolved) must contain no duplicates and none already in
-/// `bound_vars` -- both raise the same `VariableAlreadyBound` error -- then
-/// every name is added to `bound_vars`.
+/// alias-resolved) must contain no duplicates and none already bound
+/// -- both raise the same `VariableAlreadyBound` error -- then every
+/// name is added to the bound names.
 fn check_yield_names_not_bound(
     cols: impl IntoIterator<Item = SmallName>,
-    bound_vars: &mut IdentHashSet<SmallName>,
+    scope: &mut TypeScope,
 ) -> Result<(), EngineError> {
     // Two passes, one policy: every shadow error against the pre-clause
     // bound set fires before any duplicate error, so a query with both
@@ -418,94 +515,56 @@ fn check_yield_names_not_bound(
     // earlier duplicate. The SHOW family and `CALL … YIELD` share it.
     let cols: Vec<SmallName> = cols.into_iter().collect();
     for name in &cols {
-        declare_new_name(name, |name| bound_vars.contains(name), |_| false, false)?;
+        declare_new_name(
+            name,
+            |name| scope.entries.contains_key(name),
+            |_| false,
+            false,
+        )?;
     }
+    // The duplicate half routes through the shared admission
+    // ([`crate::ast::collect::admit_value_binding`] over an empty
+    // statement-seen set — the within-clause case): the duplicate rule
+    // lives in one place, the two-pass ordering stays this call
+    // sequence.
     let mut seen = IdentHashSet::default();
     for name in &cols {
-        if !seen.insert(name.clone()) {
-            return Err(name.with_str(EngineError::duplicate_variable));
-        }
+        crate::ast::collect::admit_value_binding(name, &IdentHashSet::default(), &mut seen)?;
     }
-    bound_vars.extend(cols);
+    scope.bind_names(cols);
     Ok(())
 }
 
-/// CIP-141 "legacy importing WITH": `CALL { WITH a, b ... }` (no scope-clause
-/// parens) is the pre-CIP-141 idiom for correlating outer variables into a
-/// subquery — a bare WITH of plain, unaliased variable references as the
-/// subquery's very first clause. When the subquery's terminal projection
-/// re-exposes one of those imported names, the CALL block's output column
-/// collides with the already-bound outer variable on the join back
-/// (per CIP-218: Neo4j rejects this with "already declared in outer scope").
-/// `WITH *` alone is also a valid legacy importing form — it pulls in every
-/// outer variable, same as naming them all explicitly (interaction [3]) —
-/// and is the one predicate that picks both the import set and the seeded
-/// output computation.
-/// The legacy-importing form a subquery's leading WITH takes: a lone `*`
-/// item imports every outer variable, a list of plain unaliased variable
-/// references imports exactly those, and any other shape is not the
-/// legacy form. Classified once, so the imported set and the seeded vs.
-/// unseeded output computation below follow one match — not a bool plus an
-/// `Option` that silently degrades into "not the legacy form".
-pub(super) enum LegacyImportForm {
-    Star,
-    Named(IdentHashSet<SmallName>),
+/// The stage's retained-output set — the single-stage fold
+/// ([`crate::output_vars::local_stage_output_vars`]) over an empty seed,
+/// with its `None` (no terminating projection) as the empty set — the
+/// one derivation every "which of this stage's names does its own
+/// output keep" reader holds: [`stage_consts_past_next`]'s retention
+/// half and the constraints walk's carrier
+/// ([`crate::validate::scope::ExprScope::drop_stage_value_consts`])
+/// both read it, so the two cannot re-derive the stage's projection.
+pub(super) fn retained_stage_outputs(stage: &Statement) -> IdentHashSet<SmallName> {
+    crate::output_vars::local_stage_output_vars(stage, &IdentHashSet::default()).unwrap_or_default()
 }
 
-/// Classify a leading WITH's items into the legacy-importing form above,
-/// or `None` when it is not one (an aliased or non-variable item, or an
-/// empty list). The variable test reads [`effective_expr`] —
-/// paren-transparent (LABS-1615/1616): `CALL { WITH (n) ... }` imports
-/// `n`, the paren-free spelling of `WITH n`, the lowered item being the
-/// bare variable. A star item is the `ExprKind::Star` marker and cannot match
-/// the variable arm, so the AST invariant (`all` ⇒ `Star`) needs no
-/// explicit guard here.
-fn legacy_import_form(items: &[ReturnItem]) -> Option<LegacyImportForm> {
-    if items.len() == 1 && items[0].all {
-        return Some(LegacyImportForm::Star);
-    }
-    let mut named = IdentHashSet::default();
-    for item in items {
-        // Two linear guards, both failures the same fact — not the legacy
-        // importing form: an aliased item, or a non-variable one.
-        if item.alias.is_some() {
-            return None;
-        }
-        named.insert(item_variable(item)?.clone());
-    }
-    (!named.is_empty()).then_some(LegacyImportForm::Named(named))
-}
-
-/// The import form a subquery body's leading clause takes, USE-skipping:
-/// the one home of "does this body start with an importing WITH" — the
-/// boundary both the constraints walk's CALL seed and the CIP-218
-/// collision check below read. `None` — the body's first non-`USE`
-/// clause is not a WITH, so a naked body imports nothing. A WITH's own
-/// shape classifies through the legacy-importing vocabulary
-/// ([`LegacyImportForm`]): a lone `*` or a list of plain unaliased
-/// variables is the legacy importing form (both import outer names, and
-/// a terminal re-exposure of one is the CIP-218 collision); any other
-/// WITH is an ordinary leading projection, still evaluated against the
-/// outer row, so the walk seeds the outer scope beneath it.
-pub(super) enum LeadingImportForm {
-    Legacy(LegacyImportForm),
-    Other,
-}
-
-/// Classify a subquery body's leading import, USE-skipping, through the
-/// one [`LeadingImportForm`] vocabulary above — the shared probe of the
-/// constraints walk's CALL seed and the CIP-218 collision check.
-pub(super) fn leading_import_form(clauses: &[Clause]) -> Option<LeadingImportForm> {
-    let first = clauses
+/// The NEXT-boundary retention fold for a stage's local VALUE constants,
+/// the one spelling the expression-subquery body walk reads
+/// ([`crate::validate::expressions`]): a constant survives into the
+/// following stage iff the stage's own output retained it
+/// ([`retained_stage_outputs`], computed here once) or an enclosing
+/// scope had already declared it — and either way it stops being
+/// stage-local.
+pub(crate) fn stage_consts_past_next(
+    stage: &Statement,
+    stage_consts: &IdentHashSet<SmallName>,
+    enclosing: &IdentHashSet<SmallName>,
+) -> IdentHashSet<SmallName> {
+    let retained = retained_stage_outputs(stage);
+    stage_consts
         .iter()
-        .find(|clause| !matches!(clause, Clause::Use(_)))?;
-    let Clause::With(first) = first else {
-        return None;
-    };
-    Some(match legacy_import_form(&first.items) {
-        Some(form) => LeadingImportForm::Legacy(form),
-        None => LeadingImportForm::Other,
-    })
+        .filter(|name| retained.contains(*name) || enclosing.contains(*name))
+        .cloned()
+        .collect()
 }
 
 fn validate_legacy_import_collision(
@@ -514,7 +573,7 @@ fn validate_legacy_import_collision(
 ) -> Result<(), EngineError> {
     // The one USE-skipping import-boundary probe, the same value the
     // constraints walk's CALL seed reads.
-    let Some(LeadingImportForm::Legacy(form)) = leading_import_form(&csq.statement.clauses) else {
+    let LeadingImport::Legacy(form) = leading_import(&csq.statement.clauses) else {
         return Ok(());
     };
     let (imported, exported) = match form {

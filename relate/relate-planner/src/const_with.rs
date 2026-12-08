@@ -54,9 +54,18 @@ impl SubstState {
 
 /// Propagate and elide a leading constant `WITH` clause on one top-level
 /// entering-row-free clause list. Leaves `clauses` untouched whenever any
-/// eligibility or preservation guard declines.
-pub(crate) fn propagate_and_elide_leading_const_with(clauses: &mut Vec<Clause>) {
-    if clauses.len() < 2 {
+/// eligibility or preservation guard declines. `has_value_consts` states
+/// whether VALUE constants are in force for this part (the stage's or
+/// the part's own definitions): a part carrying any declines the fold
+/// outright — the rewrite's equivalence argument is proven for parts
+/// whose whole scope the clause list carries, and a VALUE part's
+/// constants live outside it, advanced by the very `WITH` boundary the
+/// elision would remove.
+pub(crate) fn propagate_and_elide_leading_const_with(
+    clauses: &mut Vec<Clause>,
+    has_value_consts: bool,
+) {
+    if has_value_consts || clauses.len() < 2 {
         return;
     }
     let Some((mut active, param_bindings)) = extract_leading_const_with(&clauses[0]) else {
@@ -438,18 +447,14 @@ fn subquery_mentions_active_or_star(
     query: &Query,
     active: &HashMap<SmallName, ConstBinding>,
 ) -> bool {
-    let mut has_star = false;
-    relate_ir::walk_query(query, &mut |_| {}, &mut |expr| {
-        if matches!(expr, Expr::Star) {
-            has_star = true;
-        }
-    });
-    if has_star {
-        return true;
+    // The star half rides the one walk-and-accumulate boolean over query
+    // expressions; the variable half rides the IR's one outer-variables
+    // policy — never a hand-rolled accumulator over the walk.
+    crate::plan::query_any_expr(query, &mut |expr| matches!(expr, Expr::Star)) || {
+        let mut vars = BTreeSet::new();
+        relate_ir::exists_outer_vars(query, &mut vars);
+        vars.iter().any(|var| active.contains_key(var))
     }
-    let mut vars = BTreeSet::new();
-    relate_ir::exists_outer_vars(query, &mut vars);
-    vars.iter().any(|var| active.contains_key(var))
 }
 
 #[cfg(test)]

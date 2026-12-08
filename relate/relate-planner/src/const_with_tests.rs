@@ -5,21 +5,20 @@ use crate::{plan_of, plan_output_names_expect, plan_parameter_names, MatchStrate
 
 #[test]
 fn pokec_q35_verbatim_elides_with_and_selects_wcoj_intersect() {
-    let plan = plan_of(
+    let plan = assert_leading_with_elided(
         r#"WITH "kosicky kraj, roznava" AS r
            MATCH (a:User {region: r})-[:KNOWS]->(b:User {region: r})-[:KNOWS]->(c:User {region: r})-[:KNOWS]->(a)
            RETURN count(*) AS closed_walks"#,
     );
-    let [clauses] = plan.parts.as_slice() else {
+    let [part] = plan.parts.as_slice() else {
         panic!("expected one part");
     };
-    assert_eq!(clauses.len(), 2, "leading WITH should be elided");
-    assert!(matches!(clauses[0], Clause::Match { .. }));
-    assert!(matches!(clauses[1], Clause::Return { .. }));
+    assert!(matches!(part.clauses[0], Clause::Match { .. }));
+    assert!(matches!(part.clauses[1], Clause::Return { .. }));
 
     // Verify all three node property maps in both `nodes` and `elements`
     // hold the concrete string literal `"kosicky kraj, roznava"`.
-    if let Clause::Match { patterns, .. } = &clauses[0] {
+    if let Clause::Match { patterns, .. } = &part.clauses[0] {
         let pat = &patterns[0];
         let expected_props = Some(Expr::Map(vec![(
             "region".to_string(),
@@ -54,11 +53,11 @@ fn pokec_q35_tuned_elides_with_and_selects_morsel_pipeline() {
            WHERE EXISTS { (c)-[:KNOWS]->(a) }
            RETURN count(*) AS closed_walks"#,
     );
-    let [clauses] = plan.parts.as_slice() else {
+    let [part] = plan.parts.as_slice() else {
         panic!("expected one part");
     };
-    assert_eq!(clauses.len(), 2, "leading WITH should be elided");
-    assert!(matches!(clauses[0], Clause::Match { .. }));
+    assert_eq!(part.clauses.len(), 2, "leading WITH should be elided");
+    assert!(matches!(part.clauses[0], Clause::Match { .. }));
     assert_eq!(
         plan.match_strategy(0, 0),
         Some(MatchStrategy::MorselPipeline)
@@ -68,11 +67,11 @@ fn pokec_q35_tuned_elides_with_and_selects_morsel_pipeline() {
 #[test]
 fn leading_list_literal_is_propagated_and_elided() {
     let plan = plan_of("WITH [1, 2, 3] AS ids MATCH (n:User) WHERE n.id IN ids RETURN n.id");
-    let [clauses] = plan.parts.as_slice() else {
+    let [part] = plan.parts.as_slice() else {
         panic!("expected one part");
     };
-    assert_eq!(clauses.len(), 2);
-    let Clause::Match { where_clause, .. } = &clauses[0] else {
+    assert_eq!(part.clauses.len(), 2);
+    let Clause::Match { where_clause, .. } = &part.clauses[0] else {
         panic!("expected MATCH at index 0");
     };
     let Some(Expr::Binary { right, .. }) = where_clause else {
@@ -86,10 +85,12 @@ fn leading_list_literal_is_propagated_and_elided() {
 
 #[test]
 fn leading_parameter_is_propagated_when_used_and_preserved_when_unused() {
-    let used = plan_of("WITH $param AS r MATCH (n:User {region: r}) RETURN count(*) AS c");
-    assert_eq!(used.parts[0].len(), 2, "used $param WITH should be elided");
+    let used = assert_leading_with_elided(
+        "WITH $param AS r MATCH (n:User {region: r}) RETURN count(*) AS c",
+    );
+    assert!(matches!(used.parts[0].clauses[0], Clause::Match { .. }));
     assert_eq!(plan_parameter_names(&used), vec!["param"]);
-    if let Clause::Match { patterns, .. } = &used.parts[0][0] {
+    if let Clause::Match { patterns, .. } = &used.parts[0].clauses[0] {
         assert_eq!(
             patterns[0].nodes[0].properties,
             Some(Expr::Map(vec![(
@@ -101,12 +102,8 @@ fn leading_parameter_is_propagated_when_used_and_preserved_when_unused() {
         panic!("expected MATCH at index 0");
     }
 
+    assert_leading_with_kept(&["WITH $unused AS r MATCH (n:User) RETURN count(*) AS c"]);
     let unused = plan_of("WITH $unused AS r MATCH (n:User) RETURN count(*) AS c");
-    assert_eq!(
-        unused.parts[0].len(),
-        3,
-        "unused $param WITH must not be elided"
-    );
     assert_eq!(plan_parameter_names(&unused), vec!["unused"]);
 }
 
@@ -114,10 +111,22 @@ fn assert_leading_with_kept(cases: &[&str]) {
     for cypher in cases {
         let plan = plan_of(cypher);
         assert!(
-            matches!(plan.parts[0][0], Clause::With { .. }),
+            matches!(plan.parts[0].clauses[0], Clause::With { .. }),
             "expected leading WITH preserved for: {cypher}"
         );
     }
+}
+
+/// The mirror policy's twin of [`assert_leading_with_kept`]: the
+/// statement's leading clause is no longer a `With` — the const-`WITH`
+/// elision happened. Returns the plan for the test's own shape asserts.
+fn assert_leading_with_elided(cypher: &str) -> crate::LogicalPlan {
+    let plan = plan_of(cypher);
+    assert!(
+        !matches!(plan.parts[0].clauses[0], Clause::With { .. }),
+        "expected leading WITH elided for: {cypher}"
+    );
+    plan
 }
 
 #[test]
@@ -130,12 +139,12 @@ fn declines_return_star_and_with_star() {
 
 #[test]
 fn declines_unaliased_return_referencing_bound_var_and_preserves_column_names() {
+    assert_leading_with_kept(&[r#"WITH "x" AS r MATCH (a) RETURN r"#]);
     let bare = plan_of(r#"WITH "x" AS r MATCH (a) RETURN r"#);
-    assert!(matches!(bare.parts[0][0], Clause::With { .. }));
     assert_eq!(plan_output_names_expect(&bare), vec!["r"]);
 
+    assert_leading_with_kept(&[r#"WITH "x" AS r MATCH (a) RETURN r + "!""#]);
     let compound = plan_of(r#"WITH "x" AS r MATCH (a) RETURN r + "!""#);
-    assert!(matches!(compound.parts[0][0], Clause::With { .. }));
     assert_eq!(plan_output_names_expect(&compound), vec![r#"r + "!""#]);
 }
 
@@ -162,9 +171,10 @@ fn declines_call_subqueries() {
 
 #[test]
 fn respects_lexical_shadowing_in_list_comprehension() {
-    let plan = plan_of("WITH 99 AS x MATCH (a) RETURN [x IN [1, 2] | x] AS xs, x AS outer");
-    assert_eq!(plan.parts[0].len(), 2, "leading WITH should be elided");
-    let Clause::Return { items, .. } = &plan.parts[0][1] else {
+    let plan = assert_leading_with_elided(
+        "WITH 99 AS x MATCH (a) RETURN [x IN [1, 2] | x] AS xs, x AS outer",
+    );
+    let Clause::Return { items, .. } = &plan.parts[0].clauses[1] else {
         panic!("expected RETURN at index 1");
     };
     let Expr::ListComp {
@@ -187,18 +197,14 @@ fn respects_lexical_shadowing_in_list_comprehension() {
 
 #[test]
 fn stops_substituting_after_subsequent_with_shadows_variable() {
-    let plan = plan_of(
+    let plan = assert_leading_with_elided(
         "WITH 1 AS r MATCH (a {v: r}) WITH a.other AS r MATCH (b {v: r}) RETURN count(*) AS c",
     );
-    assert_eq!(
-        plan.parts[0].len(),
-        4,
-        "leading WITH elided, 4 clauses remain"
-    );
+    assert_eq!(plan.parts[0].clauses.len(), 4, "4 clauses remain");
     let Clause::Match {
         patterns: first_pats,
         ..
-    } = &plan.parts[0][0]
+    } = &plan.parts[0].clauses[0]
     else {
         panic!("expected first MATCH at index 0");
     };
@@ -210,7 +216,7 @@ fn stops_substituting_after_subsequent_with_shadows_variable() {
     let Clause::Match {
         patterns: second_pats,
         ..
-    } = &plan.parts[0][2]
+    } = &plan.parts[0].clauses[2]
     else {
         panic!("expected second MATCH at index 2");
     };
@@ -232,7 +238,7 @@ fn next_stage_leading_with_is_not_elided() {
     let plan = plan_of("CREATE (:Z) NEXT WITH 2 AS b MATCH (n) RETURN b AS out");
     let next = plan.next.as_deref().expect("expected NEXT stage");
     assert!(
-        matches!(next.parts[0][0], Clause::With { .. }),
+        matches!(next.parts[0].clauses[0], Clause::With { .. }),
         "NEXT stage leading WITH must never be elided"
     );
 }
@@ -243,9 +249,9 @@ fn set_and_remove_compound_targets_substitute_active_index() {
     use relate_names::SmallName;
 
     // Parsed Cypher compound targets: `SET ([n][i]).v = 1` and `REMOVE ([n][i]).v`.
-    let set_prop = plan_of("WITH 0 AS i MATCH (n) SET ([n][i]).v = 1 RETURN count(*) AS c");
-    assert_eq!(set_prop.parts[0].len(), 3, "leading WITH should be elided");
-    let Clause::Set { items } = &set_prop.parts[0][1] else {
+    let set_prop =
+        assert_leading_with_elided("WITH 0 AS i MATCH (n) SET ([n][i]).v = 1 RETURN count(*) AS c");
+    let Clause::Set { items } = &set_prop.parts[0].clauses[1] else {
         panic!("expected SET at index 1");
     };
     let SetItem::Property { target, .. } = &items[0] else {
@@ -260,13 +266,9 @@ fn set_and_remove_compound_targets_substitute_active_index() {
         "expected substituted index 0 in SET property target, got {target:?}"
     );
 
-    let remove_prop = plan_of("WITH 0 AS i MATCH (n) REMOVE ([n][i]).v RETURN count(*) AS c");
-    assert_eq!(
-        remove_prop.parts[0].len(),
-        3,
-        "leading WITH should be elided"
-    );
-    let Clause::Remove { items } = &remove_prop.parts[0][1] else {
+    let remove_prop =
+        assert_leading_with_elided("WITH 0 AS i MATCH (n) REMOVE ([n][i]).v RETURN count(*) AS c");
+    let Clause::Remove { items } = &remove_prop.parts[0].clauses[1] else {
         panic!("expected REMOVE at index 1");
     };
     let RemoveItem::Property { target } = &items[0] else {
@@ -316,7 +318,7 @@ fn set_and_remove_compound_targets_substitute_active_index() {
             }],
         },
     ];
-    crate::const_with::propagate_and_elide_leading_const_with(&mut clauses);
+    crate::const_with::propagate_and_elide_leading_const_with(&mut clauses, false);
     assert_eq!(clauses.len(), 2, "leading WITH should be elided");
     let Clause::Set { items: set_items } = &clauses[0] else {
         panic!("expected SET at index 0");
@@ -349,21 +351,15 @@ fn signed_numeric_literals_are_propagated_and_elided() {
         "WITH -1 AS x MATCH (n {v: x}) RETURN count(*) AS c",
         "WITH +2.5 AS x MATCH (n {v: x}) RETURN count(*) AS c",
     ] {
-        let plan = plan_of(cypher);
-        assert_eq!(
-            plan.parts[0].len(),
-            2,
-            "signed numeric literal WITH should be elided for: {cypher}"
-        );
-        assert!(matches!(plan.parts[0][0], Clause::Match { .. }));
+        let plan = assert_leading_with_elided(cypher);
+        assert!(matches!(plan.parts[0].clauses[0], Clause::Match { .. }));
     }
 }
 
 #[test]
 fn map_projection_shorthand_rewrites_when_aliased_and_declines_when_unaliased() {
-    let aliased = plan_of(r#"WITH "x" AS r MATCH (a) RETURN a { r } AS m"#);
-    assert_eq!(aliased.parts[0].len(), 2, "aliased map projection elides");
-    let Clause::Return { items, .. } = &aliased.parts[0][1] else {
+    let aliased = assert_leading_with_elided(r#"WITH "x" AS r MATCH (a) RETURN a { r } AS m"#);
+    let Clause::Return { items, .. } = &aliased.parts[0].clauses[1] else {
         panic!("expected RETURN at index 1");
     };
     let Expr::MapProjection {
@@ -382,18 +378,15 @@ fn map_projection_shorthand_rewrites_when_aliased_and_declines_when_unaliased() 
         proj_items[0]
     );
 
-    let unaliased = plan_of(r#"WITH "x" AS r MATCH (a) RETURN a { r }"#);
-    assert!(
-        matches!(unaliased.parts[0][0], Clause::With { .. }),
-        "unaliased RETURN referencing active `r` inside map projection must decline"
-    );
+    assert_leading_with_kept(&[r#"WITH "x" AS r MATCH (a) RETURN a { r }"#]);
 }
 
 #[test]
 fn return_alias_shadows_leading_with_binding_in_order_by() {
-    let plan = plan_of(r#"WITH "x" AS r MATCH (a {region: r}) RETURN a.x AS r ORDER BY r"#);
-    assert_eq!(plan.parts[0].len(), 2, "leading WITH should be elided");
-    let Clause::Return { order, .. } = &plan.parts[0][1] else {
+    let plan = assert_leading_with_elided(
+        r#"WITH "x" AS r MATCH (a {region: r}) RETURN a.x AS r ORDER BY r"#,
+    );
+    let Clause::Return { order, .. } = &plan.parts[0].clauses[1] else {
         panic!("expected RETURN at index 1");
     };
     assert!(
@@ -405,20 +398,19 @@ fn return_alias_shadows_leading_with_binding_in_order_by() {
 
 #[test]
 fn union_elides_leading_const_with_on_eligible_arm_only() {
-    let plan = plan_of(
+    let plan = assert_leading_with_elided(
         r#"WITH "x" AS r MATCH (a:User {region: r}) RETURN a.id AS id
            UNION ALL
            MATCH (b:User) RETURN b.id AS id"#,
     );
     assert_eq!(plan.parts.len(), 2);
+    assert!(matches!(plan.parts[0].clauses[0], Clause::Match { .. }));
     assert_eq!(
-        plan.parts[0].len(),
+        plan.parts[1].clauses.len(),
         2,
-        "first UNION arm elides leading WITH"
+        "second UNION arm stays intact"
     );
-    assert!(matches!(plan.parts[0][0], Clause::Match { .. }));
-    assert_eq!(plan.parts[1].len(), 2, "second UNION arm stays intact");
-    assert!(matches!(plan.parts[1][0], Clause::Match { .. }));
+    assert!(matches!(plan.parts[1].clauses[0], Clause::Match { .. }));
 }
 
 #[test]
@@ -429,9 +421,5 @@ fn oversized_list_literal_declines_cleanly() {
         .join(", ");
     let cypher =
         format!("WITH [{elems}] AS big MATCH (n:User) WHERE n.id IN big RETURN count(*) AS c");
-    let plan = plan_of(&cypher);
-    assert!(
-        matches!(plan.parts[0][0], Clause::With { .. }),
-        "oversized constant list exceeding MAX_CONST_EXPR_NODES must decline"
-    );
+    assert_leading_with_kept(&[&cypher]);
 }

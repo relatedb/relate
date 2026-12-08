@@ -3,16 +3,22 @@
 use relate_core::{Error, Result};
 use relate_front::validate::WriteClause;
 use relate_ir::{
-    is_agg_expr, CallArgs, Clause, Expr, PathPattern, Query, RemoveItem, SetItem, YieldItems,
+    CallArgs, Clause, Expr, OrderItem, PathPattern, Query, RemoveItem, SetItem, YieldItems,
 };
 use relate_names::SmallName;
 
 use crate::agg::{
-    check_agg_projections, check_aggregating_subclause, check_where_subclause, reject_agg_in_pred,
-    reject_order_by_agg, SubclauseScope,
+    check_agg_projections_scoped, check_aggregating_subclause, check_where_subclause,
+    refuse_aggregation, reject_agg_in_pred, reject_order_by_agg, relaxed_imports, SubclauseScope,
 };
-use crate::binding::{bind_create_path, bind_path, projected_bindings, Binding, Env, EnvBridge};
-use crate::expr_check::{check_expr, check_nonneg_int_arg, check_pred, is_delete_target};
+use crate::binding::{
+    bind_create_path, bind_path, projected_bindings, refuse_value_const_rebind, resolve_bound,
+    Binding, Env, EnvBridge,
+};
+use crate::expr_check::{
+    check_expr, check_nonneg_int_arg, check_pred, is_delete_target,
+    reject_label_target_on_non_node, ExprCtx,
+};
 use crate::names::catalog_output_names;
 use crate::pattern::{
     check_juxtaposition, check_path_exprs, check_write_label_exprs, check_write_rels,
@@ -21,7 +27,7 @@ use crate::pattern::{
 
 use super::chain::validate_nested_body;
 use super::write::ClausePosition;
-use super::{check_remove_item, check_set_item};
+use super::{name_is_admissible, Scope};
 
 pub(super) fn check_catalog_clause(env: &mut Env, command: &relate_parser::Clause) -> Result<()> {
     for name in catalog_output_names(command) {
@@ -32,8 +38,7 @@ pub(super) fn check_catalog_clause(env: &mut Env, command: &relate_parser::Claus
 }
 
 pub(super) fn check_match_clause(
-    env: &mut Env,
-    shadowable: &std::collections::HashSet<String>,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     clause: &Clause,
 ) -> Result<()> {
@@ -48,44 +53,33 @@ pub(super) fn check_match_clause(
     };
     let mut group_names = std::collections::HashSet::new();
     for pattern in patterns {
-        collect_qpp_group_names(&pattern.elements, &mut group_names, env)?;
+        collect_qpp_group_names(&pattern.elements, &mut group_names, &scope.env)?;
     }
-    crate::pattern::check_shortest_path_bound_relationships(patterns, env, shadowable)?;
+    crate::pattern::check_shortest_path_bound_relationships(
+        patterns,
+        &scope.env,
+        &scope.shadowable,
+    )?;
     for p in patterns {
         check_juxtaposition(p)?;
-        bind_path(env, p, shadowable)?;
+        bind_path(&mut scope.env, p, &scope.shadowable)?;
     }
     for p in patterns {
-        check_path_exprs(env, is_write_procedure, p)?;
+        check_path_exprs(scope.expr_ctx(), is_write_procedure, p)?;
     }
-    // One MATCH's outer WHERE may arrive split in two (ADR-0678): the
-    // pattern half stays in `where_clause`, the score-referencing half
-    // rides the SEARCH clause's `post_where`. Both halves go through
-    // the same WHERE policy, stated once in [`check_match_where`].
     if let Some(search) = search {
-        // Every value expression of the (possibly nested, CIP-278) source
-        // tree — the control slots and the CIP-240 decomposed predicates'
-        // RHS. The source may read any variable this MATCH's own pattern
-        // binds (`(seed:Person), (p:Person) SEARCH p IN (… FOR seed.bio …)`),
-        // so it is checked after the pattern variables enter scope — the
-        // same scope the executor's per-row, pattern-first evaluation sees.
-        // The binding variable itself is excluded by the
-        // self-reference check in the front end, which runs first.
         for expr in search.spec.exprs() {
-            check_expr(env, is_write_procedure, expr)?;
+            check_expr(scope.expr_ctx(), is_write_procedure, expr)?;
         }
         if let Some(score_var) = &search.score_var {
-            env.insert_name(score_var.clone(), Binding::Value);
+            scope.env.insert_name(score_var.clone(), Binding::Value);
         }
-        // The score half of the split WHERE: checked after the score
-        // variable enters scope — its one defining read — under the
-        // same policy as the pattern half.
         if let Some(post) = &search.post_where {
-            check_match_where(env, is_write_procedure, post)?;
+            check_match_where(scope.expr_ctx(), is_write_procedure, post)?;
         }
     }
     if let Some(w) = where_clause {
-        check_match_where(env, is_write_procedure, w)?;
+        check_match_where(scope.expr_ctx(), is_write_procedure, w)?;
     }
 
     Ok(())
@@ -102,12 +96,12 @@ pub(super) fn check_match_clause(
 /// single WHERE and both halves of a SEARCH MATCH's split outer WHERE
 /// (ADR-0678) alike.
 fn check_match_where(
-    env: &mut Env,
+    ctx: ExprCtx<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     w: &Expr,
 ) -> Result<()> {
     reject_agg_in_pred(w)?;
-    check_pred(env, is_write_procedure, w)
+    check_pred(ctx, is_write_procedure, w)
 }
 
 /// The one write-clause pattern sequence, shared by CREATE and MERGE:
@@ -122,8 +116,7 @@ fn check_match_where(
 /// comma-separated patterns always had; MERGE's single pattern
 /// degenerates to the same sequence).
 fn check_write_patterns(
-    env: &mut Env,
-    shadowable: &std::collections::HashSet<String>,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     patterns: &[PathPattern],
     clause: WriteClause,
@@ -131,37 +124,30 @@ fn check_write_patterns(
     for p in patterns {
         check_juxtaposition(p)?;
     }
-    let input_env = env.clone();
+    let input_env = scope.env.clone();
+    let input_ctx = scope.expr_ctx().with_env(&input_env);
     for p in patterns {
         check_write_rels(p, clause)?;
-        check_write_label_exprs(&input_env, is_write_procedure, p)?;
+        check_write_label_exprs(input_ctx, is_write_procedure, p)?;
     }
     for p in patterns {
-        bind_create_path(env, p, shadowable)?;
-        check_path_exprs(env, is_write_procedure, p)?;
+        bind_create_path(&mut scope.env, p, &scope.shadowable)?;
+        check_path_exprs(scope.expr_ctx(), is_write_procedure, p)?;
     }
 
     Ok(())
 }
 
 pub(super) fn check_create_clause(
-    env: &mut Env,
-    shadowable: &std::collections::HashSet<String>,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     patterns: &[PathPattern],
 ) -> Result<()> {
-    check_write_patterns(
-        env,
-        shadowable,
-        is_write_procedure,
-        patterns,
-        WriteClause::Create,
-    )
+    check_write_patterns(scope, is_write_procedure, patterns, WriteClause::Create)
 }
 
 pub(super) fn check_merge_clause(
-    env: &mut Env,
-    shadowable: &std::collections::HashSet<String>,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     clause: &Clause,
 ) -> Result<()> {
@@ -174,21 +160,20 @@ pub(super) fn check_merge_clause(
         unreachable!("clause arm");
     };
     check_write_patterns(
-        env,
-        shadowable,
+        scope,
         is_write_procedure,
         std::slice::from_ref(pattern),
         WriteClause::Merge,
     )?;
     for item in on_create.iter().chain(on_match.iter()) {
-        check_set_item(env, is_write_procedure, item)?;
+        check_set_item(scope.expr_ctx(), is_write_procedure, item)?;
     }
 
     Ok(())
 }
 
 pub(super) fn check_call_clause(
-    env: &mut Env,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     position: ClausePosition<'_>,
     args: &CallArgs,
@@ -196,39 +181,24 @@ pub(super) fn check_call_clause(
     where_clause: Option<&Expr>,
 ) -> Result<()> {
     for a in args.args() {
-        check_expr(env, is_write_procedure, a)?;
-        if is_agg_expr(a) {
-            return Err(Error::syntax(
-                "InvalidAggregation: aggregations are not allowed in CALL arguments",
-            ));
-        }
+        check_expr(scope.expr_ctx(), is_write_procedure, a)?;
+        refuse_aggregation(a, "CALL arguments")?;
     }
-    // The IR backstop of the front end's call-site rule: it sees one part
-    // only, so it judges by the part's own substantive clauses — never
-    // stricter than the front end, which owns the whole-statement rule.
     let star = matches!(yield_items, YieldItems::Star);
     if star && !position.is_lone_substantive() {
         return Err(Error::syntax(
             "UnexpectedSyntax: YIELD * is not allowed in in-query CALL",
         ));
     }
-    // Shadow before duplicate, with the same messages as the front's shared
-    // yield-binding policy: the front rejects both before lowering, so this
-    // is the backstop for a hand-built IR and must not drift from it.
-    for name in yield_items.effective_names() {
-        if env.contains_name(name) {
-            return Err(name.with_str(Error::duplicate_variable));
-        }
-    }
     let mut seen = std::collections::HashSet::new();
     for name in yield_items.effective_names() {
-        if !seen.insert(name.clone()) {
+        if !name_is_admissible(&scope.env, &mut seen, name) {
             return Err(name.with_str(Error::duplicate_variable));
         }
-        env.insert_name(name.clone(), Binding::Value);
+        scope.env.insert_name(name.clone(), Binding::Value);
     }
     if let Some(predicate) = where_clause {
-        check_pred(env, is_write_procedure, predicate)?;
+        check_pred(scope.expr_ctx(), is_write_procedure, predicate)?;
     }
 
     Ok(())
@@ -250,12 +220,12 @@ fn is_label_predicate(e: &Expr) -> bool {
 }
 
 pub(super) fn check_delete_clause(
-    env: &mut Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     expressions: &[Expr],
 ) -> Result<()> {
     for e in expressions {
-        check_expr(env, is_write_procedure, e)?;
+        check_expr(scope.expr_ctx(), is_write_procedure, e)?;
         if is_label_predicate(e) {
             return Err(Error::syntax(
                 "InvalidDelete: cannot delete a literal or label expression",
@@ -267,7 +237,7 @@ pub(super) fn check_delete_clause(
             ));
         }
         if let Expr::Variable(v) = e {
-            if env.get_name(v).is_some_and(|b| b.is_statically_non_map()) {
+            if resolve_bound(&scope.env, v)?.is_statically_non_map() {
                 return Err(Error::syntax("InvalidDelete: cannot delete a non-entity"));
             }
         }
@@ -276,34 +246,143 @@ pub(super) fn check_delete_clause(
     Ok(())
 }
 
+/// `SET x:Label` / `SET labels(x) = …`'s compile-time non-node rejection
+/// text (REL8-2781): a label target whose binding is a statically-known
+/// non-node kind rejects at plan time — the phase and class the
+/// reference's semantic analysis rejects with (live 2026.10.1, probed:
+/// `Neo.ClientError.Statement.SyntaxError`, worded `Type mismatch:
+/// expected Node but was <kind>` there) — so a zero-row statement fails
+/// exactly like a matching one. Owned here, the gate's one home: the
+/// executor's resolver answers the runtime half (a per-row `TypeError`
+/// naming the found value) and never reads this text.
+const SET_LABEL_TARGET_ERR: &str = "SET labels() requires a node";
+
+/// `REMOVE x:Label`'s twin of [`SET_LABEL_TARGET_ERR`]: the reference
+/// rejects the REMOVE spelling with the same phase, class and sentence
+/// shape as SET's (probed), so the gate keeps the per-verb authored pair.
+const REMOVE_LABEL_TARGET_ERR: &str = "REMOVE labels requires a node";
+
+/// One `SET` item's per-item half — the SET clause's and MERGE's
+/// `ON CREATE`/`ON MATCH` lists both validate item by item through it.
+fn check_set_item(
+    ctx: ExprCtx<'_>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    item: &relate_ir::SetItem,
+) -> Result<()> {
+    match item {
+        relate_ir::SetItem::Property { target, value }
+        | relate_ir::SetItem::ReplaceAll { target, value }
+        | relate_ir::SetItem::MergeMap { target, value } => {
+            check_expr(ctx, is_write_procedure, target)?;
+            check_expr(ctx, is_write_procedure, value)?;
+        }
+        relate_ir::SetItem::Labels { target, .. } => {
+            check_expr(ctx, is_write_procedure, target)?;
+            reject_label_target_on_non_node(ctx.env, target, SET_LABEL_TARGET_ERR)?;
+        }
+        relate_ir::SetItem::LabelsFunction { target, value, .. } => {
+            check_expr(ctx, is_write_procedure, target)?;
+            reject_label_target_on_non_node(ctx.env, target, SET_LABEL_TARGET_ERR)?;
+            check_expr(ctx, is_write_procedure, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// One `REMOVE` item's per-item half, beside [`check_set_item`].
+fn check_remove_item(
+    ctx: ExprCtx<'_>,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
+    item: &relate_ir::RemoveItem,
+) -> Result<()> {
+    match item {
+        relate_ir::RemoveItem::Property { target } => {
+            check_expr(ctx, is_write_procedure, target)?;
+        }
+        relate_ir::RemoveItem::Labels { target, .. } => {
+            check_expr(ctx, is_write_procedure, target)?;
+            reject_label_target_on_non_node(ctx.env, target, REMOVE_LABEL_TARGET_ERR)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_set_clause(
-    env: &mut Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     items: &[SetItem],
 ) -> Result<()> {
     for item in items {
-        check_set_item(env, is_write_procedure, item)?;
+        check_set_item(scope.expr_ctx(), is_write_procedure, item)?;
     }
 
     Ok(())
 }
 
 pub(super) fn check_remove_clause(
-    env: &mut Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     items: &[RemoveItem],
 ) -> Result<()> {
     for item in items {
-        check_remove_item(env, is_write_procedure, item)?;
+        check_remove_item(scope.expr_ctx(), is_write_procedure, item)?;
     }
 
     Ok(())
 }
 
-pub(super) fn check_with_clause(
-    env: &mut Env,
+/// LET's own rebinding policy: a `LET` item re-binds a name the scope
+/// already carries (`VariableAlreadyBound`) and may not aggregate
+/// ([`crate::agg::refuse_aggregation`], the one binding-site gate) —
+/// stated apart from the `WITH` projection policy it shares a clause
+/// shape with, so each rule reads on its own.
+fn check_let_rebinding(items: &[relate_ir::Projection], scope: &Scope) -> Result<()> {
+    for item in items.iter().filter(|item| !matches!(item.expr, Expr::Star)) {
+        let Some(name) = item.alias.as_ref() else {
+            continue;
+        };
+        if scope.env.contains_name(name) {
+            return Err(Error::syntax(format!(
+                "VariableAlreadyBound: LET cannot rebind `{name}`"
+            )));
+        }
+        refuse_aggregation(&item.expr, "LET")?;
+    }
+    Ok(())
+}
+
+/// The ORDER BY / SKIP / LIMIT subclause battery a `WITH` and a `RETURN`
+/// share, one spelling: every ORDER BY key passes the aggregating-scope
+/// check ([`check_aggregating_subclause`]) and is checked as an
+/// expression over the boundary's order-key environment, and SKIP /
+/// LIMIT are checked and must be non-negative integers. An empty
+/// battery is a no-op.
+fn check_order_skip_limit(
+    order: &[OrderItem],
+    skip: Option<&Expr>,
+    limit: Option<&Expr>,
+    order_ctx: ExprCtx<'_>,
+    subclauses: &SubclauseScope<'_>,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    imports: &crate::agg::Imports,
+) -> Result<()> {
+    for o in order {
+        check_aggregating_subclause(subclauses, &o.expr, "ORDER BY")?;
+        check_expr(order_ctx, is_write_procedure, &o.expr)?;
+    }
+    if let Some(s) = skip {
+        check_expr(order_ctx, is_write_procedure, s)?;
+        check_nonneg_int_arg(s)?;
+    }
+    if let Some(l) = limit {
+        check_expr(order_ctx, is_write_procedure, l)?;
+        check_nonneg_int_arg(l)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_with_clause(
+    scope: &mut Scope,
+    is_write_procedure: &mut impl FnMut(&str) -> bool,
     clause: &Clause,
 ) -> Result<()> {
     let Clause::With {
@@ -321,23 +400,7 @@ pub(super) fn check_with_clause(
         unreachable!("clause arm");
     };
     if *origin == relate_ir::WithOrigin::Let {
-        for item in items.iter().filter(|item| !matches!(item.expr, Expr::Star)) {
-            // A LET item without an alias is the bare-variable form;
-            // only an aliased one can rebind a name.
-            let Some(name) = item.alias.as_ref() else {
-                continue;
-            };
-            if env.contains_name(name) {
-                return Err(Error::syntax(format!(
-                    "VariableAlreadyBound: LET cannot rebind `{name}`"
-                )));
-            }
-            if is_agg_expr(&item.expr) {
-                return Err(Error::syntax(
-                    "InvalidAggregation: aggregations are not allowed in LET",
-                ));
-            }
-        }
+        check_let_rebinding(items, scope)?;
     }
     let mut seen = std::collections::HashMap::new();
     for (i, item) in items.iter().enumerate() {
@@ -350,6 +413,7 @@ pub(super) fn check_with_clause(
             ));
         }
         let name = item.output_name(i);
+        refuse_value_const_rebind(&scope.value.consts, &name, &item.expr)?;
         if seen.contains_key(&name) {
             return Err(Error::syntax(format!(
                 "ColumnNameConflict: `{name}` is already defined"
@@ -358,75 +422,64 @@ pub(super) fn check_with_clause(
         seen.insert(name, ());
     }
     for item in items {
-        check_expr(env, is_write_procedure, &item.expr)?;
+        check_expr(scope.expr_ctx(), is_write_procedure, &item.expr)?;
     }
-    // ADR-0453: an import stays a per-row constant only while this
-    // projection still carries it — a `WITH` that drops the name demotes it
-    // back to the ordinary grouping-key discipline
-    // (CollectListConcat "unprojected outer variable in a CALL subquery").
     let has_star = items.iter().any(|item| matches!(item.expr, Expr::Star));
-    // The projection's one scope derivation: the subclause environment is
-    // the incoming scope extended with the items' re-bindings, and the
-    // post-clause scope is that same item map — under `*` the star carries
-    // the incoming scope through, so the subclause environment already is
-    // the continuation ([`projected_bindings`], the shared per-item rule).
-    // Derived once, above the import filter: the effective imports, the
-    // subclause environment and the continuation all read this map.
-    let projected = projected_bindings(env, items);
-    let effective_imports: crate::agg::Imports = imports
+    let projected = projected_bindings(&scope.env, items);
+    // ADR-0453: an import stays a per-row constant only while this
+    // projection still carries it — a `WITH` that drops the name demotes
+    // it back to the ordinary grouping-key discipline
+    // (CollectListConcat "unprojected outer variable in a CALL subquery").
+    // The VALUE constants ride the scope's facts, never this set: they
+    // are per-row constants whatever the projection carries, so the
+    // aggregation checks admit them through their own relaxed set.
+    let effective: crate::agg::Imports = scope
+        .imports
         .iter()
-        .filter(|n| (has_star && env.contains_key(*n)) || projected.contains_key(*n))
+        .filter(|n| (has_star && scope.env.contains_key(*n)) || projected.contains_key(*n))
         .cloned()
         .collect();
-    check_agg_projections(items, group_by.as_deref(), &effective_imports, env)?;
-    let mut order_env = env.clone();
+    check_agg_projections_scoped(
+        items,
+        group_by.as_deref(),
+        &effective,
+        &scope.env,
+        &scope.value,
+    )?;
+    let mut order_env = scope.env.clone();
     order_env.extend(projected.clone());
-    let next = if has_star {
-        order_env.clone()
-    } else {
-        projected
-    };
-    // The clause's one subclause context, built once at the boundary over
-    // the clause's own import set (an enclosing scope's import stays a
-    // per-row constant for the non-aggregating subclauses even when this
-    // projection drops the name — the imported name is not a row of this
-    // clause's input at all, AggregationAcceptance "Should find constants
-    // in subclause expression in an aggregating projection clause"); the
-    // aggregating keys' demoted set (an import stays a per-row constant
-    // only while this projection still carries it, CollectListConcat
-    // "unprojected outer variable in a CALL subquery") is the explicit
-    // import parameter those two checks take.
-    let subclauses = SubclauseScope::new(items, group_by.as_deref(), *distinct, imports, env);
-    reject_order_by_agg(&subclauses, order, &effective_imports)?;
-    for o in order {
-        check_aggregating_subclause(&subclauses, &o.expr, "ORDER BY")?;
-        check_expr(&order_env, is_write_procedure, &o.expr)?;
-    }
-    if let Some(s) = skip {
-        check_expr(&order_env, is_write_procedure, s)?;
-        check_nonneg_int_arg(s)?;
-    }
-    if let Some(l) = limit {
-        check_expr(&order_env, is_write_procedure, l)?;
-        check_nonneg_int_arg(l)?;
-    }
+    // The non-aggregating subclauses read the clause's own per-row-constant
+    // set: the whole declared import set plus the VALUE constants — the
+    // projection's carrying decisions do not demote a constant.
+    let carried = relaxed_imports(&scope.imports, &scope.value.consts);
+    let subclauses =
+        SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
+    // The aggregating keys read the demoted set: a declared import this
+    // projection drops loses its per-row-constant standing, a VALUE
+    // constant never does.
+    let demoted = relaxed_imports(&effective, &scope.value.consts);
+    reject_order_by_agg(&subclauses, order, &demoted)?;
+    let order_ctx = scope.expr_ctx().with_env(&order_env);
+    check_order_skip_limit(
+        order,
+        skip.as_ref(),
+        limit.as_ref(),
+        order_ctx,
+        &subclauses,
+        is_write_procedure,
+    )?;
     if let Some(w) = where_clause {
-        // ADR-0453's WHERE twin of the ORDER BY gate: HAVING semantics
-        // after an aggregating (or DISTINCT) WITH, the InvalidAggregation
-        // rejection otherwise, the demoted import set for the aggregating
-        // keys.
-        check_where_subclause(&subclauses, &effective_imports, w)?;
-        check_pred(&order_env, is_write_procedure, w)?;
+        check_where_subclause(&subclauses, &demoted, w)?;
+        check_pred(order_ctx, is_write_procedure, w)?;
     }
-    *env = next;
+    scope.advance_with_projection(projected, has_star);
 
     Ok(())
 }
 
 pub(super) fn check_return_clause(
-    env: &mut Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
-    imports: &crate::agg::Imports,
     clause: &Clause,
 ) -> Result<()> {
     let Clause::Return {
@@ -441,9 +494,9 @@ pub(super) fn check_return_clause(
     else {
         unreachable!("clause arm");
     };
-    // 42I37: `RETURN *` expands the incoming scope, so it needs one --
-    // alone (`RETURN *`) or beside other items (`RETURN *, 1 AS x`).
-    if items.iter().any(|item| matches!(item.expr, Expr::Star)) && env.is_empty() {
+    if items.iter().any(|item| matches!(item.expr, Expr::Star))
+        && crate::names::star_expands_nothing(scope.env.keys(), &scope.value.star_excluded)
+    {
         return Err(Error::syntax(
             "NoVariablesInScope: RETURN * requires variables in scope",
         ));
@@ -461,62 +514,61 @@ pub(super) fn check_return_clause(
         seen.insert(name, ());
     }
     for item in items {
-        check_expr(env, is_write_procedure, &item.expr)?;
+        check_expr(scope.expr_ctx(), is_write_procedure, &item.expr)?;
     }
-    check_agg_projections(items, group_by.as_deref(), imports, env)?;
-    // The clause's one subclause context, built once: the aggregating
-    // gate, the grouping keys and the output names are derived here and
-    // every subclause check below reads them.
-    let subclauses = SubclauseScope::new(items, group_by.as_deref(), *distinct, imports, env);
-    reject_order_by_agg(&subclauses, order, imports)?;
-    // The order-key environment: the incoming scope extended with the
-    // projection's re-bindings — the same derivation the WITH twin builds.
-    // DISTINCT (and aggregation) restrict which keys the subclause may
-    // name through the one leaf discipline ([`check_aggregating_subclause`],
-    // REL8-1868); the environment resolves everything it admits.
-    // The environment is derived only when something reads it — an ORDER
-    // BY key, SKIP or LIMIT — so a plain terminal RETURN pays neither
-    // the scope clone nor the per-item output-name inserts.
+    check_agg_projections_scoped(
+        items,
+        group_by.as_deref(),
+        &scope.imports,
+        &scope.env,
+        &scope.value,
+    )?;
+    // A `RETURN`'s subclauses read the clause's own per-row-constant set,
+    // undemoted: the declared imports plus the VALUE constants.
+    let carried = relaxed_imports(&scope.imports, &scope.value.consts);
+    let subclauses =
+        SubclauseScope::new(items, group_by.as_deref(), *distinct, &carried, &scope.env);
+    reject_order_by_agg(&subclauses, order, &carried)?;
     if !order.is_empty() || skip.is_some() || limit.is_some() {
-        let mut order_env = env.clone();
-        order_env.extend(projected_bindings(env, items));
-        for o in order {
-            check_aggregating_subclause(&subclauses, &o.expr, "ORDER BY")?;
-            check_expr(&order_env, is_write_procedure, &o.expr)?;
-        }
-        if let Some(s) = skip {
-            check_expr(&order_env, is_write_procedure, s)?;
-            check_nonneg_int_arg(s)?;
-        }
-        if let Some(l) = limit {
-            check_expr(&order_env, is_write_procedure, l)?;
-            check_nonneg_int_arg(l)?;
-        }
+        let mut order_env = scope.env.clone();
+        order_env.extend(projected_bindings(&scope.env, items));
+        check_order_skip_limit(
+            order,
+            skip.as_ref(),
+            limit.as_ref(),
+            scope.expr_ctx().with_env(&order_env),
+            &subclauses,
+            is_write_procedure,
+        )?;
     }
 
     Ok(())
 }
 
 pub(super) fn check_unwind_clause(
-    env: &mut Env,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     expression: &Expr,
     alias: &SmallName,
 ) -> Result<()> {
-    check_expr(env, is_write_procedure, expression)?;
-    env.insert_name(alias.clone(), Binding::of_unwind_source(expression));
+    check_expr(scope.expr_ctx(), is_write_procedure, expression)?;
+    scope.refuse_value_const_shadow(alias)?;
+    scope
+        .env
+        .insert_name(alias.clone(), Binding::of_unwind_source(expression));
 
     Ok(())
 }
 
 pub(super) fn check_load_csv_clause(
-    env: &mut Env,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     url: &Expr,
     variable: &SmallName,
 ) -> Result<()> {
-    check_expr(env, is_write_procedure, url)?;
-    env.insert_name(variable.clone(), Binding::Map);
+    check_expr(scope.expr_ctx(), is_write_procedure, url)?;
+    scope.refuse_value_const_shadow(variable)?;
+    scope.env.insert_name(variable.clone(), Binding::Map);
 
     Ok(())
 }
@@ -531,11 +583,11 @@ pub(super) fn check_load_csv_clause(
 fn check_conditional_arm(
     predicate: Option<&Expr>,
     query: &Query,
-    env: &Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
 ) -> Result<Vec<String>> {
     if let Some(predicate) = predicate {
-        check_pred(env, is_write_procedure, predicate)?;
+        check_pred(scope.expr_ctx(), is_write_procedure, predicate)?;
     }
     super::refuse_unaliased_terminal_returns(
         query,
@@ -543,16 +595,14 @@ fn check_conditional_arm(
     )?;
     super::chain::validate_query_with_env(
         query,
-        super::chain::StageSeed::branch(env.clone()),
+        super::chain::StageSeed::branch(scope),
         is_write_procedure,
-        // The arm body's final clause is the arm's own conclusion — its
-        // return/update discipline — so the conclude rule judges it.
         super::chain::ConcludingScope::Judged,
     )
 }
 
 pub(super) fn check_conditional_clause(
-    env: &mut Env,
+    scope: &mut Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     clause: &Clause,
 ) -> Result<()> {
@@ -563,51 +613,44 @@ pub(super) fn check_conditional_clause(
     else {
         unreachable!("clause arm");
     };
-    // The 42N3A compatibility rule first, as its own pass — the
-    // conditional module's refuse_mixed_arm_classes states the
-    // precedence — then the per-arm rules: each body shares the
-    // enclosing scope, and the first body's column list is the shape
-    // every later one must match.
     super::conditional::refuse_mixed_arm_classes(
         branches,
         else_query.as_deref(),
         is_write_procedure,
     )?;
     let mut bodies = relate_ir::try_conditional_arm_bodies(branches, else_query.as_deref())?;
-    // The first arm sets the shape; the fallible enumeration refused the
-    // branchless conditional before this point, so the first body is
-    // known present — no Option to paper over.
     let (predicate, first) = bodies
         .next()
         .expect("the fallible arm enumeration refused the branchless conditional");
-    let expected = check_conditional_arm(predicate, first, env, is_write_procedure)?;
+    let expected = check_conditional_arm(predicate, first, scope, is_write_procedure)?;
     for (predicate, query) in bodies {
-        let names = check_conditional_arm(predicate, query, env, is_write_procedure)?;
+        let names = check_conditional_arm(predicate, query, scope, is_write_procedure)?;
         if expected != names {
             return Err(Error::syntax(
                 "ColumnNameConflict: conditional branches must return the same columns",
             ));
         }
     }
-    *env = expected
-        .into_iter()
-        .map(|name| (name, Binding::Value))
+    let next: Env = expected
+        .iter()
+        .map(|name| (name.clone(), Binding::Value))
         .collect();
+    scope.advance_projection(next, &expected);
 
     Ok(())
 }
 
 pub(super) fn check_foreach_clause(
-    env: &mut Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     variable: &SmallName,
     list: &Expr,
     clauses: &[Clause],
 ) -> Result<()> {
-    check_expr(env, is_write_procedure, list)?;
+    check_expr(scope.expr_ctx(), is_write_procedure, list)?;
     validate_nested_body(
         clauses,
-        super::Scope::foreach_body(env, variable),
+        super::Scope::foreach_body(scope, variable),
         is_write_procedure,
     )?;
 
@@ -615,20 +658,12 @@ pub(super) fn check_foreach_clause(
 }
 
 pub(super) fn check_use_clause(
-    env: &mut Env,
+    scope: &Scope,
     is_write_procedure: &mut impl FnMut(&str) -> bool,
     position: ClausePosition<'_>,
     graph: &Expr,
 ) -> Result<()> {
-    // Position, not write history: `USE` is valid at the very front (a run
-    // of leading USE clauses is itself valid — CIP-146's nested-USE-brace
-    // collapse stacks more than one at the front), or immediately after a
-    // leading importing WITH. The front's `validate_use_placement` owns the
-    // same rule; reading `seen_write` here let a transactions-exempt CALL
-    // body slip a later `USE` past this check.
-    let all_use_before = position.clauses[..position.index]
-        .iter()
-        .all(crate::clause_kind::clause_is_routing);
+    let all_use_before = position.only_routing_before();
     let after_importing_with =
         position.index == 1 && matches!(position.clauses.first(), Some(Clause::With { .. }));
     if !all_use_before && !after_importing_with {
@@ -636,26 +671,13 @@ pub(super) fn check_use_clause(
             "InvalidPlacementOfUseClause: USE must be the first clause",
         ));
     }
-    // A static graph name (`USE neo4j`, a dotted catalog name
-    // like `composite.constituent` that lowers to a property
-    // chain, or a string literal) is a selector, not a variable
-    // access, so there is nothing to scope-check.
-    // `use_target::static_graph_name` is the one static-name
-    // test; it also resolves the target itself.
     if crate::use_target::static_graph_name(graph).is_none() {
-        // The composite-database `graph.*` selectors are `USE`
-        // targets, not row expressions: the call itself is
-        // resolved (and rejected, ADR-0116 §3) by
-        // `use_target::resolve_use_target`, but its argument
-        // variables are still ordinary scoped references
-        // (`USE graph.byName(g)` with `g` out of scope is
-        // UndefinedVariable, as CIP-141 expects).
         if let Some(args) = crate::use_target::graph_selector_args(graph) {
             for arg in args {
-                check_expr(env, is_write_procedure, arg)?;
+                check_expr(scope.expr_ctx(), is_write_procedure, arg)?;
             }
         } else {
-            check_expr(env, is_write_procedure, graph)?;
+            check_expr(scope.expr_ctx(), is_write_procedure, graph)?;
         }
     }
 

@@ -52,7 +52,7 @@ pub fn batch_pass_admission(query: &Query) -> bool {
 }
 
 /// The structural exclusion (ADR-0669): a `WITH`-carrying body needs
-/// the importing-scope re-attach (`run_nested_clauses_scoped`), which
+/// the importing-scope re-attach (`run_nested_clauses`), which
 /// re-attaches one scope row per nested invocation — per-row by
 /// construction (the legacy importing-`WITH` form keeps the per-row
 /// path with it).

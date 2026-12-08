@@ -26,6 +26,7 @@
 //! nesting module rides its full reach), and the shared expression
 //! helpers the concerns build on.
 
+use crate::ast::stmt_ref::StmtRef;
 use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
@@ -384,21 +385,13 @@ fn ambiguous_aggregation_error() -> EngineError {
 fn check_projection_items(
     items: &[ReturnItem],
     grouping_key_exprs: &[&Expr],
+    value_consts: &IdentHashSet<SmallName>,
 ) -> Result<(), EngineError> {
-    let keys = GroupingKeys::new(grouping_key_exprs);
+    let keys = GroupingKeys::new(grouping_key_exprs).with_aliases(value_consts.iter().cloned());
     for item in items {
-        // A single-item slice of the one per-projection helper
-        // ([`check_nested_aggregation_in_items`]): the nesting check
-        // stays between this item's other checks and the next item's,
-        // preserving the historical per-item error order (an earlier
-        // item's non-constant or ambiguity rejection fires before a
-        // later item's nesting one).
         check_nested_aggregation_in_items(std::slice::from_ref(item))?;
         check_non_constant_in_aggregation(&item.expr)?;
 
-        // Ambiguous aggregation: the variable-coverage gate
-        // (`is_ambiguous_aggregation`); the leaf-shape discipline over the
-        // covered variables is the planner's (`check_item_grouping`).
         if is_ambiguous_aggregation(&item.expr, &keys) {
             return Err(ambiguous_aggregation_error());
         }
@@ -458,47 +451,29 @@ fn projection_parts(clause: &Clause) -> Option<ProjectionParts<'_>> {
 ///   the scope-sensitive checks remain top-level-only
 ///
 pub fn validate_aggregation_semantics(stmt: &Statement) -> Result<(), EngineError> {
+    // The statement's VALUE-constant names through the one derivation
+    // over the canonical traversal — this pass keeps no duplicate policy
+    // of its own (the type pass's admission owns that).
+    let mut value_consts: IdentHashSet<SmallName> = IdentHashSet::default();
+    StmtRef::Real(stmt).extend_value_def_names(&mut value_consts);
     let mut scope: IdentHashSet<SmallName> = IdentHashSet::default();
 
     for clause in &stmt.clauses {
-        // Both projection kinds run one check sequence (LABS-665) over the
-        // incoming scope: the item checks, then the clause-level ORDER BY
-        // policy.
         if let Some(parts) = projection_parts(clause) {
             check_grouping_element_aliases(parts.group_by, parts.items)?;
-            // Collect grouping key expressions once for the clause
-            // (explicit GROUP BY keys when present, otherwise the
-            // non-aggregation items); the item checks and the ORDER BY
-            // check share them.
             let grouping_key_exprs = grouping_key_exprs(parts.group_by, parts.items);
-            check_projection_items(parts.items, &grouping_key_exprs)?;
+            check_projection_items(parts.items, &grouping_key_exprs, &value_consts)?;
             check_clause_aggregate_arity(parts.items, &grouping_key_exprs, parts.order_by)?;
 
-            // No local no-aggregation ORDER BY re-check: the battery's
-            // validate_order_by_aggregation (which runs at validate
-            // time, before lowering calls this validator, lower/mod.rs)
-            // already rejects it with the identical predicate —
-            // including the DISTINCT and explicit GROUP BY exemptions
-            // (ADR-0453) — one owner for the policy.
-            order_by::check_projection_subclauses(&parts, &grouping_key_exprs, &scope)?;
+            order_by::check_projection_subclauses(
+                &parts,
+                &grouping_key_exprs,
+                &scope,
+                &value_consts,
+            )?;
         }
-        // Every clause advances the scope through the one scope-lifecycle
-        // fold (LABS-518) — the same canonical WITH star rule every other
-        // scope walk applies (a `*` item carries the incoming scope
-        // through and every explicit item lands), with a RETURN
-        // introducing nothing (a no-op advance). Every binding kind joins
-        // the scope exactly like every other: a CALL-procedure's yields,
-        // a MERGE's pattern variables, a `CALL { }` subquery's exports.
-        // This scope is what a DISTINCT/aggregating projection's
-        // subclause checks resolve a `*` item against, so a clause kind
-        // the fold drops made `WITH DISTINCT * WHERE <binding>` fail with
-        // `variable not defined` while its MATCH-sourced twin passed.
         crate::call_scope::advance_scope(&mut scope, clause);
     }
-    // After the loop, so the top-level clause sequence keeps its
-    // historical first-error precedence: the nested bodies answered
-    // nothing before, so this pass only turns acceptances into the
-    // rejection the top-level spelling of the same nesting already gets.
     check_nested_aggregation_in_statement_tree(stmt)
 }
 

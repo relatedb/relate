@@ -1,5 +1,7 @@
 //! Row scope helpers: `RETURN *` column names, `CALL { … }` read rules,
-//! and post-write row refresh.
+//! post-write row refresh, and the executor's one VALUE-scope carrier
+//! ([`ExecScope`], ADR-0811) with the star-exclusion relations and the
+//! seeding ladder every stage, part and nested-body entry rides.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -7,13 +9,14 @@ use std::sync::Arc;
 use relate_core::{Error, Result, Value};
 use relate_ir::{
     walk_pattern_elements, CallScope, Clause, Expr, OrderItem, PathPattern, PatternElement,
-    Projection, SingleQuery,
+    Projection, SingleQuery, ValueClause,
 };
 use relate_names::SmallName;
 
 use crate::eval::is_agg_expr;
+use crate::eval::ValueScope;
 use crate::overlay::is_internal_column;
-use crate::overlay::ExecGraph;
+use crate::overlay::{ActiveValueFrame, ExecGraph, ValueScopeGuard};
 use crate::row::Row;
 
 /// The output names of a projection's non-`*` items, in item order —
@@ -404,12 +407,450 @@ pub(crate) fn fill_columns<'n>(
     );
 }
 
-/// The row's user-visible keys: every key the executor did not synthesize.
-pub(crate) fn visible_keys(graph: &ExecGraph<'_>, row: &Row) -> Vec<String> {
-    row.keys()
-        .filter(|k| !graph.is_internal_key(k))
+/// The executor's one scope carrier: the bindings an importing body or
+/// VALUE definitions keep visible across the clauses that run under
+/// them, the VALUE definitions' own names, and the star exclusion those
+/// names carry past projection boundaries. Empty and absent mean the
+/// same thing at every consumer — the entries gate on [`Self::is_empty`]
+/// and thread `Option<&Self>` — and the exclusion is always a subset of
+/// `value_names` ([`eval_value_defs`] seeds both together and every
+/// advance derives from the names), so "no VALUE names" carries "nothing
+/// excluded" as a fact of the value. All three sets are private: every
+/// read rides an accessor and every mutation a scope-owned operation,
+/// so the subset invariant and the precedence rules are enforced here,
+/// never restated at a call site.
+#[derive(Clone, Default)]
+pub(crate) struct ExecScope {
+    bindings: Row,
+    value_names: HashSet<String>,
+    star_excluded: HashSet<String>,
+}
+
+impl ExecScope {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bindings.is_empty() && self.value_names.is_empty() && self.star_excluded.is_empty()
+    }
+
+    /// The bindings the scope keeps visible across the clauses that run
+    /// under it — read by the projections and carries that re-attach
+    /// them; every mutation is a scope-owned operation
+    /// ([`Self::adopt_imports`], [`Self::enter_stage`]).
+    pub(crate) fn bindings(&self) -> &Row {
+        &self.bindings
+    }
+
+    /// The VALUE definitions' own names — the names whose bindings the
+    /// scope-constant row ([`Self::value_consts_row`]) carries.
+    pub(crate) fn value_names(&self) -> &HashSet<String> {
+        &self.value_names
+    }
+
+    /// The star exclusion the VALUE names carry past projection
+    /// boundaries — always a subset of [`Self::value_names`], advanced
+    /// only by the scope's own WITH-boundary operations
+    /// ([`Self::advance_for_with`],
+    /// [`Self::advance_exclusion_for_with`], [`Self::for_next_stage`]).
+    pub(crate) fn star_excluded(&self) -> &HashSet<String> {
+        &self.star_excluded
+    }
+
+    /// Adopt `imports` into the scope: a binding already present is the
+    /// body's own value and wins — the scope row loses to the stage's
+    /// VALUE bindings. The one home of that precedence, so no caller
+    /// reaches through the bindings row to re-state it.
+    pub(crate) fn adopt_imports(&mut self, imports: &Row) {
+        carry_into_row(&mut self.bindings, imports);
+    }
+
+    /// The VALUE definitions' own bindings as the scope-constant row the
+    /// predicate compilers and the candidate funnel read — the empty row
+    /// when no VALUE name carries a binding (no scope constants), which
+    /// is the row every scope-free consumer already spells.
+    pub(crate) fn value_consts_row(&self) -> Row {
+        let mut out = Row::new();
+        for name in &self.value_names {
+            if let Some(val) = self.bindings.get(name) {
+                out.insert(name.clone(), val.clone());
+            }
+        }
+        out
+    }
+
+    /// The NEXT stage's scope: the same bindings and VALUE names, the
+    /// exclusion recomputed over what this stage exported — the one
+    /// star-exclusion relation ([`star_excluded_beyond`]).
+    pub(crate) fn for_next_stage(&self, exported: &[String]) -> Self {
+        Self {
+            bindings: self.bindings.clone(),
+            value_names: self.value_names.clone(),
+            star_excluded: star_excluded_beyond(&self.value_names, exported),
+        }
+    }
+
+    /// This scope with one shadowed name dropped: a `FOREACH` loop
+    /// variable's or a scoped expression's own spelling is the body's,
+    /// never the enclosing definition's.
+    pub(crate) fn without_shadowed(&self, shadowed: &SmallName) -> Self {
+        let mut next = self.clone();
+        shadowed.with_str(|name| {
+            next.bindings.shift_remove(name);
+            next.value_names.remove(name);
+            next.star_excluded.remove(name);
+        });
+        next
+    }
+
+    /// The one VALUE-seeding prelude every stage, part and nested-body
+    /// seam runs: evaluate `defs` over `base` into this scope, then
+    /// carry the scope's bindings into `rows` (a binding already present
+    /// is the row's own value and wins). Each seam supplies only its
+    /// base row — a UNION part enters the same way over a clone of the
+    /// stage's scope.
+    pub(crate) fn enter_stage(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        defs: &[ValueClause],
+        base: &Row,
+        params: &BTreeMap<String, Value>,
+        rows: &mut [Row],
+    ) -> Result<()> {
+        eval_value_defs(graph, defs, base, params, self)?;
+        self.carry_into(rows);
+        Ok(())
+    }
+
+    /// Evaluate this level's VALUE `defs` into the scope over its own
+    /// bindings with `imports` beneath them (a scope binding wins; the
+    /// empty row beneath none — the layering helper's own no-op) — the
+    /// shared half of every entry ladder: [`Self::under`]'s
+    /// scope-producing tail and [`Self::enter_defs_over_seed`]'s driving
+    /// base both end here, so the clone-evaluate-carry spelling is never
+    /// re-stated at an entry. The scope itself never adopts `imports`:
+    /// whether the importing row becomes the resulting scope's own
+    /// bindings is the caller's policy ([`Self::adopt_imports`], applied
+    /// ahead of this call).
+    pub(crate) fn enter_defs(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        imports: &Row,
+        defs: &[ValueClause],
+        params: &BTreeMap<String, Value>,
+        rows: &mut [Row],
+    ) -> Result<()> {
+        if defs.is_empty() {
+            return Ok(());
+        }
+        let mut base = self.bindings.clone();
+        carry_into_row(&mut base, imports);
+        self.enter_stage(graph, defs, &base, params, rows)
+    }
+
+    /// The scope a clause list runs under, prepared the one way every
+    /// stage and UNION part entry shares: the parent scope cloned, the
+    /// importing scope row's bindings adopted ([`Self::adopt_imports`] —
+    /// never over a bound name), and the list's own VALUE definitions
+    /// evaluated over the resulting working record into `seeds` — the
+    /// same [`Self::enter_defs`] ladder half the stage entry above ends
+    /// in. Every stage and UNION part entry rides this one derivation —
+    /// never `seeds.first()` — so empty and multi-row NEXT stages see
+    /// the exact scope constants.
+    pub(crate) fn under(
+        graph: &ExecGraph<'_>,
+        parent: &Self,
+        imports: Option<&Row>,
+        defs: &[ValueClause],
+        params: &BTreeMap<String, Value>,
+        seeds: &mut [Row],
+    ) -> Result<Self> {
+        let mut scope = parent.clone();
+        if let Some(imports) = imports {
+            scope.adopt_imports(imports);
+        }
+        scope.enter_defs(graph, crate::ctx::empty_row(), defs, params, seeds)?;
+        Ok(scope)
+    }
+
+    /// Evaluate this level's VALUE `defs` into the scope over the seeds'
+    /// own driving row (the first seed — the row the definitions'
+    /// expressions read) with the scope's bindings above it, carrying
+    /// the results into every seed — the subquery fold's stage and part
+    /// preludes and the streamed read entry's stage step. Unlike
+    /// [`Self::under`] the driving row is a base, never an import: the
+    /// scope does not adopt it. The seed crosses as a clone only when
+    /// definitions exist — the guard lives here once, never at a caller.
+    pub(crate) fn enter_defs_over_seed(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        defs: &[ValueClause],
+        params: &BTreeMap<String, Value>,
+        rows: &mut [Row],
+    ) -> Result<()> {
+        if defs.is_empty() {
+            return Ok(());
+        }
+        let base = rows.first().cloned().unwrap_or_default();
+        self.enter_defs(graph, &base, defs, params, rows)
+    }
+
+    /// Re-attach the scope's bindings into `rows` — the seeding tail
+    /// [`Self::enter_stage`] ends in, read by the seams that carry
+    /// without evaluating (a NEXT stage's seeds, a body scope's row).
+    pub(crate) fn carry_into(&self, rows: &mut [Row]) {
+        if !self.bindings.is_empty() {
+            carry_scope_bindings(rows, &self.bindings);
+        }
+    }
+
+    /// The WITH-boundary star-exclusion advance as the one operation
+    /// that keeps every copy of the set in step: recompute the exclusion
+    /// ([`advance_star_excluded_for_with`]) and re-publish it to the
+    /// graph's active value frame — the clause loop's scope and the
+    /// frame the expression evaluator reads cannot diverge when this is
+    /// the only mutator of either.
+    pub(crate) fn advance_for_with(&mut self, graph: &ExecGraph<'_>, items: &[Projection]) {
+        if self.value_names.is_empty() {
+            return;
+        }
+        advance_star_excluded_for_with(&mut self.star_excluded, &self.value_names, items);
+        graph.update_top_star_excluded(&self.star_excluded);
+    }
+
+    /// The same WITH-boundary advance without the frame re-publish —
+    /// the streaming chain's classification-time twin of
+    /// [`Self::advance_for_with`]: the chain classifies its stages
+    /// before any of them runs, so it steps its working copy's exclusion
+    /// here and leaves the re-publish to the runs.
+    pub(crate) fn advance_exclusion_for_with(&mut self, items: &[Projection]) {
+        advance_star_excluded_for_with(&mut self.star_excluded, &self.value_names, items);
+    }
+
+    /// This scope as the typed active-frame value — the named pair
+    /// ([`ActiveValueFrame`]) the evaluator's stack and the per-row
+    /// constructions read, never two positional sets a call site could
+    /// transpose.
+    fn frame(&self) -> ActiveValueFrame {
+        ActiveValueFrame {
+            value_names: self.value_names.clone(),
+            star_excluded: self.star_excluded.clone(),
+        }
+    }
+
+    /// Publish this scope as the graph's active VALUE frame — the one
+    /// boundary every publisher rides (the clause loop, the streaming
+    /// stages and parts, the seeding prelude): the pair crosses typed
+    /// and named, and "no VALUE names" publishes no frame at all
+    /// (`ActiveValueStack::push`'s no-op guard). The guard borrows the
+    /// graph, never this scope.
+    pub(crate) fn publish<'g>(&self, graph: &'g ExecGraph<'_>) -> ValueScopeGuard<'g> {
+        graph.push_value_scope(self.frame())
+    }
+
+    fn lifted_parts(
+        value_names: &HashSet<String>,
+        star_excluded: &HashSet<String>,
+        row: &Row,
+    ) -> Self {
+        if value_names.is_empty() {
+            return Self::default();
+        }
+        let mut bindings = Row::new();
+        for name in value_names {
+            if let Some(value) = row.get(name) {
+                bindings.insert(name.clone(), value.clone());
+            }
+        }
+        Self {
+            bindings,
+            value_names: value_names.clone(),
+            star_excluded: star_excluded.clone(),
+        }
+    }
+
+    /// The scope `value_names` names, its bindings lifted off `row`: the
+    /// one per-row construction an operator (a `WHEN` arm's driving row)
+    /// and a nested-body entry (the expression evaluator's active frame)
+    /// build a row-derived scope through — the frame arrives as the
+    /// typed value it is, never raw name sets at the call site.
+    pub(crate) fn lifted(frame: &ActiveValueFrame, row: &Row) -> Self {
+        Self::lifted_parts(&frame.value_names, &frame.star_excluded, row)
+    }
+
+    /// [`Self::lifted`] over this scope's own names and exclusion — a
+    /// `WHEN` arm's per-row scope from the enclosing one, without cloning
+    /// an intermediate [`ActiveValueFrame`].
+    pub(crate) fn lifted_from(&self, row: &Row) -> Self {
+        Self::lifted_parts(&self.value_names, &self.star_excluded, row)
+    }
+}
+
+/// The one star-exclusion relation: the VALUE names `visible` does not
+/// carry — the set a projection boundary leaves excluded. Read by the
+/// WITH-boundary advance ([`advance_star_excluded_for_with`], whose
+/// `visible` is the boundary's kept names) and the NEXT-stage scope
+/// ([`ExecScope::for_next_stage`], whose `visible` is the stage's
+/// exported columns).
+fn star_excluded_beyond(value_names: &HashSet<String>, visible: &[String]) -> HashSet<String> {
+    value_names
+        .iter()
+        .filter(|name| !visible.iter().any(|kept| kept == *name))
         .cloned()
         .collect()
+}
+
+/// The WITH-boundary star-exclusion advance, as the pure relation both
+/// exclusion owners read: a `WITH` without `*` keeps exactly its items'
+/// names visible, one with `*` keeps every currently-visible binding
+/// plus its explicit items — so only an explicitly projected VALUE name
+/// ever leaves the exclusion. The clause loop wraps it with the frame
+/// re-publish ([`ExecScope::advance_for_with`]); the streaming stage
+/// chain advances its own working set with it
+/// ([`ExecScope::advance_exclusion_for_with`]).
+fn advance_star_excluded_for_with(
+    star_excluded: &mut HashSet<String>,
+    value_names: &HashSet<String>,
+    items: &[Projection],
+) {
+    if value_names.is_empty() {
+        return;
+    }
+    let projected = projection_names(items);
+    let visible: Vec<String> = if has_star_item(items) {
+        value_names
+            .iter()
+            .filter(|name| !star_excluded.contains(*name))
+            .cloned()
+            .chain(projected)
+            .collect()
+    } else {
+        projected
+    };
+    *star_excluded = star_excluded_beyond(value_names, &visible);
+}
+
+/// The one shared empty name set — the empty spelling of every set-typed
+/// optional fact ([`ProjectionClass::new`](super::classification::ProjectionClass::new)'s
+/// star exclusion, the test constructions' bare groups, the degenerate
+/// residual's scope): an empty set means "nothing excluded/kept" at
+/// every reader, so the fact carries the set and this is the one empty
+/// it can point at.
+pub(crate) fn empty_name_set() -> &'static HashSet<String> {
+    static EMPTY: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashSet::new)
+}
+
+pub(crate) fn eval_value_defs(
+    graph: &ExecGraph<'_>,
+    defs: &[ValueClause],
+    base_row: &Row,
+    params: &BTreeMap<String, Value>,
+    scope: &mut ExecScope,
+) -> Result<()> {
+    if defs.is_empty() {
+        return Ok(());
+    }
+    for clause in defs {
+        // The evaluation row, built once per definition clause as the
+        // base row with the scope's bindings carried in — the base row's
+        // value wins a name collision, the scope's bindings fill the
+        // names it has not, the one precedence [`carry_into_row`] spells
+        // — and dropped with the clause: the scope's bindings are the
+        // one authority every evaluated binding lands in, so no second
+        // row is kept in step by hand.
+        let mut working = base_row.clone();
+        carry_into_row(&mut working, &scope.bindings);
+        let mut evaluated = Vec::with_capacity(clause.bindings.len());
+        {
+            let _guard = scope.publish(graph);
+            for binding in &clause.bindings {
+                let value = crate::eval::eval(graph, &working, &binding.expr, params)?;
+                evaluated.push((binding.name.to_string(), value));
+            }
+        }
+        for (name, value) in evaluated {
+            scope.bindings.insert(name.clone(), value);
+            scope.value_names.insert(name.clone());
+            scope.star_excluded.insert(name);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the driving `row` carries nothing but this VALUE scope's
+/// constants — the kernel and scan-filter entry gates' one proof (the
+/// row is the scope's, so the clause's pattern matching starts
+/// unbound). An empty row trivially qualifies; a row with any binding
+/// the constants do not carry disqualifies.
+pub(crate) fn seed_is_scope_only(row: &Row, scope: ValueScope<'_>) -> bool {
+    row.is_empty()
+        || scope
+            .consts()
+            .is_some_and(|sc| row.iter().all(|(k, v)| sc.get(k) == Some(v)))
+}
+
+/// The row's user-visible keys: every key the executor did not synthesize.
+pub(crate) fn visible_keys(graph: &ExecGraph<'_>, row: &Row) -> Vec<String> {
+    visible_keys_where(graph, row, |_| true)
+}
+
+/// The row's user-visible keys minus the star-excluded VALUE bindings —
+/// the one visible-key walk over the exclusion, with an empty exclusion
+/// set expressing "nothing excluded" as plainly as an absent one.
+pub(crate) fn visible_keys_excluding(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    excluded: &HashSet<String>,
+) -> Vec<String> {
+    visible_keys_where(graph, row, |k| !excluded.contains(k))
+}
+
+/// The one visible-key walk, parameterized by the per-key keep policy:
+/// every reader — the plain walk ([`visible_keys`]), the star exclusion
+/// ([`visible_keys_excluding`]) and the star DISTINCT pass's kept-column
+/// list ([`star_distinct_columns`]) — is this walk plus its own
+/// predicate, never a re-spelled keys/internality/collect chain.
+fn visible_keys_where(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    mut keep: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    row.keys()
+        .filter(|k| !graph.is_internal_key(k) && keep(k))
+        .cloned()
+        .collect()
+}
+
+/// The one star-row keep relation: whether one incoming binding survives
+/// a `*` projection — not star-excluded, or named by `kept` (the
+/// explicit items' output names; at the row-assembly site, the
+/// subclause-named bindings the parked sort keys and trailing filter
+/// still read). The star DISTINCT key set, the star output row and the
+/// finish tail's star retain are its readers.
+pub(crate) fn star_keeps_binding(
+    name: &str,
+    excluded: &HashSet<String>,
+    kept: &HashSet<String>,
+) -> bool {
+    !excluded.contains(name) || kept.contains(name)
+}
+
+/// The star DISTINCT pass's key columns: the row's user-visible kept
+/// bindings, then the explicit items' output names not already among
+/// them — [`star_keeps_binding`] as the ordered column list the
+/// first-seen pass keys on.
+pub(crate) fn star_distinct_columns(
+    graph: &ExecGraph<'_>,
+    row: &Row,
+    excluded: &HashSet<String>,
+    out_names: &[String],
+) -> Vec<String> {
+    let kept: HashSet<String> = out_names.iter().cloned().collect();
+    let mut columns = visible_keys_where(graph, row, |k| star_keeps_binding(k, excluded, &kept));
+    for name in out_names {
+        if !columns.contains(name) {
+            columns.push(name.clone());
+        }
+    }
+    columns
 }
 
 /// The seed row of a nested body that sees the enclosing row as its whole
@@ -432,16 +873,26 @@ pub(crate) fn nested_seed_row(graph: &ExecGraph<'_>, row: &Row) -> Row {
     seed
 }
 
+/// Insert-if-absent so an existing binding wins — the one precedence
+/// spelling: the row side ([`carry_scope_bindings`], over many rows) and
+/// the scope side ([`ExecScope::adopt_imports`], into the scope's own
+/// bindings) are the same policy, never twins re-stated per site.
+fn carry_into_row(row: &mut Row, scope: &Row) {
+    for (name, value) in scope {
+        row.entry(name.clone()).or_insert_with(|| value.clone());
+    }
+}
+
 /// Re-attach the importing-subquery scope bindings a `WITH` projection
 /// dropped: a binding already present in the row is the body's own value
-/// and wins. The keep-visible half of the importing-subquery scope policy
-/// (the seed half is [`nested_seed_row`]), shared by the `WITH` arm and the
-/// `CALL { … }` NEXT-stage recursion. See `run_nested_clauses_scoped`.
+/// and wins — [`carry_into_row`] over each row. The keep-visible half of
+/// the importing-subquery scope policy (the seed half is
+/// [`nested_seed_row`]), shared by the `WITH` arm and the `CALL { … }`
+/// NEXT-stage recursion — [`ExecScope::adopt_imports`] is the scope-side
+/// twin of the same precedence.
 pub(crate) fn carry_scope_bindings(rows: &mut [Row], scope: &Row) {
     for row in rows {
-        for (name, value) in scope {
-            row.entry(name.clone()).or_insert_with(|| value.clone());
-        }
+        carry_into_row(row, scope);
     }
 }
 
