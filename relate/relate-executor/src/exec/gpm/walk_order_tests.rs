@@ -210,7 +210,8 @@ fn prebound_trail_walks_exactly_it() {
 /// counted once per walk), six for the quantified group shape.
 #[test]
 fn walk_tallies_match_the_recursive_engine() {
-    let g = branching();
+    // Test the recursive GPM engine directly without count-fold interception.
+    let g = crate::exec::test_support::walk_only(branching());
     let walks = |q: &str| {
         let _ = super::super::take_neighbor_walks();
         exec_cypher(&g, q);
