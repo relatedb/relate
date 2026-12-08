@@ -1,0 +1,107 @@
+name: nested-latency-ab
+
+# Same-VM A/B of the nested-body latency across git refs (REL8-3023):
+# `CALL {}`, `COLLECT {}`, query-bodied local functions and local
+# procedures over 100,000 rows, timed on one release CLI per ref, built in
+# this job and measured interleaved in this one process. The refs are the
+# lines of .github/ab-nested-refs.txt (or the dispatch input).
+#
+# Reporting, not gating — the load-perf and sqlite-gate rule: a number never
+# fails the build, only a run the script cannot read back does.
+#
+# Why CI: a developer box is not a measurement host (shared with sibling
+# builds and a standing daemon load; see load-perf.yml). Why one job: two
+# runners differ by more than the drift this lane looks for, so every ref
+# is built and timed on the same machine and compared as rows of one
+# report.
+#
+# Triggers: a pull request that touches the workflow, its two scripts or the
+# refs file (a PR can change the refs file to refine a bisect: push, read
+# the summary), and dispatch on any ref that carries this file.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/nested-latency-ab.yml"
+      - ".github/ab-nested-refs.txt"
+      - "scripts/ab-nested-latency.sh"
+      - "scripts/ab-nested-latency.py"
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: "Git refs to build and time, one per line (default: .github/ab-nested-refs.txt)"
+        required: false
+        default: ""
+      reps:
+        description: "Interleaved repetitions per cell"
+        required: false
+        default: "15"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nested-latency-ab-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Nested-body latency A/B
+    # The loadtest runner class: a timing measurement wants the quieter
+    # 4-core host (the load-perf rationale). Drafts run it too: the lane is
+    # the point of an experiment PR.
+    runs-on: ${{ vars.LOADTEST_RUNNER }}
+    # One release build per ref (the CLI), then the timing pass.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Every ref the list names must resolve: full history and tags.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: ./.github/actions/setup-rust-ci
+
+      - name: Build every ref and time the nested-body queries
+        env:
+          REFS_INPUT: ${{ github.event.inputs.refs }}
+          REPS: ${{ github.event.inputs.reps || '15' }}
+          RELATE_TELEMETRY: "off"
+          # One query thread: the all-cores pass tracks it within a few
+          # points, so a refinement run halves its timing pass.
+          RELATE_AB_THREADS: ${{ github.event.inputs.threads || '1' }}
+        run: |
+          refs=.github/ab-nested-refs.txt
+          if [ -n "$REFS_INPUT" ]; then
+            printf '%s\n' "$REFS_INPUT" > "$RUNNER_TEMP/refs.txt"
+            refs="$RUNNER_TEMP/refs.txt"
+          fi
+          scripts/ab-nested-latency.sh "$refs" target/ab-nested "$REPS"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nested-latency-ab-report
+          path: |
+            target/ab-nested/REPORT.md
+            target/ab-nested/report.json
+            target/ab-nested/order.tsv
+            target/ab-nested/build-*.log
+          if-no-files-found: warn
+
+      - name: Job summary — the numbers
+        if: always()
+        run: |
+          {
+            if [ -f target/ab-nested/REPORT.md ]; then
+              cat target/ab-nested/REPORT.md
+            else
+              echo "_No REPORT.md — see the job log._"
+            fi
+            echo
+            echo "- **Run-to-run only.** Cells compare against other cells of this report, never against a local box or another runner class."
+            echo "- **Noise floor.** The same binary timed twice differs by a few percent; read a drift as real only where it exceeds that and repeats across neighbouring refs."
+            echo "- **Reporting lane.** No gate, no baseline."
+          } >> "$GITHUB_STEP_SUMMARY"
