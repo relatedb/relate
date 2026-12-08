@@ -438,7 +438,10 @@ Implemented beyond the openCypher function set (Neo4j Cypher 25 / GQL alignment)
 ### Numeric
 
 - IEEE-conformant math (`ceil`, `floor`, `round`, `sign` over Infinity/NaN), `isNaN(x)`
-- hyperbolic trigonometric functions: `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
+- hyperbolic trigonometric functions: `sinh`, `cosh`, `tanh`, `coth` — exactly
+  the Neo4j Cypher 25 set; the inverse-hyperbolic spellings `asinh`, `acosh`,
+  `atanh` are APOC-only (`apoc.math.*`), not Cypher, and answer as unknown
+  functions here
 - Infinity/NaN literals
 
 ### List
