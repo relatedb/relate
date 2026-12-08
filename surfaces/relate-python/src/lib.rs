@@ -362,12 +362,21 @@ impl Database {
     }
 
     /// Checkpoint one engine handle, mapping the engine error — the one
-    /// spelling of the checkpoint call, used by `flush`, `reset` and `close`.
+    /// spelling of the explicit checkpoint call, used by `flush` and `reset`.
     /// The engine itself no-ops read-only stores; `Drop` is the exception
     /// (no GIL, so no error mapping). The snapshot write runs with the GIL
     /// released (GH #1017): it touches no Python state.
     fn checkpoint_of(engine: &EngineHandles, py: Python<'_>) -> PyResult<()> {
         py.detach(|| engine.db.checkpoint_if_writable())
+            .map_err(|e| relate_err_to_py(py, &e))
+    }
+
+    /// The close-shape sibling of [`Self::checkpoint_of`] (ADR-0646): a
+    /// session with nothing pending over the published snapshot writes no
+    /// byte, so a writable open + close leaves the store file untouched.
+    /// `flush` and `reset` stay the explicit always-write spellings.
+    fn close_checkpoint_of(engine: &EngineHandles, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| engine.db.checkpoint_if_pending())
             .map_err(|e| relate_err_to_py(py, &e))
     }
 
@@ -688,7 +697,8 @@ impl Database {
         self.checkpoint(py)
     }
 
-    /// Flush pending changes and close the database. On a foreign thread this
+    /// Checkpoint pending changes (nothing is written when none are
+    /// pending, ADR-0646) and close the database. On a foreign thread this
     /// refuses with the typed thread-affinity error; the deferred cleanup
     /// then happens in `Drop`, which checkpoints safely from any thread.
     /// Closing an already-closed database is a no-op.
@@ -702,7 +712,7 @@ impl Database {
     fn close(&mut self, py: Python<'_>) -> PyResult<()> {
         self.check_owner_thread(py)?;
         if let Some(engine) = self.engine.take() {
-            let checkpoint = Self::checkpoint_of(&engine, py);
+            let checkpoint = Self::close_checkpoint_of(&engine, py);
             // Freeing the in-memory graph touches no Python state; keep the
             // GIL released for the teardown too (GH #1017) — on a failed
             // checkpoint as well, where the store closes either way.

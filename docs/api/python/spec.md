@@ -22,8 +22,8 @@ beside the bundle and renames it `relate.loaded.yaml`; `read_only=True`
 ignores it); a bad name fails the construction with the engine's
 fail-closed error, and the opt-in survives `reset()`. `SHOW SETTINGS` reports the resolved
 rows (`relate.preview.<name>`, enabled features only).
-`close`,
-`reset`, `flush`, and dropping a read-only handle skip checkpoint.
+`reset`, `flush`, and dropping a read-only handle skip checkpoint; `close()` takes the
+ADR-0646 close shape, so a writable open + close with nothing pending writes no byte.
 Empty directories honor `RELATE_SNAPSHOT_FORMAT`.
 See the user book [Python Library](../../reference/python-library.md).
 
