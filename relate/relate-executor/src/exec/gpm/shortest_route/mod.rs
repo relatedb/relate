@@ -27,6 +27,7 @@ use crate::workspace::map_entries_bytes;
 
 mod anchor;
 mod counted;
+mod cross_clause_fan;
 mod end_filter;
 mod fan_drivers;
 mod far_set;
