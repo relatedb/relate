@@ -419,10 +419,10 @@ pub(super) struct PreparedHop<'a> {
 }
 
 /// Pipeline core state without chunks.
-struct PipelineCore<'a> {
+pub(super) struct PipelineCore<'a> {
     k: usize,
-    hops: Vec<PreparedHop<'a>>,
-    cross_filters: StageCrossFilters<'a>,
+    pub(super) hops: Vec<PreparedHop<'a>>,
+    pub(super) cross_filters: StageCrossFilters<'a>,
     tallies: WalkTallies,
 }
 
@@ -700,9 +700,9 @@ impl<'a> PipelineCore<'a> {
 
 /// Internal pipeline runner state holding pre-allocated stage buffers.
 pub(crate) struct PipelineRunner<'a> {
-    ctx: ExecCtx<'a>,
-    core: PipelineCore<'a>,
-    stage_chunks: Vec<MorselChunk>,
+    pub(super) ctx: ExecCtx<'a>,
+    pub(super) core: PipelineCore<'a>,
+    pub(super) stage_chunks: Vec<MorselChunk>,
     _charge: WorkspaceCharge,
 }
 
@@ -835,17 +835,7 @@ impl<'a> PipelineRunner<'a> {
             return Ok(());
         }
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
-        if self.core.k == 2
-            && super::morsel_two_hop_intersect::try_two_hop_csr_intersect(
-                self.ctx,
-                starts,
-                &mut start_filter,
-                &mut self.core.hops,
-                &mut self.core.cross_filters,
-                &mut self.stage_chunks[2],
-                sink,
-            )?
-        {
+        if self.try_two_hop_intersect(starts, &mut start_filter, sink)? {
             return Ok(());
         }
         for batch in starts.chunks(BATCH_ROWS) {
@@ -912,6 +902,11 @@ impl<'a> PipelineRunner<'a> {
             return Ok(());
         }
         let mut start_filter = PreparedNodeFilter::prepare(self.ctx, start_target)?;
+        if let (None, CandidateStream::Ids(ids)) = (start_weight, starts) {
+            if self.try_two_hop_intersect(ids, &mut start_filter, sink)? {
+                return Ok(());
+            }
+        }
         starts.for_each_batch(self.ctx.graph, BATCH_ROWS, |batch| {
             self.ctx.graph.cancel_tick()?;
             if sink.halted() {

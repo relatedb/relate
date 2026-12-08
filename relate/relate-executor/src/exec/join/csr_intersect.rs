@@ -276,7 +276,7 @@ pub(crate) fn peer_run(slice: &[PeerHop], target: NodeId) -> &[PeerHop] {
 /// Iterates distinct `peer` runs of the smallest slice and gallops into the
 /// remaining `k - 1` slices, invoking `on_match(peer, runs)` with `runs`
 /// ordered by the caller's original slice indices `0..k`.
-pub(super) fn intersect_k_slices(
+pub(crate) fn intersect_k_slices(
     slices: &[&[PeerHop]],
     mut on_match: impl FnMut(NodeId, &[&[PeerHop]]) -> Result<ControlFlow<()>>,
 ) -> Result<ControlFlow<()>> {

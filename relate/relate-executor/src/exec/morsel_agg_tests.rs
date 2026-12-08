@@ -638,12 +638,17 @@ fn rel8_1531_two_hop_fixed_endpoint_csr_intersect_pokec_q07_parity_and_self_loop
         .expect("index");
 
     // Pokec q07: directed common friends count (with parallel edge multiplicity = 11)
+    let _ = super::morsel_two_hop_intersect::take_two_hop_intersect_engagements();
     let q07 = "MATCH (:User {ID: 5867})-[:KNOWS]->(f:User)<-[:KNOWS]-(:User {ID: 1891}) \
                RETURN count(f) AS common";
     let q07_oracle = "MATCH (a:User {ID: 5867})-[:KNOWS]->(f:User)<-[:KNOWS]-(b:User {ID: 1891}) \
                       WITH a, f, b RETURN count(f) AS common";
     assert_eq!(exec_cypher(&g, q07).rows, exec_cypher(&g, q07_oracle).rows);
     assert_eq!(exec_cypher(&g, q07).rows, vec![vec![Value::Int(11)]]);
+    assert!(
+        super::morsel_two_hop_intersect::take_two_hop_intersect_engagements() >= 1,
+        "Pokec q07 shape must engage bidirectional 2-hop CSR intersection"
+    );
 
     // Same-endpoint (DifferentRelationships must exclude rid0 == rid1)
     let q_same = "MATCH (:User {ID: 5867})-[:KNOWS]->(f:User)<-[:KNOWS]-(:User {ID: 5867}) \
