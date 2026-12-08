@@ -34,10 +34,10 @@ pub(crate) fn is_prefix(entries: &BTreeMap<String, u32>, path: &str) -> bool {
 
 /// The directory family at `path`: the bare entry plus every
 /// `<path>/`-prefixed key, each WITH its suffix under the family (the
-/// bare entry's suffix is empty) — the one decision the family rename
-/// and the family removal both collect from: the rename composes the
-/// new name from the suffix, the removal ignores it. An empty `path`
-/// is the whole namespace — the wipe case, whose suffixes are unused.
+/// bare entry's suffix is empty) — the family rename's own decision:
+/// it composes the new name from the suffix. (The family *removal*
+/// selects through `relate_storage::Removal` like every backend; only
+/// the rename needs the suffix.)
 pub(crate) fn family_keys(entries: &BTreeMap<String, u32>, path: &str) -> Vec<(String, String)> {
     let prefix = format!("{path}/");
     entries

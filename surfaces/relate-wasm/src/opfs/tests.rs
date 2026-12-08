@@ -4,141 +4,17 @@
 //! runs under Node's wasm runner, and the browser smoke covers the real
 //! sync-access handles.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-
 use relate::Error;
 #[cfg(target_arch = "wasm32")]
 use relate::{Database, OpenOptions, Value};
 use relate_storage::{Vfs, VfsOpen};
 #[cfg(target_arch = "wasm32")]
+use std::sync::Arc;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use super::slot::SyncSlot;
+use super::fake::Pool;
 use super::vfs::OpfsVfs;
-
-struct MemSlot {
-    data: Mutex<Vec<u8>>,
-    fail_flush: AtomicBool,
-}
-
-impl MemSlot {
-    fn new() -> Self {
-        Self {
-            data: Mutex::new(Vec::new()),
-            fail_flush: AtomicBool::new(false),
-        }
-    }
-
-    fn fail_flush(&self) {
-        self.fail_flush.store(true, Ordering::Relaxed);
-    }
-}
-
-impl SyncSlot for MemSlot {
-    fn read_at(&self, at: u64, buf: &mut [u8]) -> relate::Result<usize> {
-        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let start = at as usize;
-        if start >= data.len() || buf.is_empty() {
-            return Ok(0);
-        }
-        let n = buf.len().min(data.len() - start);
-        buf[..n].copy_from_slice(&data[start..start + n]);
-        Ok(n)
-    }
-
-    fn write_at(&self, at: u64, buf: &[u8]) -> relate::Result<()> {
-        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let start = at as usize;
-        if start > data.len() {
-            data.resize(start, 0);
-        }
-        let end = start + buf.len();
-        if end > data.len() {
-            data.resize(end, 0);
-        }
-        data[start..end].copy_from_slice(buf);
-        Ok(())
-    }
-
-    fn flush(&self) -> relate::Result<()> {
-        if self.fail_flush.load(Ordering::Relaxed) {
-            Err(Error::storage("flush failed"))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn size(&self) -> relate::Result<u64> {
-        Ok(self.data.lock().unwrap_or_else(|e| e.into_inner()).len() as u64)
-    }
-
-    fn truncate(&self, len: u64) -> relate::Result<()> {
-        self.data
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .resize(len as usize, 0);
-        Ok(())
-    }
-}
-
-pub(crate) struct Pool {
-    catalog: Arc<MemSlot>,
-    slots: Vec<Arc<MemSlot>>,
-}
-
-impl Pool {
-    pub(crate) fn new(n: usize) -> Self {
-        Self {
-            catalog: Arc::new(MemSlot::new()),
-            slots: (0..n).map(|_| Arc::new(MemSlot::new())).collect(),
-        }
-    }
-
-    pub(crate) fn open(&self) -> OpfsVfs {
-        let files = self
-            .slots
-            .iter()
-            .map(|slot| Box::new(SharedSlot(Arc::clone(slot))) as Box<dyn SyncSlot>)
-            .collect();
-        OpfsVfs::open_slots(Box::new(SharedSlot(Arc::clone(&self.catalog))), files).unwrap()
-    }
-}
-
-/// Test seam for the failed-reset pin in bindings.rs: refuse the flush
-/// of an untouched slot, so the OPFS wipe — which truncates and
-/// flushes every slot, used or free — fails while the live store's
-/// files stay untouched. Gated to the wasm32 test build, where its
-/// consumer (the bindings module and its pins) compiles.
-#[cfg(all(test, target_arch = "wasm32"))]
-impl Pool {
-    pub(crate) fn fail_wipe(&self) {
-        self.slots
-            .last()
-            .expect("a slot pool is never empty")
-            .fail_flush();
-    }
-}
-
-struct SharedSlot(Arc<MemSlot>);
-
-impl SyncSlot for SharedSlot {
-    fn read_at(&self, at: u64, buf: &mut [u8]) -> relate::Result<usize> {
-        self.0.read_at(at, buf)
-    }
-    fn write_at(&self, at: u64, buf: &[u8]) -> relate::Result<()> {
-        self.0.write_at(at, buf)
-    }
-    fn flush(&self) -> relate::Result<()> {
-        self.0.flush()
-    }
-    fn size(&self) -> relate::Result<u64> {
-        self.0.size()
-    }
-    fn truncate(&self, len: u64) -> relate::Result<()> {
-        self.0.truncate(len)
-    }
-}
 
 /// Plant the legacy sidecar tree a pre-rename store carries: the
 /// manifest and a WAL segment under `.cypherlite/`, plus a schema-mirror

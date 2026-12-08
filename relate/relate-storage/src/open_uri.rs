@@ -5,17 +5,20 @@
 //! dispatch it is. Both bundle entries carry the open's mode (or, for the
 //! bytes form, its fixed read-only construction) and codec
 //! configuration; the native arm owns the pre-lease phase sequence
-//! (ADR-0623, ADR-0738) and the lease.
+//! (ADR-0623, ADR-0738) and the lease. The native arms are native-only;
+//! the bytes arm and the shared bundle target tail compile on every
+//! target (ADR-0836).
 
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use relate_core::Result;
 
-use crate::{
-    codec, install_config, on_vfs, BundleVfs, NativeVfs, OpenMode, SnapshotCodecKind, StoreTarget,
-    Vfs,
-};
+use crate::{codec, install_config, on_vfs, BundleVfs, SnapshotCodecKind, StoreTarget, Vfs};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{NativeVfs, OpenMode};
 
 /// The pre-create codec-configuration gate: a bundle this open will
 /// create resolves [`SnapshotCodecKind::created`], so a markdown-only
@@ -23,6 +26,7 @@ use crate::{
 /// materializes the bundle, the same pre-create contract the native arm's
 /// pre-lease refusal upholds. An existing bundle keeps the
 /// post-resolution install: its store, not this decision, names the codec.
+#[cfg(not(target_arch = "wasm32"))]
 fn ensure_bundle_pre_lease(
     requested: Option<SnapshotCodecKind>,
     config: Option<&crate::CodecOpenConfig>,
@@ -62,6 +66,7 @@ pub(crate) fn bundle_store_target(
 /// stands behind a bundle. The gate and the open share one `match` on
 /// the mode — a mode's gate condition and its open belong together, not
 /// bridged by a bool a new mode could desynchronize.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_bundle_uri(
     path: &Path,
     wal_dir: Option<PathBuf>,
@@ -128,6 +133,7 @@ pub(crate) fn open_bundle_bytes_vfs(
 /// rename, the caller's WAL would strand both ways — a fresh vault born
 /// carrying both spellings, a legacy vault's WAL renamed away from
 /// under the lease pointing at it.
+#[cfg(not(target_arch = "wasm32"))]
 fn rebase_legacy_wal_dir(root: &Path, wal_dir: PathBuf) -> PathBuf {
     let legacy = root.join(codec::markdown::LEGACY_ENGINE_DIR);
     match wal_dir.strip_prefix(&legacy) {
@@ -143,6 +149,7 @@ fn rebase_legacy_wal_dir(root: &Path, wal_dir: PathBuf) -> PathBuf {
 /// markers, carries classic store evidence, or lacks vault evidence on an
 /// unrequested open — letting the normal read-only path produce its exact
 /// existing errors.
+#[cfg(not(target_arch = "wasm32"))]
 fn try_open_unbootstrapped_readonly_markdown(
     path: &Path,
     requested: Option<SnapshotCodecKind>,
@@ -174,6 +181,7 @@ fn try_open_unbootstrapped_readonly_markdown(
 /// explicit WAL directory was requested. Returning `Ok(None)` falls through
 /// to the standard leased read-only path (bootstrapped stores and existing
 /// error paths).
+#[cfg(not(target_arch = "wasm32"))]
 fn try_open_readonly_native(
     path: &Path,
     wal_dir: Option<&Path>,
@@ -191,6 +199,7 @@ fn try_open_readonly_native(
 /// vault admission), the codec hint, the pre-lease configuration gate,
 /// the legacy-layout adoption, and the WAL-path resolution with its marker
 /// legs — then the mode's lease and the store target.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_native_uri(
     path: &Path,
     wal_dir: Option<PathBuf>,

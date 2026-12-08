@@ -1,19 +1,29 @@
 //! Host-file open and locking for the single-file bundle, plus its
-//! in-memory bytes form (ADR-0835).
+//! in-memory bytes form (ADR-0835). The host half is native-only; the
+//! bytes constructors and the shared read-only load compile on every
+//! target (ADR-0836).
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use relate_core::{Error, Result};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::native_ownership::reject_nested;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::super::native::lease::{take_lock, LockMode, OpenAdmit};
+#[cfg(not(target_arch = "wasm32"))]
 use super::super::native::{native_entry_kind, NativeEntryKind, NativeVfs};
-use super::catalog::{init_empty, load_existing, load_peek};
+use super::catalog::load_peek;
+#[cfg(not(target_arch = "wasm32"))]
+use super::catalog::{init_empty, load_existing};
 use super::{Bundle, BundleIo, BundleVfs, Inner};
 
 /// How the host path is admitted before the lock is taken.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostAdmit {
     /// Create missing parents and accept a missing file.
@@ -28,6 +38,7 @@ pub(crate) enum HostAdmit {
     Shared,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HostAdmit {
     /// The lock mode this admit policy takes, from the one typed home
     /// (`LockMode` in the lease module) rather than re-derived per call
@@ -43,6 +54,7 @@ impl HostAdmit {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_bundle_path(path: &Path, admit: HostAdmit) -> Result<PathBuf> {
     let create = matches!(admit, HostAdmit::Create | HostAdmit::CreateExclusive);
     let exclusive = matches!(admit, HostAdmit::CreateExclusive);
@@ -111,6 +123,7 @@ fn resolve_bundle_path(path: &Path, admit: HostAdmit) -> Result<PathBuf> {
 /// resolved existing host file. Both the locking read-only open
 /// ([`BundleVfs::lock_host`] under [`HostAdmit::Shared`]) and the lock-free
 /// peek ([`BundleVfs::open_peek`]) open the host this way.
+#[cfg(not(target_arch = "wasm32"))]
 fn open_shared_readonly(path: &Path) -> Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -126,6 +139,7 @@ fn backing_len_is_uninitialized(len: u64) -> bool {
 }
 
 impl BundleVfs {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_or_create(path: impl Into<PathBuf>) -> Result<Self> {
         // Lock the very handle used for initialization, before reading or
         // writing even the first superblock; no host-side .rl sidecar. The
@@ -145,6 +159,7 @@ impl BundleVfs {
     /// initialize a fresh bundle: the host file is missing or empty. The
     /// pre-open decision and the open consult the one emptiness fact
     /// ([`backing_len_is_uninitialized`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_would_initialize(path: &Path) -> Result<bool> {
         match std::fs::metadata(path) {
             Ok(meta) => Ok(backing_len_is_uninitialized(meta.len())),
@@ -158,10 +173,12 @@ impl BundleVfs {
     ///
     /// The host file is created exclusively: an existing entry — including
     /// a symlink raced into the create window, which is never followed —
-    /// fails with a destination-already-exists storage error
-    /// ([`crate::DESTINATION_EXISTS`]) instead of being adopted. Publish
+    /// fails with the typed
+    /// [`Error::DestinationExists`](relate_core::Error::DestinationExists)
+    /// refusal instead of being adopted. Publish
     /// paths (clone/snapshot/restore) use this so the loser of a create
     /// race never opens or deletes the winner's bundle.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_create_exclusive(path: impl Into<PathBuf>) -> Result<Self> {
         // Lock the very handle used for initialization, before writing even
         // the first superblock; no host-side .rl sidecar. The handle moves
@@ -176,6 +193,7 @@ impl BundleVfs {
     /// Shared lock on an existing bundle (ADR-0136). Does not create the host
     /// file. The writable opener still holds `LOCK_EX`, so this fails with
     /// [`Error::Locked`] while a writer has the bundle open.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_read_only(path: impl Into<PathBuf>) -> Result<Self> {
         let (_, file) = Self::lock_host(&path.into(), HostAdmit::Shared)?;
         // The lock rides the handle, which moves into the backing: an error
@@ -224,6 +242,7 @@ impl BundleVfs {
     /// the writer's lock is mandatory (see [`windows_lock_probe`]), so the
     /// peek fails with the same typed [`Error::Locked`] a locking open
     /// returns (ADR-0136).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_peek(path: &Path) -> Result<(Self, u32, u64)> {
         let path = resolve_bundle_path(path, HostAdmit::Shared)?;
         let file = open_shared_readonly(&path)?;
@@ -248,6 +267,7 @@ impl BundleVfs {
     /// Resolve, open and lock the host file under `admit`. The admit policy
     /// selects the open primitive; the lock is shared for
     /// [`HostAdmit::Shared`] and exclusive otherwise.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn lock_host(path: &Path, admit: HostAdmit) -> Result<(PathBuf, File)> {
         let path = resolve_bundle_path(path, admit)?;
         let file = match admit {
@@ -283,6 +303,7 @@ impl BundleVfs {
 /// a panic. Only Windows needs the probe: Unix locks are advisory, and a
 /// `flock` probe there would report contention the lock-free read ignores.
 #[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 fn windows_lock_probe(file: &File, path: &Path) -> Result<()> {
     super::super::native::lease::probe_lock(file, LockMode::Shared, path)
 }

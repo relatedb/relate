@@ -619,7 +619,6 @@ pub(crate) fn has_parquet_store_files_at(path: &std::path::Path) -> bool {
         .any(|kind| path.join(kind.legacy_names()[0]).exists() || path.join(kind.dir()).is_dir())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_parquet_store_files(target: &StoreTarget) -> Result<bool> {
     for kind in Kind::ALL {
         if object_exists(target, kind.legacy_names()[0])? {

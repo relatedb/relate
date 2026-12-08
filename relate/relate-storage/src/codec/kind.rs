@@ -25,6 +25,27 @@ pub enum SnapshotCodecKind {
     Vortex,
 }
 
+/// The one-row vocabulary of a codec's absence story
+/// ([`SnapshotCodecKind::unavailable_story`]): a Cargo feature enables it,
+/// a provenance names where it comes from, a fixed text is the whole
+/// story, or it is always compiled. One typed value per codec row, so
+/// the renderer ([`SnapshotCodecKind::unavailable_hint`]) never
+/// special-cases a codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unavailable {
+    /// `enable the "<name>" feature`.
+    Feature(&'static str),
+    /// The provenance text, verbatim.
+    Provenance(&'static str),
+    /// The whole story, verbatim. Constructed only on wasm32, where the
+    /// Parquet row's absence is by design and the story is a page's
+    /// remedy — the native builds keep the feature row.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Text(&'static str),
+    /// Nothing to enable — the codec is always compiled.
+    AlwaysCompiled,
+}
+
 impl Default for SnapshotCodecKind {
     fn default() -> Self {
         Self::compiled()[0]
@@ -82,45 +103,59 @@ impl SnapshotCodecKind {
     /// codecs have none, and neither has Vortex: its shard codec arrives
     /// from the experiment crate through the registry, so its install
     /// story rides [`unavailable_hint`](Self::unavailable_hint) instead.
-    pub const fn feature_name(self) -> Option<&'static str> {
-        match self {
-            Self::Parquet => Some("parquet"),
-            Self::Rkyv => Some("rkyv-codec"),
-            Self::Vortex | Self::Json | Self::Markdown => None,
+    /// The Vortex provenance arm of [`Self::unavailable_story`]: the
+    /// missing step depends on the build — a feature-less build needs
+    /// the feature; a feature build has the codec compiled and only the
+    /// open opt-in is missing.
+    const fn vortex_provenance(self) -> &'static str {
+        if cfg!(feature = "vortex-store") {
+            "open with the vortex-store opt-in (--vortex-store / RELATE_PREVIEW=vortex-store)"
+        } else {
+            "build with the \"vortex-store\" cargo feature; the open wiring installs it"
         }
     }
 
-    /// Where a codec without a Cargo feature comes from — its install
-    /// story, the second half of [`unavailable_hint`](Self::unavailable_hint).
-    /// A codec's provenance sits beside its [`feature_name`](Self::feature_name)
-    /// so one vocabulary row carries both ways a build gets the codec.
-    const fn provenance(self) -> Option<&'static str> {
+    /// The codec's own one-row story of what a build lacking it should
+    /// do — the vocabulary every [`unavailable_hint`] renders from, so no
+    /// caller or renderer special-cases a codec — the row is the one
+    /// home of a codec's feature name too. Always-compiled codecs
+    /// are unreachable behind [`is_compiled`](Self::is_compiled); their
+    /// row still answers instead of panicking. On wasm32 the Parquet
+    /// codec is absent by design (ADR-0085, ADR-0105) and the reader is a
+    /// page, not an embedder: the actionable fix there is republishing
+    /// the bundle with a JSON checkpoint, not a Cargo feature.
+    pub(crate) const fn unavailable_story(self) -> Unavailable {
         match self {
-            Self::Vortex => {
-                // The missing step depends on the build: a feature-less
-                // build needs the feature; a feature build has the codec
-                // compiled and only the open opt-in is missing.
-                if cfg!(feature = "vortex-store") {
-                    Some("open with the vortex-store opt-in (--vortex-store / RELATE_PREVIEW=vortex-store)")
-                } else {
-                    Some("build with the \"vortex-store\" cargo feature; the open wiring installs it")
+            Self::Parquet => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    Unavailable::Text(
+                        "the browser (wasm32) build reads JSON or Markdown \
+                         checkpoints only — republish the bundle with \
+                         `relate clone --to-snapshot-format json SOURCE DEST.rl`",
+                    )
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    Unavailable::Feature("parquet")
                 }
             }
-            Self::Parquet | Self::Rkyv | Self::Json | Self::Markdown => None,
+            Self::Rkyv => Unavailable::Feature("rkyv-codec"),
+            Self::Json | Self::Markdown => Unavailable::AlwaysCompiled,
+            Self::Vortex => Unavailable::Provenance(self.vortex_provenance()),
         }
     }
 
     /// How a build that lacks this codec gets it — the parenthetical of
-    /// [`codec_unavailable`](super::codec_unavailable), rendered from the
-    /// codec's own two-part story (a Cargo feature, or a provenance) so no
-    /// caller special-cases a codec. Always-compiled codecs are
-    /// unreachable behind [`is_compiled`](Self::is_compiled); their row
-    /// still answers instead of panicking.
+    /// [`codec_unavailable`](super::codec_unavailable), a pure rendering
+    /// of the codec's own [`unavailable_story`] row so no caller
+    /// special-cases a codec.
     pub(crate) fn unavailable_hint(self) -> String {
-        match (self.feature_name(), self.provenance()) {
-            (Some(feature), _) => format!("enable the \"{feature}\" feature"),
-            (None, Some(provenance)) => provenance.to_owned(),
-            (None, None) => format!("{} is always compiled", self.as_str()),
+        match self.unavailable_story() {
+            Unavailable::Feature(feature) => format!("enable the \"{feature}\" feature"),
+            Unavailable::Provenance(provenance) => provenance.to_owned(),
+            Unavailable::Text(text) => text.to_owned(),
+            Unavailable::AlwaysCompiled => format!("{} is always compiled", self.as_str()),
         }
     }
 

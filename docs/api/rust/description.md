@@ -176,10 +176,19 @@ the snapshot loads, any in-bundle WAL past the checkpoint replays, writes
 are refused exactly like a read-only open, and the bytes are released once
 the load completes. `Database::clone_from_bytes(bytes, dest, opts)` is the
 durable grammar: the same in-memory source published by clone's machinery
-into a new store, for a writable copy. The bytes are untrusted input either
+into a new store, for a writable copy. `Database::clone_from_bytes_into_vfs(bytes, dest, opts)`
+(ADR-0836) is the durable grammar's caller-supplied-VFS destination —
+wasm32's OPFS pool: the destination VFS must be empty (the pool
+spelling of the exclusive create), and a failed publish or open
+empties it back. The bytes are untrusted input either
 way — the container, its embedded WAL, and any committed `relate.yaml`
 validate before anything loads or is created, and a malformed bundle is a
-typed error, never an empty database.
+typed error, never an empty database. The bytes grammars compile on
+wasm32 (ADR-0836), where the browser surface spells them
+`RelateDb.openBundle` and `RelateDb.cloneBundle`; the VFS-destination
+clone takes the destination store's own open request and returns the
+opened clone with its one connection, in the codec it published, every
+failed exit owing the destination the emptiness a failed publish left.
 
 Older Native roots with an untyped direct `wal/` cannot be safely reopened or
 reset automatically: a closed independent root at that path can have the same

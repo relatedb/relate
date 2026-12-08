@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use relate_core::file_identity::nofollow;
 use relate_core::{Error, Result};
 
-use super::{Vfs, VfsFile, VfsMeta, VfsOpen};
+use super::{removal_segments, Vfs, VfsFile, VfsMeta, VfsOpen};
 
 pub(crate) mod lease;
 
@@ -416,20 +416,44 @@ impl Vfs for NativeVfs {
     }
 
     fn remove_file(&self, path: &str) -> Result<()> {
-        match fs::remove_file(self.resolve(path)?) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        absent_ok(fs::remove_file(self.resolve(path)?))
     }
 
     fn remove_dir_all(&self, path: &str) -> Result<()> {
+        // The root refuses through the canonical decision; the host path
+        // resolves through the same canonical policy (`resolve` folds
+        // the segments), so no spelling is split twice.
+        removal_segments(path)?;
         let p = self.resolve(path)?;
-        match fs::remove_dir_all(&p) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+        // The entry-or-family contract: a file entry is removed as a
+        // file (`fs::remove_dir_all` refuses one with NotADirectory),
+        // classified without following so a symlink is removed as the
+        // file it is and its target is untouched.
+        let removal = match fs::symlink_metadata(&p) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&p),
+            Ok(_) => fs::remove_file(&p),
+            Err(e) => return absent_ok(Err(e)),
+        };
+        absent_ok(removal)
+    }
+
+    /// The default's spelling, over real paths: the host filesystem's
+    /// entry names need no string round-trip (a non-UTF-8 name would
+    /// not survive one), and each entry is classified without
+    /// following — a symlink is removed as the file it is, its target
+    /// untouched.
+    fn empty_namespace(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let p = entry?.path();
+            let removal = match fs::symlink_metadata(&p) {
+                Ok(meta) if meta.is_dir() => fs::remove_dir_all(&p),
+                Ok(_) => fs::remove_file(&p),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            absent_ok(removal)?;
         }
+        Ok(())
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {
@@ -514,6 +538,17 @@ impl VfsFile for NativeFile {
     // tautological on this VFS.
     fn len(&self) -> Result<u64> {
         Ok(self.file.metadata()?.len())
+    }
+}
+
+/// The one NotFound fold for a host removal (ADR-0161's cleanup
+/// discipline): an entry that is already gone is the wanted state, so
+/// the removal reads as success and any other failure propagates.
+fn absent_ok(removal: std::io::Result<()>) -> Result<()> {
+    match removal {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 

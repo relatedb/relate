@@ -6,7 +6,7 @@ use std::path::Path;
 
 use relate_catalog::IndexDef;
 use relate_engine_api::GraphExport;
-use relate_storage::{checkpoint_at, init_empty_wal, parse_uri_creating, DESTINATION_EXISTS};
+use relate_storage::{checkpoint_at, init_empty_wal, parse_uri_creating};
 
 use crate::error::{ImportError, Result};
 use crate::graph::GraphBuilder;
@@ -22,7 +22,7 @@ pub fn publish(
         .map_err(ImportError::fatal)?;
     let target = match parse_uri_creating(database, None, None) {
         Ok(t) => t,
-        Err(relate_core::Error::Storage(m)) if m.starts_with(DESTINATION_EXISTS) => {
+        Err(relate_core::Error::DestinationExists { .. }) => {
             return Err(ImportError::Conflict(format!(
                 "'{database}' already exists; choose a new --database path or remove it"
             )))

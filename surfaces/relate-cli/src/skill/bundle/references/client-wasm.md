@@ -72,6 +72,27 @@ drop is the implicit rollback).
   `[A-Za-z0-9_-]`) and only runs in a dedicated worker
   (`FileSystemSyncAccessHandle`); on the page thread it throws.
   `new RelateDb()` (`:memory:`) may run on the page thread.
+- **Fetched `.rl` bundles: `openBundle` / `cloneBundle`** — the host owns
+  the `fetch()`, the engine takes the bytes (ADR-0836).
+  `RelateDb.openBundle(bytes)` returns a read-only handle over the
+  bundle's bytes (writes and `reset` refuse; no OPFS involved, page
+  thread fine). `await RelateDb.cloneBundle(bytes, "opfs://name")`
+  materializes the bytes into a writable OPFS store and returns its
+  handle (worker only). The destination pool must be empty — a name that
+  already holds a store refuses `clone destination already exists`; wipe
+  it first (`reset()` on a handle there). Bundle bytes must be the exact
+  contents of a `.rl` file: `new Uint8Array(await (await
+  fetch(url)).arrayBuffer())`.
+- **Bundles for the browser carry a JSON checkpoint** — wasm32 has no
+  Parquet codec (ADR-0085, ADR-0105): a bundle whose checkpoint is
+  Parquet (the native default) refuses on both `openBundle` and
+  `cloneBundle` with
+  `storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with \`relate clone --to-snapshot-format json SOURCE DEST.rl\`)`.
+  Republish browser-bound bundles with
+  `relate clone --to-snapshot-format json data.rl web.rl` (`relate info
+  data.rl` names the codec first); a bundle with no checkpoint yet
+  opens too. Malformed bytes throw the engine's typed storage error
+  (never an empty database).
 - **`isWasmTrap` for poisoned instances** — a Rust panic traps the module
   (JS sees a `WebAssembly.RuntimeError`), and so does stack exhaustion
   (`Maximum call stack size exceeded` in Chromium/WebKit, `too much

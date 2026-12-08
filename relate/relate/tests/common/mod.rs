@@ -20,6 +20,7 @@
 #![allow(dead_code)]
 
 pub mod builtin_arguments;
+pub mod bundle_bytes;
 pub mod ce_errors;
 pub mod checkpoint;
 pub mod companion;

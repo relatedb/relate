@@ -18,9 +18,13 @@ mod catalog;
 mod host;
 mod io;
 
-use super::{is_virtual_prefix, virtual_entry_meta, Vfs, VfsFile, VfsMeta, VfsOpen};
+use super::{
+    is_virtual_prefix, removal_segments, virtual_entry_meta, Removal, Vfs, VfsFile, VfsMeta,
+    VfsOpen,
+};
 use alloc::{alloc_pages, free_pages, merge_adjacent_freelist};
 use catalog::{encode_catalog, pages_for, wal_tail_hint, write_superblock};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use host::HostAdmit;
 use io::BundleIo;
 
@@ -188,6 +192,70 @@ pub struct BundleVfs {
 impl BundleVfs {
     fn lock(&self) -> std::sync::MutexGuard<'_, Bundle> {
         self.inner.bundle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The one removal spine every removal — `remove_file`,
+    /// `remove_files`, `remove_dir_all`, `empty_namespace` — shares:
+    /// the canonical selection resolved against the catalog, and — when
+    /// it selects nothing — no catalog rewrite and no publication (the
+    /// no-op rule every removal agrees on; the writability gate still
+    /// speaks first, so a mutating call on the read-only bytes backing
+    /// refuses however little it selects). The
+    /// lock is not reentrant, so the callers cannot be expressed as
+    /// each other. A listed key the catalog does not hold selects
+    /// nothing for itself, exactly the single-key spelling's behavior.
+    fn drop_where(&self, removal: Removal<'_>) -> Result<()> {
+        let mut b = self.lock();
+        // The writability gate precedes the no-op return: a mutating
+        // call refuses on the read-only bytes form even when it selects
+        // nothing — the backing's own universal refusal — and the no-op
+        // rule's "no touch" half (no catalog rewrite, no publication)
+        // is the persist the early return still skips.
+        b.writable()?;
+        match &removal {
+            // Exact keys resolve straight through the catalog — one map
+            // removal each, the cost the hot per-file paths (markdown
+            // pruning, WAL segment recycling) always paid — and
+            // behavior-identical to `selects`: an exact-key membership
+            // test is the selection's own answer, spelled at map speed.
+            Removal::Key(path) => {
+                if b.inodes.contains_key(*path) {
+                    drop_inode(&mut b, path);
+                    persist(&mut b, true)?;
+                }
+                Ok(())
+            }
+            Removal::Keys(paths) => {
+                let present: Vec<&String> = paths
+                    .iter()
+                    .filter(|path| b.inodes.contains_key(*path))
+                    .collect();
+                if present.is_empty() {
+                    return Ok(());
+                }
+                for path in present {
+                    drop_inode(&mut b, path);
+                }
+                persist(&mut b, true)
+            }
+            // The family and whole-namespace selections resolve through
+            // the one membership test.
+            _ => {
+                let names: Vec<_> = b
+                    .inodes
+                    .keys()
+                    .filter(|k| removal.selects(k))
+                    .cloned()
+                    .collect();
+                if names.is_empty() {
+                    return Ok(());
+                }
+                for n in names {
+                    drop_inode(&mut b, &n);
+                }
+                persist(&mut b, true)
+            }
+        }
     }
 }
 
@@ -666,51 +734,25 @@ impl Vfs for BundleVfs {
     }
 
     fn remove_file(&self, path: &str) -> Result<()> {
-        let mut b = self.lock();
-        b.writable()?;
-        drop_inode(&mut b, path);
-        persist(&mut b, true)?;
-        Ok(())
+        self.drop_where(Removal::Key(path))
     }
 
     /// Drop every inode in the batch, then publish once. One catalog rewrite,
     /// one contents barrier, one superblock and one publication barrier retire
     /// the whole set, instead of one persist per shard.
     fn remove_files(&self, paths: &[String]) -> Result<()> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut b = self.lock();
-        b.writable()?;
-        for path in paths {
-            drop_inode(&mut b, path);
-        }
-        persist(&mut b, true)?;
-        Ok(())
+        self.drop_where(Removal::Keys(paths))
     }
 
     fn remove_dir_all(&self, path: &str) -> Result<()> {
-        let mut b = self.lock();
-        b.writable()?;
-        if path.is_empty() {
-            let names: Vec<_> = b.inodes.keys().cloned().collect();
-            for n in names {
-                drop_inode(&mut b, &n);
-            }
-        } else {
-            let prefix = format!("{path}/");
-            let names: Vec<_> = b
-                .inodes
-                .keys()
-                .filter(|k| *k == path || k.starts_with(&prefix))
-                .cloned()
-                .collect();
-            for n in names {
-                drop_inode(&mut b, &n);
-            }
-        }
-        persist(&mut b, true)?;
-        Ok(())
+        let removal = Removal::family(&removal_segments(path)?);
+        self.drop_where(removal)
+    }
+
+    /// The container's atomic whole-namespace emptying: one catalog
+    /// rewrite drops every inode.
+    fn empty_namespace(&self) -> Result<()> {
+        self.drop_where(Removal::All)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {

@@ -502,7 +502,9 @@ pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
         // class.
         Error::Capacity { .. } => ("MemoryLimitExceeded", "ArgumentError"),
         Error::ResourceLimit { .. } => ("ResourceLimitExceeded", "ClientError"),
-        Error::Storage(_) | Error::Io(_) | Error::Locked(_) => ("StorageError", "SemanticError"),
+        Error::Storage(_) | Error::Io(_) | Error::Locked(_) | Error::DestinationExists { .. } => {
+            ("StorageError", "SemanticError")
+        }
         Error::Internal(_) => (INTERNAL_ERROR_KIND, INTERNAL_ERROR_KIND),
         // The typed procedure-not-found (ADR-0138) carries the fine kind and
         // the `ProcedureError` TCK class live Neo4j reports for an

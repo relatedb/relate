@@ -199,3 +199,19 @@ pub(super) fn kind_prefixed(kind: ErrorKind, detail: impl Into<String>) -> Strin
 pub(super) fn requires_boolean_detail(ctx: &str) -> String {
     format!("{ctx} requires a boolean")
 }
+
+/// The one rendering of the
+/// [`Error::DestinationExists`](super::Error::DestinationExists) body —
+/// `destination already exists`, plus `: <detail>` where the existing
+/// destination is addressable — shared by the variant's `Display` (the
+/// historical `Storage` rendering) and the publish layers' verb
+/// framing, so the text cannot drift between its producer and its
+/// framers.
+pub fn destination_exists_text(detail: Option<&str>) -> String {
+    let mut text = String::from("destination already exists");
+    if let Some(detail) = detail {
+        text.push_str(": ");
+        text.push_str(detail);
+    }
+    text
+}

@@ -17,9 +17,10 @@ use detail::{
     CONSTRAINT_VALIDATION_FAILED,
 };
 pub use detail::{
-    expected_type_detail, invalid_argument_text, map_entity_mismatch_detail,
-    negate_mismatch_detail, negative_page_bound_text, number_out_of_range_text,
-    uniqueness_violation_detail, NEGATIVE_PAGE_BOUND_DETAIL, SUBSCRIPT_LIST_OR_MAP_DETAIL,
+    destination_exists_text, expected_type_detail, invalid_argument_text,
+    map_entity_mismatch_detail, negate_mismatch_detail, negative_page_bound_text,
+    number_out_of_range_text, uniqueness_violation_detail, NEGATIVE_PAGE_BOUND_DETAIL,
+    SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 
 /// The typed condition of a temporal truncation unit-vs-kind rejection
@@ -271,6 +272,19 @@ pub enum Error {
     },
     #[error("storage error: {0}")]
     Storage(String),
+    /// The exclusive-create refusal (ADR-0161, ADR-0836): the destination
+    /// a publish was about to create already exists. The class travels
+    /// as data so the publish layers frame it with their verb without
+    /// scanning the rendered text for a prefix; Display keeps the
+    /// historical [`Self::Storage`] rendering of the same refusal, so
+    /// stored text and pinned messages do not move. The payload names
+    /// the existing destination where one is addressable — a host path —
+    /// and is `None` for a caller-supplied pool.
+    #[error("storage error: {}", destination_exists_text(detail.as_deref()))]
+    DestinationExists {
+        /// The existing destination, where addressable.
+        detail: Option<String>,
+    },
     /// A persistent database is already owned by another independent opener.
     #[error("storage locked: {0}")]
     Locked(String),

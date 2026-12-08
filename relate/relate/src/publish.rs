@@ -3,10 +3,11 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::sync::Arc;
 
+use relate_core::destination_exists_text;
 use relate_storage::{
     checkpoint_at, init_empty_wal, parse_uri_creating_with_config, SnapshotCodecKind,
-    DESTINATION_EXISTS,
 };
 
 use crate::{Database, Error, Result};
@@ -109,11 +110,13 @@ pub(crate) fn publish_into(
     let dest_store = match parse_uri_creating_with_config(dest, None, Some(codec), codec_config) {
         Ok(store) => store,
         // The exclusive create made nothing, so there is nothing to remove:
-        // the pre-existing destination must survive untouched.
-        Err(Error::Storage(msg)) if msg.starts_with(DESTINATION_EXISTS) => {
-            return Err(Error::storage(format!("{verb} {msg}")));
+        // the pre-existing destination must survive untouched. The typed
+        // refusal frames with the publish's verb; the detail — the
+        // existing destination — rides unchanged.
+        Err(Error::DestinationExists { detail }) => {
+            return Err(frame_destination_exists(verb, detail.as_deref()))
         }
-        Err(err) => return remove_created(dest_path, err),
+        Err(err) => return Err(remove_created(dest_path, err)),
     };
     // Bundle stores have no `filesystem_dir`, so the cleanup target is the
     // `.rl` file path; a native directory destination cleans up the store
@@ -122,29 +125,94 @@ pub(crate) fn publish_into(
         .filesystem_dir()
         .map_or_else(|| dest_path.to_path_buf(), Path::to_path_buf);
     if take_fail_after_dest() {
-        return fail_after_create(
+        return Err(fail_after_create(
             dest_store,
-            &dest_root,
             Error::storage(format!("{verb} failed after creating the destination")),
-        );
+            |err| remove_created(&dest_root, err),
+        ));
     }
     if let Err(err) = publish_cut(source_db, &dest_store) {
-        return fail_after_create(dest_store, &dest_root, err);
+        return Err(fail_after_create(dest_store, err, |err| {
+            remove_created(&dest_root, err)
+        }));
     }
     Ok(())
 }
 
+/// The VFS-destination publish half of the bytes-clone grammar (ADR-0836):
+/// the pool spelling of ADR-0161's exclusive create lives in the storage
+/// construction (`StoreTarget::from_vfs_with_codec_opening` under
+/// `CreateExclusive` refuses a non-empty VFS), so this half owns only the
+/// publish and its failure exit — the pool was empty when the publish
+/// found it, and a failure empties it back. The caller opens the store
+/// the publish wrote and owes the same cleanup on a failed open.
+pub(crate) fn publish_into_vfs(
+    source_db: &Database,
+    dest: Arc<dyn relate_storage::Vfs>,
+    verb: &'static str,
+    codec: SnapshotCodecKind,
+    codec_config: Option<relate_storage::CodecOpenConfig>,
+) -> Result<()> {
+    let dest_store = relate_storage::StoreTarget::from_vfs_with_codec_opening(
+        dest,
+        codec,
+        relate_storage::OpenMode::CreateExclusive,
+        codec_config,
+    )
+    .map_err(|err| match err {
+        // The exclusive create's typed refusal frames with the publish's
+        // verb, exactly as the URI grammar frames its native refusal.
+        Error::DestinationExists { detail } => frame_destination_exists(verb, detail.as_deref()),
+        err => err,
+    })?;
+    if let Err(err) = publish_cut(source_db, &dest_store) {
+        // The publish exit owns the store, so it shares the URI
+        // grammar's drop-then-cleanup epilogue; the open exit's handles
+        // died inside its own failed construction.
+        let dest = dest_store.vfs();
+        return Err(fail_after_create(dest_store, err, |err| {
+            empty_created(&*dest, err)
+        }));
+    }
+    Ok(())
+}
+
+/// A VFS-destination clone's failure exit: empty the pool the publish
+/// was creating into — it was empty when the publish found it, the
+/// [`remove_created`] analogue for a caller-supplied pool — and return
+/// the operation's own error, naming a cleanup that failed beside it.
+/// `Vfs::empty_namespace` carries the contract (every entry goes, the
+/// caller's root stays), so the cleanup never removes a directory the
+/// engine did not create. An already-empty pool is the wanted state.
+pub(crate) fn empty_created(dest: &dyn relate_storage::Vfs, err: Error) -> Error {
+    match dest.empty_namespace() {
+        Ok(()) => err,
+        Err(cleanup) => Error::storage(format!(
+            "{err} (emptying the clone destination failed: {cleanup})"
+        )),
+    }
+}
+
+/// The one verb framing of the exclusive-create refusal (ADR-0161) —
+/// `<verb> destination already exists…` — over the typed variant's own
+/// body, for the URI and the VFS destination alike.
+fn frame_destination_exists(verb: &str, detail: Option<&str>) -> Error {
+    Error::storage(format!("{verb} {}", destination_exists_text(detail)))
+}
+
 /// The shared epilogue of every post-create failure exit: drop the
-/// destination store (releasing its flock and handles) before removal so
-/// cleanup also succeeds on Windows (ADR-0161), then remove whatever the
-/// operation created.
+/// destination store (releasing its flock and handles) before the
+/// cleanup so it also succeeds on Windows (ADR-0161), then run the
+/// grammar's own cleanup. Both destination kinds — the URI grammar's
+/// path removal, the VFS grammar's namespace emptying — share this one
+/// drop-then-cleanup discipline; only the cleanup differs.
 fn fail_after_create(
     dest_store: relate_storage::StoreTarget,
-    dest_root: &Path,
     err: Error,
-) -> Result<()> {
+    cleanup: impl FnOnce(Error) -> Error,
+) -> Error {
     drop(dest_store);
-    remove_created(dest_root, err)
+    cleanup(err)
 }
 
 /// Checkpoint the cut a read-only open of `source` loaded into `dest` and
@@ -201,20 +269,21 @@ pub(crate) fn publish_cut(source: &Database, dest: &relate_storage::StoreTarget)
 /// so removal also succeeds on Windows. Remove whatever the operation
 /// created, file (`.rl`) or directory (native). A missing path means
 /// creation never happened, so the original error stands. Any other removal
-/// failure is part of the returned error.
-pub(crate) fn remove_created(path: &Path, err: Error) -> Result<()> {
+/// failure is part of the returned error. The framed error is the one
+/// result the shared epilogue's cleanup shape takes.
+pub(crate) fn remove_created(path: &Path, err: Error) -> Error {
     let removal = if path.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)
     };
     match removal {
-        Ok(()) => Err(err),
-        Err(cleanup) if cleanup.kind() == std::io::ErrorKind::NotFound => Err(err),
-        Err(cleanup) => Err(Error::storage(format!(
+        Ok(()) => err,
+        Err(cleanup) if cleanup.kind() == std::io::ErrorKind::NotFound => err,
+        Err(cleanup) => Error::storage(format!(
             "{err} (removing {} failed: {cleanup})",
             path.display()
-        ))),
+        )),
     }
 }
 
@@ -225,7 +294,13 @@ pub(crate) fn remove_created(path: &Path, err: Error) -> Result<()> {
 /// stat error propagates instead of being mistaken for "missing".
 pub(crate) fn reject_destination(dest: &Path, verb: &str) -> Result<()> {
     match std::fs::symlink_metadata(dest) {
-        Ok(_) => Err(Error::storage(format!("{verb} destination already exists"))),
+        // The payload names the addressable destination exactly as the
+        // create arm's typed refusal does — `None` stays reserved for
+        // the pool spelling, where no path exists to name.
+        Ok(_) => Err(frame_destination_exists(
+            verb,
+            Some(&dest.display().to_string()),
+        )),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if dest.file_name().is_none() {
                 return Err(Error::storage(format!(

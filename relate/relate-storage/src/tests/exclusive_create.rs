@@ -12,10 +12,7 @@ fn expect_destination_exists<T>(result: Result<T>) {
     // `.err().expect` — not `expect_err` — because T is any destination
     // type, and not all of them implement Debug.
     let err = result.err().expect("exclusive create must refuse");
-    assert!(
-        matches!(err, Error::Storage(ref msg) if msg.starts_with(DESTINATION_EXISTS)),
-        "{err}"
-    );
+    assert!(matches!(err, Error::DestinationExists { .. }), "{err}");
 }
 
 #[test]

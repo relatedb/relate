@@ -58,10 +58,11 @@ pub use dynamic::{
     dynamic_label_names, dynamic_property_key, DynamicAccessError, DynamicNameToken,
 };
 pub use error::{
-    expected_type_detail, invalid_argument_text, map_entity_mismatch_detail,
-    negate_mismatch_detail, negative_page_bound_text, number_out_of_range_text,
-    uniqueness_violation_detail, ArgumentFault, ArithmeticFailure, CapacityKind, Error, Result,
-    TruncationCondition, NEGATIVE_PAGE_BOUND_DETAIL, SUBSCRIPT_LIST_OR_MAP_DETAIL,
+    destination_exists_text, expected_type_detail, invalid_argument_text,
+    map_entity_mismatch_detail, negate_mismatch_detail, negative_page_bound_text,
+    number_out_of_range_text, uniqueness_violation_detail, ArgumentFault, ArithmeticFailure,
+    CapacityKind, Error, Result, TruncationCondition, NEGATIVE_PAGE_BOUND_DETAIL,
+    SUBSCRIPT_LIST_OR_MAP_DETAIL,
 };
 pub use error_kinds::{
     duplicate_variable_detail, undefined_variable_detail, unknown_function_detail, ErrorKind,

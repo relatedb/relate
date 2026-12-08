@@ -1,7 +1,6 @@
 //! Synchronous virtual filesystem for WAL and snapshots (ADR-0072).
 
 mod bounded;
-#[cfg(not(target_arch = "wasm32"))]
 mod bundle;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod host;
@@ -19,7 +18,6 @@ pub(crate) use bounded::CappedSink;
 #[cfg(any(test, parquet_codec))]
 pub(crate) use bounded::CappedVfsWriter;
 pub(crate) use bounded::{BoundedSink, Refusal};
-#[cfg(not(target_arch = "wasm32"))]
 pub use bundle::BundleVfs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use bundle::HostAdmit;
@@ -28,6 +26,62 @@ pub use memory::MemoryVfs;
 pub(crate) use native::lease::NativeLease;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NativeVfs;
+
+/// The canonical decision every backend's `remove_dir_all` runs once:
+/// the path's validated segments — empty exactly when the spelling
+/// resolves to the root, which refuses ([`Vfs::empty_namespace`] is the
+/// root's own operation). The value hands the canonical spelling on, so
+/// no caller re-splits the raw path it validated.
+pub fn removal_segments(path: &str) -> Result<Vec<&str>> {
+    let segments = virtual_segments(path)?;
+    if segments.is_empty() {
+        return Err(Error::storage(
+            "the VFS root is not a removable entry; empty_namespace is the root's operation",
+        ));
+    }
+    Ok(segments)
+}
+
+/// The one removal selection the backends run over their keys: a single
+/// key, the listed keys, the family at a canonical path, or the whole
+/// namespace — derived once from [`removal_segments`], never re-split
+/// from a raw spelling at a call site. Public so an out-of-crate
+/// backend (`OpfsVfs`) consumes the same selection its merged siblings
+/// do instead of re-deriving prefix matching.
+pub enum Removal<'a> {
+    /// The bare key and every `path/`-prefixed child — the root carried
+    /// alone, the child test derived from it, so the two halves of the
+    /// family cannot disagree.
+    Family(String),
+    /// Exactly this key.
+    Key(&'a str),
+    /// Exactly the listed keys.
+    Keys(&'a [String]),
+    /// Every key.
+    All,
+}
+
+impl Removal<'_> {
+    /// The family selection at a canonical path.
+    pub fn family(segments: &[&str]) -> Self {
+        Self::Family(segments.join("/"))
+    }
+
+    /// The selection's membership test.
+    pub fn selects(&self, key: &str) -> bool {
+        match self {
+            Self::Family(path) => {
+                key == path
+                    || key
+                        .strip_prefix(path.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }
+            Self::Key(path) => key == *path,
+            Self::Keys(paths) => paths.iter().any(|path| path == key),
+            Self::All => true,
+        }
+    }
+}
 
 /// The bundle extension this engine writes (ADR-0517 §5).
 pub const BUNDLE_EXTENSION: &str = "rl";
@@ -300,7 +354,24 @@ pub trait Vfs: Send + Sync {
         }
         Ok(())
     }
+    /// Remove the entry at `path` and, for a directory, its whole
+    /// family beneath. The root is not an entry: a path whose canonical
+    /// segments are empty refuses — [`Vfs::empty_namespace`] is the
+    /// root's own operation.
     fn remove_dir_all(&self, path: &str) -> Result<()>;
+
+    /// Remove every entry under the VFS root, keeping the root itself —
+    /// a caller-supplied root is the caller's, never something the
+    /// engine removes (a failed publish's destination cleanup,
+    /// ADR-0836). The default removes each entry through
+    /// [`Vfs::remove_dir_all`]'s entry-or-family contract; a backend
+    /// that can empty atomically overrides.
+    fn empty_namespace(&self) -> Result<()> {
+        for entry in self.list_dir("")? {
+            self.remove_dir_all(&entry)?;
+        }
+        Ok(())
+    }
     fn rename(&self, from: &str, to: &str) -> Result<()>;
     /// Persist a renamed entry in this virtual directory. Durable implementations
     /// must override this fail-closed default (Bundle uses virtual barriers).

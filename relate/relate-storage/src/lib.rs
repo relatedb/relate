@@ -6,7 +6,6 @@ mod manifest;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_ownership;
 mod open;
-#[cfg(not(target_arch = "wasm32"))]
 mod open_uri;
 mod schema_files;
 mod snapshot;
@@ -83,12 +82,13 @@ pub use store_config::{
 /// The typed marker a checkpoint dump reports — nameable at the crate
 /// root because the `checkpoint` family above hands it to every caller.
 pub use version::PublishedMarker;
-pub use vfs::{
-    atomic_write, is_bundle_path, read_to_vec, MemoryVfs, Vfs, VfsEntryKind, VfsFile, VfsMeta,
-    VfsOpen, BUNDLE_EXTENSION, LEGACY_BUNDLE_EXTENSION,
-};
+pub use vfs::BundleVfs;
 #[cfg(not(target_arch = "wasm32"))]
-pub use vfs::{BundleVfs, NativeVfs};
+pub use vfs::NativeVfs;
+pub use vfs::{
+    atomic_write, is_bundle_path, read_to_vec, removal_segments, MemoryVfs, Removal, Vfs,
+    VfsEntryKind, VfsFile, VfsMeta, VfsOpen, BUNDLE_EXTENSION, LEGACY_BUNDLE_EXTENSION,
+};
 #[doc(hidden)]
 pub use wal::ONTOLOGY_MAGIC;
 #[doc(hidden)]
@@ -112,19 +112,13 @@ pub struct StoreTarget {
     pub(crate) codec_config: Option<CodecOpenConfig>,
 }
 
-/// Message prefix of the [`Error::Storage`] an exclusive destination create
-/// raises when the destination already exists (ADR-0161).
-///
-/// The publish path (clone/snapshot/restore) recognizes this prefix to leave
-/// a pre-existing destination untouched: the exclusive create made nothing,
-/// so there is nothing to remove. One shared constant keeps the producer and
-/// the recognizer from drifting apart.
-pub const DESTINATION_EXISTS: &str = "destination already exists";
-
-/// The destination-already-exists storage error (ADR-0161), prefixed by
-/// [`DESTINATION_EXISTS`].
+/// The destination-already-exists storage error (ADR-0161): the typed
+/// [`Error::DestinationExists`] refusal, whose one body rendering lives
+/// with the variant in `relate_core` (`destination_exists_text`).
 pub(crate) fn destination_exists(path: &Path) -> Error {
-    Error::storage(format!("{DESTINATION_EXISTS}: {}", path.display()))
+    Error::DestinationExists {
+        detail: Some(path.display().to_string()),
+    }
 }
 
 /// `error` with its message rewritten by `f`, keeping its variant and so
@@ -232,9 +226,10 @@ pub fn parse_uri_opening(
 ///
 /// The destination must not exist: a `.rl` host file or native directory
 /// already there — including one that races into the create window, or a
-/// symlinked final component, which is never followed — fails with an
-/// [`Error::Storage`] prefixed [`DESTINATION_EXISTS`] instead of being
-/// adopted. Ordinary opens keep adopting existing stores.
+/// symlinked final component, which is never followed — fails with the
+/// typed [`Error::DestinationExists`](relate_core::Error::DestinationExists)
+/// refusal instead of being adopted. Ordinary opens keep adopting
+/// existing stores.
 pub fn parse_uri_creating(
     uri: &str,
     wal_dir: Option<PathBuf>,
@@ -267,7 +262,6 @@ pub fn parse_uri_creating_with_config(
 /// through the returned VFS may need to act (the Vortex shard-codec
 /// install) before the target half resolves the codec.
 #[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
 pub fn bundle_bytes_vfs(bytes: &[u8], wal_dir: Option<PathBuf>) -> Result<Arc<BundleVfs>> {
     open_uri::open_bundle_bytes_vfs(bytes, wal_dir)
 }
@@ -276,7 +270,6 @@ pub fn bundle_bytes_vfs(bytes: &[u8], wal_dir: Option<PathBuf>) -> Result<Arc<Bu
 /// [`bundle_bytes_vfs`] returned — the same evidence-resolved codec and
 /// codec-configuration install the `.rl` path arm runs.
 #[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_bundle_bytes_with_vfs(
     vfs: Arc<BundleVfs>,
     requested: Option<SnapshotCodecKind>,
@@ -507,7 +500,9 @@ impl StoreTarget {
     /// markdown sidecar and leaves the mirror-only legacy shape (a
     /// classic store's schema mirror alone) inert — never renaming,
     /// exactly as the native read-only open behaves; a create-exclusive
-    /// construction is left untouched. On a read-only open with no WAL
+    /// construction refuses a VFS that holds any entry at all — the
+    /// pool spelling of ADR-0161's exclusive create (ADR-0836) — and
+    /// never reaches the adoption. On a read-only open with no WAL
     /// segments and no published snapshot yet, a target whose codec admits a
     /// virtual read-only WAL (non-durable VFS, or an unbootstrapped markdown
     /// vault per ADR-0807) is paired with a fresh empty in-memory WAL so
@@ -531,7 +526,18 @@ impl StoreTarget {
         codec::markdown::prepare_legacy_engine_dir_vfs(&*vfs, mode)?;
         let target = match mode {
             OpenMode::ReadOnly => readonly_vfs_target(vfs, None, codec)?,
-            OpenMode::OpenOrCreate | OpenMode::CreateExclusive => on_vfs(vfs, codec),
+            // The pool spelling of ADR-0161's exclusive create: a VFS
+            // has no path to refuse, so the mode itself carries the
+            // contract — the destination must be empty, any entry at
+            // all refusing with the typed destination-exists error the
+            // publish paths frame with their verb (ADR-0836).
+            OpenMode::CreateExclusive => {
+                if !vfs.list_dir("")?.is_empty() {
+                    return Err(Error::DestinationExists { detail: None });
+                }
+                on_vfs(vfs, codec)
+            }
+            OpenMode::OpenOrCreate => on_vfs(vfs, codec),
         };
         install_config(target, config)
     }

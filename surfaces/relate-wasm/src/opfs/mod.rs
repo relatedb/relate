@@ -22,4 +22,6 @@ mod vfs;
 pub(crate) use vfs::OpfsVfs;
 
 #[cfg(test)]
+pub(crate) mod fake;
+#[cfg(test)]
 pub(crate) mod tests;

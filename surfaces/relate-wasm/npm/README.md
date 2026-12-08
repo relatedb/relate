@@ -123,6 +123,57 @@ const db = await RelateDb.open("opfs://my-graph");
 thread the call throws an error saying OPFS needs a dedicated worker.
 `new RelateDb()` (in-memory) may run on the page thread.
 
+### Fetched `.rl` bundles: openBundle / cloneBundle
+
+The host owns the `fetch()`; the engine takes the bytes. `RelateDb.openBundle(bytes)`
+opens a `.rl` bundle's bytes as a read-only handle (page thread fine — no OPFS
+involved), and `await RelateDb.cloneBundle(bytes, "opfs://name")` materializes
+them into a writable OPFS store, returning its handle (worker only):
+
+```js
+const response = await fetch("./graph.rl");
+const bytes = new Uint8Array(await response.arrayBuffer());
+
+const view = RelateDb.openBundle(bytes);          // read-only, in memory
+const db = await RelateDb.cloneBundle(bytes, "opfs://graph"); // writable store
+```
+
+The clone's destination pool must be empty — a name that already holds a
+store refuses `clone destination already exists`. wasm32 has no Parquet
+codec: browser-openable bundles need a JSON checkpoint
+(`relate clone --to-snapshot-format json`) or none yet; a
+Parquet-checkpoint bundle refuses with the codec-unavailable error.
+Malformed bytes throw the engine's typed
+storage error, never an empty database.
+
+### Preparing a bundle for the browser
+
+A `.rl` written by a native default open carries a Parquet checkpoint,
+which the wasm32 build does not decode (ADR-0085, ADR-0105). Such a
+bundle refuses on `openBundle`/`cloneBundle` with
+
+```
+storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with `relate clone --to-snapshot-format json SOURCE DEST.rl`)
+```
+
+Republish it where the bundle lives — `relate info data.rl` names the
+codec first — and catch the refusal on the page to show the fix:
+
+```sh
+relate clone --to-snapshot-format json data.rl web.rl
+```
+
+```js
+try {
+  db = RelateDb.openBundle(bytes);
+} catch (err) {
+  if (String(err).includes("republish the bundle")) {
+    showHint("This bundle needs a JSON checkpoint — republish it with " +
+             "`relate clone --to-snapshot-format json` and refetch.");
+  } else throw err;
+}
+```
+
 ## License
 
 Apache-2.0

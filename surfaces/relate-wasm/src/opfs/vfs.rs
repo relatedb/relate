@@ -1,12 +1,11 @@
 //! `Vfs` over the slot pool.
 
-#[cfg(target_arch = "wasm32")]
 use std::collections::BTreeMap;
 use std::io::SeekFrom;
 use std::sync::{Arc, Mutex};
 
 use relate::Error;
-use relate_storage::{Vfs, VfsFile, VfsMeta, VfsOpen};
+use relate_storage::{removal_segments, Removal, Vfs, VfsFile, VfsMeta, VfsOpen};
 
 use super::catalog::{read_catalog, Inner};
 use super::path::{check_path, family_keys, is_prefix, list_names};
@@ -209,16 +208,40 @@ impl Vfs for OpfsVfs {
     }
 
     fn remove_dir_all(&self, path: &str) -> relate::Result<()> {
+        // The root refuses through the one canonical decision, and the
+        // family is the one typed selection every backend runs — never
+        // a prefix re-derivation — with the no-op rule the spine
+        // states: a family that selects nothing stages nothing.
+        let removal = Removal::family(&removal_segments(path)?);
         self.with_mut(|inner| {
+            // The no-op rule: a family that selects nothing stages
+            // nothing.
+            if !inner.entries.keys().any(|key| removal.selects(key)) {
+                return Ok(());
+            }
+            // One pass: the retain selects and removes while the captured
+            // freelist takes each freed slot — no second lookup, no
+            // collected intermediate.
             inner.stage(|entries, freelist| {
-                for (key, _suffix) in family_keys(entries, path) {
-                    let slot = entries
-                        .remove(&key)
-                        .expect("the key was just collected from the family");
-                    freelist.push(slot);
-                }
+                entries.retain(|key, slot| {
+                    if removal.selects(key) {
+                        freelist.push(*slot);
+                        false
+                    } else {
+                        true
+                    }
+                });
                 Ok(())
             })
+        })
+    }
+
+    /// The pool's atomic whole-namespace emptying: one catalog stage
+    /// returns every slot, the wipe's own shape.
+    fn empty_namespace(&self) -> relate::Result<()> {
+        self.with_mut(|inner| {
+            let freelist = (0..inner.slots.len() as u32).collect();
+            inner.commit(BTreeMap::new(), freelist)
         })
     }
 

@@ -397,7 +397,6 @@ impl Database {
     /// assert!(conn.query("CREATE (:Nope)").is_err());
     /// # Ok::<(), relate::Error>(())
     /// ```
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_bundle_bytes(bytes: &[u8], opts: OpenOptions) -> Result<Self> {
         Self::open_bundle_bytes_inner(
             bytes,
@@ -414,7 +413,6 @@ impl Database {
     /// reads it. Both grammars are read-only shapes, so the store is
     /// read-only by construction whatever mode chose it — the mode only
     /// decides whether the loaded source is released afterwards.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_bundle_bytes_inner(bytes: &[u8], opts: OpenOptions) -> Result<Self> {
         let vfs = relate_storage::bundle_bytes_vfs(bytes, opts.wal_dir.clone())?;
         let knobs = Self::preflight_and_install_codec(&opts, &*vfs)?;

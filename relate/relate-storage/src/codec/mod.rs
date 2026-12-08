@@ -53,7 +53,6 @@ pub(crate) mod rkyv {
 
     /// No evidence in a build without this codec (an uncompiled codec's
     /// store files cannot be its evidence).
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_store_files(_: &StoreTarget) -> Result<bool> {
         Ok(false)
     }
@@ -521,10 +520,9 @@ pub(crate) fn read_envelope(target: &StoreTarget) -> Result<Option<Envelope>> {
     Ok(Some(env))
 }
 
-// Callers (`parse_filesystem_uri`) are native-only, so this scanner and its
-// `snapshot::has_parquet_store_files` dependency don't need to compile for
-// wasm32.
-#[cfg(not(target_arch = "wasm32"))]
+// Callers: the native `parse_filesystem_uri` arms and the bytes-form
+// bundle open (ADR-0836) — the evidence scanner compiles on every
+// target, probing through the target's VFS.
 pub(crate) fn resolve_codec(
     target: &StoreTarget,
     requested: Option<SnapshotCodecKind>,

@@ -1,6 +1,7 @@
 //! On-disk v1 catalog/superblock selection, ownership and orphan recovery.
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn init_empty(mut io: BundleIo) -> Result<Bundle> {
     io.set_len(PAGE_U64 * 2)?;
     let mut b = Bundle {
@@ -41,6 +42,7 @@ pub(super) fn init_empty(mut io: BundleIo) -> Result<Bundle> {
 /// read-only open never allocates (its fd refuses the growing `set_len` at
 /// the OS), and the next writable open truncates the tail before any
 /// allocation can map it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load_existing(io: BundleIo) -> Result<Bundle> {
     let (mut bundle, _, host_len) = load_peek(io)?;
     // Pages beyond the selected superblock's file_pages have no committed

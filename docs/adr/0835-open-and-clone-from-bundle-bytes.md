@@ -127,3 +127,13 @@ handle.
   host backing is writable or not by its fd, not by construction), and
   the read-only descriptor's OS-level refusal answers.
 - wasm32 keeps neither method until a wasm bundle-VFS decision exists.
+
+## Later references
+
+[ADR-0836](./0836-wasm-bundle-bytes.md) is that decision: the bytes
+backing of the container compiles on wasm32 (the host file stays
+native-only), `Database::open_bundle_bytes` is ungated, and the durable
+grammar gains a caller-supplied-VFS destination
+(`clone_from_bytes_into_vfs`) for the wasm surface's OPFS pool. This
+ADR's two grammars and its container contract are unchanged — the bytes
+form is the same code compiled for the target.

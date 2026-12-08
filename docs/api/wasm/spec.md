@@ -40,8 +40,23 @@ Constraints (ADR-0085, ADR-0145):
   `opfs://<name>` is the durable browser store (ADR-0145): a dedicated
   worker only, via `FileSystemSyncAccessHandle`. `Database::open` on
   the engine still rejects that scheme.
-- **JSON snapshot codec.** The wasm32 build has no Parquet codec. Both
-  the in-memory database and an OPFS store use `SnapshotCodecKind::Json`.
+- **`.rl` bundle bytes open without a pool.** `RelateDb.openBundle(bytes)`
+  (ADR-0835, ADR-0836) loads a fetched bundle's bytes as an ephemeral
+  read-only view; `await RelateDb.cloneBundle(bytes, "opfs://name")`
+  materializes them into a writable OPFS store. The host owns the
+  `fetch()` — the engine has no network stack.
+- **Browser-openable bundles carry a JSON checkpoint.** The wasm32
+  build has no Parquet codec (ADR-0085, ADR-0105): both the in-memory
+  database and an OPFS store use `SnapshotCodecKind::Json`, and a
+  bundle whose checkpoint is Parquet — the native default codec —
+  refuses on both `openBundle` and `cloneBundle` with the exact error
+  `storage error: parquet snapshot codec is not compiled into this
+  build (the browser (wasm32) build reads JSON or Markdown checkpoints
+  only — republish the bundle with `relate clone
+  --to-snapshot-format json SOURCE DEST.rl`)`. Publish browser-bound
+  bundles with `relate clone --to-snapshot-format json`; a bundle with
+  no checkpoint yet opens too. Check a bundle's codec first with
+  `relate info BUNDLE.rl` (the `snapshot` line names it).
 - **Single-threaded.** No background checkpoint timer. `:memory:` calls
   may run on the page thread. OPFS calls run in a dedicated worker.
 
@@ -168,6 +183,73 @@ opens them through `Database::open_vfs`. Each acknowledged commit uses
 the worker skips Rust destructors. A second agent that still holds the
 catalog handle fails with `storage locked: opfs://<name>`. An exhausted
 slot pool throws a storage error. Any other `uri` throws.
+
+`RelateDb.openBundle(bytes: Uint8Array, preview?, options?)` — opens the
+store a `.rl` bundle's bytes carry, as an ephemeral read-only view
+(ADR-0835, ADR-0836): `bytes` are the exact contents of a `.rl`
+single-file bundle — the host owns the `fetch()` that produced them —
+parsed in memory with no OPFS pool, no lock, and no filesystem touch.
+The snapshot loads and any in-bundle WAL past the checkpoint replays
+exactly as a `.rl` path open does, and the bytes are released once the
+load completes. The handle is read-only by construction: `execute` of a
+writing statement is refused in the envelope and `reset()` throws, both
+with the read-only refusal — there is no `readOnly` argument because the
+open has no other mode. `preview` and `options` are the constructor's,
+with the same grammar and validation. A wasm32 build decodes bundles
+whose checkpoint is JSON or Markdown, or none yet; a Parquet-checkpoint
+bundle — the native default codec — refuses with the exact message the
+refusals table below carries, whose hint names the republish command a
+page can act on. Malformed bytes throw a JS
+`Error` carrying the engine's typed
+storage refusal — never an empty database. It is
+`Database::open_bundle_bytes`.
+
+```js
+const response = await fetch(new URL("./tracked.rl", import.meta.url));
+const db = RelateDb.openBundle(new Uint8Array(await response.arrayBuffer()));
+const found = JSON.parse(db.execute("MATCH (n:Tracked) RETURN count(n) AS c", null));
+// found.rows: [{ c: 1 }]
+```
+
+`await RelateDb.cloneBundle(bytes: Uint8Array, uri: string, preview?, options?)` —
+the durable grammar (ADR-0836): clones the bundle's bytes into a
+writable OPFS store at `uri` (`opfs://<name>`, the same one-segment name
+grammar as `open`) and returns its opened writable handle — the host
+fetches the bundle once and gets a materialized store, with no second
+prepare. The bytes are validated before anything is created, and the
+destination pool must be empty: a name that already holds a store (or
+any entry) refuses with `clone destination already exists` and is left
+untouched — wipe the name first (`reset()` on a handle there) to
+re-materialize. A failure after the publish started, or after the
+clone's own open failed, empties the pool
+back, so the name stays reusable. `preview` and `options` are the
+constructor's and ride the returned handle, which is an OPFS handle for
+every other method (`reset`, the Full-durability `commit`), opened in
+the codec the clone published. The
+bundle's checkpoint codec is kept (JSON and Markdown decode on wasm32;
+a Parquet checkpoint refuses as above). Runs in a dedicated worker like
+`open`. It is `Database::clone_from_bytes_into_vfs` over the prepared
+pool.
+
+```js
+const response = await fetch("./graph.rl");
+const db = await RelateDb.cloneBundle(
+  new Uint8Array(await response.arrayBuffer()),
+  "opfs://graph",
+);
+db.execute("CREATE (:Landed)", null); // the cloned store is writable
+```
+
+### Bundle-bytes refusals
+
+Both grammars throw a JS `Error` carrying the engine's typed storage
+refusal (never an empty database, never a silent fallback):
+
+| Trigger | Exact message | Remedy |
+| --- | --- | --- |
+| The bundle's checkpoint is Parquet (the native default codec) | `storage error: parquet snapshot codec is not compiled into this build (the browser (wasm32) build reads JSON or Markdown checkpoints only — republish the bundle with \`relate clone --to-snapshot-format json SOURCE DEST.rl\`)` | Republish the bundle with `relate clone --to-snapshot-format json data.rl web.rl` |
+| The bytes are not a `.rl` container | `storage error: not a Relate .rl bundle …` | Fetch the bundle file itself, not an HTML error page |
+| The clone's `opfs://` name already holds a store | `storage error: clone destination already exists` | Wipe the name first (`reset()` on a handle there) |
 
 `execute(query: string, paramsJson: string | null, options?: { readOnly?: boolean }): string` — runs one
 Cypher statement and returns the `relate_model::wire` JSON
@@ -353,7 +435,9 @@ rollback, and a committed bookmark, ADR-0775), `statement_timeout.js` (a deadlin
 long statement, ADR-0815), `render_result.js`
 (a recording), `is_wasm_trap.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs), `read_only_call.js` (one statement read-only on a writable handle, ADR-0816),
-and `parse_envelope.js` (exact 64-bit integers). CI runs them against
+`parse_envelope.js` (exact 64-bit integers), and `open_bundle.js` (a
+fetched `.rl` bundle opened read-only, ADR-0836 — it fetches the
+committed `tracked.rl` fixture beside itself). CI runs them against
 the release bundle (the `wasm` job):
 
 ```sh

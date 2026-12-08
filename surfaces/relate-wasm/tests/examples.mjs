@@ -37,6 +37,13 @@ try {
     if (statSync(from).isDirectory()) cpSync(from, to, { recursive: true });
     else copyFileSync(from, to);
   }
+  for (const f of readdirSync(examples)) {
+    // Non-JS files beside the examples are their fixtures — e.g.
+    // tracked.rl, the bundle open_bundle.js fetches — and land beside
+    // the copies the examples run against.
+    if (f.endsWith('.js')) continue;
+    copyFileSync(join(examples, f), join(scratch, f));
+  }
   for (const name of readdirSync(examples).filter((f) => f.endsWith('.js')).sort()) {
     copyFileSync(join(examples, name), join(scratch, name));
     try {

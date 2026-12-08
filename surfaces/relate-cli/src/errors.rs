@@ -267,7 +267,7 @@ fn classify(e: &relate::Error) -> Classified {
         // family: fatal, exit 1, kind `capacity`.
         E::Capacity { .. } => (Fatal, ErrorFamily::Capacity),
         E::ResourceLimit { .. } => (Fatal, ErrorFamily::Resource),
-        E::Storage(_) => (Fatal, ErrorFamily::Storage),
+        E::Storage(_) | E::DestinationExists { .. } => (Fatal, ErrorFamily::Storage),
         E::Locked(_) => (Conflict, ErrorFamily::Locked),
         E::Io(_) => (Fatal, ErrorFamily::Io),
         E::Internal(_) => (Fatal, ErrorFamily::Internal),

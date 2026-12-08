@@ -2,9 +2,10 @@
 //! open (ADR-0156, ADR-0282).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::publish::{publish_into, uri_path};
-use crate::{Database, Error, OpenMode, OpenOptions, Result, SnapshotCodecKind};
+use crate::publish::{empty_created, publish_into, publish_into_vfs, uri_path};
+use crate::{Connection, Database, Error, OpenMode, OpenOptions, Result, SnapshotCodecKind};
 
 /// What a clone reads from the source. The source is always opened read-only
 /// and does not follow; the destination WAL is always the fresh empty WAL
@@ -97,6 +98,101 @@ impl Database {
             Database::open_bundle_bytes_inner(bytes, clone_source_options(dest, &opts)?)?;
         publish_clone(&source_db, dest, &opts)
     }
+
+    /// Copy the database a `.rl` bundle's bytes carry into a new store on a
+    /// caller-supplied [`relate_storage::Vfs`] (ADR-0836): the
+    /// clone-from-bytes grammar with the destination a VFS the caller
+    /// prepared — wasm32's OPFS slot pool (ADR-0145; the
+    /// `RelateDb.cloneBundle` spelling, REL8-3068) —
+    /// instead of a host path, and return the opened clone with its one
+    /// connection: `open` is the destination store's own open request
+    /// (the handle's knobs and mode; a `snapshot_codec` that names a
+    /// codec other than the one the clone publishes — the kept one or
+    /// the `to_snapshot_format` override — is `Error::Storage`, and the
+    /// clone opens in the codec it published). The
+    /// source opens exactly as [`Database::clone_from_bytes`]'s does
+    /// (frozen, read-only, container and embedded WAL validated before
+    /// anything is created), and the publish follows
+    /// `Database::clone`'s contract: the source codec kept unless
+    /// [`CloneOptions::to_snapshot_format`] names another, the markdown
+    /// body-property inheritance, and the committed config carried. The
+    /// create-exclusive contract (ADR-0161) is spelled for a pool: the
+    /// destination VFS must be **empty** — any entry at all refuses as
+    /// `clone destination already exists` before a byte is written —
+    /// and a failure after the publish started, or after the clone's
+    /// own open or session failed, empties the VFS back before the
+    /// error returns, so the caller sees either the opened store or a
+    /// reusable destination, never a stranded one. The next commit on
+    /// the clone is the loaded LSN plus one.
+    ///
+    /// ```
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let bundle = dir.path().join("backup.rl");
+    /// let writer = relate::Database::open(bundle.to_str().unwrap()).unwrap();
+    /// writer.connect().unwrap().query("CREATE (:Tracked)").unwrap();
+    /// drop(writer);
+    /// let bytes = std::fs::read(&bundle).unwrap();
+    /// let dest: std::sync::Arc<dyn relate_storage::Vfs> = std::sync::Arc::new(relate_storage::MemoryVfs::new());
+    /// let (mut conn, clone) = relate::Database::clone_from_bytes_into_vfs(
+    ///     &bytes,
+    ///     std::sync::Arc::clone(&dest),
+    ///     relate::OpenOptions::default(),
+    ///     relate::CloneOptions::default(),
+    /// ).unwrap();
+    /// let rows = conn.query("MATCH (n:Tracked) RETURN count(n) AS n").unwrap();
+    /// assert_eq!(rows.rows[0][0].as_int(), Some(1));
+    /// # Ok::<(), relate::Error>(())
+    /// ```
+    pub fn clone_from_bytes_into_vfs(
+        bytes: &[u8],
+        dest: Arc<dyn relate_storage::Vfs>,
+        open: OpenOptions,
+        opts: CloneOptions,
+    ) -> Result<(Connection, Database)> {
+        let source_db = Database::open_bundle_bytes_inner(bytes, frozen_source_options(&opts))?;
+        let (dest_codec, codec_config) = resolve_dest_publish(&opts, &source_db)?;
+        // The open request's codec is not the clone's to spend: a named
+        // codec must name the one the publish resolved — the kept one or
+        // the `to_snapshot_format` override — so a caller cannot ask for
+        // a codec the published store does not carry. `None` (every
+        // surface's spelling) is the clone's own resolution.
+        if let Some(named) = open.snapshot_codec {
+            if named != dest_codec {
+                return Err(Error::storage(format!(
+                    "snapshot codec mismatch: the clone publishes {dest_codec}, requested {named}"
+                )));
+            }
+        }
+        publish_into_vfs(
+            &source_db,
+            Arc::clone(&dest),
+            "clone",
+            dest_codec,
+            codec_config,
+        )?;
+        // The clone's own open, in the codec the publish wrote — a `Vfs`
+        // open resolves its codec from the request, not the store — and
+        // its session, with every failed exit owing the destination the
+        // same emptiness a failed publish left it: on the session exit
+        // the store the open built drops first, so nothing holds the
+        // entries the cleanup removes.
+        let open = OpenOptions {
+            snapshot_codec: Some(dest_codec),
+            ..open
+        };
+        let db =
+            Self::open_vfs(Arc::clone(&dest), open).map_err(|err| empty_created(&*dest, err))?;
+        let conn = match db.connect() {
+            Ok(conn) => conn,
+            Err(err) => {
+                // The store the open built drops before the cleanup, so
+                // nothing holds the entries the cleanup removes.
+                drop(db);
+                return Err(empty_created(&*dest, err));
+            }
+        };
+        Ok((conn, db))
+    }
 }
 
 /// The clone head both grammars share (ADR-0282): refuse a memory
@@ -107,11 +203,17 @@ fn clone_source_options(dest: &str, opts: &CloneOptions) -> Result<OpenOptions> 
     if relate_storage::is_memory_uri(dest) {
         return Err(Error::storage(DEST_STORE));
     }
-    Ok(OpenOptions {
+    Ok(frozen_source_options(opts))
+}
+
+/// The read-only source open every clone grammar builds, URI or VFS
+/// destination alike — the one spelling of the frozen-source options.
+fn frozen_source_options(opts: &CloneOptions) -> OpenOptions {
+    OpenOptions {
         mode: OpenMode::ReadOnly,
         wal_dir: opts.wal_dir.clone(),
         ..OpenOptions::default()
-    })
+    }
 }
 
 /// The publish half every clone grammar shares once its source is open
@@ -125,13 +227,24 @@ fn publish_clone(source_db: &Database, dest: &str, opts: &CloneOptions) -> Resul
     if let Some(source_dir) = source_db.inner.store.filesystem_dir() {
         reject_same_source(source_dir, uri_path(dest))?;
     }
-    // The destination codec is resolved once, here, and travels
-    // with its configuration — publish_into never re-derives it.
+    let (dest_codec, codec_config) = resolve_dest_publish(opts, source_db)?;
+    publish_into(dest, source_db, "clone", dest_codec, codec_config)
+}
+
+/// The once-resolved destination publish every clone grammar shares once
+/// its source is open (ADR-0163, ADR-0460): the requested codec override
+/// or the source's kept one, with the codec-specific configuration the
+/// destination codec resolves — one spelling for the URI and the VFS
+/// destination alike, so the two grammars cannot drift apart.
+fn resolve_dest_publish(
+    opts: &CloneOptions,
+    source_db: &Database,
+) -> Result<(SnapshotCodecKind, Option<relate_storage::CodecOpenConfig>)> {
     let dest_codec = opts
         .to_snapshot_format
         .unwrap_or_else(|| source_db.inner.store.snapshot_codec());
     let codec_config = clone_codec_config(opts, source_db, dest_codec)?;
-    publish_into(dest, source_db, "clone", dest_codec, codec_config)
+    Ok((dest_codec, codec_config))
 }
 
 /// The clone's codec-specific open-time configuration (ADR-0460), the

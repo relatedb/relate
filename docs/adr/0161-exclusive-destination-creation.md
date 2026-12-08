@@ -125,3 +125,15 @@ fails there.
   documented in rustdoc.
 - `Database::open` of an existing `.cl` bundle or native directory is
   unaffected.
+
+## Later references
+
+[ADR-0836](./0836-wasm-bundle-bytes.md) supersedes this ADR's rejected
+"dedicated `Error::AlreadyExists` variant" alternative for the
+destination-exists refusal: the wasm bytes work needed the refusal's
+class as data (the wasm surface and the import surface classified it),
+so `Error::DestinationExists` — the typed successor, Display
+byte-identical to the historical `Storage` rendering — replaced the
+`DESTINATION_EXISTS` string prefix in the publish layers' and import
+surface's matching, and the prefix constant was retired. The
+create-exclusive contract itself is unchanged.
