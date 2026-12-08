@@ -365,36 +365,19 @@ impl<'c> WalkState<'c> {
 /// [`DEFAULT_MAX_HOPS`](crate::pattern_walk::DEFAULT_MAX_HOPS) (ADR-0466 records
 /// that 32-hop cap; ADR-0471 §3 keeps it for REPEATABLE ELEMENTS).
 ///
-/// The count is spelled as an enumeration because no count spelling
-/// exists: the live rel-id set is *computed* (the base's snapshot set
-/// minus the overlay's deletions plus its creations,
-/// [`ExecGraph::all_rel_ids`]), never stored as a number. The walk
-/// consults it through the per-walk memo ([`GpmCtx::unbounded_dfs_cap`])
-/// — once per walk, only when an expansion is actually unbounded, never
-/// per expansion entry or hop. The shortest route owns no walk context,
-/// so its filtered trail walk memoizes the helper's value in its own
-/// per-route cell (`Route::unbounded_cap`), filled on the first
-/// unbounded filtered partition — the rel table is enumerated once per
-/// route, never once per partition, and a bounded pattern never fills
-/// it. One integer domain throughout: the
-/// `usize` count crosses into `u32` once, saturating at the domain edge
-/// — a rel count past `u32::MAX` is unreachable in any addressable
-/// store, and the `min` clamp keeps the REPEATABLE arm's value exact
-/// regardless.
-/// The unbounded DFS depth cap for a GPM walk:
-/// - Under `DIFFERENT RELATIONSHIPS`, every traversed edge is recorded in
-///   `used_rels`, so a trail already terminates at the component's distinct
-///   edges without needing a store-wide relationship count. Returning
-///   `u32::MAX` directly avoids materializing `graph.all_rel_ids()` per
-///   input row (which previously made `OPTIONAL MATCH` over `*1..` scale
-///   linearly with total store size even for a tiny reachable subgraph,
-///   GH #1424 / REL8-3038).
-/// - Under `REPEATABLE ELEMENTS`, keeps the bounded satiety cap
-///   `min(rels + 1, DEFAULT_MAX_HOPS)` so rewritten unbounded IR patterns
+/// - Under `DIFFERENT RELATIONSHIPS`, uses the O(1) one-sided upper bound
+///   [`ExecGraph::rel_count_upper_bound`] (at least 1): zero allocations and
+///   zero store-wide scans (so `OPTIONAL MATCH` over `*1..` stays flat as the
+///   store grows, GH #1424 / REL8-3038), while still bounding filtered
+///   shortest-path length ladders to the store's relationship count rather
+///   than `u32::MAX`.
+/// - Under `REPEATABLE ELEMENTS`, keeps the exact satiety cap
+///   `min(live_rels + 1, DEFAULT_MAX_HOPS)` so rewritten unbounded IR patterns
 ///   enumerate identically across quantified and legacy spellings.
 fn unbounded_dfs_cap(graph: &ExecGraph<'_>, match_mode: MatchMode) -> u32 {
     if match_mode == MatchMode::DifferentRelationships {
-        return u32::MAX;
+        let upper = u32::try_from(graph.rel_count_upper_bound()).unwrap_or(u32::MAX);
+        return upper.max(1);
     }
     let rels = u32::try_from(graph.all_rel_ids().len()).unwrap_or(u32::MAX);
     rels.saturating_add(1)

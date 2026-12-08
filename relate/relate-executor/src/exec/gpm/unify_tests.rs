@@ -345,8 +345,9 @@ fn optional_match_unbounded_var_length_matches_bounded_and_uses_o1_cap() {
     let view = crate::overlay::ExecGraph::read(&g);
     assert_eq!(
         super::unbounded_dfs_cap(&view, relate_ir::MatchMode::DifferentRelationships),
-        u32::MAX
+        u32::try_from(view.rel_count_upper_bound()).unwrap().max(1)
     );
+    assert_eq!(view.rel_count_upper_bound(), 36);
 
     let unbounded_opt = crate::exec::test_support::exec_cypher(
         &g,

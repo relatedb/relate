@@ -891,6 +891,13 @@ impl Graph {
         self.nodes.upper_len() as u64
     }
 
+    /// O(1) one-sided upper estimate of visible relationships (dense slot span
+    /// plus overflow entries, holes and deleted version chains included). Never
+    /// under-estimates live relationships, without scanning or allocating.
+    pub(crate) fn approx_rel_count(&self) -> usize {
+        self.rels.upper_len()
+    }
+
     /// True inside a write that records redo; replay (`apply_redo_inner`) does not.
     fn recording(&self) -> bool {
         self.in_write.load(Ordering::Acquire) && self.record_redo.load(Ordering::Acquire)

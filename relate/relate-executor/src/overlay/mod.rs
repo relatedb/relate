@@ -746,6 +746,16 @@ impl<'a> ExecGraph<'a> {
         ids
     }
 
+    /// O(1) one-sided upper bound on live relationships (base `approx_rel_count`
+    /// plus overlay-created relationships), never scanning or allocating.
+    pub(crate) fn rel_count_upper_bound(&self) -> usize {
+        let base = self.base.approx_rel_count();
+        match self.scratch {
+            Some(cell) => base.saturating_add(cell.borrow().batch.created_rels.len()),
+            None => base,
+        }
+    }
+
     /// Split the base node store's dense span into up to `num_partitions`
     /// disjoint [`NodeScanRange`] slices; the last partition carries
     /// `include_overflow: true` so overflow side-map and overlay-created nodes
