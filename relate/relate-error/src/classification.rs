@@ -261,7 +261,9 @@ pub fn embedded_message(e: &Error) -> String {
     match error_info(e).stage {
         // The caller-facing classes cross at both boundaries.
         ErrorStage::Compile | ErrorStage::Runtime => e.to_string(),
-        ErrorStage::Internal if matches!(e, Error::Internal(_)) => INTERNAL_MESSAGE.to_string(),
+        ErrorStage::Internal if matches!(e.unlocated(), Error::Internal(_)) => {
+            INTERNAL_MESSAGE.to_string()
+        }
         ErrorStage::Internal => e.to_string(),
     }
 }
@@ -327,7 +329,10 @@ pub const INTERNAL_ERROR_INFO: ErrorInfo = ErrorInfo {
 /// ```
 pub fn error_info(e: &Error) -> ErrorInfo {
     use ErrorStage::{Compile, Runtime};
-    match e {
+    // A located error classifies as the error it wraps (ADR-0800): peeled
+    // once here, so no arm below sees the wrapper.
+    match e.unlocated() {
+        Error::Located { .. } => unreachable!("unlocated() peels every Located"),
         // --- Compile class: the statement is rejected before any work. ---
         Error::Syntax(payload) => ErrorInfo {
             neo4j_code: SYNTAX_ERROR_CODE,

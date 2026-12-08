@@ -204,6 +204,8 @@ impl Classified {
 fn classify(e: &relate::Error) -> Classified {
     use relate::{ArithmeticFailure, Error as E};
     use ErrorClass::{Conflict, Fatal, Validation};
+    // A located error classifies as the error it wraps (ADR-0800).
+    let e = e.unlocated();
     // ADR-0502 §2: the retryable bit is the engine's classification fact
     // (the drivers' transient test — a write-write conflict and a retryable
     // processing cap are the only retryable classes), read from the one
@@ -216,6 +218,8 @@ fn classify(e: &relate::Error) -> Classified {
     // non-retryable `ResourceLimit` share one Neo4j code), so they stay a
     // local, exhaustive derivation.
     let (class, kind) = match e {
+        // Peeled once at the top of the function, so no arm sees it.
+        E::Located { .. } => unreachable!("unlocated() peels every Located"),
         // The typed procedure-not-found (ADR-0138) keeps the legacy Syntax
         // class its pinned rendering had.
         E::Syntax(_) | E::ProcedureNotFound { .. } => (Validation, ErrorFamily::Syntax),

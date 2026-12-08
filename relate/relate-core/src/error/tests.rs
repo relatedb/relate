@@ -526,3 +526,36 @@ fn invalid_argument_type_expected_spells_the_shared_sentence() {
         Error::invalid_argument_type(expected_type_detail("LIST<ANY>", "INTEGER NOT NULL"))
     );
 }
+
+#[test]
+fn a_located_error_displays_as_its_inner_error() {
+    let inner = Error::semantic("Type mismatch: expected Boolean but was Integer");
+    let located = inner.clone().at(relate_model::Span::new(7, 8));
+    assert_eq!(located.to_string(), inner.to_string());
+    assert_eq!(located.span(), Some(relate_model::Span::new(7, 8)));
+    assert_eq!(located.unlocated(), &inner);
+    assert_eq!(inner.span(), None);
+}
+
+#[test]
+fn the_first_span_raised_wins() {
+    let e = Error::semantic("x")
+        .at(relate_model::Span::new(1, 2))
+        .at(relate_model::Span::new(5, 6));
+    assert_eq!(e.span(), Some(relate_model::Span::new(1, 2)));
+}
+
+#[test]
+fn a_located_error_reads_through_in_the_typed_accessors() {
+    let span = relate_model::Span::new(1, 2);
+    let named = Error::UniquenessViolation { name: "u".into() };
+    assert_eq!(
+        named.clone().at(span).typed_detail_text(),
+        named.typed_detail_text()
+    );
+    assert!(named.typed_detail_text().is_some());
+    // into_syntax re-classes the inner error and keeps the position.
+    let re = Error::semantic("d").at(span).into_syntax();
+    assert_eq!(re.span(), Some(span));
+    assert_eq!(re.unlocated(), &Error::syntax("d"));
+}

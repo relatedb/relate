@@ -93,6 +93,8 @@ pub use preview::{
     STORE_CONFIG_FILE,
 };
 pub use query_threads::{resolve_query_threads, with_query_threads, QUERY_THREADS_ENV};
+/// The source span an [`Error::Located`] carries (ADR-0800).
+pub use relate_model::Span;
 pub use static_input_types::{
     returns_list_element, static_call_return, static_input_rejection, static_input_signature,
     static_input_signatures, StaticArgKind, StaticInputSignature,

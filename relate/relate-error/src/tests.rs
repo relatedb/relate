@@ -256,3 +256,14 @@ fn tagged_parse_error_surfaces_detail_without_changing_display() {
     assert_eq!(bogus.kind(), ErrorKind::UnexpectedSyntax);
     assert_eq!(bogus.tck_class(), TckErrorClass::SyntaxError);
 }
+
+#[test]
+fn a_located_internal_error_keeps_the_fixed_embedded_text() {
+    let located =
+        relate_core::Error::internal("worker panicked: boom").at(relate_core::Span::new(0, 1));
+    assert_eq!(embedded_message(&located), INTERNAL_MESSAGE);
+    assert_eq!(
+        error_info(&located),
+        error_info(&relate_core::Error::internal("x"))
+    );
+}

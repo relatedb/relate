@@ -281,9 +281,61 @@ pub enum Error {
     /// Always recoverable by the caller; never an abort.
     #[error("internal error: {0}")]
     Internal(String),
+    /// An error with the source span it was raised at (ADR-0800). The span
+    /// is structured data only: `Display` is the inner error's, byte for
+    /// byte, and every classification reads through to the inner error
+    /// ([`Error::unlocated`]). A renderer — never this type — turns the span
+    /// into the `(line, column (offset))` text and caret display.
+    #[error("{error}")]
+    Located {
+        error: Box<Error>,
+        span: relate_model::Span,
+    },
 }
 
 impl Error {
+    /// Attaches `span` to this error (ADR-0800). An already-located error
+    /// keeps its original, innermost span: the first position raised wins.
+    ///
+    /// ```
+    /// use relate_core::Error;
+    /// use relate_model::Span;
+    ///
+    /// let e = Error::semantic("bad").at(Span::new(7, 8));
+    /// assert_eq!(e.to_string(), Error::semantic("bad").to_string());
+    /// assert_eq!(e.span(), Some(Span::new(7, 8)));
+    /// assert_eq!(e.unlocated(), &Error::semantic("bad"));
+    /// ```
+    pub fn at(self, span: relate_model::Span) -> Self {
+        match self {
+            located @ Error::Located { .. } => located,
+            error => Error::Located {
+                error: Box::new(error),
+                span,
+            },
+        }
+    }
+
+    /// The span this error was raised at, if any: the innermost one, the
+    /// same level [`Error::unlocated`] stops at, so the two accessors always
+    /// describe the same error. [`Error::at`] never nests, so a built
+    /// `Located` holds one span.
+    pub fn span(&self) -> Option<relate_model::Span> {
+        match self {
+            Error::Located { error, span } => Some(error.span().unwrap_or(*span)),
+            _ => None,
+        }
+    }
+
+    /// This error without its span: the inner error of a [`Error::Located`],
+    /// else the error itself. Classification reads this.
+    pub fn unlocated(&self) -> &Error {
+        match self {
+            Error::Located { error, .. } => error.unlocated(),
+            other => other,
+        }
+    }
+
     /// `ResourceLimit::name` for the concurrent logical-workspace admission
     /// control. `limit` is the pool capacity in logical bytes.
     pub const CONCURRENT_LOGICAL_WORKSPACE_LIMIT: &'static str =
@@ -496,6 +548,8 @@ impl Error {
     /// helper can re-home.
     pub fn into_syntax(self) -> Self {
         match self {
+            // The re-class keeps the position (ADR-0800).
+            Error::Located { error, span } => error.into_syntax().at(span),
             Error::Type(detail) | Error::Semantic(detail) => Self::syntax(detail),
             other => match other.typed_detail_text() {
                 Some(text) => Self::syntax(text),
@@ -745,7 +799,7 @@ impl Error {
     /// The token receipt attached to a resource-limit error, when the
     /// refusal came from token admission.
     pub fn receipt(&self) -> Option<&crate::tokens::ExecutionReceipt> {
-        match self {
+        match self.unlocated() {
             Self::ResourceLimit { receipt, .. } => receipt.as_ref(),
             _ => None,
         }
@@ -782,7 +836,7 @@ impl Error {
     /// engine's error classification instead.
     /// `None` for every other class.
     pub fn typed_detail(&self) -> Option<(&'static str, Cow<'_, str>)> {
-        match self {
+        match self.unlocated() {
             Error::UniquenessViolation { name } => Some((
                 CONSTRAINT_VALIDATION_FAILED,
                 Cow::Owned(uniqueness_detail(name)),

@@ -453,7 +453,10 @@ pub const INTERNAL_ERROR_KIND: &str = "InternalError";
 /// facts themselves are `relate_error::error_info`'s alone. The C ABI's
 /// error shape carries this table's kind as its `kind` field (ADR-0745).
 pub fn binding_error_metadata(error: &Error) -> (&'static str, &'static str) {
-    match error {
+    // A located error presents as the error it wraps (ADR-0800): peeled
+    // once here, so no arm below sees the wrapper.
+    match error.unlocated() {
+        Error::Located { .. } => unreachable!("unlocated() peels every Located"),
         Error::UniquenessViolation { .. } => (
             "ConstraintVerificationFailed",
             "ConstraintVerificationFailed",
