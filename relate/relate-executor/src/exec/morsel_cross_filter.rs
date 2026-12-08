@@ -210,6 +210,46 @@ enum EdgeProbeAccess<'a> {
 
 impl EdgeProbeAccess<'_> {
     #[inline]
+    fn admits_node(
+        &self,
+        graph: &ExecGraph<'_>,
+        labels: &InternedLabels<'_>,
+        node: NodeId,
+    ) -> bool {
+        match self {
+            Self::Guarded(g, ts) => labels.admits_with_guard(&g.nodes, *ts, node),
+            Self::Overlay => labels.admits(graph, node),
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn load_slice(
+        &self,
+        graph: &ExecGraph<'_>,
+        csr_cache: &mut CsrCache,
+        seen_scratch: &mut UsedSet,
+        anchor: NodeId,
+        scan_dir: Direction,
+        type_slot: u16,
+        types: &RelTypes,
+    ) -> Result<crate::exec::join::csr_intersect::LoadedSlice> {
+        match self {
+            Self::Guarded(g, _) => csr_cache.load_with_guards(
+                graph,
+                &g.adj,
+                &g.rels,
+                anchor,
+                scan_dir,
+                type_slot,
+                types,
+                seen_scratch,
+            ),
+            Self::Overlay => csr_cache.load(graph, anchor, scan_dir, type_slot, types),
+        }
+    }
+
+    #[inline]
     #[allow(clippy::too_many_arguments)]
     fn edge_exists(
         &self,
@@ -224,13 +264,19 @@ impl EdgeProbeAccess<'_> {
         labels_a: &InternedLabels<'_>,
         labels_b: &InternedLabels<'_>,
     ) -> Result<bool> {
+        if !self.admits_node(graph, labels_a, a) || !self.admits_node(graph, labels_b, b) {
+            return Ok(false);
+        }
+        // Probe an already-cached sorted CSR slice in O(log deg) before
+        // paying to load and sort an uncached neighbor list on the other side.
+        if let Some(slice) = csr_cache.get_cached(a, dir, type_slot) {
+            return Ok(!peer_run(slice.as_slice(), b).is_empty());
+        }
+        if let Some(slice) = csr_cache.get_cached(b, dir.flip(), type_slot) {
+            return Ok(!peer_run(slice.as_slice(), a).is_empty());
+        }
         match self {
-            Self::Guarded(g, ts) => {
-                if !labels_a.admits_with_guard(&g.nodes, *ts, a)
-                    || !labels_b.admits_with_guard(&g.nodes, *ts, b)
-                {
-                    return Ok(false);
-                }
+            Self::Guarded(g, _) => {
                 let deg_a = g.adj.typed_adj_len(a, dir, types);
                 let deg_b = g.adj.typed_adj_len(b, dir.flip(), types);
                 let (anchor, scan_dir, target, min_deg, _) =
@@ -238,30 +284,104 @@ impl EdgeProbeAccess<'_> {
                 if min_deg == 0 {
                     return Ok(false);
                 }
-                let slice = csr_cache.load_with_guards(
+                let slice = self.load_slice(
                     graph,
-                    &g.adj,
-                    &g.rels,
+                    csr_cache,
+                    seen_scratch,
                     anchor,
                     scan_dir,
                     type_slot,
                     types,
-                    seen_scratch,
                 )?;
                 Ok(!peer_run(slice.as_slice(), target).is_empty())
             }
             Self::Overlay => {
-                if !labels_a.admits(graph, a) || !labels_b.admits(graph, b) {
-                    return Ok(false);
-                }
                 let deg_a = graph.typed_adj_len_resolved(a, dir, types);
                 let deg_b = graph.typed_adj_len_resolved(b, dir.flip(), types);
                 let (anchor, scan_dir, target, _, _) = pick_smaller_side(deg_a, deg_b, a, dir, b);
-                let slice = csr_cache.load(graph, anchor, scan_dir, type_slot, types)?;
+                let slice = self.load_slice(
+                    graph,
+                    csr_cache,
+                    seen_scratch,
+                    anchor,
+                    scan_dir,
+                    type_slot,
+                    types,
+                )?;
                 Ok(!peer_run(slice.as_slice(), target).is_empty())
             }
         }
     }
+}
+
+/// If at least 4 active rows in `mask` all share a single constant `NodeId`
+/// in `col`, return that constant node so its sorted CSR slice can be loaded
+/// once and binary-searched across the whole chunk (REL8-317).
+fn constant_active_node(col: &[NodeId], mask: &SelectionMask) -> Option<NodeId> {
+    let mut first: Option<NodeId> = None;
+    let mut count = 0usize;
+    for i in mask.iter_set(col.len()) {
+        let id = col[i];
+        match first {
+            None => first = Some(id),
+            Some(prev) if prev != id => return None,
+            Some(_) => {}
+        }
+        count += 1;
+    }
+    (count >= 4).then_some(first).flatten()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_constant_anchor_exists(
+    graph: &ExecGraph<'_>,
+    access: &EdgeProbeAccess<'_>,
+    csr_cache: &mut CsrCache,
+    seen_scratch: &mut UsedSet,
+    anchor: NodeId,
+    targets: &[NodeId],
+    scan_dir: Direction,
+    type_slot: u16,
+    types: &RelTypes,
+    anchor_labels: &InternedLabels<'_>,
+    target_labels: &InternedLabels<'_>,
+    negated: bool,
+    mask: &mut SelectionMask,
+) -> Result<()> {
+    if !access.admits_node(graph, anchor_labels, anchor) {
+        if !negated {
+            *mask = SelectionMask::all_set(0);
+        }
+        return Ok(());
+    }
+    let slice = access.load_slice(
+        graph,
+        csr_cache,
+        seen_scratch,
+        anchor,
+        scan_dir,
+        type_slot,
+        types,
+    )?;
+    if slice.is_empty() {
+        if !negated {
+            *mask = SelectionMask::all_set(0);
+        }
+        return Ok(());
+    }
+    let hops = slice.as_slice();
+    for (i, &target) in targets.iter().enumerate() {
+        if !mask.is_set(i) {
+            continue;
+        }
+        graph.cancel_tick()?;
+        let found =
+            access.admits_node(graph, target_labels, target) && !peer_run(hops, target).is_empty();
+        if found == negated {
+            mask.clear(i);
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -280,6 +400,40 @@ fn eval_edge_exists(
     negated: bool,
     mask: &mut SelectionMask,
 ) -> Result<()> {
+    if let Some(a0) = constant_active_node(col_a, mask) {
+        return eval_constant_anchor_exists(
+            graph,
+            access,
+            csr_cache,
+            seen_scratch,
+            a0,
+            col_b,
+            dir,
+            type_slot,
+            types,
+            labels_a,
+            labels_b,
+            negated,
+            mask,
+        );
+    }
+    if let Some(b0) = constant_active_node(col_b, mask) {
+        return eval_constant_anchor_exists(
+            graph,
+            access,
+            csr_cache,
+            seen_scratch,
+            b0,
+            col_a,
+            dir.flip(),
+            type_slot,
+            types,
+            labels_b,
+            labels_a,
+            negated,
+            mask,
+        );
+    }
     for i in 0..col_a.len() {
         if !mask.is_set(i) {
             continue;

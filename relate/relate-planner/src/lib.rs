@@ -47,6 +47,7 @@ mod inline;
 mod literal;
 mod names;
 mod namespaces;
+mod optional_anti_join;
 mod order;
 mod path_length;
 mod pattern;

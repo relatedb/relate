@@ -668,3 +668,59 @@ fn rel8_1531_two_hop_fixed_endpoint_csr_intersect_pokec_q07_parity_and_self_loop
         exec_cypher(&g, q_undir_oracle).rows
     );
 }
+
+#[test]
+fn rel8_317_pokec_q38_q39_q14_constant_anchor_and_optional_antijoin_parity() {
+    let b = Builder::new();
+    let seed = b.prop_node("u0", &["User"], &[("ID", Value::Int(5867))]);
+    let mut friends = Vec::new();
+    let mut strangers = Vec::new();
+    for i in 1..=12 {
+        let f = b.prop_node(&format!("f{i}"), &["User"], &[("ID", Value::Int(i))]);
+        b.rel(seed, f, "KNOWS", &[]);
+        if i % 3 == 0 {
+            // Reciprocated friendship (q14)
+            b.rel(f, seed, "KNOWS", &[]);
+        }
+        friends.push(f);
+    }
+    for i in 100..120 {
+        let s = b.prop_node(&format!("s{i}"), &["User"], &[("ID", Value::Int(i))]);
+        strangers.push(s);
+    }
+    // Friends point to other friends (already known by seed) and strangers (not known by seed).
+    for (idx, &f) in friends.iter().enumerate() {
+        b.rel(f, friends[(idx + 1) % friends.len()], "KNOWS", &[]);
+        b.rel(f, strangers[idx % strangers.len()], "KNOWS", &[]);
+        b.rel(f, strangers[(idx + 3) % strangers.len()], "KNOWS", &[]);
+    }
+    let g = b.done();
+
+    // q38: constant-anchor NOT EXISTS inside 2-hop grouped MorselAgg
+    let q38 = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User)-[:KNOWS]->(fof:User) \
+               WHERE fof <> u AND NOT EXISTS { (u)-[:KNOWS]->(fof) } \
+               RETURN fof.ID AS id, count(*) AS via ORDER BY via DESC, id LIMIT 10";
+    let q38_oracle = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User)-[:KNOWS]->(fof:User) \
+                      WITH u, f, fof \
+                      WHERE fof <> u AND NOT EXISTS { (u)-[:KNOWS]->(fof) } \
+                      RETURN fof.ID AS id, count(*) AS via ORDER BY via DESC, id LIMIT 10";
+    assert_eq!(exec_cypher(&g, q38).rows, exec_cypher(&g, q38_oracle).rows);
+
+    // q39: OPTIONAL MATCH ... WITH fof, k WHERE k IS NULL fused into NOT (u)-[:KNOWS]->(fof)
+    let q39 = "MATCH (u:User {ID: 5867})-[:KNOWS]->(:User)-[:KNOWS]->(fof:User) \
+               WHERE fof <> u \
+               OPTIONAL MATCH (u)-[k:KNOWS]->(fof) \
+               WITH fof, k \
+               WHERE k IS NULL \
+               RETURN count(DISTINCT fof) AS strangers";
+    let q39_oracle = "MATCH (u:User {ID: 5867})-[:KNOWS]->(:User)-[:KNOWS]->(fof:User) \
+                      WHERE fof <> u AND NOT EXISTS { (u)-[:KNOWS]->(fof) } \
+                      RETURN count(DISTINCT fof) AS strangers";
+    assert_eq!(exec_cypher(&g, q39).rows, exec_cypher(&g, q39_oracle).rows);
+
+    // q14: constant-anchor pattern predicate (f)-[:KNOWS]->(u)
+    let q14 = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+               WHERE (f)-[:KNOWS]->(u) \
+               RETURN count(f) AS reciprocated";
+    assert_eq!(exec_cypher(&g, q14).rows, vec![vec![Value::Int(4)]]);
+}
