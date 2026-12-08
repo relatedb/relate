@@ -11,16 +11,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use arrow::array::{Array, Int64Array, ListArray, StringArray};
 use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use relate_core::{Error, Node, Relationship, Result, Value};
 use relate_engine_api::props_from_json;
 
 use super::rules::ShardRules;
 use super::{
     accumulate, check_row, encode, envelope, invalid, preflight, span, wide, ColumnType, Envelope,
-    SpanReaders, MAX_ROWS,
+    MAX_ROWS,
 };
 use crate::codec::model::{install_slice_bytes, Staged};
 use crate::snapshot::Kind;
+use span::SpanReaders;
 
 /// Charge `add` to one of the file's shared counters, refusing when the
 /// running total crosses `limit`. Every charge counts exactly once whichever
@@ -105,36 +107,97 @@ pub(crate) enum Origin {
     Monolith,
 }
 
-impl Origin {
-    /// The one policy for a slot a pre-shard monolith's writer could
-    /// leave null and a manifest part's writer never does: a part —
-    /// held to the shard rules, its writer one this binary knows —
-    /// fails closed naming `what`; the monolith keeps its historical
-    /// tolerance, taking `tolerated`.
-    fn tolerated<T>(&self, what: &str, tolerated: T) -> Result<T> {
-        match self {
-            Origin::Part(_) => Err(Error::storage(what)),
-            Origin::Monolith => Ok(tolerated),
-        }
-    }
-}
-
 /// One decoded batch's rows, installed into the graph: the per-kind row
 /// decoder a load worker runs on the batch it just decoded.
 pub(super) type RowLoader = fn(
     &dyn relate_engine_api::GraphImport,
-    &Origin,
+    &LoadAdmission,
     &RecordBatch,
     &Int64Array,
     &Decoded,
-    &[(String, ColumnType)],
 ) -> Result<()>;
+
+/// The validated admission and decode plan for one loaded file: either a
+/// manifest part held to [`ShardRules`] decoding across concurrent worker
+/// spans, or a legacy monolith decoding on one thread.
+pub(super) enum LoadAdmission {
+    Part(ShardRules),
+    Monolith { batch_rows: usize },
+}
+
+impl LoadAdmission {
+    /// The one policy for a slot a pre-shard monolith's writer could
+    /// leave null and a manifest part's writer never does: a part —
+    /// held to the shard rules, its writer one this binary knows —
+    /// fails closed naming `what`; the monolith keeps its historical
+    /// tolerance.
+    pub(super) fn tolerated(&self, what: &str) -> Result<()> {
+        match self {
+            Self::Part(_) => Err(Error::storage(what)),
+            Self::Monolith { .. } => Ok(()),
+        }
+    }
+
+    /// The promoted columns for this file's admission (empty for a monolith).
+    pub(super) fn columns(&self) -> &[(String, ColumnType)] {
+        match self {
+            Self::Part(rules) => rules.columns(),
+            Self::Monolith { .. } => &[],
+        }
+    }
+
+    /// Derive the decode plan for this admission across `workers` spans
+    /// (manifest parts use `workers`, legacy monoliths decode on 1 thread).
+    pub(super) fn span_plan(&self, workers: usize) -> super::span::SpanPlan {
+        match self {
+            Self::Part(rules) => super::span::SpanPlan {
+                spans: workers,
+                batch_rows: rules.decode_batch_rows(),
+            },
+            Self::Monolith { batch_rows } => super::span::SpanPlan {
+                spans: 1,
+                batch_rows: *batch_rows,
+            },
+        }
+    }
+
+    /// How node/rel ids in this file are validated: a part's ids are checked
+    /// against its declared range via [`ShardRules::restart`]; a legacy monolith's
+    /// ids are not constrained by a shard range.
+    pub(super) fn id_source(&self) -> super::span::IdSource {
+        match self {
+            Self::Part(rules) => super::span::IdSource::Windowed(rules.restart()),
+            Self::Monolith { .. } => super::span::IdSource::Unchecked,
+        }
+    }
+
+    fn open(
+        origin: &Origin,
+        builder: &ParquetRecordBatchReaderBuilder<Bytes>,
+        kind: Kind,
+    ) -> Result<Self> {
+        match origin {
+            Origin::Part(range) => {
+                let rules = ShardRules::open(builder, kind, range.clone())?;
+                Ok(Self::Part(rules))
+            }
+            Origin::Monolith => {
+                // A monolith's ids are not held to the ascending-and-unique rule (only
+                // parts are), so its rows install on one thread: a duplicate id keeps
+                // file order instead of racing the spans.
+                let batch_rows = super::monolith::admit_batch(builder)?;
+                Ok(Self::Monolith { batch_rows })
+            }
+        }
+    }
+}
 
 /// Read one loaded file's batches into `load` with its id column and, for
 /// a manifest part, its promoted columns — read once per file from the
 /// schema the part carries (ADR-0534): preflighted, counted against the
-/// ADR-0086 row envelope, and for a manifest part held to [`ShardRules`],
-/// which check the ids it is handed. A monolith hands no columns — the
+/// ADR-0086 row envelope, and held to schema bounds (manifest parts held
+/// to [`ShardRules`], legacy monoliths held to vector row allocation bounds
+/// via [`super::monolith::admit_batch`]). A monolith hands no columns — the
 /// fixed layout, which is the wide schema with none — so one decode
 /// path serves both shapes; it alone tolerates the pre-shard writers'
 /// null label and type slots.
@@ -154,20 +217,10 @@ fn load_batches(
 ) -> Result<()> {
     let file = Bytes::from(bytes);
     let builder = preflight(file.clone())?;
-    let rules = match origin {
-        Origin::Part(range) => Some(ShardRules::open(&builder, kind, range.clone())?),
-        Origin::Monolith => None,
-    };
-    // A monolith's ids are not held to the ascending-and-unique rule (only
-    // parts are), so its rows install on one thread: a duplicate id keeps
-    // file order instead of racing the spans.
-    let workers = if rules.is_some() {
-        relate_core::current_load_threads().get()
-    } else {
-        1
-    };
-    let spans = SpanReaders::open(file, builder.metadata(), workers)?;
-    span::load(spans, rules.as_ref(), graph, origin, load)
+    let admission = LoadAdmission::open(origin, &builder, kind)?;
+    let workers = relate_core::current_load_threads().get();
+    let spans = SpanReaders::open(file, builder.metadata(), admission.span_plan(workers))?;
+    span::load(spans, &admission, graph, load)
 }
 
 /// A shard's properties column: one tagged-JSON object per row.
@@ -208,6 +261,36 @@ pub(crate) fn load_nodes(
     load_batches(graph, bytes, Kind::Node, &origin, wide_node_rows)
 }
 
+fn row_labels(
+    admission: &LoadAdmission,
+    labels: &ListArray,
+    i: usize,
+    decoded: &Decoded,
+    row_bytes: &mut u64,
+) -> Result<Vec<String>> {
+    let mut row_labels = Vec::new();
+    if !labels.is_null(i) {
+        let arr = labels.value(i);
+        let items = arr
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| Error::storage("label items"))?;
+        let phrases = Kind::Node.phrases();
+        for j in 0..items.len() {
+            if !items.is_null(j) {
+                let label = items.value(j);
+                decoded.count_row_bytes(row_bytes, label.len() as u64, phrases.row_bytes)?;
+                row_labels.push(label.to_string());
+            } else {
+                admission.tolerated("node shard: null label")?;
+            }
+        }
+    } else {
+        admission.tolerated("node shard: null labels")?;
+    }
+    Ok(row_labels)
+}
+
 /// One node batch (ADR-0534): the reserved head, one typed column per
 /// promoted key, and the residual tagged-JSON tail — a monolith the same
 /// walk with no columns. The kind's labels feed the shared row tail;
@@ -215,12 +298,12 @@ pub(crate) fn load_nodes(
 /// monolith's writer is tolerated (fail-closed for everything else).
 pub(super) fn wide_node_rows(
     graph: &dyn relate_engine_api::GraphImport,
-    origin: &Origin,
+    admission: &LoadAdmission,
     batch: &RecordBatch,
     ids: &Int64Array,
     decoded: &Decoded,
-    columns: &[(String, ColumnType)],
 ) -> Result<()> {
+    let columns = admission.columns();
     let head = wide::reserved_width(Kind::Node);
     if batch.num_columns() != head + columns.len() + 1 {
         return Err(Error::storage("node shard: wide column layout"));
@@ -236,35 +319,12 @@ pub(super) fn wide_node_rows(
         .map(|(j, (_, ty))| wide::ColumnValues::column(batch, head + j, *ty))
         .collect::<Result<_>>()?;
     let props = Properties::column(batch, head + columns.len())?;
-    let phrases = Kind::Node.phrases();
     let mut nodes = Staged::new(decoded.slice_bytes, |nodes: &[Node]| {
         graph.load_checkpoint_nodes(nodes)
     });
     for i in 0..batch.num_rows() {
         let mut row_bytes = encode::fixed_column_bytes(Kind::Node);
-        let mut row_labels = Vec::new();
-        if !labels.is_null(i) {
-            let arr = labels.value(i);
-            let items = arr
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .ok_or_else(|| Error::storage("label items"))?;
-            for j in 0..items.len() {
-                if !items.is_null(j) {
-                    let label = items.value(j);
-                    decoded.count_row_bytes(
-                        &mut row_bytes,
-                        label.len() as u64,
-                        phrases.row_bytes,
-                    )?;
-                    row_labels.push(label.to_string());
-                } else {
-                    origin.tolerated::<()>("node shard: null label", ())?;
-                }
-            }
-        } else {
-            origin.tolerated::<()>("node shard: null labels", ())?;
-        }
+        let row_labels = row_labels(admission, labels, i, decoded, &mut row_bytes)?;
         let row = RowColumns {
             i,
             columns,
@@ -296,12 +356,12 @@ pub(crate) fn load_rels(
 /// slot, only a pre-shard monolith's writer is tolerated.
 fn wide_rel_rows(
     graph: &dyn relate_engine_api::GraphImport,
-    origin: &Origin,
+    admission: &LoadAdmission,
     batch: &RecordBatch,
     ids: &Int64Array,
     decoded: &Decoded,
-    columns: &[(String, ColumnType)],
 ) -> Result<()> {
+    let columns = admission.columns();
     let head = wide::reserved_width(Kind::Rel);
     if batch.num_columns() != head + columns.len() + 1 {
         return Err(Error::storage("relationship shard: wide column layout"));
@@ -334,7 +394,8 @@ fn wide_rel_rows(
     for i in 0..batch.num_rows() {
         let mut row_bytes = encode::fixed_column_bytes(Kind::Rel);
         let rel_type = if types.is_null(i) {
-            origin.tolerated("relationship shard: null type", String::new())?
+            admission.tolerated("relationship shard: null type")?;
+            String::new()
         } else {
             let rel_type = types.value(i);
             decoded.count_row_bytes(&mut row_bytes, rel_type.len() as u64, phrases.row_bytes)?;

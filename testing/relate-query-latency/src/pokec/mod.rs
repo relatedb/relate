@@ -26,7 +26,7 @@ use relate_test_support::pokec::{open, PokecShape};
 use relate_test_support::profiler::{sample, DEFAULT_FREQUENCY};
 
 use self::groups::{Group, Run, GROUPS};
-use crate::alloc;
+use relate_test_support::counting_alloc as alloc;
 
 /// The process's peak resident set size so far, in bytes. Monotonic, so a
 /// group's own peak is only readable in a fresh process (`--group NAME`).

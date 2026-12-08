@@ -19,7 +19,8 @@ use relate_query_latency::shape::{self, run::Options};
 
 // The per-cell heap peak reads the counting allocator.
 #[global_allocator]
-static A: relate_query_latency::alloc::Counting = relate_query_latency::alloc::Counting;
+static A: relate_test_support::counting_alloc::Counting =
+    relate_test_support::counting_alloc::Counting;
 
 /// Time one query over the shape matrix, or compare two reports.
 #[derive(Parser)]

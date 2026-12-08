@@ -1,4 +1,5 @@
 use super::*;
+use relate_core::Node;
 
 fn props(pairs: &[(&str, Value)]) -> Arc<PropertyMap> {
     let mut map = PropertyMap::new();

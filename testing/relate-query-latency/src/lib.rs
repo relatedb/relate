@@ -33,7 +33,6 @@
 //!
 //! Not an LDBC Benchmark; see `NOTICE` for attribution and fair use.
 
-pub mod alloc;
 pub mod answers;
 pub mod cli;
 pub mod corpus;

@@ -18,7 +18,7 @@ pub mod seam;
 pub mod store;
 
 // No `#[global_allocator]` here: a library never chooses the process's
-// allocator (relate-query-latency's alloc.rs design — only the measuring
+// allocator (relate_test_support::counting_alloc design — only the measuring
 // binaries install the counting allocator). This crate's two measuring
 // binaries (`main`, the kernels CLI, and `relate-vortex-ab`, the engine
 // A/B) declare it themselves; a binary linking this crate for its types

@@ -3,18 +3,16 @@ use std::sync::Arc;
 
 use arrow::array::{
     ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float16Array, Float32Array, Float64Array,
-    Int64Array, ListBuilder, StringArray, StringBuilder,
 };
 use arrow::buffer::Buffer;
-use arrow::datatypes::{DataType, Field, Schema};
-use arrow::record_batch::RecordBatch;
+use arrow::datatypes::{DataType, Field};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::arrow::ArrowWriter;
 use relate_core::{Error, Node, PropertyMap, Relationship, Value, VectorCoordKind};
 use relate_executor::Graph;
-use relate_model::{VectorCoords, VectorFamily};
+use relate_model::{arrow_vector_value_type, VectorCoords, VectorFamily, ARROW_VALUE_TYPE_KEY};
 
 use super::super::super::encode::with_wide_shard_writer;
+use super::super::super::fixtures::{assert_refused, node_schema_with, write_raw_node_parquet};
 use super::super::super::{
     load_nodes, load_rels, preflight, Origin, ShardCursor, ShardRules, MAX_FILE,
 };
@@ -22,7 +20,7 @@ use super::super::{
     adapt_copied_batch, derive_columns, node_wide_batch, recover_columns, rel_wide_batch,
     wide_schema, ColumnType,
 };
-use super::{HalfF16, VectorColumn, MAX_PROMOTED_VECTOR_DIM, RELATE_VALUE_TYPE_KEY};
+use super::{HalfF16, VectorColumn, MAX_PROMOTED_VECTOR_DIM};
 use crate::snapshot::Kind;
 
 fn props(pairs: &[(&str, Value)]) -> Arc<PropertyMap> {
@@ -313,11 +311,14 @@ fn mixed_dimension_kind_family_empty_and_overwide_vectors_stay_residual() {
         cols,
         vec![(
             "v".to_string(),
-            ColumnType::Vector(VectorColumn {
-                coord: VectorCoordKind::Float16,
-                family: VectorFamily::F16,
-                dim: MAX_PROMOTED_VECTOR_DIM as u32,
-            })
+            ColumnType::Vector(
+                VectorColumn::new(
+                    VectorCoordKind::Float16,
+                    VectorFamily::F16,
+                    MAX_PROMOTED_VECTOR_DIM,
+                )
+                .unwrap(),
+            )
         )]
     );
 }
@@ -344,11 +345,9 @@ fn carried_vector_column_reroutes_mismatched_values_to_residual_and_round_trips(
 
     let cols = vec![(
         "v".to_string(),
-        ColumnType::Vector(VectorColumn {
-            coord: VectorCoordKind::Float32,
-            family: VectorFamily::F32,
-            dim: 2,
-        }),
+        ColumnType::Vector(
+            VectorColumn::new(VectorCoordKind::Float32, VectorFamily::F32, 2).unwrap(),
+        ),
     )];
     let nodes = vec![
         node(0, &[("v", f32_2.clone())]),
@@ -404,21 +403,17 @@ fn copy_forward_and_adapt_copied_batch_handle_promoted_and_absent_vector_columns
     );
     let src_cols = vec![(
         "a".to_string(),
-        ColumnType::Vector(VectorColumn {
-            coord: VectorCoordKind::Float16,
-            family: VectorFamily::F16,
-            dim: 2,
-        }),
+        ColumnType::Vector(
+            VectorColumn::new(VectorCoordKind::Float16, VectorFamily::F16, 2).unwrap(),
+        ),
     )];
     let dst_cols = vec![
         src_cols[0].clone(),
         (
             "b".to_string(),
-            ColumnType::Vector(VectorColumn {
-                coord: VectorCoordKind::BFloat16,
-                family: VectorFamily::Bf16,
-                dim: 2,
-            }),
+            ColumnType::Vector(
+                VectorColumn::new(VectorCoordKind::BFloat16, VectorFamily::Bf16, 2).unwrap(),
+            ),
         ),
     ];
 
@@ -471,19 +466,15 @@ fn copy_forward_and_adapt_copied_batch_handle_promoted_and_absent_vector_columns
     // metadata must be refused by adapt_copied_batch (no silent retyping).
     let int_under_f32 = vec![(
         "v".to_string(),
-        ColumnType::Vector(VectorColumn {
-            coord: VectorCoordKind::Float32,
-            family: VectorFamily::I64,
-            dim: 2,
-        }),
+        ColumnType::Vector(
+            VectorColumn::new(VectorCoordKind::Float32, VectorFamily::I64, 2).unwrap(),
+        ),
     )];
     let int64_vec = vec![(
         "v".to_string(),
-        ColumnType::Vector(VectorColumn {
-            coord: VectorCoordKind::Int64,
-            family: VectorFamily::I64,
-            dim: 2,
-        }),
+        ColumnType::Vector(
+            VectorColumn::new(VectorCoordKind::Int64, VectorFamily::I64, 2).unwrap(),
+        ),
     )];
     let batch = node_wide_batch(
         &int_under_f32,
@@ -502,22 +493,6 @@ fn copy_forward_and_adapt_copied_batch_handle_promoted_and_absent_vector_columns
 
 #[test]
 fn recover_columns_rejects_malformed_vector_fields() {
-    let reserved = || {
-        vec![
-            Field::new("id", DataType::Int64, false),
-            Field::new(
-                "labels",
-                DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
-                true,
-            ),
-        ]
-    };
-    let schema_with = |mid: Field| {
-        let mut fields = reserved();
-        fields.push(mid);
-        fields.push(Field::new("properties", DataType::Utf8, true));
-        Arc::new(Schema::new(fields))
-    };
     let fsl = |item: Field, size: i32| DataType::FixedSizeList(Arc::new(item), size);
     let md = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
         pairs
@@ -525,6 +500,7 @@ fn recover_columns_rejects_malformed_vector_fields() {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
     };
+    let f32_marker = arrow_vector_value_type(VectorCoordKind::Float32);
 
     let bad_fields = vec![
         // Missing metadata.
@@ -539,36 +515,33 @@ fn recover_columns_rejects_malformed_vector_fields() {
             fsl(Field::new("item", DataType::Float32, false), 2),
             true,
         )
-        .with_metadata(md(&[
-            (RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32"),
-            ("extra", "1"),
-        ])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker), ("extra", "1")])),
         // Bad prefix / unknown coord.
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float32, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v2:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, "vector-v2:FLOAT32")])),
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float32, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FP8")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, "vector-v1:FP8")])),
         // Nullable item or wrong item name or item metadata.
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float32, true), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         Field::new(
             "p_v",
             fsl(Field::new("elem", DataType::Float32, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         Field::new(
             "p_v",
             fsl(
@@ -577,21 +550,21 @@ fn recover_columns_rejects_malformed_vector_fields() {
             ),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         // Non-nullable outer field.
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float32, false), 2),
             false,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         // Zero or over-cap dimension.
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float32, false), 0),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         Field::new(
             "p_v",
             fsl(
@@ -600,63 +573,43 @@ fn recover_columns_rejects_malformed_vector_fields() {
             ),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         // Mismatched (coord, item DataType) pairings.
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float16, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT32")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, &f32_marker)])),
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float32, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:FLOAT")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, "vector-v1:FLOAT")])),
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Int64, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:INTEGER8")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, "vector-v1:INTEGER8")])),
         Field::new(
             "p_v",
             fsl(Field::new("item", DataType::Float16, false), 2),
             true,
         )
-        .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:BFLOAT16")])),
+        .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, "vector-v1:BFLOAT16")])),
         // Flat scalar column carrying stray metadata.
         Field::new("p_v", DataType::Int64, true)
-            .with_metadata(md(&[(RELATE_VALUE_TYPE_KEY, "vector-v1:INTEGER")])),
+            .with_metadata(md(&[(ARROW_VALUE_TYPE_KEY, "vector-v1:INTEGER")])),
     ];
     for (idx, field) in bad_fields.into_iter().enumerate() {
         assert_eq!(
-            recover_columns(Kind::Node, &schema_with(field)),
+            recover_columns(Kind::Node, &node_schema_with(field)),
             None,
             "malformed vector field case {idx} must be refused"
         );
     }
-}
-
-fn write_raw_node_parquet(schema: Arc<Schema>, vector_col: ArrayRef) -> Vec<u8> {
-    let mut labels = ListBuilder::new(StringBuilder::new());
-    labels.append(true);
-    let batch = RecordBatch::try_new(
-        Arc::clone(&schema),
-        vec![
-            Arc::new(Int64Array::from(vec![0i64])),
-            Arc::new(labels.finish()),
-            vector_col,
-            Arc::new(StringArray::from(vec![Option::<&str>::None])),
-        ],
-    )
-    .unwrap();
-    let mut bytes = Vec::new();
-    let mut writer = ArrowWriter::try_new(&mut bytes, schema, None).unwrap();
-    writer.write(&batch).unwrap();
-    writer.close().unwrap();
-    bytes
 }
 
 #[test]
@@ -664,38 +617,22 @@ fn crafted_non_finite_vector_columns_fail_closed_without_panicking() {
     let cases: Vec<(&str, VectorColumn, ArrayRef)> = vec![
         (
             "f32 NaN",
-            VectorColumn {
-                coord: VectorCoordKind::Float32,
-                family: VectorFamily::F32,
-                dim: 2,
-            },
+            VectorColumn::new(VectorCoordKind::Float32, VectorFamily::F32, 2).unwrap(),
             Arc::new(Float32Array::from(vec![1.0f32, f32::NAN])),
         ),
         (
             "f32 Inf",
-            VectorColumn {
-                coord: VectorCoordKind::Float32,
-                family: VectorFamily::F32,
-                dim: 2,
-            },
+            VectorColumn::new(VectorCoordKind::Float32, VectorFamily::F32, 2).unwrap(),
             Arc::new(Float32Array::from(vec![f32::INFINITY, 0.0f32])),
         ),
         (
             "f64 NaN",
-            VectorColumn {
-                coord: VectorCoordKind::Float64,
-                family: VectorFamily::F64,
-                dim: 2,
-            },
+            VectorColumn::new(VectorCoordKind::Float64, VectorFamily::F64, 2).unwrap(),
             Arc::new(Float64Array::from(vec![0.0f64, f64::NAN])),
         ),
         (
             "f16 NaN",
-            VectorColumn {
-                coord: VectorCoordKind::Float16,
-                family: VectorFamily::F16,
-                dim: 2,
-            },
+            VectorColumn::new(VectorCoordKind::Float16, VectorFamily::F16, 2).unwrap(),
             Arc::new(Float16Array::from(vec![
                 HalfF16::from_bits(0x3c00),
                 HalfF16::from_bits(0x7e00),
@@ -703,11 +640,7 @@ fn crafted_non_finite_vector_columns_fail_closed_without_panicking() {
         ),
         (
             "bf16 Inf",
-            VectorColumn {
-                coord: VectorCoordKind::BFloat16,
-                family: VectorFamily::Bf16,
-                dim: 2,
-            },
+            VectorColumn::new(VectorCoordKind::BFloat16, VectorFamily::Bf16, 2).unwrap(),
             Arc::new(
                 FixedSizeBinaryArray::try_new(
                     2,
@@ -723,17 +656,14 @@ fn crafted_non_finite_vector_columns_fail_closed_without_panicking() {
         let cols = vec![("v".to_string(), ColumnType::Vector(spec))];
         let schema = wide_schema(Kind::Node, &cols);
         let list: ArrayRef = Arc::new(FixedSizeListArray::new(
-            spec.item_field().unwrap(),
-            spec.dim as i32,
+            spec.item_field(),
+            spec.dim_i32(),
             child,
             None,
         ));
-        let bytes = write_raw_node_parquet(schema, list);
+        let bytes = write_raw_node_parquet(schema, vec![list], 1).unwrap();
         let err = load_nodes(&Graph::default(), bytes, Origin::Part(0..1)).unwrap_err();
-        assert!(
-            matches!(err, Error::Storage(_)) && err.to_string().contains("non-finite"),
-            "{label}: expected non-finite storage error, got {err}"
-        );
+        assert_refused(err, "non-finite", label);
     }
 }
 
@@ -760,11 +690,9 @@ fn high_dim_4096_vector_passes_preflight_and_round_trips() {
         cols,
         vec![(
             "emb".to_string(),
-            ColumnType::Vector(VectorColumn {
-                coord: VectorCoordKind::Float32,
-                family: VectorFamily::F32,
-                dim: dim as u32,
-            })
+            ColumnType::Vector(
+                VectorColumn::new(VectorCoordKind::Float32, VectorFamily::F32, dim).unwrap(),
+            )
         )]
     );
     let (bytes, ()) = with_wide_shard_writer(Kind::Node, &cols, MAX_FILE, |w| {
@@ -799,7 +727,6 @@ fn sliced_fixed_size_list_decodes_exact_rows_for_every_family() {
         assert!(vals.value(1).unwrap().is_none(), "{label}");
         // Both carried and null vector slots charge the packed column width to
         // reflect the contiguous memory allocated in the Arrow FixedSizeList array.
-        assert_eq!(vals.bytes(0), spec.decoded_bytes(), "{label}");
-        assert_eq!(vals.bytes(1), spec.decoded_bytes(), "{label}");
+        assert_eq!(vals.row_bytes(), spec.decoded_bytes(), "{label}");
     }
 }

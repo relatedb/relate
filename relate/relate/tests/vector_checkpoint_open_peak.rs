@@ -4,54 +4,14 @@
 //! One test binary: the global counting allocator measures the whole process.
 #![cfg(feature = "parquet")]
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 use relate::test_opts::writable;
 use relate::{Database, OpenOptions, Value};
-use relate_model::{Coord, VectorCoordKind, VectorCoords};
+use relate_model::{VectorCoordKind, VectorCoords};
+use relate_test_support::counting_alloc::{self, Counting};
 use relate_test_support::{uri, walk_tree};
-
-struct Counting;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-fn record_live(live: usize) {
-    PEAK.fetch_max(live, Relaxed);
-}
-
-// SAFETY: every method forwards to `System` unchanged and only tallies sizes.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = System.alloc(layout);
-        if !p.is_null() {
-            let live = LIVE.fetch_add(layout.size(), Relaxed) + layout.size();
-            record_live(live);
-        }
-        p
-    }
-
-    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
-        System.dealloc(p, layout);
-    }
-
-    unsafe fn realloc(&self, p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let q = System.realloc(p, layout, new_size);
-        if !q.is_null() {
-            if new_size >= layout.size() {
-                let delta = new_size - layout.size();
-                let live = LIVE.fetch_add(delta, Relaxed) + delta;
-                record_live(live);
-            } else {
-                LIVE.fetch_sub(layout.size() - new_size, Relaxed);
-            }
-        }
-        q
-    }
-}
 
 #[global_allocator]
 static ALLOC: Counting = Counting;
@@ -66,34 +26,27 @@ fn parquet_bytes(dir: &Path) -> u64 {
     sum
 }
 
+#[derive(Clone, Copy, Debug)]
+enum BenchKind {
+    Float32,
+    Float16,
+}
+
 /// Pseudo-random float coordinates that are incompressible (high-entropy
 /// mantissa) for FLOAT32 and exact binary16 values for FLOAT16, matching
 /// real embedding entropy.
-fn build_vectors(count: usize, dim: usize, kind: VectorCoordKind) -> Vec<Value> {
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next_u32 = || -> u32 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state >> 32) as u32
-    };
+fn build_vectors(count: usize, dim: usize, kind: BenchKind) -> Vec<Value> {
+    let mut rng = relate_test_support::rng::Rng(0x9e37_79b9_7f4a_7c15);
     (0..count)
         .map(|_| match kind {
-            VectorCoordKind::Float32 => {
-                let xs: Vec<f32> = (0..dim)
-                    .map(|_| {
-                        let u = next_u32() as f32 / u32::MAX as f32;
-                        u * 2.0 - 1.0
-                    })
-                    .collect();
+            BenchKind::Float32 => {
+                let xs: Vec<f32> = (0..dim).map(|_| (rng.unit() * 2.0 - 1.0) as f32).collect();
                 Value::vector(VectorCoordKind::Float32, VectorCoords::from_f32(xs))
             }
-            VectorCoordKind::Float16 => {
-                // High-entropy normal binary16 bit patterns in [-2.0, 2.0)
-                // (sign random, exp 10..15, mantissa random 10 bits).
+            BenchKind::Float16 => {
                 let bits: Vec<u16> = (0..dim)
                     .map(|_| {
-                        let r = next_u32();
+                        let r = rng.next_u64() as u32;
                         let sign = ((r >> 31) as u16) << 15;
                         let exp = (10 + ((r >> 20) % 6) as u16) << 10;
                         let man = (r as u16) & 0x03ff;
@@ -101,10 +54,6 @@ fn build_vectors(count: usize, dim: usize, kind: VectorCoordKind) -> Vec<Value> 
                     })
                     .collect();
                 Value::vector(VectorCoordKind::Float16, VectorCoords::from_f16_bits(bits))
-            }
-            _ => {
-                let tokens = (0..dim).map(|d| Coord::F((d % 16) as f64 / 8.0));
-                Value::vector(kind, VectorCoords::from_coords(kind, tokens).unwrap())
             }
         })
         .collect()
@@ -120,7 +69,28 @@ struct Metrics {
     open_transient_bytes: u64,
 }
 
-fn measure(count: usize, dim: usize, kind: VectorCoordKind, load_threads: usize) -> Metrics {
+const MIB: f64 = 1024.0 * 1024.0;
+
+impl Metrics {
+    fn report(&self, label: &str) -> String {
+        format!(
+            "{label}: disk={:.2} MB ({:.3} B/coord), \
+             ckpt={:.1} ms, open={:.1} ms, open_peak={:.2} MiB, open_live={:.2} MiB, transient={:.2} MiB",
+            self.parquet_bytes as f64 / 1e6,
+            self.bytes_per_coord,
+            self.checkpoint_ms,
+            self.open_ms,
+            self.open_peak_heap_bytes as f64 / MIB,
+            self.open_live_heap_bytes as f64 / MIB,
+            self.open_transient_bytes as f64 / MIB,
+        )
+    }
+}
+
+static MEASURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn measure(count: usize, dim: usize, kind: BenchKind, load_threads: usize) -> Metrics {
+    let _guard = MEASURE_LOCK.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store");
     let vecs = build_vectors(count, dim, kind);
@@ -147,8 +117,8 @@ fn measure(count: usize, dim: usize, kind: VectorCoordKind, load_threads: usize)
     let coords = (count * dim) as f64;
     let bytes_per_coord = disk as f64 / coords;
 
-    let before = LIVE.load(Relaxed);
-    PEAK.store(before, Relaxed);
+    let before = counting_alloc::live();
+    counting_alloc::reset_peak();
     let t0 = Instant::now();
     let db = Database::open_with(
         uri(&path),
@@ -159,8 +129,8 @@ fn measure(count: usize, dim: usize, kind: VectorCoordKind, load_threads: usize)
     )
     .unwrap();
     let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let peak = PEAK.load(Relaxed).saturating_sub(before);
-    let live = LIVE.load(Relaxed).saturating_sub(before);
+    let peak = (counting_alloc::peak_live() - before).max(0) as usize;
+    let live = (counting_alloc::live() - before).max(0) as usize;
     let transient = db.open_peak_transient_bytes();
 
     // Sanity check count survived.
@@ -186,21 +156,12 @@ fn measure(count: usize, dim: usize, kind: VectorCoordKind, load_threads: usize)
 #[test]
 fn vector_checkpoint_size_and_open_peak() {
     for (name, kind, width, max_open_peak_mib) in [
-        ("FLOAT32", VectorCoordKind::Float32, 4.0, 40.9),
-        ("FLOAT16", VectorCoordKind::Float16, 2.0, 25.0),
+        ("FLOAT32", BenchKind::Float32, 4.0, 40.9),
+        ("FLOAT16", BenchKind::Float16, 2.0, 25.0),
     ] {
         let m = measure(10_000, 384, kind, 1);
-        let peak_mib = m.open_peak_heap_bytes as f64 / (1024.0 * 1024.0);
-        eprintln!(
-            "{name} 10k x 384: disk={:.2} MB ({:.3} B/coord, expected ~{width}), \
-             ckpt={:.1} ms, open={:.1} ms, open_peak={peak_mib:.2} MiB, open_live={:.2} MiB, transient={:.2} MiB",
-            m.parquet_bytes as f64 / 1e6,
-            m.bytes_per_coord,
-            m.checkpoint_ms,
-            m.open_ms,
-            m.open_live_heap_bytes as f64 / (1024.0 * 1024.0),
-            m.open_transient_bytes as f64 / (1024.0 * 1024.0),
-        );
+        let peak_mib = m.open_peak_heap_bytes as f64 / MIB;
+        eprintln!("{}", m.report(&format!("{name} 10k x 384")));
         // Promoted FixedSizeList column stays within 5% of the packed
         // coordinate width (4 B for f32, 2 B for f16).
         assert!(
@@ -220,16 +181,6 @@ fn vector_checkpoint_size_and_open_peak() {
 #[test]
 #[ignore]
 fn measure_100k_x_1024_float32() {
-    let m = measure(100_000, 1024, VectorCoordKind::Float32, 4);
-    eprintln!(
-        "FLOAT32 100k x 1024: disk={:.2} MB ({:.3} B/coord), \
-         ckpt={:.1} ms, open={:.1} ms, open_peak={:.2} MiB, open_live={:.2} MiB, transient={:.2} MiB",
-        m.parquet_bytes as f64 / 1e6,
-        m.bytes_per_coord,
-        m.checkpoint_ms,
-        m.open_ms,
-        m.open_peak_heap_bytes as f64 / (1024.0 * 1024.0),
-        m.open_live_heap_bytes as f64 / (1024.0 * 1024.0),
-        m.open_transient_bytes as f64 / (1024.0 * 1024.0),
-    );
+    let m = measure(100_000, 1024, BenchKind::Float32, 4);
+    eprintln!("{}", m.report("FLOAT32 100k x 1024"));
 }

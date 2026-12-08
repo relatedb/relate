@@ -19,7 +19,7 @@ use serde_json::{json, Value as Json};
 
 use super::graph::{self, GraphKey};
 use super::Cell;
-use crate::alloc;
+use relate_test_support::counting_alloc as alloc;
 
 /// A run's knobs.
 pub struct Options {

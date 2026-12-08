@@ -25,7 +25,7 @@ use vortex::array::arrays::primitive::PrimitiveArray;
 use vortex::array::VortexSessionExecute;
 use vortex::session::VortexSession;
 
-use crate::bench::{live_bytes, loadavg1, spread_row};
+use crate::bench::{live_bytes, loadavg1, resident_since, spread_row};
 use crate::store;
 
 /// The rows and the batch width the point/batch arms read.
@@ -57,7 +57,7 @@ pub fn run(out_dir: &Path, iters: u64) -> Result<(), Box<dyn std::error::Error>>
     cold_stampede(|| {
         cache.get_or_init(|| decode(&column, &session, &counter));
     });
-    let resident = live_bytes().saturating_sub(before);
+    let resident = resident_since(before);
     report(
         "lock-free OnceLock<Arc<Vec>>",
         resident,
@@ -81,7 +81,7 @@ pub fn run(out_dir: &Path, iters: u64) -> Result<(), Box<dyn std::error::Error>>
             .entry(0)
             .or_insert_with(|| decode(&column, &session, &counter));
     });
-    let resident = live_bytes().saturating_sub(before);
+    let resident = resident_since(before);
     report(
         "RwLock<HashMap>",
         resident,
@@ -108,7 +108,7 @@ pub fn run(out_dir: &Path, iters: u64) -> Result<(), Box<dyn std::error::Error>>
             .entry(0)
             .or_insert_with(|| decode(&column, &session, &counter));
     });
-    let resident = live_bytes().saturating_sub(before);
+    let resident = resident_since(before);
     report(
         "Mutex<HashMap>",
         resident,
@@ -130,7 +130,7 @@ pub fn run(out_dir: &Path, iters: u64) -> Result<(), Box<dyn std::error::Error>>
     let per_thread: Vec<Arc<Vec<i64>>> = (0..THREADS[THREADS.len() - 1])
         .map(|_| decode(&column, &session, &AtomicUsize::new(0)))
         .collect();
-    let resident = live_bytes().saturating_sub(before);
+    let resident = resident_since(before);
     report(
         "per-thread cache (x N)",
         resident,

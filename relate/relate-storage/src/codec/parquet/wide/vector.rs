@@ -5,30 +5,121 @@
 //! base64 on both write and open.
 
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use arrow::array::{
     Array, ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float16Array, Float32Array,
     Float64Array, Int16Array, Int32Array, Int64Array, Int8Array, NullBufferBuilder,
 };
-use arrow::buffer::{Buffer, NullBuffer};
 use arrow::datatypes::{ArrowPrimitiveType, DataType, Field, Float16Type};
 use arrow::record_batch::RecordBatch;
 use relate_core::{Error, Result, Value, VectorCoordKind};
-use relate_model::{VectorCoords, VectorFamily};
+use relate_model::{
+    arrow_vector_value_type, VectorCoords, VectorFamily, ARROW_VALUE_TYPE_KEY,
+    ARROW_VECTOR_VALUE_TYPE_PREFIX, VECTOR_DIMENSION_RANGE,
+};
 
 type HalfF16 = <Float16Type as ArrowPrimitiveType>::Native;
 
 /// The most coordinates a promoted vector column carries. Matches the
-/// vector dimension domain (`1..=4096`, [`relate_model::VECTOR_DIMENSION_RANGE`]).
+/// vector dimension domain (`1..=4096`, [`VECTOR_DIMENSION_RANGE`]).
 /// Empty vectors (`dim == 0`) and wider vectors stay in the residual column.
-pub(crate) const MAX_PROMOTED_VECTOR_DIM: usize = 4096;
+#[cfg(test)]
+pub(crate) const MAX_PROMOTED_VECTOR_DIM: usize = *VECTOR_DIMENSION_RANGE.end() as usize;
 
-/// Arrow field-metadata key recording a promoted vector column's declared
-/// coordinate kind — the same `relate.value_type` / `vector-v1:<CANONICAL>`
-/// spelling `relate-arrow` emits.
-pub(super) const RELATE_VALUE_TYPE_KEY: &str = "relate.value_type";
-const VECTOR_VALUE_TYPE_PREFIX: &str = "vector-v1:";
+const _: () = assert!(*VECTOR_DIMENSION_RANGE.end() <= u16::MAX as i64);
+
+/// The most decoded vector bytes across all promoted vector columns in one row
+/// (64 KiB/row). With `DECODE_BATCH_ROWS` = 1024, a batch allocates at most
+/// 64 MiB of Arrow vector child slots even when all outer rows are null (ADR-0086).
+pub(crate) const MAX_PROMOTED_VECTOR_ROW_BYTES: u64 = 64 * 1024;
+
+pub(in crate::codec::parquet) fn valid_dim(len: usize) -> Option<NonZeroU16> {
+    NonZeroU16::new(u16::try_from(len).ok()?)
+        .filter(|d| VECTOR_DIMENSION_RANGE.contains(&i64::from(d.get())))
+}
+
+/// The Arrow physical element type stored in a promoted vector column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ElementKind {
+    F32,
+    F64,
+    F16,
+    Bf16,
+    I8,
+    I16,
+    I32,
+    I64,
+}
+
+impl ElementKind {
+    pub(super) fn from_shape(coord: VectorCoordKind, family: VectorFamily) -> Option<Self> {
+        if !family.pairs_with(coord) {
+            return None;
+        }
+        match (family, coord) {
+            (VectorFamily::F32, VectorCoordKind::Float32) => Some(Self::F32),
+            (VectorFamily::F64, VectorCoordKind::Float64) => Some(Self::F64),
+            (VectorFamily::F16, VectorCoordKind::Float16) => Some(Self::F16),
+            (VectorFamily::Bf16, VectorCoordKind::BFloat16) => Some(Self::Bf16),
+            (VectorFamily::I64, VectorCoordKind::Int8) => Some(Self::I8),
+            (VectorFamily::I64, VectorCoordKind::Int16) => Some(Self::I16),
+            (VectorFamily::I64, VectorCoordKind::Int32) => Some(Self::I32),
+            (
+                VectorFamily::I64,
+                VectorCoordKind::Int64
+                | VectorCoordKind::Float16
+                | VectorCoordKind::BFloat16
+                | VectorCoordKind::Float32
+                | VectorCoordKind::Float64,
+            ) => Some(Self::I64),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn data_type(self) -> DataType {
+        match self {
+            Self::F32 => DataType::Float32,
+            Self::F64 => DataType::Float64,
+            Self::F16 => DataType::Float16,
+            Self::Bf16 => DataType::FixedSizeBinary(2),
+            Self::I8 => DataType::Int8,
+            Self::I16 => DataType::Int16,
+            Self::I32 => DataType::Int32,
+            Self::I64 => DataType::Int64,
+        }
+    }
+
+    pub(super) fn from_data_type(dt: &DataType) -> Option<Self> {
+        match dt {
+            DataType::Float32 => Some(Self::F32),
+            DataType::Float64 => Some(Self::F64),
+            DataType::Float16 => Some(Self::F16),
+            DataType::FixedSizeBinary(2) => Some(Self::Bf16),
+            DataType::Int8 => Some(Self::I8),
+            DataType::Int16 => Some(Self::I16),
+            DataType::Int32 => Some(Self::I32),
+            DataType::Int64 => Some(Self::I64),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn family(self) -> VectorFamily {
+        match self {
+            Self::F32 => VectorFamily::F32,
+            Self::F64 => VectorFamily::F64,
+            Self::F16 => VectorFamily::F16,
+            Self::Bf16 => VectorFamily::Bf16,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 => VectorFamily::I64,
+        }
+    }
+
+    /// Decoded coordinate bytes of one vector value at `dim` (ADR-0086, ADR-0818).
+    pub(super) const fn row_bytes(self, dim: NonZeroU16) -> u64 {
+        (dim.get() as u64) * (self.family().width() as u64)
+    }
+}
 
 /// The fixed shape of one promoted vector column: declared coordinate kind,
 /// stored buffer family (ADR-0706, ADR-0735, ADR-0736), and fixed dimension.
@@ -39,87 +130,69 @@ const VECTOR_VALUE_TYPE_PREFIX: &str = "vector-v1:";
 /// child DataType)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VectorColumn {
-    pub(crate) coord: VectorCoordKind,
-    pub(crate) family: VectorFamily,
-    pub(crate) dim: u32,
+    coord: VectorCoordKind,
+    element: ElementKind,
+    dim: NonZeroU16,
 }
 
 impl VectorColumn {
-    /// Classify a `Value::Vector` for column promotion. Returns `None` for
-    /// empty vectors (`dim == 0`) or dimensions past [`MAX_PROMOTED_VECTOR_DIM`],
-    /// which stay in the residual column.
-    pub(super) fn of_vector(coord: VectorCoordKind, coords: &VectorCoords) -> Option<Self> {
-        let len = coords.len();
-        if len == 0 || len > MAX_PROMOTED_VECTOR_DIM {
+    fn from_parts(coord: VectorCoordKind, element: ElementKind, dim: usize) -> Option<Self> {
+        let dim = valid_dim(dim)?;
+        if ElementKind::from_shape(coord, element.family()) != Some(element) {
             return None;
         }
-        coords.invariant_violation(coord).ok()?;
-        Self::child_type(coord, coords.family())?;
         Some(Self {
             coord,
-            family: coords.family(),
-            dim: len as u32,
+            element,
+            dim,
         })
     }
 
-    /// Arrow child element type for a valid `(coord, family)` pair.
-    fn child_type(coord: VectorCoordKind, family: VectorFamily) -> Option<DataType> {
-        match (coord, family) {
-            (VectorCoordKind::Float32, VectorFamily::F32) => Some(DataType::Float32),
-            (VectorCoordKind::Float64, VectorFamily::F64) => Some(DataType::Float64),
-            (VectorCoordKind::Float16, VectorFamily::F16) => Some(DataType::Float16),
-            (VectorCoordKind::BFloat16, VectorFamily::Bf16) => Some(DataType::FixedSizeBinary(2)),
-            (VectorCoordKind::Int8, VectorFamily::I64) => Some(DataType::Int8),
-            (VectorCoordKind::Int16, VectorFamily::I64) => Some(DataType::Int16),
-            (VectorCoordKind::Int32, VectorFamily::I64) => Some(DataType::Int32),
-            (
-                VectorCoordKind::Int64
-                | VectorCoordKind::Float16
-                | VectorCoordKind::BFloat16
-                | VectorCoordKind::Float32
-                | VectorCoordKind::Float64,
-                VectorFamily::I64,
-            ) => Some(DataType::Int64),
-            _ => None,
-        }
+    pub(crate) fn dim_i32(self) -> i32 {
+        i32::from(self.dim.get())
     }
 
-    /// Arrow child element type for `(coord, family)`, or `None` if the pair is invalid.
-    pub(super) fn item_data_type(self) -> Option<DataType> {
-        Self::child_type(self.coord, self.family)
+    pub(crate) fn dim_usize(self) -> usize {
+        usize::from(self.dim.get())
     }
 
-    /// Inverse of [`Self::item_data_type`]: the unique `VectorFamily` a
-    /// `(coord, item_data_type)` pair names, or `None` for any off-shape field.
-    fn family_for(coord: VectorCoordKind, item_type: &DataType) -> Option<VectorFamily> {
-        VectorFamily::ALL
-            .into_iter()
-            .find(|&fam| Self::child_type(coord, fam).as_ref() == Some(item_type))
+    /// Classify a `Value::Vector` for column promotion. Returns `None` for
+    /// empty vectors (`dim == 0`) or dimensions outside [`VECTOR_DIMENSION_RANGE`],
+    /// which stay in the residual column.
+    pub(super) fn of_vector(coord: VectorCoordKind, coords: &VectorCoords) -> Option<Self> {
+        coords.invariant_violation(coord).ok()?;
+        let element = ElementKind::from_shape(coord, coords.family())?;
+        Self::from_parts(coord, element, coords.len())
     }
 
-    fn item_field(self) -> Result<Arc<Field>> {
-        let dt = self.item_data_type().ok_or_else(|| {
-            Error::storage(format!(
-                "invalid promoted vector shape ({}, {:?})",
-                self.coord.canonical_name(),
-                self.family
-            ))
-        })?;
-        Ok(Arc::new(Field::new("item", dt, false)))
+    #[cfg(test)]
+    pub(crate) fn new(coord: VectorCoordKind, family: VectorFamily, dim: usize) -> Option<Self> {
+        let element = ElementKind::from_shape(coord, family)?;
+        Self::from_parts(coord, element, dim)
+    }
+
+    /// Arrow child element type for this promoted vector column.
+    pub(super) fn item_data_type(self) -> DataType {
+        self.element.data_type()
+    }
+
+    fn item_field(self) -> Arc<Field> {
+        Arc::new(Field::new("item", self.item_data_type(), false))
     }
 
     /// The Arrow schema `Field` for this promoted vector column.
     pub(super) fn field(self, name: String) -> Field {
         let mut metadata = HashMap::with_capacity(1);
         metadata.insert(
-            RELATE_VALUE_TYPE_KEY.to_owned(),
-            format!("{VECTOR_VALUE_TYPE_PREFIX}{}", self.coord.canonical_name()),
+            ARROW_VALUE_TYPE_KEY.to_owned(),
+            arrow_vector_value_type(self.coord),
         );
-        let item = self
-            .item_field()
-            .unwrap_or_else(|e| panic!("invalid promoted vector column field: {e}"));
-        Field::new(name, DataType::FixedSizeList(item, self.dim as i32), true)
-            .with_metadata(metadata)
+        Field::new(
+            name,
+            DataType::FixedSizeList(self.item_field(), self.dim_i32()),
+            true,
+        )
+        .with_metadata(metadata)
     }
 
     /// Recover a [`VectorColumn`] from an Arrow `Field` — the exact inverse of
@@ -132,71 +205,26 @@ impl VectorColumn {
         let DataType::FixedSizeList(item, size) = field.data_type() else {
             return None;
         };
-        if *size <= 0 || (*size as usize) > MAX_PROMOTED_VECTOR_DIM {
-            return None;
-        }
+        let dim = usize::try_from(*size).ok()?;
         if item.name() != "item" || item.is_nullable() || !item.metadata().is_empty() {
             return None;
         }
         if field.metadata().len() != 1 {
             return None;
         }
-        let marker = field.metadata().get(RELATE_VALUE_TYPE_KEY)?;
-        let coord_name = marker.strip_prefix(VECTOR_VALUE_TYPE_PREFIX)?;
+        let marker = field.metadata().get(ARROW_VALUE_TYPE_KEY)?;
+        let coord_name = marker.strip_prefix(ARROW_VECTOR_VALUE_TYPE_PREFIX)?;
         let coord = VectorCoordKind::from_canonical_name(coord_name)?;
-        let family = Self::family_for(coord, item.data_type())?;
-        Some(Self {
-            coord,
-            family,
-            dim: *size as u32,
-        })
+        let element = ElementKind::from_data_type(item.data_type())?;
+        Self::from_parts(coord, element, dim)
     }
 
     /// Decoded in-memory bytes of one non-null vector value, for the ADR-0086
-    /// row envelope.
+    /// row envelope and promotion budget. Coordinates in the integer families
+    /// are retained as `i64` in memory (8 bytes each) even when packed in
+    /// Arrow as narrow integers (Int8/Int16/Int32).
     pub(super) fn decoded_bytes(self) -> u64 {
-        u64::from(self.dim) * (self.family.width() as u64)
-    }
-
-    /// An all-null `FixedSizeListArray` of `num_rows` rows whose child values
-    /// are non-null zeroed placeholders — used by `adapt_copied_batch` when a
-    /// carried vector column is absent from a copied source part. Plain
-    /// `arrow::array::new_null_array` puts nulls in the child array, which
-    /// violates `item.is_nullable() == false`.
-    pub(super) fn null_array(self, num_rows: usize) -> Result<ArrayRef> {
-        let dt = self.item_data_type().ok_or_else(|| {
-            Error::storage(format!(
-                "invalid promoted vector shape ({}, {:?})",
-                self.coord.canonical_name(),
-                self.family
-            ))
-        })?;
-        let len = num_rows * self.dim as usize;
-        let child: ArrayRef = match dt {
-            DataType::Float32 => Arc::new(Float32Array::from(vec![0.0f32; len])),
-            DataType::Float64 => Arc::new(Float64Array::from(vec![0.0f64; len])),
-            DataType::Float16 => Arc::new(Float16Array::from(vec![HalfF16::from_bits(0); len])),
-            DataType::FixedSizeBinary(2) => Arc::new(
-                FixedSizeBinaryArray::try_new(2, Buffer::from_vec(vec![0u8; len * 2]), None)
-                    .map_err(|e| Error::storage(e.to_string()))?,
-            ),
-            DataType::Int8 => Arc::new(Int8Array::from(vec![0i8; len])),
-            DataType::Int16 => Arc::new(Int16Array::from(vec![0i16; len])),
-            DataType::Int32 => Arc::new(Int32Array::from(vec![0i32; len])),
-            DataType::Int64 => Arc::new(Int64Array::from(vec![0i64; len])),
-            other => {
-                return Err(Error::storage(format!(
-                    "unexpected vector child type {other:?}"
-                )))
-            }
-        };
-        let nulls = NullBuffer::new_null(num_rows);
-        Ok(Arc::new(FixedSizeListArray::new(
-            self.item_field()?,
-            self.dim as i32,
-            child,
-            Some(nulls),
-        )))
+        self.element.row_bytes(self.dim)
     }
 }
 
@@ -218,39 +246,39 @@ enum VectorValueBuf {
     I64(Vec<i64>),
 }
 
-impl VectorBuilder {
-    pub(super) fn new(spec: VectorColumn, rows: usize) -> Result<Self> {
-        let dt = spec.item_data_type().ok_or_else(|| {
-            Error::storage(format!(
-                "invalid promoted vector shape ({}, {:?})",
-                spec.coord.canonical_name(),
-                spec.family
-            ))
-        })?;
-        let values = match dt {
-            DataType::Float32 => VectorValueBuf::F32(Vec::new()),
-            DataType::Float64 => VectorValueBuf::F64(Vec::new()),
-            DataType::Float16 => VectorValueBuf::F16(Vec::new()),
-            DataType::FixedSizeBinary(2) => VectorValueBuf::Bf16(Vec::new()),
-            DataType::Int8 => VectorValueBuf::I8(Vec::new()),
-            DataType::Int16 => VectorValueBuf::I16(Vec::new()),
-            DataType::Int32 => VectorValueBuf::I32(Vec::new()),
-            DataType::Int64 => VectorValueBuf::I64(Vec::new()),
-            other => {
-                return Err(Error::storage(format!(
-                    "unexpected vector child type {other:?}"
-                )))
-            }
+fn append_narrow_ints<T: TryFrom<i64>>(buf: &mut Vec<T>, xs: &[i64]) -> bool {
+    let start = buf.len();
+    for &x in xs {
+        let Ok(v) = T::try_from(x) else {
+            buf.truncate(start);
+            return false;
         };
-        Ok(Self {
+        buf.push(v);
+    }
+    true
+}
+
+impl VectorBuilder {
+    pub(super) fn new(spec: VectorColumn, rows: usize) -> Self {
+        let values = match spec.element {
+            ElementKind::F32 => VectorValueBuf::F32(Vec::new()),
+            ElementKind::F64 => VectorValueBuf::F64(Vec::new()),
+            ElementKind::F16 => VectorValueBuf::F16(Vec::new()),
+            ElementKind::Bf16 => VectorValueBuf::Bf16(Vec::new()),
+            ElementKind::I8 => VectorValueBuf::I8(Vec::new()),
+            ElementKind::I16 => VectorValueBuf::I16(Vec::new()),
+            ElementKind::I32 => VectorValueBuf::I32(Vec::new()),
+            ElementKind::I64 => VectorValueBuf::I64(Vec::new()),
+        };
+        Self {
             spec,
             nulls: NullBufferBuilder::new(rows),
             values,
-        })
+        }
     }
 
     pub(super) fn append_null(&mut self) {
-        let dim = self.spec.dim as usize;
+        let dim = self.spec.dim_usize();
         match &mut self.values {
             VectorValueBuf::F32(v) => v.resize(v.len() + dim, 0.0),
             VectorValueBuf::F64(v) => v.resize(v.len() + dim, 0.0),
@@ -268,65 +296,44 @@ impl VectorBuilder {
     /// shape; otherwise append a null slot and return `false` so the caller
     /// routes the value into the residual column without coercion.
     pub(super) fn append_vector(&mut self, coord: VectorCoordKind, coords: &VectorCoords) -> bool {
-        if coord != self.spec.coord
-            || coords.family() != self.spec.family
-            || coords.len() != self.spec.dim as usize
-        {
+        if coord != self.spec.coord || coords.len() != self.spec.dim_usize() {
             self.append_null();
             return false;
         }
-        match (&mut self.values, coords) {
-            (VectorValueBuf::F32(buf), VectorCoords::F32(xs)) => buf.extend_from_slice(xs),
-            (VectorValueBuf::F64(buf), VectorCoords::F64(xs)) => buf.extend_from_slice(xs),
+        let appended = match (&mut self.values, coords) {
+            (VectorValueBuf::F32(buf), VectorCoords::F32(xs)) => {
+                buf.extend_from_slice(xs);
+                true
+            }
+            (VectorValueBuf::F64(buf), VectorCoords::F64(xs)) => {
+                buf.extend_from_slice(xs);
+                true
+            }
             (VectorValueBuf::F16(buf), VectorCoords::F16(xs)) => {
                 buf.extend(xs.iter().map(|&b| HalfF16::from_bits(b)));
+                true
             }
             (VectorValueBuf::Bf16(buf), VectorCoords::Bf16(xs)) => {
                 for &b in xs.iter() {
                     buf.extend_from_slice(&b.to_le_bytes());
                 }
+                true
             }
-            (VectorValueBuf::I8(buf), VectorCoords::Int(xs)) => {
-                let start = buf.len();
-                for &x in xs.iter() {
-                    let Ok(v) = i8::try_from(x) else {
-                        buf.truncate(start);
-                        self.append_null();
-                        return false;
-                    };
-                    buf.push(v);
-                }
+            (VectorValueBuf::I8(buf), VectorCoords::Int(xs)) => append_narrow_ints(buf, xs),
+            (VectorValueBuf::I16(buf), VectorCoords::Int(xs)) => append_narrow_ints(buf, xs),
+            (VectorValueBuf::I32(buf), VectorCoords::Int(xs)) => append_narrow_ints(buf, xs),
+            (VectorValueBuf::I64(buf), VectorCoords::Int(xs)) => {
+                buf.extend_from_slice(xs);
+                true
             }
-            (VectorValueBuf::I16(buf), VectorCoords::Int(xs)) => {
-                let start = buf.len();
-                for &x in xs.iter() {
-                    let Ok(v) = i16::try_from(x) else {
-                        buf.truncate(start);
-                        self.append_null();
-                        return false;
-                    };
-                    buf.push(v);
-                }
-            }
-            (VectorValueBuf::I32(buf), VectorCoords::Int(xs)) => {
-                let start = buf.len();
-                for &x in xs.iter() {
-                    let Ok(v) = i32::try_from(x) else {
-                        buf.truncate(start);
-                        self.append_null();
-                        return false;
-                    };
-                    buf.push(v);
-                }
-            }
-            (VectorValueBuf::I64(buf), VectorCoords::Int(xs)) => buf.extend_from_slice(xs),
-            _ => {
-                self.append_null();
-                return false;
-            }
+            _ => false,
+        };
+        if appended {
+            self.nulls.append_non_null();
+        } else {
+            self.append_null();
         }
-        self.nulls.append_non_null();
-        true
+        appended
     }
 
     pub(super) fn finish(mut self) -> Result<ArrayRef> {
@@ -335,7 +342,7 @@ impl VectorBuilder {
             VectorValueBuf::F64(v) => Arc::new(Float64Array::from(v)),
             VectorValueBuf::F16(v) => Arc::new(Float16Array::from(v)),
             VectorValueBuf::Bf16(v) => Arc::new(
-                FixedSizeBinaryArray::try_new(2, Buffer::from_vec(v), None)
+                FixedSizeBinaryArray::try_new(2, arrow::buffer::Buffer::from_vec(v), None)
                     .map_err(|e| Error::storage(e.to_string()))?,
             ),
             VectorValueBuf::I8(v) => Arc::new(Int8Array::from(v)),
@@ -344,12 +351,17 @@ impl VectorBuilder {
             VectorValueBuf::I64(v) => Arc::new(Int64Array::from(v)),
         };
         Ok(Arc::new(FixedSizeListArray::new(
-            self.spec.item_field()?,
-            self.spec.dim as i32,
+            self.spec.item_field(),
+            self.spec.dim_i32(),
             child,
             self.nulls.finish(),
         )))
     }
+}
+
+fn widen_ints<T: Copy + Into<i64>>(xs: &[T]) -> VectorCoords {
+    let ints: Arc<[i64]> = xs.iter().map(|&x| x.into()).collect();
+    VectorCoords::from_int(ints)
 }
 
 /// Decoded batch reader for one promoted vector column: downcasts the
@@ -383,21 +395,15 @@ impl<'a> VectorValues<'a> {
             .as_any()
             .downcast_ref::<FixedSizeListArray>()
             .ok_or_else(wrong)?;
-        if list.value_length() != spec.dim as i32 {
+        if list.value_length() != spec.dim_i32() {
             return Err(wrong());
         }
         let values = list.values();
-        let child = match spec.item_data_type().ok_or_else(wrong)? {
-            DataType::Float32 => {
-                VectorChild::F32(values.as_any().downcast_ref().ok_or_else(wrong)?)
-            }
-            DataType::Float64 => {
-                VectorChild::F64(values.as_any().downcast_ref().ok_or_else(wrong)?)
-            }
-            DataType::Float16 => {
-                VectorChild::F16(values.as_any().downcast_ref().ok_or_else(wrong)?)
-            }
-            DataType::FixedSizeBinary(2) => {
+        let child = match spec.element {
+            ElementKind::F32 => VectorChild::F32(values.as_any().downcast_ref().ok_or_else(wrong)?),
+            ElementKind::F64 => VectorChild::F64(values.as_any().downcast_ref().ok_or_else(wrong)?),
+            ElementKind::F16 => VectorChild::F16(values.as_any().downcast_ref().ok_or_else(wrong)?),
+            ElementKind::Bf16 => {
                 let arr: &'a FixedSizeBinaryArray =
                     values.as_any().downcast_ref().ok_or_else(wrong)?;
                 if arr.value_length() != 2 {
@@ -405,11 +411,10 @@ impl<'a> VectorValues<'a> {
                 }
                 VectorChild::Bf16(arr)
             }
-            DataType::Int8 => VectorChild::I8(values.as_any().downcast_ref().ok_or_else(wrong)?),
-            DataType::Int16 => VectorChild::I16(values.as_any().downcast_ref().ok_or_else(wrong)?),
-            DataType::Int32 => VectorChild::I32(values.as_any().downcast_ref().ok_or_else(wrong)?),
-            DataType::Int64 => VectorChild::I64(values.as_any().downcast_ref().ok_or_else(wrong)?),
-            _ => return Err(wrong()),
+            ElementKind::I8 => VectorChild::I8(values.as_any().downcast_ref().ok_or_else(wrong)?),
+            ElementKind::I16 => VectorChild::I16(values.as_any().downcast_ref().ok_or_else(wrong)?),
+            ElementKind::I32 => VectorChild::I32(values.as_any().downcast_ref().ok_or_else(wrong)?),
+            ElementKind::I64 => VectorChild::I64(values.as_any().downcast_ref().ok_or_else(wrong)?),
         };
         Ok(Self { spec, list, child })
     }
@@ -418,7 +423,7 @@ impl<'a> VectorValues<'a> {
         !self.list.is_null(i)
     }
 
-    pub(super) fn bytes(&self, _i: usize) -> u64 {
+    pub(super) fn row_bytes(&self) -> u64 {
         // Arrow `FixedSizeList` allocates its child elements contiguously for
         // every row in the batch, null or carried, so the row envelope charges
         // the packed column width unconditionally to bound decoded allocations.
@@ -432,7 +437,7 @@ impl<'a> VectorValues<'a> {
         if self.list.is_null(i) {
             return Ok(None);
         }
-        let dim = self.spec.dim as usize;
+        let dim = self.spec.dim_usize();
         let offset = self.list.value_offset_at(i);
         let end = offset + dim;
         // Arrow/Parquet may mark child placeholder slots under *null* outer
@@ -469,27 +474,9 @@ impl<'a> VectorValues<'a> {
                 let bits: Arc<[u16]> = chunks.iter().map(|c| u16::from_le_bytes(*c)).collect();
                 VectorCoords::from_bf16_bits(bits)
             }
-            VectorChild::I8(a) => {
-                let ints: Arc<[i64]> = a.values()[offset..end]
-                    .iter()
-                    .map(|&x| i64::from(x))
-                    .collect();
-                VectorCoords::from_int(ints)
-            }
-            VectorChild::I16(a) => {
-                let ints: Arc<[i64]> = a.values()[offset..end]
-                    .iter()
-                    .map(|&x| i64::from(x))
-                    .collect();
-                VectorCoords::from_int(ints)
-            }
-            VectorChild::I32(a) => {
-                let ints: Arc<[i64]> = a.values()[offset..end]
-                    .iter()
-                    .map(|&x| i64::from(x))
-                    .collect();
-                VectorCoords::from_int(ints)
-            }
+            VectorChild::I8(a) => widen_ints(&a.values()[offset..end]),
+            VectorChild::I16(a) => widen_ints(&a.values()[offset..end]),
+            VectorChild::I32(a) => widen_ints(&a.values()[offset..end]),
             VectorChild::I64(a) => {
                 let slice: Arc<[i64]> = Arc::from(&a.values()[offset..end]);
                 VectorCoords::from_int(slice)
@@ -501,6 +488,59 @@ impl<'a> VectorValues<'a> {
     }
 }
 
+/// Tune writer properties for promoted vector columns: disable dictionary encoding
+/// and increase batch write size (ADR-0818).
+pub(in crate::codec::parquet) fn tune_vector_writer_properties(
+    mut builder: parquet::file::properties::WriterPropertiesBuilder,
+    schema: &arrow::datatypes::Schema,
+) -> Result<parquet::file::properties::WriterProperties> {
+    use parquet::arrow::ArrowSchemaConverter;
+    let vector_roots: std::collections::BTreeSet<&str> = schema
+        .fields()
+        .iter()
+        .filter(|field| {
+            matches!(
+                super::ColumnType::of_field(field),
+                Some(super::ColumnType::Vector(_))
+            )
+        })
+        .map(|field| field.name().as_str())
+        .collect();
+    if !vector_roots.is_empty() {
+        // Batch leaf writes at 65,536 elements (128 KiB for f16, 256 KiB for
+        // f32 — well inside the 1 MiB page size limit) instead of parquet-rs's
+        // 1024-element default, which otherwise invokes the column writer once
+        // per vector and costs ~5x extra CPU on 16-bit FLBA columns.
+        builder = builder.set_write_batch_size(65_536);
+        let parquet_schema = ArrowSchemaConverter::new()
+            .convert(schema)
+            .map_err(|e| Error::storage(e.to_string()))?;
+        for col in parquet_schema.columns() {
+            if col
+                .path()
+                .parts()
+                .first()
+                .is_some_and(|root| vector_roots.contains(root.as_str()))
+            {
+                builder = builder.set_column_dictionary_enabled(col.path().clone(), false);
+            }
+        }
+    }
+    Ok(builder.build())
+}
+
+/// The declared vector row bytes for an Arrow child data type and valid dimension (ADR-0086).
+pub(in crate::codec::parquet) fn declared_vector_bytes(
+    dt: &DataType,
+    dim: NonZeroU16,
+) -> Option<u64> {
+    ElementKind::from_data_type(dt).map(|elem| elem.row_bytes(dim))
+}
+
 #[cfg(test)]
 #[path = "vector_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "vector_budget_tests.rs"]
+mod budget_tests;

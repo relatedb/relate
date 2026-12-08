@@ -14,7 +14,7 @@ use arrow::datatypes::{DataType, Schema};
 use arrow::record_batch::RecordBatch;
 #[cfg(test)]
 use bytes::Bytes;
-use parquet::arrow::{ArrowSchemaConverter, ArrowWriter};
+use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::errors::ParquetError;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
@@ -146,7 +146,7 @@ impl Kind {
     pub(super) fn leaf_columns(self) -> u64 {
         fn leaves(data_type: &DataType) -> u64 {
             match data_type {
-                DataType::List(item) | DataType::FixedSizeList(item, _) => leaves(item.data_type()),
+                DataType::List(item) => leaves(item.data_type()),
                 DataType::Struct(fields) => fields.iter().map(|f| leaves(f.data_type())).sum(),
                 _ => 1,
             }
@@ -157,7 +157,7 @@ impl Kind {
 }
 
 fn shard_props(schema: &Schema) -> Result<WriterProperties> {
-    let mut builder = WriterProperties::builder()
+    let builder = WriterProperties::builder()
         .set_compression(Compression::SNAPPY)
         .set_statistics_enabled(EnabledStatistics::None)
         // parquet 60 split the old set_max_row_group_size (rows) into
@@ -171,55 +171,25 @@ fn shard_props(schema: &Schema) -> Result<WriterProperties> {
         // reshape row groups under the assert.
         .set_max_row_group_row_count(Some(ROW_GROUP_CAP))
         .set_max_row_group_bytes(None);
-    // Disable dictionary encoding on promoted vector columns: embedding
-    // coordinates are high-entropy, so building and overflowing a per-row-group
-    // dictionary table wastes CPU and memory and can emit a dictionary page on
-    // top of plain pages. Resolve each vector column's exact Parquet leaf path
-    // through `ArrowSchemaConverter` rather than hardcoding list path segments.
-    let vector_roots: std::collections::BTreeSet<&str> = schema
-        .fields()
-        .iter()
-        .filter(|field| wide::is_vector_column(field))
-        .map(|field| field.name().as_str())
-        .collect();
-    if !vector_roots.is_empty() {
-        // Batch leaf writes at 65,536 elements (128 KiB for f16, 256 KiB for
-        // f32 — well inside the 1 MiB page size limit) instead of parquet-rs's
-        // 1024-element default, which otherwise invokes the column writer once
-        // per vector and costs ~5x extra CPU on 16-bit FLBA columns.
-        builder = builder.set_write_batch_size(65_536);
-        let parquet_schema = ArrowSchemaConverter::new()
-            .convert(schema)
-            .map_err(|e| Error::storage(e.to_string()))?;
-        for col in parquet_schema.columns() {
-            if col
-                .path()
-                .parts()
-                .first()
-                .is_some_and(|root| vector_roots.contains(root.as_str()))
-            {
-                builder = builder.set_column_dictionary_enabled(col.path().clone(), false);
-            }
-        }
-    }
-    Ok(builder.build())
+    wide::tune_vector_writer_properties(builder, schema)
 }
 
 /// Drive one shard write over `sink`: build the ArrowWriter, run `write`,
 /// close the writer, and classify a close failure through
 /// [`writer_error`] — the one build/write/close/classify skeleton every
 /// shard writer shares; each keeps only its sink setup (and the in-memory
-/// twin its preflight). `schema` is the part's schema: the kind's fixed
-/// schema, or a wide part's (ADR-0534).
+/// twin its preflight). `kind` and `columns` name the part's wide schema.
 fn drive_shard_writer<S, T>(
     sink: &mut S,
-    schema: Arc<Schema>,
+    kind: Kind,
+    columns: &[(String, wide::ColumnType)],
     write: impl FnOnce(&mut ShardWriter<&mut S>) -> std::result::Result<T, ShardError>,
 ) -> std::result::Result<T, ShardError>
 where
     S: Write + Send + OutputLimit,
 {
     // Building the writer only fills its own buffer, never the sink.
+    let schema = wide::wide_schema(kind, columns);
     let props = shard_props(&schema)?;
     let writer = ArrowWriter::try_new(&mut *sink, Arc::clone(&schema), Some(props))
         .map_err(|e| Error::storage(e.to_string()))?;
@@ -249,7 +219,7 @@ pub(crate) fn with_wide_shard_writer<T>(
     let mut bytes = Vec::new();
     let value = {
         let mut sink = CappedSink::new(&mut bytes, cap, shard_envelope_refusal());
-        drive_shard_writer(&mut sink, wide::wide_schema(kind, columns), write)?
+        drive_shard_writer(&mut sink, kind, columns, write)?
     };
     let bytes = Bytes::from(bytes);
     preflight(bytes.clone()).map_err(ShardError::Envelope)?;
@@ -269,7 +239,7 @@ pub(crate) fn with_part_shard_writer_to<T>(
     write: impl FnOnce(&mut ShardWriter<&mut CappedVfsWriter<'_>>) -> std::result::Result<T, ShardError>,
 ) -> std::result::Result<T, ShardError> {
     let mut sink = CappedVfsWriter::new(file, cap, shard_envelope_refusal());
-    drive_shard_writer(&mut sink, wide::wide_schema(kind, columns), write)
+    drive_shard_writer(&mut sink, kind, columns, write)
 }
 
 impl<W: Write + Send + OutputLimit> ShardWriter<W> {
@@ -310,8 +280,9 @@ impl<W: Write + Send + OutputLimit> ShardWriter<W> {
 /// under `columns` — the schema the shard writer was opened with, empty
 /// for the kind's fixed (legacy) schema, which is the wide schema with
 /// no promoted columns (ADR-0534): one encoder serves both encodings.
-/// Returns the row count. A row group closes on the row cap alone:
-/// rewrite-unit planning measures `ids` with a
+/// Returns the row count. A row group closes at most on [`ROW_GROUP_CAP`],
+/// scaled down by [`decode_batch_rows`](super::decode_batch_rows) for wide
+/// vector parts: rewrite-unit planning measures `ids` with a
 /// [`DecodedBudget`](super::DecodedBudget) first, and the written file
 /// is preflighted.
 pub(crate) fn encode_wide_rows<W: Write + Send + OutputLimit>(
@@ -324,15 +295,20 @@ pub(crate) fn encode_wide_rows<W: Write + Send + OutputLimit>(
 ) -> std::result::Result<usize, ShardError> {
     #[cfg(test)]
     ENCODED_ROWS.set(ENCODED_ROWS.get() + ids.len());
+    let row_cap = ROW_GROUP_CAP.min(super::decode_batch_rows(wide::sum_vector_row_bytes(
+        columns,
+    )));
     match kind {
         Kind::Node => encode_live(
             writer,
+            row_cap,
             ids,
             |id| graph.node_at(id, ts),
             |rows| wide::node_wide_batch(columns, rows),
         ),
         Kind::Rel => encode_live(
             writer,
+            row_cap,
             ids,
             |id| graph.rel_at(id, ts),
             |rows| wide::rel_wide_batch(columns, rows),
@@ -342,6 +318,7 @@ pub(crate) fn encode_wide_rows<W: Write + Send + OutputLimit>(
 
 fn encode_live<T, W: Write + Send + OutputLimit>(
     writer: &mut ShardWriter<W>,
+    row_cap: usize,
     ids: &[i64],
     mut fetch: impl FnMut(i64) -> Option<T>,
     batch: impl Fn(&[T]) -> Result<RecordBatch>,
@@ -352,7 +329,7 @@ fn encode_live<T, W: Write + Send + OutputLimit>(
         let Some(row) = fetch(id) else {
             continue;
         };
-        if chunk.len() == ROW_GROUP_CAP {
+        if chunk.len() == row_cap {
             writer.write_rows(&batch(&chunk)?)?;
             rows += chunk.len();
             chunk.clear();

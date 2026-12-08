@@ -25,7 +25,7 @@ use vortex::file::VortexFile;
 use vortex::io::runtime::single::SingleThreadRuntime;
 use vortex::session::VortexSession;
 
-use crate::bench::{live_bytes, loadavg1, measure, rss_bytes, spread_row, Measured};
+use crate::bench::{live_bytes, loadavg1, measure, resident_since, rss_bytes, spread_row, Measured};
 use crate::store;
 
 /// The pokec shape's node count — the fixture's SMALL is 10k, MEDIUM 100k;
@@ -159,7 +159,7 @@ fn table_cache_and_density(out_dir: &Path, iters: u64) -> Result<(), Box<dyn std
         let decoded = column.clone().execute::<PrimitiveArray>(&mut ctx)?;
         decoded.as_slice::<i64>().to_vec()
     };
-    let resident_whole = live_bytes().saturating_sub(before);
+    let resident_whole = resident_since(before);
     let hit_whole = measure("whole-column hit (Vec index)", iters, |i| {
         std::hint::black_box(cache[spread_row(i, rows)]);
     });
@@ -183,7 +183,7 @@ fn table_cache_and_density(out_dir: &Path, iters: u64) -> Result<(), Box<dyn std
     for probe in &mut probes {
         probe.execute_scalar(0, &mut ctx)?;
     }
-    let resident_chunk = live_bytes().saturating_sub(before);
+    let resident_chunk = resident_since(before);
 
     let hit_chunk = measure("per-chunk probe hit", sweep_iters, |i| {
         for (probe, len) in probes.iter_mut().zip(&lens) {

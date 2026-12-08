@@ -12,6 +12,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use arrow::array::Int64Array;
+use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
@@ -20,33 +22,47 @@ use parquet::arrow::arrow_reader::{
 use parquet::file::metadata::ParquetMetaData;
 use relate_core::{record_transient_lease, run_load_tasks};
 
-use super::rules::{ascending, id_column, ShardRules};
-use super::{Decoded, Error, Origin, Result, RowLoader, DECODE_BATCH_ROWS};
+use super::load::LoadAdmission;
+use super::rules::{ascending, non_null_id_column, FirstLast, IdWindow};
+#[cfg(test)]
+use super::rules::{id_column, ShardRules};
+use super::{Decoded, Error, Result, RowLoader};
+
+/// The worker count and batch size for decoding a shard's row groups.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SpanPlan {
+    pub(super) spans: usize,
+    pub(super) batch_rows: usize,
+}
 
 /// A shard file cut into decode spans: consecutive row groups, one span per
 /// load thread. Holds the file and its footer metadata — both cheap to
 /// clone — so every span builds its own reader without re-reading the
 /// footer or re-walking the page preflight.
-pub(crate) struct SpanReaders {
+pub(super) struct SpanReaders {
     file: Bytes,
     metadata: ArrowReaderMetadata,
+    batch_rows: usize,
     /// One row-group index range per span, in file order.
     groups: Vec<Range<usize>>,
 }
 
 impl SpanReaders {
-    /// Cut `metadata`'s row groups into at most `spans` consecutive spans of
-    /// balanced group count — the load's workers, one span each. A group is
-    /// never split, so a file with fewer groups than workers keeps one span
-    /// per group.
-    pub(crate) fn open(file: Bytes, metadata: &Arc<ParquetMetaData>, spans: usize) -> Result<Self> {
-        let groups = cut(metadata.num_row_groups(), spans);
+    /// Cut `metadata`'s row groups into consecutive spans of balanced group count
+    /// and batch size given by `plan`.
+    pub(super) fn open(
+        file: Bytes,
+        metadata: &Arc<ParquetMetaData>,
+        plan: SpanPlan,
+    ) -> Result<Self> {
+        let groups = cut(metadata.num_row_groups(), plan.spans);
         let metadata =
             ArrowReaderMetadata::try_new(Arc::clone(metadata), ArrowReaderOptions::default())
                 .map_err(|e| Error::storage(e.to_string()))?;
         Ok(Self {
             file,
             metadata,
+            batch_rows: plan.batch_rows,
             groups,
         })
     }
@@ -56,13 +72,13 @@ impl SpanReaders {
         self.groups.len()
     }
 
-    /// The reader over span `span`'s row groups, batching at
-    /// [`DECODE_BATCH_ROWS`] as the sequential reader does.
+    /// The reader over span `span`'s row groups, batching at `batch_rows`
+    /// as the sequential reader does.
     pub(crate) fn reader(&self, span: usize) -> Result<ParquetRecordBatchReader> {
         let groups = self.groups[span].clone().collect();
         ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.clone(), self.metadata.clone())
             .with_row_groups(groups)
-            .with_batch_size(DECODE_BATCH_ROWS)
+            .with_batch_size(self.batch_rows)
             .build()
             .map_err(|e| Error::storage(e.to_string()))
     }
@@ -83,54 +99,59 @@ fn cut(groups: usize, spans: usize) -> Vec<Range<usize>> {
     ranges
 }
 
-/// The first and last id one span decoded, kept so a file split into spans
-/// still proves its ids ascend across the split. `None` is a span that
-/// decoded no rows.
-type IdBounds = Option<FirstLast>;
-
-/// The first and last id of one span's rows, in file order.
-#[derive(Clone, Copy)]
-struct FirstLast {
-    first: i64,
-    last: i64,
+/// The bounds decoded by one span: either tracked id bounds for a manifest
+/// part (with `None` indicating the span decoded no rows), or unchecked for
+/// a legacy monolith.
+enum SpanBounds {
+    Tracked(Option<FirstLast>),
+    Unchecked,
 }
 
-/// Decode one span's batches and install each as it goes, holding each
-/// batch's ids to the shard rules' id window and the rows to the decoded
-/// envelope. Every batch holds a transient lease only while it is
-/// installed, so a span never accumulates its batches' memory.
+/// How node/rel ids in one decode span are validated.
+pub(super) enum IdSource {
+    /// Part file with a declared shard range; ids are checked against an [`IdWindow`].
+    Windowed(IdWindow),
+    /// Legacy monolith file; ids are not constrained by a shard range.
+    Unchecked,
+}
+
+impl IdSource {
+    fn ids(&mut self, batch: &RecordBatch) -> Result<Int64Array> {
+        match self {
+            Self::Windowed(window) => window.ids(batch),
+            Self::Unchecked => non_null_id_column(batch),
+        }
+    }
+
+    fn bounds(&self) -> SpanBounds {
+        match self {
+            Self::Windowed(window) => SpanBounds::Tracked(window.bounds()),
+            Self::Unchecked => SpanBounds::Unchecked,
+        }
+    }
+}
+
+/// Decode one span's batches and install each as it goes, checking the id
+/// window for manifest parts and holding the rows to the decoded envelope.
+/// Every batch holds a transient lease only while it is installed, so a span
+/// never accumulates its batches' memory.
 fn load_reader(
     reader: ParquetRecordBatchReader,
-    rules: Option<&ShardRules>,
+    admission: &LoadAdmission,
     decoded: &Decoded,
     graph: &dyn relate_engine_api::GraphImport,
-    origin: &Origin,
     load: RowLoader,
-) -> Result<IdBounds> {
-    // The columns and this span's id window come from the one `ShardRules`
-    // — a monolith is handed none, so it reads no columns and checks no
-    // window.
-    let columns = rules.map_or(&[][..], ShardRules::columns);
-    let mut window = rules.map(ShardRules::restart);
-    let mut bounds: IdBounds = None;
+) -> Result<SpanBounds> {
+    let mut ids_source = admission.id_source();
     for batch in reader {
         let batch = batch.map_err(|e| Error::storage(e.to_string()))?;
         let _lease = record_transient_lease(batch.get_array_memory_size() as u64);
         decoded.batch(batch.num_rows())?;
-        let ids = match &mut window {
-            Some(window) => window.ids(&batch)?,
-            None => id_column(&batch).ok_or_else(|| Error::storage("id column"))?,
-        };
-        if let (Some(first), Some(last)) = (ids.values().first(), ids.values().last()) {
-            bounds = Some(FirstLast {
-                first: bounds.map_or(*first, |bounds| bounds.first),
-                last: *last,
-            });
-        }
-        load(graph, origin, &batch, &ids, decoded, columns)?;
+        let ids = ids_source.ids(&batch)?;
+        load(graph, admission, &batch, &ids, decoded)?;
         drop(batch);
     }
-    Ok(bounds)
+    Ok(ids_source.bounds())
 }
 
 /// One loaded file ([`super::load::load_batches`]): the file's spans decode and
@@ -142,33 +163,42 @@ fn load_reader(
 /// before that row installs.
 pub(super) fn load(
     spans: SpanReaders,
-    rules: Option<&ShardRules>,
+    admission: &LoadAdmission,
     graph: &dyn relate_engine_api::GraphImport,
-    origin: &Origin,
     load: RowLoader,
 ) -> Result<()> {
     let decoded = Decoded::new();
     let tasks: Vec<_> = (0..spans.span_count())
-        .map(|span| spans.reader(span))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .map(|reader| {
-            let decoded = &decoded;
-            move || load_reader(reader, rules, decoded, graph, origin, load)
+        .map(|span| {
+            spans.reader(span).map(|reader| {
+                let decoded = &decoded;
+                move || load_reader(reader, admission, decoded, graph, load)
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let results = run_load_tasks(tasks)
         .into_iter()
         .collect::<Result<Vec<_>>>()?;
     // The spans tile the file's row groups in file order, so folding their
     // bounds in span order is the one ascending run the serial reader
     // checked batch by batch.
-    let mut last: Option<i64> = None;
-    for bounds in results.into_iter().flatten() {
-        if rules.is_some() {
-            ascending(last, bounds.first)?;
+    match admission {
+        LoadAdmission::Part(_) => {
+            let mut last: Option<i64> = None;
+            for bounds in results {
+                match bounds {
+                    SpanBounds::Tracked(Some(bounds)) => {
+                        ascending(last, bounds.first)?;
+                        last = Some(bounds.last);
+                    }
+                    SpanBounds::Tracked(None) => {}
+                    SpanBounds::Unchecked => {
+                        return Err(Error::storage("part span returned unchecked bounds"));
+                    }
+                }
+            }
         }
-        last = Some(bounds.last);
+        LoadAdmission::Monolith { .. } => {}
     }
     Ok(())
 }
@@ -181,7 +211,7 @@ mod tests {
     };
     use crate::codec::parquet::{
         encode_wide_rows, file_ceiling, load_nodes, load_rels, preflight, with_test_envelope,
-        with_wide_shard_writer, ColumnType, MAX_PAGE, MAX_ROW_BYTES, ROW_GROUP_CAP,
+        with_wide_shard_writer, DECODE_BATCH_ROWS, MAX_PAGE, MAX_ROW_BYTES, ROW_GROUP_CAP,
     };
     use crate::snapshot::Kind;
     use relate_core::{resolve_load_threads, with_load_scope, OpenTransientTracker};
@@ -233,17 +263,21 @@ mod tests {
     }
 
     /// The ids a file's spans decode to, span by span.
-    fn span_ids(bytes: &Bytes, spans: usize) -> (usize, Vec<i64>) {
+    fn span_ids(bytes: &Bytes, requested: usize) -> (usize, Vec<i64>) {
         let builder = preflight(bytes.clone()).unwrap();
-        let spans = SpanReaders::open(bytes.clone(), builder.metadata(), spans).unwrap();
+        let plan = SpanPlan {
+            spans: requested,
+            batch_rows: DECODE_BATCH_ROWS,
+        };
+        let readers = SpanReaders::open(bytes.clone(), builder.metadata(), plan).unwrap();
         let mut ids = Vec::new();
-        for span in 0..spans.span_count() {
-            for batch in spans.reader(span).unwrap() {
+        for span in 0..readers.span_count() {
+            for batch in readers.reader(span).unwrap() {
                 let batch = batch.unwrap();
                 ids.extend(id_column(&batch).unwrap().values().iter().copied());
             }
         }
-        (spans.span_count(), ids)
+        (readers.span_count(), ids)
     }
 
     #[test]
@@ -416,18 +450,17 @@ mod tests {
     /// The node loader, noting the thread that runs it.
     fn record_thread(
         graph: &dyn relate_engine_api::GraphImport,
-        origin: &Origin,
+        admission: &LoadAdmission,
         batch: &arrow::record_batch::RecordBatch,
         ids: &arrow::array::Int64Array,
         decoded: &Decoded,
-        columns: &[(String, ColumnType)],
     ) -> Result<()> {
         let current = thread::current();
         PREPARED_ON
             .lock()
             .unwrap()
             .push((current.id(), current.name().unwrap_or_default().to_owned()));
-        crate::codec::parquet::load::wide_node_rows(graph, origin, batch, ids, decoded, columns)
+        crate::codec::parquet::load::wide_node_rows(graph, admission, batch, ids, decoded)
     }
 
     #[test]
@@ -445,17 +478,13 @@ mod tests {
                 let file = Bytes::from(bytes.clone());
                 let builder = preflight(file.clone()).unwrap();
                 let rules = ShardRules::open(&builder, Kind::Node, 0..i64::MAX).unwrap();
-                let spans = SpanReaders::open(file, builder.metadata(), 4).unwrap();
+                let admission = LoadAdmission::Part(rules);
+                let spans =
+                    SpanReaders::open(file, builder.metadata(), admission.span_plan(threads.get()))
+                        .unwrap();
                 let graph = Graph::default();
                 PREPARED_ON.lock().unwrap().clear();
-                load(
-                    spans,
-                    Some(&rules),
-                    &graph,
-                    &Origin::Part(0..i64::MAX),
-                    record_thread,
-                )
-                .unwrap();
+                load(spans, &admission, &graph, record_thread).unwrap();
                 assert_eq!(loaded_ids(&graph, rows), ids);
                 let seen: HashSet<_> = PREPARED_ON.lock().unwrap().drain(..).collect();
                 per_load.push(seen);

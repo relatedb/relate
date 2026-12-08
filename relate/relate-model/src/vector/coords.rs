@@ -222,24 +222,6 @@ fn coord_conforms(kind: crate::value::VectorCoordKind, c: Coord) -> Result<(), S
     }
 }
 
-/// The family a kind's coordinates are packed into, the pairing fact the
-/// invariant checks (ADR-0706, ADR-0736): the half-width kinds each hold
-/// their own 16-bit family, FLOAT32 `F32`, FLOAT `F64`, the integer kinds
-/// `I64`.
-fn kind_family(kind: crate::value::VectorCoordKind) -> VectorFamily {
-    use crate::value::VectorCoordKind;
-    match kind {
-        VectorCoordKind::Float16 => VectorFamily::F16,
-        VectorCoordKind::BFloat16 => VectorFamily::Bf16,
-        VectorCoordKind::Float32 => VectorFamily::F32,
-        VectorCoordKind::Float64 => VectorFamily::F64,
-        VectorCoordKind::Int8
-        | VectorCoordKind::Int16
-        | VectorCoordKind::Int32
-        | VectorCoordKind::Int64 => VectorFamily::I64,
-    }
-}
-
 impl VectorCoords {
     /// The `f32` family: `Float32`. (`Float16` and `BFloat16` hold their own
     /// 16-bit families, [`VectorCoords::from_f16_bits`] and
@@ -336,13 +318,10 @@ impl VectorCoords {
         }
     }
 
-    /// Whether this buffer's family may be held under `kind`: the kind's own
-    /// family, or the `Int` family, which is legal under every kind (its
-    /// equality with the float spelling is the exact numeric rule). The one
-    /// pairing predicate, read by the invariant check and the durable
-    /// decoder alike.
+    /// Whether this buffer's family may be held under `kind`: delegates to
+    /// [`VectorFamily::pairs_with`].
     pub(crate) fn family_pairs_with(&self, kind: crate::value::VectorCoordKind) -> bool {
-        self.family() == kind_family(kind) || self.family() == VectorFamily::I64
+        self.family().pairs_with(kind)
     }
 
     /// The family's element width in bytes — read from the family's one
@@ -520,7 +499,7 @@ impl VectorCoords {
         coord: crate::value::VectorCoordKind,
         coords: impl Iterator<Item = Coord>,
     ) -> Result<VectorCoords, PackError> {
-        let family = kind_family(coord);
+        let family = VectorFamily::of_kind(coord);
         let mut ints: Vec<i64> = Vec::new();
         let mut floats: Vec<f64> = Vec::new();
         // One pass, one verdict per coordinate — `coord_conforms` owns the

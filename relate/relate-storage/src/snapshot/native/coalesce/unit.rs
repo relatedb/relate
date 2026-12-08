@@ -120,14 +120,14 @@ impl<'u, 'a> UnitWriter<'u, 'a> {
                 copied.push(*part);
             }
         }
-        if carried.len() > MAX_PROMOTED_COLUMNS {
-            carried.clear();
-            copied.clear();
+        let columns: Vec<(String, ColumnType)> = carried.into_iter().collect();
+        if columns.len() > MAX_PROMOTED_COLUMNS {
+            return Ok(Carried {
+                columns: Vec::new(),
+                copied: Vec::new(),
+            });
         }
-        Ok(Carried {
-            columns: carried.into_iter().collect(),
-            copied,
-        })
+        Ok(Carried { columns, copied })
     }
 
     /// Write the planned `files`, which tile the unit's range, in id order.

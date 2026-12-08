@@ -26,8 +26,17 @@ pub(super) struct ShardRules {
     /// schema — empty for the fixed shape, which is the wide schema with
     /// no promoted columns.
     columns: Vec<(String, ColumnType)>,
-    /// The part's declared id range and the last id checked so far.
-    window: IdWindow,
+    /// Rows per decode batch scaled by the part's promoted vector row width.
+    batch_rows: usize,
+    /// The part's declared id range.
+    range: Range<i64>,
+}
+
+/// The first and last id of one span's rows, in file order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FirstLast {
+    pub(super) first: i64,
+    pub(super) last: i64,
 }
 
 /// The id half of [`ShardRules`]: the part's declared id range, and the last
@@ -37,8 +46,24 @@ pub(super) struct ShardRules {
 pub(super) struct IdWindow {
     /// The part's declared id range.
     range: Range<i64>,
-    /// The last id of the batches checked so far.
-    last: Option<i64>,
+    /// The first and last id checked so far.
+    bounds: Option<FirstLast>,
+}
+
+fn outside_range(range: &Range<i64>, id: i64) -> Error {
+    Error::storage(format!(
+        "id {id} is outside the part range [{}, {})",
+        range.start, range.end
+    ))
+}
+
+/// The non-null id column of `batch`, the first, when it is Int64.
+pub(super) fn non_null_id_column(batch: &RecordBatch) -> Result<Int64Array> {
+    let ids = id_column(batch).ok_or_else(|| Error::storage("id column"))?;
+    if ids.null_count() > 0 {
+        return Err(Error::storage("null id"));
+    }
+    Ok(ids)
 }
 
 /// The id column of `batch`, the first, when it is Int64.
@@ -73,9 +98,13 @@ impl ShardRules {
     ) -> Result<Self> {
         let columns = wide::recover_columns(kind, builder.schema())
             .ok_or_else(|| Error::storage("schema differs from the shard schema"))?;
+        let vector_row_bytes = wide::sum_vector_row_bytes(&columns);
+        super::envelope::bound_decoded_rows(builder, vector_row_bytes)?;
+        let batch_rows = super::envelope::bound_decoded_batch(vector_row_bytes)?;
         Ok(Self {
             columns,
-            window: IdWindow { range, last: None },
+            batch_rows,
+            range,
         })
     }
 
@@ -83,10 +112,7 @@ impl ShardRules {
     /// per span, so a load worker checks the ids it decodes while the file's
     /// rules stay the column set recovered once from its schema.
     pub(super) fn restart(&self) -> IdWindow {
-        IdWindow {
-            range: self.window.range.clone(),
-            last: None,
-        }
+        IdWindow::new(self.range.clone())
     }
 
     /// The part's promoted columns (ADR-0534), in file order: a wide
@@ -94,28 +120,53 @@ impl ShardRules {
     pub(super) fn columns(&self) -> &[(String, ColumnType)] {
         &self.columns
     }
+
+    /// Rows per decode batch scaled by the part's promoted vector row width.
+    pub(super) fn decode_batch_rows(&self) -> usize {
+        self.batch_rows
+    }
 }
 
 impl IdWindow {
+    /// A fresh id window over `range`.
+    pub(super) fn new(range: Range<i64>) -> Self {
+        Self {
+            range,
+            bounds: None,
+        }
+    }
+
+    /// The first and last id checked through this window so far.
+    pub(super) fn bounds(&self) -> Option<FirstLast> {
+        self.bounds
+    }
+
     /// Check the ids of the file's next batch, across batches too, and
     /// return them. They ascend, so the batch's first and last ids bound
     /// the rest within the range.
     pub(super) fn ids(&mut self, batch: &RecordBatch) -> Result<Int64Array> {
-        let ids = id_column(batch).ok_or_else(|| Error::storage("id column"))?;
-        if ids.null_count() > 0 {
-            return Err(Error::storage("null id"));
+        let ids = non_null_id_column(batch)?;
+        if ids.is_empty() {
+            return Ok(ids);
         }
-        for id in ids.values() {
-            ascending(self.last, *id)?;
-            self.last = Some(*id);
+        let first = ids.value(0);
+        let last_id = ids.value(ids.len() - 1);
+        if !self.range.contains(&first) {
+            return Err(outside_range(&self.range, first));
         }
-        let ends = ids.values().first().into_iter().chain(ids.values().last());
-        if let Some(outside) = ends.copied().find(|id| !self.range.contains(id)) {
-            return Err(Error::storage(format!(
-                "id {outside} is outside the part range [{}, {})",
-                self.range.start, self.range.end
-            )));
+        if !self.range.contains(&last_id) {
+            return Err(outside_range(&self.range, last_id));
         }
+        let mut last = self.bounds.map(|b| b.last);
+        for &id in ids.values() {
+            ascending(last, id)?;
+            last = Some(id);
+        }
+        let start = self.bounds.map_or(first, |b| b.first);
+        self.bounds = Some(FirstLast {
+            first: start,
+            last: last_id,
+        });
         Ok(ids)
     }
 }
@@ -198,10 +249,7 @@ mod tests {
     fn the_range_rule_holds_across_batches() {
         // Ids ascend across batches, so each batch's ends bound it; a later
         // batch that leaves the range fails once it is read.
-        let mut rules = IdWindow {
-            range: 0..10,
-            last: None,
-        };
+        let mut rules = IdWindow::new(0..10);
         let batch = |ids: Vec<i64>| {
             let ids: Arc<dyn Array> = Arc::new(Int64Array::from(ids));
             RecordBatch::try_from_iter([("id", ids)]).unwrap()

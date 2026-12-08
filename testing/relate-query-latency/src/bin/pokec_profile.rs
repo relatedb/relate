@@ -37,7 +37,8 @@ use relate::Result;
 use relate_query_latency::cli::PokecArgs;
 
 #[global_allocator]
-static A: relate_query_latency::alloc::Counting = relate_query_latency::alloc::Counting;
+static A: relate_test_support::counting_alloc::Counting =
+    relate_test_support::counting_alloc::Counting;
 
 #[derive(Parser)]
 #[command(

@@ -5,37 +5,29 @@
 
 use super::*;
 
-/// A v3 store for the upgrade test (ADR-0553): six Person nodes —
-/// `name` and `age` on all, `rare` on the first only (one row in six:
-/// below the promotion share, residual) — under one legacy-shaped node
-/// part, the pre-wide encoder's bytes published as the manifest's only
-/// part.
 #[cfg(parquet_codec)]
-fn legacy_v3_shard_store(uri: &std::path::Path) {
+fn write_legacy_node_shard_store(
+    uri: &std::path::Path,
+    format_version: u32,
+    nodes: impl IntoIterator<
+        Item = (
+            Vec<String>,
+            std::collections::BTreeMap<String, relate_core::Value>,
+        ),
+    >,
+) {
     let target = parse_uri(uri.to_str().unwrap()).unwrap();
     let (wv, prefix) = target.wal_vfs();
     let mut wal = Wal::open(wv, prefix, 0).unwrap();
     let graph = Graph::default();
-    let nodes = (0..6i64).map(|i| {
-        let mut props = std::collections::BTreeMap::from([
-            (
-                "name".to_owned(),
-                relate_core::Value::String(format!("n{i}").into()),
-            ),
-            ("age".to_owned(), relate_core::Value::Int(20 + i)),
-        ]);
-        if i == 0 {
-            props.insert("rare".to_owned(), relate_core::Value::Bool(true));
-        }
-        (vec!["Person".to_owned()], props)
-    });
     let ts = commit_nodes(&graph, &mut wal, nodes);
     let ids = graph.all_node_ids_at(ts);
     let bytes = crate::codec::parquet::nodes_parquet_ids(&graph, ts, &ids).unwrap();
-    let part = node_part(0, 6, ids.len() as u64, bytes.len() as u64);
+    let count = ids.len() as i64;
+    let part = node_part(0, count, ids.len() as u64, bytes.len() as u64);
     let path = part.path.clone();
     let mut manifest = bare_manifest(
-        crate::version::manifest::CURRENT_VERSION,
+        format_version,
         graph.next_node_id(),
         graph.next_rel_id(),
         wal.lsn,
@@ -49,6 +41,29 @@ fn legacy_v3_shard_store(uri: &std::path::Path) {
     )
     .unwrap();
     snapshot::put_object(&target, &path, &bytes).unwrap();
+}
+
+/// A v3 store for the upgrade test (ADR-0553): six Person nodes —
+/// `name` and `age` on all, `rare` on the first only (one row in six:
+/// below the promotion share, residual) — under one legacy-shaped node
+/// part, the pre-wide encoder's bytes published as the manifest's only
+/// part.
+#[cfg(parquet_codec)]
+fn legacy_v3_shard_store(uri: &std::path::Path) {
+    let nodes = (0..6i64).map(|i| {
+        let mut props = std::collections::BTreeMap::from([
+            (
+                "name".to_owned(),
+                relate_core::Value::String(format!("n{i}").into()),
+            ),
+            ("age".to_owned(), relate_core::Value::Int(20 + i)),
+        ]);
+        if i == 0 {
+            props.insert("rare".to_owned(), relate_core::Value::Bool(true));
+        }
+        (vec!["Person".to_owned()], props)
+    });
+    write_legacy_node_shard_store(uri, crate::version::manifest::CURRENT_VERSION, nodes);
 }
 
 /// ADR-0553: the wide-column encoding is the Parquet codec's checkpoint
@@ -228,34 +243,18 @@ fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
             VectorCoords::from_f32(vec![i as f32 * 0.5, -1.25, 3.0]),
         )
     };
+    let expected = |i: i64| (i != 3).then(|| vec_val(i));
     {
         // Build a v7 store whose vector property lives only in residual JSON
         // (encoded with no promoted vector columns, manifest version 7).
-        let target = parse_uri(uri.to_str().unwrap()).unwrap();
-        let (wv, prefix) = target.wal_vfs();
-        let mut wal = Wal::open(wv, prefix, 0).unwrap();
-        let graph = Graph::default();
         let nodes = (0..6i64).map(|i| {
             let mut props = std::collections::BTreeMap::from([("id".to_owned(), Value::Int(i))]);
-            if i != 3 {
-                props.insert("emb".to_owned(), vec_val(i));
+            if let Some(v) = expected(i) {
+                props.insert("emb".to_owned(), v);
             }
             (vec!["Doc".to_owned()], props)
         });
-        let ts = commit_nodes(&graph, &mut wal, nodes);
-        let ids = graph.all_node_ids_at(ts);
-        let bytes = crate::codec::parquet::nodes_parquet_ids(&graph, ts, &ids).unwrap();
-        let part = node_part(0, 6, ids.len() as u64, bytes.len() as u64);
-        let path = part.path.clone();
-        let mut manifest = bare_manifest(7, graph.next_node_id(), graph.next_rel_id(), wal.lsn, ts);
-        manifest.node_parts = vec![part];
-        snapshot::put_object(
-            &target,
-            crate::snapshot::MANIFEST_JSON,
-            &serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
-        snapshot::put_object(&target, &path, &bytes).unwrap();
+        write_legacy_node_shard_store(&uri, 7, nodes);
     }
 
     // Writable open detects legacy v7, migrates in place to v9, and promotes
@@ -300,11 +299,9 @@ fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
             vec![
                 (
                     "emb".to_string(),
-                    ColumnType::Vector(VectorColumn {
-                        coord: VectorCoordKind::Float32,
-                        family: VectorFamily::F32,
-                        dim: 3,
-                    }),
+                    ColumnType::Vector(
+                        VectorColumn::new(VectorCoordKind::Float32, VectorFamily::F32, 3).unwrap(),
+                    ),
                 ),
                 ("id".to_string(), ColumnType::Int),
             ]
@@ -324,10 +321,6 @@ fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
     assert!(report.migrations.migration().is_none());
     for i in 0..6i64 {
         let got = reopened.node(i).unwrap().properties.get("emb").cloned();
-        if i == 3 {
-            assert_eq!(got, None);
-        } else {
-            assert_eq!(got, Some(vec_val(i)), "row {i}");
-        }
+        assert_eq!(got, expected(i), "row {i}");
     }
 }

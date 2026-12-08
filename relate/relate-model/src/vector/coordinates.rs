@@ -79,9 +79,21 @@ impl VectorCoordToken {
     }
 }
 
-/// The CIP-216 vector dimension domain — the one bound the parser's type
+/// The vector dimension domain — the one bound the parser's type
 /// annotation and the front end's `vector()` construction check consult.
 pub const VECTOR_DIMENSION_RANGE: std::ops::RangeInclusive<i64> = 1..=4096;
+
+/// Arrow field-metadata key identifying graph and vector values.
+pub const ARROW_VALUE_TYPE_KEY: &str = "relate.value_type";
+/// Prefix of the kinded vector marker `vector-v1:<COORDINATE_TYPE>`.
+pub const ARROW_VECTOR_VALUE_TYPE_PREFIX: &str = "vector-v1:";
+
+/// The kinded vector marker for `coord`: `vector-v1:` plus the canonical
+/// coordinate-type name (`vector-v1:FLOAT16`), which records the declared
+/// kind the physical Arrow dtype alone cannot.
+pub fn arrow_vector_value_type(coord: VectorCoordKind) -> String {
+    format!("{ARROW_VECTOR_VALUE_TYPE_PREFIX}{}", coord.canonical_name())
+}
 
 /// The authored rendering of [`VECTOR_DIMENSION_RANGE`], derived from its
 /// endpoints so moving the bound moves the message with it.

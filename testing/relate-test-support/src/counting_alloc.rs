@@ -1,15 +1,12 @@
-//! The measurement harnesses' one counting allocator (the pokec groups and
-//! the Vortex lab's kernels).
+//! The measurement harnesses' one counting allocator (ADR-0086, ADR-0243).
 //!
-//! The type is not declared `#[global_allocator]` here: the latency suite is
-//! the one binary that must not pay a per-allocation atomic, so only the
-//! measuring binaries (`pokec_profile`, `relate-vortex-lab`,
-//! `relate-vortex-ab`) install it. All of them read these same counters.
+//! Tracks live and peak heap allocations signed so that underflow trips
+//! an explicit assertion rather than wrapping.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-/// A pass-through allocator that counts.
+/// A pass-through allocator that counts heap allocations and memory usage.
 pub struct Counting;
 
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
@@ -38,6 +35,7 @@ unsafe impl GlobalAlloc for Counting {
         // platform allocator and receives it unmodified.
         unsafe { System.alloc(layout) }
     }
+
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         LIVE.fetch_sub(layout.size() as i64, Ordering::Relaxed);
         // SAFETY: `ptr`/`layout` are the pair the caller received from this
@@ -45,6 +43,7 @@ unsafe impl GlobalAlloc for Counting {
         // `System.dealloc` is the same deallocation `System` promises.
         unsafe { System.dealloc(ptr, layout) }
     }
+
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         ALLOCS.fetch_add(1, Ordering::Relaxed);
         BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
@@ -61,16 +60,12 @@ pub fn allocs() -> u64 {
     ALLOCS.load(Ordering::Relaxed)
 }
 
-/// Bytes requested from the heap since the last [`reset_counts`], summed over
-/// every allocation and growth: the A/B figure, stable across allocator
-/// behavior.
+/// Bytes requested from the heap since the last [`reset_counts`].
 pub fn alloc_bytes() -> u64 {
     BYTES.load(Ordering::Relaxed)
 }
 
-/// Bytes currently allocated by the process. A negative counter is broken
-/// accounting (a dealloc without its alloc), never a plausible zero, so it
-/// fails loudly instead of reading as an empty heap.
+/// Bytes currently allocated by the process. Fails loudly on negative accounting.
 pub fn live_u64() -> u64 {
     u64::try_from(LIVE.load(Ordering::Relaxed)).expect("live bytes are non-negative")
 }

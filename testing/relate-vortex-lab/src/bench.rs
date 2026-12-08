@@ -11,12 +11,21 @@ use std::time::Instant;
 /// The harnesses' one counting allocator (shared with the pokec groups): the
 /// measuring binaries install it as their `#[global_allocator]`; `lib.rs`
 /// declares this process's.
-pub use relate_query_latency::alloc::Counting;
+pub use relate_test_support::counting_alloc::Counting;
 
 /// Bytes currently allocated by the process — a cache arm's resident cost,
 /// measured as the delta around the arm's build.
-pub fn live_bytes() -> u64 {
-    relate_query_latency::alloc::live_u64()
+pub fn live_bytes() -> i64 {
+    relate_test_support::counting_alloc::live()
+}
+
+/// Resident bytes allocated since `before` was sampled via [`live_bytes`].
+///
+/// If background threads or allocator churn free more memory than the measured
+/// arm allocates, the delta can be negative; we saturate to 0 as the deliberate
+/// reading of a run that left no net retained resident allocation.
+pub fn resident_since(before: i64) -> u64 {
+    (live_bytes() - before).max(0) as u64
 }
 
 /// Resident bytes of this process, from the workspace's one sampler. A
@@ -63,14 +72,14 @@ impl Measured {
 /// Run `iters` iterations of `f`, counting allocations and stamping the load.
 pub fn measure<F: FnMut(u64)>(name: &str, iters: u64, mut f: F) -> Measured {
     let load_start = loadavg1();
-    relate_query_latency::alloc::reset_counts();
+    relate_test_support::counting_alloc::reset_counts();
     let t = Instant::now();
     for i in 0..iters {
         f(i);
     }
     let elapsed = t.elapsed();
-    let allocs = relate_query_latency::alloc::allocs();
-    let bytes = relate_query_latency::alloc::alloc_bytes();
+    let allocs = relate_test_support::counting_alloc::allocs();
+    let bytes = relate_test_support::counting_alloc::alloc_bytes();
     let load_end = loadavg1();
     Measured {
         name: name.to_string(),

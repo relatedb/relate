@@ -7,15 +7,17 @@ mod envelope;
 #[cfg(test)]
 mod fixtures;
 mod load;
+mod monolith;
 mod rules;
 mod span;
 mod wide;
-use envelope::invalid;
+fn invalid(what: &str) -> Error {
+    Error::storage(format!("invalid or out-of-bounds {what}"))
+}
 pub(crate) use envelope::{preflight, VfsChunkReader};
 pub(crate) use load::{load_nodes, load_rels, Loader, Origin};
 use load::{Decoded, RowLoader};
 use rules::{IdWindow, ShardRules};
-pub(crate) use span::SpanReaders;
 
 #[cfg(test)]
 use crate::codec::with_test_override;
@@ -73,6 +75,15 @@ pub(crate) const ROW_GROUP_CAP: usize = 1024;
 /// Rows one decode batch reads: the copy path's reader batch size, and
 /// the public bound on decode batches (`docs/api/rust/spec.md`).
 pub(crate) const DECODE_BATCH_ROWS: usize = 1024;
+
+/// Compute decode batch rows given a row's declared vector bytes.
+/// Parts with vector width <= 64 KiB/row use [`DECODE_BATCH_ROWS`] (1024).
+/// Parts exceeding 64 KiB/row (e.g. from v1.6.0) scale down rows per batch so
+/// total decoded vector bytes remain bounded by [`wide::MAX_VECTOR_DECODE_BATCH_BYTES`] (64 MiB).
+pub(crate) fn decode_batch_rows(vector_row_bytes: u64) -> usize {
+    (wide::MAX_VECTOR_DECODE_BATCH_BYTES / vector_row_bytes.max(1))
+        .clamp(1, DECODE_BATCH_ROWS as u64) as usize
+}
 
 /// A row group must not outgrow a decode batch, or a copied batch would
 /// exceed the public decode bound. Raising the cap past it is a contract

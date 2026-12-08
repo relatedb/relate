@@ -47,7 +47,9 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Fields, Schema};
 use chrono::{FixedOffset, NaiveDate, Timelike};
 use indexmap::IndexMap;
-use relate_model::{wire, CypherValue, GeometryValue, VectorCoordKind};
+#[cfg(test)]
+use relate_model::VectorCoordKind;
+use relate_model::{wire, CypherValue, GeometryValue};
 
 use crate::geo_encoding::{geometries_to_wkb_array, MAX_GEOMETRY_DEPTH};
 use crate::schema::{self, ColType};
@@ -63,30 +65,21 @@ pub const RELATE_SRID_KEY: &str = "relate.srid";
 pub const RELATE_ENCODING_KEY: &str = "relate.encoding";
 /// Exact version of the recursive typed composite encoding.
 pub const ENCODING_TYPED_JSON_V1: &str = "typed-json-v1";
-/// Field-metadata key identifying graph and vector values.
-pub const RELATE_VALUE_TYPE_KEY: &str = "relate.value_type";
+/// Field-metadata key identifying graph and vector values, and the kinded
+/// vector marker prefix, defined canonically in `relate_model`.
+pub use relate_model::{
+    arrow_vector_value_type as vector_value_type, ARROW_VALUE_TYPE_KEY as RELATE_VALUE_TYPE_KEY,
+    ARROW_VECTOR_VALUE_TYPE_PREFIX as VALUE_TYPE_VECTOR_V1_KIND_PREFIX,
+};
 pub const VALUE_TYPE_NODE_V1: &str = "node-v1";
 pub const VALUE_TYPE_RELATIONSHIP_V1: &str = "relationship-v1";
 /// Legacy unkinded vector marker: decodes with the coordinate kind inferred
 /// from the child dtype (so FLOAT16/BFLOAT16 read back as FLOAT32). Never
 /// emitted; new batches carry [`vector_value_type`].
 pub const VALUE_TYPE_VECTOR_V1: &str = "vector-v1";
-/// Prefix of the kinded vector marker `vector-v1:<COORDINATE_TYPE>`.
-pub const VALUE_TYPE_VECTOR_V1_KIND_PREFIX: &str = "vector-v1:";
 /// Legacy metadata values retained for decoder migration; never emitted.
 pub const ENCODING_JSON: &str = "json";
 pub const ENCODING_TAGGED: &str = "tagged";
-
-/// The kinded vector marker for `coord`: `vector-v1:` plus the canonical
-/// coordinate-type name (`vector-v1:FLOAT16`), which records the declared
-/// kind the physical Arrow dtype alone cannot (FLOAT16/BFLOAT16/FLOAT32 all
-/// use `Float32`).
-pub fn vector_value_type(coord: VectorCoordKind) -> String {
-    format!(
-        "{VALUE_TYPE_VECTOR_V1_KIND_PREFIX}{}",
-        coord.canonical_name()
-    )
-}
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 const MAX_VECTOR_CHILD_ELEMENTS: usize = 16_777_216;

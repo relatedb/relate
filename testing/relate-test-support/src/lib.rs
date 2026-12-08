@@ -17,6 +17,7 @@ pub type AttachHook = fn(&relate::Database) -> Result<(), String>;
 
 #[cfg(feature = "bolt")]
 pub mod bolt;
+pub mod counting_alloc;
 pub mod deep_plan;
 #[cfg(feature = "durability")]
 pub mod durability;

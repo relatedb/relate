@@ -22,7 +22,10 @@ pub use schema::{
 };
 pub use span::Span;
 pub use value::{CoordError, CypherValue, GeometryValue, VectorCoordKind};
-pub use vector::coordinates::{dimension_range_text, VectorCoordToken, VECTOR_DIMENSION_RANGE};
+pub use vector::coordinates::{
+    arrow_vector_value_type, dimension_range_text, VectorCoordToken, ARROW_VALUE_TYPE_KEY,
+    ARROW_VECTOR_VALUE_TYPE_PREFIX, VECTOR_DIMENSION_RANGE,
+};
 pub use vector::coords::{Coord, PackError, VectorCoords, DEFAULT_STORED_VECTOR_KIND};
 pub use vector::durable::{decode_durable, decode_durable_bytes, DurableError};
 pub use vector::family::VectorFamily;
