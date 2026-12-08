@@ -23,8 +23,8 @@ use crate::pattern_walk::{bind_node_stub, bind_rel_stub, rel_variable_row_bound}
 use crate::row::Row;
 
 use super::agg_fold::{
-    finish_folded_rows, fold_return, note_path_binding, note_path_bindings, project_ranked_row,
-    FoldedReturn, Rank,
+    finish_folded_rows, fold_agg_projection, note_path_binding, note_path_bindings,
+    project_ranked_row, FoldedReturn, Rank,
 };
 use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
@@ -349,6 +349,19 @@ impl DegreeAggTarget for AggregateSink<'_> {
     }
 }
 
+/// Exact per-group retained footprint for `SinkStorage::SingleNode`:
+/// one `IdMap<NodeId, Vec<AggAccum>>` entry + one `node_order: Vec<NodeId>`
+/// slot + the `Vec<AggAccum>` heap buffer.
+pub(super) fn single_node_group_bytes(agg_count: usize) -> u64 {
+    let entry_bytes = (std::mem::size_of::<NodeId>()
+        + std::mem::size_of::<Vec<AggAccum>>()
+        + std::mem::size_of::<NodeId>()
+        + 8) as u64;
+    let seat_bytes =
+        crate::workspace::buffer_bytes(agg_count, std::mem::size_of::<AggAccum>() as u64);
+    entry_bytes + seat_bytes
+}
+
 fn land_single_node<'g>(
     graph: &ExecGraph<'_>,
     agg_specs: &[AggSpec],
@@ -358,14 +371,7 @@ fn land_single_node<'g>(
     node: NodeId,
 ) -> Result<&'g mut [AggAccum]> {
     if !groups.contains_key(&node) {
-        let key = [GroupKey::new(&Value::Int(node))];
-        retained.add_group_landing(
-            graph,
-            groups.len(),
-            &key,
-            1,
-            SeatShape::of::<AggAccum>(agg_specs.len()),
-        )?;
+        retained.add_bytes(graph, single_node_group_bytes(agg_specs.len()))?;
         node_order.push(node);
     }
     Ok(groups
@@ -601,7 +607,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    let Some(output) = fold_return(suffix, params) else {
+    let Some(output) = fold_agg_projection(suffix, params) else {
         return Ok(None);
     };
 

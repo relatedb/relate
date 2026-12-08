@@ -10,11 +10,10 @@
 use std::ops::ControlFlow;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
-use relate_core::{NodeId, Result, Value};
+use relate_core::{NodeId, Result};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
-use crate::group_key::GroupKey;
 use crate::overlay::SeatShape;
 use crate::pattern_walk::CandidateStream;
 
@@ -24,7 +23,7 @@ use super::degree_count::{
 use super::kernels::matcher::Chain;
 use super::kernels::program::NodeTarget;
 use super::kernels::scan_stream;
-use super::morsel_agg::{sync_group_charge, AggregateSink, SinkStorage};
+use super::morsel_agg::{single_node_group_bytes, sync_group_charge, AggregateSink, SinkStorage};
 use super::morsel_agg_types::AggAccum;
 use super::morsel_pipeline::{PipelineRunner, PreparedNodeFilter};
 use super::parallel;
@@ -82,14 +81,7 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
                         a.merge_from(b, retained, graph)?;
                     }
                 } else {
-                    let key = [GroupKey::new(&Value::Int(node))];
-                    retained.add_group_landing(
-                        graph,
-                        dst.len(),
-                        &key,
-                        1,
-                        SeatShape::of::<AggAccum>(agg_count),
-                    )?;
+                    retained.add_bytes(graph, single_node_group_bytes(agg_count))?;
                     for acc in &src_accs {
                         acc.charge_moved_payload(retained, graph)?;
                     }

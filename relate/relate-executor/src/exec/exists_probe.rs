@@ -379,11 +379,11 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     let mut out = Row::new();
     out.insert(span.output.clone(), Value::Bool(hit));
     Ok(Some(FoldedReturn {
-        result: super::QueryResult::intermediate(
+        result: Some(super::QueryResult::intermediate(
             vec![span.output],
             vec![vec![Value::Bool(hit)]],
             graph.stats(),
-        ),
+        )),
         rows: vec![out],
         // The RETURN this fold consumed — the span's one MATCH clause
         // is the clause being dispatched.

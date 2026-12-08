@@ -26,6 +26,7 @@ use super::pattern_policies::{MatchReduce, ReduceSink};
 use super::profile_tick::StreamedClause;
 use super::project::RowSource;
 use super::pushdown::{live_from, match_limit_cap, trim_rows};
+use super::scope::carry_scope_bindings;
 use super::search::search_match_clause;
 use super::sink::sinkable_projection;
 use super::QueryResult;
@@ -197,7 +198,12 @@ pub(super) fn exec_match_arm<'a>(
         match folded {
             Some((folded, rung)) => {
                 rows = folded.rows;
-                out.last_result = Some(folded.result);
+                if folded.result.is_none() {
+                    if let Some(scope) = scope {
+                        carry_scope_bindings(&mut rows, scope);
+                    }
+                }
+                out.last_result = folded.result;
                 out.skip = folded.consumed_after;
                 if let Some(rung) = rung {
                     out.ladder = Some(LadderFacts {

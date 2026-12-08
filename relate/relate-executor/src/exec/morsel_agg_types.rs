@@ -281,10 +281,11 @@ impl DistinctAcc {
     /// The one `bool` → optional-distinct-seed mapping the aggregate
     /// specs share — a `DISTINCT` spelling seeds the seen-set, a plain
     /// call keeps none — so the Sum, Avg and Collect constructions
-    /// cannot drift apart on it.
-    fn maybe(distinct: bool) -> Option<Self> {
+    /// cannot drift apart on it. Boxed so non-distinct `AggAccum` seats
+    /// stay compact.
+    fn maybe(distinct: bool) -> Option<Box<Self>> {
         if distinct {
-            Some(Self::default())
+            Some(Box::default())
         } else {
             None
         }
@@ -296,14 +297,14 @@ pub(super) enum AggAccum {
     Count(i64),
     CountDistinctNode(HashSet<NodeId>),
     CountDistinctRel(HashSet<RelId>),
-    CountDistinctVal(DistinctAcc),
+    CountDistinctVal(Box<DistinctAcc>),
     Sum {
         acc: SumAcc,
-        distinct: Option<DistinctAcc>,
+        distinct: Option<Box<DistinctAcc>>,
     },
     Avg {
         acc: SumAcc,
-        distinct: Option<DistinctAcc>,
+        distinct: Option<Box<DistinctAcc>>,
     },
     Extreme {
         kind: Extreme,
@@ -311,7 +312,7 @@ pub(super) enum AggAccum {
     },
     Collect {
         vals: Vec<Value>,
-        distinct: Option<DistinctAcc>,
+        distinct: Option<Box<DistinctAcc>>,
     },
 }
 
@@ -345,9 +346,7 @@ impl AggAccum {
                 distinct: false, ..
             } => Self::Count(0),
             AggSpec::CountNodeProp { distinct: true, .. }
-            | AggSpec::CountExpr { distinct: true, .. } => {
-                Self::CountDistinctVal(DistinctAcc::default())
-            }
+            | AggSpec::CountExpr { distinct: true, .. } => Self::CountDistinctVal(Box::default()),
             AggSpec::CountExpr {
                 distinct: false, ..
             } => Self::Count(0),

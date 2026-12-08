@@ -364,7 +364,7 @@ fn build_return(
         out_row.insert(name.clone(), val);
     }
     Some(FoldedReturn {
-        result: QueryResult::intermediate(cols, vec![vals], graph.stats()),
+        result: Some(QueryResult::intermediate(cols, vec![vals], graph.stats())),
         rows: vec![out_row],
         consumed_after: plan.consumed_after,
     })

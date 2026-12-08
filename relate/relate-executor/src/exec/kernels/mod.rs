@@ -163,7 +163,11 @@ pub(crate) fn count_fold_tail_consuming(
     let mut out = Row::new();
     out.insert(name.clone(), cell.clone());
     Some(FoldedReturn {
-        result: super::QueryResult::intermediate(vec![name], vec![vec![cell]], graph.stats()),
+        result: Some(super::QueryResult::intermediate(
+            vec![name],
+            vec![vec![cell]],
+            graph.stats(),
+        )),
         rows: vec![out],
         consumed_after,
     })
