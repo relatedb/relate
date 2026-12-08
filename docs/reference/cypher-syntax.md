@@ -1296,7 +1296,7 @@ CALL db.index.vector.queryNodes('embIdx', 5, $query) YIELD node, score RETURN no
 ### UUID type
 
 A first-class 128-bit UUID value (CIP-246) with `uuid()` (random,
-v7-shaped), `uuid('...')` (strict RFC-4122 parse), and
+v7-shaped), `uuid('...')` (strict RFC-9562 parse), and
 `uuid(mostSigBits, leastSigBits)` constructors plus the
 `uuid.mostSignificantBits`/`uuid.leastSignificantBits` accessors; usable in
 `IS :: UUID` predicates, `valueType()` (`UUID NOT NULL`), `toString`, and

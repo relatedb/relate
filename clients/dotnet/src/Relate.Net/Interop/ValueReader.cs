@@ -150,7 +150,7 @@ internal static class ValueReader
     /// <summary>
     /// ADR-0747: the string accessor serves the canonical hyphenated text and
     /// <see cref="Guid"/> is the natural value. The exact "D" parse keeps the
-    /// engine's strict RFC-4122 shape — a non-canonical text is an ABI
+    /// engine's strict RFC-9562 shape — a non-canonical text is an ABI
     /// contract violation, reported through the typed channel like every
     /// other one.
     /// </summary>

@@ -802,7 +802,7 @@ fn guarded_container(
 /// (`relate::uuid_hyphenated`) stable.
 pub use relate_model::uuid::uuid_hyphenated;
 
-/// Parse an RFC-4122-shaped UUID string (case-insensitive, hyphens
+/// Parse an RFC-9562-shaped UUID string (case-insensitive, hyphens
 /// required, 8-4-4-4-12 groups) into its 128-bit value. `None` on any
 /// non-conforming input, mirroring Java's `UUID.fromString` strictness.
 /// Lives in the model crate (ADR-0747); re-exported for path stability.

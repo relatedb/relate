@@ -119,7 +119,7 @@ fn encode(
         CypherValue::Float(f) => finite_number(*f, path)?,
         CypherValue::Str(s) => JsonValue::String(s.clone()),
         // The durable UUID tag (ADR-0747): the hyphenated text under
-        // `__type: "uuid"`, decoded by the strict RFC-4122 parser.
+        // `__type: "uuid"`, decoded by the strict RFC-9562 parser.
         CypherValue::Uuid(u) => {
             serde_json::json!({"__type": "uuid", "value": crate::uuid::uuid_hyphenated(*u)})
         }

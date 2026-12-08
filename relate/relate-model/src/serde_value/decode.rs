@@ -182,7 +182,7 @@ fn decode(val: &JsonValue, path: &str, mode: DecodeMode) -> Result<CypherValue, 
                 "point" => decode_point(obj, path)?,
                 "geometry" => CypherValue::Geometry(decode_geometry(obj, path, mode)?),
                 "vector" => super::vector::decode(obj, path)?,
-                // ADR-0747: the strict RFC-4122 parse — a malformed UUID
+                // ADR-0747: the strict RFC-9562 parse — a malformed UUID
                 // text names the property path, never a silent fallback.
                 // V2 only: the tag and marker 4 shipped together, so a
                 // legacy file's `__type: "uuid"` object is user data and
@@ -286,12 +286,12 @@ fn decode_point(obj: &JsonMap<String, JsonValue>, path: &str) -> Result<CypherVa
     }))
 }
 
-/// The `__type: "uuid"` payload — the strict RFC-4122 parse (ADR-0747).
+/// The `__type: "uuid"` payload — the strict RFC-9562 parse (ADR-0747).
 fn decode_uuid(obj: &JsonMap<String, JsonValue>, path: &str) -> Result<CypherValue, Error> {
     keys(obj, &["__type", "value"], path)?;
     let s = string(field(obj, "value", path)?, &format!("{path}.value"))?;
     Ok(CypherValue::Uuid(crate::uuid::uuid_parse(s).ok_or_else(
-        || invalid(&format!("{path}.value"), "expected an RFC-4122 UUID string"),
+        || invalid(&format!("{path}.value"), "expected an RFC-9562 UUID string"),
     )?))
 }
 

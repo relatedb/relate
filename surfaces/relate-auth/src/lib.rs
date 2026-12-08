@@ -329,7 +329,7 @@ impl AuthConfig {
 }
 
 /// The token from an `Authorization: Bearer` header value, if that is
-/// the scheme. The scheme is case-insensitive (RFC 7235). The value is
+/// the scheme. The scheme is case-insensitive (RFC 9110 §11.1). The value is
 /// the full header value, not the header name.
 pub fn parse_bearer_header(header: &str) -> Option<&str> {
     let (scheme, token) = header.split_once(' ')?;
@@ -391,7 +391,7 @@ pub fn env_credential() -> Result<Option<String>, String> {
 
 /// Parse an RFC 7617 `Authorization: Basic` header value into
 /// `(user, password)`. The scheme keyword is case-insensitive per
-/// RFC 7235; the base64 blob decodes to `user:password` where the first
+/// RFC 9110 §11.1; the base64 blob decodes to `user:password` where the first
 /// colon splits the pair (the password may itself contain colons; the
 /// user-id may not, per RFC 7617 §2 — a colon before the split point
 /// cannot occur because the split is at the first colon). Returns `None`
@@ -690,7 +690,7 @@ mod tests {
             parse_basic_header("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="),
             Some(("Aladdin".to_string(), "open sesame".to_string()))
         );
-        // Case-insensitive scheme (RFC 7235); password may contain colons.
+        // Case-insensitive scheme (RFC 9110 §11.1); password may contain colons.
         assert_eq!(
             parse_basic_header(&format!("bAsIc {}", b64("u:p:a:s:s"))),
             Some(("u".to_string(), "p:a:s:s".to_string()))

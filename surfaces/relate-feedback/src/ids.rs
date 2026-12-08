@@ -15,7 +15,7 @@ pub fn uuid_v4() -> String {
     let mut b = [0u8; 16];
     rand::rng().fill_bytes(&mut b);
     b[6] = (b[6] & 0x0f) | 0x40; // version 4
-    b[8] = (b[8] & 0x3f) | 0x80; // variant 1 (RFC 4122)
+    b[8] = (b[8] & 0x3f) | 0x80; // variant 1 (RFC 9562 §4.1)
     let mut s = String::with_capacity(36);
     for (i, byte) in b.iter().enumerate() {
         if matches!(i, 4 | 6 | 8 | 10) {

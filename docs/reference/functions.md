@@ -292,7 +292,7 @@ The UUID value type: constructors and 64-bit-half accessors.
 | Function | Description | Example |
 |----------|-------------|---------|
 | `uuid()` | Random UUID (v7-shaped) | `RETURN toString(uuid())` |
-| `uuid(s)` | Parse a strict RFC-4122 string | `RETURN uuid('f066ecfc-5151-4121-8a36-b35e00d72918')` |
+| `uuid(s)` | Parse a strict RFC-9562 string | `RETURN uuid('f066ecfc-5151-4121-8a36-b35e00d72918')` |
 | `uuid(msb, lsb)` | Build from two 64-bit halves | `RETURN uuid(0, 0)` |
 | `uuid.mostSignificantBits(u)` | High 64 bits | `RETURN uuid.mostSignificantBits(uuid('...'))` |
 | `uuid.leastSignificantBits(u)` | Low 64 bits | `RETURN uuid.leastSignificantBits(uuid('...'))` |

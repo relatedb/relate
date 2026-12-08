@@ -1,11 +1,11 @@
 //! The one UUID spelling policy (ADR-0747): the canonical lowercase
-//! hyphenated rendering and the strict RFC-4122 parse, in the lowest
+//! hyphenated rendering and the strict RFC-9562 parse, in the lowest
 //! shared crate so the model value, the persistence codec and every
 //! surface call the same helpers. The engine crate re-exports them for
 //! its public path's stability.
 
 /// Render a 128-bit UUID value as the canonical lowercase hyphenated
-/// string (8-4-4-4-12, RFC 4122).
+/// string (8-4-4-4-12, RFC 9562).
 pub fn uuid_hyphenated(u: u128) -> String {
     let hex = format!("{u:032x}");
     format!(
@@ -18,7 +18,7 @@ pub fn uuid_hyphenated(u: u128) -> String {
     )
 }
 
-/// Parse an RFC-4122-shaped UUID string (case-insensitive, hyphens
+/// Parse an RFC-9562-shaped UUID string (case-insensitive, hyphens
 /// required, 8-4-4-4-12 groups) into its 128-bit value. `None` on any
 /// non-conforming input, mirroring Java's `UUID.fromString` strictness.
 pub fn uuid_parse(s: &str) -> Option<u128> {

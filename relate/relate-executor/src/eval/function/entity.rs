@@ -242,9 +242,9 @@ fn next_entropy() -> u64 {
     rand::random()
 }
 
-/// Generate a UUIDv7-shaped value: 48-bit unix-milliseconds timestamp in
-/// the high bits, version nibble 7, RFC-4122 variant bits, and 74 random
-/// bits drawn from [`next_entropy`] *per call* -- no thread-local PRNG state
+/// Generate a UUIDv7-shaped value (RFC 9562 §5.7): 48-bit unix-milliseconds
+/// timestamp in the high bits, version nibble 7, RFC 9562 variant bits
+/// (§4.1), and 74 random bits drawn from [`next_entropy`] *per call* -- no thread-local PRNG state
 /// survives, so consecutive calls are unrelated. The 12 version-field
 /// (`rand_a`) bits and the 62 `rand_b` bits come from two independent
 /// entropy samples, so they carry 74 distinct random bits rather than
