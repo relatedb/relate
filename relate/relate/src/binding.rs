@@ -274,12 +274,18 @@ pub fn classify_wire(
     }
 }
 
+/// The one reading of "optional JSON text, `None` or blank means none" —
+/// parameters and per-call options both decode through it.
+pub(crate) fn non_blank(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.trim().is_empty())
+}
+
 /// Parameters from optional JSON text (`None` or blank means none), or the
 /// error envelope for text that does not decode.
 fn optional_params(
     params_json: Option<&str>,
 ) -> Result<BTreeMap<String, Value>, serde_json::Value> {
-    match params_json.filter(|text| !text.trim().is_empty()) {
+    match non_blank(params_json) {
         None => Ok(BTreeMap::new()),
         Some(text) => params_from_json(text).map_err(|message| wire::error_envelope(&message)),
     }

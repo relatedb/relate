@@ -28,14 +28,14 @@ pub(crate) struct JsOpenOptions {
 }
 
 impl JsOpenOptions {
-    /// Decode the page's options object. `None` (the page passed
-    /// `undefined` or `null`) means no options; absence is decided once, at
-    /// the JS boundary.
-    pub(crate) fn parse(options: Option<serde_json::Value>) -> Result<Self, String> {
+    /// Decode the page's options object from its JSON text. `None` (the
+    /// page passed `undefined` or `null`) means no options; absence is
+    /// decided once, at the JS boundary.
+    pub(crate) fn parse(options: Option<&str>) -> Result<Self, String> {
         match options {
             None => Ok(Self::default()),
-            Some(value) => {
-                serde_json::from_value(value).map_err(|e| format!("invalid RelateDb options: {e}"))
+            Some(text) => {
+                serde_json::from_str(text).map_err(|e| format!("invalid RelateDb options: {e}"))
             }
         }
     }
@@ -63,7 +63,7 @@ mod tests {
     use super::*;
 
     fn open(options: serde_json::Value) -> OpenOptions {
-        JsOpenOptions::parse(Some(options))
+        JsOpenOptions::parse(Some(&options.to_string()))
             .unwrap()
             .into_options(OpenMode::Writable, PreviewFeatures::none())
     }
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn the_constructor_mode_and_preview_survive() {
         let preview = PreviewFeatures::parse_named("preview", "ontology").unwrap();
-        let o = JsOpenOptions::parse(Some(json!({"maxTraversalDepth": 9})))
+        let o = JsOpenOptions::parse(Some(&json!({"maxTraversalDepth": 9}).to_string()))
             .unwrap()
             .into_options(OpenMode::ReadOnly, preview);
         assert_eq!(o.mode, OpenMode::ReadOnly);
@@ -105,11 +105,14 @@ mod tests {
 
     #[test]
     fn an_unknown_key_or_wrong_type_is_refused() {
-        let unknown = JsOpenOptions::parse(Some(json!({"maxTraversalDept": 9}))).unwrap_err();
+        let unknown =
+            JsOpenOptions::parse(Some(&json!({"maxTraversalDept": 9}).to_string())).unwrap_err();
         assert!(unknown.contains("maxTraversalDept"), "{unknown}");
-        assert!(JsOpenOptions::parse(Some(json!({"maxTraversalDepth": "9"}))).is_err());
-        assert!(JsOpenOptions::parse(Some(json!({"maxTraversalDepth": -1}))).is_err());
-        assert!(JsOpenOptions::parse(Some(json!([1]))).is_err());
+        assert!(
+            JsOpenOptions::parse(Some(&json!({"maxTraversalDepth": "9"}).to_string())).is_err()
+        );
+        assert!(JsOpenOptions::parse(Some(&json!({"maxTraversalDepth": -1}).to_string())).is_err());
+        assert!(JsOpenOptions::parse(Some(&json!([1]).to_string())).is_err());
     }
 
     #[test]

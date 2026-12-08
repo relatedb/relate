@@ -8,6 +8,7 @@ mod commit_timing;
 mod committed;
 mod connection;
 mod engines;
+mod execute_options;
 mod explain;
 mod follow;
 mod gate;
@@ -65,6 +66,7 @@ pub use binding::{
 };
 pub use clone::CloneOptions;
 pub use connection::{AccessMode, Connection, Executed, ExecutionFailure, StreamEvent};
+pub use execute_options::execute_wire_with_options;
 pub use relate_core::deadline::{
     Limit as StatementLimit, TimeoutPolicy, DEFAULT_STATEMENT_TIMEOUT_SECS,
 };
@@ -158,8 +160,9 @@ pub use relate_executor::REARRIVAL_WORK_BUDGET;
 /// `relate_model::wire`, the one wire-encoding module every surface
 /// shares.
 pub use relate_model::wire::{
-    notification_to_neo4j_json, notification_to_wire_json, notifications_to_wire_json,
-    EstimateProvenance, Notification, NotificationCategory, NotificationKind, NotificationSeverity,
+    error_envelope, notification_to_neo4j_json, notification_to_wire_json,
+    notifications_to_wire_json, EstimateProvenance, Notification, NotificationCategory,
+    NotificationKind, NotificationSeverity,
 };
 pub use relate_planner::QueryType;
 // LABS-1120: the plan-cache outcome rides the result header — the one

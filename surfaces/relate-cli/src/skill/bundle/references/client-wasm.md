@@ -31,7 +31,10 @@ const result = JSON.parse(db.execute("RETURN 1 AS n", null));
 `execute(query, paramsJson)` runs one statement; `paramsJson` is a JSON
 object string, or `null`/blank for none. A statement that references a
 parameter missing from it fails with `ParameterMissing: Expected
-parameter(s): <names>` (no `null` binding). `executeScript(script, paramsJson)`
+parameter(s): <names>` (no `null` binding). `execute(query, paramsJson, { readOnly: true })` runs that one statement
+under the read access mode on a writable handle: a write is refused as an
+`error` in the envelope (no stats, data untouched) and the handle's mode is
+unchanged; an unknown option key is an error envelope too. `executeScript(script, paramsJson)`
 runs several and returns one envelope per statement. `begin()` /
 `commit()` / `rollback()` expose the connection's explicit transaction
 (ADR-0028, ADR-0775): statements between `begin()` and the end —

@@ -169,7 +169,7 @@ the worker skips Rust destructors. A second agent that still holds the
 catalog handle fails with `storage locked: opfs://<name>`. An exhausted
 slot pool throws a storage error. Any other `uri` throws.
 
-`execute(query: string, paramsJson: string | null): string` — runs one
+`execute(query: string, paramsJson: string | null, options?: { readOnly?: boolean }): string` — runs one
 Cypher statement and returns the `relate_model::wire` JSON
 envelope as a string (same envelope as every other Relate
 surface); it is `relate::execute_wire`, the statement step of
@@ -184,6 +184,24 @@ is the wasm target default), which JS observes as a
 `WebAssembly.RuntimeError`; the instance is unusable after that and
 must be replaced (a new worker, or a page reload). Test for it with
 `isWasmTrap` below.
+
+`options` (ADR-0816) is `undefined`, `null`, or an object with one key,
+`readOnly` (boolean). `{ readOnly: true }` runs **this statement** under
+the engine's read access mode (ADR-0742) on a writable handle: a statement
+that would change the graph or the catalog (a data or schema clause, a
+writing `CALL { … }` body, a writes-flagged built-in procedure — however
+the statement was built, parameters included) is refused before any work
+is done, as an `error` in the envelope (`AccessMode: Writing in read access
+mode not allowed. Attempted write to neo4j`) with empty `stats` and no
+rows, and the data is untouched. Reads run, a read-only `CALL { … }`
+included. The handle's previous access mode is back afterwards whatever
+the outcome. Inside an explicit transaction a refusal fails the
+transaction like any statement error (`transaction failed; rollback
+required`, ADR-0028): `rollback()` before the next statement. `readOnly: false` or absence leaves the handle as
+it is; the option narrows a call and never widens a handle opened read-only.
+The key set is closed: an unknown key or a wrong type is an `error`
+envelope and the statement does not run. It is `relate::execute_wire_with_options`.
+Scope is `execute`; `executeScript` and `classify` take no options.
 
 `reset(): void` — drops the current database and connection. An
 in-memory handle opens a fresh `:memory:` database. An OPFS handle
@@ -334,7 +352,7 @@ failing one), `transactions.js` (begin, the in-transaction read,
 rollback, and a committed bookmark, ADR-0775), `statement_timeout.js` (a deadline ending a
 long statement, ADR-0815), `render_result.js`
 (a recording), `is_wasm_trap.js`
-(trap classification, per-engine wording), `open_options.js` (engine knobs),
+(trap classification, per-engine wording), `open_options.js` (engine knobs), `read_only_call.js` (one statement read-only on a writable handle, ADR-0816),
 and `parse_envelope.js` (exact 64-bit integers). CI runs them against
 the release bundle (the `wasm` job):
 

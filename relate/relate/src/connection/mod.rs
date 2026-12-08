@@ -368,6 +368,35 @@ impl Connection {
         self.access_mode = mode;
     }
 
+    /// Run `f` with `mode` armed (`None` arms nothing), then put the previous mode back whatever
+    /// `f` returned — the one home of the per-call arm-and-restore (the
+    /// state it overrides lives here), so no caller restores by hand.
+    pub(crate) fn with_access_mode<T>(
+        &mut self,
+        mode: Option<AccessMode>,
+        f: impl FnOnce(&mut Connection) -> T,
+    ) -> T {
+        let Some(mode) = mode else {
+            return f(self);
+        };
+        /// Puts the previous mode back on every exit, an unwind included.
+        struct Restore<'a> {
+            conn: &'a mut Connection,
+            previous: AccessMode,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.conn.access_mode = self.previous;
+            }
+        }
+        let previous = std::mem::replace(&mut self.access_mode, mode);
+        let guard = Restore {
+            conn: self,
+            previous,
+        };
+        f(&mut *guard.conn)
+    }
+
     /// The statement budget set by [`Self::set_statement_timeout`].
     pub fn statement_timeout(&self) -> Option<Duration> {
         self.statement_timeout.map(|l| l.budget)
