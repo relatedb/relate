@@ -43,10 +43,12 @@ pub(crate) fn push_passthrough_with_where_down(clauses: &mut [Clause]) {
         else {
             continue;
         };
-        if patterns
-            .iter()
-            .any(|p| p.selector.is_some() || p.is_shortest_path_function)
-        {
+        if patterns.iter().any(|p| {
+            p.selector.is_some()
+                || p.is_shortest_path_function
+                || !p.has_compact_alternating_elements()
+                || p.rels.iter().any(|r| r.var_length)
+        }) {
             continue;
         }
         let Some((has_wildcard, passthrough)) = passthrough_with_vars(curr) else {
