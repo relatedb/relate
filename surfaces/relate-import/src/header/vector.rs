@@ -1,17 +1,25 @@
-//! The `vector{coordinateType:T,dimensions:N}` header type and its cell
-//! coercion (ADR-0724): the declared type, the recognizer of its spelling,
-//! and the CSV-text and Parquet-list cells that become `VECTOR` values.
+//! The `vector{dimensions:N}` header type and its cell coercion (ADR-0724):
+//! the declared type, the recognizer of its spelling, and the CSV-text and
+//! Parquet-list cells that become `VECTOR` values. `coordinateType` is
+//! optional (ADR-0821): omitted, the vector stores under
+//! `DEFAULT_STORED_VECTOR_KIND` (FLOAT16, ADR-0772); declared, it is honored
+//! exactly and keeps Neo4j's six-name vocabulary.
 
 use relate_core::{Value, VectorCoordKind};
-use relate_model::{dimension_range_text, Coord, CoordError, VectorCoords, VECTOR_DIMENSION_RANGE};
+use relate_model::{
+    dimension_range_text, Coord, CoordError, VectorCoords, DEFAULT_STORED_VECTOR_KIND,
+    VECTOR_DIMENSION_RANGE,
+};
 
 use super::{Cell, ARRAY_DELIMITER};
 
-/// A declared vector type: the coordinate kind and the dimension every
-/// value must have.
+/// A parsed vector type: the coordinate kind when the header declared one,
+/// and the dimension every value must have. `coord` is `None` for an omitted
+/// `coordinateType`; the value then stores under
+/// [`DEFAULT_STORED_VECTOR_KIND`] (ADR-0772).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VectorSpec {
-    pub coord: VectorCoordKind,
+    pub coord: Option<VectorCoordKind>,
     pub dimensions: u16,
 }
 
@@ -27,7 +35,8 @@ impl VectorSpec {
         ("double", VectorCoordKind::Float64),
     ];
 
-    /// The header grammar, as every message spells it.
+    /// The header grammar, as every message spells it: the one required key,
+    /// with the optional coordinate type named beside it.
     pub(super) const SYNTAX: &'static str = "vector{coordinateType:TYPE,dimensions:N}";
 
     fn kind(token: &str) -> Option<VectorCoordKind> {
@@ -37,22 +46,34 @@ impl VectorSpec {
             .map(|(_, kind)| *kind)
     }
 
+    /// The kind values store under: the declared one, or the undeclared
+    /// default (ADR-0772).
+    pub(crate) fn stored_kind(self) -> VectorCoordKind {
+        self.coord.unwrap_or(DEFAULT_STORED_VECTOR_KIND)
+    }
+
+    /// The admitted spelling of a declared kind. `parse` produced `coord`
+    /// from `KINDS`, so the lookup cannot miss.
     fn kind_name(coord: VectorCoordKind) -> &'static str {
         Self::KINDS
             .iter()
             .find(|(_, kind)| *kind == coord)
-            .map_or_else(|| coord.canonical_name(), |(name, _)| name)
+            .map(|(name, _)| *name)
+            .expect("KINDS admits every declared coordinate type")
+    }
+
+    /// The one usage sentence, shared with the CLI help through
+    /// [`vector_header_help`].
+    fn usage() -> String {
+        format!("write {} — {}", Self::SYNTAX, vector_header_help())
     }
 
     /// Parse `vector{coordinateType:float,dimensions:3}` (keys in either
-    /// order, spaces allowed). Both keys are required.
+    /// order, spaces allowed). `dimensions` is required; `coordinateType` is
+    /// optional and stays `None`, resolving to [`DEFAULT_STORED_VECTOR_KIND`]
+    /// at the coercion site.
     pub(super) fn parse(token: &str) -> Result<Self, String> {
-        let names: Vec<&str> = Self::KINDS.iter().map(|(name, _)| *name).collect();
-        let usage = &format!(
-            "write {} with TYPE one of {}",
-            Self::SYNTAX,
-            names.join(", ")
-        );
+        let usage = &Self::usage();
         let body = vector_body(token)
             .and_then(|r| r.strip_suffix('}'))
             .ok_or_else(|| format!("a vector type needs its braces: {usage}"))?;
@@ -82,9 +103,9 @@ impl VectorSpec {
                         .parse()
                         .map_err(|_| format!("'{}' is not a dimension count", value.trim()))?;
                     dimensions = Some(
-                        u16::try_from(n)
-                            .ok()
-                            .filter(|_| VECTOR_DIMENSION_RANGE.contains(&n))
+                        VECTOR_DIMENSION_RANGE
+                            .contains(&n)
+                            .then_some(n as u16)
                             .ok_or_else(|| {
                                 format!("dimensions must be {}, not {n}", dimension_range_text())
                             })?,
@@ -93,20 +114,39 @@ impl VectorSpec {
                 other => return Err(format!("unknown vector key '{other}'; {usage}")),
             }
         }
-        match (coord, dimensions) {
-            (Some(coord), Some(dimensions)) => Ok(Self { coord, dimensions }),
-            _ => Err(format!("a vector type needs both keys; {usage}")),
+        match dimensions {
+            Some(dimensions) => Ok(Self { coord, dimensions }),
+            None => Err(format!("a vector type needs dimensions; {usage}")),
         }
     }
 
-    /// The header spelling, for reports and messages.
+    /// The header spelling as written: the declared kind, or the minimal
+    /// `vector{dimensions:N}` — both spellings the parser accepts.
     pub(super) fn label(self) -> String {
-        format!(
-            "vector{{coordinateType:{},dimensions:{}}}",
-            Self::kind_name(self.coord),
-            self.dimensions
-        )
+        match self.coord {
+            Some(coord) => format!(
+                "vector{{coordinateType:{},dimensions:{}}}",
+                Self::kind_name(coord),
+                self.dimensions
+            ),
+            None => format!("vector{{dimensions:{}}}", self.dimensions),
+        }
     }
+}
+
+/// The vector header's rules in one sentence — the admitted coordinate-type
+/// names, the undeclared default, and the dimension range — derived from this
+/// module's one vocabulary table and the model's constants. The CLI help and
+/// the parser's own messages both read it, so a default flip or a range change
+/// moves the prose with it.
+pub fn vector_header_help() -> String {
+    let names: Vec<&str> = VectorSpec::KINDS.iter().map(|(name, _)| *name).collect();
+    format!(
+        "coordinateType is optional ({}; omitted stores {}, rounded), dimensions is {}",
+        names.join(", "),
+        DEFAULT_STORED_VECTOR_KIND.canonical_name(),
+        dimension_range_text()
+    )
 }
 
 /// What follows the `vector{` head of a type token (the rest of the braces),
@@ -163,9 +203,11 @@ pub(super) fn from_list(spec: VectorSpec, items: &[Cell]) -> Result<Value, Strin
 }
 
 /// Build a `VECTOR` value: the length must be the declared dimension, and
-/// every coordinate follows the kind's rules (`VectorCoordKind::coerce`:
-/// integers within the width, floats rounded to the kind's precision, a
-/// non-finite or overflowing value refused).
+/// every coordinate follows the kind's rules through the model's one typed
+/// producer loop (`VectorCoords::coerce_coords`: an integer keeps its width
+/// under an integer kind and widens exactly under a float kind, floats are
+/// rounded to the kind's precision, a non-finite or overflowing value is
+/// refused).
 fn vector_value(spec: VectorSpec, nums: &[Num]) -> Result<Value, String> {
     if nums.len() != usize::from(spec.dimensions) {
         return Err(format!(
@@ -174,28 +216,32 @@ fn vector_value(spec: VectorSpec, nums: &[Num]) -> Result<Value, String> {
             spec.dimensions
         ));
     }
-    let kind = spec.coord;
-    let mut coords: Vec<Coord> = Vec::with_capacity(nums.len());
-    for (at, num) in nums.iter().enumerate() {
-        let coord = match (*num, kind.is_integer()) {
-            (Num::I(i), true) if kind.holds_int(i) => Coord::I(i),
-            (Num::I(_), true) => {
-                return Err(format!("coordinate {at} is outside {}", spec.label()))
-            }
-            (Num::I(i), false) => kind.coerce(i as f64).map_err(|e| coord_error(at, e))?,
-            (Num::F(f), _) => kind.coerce(f).map_err(|e| coord_error(at, e))?,
-        };
-        coords.push(coord);
-    }
-    let packed = VectorCoords::from_coords(kind, coords.into_iter())
-        .ok_or_else(|| format!("the coordinates do not fit {}", spec.label()))?;
+    let kind = spec.stored_kind();
+    let coords = nums.iter().map(|num| match *num {
+        Num::I(i) => Coord::I(i),
+        Num::F(f) => Coord::F(f),
+    });
+    let packed = VectorCoords::coerce_coords(kind, coords).map_err(|(at, reason)| {
+        // An integer outside an integer kind's width names the declared
+        // header, as this boundary always has; every other failure speaks
+        // the one per-reason sentence.
+        if kind.is_integer() && reason == CoordError::Overflow {
+            format!("coordinate {at} is outside {}", spec.label())
+        } else {
+            coord_error(at, reason)
+        }
+    })?;
     Ok(Value::vector(kind, packed))
 }
 
 fn coord_error(at: usize, e: CoordError) -> String {
     match e {
         CoordError::NonFinite => format!("coordinate {at} is not finite"),
-        CoordError::Overflow => format!("coordinate {at} is outside the coordinate type's range"),
-        CoordError::Inexact => format!("coordinate {at} is not exactly representable"),
+        // For a float kind `coerce` rounds, so `Inexact` here is the
+        // narrowing overflow (its only remaining cause) — the range message
+        // reads the value's failure, not a precision complaint.
+        CoordError::Overflow | CoordError::Inexact => {
+            format!("coordinate {at} is outside the coordinate type's range")
+        }
     }
 }

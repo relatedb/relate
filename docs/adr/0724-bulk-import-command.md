@@ -162,3 +162,7 @@ the codec takes (8 bytes per row); both are declared breakers.
 
 - [ADR-0751](./0751-import-graph-type.md) adds `--graph-type`: a graph type
   derived from the headers and installed without re-validating rows.
+- [ADR-0821](./0821-bulk-import-vector-header-optional-coordinate-type.md)
+  makes the vector header's `coordinateType` optional: omitted, the vector
+  imports under FLOAT16 (ADR-0772). `dimensions` stays required and a
+  declared kind is unchanged.

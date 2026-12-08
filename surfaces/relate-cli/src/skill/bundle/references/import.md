@@ -22,8 +22,10 @@ exits; the store opens with a clean WAL. Use it for large datasets instead of
 - Headers: `id:ID(Group)`, `:START_ID(Group)`, `:END_ID(Group)`, `:LABEL`,
   `:TYPE`, `:IGNORE`, `name:type` (`string|int|float|boolean|date|localdatetime|datetime`,
   `[]` arrays split on `;`; Parquet dates and timestamps import as temporals;
-  `"emb:vector{coordinateType:float,dimensions:768}"` declares a vector, coordinates `;`-separated in CSV or a Parquet
-  numeric list; no vector index is created). Delimiter (`,` `|` tab `;`) and untyped column types are detected;
+  `"emb:vector{dimensions:768}"` declares a vector, coordinates `;`-separated in CSV or a Parquet
+  numeric list; `coordinateType` (`byte|short|int|long|float|double`) is optional and
+  **omitted stores FLOAT16** (2 B/coord, rounded; declare `float`/`double` for exact storage);
+  no vector index is created). Delimiter (`,` `|` tab `;`) and untyped column types are detected;
   headerless one-column node files are ids, two-column relationship files are
   start,end. Each named id property gets a range index.
 - `--null TEXT` (a CSV cell equal to TEXT is null, e.g. pokec's `null`), `--on-error fail|skip`, `--graph-type` (install a graph type from the headers: id = key, other properties typed and optional, one pattern per relationship type; rows are not re-checked), `--check` (validate, write nothing), `--json`,

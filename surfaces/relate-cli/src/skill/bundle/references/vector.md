@@ -15,6 +15,13 @@ CREATE (:Article {
 });
 ```
 
+A plain list is not a `VECTOR` and stays a list (~48 B/coord resident). An
+undeclared vector — the importer header `vector{dimensions:N}` without
+`coordinateType`, or a legacy unkinded Arrow `vector-v1` marker over a float
+child — stores as **FLOAT16**: 2 B/coord, each coordinate rounded to the
+nearest binary16, out-of-range or non-finite refused. Declare
+`coordinateType` (`float`, `double`, ...) to keep FLOAT32/FLOAT64 exactly.
+
 ## Similarity functions
 
 `vector.similarity.cosine(a, b)` returns a **rebounded** similarity in `[0, 1]`

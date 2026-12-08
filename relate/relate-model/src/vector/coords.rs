@@ -30,12 +30,14 @@ use std::sync::Arc;
 /// value — so a producer narrows through `coerce` first and packs the
 /// result.
 ///
-/// No producer in the tree today omits a kind (`vector()` requires its third
-/// argument, the importer's `vector<kind,dim>` header requires the kind, a
-/// driver's typed vector and an Arrow vector marker carry it, and a list
-/// column with no vector header is a list), so the constant is the contract
-/// the first undeclared producer reads; flipping the stored default back is
-/// this one line.
+/// Two in-tree producers read it: the importer's `vector{dimensions:N}`
+/// header when `coordinateType` is omitted, and the Arrow reader's legacy
+/// unkinded `vector-v1` marker over a float child (an integer child keeps
+/// its integer kind, which is legal under every kind and exact). The rest
+/// still declare or are not vectors: `vector()` requires its third argument,
+/// a driver's typed vector carries its kind, and a list column with no
+/// vector header is a list. Flipping the stored default back is this one
+/// line.
 ///
 /// ```
 /// use relate_model::{VectorCoordKind, DEFAULT_STORED_VECTOR_KIND};
@@ -544,6 +546,81 @@ impl VectorCoords {
             // a crafted document.
             (false, false) => Err(PackError::MixedFamilies),
         }
+    }
+
+    /// A producer's `f64` coordinates coerced to `kind` and packed — the
+    /// `Float`-only spelling of [`VectorCoords::coerce_coords`], the one loop
+    /// (ADR-0706, ADR-0736). Each coordinate goes through
+    /// [`VectorCoordKind::coerce`] (rounding a float kind, checking an
+    /// integer kind's width) and the first failure carries its index and
+    /// reason, so the calling boundary keeps only its own sentence.
+    ///
+    /// ```
+    /// use relate_model::{VectorCoordKind, VectorCoords};
+    ///
+    /// let v = VectorCoords::coerce_f64s(VectorCoordKind::Float16, [0.5, 0.1]).unwrap();
+    /// assert_eq!(v.to_f64_vec(), vec![0.5, 0.0999755859375]);
+    /// assert!(VectorCoords::coerce_f64s(VectorCoordKind::Float16, [70_000.0]).is_err());
+    /// ```
+    pub fn coerce_f64s(
+        kind: crate::value::VectorCoordKind,
+        coords: impl IntoIterator<Item = f64>,
+    ) -> Result<VectorCoords, (usize, crate::CoordError)> {
+        Self::coerce_coords(kind, coords.into_iter().map(Coord::F))
+    }
+
+    /// [`VectorCoords::coerce_f64s`]'s sibling for a producer that parses
+    /// both coordinate shapes (`Int` or `Float` tokens). An integer stays an
+    /// `Int` coordinate under an integer kind (its width checked); under a
+    /// float kind it widens only when the `f64` denotes it exactly
+    /// ([`crate::canonical_key::eq_i64_f64`], the engine's canonical Int/Float
+    /// rule), so an `i64` past 2^53 is the typed error instead of a silently
+    /// shifted value. A float token runs [`VectorCoordKind::coerce`]. The
+    /// first failure carries its index and reason, and the packing policy is
+    /// the same one every bridge reads.
+    ///
+    /// ```
+    /// use relate_model::{Coord, VectorCoordKind, VectorCoords};
+    ///
+    /// let v = VectorCoords::coerce_coords(
+    ///     VectorCoordKind::Float64,
+    ///     [Coord::I(9_007_199_254_740_992), Coord::F(0.5)].into_iter(),
+    /// )
+    /// .unwrap();
+    /// assert_eq!(v.to_f64_vec(), vec![9_007_199_254_740_992.0, 0.5]);
+    /// assert!(VectorCoords::coerce_coords(
+    ///     VectorCoordKind::Float64,
+    ///     [Coord::I(9_007_199_254_740_993)].into_iter(),
+    /// )
+    /// .is_err());
+    /// ```
+    pub fn coerce_coords(
+        kind: crate::value::VectorCoordKind,
+        coords: impl IntoIterator<Item = Coord>,
+    ) -> Result<VectorCoords, (usize, crate::CoordError)> {
+        let mut tokens = Vec::new();
+        for (at, coord) in coords.into_iter().enumerate() {
+            let token = match coord {
+                Coord::I(n) if kind.is_integer() => {
+                    if kind.holds_int(n) {
+                        Coord::I(n)
+                    } else {
+                        return Err((at, crate::CoordError::Overflow));
+                    }
+                }
+                Coord::I(n) => {
+                    let wide = n as f64;
+                    if !crate::canonical_key::eq_i64_f64(n, wide) {
+                        return Err((at, crate::CoordError::Inexact));
+                    }
+                    kind.coerce(wide).map_err(|reason| (at, reason))?
+                }
+                Coord::F(f) => kind.coerce(f).map_err(|reason| (at, reason))?,
+            };
+            tokens.push(token);
+        }
+        Ok(Self::from_coords(kind, tokens.into_iter())
+            .expect("VectorCoordKind::coerce yields coordinates the kind holds"))
     }
 
     /// The empty vector of `family` — the one empty-buffer table.

@@ -78,7 +78,7 @@ fn type_name(column: &Column) -> String {
         PropType::Vector(spec) => {
             format!(
                 "VECTOR<{}>({})",
-                spec.coord.canonical_name(),
+                spec.stored_kind().canonical_name(),
                 spec.dimensions
             )
         }

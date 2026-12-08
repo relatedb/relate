@@ -236,6 +236,24 @@ fn list_vector_and_temporal_columns_get_their_type_names() {
     assert_eq!(count(&db, "MATCH (n:N) RETURN count(n)"), 1);
 }
 
+/// An undeclared vector header derives the kind it is stored under: FLOAT16
+/// (ADR-0772/0821), and the installed graph type opens.
+#[test]
+fn an_undeclared_vector_column_gets_the_default_kind_in_the_graph_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = write(
+        dir.path(),
+        "n.csv",
+        "id:ID(N),\"emb:vector{dimensions:2}\"\n1,1.0;2.0\n",
+    );
+    let db_path = dir.path().join("store");
+    let report = run(&typed(&db_path, &[format!("N={f}")], &[])).unwrap();
+    let spec = report.graph_type.unwrap();
+    assert!(spec.contains("`emb` :: VECTOR<FLOAT16>(2)"), "{spec}");
+    let db = Database::open(db_path.to_str().unwrap()).unwrap();
+    assert_eq!(count(&db, "MATCH (n:N) RETURN count(n)"), 1);
+}
+
 #[test]
 fn a_label_with_two_property_types_is_an_error_naming_both_files() {
     let dir = tempfile::tempdir().unwrap();

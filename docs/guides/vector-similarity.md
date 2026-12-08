@@ -13,6 +13,16 @@ CREATE (:Article {
 });
 ```
 
+A plain list property is **not** a vector: it stays a list (about 48 bytes per
+coordinate resident). A first-class `VECTOR` value costs less, and an
+**undeclared** vector — the importer's `vector{dimensions:N}` header without
+`coordinateType`, or a legacy unkinded Arrow `vector-v1` marker over a float
+child — is stored as **FLOAT16**: two bytes per coordinate, each coordinate
+rounded to the nearest binary16 (`0.1` reads back `0.0999755859375`), with a
+non-finite or out-of-range coordinate refused rather than clamped. Declare
+`coordinateType` (`float`, `double`, …) when exact FLOAT32/FLOAT64 storage
+matters.
+
 ## Find top-K similar items
 
 Use `ORDER BY ... DESC LIMIT k` to find the most similar items:

@@ -1,11 +1,12 @@
 use super::super::*;
 use super::fixtures::*;
-use crate::record_batch::result_to_record_batch;
+use crate::record_batch::{result_to_record_batch, VALUE_TYPE_VECTOR_V1};
 use arrow_array::{
     builder::{BinaryBuilder, ListBuilder, StringBuilder},
     ArrayRef, Int32Array,
 };
 use relate_model::value::PointValue;
+use relate_model::VectorCoords;
 use std::{collections::HashMap, sync::Arc};
 
 #[test]

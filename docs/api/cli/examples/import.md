@@ -80,5 +80,10 @@ relate import -d ./docs --nodes Doc=docs.csv
 relate -d ./docs "CREATE VECTOR INDEX doc_emb FOR (d:Doc) ON (d.emb) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}"
 ```
 
+`coordinateType` is optional: `"emb:vector{dimensions:3}"` stores the vector as
+FLOAT16 (two bytes per coordinate, each coordinate rounded), while
+`coordinateType:float` or `double` keeps FLOAT32/FLOAT64 exactly. `dimensions`
+is always required.
+
 A full graph from public Parquet, with the column mapping for every file, is in
 [the Stack Overflow example](stackoverflow.md).

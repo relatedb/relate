@@ -30,8 +30,8 @@ streaming pass and exits. The store opens with a clean WAL.
   --max-rows N            List at most N rejected rows (0 = all; agent runs default to 100)
 Headers follow neo4j-admin: id:ID(Group), :START_ID(Group), :END_ID(Group),
 :LABEL, :TYPE, name:type (string, int, float, boolean, date, localdatetime, datetime;
-append [] for an array, `;`-separated; \"emb:vector{{coordinateType:float,dimensions:3}}\" for a vector: byte,
-short, int, long, float or double, 1-4096 dimensions, `;`-separated in CSV, a Parquet list is read directly). Parquet dates and timestamps import as
+append [] for an array, `;`-separated; \"emb:vector{{dimensions:3}}\" for a vector: {}; the coordinates
+are `;`-separated in CSV, a Parquet list is read directly). Parquet dates and timestamps import as
 temporal values; spaces around the commas of a file list are ignored. The delimiter and untyped column types are detected. A headerless
 one-column node file is the id; a headerless two-column relationship file is
 start,end. Each named id column also gets a range index.
@@ -45,7 +45,8 @@ Inline entries are `header=COLUMN` separated by `;`; a bare `header` reads the
 column of the same name; quote a name with spaces or `; , = }}` as \"a;b\" (\"\"
 for a literal quote). The mapping applies to the Parquet files of that group.
 Exit codes: 2 usage, 5 target exists, 6 rejected input, 1 runtime.
-"
+",
+        relate_import::vector_header_help()
     )
 }
 
@@ -70,11 +71,19 @@ mod tests {
             "--max-rows",
             "tags_map.csv,tags.parquet",
             "Presigned S3 URLs work",
-            "vector{coordinateType:float,dimensions:3}",
+            "vector{dimensions:3}",
             "uses=Count",
         ] {
             assert!(help.contains(present), "{present:?} missing:\n{help}");
         }
+        // The vector rules are the importer's one derived sentence, so a
+        // default flip moves the help and this test with it.
+        let rules = relate_import::vector_header_help();
+        assert!(help.contains(&rules), "{rules:?} missing:\n{help}");
+        assert!(help.contains(&format!(
+            "omitted stores {}",
+            relate_model::DEFAULT_STORED_VECTOR_KIND.canonical_name()
+        )));
         assert_eq!(
             HelpScope::Command(HelpTopic::Import).hint(),
             "Run 'relate import --help' for more information."

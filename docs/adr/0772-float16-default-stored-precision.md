@@ -100,3 +100,9 @@ behavior change for any current input.
 ## Open questions
 
 None.
+
+## Later references
+
+- [ADR-0821](./0821-bulk-import-vector-header-optional-coordinate-type.md)
+  makes the bulk importer's `coordinateType` optional, so an import can take
+  this ADR's default; the decisions here are unchanged.

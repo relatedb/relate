@@ -11,7 +11,7 @@ use relate_core::Value;
 mod vector;
 
 use vector::is_vector_token;
-pub use vector::VectorSpec;
+pub use vector::{vector_header_help, VectorSpec};
 
 /// The separator inside an array cell (`tags:string[]`): fixed, so no flag.
 pub const ARRAY_DELIMITER: char = ';';
@@ -437,8 +437,19 @@ mod tests {
         };
         assert_eq!((c.name.as_str(), spec.dimensions), ("emb", 3));
         assert_eq!(spec.label(), "vector{coordinateType:double,dimensions:3}");
+        // An omitted coordinateType resolves to the undeclared default
+        // (ADR-0821); dimensions stays required.
+        let bare = parse_column("emb:vector{dimensions: 3}").unwrap();
+        let PropType::Vector(spec) = bare.ty.unwrap() else {
+            panic!("not a vector")
+        };
+        assert!(spec.coord.is_none());
+        assert_eq!(spec.stored_kind(), relate_model::DEFAULT_STORED_VECTOR_KIND);
+        assert_eq!(spec.label(), "vector{dimensions:3}");
+        assert_eq!((bare.name.as_str(), spec.dimensions), ("emb", 3));
         for bad in [
             "emb:vector",
+            "emb:vector{}",
             "emb:vector{dimensions:0,coordinateType:int}",
             "emb:vector{coordinateType:int}",
             "emb:vector{coordinateType:float16,dimensions:4}",

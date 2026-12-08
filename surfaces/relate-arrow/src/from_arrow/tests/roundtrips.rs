@@ -3,7 +3,7 @@ use super::fixtures::*;
 use crate::record_batch::{result_to_record_batch, result_to_string_batch};
 use chrono::TimeZone;
 use relate_model::value::{GeometryValue, IsoDuration, PointValue};
-use relate_model::Coord;
+use relate_model::{Coord, VectorCoords};
 
 /// `[0.5, -2.0]` packed for `kind`: exact in every float kind, so
 /// `from_coords` picks the kind's own family (the 16-bit ones hold two bytes,
@@ -146,29 +146,74 @@ fn every_vector_kind_roundtrips_with_its_declared_kind() {
     }
 }
 
+/// The legacy unkinded marker over a float child stores under
+/// `DEFAULT_STORED_VECTOR_KIND` (ADR-0772): FLOAT16, each coordinate rounded
+/// to the nearest binary16. `0.1` is the rounding probe: the f32 nearest it,
+/// narrowed, is `0.0999755859375`. A Float64 child narrows the same way — the
+/// default is the stored kind, not the child dtype.
 #[test]
-fn legacy_unkinded_vector_marker_still_infers_from_dtype() {
-    let (cols, rows) = one_col(
-        "x",
-        vec![CypherValue::vector(
-            VectorCoordKind::Float16,
-            VectorCoords::from_f16_bits(vec![0x3800u16]),
-        )],
-    );
-    let kinded = result_to_record_batch(&cols, &rows).unwrap();
-    let legacy = batch(
-        with_metadata(
-            kinded.schema().field(0),
-            RELATE_VALUE_TYPE_KEY,
-            VALUE_TYPE_VECTOR_V1,
+fn legacy_unkinded_marker_stores_float_children_under_the_default_kind() {
+    for (child, values) in [
+        (
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(vec![0.5, 0.1]),
         ),
-        kinded.column(0).clone(),
+        (
+            VectorCoordKind::Float64,
+            VectorCoords::from_f64(vec![0.25, 0.1]),
+        ),
+    ] {
+        let out = legacy_roundtrip(vec![CypherValue::vector(child, values)]).unwrap();
+        let CypherValue::Vector { coord, coords } = &out[0] else {
+            panic!("not a vector");
+        };
+        assert_eq!(*coord, VectorCoordKind::Float16, "{child:?}");
+        let rounded = if child == VectorCoordKind::Float32 {
+            vec![0.5, 0.0999755859375]
+        } else {
+            vec![0.25, 0.0999755859375]
+        };
+        assert_eq!(coords.to_f64_vec(), rounded, "{child:?}");
+    }
+}
+
+/// An integer child under the unkinded marker keeps its integer kind: an
+/// `Int` family is legal under every kind and exact, never re-typed.
+#[test]
+fn legacy_unkinded_marker_keeps_an_integer_child_kind() {
+    let v = CypherValue::vector(VectorCoordKind::Int8, VectorCoords::from_int(vec![1, -2]));
+    assert_eq!(legacy_roundtrip(vec![v.clone()]).unwrap()[0], v);
+}
+
+/// The undeclared default refuses a coordinate outside the FLOAT16 range with
+/// the typed error — no clamp, no widening.
+#[test]
+fn legacy_unkinded_marker_refuses_a_coordinate_the_default_kind_cannot_hold() {
+    let v = CypherValue::vector(
+        VectorCoordKind::Float32,
+        VectorCoords::from_f32(vec![0.5, 70_000.0]),
     );
-    let (_, out) = record_batch_to_rows(&legacy).unwrap();
-    assert_eq!(
-        out[0]["x"],
-        CypherValue::vector(VectorCoordKind::Float32, VectorCoords::from_f32(vec![0.5]))
+    let err = legacy_roundtrip(vec![v]).unwrap_err();
+    assert!(
+        err.to_string().contains("outside the kind's range"),
+        "{err}"
     );
+}
+
+/// A kinded marker is honored exactly as before: FLOAT32 stays FLOAT32 even
+/// though an unkinded marker would store FLOAT16.
+#[test]
+fn kinded_marker_is_unchanged_beside_the_default() {
+    let v = CypherValue::vector(
+        VectorCoordKind::Float32,
+        VectorCoords::from_f32(vec![0.5, 0.1]),
+    );
+    let out = roundtrip(vec![v.clone()]);
+    assert_eq!(out[0], v);
+    let CypherValue::Vector { coord, .. } = &out[0] else {
+        panic!("not a vector");
+    };
+    assert_eq!(*coord, VectorCoordKind::Float32);
 }
 
 #[test]

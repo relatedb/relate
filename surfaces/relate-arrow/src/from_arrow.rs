@@ -6,6 +6,8 @@
 //! using exact field provenance. Untagged legacy composites are rejected: their
 //! graph-shaped maps and lists cannot be distinguished from actual graph values.
 
+mod vector;
+
 use arrow::array::Array;
 use arrow_array::types::IntervalMonthDayNano;
 use arrow_array::{
@@ -19,16 +21,17 @@ use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, NaiveDate, Naive
 use indexmap::IndexMap;
 use relate_model::serde_value::parse_numeric_offset;
 use relate_model::value::IsoDuration;
-use relate_model::{CypherValue, VectorCoordKind, VectorCoords};
+use relate_model::{CypherValue, VectorCoordKind};
 use std::collections::HashSet;
 
 use crate::geo_encoding::wkb_to_cypher_value;
 use crate::record_batch::{
     ENCODING_JSON, ENCODING_TAGGED, ENCODING_TYPED_JSON_V1, GEOARROW_EXTENSION_NAME,
     RELATE_ENCODING_KEY, RELATE_SRID_KEY, RELATE_VALUE_TYPE_KEY, VALUE_TYPE_NODE_V1,
-    VALUE_TYPE_RELATIONSHIP_V1, VALUE_TYPE_VECTOR_V1, VALUE_TYPE_VECTOR_V1_KIND_PREFIX,
+    VALUE_TYPE_RELATIONSHIP_V1,
 };
 use crate::typed_json;
+use vector::{check_vector_child, fixed_size_list_to_vector, is_vector_marker, vector_marker_kind};
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
@@ -646,185 +649,6 @@ fn interval_to_cypher(iv: IntervalMonthDayNano) -> CypherValue {
         seconds,
         nanoseconds,
     ))
-}
-
-/// Whether `value_type` is a vector marker (legacy or kinded).
-fn is_vector_marker(value_type: &str) -> bool {
-    value_type == VALUE_TYPE_VECTOR_V1 || value_type.starts_with(VALUE_TYPE_VECTOR_V1_KIND_PREFIX)
-}
-
-/// The coordinate kind a vector marker declares: `None` for the legacy
-/// unkinded `vector-v1`, an error for an unknown kind name.
-fn vector_marker_kind(value_type: &str) -> Result<Option<VectorCoordKind>, ArrowError> {
-    let Some(name) = value_type.strip_prefix(VALUE_TYPE_VECTOR_V1_KIND_PREFIX) else {
-        return Ok(None);
-    };
-    VectorCoordKind::from_canonical_name(name)
-        .map(Some)
-        .ok_or_else(|| {
-            ArrowError::ParseError(format!("unknown vector coordinate kind '{name}' in marker"))
-        })
-}
-
-/// Preflight of a vector child dtype: it must be a supported coordinate
-/// primitive, and when the marker declares a kind it must be that kind's
-/// physical dtype (FLOAT16/BFLOAT16/FLOAT32 -> `Float32`).
-fn check_vector_child(
-    declared: Option<VectorCoordKind>,
-    child: &DataType,
-) -> Result<(), ArrowError> {
-    if !matches!(
-        child,
-        DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
-    ) {
-        return Err(ArrowError::CastError(
-            "unsupported vector coordinate type".into(),
-        ));
-    }
-    if let Some(kind) = declared {
-        let expected = match kind {
-            VectorCoordKind::Int8 => DataType::Int8,
-            VectorCoordKind::Int16 => DataType::Int16,
-            VectorCoordKind::Int32 => DataType::Int32,
-            VectorCoordKind::Int64 => DataType::Int64,
-            VectorCoordKind::Float16 | VectorCoordKind::BFloat16 | VectorCoordKind::Float32 => {
-                DataType::Float32
-            }
-            VectorCoordKind::Float64 => DataType::Float64,
-        };
-        if *child != expected {
-            return Err(ArrowError::CastError(format!(
-                "vector marker declares {} but the child dtype is {child:?}",
-                kind.canonical_name()
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn fixed_size_list_to_vector(
-    declared: Option<VectorCoordKind>,
-    child_dt: &DataType,
-    child: &dyn Array,
-) -> Result<CypherValue, ArrowError> {
-    if (0..child.len()).any(|i| child.is_null(i)) {
-        return Err(ArrowError::ParseError("null vector coordinate".into()));
-    }
-    let dim = child.len();
-    // The arrow child array is already the packed per-family form
-    // (ADR-0706): one helper per Arrow primitive carries the collect, so
-    // each dispatch arm is a line naming its kind.
-    let (coord, coords) = match child_dt {
-        DataType::Int8 => (
-            VectorCoordKind::Int8,
-            int_coords::<arrow_array::types::Int8Type>(child, dim)?,
-        ),
-        DataType::Int16 => (
-            VectorCoordKind::Int16,
-            int_coords::<arrow_array::types::Int16Type>(child, dim)?,
-        ),
-        DataType::Int32 => (
-            VectorCoordKind::Int32,
-            int_coords::<arrow_array::types::Int32Type>(child, dim)?,
-        ),
-        DataType::Int64 => (
-            VectorCoordKind::Int64,
-            int_coords::<arrow_array::types::Int64Type>(child, dim)?,
-        ),
-        DataType::Float32 => (
-            VectorCoordKind::Float32,
-            VectorCoords::from_f32(
-                float_coords::<arrow_array::types::Float32Type>(child, dim)?
-                    .into_iter()
-                    .map(|v| v as f32)
-                    .collect::<Vec<_>>(),
-            ),
-        ),
-        DataType::Float64 => (
-            VectorCoordKind::Float64,
-            VectorCoords::from_f64(float_coords::<arrow_array::types::Float64Type>(child, dim)?),
-        ),
-        _ => {
-            return Err(ArrowError::CastError(format!(
-                "unsupported vector child type {child_dt:?}"
-            )))
-        }
-    };
-    let (coord, coords) = reconcile_declared_kind(declared, coord, coords)?;
-    Ok(CypherValue::vector(coord, coords))
-}
-
-/// Reconcile the marker's declared kind with the one the child dtype implies:
-/// no declaration keeps the inferred kind (legacy marker), the same kind is
-/// trivially consistent, FLOAT16/BFLOAT16 refine a FLOAT32 child, and any
-/// other pairing is a typed error. The refinement is the one validating pack
-/// (ADR-0736): `VectorCoords::try_from_coords` re-packs the binary32 child
-/// into the kind's 2-byte family and reports the first coordinate the kind
-/// cannot hold exactly (the writer's rule), so nothing is checked twice.
-fn reconcile_declared_kind(
-    declared: Option<VectorCoordKind>,
-    inferred: VectorCoordKind,
-    coords: VectorCoords,
-) -> Result<(VectorCoordKind, VectorCoords), ArrowError> {
-    match (declared, inferred) {
-        (None, inferred) => Ok((inferred, coords)),
-        (Some(kind), inferred) if kind == inferred => Ok((kind, coords)),
-        (Some(kind), VectorCoordKind::Float32) if kind.is_half_width() => {
-            VectorCoords::try_from_coords(kind, coords.iter())
-                .map(|packed| (kind, packed))
-                .map_err(|why| {
-                    // The packing error names the coordinate index and the kind.
-                    ArrowError::ParseError(format!("vector child: {why}"))
-                })
-        }
-        (Some(kind), inferred) => Err(ArrowError::CastError(format!(
-            "vector marker declares {} but the child dtype implies {}",
-            kind.canonical_name(),
-            inferred.canonical_name()
-        ))),
-    }
-}
-
-/// The integer families' one collect: downcast to the column's Arrow
-/// primitive, widen each value to `i64` (the packed `Int` family), and
-/// pair it with its `VectorCoordKind`. `T::Native: Into<i64>` holds for
-/// every Arrow integer type, so one body serves all four.
-fn int_coords<T>(child: &dyn Array, dim: usize) -> Result<VectorCoords, ArrowError>
-where
-    T: arrow_array::types::ArrowPrimitiveType,
-    T::Native: Into<i64>,
-{
-    let a = downcast_array::<arrow_array::PrimitiveArray<T>>(child)?;
-    let xs = (0..dim).map(|i| a.value(i).into()).collect::<Vec<_>>();
-    Ok(VectorCoords::from_int(xs))
-}
-
-/// The float families' one collect: downcast, widen each value to `f64`,
-/// reject a non-finite coordinate with the one typed message, and return
-/// the widened vector — each dispatch arm builds its own family from it
-/// (one buffer, never two).
-fn float_coords<T>(child: &dyn Array, dim: usize) -> Result<Vec<f64>, ArrowError>
-where
-    T: arrow_array::types::ArrowPrimitiveType,
-    T::Native: Into<f64>,
-{
-    let a = downcast_array::<arrow_array::PrimitiveArray<T>>(child)?;
-    let mut xs = Vec::with_capacity(dim);
-    for i in 0..dim {
-        let v = a.value(i).into();
-        if !v.is_finite() {
-            return Err(ArrowError::ParseError(format!(
-                "non-finite vector coordinate {v} at {i}"
-            )));
-        }
-        xs.push(v);
-    }
-    Ok(xs)
 }
 
 fn labels_at(labels: &ListArray, idx: usize) -> Result<Vec<String>, ArrowError> {
