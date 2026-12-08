@@ -194,6 +194,7 @@ mod scalar_function_live_parity;
 mod schema_procedures;
 mod sealed_adjacency_reopen;
 mod search_complex_patterns;
+mod search_plan_narration;
 mod search_window;
 mod set_label_target;
 mod set_scalar_target;

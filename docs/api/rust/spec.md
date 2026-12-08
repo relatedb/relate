@@ -1721,8 +1721,10 @@ The plan representation is the `PlanNode` tree:
   (`Vec<PlanWarning>`) carries the typed warnings detected at tree
   construction: `PlanWarning::CartesianProduct` (a multi-pattern `MATCH`
   whose patterns share no join anchor), `PlanWarning::AllNodesScan`
-  (a label-less scan while the store carries a property index; it carries no
-  payload — the message advises a label),
+  (a label-less scan while the store carries a property index, and no
+  `SEARCH` supplies the node's binding — a SEARCH-driven start reads the
+  index, never the node store; it carries no payload — the message advises
+  a label),
   `PlanWarning::LabelDisjunctionScan { indexes }` (a folded label
   disjunction no seek serves, LABS-1083 — the scan answers per disjunct
   label; `indexes` names the predicate's own per-label `:Label(property)`
