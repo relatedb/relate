@@ -122,3 +122,12 @@ fn the_call_is_classified_as_a_write() {
         .unwrap();
     assert_ne!(result.header.query_type, relate::QueryType::Read);
 }
+
+/// The call is no graph write attempt: the statement's effect records none,
+/// so a surface prints no "changed nothing" note for a durability flush.
+#[test]
+fn the_call_records_no_graph_write_attempt() {
+    let mut conn = connection();
+    let result = conn.query("CALL db.checkpoint()").unwrap();
+    assert!(!result.effect.attempted());
+}

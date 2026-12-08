@@ -288,7 +288,7 @@ impl Connection {
         // (plan-based, like its siblings). See `access_mode_gate_error`
         // for the key — the statement's one write-attempt fact, never the
         // query type.
-        passes(self.access_mode_gate_error(logical, namespace))?;
+        passes(self.access_mode_gate_error(logical, namespace, calls_checkpoint))?;
         // The statement's transaction-mixing class (ADR-0667), then the
         // mixing gate that reads it against the open transaction's
         // history at the sequence's tail — the one gate that reads
@@ -335,8 +335,8 @@ impl Connection {
     /// checkpoint the statement's own rows never waited for), outside an
     /// explicit transaction (a checkpoint cannot publish an uncommitted
     /// overlay), and not on a connection armed [`crate::AccessMode::Read`]
-    /// (it writes the store's files: its signature is `writes`-flagged, so the
-    /// access-mode gate below refuses it and the query type is a write).
+    /// (it writes the store's files: its signature is `writes_files`-flagged, so the
+    /// query type is a write; the access-mode gate below refuses it).
     fn checkpoint_gate_error(
         &self,
         logical: &LogicalPlan,
@@ -375,8 +375,13 @@ impl Connection {
         &self,
         logical: &LogicalPlan,
         namespace: ListedNamespace,
+        calls_checkpoint: bool,
     ) -> Option<Error> {
-        (self.access_mode == crate::AccessMode::Read && plan_mutates_store(logical))
+        // `db.checkpoint` writes the store's files, not the graph
+        // (ADR-0839): it is no graph write attempt (`plan_mutates_store`),
+        // and the READ mode refuses it all the same.
+        (self.access_mode == crate::AccessMode::Read
+            && (plan_mutates_store(logical) || calls_checkpoint))
             .then(|| ce_messages::write_in_read_access_mode(namespace.namespace().as_str()))
     }
 

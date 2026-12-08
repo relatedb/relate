@@ -55,9 +55,10 @@ An in-memory store answers like any checkpoint there (recycle only).
 
 ## Consequences
 
-- The signature is write-flagged: the statement's query type is a write,
-  so a read-classified surface gate (the MCP read tool) refuses it, as does
-  the READ access mode.
+- The signature carries a files-write flag, apart from the graph-write
+  flag: the statement's query type is a write, so a read-classified surface
+  gate (the MCP read tool) refuses it, as does the READ access mode, while
+  the statement's graph-effect fact stays false (no "changed nothing" note).
 - Any client allowed to run statements can trigger a checkpoint, so a
   served store's cost bound is the same as for any write: authentication,
   `--read-only`, and the READ access mode (which refuses the call). The

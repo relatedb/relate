@@ -90,12 +90,17 @@ pub struct ProcSignature {
     /// a producer arm here, a diverted call path, or the front-end
     /// rewrite that lowers it away before the executor ever sees it.
     pub(crate) rows: Option<RowProducer>,
-    /// True when a `CALL` mutates the graph, the catalog or the store's
-    /// files (ADR-0116 §4; the files case is `db.checkpoint`, ADR-0839) — the
+    /// True when a `CALL` mutates the graph or catalog (ADR-0116 §4) — the
     /// write classification `relate`'s namespace rules read, so there is
     /// one table (`mode` does not encode this: DBMS-mode entries such as
     /// `dbms.components` and `tx.setMetaData` are not graph/catalog writes).
     pub writes: bool,
+    /// True when a `CALL` writes the store's files without touching the
+    /// graph or catalog (`db.checkpoint`, ADR-0839). Kept apart from
+    /// [`Self::writes`] so the statement's graph-effect fact (the zero-effect
+    /// note, ADR-0402) never counts it: the call reads as a write to the
+    /// query type and the READ access mode, and as no graph write attempt.
+    pub writes_files: bool,
     /// True when the procedure's commit is a store-level commit of its own
     /// (ADR-0120 §3) — the `db.ontology.set` / `db.ontology.drop` store ops,
     /// which push a store-level redo and require the implicit-only /
@@ -123,6 +128,7 @@ impl ProcSignature {
             executable: true,
             listed: true,
             writes: false,
+            writes_files: false,
             store_level: false,
             rows: None,
         }
@@ -182,10 +188,15 @@ impl ProcSignature {
         self
     }
 
-    /// A `CALL` mutates the graph, the catalog or the store's files (ADR-0116 §4,
-    /// ADR-0839).
+    /// A `CALL` mutates the graph or catalog (ADR-0116 §4).
     pub(crate) const fn writes(mut self) -> Self {
         self.writes = true;
+        self
+    }
+
+    /// A `CALL` writes the store's files, not the graph (ADR-0839).
+    pub(crate) const fn writes_files(mut self) -> Self {
+        self.writes_files = true;
         self
     }
 
@@ -393,7 +404,8 @@ pub fn is_ontology_store_op(name: &str) -> bool {
 /// The ADR-0402 effect asks the narrower question, `call_writes_store`.
 pub fn call_is_write(graph: &crate::graph::Graph, name: &str) -> bool {
     graph.has_procedure(name)
-        || builtin_procedure_signature(name).is_some_and(|signature| signature.writes)
+        || builtin_procedure_signature(name)
+            .is_some_and(|signature| signature.writes || signature.writes_files)
 }
 
 /// Whether `CALL name` writes the store — the ADR-0402 effect question. Only
@@ -661,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_flag_marks_exactly_the_store_mutating_builtins() {
+    fn writes_flag_marks_exactly_the_graph_or_catalog_mutating_builtins() {
         // ADR-0116 §4: this set is the single source of truth for the
         // write-procedure classification — a name added to or dropped from
         // the table must flip here, not in a second list.
@@ -675,9 +687,6 @@ mod tests {
             [
                 "apoc.create.addLabels",
                 "apoc.merge.relationship",
-                // The store's files, not the graph (ADR-0839): flagged so the
-                // query type and the READ access mode treat the call as a write.
-                "db.checkpoint",
                 "db.create.setNodeVectorProperty",
                 "db.create.setRelationshipVectorProperty",
                 "db.createLabel",
