@@ -209,3 +209,125 @@ fn a_wide_checkpoint_copies_clean_rows_and_keeps_every_property() {
         (0..6).map(|i| node_properties(&opened, i)).collect();
     assert_eq!(after, before, "every row keeps every property");
 }
+
+/// ADR-0818: a v7 wide store holding packed base64 vectors in the residual
+/// JSON column opens cleanly, migrates to v9 on writable open, promotes the
+/// uniform vector key to a `FixedSizeList` column, and preserves every bit.
+#[cfg(parquet_codec)]
+#[test]
+fn a_v7_residual_vector_store_migrates_to_v9_and_promotes_vector_columns() {
+    use crate::codec::parquet::{ColumnType, VectorColumn};
+    use relate_core::{Value, VectorCoordKind};
+    use relate_model::{VectorCoords, VectorFamily};
+
+    let dir = tempfile::tempdir().unwrap();
+    let uri = dir.path().join("v7-vectors");
+    let vec_val = |i: i64| {
+        Value::vector(
+            VectorCoordKind::Float32,
+            VectorCoords::from_f32(vec![i as f32 * 0.5, -1.25, 3.0]),
+        )
+    };
+    {
+        // Build a v7 store whose vector property lives only in residual JSON
+        // (encoded with no promoted vector columns, manifest version 7).
+        let target = parse_uri(uri.to_str().unwrap()).unwrap();
+        let (wv, prefix) = target.wal_vfs();
+        let mut wal = Wal::open(wv, prefix, 0).unwrap();
+        let graph = Graph::default();
+        let nodes = (0..6i64).map(|i| {
+            let mut props = std::collections::BTreeMap::from([("id".to_owned(), Value::Int(i))]);
+            if i != 3 {
+                props.insert("emb".to_owned(), vec_val(i));
+            }
+            (vec!["Doc".to_owned()], props)
+        });
+        let ts = commit_nodes(&graph, &mut wal, nodes);
+        let ids = graph.all_node_ids_at(ts);
+        let bytes = crate::codec::parquet::nodes_parquet_ids(&graph, ts, &ids).unwrap();
+        let part = node_part(0, 6, ids.len() as u64, bytes.len() as u64);
+        let path = part.path.clone();
+        let mut manifest = bare_manifest(7, graph.next_node_id(), graph.next_rel_id(), wal.lsn, ts);
+        manifest.node_parts = vec![part];
+        snapshot::put_object(
+            &target,
+            crate::snapshot::MANIFEST_JSON,
+            &serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        snapshot::put_object(&target, &path, &bytes).unwrap();
+    }
+
+    // Writable open detects legacy v7, migrates in place to v9, and promotes
+    // `emb` to a FixedSizeList<Float32, 3> column.
+    {
+        let target = parse_uri(uri.to_str().unwrap()).unwrap();
+        let OpenedStore {
+            store: ReadonlyStore { graph: opened, .. },
+            report,
+        } = crate::open_store_with_report::<Graph>(
+            &target,
+            relate_core::Error::WAL_PAYLOAD_CAP_BYTES,
+        )
+        .unwrap();
+        assert_eq!(
+            report.migrations.migration(),
+            Some((
+                crate::version::Subsystem::Manifest,
+                7,
+                u64::from(crate::version::manifest::WIDE_VERSION),
+            )),
+            "v7 migrates to v9: {:?}",
+            report.migrations
+        );
+        let manifest = on_disk_manifest(&target);
+        assert_eq!(
+            manifest.format_version,
+            crate::version::manifest::WIDE_VERSION
+        );
+        let [part] = &manifest.node_parts[..] else {
+            panic!("expected one migrated node part: {manifest:?}");
+        };
+        let cols = crate::codec::parquet::previous_shard_columns(
+            target.vfs(),
+            &part.path,
+            crate::snapshot::Kind::Node,
+            part.id_lo..part.id_hi,
+        )
+        .unwrap();
+        assert_eq!(
+            cols,
+            vec![
+                (
+                    "emb".to_string(),
+                    ColumnType::Vector(VectorColumn {
+                        coord: VectorCoordKind::Float32,
+                        family: VectorFamily::F32,
+                        dim: 3,
+                    }),
+                ),
+                ("id".to_string(), ColumnType::Int),
+            ]
+        );
+        assert_eq!(opened.live_node_count(), 6);
+    }
+
+    // Reopen at v9: zero migrations, every vector survives bit-exact, row 3 absent.
+    let target = parse_uri(uri.to_str().unwrap()).unwrap();
+    let OpenedStore {
+        store: ReadonlyStore {
+            graph: reopened, ..
+        },
+        report,
+    } = crate::open_store_with_report::<Graph>(&target, relate_core::Error::WAL_PAYLOAD_CAP_BYTES)
+        .unwrap();
+    assert!(report.migrations.migration().is_none());
+    for i in 0..6i64 {
+        let got = reopened.node(i).unwrap().properties.get("emb").cloned();
+        if i == 3 {
+            assert_eq!(got, None);
+        } else {
+            assert_eq!(got, Some(vec_val(i)), "row {i}");
+        }
+    }
+}

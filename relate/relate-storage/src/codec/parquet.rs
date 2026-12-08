@@ -31,6 +31,8 @@ pub(crate) use encode::{
 pub(crate) use encode::{take_encoded_rows, with_wide_shard_writer};
 #[cfg(test)]
 pub(crate) use fixtures::{write_bare_table, write_int_label_table, write_rel_table, write_table};
+#[cfg(test)]
+pub(crate) use wide::VectorColumn;
 pub(crate) use wide::{ColumnType, MAX_PROMOTED_COLUMNS};
 
 use relate_core::{Error, Result};

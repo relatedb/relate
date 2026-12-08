@@ -14,7 +14,7 @@ use arrow::datatypes::{DataType, Schema};
 use arrow::record_batch::RecordBatch;
 #[cfg(test)]
 use bytes::Bytes;
-use parquet::arrow::ArrowWriter;
+use parquet::arrow::{ArrowSchemaConverter, ArrowWriter};
 use parquet::basic::Compression;
 use parquet::errors::ParquetError;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
@@ -146,7 +146,7 @@ impl Kind {
     pub(super) fn leaf_columns(self) -> u64 {
         fn leaves(data_type: &DataType) -> u64 {
             match data_type {
-                DataType::List(item) => leaves(item.data_type()),
+                DataType::List(item) | DataType::FixedSizeList(item, _) => leaves(item.data_type()),
                 DataType::Struct(fields) => fields.iter().map(|f| leaves(f.data_type())).sum(),
                 _ => 1,
             }
@@ -156,8 +156,8 @@ impl Kind {
     }
 }
 
-fn shard_props() -> WriterProperties {
-    WriterProperties::builder()
+fn shard_props(schema: &Schema) -> Result<WriterProperties> {
+    let mut builder = WriterProperties::builder()
         .set_compression(Compression::SNAPPY)
         .set_statistics_enabled(EnabledStatistics::None)
         // parquet 60 split the old set_max_row_group_size (rows) into
@@ -170,8 +170,39 @@ fn shard_props() -> WriterProperties {
         // ALONE — a future parquet default change must not silently
         // reshape row groups under the assert.
         .set_max_row_group_row_count(Some(ROW_GROUP_CAP))
-        .set_max_row_group_bytes(None)
-        .build()
+        .set_max_row_group_bytes(None);
+    // Disable dictionary encoding on promoted vector columns: embedding
+    // coordinates are high-entropy, so building and overflowing a per-row-group
+    // dictionary table wastes CPU and memory and can emit a dictionary page on
+    // top of plain pages. Resolve each vector column's exact Parquet leaf path
+    // through `ArrowSchemaConverter` rather than hardcoding list path segments.
+    let vector_roots: std::collections::BTreeSet<&str> = schema
+        .fields()
+        .iter()
+        .filter(|field| wide::is_vector_column(field))
+        .map(|field| field.name().as_str())
+        .collect();
+    if !vector_roots.is_empty() {
+        // Batch leaf writes at 65,536 elements (128 KiB for f16, 256 KiB for
+        // f32 — well inside the 1 MiB page size limit) instead of parquet-rs's
+        // 1024-element default, which otherwise invokes the column writer once
+        // per vector and costs ~5x extra CPU on 16-bit FLBA columns.
+        builder = builder.set_write_batch_size(65_536);
+        let parquet_schema = ArrowSchemaConverter::new()
+            .convert(schema)
+            .map_err(|e| Error::storage(e.to_string()))?;
+        for col in parquet_schema.columns() {
+            if col
+                .path()
+                .parts()
+                .first()
+                .is_some_and(|root| vector_roots.contains(root.as_str()))
+            {
+                builder = builder.set_column_dictionary_enabled(col.path().clone(), false);
+            }
+        }
+    }
+    Ok(builder.build())
 }
 
 /// Drive one shard write over `sink`: build the ArrowWriter, run `write`,
@@ -189,7 +220,8 @@ where
     S: Write + Send + OutputLimit,
 {
     // Building the writer only fills its own buffer, never the sink.
-    let writer = ArrowWriter::try_new(&mut *sink, Arc::clone(&schema), Some(shard_props()))
+    let props = shard_props(&schema)?;
+    let writer = ArrowWriter::try_new(&mut *sink, Arc::clone(&schema), Some(props))
         .map_err(|e| Error::storage(e.to_string()))?;
     let mut writer = ShardWriter { writer, schema };
     let value = write(&mut writer)?;

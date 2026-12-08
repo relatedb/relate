@@ -18,8 +18,13 @@ use relate_core::{Error, Node, PropertyMap, Relationship, Result, Value};
 
 use crate::snapshot::Kind;
 
-/// The flat value shapes a promoted column can carry (ADR-0534). Every
-/// other `Value` variant has no flat column shape and always stays in the
+mod vector;
+pub(crate) use vector::VectorColumn;
+
+use vector::{VectorBuilder, VectorValues};
+
+/// The value shapes a promoted column can carry (ADR-0534, extended with
+/// fixed-size vector columns). Every other `Value` variant stays in the
 /// residual column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColumnType {
@@ -27,18 +32,23 @@ pub(crate) enum ColumnType {
     Int,
     Float,
     Str,
+    Vector(VectorColumn),
 }
 
 impl ColumnType {
-    /// The one `Value`-to-column mapping. `None` = no flat column shape:
-    /// either a complex value (list, map, temporal, …) or `Null`, which
-    /// callers treat as absent rather than residual.
+    /// The one `Value`-to-column mapping. `None` = no promoted column shape:
+    /// either an unpromoted complex value (list, map, temporal, …), an empty
+    /// or over-wide vector, or `Null`, which callers treat as absent rather
+    /// than residual.
     fn of_value(value: &Value) -> Option<Self> {
         match value {
             Value::Bool(_) => Some(Self::Bool),
             Value::Int(_) => Some(Self::Int),
             Value::Float(_) => Some(Self::Float),
             Value::String(_) => Some(Self::Str),
+            Value::Vector { coord, coords } => {
+                VectorColumn::of_vector(*coord, coords).map(Self::Vector)
+            }
             _ => None,
         }
     }
@@ -165,21 +175,28 @@ pub(super) fn merge_columns(
 }
 
 impl ColumnType {
-    /// The Arrow type this column is written as.
-    fn data_type(self) -> DataType {
+    /// The Arrow `Field` this column is written as (nullable, with vector
+    /// metadata where `self` is [`Self::Vector`]).
+    fn field(self, name: String) -> Field {
         match self {
-            Self::Bool => DataType::Boolean,
-            Self::Int => DataType::Int64,
-            Self::Float => DataType::Float64,
-            Self::Str => DataType::Utf8,
+            Self::Bool => Field::new(name, DataType::Boolean, true),
+            Self::Int => Field::new(name, DataType::Int64, true),
+            Self::Float => Field::new(name, DataType::Float64, true),
+            Self::Str => Field::new(name, DataType::Utf8, true),
+            Self::Vector(v) => v.field(name),
         }
     }
 
-    /// The inverse of [`Self::data_type`]: the flat type a column of
-    /// `data_type` carries, `None` for anything that is not a promoted
-    /// column shape.
-    fn of_data_type(data_type: &DataType) -> Option<Self> {
-        match data_type {
+    /// The inverse of [`Self::field`]: the promoted column type a `field`
+    /// carries, `None` for anything that is not a promoted column shape.
+    fn of_field(field: &Field) -> Option<Self> {
+        if let Some(vec_col) = VectorColumn::of_field(field) {
+            return Some(Self::Vector(vec_col));
+        }
+        if !field.metadata().is_empty() {
+            return None;
+        }
+        match field.data_type() {
             DataType::Boolean => Some(Self::Bool),
             DataType::Int64 => Some(Self::Int),
             DataType::Float64 => Some(Self::Float),
@@ -187,6 +204,23 @@ impl ColumnType {
             _ => None,
         }
     }
+
+    /// An all-null array matching `field` for `adapt_copied_batch` when a
+    /// promoted column is absent from a copied source part.
+    fn null_array(self, num_rows: usize) -> Result<ArrayRef> {
+        Ok(match self {
+            Self::Bool => arrow::array::new_null_array(&DataType::Boolean, num_rows),
+            Self::Int => arrow::array::new_null_array(&DataType::Int64, num_rows),
+            Self::Float => arrow::array::new_null_array(&DataType::Float64, num_rows),
+            Self::Str => arrow::array::new_null_array(&DataType::Utf8, num_rows),
+            Self::Vector(v) => v.null_array(num_rows)?,
+        })
+    }
+}
+
+/// Whether `field` is a promoted vector column.
+pub(super) fn is_vector_column(field: &Field) -> bool {
+    matches!(ColumnType::of_field(field), Some(ColumnType::Vector(_)))
 }
 
 /// The wide schema of one part: the kind's fixed columns, the promoted
@@ -211,11 +245,7 @@ pub(super) fn wide_schema(kind: Kind, columns: &[(String, ColumnType)]) -> Arc<S
         ],
     };
     for (key, ty) in columns {
-        fields.push(Field::new(
-            format!("{COLUMN_PREFIX}{key}"),
-            ty.data_type(),
-            true,
-        ));
+        fields.push(ty.field(format!("{COLUMN_PREFIX}{key}")));
     }
     fields.push(Field::new("properties", DataType::Utf8, true));
     Arc::new(Schema::new(fields))
@@ -275,7 +305,7 @@ pub(super) fn recover_columns(kind: Kind, schema: &Schema) -> Option<Vec<(String
         if !seen.insert(key.to_string()) {
             return None;
         }
-        let ty = ColumnType::of_data_type(field.data_type())?;
+        let ty = ColumnType::of_field(field)?;
         columns.push((key.to_string(), ty));
     }
     Some(columns)
@@ -289,18 +319,25 @@ pub(super) fn recover_columns(kind: Kind, schema: &Schema) -> Option<Vec<(String
 /// column of another type, or a source column the target lacks, is a
 /// typed refusal: the copy path re-reads a value, never re-derives it.
 pub(super) fn adapt_copied_batch(batch: &RecordBatch, schema: &Schema) -> Result<RecordBatch> {
+    let source_schema = batch.schema();
     let mut columns = Vec::with_capacity(schema.fields().len());
     for field in schema.fields() {
-        let column = match batch.column_by_name(field.name()) {
-            Some(column) if column.data_type() == field.data_type() => Arc::clone(column),
+        let column = match source_schema.index_of(field.name()) {
+            Ok(idx) if source_schema.field(idx) == field.as_ref() => Arc::clone(batch.column(idx)),
             // Only a promoted column may be absent from the source — the
             // carried-forward slots of rows the source part never held; a
             // missing reserved or residual column would null the row's
             // identity or its unpromoted values, and is the same typed
-            // refusal as a type mismatch (`ShardRules::open` keeps it
-            // unreachable for a valid part).
-            None if field.name().strip_prefix(COLUMN_PREFIX).is_some() => {
-                arrow::array::new_null_array(field.data_type(), batch.num_rows())
+            // refusal as a type or metadata mismatch (`ShardRules::open`
+            // keeps it unreachable for a valid part).
+            Err(_) if field.name().strip_prefix(COLUMN_PREFIX).is_some() => {
+                let ty = ColumnType::of_field(field).ok_or_else(|| {
+                    Error::storage(format!(
+                        "copied column {} is not a promoted column shape",
+                        field.name()
+                    ))
+                })?;
+                ty.null_array(batch.num_rows())?
             }
             _ => {
                 return Err(Error::storage(format!(
@@ -337,26 +374,28 @@ enum ColumnBuilder {
     Int(Int64Builder),
     Float(Float64Builder),
     Str(StringBuilder),
+    Vector(VectorBuilder),
 }
 
 impl ColumnBuilder {
-    fn new(ty: ColumnType, rows: usize) -> Self {
-        match ty {
+    fn new(ty: ColumnType, rows: usize) -> Result<Self> {
+        Ok(match ty {
             ColumnType::Bool => Self::Bool(BooleanBuilder::with_capacity(rows)),
             ColumnType::Int => Self::Int(Int64Builder::with_capacity(rows)),
             ColumnType::Float => Self::Float(Float64Builder::with_capacity(rows)),
             ColumnType::Str => Self::Str(StringBuilder::with_capacity(rows, rows * 16)),
-        }
+            ColumnType::Vector(v) => Self::Vector(VectorBuilder::new(v, rows)?),
+        })
     }
 
-    /// A null slot for the row, the one spelling of the four-arm null
-    /// append.
+    /// A null slot for the row, the one spelling of the null append.
     fn append_null(&mut self) {
         match self {
             Self::Bool(b) => b.append_null(),
             Self::Int(b) => b.append_null(),
             Self::Float(b) => b.append_null(),
             Self::Str(b) => b.append_null(),
+            Self::Vector(b) => b.append_null(),
         }
     }
 
@@ -377,6 +416,9 @@ impl ColumnBuilder {
             (Self::Int(b), Value::Int(v)) => b.append_value(*v),
             (Self::Float(b), Value::Float(v)) => b.append_value(*v),
             (Self::Str(b), Value::String(v)) => b.append_value(v.as_ref()),
+            (Self::Vector(b), Value::Vector { coord, coords }) => {
+                return b.append_vector(*coord, coords);
+            }
             // Not the column's type: the value takes the residual column.
             _ => {
                 self.append_null();
@@ -386,13 +428,14 @@ impl ColumnBuilder {
         true
     }
 
-    fn finish(self) -> ArrayRef {
-        match self {
+    fn finish(self) -> Result<ArrayRef> {
+        Ok(match self {
             Self::Bool(mut b) => Arc::new(b.finish()),
             Self::Int(mut b) => Arc::new(b.finish()),
             Self::Float(mut b) => Arc::new(b.finish()),
             Self::Str(mut b) => Arc::new(b.finish()),
-        }
+            Self::Vector(b) => b.finish()?,
+        })
     }
 }
 
@@ -405,6 +448,7 @@ pub(super) enum ColumnValues<'a> {
     Int(&'a Int64Array),
     Float(&'a Float64Array),
     Str(&'a StringArray),
+    Vector(VectorValues<'a>),
 }
 
 impl<'a> ColumnValues<'a> {
@@ -417,16 +461,20 @@ impl<'a> ColumnValues<'a> {
             ColumnType::Int => Self::Int(column.as_any().downcast_ref().ok_or_else(wrong)?),
             ColumnType::Float => Self::Float(column.as_any().downcast_ref().ok_or_else(wrong)?),
             ColumnType::Str => Self::Str(column.as_any().downcast_ref().ok_or_else(wrong)?),
+            ColumnType::Vector(v) => Self::Vector(VectorValues::column(batch, index, v)?),
         })
     }
 
-    /// Row `i`'s value, or `None` for its null slot.
-    pub(super) fn value(&self, i: usize) -> Option<Value> {
+    /// Row `i`'s value, or `None` for its null slot. Fallible because a
+    /// promoted vector column validates every decoded coordinate against
+    /// [`Value::try_vector`] (rejecting crafted non-finite floats).
+    pub(super) fn value(&self, i: usize) -> Result<Option<Value>> {
         match self {
-            Self::Bool(a) => (!a.is_null(i)).then(|| Value::Bool(a.value(i))),
-            Self::Int(a) => (!a.is_null(i)).then(|| Value::Int(a.value(i))),
-            Self::Float(a) => (!a.is_null(i)).then(|| Value::Float(a.value(i))),
-            Self::Str(a) => (!a.is_null(i)).then(|| Value::String(a.value(i).into())),
+            Self::Bool(a) => Ok((!a.is_null(i)).then(|| Value::Bool(a.value(i)))),
+            Self::Int(a) => Ok((!a.is_null(i)).then(|| Value::Int(a.value(i)))),
+            Self::Float(a) => Ok((!a.is_null(i)).then(|| Value::Float(a.value(i)))),
+            Self::Str(a) => Ok((!a.is_null(i)).then(|| Value::String(a.value(i).into()))),
+            Self::Vector(v) => v.value(i),
         }
     }
 
@@ -438,14 +486,17 @@ impl<'a> ColumnValues<'a> {
             Self::Int(a) => !a.is_null(i),
             Self::Float(a) => !a.is_null(i),
             Self::Str(a) => !a.is_null(i),
+            Self::Vector(v) => v.carries(i),
         }
     }
 
     /// Row `i`'s decoded value bytes, for the ADR-0086 row envelope: the
-    /// flat shapes are fixed-width beside `Str`, which carries its text.
+    /// flat shapes are fixed-width beside `Str`, which carries its text,
+    /// and `Vector`, which carries its packed coordinate slice.
     pub(super) fn bytes(&self, i: usize) -> u64 {
         match self {
             Self::Str(a) if !a.is_null(i) => a.value(i).len() as u64,
+            Self::Vector(v) => v.bytes(i),
             Self::Str(_) | Self::Bool(_) | Self::Int(_) | Self::Float(_) => 8,
         }
     }
@@ -460,12 +511,13 @@ pub(super) fn overlay_values(
     properties: &mut BTreeMap<String, Value>,
     columns: &[(String, ColumnType)],
     i: usize,
-) {
+) -> Result<()> {
     for (j, (key, _)) in columns.iter().enumerate() {
-        if let Some(value) = values[j].value(i) {
+        if let Some(value) = values[j].value(i)? {
             properties.insert(key.clone(), value);
         }
     }
+    Ok(())
 }
 
 /// The residual tagged-JSON text of one row: the row's properties minus
@@ -524,7 +576,7 @@ fn place_columns<'p>(
     let mut builders: Vec<ColumnBuilder> = columns
         .iter()
         .map(|(_, ty)| ColumnBuilder::new(*ty, rows.len()))
-        .collect();
+        .collect::<Result<_>>()?;
     let mut residual = Vec::with_capacity(rows.len());
     // One reusable buffer for every row's placed keys — at most the column
     // cap of them, where a linear scan beats building a set per row.
@@ -601,7 +653,9 @@ fn wide_batch<'p>(
 ) -> Result<RecordBatch> {
     let (builders, residual) = place_columns(columns, rows)?;
     let mut arrays = head;
-    arrays.extend(builders.into_iter().map(ColumnBuilder::finish));
+    for builder in builders {
+        arrays.push(builder.finish()?);
+    }
     arrays.push(Arc::new(StringArray::from(residual)));
     RecordBatch::try_new(wide_schema(kind, columns), arrays)
         .map_err(|e| Error::storage(e.to_string()))

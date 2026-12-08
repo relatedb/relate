@@ -50,23 +50,31 @@ pub(crate) mod manifest {
     /// manifest is a v3 manifest plus the ontology selection.
     pub(crate) const ONTOLOGY_VERSION: u32 = 4;
     /// What the Parquet codec writes for a store without an ontology
-    /// object (ADR-0553): one typed column per promoted property key plus
-    /// a residual tagged-JSON tail (ADR-0534), a vector stored as its
-    /// packed buffer (ADR-0735). Version 5 is the same layout with the
-    /// element-wise vector spelling.
-    pub(crate) const WIDE_VERSION: u32 = 7;
+    /// object (ADR-0553): one typed column per promoted property key
+    /// (flat scalars of ADR-0534 plus fixed-size-list vector columns) and
+    /// a residual tagged-JSON tail carrying unpromoted keys with vectors
+    /// in their packed buffer form (ADR-0735). Versions 5/6 carry
+    /// element-wise vectors in residual JSON; versions 7/8 carry packed
+    /// base64 vectors in residual JSON without promoted vector columns.
+    pub(crate) const WIDE_VERSION: u32 = 9;
     /// What the Parquet codec writes when the manifest selects an ontology
-    /// object (ADR-0120 §5): a v8 manifest is a v7 manifest plus
+    /// object (ADR-0120 §5): a v10 manifest is a v9 manifest plus
     /// `ontology_path`.
-    pub(crate) const WIDE_ONTOLOGY_VERSION: u32 = 8;
+    pub(crate) const WIDE_ONTOLOGY_VERSION: u32 = 10;
     /// The wide pair before ADR-0735: readable, rewritten at the next
     /// checkpoint.
     const PRE_PACKED_WIDE_VERSION: u32 = 5;
     const PRE_PACKED_WIDE_ONTOLOGY_VERSION: u32 = 6;
+    /// The wide pair before promoted vector columns (ADR-0735): readable,
+    /// rewritten at the next checkpoint so vector keys promote to columns.
+    const PRE_VECTOR_COL_WIDE_VERSION: u32 = 7;
+    const PRE_VECTOR_COL_WIDE_ONTOLOGY_VERSION: u32 = 8;
     /// Every readable version; v1/v2 use the monolithic
     /// `nodes.parquet`/`relationships.parquet` fallback reader (ADR-0005,
     /// pre-ADR-0022 shards), v3/v4 carry the legacy tagged-JSON property
-    /// column, v5/v6 wide-column parts (ADR-0534).
+    /// column, v5/v6 wide-column parts with element-wise vectors
+    /// (ADR-0534), v7/v8 wide-column parts with packed residual vectors
+    /// (ADR-0735), v9/v10 wide-column parts with promoted vector columns.
     pub(crate) const READABLE: &[u32] = &[
         MIN_READABLE_VERSION,
         2,
@@ -74,6 +82,8 @@ pub(crate) mod manifest {
         ONTOLOGY_VERSION,
         PRE_PACKED_WIDE_VERSION,
         PRE_PACKED_WIDE_ONTOLOGY_VERSION,
+        PRE_VECTOR_COL_WIDE_VERSION,
+        PRE_VECTOR_COL_WIDE_ONTOLOGY_VERSION,
         WIDE_VERSION,
         WIDE_ONTOLOGY_VERSION,
     ];

@@ -122,3 +122,10 @@ Two facts about the merged representation constrain any compact form:
 - Open-time, size and peak-memory A/B on the 10,000 x 384 FLOAT32 store;
   the peak during open falls with the stored bytes, and live heap is
   reported beside process memory.
+
+## Later references
+
+- [ADR-0818](./0818-promoted-vector-parquet-columns.md) promotes uniform
+  vector property keys to typed `FixedSizeList` columns in wide Parquet
+  checkpoints (manifest versions 9/10); the packed base64 form defined here
+  remains the WAL, JSON snapshot, and Parquet residual encoding.

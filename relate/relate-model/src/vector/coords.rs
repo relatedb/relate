@@ -324,7 +324,7 @@ impl VectorCoords {
 
     /// The family of this buffer — the one mapping from the buffer's
     /// variant to the crate's family type.
-    pub(crate) fn family(&self) -> VectorFamily {
+    pub fn family(&self) -> VectorFamily {
         match self {
             VectorCoords::F32(_) => VectorFamily::F32,
             VectorCoords::F64(_) => VectorFamily::F64,

@@ -27,16 +27,18 @@ fn manifest_classification() {
         manifest::classify(manifest::ONTOLOGY_VERSION, false),
         Classification::Legacy(manifest::ONTOLOGY_VERSION)
     );
-    // Both write pairs are current (ADR-0534): legacy and wide, with and
-    // without ontology.
+    // Both write pairs are current (ADR-0534, ADR-0818): legacy and wide,
+    // with and without ontology.
     assert_eq!(manifest::classify(3, false), Classification::Current);
     assert_eq!(manifest::classify(4, true), Classification::Current);
-    assert_eq!(manifest::classify(7, false), Classification::Current);
-    assert_eq!(manifest::classify(8, true), Classification::Current);
-    // The wide pair before ADR-0735 (element-wise vectors) stays readable;
-    // migrate-on-open rewrites it.
+    assert_eq!(manifest::classify(9, false), Classification::Current);
+    assert_eq!(manifest::classify(10, true), Classification::Current);
+    // Earlier wide pairs (5/6 before ADR-0735, 7/8 before ADR-0818) stay
+    // readable; migrate-on-open rewrites them.
     assert_eq!(manifest::classify(5, false), Classification::Legacy(5));
     assert_eq!(manifest::classify(6, true), Classification::Legacy(6));
+    assert_eq!(manifest::classify(7, false), Classification::Legacy(7));
+    assert_eq!(manifest::classify(8, true), Classification::Legacy(8));
     // Content-mismatched pairs are readable legacy: a wide manifest
     // selecting no ontology, an ontology-less wide one, and the crossed
     // pairs.
@@ -44,8 +46,13 @@ fn manifest_classification() {
     assert_eq!(manifest::classify(6, false), Classification::Legacy(6));
     assert_eq!(manifest::classify(7, true), Classification::Legacy(7));
     assert_eq!(manifest::classify(8, false), Classification::Legacy(8));
-    assert_eq!(manifest::classify(9, false), Classification::Unreadable(9));
-    assert_eq!(manifest::classify(9, true), Classification::Unreadable(9));
+    assert_eq!(manifest::classify(9, true), Classification::Legacy(9));
+    assert_eq!(manifest::classify(10, false), Classification::Legacy(10));
+    assert_eq!(
+        manifest::classify(11, false),
+        Classification::Unreadable(11)
+    );
+    assert_eq!(manifest::classify(11, true), Classification::Unreadable(11));
     assert_eq!(
         manifest::classify(99, false),
         Classification::Unreadable(99)
@@ -243,7 +250,7 @@ fn migration_report_records_the_one_migration() {
                 u64::from(manifest::WIDE_ONTOLOGY_VERSION)
             ))
         );
-        assert_eq!(report.to_string(), "manifest 1→8");
+        assert_eq!(report.to_string(), "manifest 1→10");
     }
 }
 

@@ -8,7 +8,7 @@
 /// bytes per coordinate in memory and in the durable form. One-byte FP8 tags
 /// are reserved in the codec and refused by its decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VectorFamily {
+pub enum VectorFamily {
     /// IEEE binary32, little-endian.
     F32,
     /// IEEE binary64, little-endian.
@@ -24,7 +24,7 @@ pub(crate) enum VectorFamily {
 impl VectorFamily {
     /// Every family — the vocabulary the codec's tag parser searches, so the
     /// five wire spellings live only in [`Self::tag`].
-    pub(crate) const ALL: [VectorFamily; 5] = [
+    pub const ALL: [VectorFamily; 5] = [
         VectorFamily::F32,
         VectorFamily::F64,
         VectorFamily::I64,
@@ -33,7 +33,7 @@ impl VectorFamily {
     ];
 
     /// The wire tag — the one spelling, read by encoder and decoder alike.
-    pub(crate) const fn tag(self) -> &'static str {
+    pub const fn tag(self) -> &'static str {
         match self {
             VectorFamily::F32 => "f32",
             VectorFamily::F64 => "f64",
@@ -45,7 +45,7 @@ impl VectorFamily {
 
     /// Bytes per coordinate, from the element types themselves — the one
     /// width table the codec and the memory charges both read.
-    pub(crate) const fn width(self) -> usize {
+    pub const fn width(self) -> usize {
         match self {
             VectorFamily::F16 | VectorFamily::Bf16 => std::mem::size_of::<u16>(),
             VectorFamily::F32 => std::mem::size_of::<f32>(),

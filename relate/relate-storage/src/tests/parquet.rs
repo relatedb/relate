@@ -13,7 +13,7 @@ fn sharded_checkpoint_roundtrips() {
     let m = snapshot::native::read_manifest_for_test(&store)
         .unwrap()
         .unwrap();
-    assert_eq!(m.format_version, 7);
+    assert_eq!(m.format_version, 9);
     assert!(!m.node_parts.is_empty());
     assert!(m.node_parts[0].path.starts_with("nodes/"));
     assert!(snapshot_data_bytes(&store).unwrap() > 0);
@@ -28,7 +28,7 @@ fn dirty_window_skips_unchanged_shard() {
     let ts = g.commit_ts();
     snapshot::native::checkpoint_at_with_bytes(&store, &g, wal.lsn, ts, 1, None).unwrap();
     let before = on_disk_manifest(&store);
-    assert_eq!(before.format_version, 7);
+    assert_eq!(before.format_version, 9);
     assert_eq!(before.node_parts.len(), 2);
 
     // Steady state: an unchanged checkpoint keeps every part.
@@ -42,13 +42,13 @@ fn dirty_window_skips_unchanged_shard() {
     };
     assert_eq!(paths(&steady), paths(&before));
 
-    // The same store as a pre-packed wide manifest: version 5.
+    // The same store as a pre-vector-column wide manifest: version 7.
     rewrite_json_object(&store, "manifest.json", |manifest| {
-        manifest["format_version"] = serde_json::Value::from(5);
+        manifest["format_version"] = serde_json::Value::from(7);
     });
     snapshot::native::checkpoint_at_with_bytes(&store, &g, wal.lsn, ts, 1, None).unwrap();
     let after = on_disk_manifest(&store);
-    assert_eq!(after.format_version, 7);
+    assert_eq!(after.format_version, 9);
     assert!(
         paths(&after).iter().all(|p| !paths(&before).contains(p)),
         "every part was rewritten into a fresh generation: {:?} vs {:?}",

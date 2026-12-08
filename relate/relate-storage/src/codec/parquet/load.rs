@@ -399,7 +399,7 @@ impl RowColumns<'_> {
         }
         decoded.row(row_bytes)?;
         let mut properties = self.props.decode(self.i)?;
-        wide::overlay_values(self.values, &mut properties, self.columns, self.i);
+        wide::overlay_values(self.values, &mut properties, self.columns, self.i)?;
         Ok((properties, row_bytes))
     }
 }

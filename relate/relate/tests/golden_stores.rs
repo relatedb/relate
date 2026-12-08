@@ -300,7 +300,7 @@ fn run_golden(store: &GoldenStore) {
     // load).
     let theater = match store.codec {
         SnapshotCodecKind::Parquet => {
-            assert_eq!(manifest["format_version"], 7);
+            assert_eq!(manifest["format_version"], 9);
             manifest["theater"].clone()
         }
         SnapshotCodecKind::Json => {

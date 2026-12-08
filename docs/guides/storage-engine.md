@@ -6,7 +6,7 @@ typed adjacency chunks, MVCC). Disk is for crash recovery, not for scanning.
 There is **one** write path ([ADR-0014](https://github.com/relatedb/relate/blob/main/docs/adr/0014-single-wal-write-path.md)):
 
 1. **Open** — load one snapshot codec from the directory and validate its
-   format version (Parquet manifest `format_version` 1–8, where 4, 6 and 8 mark a
+   format version (Parquet manifest `format_version` 1–10, where 4, 6, 8 and 10 mark a
    manifest selecting the store's immutable ontology object; JSON
    `value_encoding` absent or 2–5, where 3 and 5 add the inline
    ontology document, `read_only` false) before WAL recovery
@@ -119,7 +119,7 @@ binary writes (`CURRENT_VERSION`) and the oldest version it can read
 
 | Subsystem | Version marker | Writes | Readable |
 | --- | --- | --- | --- |
-| Parquet snapshot | manifest `format_version` | 7 (8 while the store holds an ontology) | 1–8 |
+| Parquet snapshot | manifest `format_version` | 9 (10 while the store holds an ontology) | 1–10 |
 | JSON snapshot | `graph.json` `value_encoding` | 4 (5 while the store holds an ontology) | absent (1), 2, 3, 4 or 5 |
 | WAL | segment magic | `MDBWAL03` (`MDBWAL04` while the store holds an ontology) | `MDBWAL01`–`MDBWAL04` |
 | `.rl` bundle container | superblock magic + `VERSION` | `MDBCLB01` / 1 | `MDBCLB01` / 1 |
@@ -127,14 +127,21 @@ binary writes (`CURRENT_VERSION`) and the oldest version it can read
 The ontology-dependent markers follow the content
 ([ADR-0120](https://github.com/relatedb/relate/blob/main/docs/adr/0120-ontology-document-persistence.md)
 §8): a store that never sets an ontology stays byte-for-byte in the
-v7/encoding-4/`MDBWAL03` format, and after the ontology is dropped, a
+v9/encoding-4/`MDBWAL03` format, and after the ontology is dropped, a
 checkpoint publishes and the `MDBWAL04` segments are recycled, the store is
-back at it. A v8 manifest is a v7 manifest plus `ontology_path`; encoding 5
+back at it. A v10 manifest is a v9 manifest plus `ontology_path`; encoding 5
 is encoding 4 plus the inline `ontology` field. Older binaries fail closed
-on an ontology-carrying store — at the `MDBWAL04` segment, the v8 manifest
+on an ontology-carrying store — at the `MDBWAL04` segment, the v10 manifest
 or `value_encoding: 5` — before modifying any data.
 
-The current markers also carry a vector as its packed buffer
+The current Parquet wide-column format (manifest 9/10) also promotes uniform
+vector property keys to typed Arrow `FixedSizeList` columns
+([ADR-0818](https://github.com/relatedb/relate/blob/main/docs/adr/0818-promoted-vector-parquet-columns.md)):
+each promoted key writes at its packed element width (`Float32` 4 B, `Float16`
+2 B, `FixedSizeBinary(2)` 2 B for `BFloat16`, `Float64` / `Int8`..`Int64`)
+with the declared coordinate kind in `relate.value_type` field metadata and
+dictionary encoding disabled. Unpromoted or mixed-shape vectors in Parquet,
+and all vectors in WAL and JSON snapshots, carry the packed base64 buffer
 ([ADR-0735](https://github.com/relatedb/relate/blob/main/docs/adr/0735-vector-compact-durable-encoding.md)):
 a family tag (`f32`, `f64`, `i64`, and the half-width `f16` / `bf16` of a
 FLOAT16 / BFLOAT16 vector, two bytes per coordinate,
@@ -142,8 +149,8 @@ FLOAT16 / BFLOAT16 vector, two bytes per coordinate,
 and the little-endian coordinate bytes as base64, instead of one JSON number
 per coordinate. A FLOAT16 / BFLOAT16 vector an earlier build wrote under the
 `f32` tag reads back into its own half-width family. Stores written before it
-(manifest 5/6, encoding 2/3, `MDBWAL01`/`MDBWAL02`) stay readable and decode
-the element-wise form; they are rewritten at the next checkpoint.
+(manifest 5–8, encoding 2/3, `MDBWAL01`/`MDBWAL02`) stay readable and are
+rewritten at the next checkpoint (or migrated on writable open).
 
 The contract is **migrate-on-open: hands-off, forward-only**. There is one
 legacy reader per readable version plus the current writer, and detection

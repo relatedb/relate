@@ -20,9 +20,9 @@ pub enum ExpectedOntology {
 /// Assert the ADR-0120 §4/§8 checkpoint format markers of a Native store
 /// directory, per snapshot codec, against one typed ontology expectation.
 /// The ontology state is the format-marker state: the plain format
-/// ([`ExpectedOntology::Absent`]) is a Parquet `format_version` 7 (the
-/// wide pair, ADR-0553) / a JSON `value_encoding` 4 with no ontology
-/// published anywhere, and a held ontology is `format_version` 8 /
+/// ([`ExpectedOntology::Absent`]) is a Parquet `format_version` 9 (the
+/// wide pair with promoted vector columns, ADR-0818) / a JSON `value_encoding` 4
+/// with no ontology published anywhere, and a held ontology is `format_version` 10 /
 /// `value_encoding` 5; the experimental codec writes the legacy pair
 /// (ADR-0537), 3/4. Each codec arm
 /// asserts on one typed read of its own checkpoint image
@@ -44,7 +44,7 @@ pub fn assert_checkpoint_format(
     let held = !matches!(expected, ExpectedOntology::Absent);
     match codec {
         relate_storage::SnapshotCodecKind::Parquet => {
-            assert_eq!(image["format_version"], if held { 8 } else { 7 });
+            assert_eq!(image["format_version"], if held { 10 } else { 9 });
             // A Parquet manifest publishes the ontology by reference
             // (`ontology_path`) — the referenced object's bytes are the
             // document, asserted verbatim, never just presence.

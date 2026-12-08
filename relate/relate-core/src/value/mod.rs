@@ -292,13 +292,21 @@ impl Value {
         Value::Map(Arc::new(entries.into()))
     }
 
+    /// Construct a `Value::Vector`, checking the family/kind pairing and
+    /// per-coordinate invariant once. Returns `Err` for untrusted inputs
+    /// (such as durable storage decode) rather than panicking.
+    pub fn try_vector(
+        coord: VectorCoordKind,
+        coords: VectorCoords,
+    ) -> std::result::Result<Self, String> {
+        coords.invariant_violation(coord)?;
+        Ok(Value::Vector { coord, coords })
+    }
+
     /// The one way a `Vector` is built (ADR-0706) — the core twin of
-    /// `CypherValue::vector`, sharing the one invariant spelling
-    /// ([`VectorCoords::assert_conforms`]). No site constructs the
-    /// variant by hand.
+    /// `CypherValue::vector`. No site constructs the variant by hand.
     pub fn vector(coord: VectorCoordKind, coords: VectorCoords) -> Self {
-        coords.assert_conforms(coord);
-        Value::Vector { coord, coords }
+        Self::try_vector(coord, coords).unwrap_or_else(|message| panic!("{message}"))
     }
 
     /// Share one node across every row that clones this value.

@@ -17,7 +17,10 @@ store's recorded codec pick the form.
 ## Choosing
 
 - **Parquet** — the default. Id-window checkpoint shards keep rewrites
-  small; the columnar layout is the most compact and reloads fastest.
+  small; the wide-column layout promotes uniform scalar and fixed-size vector
+  property keys to typed Arrow/Parquet columns (`FixedSizeList` for vectors,
+  [ADR-0818](../adr/0818-promoted-vector-parquet-columns.md)), keeping stores
+  compact and fast to reload and directly readable by external Parquet tools.
   Requires the `parquet` Cargo feature (the `full` CLI bundle).
 - **JSON** — every committed value in one readable `graph.json`. The same
   directory layout, no feature flag: the fallback default in `agent` and
