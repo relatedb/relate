@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use relate_core::{Error, Node, Relationship, Result};
-use relate_engine_api::{CheckpointTheater, GraphExport, IndexKindSpec};
+use relate_engine_api::{CheckpointTheater, GraphExport, IndexDetailSpec, IndexKindSpec};
 use relate_markdown as md;
 use serde_json::Value as Json;
 
@@ -113,15 +113,16 @@ fn vector_indexed_properties(
     contents: &SnapshotContents,
     theater: &CheckpointTheater,
 ) -> BTreeSet<(String, String)> {
+    // The typed detail's bare property is the one the node holds:
+    // `IndexDef.property` is dual-encoded (the legacy
+    // `{property}#{KIND}#{name}` form a vector index carries).
     contents
         .indexes
         .iter()
-        .filter(|index| {
-            theater
-                .index_detail(&index.name)
-                .is_some_and(|detail| detail.kind == IndexKindSpec::Vector)
-        })
-        .map(|index| (index.label.clone(), index.property.clone()))
+        .filter_map(|index| theater.index_detail(&index.name))
+        .flat_map(IndexDetailSpec::covered_pairs)
+        .filter(|(_, _, kind)| *kind == IndexKindSpec::Vector)
+        .map(|(label, property, _)| (label.to_owned(), property.to_owned()))
         .collect()
 }
 

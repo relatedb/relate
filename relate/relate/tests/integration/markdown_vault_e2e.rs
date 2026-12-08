@@ -418,3 +418,40 @@ fn bootstrapped_markdown_vault_readonly_still_replays_uncheckpointed_wal() {
     );
     drop((reader, writer));
 }
+
+/// ADR-0406 §2/§3: a property named by a vector index lives in the
+/// sidecar's embeddings map, never in the note's frontmatter — and it
+/// survives a reopen.
+#[test]
+fn a_vector_indexed_property_stays_out_of_the_note_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let uri = relate_test_support::uri(&vault);
+
+    {
+        let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+        let mut conn = db.connect().unwrap();
+        conn.query(
+            "CREATE VECTOR INDEX doc_embedding FOR (n:Doc) ON (n.embedding) \
+             OPTIONS {indexConfig: {`vector.dimensions`: 3, \
+             `vector.similarity_function`: 'cosine'}}",
+        )
+        .unwrap();
+        conn.query("CREATE (:Doc {name: 'x', embedding: [0.1, 0.2, 0.3]})")
+            .unwrap();
+    }
+
+    let note = std::fs::read_to_string(vault.join("Doc").join("x.md")).unwrap();
+    assert!(
+        !note.contains("embedding"),
+        "vector leaked into note:\n{note}"
+    );
+    assert!(!note.contains("0.1"), "vector leaked into note:\n{note}");
+
+    let db = Database::open_with(uri, opts(SnapshotCodecKind::Markdown)).unwrap();
+    let mut conn = db.connect().unwrap();
+    let kept = conn
+        .query("MATCH (d:Doc {name: 'x'}) RETURN d.embedding IS NOT NULL AS has")
+        .unwrap();
+    assert_eq!(kept.rows, vec![vec![Value::Bool(true)]]);
+}
