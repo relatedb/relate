@@ -45,6 +45,7 @@ use relate_names::SmallName;
 use relate_planner::seed_on_rel_start;
 
 use crate::eval::ValueScope;
+use crate::exec::pushdown::and_conjuncts;
 use crate::exec::scope::seed_is_scope_only;
 use crate::row::Row;
 
@@ -150,7 +151,6 @@ impl NodeSlotCmpOp {
 
 /// Cross-slot predicate evaluated over bound node columns in `MorselPipeline`
 /// as soon as both referenced slots are populated.
-#[derive(Clone, Copy)]
 pub(crate) enum CrossSlotFilter<'a> {
     /// `a <> b` / `a = b`, `elementId(a) <> elementId(b)`, or `id(a) <op> id(b)`
     /// (including `NOT` wrappers) between two bound node slots.
@@ -171,6 +171,19 @@ pub(crate) enum CrossSlotFilter<'a> {
         /// `true` for `NOT (a)-[:T]-(b)` / `NOT EXISTS { ... }`.
         negated: bool,
     },
+    /// Correlated 1-hop semi-join: `[NOT] EXISTS { MATCH (a)-[:T]->(g:L) [WHERE P(g)] }`
+    /// or `[NOT] (a)-[:T]->(g:L)` where `a` is a bound outer node slot and `g` is a
+    /// fresh local target node compiled into [`NodeTarget`] (`NodeBytecode`, ADR-0720).
+    HopExists {
+        slot_a: usize,
+        rel: &'a RelPattern,
+        /// Traversal direction from `slot_a` to `target`.
+        dir: Direction,
+        node_a: &'a NodePattern,
+        target: Box<NodeTarget<'a>>,
+        /// `true` for `NOT EXISTS { ... }` / `NOT (a)-[:T]->(...)`.
+        negated: bool,
+    },
 }
 
 impl<'a> CrossSlotFilter<'a> {
@@ -180,6 +193,7 @@ impl<'a> CrossSlotFilter<'a> {
             Self::NodeSlotCmp { slot_a, slot_b, .. } | Self::EdgeExists { slot_a, slot_b, .. } => {
                 [slot_a, slot_b]
             }
+            Self::HopExists { slot_a, .. } => [slot_a, slot_a],
         }
     }
 
@@ -430,10 +444,13 @@ fn node_identity_var(expr: &Expr) -> Option<(NodeIdentityForm, &SmallName)> {
 /// Recognize a cross-slot predicate over already-bound node slots:
 /// - `a <> b` / `a = b`, `id(a) <> id(b)`, `elementId(a) <> elementId(b)` (and `NOT` wrappers)
 /// - `[NOT] (a)-[:T]-(b)` (`Expr::PatternPred`, anonymous relationship)
-/// - `[NOT] EXISTS { (a)-[:T]-(b) }` (`Expr::ExistsSubquery`, anonymous relationship)
+/// - `[NOT] EXISTS { MATCH (a)-[:T]-(b) }` (both ends bound)
+/// - `[NOT] EXISTS { MATCH (a)-[:T]->(g:L) [WHERE P(g)] }` (one end bound, fresh target `g`
+///   whose labels/properties/`WHERE` compile to `NodeBytecode`, ADR-0720)
 fn try_compile_cross_filter<'a>(
     conjunct: &'a Expr,
     node_var_slots: &BTreeMap<&SmallName, usize>,
+    scope: ValueScope<'_>,
 ) -> Option<CrossSlotFilter<'a>> {
     let mut expr = conjunct;
     let mut negated = false;
@@ -478,8 +495,8 @@ fn try_compile_cross_filter<'a>(
         return None;
     }
 
-    let sub_path: &'a PathPattern = match expr {
-        Expr::PatternPred { path } => path,
+    let (sub_path, sub_where): (&'a PathPattern, Option<&'a Expr>) = match expr {
+        Expr::PatternPred { path } => (path, None),
         Expr::ExistsSubquery { query } => {
             if !query.is_single_flat_part()
                 || relate_planner::query_any_clause(query, &mut crate::exec::mutates_store)
@@ -489,7 +506,7 @@ fn try_compile_cross_filter<'a>(
             let [Clause::Match {
                 optional: false,
                 patterns,
-                where_clause: None,
+                where_clause,
                 search: None,
                 ..
             }] = query.parts[0].clauses.as_slice()
@@ -499,7 +516,7 @@ fn try_compile_cross_filter<'a>(
             let [path] = patterns.as_slice() else {
                 return None;
             };
-            path
+            (path, where_clause.as_ref())
         }
         _ => return None,
     };
@@ -516,21 +533,97 @@ fn try_compile_cross_filter<'a>(
     }
     let node_a = &sub_path.nodes[0];
     let node_b = &sub_path.nodes[1];
-    // `plain_pattern(sub_path)` already enforced `where_clause.is_none()` and
-    // `labels_serve_by_name()` (which implies static labels).
-    if node_a.properties.is_some() || node_b.properties.is_some() {
+    let bound_a = node_a
+        .variable
+        .as_ref()
+        .and_then(|v| node_var_slots.get(v).copied());
+    let bound_b = node_b
+        .variable
+        .as_ref()
+        .and_then(|v| node_var_slots.get(v).copied());
+
+    match (bound_a, bound_b) {
+        (Some(slot_a), Some(slot_b)) => {
+            // Existing two-bound-endpoint EdgeExists: no subquery WHERE or inline props.
+            if sub_where.is_some() || node_a.properties.is_some() || node_b.properties.is_some() {
+                return None;
+            }
+            Some(CrossSlotFilter::EdgeExists {
+                slot_a,
+                slot_b,
+                rel,
+                dir: rel.direction,
+                node_a,
+                node_b,
+                negated,
+            })
+        }
+        (Some(slot_a), None) => compile_hop_exists(
+            slot_a,
+            rel,
+            rel.direction,
+            node_a,
+            node_b,
+            sub_where,
+            scope,
+            negated,
+        ),
+        (None, Some(slot_b)) => compile_hop_exists(
+            slot_b,
+            rel,
+            rel.direction.flip(),
+            node_b,
+            node_a,
+            sub_where,
+            scope,
+            negated,
+        ),
+        (None, None) => None,
+    }
+}
+
+/// Compile a 1-hop correlated semi-join (`slot_a` bound outer anchor,
+/// `target_node` fresh local endpoint) into [`CrossSlotFilter::HopExists`].
+#[allow(clippy::too_many_arguments)]
+fn compile_hop_exists<'a>(
+    slot_a: usize,
+    rel: &'a RelPattern,
+    dir: Direction,
+    anchor_node: &'a NodePattern,
+    target_node: &'a NodePattern,
+    sub_where: Option<&'a Expr>,
+    scope: ValueScope<'_>,
+    negated: bool,
+) -> Option<CrossSlotFilter<'a>> {
+    // Anchor node carries at most static labels (no inline props/WHERE).
+    if anchor_node.properties.is_some() || anchor_node.where_clause.is_some() {
         return None;
     }
-    let slot_a = *node_var_slots.get(node_a.variable.as_ref()?)?;
-    let slot_b = *node_var_slots.get(node_b.variable.as_ref()?)?;
-
-    Some(CrossSlotFilter::EdgeExists {
+    // Target node must be fresh (not already bound in outer scope).
+    if let Some(var) = target_node.variable.as_ref() {
+        if scope.binds(var) {
+            return None;
+        }
+    }
+    let mut grouped: BTreeMap<SmallName, Vec<&'a Expr>> = BTreeMap::new();
+    if let Some(expr) = sub_where {
+        let mut sub_conjuncts: Vec<&'a Expr> = Vec::new();
+        and_conjuncts(expr, &mut sub_conjuncts);
+        let target_var = target_node.variable.as_ref()?;
+        for &c in &sub_conjuncts {
+            if scope.sole_pattern_var(c).as_ref() != Some(target_var) {
+                return None;
+            }
+        }
+        grouped.insert(target_var.clone(), sub_conjuncts);
+    }
+    let target = Box::new(compile_node_in_scope(target_node, &grouped, scope)?);
+    Some(CrossSlotFilter::HopExists {
         slot_a,
-        slot_b,
         rel,
-        dir: rel.direction,
-        node_a,
-        node_b,
+        dir,
+        node_a: anchor_node,
+        target,
         negated,
     })
 }
@@ -551,7 +644,7 @@ fn partition_conjuncts<'a>(
     let mut node_exprs: BTreeMap<SmallName, Vec<&'a Expr>> = BTreeMap::new();
     let mut cross_filters: Vec<CrossSlotFilter<'a>> = Vec::new();
     for conjunct in conjuncts {
-        if let Some(filter) = try_compile_cross_filter(conjunct, node_var_slots) {
+        if let Some(filter) = try_compile_cross_filter(conjunct, node_var_slots, scope) {
             cross_filters.push(filter);
             continue;
         }

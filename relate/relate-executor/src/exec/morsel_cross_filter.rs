@@ -12,11 +12,11 @@ use relate_core::{NodeId, Result};
 use relate_ir::Direction;
 
 use crate::ctx::ExecCtx;
-use crate::eval::bytecode::SelectionMask;
+use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
 use crate::exec::join::csr_intersect::{peer_run, CsrCache};
 use crate::exec::kernels::matcher::{CrossSlotFilter, NodeSlotCmpOp};
 use crate::exec::kernels::program::InternedLabels;
-use crate::exec::morsel_pipeline::MorselChunk;
+use crate::exec::morsel_pipeline::{MorselChunk, PreparedNodeFilter};
 use crate::graph::MorselReadGuards;
 use crate::overlay::ExecGraph;
 use crate::store::RelTypes;
@@ -40,6 +40,15 @@ pub(crate) enum PreparedCrossFilter<'a> {
         labels_b: InternedLabels<'a>,
         negated: bool,
     },
+    HopExists {
+        slot_a: usize,
+        dir: Direction,
+        type_slot: u16,
+        types: RelTypes,
+        labels_a: InternedLabels<'a>,
+        target_filter: Box<PreparedNodeFilter<'a>>,
+        negated: bool,
+    },
 }
 
 impl PreparedCrossFilter<'_> {
@@ -50,12 +59,13 @@ impl PreparedCrossFilter<'_> {
 }
 
 /// Cross-slot filters partitioned by pipeline stage, plus a [`CsrCache`]
-/// for `EdgeExists` probes (empty when unused).
+/// for `EdgeExists`/`HopExists` probes (empty when unused).
 pub(crate) struct StageCrossFilters<'a> {
     start: Vec<PreparedCrossFilter<'a>>,
     hops: Vec<Vec<PreparedCrossFilter<'a>>>,
     csr_cache: CsrCache,
     seen_scratch: UsedSet,
+    peer_buf: Vec<NodeId>,
 }
 
 impl<'a> StageCrossFilters<'a> {
@@ -63,7 +73,7 @@ impl<'a> StageCrossFilters<'a> {
     /// shifted down by `slot_offset` relative to the original chain.
     pub(crate) fn prepare(
         ctx: ExecCtx<'_>,
-        filters: &[CrossSlotFilter<'a>],
+        filters: &'a [CrossSlotFilter<'a>],
         k: usize,
         slot_offset: usize,
     ) -> Result<Self> {
@@ -76,7 +86,20 @@ impl<'a> StageCrossFilters<'a> {
                 relate_core::Error::semantic("cross-slot filter slot precedes pipeline window")
             })
         };
-        for &raw in filters {
+        let mut alloc_type_slot = |types: &RelTypes| -> Result<u16> {
+            let pos = unique_types
+                .iter()
+                .position(|t| t == types)
+                .unwrap_or_else(|| {
+                    let pos = unique_types.len();
+                    unique_types.push(types.clone());
+                    pos
+                });
+            u16::try_from(pos).map_err(|_| {
+                relate_core::Error::semantic("cross-slot filter type slots exceed u16")
+            })
+        };
+        for raw in filters {
             let [raw_a, raw_b] = raw.slots();
             let slot_a = shift(raw_a)?;
             let slot_b = shift(raw_b)?;
@@ -87,9 +110,11 @@ impl<'a> StageCrossFilters<'a> {
             );
 
             let prepared = match raw {
-                CrossSlotFilter::NodeSlotCmp { op, .. } => {
-                    PreparedCrossFilter::NodeSlotCmp { slot_a, slot_b, op }
-                }
+                CrossSlotFilter::NodeSlotCmp { op, .. } => PreparedCrossFilter::NodeSlotCmp {
+                    slot_a,
+                    slot_b,
+                    op: *op,
+                },
                 CrossSlotFilter::EdgeExists {
                     rel,
                     dir,
@@ -99,26 +124,37 @@ impl<'a> StageCrossFilters<'a> {
                     ..
                 } => {
                     let types = ctx.graph.rel_types_of(rel);
-                    let pos = unique_types
-                        .iter()
-                        .position(|t| t == &types)
-                        .unwrap_or_else(|| {
-                            let pos = unique_types.len();
-                            unique_types.push(types.clone());
-                            pos
-                        });
-                    let type_slot = u16::try_from(pos).map_err(|_| {
-                        relate_core::Error::semantic("cross-slot filter type slots exceed u16")
-                    })?;
+                    let type_slot = alloc_type_slot(&types)?;
                     PreparedCrossFilter::EdgeExists {
                         slot_a,
                         slot_b,
-                        dir,
+                        dir: *dir,
                         type_slot,
                         types,
                         labels_a: InternedLabels::resolve(ctx, node_a),
                         labels_b: InternedLabels::resolve(ctx, node_b),
-                        negated,
+                        negated: *negated,
+                    }
+                }
+                CrossSlotFilter::HopExists {
+                    rel,
+                    dir,
+                    node_a,
+                    target,
+                    negated,
+                    ..
+                } => {
+                    let types = ctx.graph.rel_types_of(rel);
+                    let type_slot = alloc_type_slot(&types)?;
+                    let target_filter = Box::new(PreparedNodeFilter::prepare(ctx, target)?);
+                    PreparedCrossFilter::HopExists {
+                        slot_a,
+                        dir: *dir,
+                        type_slot,
+                        types,
+                        labels_a: InternedLabels::resolve(ctx, node_a),
+                        target_filter,
+                        negated: *negated,
                     }
                 }
             };
@@ -130,7 +166,7 @@ impl<'a> StageCrossFilters<'a> {
             }
         }
 
-        // Run cheap NodeSlotCmp filters before CSR EdgeExists probes at every stage.
+        // Run cheap NodeSlotCmp filters before CSR EdgeExists/HopExists probes at every stage.
         start.sort_by_key(|f| !f.is_node_cmp());
         for stage in &mut hops {
             stage.sort_by_key(|f| !f.is_node_cmp());
@@ -141,6 +177,7 @@ impl<'a> StageCrossFilters<'a> {
             hops,
             csr_cache: CsrCache::new(ctx.graph)?,
             seen_scratch: UsedSet::default(),
+            peer_buf: Vec::new(),
         })
     }
 
@@ -158,9 +195,10 @@ impl<'a> StageCrossFilters<'a> {
     ) -> Result<()> {
         eval_filters(
             ctx,
-            &self.start,
+            &mut self.start,
             &mut self.csr_cache,
             &mut self.seen_scratch,
+            &mut self.peer_buf,
             chunk,
             mask,
         )
@@ -176,9 +214,10 @@ impl<'a> StageCrossFilters<'a> {
     ) -> Result<()> {
         eval_filters(
             ctx,
-            &self.hops[j],
+            &mut self.hops[j],
             &mut self.csr_cache,
             &mut self.seen_scratch,
+            &mut self.peer_buf,
             chunk,
             mask,
         )
@@ -458,11 +497,76 @@ fn eval_edge_exists(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn eval_hop_exists(
+    ctx: ExecCtx<'_>,
+    csr_cache: &mut CsrCache,
+    peer_buf: &mut Vec<NodeId>,
+    col_a: &[NodeId],
+    dir: Direction,
+    type_slot: u16,
+    types: &RelTypes,
+    labels_a: &InternedLabels<'_>,
+    target_filter: &mut PreparedNodeFilter<'_>,
+    negated: bool,
+    mask: &mut SelectionMask,
+) -> Result<()> {
+    let graph = ctx.graph;
+    let unfiltered_target = target_filter.labels.is_empty() && target_filter.bytecode.is_none();
+    for (i, &a) in col_a.iter().enumerate() {
+        if !mask.is_set(i) {
+            continue;
+        }
+        graph.cancel_tick()?;
+        let found = if !labels_a.admits(graph, a) {
+            false
+        } else {
+            let slice = csr_cache.load(graph, a, dir, type_slot, types)?;
+            let pairs = slice.as_slice();
+            if unfiltered_target {
+                !pairs.is_empty()
+            } else {
+                let mut hit = false;
+                peer_buf.clear();
+                let mut prev: Option<NodeId> = None;
+                for hop in pairs {
+                    let peer = hop.peer;
+                    if prev == Some(peer) {
+                        continue;
+                    }
+                    prev = Some(peer);
+                    peer_buf.push(peer);
+                    if peer_buf.len() >= BATCH_ROWS {
+                        let mut sub_mask = SelectionMask::all_set(peer_buf.len());
+                        target_filter.filter_batch(ctx, peer_buf, &mut sub_mask)?;
+                        if sub_mask.count_ones(peer_buf.len()) > 0 {
+                            hit = true;
+                            break;
+                        }
+                        peer_buf.clear();
+                    }
+                }
+                if !hit && !peer_buf.is_empty() {
+                    let mut sub_mask = SelectionMask::all_set(peer_buf.len());
+                    target_filter.filter_batch(ctx, peer_buf, &mut sub_mask)?;
+                    hit = sub_mask.count_ones(peer_buf.len()) > 0;
+                }
+                hit
+            }
+        };
+        if found == negated {
+            mask.clear(i);
+        }
+    }
+    Ok(())
+}
+
 fn eval_filters(
     ctx: ExecCtx<'_>,
-    filters: &[PreparedCrossFilter<'_>],
+    filters: &mut [PreparedCrossFilter<'_>],
     csr_cache: &mut CsrCache,
     seen_scratch: &mut UsedSet,
+    peer_buf: &mut Vec<NodeId>,
     chunk: &MorselChunk,
     mask: &mut SelectionMask,
 ) -> Result<()> {
@@ -475,7 +579,7 @@ fn eval_filters(
     // Acquire read guards lazily once per `eval_filters` call in canonical lock
     // order (`out_delta -> out_sealed -> in_delta -> in_sealed -> rels -> nodes`)
     // only if an `EdgeExists` filter actually has surviving rows; dropped before
-    // returning so writers and downstream stages are never blocked.
+    // returning or running `HopExists` (whose `NodeBytecode` acquires its own guards).
     let mut guards: Option<MorselReadGuards<'_>> = None;
 
     for filter in filters {
@@ -524,7 +628,192 @@ fn eval_filters(
                     mask,
                 )?;
             }
+            PreparedCrossFilter::HopExists {
+                slot_a,
+                dir,
+                type_slot,
+                types,
+                labels_a,
+                target_filter,
+                negated,
+            } => {
+                guards = None;
+                eval_hop_exists(
+                    ctx,
+                    csr_cache,
+                    peer_buf,
+                    &chunk.nodes[*slot_a][..count],
+                    *dir,
+                    *type_slot,
+                    types,
+                    labels_a,
+                    target_filter,
+                    *negated,
+                    mask,
+                )?;
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use relate_core::Value;
+
+    use crate::exec::test_support::{
+        exec_cypher, profiled, same_rows, try_exec_cypher_params, walk_only, Builder,
+    };
+    use crate::metrics::KernelRung;
+
+    fn build_pokec_q40_graph() -> crate::graph::Graph {
+        let b = Builder::new();
+        let u = b.prop_node(
+            "u",
+            &["User"],
+            &[("ID", Value::Int(5867)), ("age", Value::Int(30))],
+        );
+        let mut friends = Vec::new();
+        for i in 0..20 {
+            let f = b.prop_node(
+                &format!("f{i}"),
+                &["User"],
+                &[("ID", Value::Int(100 + i)), ("age", Value::Int(20 + i % 5))],
+            );
+            b.rel(u, f, "KNOWS", &[]);
+            friends.push(f);
+        }
+        // Create targets with varying labels, age, gender, plus parallel edges.
+        let mut targets = Vec::new();
+        for j in 0..16 {
+            let labels: &[&str] = if j % 4 == 0 { &["Bot"] } else { &["User"] };
+            let age = if j % 3 == 0 { 25 } else { 31 };
+            let gender = if j % 2 == 0 { 0 } else { 1 };
+            let g = b.prop_node(
+                &format!("g{j}"),
+                labels,
+                &[
+                    ("ID", Value::Int(1000 + j)),
+                    ("age", Value::Int(age)),
+                    ("gender", Value::Int(gender)),
+                ],
+            );
+            targets.push(g);
+        }
+        for (i, &f) in friends.iter().enumerate() {
+            if i % 5 == 0 {
+                // No outgoing KNOWS edges at all.
+                continue;
+            }
+            let t1 = targets[i % targets.len()];
+            let t2 = targets[(i * 3 + 1) % targets.len()];
+            b.rel(f, t1, "KNOWS", &[]);
+            b.rel(f, t1, "KNOWS", &[]); // parallel edge to same neighbor
+            b.rel(f, t2, "KNOWS", &[]);
+            b.rel(t2, f, "KNOWS", &[]); // incoming edge for reverse-dir tests
+        }
+        b.done()
+    }
+
+    #[test]
+    fn hop_exists_pokec_q40_and_perturbations_match_walker_and_engage_chain() {
+        let g = build_pokec_q40_graph();
+        let g_walk = walk_only(build_pokec_q40_graph());
+
+        let queries = [
+            // Exact Pokec q40 shape
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age = 25 AND g.gender = 0 } \
+             RETURN count(f) AS friends",
+            // Negated NOT EXISTS
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE NOT EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age = 25 AND g.gender = 0 } \
+             RETURN count(f) AS friends",
+            // Reversed direction inside EXISTS (anchor on right)
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE EXISTS { MATCH (g:User)<-[:KNOWS]-(f) WHERE g.age = 25 AND g.gender = 0 } \
+             RETURN count(f) AS friends",
+            // Incoming direction into f
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE EXISTS { MATCH (f)<-[:KNOWS]-(g:User) WHERE g.age = 25 } \
+             RETURN count(f) AS friends",
+            // Inline property map on fresh target
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User {age: 25, gender: 0}) } \
+             RETURN count(f) AS friends",
+            // Bare PatternPred on fresh target
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE (f)-[:KNOWS]->(:User) \
+             RETURN count(f) AS friends",
+            // Negated PatternPred
+            "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+             WHERE NOT (f)-[:KNOWS]->(:Bot) \
+             RETURN count(f) AS friends",
+        ];
+
+        for q in queries {
+            let got = exec_cypher(&g, q);
+            let walk = exec_cypher(&g_walk, q);
+            assert!(
+                same_rows(&got, &walk),
+                "HopExists parity mismatch on `{q}`: got={:?} walk={:?}",
+                got.rows,
+                walk.rows
+            );
+            let prof = profiled(&g, q);
+            assert!(
+                prof.len() == 1
+                    && !prof
+                        .iter()
+                        .any(|r| matches!(r.kernel, Some(KernelRung::Walker))),
+                "expected folded morsel_agg (1 clause, off-walker) for `{q}`, got {:?}",
+                prof.iter()
+                    .map(|r| (&r.clause, r.kernel))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // Row-returning variant proves direct `Chain { hops: 1 }` engagement too
+        // (`LIMIT` triggers `capped_fits_chain` even on a tiny test graph).
+        let q_rows = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+                      WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age = 25 AND g.gender = 0 } \
+                      RETURN f.ID LIMIT 50";
+        assert!(same_rows(
+            &exec_cypher(&g, q_rows),
+            &exec_cypher(&g_walk, q_rows)
+        ));
+        let prof_rows = profiled(&g, q_rows);
+        assert!(
+            prof_rows
+                .iter()
+                .any(|r| matches!(r.kernel, Some(KernelRung::Chain { hops: 1 }))),
+            "expected Chain {{ hops: 1 }} on `{q_rows}`, got {:?}",
+            prof_rows.iter().map(|r| r.kernel).collect::<Vec<_>>()
+        );
+
+        // Parameterized predicate variant
+        let q_param = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+                       WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age = $age AND g.gender = $gender } \
+                       RETURN count(f) AS friends";
+        let params: BTreeMap<String, Value> = [
+            ("age".to_string(), Value::Int(25)),
+            ("gender".to_string(), Value::Int(0)),
+        ]
+        .into_iter()
+        .collect();
+        let got_p = try_exec_cypher_params(&g, q_param, &params).unwrap();
+        let walk_p = try_exec_cypher_params(&g_walk, q_param, &params).unwrap();
+        assert!(same_rows(&got_p, &walk_p));
+
+        // Correlated predicate referencing outer variable `u` must decline cleanly and match walker.
+        let q_corr = "MATCH (u:User {ID: 5867})-[:KNOWS]->(f:User) \
+                      WHERE EXISTS { MATCH (f)-[:KNOWS]->(g:User) WHERE g.age < u.age } \
+                      RETURN count(f) AS friends";
+        assert!(same_rows(
+            &exec_cypher(&g, q_corr),
+            &exec_cypher(&g_walk, q_corr)
+        ));
+    }
 }
