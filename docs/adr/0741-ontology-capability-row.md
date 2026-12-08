@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: eb55c4096a4a9de46d810e54e3b598aa6970fae6
 name: 0741-ontology-capability-row
-status: proposed
+status: accepted
 tags:
   - ontology
   - procedures
@@ -21,12 +21,16 @@ REFERENCES:
 ## Context
 
 Neo4j is adding an ontology capability entry to its DBMS capability
-listing: `ontology.supported.version`, a STRING whose value is the latest
-Ontology Graph Spec version the DBMS accepts — the fact ontology editing
-tools need before writing or migrating a document, readable from the
-engine itself rather than a release table. Neo4j declares it as an
-internal capability, so it surfaces through the admin `dbms.listAllCapabilities()`
-rather than the public listing.
+listing (the open reference change, COPS-1106): `ontology.supported_version`,
+a STRING whose value is the latest Ontology Graph Spec version the DBMS
+accepts — the fact ontology editing tools need before writing or
+migrating a document, readable from the engine itself rather than a
+release table. Neo4j declares it as an internal capability, so it
+surfaces through the admin `dbms.listAllCapabilities()` rather than the
+public listing. The entry's earlier draft spelled the last segment
+`supported.version`; the reference change's final spelling — the one
+its own tests assert — is `supported_version`, underscore, and this
+ADR follows it: the mirror is for tooling, so the name is the contract.
 
 [ADR-0561](./0561-listcapabilities-lists-our-own-capabilities.md) restored Relate's
 `dbms.listCapabilities` with rows that are deliberately *ours*: Neo4j's
@@ -42,7 +46,7 @@ The ontology feature's whole dialect surface is already gated behind
 family and the `system_ontologies` namespace are invisible while the
 opt-in is off, because the Ontology Graph Spec is non-final and upstream
 has re-cut it once already ([ADR-0487](./0487-ontology-graph-spec-1-1-0-bump.md)). An
-always-on `ontology.supported.version` row would advertise exactly that
+always-on `ontology.supported_version` row would advertise exactly that
 gated surface through the one procedure clients read to learn what the
 engine can do.
 
@@ -51,17 +55,17 @@ engine can do.
 While the `ontology` preview feature is enabled, `dbms.listCapabilities`
 appends one row to [ADR-0561](./0561-listcapabilities-lists-our-own-capabilities.md)'s four:
 
-- **name** `ontology.supported.version` — Neo4j's own entry name, the
+- **name** `ontology.supported_version` — Neo4j's own entry name, the
   first mirrored name in the vocabulary. The mirror is the point: the
   row exists so ontology tooling reads the same fact from either engine,
   and the spec it versions is Neo4j's published spec — the same external
   contract the `db.ontology.*` family already tracks.
 - **description** `The latest version of the Neo4j ontology graph spec
-  supported by this DBMS.` — Neo4j's entry text.
+  supported by this DBMS` — Neo4j's entry text, byte for byte.
 - **value** `relate-ontology`'s `MAX_SUPPORTED_SPEC_VERSION` — the one
   pin the `db.ontology.set` validation and the document gate read, so
-  the row cannot drift from what the procedures accept. Today `"1.1.0"`
-  ([ADR-0487](./0487-ontology-graph-spec-1-1-0-bump.md) §1).
+  the row cannot drift from what the procedures accept. Today `"1.2.0"`
+  ([ADR-0810](./0810-ontology-graph-spec-1-2-0-bump.md) §1).
 
 The row is a content row of an ungated procedure, not a gate on the
 call: `dbms.listCapabilities` stays callable with the opt-in off and its
@@ -88,7 +92,7 @@ final, the row becomes unconditional with the rest of the feature.
   advertise what the disabled form hides.
 - **A Relate-specific name** (`ontology.spec.version` or similar).
   Rejected: the entry exists for cross-engine tooling; ontology editing
-  tools that already read `ontology.supported.version` from Neo4j would
+  tools that already read `ontology.supported_version` from Neo4j would
   need a second spelling for the same fact, and [ADR-0561](./0561-listcapabilities-lists-our-own-capabilities.md)'s
   own-vocabulary rule exists to stop *false* mirrors, not truthful ones.
 - **A literal `"1.1.0"` in the row producer.** Rejected: it re-states the

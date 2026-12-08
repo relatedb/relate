@@ -212,7 +212,7 @@ pub(super) fn dbms_config_rows() -> Vec<BTreeMap<String, Value>> {
 /// its Graph Engine and its JDBC drivers -- so those are Relate's own
 /// facts, each one something the engine can state truthfully rather than
 /// a row mirrored from a server it is not. The one mirrored name,
-/// `ontology.supported.version`, is Neo4j's own capability entry
+/// `ontology.supported_version`, is Neo4j's own capability entry
 /// (ADR-0741): it versions the shared external spec the `db.ontology.*`
 /// family already tracks, so ontology tooling reads the same fact from
 /// either engine -- and it lists only under the `ontology` opt-in, keeping
@@ -286,7 +286,7 @@ mod tests {
     /// reads the store's configured switch, so a diagnostic store reports
     /// what it is actually running. A default graph carries the closed
     /// preview gate, so this also pins the always-on row set: no
-    /// `ontology.supported.version` without the opt-in (ADR-0741; the
+    /// `ontology.supported_version` without the opt-in (ADR-0741; the
     /// opt-in side is the test below).
     #[test]
     fn dbms_list_capabilities_reports_the_engines_own_facts() {
@@ -314,7 +314,7 @@ mod tests {
 
     /// The mirrored ontology row lists only under the opt-in (ADR-0741):
     /// a graph with the `ontology` feature enabled appends
-    /// `ontology.supported.version` — fifth, after the four always-on
+    /// `ontology.supported_version` — fifth, after the four always-on
     /// rows — and its value is the spec pin the `db.ontology.set`
     /// validation reads. The literal here pins the pin: it changes only
     /// with a spec bump (ADR-0487's successor), never on its own.
@@ -333,7 +333,7 @@ mod tests {
                 "fulltext.index",
                 "vector.index",
                 "pattern.engine",
-                "ontology.supported.version",
+                "ontology.supported_version",
             ]
         );
         assert_eq!(rows[4]["value"], Value::String("1.2.0".into()));

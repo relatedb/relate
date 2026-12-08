@@ -193,7 +193,7 @@ fn list_capabilities_omits_the_ontology_row() {
     let (_db, mut conn) = open_closed();
     for cypher in [
         "CALL dbms.listCapabilities() YIELD name WHERE name STARTS WITH 'ontology.' RETURN name",
-        "CALL dbms.listCapabilities() YIELD name WHERE name = 'ontology.supported.version' \
+        "CALL dbms.listCapabilities() YIELD name WHERE name = 'ontology.supported_version' \
          RETURN name",
     ] {
         let result = conn.query(cypher).unwrap();
@@ -203,7 +203,7 @@ fn list_capabilities_omits_the_ontology_row() {
     let result = conn
         .query(
             "RETURN EXISTS { CALL dbms.listCapabilities() YIELD name \
-             WHERE name = 'ontology.supported.version' RETURN name } AS e",
+             WHERE name = 'ontology.supported_version' RETURN name } AS e",
         )
         .unwrap();
     assert_eq!(result.rows, vec![vec![Value::Bool(false)]]);

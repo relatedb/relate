@@ -89,7 +89,7 @@ existing store lists two rows while off and three once the opt-in is set.
 
 The same opt-in adds one row to `dbms.listCapabilities()`
 (ADR-0561's listing of the engine's own capabilities):
-`ontology.supported.version`, a STRING whose value is the highest
+`ontology.supported_version`, a STRING whose value is the highest
 Ontology Graph Spec version this engine accepts — the same pin the
 procedures validate against, today `1.2.0` (raised to 1.1.0 by
 [ADR-0487](../adr/0487-ontology-graph-spec-1-1-0-bump.md), to 1.2.0 by
@@ -108,7 +108,7 @@ row appears there.)
 
 ```cypher
 CALL dbms.listCapabilities() YIELD name, value
-WHERE name = 'ontology.supported.version' RETURN value
+WHERE name = 'ontology.supported_version' RETURN value
 ```
 
 ## Procedures

@@ -115,6 +115,11 @@ a carry test and a null-refusal row.
   same gate.
 - The vault, `docs/reference/ontology-procedures.md`, and the
   capability listing's "today" facts name 1.0.0, 1.1.0 and 1.2.0.
+- The capability row this ADR's prose names was written
+  `ontology.supported.version` against the reference entry's earlier
+  draft; the reference change's final spelling is
+  `ontology.supported_version`, which
+  [ADR-0741](./0741-ontology-capability-row.md) now follows.
 - Each later released spec version again joins the range with its pin
   bump, and that bump is again its own ADR — this note stands in
   [ADR-0487](./0487-ontology-graph-spec-1-1-0-bump.md)'s and

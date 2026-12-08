@@ -502,7 +502,7 @@ fn show_procedures_lists_the_ontology_procedures() {
 }
 
 /// ADR-0741: under the same opt-in, `dbms.listCapabilities` appends the
-/// mirrored `ontology.supported.version` row to ADR-0561's four always-on
+/// mirrored `ontology.supported_version` row to ADR-0561's four always-on
 /// rows. The value is the spec pin `db.ontology.set` validates against
 /// — `MAX_SUPPORTED_SPEC_VERSION`, read from the library's own version
 /// facts (ADR-0744), so it changes only with a crate bump, never on its
@@ -523,7 +523,7 @@ fn list_capabilities_carries_the_ontology_row_under_the_opt_in() {
             "fulltext.index",
             "vector.index",
             "pattern.engine",
-            "ontology.supported.version",
+            "ontology.supported_version",
         ]
     );
     assert_eq!(

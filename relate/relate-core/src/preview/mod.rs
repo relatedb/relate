@@ -13,7 +13,7 @@
 //! ADR-0593 and ADR-0741: a built-in surface whose contract tracks a
 //! non-final external spec — the `ontology` row gates the
 //! `db.ontology.*` procedure family, the `dbms.listCapabilities` row
-//! `ontology.supported.version`, and, through the namespace registry's
+//! `ontology.supported_version`, and, through the namespace registry's
 //! one fixed-namespace → feature mapping, the `system_ontologies`
 //! namespace's visibility. (b) ADR-0497: a
 //! *name admission* gate — a function name an approved CIP adds that no
@@ -396,7 +396,7 @@ preview_feature_registry! {
          `system_ontologies` namespace's visibility through the namespace registry's \
          mapping (ADR-0593 — the namespace exists to host this feature's stored \
          document, so its listing advertises the same non-final surface the procedures \
-         do), and the `dbms.listCapabilities` row `ontology.supported.version` \
+         do), and the `dbms.listCapabilities` row `ontology.supported_version` \
          (ADR-0741 — the supported-spec-version fact ontology tooling reads, absent \
          while the opt-in is off like every other surface of the feature). Row, \
          mapping and gates are removed once the spec and CIP-287 are final.",

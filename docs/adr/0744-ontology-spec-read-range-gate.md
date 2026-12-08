@@ -53,3 +53,4 @@ Neo4j now publishes the spec as a library family (`neo4j/ontology-graph-spec`; a
 ## Later references
 
 - [ADR-0810](./0810-ontology-graph-spec-1-2-0-bump.md) raises the pin to 1.2.0 with the `ontology-graph-spec` 0.14.3 bump — the first later released version to join the range through this gate's mechanism; the read range, the re-stamp and the library-as-engine shape are unchanged.
+- The capability row this ADR's prose names was written `ontology.supported.version` against the reference entry's earlier draft; the reference change's final spelling is `ontology.supported_version`, which [ADR-0741](./0741-ontology-capability-row.md) now follows.

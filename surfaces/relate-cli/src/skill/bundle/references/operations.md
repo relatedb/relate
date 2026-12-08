@@ -148,7 +148,7 @@ db.ontology.set($ontology)` stored one. The document engine is the
 published spec library (ADR-0744 §4): a refused document's validation
 messages are the library's own texts. Under the same opt-in,
 `CALL dbms.listCapabilities() YIELD name, value WHERE name =
-'ontology.supported.version' RETURN value` answers the highest spec
+'ontology.supported_version' RETURN value` answers the highest spec
 version the engine accepts (today `1.2.0`, as
 `{"value":"1.2.0"}`, ADR-0741) — the
 same pin `set` validates against, so check it before writing a document

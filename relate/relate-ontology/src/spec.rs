@@ -114,7 +114,7 @@ mod tests {
     use super::*;
 
     /// The released list ends at the ceiling the support sentence and
-    /// the `ontology.supported.version` capability row name — an
+    /// the `ontology.supported_version` capability row name — an
     /// invariant the two error messages and the listing depend on, so
     /// it is asserted rather than assumed.
     #[test]
