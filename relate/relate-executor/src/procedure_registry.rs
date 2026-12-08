@@ -37,6 +37,7 @@ pub(crate) enum RowProducer {
     TxGetMetaData,
     DbmsComponents,
     DbPing,
+    DbCheckpoint,
     DbLabels,
     DbRelationshipTypes,
     DbPropertyKeys,
@@ -363,6 +364,12 @@ pub fn is_ontology_write_procedure(name: &str) -> bool {
     builtin_procedure_signature(name)
         .is_some_and(|signature| signature.writes && signature.name.starts_with("db.ontology."))
 }
+
+/// The one name of the checkpoint procedure (ADR-0557). The executor only
+/// answers its rows; the checkpoint itself is the facade's store-level act
+/// (`relate::Database::checkpoint`), run before the statement executes, so
+/// the facade's gate and dispatch and this registry row key on one name.
+pub const CHECKPOINT_PROCEDURE: &str = "db.checkpoint";
 
 /// Whether `name` names a store-level ontology op (`db.ontology.set` /
 /// `db.ontology.drop`, ADR-0120 §3) as opposed to the in-overlay `apply`

@@ -2,7 +2,7 @@
 //! procedure's signature and catalog metadata, kept under the file-size rule
 //! by the compact constructors.
 
-use super::{ProcSignature, RowProducer};
+use super::{ProcSignature, RowProducer, CHECKPOINT_PROCEDURE};
 use crate::catalog_meta::{DeprecatedBy, ProcArgMeta};
 
 /// The identical return-column list `db.info` and `dbms.info` share
@@ -157,14 +157,14 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .works_on_system()
         .described("Wait for all indexes to come online (for example: CALL db.awaitIndexes(300)).")
         .args(&[AWAIT_INDEX_TIMEOUT]),
-    ProcSignature::dbms("db.checkpoint")
+    ProcSignature::dbms(CHECKPOINT_PROCEDURE)
         .works_on_system()
         .described("Initiate and wait for a new check point, or wait any already on-going check point to complete. Note that this temporarily disables the `db.checkpoint.iops.limit` setting in order to make the check point complete faster. This might cause transaction throughput to degrade slightly, due to increased IO load.")
         .returns(&[
             ProcArgMeta::described("success", "Whether the checkpoint succeeded.", "BOOLEAN"),
             ProcArgMeta::described("message", "A human-readable status message.", "STRING"),
         ])
-        .executable(false),
+        .rows(RowProducer::DbCheckpoint),
     ProcSignature::dbms("db.clearQueryCaches")
         .admin()
         .works_on_system()

@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use relate_executor::Graph;
+use relate_executor::{Graph, CHECKPOINT_PROCEDURE};
 use relate_ir::{Clause, Expr};
 use relate_planner::LogicalPlan;
 
@@ -239,6 +239,19 @@ pub(crate) use relate_executor::call_is_write;
 /// and rationale live in the exec module that records it at statement entry
 /// (`relate_executor::plan_mutates_store`).
 pub(crate) use relate_executor::plan_mutates_store;
+
+/// Whether the plan calls `db.checkpoint` anywhere (full-descent walk, the
+/// one spelling the gate and the dispatch share): the call's side effect is
+/// the facade's store-level checkpoint, so both ask this one question.
+pub(crate) fn plan_calls_checkpoint(logical: &LogicalPlan) -> bool {
+    let mut found = false;
+    relate_planner::walk_plan_clauses(logical, &mut |clause| {
+        if let Clause::Call { name, .. } = clause {
+            found |= *name == CHECKPOINT_PROCEDURE;
+        }
+    });
+    found
+}
 
 #[cfg(test)]
 mod tests {

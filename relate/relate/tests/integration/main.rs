@@ -63,6 +63,7 @@ mod count_subquery_distinct_union_arms;
 mod cypher25_dialect;
 mod cypher_annotations_gate;
 mod cypher_version_preamble;
+mod db_checkpoint_procedure;
 mod dbms_procedures;
 mod ddl_error_classes;
 mod ddl_result_shape;

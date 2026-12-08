@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use crate::connection::Connection;
-use crate::procedures::{call_is_write, plan_mutates_store, validate_calls};
+use crate::procedures::{call_is_write, plan_calls_checkpoint, plan_mutates_store, validate_calls};
 use crate::{Error, Result, Value};
 use relate_core::{ce_messages, ListedNamespace};
 use relate_executor::{is_ontology_store_op, is_ontology_write_procedure};
@@ -249,6 +249,7 @@ impl Connection {
         // never evaluates is refused like one it does.
         relate_executor::validate_function_calls(logical)?;
         passes(self.transaction_gate_error(logical))?;
+        passes(self.checkpoint_gate_error(logical, namespace))?;
         // ADR-0116 §2 (2026-11-04): the 42N79 auto-routing gate — after
         // CALL validation (a doubly-invalid statement reports the
         // procedure error, the ordering the namespace gates below keep)
@@ -317,6 +318,29 @@ impl Connection {
     fn transaction_gate_error(&self, logical: &LogicalPlan) -> Option<Error> {
         (self.in_transaction() && relate_planner::plan_contains_in_transactions(logical))
             .then(ce_messages::call_in_transactions_implicit_only)
+    }
+
+    /// ADR-0557: `db.checkpoint` is a store-level act the facade runs before
+    /// the statement executes, so it is admitted only where that is
+    /// meaningful: as the whole statement (an in-query call would report a
+    /// checkpoint the statement's own rows never waited for), outside an
+    /// explicit transaction (a checkpoint cannot publish an uncommitted
+    /// overlay), and not on a connection armed [`crate::AccessMode::Read`]
+    /// (it writes the store's files).
+    fn checkpoint_gate_error(&self, logical: &LogicalPlan, namespace: Namespace) -> Option<Error> {
+        if !plan_calls_checkpoint(logical) {
+            return None;
+        }
+        let refusal = if !logical.is_standalone_call_shape() {
+            "db.checkpoint can only be called as a standalone statement"
+        } else if self.in_transaction() {
+            "db.checkpoint cannot run in an explicit transaction"
+        } else if self.access_mode == crate::AccessMode::Read {
+            return Some(ce_messages::write_in_read_access_mode(namespace.as_str()));
+        } else {
+            return None;
+        };
+        Some(Error::semantic(format!("InvalidArgumentValue: {refusal}")))
     }
 
     /// ADR-0742: the READ access-mode gate — a connection armed

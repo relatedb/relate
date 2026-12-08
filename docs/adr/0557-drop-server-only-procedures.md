@@ -3,7 +3,7 @@ type: adr
 area: engine
 claim: e7abcfac69d86bd9722ef4f59954d4828a970085
 name: 0557-drop-server-only-procedures
-status: proposed
+status: accepted
 tags:
   - procedures
 title: 0557 — List only the procedures an embedded engine can answer
@@ -80,3 +80,5 @@ graph counts, and the embedded-relevant rows that become executable next:
   listing this engine's own capabilities. It is the one dropped name whose
   answer is a fact about the engine rather than about a server it is not; the
   removal stands for every other family.
+- **[ADR-0839](./0839-db-checkpoint-is-an-executable-standalone-call.md)** — `db.checkpoint` becomes an executable
+  standalone call; the other embedded-relevant rows stay catalog-only.

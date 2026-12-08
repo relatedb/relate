@@ -137,6 +137,7 @@ impl crate::procedure_registry::RowProducer {
             Self::TxGetMetaData => tx_get_metadata_rows(),
             Self::DbmsComponents => dbms::dbms_components_rows(),
             Self::DbPing => ping_rows(),
+            Self::DbCheckpoint => checkpoint_rows(),
             Self::DbLabels => label_rows(graph),
             Self::DbRelationshipTypes => relationship_type_rows(graph),
             Self::DbPropertyKeys => property_key_rows(graph),
@@ -192,6 +193,20 @@ fn distinct_string_rows(
 /// code means the database answered, so the row is a constant `true`.
 fn ping_rows() -> Vec<BTreeMap<String, Value>> {
     vec![BTreeMap::from([("success".into(), Value::Bool(true))])]
+}
+
+/// Row for `db.checkpoint` (ADR-0557): the facade runs the checkpoint before
+/// the statement executes and refuses the call anywhere it cannot (an
+/// explicit transaction, an in-query position, a read-only handle), so
+/// reaching this code means the checkpoint completed.
+fn checkpoint_rows() -> Vec<BTreeMap<String, Value>> {
+    vec![BTreeMap::from([
+        ("success".into(), Value::Bool(true)),
+        (
+            "message".into(),
+            Value::String("Checkpoint completed".into()),
+        ),
+    ])]
 }
 
 /// Rows for `db.index.fulltext.listAvailableAnalyzers`: one per analyzer the

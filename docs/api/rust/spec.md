@@ -443,6 +443,21 @@ value is fabricated: `activeLockCount`, `allocatedDirectBytes`, `cpuTime`,
 SHOW TRANSACTIONS YIELD currentQueryStatus, parameters, elapsedTime
 ```
 
+### `db.checkpoint` procedure (ADR-0839)
+
+`CALL db.checkpoint()` runs the same explicit checkpoint as
+[`Database::checkpoint()`](#databasecheckpoint) and yields one row,
+`success :: BOOLEAN, message :: STRING` — the way a client of a served store
+(HTTP, Bolt, MCP) flushes the store's files without waiting for the timer.
+It is admitted only as the whole statement (an optional `YIELD` allowed), outside an
+explicit transaction, and not under the READ access mode; any other position
+fails with `InvalidArgumentValue: db.checkpoint can only be called as a
+standalone statement` (or `… cannot run in an explicit transaction`, or the
+AccessMode refusal). A read-only or follower handle refuses it with
+`Database::checkpoint`'s own error, and `EXPLAIN CALL db.checkpoint()` plans
+without checkpointing. The statement is exercised by
+`relate/relate/tests/integration/db_checkpoint_procedure.rs`.
+
 ### Ontology procedures (ADR-0121, ADR-0226, ADR-0227, ADR-0364, ADR-0378, ADR-0667, ADR-0744)
 
 `db.ontology.set`, `db.ontology.get`, `db.ontology.drop` and

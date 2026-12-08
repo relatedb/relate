@@ -16,7 +16,9 @@ imported by copying it to `<dir>/graph.json` before opening.
 - Durability model: `full` (default) barriers the WAL before acknowledgement;
   `everysecond` barriers in the background; `snapshot` relies on completed
   checkpoints. A checkpoint rewrites the snapshot (Parquet shards or
-  `graph.json`).
+  `graph.json`). Force one on demand with the `.checkpoint` dot command, or,
+  over a served surface (HTTP, Bolt, MCP), the standalone statement
+  `CALL db.checkpoint()` (yields `success, message`; ADR-0839).
 - Directory backup: `relate clone ./db ./db-clone`. The source stays
   read-only, including beside a writer, and the clone is a new directory at
   the LSN visible on open. It does not follow later commits. Refused for
