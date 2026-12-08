@@ -672,6 +672,26 @@ fn rel8_1531_two_hop_fixed_endpoint_csr_intersect_pokec_q07_parity_and_self_loop
         exec_cypher(&g, q_undir).rows,
         exec_cypher(&g, q_undir_oracle).rows
     );
+
+    // Pokec q48: UNWIND pairs with row-dependent indexed endpoints {ID: pr[0]} / {ID: pr[1]}
+    let _ = super::morsel_two_hop_intersect::take_two_hop_intersect_engagements();
+    let q48 = "UNWIND [[5867, 1891], [5867, 5867]] AS pr \
+               MATCH (x:User {ID: pr[0]})-[:KNOWS]-(m:User)-[:KNOWS]-(y:User {ID: pr[1]}) \
+               RETURN pr[0] AS a, pr[1] AS b, count(DISTINCT m) AS mutual \
+               ORDER BY a, b";
+    let q48_oracle = "UNWIND [[5867, 1891], [5867, 5867]] AS pr \
+                      MATCH (x:User {ID: pr[0]})-[r0:KNOWS]-(m:User)-[r1:KNOWS]-(y:User {ID: pr[1]}) \
+                      RETURN pr[0] AS a, pr[1] AS b, count(DISTINCT m) AS mutual \
+                      ORDER BY a, b";
+    assert_eq!(exec_cypher(&g, q48).rows, exec_cypher(&g, q48_oracle).rows);
+    assert_eq!(
+        exec_cypher(&g, q48).rows,
+        vec![vec![Value::Int(5867), Value::Int(1891), Value::Int(10)]]
+    );
+    assert!(
+        super::morsel_two_hop_intersect::take_two_hop_intersect_engagements() >= 2,
+        "Pokec q48 shape must engage bidirectional 2-hop CSR intersection per UNWIND row"
+    );
 }
 
 #[test]

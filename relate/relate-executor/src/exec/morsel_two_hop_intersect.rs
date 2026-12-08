@@ -16,7 +16,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use relate_core::{NodeId, Result, Value};
-use relate_ir::NodePattern;
+use relate_ir::{NodePattern, PathPattern};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::SelectionMask;
@@ -26,6 +26,8 @@ use crate::exec::morsel_cross_filter::StageCrossFilters;
 use crate::exec::morsel_pipeline::{
     MorselChunk, MorselSink, PipelineRunner, PreparedHop, PreparedNodeFilter,
 };
+use crate::exec::rider::BindingSink;
+use crate::pattern_walk::{bind_node_stub, binding, pattern_node_ok, Binding, RelFilter, UsedRels};
 use crate::row::Row;
 
 /// Maximum endpoint cardinality on either side for bidirectional 2-hop CSR
@@ -62,11 +64,13 @@ fn filter_small_ids(
     Ok(out)
 }
 
-/// Resolve an indexed, row-closed inline property map on `pattern` to at most
-/// `MAX_INTERSECT_ENDPOINTS` node IDs. Returns `Ok(None)` when `pattern` has
-/// no row-closed indexed property seek or exceeds the endpoint cap.
-fn resolve_indexed_far_endpoints(
+/// Resolve an indexed inline property map on `pattern` against `row` to at
+/// most `MAX_INTERSECT_ENDPOINTS` node IDs. Returns `Ok(None)` when `pattern`
+/// has no indexed property seek, references a variable not bound in `row`, or
+/// exceeds the endpoint cap.
+fn resolve_indexed_endpoints(
     ctx: ExecCtx<'_>,
+    row: &Row,
     pattern: &NodePattern,
 ) -> Result<Option<Vec<NodeId>>> {
     let Some(props_expr) = pattern.properties.as_ref() else {
@@ -79,11 +83,10 @@ fn resolve_indexed_far_endpoints(
     }
     let mut vars = HashSet::new();
     relate_ir::expr_vars(props_expr, &mut vars);
-    if !vars.is_empty() {
+    if !vars.iter().all(|v| row.get(v).is_some()) {
         return Ok(None);
     }
-    let empty = Row::new();
-    let Value::Map(map) = eval(ctx.graph, &empty, props_expr, ctx.params)? else {
+    let Value::Map(map) = eval(ctx.graph, row, props_expr, ctx.params)? else {
         return Ok(None);
     };
     if map.is_empty() {
@@ -192,7 +195,8 @@ fn try_two_hop_csr_intersect(
     {
         return Ok(false);
     }
-    let Some(raw_ends) = resolve_indexed_far_endpoints(ctx, h1.pattern)? else {
+    let empty = Row::new();
+    let Some(raw_ends) = resolve_indexed_endpoints(ctx, &empty, h1.pattern)? else {
         return Ok(false);
     };
 
@@ -256,6 +260,178 @@ fn try_two_hop_csr_intersect(
     }
     if !chunk.is_empty() && !sink.halted() {
         flush_chunk(ctx, chunk, &mut h0.filter, cross_filters, sink)?;
+    }
+    Ok(true)
+}
+
+/// Resolve a pattern endpoint from either an existing row binding or a bounded
+/// indexed property seek against `row`. Returns `Ok(None)` to decline when the
+/// endpoint requires a scan or exceeds `MAX_INTERSECT_ENDPOINTS`.
+fn resolve_walk_endpoint(
+    ctx: ExecCtx<'_>,
+    row: &Row,
+    np: &NodePattern,
+) -> Result<Option<Vec<NodeId>>> {
+    let raw = match binding(np, row) {
+        Binding::Bound(id) => vec![id],
+        Binding::Mismatch => return Ok(Some(Vec::new())),
+        Binding::Unbound(_) | Binding::Anonymous => {
+            let Some(ids) = resolve_indexed_endpoints(ctx, row, np)? else {
+                return Ok(None);
+            };
+            ids
+        }
+    };
+    let mut valid = Vec::with_capacity(raw.len());
+    for id in raw {
+        if pattern_node_ok(ctx.graph, id, np, row, ctx.params)? {
+            valid.push(id);
+        }
+    }
+    Ok(Some(valid))
+}
+
+fn named_nodes_distinct(n0: &NodePattern, n1: &NodePattern, n2: &NodePattern) -> bool {
+    let vars = [&n0.variable, &n1.variable, &n2.variable];
+    for i in 0..vars.len() {
+        if let Some(a) = vars[i].as_ref() {
+            for b in vars[(i + 1)..].iter().filter_map(|v| v.as_ref()) {
+                if a == b {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Bidirectional 2-hop CSR intersection for the classic walker
+/// (`match_resolved_path`), covering row-dependent endpoint property maps
+/// (e.g. `UNWIND [[u1, u2], ...] AS pr MATCH (x:User {ID: pr[0]})-[:KNOWS]-(m:User)-[:KNOWS]-(y:User {ID: pr[1]})`,
+/// Pokec q48) and pre-bound endpoints (`WITH a, b MATCH (a)-[:R]-(m)-[:R]-(b)`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_walk_two_hop_csr_intersect(
+    ctx: ExecCtx<'_>,
+    path: &PathPattern,
+    rel_filters: &[RelFilter],
+    row: &Row,
+    used: &UsedRels,
+    sink: &mut dyn BindingSink,
+) -> Result<bool> {
+    let [n0, n1, n2] = path.nodes.as_slice() else {
+        return Ok(false);
+    };
+    let [r0, r1] = path.rels.as_slice() else {
+        return Ok(false);
+    };
+    let [rf0, rf1] = rel_filters else {
+        return Ok(false);
+    };
+    if path.has_path_name()
+        || r0.var_length
+        || r1.var_length
+        || r0.quantified
+        || r1.quantified
+        || r0.variable.is_some()
+        || r1.variable.is_some()
+        || r0.properties.is_some()
+        || r1.properties.is_some()
+        || r0.where_clause.is_some()
+        || r1.where_clause.is_some()
+        || !rf0.type_expr_static
+        || !rf1.type_expr_static
+        || n0.where_clause.is_some()
+        || n1.where_clause.is_some()
+        || n2.where_clause.is_some()
+        || !named_nodes_distinct(n0, n1, n2)
+    {
+        return Ok(false);
+    }
+
+    let bound_mid = match binding(n1, row) {
+        Binding::Bound(id) => Some(id),
+        Binding::Mismatch => return Ok(true),
+        Binding::Unbound(_) | Binding::Anonymous => None,
+    };
+
+    let Some(valid_starts) = resolve_walk_endpoint(ctx, row, n0)? else {
+        return Ok(false);
+    };
+    let Some(valid_ends) = resolve_walk_endpoint(ctx, row, n2)? else {
+        return Ok(false);
+    };
+
+    #[cfg(test)]
+    TWO_HOP_INTERSECT_ENGAGEMENTS.fetch_add(1, Ordering::Relaxed);
+
+    if valid_starts.is_empty() || valid_ends.is_empty() {
+        return Ok(true);
+    }
+
+    let mut csr_cache = CsrCache::new(ctx.graph)?;
+    for &a in &valid_starts {
+        if sink.halted() {
+            break;
+        }
+        ctx.graph.cancel_tick()?;
+        let sa = csr_cache.load(ctx.graph, a, r0.direction, 0, &rf0.types)?;
+        if sa.is_empty() {
+            continue;
+        }
+        for &b in &valid_ends {
+            if sink.halted() {
+                break;
+            }
+            ctx.graph.cancel_tick()?;
+            let sb = csr_cache.load(ctx.graph, b, r1.direction.flip(), 1, &rf1.types)?;
+            if sb.is_empty() {
+                continue;
+            }
+            let _ = intersect_k_slices(&[sa.as_slice(), sb.as_slice()], |mid, runs| {
+                if let Some(bm) = bound_mid {
+                    if mid != bm {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                }
+                if !pattern_node_ok(ctx.graph, mid, n1, row, ctx.params)? {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                for ha in runs[0] {
+                    if used.contains(ha.rid) {
+                        continue;
+                    }
+                    for hb in runs[1] {
+                        if ha.rid == hb.rid || used.contains(hb.rid) {
+                            continue;
+                        }
+                        let mut out_row = row.clone();
+                        if let Some(v) = n0.variable.as_ref() {
+                            if out_row.get_name(v).is_none() {
+                                out_row.insert(v.to_string(), bind_node_stub(ctx.graph, a));
+                            }
+                        }
+                        if let Some(v) = n1.variable.as_ref() {
+                            if out_row.get_name(v).is_none() {
+                                out_row.insert(v.to_string(), bind_node_stub(ctx.graph, mid));
+                            }
+                        }
+                        if let Some(v) = n2.variable.as_ref() {
+                            if out_row.get_name(v).is_none() {
+                                out_row.insert(v.to_string(), bind_node_stub(ctx.graph, b));
+                            }
+                        }
+                        let mut out_used = used.clone();
+                        out_used.insert(ha.rid);
+                        out_used.insert(hb.rid);
+                        sink.offer(ctx.graph, out_row, &out_used)?;
+                        if sink.halted() {
+                            return Ok(ControlFlow::Break(()));
+                        }
+                    }
+                }
+                Ok(ControlFlow::Continue(()))
+            })?;
+        }
     }
     Ok(true)
 }
