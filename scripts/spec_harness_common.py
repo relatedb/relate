@@ -100,15 +100,17 @@ def ordered_counts(counts: dict[str, int]) -> list[tuple[str, int]]:
 
 class TotalRole(enum.Enum):
     """What a totals key is, stated once beside the vocabulary: a
-    `REQUIRED` total must be present — absent is a shape failure; an
-    `ERRORED` bucket (behave's step-crash count) may be absent, and
-    absent means zero — present, it counts against coverage exactly like
-    a failure; a `CONTEXT` bucket may be absent (absent means not
-    reported) and never counts. Misshapen values fail loudly whatever
-    the role — the loud-failure contract covers the whole rollup."""
+    `REQUIRED` total must be present — absent is a shape failure; a
+    `ZERO_DEFAULT` bucket (counted, may be absent) reads absent as
+    zero — a harness that reports a zero count by omitting the key is an
+    all-green run, not a malformed one; present, it counts against coverage; a `CONTEXT`
+    bucket may be absent (absent means not reported) and never counts.
+    Misshapen values fail loudly whatever the role — the loud-failure
+    contract covers the whole rollup, and a renamed bucket still fails
+    as an unknown key."""
 
     REQUIRED = enum.auto()
-    ERRORED = enum.auto()
+    ZERO_DEFAULT = enum.auto()
     CONTEXT = enum.auto()
 
 
@@ -117,8 +119,8 @@ class TotalRole(enum.Enum):
 # new member, never a new string.
 TOTALS_KEYS: tuple[tuple[str, TotalRole], ...] = (
     ("passed", TotalRole.REQUIRED),
-    ("failed", TotalRole.REQUIRED),
-    ("error", TotalRole.ERRORED),
+    ("failed", TotalRole.ZERO_DEFAULT),
+    ("error", TotalRole.ZERO_DEFAULT),
     ("neo4j_expected_fail", TotalRole.CONTEXT),
     ("nondeterministic", TotalRole.CONTEXT),
     ("skipped", TotalRole.CONTEXT),
@@ -193,8 +195,8 @@ def validate_totals(
     totals: object, *, owner: str
 ) -> tuple[dict[str, int] | None, dict[str, int], list[str]]:
     """The one walk over [`TOTALS_KEYS`]: validate every total in one
-    pass and return the counted map (required + errored roles, absent
-    errored read as zero) beside the reported context buckets (present
+    pass and return the counted map (required + zero-default roles, absent
+    zero-default buckets read as zero) beside the reported context buckets (present
     and non-zero only) — or `(None, {}, diagnostics)` on the first shape
     the contract does not recognize. Shared by the summary parse and the
     baseline parse (`owner` names the document in the diagnostics), so
@@ -204,11 +206,11 @@ def validate_totals(
         return None, {}, [
             f"{owner} has no totals object (got {type(totals).__name__})"
         ]
-    # The counted map starts from the table's own ERRORED members —
+    # The counted map starts from the table's own ZERO_DEFAULT members —
     # absent means zero is the role's policy, derived, not re-spelled as
     # a literal key here; the walk fills every present counted role.
     counted: dict[str, int] = {
-        key: 0 for key, role in TOTALS_KEYS if role is TotalRole.ERRORED
+        key: 0 for key, role in TOTALS_KEYS if role is TotalRole.ZERO_DEFAULT
     }
     context: dict[str, int] = {}
     for key, role in TOTALS_KEYS:
@@ -226,7 +228,7 @@ def validate_totals(
         if role is TotalRole.CONTEXT:
             if value:
                 context[key] = value
-        elif role is TotalRole.REQUIRED or role is TotalRole.ERRORED:
+        elif role is TotalRole.REQUIRED or role is TotalRole.ZERO_DEFAULT:
             counted[key] = value
         else:
             # The one dispatch over the role vocabulary must be exhaustive

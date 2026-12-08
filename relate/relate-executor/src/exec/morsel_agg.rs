@@ -656,7 +656,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
 
     let conjuncts = where_clause.map(flatten_and_owned).unwrap_or_default();
     if hop_count == 0 {
-        return super::morsel_agg_zero_hop::try_fold_zero_hop_count(
+        return super::morsel_agg_zero_hop::try_fold_zero_hop(
             graph, rows, &path, &conjuncts, &output, params,
         );
     }

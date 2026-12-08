@@ -113,6 +113,7 @@ mod morsel_agg_parallel_tests;
 mod morsel_agg_single_node;
 mod morsel_agg_types;
 mod morsel_agg_zero_hop;
+mod morsel_agg_zero_hop_grouped;
 pub(crate) mod morsel_cross_filter;
 pub(crate) mod morsel_pipeline;
 mod morsel_pipeline_count;
