@@ -3,12 +3,12 @@
 //! one date spelling — the quarter form, the dashed and compact ISO
 //! calendars, the completion spellings, the week forms and the ordinal
 //! forms — answering the one chrono-then-civil decode
-//! ([`parse::DecodedDate`]'s, ADR-0683): a year inside chrono's range
+//! ([`DecodedDate`]'s, ADR-0683): a year inside chrono's range
 //! its date, a year outside it the civil fields, one walk serving both
 //! representations. The grammar this module states is the date part's
-//! alone: the part is the one split's ([`parse::split_date_time`]'s),
+//! alone: the part is the one split's ([`split::split_date_time`]'s),
 //! its edges already declined there, and the wall seam
-//! ([`parse::parse_wall`]) hands it to the ladder [`parse`] owns.
+//! ([`wall::parse_wall`]) hands it to the ladder [`parse`] owns.
 //! Every year slot reads through the one admission
 //! ([`parse::admissible_year`]) — the reference engine's expanded
 //! year, a sign plus one to nine digits or an unsigned four, kept at
@@ -21,15 +21,50 @@ use chrono::NaiveDate;
 
 use crate::Result;
 
-use super::arith::{civil_epoch_days, civil_from_days};
+use super::arith::{civil_epoch_days, civil_from_days, days_in_month};
 use super::construct::date_from_week;
 use super::field::first_month_of_quarter;
 use super::field_rules::check_day_of_week_value;
 use super::parse::{
-    admissible_year, chrono_year, is_civil_date, parse_dashed_calendar, DecodedDate, FieldGrammar,
+    admissible_year, chrono_year_max, chrono_year_min, parse_dashed_calendar, FieldGrammar,
     YearRule,
 };
 use super::weekday_from_i;
+
+/// Whether `(year, month, day)` names a proleptic-Gregorian calendar date
+/// for any `i64` year — the check chrono cannot make outside its own range.
+/// The far-year calendar check both civil readers state: the dashed
+/// decoder's ([`decode_strict_date`]'s) and the flexible ladder's
+/// ([`date_forms::civil_date_flexible`]'s).
+pub(super) fn is_civil_date(year: i64, month: u32, day: u32) -> bool {
+    days_in_month(year, month).is_some_and(|length| (1..=length).contains(&day))
+}
+
+/// The date part a strict dashed read decodes to — the date analogue of
+/// [`Wall`]: chrono's representation for a year inside its range, the
+/// civil fields for one outside it (ADR-0683's chrono-then-civil
+/// ladder, the date half of it). One decoder answers the range and
+/// calendar checks for both of its consumers — [`parse_date_str`] and
+/// the flexible ladder's widened rows ([`date_forms`]'s, which yield
+/// this same decode so one walk serves both representations) — and
+/// [`parse_date_str`] dispatches on the variant, [`civil_wall`] claims
+/// only the civil arm — so the split is stated once.
+pub(super) enum DecodedDate {
+    Chrono(NaiveDate),
+    Civil { year: i64, month: u32, day: u32 },
+}
+
+/// The year inside chrono's `NaiveDate` range as the `i32` that range
+/// proves it fits — `None` outside it, the civil side of the
+/// chrono-then-civil decode (ADR-0683). The one statement of the
+/// chrono/civil representation split and its one narrowing, consulted
+/// by the dashed decoder ([`decode_strict_date`]'s) and the flexible
+/// ladder's decode helpers (`date_forms`') alike.
+pub(super) fn chrono_year(year: i64) -> Option<i32> {
+    (i64::from(chrono_year_min())..=i64::from(chrono_year_max()))
+        .contains(&year)
+        .then(|| i32::try_from(year).expect("the range check admits only i32 years"))
+}
 
 /// The ISO quarter date form `±YYYYQn` — the first day of that quarter,
 /// as a built date (the fall-through family's contract, like the week
@@ -190,7 +225,7 @@ const DATE_FORMS: &[DateRow] = &[
 /// wall consumers alike. Every row reads the written spelling alone —
 /// the year slots through the one admission ([`admissible_year`]),
 /// the sign-free slots their own digit-run guards. The part this
-/// ladder sees is the one split's ([`parse::split_date_time`]'s) date
+/// ladder sees is the one split's ([`split::split_date_time`]'s) date
 /// part; the whole-literal entry has no whitespace
 /// ([`parse::parse_iso`]'s rule rejected it). The seam's [`YearRule`] threads through to the widened rows.
 pub(super) fn parse_date_flexible(s: &str, year_rule: YearRule) -> Result<Option<DecodedDate>> {

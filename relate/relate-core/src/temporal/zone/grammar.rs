@@ -16,7 +16,7 @@ use super::super::split_leading_sign;
 /// to the one offset grammar, and every reader of the fact consults this
 /// one table — [`parse_offset`]'s zero row and [`is_zone_designator`]
 /// here, the zone classifier (`zone_kind`), the literal's offset split
-/// (`parse.rs::split_offset`), and the pattern-directed offset reader
+/// (`split.rs::split_offset`), and the pattern-directed offset reader
 /// (`pattern/fields.rs`) — no site re-spells the pair.
 pub(in crate::temporal) const ZONE_DESIGNATOR_SPELLINGS: [char; 2] = ['Z', 'z'];
 

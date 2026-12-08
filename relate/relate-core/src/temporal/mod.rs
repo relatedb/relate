@@ -26,6 +26,7 @@ mod parse;
 mod pattern;
 mod rejection;
 mod relations;
+mod split;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -73,6 +74,7 @@ mod tests_year_width;
 #[cfg(test)]
 mod tests_zone;
 mod truncate;
+mod wall;
 mod zone;
 mod zoned;
 
