@@ -24,7 +24,7 @@ const INDEX: &str = "doc_e";
 const DIM: usize = 2;
 
 /// The DDL default factor (3.0) is below every measured floor; the scan must
-/// raise it to `COMPANION_MIN_EXPANSION` (16), not use 3.0.
+/// raise it to `COMPANION_MIN_EXPANSION`, not use 3.0.
 fn index(expansion: f64) -> String {
     format!(
         "CREATE VECTOR INDEX {INDEX} FOR (n:{LABEL}) ON (n.emb) \
