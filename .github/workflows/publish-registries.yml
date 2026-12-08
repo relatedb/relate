@@ -160,6 +160,13 @@ on:
         required: false
         type: boolean
         default: false
+      # ADR-0828: the recovery arm ADR-0750's job comment promised — a tag
+      # whose jars are already on Central re-publishes only the AAR.
+      maven-aar-only:
+        description: "Publish only the Android AAR: build and sign the Java client (verify), skip the jars' Central deploy — the recovery for a tag that already carries its jars (run with maven=true; ADR-0828)"
+        required: false
+        type: boolean
+        default: false
       repo-signing-dry-run:
         description: "sign the fixture repository metadata with the REPO_GPG_KEY secret against main, proving the secret matches the committed public key without publishing"
         required: false
@@ -763,6 +770,23 @@ jobs:
         with:
           ref: ${{ inputs.maven-dry-run && 'main' || needs.registry-owner.outputs.sha }}
 
+      # ADR-0828: the project follows the tag (ADR-0704's guarantee — the
+      # published version is the tag's pom), the publisher follows the
+      # dispatch: a sparse checkout of scripts/ from the dispatching
+      # commit, overlaid onto the tag tree, so a publisher bug fixed on
+      # main reaches the re-publish of an older tag whose own tree froze
+      # it (the v1.6.0 AAR recovery dispatched against a tag carrying the
+      # unfixed android-aar.sh and could not have succeeded either way).
+      # On the dry-run path the checkout above is already main, so the
+      # overlay is a no-op.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts
+          path: dispatch-scripts
+      - name: Overlay the dispatching commit's publisher scripts
+        run: cp -R dispatch-scripts/scripts/. scripts/
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -839,8 +863,14 @@ jobs:
           echo "$MAVEN_GPG_KEY" | base64 --decode | gpg --batch --import
           # The Central upload binds to `deploy`; `verify` stops after the
           # GPG signature, so a dry run exercises the profile end to end
-          # without reaching the registry.
-          if [ "${{ inputs.maven-dry-run }}" = "true" ]; then
+          # without reaching the registry. ADR-0828: the AAR-only arm
+          # shares the verify goal set — the classes, sources and javadoc
+          # the AAR assembles from are built and signed, the jars'
+          # deployment is not re-attempted for a version Central already
+          # carries (a duplicate deploy fails the Portal's validation
+          # after minting a dead deployment, ADR-0704's debris class).
+          if [ "${{ inputs.maven-dry-run }}" = "true" ] \
+            || [ "${{ inputs.maven-aar-only }}" = "true" ]; then
             mvn -B -f clients/java/pom.xml verify -Pcentral-publish \
               -Drelate.natives.dir="$PWD/natives"
           else
@@ -853,7 +883,9 @@ jobs:
       # and attestation-verified with the rest). The classes, sources and
       # javadoc are the Java jars' own build output from the step above.
       # Order matters on a re-run: the jars are already on Central by now,
-      # so recover an AAR-only failure with a dispatch that skips them.
+      # so recover an AAR-only failure with a `maven-aar-only=true`
+      # dispatch (ADR-0828) — this step publishes the AAR for real on
+      # every non-dry path.
       - name: Assemble and publish the Android archive
         env:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}

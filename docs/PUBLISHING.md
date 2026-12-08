@@ -334,6 +334,22 @@ and uploads with a Central Portal token, both stored as secrets in the
    (`autoPublish=true`, ADR-0630) — no Portal button; a failed
    validation fails the job. Published versions are immutable.
 
+   **A tag whose jars are already on Central but whose Android AAR is
+   missing** (the jars deploy first in the job, the AAR publishes
+   second — a failure in between publishes the jars and loses the AAR)
+   is recovered with the AAR-only arm (ADR-0828):
+
+   ```sh
+   gh workflow run publish-registries.yml -f tag=vX.Y.Z \
+     -f npm=false -f pypi=false -f crates-io=false -f maven-aar-only=true
+   ```
+
+   It builds and signs the Java client without re-deploying the jars
+   (a duplicate version fails Central's validation after minting a dead
+   deployment), and publishes the AAR with the publisher scripts from
+   the dispatching commit — the project still comes from the tag, so a
+   publisher bug fixed after the tag still reaches the recovery.
+
    **If the signing key or the Portal token is ever suspected leaked:
    rotate both, publish after.** A new Portal token is a one-liner
    (Portal → Account → Generate User Token, stored over
