@@ -56,6 +56,7 @@ mod query_type;
 mod resolve;
 mod rewrite;
 mod rewrite_exprs;
+mod rewrite_scopes;
 mod scan_order;
 mod stats;
 mod use_target;

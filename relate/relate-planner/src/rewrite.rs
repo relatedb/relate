@@ -9,11 +9,23 @@ use crate::order::order_patterns;
 use crate::stats::PatternStats;
 
 pub fn rewrite_part(clauses: &mut [Clause], stats: &dyn PatternStats) {
+    rewrite_part_with_outer(clauses, &[], &HashSet::new(), stats);
+}
+
+pub(crate) fn rewrite_part_with_outer(
+    clauses: &mut [Clause],
+    outer_scope: &[String],
+    outer_bound: &HashSet<String>,
+    stats: &dyn PatternStats,
+) {
     hoist_match_inline_where(clauses);
-    let introduced = push_match_where_down(clauses);
-    let mut scope: Vec<String> = Vec::new();
-    let mut bound = HashSet::new();
+    crate::rewrite_scopes::push_passthrough_with_where_down(clauses);
+    let introduced = push_match_where_down(clauses, outer_scope, outer_bound);
+    let mut scope: Vec<String> = outer_scope.to_vec();
+    let mut bound: HashSet<String> = outer_bound.clone();
     for (i, clause) in clauses.iter_mut().enumerate() {
+        let pre_scope = scope.clone();
+        let pre_bound = bound.clone();
         if let Clause::Match {
             patterns,
             where_clause,
@@ -31,12 +43,10 @@ pub fn rewrite_part(clauses: &mut [Clause], stats: &dyn PatternStats) {
             // through `advance_scope` below).
             order_patterns(patterns, &bound, where_clause.as_ref(), stats);
         }
-        if let Clause::CallSubquery { query, .. } = clause {
-            for part in &mut query.parts {
-                rewrite_part(&mut part.clauses, stats);
-            }
-        }
         advance_scope(&mut scope, &mut bound, clause, &introduced[i]);
+        crate::rewrite_scopes::rewrite_clause_subqueries(
+            clause, &pre_scope, &pre_bound, &scope, &bound, stats,
+        );
     }
 }
 
@@ -124,7 +134,11 @@ fn is_self_contained(node_var: Option<&SmallName>, expr: &Expr, peer_vars: &[Sma
 /// variable set is computed once where it is parked — the per-clause test
 /// is a containment check, never a re-walk. Returns each clause's recorded
 /// introductions so the caller's fold reads them without re-deriving.
-fn push_match_where_down(clauses: &mut [Clause]) -> Vec<Vec<String>> {
+fn push_match_where_down(
+    clauses: &mut [Clause],
+    outer_scope: &[String],
+    outer_bound: &HashSet<String>,
+) -> Vec<Vec<String>> {
     let n = clauses.len();
     let crossing: Vec<bool> = clauses
         .iter()
@@ -135,8 +149,8 @@ fn push_match_where_down(clauses: &mut [Clause]) -> Vec<Vec<String>> {
     let mut assignment: Vec<Vec<Option<usize>>> = vec![Vec::new(); n];
     let mut participates = vec![false; n];
     let mut introduced: Vec<Vec<String>> = Vec::with_capacity(n);
-    let mut scope: Vec<String> = Vec::new();
-    let mut bound = HashSet::new();
+    let mut scope: Vec<String> = outer_scope.to_vec();
+    let mut bound: HashSet<String> = outer_bound.clone();
     let mut i = 0;
     while i < n {
         // The walk is carved into segments: a run of crossing MATCHes, or
@@ -333,7 +347,7 @@ fn fold_where(
 
 /// Flatten an owned `AND` tree into `out`, left to right — the conjunct
 /// order `fold_where` folds and keeps in.
-fn flatten_into(expr: Expr, out: &mut Vec<Expr>) {
+pub(crate) fn flatten_into(expr: Expr, out: &mut Vec<Expr>) {
     match expr {
         Expr::Binary {
             op: BinaryOp::And,
