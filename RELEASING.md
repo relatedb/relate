@@ -806,6 +806,16 @@ skips — a direct dispatch still proves packaging and installation.
 
 ## Failure recovery
 
+- **A registry-publish failure (Maven Central, npm, PyPI, NuGet,
+  crates.io, Chocolatey):** the registry-touching step goes orange and
+  the release run stays green (ADR-0827) — the release itself is
+  complete, nothing in the run depends on the publish steps, and the
+  provenance and CA-compromise checks before them still fail red.
+  Recover with the `publish-registries.yml` dispatch against the tag,
+  enabling the registries that are outstanding; a registry rejects an
+  already-published version harmlessly. For a Central tag whose jars
+  are already published and only the AAR is missing, the AAR-only arm
+  applies (ADR-0828).
 - **Failed before the tag was pushed:** safe to re-dispatch the same bump.
   No tag exists to clean up. The version-bump commit may already be on
   `main`, but the version is recomputed from git tags, so a tagless rerun

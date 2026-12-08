@@ -2123,6 +2123,14 @@ jobs:
     uses: ./.github/workflows/publish-registries.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      # ADR-0827: a registry-publish failure is follow-up work, never a
+      # release failure — the called workflow's registry-touching steps
+      # go orange and this run stays green (a `uses:` job cannot carry
+      # `continue-on-error` itself, so the switch lives inside the
+      # called workflow, scoped to the publish steps). The
+      # publish-registries.yml dispatch against the tag recovers the
+      # outstanding publish.
+      blocking: false
       # Off on the chained path by construction (the called workflow
       # defaults it off too): a chained PyPI token names release.yml,
       # which PyPI structurally rejects — publish-pypi below owns the
@@ -2208,6 +2216,10 @@ jobs:
           done
 
       - name: Publish to PyPI
+        # ADR-0827: the registry touch alone is non-blocking — a publish
+        # failure is follow-up work, never a release failure; the
+        # provenance check and the CA-compromise patch above stay red.
+        continue-on-error: true
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/
@@ -2295,6 +2307,10 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Publish to NuGet
+        # ADR-0827: the registry touch alone is non-blocking — a publish
+        # failure is follow-up work, never a release failure; the
+        # provenance check and the OIDC login above stay red.
+        continue-on-error: true
         shell: bash
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
@@ -2336,6 +2352,10 @@ jobs:
     uses: ./.github/workflows/publish-registries.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      # ADR-0827: orange-only — a Maven failure is follow-up work, never
+      # a release failure; recover with the publish-registries.yml
+      # dispatch against the tag.
+      blocking: false
       maven: true
       npm: false
       pypi: false

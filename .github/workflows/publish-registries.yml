@@ -86,6 +86,20 @@ on:
         required: false
         type: boolean
         default: false
+      # ADR-0827: the release's chained calls pass false — a
+      # registry-publish failure is follow-up work, never a release
+      # failure, so the registry-touching steps below carry
+      # `continue-on-error: !inputs.blocking` and the release run stays
+      # green with the failed step orange. Default true: a direct dispatch
+      # (the recovery arm) wants its red. The switch is scoped to the
+      # publish steps, never the job — the provenance, CA-compromise and
+      # packaging steps before them fail red on every path. `uses:` jobs
+      # in the caller cannot carry `continue-on-error` themselves, which
+      # is why this switch lives here.
+      blocking:
+        required: false
+        type: boolean
+        default: true
     # The Maven Central credentials are repository secrets (ADR-0630):
     # a called workflow's `secrets` context carries only what its caller
     # forwards — repository secrets included; the v1.2.0 cut's call
@@ -213,6 +227,17 @@ on:
         required: false
         type: boolean
         default: false
+      # ADR-0827: leave true on a direct dispatch — the operator
+      # re-publishing by hand wants the red. False is the release's
+      # chained spelling (the registry-touching steps go orange, the
+      # release run stays green); the input must exist here too so
+      # `inputs.blocking` is defined on this trigger and not silently
+      # empty.
+      blocking:
+        description: "A publish failure fails the run (true) or only the publish step (false)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -347,12 +372,18 @@ jobs:
 
       - name: Publish to PyPI
         if: inputs.pypi-target == 'pypi'
+        # ADR-0827: the registry touch alone is non-blocking when the
+        # release chains this leg; everything above — provenance, the
+        # CA-compromise patch, the artifact checks — fails red on every
+        # path. A direct dispatch keeps its red (blocking: true).
+        continue-on-error: ${{ !inputs.blocking }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/
 
       - name: Publish to TestPyPI (dry run)
         if: inputs.pypi-target == 'testpypi'
+        continue-on-error: ${{ !inputs.blocking }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist/
@@ -420,8 +451,11 @@ jobs:
           done
 
       # Everything except the main package: the five platform packages
-      # plus the wasm bundle.
+      # plus the wasm bundle. ADR-0827: the registry touch is
+      # non-blocking when the release chains this leg; the provenance
+      # steps above stay red on every path.
       - uses: ./.github/actions/npm-publish
+        continue-on-error: ${{ !inputs.blocking }}
         with:
           dir: dist
           # The main package's tarball is relate-relate-<version>.tgz —
@@ -479,7 +513,11 @@ jobs:
             --source-ref refs/heads/main
           done
 
+      # ADR-0827: the registry touch is non-blocking when the release
+      # chains this leg; the provenance steps above stay red on every
+      # path.
       - uses: ./.github/actions/npm-publish
+        continue-on-error: ${{ !inputs.blocking }}
         with:
           dir: dist
           include: '^relate-relate-[0-9]'
@@ -544,6 +582,11 @@ jobs:
         if: ${{ !inputs.crates-io-dry-run }}
 
       - name: Publish in topological order
+        # ADR-0827: the registry touch is non-blocking when the release
+        # chains this leg; the CA-compromise patch above stays red on
+        # every path. The auth step keeps its red too — a token failure
+        # is a configuration problem, not a publish outcome.
+        continue-on-error: ${{ !inputs.blocking }}
         shell: bash
         env:
           DRY_RUN: ${{ inputs.crates-io-dry-run }}
@@ -694,6 +737,10 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Publish to NuGet
+        # ADR-0827: the registry touch is non-blocking when the release
+        # chains this leg; the provenance check and the OIDC login above
+        # stay red on every path.
+        continue-on-error: ${{ !inputs.blocking }}
         if: ${{ !inputs.nuget-dry-run }}
         shell: bash
         env:
@@ -812,6 +859,11 @@ jobs:
           done
 
       - name: Stage natives, import the signing key, run the publish profile
+        # ADR-0827: this step carries the Central upload, so it alone is
+        # non-blocking when the release chains this leg. The attestation
+        # verification in the download step above stays red on every
+        # path — swapped bytes never ride an orange step into Central.
+        continue-on-error: ${{ !inputs.blocking }}
         env:
           MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
@@ -887,6 +939,10 @@ jobs:
       # dispatch (ADR-0828) — this step publishes the AAR for real on
       # every non-dry path.
       - name: Assemble and publish the Android archive
+        # ADR-0827: this step carries the Portal upload — non-blocking
+        # when the release chains this leg, like the jars' upload step
+        # above.
+        continue-on-error: ${{ !inputs.blocking }}
         env:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
@@ -1037,6 +1093,10 @@ jobs:
       # API key secret is unset the push warns and stands down, and a push
       # that does run must succeed.
       - name: Push to the Chocolatey community repository
+        # ADR-0827: the registry touch is non-blocking when the release
+        # chains this leg; the pack and install-verify steps above stay
+        # red on every path.
+        continue-on-error: ${{ !inputs.blocking }}
         if: ${{ !inputs.chocolatey-dry-run }}
         shell: pwsh
         env:
