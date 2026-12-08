@@ -284,10 +284,10 @@ pub fn truncate(
             value, unit, extra,
         )?)),
         ClockKind::DateTime => {
-            let out = truncate_to_local(value, unit, extra)?;
+            let (base, out) = truncate_wall_clocks(value, unit, extra)?;
             let (out, resolved) = match extra.filter(|m| m.contains_key("timezone")) {
                 Some(m) => (out, offset_from_map(m, IanaAt::Local(out))?),
-                None => inherit_zone_at(value, truncate_to_local(value, unit, None)?, out)?,
+                None => inherit_zone_at(value, base, out)?,
             };
             let utc = sub_offset(out, resolved.offset)?;
             Ok(Temporal::DateTime {
@@ -393,15 +393,27 @@ fn truncate_to_local(
     unit: TruncUnit,
     extra: Option<&crate::value::ValueMap>,
 ) -> Result<NaiveDateTime> {
+    Ok(truncate_wall_clocks(value, unit, extra)?.1)
+}
+
+/// The truncated wall clock before the extras map and after it, from the one
+/// truncation pass: `(base, with extras)`. A zoned result re-reads its zone
+/// at both ([`inherit_zone_at`]).
+fn truncate_wall_clocks(
+    value: &Temporal,
+    unit: TruncUnit,
+    extra: Option<&crate::value::ValueMap>,
+) -> Result<(NaiveDateTime, NaiveDateTime)> {
     let dt = local_dt_of(value)?;
-    let mut out = truncate_date(dt.date(), unit)?.and_time(truncate_time(dt.time(), unit));
-    if let Some(m) = extra {
-        // The date extras read only the map's date fields, which the
-        // subsecond pre-merge never touches, so both halves read the one
-        // incoming map.
-        out = apply_date_extras(out.date(), m)?.and_time(apply_time_extras(out.time(), unit, m)?);
-    }
-    Ok(out)
+    let base = truncate_date(dt.date(), unit)?.and_time(truncate_time(dt.time(), unit));
+    let Some(m) = extra else {
+        return Ok((base, base));
+    };
+    // The date extras read only the map's date fields, which the
+    // subsecond pre-merge never touches, so both halves read the one
+    // incoming map.
+    let out = apply_date_extras(base.date(), m)?.and_time(apply_time_extras(base.time(), unit, m)?);
+    Ok((base, out))
 }
 
 /// The extras map's time fields over a truncated time: the below-unit
@@ -511,7 +523,7 @@ fn truncate_time(t: NaiveTime, unit: TruncUnit) -> NaiveTime {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{ref_date, ref_time};
+    use super::super::test_support::{component_map, ref_date, ref_time};
     use super::*;
     use chrono::{NaiveDate, NaiveTime};
 
@@ -665,16 +677,16 @@ mod tests {
         let value =
             super::super::parse::parse_iso("datetime", "2024-11-03T02:30:00[America/New_York]")
                 .unwrap();
-        let mut extras = crate::value::ValueMap::new();
-        extras.insert("hour".into(), Value::Int(1));
         let Temporal::DateTime { offset, .. } = truncate(
             ClockKind::DateTime,
             "hour",
             &value,
-            Some(&Value::Map(extras.into())),
+            Some(&component_map(&[("hour", Value::Int(1))])),
         )
         .unwrap() else {
-            panic!("a datetime");
+            panic!(
+                "hour-truncating 2024-11-03T02:30:00[America/New_York] with hour=1 is a datetime"
+            );
         };
         assert_eq!(offset, -5 * 3600);
     }
@@ -685,16 +697,17 @@ mod tests {
         let value =
             super::super::parse::parse_iso("datetime", "2024-03-10T12:00:00[America/New_York]")
                 .unwrap();
-        let mut extras = crate::value::ValueMap::new();
-        extras.insert("timezone".into(), Value::String("Europe/Stockholm".into()));
         let Temporal::DateTime { offset, zone, .. } = truncate(
             ClockKind::DateTime,
             "day",
             &value,
-            Some(&Value::Map(extras.into())),
+            Some(&component_map(&[(
+                "timezone",
+                Value::String("Europe/Stockholm".into()),
+            )])),
         )
         .unwrap() else {
-            panic!("a datetime");
+            panic!("day-truncating 2024-03-10T12:00:00[America/New_York] with a timezone is a datetime");
         };
         assert_eq!(offset, 3600);
         assert_eq!(zone.as_deref(), Some("Europe/Stockholm"));
