@@ -35,11 +35,11 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use relate::{Connection, Database, OpenMode, OpenOptions};
+use relate::{CloneOptions, Connection, Database, OpenMode, OpenOptions};
 
 use crate::abi::{
-    boundary_error_json, engine_error_json, panic_message, read_cstr, relate_status, report,
-    RenderedError,
+    boundary_error_json, engine_error_json, panic_message, read_bytes, read_cstr, relate_status,
+    report, RenderedError,
 };
 use crate::params::{self, relate_params};
 use crate::result::{pack_error_result, pack_result, relate_query_result};
@@ -117,7 +117,7 @@ unsafe fn guard<H: Guarded>(
 ) -> Result<(), RenderedError> {
     // SAFETY: forwarded contract.
     let handle = unsafe { admit(ptr)? };
-    contain(handle.poisoned(), || op(handle))
+    contain(Some(handle.poisoned()), || op(handle))
 }
 
 /// Run a database operation under `catch_unwind`, rejecting null or poisoned
@@ -161,29 +161,65 @@ where
     if handle.poisoned.load(Ordering::SeqCst) {
         return Err(boundary_error_json(POISONED_MESSAGE));
     }
-    contain(&handle.poisoned, || op(&mut c))
+    contain(Some(&handle.poisoned), || op(&mut c))
 }
 
-/// The containment skeleton every handle guard shares (ADR-0502 §2):
+/// The containment skeleton every guarded call shares (ADR-0502 §2):
 /// `op` runs under `catch_unwind`; its failure passes through, an unwind
-/// poisons the handle (every later call refuses without touching the
-/// possibly-inconsistent state) and reports the genericized panic
-/// message. The guards add their own null/poisoned rejection and lock
-/// acquisition around this. Plain safe code — the raw-pointer
-/// dereferences stay in the guards, where they belong; the reference
-/// `poisoned` belongs to the live handle `op` runs on by construction
-/// (the guard holds it).
+/// reports the genericized panic message and — when a handle is in
+/// play — poisons it, so every later call refuses without touching the
+/// possibly-inconsistent state. The guards pass their handle's poison
+/// flag; the no-handle entry points (the database opens, the bytes
+/// clone) pass `None`: a constructor that panics leaves nothing alive
+/// to poison. Plain safe code — the raw-pointer dereferences stay in
+/// the guards, where they belong; the reference `poisoned` belongs to
+/// the live handle `op` runs on by construction (the guard holds it).
 fn contain(
-    poisoned: &AtomicBool,
+    poisoned: Option<&AtomicBool>,
     op: impl FnOnce() -> Result<(), RenderedError>,
 ) -> Result<(), RenderedError> {
     match catch_unwind(AssertUnwindSafe(op)) {
         Ok(result) => result,
         Err(payload) => {
-            poisoned.store(true, Ordering::SeqCst);
+            if let Some(poisoned) = poisoned {
+                poisoned.store(true, Ordering::SeqCst);
+            }
             Err(boundary_error_json(&panic_message(payload)))
         }
     }
+}
+
+/// The constructor half every database-opening entry point shares
+/// (ADR-0502 §2): refuse a NULL out-param, pre-null it (a failed call
+/// leaves `*out` NULL), run `open` inside the boundary containment so a
+/// panic never unwinds across the FFI boundary, and box the opened
+/// database into `out` on success. The decode of the call's own
+/// arguments belongs to `open`, inside the containment.
+///
+/// # Safety
+/// `out` must be null or a writable out-param per the C header.
+unsafe fn open_into(
+    out: *mut *mut relate_database,
+    open: impl FnOnce() -> Result<Database, RenderedError>,
+) -> Result<(), RenderedError> {
+    if out.is_null() {
+        return Err(boundary_error_json("null out pointer"));
+    }
+    // SAFETY: `out` is non-null (checked above) and writable per the caller contract.
+    unsafe {
+        *out = ptr::null_mut();
+    }
+    contain(None, || {
+        let db = open()?;
+        // SAFETY: `out` is non-null (checked above) and writable per the caller contract.
+        unsafe {
+            *out = Box::into_raw(Box::new(relate_database {
+                db,
+                poisoned: AtomicBool::new(false),
+            }));
+        }
+        Ok(())
+    })
 }
 
 /// # Safety
@@ -193,36 +229,15 @@ unsafe fn database_open(
     out: *mut *mut relate_database,
     mode: OpenMode,
 ) -> Result<(), RenderedError> {
-    if out.is_null() {
-        return Err(boundary_error_json("null out pointer"));
-    }
-    // SAFETY: `out` is non-null (checked above) and writable per the caller contract.
-    unsafe {
-        *out = ptr::null_mut();
-    }
-    // Decode and open inside the guarded closure so a panic never unwinds
-    // across the FFI boundary.
-    match catch_unwind(AssertUnwindSafe(|| {
+    // The URI decodes inside the containment, like every boundary read.
+    let open = || {
         // SAFETY: `uri` is null or a valid C string per the caller
         // contract; the one decode idiom, like every other boundary read.
         let uri = unsafe { read_cstr(uri) }.map_err(|m| boundary_error_json(&m))?;
-        match Database::open_with(&uri, OpenOptions::with_mode(mode)) {
-            Ok(db) => {
-                // SAFETY: `out` is non-null (checked above) and writable per the caller contract.
-                unsafe {
-                    *out = Box::into_raw(Box::new(relate_database {
-                        db,
-                        poisoned: AtomicBool::new(false),
-                    }));
-                }
-                Ok(())
-            }
-            Err(e) => Err(engine_error_json(&e)),
-        }
-    })) {
-        Ok(result) => result,
-        Err(payload) => Err(boundary_error_json(&panic_message(payload))),
-    }
+        Database::open_with(&uri, OpenOptions::with_mode(mode)).map_err(|e| engine_error_json(&e))
+    };
+    // SAFETY: forwarded contract; `open_into` checks `out`.
+    unsafe { open_into(out, open) }
 }
 
 /// # Safety
@@ -247,6 +262,68 @@ pub unsafe extern "C" fn relate_database_open_read_only(
 ) -> relate_status {
     // SAFETY: forwarded to `database_open`, which checks `out` and `uri`.
     unsafe { report(database_open(uri, out, OpenMode::ReadOnly), error_json) }
+}
+
+/// The ephemeral bytes grammar (ADR-0835): the store a `.rl` bundle's
+/// bytes carry, opened as a read-only view with no host file, no lock
+/// and no filesystem touch. Writes and checkpoints refuse exactly like
+/// [`relate_database_open_read_only`]'s handle; the durable form of the
+/// same bytes is [`relate_database_clone_from_bytes`].
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_database_open_bytes(
+    ptr: *const u8,
+    len: usize,
+    out: *mut *mut relate_database,
+    error_json: *mut *mut c_char,
+) -> relate_status {
+    // The bytes decode inside the containment, under the
+    // trusted-length contract.
+    let open = || {
+        // SAFETY: `ptr` is null or valid for `len` bytes per the
+        // trusted-length contract.
+        let bytes =
+            unsafe { read_bytes(ptr, len, "pointer") }.map_err(|m| boundary_error_json(&m))?;
+        Database::open_bundle_bytes(bytes, OpenOptions::default())
+            .map_err(|e| engine_error_json(&e))
+    };
+    // SAFETY: forwarded contract; `open_into` checks `out`.
+    let result = unsafe { open_into(out, open) };
+    // SAFETY: `error_json` is null or a writable out-param per the caller contract.
+    unsafe { report(result, error_json) }
+}
+
+/// The durable-target bytes grammar (ADR-0835): the store a `.rl`
+/// bundle's bytes carry, published into a new store at `dest` by the
+/// clone machinery — `dest`'s suffix picks the format (a `.rl` bundle,
+/// else a Native directory), `dest` must not already exist, a failure
+/// removes what it created, and the clone is a writable store.
+///
+/// # Safety
+/// Pointer arguments must be null or valid for this call, matching the C header.
+#[no_mangle]
+pub unsafe extern "C" fn relate_database_clone_from_bytes(
+    ptr: *const u8,
+    len: usize,
+    dest: *const c_char,
+    error_json: *mut *mut c_char,
+) -> relate_status {
+    // The clone owns no handle, so there is nothing to poison: the whole
+    // call runs under the plain boundary containment.
+    let result = contain(None, || {
+        // SAFETY: `ptr` is null or valid for `len` bytes per the
+        // trusted-length contract.
+        let bytes =
+            unsafe { read_bytes(ptr, len, "pointer") }.map_err(|m| boundary_error_json(&m))?;
+        // SAFETY: `dest` is null or a valid C string per the caller contract.
+        let dest = unsafe { read_cstr(dest) }.map_err(|m| boundary_error_json(&m))?;
+        Database::clone_from_bytes(bytes, &dest, CloneOptions::default())
+            .map_err(|e| engine_error_json(&e))
+    });
+    // SAFETY: `error_json` is null or a writable out-param per the caller contract.
+    unsafe { report(result, error_json) }
 }
 
 /// # Safety

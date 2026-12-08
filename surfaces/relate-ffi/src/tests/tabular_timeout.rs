@@ -1,9 +1,9 @@
 use crate::abi::relate_status;
 use crate::relate_free_string;
 use crate::result::*;
-use crate::support::{cell, open_memory_db, run, str_of};
+use crate::support::{cell, open_memory_db, result_error_shape, run, str_of};
 use crate::tabular::*;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 
@@ -40,10 +40,8 @@ fn ffi_statement_timeout_cancels_and_clears() {
             relate_status::RELATE_OK
         ));
         assert_eq!(relate_result_is_error(failed), 1);
-        let shape = CStr::from_ptr(relate_result_error_json(failed))
-            .to_str()
-            .unwrap();
-        let shape: serde_json::Value = serde_json::from_str(shape).unwrap();
+        // SAFETY: the result is an error result, asserted above.
+        let shape = result_error_shape(failed);
         assert_eq!(
             shape["code"],
             "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"

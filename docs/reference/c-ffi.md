@@ -92,7 +92,9 @@ refusal conventions is
 
 - **Version / free** — `relate_abi_version`, `relate_free_string`
 - **Database / connection** — `relate_database_open`,
-  `relate_database_open_read_only`, `relate_database_close`,
+  `relate_database_open_read_only`, `relate_database_open_bytes`
+  (ADR-0835), `relate_database_clone_from_bytes` (ADR-0835),
+  `relate_database_close`,
   `relate_connect_namespace`, `relate_conn_set_namespace`,
   `relate_conn_set_statement_timeout`,
   `relate_disconnect`, `relate_checkpoint`

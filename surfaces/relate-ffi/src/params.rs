@@ -43,7 +43,9 @@ use relate_core::temporal::{canonical_zone_id, zone_offset_at, zone_offset_at_ut
 use relate_model::value::{IsoDuration, PointValue, VectorCoordKind};
 use relate_model::{CypherValue, IndexMap, VectorCoords};
 
-use crate::abi::{boundary_error_json, panic_message, read_cstr_bounded, relate_status, report};
+use crate::abi::{
+    boundary_error_json, panic_message, read_bytes, read_cstr_bounded, relate_status, report,
+};
 
 mod decode;
 use self::decode::{
@@ -409,20 +411,13 @@ pub unsafe extern "C" fn relate_params_put_string(
 ) -> relate_status {
     unsafe {
         put(p, name, error_json, |_| {
-            // A NULL buffer with no bytes is the canonical C spelling of the
-            // empty STRING — a marshalling layer may hand a
-            // zero-length buffer over as NULL. Bytes to read at NULL stays
-            // the refusal; an explicit null is `relate_params_put_null`.
-            if v.is_null() {
-                if len == 0 {
-                    return value(CypherValue::Str(String::new()));
-                }
-                return Err("null string value".to_string());
-            }
+            // The budget check refuses before the caller's buffer is
+            // touched; the NULL rule is the one buffer decode's — NULL
+            // with no bytes binds the empty STRING, an explicit null is
+            // `relate_params_put_null`.
             pre_copy_bound(len, "string parameter")?;
-            // SAFETY: `v` is non-null and points to `len` bytes per the
-            // contract.
-            let bytes = std::slice::from_raw_parts(v.cast::<u8>(), len);
+            // SAFETY: `v` is null or points to `len` bytes per the contract.
+            let bytes = read_bytes(v.cast::<u8>(), len, "string value")?;
             let s = std::str::from_utf8(bytes).map_err(|_| "invalid utf-8".to_string())?;
             Ok((Entry::Value(CypherValue::Str(s.to_string())), len))
         })

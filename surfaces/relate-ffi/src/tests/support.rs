@@ -18,17 +18,30 @@ use crate::value::*;
 /// The returned handle is owned by the caller and must be freed with
 /// `relate_database_close`.
 pub(crate) unsafe fn open_memory_db() -> *mut relate_database {
-    let uri = CString::new(":memory:").unwrap();
+    unsafe { open_db(":memory:") }
+}
+
+/// `relate_database_open` on `uri`, asserting success — the URI spelling
+/// of [`open_with`]'s open call.
+///
+/// # Safety
+/// The returned handle is owned by the caller and must be freed with
+/// `relate_database_close`.
+unsafe fn open_db(uri: &str) -> *mut relate_database {
+    let uri = CString::new(uri).unwrap();
+    // SAFETY: test drives the FFI with out-params it owns.
+    unsafe { open_with(|out| relate_database_open(uri.as_ptr(), out, ptr::null_mut())) }
+}
+
+/// The open half every opener shares, keyed on the open call: run
+/// `open` against a null `db` out-param and assert `RELATE_OK` — no
+/// connection. The returned handle is owned by the caller; the FFI
+/// call inside `open` is what its closure's own context must justify.
+fn open_with(
+    open: impl FnOnce(*mut *mut relate_database) -> relate_status,
+) -> *mut relate_database {
     let mut db: *mut relate_database = ptr::null_mut();
-    // SAFETY: test drives the FFI with out-params it owns; the NULL
-    // error_json out-param opts out of the detail the success assert
-    // already covers.
-    unsafe {
-        assert!(matches!(
-            relate_database_open(uri.as_ptr(), &mut db, ptr::null_mut()),
-            relate_status::RELATE_OK
-        ));
-    }
+    assert!(matches!(open(&mut db), relate_status::RELATE_OK));
     db
 }
 
@@ -40,6 +53,16 @@ pub(crate) unsafe fn open_memory_db() -> *mut relate_database {
 /// `relate_disconnect` and `relate_database_close`.
 pub(crate) unsafe fn open_memory() -> (*mut relate_database, *mut relate_connection) {
     let db = unsafe { open_memory_db() };
+    (db, unsafe { connect_default(db) })
+}
+
+/// Connect `db`'s default-namespace connection, asserting success — the
+/// shared tail of the openers above.
+///
+/// # Safety
+/// `db` must be a live handle; the returned connection is owned by the
+/// caller and must be freed with `relate_disconnect`.
+unsafe fn connect_default(db: *mut relate_database) -> *mut relate_connection {
     let mut conn: *mut relate_connection = ptr::null_mut();
     // SAFETY: test drives the FFI with an out-param it owns.
     unsafe {
@@ -49,7 +72,7 @@ pub(crate) unsafe fn open_memory() -> (*mut relate_database, *mut relate_connect
             relate_status::RELATE_OK
         ));
     }
-    (db, conn)
+    conn
 }
 
 /// An owning `:memory:` session: one database and its default-namespace
@@ -64,10 +87,47 @@ pub(crate) struct Session {
 impl Session {
     /// Open the session, asserting success.
     pub(crate) fn open() -> Self {
-        // SAFETY: the session owns the handles `open_memory` returns and
-        // frees each exactly once in `drop`.
-        let (db, conn) = unsafe { open_memory() };
-        Session { db, conn }
+        // SAFETY: the session takes ownership of the handle
+        // `open_memory_db` returns and frees it in `drop`.
+        unsafe { Self::from_db(open_memory_db()) }
+    }
+
+    /// [`Session::open`] over an arbitrary store URI — a `.rl` path, a
+    /// Native directory — for suites whose grammar is not `:memory:`.
+    pub(crate) fn open_uri(uri: &str) -> Self {
+        // SAFETY: the session takes ownership of the handle `open_db`
+        // returns and frees it in `drop`.
+        unsafe { Self::from_db(open_db(uri)) }
+    }
+
+    /// [`Session::open`] over a `.rl` bundle's bytes (ADR-0835) — the
+    /// ephemeral read-only grammar.
+    pub(crate) fn open_bytes(bytes: &[u8]) -> Self {
+        // SAFETY: test drives the FFI with a buffer it owns for the
+        // call's duration; the session takes ownership of the handles
+        // and frees them in `drop`.
+        unsafe {
+            Self::from_db(open_with(|out| {
+                relate_database_open_bytes(bytes.as_ptr(), bytes.len(), out, ptr::null_mut())
+            }))
+        }
+    }
+
+    /// The assembly seam every session opener above shares: connect the
+    /// default namespace over an opened database and take both handles.
+    /// The tuple opener `open_memory` keeps its own pair for suites
+    /// that want raw handles.
+    ///
+    /// # Safety
+    /// `db` must be a live handle the caller transfers to the session,
+    /// which frees it in `drop`.
+    unsafe fn from_db(db: *mut relate_database) -> Self {
+        // SAFETY: `db` is live per the contract; the session owns both
+        // handles and frees them in `drop`.
+        unsafe {
+            let conn = connect_default(db);
+            Session { db, conn }
+        }
     }
 
     /// The borrowed raw handles; valid until the session drops.
@@ -231,6 +291,29 @@ pub(crate) unsafe fn component(
         relate_status::RELATE_OK
     ));
     out
+}
+
+/// Assert the error shape's message carries `part` — the one
+/// message-token check, both channels' asserts in one form.
+pub(crate) fn require_message(shape: &serde_json::Value, what: &str, part: &str) {
+    assert!(
+        shape["message"].as_str().is_some_and(|m| m.contains(part)),
+        "{what}: expected the message to carry '{part}': {shape}"
+    );
+}
+
+/// An error result's ADR-0502 §2 shape, parsed — the result-owned
+/// channel's read (no free), the mirror of [`take_error_json`]'s
+/// caller-owned one.
+///
+/// # Safety
+/// `result` must be a live error result.
+pub(crate) unsafe fn result_error_shape(result: *mut relate_query_result) -> serde_json::Value {
+    // SAFETY: the result owns the string for this read.
+    unsafe {
+        let json = text(relate_result_error_json(result));
+        serde_json::from_str(&json).expect("the error channel carries JSON")
+    }
 }
 
 /// Take a caller-owned `error_json` out-param string, parse it as the

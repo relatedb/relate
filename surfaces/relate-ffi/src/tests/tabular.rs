@@ -1,9 +1,11 @@
 use crate::abi::relate_status;
 use crate::result::*;
-use crate::support::{cell, int_of, open_memory, run, take_error_json, Session};
+use crate::support::{
+    cell, int_of, open_memory, result_error_shape, run, take_error_json, Session,
+};
 use crate::tabular::*;
 use relate::INTERNAL_MESSAGE;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 
@@ -276,10 +278,8 @@ fn ffi_read_only_open_rejects_writes() {
             relate_status::RELATE_OK
         ));
         assert_eq!(relate_result_is_error(failed), 1);
-        let shape = CStr::from_ptr(relate_result_error_json(failed))
-            .to_str()
-            .unwrap();
-        let shape: serde_json::Value = serde_json::from_str(shape).unwrap();
+        // SAFETY: the result is an error result, asserted above.
+        let shape = result_error_shape(failed);
         assert!(
             shape["message"]
                 .as_str()

@@ -116,6 +116,10 @@ mod error_shape_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/bundle_bytes.rs"]
+mod bundle_bytes_tests;
+
+#[cfg(test)]
 #[path = "tests/tabular.rs"]
 mod tabular_tests;
 

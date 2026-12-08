@@ -148,6 +148,48 @@ relate_status relate_database_open(const char *uri, relate_database *out, char *
  * with "database is read-only".
  */
 relate_status relate_database_open_read_only(const char *uri, relate_database *out, char **error_json);
+
+/*
+ * The ephemeral bytes grammar (ADR-0835): open the store a .rl bundle's
+ * bytes carry — the exact contents of a .rl single-file bundle, a
+ * downloaded file, an attachment, an in-process buffer — as a read-only
+ * view with no host file, no lock and no filesystem touch on the source
+ * side. The snapshot loads, any in-bundle WAL past the checkpoint
+ * replays, and the bytes are released once the load completes: the
+ * handle keeps nothing of the buffer, which is read-only input. Reads
+ * succeed; writes and checkpoints fail with "database is read-only"
+ * exactly like relate_database_open_read_only. A writable store from
+ * the same bytes is relate_database_clone_from_bytes below.
+ *
+ * ptr/len follow the params builder's trusted-length contract: the
+ * buffer behind ptr must hold len bytes — a short buffer is undefined
+ * behaviour the library cannot detect. A NULL ptr with len 0 is the
+ * canonical C spelling of the empty buffer (the engine refuses it as a
+ * store); a NULL ptr with bytes to read is a refused call.
+ *
+ * On RELATE_ERROR, *out is NULL and *error_json (unless the out-param
+ * itself is NULL) carries the ADR-0502 §2 shape; free it with
+ * relate_free_string().
+ */
+relate_status relate_database_open_bytes(const uint8_t *ptr, size_t len, relate_database *out, char **error_json);
+
+/*
+ * The durable-target bytes grammar (ADR-0835): publish the store a .rl
+ * bundle's bytes carry into a new store at dest — the same bytes
+ * relate_database_open_bytes reads, cloned through the engine's clone
+ * machinery. dest follows the suffix rule of every store destination:
+ * a path ending .rl (or the legacy .cl) is a single-file bundle,
+ * anything else a Native directory. dest must not already exist; a
+ * failure after dest is created removes it; the clone is a writable
+ * store whose next commit is the loaded sequence plus one. The source
+ * bytes are validated before dest is created — a refused source never
+ * leaves a destination behind.
+ *
+ * ptr/len carry relate_database_open_bytes's trusted-length contract and
+ * NULL rule. Same error channel rules: on RELATE_ERROR *error_json
+ * carries the shape.
+ */
+relate_status relate_database_clone_from_bytes(const uint8_t *ptr, size_t len, const char *dest, char **error_json);
 relate_status relate_database_close(relate_database db);
 
 /*

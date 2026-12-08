@@ -210,6 +210,37 @@ pub(crate) unsafe fn read_cstr_bounded(
     Err(format!("{what} exceeds the {cap}-byte limit"))
 }
 
+/// Read a length-bounded buffer argument — the one buffer decode the
+/// bundle-bytes grammars (ADR-0835) and the params builder's string and
+/// vector arguments share — under the trusted-length contract: the
+/// buffer behind `ptr` must hold `len` elements, and a short buffer is
+/// undefined behaviour Rust cannot detect. The NULL rule has one home
+/// here: an empty read never touches the pointer, and a NULL pointer
+/// with elements to read fails with `null {what}` (the refusal's noun,
+/// like [`read_cstr_bounded`]'s) — a NULL pointer with no elements is
+/// the canonical C spelling of the empty buffer. The returned slice
+/// borrows the caller's buffer and is valid exactly as long as this
+/// function's safety contract holds.
+///
+/// # Safety
+/// `ptr` must be null, or non-null and valid for `len` elements for the
+/// duration of the returned borrow.
+pub(crate) unsafe fn read_bytes<'a, T>(
+    ptr: *const T,
+    len: usize,
+    what: &str,
+) -> Result<&'a [T], String> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err(format!("null {what}"));
+    }
+    // SAFETY: `ptr` is non-null (checked above) and valid for `len`
+    // elements per the trusted-length contract.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
 /// Report a guarded call's outcome on the v2 error channel (ADR-0502 §2):
 /// success passes through as `RELATE_OK`; a failure fills the caller's
 /// trailing `char **error_json` out-param with the rendered error shape —

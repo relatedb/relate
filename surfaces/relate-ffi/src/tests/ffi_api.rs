@@ -6,13 +6,15 @@ use crate::result::{
     relate_result_plan_json, relate_result_query_type, relate_result_stats, relate_row_count,
     relate_value_at,
 };
-use crate::support::{cell, int_of, open_memory, run, take_error_json, Session};
+use crate::support::{
+    cell, int_of, open_memory, result_error_shape, run, take_error_json, Session,
+};
 use crate::tabular::{
     guard_conn, relate_conn_begin, relate_conn_commit, relate_connect_namespace,
     relate_database_close, relate_database_open, relate_disconnect, relate_query_params,
 };
 use relate::{error_info, Error};
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::ptr;
 
 /// `relate_abi_version` reports the typed ABI (ADR-0502 §8): 2.
@@ -51,10 +53,8 @@ fn ffi_statement_failure_rides_the_result_with_the_engine_classification() {
         assert!(error_json.is_null());
         assert!(!result.is_null());
         assert_eq!(relate_result_is_error(result), 1);
-        let shape = CStr::from_ptr(relate_result_error_json(result))
-            .to_str()
-            .unwrap();
-        let shape: serde_json::Value = serde_json::from_str(shape).unwrap();
+        // SAFETY: the result is an error result, asserted above.
+        let shape = result_error_shape(result);
         // The classification is the engine's own for the syntax class —
         // read off `error_info`, not re-derived here.
         let expected = error_info(&Error::Syntax("INVALID QUERY !!!".to_string()));

@@ -60,6 +60,12 @@ internal static unsafe partial class NativeMethods
     internal static partial RelateStatus relate_database_open_read_only(string uri, out DatabaseHandle db, nint* errorJson);
 
     [LibraryImport(LibraryName)]
+    internal static partial RelateStatus relate_database_open_bytes(byte* ptr, nuint len, out DatabaseHandle db, nint* errorJson);
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial RelateStatus relate_database_clone_from_bytes(byte* ptr, nuint len, string dest, nint* errorJson);
+
+    [LibraryImport(LibraryName)]
     internal static partial RelateStatus relate_database_close(nint db);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]

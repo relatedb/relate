@@ -32,6 +32,17 @@ The v2 shape (ADR-0502):
   ADR-0310): `relate_result_bookmark` after an auto-commit write,
   `relate_conn_commit`'s `bookmark_out` for an explicit transaction.
 
+A `.rl` bundle's bytes reach the ABI with no host file (ADR-0835):
+`relate_database_open_bytes(ptr, len, &db, &err)` opens the store the
+bytes carry as a read-only view — a downloaded artifact, an attachment,
+an in-process buffer — with no lock and no filesystem touch on the
+source side, and `relate_database_clone_from_bytes(ptr, len, dest, &err)`
+publishes the same bytes into a new writable store at `dest`. The two
+are the bytes grammars of the path open and the clone: the buffer
+follows the params builder's trusted-length contract, a refused source
+never creates a destination, and a writable store comes only from the
+clone. See the [compiled bundle-bytes example](examples/bundle_bytes.c).
+
 Every store has the fixed namespaces `neo4j` and `system` (ADR-0116,
 ADR-0830). A connection's session namespace — `neo4j`
 by default — is where statements without a `USE` clause run.
@@ -67,6 +78,6 @@ carries `[]` — `relate_result_notifications` returns it. See the
 
 Compiled, runnable samples for every part of the contract — the two error
 channels, a complete recursive walker, the params builder, bookmarks,
-transactions, namespaces, metadata, notifications, plans — live in
-[`examples/`](examples/); CI compiles and runs each one. The precise
-contract is [`spec.md`](spec.md).
+transactions, namespaces, metadata, notifications, plans, the
+bundle-bytes grammars — live in [`examples/`](examples/); CI compiles and
+runs each one. The precise contract is [`spec.md`](spec.md).

@@ -14,7 +14,7 @@ use relate_core::temporal::{zone_region, ZoneError, MAX_OFFSET_SECONDS};
 use relate_model::value::VectorCoordKind;
 
 use super::MAX_PARAM_NAME_BYTES;
-use crate::abi::read_cstr_bounded;
+use crate::abi::{read_bytes, read_cstr_bounded};
 
 /// A calendar date from components; out of range refuses.
 pub(super) fn calendar_date(year: i64, month: i64, day: i64) -> Result<NaiveDate, String> {
@@ -108,23 +108,17 @@ pub(super) unsafe fn vector_dtype(dtype: *const c_char) -> Result<VectorCoordKin
 }
 
 /// A vector's coordinates, copied out of the caller's buffer; NULL is
-/// allowed only for dimension 0. The copy happens inside the call, so no
-/// borrow of caller memory outlives it.
+/// allowed only for dimension 0 (the one buffer decode's rule). The
+/// copy happens inside the call, so no borrow of caller memory
+/// outlives it.
 ///
 /// # Safety
 /// `values` must be null or point to `dim` readable elements for the
 /// duration of this call.
 pub(super) unsafe fn coordinates<T: Copy>(values: *const T, dim: usize) -> Result<Vec<T>, String> {
-    if dim == 0 {
-        return Ok(Vec::new());
-    }
-    if values.is_null() {
-        return Err("null vector coordinates".to_string());
-    }
-    // SAFETY: `values` is non-null and points to `dim` elements readable
-    // for this call per the contract; the slice dies at the end of this
-    // statement, after `to_vec` copies it.
-    Ok(unsafe { std::slice::from_raw_parts(values, dim) }.to_vec())
+    // SAFETY: `values` is null or points to `dim` readable elements per
+    // the contract; the copy below ends the borrow inside this call.
+    Ok(unsafe { read_bytes(values, dim, "vector coordinates")?.to_vec() })
 }
 
 /// The local date-time a DATETIME / LOCAL_DATETIME putter names.
