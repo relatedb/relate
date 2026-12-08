@@ -394,14 +394,16 @@ pub fn is_ontology_store_op(name: &str) -> bool {
 }
 
 /// Whether `CALL name` **could** write — the namespace gate's question: a
-/// store-registered procedure or a built-in flagged `writes` in the
+/// store-registered procedure or a built-in flagged `writes` or
+/// `writes_files` (the store's files, `db.checkpoint`, ADR-0839) in the
 /// canonical signature registry (ADR-0116 §4). The gate must never admit a
 /// callable to a read view, so registration alone counts.
 ///
 /// Its consumer is the facade's namespace write gate (`relate::gate`,
 /// which injects this as the `is_write_procedure` closure the planner's
 /// `is_write` and `plan` take — the planner cannot depend on this registry).
-/// The ADR-0402 effect asks the narrower question, `call_writes_store`.
+/// The ADR-0402 effect asks the narrower question, `call_writes_store`,
+/// which counts `writes` only: a files write is no graph write attempt.
 pub fn call_is_write(graph: &crate::graph::Graph, name: &str) -> bool {
     graph.has_procedure(name)
         || builtin_procedure_signature(name)
