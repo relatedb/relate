@@ -288,11 +288,7 @@ fn call_operand_check(call: &FunctionCallExpr) -> Option<BooleanOperandCheck> {
     // fold never evaluates would escape — so the policy surfaces it
     // here, the arithmetic operand error's pass-through shape.
     misshapen_aggregate(call).map(|kind| {
-        BooleanOperandCheck::OperandMismatch(aggregate_arity_rejection(
-            kind.arity(),
-            &name,
-            call.args.len(),
-        ))
+        BooleanOperandCheck::OperandMismatch(aggregate_arity_rejection(kind.arity(), call))
     })
 }
 

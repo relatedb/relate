@@ -277,6 +277,9 @@ fn string_range_subscripts_are_compile_time_type_errors() {
         "RETURN ('abc')[1..] AS c",
         // A constant string concatenation is a decided STRING type.
         "RETURN ('a' + 'bc')[1..] AS c",
+        // A `||` of two decided STRINGs is a decided STRING.
+        "RETURN ('a' || 'b')[1..] AS c",
+        "RETURN (('a' || 'b') || 'c')[1..2] AS c",
         // The walk reaches the subscript inside a call argument.
         "RETURN coalesce('abc'[1..], 'x') AS c",
     ] {
@@ -300,6 +303,12 @@ fn range_subscript_operands_the_string_rule_leaves_alone() {
         "RETURN null[1..] AS c",
         // The single-index STRING form keeps its runtime rejection.
         "RETURN 'abc'[1] AS c",
+        // A `||` of two lists is a list; of an undecided side, or of
+        // two non-string types, the runtime's.
+        "RETURN ([1] || [2])[1..] AS c",
+        "WITH 'a' AS s RETURN (s || 'b')[1..] AS c",
+        "RETURN ('a' || $p)[1..] AS c",
+        "RETURN (null || null)[1..] AS c",
         // Row-decided operand types keep the runtime slice.
         "WITH head(['abc', 'x']) AS s RETURN s[1..] AS c",
         "RETURN $p[1..] AS c",

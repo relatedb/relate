@@ -13,7 +13,7 @@
 use crate::common;
 
 use common::builtin_arguments::assert_compile_time_rejected;
-use common::{connection, params, scalar_one};
+use common::{connection, params, refused_literal, scalar_one};
 use relate::{PlanCacheOutcome, Value};
 
 /// The plan cache's literal templates never smuggle a mistyped literal
@@ -531,4 +531,100 @@ fn a_deep_operator_chain_over_a_multi_pinned_alias_folds_in_linear_time() {
          the generous bound: {:?}",
         started.elapsed()
     );
+}
+
+/// The warm/probe script the list-subscript hit-veto tests share: the
+/// `warm` statement runs twice (its template is cached), then the `probe`
+/// — the same template under an element the cold compile rejects — is
+/// refused with the mismatch `sentence`, never served from the cache.
+fn assert_warm_hit_never_serves(warm: &str, probe: &str, sentence: &str) {
+    let mut conn = connection();
+    for _ in 0..2 {
+        conn.query(warm).unwrap();
+    }
+    let err = refused_literal(&mut conn, probe).to_string();
+    assert!(err.contains(sentence), "`{probe}`: {err}");
+}
+
+/// A cached plan for a numeric element never serves a statement whose
+/// element the cold compile rejects (ADR-0789): the shared template's
+/// hit is vetoed even where the run itself would raise nothing — an
+/// out-of-range index, no rows.
+#[test]
+fn a_list_subscript_hit_never_serves_a_rejected_element() {
+    for (warm, probe) in [
+        ("RETURN [1][5] * 2 AS r", "RETURN ['a'][5] * 2 AS r"),
+        (
+            "UNWIND [] AS y RETURN [1][0] * 2 AS r",
+            "UNWIND [] AS y RETURN ['a'][0] * 2 AS r",
+        ),
+        (
+            "RETURN coalesce([1][5]) * 2 AS r",
+            "RETURN coalesce(['a'][5]) * 2 AS r",
+        ),
+        (
+            "RETURN head([[1]])[5] * 2 AS r",
+            "RETURN head([['a']])[5] * 2 AS r",
+        ),
+        (
+            "WITH [1][5] AS a RETURN a * 2 AS r",
+            "WITH ['a'][5] AS a RETURN a * 2 AS r",
+        ),
+        (
+            "UNWIND [1] AS x RETURN collect(x)[5] * 2 AS r",
+            "UNWIND ['a'] AS x RETURN collect(x)[5] * 2 AS r",
+        ),
+        (
+            "UNWIND [1] AS x WITH collect(x) AS l RETURN l[5] * 2 AS r",
+            "UNWIND ['a'] AS x WITH collect(x) AS l RETURN l[5] * 2 AS r",
+        ),
+        (
+            "UNWIND [] AS y WITH [[1]] AS l WITH head(l) AS x RETURN x[0] * 2 AS r",
+            "UNWIND [] AS y WITH [['a']] AS l WITH head(l) AS x RETURN x[0] * 2 AS r",
+        ),
+        (
+            "UNWIND [] AS y WITH [1] AS l RETURN l[0..1][0] * 2 AS r",
+            "UNWIND [] AS y WITH ['a'] AS l RETURN l[0..1][0] * 2 AS r",
+        ),
+    ] {
+        assert_warm_hit_never_serves(
+            warm,
+            probe,
+            "Type mismatch: expected Float, Integer or Duration but was String",
+        );
+    }
+}
+
+/// The predicate-root twin: a cached `[true]` element never serves the
+/// integer element's statement, whose cold compile names the mismatch.
+#[test]
+fn a_list_subscript_predicate_hit_never_serves_a_rejected_element() {
+    assert_warm_hit_never_serves(
+        "UNWIND [] AS y WITH [true] AS l WHERE l[0] RETURN 1 AS r",
+        "UNWIND [] AS y WITH [1] AS l WHERE l[0] RETURN 1 AS r",
+        "Type mismatch: expected Boolean but was Integer",
+    );
+}
+
+/// A cached list concatenation's range slice never serves the
+/// same-shaped statement whose operands are strings, which the cold
+/// compile rejects (a decided STRING under a range subscript). The
+/// normalizer types a scalar literal into the template key, so this
+/// probe is refused by a differing key, not by the hit veto: the veto's
+/// `||` fold is pinned where it can run, by `hit_veto`'s own unit test
+/// (`a_concat_folds_through_the_core_operator_table`).
+#[test]
+fn a_concat_range_slice_hit_never_serves_a_string_operand() {
+    for (warm, probe) in [
+        (
+            "RETURN ([1] || [2])[1..] AS r",
+            "RETURN ('a' || 'b')[1..] AS r",
+        ),
+        (
+            "UNWIND [] AS y RETURN ([1] || [2])[0..1] AS r",
+            "UNWIND [] AS y RETURN ('a' || 'b')[0..1] AS r",
+        ),
+    ] {
+        assert_warm_hit_never_serves(warm, probe, relate_core::SUBSCRIPT_LIST_OR_MAP_DETAIL);
+    }
 }

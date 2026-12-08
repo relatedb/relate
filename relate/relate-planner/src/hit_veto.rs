@@ -112,15 +112,18 @@ fn plan_has_bound_list_subscript(
 }
 
 /// Whether `expr` subscripts a list whose uniform element kind the
-/// values decide: its base's pinned kinds carry a decorated list (a
-/// `head()`/`last()` base through the pin model's element return). A
-/// subscript over a subscript is judged at the inner node by the
-/// caller's subtree walk.
+/// values decide: the root of its subscript chain (`l[0..1][0]` reads
+/// `l`, stripped once) carries a decorated list in its pinned kinds (a
+/// `head()`/`last()` root through the pin model's element return).
 fn bound_list_subscript(expr: &Expr, pins: &[ValuePin], params: &BTreeMap<String, Value>) -> bool {
-    let (Expr::Subscript { expr: base, .. } | Expr::Slice { expr: base, .. }) = expr else {
+    if !matches!(expr, Expr::Subscript { .. } | Expr::Slice { .. }) {
         return false;
-    };
-    pinned_arg_kinds(base, pins, params)
+    }
+    let mut root = expr;
+    while let Expr::Subscript { expr: base, .. } | Expr::Slice { expr: base, .. } = root {
+        root = base;
+    }
+    pinned_arg_kinds(root, pins, params)
         .iter()
         .any(|kind| matches!(kind, StaticArgKind::List(Some(_))))
 }
@@ -445,17 +448,21 @@ fn pinned_fold_kinds(expr: &Expr, pins: &[ValuePin]) -> Vec<LiteralValueKind> {
                     .into_iter()
                     .collect::<Vec<_>>()
             }
-            // The spellings the twin's fold declines: the parser's
-            // distinct `In`, and the concatenation, whose `as_str`
-            // token is not the variant's arithmetic spelling.
-            BinaryOp::In | BinaryOp::Concat => Vec::new(),
-            // Everything else — the arithmetic family, and the string
-            // predicates the core table declines — folds through the
-            // one core table by the token spelling, over the operands'
-            // deduplicated candidate cross product (bounded by the
-            // vocabulary before this node's own dedup).
+            // The parser's distinct `In`, which the twin's own fold
+            // declines.
+            BinaryOp::In => Vec::new(),
+            // Everything else — the arithmetic family, the `||`
+            // concatenation, and the string predicates the core table
+            // declines — folds through the one core table by the token
+            // spelling, over the operands' deduplicated candidate cross
+            // product (bounded by the vocabulary before this node's own
+            // dedup). The concatenation is spelled `||` here: the IR's
+            // `as_str` answers the arithmetic `+` token for the variant.
             _ => {
-                let op = binary_op.as_str();
+                let op = match binary_op {
+                    BinaryOp::Concat => "||",
+                    other => other.as_str(),
+                };
                 let lefts = pinned_fold_kinds(left, pins);
                 let rights = pinned_fold_kinds(right, pins);
                 lefts
@@ -747,4 +754,41 @@ fn bound_arg_rejects(
     pinned_arg_kinds(arg, pins, params)
         .into_iter()
         .any(|kind| relate_core::static_input_rejection(signature, position, &kind).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn concat(left: Expr, right: Expr) -> Expr {
+        Expr::Binary {
+            op: BinaryOp::Concat,
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+
+    /// The `||` concatenation folds through the one core operator table
+    /// (the cold compile's own rule): two strings make a STRING, two
+    /// lists a LIST, any other pair is undecided — never the arithmetic
+    /// `+` spelling's answer for the variant.
+    #[test]
+    fn a_concat_folds_through_the_core_operator_table() {
+        let string = || Expr::String("a".into());
+        let list = || Expr::List(vec![Expr::Int(1)]);
+        for (expr, want) in [
+            (concat(string(), string()), vec![LiteralValueKind::String]),
+            (concat(list(), list()), vec![LiteralValueKind::List]),
+            (concat(string(), list()), vec![]),
+            (concat(string(), Expr::Null), vec![]),
+            (concat(string(), Expr::Int(1)), vec![]),
+            // Nested: the inner pair decides the outer.
+            (
+                concat(concat(string(), string()), string()),
+                vec![LiteralValueKind::String],
+            ),
+        ] {
+            assert_eq!(pinned_fold_kinds(&expr, &[]), want, "{expr:?}");
+        }
+    }
 }

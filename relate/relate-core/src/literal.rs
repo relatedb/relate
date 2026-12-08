@@ -131,8 +131,9 @@ pub fn negate_number(value: &Value) -> Option<Value> {
 }
 
 /// [`unary_operator_kind`]'s binary twin: the boolean spellings are
-/// Boolean by shape, the arithmetic table below folds, everything else
-/// (a concatenation, a regex match, an unknown spelling) declines.
+/// Boolean by shape, the arithmetic table below folds, the `||`
+/// concatenation folds through [`concat_result`], everything else (a
+/// regex match, an unknown spelling) declines.
 pub fn binary_operator_kind(
     op: &str,
     left: Option<LiteralValueKind>,
@@ -141,13 +142,28 @@ pub fn binary_operator_kind(
     if matches!(op, "NOT" | "AND" | "OR" | "XOR") {
         return Some(LiteralValueKind::Boolean);
     }
-    if !matches!(op, "+" | "-" | "*" | "/" | "%" | "^") {
-        return None;
-    }
     let (Some(left), Some(right)) = (left, right) else {
         return None;
     };
-    arithmetic_result(op, left, right)
+    match op {
+        "+" | "-" | "*" | "/" | "%" | "^" => arithmetic_result(op, left, right),
+        "||" => concat_result(left, right),
+        _ => None,
+    }
+}
+
+/// The `||` concatenation's result kind: certain only when both operands
+/// are statically the same string-or-list kind — two STRINGs make a
+/// STRING, two LISTs a LIST. Every other pair (a null or mixed pair, a
+/// runtime mismatch) stays runtime-decided, so an undecided side never
+/// marks the result STRING for the range-subscript gate.
+fn concat_result(left: LiteralValueKind, right: LiteralValueKind) -> Option<LiteralValueKind> {
+    use LiteralValueKind::*;
+    match (left, right) {
+        (String, String) => Some(String),
+        (List, List) => Some(List),
+        _ => None,
+    }
 }
 
 /// The expression shapes whose kind is decided by shape alone — the

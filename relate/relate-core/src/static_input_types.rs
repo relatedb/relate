@@ -15,10 +15,12 @@
 //! (22G03) whether or not a row ever reaches the call, while an argument
 //! only a row decides (a property read) keeps the runtime type error.
 //! Live Neo4j 2026.10.1 answers every row in these tables that way.
+//! The argument-decided returns are typed: a list's element through
+//! [`returns_list_element`] (`head([1])` is `Integer`) and the `collect`
+//! aggregate's decorated list through [`StaticArgKind::collect_of`].
 //! What the reference engine types but these tables deliberately do not
 //! (each an honest under-approximation, answered per row instead):
-//! element-dependent returns (`head([1])` is typed `Integer` live),
-//! argument-shape-dependent returns (`collect(n)`, `elementId(n)`) and
+//! the other argument-shape-dependent returns (`elementId(n)`) and
 //! union-reducing expressions (`coalesce(1, 2)`, `CASE`); and a
 //! quantifier or comprehension's bound element (`any(x IN [1] WHERE
 //! toUpper(x))` is refused live during semantic analysis).

@@ -215,16 +215,19 @@ impl AggregateOperands {
 /// The aggregate contract's arity rejection, by class — the one mapping
 /// both the single-input arity check below and the boolean-position
 /// policy (a short-handed percentile pair, an eval-site check the
-/// absorbing-constant fold would otherwise skip) answer through.
+/// absorbing-constant fold would otherwise skip) answer through. It
+/// takes the call itself, so the name is always the user's own spelling
+/// whichever pass rejects.
 pub(super) fn aggregate_arity_rejection(
     arity: AggregateArity,
-    name: &str,
-    got: usize,
+    call: &FunctionCallExpr,
 ) -> EngineError {
+    let got = call.args.len();
     match arity {
-        AggregateArity::SingleInput => arity_rejection(name, got),
+        AggregateArity::SingleInput => call.name.with_str(|name| arity_rejection(name, got)),
         AggregateArity::PercentilePair => {
-            EngineError::semantic(ErrorKind::TypeError, arity.rejection(name, got))
+            let sentence = call.name.with_str(|name| arity.rejection(name, got));
+            EngineError::semantic(ErrorKind::TypeError, sentence)
         }
     }
 }
@@ -261,9 +264,7 @@ fn arity_rejection(name: &str, got: usize) -> EngineError {
 fn check_aggregate_arity(expr: &Expr) -> Result<(), EngineError> {
     check_agg_calls(expr, |fc| {
         match crate::agg::misshapen_aggregate(fc).map(|kind| kind.arity()) {
-            Some(arity @ AggregateArity::SingleInput) => Err(fc
-                .name
-                .with_str(|n| aggregate_arity_rejection(arity, n, fc.args.len()))),
+            Some(arity @ AggregateArity::SingleInput) => Err(aggregate_arity_rejection(arity, fc)),
             _ => Ok(()),
         }
     })
