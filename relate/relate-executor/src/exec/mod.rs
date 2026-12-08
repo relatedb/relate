@@ -905,6 +905,8 @@ mod path_fold_lookup_tests;
 #[cfg(test)]
 mod path_fold_tests;
 #[cfg(test)]
+mod perturbation_proptest;
+#[cfg(test)]
 mod pivot_tests;
 #[cfg(test)]
 mod plan_grade_tests;
