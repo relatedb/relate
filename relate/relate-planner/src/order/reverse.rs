@@ -136,8 +136,16 @@ fn collect_element_refs(elements: &[PatternElement], out: &mut HashSet<String>) 
 /// orientation; a variable the surrounding scope already binds is safe in
 /// every order.
 pub(super) fn reversal_safe(path: &PathPattern, bound: Bound<'_>) -> bool {
-    let own =
-        |var: &str| relate_ir::path_pattern_vars(path).any(|name| name.with_str(|s| s == var));
+    let own = |var: &str| {
+        relate_ir::path_pattern_vars(path).any(|name| name.with_str(|s| s == var))
+            || path.elements.iter().any(|el| {
+                let mut hit = false;
+                relate_ir::each_element_binding_name(el, &mut |name| {
+                    hit |= name.with_str(|s| s == var);
+                });
+                hit
+            })
+    };
     let mut refs = HashSet::new();
     if !path.nodes.is_empty() {
         for node in &path.nodes {
@@ -181,47 +189,17 @@ pub fn reverse_path(path: &mut PathPattern) {
     }
 }
 
-/// Extract the hop sequence for an `elements`-backed (quantified) pattern
-/// so `direction_cost` can price both orientations with the same `walk_cost`
-/// and `walk_uncertainty` model used for compact patterns.
-pub(super) fn element_hops(path: &PathPattern, reversed: bool) -> Vec<Hop<'_>> {
-    let n = path.elements.len();
-    if n < 3 || n.is_multiple_of(2) {
-        return Vec::new();
-    }
-    let step_count = (n - 1) / 2;
-    let mut hops = Vec::with_capacity(step_count);
-    for step in 0..step_count {
-        let (node_idx, edge_idx) = if reversed {
-            (n - 1 - 2 * step, n - 2 - 2 * step)
-        } else {
-            (2 * step, 2 * step + 1)
-        };
-        let PatternElement::Node(node) = &path.elements[node_idx] else {
-            continue;
-        };
-        match &path.elements[edge_idx] {
-            PatternElement::Relationship(rel) => {
-                hops.push((node, rel, seed_on_rel_start(rel, reversed)));
-            }
-            PatternElement::Quantified(qpp) => {
-                let rel = if reversed {
-                    qpp.elements.iter().rev().find_map(|el| match el {
-                        PatternElement::Relationship(r) => Some(r),
-                        _ => None,
-                    })
-                } else {
-                    qpp.elements.iter().find_map(|el| match el {
-                        PatternElement::Relationship(r) => Some(r),
-                        _ => None,
-                    })
-                };
-                if let Some(rel) = rel {
-                    hops.push((node, rel, seed_on_rel_start(rel, reversed)));
-                }
-            }
-            PatternElement::Node(_) => {}
-        }
-    }
-    hops
+/// Extract the hop for a single-quantifier `elements`-backed pattern
+/// (`[Node, Quantified(qpp), Node]`) so `direction_cost` can price both
+/// orientations with the same `walk_cost` and `walk_uncertainty` model used
+/// for compact patterns.
+pub(super) fn element_hops(path: &PathPattern, reversed: bool) -> Option<Hop<'_>> {
+    let [PatternElement::Node(first), PatternElement::Quantified(qpp), PatternElement::Node(last)] =
+        path.elements.as_slice()
+    else {
+        return None;
+    };
+    let rel = qpp.implicit_var_length_rel()?;
+    let seed = if reversed { last } else { first };
+    Some((seed, rel, seed_on_rel_start(rel, reversed)))
 }

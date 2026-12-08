@@ -354,10 +354,10 @@ fn direction_cost(
         let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
         let hops = element_hops(path, reversed);
         return DirectionCost {
-            walked: walk_cost(estimate, hops.iter().copied(), stats),
+            walked: walk_cost(estimate, hops.into_iter(), stats),
             seed: seed_rows(estimate),
             basis: estimate.basis(),
-            uncertainty: walk_uncertainty(hops.iter().copied(), stats),
+            uncertainty: walk_uncertainty(hops.into_iter(), stats),
         };
     }
     // The walk cost and the tie-break seed both read the one shared

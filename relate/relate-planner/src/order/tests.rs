@@ -816,10 +816,12 @@ fn right_bound_quantified_and_var_length_patterns_reverse_to_bound_endpoint() {
         );
     }
 
-    // Named paths and named var-length rels remain locked in written order.
+    // Named paths, named var-length rels, and peer-referencing endpoint WHERE
+    // predicates remain locked in written order.
     for locked in [
         "MATCH p = (v:N)-[:R]->{0,3}(w:N {k: 7}) RETURN p",
         "MATCH (v:N)-[r:R*0..3]->(w:N {k: 7}) RETURN v, r",
+        "MATCH (v:N)-[:R*0..3]->(w:N {k: 7} WHERE w.k > v.k) RETURN count(v)",
     ] {
         let patterns = patterns_of(locked, &stats);
         let (first, _) = patterns[0].boundary_nodes().expect("boundary nodes");
