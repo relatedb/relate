@@ -483,7 +483,7 @@ fn show_procedures_lists_the_ontology_procedures() {
             (
                 "db.ontology.apply",
                 "db.ontology.apply() :: (ontology :: STRING, constraintsCreated :: INTEGER, \
-                 constraintsDropped :: INTEGER, skipped :: LIST<STRING>)",
+                 constraintsDropped :: INTEGER, skipped :: LIST<MAP<STRING, ANY>>)",
                 "SCHEMA"
             ),
             ("db.ontology.drop", "db.ontology.drop()", "SCHEMA"),

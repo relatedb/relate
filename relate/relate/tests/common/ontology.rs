@@ -96,10 +96,21 @@ pub fn get_doc(conn: &mut relate::Connection, cypher: &str) -> relate::Value {
     result.rows[0][0].clone()
 }
 
-/// `db.ontology.apply`'s one result row (ADR-0667): the applied model's
-/// name else id, the created and dropped counts, and the skip reports
-/// (sorted, as the converter reports them).
-pub fn apply_row(conn: &mut relate::Connection) -> (String, i64, i64, Vec<String>) {
+/// `db.ontology.apply`'s one result row (ADR-0667, revised by ADR-0826):
+/// the applied model's name else id, the created and dropped counts,
+/// and the structured skip reports — one map per skipped part, in the
+/// row's order (sorted by message, as the converter reports them).
+/// A named row, so the two counts cannot swap silently.
+pub struct ApplyRow {
+    pub ontology: String,
+    pub created: i64,
+    pub dropped: i64,
+    pub skipped: Vec<relate::Value>,
+}
+
+/// Read `db.ontology.apply`'s one result row (ADR-0667, revised by
+/// ADR-0826) as the named [`ApplyRow`].
+pub fn apply_row(conn: &mut relate::Connection) -> ApplyRow {
     let result = conn
         .query(
             "CALL db.ontology.apply() \
@@ -108,12 +119,81 @@ pub fn apply_row(conn: &mut relate::Connection) -> (String, i64, i64, Vec<String
         .unwrap();
     assert_eq!(result.rows.len(), 1, "apply answers exactly one row");
     let row = &result.rows[0];
-    (
-        row[0].as_string().unwrap().to_string(),
-        row[1].as_int().unwrap(),
-        row[2].as_int().unwrap(),
-        string_list(&row[3]),
-    )
+    ApplyRow {
+        ontology: row[0].as_string().unwrap().to_string(),
+        created: row[1].as_int().unwrap(),
+        dropped: row[2].as_int().unwrap(),
+        skipped: skip_reports(&row[3]),
+    }
+}
+
+/// One skip report's field — the one destructure every report reader
+/// starts from, carrying the invariant's single panic text; the field
+/// read is the caller's.
+fn report_field<'a>(report: &'a relate::Value, field: &str) -> Option<&'a relate::Value> {
+    let relate::Value::Map(map) = report else {
+        panic!("a skip report is a map, got {report:?}")
+    };
+    map.get(field)
+}
+
+/// One report cell's string field — `message`, `kind` or `element`.
+fn report_string(report: &relate::Value, field: &str) -> String {
+    report_field(report, field)
+        .and_then(relate::Value::as_string)
+        .unwrap_or_else(|| panic!("every report carries a {field}, got {report:?}"))
+        .to_string()
+}
+
+/// The report whose `message` is exactly `message` — the find-and-expect
+/// lookup the apply assertions share.
+pub fn report_with_message<'a>(reports: &'a [relate::Value], message: &str) -> &'a relate::Value {
+    reports
+        .iter()
+        .find(|report| report_string(report, "message") == message)
+        .unwrap_or_else(|| panic!("no report with message '{message}'"))
+}
+
+/// The structured skip reports of the apply row's `skipped` cell
+/// (ADR-0826) — one map value per skipped part, every entry checked a
+/// map once here.
+pub fn skip_reports(value: &relate::Value) -> Vec<relate::Value> {
+    let relate::Value::List(items) = value else {
+        panic!("expected a LIST<MAP<STRING, ANY>>, got {value:?}")
+    };
+    for item in items.iter() {
+        assert!(
+            matches!(item, relate::Value::Map(_)),
+            "a skip report is a map, got {item:?}"
+        );
+    }
+    items.to_vec()
+}
+
+/// One skip report's `message` string — the report's human-readable
+/// cell, read by the message-order assertions.
+pub fn skip_message(report: &relate::Value) -> String {
+    report_string(report, "message")
+}
+
+/// One skip report's `kind` string — the closed vocabulary's token.
+pub fn skip_kind(report: &relate::Value) -> String {
+    report_string(report, "kind")
+}
+
+/// One skip report's `element` and `property` cells — the property
+/// `None` when the map answers null (an element-level report).
+pub fn skip_element_and_property(report: &relate::Value) -> (String, Option<String>) {
+    let element = report_string(report, "element");
+    let property = match report_field(report, "property") {
+        Some(relate::Value::String(property)) => Some(property.to_string()),
+        // An element-level report answers an explicit null — an absent
+        // key is a producer that stopped emitting the cell, loud here.
+        Some(relate::Value::Null) => None,
+        None => panic!("every report carries a property, got {report:?}"),
+        Some(other) => panic!("a report's property is a string or null, got {other:?}"),
+    };
+    (element, property)
 }
 
 /// The strings of a LIST<STRING> result cell.

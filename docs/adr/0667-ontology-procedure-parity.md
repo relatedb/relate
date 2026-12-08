@@ -5,7 +5,7 @@ date: 2026-11-24
 deciders: Relate maintainers
 claim: 51dca25aa08f89993ee50229c21b879a7846fbdd
 name: 0667-ontology-procedure-parity
-status: proposed
+status: accepted
 tags:
   - ontology
   - procedures
@@ -41,3 +41,10 @@ this ADR. The sections of the record this revision replaces are superseded:
 [ADR-0364](./0364-ontology-spec-main-gate.md) §5.4 (the converter's failure
 rules). A later ADR records the revised specifics in full once the
 specification the family tracks is final, closing [ADR-0378](./0378-ontology-procedures-preview-gate.md)'s removal condition.
+
+## Later references
+
+- ADR-0826 structures the `apply` result row's `skipped` column: each
+  entry becomes a map of `element`, `property`, `kind` and `message`,
+  matching the reference implementation's published contract. Everything
+  else this revision decided stands.

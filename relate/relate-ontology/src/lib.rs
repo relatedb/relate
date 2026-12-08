@@ -99,7 +99,7 @@ pub use canonical::{
 pub use document::parse_ontology_document;
 pub use error::{Construct, OntologyError};
 pub use format::DocumentFormat;
-pub use graph_type::{to_graph_type_body, GraphTypeMapping};
+pub use graph_type::{to_graph_type_body, GraphTypeMapping, SkipKind, SkipReport, SkippedProperty};
 // The model types are the published spec library's (ADR-0744 §4),
 // re-exported where the hand-rolled ones were: `GraphModel` for the
 // document, `Node`/`Relationship` for the element entries.

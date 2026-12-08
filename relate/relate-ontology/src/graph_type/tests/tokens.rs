@@ -29,21 +29,48 @@ fn expected_props(value_type: TypeExpr) -> Vec<GraphTypePropertyType> {
 
 /// The mapping the test expects for one token, written out independently
 /// of the implementation: a declaration of the stated shape, or the
-/// skipped unrepresentable form.
+/// skipped unrepresentable form — the variant carrying the skip report's
+/// own words, so the expectation table is the one classification the
+/// assertion arm reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
     Predefined(PredefinedKind),
     List(PredefinedKind),
-    Vector(VectorCoordKind),
     /// No graph-type property type expresses the token: the property
-    /// contributes a skip entry and no declaration.
-    Skipped,
+    /// contributes a skip entry and no declaration. The payload is the
+    /// report's `<what>` words. The vector tokens are this class here —
+    /// this test declares no dimension, so every vector form answers
+    /// its dimensionless shape; the coordinate kinds with dimensions
+    /// stay pinned by `vector_tokens_map_coordinate_kinds_and_dimensions`.
+    Skipped(&'static str),
+}
+
+impl Expected {
+    /// The declaration a representable token expects, constructed once
+    /// per variant so the assertion loop reads one answer.
+    fn type_expr(self) -> TypeExpr {
+        match self {
+            Self::Predefined(kind) => TypeExpr::Predefined {
+                kind,
+                not_null: false,
+            },
+            Self::List(kind) => TypeExpr::List {
+                element: Box::new(TypeExpr::Predefined {
+                    kind,
+                    not_null: true,
+                }),
+                not_null: false,
+            },
+            Self::Skipped(_) => panic!("a skipped token declares nothing"),
+        }
+    }
 }
 
 fn expected_mapping(ty: Neo4jType) -> Expected {
     use Neo4jType as T;
     match ty {
-        T::Any | T::ListAny => Expected::Skipped,
+        T::Any => Expected::Skipped("untyped property"),
+        T::ListAny => Expected::Skipped("untyped list property"),
         T::Boolean => Expected::Predefined(PredefinedKind::Boolean),
         T::ListBoolean => Expected::List(PredefinedKind::Boolean),
         T::Date => Expected::Predefined(PredefinedKind::Date),
@@ -69,12 +96,12 @@ fn expected_mapping(ty: Neo4jType) -> Expected {
         T::ListPoint => Expected::List(PredefinedKind::Point),
         T::String => Expected::Predefined(PredefinedKind::String),
         T::ListString => Expected::List(PredefinedKind::String),
-        T::VectorFloat => Expected::Vector(VectorCoordKind::Float64),
-        T::VectorFloat32 => Expected::Vector(VectorCoordKind::Float32),
-        T::VectorInteger => Expected::Vector(VectorCoordKind::Int64),
-        T::VectorInteger32 => Expected::Vector(VectorCoordKind::Int32),
-        T::VectorInteger16 => Expected::Vector(VectorCoordKind::Int16),
-        T::VectorInteger8 => Expected::Vector(VectorCoordKind::Int8),
+        T::VectorFloat
+        | T::VectorFloat32
+        | T::VectorInteger
+        | T::VectorInteger32
+        | T::VectorInteger16
+        | T::VectorInteger8 => Expected::Skipped("dimensionless vector property"),
         T::ZonedDatetime => Expected::Predefined(PredefinedKind::ZonedDateTime),
         T::ListZonedDatetime => Expected::List(PredefinedKind::ZonedDateTime),
         T::ZonedTime => Expected::Predefined(PredefinedKind::ZonedTime),
@@ -87,9 +114,28 @@ fn expected_mapping(ty: Neo4jType) -> Expected {
     }
 }
 
-/// The skip entry a token test expects for `p` on node `N`.
-fn expected_skip(what: &str) -> String {
-    format!("{what} N.p (not representable)")
+/// The skip entries a token test expects for `p` on node `N`: the
+/// property's report and the element's drop verdict (every token that
+/// reaches this helper empties the element), in the answer's own
+/// order — by message, the production ordering. In the same rendered
+/// shape [`rendered`](super::rendered) answers.
+fn expected_skips(what: &str) -> Vec<(String, Option<String>, String, String)> {
+    let mut skips = vec![
+        row(
+            "N",
+            Some("p"),
+            "NOT_REPRESENTABLE_TYPE",
+            &format!("{what} N.p (not representable)"),
+        ),
+        row(
+            "N",
+            None,
+            "EMPTY_ELEMENT",
+            "element type N has no representable content",
+        ),
+    ];
+    skips.sort_by(|a, b| a.3.cmp(&b.3));
+    skips
 }
 
 /// Every token of the closed 39-token `Neo4jType` enum, each mapped and
@@ -105,71 +151,26 @@ fn every_neo4j_token_maps_or_is_reported_skipped() {
     for ty in tokens {
         let mapping = to_graph_type_body(&token_doc(ty.as_str()))
             .unwrap_or_else(|e| panic!("{} maps: {e}", ty.as_str()));
-        match expected_mapping(ty) {
-            Expected::Predefined(kind) => {
+        let expected = expected_mapping(ty);
+        match expected {
+            Expected::Predefined(_) | Expected::List(_) => {
                 assert_eq!(
                     mapping.body.node_types[0].properties,
-                    expected_props(TypeExpr::Predefined {
-                        kind,
-                        not_null: false,
-                    }),
+                    expected_props(expected.type_expr()),
                     "{}",
                     ty.as_str()
                 );
                 assert!(mapping.skipped.is_empty(), "{}", ty.as_str());
             }
-            Expected::List(kind) => {
-                assert_eq!(
-                    mapping.body.node_types[0].properties,
-                    expected_props(TypeExpr::List {
-                        element: Box::new(TypeExpr::Predefined {
-                            kind,
-                            not_null: true,
-                        }),
-                        not_null: false,
-                    }),
-                    "{}",
-                    ty.as_str()
-                );
-                assert!(mapping.skipped.is_empty(), "{}", ty.as_str());
-            }
-            // The token test declares no dimension, so every vector form
-            // is the dimensionless one: skipped, the element dropped.
-            // The vector coordinate kinds with dimensions are pinned by
-            // `vector_tokens_map_coordinate_kinds_and_dimensions`.
-            Expected::Vector(_) => {
-                assert!(
-                    mapping.body.node_types.is_empty(),
-                    "{}: the dimensionless vector leaves nothing representable",
-                    ty.as_str()
-                );
-                assert_eq!(
-                    mapping.skipped,
-                    [
-                        expected_skip("dimensionless vector property"),
-                        "element type N has no representable content".to_owned(),
-                    ],
-                    "{}",
-                    ty.as_str()
-                );
-            }
-            Expected::Skipped => {
-                let what = match ty {
-                    Neo4jType::Any => "untyped property",
-                    Neo4jType::ListAny => "untyped list property",
-                    _ => unreachable!("only the untyped tokens are skipped"),
-                };
+            Expected::Skipped(what) => {
                 assert!(
                     mapping.body.node_types.is_empty(),
                     "{}: the element is dropped with no representable content",
                     ty.as_str()
                 );
                 assert_eq!(
-                    mapping.skipped,
-                    [
-                        "element type N has no representable content".to_owned(),
-                        expected_skip(what),
-                    ],
+                    rendered(&mapping.skipped),
+                    expected_skips(what),
                     "{}",
                     ty.as_str()
                 );
@@ -195,33 +196,47 @@ fn untyped_and_required_properties() {
         json!({}),
     );
     let mapping = to_graph_type_body(&doc).expect("converts");
-    let any_not_null = || GraphTypePropertyType {
-        name: SmallName::from_name(""),
-        value_type: TypeExpr::Predefined {
-            kind: PredefinedKind::Any,
-            not_null: true,
-        },
-        default_value: None,
-        inline_constraint: None,
-    };
-    let mut required_any = any_not_null();
-    required_any.name = SmallName::from_name("required_any");
-    let mut required_misc = any_not_null();
-    required_misc.name = SmallName::from_name("required_misc");
-    let mut required_list_any = any_not_null();
-    required_list_any.name = SmallName::from_name("required_list_any");
     assert_eq!(
         mapping.body.node_types[0].properties,
-        [required_any, required_misc, required_list_any]
+        [
+            not_null_property("required_any", PredefinedKind::Any),
+            not_null_property("required_misc", PredefinedKind::Any),
+            not_null_property("required_list_any", PredefinedKind::Any),
+        ]
     );
     assert_eq!(
-        mapping.skipped,
+        rendered(&mapping.skipped),
         [
-            "untyped list property N.required_list_any (not representable)".to_owned(),
-            "untyped property N.any (not representable)".to_owned(),
-            "untyped property N.misc (not representable)".to_owned(),
-            "untyped property N.required_any (not representable)".to_owned(),
-            "untyped property N.required_misc (not representable)".to_owned(),
+            row(
+                "N",
+                Some("required_list_any"),
+                "NOT_REPRESENTABLE_TYPE",
+                "untyped list property N.required_list_any (not representable)"
+            ),
+            row(
+                "N",
+                Some("any"),
+                "NOT_REPRESENTABLE_TYPE",
+                "untyped property N.any (not representable)"
+            ),
+            row(
+                "N",
+                Some("misc"),
+                "NOT_REPRESENTABLE_TYPE",
+                "untyped property N.misc (not representable)"
+            ),
+            row(
+                "N",
+                Some("required_any"),
+                "NOT_REPRESENTABLE_TYPE",
+                "untyped property N.required_any (not representable)"
+            ),
+            row(
+                "N",
+                Some("required_misc"),
+                "NOT_REPRESENTABLE_TYPE",
+                "untyped property N.required_misc (not representable)"
+            ),
         ]
     );
 }
@@ -240,21 +255,23 @@ fn dimensionless_vectors() {
     let mapping = to_graph_type_body(&doc).expect("converts");
     assert_eq!(
         mapping.body.node_types[0].properties,
-        [GraphTypePropertyType {
-            name: SmallName::from_name("required"),
-            value_type: TypeExpr::Predefined {
-                kind: PredefinedKind::Any,
-                not_null: true,
-            },
-            default_value: None,
-            inline_constraint: None,
-        }]
+        [not_null_property("required", PredefinedKind::Any)]
     );
     assert_eq!(
-        mapping.skipped,
+        rendered(&mapping.skipped),
         [
-            "dimensionless vector property N.optional (not representable)".to_owned(),
-            "dimensionless vector property N.required (not representable)".to_owned(),
+            row(
+                "N",
+                Some("optional"),
+                "NOT_REPRESENTABLE_TYPE",
+                "dimensionless vector property N.optional (not representable)"
+            ),
+            row(
+                "N",
+                Some("required"),
+                "NOT_REPRESENTABLE_TYPE",
+                "dimensionless vector property N.required (not representable)"
+            ),
         ]
     );
 }
@@ -363,9 +380,13 @@ fn empty_named_properties_fail_when_declared_or_asserted() {
     let descriptive = node_doc(json!({"": {}}), json!({}));
     let mapping = to_graph_type_body(&descriptive).expect("a descriptive property converts");
     assert!(mapping.body.node_types.is_empty());
-    assert!(mapping
-        .skipped
-        .contains(&"untyped property N. (not representable)".to_owned()));
+    assert!(rendered(&mapping.skipped).contains(&row(
+        "N",
+        Some(""),
+        "NOT_REPRESENTABLE_TYPE",
+        "untyped property N. (not \
+         representable)"
+    )));
 }
 
 /// Two ids resolving to one name would declare one graph-type property

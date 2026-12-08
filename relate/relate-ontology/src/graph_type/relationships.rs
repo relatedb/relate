@@ -19,7 +19,7 @@ use relate_names::SmallName;
 use relate_parser::{GraphTypeConstraintSpec, GraphTypeEdgeTypeSpec, GraphTypePropertyType};
 
 use super::element::{Element, ElementDecorations, ElementKind};
-use super::{label_ref, no_identifying_label};
+use super::{label_ref, no_identifying_label, SkipReport};
 use crate::OntologyError;
 
 /// One relationship type's compiled declaration prior to finalizing its
@@ -82,7 +82,7 @@ struct TypeRecord<'a> {
 /// accumulate into `constraints`.
 pub(super) fn compile_relationship_types<'a>(
     doc: &'a GraphModel,
-    skipped: &mut Vec<String>,
+    skipped: &mut Vec<SkipReport>,
     constraints: &mut Vec<GraphTypeConstraintSpec>,
 ) -> Result<Vec<CompiledEdge<'a>>, OntologyError> {
     let mut edges = Vec::with_capacity(doc.relationships.len());
@@ -129,7 +129,7 @@ pub(super) fn compile_relationship_types<'a>(
 fn compile_declared_type<'a>(
     rel_type: &'a str,
     records: &[TypeRecord<'a>],
-    skipped: &mut Vec<String>,
+    skipped: &mut Vec<SkipReport>,
     constraints: &mut Vec<GraphTypeConstraintSpec>,
 ) -> Result<Option<CompiledEdge<'a>>, OntologyError> {
     // A group is created by a push, so it is never empty.
@@ -140,14 +140,12 @@ fn compile_declared_type<'a>(
         .iter()
         .any(|record| record.pair.labels() != first.pair.labels())
     {
-        // Several distinct resolved pairs (ADR-0668): the type defines
-        // no graph type at all — no spec, no endpoint, property or
-        // constraint rows — and the type-level report is the type's
-        // one skip entry.
-        skipped.push(format!(
-            "relationship type {rel_type} is declared by multiple entries, none of which \
-             is applied"
-        ));
+        // Several distinct pairs (ADR-0668): the type defines no graph
+        // type at all — no spec, no endpoint, property or constraint
+        // rows — and the type-level report is the type's one skip
+        // entry, an `AMBIGUOUS_RELATIONSHIP_TYPE` report on the type
+        // itself (ADR-0826).
+        skipped.push(SkipReport::ambiguous_type(rel_type));
         return Ok(None);
     }
     let declaration = compiled_payload(first.key, rel_type, first.entry, skipped)?;
@@ -183,19 +181,14 @@ fn compiled_payload(
     key: &str,
     rel_type: &str,
     entry: &Relationship,
-    skipped: &mut Vec<String>,
+    skipped: &mut Vec<SkipReport>,
 ) -> Result<PairPayload, OntologyError> {
-    let element = Element {
-        key,
-        kind: ElementKind::Relationship,
-        properties: &entry.properties,
-        constraints: &entry.constraints,
-    };
+    let element = Element::of_relationship(key, entry);
     // The one element-compilation prelude (a relationship entry's
     // endpoint cardinalities report beside it — they are the entry's).
     let compiled = element.compile(ElementDecorations::of_relationship(entry), skipped)?;
-    cardinality_skips(skipped, key, "from", &entry.from);
-    cardinality_skips(skipped, key, "to", &entry.to);
+    cardinality_skips(key, "from", &entry.from, skipped);
+    cardinality_skips(key, "to", &entry.to, skipped);
     Ok(PairPayload {
         properties: compiled.declarations,
         constraints: element.constraint_specs(&compiled.names, label_ref(rel_type, true))?,
@@ -241,18 +234,20 @@ impl ResolvedPair<'_> {
     }
 }
 
-/// The skip entry one endpoint's cardinality contributes, in the
-/// `cardinality on <relationship>.<end>` shape.
+/// One endpoint's cardinality skip report, in the `cardinality on
+/// <relationship>.<end>` shape — an element-level `NO_EQUIVALENT`
+/// report on the entry's id (ADR-0826). The accumulator comes last,
+/// the position every skip emitter in the module shares.
 fn cardinality_skips(
-    skips: &mut Vec<String>,
     rel_id: &str,
-    end: &str,
+    end: &'static str,
     target: &RelationshipTarget,
+    skips: &mut Vec<SkipReport>,
 ) {
     let carried =
         target.count.is_some() || target.min_count.is_some() || target.max_count.is_some();
     if carried {
-        skips.push(format!("cardinality on {rel_id}.{end}"));
+        skips.push(SkipReport::cardinality(rel_id, end));
     }
 }
 

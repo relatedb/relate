@@ -34,6 +34,7 @@ use std::sync::Arc;
 use relate_core::{Error, Result, Value};
 use relate_ontology::{
     parse_stored_ontology_document, render_ontology_document, DocumentFormat, OntologyError,
+    SkipReport,
 };
 
 use crate::ctx::ExecCtx;
@@ -230,14 +231,43 @@ fn set_argument(
     }
 }
 
-/// `db.ontology.apply`'s one result row (ADR-0667): the applied model's
-/// name else id, the delta the statement applied, and the converter's
-/// skip reports.
+/// `db.ontology.apply`'s one result row (ADR-0667, revised by ADR-0826):
+/// the applied model's name else id, the delta the statement applied,
+/// and the converter's structured skip reports.
 struct ApplyOutcome {
     ontology: Arc<str>,
     created: usize,
     dropped: usize,
-    skipped: Vec<String>,
+    skipped: Vec<SkipReport>,
+}
+
+/// One skip report's result cell (ADR-0826): the map of the element
+/// and property ids, the closed kind and the message — `property`
+/// null for element-level reports, exactly the reference contract's
+/// four cells. The one encoding of the report's map shape, beside the
+/// struct it encodes; the kind and the message render from the
+/// report's facet.
+fn skip_report_cell(report: &SkipReport) -> Value {
+    Value::map(BTreeMap::from([
+        (
+            "element".to_string(),
+            Value::String(report.element.as_str().into()),
+        ),
+        (
+            "property".to_string(),
+            report
+                .property()
+                .map_or(Value::Null, |p| Value::String(p.id.as_str().into())),
+        ),
+        (
+            "kind".to_string(),
+            Value::String(report.kind().as_str().into()),
+        ),
+        (
+            "message".to_string(),
+            Value::String(report.message().as_str().into()),
+        ),
+    ]))
 }
 
 /// `db.ontology.apply` (ADR-0226 §2/§3, revised by ADR-0667): read the
@@ -373,12 +403,13 @@ pub(crate) fn ontology_get_source<'a>(
 }
 
 /// `db.ontology.apply() :: (ontology :: STRING, constraintsCreated ::
-/// INTEGER, constraintsDropped :: INTEGER, skipped :: LIST<STRING>)`
-/// (ADR-0667): the row-producing write arm — the pipeline runs once per
-/// input row (a standalone call is one input row, so one row) and pushes
-/// its catalog redos into the statement's overlay exactly like the DDL it
-/// mirrors, then answers the delta row through the same compose policy as
-/// `get`, its columns read from the registry signature like every
+/// INTEGER, constraintsDropped :: INTEGER, skipped ::
+/// LIST<MAP<STRING, ANY>>)` (ADR-0667, revised by ADR-0826): the
+/// row-producing write arm — the pipeline runs once per input row (a
+/// standalone call is one input row, so one row) and pushes its catalog
+/// redos into the statement's overlay exactly like the DDL it mirrors,
+/// then answers the delta row through the same compose policy as `get`,
+/// its columns read from the registry signature like every
 /// row-producing call's.
 pub(crate) fn ontology_apply_source<'a>(
     ctx: ExecCtx<'a>,
@@ -411,7 +442,7 @@ pub(crate) fn ontology_apply_source<'a>(
                     Value::List(
                         skipped
                             .iter()
-                            .map(|report| Value::String(report.as_str().into()))
+                            .map(skip_report_cell)
                             .collect::<Vec<_>>()
                             .into(),
                     ),

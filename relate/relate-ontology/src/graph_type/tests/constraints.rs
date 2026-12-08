@@ -46,30 +46,19 @@ fn exists_constraints_require_their_properties() {
     assert_eq!(
         mapping.body.node_types[0].properties,
         [
-            GraphTypePropertyType {
-                name: SmallName::from_name("a"),
-                value_type: TypeExpr::Predefined {
-                    kind: PredefinedKind::String,
-                    not_null: true,
-                },
-                default_value: None,
-                inline_constraint: None,
-            },
-            GraphTypePropertyType {
-                name: SmallName::from_name("b"),
-                value_type: TypeExpr::Predefined {
-                    kind: PredefinedKind::Any,
-                    not_null: true,
-                },
-                default_value: None,
-                inline_constraint: None,
-            },
+            not_null_property("a", PredefinedKind::String),
+            not_null_property("b", PredefinedKind::Any),
         ]
     );
     assert!(mapping.body.constraints.is_empty());
     assert_eq!(
-        mapping.skipped,
-        ["untyped property N.b (not representable)"]
+        rendered(&mapping.skipped),
+        [row(
+            "N",
+            Some("b"),
+            "NOT_REPRESENTABLE_TYPE",
+            "untyped property N.b (not representable)"
+        )]
     );
 }
 
@@ -227,9 +216,12 @@ fn an_element_with_no_representable_content_is_dropped_keeping_constraints() {
              "constraints":{"id_key":{"type":"KEY","properties":["id"]}}}}"#);
     let mapping = to_graph_type_body(&doc).expect("converts");
     assert!(mapping.body.node_types.is_empty());
-    assert!(mapping
-        .skipped
-        .contains(&"element type Empty has no representable content".to_owned()));
+    assert!(rendered(&mapping.skipped).contains(&row(
+        "Empty",
+        None,
+        "EMPTY_ELEMENT",
+        "element type Empty has no representable content"
+    )));
     assert_eq!(
         mapping.body.constraints,
         vec![expected_constraint(
@@ -346,15 +338,7 @@ fn relationship_constraint_definitions_target_the_edge_type() {
     let mapping = to_graph_type_body(&doc).expect("converts");
     assert_eq!(
         mapping.body.edge_types[0].properties,
-        [GraphTypePropertyType {
-            name: SmallName::from_name("since"),
-            value_type: TypeExpr::Predefined {
-                kind: PredefinedKind::Date,
-                not_null: true,
-            },
-            default_value: None,
-            inline_constraint: None,
-        }]
+        [not_null_property("since", PredefinedKind::Date)]
     );
     assert_eq!(
         mapping.body.constraints,

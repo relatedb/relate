@@ -69,10 +69,18 @@ fn edge_shapes(mapping: &GraphTypeMapping) -> Vec<EdgeShape> {
 }
 
 /// The type-level skip report a type declared across several distinct
-/// pairs answers with — one spelling, the pinned format.
-fn multi_pair_skip(rel_type: &str) -> String {
-    format!(
-        "relationship type {rel_type} is declared by multiple entries, none of which is applied"
+/// pairs answers with — one spelling, the pinned format and the
+/// structured cells (ADR-0826), in the same rendered shape
+/// [`rendered`](super::rendered) answers.
+fn multi_pair_skip(rel_type: &str) -> (String, Option<String>, String, String) {
+    row(
+        rel_type,
+        None,
+        "AMBIGUOUS_RELATIONSHIP_TYPE",
+        &format!(
+            "relationship type {rel_type} is declared by multiple entries, none of which is \
+             applied"
+        ),
     )
 }
 
@@ -109,7 +117,7 @@ fn a_multi_pair_relationship_type_defines_no_graph_type() {
         "{:?}",
         mapping.body.constraints
     );
-    assert_eq!(mapping.skipped, [multi_pair_skip("T")]);
+    assert_eq!(rendered(&mapping.skipped), [multi_pair_skip("T")]);
 }
 
 /// A property-bearing multi-pair type still defines no graph type
@@ -133,7 +141,7 @@ fn a_multi_pair_type_with_properties_still_defines_no_graph_type() {
         "{:?}",
         mapping.body.constraints
     );
-    assert_eq!(mapping.skipped, [multi_pair_skip("T")]);
+    assert_eq!(rendered(&mapping.skipped), [multi_pair_skip("T")]);
 }
 
 /// An entry that restates an earlier entry's resolved pair identically
@@ -240,7 +248,7 @@ fn a_skipped_type_is_never_policed_for_its_payload() {
     ));
     let mapping = to_graph_type_body(&skipped).expect("the multi-pair document converts");
     assert!(edge_shapes(&mapping).is_empty());
-    assert_eq!(mapping.skipped, [multi_pair_skip("T")]);
+    assert_eq!(rendered(&mapping.skipped), [multi_pair_skip("T")]);
 
     let emitting = doc(&format!(
         ",{PAIR_NODES},\"relationships\":{{{}}}",
@@ -274,7 +282,7 @@ fn a_conflicting_restatement_in_a_multi_pair_type_is_skipped_not_refused() {
     ));
     let mapping = to_graph_type_body(&document).expect("the multi-pair document converts");
     assert!(edge_shapes(&mapping).is_empty());
-    assert_eq!(mapping.skipped, [multi_pair_skip("T")]);
+    assert_eq!(rendered(&mapping.skipped), [multi_pair_skip("T")]);
 }
 
 /// An identical restatement's entries each report their own descriptive
@@ -289,7 +297,15 @@ fn an_identical_restatement_reports_each_entrys_decorations() {
     });
     let document = doc(&format!(",{PAIR_NODES},\"relationships\":{relationships}"));
     let mapping = to_graph_type_body(&document).expect("the restatement converts");
-    assert_eq!(mapping.skipped, ["description on t_again".to_owned()]);
+    assert_eq!(
+        rendered(&mapping.skipped),
+        [row(
+            "t_again",
+            None,
+            "NO_EQUIVALENT",
+            "description on t_again"
+        )]
+    );
 }
 
 /// One label, one node type (ADR-0668): two node entries declaring the

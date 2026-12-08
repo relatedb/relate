@@ -110,19 +110,24 @@ fn endpoints_to_dropped_nodes_stay_plain_label_refs() {
             ),
         ]
     );
+    let reports = rendered(&mapping.skipped);
     assert!(
-        mapping
-            .skipped
-            .contains(&"element type tag has no representable content".to_owned()),
-        "{:?}",
-        mapping.skipped
+        reports.contains(&row(
+            "tag",
+            None,
+            "EMPTY_ELEMENT",
+            "element type tag has no representable content"
+        )),
+        "{reports:?}"
     );
     assert!(
-        mapping
-            .skipped
-            .contains(&"element type unrep_opt has no representable content".to_owned()),
-        "{:?}",
-        mapping.skipped
+        reports.contains(&row(
+            "unrep_opt",
+            None,
+            "EMPTY_ELEMENT",
+            "element type unrep_opt has no representable content"
+        )),
+        "{reports:?}"
     );
 }
 
@@ -237,8 +242,10 @@ fn the_entry_failures_and_the_duplicated_type() {
         .edge_types
         .iter()
         .all(|edge| edge.identifying_label != "LOCATED_IN"));
-    assert!(mapping.skipped.contains(
-        &"relationship type LOCATED_IN is declared by multiple entries, none of which is applied"
-            .to_owned()
-    ));
+    assert!(rendered(&mapping.skipped).contains(&row(
+        "LOCATED_IN",
+        None,
+        "AMBIGUOUS_RELATIONSHIP_TYPE",
+        "relationship type LOCATED_IN is declared by multiple entries, none of which is applied"
+    )));
 }

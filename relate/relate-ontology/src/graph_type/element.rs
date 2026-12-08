@@ -1,10 +1,12 @@
 //! The per-element compiler of the ontology → graph-type conversion
 //! (ADR-0226 §2, re-based on the published model by ADR-0744 §4):
 //! [`Element`] — the node or relationship entry that owns the
-//! properties and constraints being compiled — plus the per-token
-//! classification its declarations read ([`TokenMapping`],
-//! [`token_mapping`]) and the constraint correspondence its definitions
-//! compile through ([`constraint_form`], [`constraint_spec`]).
+//! properties and constraints being compiled. The per-token
+//! classification its declarations read lives in
+//! [`token_mapping`](token::token_mapping), the constraint
+//! correspondence its definitions compile through in
+//! [`constraint_form`](constraint::constraint_form) — one concern per
+//! file under this module.
 //!
 //! An element carries its id, whether it compiles to an edge type spec
 //! (the one encoding of node-vs-relationship), and its properties and
@@ -20,36 +22,34 @@
 //! [`to_graph_type_body`](super::to_graph_type_body).
 //!
 //! A property's type classifies once, at the [`Element::declaration`]
-//! boundary: [`token_mapping`] hands the declared token and the
-//! property's vector dimension to one [`TokenMapping`] — the forms with
+//! boundary: the token module's classification hands the declared token
+//! and the property's vector dimension to one
+//! [`TokenMapping`](token::TokenMapping) — the forms with
 //! no graph-type equivalent carry their skip report's words, the
 //! representable forms their CIP-176 value type — so the representable
 //! arm re-asserts nothing.
+
+mod constraint;
+mod token;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ontology_graph_spec::model::constraint::Constraint;
 use ontology_graph_spec::model::node::Node;
-use ontology_graph_spec::model::property::{Neo4jType, Property};
+use ontology_graph_spec::model::property::Property;
 use ontology_graph_spec::model::relationship::Relationship;
 use ontology_graph_spec::model::types::ConstraintType;
 use relate_names::SmallName;
 use relate_parser::{
     GraphTypeConstraintSpec, GraphTypeConstraintVerb, GraphTypeElementRef, GraphTypePropertyType,
-    OptionsForm, PredefinedKind, TypeExpr, VectorCoordKind,
+    PredefinedKind, TypeExpr,
 };
 
+use super::{resolved_name, SkipReport, SkippedProperty};
 use crate::OntologyError;
-
-/// The property's resolved name — the display `name` when the entry
-/// carries one, the id otherwise. The one resolution rule, consulted by
-/// the element compiler's declaration and constraint paths alike (the
-/// library's generated constraint names are built from it, so the two
-/// agree).
-fn resolved_name<'a>(id: &'a str, property: &'a Property) -> &'a str {
-    property.name.as_deref().unwrap_or(id)
-}
+use constraint::{constraint_form, constraint_spec, ConstraintForm};
+use token::{token_mapping, TokenMapping};
 
 /// The two element kinds a document carries — the one typed encoding of
 /// node-vs-relationship the shared element compiler reads, so the
@@ -85,106 +85,6 @@ impl ElementKind {
     }
 }
 
-/// What one `Neo4jType` token compiles to in a CIP-176 property type.
-///
-/// The classification ([`token_mapping`]) covers every token the
-/// published enum names, plus a named unrepresentable arm for a token a
-/// later crate release adds — the enum is `#[non_exhaustive]`, so the
-/// wildcard is required and classifies rather than drops.
-#[derive(Debug, Clone, PartialEq)]
-enum TokenMapping {
-    /// A predefined CIP-176 leaf of the same name.
-    Predefined(PredefinedKind),
-    /// `LIST<X>`: CIP-176 property types are closed, so the element is
-    /// always `NOT NULL`.
-    List(PredefinedKind),
-    /// `VECTOR<X>`: the coordinate kind with the property's `dimension`
-    /// resolved — the one boundary that decides a vector's
-    /// representability classifies a dimensionless one unrepresentable,
-    /// so a representable vector never re-checks for a dimension.
-    Vector {
-        coord: VectorCoordKind,
-        dimension: i64,
-    },
-    /// `ANY`, `LIST<ANY>`, a `VECTOR<…>` without a dimension, and any
-    /// token a later crate release adds: the document's claim is
-    /// "unconstrained" (or not one the body knows), which no
-    /// graph-type property type expresses. The carried words name the
-    /// form in the skip report; the property is reported as skipped,
-    /// and a required one keeps its requirement as `ANY NOT NULL`.
-    Unrepresentable(Cow<'static, str>),
-}
-
-/// One `VECTOR<X>` token's classification with the property's
-/// `dimension`: the coordinate kind plus the resolved dimension — a
-/// dimensionless vector is the unrepresentable form (a graph-type
-/// vector property type requires one).
-fn vector_mapping(coord: VectorCoordKind, dimension: Option<i64>) -> TokenMapping {
-    match dimension {
-        Some(dimension) => TokenMapping::Vector { coord, dimension },
-        None => TokenMapping::Unrepresentable(Cow::Borrowed("dimensionless vector property")),
-    }
-}
-
-/// The ONE token classification, read everywhere the mapping decides
-/// between a declaration and a skipped entry. The property's
-/// `dimension` rides along so the vector forms resolve theirs here. The
-/// enum's `#[non_exhaustive]` wildcard names the token it classifies:
-/// a future variant is reported as skipped — `ANY NOT NULL` when
-/// required — never silently dropped.
-fn token_mapping(token: Neo4jType, dimension: Option<i64>) -> TokenMapping {
-    use Neo4jType as T;
-    match token {
-        T::Any => TokenMapping::Unrepresentable(Cow::Borrowed("untyped property")),
-        T::ListAny => TokenMapping::Unrepresentable(Cow::Borrowed("untyped list property")),
-        T::Boolean => TokenMapping::Predefined(PredefinedKind::Boolean),
-        T::ListBoolean => TokenMapping::List(PredefinedKind::Boolean),
-        T::Date => TokenMapping::Predefined(PredefinedKind::Date),
-        T::ListDate => TokenMapping::List(PredefinedKind::Date),
-        T::Duration => TokenMapping::Predefined(PredefinedKind::Duration),
-        T::ListDuration => TokenMapping::List(PredefinedKind::Duration),
-        // The narrow numerics widen for scalars and lists (ADR-0667):
-        // the property-type constraint still holds for narrower
-        // values, so the widening never asserts less than the
-        // document.
-        T::Float32 => TokenMapping::Predefined(PredefinedKind::Float),
-        T::ListFloat32 => TokenMapping::List(PredefinedKind::Float),
-        T::Float => TokenMapping::Predefined(PredefinedKind::Float),
-        T::ListFloat => TokenMapping::List(PredefinedKind::Float),
-        T::Integer8 | T::Integer16 | T::Integer32 => {
-            TokenMapping::Predefined(PredefinedKind::Integer)
-        }
-        T::ListInteger8 | T::ListInteger16 | T::ListInteger32 => {
-            TokenMapping::List(PredefinedKind::Integer)
-        }
-        T::Integer => TokenMapping::Predefined(PredefinedKind::Integer),
-        T::ListInteger => TokenMapping::List(PredefinedKind::Integer),
-        T::LocalDatetime => TokenMapping::Predefined(PredefinedKind::LocalDateTime),
-        T::ListLocalDatetime => TokenMapping::List(PredefinedKind::LocalDateTime),
-        T::LocalTime => TokenMapping::Predefined(PredefinedKind::LocalTime),
-        T::ListLocalTime => TokenMapping::List(PredefinedKind::LocalTime),
-        T::Point => TokenMapping::Predefined(PredefinedKind::Point),
-        T::ListPoint => TokenMapping::List(PredefinedKind::Point),
-        T::String => TokenMapping::Predefined(PredefinedKind::String),
-        T::ListString => TokenMapping::List(PredefinedKind::String),
-        T::VectorFloat => vector_mapping(VectorCoordKind::Float64, dimension),
-        T::VectorFloat32 => vector_mapping(VectorCoordKind::Float32, dimension),
-        T::VectorInteger => vector_mapping(VectorCoordKind::Int64, dimension),
-        T::VectorInteger32 => vector_mapping(VectorCoordKind::Int32, dimension),
-        T::VectorInteger16 => vector_mapping(VectorCoordKind::Int16, dimension),
-        T::VectorInteger8 => vector_mapping(VectorCoordKind::Int8, dimension),
-        T::ZonedDatetime => TokenMapping::Predefined(PredefinedKind::ZonedDateTime),
-        T::ListZonedDatetime => TokenMapping::List(PredefinedKind::ZonedDateTime),
-        T::ZonedTime => TokenMapping::Predefined(PredefinedKind::ZonedTime),
-        T::ListZonedTime => TokenMapping::List(PredefinedKind::ZonedTime),
-        T::Uuid => TokenMapping::Predefined(PredefinedKind::Uuid),
-        // A token a later crate release adds: visible, never silent.
-        other => {
-            TokenMapping::Unrepresentable(Cow::Owned(format!("property type '{}'", other.as_str())))
-        }
-    }
-}
-
 /// One property declaration's answer — the three real outcomes of a
 /// declaration, replacing the positional `Option` pair the three
 /// constructor spellings used to answer with (whose impossible
@@ -205,6 +105,46 @@ enum Declaration {
     DeclaredAndSkipped(GraphTypePropertyType, Cow<'static, str>),
     /// The skip entry's words alone.
     Skipped(Cow<'static, str>),
+}
+
+impl Declaration {
+    /// Record the skip this answer carries, if any — building the
+    /// skipped-property witness only on a skip-carrying answer — and
+    /// answer the declaration to keep: the one entry point, so the
+    /// two skip-carrying variants cannot drift apart.
+    fn record(
+        self,
+        element: &str,
+        id: &str,
+        property: &Property,
+        witness: &mut Option<SkippedProperty>,
+        skips: &mut Vec<SkipReport>,
+    ) -> Option<GraphTypePropertyType> {
+        let (declaration, what) = match self {
+            Self::Declared(declaration) => (Some(declaration), None),
+            Self::Skipped(what) => (None, Some(what)),
+            Self::DeclaredAndSkipped(declaration, what) => (Some(declaration), Some(what)),
+        };
+        if let Some(what) = what {
+            skips.push(SkipReport::unrepresentable(
+                element,
+                skipped_property_of(witness, id, property),
+                what,
+            ));
+        }
+        declaration
+    }
+}
+
+/// One property's classification with the value type resolved (see
+/// [`Element::classified`], the one constructor): the representable
+/// class's CIP-176 value type, or the unrepresentable class's words.
+enum Classified {
+    /// The property's CIP-176 value type.
+    Representable(TypeExpr),
+    /// A form no graph-type property type expresses; the words name it
+    /// in the skip report.
+    Unrepresentable(Cow<'static, str>),
 }
 
 /// The element-level decorations one entry carries — the descriptive
@@ -251,20 +191,22 @@ impl<'a> ElementDecorations<'a> {
     /// mapper's `"<what> on <element>"` shape: aliases (plural, the
     /// element-level spelling), a node's optional labels, description
     /// and reference — every element-level decoration reported by the
-    /// one function.
-    fn skips(&self, key: &str, skips: &mut Vec<String>) {
+    /// one function, as property-less `NO_EQUIVALENT` reports — each
+    /// through its own constructor, which owns the member facet and the
+    /// message template (ADR-0826).
+    fn skips(&self, key: &str, skips: &mut Vec<SkipReport>) {
         if !self.aliases.is_empty() {
-            skips.push(format!("aliases on {key}"));
+            skips.push(SkipReport::decoration(key, "aliases"));
         }
         if !self.optional_labels.is_empty() {
-            skips.push(format!("optional labels on {key}"));
+            skips.push(SkipReport::decoration(key, "optional labels"));
         }
-        for (member, carried) in [
+        for (member, present) in [
             ("description", self.description),
             ("reference", self.reference),
         ] {
-            if carried.is_some() {
-                skips.push(format!("{member} on {key}"));
+            if present.is_some() {
+                skips.push(SkipReport::decoration(key, member));
             }
         }
     }
@@ -279,6 +221,17 @@ impl<'a> ElementDecorations<'a> {
 /// the two policies never share a spelling.
 fn carried(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
+}
+
+/// The lazy skipped-property witness: built on the first read, shared
+/// by every later one — a property that reports no decoration skip
+/// never allocates one.
+fn skipped_property_of<'w>(
+    witness: &'w mut Option<SkippedProperty>,
+    id: &str,
+    property: &Property,
+) -> &'w SkippedProperty {
+    witness.get_or_insert_with(|| SkippedProperty::of(id, property))
 }
 
 /// The entry that owns the properties and constraints being compiled, for
@@ -305,6 +258,29 @@ pub(super) struct Element<'a> {
 }
 
 impl<'a> Element<'a> {
+    /// The node-entry constructor — the kind and the entry's
+    /// property and constraint borrows wired once, the mirror of
+    /// [`ElementDecorations::of_node`].
+    pub(super) fn of_node(key: &'a str, entry: &'a Node) -> Self {
+        Self {
+            key,
+            kind: ElementKind::Node,
+            properties: &entry.properties,
+            constraints: &entry.constraints,
+        }
+    }
+
+    /// The relationship-entry constructor — the mirror of
+    /// [`ElementDecorations::of_relationship`].
+    pub(super) fn of_relationship(key: &'a str, entry: &'a Relationship) -> Self {
+        Self {
+            key,
+            kind: ElementKind::Relationship,
+            properties: &entry.properties,
+            constraints: &entry.constraints,
+        }
+    }
+
     fn mapping(&self, detail: impl std::fmt::Display) -> OntologyError {
         self.kind.mapping(self.key, detail)
     }
@@ -383,12 +359,11 @@ impl<'a> Element<'a> {
     pub(super) fn compile(
         &self,
         decorations: ElementDecorations<'_>,
-        skips: &mut Vec<String>,
+        skips: &mut Vec<SkipReport>,
     ) -> Result<CompiledElement<'a>, OntologyError> {
         let names = self.resolved_names()?;
         let required = self.required_ids(&names)?;
-        let (declarations, mut property_skips) = self.properties_and_skips(&required)?;
-        skips.append(&mut property_skips);
+        let declarations = self.properties_and_skips(&required, skips)?;
         decorations.skips(self.key, skips);
         Ok(CompiledElement {
             declarations,
@@ -400,37 +375,87 @@ impl<'a> Element<'a> {
     /// properties contribute: the declarations in document order (an
     /// unrepresentable property contributes one only when required, as
     /// `ANY NOT NULL`), and one skip per unrepresentable property and
-    /// per carried property decoration.
+    /// per carried property decoration — the skips accumulate into
+    /// `skips` like every sibling emitter, so the answer is the
+    /// declarations alone.
     fn properties_and_skips(
         &self,
         required: &HashSet<&str>,
-    ) -> Result<(Vec<GraphTypePropertyType>, Vec<String>), OntologyError> {
+        skips: &mut Vec<SkipReport>,
+    ) -> Result<Vec<GraphTypePropertyType>, OntologyError> {
         let mut declarations = Vec::with_capacity(self.properties.len());
-        let mut skips = Vec::new();
         for (id, property) in self.properties {
             let name = resolved_name(id, property);
-            // The one answer, matched once: what this property declares
-            // and what it reports skipped arrive together, by variant.
-            match self.declaration(id, property, name, required)? {
-                Declaration::Skipped(what) => {
-                    skips.push(self.unrepresentable_skip(name, &what));
-                }
-                Declaration::Declared(declaration) => declarations.push(declaration),
-                Declaration::DeclaredAndSkipped(declaration, what) => {
-                    skips.push(self.unrepresentable_skip(name, &what));
-                    declarations.push(declaration);
-                }
+            // The witness cell — one per property, built at most once
+            // by whichever of its skip reports needs it first (a
+            // property that reports nothing allocates nothing), read
+            // lazily by both sites through the one helper.
+            let mut witness = None;
+            // The property's own decoration reports, then the one
+            // declaration answer recorded in one call (the answer's
+            // list is sorted, so the emission order is free).
+            self.property_skips(id, property, &mut witness, skips);
+            if let Some(declaration) = self.declaration(id, property, name, required)?.record(
+                self.key,
+                id,
+                property,
+                &mut witness,
+                skips,
+            ) {
+                declarations.push(declaration);
             }
-            self.property_skips(property, name, &mut skips);
         }
-        Ok((declarations, skips))
+        Ok(declarations)
     }
 
-    /// The skip entry an unrepresentable property contributes — the
-    /// mapper's `"<what> <element>.<property> (not representable)"`
-    /// shape, composed in one place for both skip-carrying variants.
-    fn unrepresentable_skip(&self, name: &str, what: &str) -> String {
-        format!("{what} {}.{name} (not representable)", self.key)
+    /// One property's classification with the value type resolved —
+    /// the declaration boundary's answer, where the vector dimension
+    /// policy (the one place the property's `dimension` is read) and
+    /// the CIP-176 construction of every representable token both
+    /// live: the token table classifies the token alone
+    /// ([`token_mapping`]), this resolves what the body can express.
+    fn classified(
+        &self,
+        property: &Property,
+        name: &str,
+        not_null: bool,
+    ) -> Result<Classified, OntologyError> {
+        Ok(match token_mapping(property.r#type) {
+            TokenMapping::Predefined(kind) => {
+                Classified::Representable(TypeExpr::Predefined { kind, not_null })
+            }
+            TokenMapping::List(kind) => Classified::Representable(TypeExpr::List {
+                // CIP-176 property types are closed: a list's inner
+                // type is mandatory NOT NULL, so the spec's `LIST<X>`
+                // maps to `LIST<X NOT NULL>` — a synonym mapping, not
+                // a strengthening.
+                element: Box::new(TypeExpr::Predefined {
+                    kind,
+                    not_null: true,
+                }),
+                not_null,
+            }),
+            TokenMapping::Unrepresentable(what) => Classified::Unrepresentable(what),
+            TokenMapping::Vector(coord) => match property.dimension {
+                Some(dimension) if dimension > 0 => Classified::Representable(TypeExpr::Vector {
+                    coord: Some(coord),
+                    dimension: Some(dimension),
+                    not_null,
+                }),
+                // The dimension policy, decided once at the boundary
+                // that reads it: an absent dimension is the
+                // unrepresentable form (a graph-type vector property
+                // type requires one), a non-positive one the loud
+                // refusal.
+                None => Classified::Unrepresentable(Cow::Borrowed("dimensionless vector property")),
+                Some(dimension) => {
+                    return Err(self.mapping(format!(
+                        "property '{name}' has vector dimension {dimension}: a graph-type \
+                         vector needs a positive dimension"
+                    )));
+                }
+            },
+        })
     }
 
     /// One property's declaration answer: the three real outcomes of a
@@ -456,14 +481,15 @@ impl<'a> Element<'a> {
         required: &HashSet<&str>,
     ) -> Result<Declaration, OntologyError> {
         let not_null = required.contains(id);
-        // The representable/unrepresentable split first (the ONE
-        // classification — the token's CIP-176 form with a vector's
-        // dimension resolved): the representable class resolves a
-        // value type and falls through to the one construction below;
-        // the unrepresentable class answers its three outcomes from
-        // one table over the requirement and the name.
-        let (value_type, skipped) = match token_mapping(property.r#type, property.dimension) {
-            TokenMapping::Unrepresentable(what) => match (not_null, name.is_empty()) {
+        // The representable/unrepresentable split first (the token
+        // table's classification, the vector dimension policy resolved
+        // at this — the one — boundary that reads the property's
+        // `dimension`): the representable class resolves a value type
+        // and falls through to the one construction below; the
+        // unrepresentable class answers its three outcomes from one
+        // table over the requirement and the name.
+        let (value_type, skipped) = match self.classified(property, name, not_null)? {
+            Classified::Unrepresentable(what) => match (not_null, name.is_empty()) {
                 // Optional: nothing to declare — the skip words alone.
                 (false, _) => return Ok(Declaration::Skipped(what)),
                 // A required property keeps its requirement as the
@@ -478,39 +504,7 @@ impl<'a> Element<'a> {
                     Some(what),
                 ),
             },
-            TokenMapping::Predefined(kind) => (TypeExpr::Predefined { kind, not_null }, None),
-            TokenMapping::List(kind) => (
-                TypeExpr::List {
-                    // CIP-176 property types are closed: a list's inner
-                    // type is mandatory NOT NULL, so the spec's
-                    // `LIST<X>` maps to `LIST<X NOT NULL>` — a synonym
-                    // mapping, not a strengthening.
-                    element: Box::new(TypeExpr::Predefined {
-                        kind,
-                        not_null: true,
-                    }),
-                    not_null,
-                },
-                None,
-            ),
-            TokenMapping::Vector { coord, dimension } => {
-                // The classification resolved the dimension; what is
-                // left to fail is a non-positive one.
-                if dimension <= 0 {
-                    return Err(self.mapping(format!(
-                        "property '{name}' has vector dimension {dimension}: a graph-type \
-                         vector needs a positive dimension"
-                    )));
-                }
-                (
-                    TypeExpr::Vector {
-                        coord: Some(coord),
-                        dimension: Some(dimension),
-                        not_null,
-                    },
-                    None,
-                )
-            }
+            Classified::Representable(value_type) => (value_type, None),
         };
         // A representable classification declares — with the declared
         // token, read from the property at the classification boundary,
@@ -549,10 +543,25 @@ impl<'a> Element<'a> {
     /// mapper's `"<what> on <element>.<property>"` shape (singular
     /// `alias`, the property-level spelling) — the carried-string rule
     /// read through [`carried`], the one the element decorations use.
-    fn property_skips(&self, property: &Property, name: &str, skips: &mut Vec<String>) {
-        let location = format!("{}.{name}", self.key);
+    /// Each is a `NO_EQUIVALENT` report on the property witness — one
+    /// constructor per entry, the member facet as its argument
+    /// (ADR-0826) — and the witness is built at most once, only when a
+    /// decoration actually reports.
+    fn property_skips(
+        &self,
+        id: &str,
+        property: &Property,
+        witness: &mut Option<SkippedProperty>,
+        skips: &mut Vec<SkipReport>,
+    ) {
+        // The witness is read lazily through the one helper — a
+        // property that reports no decoration skip never builds it.
         if !property.one_of.is_empty() {
-            skips.push(format!("one_of on {location}"));
+            skips.push(SkipReport::property_decoration(
+                self.key,
+                skipped_property_of(witness, id, property),
+                "one_of",
+            ));
         }
         for (member, value) in [
             ("pattern", property.pattern.as_str()),
@@ -560,11 +569,19 @@ impl<'a> Element<'a> {
             ("reference", property.reference.as_str()),
         ] {
             if carried(value).is_some() {
-                skips.push(format!("{member} on {location}"));
+                skips.push(SkipReport::property_decoration(
+                    self.key,
+                    skipped_property_of(witness, id, property),
+                    member,
+                ));
             }
         }
         if !property.aliases.is_empty() {
-            skips.push(format!("alias on {location}"));
+            skips.push(SkipReport::property_decoration(
+                self.key,
+                skipped_property_of(witness, id, property),
+                "alias",
+            ));
         }
     }
 
@@ -666,79 +683,6 @@ impl<'a> Element<'a> {
             verb,
             target,
         ))
-    }
-}
-
-/// One constraint entry's compiled form — the entry's kind classified
-/// once ([`constraint_form`]), so the definition loop reads one answer
-/// instead of re-deriving the same vocabulary through a guard and a
-/// verb lookup: the kinds a standalone graph-type constraint
-/// definition expresses, the one kind whose requirement is compiled
-/// elsewhere, and everything the body cannot express.
-enum ConstraintForm {
-    /// A `KEY`/`UNIQUE` entry: the verb its standalone definition
-    /// carries.
-    Definition(GraphTypeConstraintVerb),
-    /// An `EXISTS` entry: its requirement is already compiled into its
-    /// properties' declarations — the type's `NOT NULL`, or `ANY NOT
-    /// NULL` for a required property whose type the body cannot
-    /// express — so it contributes no definition.
-    FoldedIntoDeclarations,
-    /// `PROPERTY_TYPE`, and any kind a later crate release adds: no
-    /// graph-type body form — refused loudly, the refusal self-naming
-    /// the kind through `as_str()`. The payload is the refusal's
-    /// explanation, owned by the classification ([`constraint_form`])
-    /// so the refusing arm never re-states the kind: the published
-    /// kind's own reason, a kind-agnostic one for a kind a later
-    /// release adds.
-    Unrepresentable(&'static str),
-}
-
-/// The ONE constraint-kind classification (see [`ConstraintForm`]):
-/// `KEY`/`UNIQUE` carry their definition's verb, `EXISTS` folds into
-/// the property declarations, and `PROPERTY_TYPE` — plus any kind a
-/// later crate release adds, the published enum being
-/// `#[non_exhaustive]` — is unrepresentable as a standalone
-/// constraint: visible in the refusal, never silently dropped.
-fn constraint_form(kind: ConstraintType) -> ConstraintForm {
-    match kind {
-        ConstraintType::Key => ConstraintForm::Definition(GraphTypeConstraintVerb::Key),
-        ConstraintType::Unique => ConstraintForm::Definition(GraphTypeConstraintVerb::Unique),
-        ConstraintType::Exists => ConstraintForm::FoldedIntoDeclarations,
-        ConstraintType::PropertyType => {
-            ConstraintForm::Unrepresentable("a property-type constraint object")
-        }
-        // A kind a later crate release adds: refused just as loudly,
-        // the kind self-naming through `as_str()` in the refusal — the
-        // one wording this wildcard can truthfully give is
-        // kind-agnostic.
-        _ => ConstraintForm::Unrepresentable("this kind of constraint object"),
-    }
-}
-
-/// One standalone graph-type constraint, in the target shape the
-/// parser's own inline-constraint rewrite produces (`FOR (:Label =>)`):
-/// the target reference the caller built where the element's
-/// body-membership was decided, `is_edge` marking relationship-owned
-/// constraints.
-fn constraint_spec(
-    name: Option<String>,
-    is_edge: bool,
-    properties: Vec<String>,
-    kind: GraphTypeConstraintVerb,
-    target: GraphTypeElementRef,
-) -> GraphTypeConstraintSpec {
-    GraphTypeConstraintSpec {
-        name: name.as_ref().map(|n| SmallName::from_name(n.as_str())),
-        target,
-        is_edge,
-        properties: properties
-            .iter()
-            .map(|p| SmallName::from_name(p.as_str()))
-            .collect(),
-        kind,
-        property_type: None,
-        options: OptionsForm::Absent,
     }
 }
 

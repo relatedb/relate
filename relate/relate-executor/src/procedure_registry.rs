@@ -646,7 +646,7 @@ mod tests {
                 ("ontology", "STRING"),
                 ("constraintsCreated", "INTEGER"),
                 ("constraintsDropped", "INTEGER"),
-                ("skipped", "LIST<STRING>"),
+                ("skipped", "LIST<MAP<STRING, ANY>>"),
             ]
         );
     }

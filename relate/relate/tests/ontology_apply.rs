@@ -1,10 +1,10 @@
 //! `db.ontology.apply` end to end through the facade (ADR-0226 §2/§3,
-//! revised by ADR-0667): the delta row the
+//! revised by ADR-0667, ADR-0826): the delta row the
 //! call answers — the applied model's name else id, the constraints
-//! created and dropped, the skip reports — the SET semantics behind the
-//! counts, and the validate-first data check (ADR-0226 §3) that fails a
-//! violating-data apply before any catalog redo. The rest of the family
-//! is pinned in `ontology_procedures.rs`.
+//! created and dropped, the structured skip reports — the SET semantics
+//! behind the counts, and the validate-first data check (ADR-0226 §3)
+//! that fails a violating-data apply before any catalog redo. The rest
+//! of the family is pinned in `ontology_procedures.rs`.
 
 mod common;
 
@@ -12,7 +12,10 @@ use relate::{Database, Value};
 use relate_ontology::PINNED_SCHEMA_URI as SCHEMA_URI;
 
 use common::err_text;
-use common::ontology::{apply_row, set_doc, string_list, MOVIES};
+use common::ontology::{
+    apply_row, report_with_message, set_doc, skip_element_and_property, skip_kind, skip_message,
+    string_list, ApplyRow, MOVIES,
+};
 
 /// The one read of the current graph type's specification.
 const SHOW_SPEC: &str = "SHOW CURRENT GRAPH TYPE YIELD specification RETURN specification";
@@ -52,12 +55,18 @@ fn apply_semantics() {
 
     // Fix the data; apply succeeds and answers the delta row.
     conn.query("MATCH (a:Actor) SET a.id = 'a0'").unwrap();
-    let (ontology, created, dropped, skipped) = apply_row(&mut conn);
+    let ApplyRow {
+        ontology,
+        created,
+        dropped,
+        skipped,
+    } = apply_row(&mut conn);
     assert_eq!(ontology, "Movies");
     assert_eq!(created, 21, "the movies graph type derives 21 constraints");
     assert_eq!(dropped, 0);
+    let messages: Vec<String> = skipped.iter().map(skip_message).collect();
     assert_eq!(
-        skipped,
+        messages,
         [
             "aliases on DIRECTED",
             "cardinality on ACTED_IN.to",
@@ -68,10 +77,21 @@ fn apply_semantics() {
             "reference on DIRECTED",
         ]
     );
-    let graph_type = common::scalar_one(&mut conn, SHOW_SPEC)
-        .as_string()
-        .unwrap()
-        .to_string();
+    // Every report is a structured map (ADR-0826): the property-level
+    // one carries the property id, the element-level one a null.
+    let genre = report_with_message(&skipped, "one_of on Movie.genre");
+    assert_eq!(
+        skip_element_and_property(genre),
+        ("Movie".to_string(), Some("genre".to_string()))
+    );
+    assert_eq!(skip_kind(genre), "NO_EQUIVALENT");
+    let optional_labels = report_with_message(&skipped, "optional labels on Movie");
+    assert_eq!(
+        skip_element_and_property(optional_labels),
+        ("Movie".to_string(), None)
+    );
+    assert_eq!(skip_kind(optional_labels), "NO_EQUIVALENT");
+    let graph_type = common::text(&mut conn, SHOW_SPEC);
     assert!(graph_type.contains("Actor"), "{graph_type}");
     assert!(graph_type.contains("id_Actor_key"), "{graph_type}");
     // And the derived key constraint now gates writes.
@@ -79,7 +99,12 @@ fn apply_semantics() {
     assert!(err.contains("ConstraintValidationFailed"), "{err}");
 
     // A second apply of the same document is 0/0.
-    let (ontology, created, dropped, skipped) = apply_row(&mut conn);
+    let ApplyRow {
+        ontology,
+        created,
+        dropped,
+        skipped,
+    } = apply_row(&mut conn);
     assert_eq!(ontology, "Movies");
     assert_eq!(created, 0);
     assert_eq!(dropped, 0);
@@ -88,7 +113,12 @@ fn apply_semantics() {
     // The delta of a changed ontology: adding the Genre node adds exactly
     // its two constraints.
     set_doc(&mut conn, &movies_with_genre()).unwrap();
-    let (ontology, created, dropped, _) = apply_row(&mut conn);
+    let ApplyRow {
+        ontology,
+        created,
+        dropped,
+        ..
+    } = apply_row(&mut conn);
     assert_eq!(ontology, "Movies");
     assert_eq!(created, 2, "Genre's property type and its key");
     assert_eq!(dropped, 0);
@@ -100,7 +130,12 @@ fn apply_semantics() {
         &format!("{{\"schema\":\"{SCHEMA_URI}\",\"id\":\"empty\",\"version\":\"1\"}}"),
     )
     .unwrap();
-    let (ontology, created, dropped, skipped) = apply_row(&mut conn);
+    let ApplyRow {
+        ontology,
+        created,
+        dropped,
+        skipped,
+    } = apply_row(&mut conn);
     assert_eq!(ontology, "empty", "the id answers when no name is set");
     assert_eq!(created, 0);
     assert_eq!(dropped, 23, "the 21 movies constraints and Genre's 2");
@@ -114,7 +149,7 @@ fn apply_semantics() {
     // leaves the committed graph type alone.
     set_doc(&mut conn, MOVIES).unwrap();
     conn.begin().unwrap();
-    let (_, created, _, _) = apply_row(&mut conn);
+    let ApplyRow { created, .. } = apply_row(&mut conn);
     assert_eq!(created, 21);
     conn.rollback().unwrap();
     assert_eq!(
@@ -126,10 +161,7 @@ fn apply_semantics() {
     apply_row(&mut conn);
     conn.commit().unwrap();
     assert!(
-        common::scalar_one(&mut conn, SHOW_SPEC)
-            .as_string()
-            .unwrap()
-            .contains("Actor"),
+        common::text(&mut conn, SHOW_SPEC).contains("Actor"),
         "the committed apply's graph type is current"
     );
 }
@@ -147,13 +179,15 @@ fn apply_set_semantics_drops_and_refuses_renames() {
     conn.query("CREATE CONSTRAINT person_email_unique FOR (p:Person) REQUIRE p.email IS UNIQUE")
         .unwrap();
     set_doc(&mut conn, MOVIES).unwrap();
-    let (_, created, dropped, _) = apply_row(&mut conn);
+    let ApplyRow {
+        created, dropped, ..
+    } = apply_row(&mut conn);
     assert_eq!(created, 21);
     assert_eq!(dropped, 1);
-    let result = conn
-        .query("SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names")
-        .unwrap();
-    let names = string_list(&result.rows[0][0]);
+    let names = string_list(&common::scalar_one(
+        &mut conn,
+        "SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names",
+    ));
     assert_eq!(names.len(), 21);
     assert!(!names.contains(&"person_email_unique".to_string()));
 
@@ -168,10 +202,10 @@ fn apply_set_semantics_drops_and_refuses_renames() {
     assert!(err.contains("'id_Actor_key'"), "{err}");
     assert!(err.contains("'my_actor_id_key'"), "{err}");
     assert!(err.contains("DROP CONSTRAINT `my_actor_id_key`"), "{err}");
-    let result = conn
-        .query("SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names")
-        .unwrap();
-    let names = string_list(&result.rows[0][0]);
+    let names = string_list(&common::scalar_one(
+        &mut conn,
+        "SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names",
+    ));
     assert_eq!(names.len(), 1, "the refused apply changed nothing");
     assert_eq!(names[0], "my_actor_id_key");
 }
@@ -198,15 +232,21 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, &unrepresentable).unwrap();
-    let (ontology, created, dropped, skipped) = apply_row(&mut conn);
+    let ApplyRow {
+        ontology,
+        created,
+        dropped,
+        skipped,
+    } = apply_row(&mut conn);
     assert_eq!(ontology, "Unrepresentable");
     // The property type on Untyped.name, the existence on Untyped.ids
     // (a required unrepresentable type keeps its existence requirement)
     // and Blob's named key.
     assert_eq!(created, 3);
     assert_eq!(dropped, 0);
+    let messages: Vec<String> = skipped.iter().map(skip_message).collect();
     assert_eq!(
-        skipped,
+        messages,
         [
             "element type Blob has no representable content",
             "untyped list property Untyped.ids (not representable)",
@@ -215,10 +255,21 @@ fn apply_reports_unrepresentable_parts_in_skipped() {
             "untyped property Untyped.misc (not representable)",
         ]
     );
-    let spec = common::scalar_one(&mut conn, SHOW_SPEC)
-        .as_string()
-        .unwrap()
-        .to_string();
+    // The structured cells of one report (ADR-0826): the element and
+    // property ids and the closed kind, beside the message.
+    let tags = report_with_message(
+        &skipped,
+        "untyped list property Untyped.tags (not representable)",
+    );
+    assert_eq!(
+        skip_element_and_property(tags),
+        ("Untyped".to_string(), Some("tags".to_string()))
+    );
+    assert_eq!(skip_kind(tags), "NOT_REPRESENTABLE_TYPE");
+    let blob = report_with_message(&skipped, "element type Blob has no representable content");
+    assert_eq!(skip_element_and_property(blob), ("Blob".to_string(), None));
+    assert_eq!(skip_kind(blob), "EMPTY_ELEMENT");
+    let spec = common::text(&mut conn, SHOW_SPEC);
     assert!(spec.contains("`name` :: STRING"), "{spec}");
     assert!(spec.contains("`ids` :: ANY NOT NULL"), "{spec}");
 }
@@ -420,14 +471,20 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
     let db = Database::open(":memory:").unwrap();
     let mut conn = db.connect().unwrap();
     set_doc(&mut conn, &doc).unwrap();
-    let (ontology, created, dropped, skipped) = apply_row(&mut conn);
+    let ApplyRow {
+        ontology,
+        created,
+        dropped,
+        skipped,
+    } = apply_row(&mut conn);
     assert_eq!(ontology, "EmptyNodeEndpoints");
     // Item.name property type (1) + 2 endpoint label constraints per
     // relationship (6) = 7 constraints.
     assert_eq!(created, 7);
     assert_eq!(dropped, 0);
+    let messages: Vec<String> = skipped.iter().map(skip_message).collect();
     assert_eq!(
-        skipped,
+        messages,
         [
             "element type blob has no representable content",
             "element type bucket has no representable content",
@@ -436,10 +493,7 @@ fn apply_handles_relationships_with_dropped_node_endpoints() {
         ]
     );
 
-    let spec = common::scalar_one(&mut conn, SHOW_SPEC)
-        .as_string()
-        .unwrap()
-        .to_string();
+    let spec = common::text(&mut conn, SHOW_SPEC);
     assert!(
         spec.contains("(:`Item` =>)-[:`TAGGED` =>]->(:`Tag`)"),
         "{spec}"

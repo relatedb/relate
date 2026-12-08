@@ -323,8 +323,9 @@ fields never do — `description`, `aliases`, `reference`,
 Which enforceable fields map to which graph-type constructs — the type
 widening, the flag-derived constraints, the endpoint forms — and which
 parts are skipped as having no equivalent follow the revised mapping
-([ADR-0667](../adr/0667-ontology-procedure-parity.md)); the result row
-reports the skipped parts. The descriptive fields
+([ADR-0667](../adr/0667-ontology-procedure-parity.md), the skip report's
+structure per [ADR-0826](../adr/0826-ontology-apply-skipped-report-structure.md));
+the result row reports the skipped parts. The descriptive fields
 remain available through `db.ontology.get` — the stored document is the
 sole source of truth, and no graph is derived from it (ADR-0229 §3).
 
@@ -542,11 +543,17 @@ USE system_ontologies MATCH (n) RETURN count(n) AS c;  -- opt-in on: fails 42N17
 Apply the ontology as the database's current graph type. The call answers
 one result row — the applied model's name else id, the constraints the
 statement created and dropped, and the parts without a graph-type
-equivalent. The derived key then gates writes — here a `Person` without
-the key property `id` fails the `CREATE`:
+equivalent. Each skipped part is one map — `element` (the ontology entry
+id), `property` (the property id within the element, `null` for
+element-level reports), `kind` (one of `NOT_REPRESENTABLE_TYPE`,
+`NO_EQUIVALENT`, `EMPTY_ELEMENT`, `AMBIGUOUS_RELATIONSHIP_TYPE`) and
+`message` (the human-readable report) — the list distinct and sorted by
+message (ADR-0826). The derived key then gates writes — here a `Person`
+without the key property `id` fails the `CREATE`:
 
 ```cypher
 CALL db.ontology.apply() YIELD ontology, constraintsCreated, constraintsDropped, skipped;
+// skipped: [{element: 'Person', property: null, kind: 'NO_EQUIVALENT', message: 'optional labels on Person'}, ...]
 SHOW CURRENT GRAPH TYPE;
 CREATE (:Person);                        -- fails: the derived key id gates writes
 CREATE (:Person {id: 'p1'});

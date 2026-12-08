@@ -45,6 +45,58 @@ fn label_ref(label: &str, implies: bool) -> GraphTypeElementRef {
     }
 }
 
+/// The skip reports' rendered cells, in the answer's order: the
+/// element, the property id (`None` for element-level reports), the
+/// kind token and the message — the apply row's wire shape (ADR-0826),
+/// so an expectation spells the contract, never the report's struct.
+fn rendered(reports: &[SkipReport]) -> Vec<(String, Option<String>, String, String)> {
+    reports
+        .iter()
+        .map(|report| {
+            (
+                report.element.clone(),
+                report.property().map(|property| property.id.clone()),
+                report.kind().as_str().to_string(),
+                report.message(),
+            )
+        })
+        .collect()
+}
+
+/// One typed property declaration of a required unrepresentable
+/// property — the `ANY NOT NULL` existence alias every skip-carrying
+/// required property keeps (ADR-0667), named once for the token and
+/// vector tests.
+fn not_null_property(name: &str, kind: PredefinedKind) -> GraphTypePropertyType {
+    GraphTypePropertyType {
+        name: SmallName::from_name(name),
+        value_type: TypeExpr::Predefined {
+            kind,
+            not_null: true,
+        },
+        default_value: None,
+        inline_constraint: None,
+    }
+}
+
+/// One expected report row, borrowed-spelled: the element, the
+/// property id (`None` for element-level), the kind token, the
+/// message — the test-side spelling of the wire shape [`rendered`]
+/// answers, owning what a literal cannot.
+fn row(
+    element: &str,
+    property: Option<&str>,
+    kind: &str,
+    message: &str,
+) -> (String, Option<String>, String, String) {
+    (
+        element.to_string(),
+        property.map(str::to_string),
+        kind.to_string(),
+        message.to_string(),
+    )
+}
+
 /// The descriptive constructs the conversion leaves out, each reported
 /// in the mapper's `"<what> on <where>"` shape.
 #[test]
@@ -66,19 +118,54 @@ fn descriptive_constructs_are_reported_as_skips() {
              "to":{"node":"Decorated","min_count":1}}}"#);
     let mapping = to_graph_type_body(&doc).expect("converts");
     assert_eq!(
-        mapping.skipped,
+        rendered(&mapping.skipped),
         [
-            "alias on Decorated.decorated",
-            "aliases on Decorated",
-            "cardinality on R.from",
-            "cardinality on R.to",
-            "description on Decorated",
-            "description on Decorated.decorated",
-            "one_of on Decorated.choice",
-            "optional labels on Decorated",
-            "pattern on Decorated.decorated",
-            "reference on Decorated",
-            "reference on Decorated.decorated",
+            row(
+                "Decorated",
+                Some("decorated"),
+                "NO_EQUIVALENT",
+                "alias on Decorated.decorated"
+            ),
+            row("Decorated", None, "NO_EQUIVALENT", "aliases on Decorated"),
+            row("R", None, "NO_EQUIVALENT", "cardinality on R.from"),
+            row("R", None, "NO_EQUIVALENT", "cardinality on R.to"),
+            row(
+                "Decorated",
+                None,
+                "NO_EQUIVALENT",
+                "description on Decorated"
+            ),
+            row(
+                "Decorated",
+                Some("decorated"),
+                "NO_EQUIVALENT",
+                "description on Decorated.decorated"
+            ),
+            row(
+                "Decorated",
+                Some("choice"),
+                "NO_EQUIVALENT",
+                "one_of on Decorated.choice"
+            ),
+            row(
+                "Decorated",
+                None,
+                "NO_EQUIVALENT",
+                "optional labels on Decorated"
+            ),
+            row(
+                "Decorated",
+                Some("decorated"),
+                "NO_EQUIVALENT",
+                "pattern on Decorated.decorated"
+            ),
+            row("Decorated", None, "NO_EQUIVALENT", "reference on Decorated"),
+            row(
+                "Decorated",
+                Some("decorated"),
+                "NO_EQUIVALENT",
+                "reference on Decorated.decorated"
+            ),
         ]
     );
 }

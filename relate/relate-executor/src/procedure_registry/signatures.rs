@@ -328,8 +328,12 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
             ProcArgMeta::described("constraintsDropped", "Number of constraints dropped.", "INTEGER"),
             ProcArgMeta::described(
                 "skipped",
-                "Ontology parts without a graph type equivalent, not applied.",
-                "LIST<STRING>",
+                "Ontology parts without a graph type equivalent, not applied. Each entry is a map with \
+                 the keys `element` (the ontology entry id), `property` (the property id within the \
+                 element, null for element-level reports), `kind` (one of NOT_REPRESENTABLE_TYPE, \
+                 NO_EQUIVALENT, EMPTY_ELEMENT, AMBIGUOUS_RELATIONSHIP_TYPE) and `message` (the \
+                 human-readable report).",
+                "LIST<MAP<STRING, ANY>>",
             ),
         ]),
     ProcSignature::schema("db.ontology.drop")
