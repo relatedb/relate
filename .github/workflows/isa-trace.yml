@@ -1,0 +1,84 @@
+name: ISA trace
+# Throwaway diagnostic for PR 1422: find the instruction and library the
+# baseline CPU model traps on in the relate-executor test binary. Dispatched
+# by a pull_request event on this scratch branch; deleted with the branch.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+jobs:
+  trace:
+    name: Trace the baseline-model SIGILL
+    runs-on: linux-4-core-x86
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Install qemu-user and binutils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-user binutils
+          qemu-x86_64 --version | head -1
+          dpkg-query -W -f='${Package} ${Version}\n' qemu-user libc6 libgcc-s1
+
+      - name: Reuse the binary from the first diagnostic run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 48052173100 -n isa-trace -D /tmp/prev --repo "$GITHUB_REPOSITORY"
+          ls -l /tmp/prev
+
+      - name: Trace the fault
+        run: |
+          set +e
+          BIN=/tmp/prev/relate_executor_test
+          ldd "$BIN" || true
+          timeout 60 qemu-x86_64 -cpu 'qemu64,-popcnt,-sse4.1,-sse4.2,-avx,-avx2' \
+            -d int,exec -D /tmp/trace.log "$BIN" every_tier_equals_the_scalar_oracle
+          echo "qemu_exit=$?"
+          echo "--- last 80 trace lines (exception at the end):"
+          tail -80 /tmp/trace.log
+          python3 - <<'EOF'
+          import re
+          log = open('/tmp/trace.log').read().splitlines()
+          pcs = [m.group(1) for l in log if (m := re.search(r'\[[0-9a-f]+/0*([0-9a-f]{6,})/', l))]
+          pc = int(pcs[-1], 16) if pcs else 0
+          print(f'guest_pc={pc:#x}')
+          maps = []
+          for l in log:
+              m = re.search(r'(?:0x)?([0-9a-f]{8,})-([0-9a-f]{8,}).*?(/\S+)', l)
+              if m:
+                  maps.append((int(m.group(1), 16), int(m.group(2), 16), m.group(3)))
+          hit = [m for m in maps if m[0] <= pc < m[1]]
+          print(f'maps_parsed={len(maps)} hit={hit}')
+          if hit:
+              start, end, path = hit[0]
+              print(f'library={path} mapping={start:#x}-{end:#x} offset_in_map={pc-start:#x}')
+          open('/tmp/hit.txt', 'w').write(repr(hit))
+          EOF
+
+      - name: Copy the guest loader and libc
+        if: always()
+        run: |
+          cp /lib64/ld-linux-x86-64.so.2 /tmp/ld-linux-x86-64.so.2
+          cp /usr/lib/x86_64-linux-gnu/libc.so.6 /tmp/libc.so.6
+          sha256sum /tmp/ld-linux-x86-64.so.2 /tmp/libc.so.6
+          dpkg -l libc6 | tail -1
+          readelf -n /tmp/ld-linux-x86-64.so.2 | head -20
+          readelf -n /tmp/libc.so.6 | head -20
+          start=$(readelf -sW /tmp/ld-linux-x86-64.so.2 | awk '$8=="_start"{print $2}')
+          echo "ld_start=0x$start"
+          fault=$(python3 -c "print(hex(0x$start - 0xf114))")
+          echo "fault_vaddr=$fault"
+          objdump -d --start-address=$fault --stop-address=$(python3 -c "print(hex(0x$start - 0xf114 + 0x60))") /tmp/ld-linux-x86-64.so.2 | tail -20
+
+      - name: Upload trace and guest loader
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isa-trace2
+          path: |
+            /tmp/trace.log
+            /tmp/ld-linux-x86-64.so.2
+            /tmp/libc.so.6
+          if-no-files-found: warn
