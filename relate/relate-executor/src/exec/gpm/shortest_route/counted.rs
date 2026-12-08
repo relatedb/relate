@@ -217,9 +217,7 @@ impl Route<'_> {
         if self.search.min > self.search.max {
             return Ok(CountedOutcome::Taken);
         }
-        let Some(anchor) = self.anchor()? else {
-            return Ok(CountedOutcome::Declined);
-        };
+        let anchor = self.anchor()?;
         #[cfg(test)]
         super::anchor::note_anchor(anchor.arm());
         let overflowed = Cell::new(false);

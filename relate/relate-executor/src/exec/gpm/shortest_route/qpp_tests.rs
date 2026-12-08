@@ -217,7 +217,7 @@ fn declines(g: &Graph, q: &str) {
 }
 
 #[test]
-fn non_pair_qpp_anchors_decline_to_gpm() {
+fn non_pair_qpp_anchors_match_gpm() {
     let g = rich_mixed_graph();
 
     let selectors = [
@@ -270,7 +270,8 @@ fn non_pair_qpp_anchors_decline_to_gpm() {
                         let q = format!(
                             "MATCH p = {sel} {lhs} (({u_pat}){l}[r:A|B]{r}({v_pat})){quant} {rhs} RETURN {ret}"
                         );
-                        declines(&g, &q);
+                        let counts = parity(&g, &q);
+                        assert!(counts.route_runs > 0, "must engage route: {q}");
                     }
                 }
             }
@@ -304,6 +305,23 @@ fn probe_qpp_where_and_edge_cases() {
             "(b {id: 0})",
             "a.id, b.id, length(p), [n IN nodes(p) | n.id]",
         ),
+        // Fans and the loop: the route's own anchors.
+        (
+            "(a {id: 0})",
+            "(b)",
+            "a.id, b.id, length(p), [n IN nodes(p) | n.id]",
+        ),
+        (
+            "(a)",
+            "(b {id: 5})",
+            "a.id, b.id, length(p), [n IN nodes(p) | n.id]",
+        ),
+        (
+            "(a)",
+            "(b)",
+            "a.id, b.id, length(p), [n IN nodes(p) | n.id]",
+        ),
+        ("(a)", "(a)", "a.id, length(p), [n IN nodes(p) | n.id]"),
     ];
     // Raise-free QPP-level WHEREs run on the route; any that can raise
     // (unary, IN, functions, quantifiers) keep the walker.
@@ -365,6 +383,9 @@ fn probe_qpp_where_and_edge_cases() {
     // end prop map referencing start, multi-MATCH with outer row variable (ReachCache!),
     // EXISTS subquery and ADR-0754 later-declared variable (both must decline cleanly & match GPM).
     let routed_edge_cases = [
+        "MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE u.age < v.age){1,3} (b) WHERE size(u) >= 2 RETURN a.id, b.id, [n IN u | n.id]",
+        "MATCH p = ALL SHORTEST (a) ((u:X)-[r:A|B]->(v:Y)){1,3} (b {age: a.age}) RETURN a.id, b.id, length(p)",
+        "MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE u.age < v.age){1,3} (b) RETURN a.id, b.id, length(p) ORDER BY b.id LIMIT 2",
         "OPTIONAL MATCH p = ALL SHORTEST (a {id: 0}) ((u:X)-[r:A|B]->(v:Y) WHERE u.age < v.age){1,3} (b {id: 999}) RETURN a.id, b.id, length(p)",
         "UNWIND [10, 25, 40] AS cutoff MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE v.age > cutoff){1,3} (b {id: 5}) RETURN cutoff, length(p), [n IN nodes(p) | n.id]",
     ];
@@ -376,9 +397,6 @@ fn probe_qpp_where_and_edge_cases() {
     // Declined edge cases (still must match GPM exactly):
     let declined_cases = [
         "MATCH (k) MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE v.age > k.age){1,3} (b {id: 5}) RETURN k.id, length(p), [n IN nodes(p) | n.id]",
-        "MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE u.age < v.age){1,3} (b) WHERE size(u) >= 2 RETURN a.id, b.id, [n IN u | n.id]",
-        "MATCH p = ALL SHORTEST (a) ((u:X)-[r:A|B]->(v:Y)){1,3} (b {age: a.age}) RETURN a.id, b.id, length(p)",
-        "MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE u.age < v.age){1,3} (b) RETURN a.id, b.id, length(p) ORDER BY b.id LIMIT 2",
         "MATCH p = ALL SHORTEST (a {id: 0}) ((u)-[r:A|B]->(v) WHERE EXISTS { (u)-[:A]->() }){1,3} (b) RETURN a.id, b.id, length(p)",
 
         "WITH null AS a MATCH p = ALL SHORTEST (a) ((u)-[r:A|B]->(v) WHERE u.age < v.age){1,3} (b) RETURN a, b, length(p)",
@@ -412,7 +430,7 @@ fn probe_qpp_where_and_edge_cases() {
 }
 
 #[test]
-fn batched_fan_with_qpp_interior_and_where_declines_to_gpm() {
+fn batched_fan_with_qpp_interior_and_where_matches_gpm() {
     let g = Graph::default();
     // Create enough :S origins and :T targets to trigger batched fan (origins >= 2, FarSet listed)
     // with invalid interior nodes on shorter paths than valid interior paths.
@@ -448,11 +466,19 @@ fn batched_fan_with_qpp_interior_and_where_declines_to_gpm() {
 
     for sel in ["ALL SHORTEST", "ANY SHORTEST", "SHORTEST 2"] {
         for q in [
-            format!("MATCH p = {sel} (s:S) ((u WHERE u.ok = true)-[:R]->(v WHERE v.ok = true)){{1,4}} (t:T) RETURN s.id, t.id, length(p)"),
-            format!("MATCH p = {sel} (s:S) ((u)-[:R]->(v) WHERE u.ok = true AND v.ok = true AND u.v < v.v){{1,4}} (t:T) RETURN s.id, t.id, length(p)"),
+            format!("MATCH p = {sel} (s:S) ((u WHERE u.ok = true)-[:R]->(v WHERE v.ok = true)){{1,4}} (t:T) RETURN s.id, t.id, [n IN nodes(p) | n.id]"),
+            format!("MATCH p = {sel} (s:S) ((u)-[:R]->(v) WHERE u.ok = true AND v.ok = true AND u.v < v.v){{1,4}} (t:T) RETURN s.id, t.id, [n IN nodes(p) | n.id]"),
         ] {
-            declines(&g, &q);
+            let _ = super::fan_drivers::take_batches();
+            let counts = parity(&g, &q);
+            assert!(counts.route_runs > 0, "must engage route: {q}");
+            assert!(super::fan_drivers::take_batches() > 0, "must use batched fan: {q}");
         }
+        // The length-only consumer rides the counted fan driver: the route
+        // takes it and answers as GPM does.
+        let q = format!("MATCH p = {sel} (s:S) ((u)-[:R]->(v) WHERE u.ok = true AND v.ok = true AND u.v < v.v){{1,4}} (t:T) RETURN s.id, t.id, length(p)");
+        let counts = parity(&g, &q);
+        assert!(counts.route_runs > 0, "must engage route: {q}");
     }
 }
 
@@ -487,6 +513,14 @@ fn filtered_partition_qpp_interior_and_absorbing_false_where_match_gpm() {
         "MATCH p = ALL SHORTEST (a:N {id: 0}) ((u:N WHERE u.ok = true)-[r:R]->(v:N WHERE v.ok = true)){1,4} (b:N {id: 3}) WHERE length(p) >= 1 AND b.id <> 99 RETURN a.id, b.id, [n IN nodes(p) | n.id]",
         "MATCH p = ALL SHORTEST (a:N {id: 0}) ((u:N)-[r:R]->(v:N) WHERE u.ok = true AND v.ok = true AND u.v < v.v){1,4} (b:N {id: 3}) WHERE length(p) >= 2 RETURN a.id, b.id, [n IN nodes(p) | n.id]",
         "MATCH p = ANY SHORTEST (a:N {id: 0}) ((u:N)-[r:R]->(v:N) WHERE u.ok = true AND v.ok = true){0,4} (b:N {id: 3}) WHERE length(p) >= 0 RETURN a.id, b.id, [n IN nodes(p) | n.id]",
+    ] {
+        let counts = parity(&g, q);
+        assert!(counts.route_runs > 0, "must engage route: {q}");
+    }
+    // The fan anchor takes the same post-path WHERE through the trail walk.
+    for q in [
+        "MATCH p = ALL SHORTEST (a:N {id: 0}) ((u:N WHERE u.ok = true)-[r:R]->(v:N WHERE v.ok = true)){1,4} (b:N) WHERE length(p) >= 1 AND b.id <> 99 RETURN a.id, b.id, [n IN nodes(p) | n.id]",
+        "MATCH p = ALL SHORTEST (a:N {id: 0}) ((u:N)-[r:R]->(v:N) WHERE u.ok = true AND v.ok = true AND u.v < v.v){1,4} (b:N) WHERE length(p) >= 2 RETURN a.id, b.id, [n IN nodes(p) | n.id]",
     ] {
         let counts = parity(&g, q);
         assert!(counts.route_runs > 0, "must engage route: {q}");
