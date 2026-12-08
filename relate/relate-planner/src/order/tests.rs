@@ -3,12 +3,14 @@
 //! mean/tail policy, and the orientation and part-order decisions they
 //! drive.
 
+use std::sync::Arc;
+
 use relate_ir::{BinaryOp, Clause};
 use relate_names::{NamedToken, SmallName};
 
 use super::*;
 use crate::plan_with_stats;
-use crate::stats::{ContainsCount, NoPatternStats};
+use crate::stats::{ContainsCount, KeyStats, NoPatternStats, Provenance, RowEstimate};
 
 mod deferred_group;
 mod range;
@@ -77,6 +79,11 @@ struct Stub {
     ranges: &'static [(&'static str, &'static str, BinaryOp, i64, u64)],
     contains: &'static [(&'static str, &'static str, &'static str, ContainsCount)],
     rels: &'static [(&'static str, u64)],
+    /// The per-key equality estimate (ADR-0696) answered for any
+    /// `*.city` equality.
+    estimate: Option<(u64, Provenance)>,
+    /// The raw distinct count of the `*.gender` key's statistics.
+    distinct: Option<u64>,
 }
 
 /// One name-keyed table lookup — the idiom every stub's `label_rows`
@@ -98,6 +105,8 @@ impl Stub {
         ranges: &[],
         contains: &[],
         rels: &[],
+        estimate: None,
+        distinct: None,
     };
 }
 
@@ -156,6 +165,36 @@ impl PatternStats for Stub {
 
     fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
         rel_type.with_str(|text| rows_of(self.rels, text))
+    }
+
+    fn equality_estimate(
+        &self,
+        _: &NamedToken,
+        property: &NamedToken,
+        _: &Expr,
+    ) -> Option<RowEstimate> {
+        self.estimate
+            .filter(|_| property.0 == "city")
+            .map(|(rows, provenance)| RowEstimate { rows, provenance })
+    }
+
+    fn key_stats(&self, _: &NamedToken, property: &NamedToken) -> Option<Arc<KeyStats>> {
+        self.distinct
+            .filter(|_| property.0 == "gender")
+            .map(|distinct| {
+                Arc::new(KeyStats {
+                    provenance: Provenance::Sketched,
+                    count: 10_000,
+                    declined: 0,
+                    distinct,
+                    min: None,
+                    max: None,
+                    numeric_count: 0,
+                    int_sum: 0,
+                    float_sum: 0.0,
+                    heavy: Vec::new(),
+                })
+            })
     }
 }
 

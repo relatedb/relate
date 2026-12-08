@@ -493,9 +493,8 @@ fn is_row_leaf(expr: &Expr) -> bool {
 
 /// The property arm's one question: whether `expr` mentions any variable
 /// of the row's scope, answered by the IR's own deep variable walk
-/// (`all_vars_satisfy` over an always-false predicate: any mention —
-/// including inside nested patterns or subquery bodies — is that walk's
-/// failure). Only row variables make a property target an atomic row
+/// ([`relate_ir::mentions_any_variable`]: any mention — including inside
+/// nested patterns or subquery bodies). Only row variables make a property target an atomic row
 /// leaf; no expression vocabulary is listed here, so every non-row
 /// spelling falls out at once: literals, containers (`{a: 1 + 2}.a`),
 /// chained constants (`{a: {b: 2}}.a.b`), client parameters (`$p.x`,
@@ -510,7 +509,7 @@ fn is_row_leaf(expr: &Expr) -> bool {
 /// volatile exclusion (`is_statement_volatile`) stays a filter-policy
 /// fact, never a grouping one.
 fn mentions_row_var(expr: &Expr) -> bool {
-    !relate_ir::all_vars_satisfy(expr, |_| false)
+    relate_ir::mentions_any_variable(expr)
 }
 
 fn collect_non_agg_leaves(expr: &Expr, out: &mut Vec<Expr>) {

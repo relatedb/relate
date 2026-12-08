@@ -123,12 +123,23 @@ fn map_expr(entries: &[(&str, Expr)]) -> Expr {
     )
 }
 
-fn plus(left: Expr, right: Expr) -> Expr {
+/// The one binary-expression constructor the arithmetic and comparison
+/// helpers below delegate to.
+fn binary(op: relate_ir::BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr::Binary {
-        op: relate_ir::BinaryOp::Add,
+        op,
         left: Box::new(left),
         right: Box::new(right),
     }
+}
+
+fn plus(left: Expr, right: Expr) -> Expr {
+    binary(relate_ir::BinaryOp::Add, left, right)
+}
+
+/// One query-parameter reference (`$name`).
+fn param(name: &str) -> Expr {
+    Expr::Parameter(name.into())
 }
 
 fn item(expr: Expr) -> Projection {
@@ -363,7 +374,7 @@ fn a_dynamic_grouping_key_does_not_exempt_its_base_variable() {
     // naming `a`.
     let err = grouped_by(
         &[item(var("a")), item(collect(var("c")))],
-        &[dyn_prop(var("a"), Expr::Parameter("k".into()))],
+        &[dyn_prop(var("a"), param("k"))],
     )
     .expect_err("the bare base is not exempted by the dynamic key");
     assert!(

@@ -18,10 +18,10 @@ pub use recognize::{flip_cmp, key_of, orient, orient_side, var_key_side};
 pub use search::*;
 pub use walk::{
     all_vars_satisfy, each_element_binding_name, each_group_binding_name, expr_row_vars, expr_vars,
-    label_expr_vars, map_projection_shorthand_names, path_defers_qpp_predicates,
-    path_pattern_mentions, path_pattern_vars, qpp_predicate_split, qpp_predicates, references_any,
-    root_variable, single_var_of, single_var_of_besides, try_map_scope_children,
-    walk_scope_children, ChildScope, QppPredicateSplit,
+    label_expr_vars, map_projection_shorthand_names, mentions_any_variable,
+    path_defers_qpp_predicates, path_pattern_mentions, path_pattern_vars, qpp_predicate_split,
+    qpp_predicates, references_any, root_variable, single_var_of, single_var_of_besides,
+    try_map_scope_children, walk_scope_children, ChildScope, QppPredicateSplit,
 };
 pub use walk_query::{
     any_pattern_payload, clause_read_vars, correlated_reads, exists_outer_vars,

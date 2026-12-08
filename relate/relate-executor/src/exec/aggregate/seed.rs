@@ -237,14 +237,19 @@ fn lost_column() -> Error {
 /// indexed by group.
 pub(super) enum SeedStore {
     Whole(Vec<Row>),
-    Columns {
-        resolved: Resolved,
-        /// The key positions whose first-seen values a group keeps, one per
-        /// kept slot — the dedup the classification builds as items
-        /// restate keys.
-        key_slots: Vec<usize>,
-        values: Vec<Kept>,
-    },
+    Columns(Columns),
+}
+
+/// The narrowed seed payload: the kept first-row columns, the key slots
+/// and the flat buffer of kept values. Owns the landing bill, the landing
+/// and the take, so the stride all three read stays one fact.
+pub(super) struct Columns {
+    resolved: Resolved,
+    /// The key positions whose first-seen values a group keeps, one per
+    /// kept slot — the dedup the classification builds as items
+    /// restate keys.
+    key_slots: Vec<usize>,
+    values: Vec<Kept>,
 }
 
 /// The item-kind precedence, spelled once: a `*` item, then an aggregate
@@ -373,10 +378,16 @@ impl Resolved {
     /// (charged ahead of the landing, which a refusal must leave
     /// unretained) never writes the store's state.
     fn columns_for(&self, row: &Row) -> Cow<'_, [String]> {
-        match self.names.get() {
+        match self.fixed() {
             Some(names) => Cow::Borrowed(names.names()),
             None => Cow::Owned(self.select(row)),
         }
+    }
+
+    /// The fixed kept columns once a landing resolved them, `None` before
+    /// the first landing — the one read of the cell.
+    fn fixed(&self) -> Option<&RowNames> {
+        self.names.get()
     }
 
     /// The fixed kept columns, resolved from `row` on the first landing.
@@ -408,11 +419,11 @@ impl SeedStore {
         };
         widen_with_bare_variable_keys(&mut wanted, key_exprs);
         let (roles, key_slots) = classify_items(items, key_exprs);
-        let store = Self::Columns {
+        let store = Self::Columns(Columns {
             resolved: Resolved::new(wanted),
             key_slots,
             values: Vec::new(),
-        };
+        });
         (store, roles)
     }
 
@@ -423,56 +434,20 @@ impl SeedStore {
     pub(super) fn landing_bytes(&self, groups: usize, keys: &KeyValues, row: &Row) -> Result<u64> {
         match self {
             Self::Whole(_) => Ok(row_entry_bytes(row.values())),
-            Self::Columns {
-                resolved,
-                key_slots,
-                ..
-            } => {
-                let columns = resolved.columns_for(row);
-                let cols: Vec<&Value> = columns
-                    .iter()
-                    .map(|name| row.get(name).ok_or_else(lost_column))
-                    .collect::<Result<_>>()?;
-                let stride = slot_stride(key_slots, cols.len());
-                Ok(buffer_growth(
-                    groups * stride,
-                    (groups + 1) * stride,
-                    size_of::<Kept>() as u64,
-                ) + key_slots
-                    .iter()
-                    .map(|slot| Kept::heap_bytes(keys.get(*slot)))
-                    .chain(cols.iter().map(|value| Kept::heap_bytes(value)))
-                    .sum::<u64>())
-            }
+            Self::Columns(columns) => columns.landing_bytes(groups, keys, row),
         }
     }
 
     /// Move the landing group's key values and first-row columns in as its
     /// seed.
-    pub(super) fn land(&mut self, mut keys: KeyValues, mut row: Row) -> Result<()> {
+    pub(super) fn land(&mut self, keys: KeyValues, row: Row) -> Result<()> {
         match self {
-            Self::Whole(rows) => rows.push(row),
-            Self::Columns {
-                resolved,
-                key_slots,
-                values,
-            } => {
-                // The first row resolves the columns once; every later row
-                // reads the fixed set.
-                let names = resolved.land(&row);
-                // Materialize the whole slot run first, then push: a missing
-                // column leaves the buffer at a whole number of strides.
-                let mut slots = Vec::with_capacity(slot_stride(key_slots, names.names().len()));
-                for slot in key_slots.iter() {
-                    slots.push(Kept::new(keys.take(*slot)));
-                }
-                for name in names.names() {
-                    slots.push(Kept::new(row.take_value(name).ok_or_else(lost_column)?));
-                }
-                values.extend(slots);
+            Self::Whole(rows) => {
+                rows.push(row);
+                Ok(())
             }
+            Self::Columns(columns) => columns.land(keys, row),
         }
-        Ok(())
     }
 
     /// Take group `group`'s seed out (its slots are left empty). The row is
@@ -484,29 +459,69 @@ impl SeedStore {
                 row: rows.get_mut(group).map(std::mem::take),
                 keys: Vec::new(),
             },
-            Self::Columns {
-                resolved,
-                key_slots,
-                values,
-                ..
-            } => {
-                let Some(names) = resolved.names.get() else {
-                    return Taken {
-                        row: None,
-                        keys: Vec::new(),
-                    };
-                };
-                let stride = slot_stride(key_slots, names.names().len());
-                let mut slots = values[group * stride..(group + 1) * stride]
-                    .iter_mut()
-                    .map(|kept| std::mem::take(kept).into_value());
-                let keys = slots.by_ref().take(key_slots.len()).collect();
-                let columns = slots.collect();
-                Taken {
-                    row: Some(Row::from_names(names, columns)),
-                    keys,
-                }
-            }
+            Self::Columns(columns) => columns.take(group),
+        }
+    }
+}
+
+impl Columns {
+    /// Bytes the next landing adds: the slot growth of the flat buffer
+    /// plus the payloads the kept values solely own.
+    fn landing_bytes(&self, groups: usize, keys: &KeyValues, row: &Row) -> Result<u64> {
+        let columns = self.resolved.columns_for(row);
+        let cols: Vec<&Value> = columns
+            .iter()
+            .map(|name| row.get(name).ok_or_else(lost_column))
+            .collect::<Result<_>>()?;
+        let stride = slot_stride(&self.key_slots, cols.len());
+        Ok(buffer_growth(
+            groups * stride,
+            (groups + 1) * stride,
+            size_of::<Kept>() as u64,
+        ) + self
+            .key_slots
+            .iter()
+            .map(|slot| Kept::heap_bytes(keys.get(*slot)))
+            .chain(cols.iter().map(|value| Kept::heap_bytes(value)))
+            .sum::<u64>())
+    }
+
+    /// Move the landing group's key values and first-row columns in as its
+    /// seed.
+    fn land(&mut self, mut keys: KeyValues, mut row: Row) -> Result<()> {
+        // The first row resolves the columns once; every later row
+        // reads the fixed set.
+        let names = self.resolved.land(&row);
+        // Materialize the whole slot run first, then push: a missing
+        // column leaves the buffer at a whole number of strides.
+        let mut slots = Vec::with_capacity(slot_stride(&self.key_slots, names.names().len()));
+        for slot in &self.key_slots {
+            slots.push(Kept::new(keys.take(*slot)));
+        }
+        for name in names.names() {
+            slots.push(Kept::new(row.take_value(name).ok_or_else(lost_column)?));
+        }
+        self.values.extend(slots);
+        Ok(())
+    }
+
+    /// Take group `group`'s seed out (its slots are left empty).
+    fn take(&mut self, group: usize) -> Taken {
+        let Some(names) = self.resolved.fixed() else {
+            return Taken {
+                row: None,
+                keys: Vec::new(),
+            };
+        };
+        let stride = slot_stride(&self.key_slots, names.names().len());
+        let mut slots = self.values[group * stride..(group + 1) * stride]
+            .iter_mut()
+            .map(|kept| std::mem::take(kept).into_value());
+        let keys = slots.by_ref().take(self.key_slots.len()).collect();
+        let columns = slots.collect();
+        Taken {
+            row: Some(Row::from_names(names, columns)),
+            keys,
         }
     }
 }
@@ -600,11 +615,11 @@ mod tests {
     /// stays at a whole number of strides, key slots included.
     #[test]
     fn a_failed_landing_leaves_the_buffer_whole() {
-        let mut store = SeedStore::Columns {
+        let mut store = SeedStore::Columns(Columns {
             resolved: Resolved::new(["a", "b"].map(String::from).into_iter().collect()),
             key_slots: vec![0],
             values: Vec::new(),
-        };
+        });
         let mut first = Row::new();
         first.insert("a".into(), Value::Int(1));
         first.insert("b".into(), Value::Int(2));
@@ -614,7 +629,7 @@ mod tests {
         let mut short = Row::new();
         short.insert("a".into(), Value::Int(3));
         assert!(store.land(KeyValues::One(Value::Int(9)), short).is_err());
-        let SeedStore::Columns { values, .. } = &store else {
+        let SeedStore::Columns(Columns { values, .. }) = &store else {
             panic!("a narrowed store")
         };
         assert_eq!(values.len(), 3);

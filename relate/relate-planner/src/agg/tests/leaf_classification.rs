@@ -101,7 +101,7 @@ fn property_over_an_aggregate_is_aggregating() {
     // The dynamic property spelling rides the same arms: over an
     // aggregate it is aggregating (`max(a.p)[$k]` — a parameter key, a
     // per-row constant that is no grouping candidate)...
-    accepts_beside_an_aggregate(dyn_prop(max(prop("a", "p")), Expr::Parameter("k".into())));
+    accepts_beside_an_aggregate(dyn_prop(max(prop("a", "p")), param("k")));
     // ...of a row variable it is the atomic leaf — verbatim as its own
     // key (`a[k]` under `GROUP BY a[k]`), or, with a constant key,
     // through the base-variable allowance (`a[$k]` under `GROUP BY a`).
@@ -115,7 +115,7 @@ fn property_over_an_aggregate_is_aggregating() {
     .expect("the verbatim dynamic key is its own grouping key");
     grouped_by(
         &[
-            item(dyn_prop(var("a"), Expr::Parameter("k".into()))),
+            item(dyn_prop(var("a"), param("k"))),
             item(collect(var("c"))),
         ],
         &[var("a")],
@@ -148,7 +148,6 @@ fn a_property_of_a_non_row_target_is_admitted_beside_an_aggregate() {
     use relate_ir::body_descent_fixtures::count_subquery;
 
     let map_prop = || Expr::property(map_expr(&[("a", Expr::Int(1))]), "a".into());
-    let param = |name: &str| Expr::Parameter(name.into());
     for expr in [
         // Map literal, temporal constructor, point constructor, and
         // arithmetic over a constant's property.
@@ -226,7 +225,7 @@ fn a_property_of_a_non_row_target_is_admitted_beside_an_aggregate() {
 fn row_reading_targets_stay_leaves_beside_an_aggregate() {
     use relate_ir::body_descent_fixtures::count_subquery;
 
-    let param_prop = Expr::property(Expr::Parameter("p".into()), "x".into());
+    let param_prop = Expr::property(param("p"), "x".into());
     for expr in [
         // A bare variable's property (`n.prop`).
         prop("n", "prop"),
@@ -261,23 +260,15 @@ fn row_reading_targets_stay_leaves_beside_an_aggregate() {
 fn parameter_properties_are_admitted_in_aggregating_subclauses() {
     use super::super::subclause::check_subclause_agg_leaves;
 
-    let mul = |left: Expr, right: Expr| Expr::Binary {
-        op: relate_ir::BinaryOp::Mul,
-        left: Box::new(left),
-        right: Box::new(right),
-    };
-    let gt = |left: Expr, right: Expr| Expr::Binary {
-        op: relate_ir::BinaryOp::Gt,
-        left: Box::new(left),
-        right: Box::new(right),
-    };
+    let mul = |left: Expr, right: Expr| binary(relate_ir::BinaryOp::Mul, left, right);
+    let gt = |left: Expr, right: Expr| binary(relate_ir::BinaryOp::Gt, left, right);
 
     let items = vec![item(var("x")), item(Expr::CountStar)];
     let outer: crate::binding::Env = ["x", "n"].into_iter().map(scope_binding).collect();
     let imports = Imports::new();
     let scope = SubclauseScope::new(&items, None, false, &imports, &outer);
 
-    let param_prop = Expr::property(Expr::Parameter("p".into()), "x".into());
+    let param_prop = Expr::property(param("p"), "x".into());
     let order_param = mul(Expr::CountStar, param_prop.clone());
     let where_param = gt(order_param.clone(), Expr::Int(0));
 
@@ -320,7 +311,7 @@ fn a_chained_dynamic_target_descends_to_its_resolving_base_leaf() {
     for keys in [var("a"), prop("a", "meta")] {
         grouped_by(
             &[
-                item(dyn_prop(prop("a", "meta"), Expr::Parameter("k".into()))),
+                item(dyn_prop(prop("a", "meta"), param("k"))),
                 item(collect(var("c"))),
             ],
             std::slice::from_ref(&keys),
@@ -359,10 +350,7 @@ fn a_row_varying_dynamic_key_in_a_nested_scope_is_its_own_read() {
     // through the grouped `a`.
     let constant = list_comp(
         collect(var("c")),
-        Some(plus(
-            dyn_prop(var("a"), Expr::Parameter("k".into())),
-            Expr::Int(1),
-        )),
+        Some(plus(dyn_prop(var("a"), param("k")), Expr::Int(1))),
     );
     check(&constant)
         .expect("a constant-keyed dynamic property in a nested scope resolves through its base");

@@ -208,6 +208,13 @@ pub fn all_vars_satisfy(expr: &Expr, ok: impl Fn(&str) -> bool) -> bool {
     .is_continue()
 }
 
+/// Whether `expr` mentions any variable of its row scope at all —
+/// [`all_vars_satisfy`] over an always-false predicate: the first name read
+/// (including inside nested patterns or subquery bodies) is the failure.
+pub fn mentions_any_variable(expr: &Expr) -> bool {
+    !all_vars_satisfy(expr, |_| false)
+}
+
 /// Collect the variable names an expression references, comprehension- and
 /// reduce-bound identifiers excluded.
 ///

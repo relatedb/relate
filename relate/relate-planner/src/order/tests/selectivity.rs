@@ -2,12 +2,10 @@
 //! predicate narrows its endpoint's estimate as a [`Estimate::Scanned`] on
 //! the [`Basis::Default`] (never a measurement), and a measured level still outranks it.
 
-use std::sync::Arc;
-
 use relate_names::NamedToken;
 
 use super::*;
-use crate::stats::{ContainsCount, KeyStats, PatternStats, Provenance, RowEstimate};
+use crate::stats::{ContainsCount, PatternStats, Provenance, RowEstimate};
 
 /// A 10 000-row `Person` label and no other statistic: every predicate
 /// below is one no index serves.
@@ -170,64 +168,18 @@ fn a_nondeterministic_zero_argument_call_is_not_a_constant_filter() {
     );
 }
 
-/// A stats stub that answers the per-key statistics (ADR-0696) for
-/// `Person.city` / `Person.gender` and nothing else beyond the label rows.
-struct KeyStub {
-    estimate: Option<(u64, Provenance)>,
-    distinct: Option<u64>,
-}
-
-impl PatternStats for KeyStub {
-    fn label_rows(&self, (label, _): &NamedToken) -> Option<u64> {
-        label.with_str(|text| rows_of(&[("Person", 10_000), ("Company", 2_000)], text))
-    }
-    fn equality_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<u64> {
-        None
-    }
-    fn contains_rows(&self, _: &NamedToken, _: &NamedToken, _: &Expr) -> Option<ContainsCount> {
-        None
-    }
-    fn rel_type_rows(&self, (rel_type, _): &NamedToken) -> Option<u64> {
-        rel_type.with_str(|text| rows_of(&[("WORKS_AT", 500_000)], text))
-    }
-    fn equality_estimate(
-        &self,
-        _: &NamedToken,
-        property: &NamedToken,
-        _: &Expr,
-    ) -> Option<RowEstimate> {
-        self.estimate
-            .filter(|_| property.0 == "city")
-            .map(|(rows, provenance)| RowEstimate { rows, provenance })
-    }
-    fn key_stats(&self, _: &NamedToken, property: &NamedToken) -> Option<Arc<KeyStats>> {
-        self.distinct
-            .filter(|_| property.0 == "gender")
-            .map(|distinct| {
-                Arc::new(KeyStats {
-                    provenance: Provenance::Sketched,
-                    count: 10_000,
-                    declined: 0,
-                    distinct,
-                    min: None,
-                    max: None,
-                    numeric_count: 0,
-                    int_sum: 0,
-                    float_sum: 0.0,
-                    heavy: Vec::new(),
-                })
-            })
-    }
-}
-
-const NO_STATS: KeyStub = KeyStub {
-    estimate: None,
-    distinct: None,
+/// The per-key statistics table (ADR-0696): the `Person`/`Company` labels
+/// and `WORKS_AT` rel type, with `Person.city` / `Person.gender` key
+/// statistics set per test through `estimate` / `distinct`.
+const NO_STATS: Stub = Stub {
+    labels: &[("Person", 10_000), ("Company", 2_000)],
+    rels: &[("WORKS_AT", 500_000)],
+    ..Stub::EMPTY
 };
 
 #[test]
 fn an_unindexed_equality_prices_from_the_key_statistics() {
-    let stats = KeyStub {
+    let stats = Stub {
         estimate: Some((3, Provenance::Sketched)),
         ..NO_STATS
     };
@@ -267,7 +219,7 @@ fn without_key_statistics_the_default_table_answers() {
 
 #[test]
 fn a_function_wrapped_equality_prices_from_the_raw_distinct_count() {
-    let stats = KeyStub {
+    let stats = Stub {
         distinct: Some(2),
         ..NO_STATS
     };
@@ -288,7 +240,7 @@ fn a_function_wrapped_equality_prices_from_the_raw_distinct_count() {
 fn the_least_trustworthy_term_names_the_basis() {
     // one statistic-priced equality and one defaulted range: the endpoint
     // is a default, not a statistic
-    let stats = KeyStub {
+    let stats = Stub {
         estimate: Some((3, Provenance::UpperBound)),
         ..NO_STATS
     };
@@ -304,9 +256,10 @@ fn the_least_trustworthy_term_names_the_basis() {
         other => panic!("expected the default basis, got {other:?}"),
     }
     // two statistic-priced terms carry the less trustworthy provenance
-    let stats = KeyStub {
+    let stats = Stub {
         estimate: Some((3, Provenance::UpperBound)),
         distinct: Some(2),
+        ..NO_STATS
     };
     match estimate_of(
         "MATCH (p:Person) WHERE p.city = 'x' AND toLower(p.gender) = 'm' RETURN p",
@@ -335,7 +288,7 @@ fn a_skewed_key_flips_the_plan_the_default_table_would_pick() {
     // the key's statistics say the value is every Person's: the filter
     // removes nothing, both ends walk all the edges, and the tie goes to
     // the smaller seed scan — the Company end — so the plan flips
-    let everyone = KeyStub {
+    let everyone = Stub {
         estimate: Some((10_000, Provenance::Exact)),
         ..NO_STATS
     };
