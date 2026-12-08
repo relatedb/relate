@@ -508,6 +508,30 @@ pub(crate) fn walk_exact_trail(
 // The admit closure's type is the admission's own coordinate set (the
 // same argument family `admit_hop` carries) — spelled inline, not
 // aliased away.
+/// Explicit-stack DFS frame for [`walk_var_length`]: one frame per active
+/// hop depth so native stack usage is `O(1)` regardless of hop bound
+/// (finishing the explicit-stack invariant of ADR-0758 for both the classic
+/// var-length walker and the eval-side pattern walker).
+struct VarWalkFrame {
+    current: NodeId,
+    neighbors: Vec<RelId>,
+    cursor: usize,
+}
+
+fn collect_neighbors(
+    graph: &ExecGraph<'_>,
+    node: NodeId,
+    dir: relate_ir::Direction,
+    types: &RelTypes,
+) -> Result<Vec<RelId>> {
+    let mut out = Vec::new();
+    graph.try_for_each_neighbor_resolved::<Error>(node, dir, types, |rid| {
+        out.push(rid);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn walk_var_length(
     graph: &ExecGraph<'_>,
@@ -515,7 +539,7 @@ pub(crate) fn walk_var_length(
     rel_idx: usize,
     types: &RelTypes,
     rung: &RowRung,
-    current: NodeId,
+    start: NodeId,
     state: PathRow,
     vw: VarWalk,
     admit: &dyn Fn(&Row, &UsedRels, &[RelId], NodeId, RelId) -> Result<Option<NodeId>>,
@@ -525,12 +549,15 @@ pub(crate) fn walk_var_length(
     let VarWalk {
         min_h,
         max_h,
-        hops,
-        trail,
+        hops: base_hops,
+        mut trail,
     } = vw;
     let rp = &path.rels[rel_idx];
-    let mut halted = false;
-    if within_hop_bounds(min_h, max_h, hops) {
+    let binds_path = path.binds_path_value();
+
+    // Check the initial stop at `base_hops` (pre-order, identical to the
+    // former recursive entry).
+    if within_hop_bounds(min_h, max_h, base_hops) {
         let mut row2 = row.clone();
         let mut used2 = used.clone();
         // The one commit step (reconcile → bind → consume, stamping the
@@ -540,54 +567,69 @@ pub(crate) fn walk_var_length(
         // extends through the rejected prefix, so the enumeration below
         // must keep going.
         if commit_trail(
-            &mut row2,
-            &mut used2,
-            rp,
-            &trail,
-            graph,
-            rel_idx,
-            path.binds_path_value(),
-            rung,
-        ) {
-            halted = descend(row2, used2, current, hops)?;
+            &mut row2, &mut used2, rp, &trail, graph, rel_idx, binds_path, rung,
+        ) && descend(row2, used2, start, base_hops)?
+        {
+            return Ok(true);
         }
     }
-    if hops >= max_h || halted {
-        return Ok(halted);
+    if base_hops >= max_h {
+        return Ok(false);
     }
-    // The recursion's halt answer is the find-sentinel: `Ok(true)`
-    // stops the neighbor loop (the found rel is discarded), so a halt
-    // deep in the walk leaves the edges past it unvisited. The caller
-    // resolved the rel's type filter once for the whole walk
-    // (LABS-801); the enumeration compares interned ids.
-    let found = graph.try_find_neighbor_resolved::<Error>(current, rp.direction, types, |rid| {
+
+    let first_neighbors = collect_neighbors(graph, start, rp.direction, types)?;
+    if first_neighbors.is_empty() {
+        return Ok(false);
+    }
+    let mut stack: Vec<VarWalkFrame> = vec![VarWalkFrame {
+        current: start,
+        neighbors: first_neighbors,
+        cursor: 0,
+    }];
+
+    while let Some(frame) = stack.last_mut() {
+        if frame.cursor >= frame.neighbors.len() {
+            stack.pop();
+            if !stack.is_empty() {
+                trail.pop();
+            }
+            continue;
+        }
+        let rid = frame.neighbors[frame.cursor];
+        frame.cursor += 1;
+        let cur = frame.current;
+
         graph.cancel_tick()?;
-        let Some(next) = admit(&row, &used, &trail, current, rid)? else {
-            return Ok(false);
+        let Some(next) = admit(&row, &used, &trail, cur, rid)? else {
+            continue;
         };
-        let mut trail2 = trail.clone();
-        trail2.push(rid);
-        let halted = walk_var_length(
-            graph,
-            path,
-            rel_idx,
-            types,
-            rung,
-            next,
-            PathRow {
-                row: row.clone(),
-                used: used.clone(),
-            },
-            VarWalk {
-                min_h,
-                max_h,
-                hops: hops + 1,
-                trail: trail2,
-            },
-            admit,
-            descend,
-        )?;
-        Ok(halted)
-    })?;
-    Ok(found.is_some())
+        trail.push(rid);
+        let hops = base_hops + stack.len() as u32;
+
+        if within_hop_bounds(min_h, max_h, hops) {
+            let mut row2 = row.clone();
+            let mut used2 = used.clone();
+            if commit_trail(
+                &mut row2, &mut used2, rp, &trail, graph, rel_idx, binds_path, rung,
+            ) && descend(row2, used2, next, hops)?
+            {
+                return Ok(true);
+            }
+        }
+
+        if hops < max_h {
+            let next_neighbors = collect_neighbors(graph, next, rp.direction, types)?;
+            if !next_neighbors.is_empty() {
+                stack.push(VarWalkFrame {
+                    current: next,
+                    neighbors: next_neighbors,
+                    cursor: 0,
+                });
+                continue;
+            }
+        }
+        trail.pop();
+    }
+
+    Ok(false)
 }

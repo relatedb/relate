@@ -178,3 +178,41 @@ fn a_predicate_filtered_shortest_route_walks_on_a_small_stack() {
     );
     assert_eq!(length, 3000);
 }
+
+/// Eval-side pattern predicate (`PatternPred` via `eval_walk::pattern` ->
+/// `pattern_walk::walk_var_length`): 1,800 hops on a 1 MiB stack stays flat.
+#[test]
+fn an_eval_pattern_predicate_walks_deep_on_a_small_stack() {
+    let count = walked_deep(
+        chain(1800),
+        "MATCH (a:C {id: 0}), (b:C {id: 1800}) \
+         WHERE (a)-[:NEXT_TO*1..1800]->(b) \
+         RETURN count(*)",
+    );
+    assert_eq!(count, 1);
+}
+
+/// Eval-side pattern comprehension (`PatternComprehension` via
+/// `eval_walk::pattern` -> `pattern_walk::walk_var_length`): 1,800 hops on
+/// a 1 MiB stack stays flat.
+#[test]
+fn an_eval_pattern_comprehension_walks_deep_on_a_small_stack() {
+    let size = walked_deep(
+        chain(1800),
+        "MATCH (a:C {id: 0}) \
+         RETURN size([(a)-[:NEXT_TO*1..1800]->(b:C {id: 1800}) | b.id])",
+    );
+    assert_eq!(size, 1);
+}
+
+/// Classic var-length walk (`exec::expand::walk` -> `pattern_walk::walk_var_length`)
+/// at 1,800 hops on a 1 MiB stack stays flat.
+#[test]
+fn a_classic_var_length_walk_runs_deep_on_a_small_stack() {
+    let count = walked_deep(
+        chain(1800),
+        "MATCH (a:C {id: 0})-[:NEXT_TO*1..1800]->(b:C {id: 1800}) \
+         RETURN count(*)",
+    );
+    assert_eq!(count, 1);
+}
