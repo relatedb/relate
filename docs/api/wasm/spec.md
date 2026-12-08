@@ -45,13 +45,18 @@ Constraints (ADR-0085, ADR-0145):
 - **Single-threaded.** No background checkpoint timer. `:memory:` calls
   may run on the page thread. OPFS calls run in a dedicated worker.
 
-## No statement timeout (ADR-0692)
+## Statement deadline (ADR-0692, ADR-0815)
 
-The browser build has no timer thread, so the engine's statement deadline
-(`Connection::set_statement_timeout`, the `--timeout` / `tx_timeout` /
-`maxExecutionTime` family on the other surfaces) never fires there and the
-package exposes no timeout option. A host that must bound a statement runs
-the engine in a Web Worker and terminates the worker.
+The browser build has no timer thread, so the engine's timer-driven
+statement deadline (`Connection::set_statement_timeout`, the `--timeout` /
+`tx_timeout` / `maxExecutionTime` family on the other surfaces) cannot fire
+on its own. The package instead polls a clock: `setStatementTimeout(ms)`
+bounds each following statement, and the executor checks the deadline as
+it works. A statement past its budget ends with the `TimedOut` error and
+the database stays usable, so a console's Stop control does not have to
+terminate the worker. The check is cooperative: a statement ends at its
+next poll, not mid-instruction. Cancellation from outside the thread (a
+shared-memory flag) is not part of this surface yet.
 
 ## Build
 
@@ -187,6 +192,15 @@ empty. An open transaction is discarded with the connection (connection
 drop is the implicit rollback, ADR-0028 §5). Throws on open or wipe
 failure.
 
+`setStatementTimeout(ms: number | undefined): void` — bounds each following
+statement on this handle to `ms` milliseconds (ADR-0815); `0` or
+`undefined` clears the bound, the default. A statement past the budget
+returns the wire envelope's `error` with the `query timed out after …`
+text and the `TimedOut` code of ADR-0692; an open transaction fails as it
+does after any cancelled statement. Throws on a negative, NaN or unrepresentable
+`ms`. The deadline is polled, and the clock is read once every 256 polls,
+so a statement can overrun by the time those polls take.
+
 `classify(query: string, paramsJson: string | null): string` — classifies
 one Cypher statement **without executing it** (ADR-0773) and returns its
 wire envelope as a string; it is `relate::classify_wire`. The envelope is
@@ -317,7 +331,8 @@ Runnable examples live in [`examples/`](examples/): `return_one.js`
 (one round-trip), `classify.js` (classification without execution,
 ADR-0773), `execute_script.js` (a multi-statement script and a
 failing one), `transactions.js` (begin, the in-transaction read,
-rollback, and a committed bookmark, ADR-0775), `render_result.js`
+rollback, and a committed bookmark, ADR-0775), `statement_timeout.js` (a deadline ending a
+long statement, ADR-0815), `render_result.js`
 (a recording), `is_wasm_trap.js`
 (trap classification, per-engine wording), `open_options.js` (engine knobs),
 and `parse_envelope.js` (exact 64-bit integers). CI runs them against

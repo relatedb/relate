@@ -14,6 +14,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
+# The polled statement deadline's clock (ADR-0815): std Instant on native,
+# performance.now() on wasm32.
+web-time = { workspace = true }
 
 # Physical file identity (ADR-0097, moved here by ADR-0108).
 [target.'cfg(unix)'.dependencies]

@@ -117,6 +117,18 @@ impl RelateDb {
         execute_wire(&mut self.conn, query, params_json.as_deref()).to_string()
     }
 
+    /// Bound each following statement to `ms` milliseconds (ADR-0815): past
+    /// it the statement ends with the `TimedOut` envelope and the database
+    /// stays usable. `0` or `undefined` clears the bound. The deadline is
+    /// checked as the executor works, so a statement ends at its next poll,
+    /// not mid-instruction.
+    #[wasm_bindgen(js_name = setStatementTimeout)]
+    pub fn set_statement_timeout(&mut self, ms: Option<f64>) -> Result<(), JsError> {
+        let limit = statement_timeout(ms)?;
+        self.conn.set_statement_timeout(limit);
+        Ok(())
+    }
+
     /// Classify one statement without executing it (`relate::classify_wire`,
     /// ADR-0773): the wire envelope of the statement **as sent** — no
     /// columns or rows, the structured plan and the plan-time
@@ -187,7 +199,10 @@ impl RelateDb {
 impl RelateDb {
     /// Swap fresh handles in, dropping the old connection before the old
     /// database — the struct's drop order, stated once for every swap.
-    fn install_handles(&mut self, conn: Connection, db: Database) {
+    fn install_handles(&mut self, mut conn: Connection, db: Database) {
+        // The page's statement budget (ADR-0815) rides the swap: the fresh
+        // connection takes it from the one it replaces.
+        conn.set_statement_timeout(self.conn.statement_timeout());
         let old_conn = std::mem::replace(&mut self.conn, conn);
         let old_db = std::mem::replace(&mut self.db, db);
         drop(old_conn);
@@ -232,6 +247,25 @@ impl RelateDb {
 /// or parked by a failed reset.
 fn read_only_refusal() -> JsError {
     JsError::new("database is read-only")
+}
+
+/// The `setStatementTimeout` argument as a budget (ADR-0815): `None` clears
+/// it; a negative, NaN or unrepresentable number of milliseconds is refused.
+fn statement_timeout(ms: Option<f64>) -> Result<Option<std::time::Duration>, JsError> {
+    let Some(ms) = ms else { return Ok(None) };
+    let limit = std::time::Duration::try_from_secs_f64(ms / 1000.0).map_err(|_| {
+        JsError::new(&format!(
+            "setStatementTimeout: expected a finite, non-negative number of milliseconds, got {ms}"
+        ))
+    })?;
+    // 0 is "no bound", the same answer the engine's own setter gives; a
+    // positive value that rounds to zero is refused, never silently unbound.
+    if ms > 0.0 && limit.is_zero() {
+        return Err(JsError::new(&format!(
+            "setStatementTimeout: {ms} ms is below the clock's resolution"
+        )));
+    }
+    Ok((!limit.is_zero()).then_some(limit))
 }
 
 fn open_mode(read_only: bool) -> OpenMode {
@@ -442,6 +476,40 @@ mod tests {
         );
         let found = handle.execute("MATCH (n:Landed) RETURN count(n) AS c", None);
         assert!(found.contains("\"c\""), "the write landed: {found}");
+    }
+
+    /// ADR-0815: a bounded statement ends with the timeout error, the
+    /// handle keeps its data, and clearing the bound lets work finish.
+    #[wasm_bindgen_test]
+    fn a_statement_timeout_ends_the_statement_and_leaves_the_handle_usable() {
+        let mut handle = memory_handle(OpenOptions::default());
+        handle.execute("UNWIND range(1, 300) AS i CREATE (:N {i: i})", None);
+        handle.set_statement_timeout(Some(50.0)).unwrap();
+        let slow = handle.execute(
+            "MATCH (a:N), (b:N), (c:N), (d:N) RETURN count(*) AS n",
+            None,
+        );
+        assert!(slow.contains("timed out"), "bounded statement: {slow}");
+        handle.set_statement_timeout(None).unwrap();
+        let count = handle.execute("MATCH (n:N) RETURN count(n) AS c", None);
+        assert!(count.contains("\"c\":300"), "data intact: {count}");
+        refusal_names(handle.set_statement_timeout(Some(-1.0)), "non-negative");
+        refusal_names(handle.set_statement_timeout(Some(f64::NAN)), "non-negative");
+        refusal_names(handle.set_statement_timeout(Some(1e300)), "non-negative");
+    }
+
+    /// A reset's fresh connection keeps the bound the page set.
+    #[wasm_bindgen_test]
+    fn a_reset_keeps_the_statement_timeout() {
+        let mut handle = memory_handle(OpenOptions::default());
+        handle.set_statement_timeout(Some(50.0)).unwrap();
+        handle.reset().unwrap();
+        handle.execute("UNWIND range(1, 300) AS i CREATE (:N {i: i})", None);
+        let slow = handle.execute(
+            "MATCH (a:N), (b:N), (c:N), (d:N) RETURN count(*) AS n",
+            None,
+        );
+        assert!(slow.contains("timed out"), "still bounded: {slow}");
     }
 
     #[wasm_bindgen_test]

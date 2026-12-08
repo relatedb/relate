@@ -95,13 +95,11 @@ impl TimeoutPolicy {
 #[must_use = "dropping the guard disarms the deadline; hold it for the statement"]
 #[derive(Debug)]
 pub struct Armed {
-    #[cfg(not(target_arch = "wasm32"))]
     key: Option<imp::Key>,
 }
 
 impl Drop for Armed {
     fn drop(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(key) = self.key.take() {
             imp::disarm(key);
         }
@@ -109,19 +107,44 @@ impl Drop for Armed {
 }
 
 /// Arm `limit` over `token`: after the budget the token is cancelled with
-/// the timeout cause, unless the guard is dropped first. A `None` limit,
-/// or a target without threads (wasm), arms nothing.
+/// the timeout cause, unless the guard is dropped first. A `None` limit
+/// arms nothing. Native arms the shared timer thread (ADR-0692); wasm32
+/// has no threads, so it sets the token's polled deadline (ADR-0815), which
+/// [`CancelToken::check`] enforces.
 pub fn arm(token: &CancelToken, limit: Option<Duration>) -> Armed {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Armed {
-            key: limit.and_then(|d| imp::arm(token.clone(), d)),
-        }
+    Armed {
+        key: limit.and_then(|d| imp::arm(token.clone(), d)),
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (token, limit);
-        Armed {}
+}
+
+/// A budget as whole nanoseconds, `None` when it cannot be expressed: the
+/// wasm arm then arms nothing, as the native timer does for an
+/// unrepresentable instant.
+#[cfg(any(target_arch = "wasm32", test))]
+fn polled_budget_nanos(limit: Duration) -> Option<u64> {
+    u64::try_from(limit.as_nanos()).ok()
+}
+
+/// wasm32: no timer thread; the "key" is the token itself, whose polled
+/// deadline the guard clears (ADR-0815).
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use std::time::Duration;
+
+    use crate::CancelToken;
+
+    use super::polled_budget_nanos;
+
+    pub(super) type Key = CancelToken;
+
+    pub(super) fn arm(token: CancelToken, limit: Duration) -> Option<Key> {
+        let nanos = polled_budget_nanos(limit)?;
+        token.set_polled_deadline(nanos);
+        Some(token)
+    }
+
+    pub(super) fn disarm(token: Key) {
+        token.clear_polled_deadline();
     }
 }
 
@@ -224,6 +247,18 @@ mod tests {
     use super::*;
 
     const SECS: fn(u64) -> Duration = Duration::from_secs;
+
+    /// The wasm arm's conversion refuses a budget past `u64` nanoseconds
+    /// (ADR-0815), so such a statement runs unbounded rather than armed
+    /// with an invented limit.
+    #[test]
+    fn an_unrepresentable_budget_arms_no_polled_deadline() {
+        assert_eq!(polled_budget_nanos(Duration::MAX), None);
+        assert_eq!(
+            polled_budget_nanos(Duration::from_millis(5)),
+            Some(5_000_000)
+        );
+    }
 
     #[test]
     fn a_request_overrides_the_default_in_both_directions() {
