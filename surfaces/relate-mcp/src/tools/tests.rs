@@ -498,7 +498,7 @@ fn a_read_only_server_hides_and_rejects_the_writing_tool() {
 
 /// The tool results keep the product server's envelope contract: rows under
 /// `rows` with the engine's column types for a read, the counters under
-/// `stats` for a write.
+/// `stats` for a write; a write's `RETURN` rows ride `rows` beside them.
 #[test]
 fn the_tool_results_carry_the_canonical_envelope() {
     let server = server();
@@ -513,6 +513,8 @@ fn the_tool_results_carry_the_canonical_envelope() {
     .unwrap();
     let counters: Json = serde_json::from_str(&counters).unwrap();
     assert_eq!(counters["stats"]["nodes_created"], serde_json::json!(1));
+    assert_eq!(counters["rows"], serde_json::json!([]));
+    assert_eq!(counters["columns"], serde_json::json!([]));
 
     let rows = call_tool(
         &server,
@@ -681,4 +683,31 @@ fn a_bad_timeout_seconds_is_invalid_params() {
             "{error:?}"
         );
     }
+}
+
+/// A writing statement ending in `RETURN` answers its rows beside the
+/// mutation counters (ADR-0819), and the write is committed.
+#[test]
+fn write_cypher_returns_the_rows_of_a_returning_write_with_its_stats() {
+    let server = server();
+    let out = call_tool(
+        &server,
+        WRITE_CYPHER,
+        args!({"statement": "CREATE (n:X {k: 1}) RETURN n.k AS k"}),
+    )
+    .unwrap();
+    let out: Json = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["columns"], serde_json::json!(["k"]));
+    assert_eq!(out["columnTypes"], serde_json::json!(["INTEGER"]));
+    assert_eq!(out["rows"], serde_json::json!([{"k": 1}]));
+    assert_eq!(out["stats"]["nodes_created"], serde_json::json!(1));
+
+    let read = call_tool(
+        &server,
+        READ_CYPHER,
+        args!({"statement": "MATCH (n:X) RETURN n.k AS k"}),
+    )
+    .unwrap();
+    let read: Json = serde_json::from_str(&read).unwrap();
+    assert_eq!(read["rows"], serde_json::json!([{"k": 1}]));
 }

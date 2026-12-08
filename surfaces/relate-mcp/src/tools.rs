@@ -617,20 +617,11 @@ pub fn tool_specs(server: &McpServer) -> Json {
     )
 }
 
-/// Which cypher tool a server call runs under, and the response shape that
-/// admitted access builds.
+/// Which cypher tool a server call runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
     Read,
     Write,
-}
-
-/// The result shape an admitted access builds.
-enum ResponseShape {
-    /// Row objects under `rows` (`read_cypher`).
-    Rows,
-    /// Empty rows; the mutation counters ride `stats` (`write_cypher`).
-    Counters,
 }
 
 impl Access {
@@ -641,32 +632,19 @@ impl Access {
             Self::Write => WRITE_CYPHER,
         }
     }
-
-    /// The response shape the access builds.
-    fn shape(self) -> ResponseShape {
-        match self {
-            Self::Read => ResponseShape::Rows,
-            Self::Write => ResponseShape::Counters,
-        }
-    }
 }
 
-impl ResponseShape {
-    /// The tool envelope for `outcome`, shaped by the access that admitted
-    /// it. `classified` is the classification result: its notifications are
-    /// the one list the response carries (ADR-0363 decision 10), and its
-    /// plan tree is the statement's structured plan (LABS-418, ADR-0381) —
-    /// the executed result carries no plan of its own.
-    fn envelope(self, outcome: &QueryOutcome) -> Result<String, ToolError> {
-        let rows = match self {
-            ResponseShape::Rows => {
-                let rows = relate::query_result_to_cypher_rows(&outcome.result);
-                relate_model::wire::rows_for_result(&outcome.result.header.columns, &rows)
-            }
-            ResponseShape::Counters => Vec::new(),
-        };
-        result_envelope_json(&outcome.result, &outcome.classified, rows)
-    }
+/// The tool envelope for `outcome`, the same for both accesses: the
+/// statement's rows as objects under `rows` (a writing statement's `RETURN`
+/// rows included, ADR-0819) beside the mutation counters under `stats`.
+/// `classified` is the classification result: its notifications are the one
+/// list the response carries (ADR-0363 decision 10), and its plan tree is
+/// the statement's structured plan (ADR-0381) — the executed result carries
+/// no plan of its own.
+fn envelope(outcome: &QueryOutcome) -> Result<String, ToolError> {
+    let rows = relate::query_result_to_cypher_rows(&outcome.result);
+    let rows = relate_model::wire::rows_for_result(&outcome.result.header.columns, &rows);
+    result_envelope_json(&outcome.result, &outcome.classified, rows)
 }
 
 /// Execute one `tools/call`: returns the tool's text content on success or
@@ -694,8 +672,8 @@ pub fn call_tool(
 }
 
 /// One cypher tool call over the shared tool bodies: the access names the
-/// tool, the body classifies, gates and runs it, and the shape renders the
-/// envelope.
+/// tool, the body classifies, gates and runs it, and one envelope renders the
+/// result.
 fn call_cypher(
     server: &McpServer,
     arguments: &Map<String, Json>,
@@ -722,7 +700,7 @@ fn call_cypher(
             access.tool()
         ));
     };
-    access.shape().envelope(&outcome).map_err(tool_error_text)
+    envelope(&outcome).map_err(tool_error_text)
 }
 
 /// An unknown tool's text — the pinned [`ToolError::UnknownTool`] wording.

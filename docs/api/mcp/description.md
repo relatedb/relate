@@ -15,7 +15,7 @@ reference's `get_neo4j_schema` / `read_neo4j_cypher` /
 `get_schema` (the store's labels,
 relationship types, and sampled property types), `read_cypher` (read-only
 statements; writes are rejected), and `write_cypher` (writes, answered
-with the mutation counters). An agent discovers the graph with
+with the mutation counters and the rows of any `RETURN`). An agent discovers the graph with
 `get_schema`, then explores and edits it with the two cypher tools.
 
 The protocol is hand-rolled JSON-RPC 2.0 over `serde_json` — the tool
