@@ -68,6 +68,7 @@ impl Expr {
             | Expr::Variable(_)
             | Expr::Star
             | Expr::CountStar
+            | Expr::CaseOperand
             | Expr::DistanceMetric(_) => {}
             Expr::Property { expr, .. }
             | Expr::Unary { expr, .. }
@@ -118,9 +119,13 @@ impl Expr {
                 visit(right.as_ref());
             }
             Expr::Case {
+                operand,
                 when_then,
                 else_expr,
             } => {
+                if let Some(operand) = operand {
+                    visit(operand);
+                }
                 for (when, then) in when_then {
                     visit(when);
                     visit(then);
@@ -250,6 +255,7 @@ impl Expr {
             | Expr::Variable(_)
             | Expr::Star
             | Expr::CountStar
+            | Expr::CaseOperand
             | Expr::DistanceMetric(_) => self.clone(),
             Expr::Property { expr, key, key_id } => Expr::Property {
                 key_id: *key_id,
@@ -298,9 +304,11 @@ impl Expr {
                 args: map_expr_children(args, f)?,
             },
             Expr::Case {
+                operand,
                 when_then,
                 else_expr,
             } => Expr::Case {
+                operand: map_opt_child(operand.as_deref(), f)?,
                 when_then: when_then
                     .iter()
                     .map(|(when, then)| Ok((f(when)?, f(then)?)))

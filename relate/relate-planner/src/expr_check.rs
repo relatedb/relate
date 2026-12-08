@@ -324,9 +324,13 @@ fn check_expr_ctx(
             check_binary(env, is_write_procedure, *op, left, right)?;
         }
         Expr::Case {
+            operand,
             when_then,
             else_expr,
         } => {
+            if let Some(operand) = operand {
+                check_expr_ctx(env, is_write_procedure, operand, pos)?;
+            }
             for (when, then) in when_then {
                 check_pred(env, is_write_procedure, when)?;
                 check_expr_ctx(env, is_write_procedure, then, pos)?;

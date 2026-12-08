@@ -60,6 +60,7 @@ macro_rules! edge_table {
             | ExprKind::Variable(_)
             | ExprKind::Parameter(_)
             | ExprKind::OptionValuePlaceholder
+            | ExprKind::CaseOperand
             | ExprKind::CountStar
             | ExprKind::Star => {}
             ExprKind::List(items) | ExprKind::PathConstruct(items) => {
@@ -97,6 +98,7 @@ macro_rules! edge_table {
                 edge_table!(@exprs $f, $edge, [$($r)+ m.left, $($r)+ m.right])
             }
             ExprKind::Case(c) => {
+                edge_table!(@opt $f, $edge, $($r)+ c.operand);
                 for w in c.whens.$iter() {
                     edge_table!(@exprs $f, $edge, [$($r)+ w.condition, $($r)+ w.result]);
                 }

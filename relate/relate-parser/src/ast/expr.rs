@@ -92,6 +92,12 @@ pub enum ExprKind {
     /// parser never produces it and it references nothing, so no walker can
     /// mistake it for a variable.
     OptionValuePlaceholder,
+    /// The operand of a simple CASE whose test expression is not a stable
+    /// read, standing where the operand would be repeated in each `WHEN`'s
+    /// predicate (`parser/case.rs`). The operand itself is stored once in
+    /// [`CaseExpr::operand`] and evaluated once per CASE evaluation; the
+    /// placeholder names that value inside the arm predicates.
+    CaseOperand,
 }
 
 /// A literal value in the AST.
@@ -439,10 +445,18 @@ pub struct StringMatchExpr {
 }
 
 /// CASE expression. The simple form's test operand is lowered at parse time
-/// into each `WHEN`'s equality comparison (`parser/case.rs`), so the stored
-/// model is the searched form only: every condition is a predicate.
+/// into each `WHEN`'s predicate (`parser/case.rs`), so every condition is a
+/// predicate. An operand that is a stable read (a variable, a property of
+/// one, a literal, a parameter) is repeated in each predicate; any other
+/// operand (a function call, an aggregate, a subquery, ...) is stored once
+/// in `operand` and each predicate reads it through [`ExprKind::CaseOperand`],
+/// so it is evaluated once per CASE evaluation, as the language requires.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaseExpr {
+    /// The simple form's test operand when the predicates read it through
+    /// [`ExprKind::CaseOperand`]; `None` for the searched form and for a stable
+    /// operand repeated in the predicates.
+    pub operand: Option<Expr>,
     pub whens: Vec<WhenClause>,
     pub else_expr: Option<Expr>,
 }

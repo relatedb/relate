@@ -266,6 +266,7 @@ fn expr_payload(expr: &Expr) -> u64 {
         | Expr::Unary { .. }
         | Expr::Binary { .. }
         | Expr::CountStar
+        | Expr::CaseOperand
         | Expr::Case { .. }
         | Expr::Subscript { .. }
         | Expr::Slice { .. }

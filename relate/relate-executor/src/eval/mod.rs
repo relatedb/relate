@@ -73,7 +73,7 @@ pub(crate) use expr::{
     binary, binary_pure, cmp_bool, eval_case_with, in_op, in_rhs, is_membership_scalar,
     ordering_operator, unary, OrderingSide,
 };
-use expr::{eval_case, prop, slice, subscript};
+use expr::{case_operand_value, eval_case, prop, slice, subscript};
 /// Whether every variable `expr` reads is in `allowed`.
 pub(crate) fn expr_within(expr: &Expr, allowed: &HashSet<String>) -> bool {
     all_vars_satisfy(expr, |name| allowed.contains(name))
@@ -514,9 +514,13 @@ pub fn eval(
             "count(*) only valid in aggregation",
         )),
         Expr::Case {
+            operand,
             when_then,
             else_expr,
-        } => eval_case(graph, row, params, when_then, else_expr),
+        } => eval_case(graph, row, params, operand.as_deref(), when_then, else_expr),
+        // The once-evaluated simple-CASE operand, parked in a hidden column
+        // of the row the arm predicates run against (`eval_case_with`).
+        Expr::CaseOperand => case_operand_value(graph, row),
         Expr::Subscript { expr, index } => {
             // The container is evaluated before the index (the pre-by-reference
             // order, so error precedence is unchanged), and a variable

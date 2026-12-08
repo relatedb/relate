@@ -528,15 +528,43 @@ fn slice_bounds(
 }
 
 /// The row-scalar CASE evaluation: the shared [`eval_case_with`] policy
-/// over `eval` against one row.
+/// over `eval` against one row. The row the arm predicates run against
+/// (the row plus the operand's hidden column) is built once per CASE
+/// evaluation, on the first predicate, not once per arm.
 pub(crate) fn eval_case(
     graph: &ExecGraph<'_>,
     row: &Row,
     params: &BTreeMap<String, Value>,
+    operand: Option<&Expr>,
     when_then: &[(Expr, Expr)],
     else_expr: &Option<Box<Expr>>,
 ) -> Result<Value> {
-    eval_case_with(when_then, else_expr, |expr| eval(graph, row, expr, params))
+    let mut arm_row: Option<Row> = None;
+    eval_case_with(operand, when_then, else_expr, |expr, bound| match bound {
+        Some(value) => {
+            let arm_row = arm_row.get_or_insert_with(|| row_with_case_operand(graph, row, value));
+            eval(graph, arm_row, expr, params)
+        }
+        None => eval(graph, row, expr, params),
+    })
+}
+
+/// `row` extended with the CASE operand's evaluated `value` in the hidden
+/// operand column.
+fn row_with_case_operand(graph: &ExecGraph<'_>, row: &Row, value: &Value) -> Row {
+    let mut bound = row.clone();
+    bound.insert(graph.case_operand_slot().to_string(), value.clone());
+    bound
+}
+
+/// The value of [`Expr::CaseOperand`] in `row`: the operand parked by
+/// [`row_with_case_operand`]. A row without the column is an evaluation
+/// that reached a placeholder outside its CASE's predicates, a contract
+/// break reported as such, never a value.
+pub(crate) fn case_operand_value(graph: &ExecGraph<'_>, row: &Row) -> Result<Value> {
+    row.get(&graph.case_operand_slot())
+        .cloned()
+        .ok_or_else(|| Error::internal("a CASE operand reference was evaluated outside its CASE"))
 }
 
 /// The one CASE selection policy, read by both CASE evaluations — the
@@ -544,23 +572,33 @@ pub(crate) fn eval_case(
 /// so the two cannot drift on laziness or predicate policy. Every arm's
 /// condition is a predicate — the one canonical helper the other
 /// predicate positions read ([`predicate_value_holds`]): the parser
-/// lowers a simple-CASE test operand into the arm's equality comparison,
-/// so first-true wins and an arm that is not true falls through to the
+/// lowers a simple-CASE test operand into the arm's predicate, so
+/// first-true wins and an arm that is not true falls through to the
 /// next; a runtime non-boolean condition is the typed rejection, never a
-/// silent fall-through to ELSE. Only the selected branch evaluates
-/// through `eval_expr`: an unselected THEN or ELSE never runs.
+/// silent fall-through to ELSE. A test operand that is not a stable read
+/// (`operand`) is evaluated exactly once, before the first arm, and
+/// `eval_expr` receives its value (`Some`) for every arm predicate so the
+/// caller can bind it for [`Expr::CaseOperand`]; the operand, the results
+/// and ELSE evaluate with `None`. A nondeterministic or costly operand is
+/// therefore never re-evaluated per arm. Only the selected branch
+/// evaluates its THEN or ELSE: an unselected one never runs.
 pub(crate) fn eval_case_with<'e>(
+    operand: Option<&'e Expr>,
     when_then: &'e [(Expr, Expr)],
     else_expr: &'e Option<Box<Expr>>,
-    mut eval_expr: impl FnMut(&'e Expr) -> Result<Value>,
+    mut eval_expr: impl FnMut(&'e Expr, Option<&Value>) -> Result<Value>,
 ) -> Result<Value> {
+    let operand_value = match operand {
+        Some(operand) => Some(eval_expr(operand, None)?),
+        None => None,
+    };
     for (when, then) in when_then {
-        if predicate_value_holds(&eval_expr(when)?)? {
-            return eval_expr(then);
+        if predicate_value_holds(&eval_expr(when, operand_value.as_ref())?)? {
+            return eval_expr(then, None);
         }
     }
     match else_expr {
-        Some(e) => eval_expr(e),
+        Some(e) => eval_expr(e, None),
         None => Ok(Value::Null),
     }
 }

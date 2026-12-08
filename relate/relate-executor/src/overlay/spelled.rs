@@ -62,6 +62,13 @@ fn uncolliding_prefix<'n>(base: &str, names: impl IntoIterator<Item = &'n str>) 
     prefix
 }
 
+/// The base of the hidden row column a once-evaluated simple-CASE operand
+/// is parked in while the arm predicates run. A `__` name like every other
+/// synthetic executor column, so it is an internal key — never projected,
+/// never listed by `*` — and lengthened by [`SpelledNames::case_operand_slot`]
+/// so no binding the statement declares can share it.
+const CASE_OPERAND_BASE: &str = "__case_operand";
+
 #[derive(Default)]
 pub(crate) struct SpelledNames {
     declared: RefCell<HashSet<String>>,
@@ -69,12 +76,32 @@ pub(crate) struct SpelledNames {
     /// the declared set is fixed after statement entry, so the freshened
     /// prefixes cannot change mid-statement.
     seats: RefCell<Option<Arc<SeatPrefixes>>>,
+    /// The hidden row column a once-evaluated simple-CASE operand is parked
+    /// in, resolved on first use and cached like the seat prefixes: the
+    /// declared set is fixed after statement entry, and every
+    /// `Expr::CaseOperand` evaluation reads the name.
+    case_operand: RefCell<Option<Arc<str>>>,
 }
 
 impl SpelledNames {
     pub(crate) fn reset(&self) {
         self.declared.borrow_mut().clear();
         *self.seats.borrow_mut() = None;
+        *self.case_operand.borrow_mut() = None;
+    }
+
+    /// The statement's CASE-operand column name: [`CASE_OPERAND_BASE`]
+    /// freshened through the declared-aware policy once and cached for the
+    /// statement.
+    pub(crate) fn case_operand_slot(&self) -> Arc<str> {
+        if let Some(slot) = self.case_operand.borrow().as_ref() {
+            return Arc::clone(slot);
+        }
+        let slot: Arc<str> = self
+            .uncolliding_prefix(CASE_OPERAND_BASE, std::iter::empty())
+            .into();
+        *self.case_operand.borrow_mut() = Some(Arc::clone(&slot));
+        slot
     }
 
     /// The statement's anonymous-seat prefixes ([`SeatPrefixes`]),
@@ -102,6 +129,7 @@ impl SpelledNames {
         // a late declaration drops it: the pair is then resolved again on
         // the next use, never left half-applied.
         *self.seats.borrow_mut() = None;
+        *self.case_operand.borrow_mut() = None;
         self.declared.borrow_mut().insert(name.to_string());
     }
 

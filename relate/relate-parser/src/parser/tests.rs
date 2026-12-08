@@ -3,6 +3,7 @@ use super::*;
 mod admin;
 mod annotations;
 mod braces;
+mod case_operand;
 mod comprehension_where;
 mod conditionals;
 mod cypher_prefix;

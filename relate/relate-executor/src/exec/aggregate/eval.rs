@@ -49,6 +49,11 @@ pub(crate) enum AggScope<'a, 'e> {
     Folded {
         folded: &'a FoldedGroup<'e>,
         seed: Option<&'a Row>,
+        /// The once-evaluated simple-CASE operand while that CASE's arm
+        /// predicates evaluate; `Expr::CaseOperand` reads it. Carried
+        /// beside the seed, never merged into it, so an empty group's
+        /// missing seed stays missing for every other leaf.
+        case_operand: Option<&'a Value>,
     },
     Discover(&'a RefCell<Vec<&'e Expr>>),
 }
@@ -64,12 +69,52 @@ impl<'a, 'e> AggScope<'a, 'e> {
     /// non-aggregate leaf asks about the row whose names the projection's
     /// aliases shadow.
     pub(crate) fn of_group(folded: &'a FoldedGroup<'e>, seed: Option<&'a Row>) -> Self {
-        Self::Folded { folded, seed }
+        Self::Folded {
+            folded,
+            seed,
+            case_operand: None,
+        }
     }
 
     /// The discovery pass: aggregate calls are recorded into `found`.
     pub(super) fn discovering(found: &'a RefCell<Vec<&'e Expr>>) -> Self {
         Self::Discover(found)
+    }
+
+    /// This scope with `value` as the CASE operand the arm predicates'
+    /// [`Expr::CaseOperand`] leaves read; the group's accumulators and seed
+    /// are unchanged. Only a folded scope evaluates arms (the discovery
+    /// pass walks the CASE as a compound), so a discovery scope is returned
+    /// as it is.
+    fn with_case_operand<'b>(&self, value: &'b Value) -> AggScope<'b, 'e>
+    where
+        'a: 'b,
+    {
+        match self {
+            Self::Folded { folded, seed, .. } => AggScope::Folded {
+                folded,
+                seed: *seed,
+                case_operand: Some(value),
+            },
+            Self::Discover(found) => AggScope::Discover(found),
+        }
+    }
+
+    /// The value of the [`Expr::CaseOperand`] leaf: the enclosing CASE's
+    /// operand while its arm predicates evaluate, `null` in the discovery
+    /// pass (the call sites are being recorded, no value is read), and an
+    /// internal error for a placeholder reached outside its CASE.
+    fn case_operand(&self) -> Result<Value> {
+        match self {
+            Self::Folded {
+                case_operand: Some(value),
+                ..
+            } => Ok((*value).clone()),
+            Self::Folded { .. } => Err(Error::internal(
+                "a CASE operand reference was evaluated outside its CASE",
+            )),
+            Self::Discover(_) => Ok(Value::Null),
+        }
     }
 
     /// The row a non-aggregate leaf is asked about; the discovery pass has
@@ -192,6 +237,7 @@ pub(crate) fn agg_eval<'e>(
 ) -> Result<Value> {
     match expr {
         Expr::CountStar => scope.aggregate_call(expr),
+        Expr::CaseOperand => scope.case_operand(),
         Expr::Function { name, .. } => {
             // The canonical aggregate classification lives in
             // `relate-ir` (single definition, re-exported by
@@ -220,14 +266,21 @@ pub(crate) fn agg_eval<'e>(
         // — never evaluates, while the aggregate call it carries was
         // still folded with the group.
         Expr::Case {
+            operand,
             when_then,
             else_expr,
         } => {
             if scope.is_discovery() {
                 return agg_eval_compound(graph, scope, expr, params);
             }
-            eval_case_with(when_then, else_expr, |expr| {
-                agg_eval(graph, scope, expr, params)
+            eval_case_with(operand.as_deref(), when_then, else_expr, |expr, bound| {
+                match bound {
+                    None => agg_eval(graph, scope, expr, params),
+                    // The once-evaluated operand rides the scope, read by
+                    // the predicates' `CaseOperand` leaves; the seed is
+                    // untouched.
+                    Some(value) => agg_eval(graph, scope.with_case_operand(value), expr, params),
+                }
             })
         }
         // The same absorbing-constant fold `eval`'s scalar `Expr::Binary`

@@ -536,9 +536,16 @@ fn rewrite_length_expr(
             right: Box::new(rewrite_length_expr(right, path_names, forbidden, synth)?),
         }),
         Expr::Case {
+            operand,
             when_then,
             else_expr,
         } => {
+            let operand = match operand {
+                Some(o) => Some(Box::new(rewrite_length_expr(
+                    o, path_names, forbidden, synth,
+                )?)),
+                None => None,
+            };
             let mut branches = Vec::with_capacity(when_then.len());
             for (w, t) in when_then {
                 branches.push((
@@ -553,6 +560,7 @@ fn rewrite_length_expr(
                 None => None,
             };
             Some(Expr::Case {
+                operand,
                 when_then: branches,
                 else_expr,
             })

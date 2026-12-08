@@ -58,6 +58,7 @@ fn map_children_visits_every_traversable_subtree() {
     // must reach every one, not just Unary/Binary/Function.
     let marker = Expr::Variable("marker".into());
     let expr = Expr::Case {
+        operand: Some(Box::new(Expr::List(vec![marker.clone()]))),
         when_then: vec![(
             Expr::List(vec![marker.clone()]),
             Expr::List(vec![marker.clone()]),

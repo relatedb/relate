@@ -120,9 +120,13 @@ pub fn expr_text(expr: &Expr) -> String {
             chrono_op_text(*op),
             expr_text(right)
         ),
+        // The once-evaluated simple-CASE operand has no spelling of its own
+        // here: the arm predicates name it by this marker.
+        Expr::CaseOperand => "<case operand>".to_string(),
         Expr::Case {
             when_then,
             else_expr,
+            ..
         } => {
             let arms = when_then
                 .iter()

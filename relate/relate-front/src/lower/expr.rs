@@ -266,7 +266,9 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
         },
         cl::ExprKind::CountStar => mdb::Expr::CountStar,
         cl::ExprKind::Star => mdb::Expr::Star,
+        cl::ExprKind::CaseOperand => mdb::Expr::CaseOperand,
         cl::ExprKind::Case(c) => mdb::Expr::Case {
+            operand: lower_boxed(c.operand.as_ref(), lower_expr)?,
             when_then: c
                 .whens
                 .iter()

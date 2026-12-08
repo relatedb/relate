@@ -27,6 +27,21 @@ fn ends_case_test_scan(tok: &Token) -> bool {
     ) || is_clause_boundary(tok.ty)
 }
 
+/// Whether a simple-CASE test operand is a stable read: a variable, a
+/// parameter, a literal, or a property of a stable read. Such an operand
+/// evaluates to the same value every time within one CASE evaluation and
+/// costs a lookup, so repeating it in each `WHEN` predicate is both correct
+/// and free; every other operand (a function call, an aggregate, a
+/// subquery, a comprehension, ...) is held once ([`CaseExpr::operand`]).
+fn is_stable_read(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Variable(_) | ExprKind::Parameter(_) => true,
+        ExprKind::Property(p) => p.key_expr.is_none() && is_stable_read(&p.expr),
+        ExprKind::Paren(inner) => is_stable_read(inner),
+        _ => false,
+    }
+}
+
 impl<'a> Parser<'a> {
     /// Whether the `CASE` at the cursor opens the CASE grammar instead of
     /// naming an ordinary variable (CIP-190 near-ambiguities): exactly when
@@ -66,11 +81,20 @@ impl<'a> Parser<'a> {
 
         // The simple form's test operand is lowered into each `WHEN` here
         // (`parse_simple_when_operand`), so no consumer downstream has to
-        // carry a comparison-vs-truthy mode.
+        // carry a comparison-vs-truthy mode. A stable operand is repeated in
+        // each predicate; any other operand is held once and the predicates
+        // read it through `Expr::CaseOperand` (see `CaseExpr`).
         let operand = if self.peek_type() != TokenType::WHEN {
             Some(self.parse_expression()?)
         } else {
             None
+        };
+        let (shared_operand, operand) = match operand {
+            Some(op) if !is_stable_read(&op) => {
+                let placeholder = Expr::new(ExprKind::CaseOperand, op.span);
+                (Some(op), Some(placeholder))
+            }
+            other => (None, other),
         };
 
         let mut whens = Vec::new();
@@ -94,7 +118,11 @@ impl<'a> Parser<'a> {
 
         self.expect(TokenType::END)?;
         Ok(self.node(
-            ExprKind::Case(Box::new(CaseExpr { whens, else_expr })),
+            ExprKind::Case(Box::new(CaseExpr {
+                operand: shared_operand,
+                whens,
+                else_expr,
+            })),
             start,
         ))
     }

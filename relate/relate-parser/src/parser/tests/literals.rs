@@ -644,8 +644,16 @@ fn test_case_when_chronographical_prefix_form() {
             }) => {
                 assert_eq!(cc.op, ChronologicalOp::Before);
                 assert!(!cc.negated);
-                // The left operand is the CASE operand, not a variable.
-                assert!(matches!(&cc.left.kind, ExprKind::FunctionCall(_)));
+                // The left operand reads the CASE operand, which a function
+                // call makes unstable: it is held once, not repeated.
+                assert!(matches!(&cc.left.kind, ExprKind::CaseOperand));
+                assert!(matches!(
+                    &case.operand,
+                    Some(Expr {
+                        kind: ExprKind::FunctionCall(_),
+                        ..
+                    })
+                ));
             }
             other => panic!("expected ChronologicalCompare WHEN, got {other:?}"),
         },

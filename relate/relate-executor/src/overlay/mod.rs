@@ -579,6 +579,12 @@ impl<'a> ExecGraph<'a> {
         self.spelled.uncolliding_prefix(base, names)
     }
 
+    /// The statement's hidden CASE-operand row column (see
+    /// [`SpelledNames::case_operand_slot`]), resolved once per statement.
+    pub(crate) fn case_operand_slot(&self) -> std::sync::Arc<str> {
+        self.spelled.case_operand_slot()
+    }
+
     pub fn stats(&self) -> QueryStats {
         self.scratch
             .map(|s| s.borrow().statement.stats.clone())

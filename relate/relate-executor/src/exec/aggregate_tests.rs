@@ -406,6 +406,7 @@ fn case_arm_collects_over_the_group() {
     // CASE WHEN true THEN collect(x) + [3] ELSE [] END
     let group = group_with_xs(&[1, 2]);
     let expr = Expr::Case {
+        operand: None,
         when_then: vec![(
             Expr::Bool(true),
             Expr::Binary {
@@ -427,6 +428,7 @@ fn case_not_taken_arm_still_belongs_to_the_projection() {
     // CASE WHEN false THEN [] ELSE collect(x) + [3] END
     let group = group_with_xs(&[1, 2]);
     let expr = Expr::Case {
+        operand: None,
         when_then: vec![(Expr::Bool(false), Expr::List(vec![]))],
         else_expr: Some(Box::new(Expr::Binary {
             op: relate_ir::BinaryOp::Add,
@@ -459,6 +461,7 @@ fn case_over_an_aggregate_skips_only_the_unselected_arms() {
         right: Box::new(Expr::Int(0)),
     };
     let skip_then = Expr::Case {
+        operand: None,
         when_then: vec![(when_is_eq(0), div_by_zero())],
         else_expr: Some(Box::new(Expr::Int(1))),
     };
@@ -467,6 +470,7 @@ fn case_over_an_aggregate_skips_only_the_unselected_arms() {
     // CASE count(*) WHEN 1 THEN 1 ELSE 1/0 END, one row: the WHEN holds
     // and the ELSE's 1/0 must not evaluate.
     let skip_else = Expr::Case {
+        operand: None,
         when_then: vec![(when_is_eq(1), Expr::Int(1))],
         else_expr: Some(Box::new(div_by_zero())),
     };

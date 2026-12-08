@@ -115,21 +115,110 @@ fn simple_case_bare_type_predicate_when_operand() {
     );
 }
 
-/// A nondeterministic simple-CASE operand stays well-defined under the
-/// parse-time lowering of every arm to `operand <op> value` comparisons:
-/// `rand()` is in `[0, 1)`, so `< 1.0` holds on every evaluation and the
-/// first arm must win on every row.
+/// A simple CASE evaluates its test operand once, whatever the `WHEN`
+/// form. Each query below has arms that partition the operand's value
+/// (`< 0.5` / `>= 0.5`, `true` / `false`, ...), so a single draw always
+/// selects an arm and an operand re-drawn per arm falls through to the
+/// `'FAIL'` ELSE about a quarter of the time. 2000 rows per query make a
+/// per-arm re-evaluation fail with probability 1 - 2^-1000 or so.
 #[test]
-fn simple_case_nondeterministic_operand_keeps_first_true_arm() {
+fn simple_case_evaluates_a_nondeterministic_operand_once_for_every_when_form() {
+    let queries = [
+        // comparison operator
+        "CASE rand() WHEN < 0.5 THEN 'ok' WHEN >= 0.5 THEN 'ok' ELSE 'FAIL' END",
+        // plain value (equality) on a boolean operand
+        "CASE rand() < 0.5 WHEN true THEN 'ok' WHEN false THEN 'ok' ELSE 'FAIL' END",
+        // operand list
+        "CASE rand() < 0.5 WHEN true, null THEN 'ok' WHEN false THEN 'ok' ELSE 'FAIL' END",
+        // IN
+        "CASE rand() < 0.5 WHEN IN [true] THEN 'ok' WHEN IN [false] THEN 'ok' ELSE 'FAIL' END",
+        // string predicates
+        "CASE toString(rand() < 0.5) WHEN STARTS WITH 't' THEN 'ok' \
+         WHEN STARTS WITH 'f' THEN 'ok' ELSE 'FAIL' END",
+        "CASE toString(rand() < 0.5) WHEN ENDS WITH 'e' THEN 'ok' ELSE 'FAIL' END",
+        "CASE toString(rand() < 0.5) WHEN CONTAINS 'e' THEN 'ok' ELSE 'FAIL' END",
+        // regular expression
+        "CASE toString(rand() < 0.5) WHEN =~ 't.*' THEN 'ok' WHEN =~ 'f.*' THEN 'ok' \
+         ELSE 'FAIL' END",
+        // IS predicates
+        "CASE rand() < 0.5 WHEN IS NULL THEN 'FAIL' WHEN IS NOT NULL THEN 'ok' END",
+        "CASE rand() < 0.5 WHEN IS :: BOOLEAN THEN 'ok' ELSE 'FAIL' END",
+    ];
+    let mut conn = connection();
+    for case in queries {
+        let got = rows(
+            &mut conn,
+            &format!("UNWIND range(1, 2000) AS i RETURN {case} AS r"),
+        );
+        assert_eq!(got.len(), 2000, "{case}");
+        assert!(
+            got.iter()
+                .all(|row| row == &vec![Value::String("ok".into())]),
+            "an arm saw a different draw than the others: {case}"
+        );
+    }
+}
+
+/// The nondeterministic operand's arms read one draw in the aggregating
+/// projection too: the operand holds an aggregate and `rand()`, and both
+/// arm predicates read the group's `sum`.
+#[test]
+fn simple_case_evaluates_an_aggregating_nondeterministic_operand_once() {
     let got = rows(
         &mut connection(),
-        "UNWIND range(1, 25) AS i RETURN CASE rand() \
-         WHEN < 1.0 THEN 'first' WHEN < 2.0 THEN 'second' ELSE 'else' END AS r",
+        "UNWIND range(1, 500) AS i WITH i AS k, i AS v \
+         RETURN k, CASE rand() * 2 * sum(v) \
+             WHEN < sum(v) THEN 'ok' WHEN >= sum(v) THEN 'ok' ELSE 'FAIL' END AS r",
     );
-    assert_eq!(got.len(), 25);
+    assert_eq!(got.len(), 500);
+    assert!(
+        got.iter().all(|row| row[1] == Value::String("ok".into())),
+        "{got:?}"
+    );
+}
+
+/// An operand over an empty group still evaluates once and binds for the
+/// arms: no rows reach the aggregation, `sum` is 0, so the operand is 0.0
+/// whatever `rand()` drew and the `< 1.0` arm is the one that is true.
+#[test]
+fn simple_case_over_an_empty_aggregation_group_still_binds_its_operand() {
+    let got = rows(
+        &mut connection(),
+        "MATCH (n:Nothing) RETURN CASE rand() * sum(1) WHEN < 1.0 THEN 'lt' ELSE 'else' END AS r",
+    );
+    assert_eq!(got, vec![vec![Value::String("lt".into())]]);
+}
+
+/// A nested simple CASE carries its own operand: the inner operand and
+/// inner arms never see the outer's value, and the outer arm still reads
+/// the outer draw after the inner CASE evaluated.
+#[test]
+fn nested_simple_cases_keep_their_own_operand() {
+    let got = rows(
+        &mut connection(),
+        "UNWIND range(1, 200) AS i \
+         RETURN CASE rand() * 0 + 1 \
+             WHEN = (CASE rand() * 0 + 2 WHEN = 2.0 THEN 1.0 ELSE 0.0 END) THEN 'ok' \
+             ELSE 'FAIL' END AS r",
+    );
+    assert_eq!(got.len(), 200);
     assert!(got
         .iter()
-        .all(|row| row == &vec![Value::String("first".into())]));
+        .all(|row| row == &vec![Value::String("ok".into())]));
+}
+
+/// A stable operand (a property read here) keeps its one-lookup-per-arm
+/// shape and the first-true-arm rule.
+#[test]
+fn simple_case_over_a_stable_operand_still_selects_the_first_true_arm() {
+    let mut conn = connection();
+    conn.query("CREATE (:T {v: 5})").unwrap();
+    let got = rows(
+        &mut conn,
+        "MATCH (t:T) RETURN CASE t.v WHEN < 3 THEN 'low' WHEN < 9 THEN 'mid' \
+         WHEN < 99 THEN 'high' ELSE 'none' END AS r",
+    );
+    assert_eq!(got, vec![vec![Value::String("mid".into())]]);
 }
 
 #[test]
