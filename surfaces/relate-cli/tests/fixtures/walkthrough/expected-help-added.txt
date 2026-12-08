@@ -20,10 +20,12 @@
                        RELATE_DURABILITY_MODE)
                        Refuses growing writes only; reads and --read-only
                        opens are not refused
-                       limit, not a database limit: var-length MATCH walks are
-                       stack-safe at any admitted depth; the classic
-                       pattern-predicate walker still recurses per hop, so
-                       raising it towards 2000 on WASM is deliberate.
+  --max-traversal-depth N  Largest explicit traversal hop bound (1-10000; default 500)
+                       A general enumeration query whose explicit hop bound
+                       exceeds this fails at admission with
+                       TraversalDepthExceeded (trail-mode shortest-path
+                       queries are exempt). This is a safety limit against
+                       excessive traversal work, not a database limit.
   --load SOURCE        Load a store's content from a .rl path, a directory, or an
                        https URL. With :memory: (the default target) the source is
                        turned into the in-memory store: a read-only open that releases

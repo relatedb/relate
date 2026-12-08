@@ -36,12 +36,12 @@ pub fn validate_traversal_bounds(
         let Some(patterns) = crate::ast::collect::clause_patterns(clause) else {
             continue;
         };
-        let repeatable = matches!(
-            clause,
-            Clause::Match(mc) if mc.match_mode == MatchMode::RepeatableElements
-        );
+        let match_mode = match clause {
+            Clause::Match(mc) => mc.match_mode,
+            _ => MatchMode::DifferentRelationships,
+        };
         for path in patterns {
-            if !repeatable && is_shortest_path_exempt(path) {
+            if is_shortest_path_exempt(path, match_mode, false) {
                 continue;
             }
             check_path_traversal_bounds(path, max_traversal_depth)?;
@@ -53,35 +53,48 @@ pub fn validate_traversal_bounds(
 /// The expression-embedded half of [`validate_traversal_bounds`]: pattern
 /// predicates (`WHERE (a)-[*1..N]->(b)`) and pattern comprehensions carry a
 /// [`PatternPath`] outside any clause pattern list. Expression-form
-/// `shortestPath()` / `allShortestPaths()` are exempt (ADR-0843), matching
+/// `shortestPath()` / `allShortestPaths()` are exempt unless explicit `WALK`
+/// mode is specified (ADR-0843), sharing the one exemption predicate with
 /// clause-level shortest-path selectors.
 pub fn validate_expr_traversal_bounds(
     expr: &Expr,
     max_traversal_depth: u32,
 ) -> Result<(), EngineError> {
-    if matches!(expr.kind, ExprKind::ShortestPath(_)) {
-        return Ok(());
-    }
     let Some(path) = crate::ast::collect::pattern_of_expr(expr) else {
         return Ok(());
     };
+    if is_shortest_path_exempt(
+        path,
+        MatchMode::DifferentRelationships,
+        matches!(expr.kind, ExprKind::ShortestPath(_)),
+    ) {
+        return Ok(());
+    }
     check_path_traversal_bounds(path, max_traversal_depth)
 }
 
-/// Whether `path` uses a shortest-path selector under trail-or-stricter
-/// semantics (not `WALK`), so it executes on the iterative BFS shortest-route
-/// engine rather than general DFS path enumeration (ADR-0843).
-fn is_shortest_path_exempt(path: &PatternPath) -> bool {
-    if matches!(path.mode, Some(PathMode::Walk)) {
+/// The one policy predicate for ADR-0843: whether `path` is a shortest-path
+/// query under trail-or-stricter semantics (neither `REPEATABLE ELEMENTS`
+/// match mode nor explicit `WALK` path mode), so it runs on the iterative BFS
+/// shortest-route engine rather than general DFS enumeration.
+fn is_shortest_path_exempt(
+    path: &PatternPath,
+    match_mode: MatchMode,
+    is_shortest_expr: bool,
+) -> bool {
+    if match_mode == MatchMode::RepeatableElements || matches!(path.mode, Some(PathMode::Walk)) {
         return false;
     }
-    if path.is_shortest_path_function {
-        return true;
-    }
-    matches!(
-        path.selector,
-        Some(PathSelector::AnyShortest | PathSelector::AllShortest | PathSelector::Shortest { .. })
-    )
+    is_shortest_expr
+        || path.is_shortest_path_function
+        || matches!(
+            path.selector,
+            Some(
+                PathSelector::AnyShortest
+                    | PathSelector::AllShortest
+                    | PathSelector::Shortest { .. }
+            )
+        )
 }
 
 fn check_path_traversal_bounds(

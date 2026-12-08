@@ -44,7 +44,7 @@ Options:
                        A positive value turns admission on. Omit, or an
                        unset RELATE_CONCURRENT_LOGICAL_WORKSPACE_LIMIT,
                        leaves it off. 0 is rejected
-  --max-traversal-depth N  Largest explicit traversal hop bound (1-10000; default 500)
+  --max-traversal-depth N  Largest explicit traversal hop bound (1-2000; default 500)
                        A query whose explicit hop bound exceeds this fails at
                        admission with TraversalDepthExceeded. This is a safety
                        limit, not a database limit: raising it risks a stack

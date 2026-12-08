@@ -307,6 +307,7 @@ fn shortest_path_selectors_and_expressions_are_exempt_under_trail_mode() {
     for query in [
         "MATCH p = ANY SHORTEST WALK ((a)-[:R]->(b)){1,600} RETURN length(p)",
         "MATCH REPEATABLE ELEMENTS p = ANY SHORTEST ((a)-[:R]->(b)){1,600} RETURN length(p)",
+        "MATCH (a), (b) RETURN shortestPath(WALK (a)-[*1..5000]->(b)) AS p",
     ] {
         let error = crate::parse_and_lower(query).unwrap_err().to_string();
         assert!(

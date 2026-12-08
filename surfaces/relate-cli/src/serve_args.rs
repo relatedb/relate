@@ -533,7 +533,10 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
                     &mut max_traversal_depth,
                     "--max-traversal-depth",
                     &mut args,
-                    "a hop count (1 through 10000)",
+                    &format!(
+                        "a hop count (1 through {})",
+                        relate::MAX_TRAVERSAL_DEPTH_CEILING
+                    ),
                     parse_traversal_depth,
                 )?;
             }
