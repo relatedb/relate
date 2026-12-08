@@ -12,6 +12,7 @@ use arrow::array::{Array, BooleanArray, Float64Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use relate_core::{Error, PropertyMap, Result, Value};
+use relate_engine_api::{FlatShape, KeyShape, PromotedStats};
 
 use crate::snapshot::Kind;
 
@@ -58,29 +59,22 @@ impl ColumnType {
             _ => None,
         }
     }
+
+    /// The column a graph's scalar statistics shape names (ADR-0802).
+    fn from_shape(shape: FlatShape) -> Self {
+        match shape {
+            FlatShape::Bool => Self::Bool,
+            FlatShape::Int => Self::Int,
+            FlatShape::Float => Self::Float,
+            FlatShape::Str => Self::Str,
+        }
+    }
 }
 
 /// Whether `present` out of `rows` meets the promotion share — at least
 /// half (ADR-0534). The one spelling of the threshold.
 fn promotes(present: u64, rows: u64) -> bool {
     rows > 0 && present * 2 >= rows
-}
-
-/// One key's presence and type agreement over a part's encoded rows: the
-/// three states of a key's flat type — none seen yet, one consistent
-/// type, or unpromotable (two flat types, or a non-flat value).
-#[derive(Default)]
-struct KeyStat {
-    present: u64,
-    ty: KeyTy,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum KeyTy {
-    #[default]
-    Unseen,
-    Flat(ColumnType),
-    Mixed,
 }
 
 /// The promoted `(key, type)` columns of the rows `props_of` yields, in
@@ -91,37 +85,41 @@ pub(super) fn derive_columns(
     ids: &[i64],
     mut props_of: impl FnMut(i64) -> Option<Arc<PropertyMap>>,
 ) -> Vec<(String, ColumnType)> {
-    let mut rows = 0u64;
-    let mut stats: BTreeMap<String, KeyStat> = BTreeMap::new();
+    let mut stats: PromotedStats<ColumnType> = PromotedStats::default();
     for &id in ids {
-        let Some(props) = props_of(id) else {
-            continue;
-        };
-        rows += 1;
-        for (key, value) in props.iter() {
-            // Null is the column's own absent value: it neither counts
-            // toward presence nor blocks promotion of the typed rows.
-            if matches!(value, Value::Null) {
-                continue;
-            }
-            let stat = stats.entry(key.clone()).or_default();
-            stat.present += 1;
-            stat.ty = match (stat.ty, ColumnType::of_value(value)) {
-                (KeyTy::Unseen, Some(ty)) => KeyTy::Flat(ty),
-                (KeyTy::Flat(ty), Some(seen)) if ty == seen => KeyTy::Flat(ty),
-                (KeyTy::Mixed, _) | (_, None) | (KeyTy::Flat(_), Some(_)) => KeyTy::Mixed,
-            };
+        if let Some(props) = props_of(id) {
+            stats.observe_row(props.iter(), ColumnType::of_value);
         }
     }
+    columns_from_stats(stats, Some)
+}
+
+/// The promoted columns a graph's own (scalar) statistics choose (ADR-0802),
+/// through the same reduction as the writer's walk.
+pub(super) fn columns_from_graph_stats(stats: PromotedStats) -> Vec<(String, ColumnType)> {
+    columns_from_stats(stats, |shape| Some(ColumnType::from_shape(shape)))
+}
+
+/// The promoted `(key, type)` columns the statistics choose, in key order:
+/// the one reduction both the row walk ([`derive_columns`]) and a graph's
+/// own statistics (ADR-0802) go through, so the two cannot disagree.
+pub(super) fn columns_from_stats<S: Copy>(
+    stats: PromotedStats<S>,
+    column: impl Fn(S) -> Option<ColumnType>,
+) -> Vec<(String, ColumnType)> {
+    let rows = stats.rows;
     let mut promoted = PromotedColumns::new();
-    for (key, stat) in stats {
-        let KeyTy::Flat(ty) = stat.ty else {
-            continue;
-        };
-        if !promotes(stat.present, rows) || key.len() > MAX_PROMOTED_KEY_BYTES {
-            continue;
+    for (key, stat) in stats.keys {
+        // A key over the byte bound stays in the residual column: its name
+        // would repeat through the file's metadata
+        // ([`MAX_PROMOTED_KEY_BYTES`]).
+        if let KeyShape::Flat(shape) = stat.shape {
+            if promotes(stat.present, rows) && key.len() <= MAX_PROMOTED_KEY_BYTES {
+                if let Some(ty) = column(shape) {
+                    promoted.try_insert(key, ty);
+                }
+            }
         }
-        promoted.try_insert(key, ty);
     }
     promoted.into_vec()
 }

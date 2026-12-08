@@ -13,6 +13,7 @@ mod catalog_image;
 mod commit;
 mod engines;
 mod export;
+mod promoted;
 mod query;
 mod writable;
 mod write;
@@ -26,6 +27,7 @@ pub use engines::{
 };
 pub use export::{CheckpointDirty, CheckpointDirtyMarks, GraphExport, GraphImport, SnapshotGraph};
 pub use graph_type::{canonical_default_clause, DefaultValue, GraphTypeSpec};
+pub use promoted::{counts_toward_stats, FlatShape, KeyShape, KeyStat, PromotedStats};
 pub use query::{QueryEngine, ReadRequest, StatementContext};
 pub use redo::{
     legacy_property_encoding, props_from_json, props_json, split_legacy_property_encoding,

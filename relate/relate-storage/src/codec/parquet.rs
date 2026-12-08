@@ -37,6 +37,8 @@ pub(crate) use fixtures::{write_bare_table, write_int_label_table, write_rel_tab
 pub(crate) use wide::VectorColumn;
 pub(crate) use wide::{ColumnType, MAX_PROMOTED_COLUMNS};
 
+use std::ops::Range;
+
 use relate_core::{Error, Result};
 
 use crate::snapshot::Kind;
@@ -290,11 +292,20 @@ pub(crate) fn part_columns(
     ts: u64,
     ids: &[i64],
     carried: &[(String, ColumnType)],
+    hint: Option<Range<i64>>,
 ) -> Vec<(String, ColumnType)> {
-    let derived = match kind {
-        Kind::Node => wide::derive_columns(ids, |id| graph.node_at(id, ts).map(|n| n.properties)),
-        Kind::Rel => wide::derive_columns(ids, |id| graph.rel_at(id, ts).map(|r| r.properties)),
-    };
+    // ADR-0802: a graph that already holds the statistics of the file's id
+    // range answers them, and the rows are not decoded for the schema. The
+    // caller passes a range only when `ids` is every row of it.
+    let stats = hint.and_then(|range| graph.promoted_column_stats(kind.entity(), range));
+    let derived = stats
+        .map(wide::columns_from_graph_stats)
+        .unwrap_or_else(|| {
+            wide::derive_columns(ids, |id| match kind {
+                Kind::Node => graph.node_at(id, ts).map(|n| n.properties),
+                Kind::Rel => graph.rel_at(id, ts).map(|r| r.properties),
+            })
+        });
     wide::merge_columns(carried, derived)
 }
 

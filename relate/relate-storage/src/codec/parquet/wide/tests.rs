@@ -1,5 +1,6 @@
 use super::*;
 use relate_core::Node;
+use relate_engine_api::KeyStat;
 
 fn props(pairs: &[(&str, Value)]) -> Arc<PropertyMap> {
     let mut map = PropertyMap::new();
@@ -39,6 +40,84 @@ fn below_half_stays_residual() {
         vec![("common".to_string(), ColumnType::Int)],
         "2 of 5 rows misses the threshold; 3 of 5 meets it"
     );
+}
+
+#[test]
+fn a_graphs_statistics_choose_the_columns_a_row_walk_does() {
+    // ADR-0802: the two routes share `columns_from_stats`, so statistics
+    // that equal the walk's counts give the walk's columns.
+    let rows: Vec<Arc<PropertyMap>> = (0..10)
+        .map(|i| {
+            let mut pairs: Vec<(&str, Value)> = vec![("all", Value::Int(i))];
+            if i < 2 {
+                pairs.push(("rare", Value::Bool(true)));
+            }
+            pairs.push((
+                "mixed",
+                if i % 2 == 0 {
+                    Value::Int(1)
+                } else {
+                    Value::Float(1.0)
+                },
+            ));
+            pairs.push(("listy", Value::List(Arc::new(vec![Value::Int(1)]))));
+            props(&pairs)
+        })
+        .collect();
+    let walked = derive_columns(&ids(10), |id| Some(Arc::clone(&rows[id as usize])));
+    let mut stats = PromotedStats {
+        rows: 10,
+        keys: BTreeMap::new(),
+    };
+    stats.keys.insert(
+        "all".into(),
+        KeyStat {
+            present: 10,
+            shape: KeyShape::Flat(FlatShape::Int),
+        },
+    );
+    stats.keys.insert(
+        "rare".into(),
+        KeyStat {
+            present: 2,
+            shape: KeyShape::Flat(FlatShape::Bool),
+        },
+    );
+    for key in ["mixed", "listy"] {
+        stats.keys.insert(
+            key.into(),
+            KeyStat {
+                present: 10,
+                shape: KeyShape::Mixed,
+            },
+        );
+    }
+    assert_eq!(
+        columns_from_stats(stats, |shape| Some(ColumnType::from_shape(shape))),
+        walked
+    );
+    assert_eq!(walked, vec![("all".to_string(), ColumnType::Int)]);
+}
+
+#[test]
+fn the_scalar_shapes_agree_between_the_writer_and_a_graphs_statistics() {
+    // ADR-0802: a graph classifies scalars with `FlatShape::of_value`, the
+    // writer with `ColumnType::of_value`; for every value they must agree
+    // (a vector is the writer's alone), or a hint would differ from the walk.
+    for value in [
+        Value::Bool(true),
+        Value::Int(1),
+        Value::Float(1.5),
+        Value::String("s".into()),
+        Value::Null,
+        Value::List(Arc::new(vec![Value::Int(1)])),
+    ] {
+        assert_eq!(
+            ColumnType::of_value(&value),
+            FlatShape::of_value(&value).map(ColumnType::from_shape),
+            "{value:?}"
+        );
+    }
 }
 
 #[test]

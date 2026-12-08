@@ -14,6 +14,7 @@ mod row;
 mod run;
 mod source;
 mod spill;
+mod stats;
 mod store;
 
 pub use error::{ImportError, Location, Result};

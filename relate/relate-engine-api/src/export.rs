@@ -2,12 +2,14 @@
 //! put back. Codecs never name a concrete graph.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Node, NodeId, RelId, Relationship, Result};
-use relate_model::Constraint;
+use relate_model::{Constraint, EntityKind};
 
 use crate::catalog_image::CheckpointTheater;
+use crate::promoted::PromotedStats;
 use crate::redo::RedoOp;
 
 pub trait GraphExport {
@@ -31,6 +33,17 @@ pub trait GraphExport {
     fn graph_type_spec(&self) -> Result<Option<String>>;
     /// SHOW-style catalog DDL the schema mirror writes beside a checkpoint.
     fn catalog_ddl(&self) -> Vec<String>;
+    /// The property-key statistics of every row of `kind` with an id in
+    /// `ids` visible at the checkpoint's cut (ADR-0802), when the graph
+    /// already holds them: the writer then derives a shard's promoted
+    /// columns from the answer instead of decoding the rows a first time.
+    /// The answer must equal what a walk over the same rows would count,
+    /// so a graph that cannot guarantee that for this range — it keeps
+    /// statistics per bucket and the range cuts one — answers `None`, as
+    /// the default does, and the writer walks the rows.
+    fn promoted_column_stats(&self, _kind: EntityKind, _ids: Range<i64>) -> Option<PromotedStats> {
+        None
+    }
 }
 
 /// The checkpoint-dirty marks a graph with live write state carries: a

@@ -220,7 +220,10 @@ impl<'u, 'a> UnitWriter<'u, 'a> {
             .filter(|(_, part)| part.is_none())
             .flat_map(|(run, _)| run.iter().copied())
             .collect();
-        let columns = part_columns(kind, graph, ts, &encoded, carried);
+        // ADR-0802: a file that encodes every row of its range may take
+        // the graph's own statistics for the range.
+        let hint = (encoded.len() == ids.len()).then(|| file.clone());
+        let columns = part_columns(kind, graph, ts, &encoded, carried, hint);
         let vfs = Arc::clone(&self.ctx.target.vfs);
         let (inputs, open) = (&self.inputs, &mut self.open);
         publish_candidate(self.ctx, kind, file, &columns, cap, |writer| {

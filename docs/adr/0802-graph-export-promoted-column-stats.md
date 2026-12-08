@@ -4,7 +4,7 @@ area: engine
 claim: b4dd4eb028cdcb9c23340b8677a483bac928f0e9
 date: 2026-12-07
 name: 0802-graph-export-promoted-column-stats
-status: proposed
+status: accepted
 tags:
   - checkpoint
   - import
@@ -42,7 +42,7 @@ work the importer has already done.
 `GraphExport` gains one optional method:
 
 ```rust
-fn promoted_column_stats(&self, kind: Kind, ids: &Range<i64>)
+fn promoted_column_stats(&self, kind: EntityKind, ids: Range<i64>)
     -> Option<PromotedStats>;
 ```
 
@@ -56,13 +56,16 @@ rule and skips the decode pass. Any other case runs the existing pass
 unchanged.
 
 The rule that keeps this safe: **a hint must equal what the decode pass would
-derive.** The storage crate tests this by deriving both ways over the same
-rows and comparing, and the importer's tests check the resulting store is
-byte-identical with and without the hint. A graph that cannot guarantee
+derive.** The storage crate tests that both routes share one reduction, and the
+importer's tests compare its statistics with a row walk over the same
+ranges; the measured import store is byte-identical with and without the
+hint. A graph that cannot guarantee
 equality returns `None`.
 
-`ImportGraph` answers from per-window accumulators the importer updates as it
-assigns ids, so the cost is one counter update per non-null property at
+`ImportGraph` answers from per-bucket accumulators (1,024 ids per bucket) the
+importer updates as it assigns ids, and only for a range whose ends fall on
+bucket boundaries or past the last row; a file cut elsewhere takes the row
+walk, so the cost is one counter update per non-null property at
 spill time, off the checkpoint path. The live engine graph does not
 implement the method; its checkpoint path, memory shape and results do not
 change.

@@ -4,16 +4,23 @@
 //! hit. Catalog state (theater, indexes) is delegated to an empty engine
 //! graph, so the checkpoint image is exactly what the engine writes.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use relate_catalog::{ConstraintDef, IndexDef};
 use relate_core::{Error, Node, NodeId, PropertyMap, RelId, Relationship, Result, Value};
-use relate_engine_api::{CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport};
+#[cfg(test)]
+use relate_engine_api::FlatShape;
+use relate_engine_api::{
+    CheckpointDirty, CheckpointDirtyMarks, CheckpointTheater, GraphExport, PromotedStats,
+};
 use relate_executor::Graph;
+use relate_model::EntityKind;
 use rustc_hash::FxHashMap;
 
 use crate::codec::{decode, encode, to_u32, Cursor};
 use crate::spill::{SpillReader, SpillWriter};
+use crate::stats::{Bucket, TableStats};
 
 const NO_PROPS: u64 = u64::MAX;
 const NODE_REC: usize = 16;
@@ -49,6 +56,9 @@ pub struct GraphBuilder {
     nodes: i64,
     rels: i64,
     scratch: Vec<u8>,
+    key_ids: Vec<u32>,
+    node_stats: TableStats,
+    rel_stats: TableStats,
 }
 
 fn io(e: std::io::Error) -> Error {
@@ -62,21 +72,33 @@ fn io(e: std::io::Error) -> Error {
 fn append_props(
     keys: &mut Interner,
     scratch: &mut Vec<u8>,
+    key_ids: &mut Vec<u32>,
     spill: &mut SpillWriter,
+    stats: &mut Bucket,
     props: &[(&str, Value)],
 ) -> Result<u64> {
     if props.is_empty() {
         return Ok(NO_PROPS);
     }
     scratch.clear();
+    key_ids.clear();
     scratch.extend_from_slice(&0u32.to_le_bytes());
     scratch.extend_from_slice(&to_u32(props.len()).to_le_bytes());
     for (key, value) in props {
-        scratch.extend_from_slice(&keys.id(key).to_le_bytes());
+        let id = keys.id(key);
+        key_ids.push(id);
+        scratch.extend_from_slice(&id.to_le_bytes());
         encode(value, scratch);
     }
     let len = to_u32(scratch.len() - 4);
     scratch[..4].copy_from_slice(&len.to_le_bytes());
+    // A key named twice in one row reads back as its last value (the decode
+    // keeps the last), so only its last occurrence counts (ADR-0802).
+    for (at, (_, value)) in props.iter().enumerate() {
+        if !key_ids[at + 1..].contains(&key_ids[at]) {
+            stats.value(key_ids[at], value);
+        }
+    }
     spill.append(scratch).map_err(io)
 }
 
@@ -94,6 +116,9 @@ impl GraphBuilder {
             nodes: 0,
             rels: 0,
             scratch: Vec::new(),
+            key_ids: Vec::new(),
+            node_stats: TableStats::default(),
+            rel_stats: TableStats::default(),
         })
     }
 
@@ -108,10 +133,14 @@ impl GraphBuilder {
                 id
             }
         };
+        let stats = self.node_stats.bucket(self.nodes);
+        stats.row();
         let off = append_props(
             &mut self.keys,
             &mut self.scratch,
+            &mut self.key_ids,
             &mut self.node_props,
+            stats,
             props,
         )?;
         let mut rec = [0u8; NODE_REC];
@@ -130,10 +159,14 @@ impl GraphBuilder {
         props: &[(&str, Value)],
     ) -> Result<RelId> {
         let ty = self.types.id(rel_type);
+        let stats = self.rel_stats.bucket(self.rels);
+        stats.row();
         let off = append_props(
             &mut self.keys,
             &mut self.scratch,
+            &mut self.key_ids,
             &mut self.rel_props,
+            stats,
             props,
         )?;
         let mut rec = [0u8; REL_REC];
@@ -168,6 +201,8 @@ impl GraphBuilder {
             rel_props: self.rel_props.finish().map_err(io)?,
             nodes: self.nodes,
             rels: self.rels,
+            node_stats: self.node_stats,
+            rel_stats: self.rel_stats,
             catalog,
             fault: Mutex::new(None),
         })
@@ -184,6 +219,8 @@ pub struct ImportGraph {
     rel_props: SpillReader,
     nodes: i64,
     rels: i64,
+    node_stats: TableStats,
+    rel_stats: TableStats,
     catalog: Graph,
     /// The first spill read or decode failure: the export trait answers
     /// `Option`, so a failure is latched here and the publish step fails the
@@ -336,6 +373,12 @@ impl GraphExport for ImportGraph {
     fn catalog_ddl(&self) -> Vec<String> {
         GraphExport::catalog_ddl(&self.catalog)
     }
+    fn promoted_column_stats(&self, kind: EntityKind, ids: Range<i64>) -> Option<PromotedStats> {
+        match kind {
+            EntityKind::Node => self.node_stats.range(ids, self.nodes, &self.keys),
+            EntityKind::Relationship => self.rel_stats.range(ids, self.rels, &self.keys),
+        }
+    }
 }
 
 impl CheckpointDirtyMarks for ImportGraph {
@@ -359,5 +402,92 @@ mod tests {
         // a property offset past the end of the spill: unreadable
         assert!(g.decode_props(&g.node_props, 1 << 40).is_none());
         assert!(g.fault().is_some_and(|f| f.contains("property record")));
+    }
+
+    /// The oracle: the writer's own row-walk fold over the same rows
+    /// (ADR-0802), so the hint is checked against the rule it must equal.
+    fn walked(g: &ImportGraph, kind: EntityKind, ids: Range<i64>) -> PromotedStats {
+        let mut out = PromotedStats::default();
+        for id in ids {
+            let props = match kind {
+                EntityKind::Node => g.node_at(id, 0).map(|n| n.properties),
+                EntityKind::Relationship => g.rel_at(id, 0).map(|r| r.properties),
+            };
+            if let Some(props) = props {
+                out.observe_row(props.iter(), FlatShape::of_value);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn promoted_column_stats_equal_a_walk_over_the_same_rows() {
+        let mut b = GraphBuilder::new().unwrap();
+        let rows = crate::stats::BUCKET * 2 + 37;
+        for i in 0..rows {
+            let mut props: Vec<(&str, Value)> = vec![("always", Value::Int(i))];
+            if i % 3 == 0 {
+                props.push(("third", Value::String("x".into())));
+            }
+            if i % 5 == 0 {
+                props.push(("mixed", Value::Int(i)));
+            } else if i % 5 == 1 {
+                props.push(("mixed", Value::String("s".into())));
+            }
+            if i % 11 == 0 {
+                props.push(("listy", Value::List(Arc::new(vec![Value::Int(1)]))));
+            }
+            if i % 13 == 0 {
+                // a key named twice in a row: the last value is the row's
+                props.push(("dup", Value::Int(i)));
+                props.push(("dup", Value::String("last".into())));
+            }
+            b.add_node(&["P".to_string()], &props).unwrap();
+        }
+        for i in 0..rows - 1 {
+            b.add_rel(i, i + 1, "R", &[("w", Value::Float(i as f64))])
+                .unwrap();
+        }
+        let g = b.finish(Vec::new(), None).unwrap();
+        let end = crate::stats::BUCKET;
+        for (kind, count) in [
+            (EntityKind::Node, rows),
+            (EntityKind::Relationship, rows - 1),
+        ] {
+            for range in [
+                0..end,
+                end..2 * end,
+                0..2 * end,
+                2 * end..count + 500,
+                0..count,
+            ] {
+                let hint = g
+                    .promoted_column_stats(kind, range.clone())
+                    .unwrap_or_else(|| panic!("{kind:?} {range:?} aligned"));
+                assert_eq!(hint, walked(&g, kind, range.clone()), "{kind:?} {range:?}");
+            }
+            // A range cutting a bucket is not answered: the writer walks.
+            assert!(g.promoted_column_stats(kind, 1..end).is_none());
+            assert!(g.promoted_column_stats(kind, 0..end - 1).is_none());
+        }
+    }
+
+    #[test]
+    fn a_range_holding_a_vector_is_left_to_the_writers_walk() {
+        use relate_core::VectorCoordKind;
+        use relate_model::VectorCoords;
+        // The writer's codec decides a vector column (kind, family, dim),
+        // which the importer's fold does not, so it must not answer.
+        let mut b = GraphBuilder::new().unwrap();
+        for i in 0..4 {
+            let v = Value::vector(
+                VectorCoordKind::Float32,
+                VectorCoords::F32(Arc::from(vec![0.5f32, i as f32])),
+            );
+            b.add_node(&["P".to_string()], &[("emb", v)]).unwrap();
+        }
+        let g = b.finish(Vec::new(), None).unwrap();
+        assert!(g.promoted_column_stats(EntityKind::Node, 0..1024).is_none());
+        assert!(g.promoted_column_stats(EntityKind::Node, 0..4).is_none());
     }
 }
