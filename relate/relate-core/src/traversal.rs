@@ -53,13 +53,13 @@ pub fn traversal_depth_exceeded_message(requested: u32, limit: u32) -> String {
     if requested > ceiling {
         // No setting admits this bound: the only remedy is a smaller one.
         format!(
-            "{preamble}. --max-traversal-depth goes up to {ceiling} at most, \
+            "{preamble}. The maximum traversal-depth limit is {ceiling}, \
              so lower the path bound to {limit} or less."
         )
     } else {
         format!(
-            "{preamble} — lower the path bound, or raise it with \
-             --max-traversal-depth (up to {ceiling})."
+            "{preamble} — lower the path bound, or raise the traversal-depth \
+             limit (up to {ceiling})."
         )
     }
 }
@@ -102,23 +102,25 @@ mod tests {
     }
 
     #[test]
-    fn message_names_the_bound_the_ceiling_and_the_knob() {
+    fn message_names_the_bound_and_ceiling_without_naming_a_cli_flag() {
         let message = traversal_depth_exceeded_message(600, MAX_TRAVERSAL_DEPTH);
         assert_eq!(
             message,
             "This query allows paths up to 600 hops. This is a safety limit \
              protecting against excessive traversal (not a database limit) — lower the \
-             path bound, or raise it with --max-traversal-depth (up to 2000)."
+             path bound, or raise the traversal-depth limit (up to 2000)."
         );
-        // Above the ceiling no setting admits the query: the knob is not offered.
+        assert!(!message.contains("--max-traversal-depth"));
+        // Above the ceiling no setting admits the query: raising the limit is not offered.
         let message = traversal_depth_exceeded_message(1_000_000, MAX_TRAVERSAL_DEPTH);
         assert_eq!(
             message,
             "This query allows paths up to 1,000,000 hops. This is a safety limit \
              protecting against excessive traversal (not a database limit). \
-             --max-traversal-depth goes up to 2000 at most, so lower the path bound \
+             The maximum traversal-depth limit is 2000, so lower the path bound \
              to 500 or less."
         );
+        assert!(!message.contains("--max-traversal-depth"));
     }
 
     #[test]

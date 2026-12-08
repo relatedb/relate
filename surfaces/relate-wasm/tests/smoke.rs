@@ -19,9 +19,11 @@ fn an_options_object_reaches_the_engine_and_a_bad_key_is_refused() {
     // The default 500-hop ceiling refuses *1..700; the options object raises it.
     let stmt = "MATCH (a)-[*1..700]->(b) RETURN count(*) AS c";
     let mut plain = RelateDb::new(None, None, None).expect("open :memory:");
+    let plain_out = plain.execute(stmt, None, None);
+    assert!(plain_out.contains("traversal"), "default refuses");
     assert!(
-        plain.execute(stmt, None, None).contains("traversal"),
-        "default refuses"
+        !plain_out.contains("--max-traversal-depth"),
+        "browser error must not name CLI flag: {plain_out}"
     );
 
     let options = js_sys::Object::new();

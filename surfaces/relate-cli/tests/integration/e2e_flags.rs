@@ -605,7 +605,7 @@ fn test_max_traversal_depth_admits_and_rejects_statements() {
     assert_eq!(status.code(), Some(6), "{stderr}");
     assert!(stderr.contains("TraversalDepthExceeded"), "{stderr}");
     assert!(stderr.contains("paths up to 1,000,000 hops"), "{stderr}");
-    assert!(stderr.contains("--max-traversal-depth"), "{stderr}");
+    assert!(stderr.contains("traversal-depth limit"), "{stderr}");
 
     // Raising the limit admits the same shape at a bound under it.
     let (ok_status, ok_stdout, ok_stderr) = run_cli(Opts::new(&[

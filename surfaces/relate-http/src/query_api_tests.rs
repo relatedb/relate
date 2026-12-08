@@ -435,7 +435,8 @@ fn traversal_depth_exceeded_is_a_syntax_error_envelope() {
     assert_eq!(body["errors"][0]["code"], "42N06");
     let message = body["errors"][0]["message"].as_str().unwrap();
     assert!(message.contains("TraversalDepthExceeded"), "{message}");
-    assert!(message.contains("--max-traversal-depth"), "{message}");
+    assert!(message.contains("traversal-depth limit"), "{message}");
+    assert!(!message.contains("--max-traversal-depth"), "{message}");
 }
 
 /// LABS-680 (ADR-0477): a safe-mode refusal is the same syntax-error

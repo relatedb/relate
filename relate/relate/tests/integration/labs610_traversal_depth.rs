@@ -23,7 +23,8 @@ fn a_huge_explicit_hop_bound_fails_at_admission_and_never_runs() {
         "{error}"
     );
     assert!(error.contains("paths up to 1,000,000 hops"), "{error}");
-    assert!(error.contains("--max-traversal-depth"), "{error}");
+    assert!(error.contains("traversal-depth limit"), "{error}");
+    assert!(!error.contains("--max-traversal-depth"), "{error}");
 
     // The same shape with a legitimate bound still runs (relationship
     // uniqueness caps a two-relationship cycle at two hops: 4 trails).
