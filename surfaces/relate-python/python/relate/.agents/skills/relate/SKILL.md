@@ -50,6 +50,19 @@ a comma-separated feature-name list, the same grammar as
 store's `relate.yaml` `preview:` list; a bad name fails the
 construction; the opt-in survives `reset()`.
 
+`.rl` bundle bytes (ADR-0835): `relate.Database.open_bytes(data)` —
+`bytes`/`bytearray`, the exact contents of a `.rl` file — is the
+ephemeral grammar: a read-only view with no file touched, writes refuse
+(`WriteOnReadOnlyAccessDatabase`), `reset()` refuses
+(`NotSupportedError` — the bytes are released once loaded, the view
+stays usable). `relate.Database.clone_from_bytes(data, dest,
+to_snapshot_format=None)` is the durable grammar: a new store at `dest`
+(`.rl` suffix = bundle, else directory; refuse-if-exists; source codec
+kept unless transcoded) — then `relate.connect(dest)` opens it
+writable. Malformed bytes raise the engine's storage error (`not a
+Relate .rl bundle`), never an empty database, and a refused clone never
+creates the destination.
+
 ## Result handling
 
 Every row is a `Record` — a `dict` with read-only attribute access,

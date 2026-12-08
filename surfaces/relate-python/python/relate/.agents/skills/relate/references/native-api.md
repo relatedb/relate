@@ -14,7 +14,15 @@ result = db.execute("MATCH (p:Person) RETURN p.name AS name")
 ```
 
 `Database(path, namespace="neo4j", read_only=False)` mirrors `connect()`'s
-arguments (keyword-only `read_only`). It also exposes what the DB-API hides:
+arguments (keyword-only `read_only`). The `.rl` bundle's bytes open
+without a host file (ADR-0835): the `Database.open_bytes(data,
+namespace="neo4j", preview=None)` classmethod is the ephemeral read-only
+view over `bytes`/`bytearray` (writes refuse; `reset()` raises
+`NotSupportedError` — the bytes are released once the store is loaded),
+and the `Database.clone_from_bytes(data, dest, to_snapshot_format=None)`
+classmethod copies those bytes into a new store at `dest` (exclusive
+create, suffix-inferred format, kept or transcoded codec) — open `dest`
+afterwards for the writable handle. It also exposes what the DB-API hides:
 
 - lifecycle: `flush()`, `close()`, `reset()`
 - namespace: `namespace()`, `set_namespace(name)`
@@ -72,4 +80,5 @@ when the result is large and you never need Python rows.
 | Records, `single()`, `to_df()`, `graph()`, viz | `connect()` (DB-API) |
 | Zero-copy Arrow IPC of a big result | `Database.execute_arrow()` |
 | Engine lifecycle (`flush`, explicit transactions) | `Database` |
+| Open `.rl` bundle bytes — read-only view, or clone into a store | `Database.open_bytes(data)` / `Database.clone_from_bytes(data, dest)` |
 | Statement metadata (`namespace`, `query_type`, `column_types`, `notifications`) | either; `cursor.consume()` gives namespace/query type/notifications on the DB-API side, `cursor.description` the type codes |

@@ -139,6 +139,7 @@ where
         .unwrap_or_else(|e| panic!("Temporal.{name} has an unexpected type: {e}"))
 }
 
+mod bundle_bytes_tests;
 mod duration_tests;
 mod lifecycle_tests;
 mod namespace_tests;

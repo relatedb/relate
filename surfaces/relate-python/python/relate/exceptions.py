@@ -147,10 +147,13 @@ _KIND_TO_EXCEPTION = {
     "DataError": DataError,
     "MergeReadOwnWrites": ProgrammingError,
     # Binding-level: using a connection on a thread other than the one that
-    # opened it (DB-API threadsafety = 1, GH #352 / LABS-700), and operating
-    # on a closed one — the two misuse refusals.
+    # opened it (DB-API threadsafety = 1, GH #352 / LABS-700), operating
+    # on a closed one, and a method that does not apply to the handle's
+    # shape (`reset` on a bundle-bytes open, ADR-0835) — the misuse
+    # refusals.
     "WrongThread": ProgrammingError,
     "ConnectionClosed": ProgrammingError,
+    "NotSupported": NotSupportedError,
     # ProcedureError class -> calling an unknown/misused procedure is a
     # programming error.
     "ProcedureError": ProgrammingError,

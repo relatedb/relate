@@ -37,6 +37,18 @@ The cursor adds the Neo4j driver's `single()`,
 resolved namespace, query type, bookmark, timings, notifications, plan)
 and `graph()`.
 
+`.rl` bundle **bytes** open without a filesystem round-trip (ADR-0835) —
+`relate.Database.open_bytes(data)` (`bytes`/`bytearray`, the exact
+contents of a `.rl` file) is the ephemeral grammar: a read-only view, no
+host file, no lock; writes refuse `WriteOnReadOnlyAccessDatabase`,
+`reset()` raises `NotSupportedError` (the bytes are released once
+loaded), and malformed bytes raise the engine's storage error (`not a
+Relate .rl bundle`), never an empty database. The durable grammar,
+`relate.Database.clone_from_bytes(data, dest, to_snapshot_format=None)`,
+publishes the bytes into a new store at `dest` (`.rl` suffix = bundle,
+else directory; refuse-if-exists; source codec kept unless transcoded) —
+then `relate.connect(dest)` opens it writable.
+
 Each `plan` node carries `estimated_rows` and `estimate_provenance`
 (`measured`, `sampled`, `statistic` or `defaulted`; ADR-0708) — a `defaulted` estimate is
 the planner's guess, not a measurement.

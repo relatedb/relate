@@ -568,6 +568,23 @@ pub(super) fn try_uuid(obj: &Bound<'_, PyAny>) -> PyResult<Option<CypherValue>> 
     Ok(None)
 }
 
+/// The one bytes-like extraction, shared by the parameter arm and the
+/// bundle grammars (ADR-0835): a `bytes` borrows (its buffer is
+/// immutable), a `bytearray` copies through pyo3's safe whole-buffer
+/// form (its buffer may move under Python code); anything else is
+/// `None`, for the caller's typed refusal.
+pub(super) fn py_bytes_like<'py>(
+    obj: &'py Bound<'py, PyAny>,
+) -> Option<std::borrow::Cow<'py, [u8]>> {
+    if let Ok(b) = obj.cast::<PyBytes>() {
+        return Some(std::borrow::Cow::Borrowed(b.as_bytes()));
+    }
+    if let Ok(ba) = obj.cast::<PyByteArray>() {
+        return Some(std::borrow::Cow::Owned(ba.to_vec()));
+    }
+    None
+}
+
 /// bytes/bytearray cross as a list of byte values 0-255 — the only
 /// lossless representation while the engine has no binary scalar
 /// (ADR-0219). PEP 249's `Binary` constructor *is* `bytes`.
@@ -646,12 +663,8 @@ fn py_to_cypher_value_at(obj: &Bound<'_, PyAny>, walk: &mut Walk) -> PyResult<Cy
     if let Some(uuid) = try_uuid(obj)? {
         return Ok(uuid);
     }
-    if let Ok(b) = obj.cast::<PyBytes>() {
-        return Ok(bytes_to_int_list(b.as_bytes()));
-    }
-    if let Ok(ba) = obj.cast::<PyByteArray>() {
-        // SAFETY: no Python code runs while the bytes are read.
-        return Ok(bytes_to_int_list(unsafe { ba.as_bytes() }));
+    if let Some(bytes) = py_bytes_like(obj) {
+        return Ok(bytes_to_int_list(&bytes));
     }
     if let Ok(list) = obj.cast::<PyList>() {
         return py_seq_to_list(obj, list.iter(), walk);

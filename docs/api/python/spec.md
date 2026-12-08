@@ -35,6 +35,42 @@ statement, in auto-commit and inside an explicit transaction alike (the refusal 
 Empty directories honor `RELATE_SNAPSHOT_FORMAT`.
 See the user book [Python Library](../../reference/python-library.md).
 
+## Opening from `.rl` bundle bytes (ADR-0835)
+
+`relate.Database.open_bytes(data, namespace="neo4j", preview=None)` is the
+ephemeral grammar: `data` (`bytes` or `bytearray` — anything else is a
+`TypeError`) holds the exact contents of a `.rl` single-file bundle — a
+downloaded artifact, an HTTP response body, an attachment — opened in
+memory through the same container validation a `.rl` path open runs, with
+no host file, no lock and no filesystem touch. The snapshot loads and any
+in-bundle WAL past the checkpoint replays. The handle is read-only by
+construction: a write raises the engine's `WriteOnReadOnlyAccessDatabase`
+refusal (mapped to `OperationalError`), `flush` is a no-op, and there is
+no mode to ask for. The store's committed `relate.yaml` resolves in-band
+from the bytes alone; `preview` is the typed opt-in (ADR-0719), the same
+union as the path open. `reset()` raises `NotSupportedError` — the bytes
+are released once the load completes, so there is no source to reopen; the
+view itself stays usable after the refusal. The bytes are untrusted input
+treated exactly as a downloaded file's bytes: a malformed container
+raises the engine's storage error (`not a Relate .rl bundle`, `truncated
+.rl superblock` — kind `StorageError`), never an empty database.
+
+`relate.Database.clone_from_bytes(data, dest, to_snapshot_format=None)` is
+the durable-target grammar: the bytes open in memory as the clone's frozen
+source — read-only, WAL replayed, container and committed config
+validated — and publish through `clone`'s machinery. `dest` follows the
+clone contract: suffix-inferred format (`.rl` = bundle, anything else a
+directory), exclusive create (`destination already exists` on a taken
+path; a failure removes what it created), the source codec kept unless
+`to_snapshot_format` names another (an unknown name raises the engine's
+`unknown snapshot codec` storage error before the destination is
+created). `:memory:` is refused on `dest`. The clone opens nothing —
+open `dest` with `relate.connect(dest)` / `Database(dest)` for the
+writable store. A refused source never creates the destination, and the
+bytes never receive a host path.
+
+Example: [`examples/bundle_bytes.py`](examples/bundle_bytes.py).
+
 ## Experimental storage preview (ADR-0703)
 
 The Vortex columnar property store (ADR-0665) is experimental: an
@@ -650,6 +686,8 @@ typed cross-thread refusal, per-thread connections, foreign-thread drop),
 [`engine_facts.py`](examples/engine_facts.py) (error classification,
 bookmarks, lossless `Duration`, typed `Vector`, `elementId()` element ids),
 [`temporal_fidelity.py`](examples/temporal_fidelity.py) (nanoseconds and
-IANA zone names) and
+IANA zone names),
+[`bundle_bytes.py`](examples/bundle_bytes.py) (the ephemeral and clone
+bundle-bytes grammars, ADR-0835) and
 [`visualization.py`](examples/visualization.py) (building a
 `VisualizationGraph` from two queries; needs `neo4j-viz`).

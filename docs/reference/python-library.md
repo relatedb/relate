@@ -478,15 +478,25 @@ db = Database()          # in-memory (same as Database(":memory:"))
 db = Database("graph")   # persistent directory + WAL
 ```
 
+The `.rl` bundle's bytes open without a host file (ADR-0835):
+`Database.open_bytes(data)` is the ephemeral read-only view over `bytes`/
+`bytearray` — a downloaded artifact or in-process buffer — and
+`Database.clone_from_bytes(data, dest, to_snapshot_format=None)` copies
+those bytes into a new writable store at `dest` (`.rl` suffix = bundle,
+anything else a directory; refuse-if-exists; the source codec kept unless
+transcoded), which `Database(dest)` / `relate.connect(dest)` then opens.
+
 ### Methods
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
+| `open_bytes` | `(data, namespace="neo4j", preview=None) -> Database` | Classmethod: open `.rl` bundle bytes (`bytes`/`bytearray`) as an ephemeral read-only view (ADR-0835) — writes refuse, `reset()` raises `NotSupportedError`, no file or lock touched |
+| `clone_from_bytes` | `(data, dest, to_snapshot_format=None) -> None` | Classmethod: clone `.rl` bundle bytes into a new store at `dest` (exclusive create, kept or transcoded codec); opens nothing — open `dest` afterwards |
 | `execute` | `(query, params=None) -> QueryResult` | Execute a Cypher query (same parameter conversion as `Connection.execute`, ADR-0219) |
 | `execute_arrow` | `(query, params=None) -> bytes` | Execute and return Arrow IPC stream bytes (same parameter conversion) |
 | `flush` | `() -> None` | Checkpoint and recycle eligible WAL |
 | `close` | `() -> None` | Close the native handle |
-| `reset` | `() -> None` | Reopen the same path (in-memory: empty database; directory: reload) |
+| `reset` | `() -> None` | Reopen the same path (in-memory: empty database; directory: reload); refuses `NotSupportedError` on a bundle-bytes open |
 | `node_count` | `() -> int` | Number of nodes |
 | `relationship_count` | `() -> int` | Number of relationships |
 | `labels` | `() -> list[str]` | All node labels |

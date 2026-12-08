@@ -4,6 +4,16 @@ The product Python binding is the native extension in `surfaces/relate-python`.
 Wheels publish to GitHub Releases and to PyPI as `relate-db` on tagged
 releases via trusted publishing (`import relate`).
 
+The bytes of a `.rl` bundle — a downloaded artifact, an HTTP response
+body, an attachment — open without a filesystem round-trip through the
+`relate.Database` class (ADR-0835): `Database.open_bytes(data)` loads the
+bytes into an ephemeral read-only view (writes refuse exactly like a
+read-only open; the bytes are released once the store is loaded), and
+`Database.clone_from_bytes(data, dest)` publishes them into a new writable
+store through the clone machinery — `relate.connect(dest)` then opens it
+as an ordinary DB-API connection. Hosts that own their I/O hand the bytes
+straight to the engine; no temp file, no lock, no residue to clean up.
+
 The DB-API connection selects its session namespace at connect time
 (`relate.connect(database=":memory:", namespace="neo4j")`) and switches it
 between transactions with `Connection.set_namespace(name)`; the fixed
