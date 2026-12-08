@@ -712,11 +712,64 @@ Three repository secrets and three repository variables:
 - **API key or client certificate:** create a fresh API key (or client
   authentication certificate) in DigiCert ONE, update the corresponding
   secret, then cut a release to prove the new credential.
-- **Renewed code-signing certificate:** the keypair stays, but the new
-  certificate carries a new SHA-1 fingerprint — update
-  `WINDOWS_SIGN_CERT_FINGERPRINT` and cut a release. The leg fails
-  closed when the pinned fingerprint no longer matches the keypair's
-  certificate, so a half-done rotation cannot ship an unsigned binary.
+- **Renewed code-signing certificate, same keypair:** the keypair alias
+  stays; only the certificate changes, and the new certificate carries a
+  new SHA-1 fingerprint — update `WINDOWS_SIGN_CERT_FINGERPRINT` and cut
+  a release. The leg fails closed when the pinned fingerprint no longer
+  matches the keypair's certificate, so a half-done rotation cannot ship
+  an unsigned binary.
+- **New certificate on a new keypair:** both variables move — the alias
+  and the fingerprint — and one DigiCert-side permission comes with
+  them: the signing API user must be an authorized signer on the new
+  keypair. Authentication is unaffected, so the preflight healthcheck
+  stays green and the gap surfaces only at sign time.
+
+A newly issued code-signing certificate, on either kind of keypair,
+rotates exactly the two variables above and nothing else: no file in the
+repository names the alias or the fingerprint, and both consumers of the
+signing action (`release.yml` and `publish-registries.yml`) read the
+same variables, so one update covers the release binaries and the
+package-manager publishes.
+
+1. Export the certificate's public half from DigiCert ONE (the keypair
+   → its certificate → download; `.cer`, DER or PEM — both parse).
+2. Read its SHA-1 fingerprint and sanity-check the export before
+   pinning it: the subject is the organization's code-signing identity,
+   the issuer is a DigiCert code-signing CA, and the validity window is
+   current.
+
+   ```sh
+   openssl x509 -inform DER -in cert.cer -noout -subject -issuer -dates -fingerprint -sha1
+   # a PEM export: drop `-inform DER`
+   ```
+
+3. Set what changed — the fingerprint in bare hex, 40 characters, no
+   colons and no spaces: the runner-side comparison strips spaces and
+   compares case-insensitively, but a fingerprint pasted with colons
+   survives its normalization and fails the leg.
+
+   ```sh
+   gh variable set WINDOWS_SIGN_KEYPAIR_ALIAS --body 'key_…'   # new keypair only
+   gh variable set WINDOWS_SIGN_CERT_FINGERPRINT --body '<40 hex chars>'
+   ```
+
+4. In DigiCert ONE, confirm the signing API user is an authorized
+   signer on the keypair — a new keypair does not inherit the old one's
+   signer list.
+5. Cut a release to prove the rotation.
+
+A signing failure routes by its signature, and only two of these are
+credential rotations:
+
+- Preflight `smctl digest mismatch`: the CDN republished `smctl.exe` —
+  bump the pin in the action (see "Windows signing"), not a credential.
+- Healthcheck refusal: the API user's first or second factor — the
+  report names which secret to fix (see "Windows signing").
+- Sign-time `invalid_certificate`, the certificate in an `EXPIRED`
+  state: the keypair's certificate ran out — issue a new one and rotate
+  as above.
+- Sign-time refusal with a green healthcheck: the API user is not an
+  authorized signer on the keypair — step 4, a DigiCert ONE permission.
 
 ### Bumping the pinned signing action
 
