@@ -16,7 +16,8 @@
     "ops": 40,
     "warmup": 8,
     "workers": 16,
-    "runner": "github-actions:linux-4-core-x86"
+    "runner": "github-actions:linux-4-core-x86",
+    "cpu_model": "AMD EPYC 7763 64-Core Processor"
   },
   "knobs": {
     "graph_scale": 10,
@@ -49,16 +50,16 @@
   "cases": {
     "connection-cap": {
       "graph_rss_bytes": {
-        "min": 57012224,
-        "max": 57315328
+        "min": 61280256,
+        "max": 61788160
       },
       "processing_rss_min_bytes": {
         "min": 0,
-        "max": 569344
+        "max": 684032
       },
       "processing_rss_max_bytes": {
         "min": 0,
-        "max": 643072
+        "max": 806912
       },
       "session_cost_bytes": {
         "min": 0,
@@ -67,16 +68,16 @@
     },
     "unlimited-connections": {
       "graph_rss_bytes": {
-        "min": 56815616,
-        "max": 57122816
+        "min": 61079552,
+        "max": 61526016
       },
       "processing_rss_min_bytes": {
         "min": 0,
-        "max": 7155712
+        "max": 7589888
       },
       "processing_rss_max_bytes": {
-        "min": 65536,
-        "max": 11042816
+        "min": 1433600,
+        "max": 11165696
       },
       "session_cost_bytes": {
         "min": 0,
@@ -85,40 +86,40 @@
     },
     "concurrent-logical-workspace-limit": {
       "graph_rss_bytes": {
-        "min": 20246528,
-        "max": 20754432
+        "min": 21655552,
+        "max": 22077440
       },
       "processing_rss_min_bytes": {
-        "min": 4759552,
-        "max": 4947968
+        "min": 7409664,
+        "max": 7622656
       },
       "processing_rss_max_bytes": {
-        "min": 4939776,
-        "max": 5128192
+        "min": 7553024,
+        "max": 7802880
       },
       "session_cost_bytes": {
-        "min": 212992,
-        "max": 217088
+        "min": 208896,
+        "max": 274432
       }
     }
   },
   "workloads": {
     "workload-indexed": {
       "graph_rss_bytes": {
-        "min": 20197376,
-        "max": 20860928
+        "min": 21794816,
+        "max": 22626304
       },
       "processing_rss_min_bytes": {
-        "min": 16654336,
-        "max": 22200320
+        "min": 19210240,
+        "max": 21590016
       },
       "processing_rss_max_bytes": {
-        "min": 119197696,
-        "max": 132673536
+        "min": 116174848,
+        "max": 118288384
       },
       "session_cost_bytes": {
-        "min": 3178496,
-        "max": 3571712
+        "min": 4935680,
+        "max": 5222400
       },
       "reads_succeeded": {
         "min": 32,
@@ -139,20 +140,20 @@
     },
     "workload-scan": {
       "graph_rss_bytes": {
-        "min": 19124224,
-        "max": 19685376
+        "min": 20410368,
+        "max": 21192704
       },
       "processing_rss_min_bytes": {
-        "min": 17625088,
-        "max": 32956416
+        "min": 34549760,
+        "max": 37257216
       },
       "processing_rss_max_bytes": {
-        "min": 127057920,
-        "max": 133799936
+        "min": 131928064,
+        "max": 134234112
       },
       "session_cost_bytes": {
-        "min": 3375104,
-        "max": 3702784
+        "min": 5017600,
+        "max": 5488640
       },
       "reads_succeeded": {
         "min": 32,
@@ -175,52 +176,52 @@
   "calibration": {
     "sort": {
       "max_rss_to_logical_ratio": {
-        "min": 0.8229376257545271,
-        "max": 0.9195171026156942
+        "min": 0.5268261964735517,
+        "max": 0.5633802816901409
       },
       "max_cgroup_to_logical_ratio": {
-        "min": 0.641851106639839,
-        "max": 0.7645875251509054
+        "min": 0.5132241813602015,
+        "max": 0.5280856423173803
       }
     },
     "expand": {
       "max_rss_to_logical_ratio": {
-        "min": 0.941548001837391,
-        "max": 1.0004593477262287
+        "min": 1.0113688562241616,
+        "max": 1.0440366972477064
       },
       "max_cgroup_to_logical_ratio": {
-        "min": 0.9554432705558108,
-        "max": 0.9998851234922458
+        "min": 1.0065479609419874,
+        "max": 1.0280202112999541
       }
     },
     "aggregation": {
       "max_rss_to_logical_ratio": {
-        "min": 2.3297491039426523,
-        "max": 2.5448028673835124
+        "min": 1.9534050179211468,
+        "max": 2.5125448028673834
       },
       "max_cgroup_to_logical_ratio": {
-        "min": 1.8028673835125448,
-        "max": 1.8351254480286738
+        "min": 1.743935309973046,
+        "max": 2.014336917562724
       }
     },
     "distinct": {
       "max_rss_to_logical_ratio": {
-        "min": 2.015625,
-        "max": 2.1484375
+        "min": 1.80078125,
+        "max": 1.89453125
       },
       "max_cgroup_to_logical_ratio": {
-        "min": 1.71875,
-        "max": 1.99609375
+        "min": 1.759521484375,
+        "max": 1.777099609375
       }
     },
     "create": {
       "max_rss_to_logical_ratio": {
-        "min": 2.5537109375,
-        "max": 3.190661478599222
+        "min": 3.342412451361868,
+        "max": 3.482490272373541
       },
       "max_cgroup_to_logical_ratio": {
-        "min": 2.515625,
-        "max": 2.7392996108949417
+        "min": 2.953307392996109,
+        "max": 3.1712062256809337
       }
     }
   }

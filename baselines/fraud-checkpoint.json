@@ -6,8 +6,8 @@
   "relationships": 25346,
   "accounts": 1005,
   "transfers": 24341,
-  "logical_used_bytes": 7501245,
-  "rss_bytes": 63070208,
+  "logical_used_bytes": 7502181,
+  "rss_bytes": 62595072,
   "data_file_bytes": 718480,
   "environment": {
     "class": "relate-loadtest-baseline/v1",
@@ -22,7 +22,8 @@
     "ops": null,
     "warmup": null,
     "workers": null,
-    "runner": "github-actions:linux-4-core-x86"
+    "runner": "github-actions:linux-4-core-x86",
+    "cpu_model": "AMD EPYC 7763 64-Core Processor"
   },
   "ops_omitted": true,
   "ops_count": 0,
