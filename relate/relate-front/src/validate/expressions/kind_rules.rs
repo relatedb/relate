@@ -3,7 +3,7 @@
 
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::Expr;
+use relate_parser::{Expr, ExprKind};
 
 use crate::ast::collect::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
 use crate::ast::tree::{unparen, var_property};
@@ -78,7 +78,7 @@ impl KindRuleVisit<'_> {
         if let Some((v, _)) = var_property(e) {
             return Some((v, VarType::Path, "property access is not allowed on paths"));
         }
-        let Expr::FunctionCall(fc) = e else {
+        let ExprKind::FunctionCall(fc) = &e.kind else {
             return None;
         };
         if fc.args.len() != 1 {
@@ -92,7 +92,7 @@ impl KindRuleVisit<'_> {
             )),
             _ => None,
         })?;
-        let Expr::Variable(v) = unparen(&fc.args[0]) else {
+        let ExprKind::Variable(v) = &unparen(&fc.args[0]).kind else {
             return None;
         };
         Some((v, kind, message))

@@ -22,8 +22,8 @@ fn test_parse_simple_match_return() {
     match &stmt.clauses[1] {
         Clause::Return(r) => {
             assert_eq!(r.items.len(), 1);
-            match &r.items[0].expr {
-                Expr::Variable(name) => assert_eq!(name, "n"),
+            match &r.items[0].expr.kind {
+                ExprKind::Variable(name) => assert_eq!(name, "n"),
                 _ => panic!("expected variable"),
             }
         }
@@ -59,7 +59,7 @@ fn test_parse_match_with_properties() {
                 assert_eq!(n.properties[0].0, "name");
                 assert_eq!(
                     n.properties[0].1,
-                    Expr::Literal(LiteralValue::String("Alice".into()))
+                    Expr::unspanned(ExprKind::Literal(LiteralValue::String("Alice".into())))
                 );
             }
             _ => panic!("expected node"),
@@ -335,12 +335,12 @@ fn test_expression_comparisons_survive_the_spaced_head_acceptance() {
             panic!("{q}: expected a RETURN");
         };
         assert!(
-            matches!(r.items[0].expr, Expr::Comparison(_)),
+            matches!(&r.items[0].expr.kind, ExprKind::Comparison(_)),
             "{q}: expected a comparison, got {:?}",
             r.items[0].expr
         );
         assert!(
-            matches!(tr.items[0].expr, Expr::Comparison(_)),
+            matches!(&tr.items[0].expr.kind, ExprKind::Comparison(_)),
             "{twin}: expected a comparison, got {:?}",
             tr.items[0].expr
         );
@@ -362,12 +362,12 @@ fn test_parenthesised_operand_before_subtraction_is_not_a_pattern() {
         ("MATCH (n) RETURN (n.x) - 1 AS c", "-"),
     ] {
         let expr = return_expr(&parse_ok(q)).clone();
-        let Expr::Binary(b) = expr else {
+        let ExprKind::Binary(b) = &expr.kind else {
             panic!("{q}: expected a binary arithmetic expression, got {expr:?}");
         };
         assert_eq!(b.op, op, "{q}");
         assert!(
-            matches!(b.left, Expr::Paren(_)),
+            matches!(&b.left.kind, ExprKind::Paren(_)),
             "{q}: left operand {:?}",
             b.left
         );
@@ -380,15 +380,19 @@ fn test_list_element_before_subtraction_is_not_a_pattern_comprehension() {
     // holding a subtraction, not a pattern comprehension.
     let q = "WITH 5 AS l2 RETURN [(l2) - 3] AS c";
     let stmt = parse_ok(q);
-    let Expr::List(elements) = return_expr(&stmt) else {
+    let ExprKind::List(elements) = &return_expr(&stmt).kind else {
         panic!("{q}: expected a list literal, got {:?}", return_expr(&stmt));
     };
-    let [Expr::Binary(b)] = elements.as_slice() else {
+    let [Expr {
+        kind: ExprKind::Binary(b),
+        ..
+    }] = elements.as_slice()
+    else {
         panic!("{q}: expected one subtraction element, got {elements:?}");
     };
     assert_eq!(b.op, "-", "{q}");
     assert!(
-        matches!(b.left, Expr::Paren(_)),
+        matches!(&b.left.kind, ExprKind::Paren(_)),
         "{q}: left operand {:?}",
         b.left
     );
@@ -417,13 +421,19 @@ fn test_relationship_continuations_after_a_parenthesised_node_stay_patterns() {
         let stmt = parse_ok(&q);
         let where_expr = &match_clause(&stmt).where_expr;
         assert!(
-            matches!(where_expr, Some(Expr::PatternPredicate(_))),
+            matches!(
+                where_expr,
+                Some(Expr {
+                    kind: ExprKind::PatternPredicate(_),
+                    ..
+                })
+            ),
             "{q}: expected a pattern predicate, got {where_expr:?}"
         );
         let q = format!("MATCH (a) RETURN [(a){rel}(m) | m.x] AS xs");
         let stmt = parse_ok(&q);
         assert!(
-            matches!(return_expr(&stmt), Expr::PatternComprehension(_)),
+            matches!(&return_expr(&stmt).kind, ExprKind::PatternComprehension(_)),
             "{q}: expected a pattern comprehension, got {:?}",
             return_expr(&stmt)
         );
@@ -471,8 +481,8 @@ fn test_parse_variable_length_rel() {
 fn test_parse_pattern_predicate() {
     let stmt = parse("MATCH (n) WHERE (n)-[:KNOWS]->() RETURN n").unwrap();
     match &stmt.clauses[0] {
-        Clause::Match(m) => match m.where_expr.as_ref().unwrap() {
-            Expr::PatternPredicate(_) => {}
+        Clause::Match(m) => match &m.where_expr.as_ref().unwrap().kind {
+            ExprKind::PatternPredicate(_) => {}
             _ => panic!("expected pattern predicate"),
         },
         _ => panic!("expected match"),
@@ -743,7 +753,7 @@ fn test_pattern_comprehension_with_inline_node_predicate() {
     let Clause::Return(ret) = &stmt.clauses[0] else {
         panic!("expected return");
     };
-    let Expr::PatternComprehension(pc) = &ret.items[0].expr else {
+    let ExprKind::PatternComprehension(pc) = &ret.items[0].expr.kind else {
         panic!(
             "expected pattern comprehension, got {:?}",
             ret.items[0].expr
@@ -764,7 +774,10 @@ fn test_pattern_comprehension_predicate_references_later_element() {
     let Clause::Return(ret) = &stmt.clauses[0] else {
         panic!("expected return");
     };
-    assert!(matches!(&ret.items[0].expr, Expr::PatternComprehension(_)));
+    assert!(matches!(
+        &ret.items[0].expr.kind,
+        ExprKind::PatternComprehension(_)
+    ));
 }
 
 #[test]
@@ -776,10 +789,16 @@ fn test_pattern_comprehension_where_label_expression() {
     let Clause::Return(ret) = &stmt.clauses[1] else {
         panic!("expected return");
     };
-    let Expr::PatternComprehension(pc) = &ret.items[0].expr else {
+    let ExprKind::PatternComprehension(pc) = &ret.items[0].expr.kind else {
         panic!("expected pattern comprehension");
     };
-    assert!(matches!(pc.where_expr, Some(Expr::HasLabel(_))));
+    assert!(matches!(
+        pc.where_expr,
+        Some(Expr {
+            kind: ExprKind::HasLabel(_),
+            ..
+        })
+    ));
 }
 
 #[test]

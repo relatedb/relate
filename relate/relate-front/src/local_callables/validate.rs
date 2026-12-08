@@ -8,7 +8,7 @@
 use relate_core::{Error, Result};
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    Clause, Expr, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalOutput,
+    Clause, Expr, ExprKind, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalOutput,
     LocalOutputField, ReturnClause, Statement,
 };
 
@@ -61,8 +61,8 @@ pub(super) fn validate_definition(definition: &LocalDefinition) -> Result<()> {
 /// is raised at the detection point -- no defer-through-flag detour.
 fn check_default_is_constant(default: &Expr) -> Result<()> {
     let mut visit = |expr: &Expr| -> std::result::Result<(), EngineError> {
-        match expr {
-            Expr::Variable(name) => Err(rejection(format!(
+        match &expr.kind {
+            ExprKind::Variable(name) => Err(rejection(format!(
                 "default values of local callable parameters may not reference variables \
                  (found {name})"
             ))),
@@ -401,7 +401,10 @@ fn link_shape(link: &Statement) -> LinkShape {
     }
     if matches!(
         &ret.limit,
-        Some(Expr::Literal(relate_parser::LiteralValue::Integer(1)))
+        Some(Expr {
+            kind: ExprKind::Literal(relate_parser::LiteralValue::Integer(1)),
+            ..
+        })
     ) {
         return LinkShape::Scalar(ScalarShape::LimitOne);
     }

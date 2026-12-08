@@ -51,7 +51,7 @@ impl<'a> Parser<'a> {
     /// Folds a base expression and a non-empty accessor chain into the
     /// `PropertyAccess` a SET/REMOVE property item targets: all but the last
     /// accessor become part of the entity-navigation expression (nested
-    /// `Expr::Property`/`Expr::Subscript`), and the last accessor becomes the
+    /// `ExprKind::Property`/`ExprKind::Subscript`), and the last accessor becomes the
     /// actual static or dynamic (CIP-131) property target.
     pub(in crate::parser) fn build_property_access(
         base: Expr,
@@ -61,19 +61,21 @@ impl<'a> Parser<'a> {
         let mut entity_expr = base;
         for accessor in accessors {
             entity_expr = match accessor {
-                PropertyTargetAccessor::Static(name) => Expr::Property(Box::new(PropertyAccess {
-                    expr: entity_expr,
-                    property: name,
-                    key_expr: None,
-                })),
+                PropertyTargetAccessor::Static(name) => {
+                    Expr::unspanned(ExprKind::Property(Box::new(PropertyAccess {
+                        expr: entity_expr,
+                        property: name,
+                        key_expr: None,
+                    })))
+                }
                 PropertyTargetAccessor::Dynamic(key_expr) => {
-                    Expr::Subscript(Box::new(SubscriptExpr {
+                    Expr::unspanned(ExprKind::Subscript(Box::new(SubscriptExpr {
                         expr: entity_expr,
                         index: Some(key_expr),
                         from: None,
                         to: None,
                         slice: false,
-                    }))
+                    })))
                 }
             };
         }
@@ -124,7 +126,7 @@ impl<'a> Parser<'a> {
     /// path, then peels off the outermost accessor as the actual target
     /// (mirroring `build_property_access`'s last-accessor rule). Note
     /// `parse_postfix`'s `:` (HasLabel) handling only fires when its operand
-    /// is *currently* a bare `Expr::Variable`, so it never fires here for a
+    /// is *currently* a bare `ExprKind::Variable`, so it never fires here for a
     /// function-call/complex base -- no conflict with SET/REMOVE's own
     /// `n:Label` syntax, which is parsed by the caller before falling back
     /// to this method.
@@ -132,9 +134,9 @@ impl<'a> Parser<'a> {
         &mut self,
     ) -> ParseResult<PropertyAccess> {
         let expr = self.parse_postfix()?;
-        match expr {
-            Expr::Property(pa) => Ok(*pa),
-            Expr::Subscript(se) if !se.slice && se.index.is_some() => Ok(PropertyAccess {
+        match expr.kind {
+            ExprKind::Property(pa) => Ok(*pa),
+            ExprKind::Subscript(se) if !se.slice && se.index.is_some() => Ok(PropertyAccess {
                 expr: se.expr,
                 property: SmallName::from_name(""),
                 key_expr: se.index,
@@ -234,14 +236,19 @@ impl<'a> Parser<'a> {
         // (`SET MATCH.prop = 1`, `SET MATCH:Label`, `SET MATCH += {...}`),
         // so this reads through the shared symbolic-name read like every
         // other variable slot.
+        let name_start = self.start_offset();
         let name = self.parse_schema_name("identifier in SET")?;
+        let name_span = self.span_from(name_start);
 
         // CIP-131: `SET n.prop = ...` / `SET n[<expr>] = ...`, including
         // chained accessors (`n[a][b]`, `n[a].b`, ...) where all but the
         // last accessor navigate to the entity being mutated.
         let accessors = self.parse_property_target_accessors()?;
         if !accessors.is_empty() {
-            let prop_access = Self::build_property_access(Expr::Variable(name), accessors);
+            let prop_access = Self::build_property_access(
+                Expr::new(ExprKind::Variable(name), name_span),
+                accessors,
+            );
             self.expect(TokenType::Equals)?;
             let val = self.parse_expression()?;
             return Ok(SetItem::property_assignment(prop_access, val));
@@ -386,13 +393,18 @@ impl<'a> Parser<'a> {
         // accepts every keyword spelling as a REMOVE target variable
         // (`REMOVE MATCH.prop`, `REMOVE MATCH:Label`), matching
         // `parse_set_item`'s equivalent read.
+        let name_start = self.start_offset();
         let name = self.parse_schema_name("identifier in REMOVE")?;
+        let name_span = self.span_from(name_start);
 
         // CIP-131: `REMOVE n.prop` / `REMOVE n[<expr>]`, including chained
         // accessors (see `parse_set_item`'s matching comment).
         let accessors = self.parse_property_target_accessors()?;
         if !accessors.is_empty() {
-            let prop_access = Self::build_property_access(Expr::Variable(name), accessors);
+            let prop_access = Self::build_property_access(
+                Expr::new(ExprKind::Variable(name), name_span),
+                accessors,
+            );
             return Ok(RemoveItem {
                 property: Some(prop_access),
                 variable: None,

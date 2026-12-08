@@ -22,9 +22,9 @@ use relate_error::{EngineError, ErrorKind};
 use relate_model::{Constraint, ConstraintType, EntityKind};
 use relate_parser::type_normalize::{render_canon, type_expr_to_canon, CanonKind};
 use relate_parser::{
-    Expr, GraphTypeBody, GraphTypeConstraintSpec, GraphTypeConstraintVerb, GraphTypeEdgeTypeSpec,
-    GraphTypeElementRef, GraphTypeEntityQualifier, GraphTypeNodeTypeSpec, GraphTypePropertyType,
-    LiteralValue, PredefinedKind,
+    Expr, ExprKind, GraphTypeBody, GraphTypeConstraintSpec, GraphTypeConstraintVerb,
+    GraphTypeEdgeTypeSpec, GraphTypeElementRef, GraphTypeEntityQualifier, GraphTypeNodeTypeSpec,
+    GraphTypePropertyType, LiteralValue, PredefinedKind,
 };
 
 /// Every CIP-178 validation failure in this module renders as `"SyntaxError:

@@ -499,7 +499,7 @@ fn test_property_default_on_commit_parses_with_its_expression() {
             // The value expression is the ordinary expression parser's
             // (grammar-only here; the shape is the semantic layer's).
             assert!(
-                matches!(&prop.default_value, Some(Expr::FunctionCall(call))
+                matches!(&prop.default_value, Some(Expr { kind: ExprKind::FunctionCall(call), .. })
                     if call.name == "uuid" && call.args.is_empty()),
                 "expected uuid(), got {:?}",
                 prop.default_value
@@ -507,9 +507,9 @@ fn test_property_default_on_commit_parses_with_its_expression() {
             let edge = &alter_body(agt).edge_types[0];
             let prop = &edge.properties[0];
             assert!(
-                matches!(&prop.default_value, Some(Expr::Literal(
+                matches!(&prop.default_value, Some(Expr { kind: ExprKind::Literal(
                     LiteralValue::String(s)
-                )) if s == "Hello"),
+                ), .. }) if s == "Hello"),
                 "expected the string literal, got {:?}",
                 prop.default_value
             );

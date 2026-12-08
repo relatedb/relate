@@ -68,10 +68,16 @@ fn front_validation_error(error: relate_error::EngineError) -> Error {
     // The concatenation operand mismatch is the one front check whose class
     // differs from the historical `SyntaxError` flattening (CIP-144 expects
     // `TypeError`); every other kind keeps its rendered syntax error.
-    if error.kind() == relate_error::ErrorKind::InvalidConcatenationOperand {
+    let typed = if error.kind() == relate_error::ErrorKind::InvalidConcatenationOperand {
         Error::ty(text)
     } else {
         Error::syntax(text)
+    };
+    // The check's source span rides the error as data (ADR-0800); the text
+    // above is unchanged.
+    match error.span() {
+        Some(span) => typed.at(span),
+        None => typed,
     }
 }
 
@@ -284,7 +290,13 @@ fn lower_grouping_key(key: &cl::Expr, items: &[cl::ReturnItem]) -> Result<mdb::E
         // GBN1.5: the key rewrites through the self-shadowing alias.
         (Some((item, prop)), _) => mdb::Expr::property(lower_expr(&item.expr)?, prop.clone()),
         // Alias reference: the aliased item's expression.
-        (None, cl::Expr::Variable(name)) => items
+        (
+            None,
+            cl::Expr {
+                kind: cl::ExprKind::Variable(name),
+                ..
+            },
+        ) => items
             .iter()
             .find(|i| crate::validate::is_aliased(i, name))
             .map(|i| lower_expr(&i.expr))

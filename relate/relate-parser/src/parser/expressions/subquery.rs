@@ -37,11 +37,12 @@ impl<'a> Parser<'a> {
     /// already ruled out a map projection (`peek_brace_is_map_projection`).
     #[inline(never)]
     pub(in crate::parser) fn parse_exists_subquery(&mut self) -> ParseResult<Expr> {
+        let start = self.prev_token_start();
         self.next_token(); // consume {
         self.exists_subquery_depth += 1;
         let result = self.with_subquery_body_isolated(Self::parse_exists_subquery_body);
         self.exists_subquery_depth -= 1;
-        result
+        result.map(|expr| self.respan(expr, start))
     }
 
     /// The body of [`Parser::parse_exists_subquery`] (the `{` consumed and
@@ -59,9 +60,9 @@ impl<'a> Parser<'a> {
             };
             self.expect(TokenType::RightBrace)?;
             let stmt = Self::bare_pattern_match_statement(pattern, where_expr);
-            return Ok(Expr::ExistsSubquery(Box::new(ExistsSubqueryExpr {
-                statement: stmt,
-            })));
+            return Ok(Expr::unspanned(ExprKind::ExistsSubquery(Box::new(
+                ExistsSubqueryExpr { statement: stmt },
+            ))));
         }
         let stmt = self.parse_statement_block()?;
         self.expect(TokenType::RightBrace)?;
@@ -70,9 +71,9 @@ impl<'a> Parser<'a> {
         // judged by the allowed-conclusion list (COUNT's own check
         // below is the one that judges).
         self.check_subquery_union_consistency(&stmt)?;
-        Ok(Expr::ExistsSubquery(Box::new(ExistsSubqueryExpr {
-            statement: stmt,
-        })))
+        Ok(Expr::unspanned(ExprKind::ExistsSubquery(Box::new(
+            ExistsSubqueryExpr { statement: stmt },
+        ))))
     }
 
     /// `COUNT { ... }` subquery expression -- mirrors `EXISTS { ... }`'s two
@@ -84,8 +85,10 @@ impl<'a> Parser<'a> {
     /// literals).
     #[inline(never)]
     pub(in crate::parser) fn parse_count_subquery(&mut self) -> ParseResult<Expr> {
+        let start = self.prev_token_start();
         self.next_token(); // consume {
-        self.with_subquery_body_isolated(Self::parse_count_subquery_body)
+        let expr = self.with_subquery_body_isolated(Self::parse_count_subquery_body)?;
+        Ok(self.respan(expr, start))
     }
 
     /// The body of [`Parser::parse_count_subquery`] (the `{` consumed,
@@ -110,9 +113,9 @@ impl<'a> Parser<'a> {
             };
             self.expect(TokenType::RightBrace)?;
             let stmt = Self::bare_pattern_match_statement(pattern, where_expr);
-            return Ok(Expr::CountSubquery(Box::new(CountSubqueryExpr {
-                statement: stmt,
-            })));
+            return Ok(Expr::unspanned(ExprKind::CountSubquery(Box::new(
+                CountSubqueryExpr { statement: stmt },
+            ))));
         }
         let stmt = self.parse_statement_block()?;
         self.expect(TokenType::RightBrace)?;
@@ -126,9 +129,9 @@ impl<'a> Parser<'a> {
         // driving rows.
         self.check_subquery_union_consistency(&stmt)?;
         self.check_count_union_arm_conclusions(&stmt)?;
-        Ok(Expr::CountSubquery(Box::new(CountSubqueryExpr {
-            statement: stmt,
-        })))
+        Ok(Expr::unspanned(ExprKind::CountSubquery(Box::new(
+            CountSubqueryExpr { statement: stmt },
+        ))))
     }
 
     /// COUNT's own UNION rule (CIP-66 as live 2026.10.2 rules it,
@@ -255,8 +258,10 @@ impl<'a> Parser<'a> {
     /// not a parsing concern.
     #[inline(never)]
     pub(in crate::parser) fn parse_collect_subquery(&mut self) -> ParseResult<Expr> {
+        let start = self.prev_token_start();
         self.next_token(); // consume {
-        self.with_subquery_body_isolated(Self::parse_collect_subquery_body)
+        let expr = self.with_subquery_body_isolated(Self::parse_collect_subquery_body)?;
+        Ok(self.respan(expr, start))
     }
 
     /// The body of [`Parser::parse_collect_subquery`] (the `{` consumed,
@@ -268,9 +273,9 @@ impl<'a> Parser<'a> {
         let stmt = self.parse_statement_block()?;
         self.expect(TokenType::RightBrace)?;
         self.check_collect_return_shape(&stmt)?;
-        Ok(Expr::CollectSubquery(Box::new(CollectSubqueryExpr {
-            statement: stmt,
-        })))
+        Ok(Expr::unspanned(ExprKind::CollectSubquery(Box::new(
+            CollectSubqueryExpr { statement: stmt },
+        ))))
     }
 
     /// Checks that `stmt` and every UNION-chained branch after it ends in a

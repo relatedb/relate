@@ -11,7 +11,7 @@
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Expr, QuantifierExpr};
+use relate_parser::{Expr, ExprKind, QuantifierExpr};
 
 use crate::agg::contains_misshapen_aggregate;
 use crate::ast::collect::{walk_expr_scoped, BinderStack, ScopedExprVisitor};
@@ -61,7 +61,7 @@ fn is_failing_arithmetic_op(op: &str) -> bool {
 }
 
 /// True if `list`, ignoring wrapping parentheses, is a non-empty list *literal*
-/// (`Expr::List`) whose every element is a statically-typed, non-null,
+/// (`ExprKind::List`) whose every element is a statically-typed, non-null,
 /// NON-NUMERIC literal (STRING / BOOLEAN / nested LIST / MAP). When this holds,
 /// a quantifier binding a variable to the list's elements gives that variable a
 /// value on which the [`is_failing_arithmetic_op`] operators must raise, and
@@ -122,7 +122,7 @@ fn non_empty_all_non_numeric(classes: impl IntoIterator<Item = Option<LiteralVal
 /// True if `e`, ignoring wrapping parentheses, is exactly the bare variable
 /// `var`.
 pub(super) fn expr_is_bare_var(e: &Expr, var: &SmallName) -> bool {
-    matches!(unparen(e), Expr::Variable(v) if v == var)
+    matches!(&unparen(e).kind, ExprKind::Variable(v) if v == var)
 }
 
 /// True if `expr` applies an operator `is_op` accepts *directly* to the bare
@@ -148,7 +148,7 @@ pub(super) fn applies_arithmetic_to_var(expr: &Expr, var: &str, is_op: fn(&str) 
     }
     impl ScopedExprVisitor for ArithVarSearch<'_> {
         fn enter_expr(&mut self, expr: &Expr) -> Result<(), EngineError> {
-            if let Expr::Binary(b) = expr {
+            if let ExprKind::Binary(b) = &expr.kind {
                 if (self.is_op)(b.op)
                     && !self.binders.shadows(self.var)
                     && (expr_is_bare_var(&b.left, self.var) || expr_is_bare_var(&b.right, self.var))

@@ -70,8 +70,8 @@ fn test_valid_map_keys_still_parse() {
     ] {
         let stmt = parse(q).unwrap_or_else(|e| panic!("{q:?} should parse: {e}"));
         match &stmt.clauses[0] {
-            Clause::Return(r) => match &r.items[0].expr {
-                Expr::Map(pairs) => assert_eq!(pairs.len(), 1, "{q:?}"),
+            Clause::Return(r) => match &r.items[0].expr.kind {
+                ExprKind::Map(pairs) => assert_eq!(pairs.len(), 1, "{q:?}"),
                 other => panic!("expected map for {q:?}, got {other:?}"),
             },
             _ => panic!("expected return for {q:?}"),
@@ -113,8 +113,8 @@ fn test_digit_leading_token_in_expression_position_stays_invalid_number_literal(
 fn test_parse_hex_integer() {
     let stmt = parse("RETURN 0xFF").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::Literal(LiteralValue::Integer(v)) => assert_eq!(*v, 255),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::Literal(LiteralValue::Integer(v)) => assert_eq!(*v, 255),
             _ => panic!("expected integer literal"),
         },
         _ => panic!("expected return"),
@@ -146,8 +146,8 @@ fn test_uppercase_radix_and_leading_zero_integers_are_rejected() {
 fn test_parse_octal_integer() {
     let stmt = parse("RETURN 0o77").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::Literal(LiteralValue::Integer(v)) => assert_eq!(*v, 63),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::Literal(LiteralValue::Integer(v)) => assert_eq!(*v, 63),
             _ => panic!("expected integer literal"),
         },
         _ => panic!("expected return"),
@@ -159,8 +159,8 @@ fn test_parse_octal_integer() {
 fn test_parse_float_literal() {
     let stmt = parse("RETURN 3.14").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::Literal(LiteralValue::Float(v)) => assert!((*v - 3.14).abs() < 1e-10),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::Literal(LiteralValue::Float(v)) => assert!((*v - 3.14).abs() < 1e-10),
             _ => panic!("expected float literal"),
         },
         _ => panic!("expected return"),
@@ -185,14 +185,14 @@ fn test_parse_infinity_and_nan_literals() {
         Clause::Return(r) => {
             assert_eq!(
                 r.items[0].expr,
-                Expr::Literal(LiteralValue::Float(f64::INFINITY))
+                Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
             );
             assert_eq!(
                 r.items[1].expr,
-                Expr::Literal(LiteralValue::Float(f64::INFINITY))
+                Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
             );
-            match &r.items[2].expr {
-                Expr::Literal(LiteralValue::Float(f)) => assert!(f.is_nan()),
+            match &r.items[2].expr.kind {
+                ExprKind::Literal(LiteralValue::Float(f)) => assert!(f.is_nan()),
                 other => panic!("expected NaN float literal, got {other:?}"),
             }
         }
@@ -207,7 +207,7 @@ fn test_parse_infinity_is_case_insensitive() {
         match &stmt.clauses[0] {
             Clause::Return(r) => assert_eq!(
                 r.items[0].expr,
-                Expr::Literal(LiteralValue::Float(f64::INFINITY)),
+                Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY))),
                 "failed for input {src:?}"
             ),
             other => panic!("expected return clause, got {other:?}"),
@@ -219,10 +219,13 @@ fn test_parse_infinity_is_case_insensitive() {
 fn test_parse_negative_infinity_is_unary_minus_over_literal() {
     let stmt = parse("RETURN -Infinity AS x").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::Unary(u) => {
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::Unary(u) => {
                 assert_eq!(u.op, "-");
-                assert_eq!(u.expr, Expr::Literal(LiteralValue::Float(f64::INFINITY)));
+                assert_eq!(
+                    u.expr,
+                    Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
+                );
             }
             other => panic!("expected unary minus, got {other:?}"),
         },
@@ -259,7 +262,7 @@ fn test_parse_infinity_wins_over_variable_of_same_name() {
     match &stmt.clauses[1] {
         Clause::Return(r) => assert_eq!(
             r.items[0].expr,
-            Expr::Literal(LiteralValue::Float(f64::INFINITY))
+            Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
         ),
         other => panic!("expected return clause, got {other:?}"),
     }
@@ -272,13 +275,13 @@ fn test_parse_nan_and_inf_win_over_variables_of_same_name() {
     let stmt = parse("WITH 0 AS nan, 1 AS inf RETURN nan AS a, inf AS b").unwrap();
     match &stmt.clauses[1] {
         Clause::Return(r) => {
-            match &r.items[0].expr {
-                Expr::Literal(LiteralValue::Float(f)) => assert!(f.is_nan()),
+            match &r.items[0].expr.kind {
+                ExprKind::Literal(LiteralValue::Float(f)) => assert!(f.is_nan()),
                 other => panic!("expected NaN float literal, got {other:?}"),
             }
             assert_eq!(
                 r.items[1].expr,
-                Expr::Literal(LiteralValue::Float(f64::INFINITY))
+                Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
             );
         }
         other => panic!("expected return clause, got {other:?}"),
@@ -328,10 +331,13 @@ fn test_parse_backticked_keyword_is_a_variable() {
     let stmt = parse("WITH 0 AS `nan` RETURN `nan` AS x, `inf`.v AS y").unwrap();
     match &stmt.clauses[1] {
         Clause::Return(r) => {
-            assert_eq!(r.items[0].expr, Expr::Variable("nan".into()));
-            match &r.items[1].expr {
-                Expr::Property(p) => {
-                    assert_eq!(p.expr, Expr::Variable("inf".into()));
+            assert_eq!(
+                r.items[0].expr,
+                Expr::unspanned(ExprKind::Variable("nan".into()))
+            );
+            match &r.items[1].expr.kind {
+                ExprKind::Property(p) => {
+                    assert_eq!(p.expr, Expr::unspanned(ExprKind::Variable("inf".into())));
                     assert_eq!(p.property, "v");
                 }
                 other => panic!("expected property access on variable, got {other:?}"),
@@ -347,9 +353,12 @@ fn test_parse_property_access_base_is_the_literal() {
     // later, at runtime, with InvalidArgumentType — Neo4j probe 3).
     let stmt = parse("RETURN inf.v AS x").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::Property(p) => {
-                assert_eq!(p.expr, Expr::Literal(LiteralValue::Float(f64::INFINITY)));
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::Property(p) => {
+                assert_eq!(
+                    p.expr,
+                    Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
+                );
                 assert_eq!(p.property, "v");
             }
             other => panic!("expected property access, got {other:?}"),
@@ -368,10 +377,10 @@ fn test_parse_delete_keyword_target_is_the_literal() {
         Clause::Delete(d) => {
             assert_eq!(
                 d.expressions[0],
-                Expr::Literal(LiteralValue::Float(f64::INFINITY))
+                Expr::unspanned(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)))
             );
-            match &d.expressions[1] {
-                Expr::Literal(LiteralValue::Float(f)) => assert!(f.is_nan()),
+            match &d.expressions[1].kind {
+                ExprKind::Literal(LiteralValue::Float(f)) => assert!(f.is_nan()),
                 other => panic!("expected NaN float literal, got {other:?}"),
             }
         }
@@ -393,9 +402,9 @@ fn test_parse_keyword_names_unaffected_as_property_and_map_keys() {
     }
     let stmt = parse("RETURN {nan: 1}.nan AS x").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::Property(p) => {
-                assert!(matches!(p.expr, Expr::Map(_)));
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::Property(p) => {
+                assert!(matches!(&p.expr.kind, ExprKind::Map(_)));
                 assert_eq!(p.property, "nan");
             }
             other => panic!("expected property access on map literal, got {other:?}"),
@@ -460,11 +469,11 @@ fn test_underscore_digit_separators_parse_to_plain_values() {
         ("RETURN -0o_66_44_22 AS l", -223506),
     ] {
         let stmt = parse(q).unwrap();
-        match first_return_expr(&stmt) {
+        match &first_return_expr(&stmt).kind {
             // `-4_2` parses as unary minus over the positive literal.
-            Expr::Literal(LiteralValue::Integer(v)) => assert_eq!(*v, want, "{q}"),
-            Expr::Unary(u) => match &u.expr {
-                Expr::Literal(LiteralValue::Integer(v)) => assert_eq!(-v, want, "{q}"),
+            ExprKind::Literal(LiteralValue::Integer(v)) => assert_eq!(*v, want, "{q}"),
+            ExprKind::Unary(u) => match &u.expr.kind {
+                ExprKind::Literal(LiteralValue::Integer(v)) => assert_eq!(-v, want, "{q}"),
                 other => panic!("expected literal under unary, got {other:?} in {q}"),
             },
             other => panic!("expected numeric literal, got {other:?} in {q}"),
@@ -483,10 +492,10 @@ fn test_underscore_separator_floats() {
         ("RETURN 1.0E1_0 AS l", 1e10),
     ] {
         let stmt = parse(q).unwrap();
-        let got = match first_return_expr(&stmt) {
-            Expr::Literal(LiteralValue::Float(v)) => *v,
-            Expr::Unary(u) => match &u.expr {
-                Expr::Literal(LiteralValue::Float(v)) => -v,
+        let got = match &first_return_expr(&stmt).kind {
+            ExprKind::Literal(LiteralValue::Float(v)) => *v,
+            ExprKind::Unary(u) => match &u.expr.kind {
+                ExprKind::Literal(LiteralValue::Float(v)) => -v,
                 other => panic!("expected float under unary, got {other:?} in {q}"),
             },
             other => panic!("expected float literal, got {other:?} in {q}"),
@@ -529,8 +538,8 @@ fn test_obfuscated_literal_is_preview_gated_at_the_lexer() {
         ..Default::default()
     };
     let stmt = parse_with_options("RETURN ****** AS l", open).unwrap();
-    match first_return_expr(&stmt) {
-        Expr::Literal(LiteralValue::Bool(false)) => {}
+    match &first_return_expr(&stmt).kind {
+        ExprKind::Literal(LiteralValue::Bool(false)) => {}
         other => panic!("expected dummy false literal, got {other:?}"),
     }
     // Any other star count never lexes as the obfuscated literal.
@@ -578,12 +587,18 @@ fn test_chronological_comparison_parses_with_not_forms() {
         ),
     ] {
         let stmt = parse(q).unwrap();
-        match first_return_expr(&stmt) {
-            Expr::ChronologicalCompare(cc) => {
+        match &first_return_expr(&stmt).kind {
+            ExprKind::ChronologicalCompare(cc) => {
                 assert_eq!(cc.op, want_op, "{q}");
                 assert_eq!(cc.negated, want_negated, "{q}");
-                assert!(matches!(&cc.left, Expr::Variable(v) if v == "a"), "{q}");
-                assert!(matches!(&cc.right, Expr::Variable(v) if v == "b"), "{q}");
+                assert!(
+                    matches!(&cc.left.kind, ExprKind::Variable(v) if v == "a"),
+                    "{q}"
+                );
+                assert!(
+                    matches!(&cc.right.kind, ExprKind::Variable(v) if v == "b"),
+                    "{q}"
+                );
             }
             other => panic!("expected ChronologicalCompare for {q}, got {other:?}"),
         }
@@ -621,13 +636,16 @@ fn test_case_when_chronographical_prefix_form() {
                  ELSE 'same' END AS result",
     )
     .unwrap();
-    match first_return_expr(&stmt) {
-        Expr::Case(case) => match case.whens.first().map(|w| &w.condition) {
-            Some(Expr::ChronologicalCompare(cc)) => {
+    match &first_return_expr(&stmt).kind {
+        ExprKind::Case(case) => match case.whens.first().map(|w| &w.condition) {
+            Some(Expr {
+                kind: ExprKind::ChronologicalCompare(cc),
+                ..
+            }) => {
                 assert_eq!(cc.op, ChronologicalOp::Before);
                 assert!(!cc.negated);
                 // The left operand is the CASE operand, not a variable.
-                assert!(matches!(&cc.left, Expr::FunctionCall(_)));
+                assert!(matches!(&cc.left.kind, ExprKind::FunctionCall(_)));
             }
             other => panic!("expected ChronologicalCompare WHEN, got {other:?}"),
         },
@@ -648,8 +666,8 @@ fn test_float_suffix_spellings_lex_as_float() {
         ("RETURN .4d AS x", 0.4),
         ("RETURN 1e4D AS x", 1e4),
     ] {
-        match first_return_expr(&parse_ok(q)) {
-            Expr::Literal(LiteralValue::Float(f)) => assert_eq!(*f, want, "{q}"),
+        match &first_return_expr(&parse_ok(q)).kind {
+            ExprKind::Literal(LiteralValue::Float(f)) => assert_eq!(*f, want, "{q}"),
             other => panic!("expected float literal from {q:?}, got {other:?}"),
         }
     }

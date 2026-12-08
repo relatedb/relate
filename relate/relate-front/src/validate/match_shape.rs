@@ -37,8 +37,8 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    selector_is_selective, Clause, Expr, MatchClause, MatchMode, NodePattern, PathSelector,
-    PatternElement, PatternPath, RelPattern,
+    selector_is_selective, Clause, Expr, ExprKind, MatchClause, MatchMode, NodePattern,
+    PathSelector, PatternElement, PatternPath, RelPattern,
 };
 
 use crate::ast::collect::collect_expr_variables;
@@ -76,7 +76,7 @@ pub fn validate_match_shape(clauses: &[Clause]) -> Result<(), EngineError> {
 /// relationship-property rule and its bound endpoints. Rides the whole-tree
 /// walk's expression visitor.
 pub(crate) fn validate_shortest_path_expr_shape(expr: &Expr) -> Result<(), EngineError> {
-    let Expr::ShortestPath(shortest) = expr else {
+    let ExprKind::ShortestPath(shortest) = &expr.kind else {
         return Ok(());
     };
     let path = &shortest.pattern;

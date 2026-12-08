@@ -5,35 +5,45 @@ use crate::parser::operators::{CONCAT, DIV, MINUS, MOD, MUL, PLUS, POW};
 
 impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_add_sub(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let mut left = self.parse_mul_div()?;
         loop {
             match self.peek_type() {
                 TokenType::Plus => {
                     self.next_token();
                     let right = self.parse_mul_div()?;
-                    left = Expr::Binary(Box::new(BinaryExpr {
-                        left,
-                        op: PLUS,
-                        right,
-                    }));
+                    left = self.node(
+                        ExprKind::Binary(Box::new(BinaryExpr {
+                            left,
+                            op: PLUS,
+                            right,
+                        })),
+                        start,
+                    );
                 }
                 TokenType::Dash => {
                     self.next_token();
                     let right = self.parse_mul_div()?;
-                    left = Expr::Binary(Box::new(BinaryExpr {
-                        left,
-                        op: MINUS,
-                        right,
-                    }));
+                    left = self.node(
+                        ExprKind::Binary(Box::new(BinaryExpr {
+                            left,
+                            op: MINUS,
+                            right,
+                        })),
+                        start,
+                    );
                 }
                 TokenType::DoublePipe => {
                     self.next_token();
                     let right = self.parse_mul_div()?;
-                    left = Expr::Binary(Box::new(BinaryExpr {
-                        left,
-                        op: CONCAT,
-                        right,
-                    }));
+                    left = self.node(
+                        ExprKind::Binary(Box::new(BinaryExpr {
+                            left,
+                            op: CONCAT,
+                            right,
+                        })),
+                        start,
+                    );
                 }
                 _ => break,
             }
@@ -42,35 +52,45 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn parse_mul_div(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let mut left = self.parse_exponentiation()?;
         loop {
             match self.peek_type() {
                 TokenType::Star => {
                     self.next_token();
                     let right = self.parse_exponentiation()?;
-                    left = Expr::Binary(Box::new(BinaryExpr {
-                        left,
-                        op: MUL,
-                        right,
-                    }));
+                    left = self.node(
+                        ExprKind::Binary(Box::new(BinaryExpr {
+                            left,
+                            op: MUL,
+                            right,
+                        })),
+                        start,
+                    );
                 }
                 TokenType::Slash => {
                     self.next_token();
                     let right = self.parse_exponentiation()?;
-                    left = Expr::Binary(Box::new(BinaryExpr {
-                        left,
-                        op: DIV,
-                        right,
-                    }));
+                    left = self.node(
+                        ExprKind::Binary(Box::new(BinaryExpr {
+                            left,
+                            op: DIV,
+                            right,
+                        })),
+                        start,
+                    );
                 }
                 TokenType::Percent => {
                     self.next_token();
                     let right = self.parse_exponentiation()?;
-                    left = Expr::Binary(Box::new(BinaryExpr {
-                        left,
-                        op: MOD,
-                        right,
-                    }));
+                    left = self.node(
+                        ExprKind::Binary(Box::new(BinaryExpr {
+                            left,
+                            op: MOD,
+                            right,
+                        })),
+                        start,
+                    );
                 }
                 _ => break,
             }
@@ -79,20 +99,25 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn parse_exponentiation(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let mut left = self.parse_unary()?;
         while self.peek_type() == TokenType::Caret {
             self.next_token();
             let right = self.parse_unary()?;
-            left = Expr::Binary(Box::new(BinaryExpr {
-                left,
-                op: POW,
-                right,
-            }));
+            left = self.node(
+                ExprKind::Binary(Box::new(BinaryExpr {
+                    left,
+                    op: POW,
+                    right,
+                })),
+                start,
+            );
         }
         Ok(left)
     }
 
     pub(in crate::parser) fn parse_unary(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         if self.peek_type() == TokenType::Plus {
             // ADR-0191 pins the operator spelling `RETURN NOT + 1` as a
             // syntax error (KeywordSymbolicNames [34]); keep that pin while
@@ -115,7 +140,10 @@ impl<'a> Parser<'a> {
             }
             self.next_token();
             let expr = self.with_expr_depth(|p| p.parse_unary())?;
-            return Ok(Expr::Unary(Box::new(UnaryExpr { op: PLUS, expr })));
+            return Ok(self.node(
+                ExprKind::Unary(Box::new(UnaryExpr { op: PLUS, expr })),
+                start,
+            ));
         }
         if self.peek_type() == TokenType::Dash {
             // A double (or longer) unary minus applied directly to an
@@ -151,7 +179,7 @@ impl<'a> Parser<'a> {
                     let neg_literal = format!("-{}", next.literal);
                     if let Ok(val) = parse_int_literal(&neg_literal) {
                         self.next_token();
-                        return Ok(Expr::Literal(LiteralValue::Integer(val)));
+                        return Ok(self.node(ExprKind::Literal(LiteralValue::Integer(val)), start));
                     }
                 }
             }
@@ -159,7 +187,10 @@ impl<'a> Parser<'a> {
             // `parse_expression`, so each step must count separately
             // (LABS-69).
             let expr = self.with_expr_depth(|p| p.parse_unary())?;
-            return Ok(Expr::Unary(Box::new(UnaryExpr { op: MINUS, expr })));
+            return Ok(self.node(
+                ExprKind::Unary(Box::new(UnaryExpr { op: MINUS, expr })),
+                start,
+            ));
         }
         self.parse_postfix()
     }
@@ -220,6 +251,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(in crate::parser) fn parse_postfix(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let primary = self.parse_primary()?;
         let ns = Self::extract_namespace(&primary);
         let mut base = PostfixBase::Built(primary, ns);
@@ -248,11 +280,14 @@ impl<'a> Parser<'a> {
                             self.next_token(); // consume (
                             let args = self.parse_arg_list()?;
                             base = PostfixBase::Built(
-                                Expr::FunctionCall(FunctionCallExpr {
-                                    name: SmallName::from_name(&func_name),
-                                    args,
-                                    distinct: false,
-                                }),
+                                self.node(
+                                    ExprKind::FunctionCall(FunctionCallExpr {
+                                        name: SmallName::from_name(&func_name),
+                                        args,
+                                        distinct: false,
+                                    }),
+                                    start,
+                                ),
                                 None,
                             );
                             continue;
@@ -311,11 +346,14 @@ impl<'a> Parser<'a> {
                                 prop_name.with_str(|seg| ns_str.push_str(seg));
                             }
                             PostfixBase::Built(
-                                Expr::Property(Box::new(PropertyAccess {
-                                    expr,
-                                    property: prop_name,
-                                    key_expr: None,
-                                })),
+                                self.node(
+                                    ExprKind::Property(Box::new(PropertyAccess {
+                                        expr,
+                                        property: prop_name,
+                                        key_expr: None,
+                                    })),
+                                    start,
+                                ),
                                 ns,
                             )
                         }
@@ -344,8 +382,8 @@ impl<'a> Parser<'a> {
                     // The constructor's `[` directly follows a bare `PATH`
                     // variable: `x.PATH [`, `(PATH) [` and a second bracket
                     // all fail one of the two tests.
-                    let is_path_open =
-                        matches!(expr, Expr::Variable(_)) && self.is_path_opener_at(self.pos - 1);
+                    let is_path_open = matches!(&expr.kind, ExprKind::Variable(_))
+                        && self.is_path_opener_at(self.pos - 1);
                     self.next_token(); // consume [
                                        // Check for [..to]
                     if self.peek_type() == TokenType::DotDot {
@@ -353,13 +391,16 @@ impl<'a> Parser<'a> {
                         let to = self.parse_expression()?;
                         self.expect(TokenType::RightBracket)?;
                         base = PostfixBase::Built(
-                            Expr::Subscript(Box::new(SubscriptExpr {
-                                expr,
-                                index: None,
-                                from: None,
-                                to: Some(to),
-                                slice: true,
-                            })),
+                            self.node(
+                                ExprKind::Subscript(Box::new(SubscriptExpr {
+                                    expr,
+                                    index: None,
+                                    from: None,
+                                    to: Some(to),
+                                    slice: true,
+                                })),
+                                start,
+                            ),
                             None,
                         );
                         continue;
@@ -367,7 +408,10 @@ impl<'a> Parser<'a> {
                     let first = self.parse_expression()?;
                     if is_path_open && self.path_constructor_follows() {
                         let elements = self.parse_path_constructor_rest(first)?;
-                        base = PostfixBase::Built(Expr::PathConstruct(elements), None);
+                        base = PostfixBase::Built(
+                            self.node(ExprKind::PathConstruct(elements), start),
+                            None,
+                        );
                         continue;
                     }
                     if self.peek_type() == TokenType::DotDot {
@@ -379,25 +423,31 @@ impl<'a> Parser<'a> {
                         };
                         self.expect(TokenType::RightBracket)?;
                         base = PostfixBase::Built(
-                            Expr::Subscript(Box::new(SubscriptExpr {
-                                expr,
-                                index: None,
-                                from: Some(first),
-                                to,
-                                slice: true,
-                            })),
+                            self.node(
+                                ExprKind::Subscript(Box::new(SubscriptExpr {
+                                    expr,
+                                    index: None,
+                                    from: Some(first),
+                                    to,
+                                    slice: true,
+                                })),
+                                start,
+                            ),
                             None,
                         );
                     } else {
                         self.expect(TokenType::RightBracket)?;
                         base = PostfixBase::Built(
-                            Expr::Subscript(Box::new(SubscriptExpr {
-                                expr,
-                                index: Some(first),
-                                from: None,
-                                to: None,
-                                slice: false,
-                            })),
+                            self.node(
+                                ExprKind::Subscript(Box::new(SubscriptExpr {
+                                    expr,
+                                    index: Some(first),
+                                    from: None,
+                                    to: None,
+                                    slice: false,
+                                })),
+                                start,
+                            ),
                             None,
                         );
                     }
@@ -412,7 +462,7 @@ impl<'a> Parser<'a> {
                 // and lets the caller's `<advanced comparison predicate part
                 // 2>` check see it.
                 TokenType::LeftBrace
-                    if matches!(&base, PostfixBase::Built(Expr::Variable(_), _))
+                    if matches!(&base, PostfixBase::Built(e, _) if matches!(&e.kind, ExprKind::Variable(_)))
                         && (self.peek_brace_is_map_projection()
                             // `n {}` is an empty map projection. The
                             // subquery-introducer primaries (EXISTS/COUNT/
@@ -448,7 +498,10 @@ impl<'a> Parser<'a> {
                     };
                     let items = self.parse_map_projection_items()?;
                     base = PostfixBase::Built(
-                        Expr::MapProjection(Box::new(MapProjectionExpr { expr, items })),
+                        self.node(
+                            ExprKind::MapProjection(Box::new(MapProjectionExpr { expr, items })),
+                            start,
+                        ),
                         None,
                     );
                 }

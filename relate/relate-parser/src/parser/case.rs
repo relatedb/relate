@@ -61,6 +61,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_case_expr(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         self.next_token(); // consume CASE
 
         // The simple form's test operand is lowered into each `WHEN` here
@@ -92,7 +93,10 @@ impl<'a> Parser<'a> {
         };
 
         self.expect(TokenType::END)?;
-        Ok(Expr::Case(Box::new(CaseExpr { whens, else_expr })))
+        Ok(self.node(
+            ExprKind::Case(Box::new(CaseExpr { whens, else_expr })),
+            start,
+        ))
     }
 
     /// The right operand of a `WHEN <operand> CONTAINS/STARTS WITH/ENDS WITH
@@ -107,9 +111,13 @@ impl<'a> Parser<'a> {
         if self.peek_type() != TokenType::Plus {
             return self.parse_add_sub();
         }
+        let start = self.start_offset();
         self.next_token();
         let expr = self.parse_add_sub()?;
-        Ok(Expr::Unary(Box::new(UnaryExpr { op: PLUS, expr })))
+        Ok(self.node(
+            ExprKind::Unary(Box::new(UnaryExpr { op: PLUS, expr })),
+            start,
+        ))
     }
 
     /// Parses a simple-CASE `WHEN`'s `<when operand>` (the `WHEN` already
@@ -124,11 +132,13 @@ impl<'a> Parser<'a> {
         while self.peek_type() == TokenType::Comma {
             self.next_token();
             let predicate = self.parse_when_operand_element(operand)?;
-            acc = Expr::Binary(Box::new(BinaryExpr {
+            // A desugared fold over the operand list: no source text of its
+            // own, so it stays unspanned.
+            acc = Expr::unspanned(ExprKind::Binary(Box::new(BinaryExpr {
                 left: acc,
                 op: OR,
                 right: predicate,
-            }));
+            })));
         }
         Ok(acc)
     }
@@ -152,11 +162,15 @@ impl<'a> Parser<'a> {
                 None => TokenType::EQUALS,
             },
         };
-        Ok(Expr::Comparison(Box::new(ComparisonExpr {
-            left: operand.clone(),
-            op,
-            right: self.parse_expression()?,
-        })))
+        // The desugared `operand <op> value`: the operand is not adjacent to
+        // the value, so the node carries no span (its children keep theirs).
+        Ok(Expr::unspanned(ExprKind::Comparison(Box::new(
+            ComparisonExpr {
+                left: operand.clone(),
+                op,
+                right: self.parse_expression()?,
+            },
+        ))))
     }
 
     /// Parses a simple-CASE WHEN operand that is a predicate on the CASE
@@ -175,7 +189,7 @@ impl<'a> Parser<'a> {
         // production still owns how `=~` parses.
         let suffix = match self.peek_type() {
             TokenType::RegexMatch => {
-                self.parse_in_or_string_match_suffix(operand.clone(), Self::parse_expression)?
+                self.parse_in_or_string_match_suffix(operand.clone(), None, Self::parse_expression)?
             }
             // The `<when operand>` completion: every other token is
             // offered to the shared comparison-suffix production — it
@@ -183,6 +197,7 @@ impl<'a> Parser<'a> {
             // and an `Unmatched` is the plain-value WHEN operand.
             _ => self.parse_advanced_comparison_suffix(
                 operand.clone(),
+                None,
                 Self::parse_string_match_rhs,
                 IsLabelPolicy::WhenOperand,
             )?,

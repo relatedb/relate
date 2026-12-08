@@ -65,6 +65,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_is_suffix(
         &mut self,
         operand: Expr,
+        start: Option<u32>,
         negated: bool,
         policy: IsLabelPolicy,
     ) -> ParseResult<Expr> {
@@ -74,43 +75,53 @@ impl<'a> Parser<'a> {
             // four words are contextual identifiers, not reserved).
             self.consume_chronological_op(op);
             let right = self.parse_add_sub()?;
-            return Ok(Expr::ChronologicalCompare(Box::new(
-                ChronologicalCompareExpr {
+            return Ok(self.node_from(
+                ExprKind::ChronologicalCompare(Box::new(ChronologicalCompareExpr {
                     left: operand,
                     op,
                     right,
                     negated,
-                },
-            )));
+                })),
+                start,
+            ));
         }
         if self.peek_type() == TokenType::DoubleColon || self.peek_is_typed_keyword() {
             // IS [NOT] :: <value type> | IS [NOT] TYPED <value type>
             // (type predicate)
             self.next_token();
             let type_expr = self.parse_value_type()?;
-            return Ok(Expr::IsType(Box::new(IsTypeExpr {
-                expr: operand,
-                type_expr,
-                negated,
-            })));
+            return Ok(self.node_from(
+                ExprKind::IsType(Box::new(IsTypeExpr {
+                    expr: operand,
+                    type_expr,
+                    negated,
+                })),
+                start,
+            ));
         }
         if self.peek_is_normal_form_or_normalized() {
             // IS [NOT] [<normal form>] NORMALIZED
             let form = self.try_consume_normal_form_keyword();
             self.expect_keyword_ident("NORMALIZED")?;
-            return Ok(Expr::IsNormalized(Box::new(IsNormalizedExpr {
-                expr: operand,
-                form,
-                negated,
-            })));
+            return Ok(self.node_from(
+                ExprKind::IsNormalized(Box::new(IsNormalizedExpr {
+                    expr: operand,
+                    form,
+                    negated,
+                })),
+                start,
+            ));
         }
         if self.peek_type() == TokenType::NULL {
             // IS [NOT] NULL
             self.next_token();
-            return Ok(Expr::IsNull(Box::new(IsNullExpr {
-                expr: operand,
-                negated,
-            })));
+            return Ok(self.node_from(
+                ExprKind::IsNull(Box::new(IsNullExpr {
+                    expr: operand,
+                    negated,
+                })),
+                start,
+            ));
         }
         // The label tail: `LABELED <label-expr>` (always strict) or a
         // bare `<label-expr>` whose strictness `policy` decides.
@@ -127,12 +138,15 @@ impl<'a> Parser<'a> {
                 IsLabelPolicy::WhenOperand => true,
             };
         let label_expr = self.parse_label_expr_body(true, false)?.expr;
-        Ok(Expr::HasLabel(Box::new(HasLabelExpr {
-            expr: operand,
-            label_expr,
-            negated,
-            strict,
-        })))
+        Ok(self.node_from(
+            ExprKind::HasLabel(Box::new(HasLabelExpr {
+                expr: operand,
+                label_expr,
+                negated,
+                strict,
+            })),
+            start,
+        ))
     }
 
     /// The `IN` / `STARTS WITH` / `ENDS WITH` / `CONTAINS` / `=~` suffix
@@ -141,7 +155,10 @@ impl<'a> Parser<'a> {
     /// single optional suffix that never chains, so a second one
     /// directly after (`'ab' =~ 'a' =~ 'b'`, `'ab' ENDS WITH 'b'
     /// =~ 'a'`) is left for the caller's ordinary unexpected-token
-    /// error, exactly like a doubled string predicate. `rhs` parses the
+    /// error, exactly like a doubled string predicate. `start` is the
+    /// byte offset where `left` begins, or `None` when `left` is not text
+    /// adjacent to the suffix (the CASE operand of a `WHEN` predicate),
+    /// which leaves the built node unspanned. `rhs` parses the
     /// right operand: every caller supplies its own position's operand
     /// grammar (the general comparison grammar its add-or-subtract
     /// level, the WHEN position the string predicates' predicate-level
@@ -149,16 +166,17 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_in_or_string_match_suffix(
         &mut self,
         left: Expr,
+        start: Option<u32>,
         rhs: fn(&mut Self) -> ParseResult<Expr>,
     ) -> ParseResult<Suffix> {
         let op = match self.peek_type() {
             TokenType::IN => {
                 self.next_token();
                 let list = rhs(self)?;
-                return Ok(Suffix::Parsed(Expr::In(Box::new(InExpr {
-                    expr: left,
-                    list,
-                }))));
+                return Ok(Suffix::Parsed(self.node_from(
+                    ExprKind::In(Box::new(InExpr { expr: left, list })),
+                    start,
+                )));
             }
             TokenType::RegexMatch => {
                 // `=~`'s one grammar home: this production owns the
@@ -169,11 +187,14 @@ impl<'a> Parser<'a> {
                 // reads.
                 self.next_token();
                 let right = rhs(self)?;
-                return Ok(Suffix::Parsed(Expr::Comparison(Box::new(ComparisonExpr {
-                    left,
-                    op: REGEX_MATCH,
-                    right,
-                }))));
+                return Ok(Suffix::Parsed(self.node_from(
+                    ExprKind::Comparison(Box::new(ComparisonExpr {
+                        left,
+                        op: REGEX_MATCH,
+                        right,
+                    })),
+                    start,
+                )));
             }
             TokenType::STARTS => STARTS_WITH,
             TokenType::ENDS => ENDS_WITH,
@@ -184,9 +205,10 @@ impl<'a> Parser<'a> {
             self.expect(TokenType::WITH)?;
         }
         let right = rhs(self)?;
-        Ok(Suffix::Parsed(Expr::StringMatch(Box::new(
-            StringMatchExpr { left, op, right },
-        ))))
+        Ok(Suffix::Parsed(self.node_from(
+            ExprKind::StringMatch(Box::new(StringMatchExpr { left, op, right })),
+            start,
+        )))
     }
 
     /// The operand-level comparison-suffix grammar the general
@@ -204,10 +226,11 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_advanced_comparison_suffix(
         &mut self,
         left: Expr,
+        start: Option<u32>,
         rhs: fn(&mut Self) -> ParseResult<Expr>,
         policy: IsLabelPolicy,
     ) -> ParseResult<Suffix> {
-        let left = match self.parse_in_or_string_match_suffix(left, rhs)? {
+        let left = match self.parse_in_or_string_match_suffix(left, start, rhs)? {
             Suffix::Parsed(predicate) => return Ok(Suffix::Parsed(predicate)),
             Suffix::Unmatched(operand) => operand,
         };
@@ -222,17 +245,20 @@ impl<'a> Parser<'a> {
                     false
                 };
 
-                self.parse_is_suffix(left, negated, policy)?
+                self.parse_is_suffix(left, start, negated, policy)?
             }
             TokenType::DoubleColon => {
                 // x :: <value type>  (CIP-87 bare shorthand for IS ::)
                 self.next_token();
                 let type_expr = self.parse_value_type()?;
-                Expr::IsType(Box::new(IsTypeExpr {
-                    expr: left,
-                    type_expr,
-                    negated: false,
-                }))
+                self.node_from(
+                    ExprKind::IsType(Box::new(IsTypeExpr {
+                        expr: left,
+                        type_expr,
+                        negated: false,
+                    })),
+                    start,
+                )
             }
             TokenType::Colon => {
                 // x:<label-expr>  (CIP-14, colon spelling of the label
@@ -251,12 +277,15 @@ impl<'a> Parser<'a> {
                 // fallback) calls `parse_postfix` directly, which no longer
                 // handles `:` at all, so there's still no conflict.
                 let label_expr = self.parse_label_spec(true)?.expr;
-                Expr::HasLabel(Box::new(HasLabelExpr {
-                    expr: left,
-                    label_expr,
-                    negated: false,
-                    strict: false,
-                }))
+                self.node_from(
+                    ExprKind::HasLabel(Box::new(HasLabelExpr {
+                        expr: left,
+                        label_expr,
+                        negated: false,
+                        strict: false,
+                    })),
+                    start,
+                )
             }
             _ => return Ok(Suffix::Unmatched(left)),
         };

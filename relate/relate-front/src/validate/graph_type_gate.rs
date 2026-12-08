@@ -98,7 +98,7 @@ fn inspect_properties(props: &[relate_parser::GraphTypePropertyType], gates: &mu
         }
         let canon = type_expr_to_canon(&p.value_type);
         if matches!(
-            canon.kind,
+            &canon.kind,
             CanonKind::Predefined(relate_parser::PredefinedKind::Any)
         ) && !canon.not_null
         {

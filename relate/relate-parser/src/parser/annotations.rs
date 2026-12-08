@@ -92,26 +92,26 @@ impl<'a> Parser<'a> {
 /// Whether `expr` is a literal an annotation parameter may carry: a scalar,
 /// a list of scalars and lists, or a map of those.
 fn is_annotation_value(expr: &Expr) -> bool {
-    match expr {
-        Expr::Map(pairs) => pairs.iter().all(|p| is_annotation_element(&p.value)),
-        other => is_annotation_element(other),
+    match &expr.kind {
+        ExprKind::Map(pairs) => pairs.iter().all(|p| is_annotation_element(&p.value)),
+        _ => is_annotation_element(expr),
     }
 }
 
 /// Whether `expr` may sit inside a list or map parameter: the same literals,
 /// without a map (no nested maps).
 fn is_annotation_element(expr: &Expr) -> bool {
-    match expr {
-        Expr::Literal(LiteralValue::Null) => false,
-        Expr::Literal(_) => true,
-        Expr::Unary(u) => {
+    match &expr.kind {
+        ExprKind::Literal(LiteralValue::Null) => false,
+        ExprKind::Literal(_) => true,
+        ExprKind::Unary(u) => {
             (u.op == MINUS || u.op == PLUS)
                 && matches!(
-                    u.expr,
-                    Expr::Literal(LiteralValue::Integer(_) | LiteralValue::Float(_))
+                    &u.expr.kind,
+                    ExprKind::Literal(LiteralValue::Integer(_) | LiteralValue::Float(_))
                 )
         }
-        Expr::List(items) => items.iter().all(is_annotation_element),
+        ExprKind::List(items) => items.iter().all(is_annotation_element),
         _ => false,
     }
 }

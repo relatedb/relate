@@ -4,7 +4,7 @@
 
 use relate_names::SmallName;
 use relate_parser::parser::MAX_QUERY_BYTES;
-use relate_parser::{parse, Clause, Expr, LabelExpr, PatternElement};
+use relate_parser::{parse, Clause, Expr, ExprKind, LabelExpr, PatternElement};
 use relate_test_support::run_with_big_stack;
 
 #[test]
@@ -44,7 +44,7 @@ fn test_pattern_comprehension_probe_nested_is_not_exponential() {
     };
     let mut cur = &r.items[0].expr;
     for level in 0..K {
-        let Expr::PatternComprehension(pc) = cur else {
+        let ExprKind::PatternComprehension(pc) = &cur.kind else {
             panic!("expected PatternComprehension at level {level}, got {cur:?}")
         };
         assert_eq!(
@@ -53,7 +53,7 @@ fn test_pattern_comprehension_probe_nested_is_not_exponential() {
             "level {level}"
         );
         assert!(
-            matches!(&pc.map_expr, Expr::Variable(v) if v == "v"),
+            matches!(&pc.map_expr.kind, ExprKind::Variable(v) if v == "v"),
             "level {level}"
         );
         assert_eq!(pc.pattern.elements.len(), 1, "level {level}");
@@ -91,12 +91,24 @@ fn test_list_comprehension_nested_label_disjunction_probe_is_not_exponential() {
     let query = format!("MATCH (n) RETURN [x IN [n] WHERE x:{label_expr} | x.name] AS filtered");
     let stmt = parse(&query).unwrap();
     match &stmt.clauses[1] {
-        Clause::Return(rc) => match &rc.items[0].expr {
-            Expr::ListComprehension(lc) => {
-                assert!(matches!(lc.where_expr.as_ref().unwrap(), Expr::HasLabel(_)));
+        Clause::Return(rc) => match &rc.items[0].expr.kind {
+            ExprKind::ListComprehension(lc) => {
+                assert!(matches!(
+                    lc.where_expr.as_ref().unwrap(),
+                    Expr {
+                        kind: ExprKind::HasLabel(_),
+                        ..
+                    }
+                ));
                 // The trailing `|` must still be the comprehension's map
                 // separator, not swallowed as a label disjunction.
-                assert!(matches!(lc.map_expr.as_ref().unwrap(), Expr::Property(_)));
+                assert!(matches!(
+                    lc.map_expr.as_ref().unwrap(),
+                    Expr {
+                        kind: ExprKind::Property(_),
+                        ..
+                    }
+                ));
             }
             other => panic!("expected ListComprehension, got {other:?}"),
         },
@@ -149,10 +161,10 @@ fn test_list_comprehension_wide_label_disjunction_fanout_is_subquadratic() {
     // level is an Or of WIDTH plain `a` labels plus the nested child,
     // and the trailing `|` remains the comprehension's map separator.
     match &stmt.clauses[1] {
-        Clause::Return(rc) => match &rc.items[0].expr {
-            Expr::ListComprehension(lc) => {
-                let mut expr = match lc.where_expr.as_ref().unwrap() {
-                    Expr::HasLabel(hl) => &hl.label_expr,
+        Clause::Return(rc) => match &rc.items[0].expr.kind {
+            ExprKind::ListComprehension(lc) => {
+                let mut expr = match &lc.where_expr.as_ref().unwrap().kind {
+                    ExprKind::HasLabel(hl) => &hl.label_expr,
                     other => panic!("expected HasLabel, got {other:?}"),
                 };
                 for level in 0..DEPTH {
@@ -171,7 +183,13 @@ fn test_list_comprehension_wide_label_disjunction_fanout_is_subquadratic() {
                     }
                 }
                 assert!(matches!(expr, LabelExpr::Label(l) if l == "a"));
-                assert!(matches!(lc.map_expr.as_ref().unwrap(), Expr::Property(_)));
+                assert!(matches!(
+                    lc.map_expr.as_ref().unwrap(),
+                    Expr {
+                        kind: ExprKind::Property(_),
+                        ..
+                    }
+                ));
             }
             other => panic!("expected ListComprehension, got {other:?}"),
         },
@@ -234,12 +252,12 @@ fn test_parse_long_property_chain_is_not_quadratic() {
     };
     let mut depth = 0usize;
     let mut cur = &r.items[0].expr;
-    while let Expr::Property(p) = cur {
+    while let ExprKind::Property(p) = &cur.kind {
         depth += 1;
         cur = &p.expr;
     }
     assert_eq!(depth, segments);
-    assert!(matches!(cur, Expr::Variable(v) if v == "a"));
+    assert!(matches!(&cur.kind, ExprKind::Variable(v) if v == "a"));
     // The AST is a 16k-deep nested Box chain; the test thread's stack is
     // too small for the recursive Drop, so leak it deliberately.
     std::mem::forget(stmt);
@@ -249,7 +267,7 @@ fn test_parse_long_property_chain_is_not_quadratic() {
 fn test_parse_long_namespace_call_chain_is_not_quadratic() {
     // Complexity regression guard: even with the incremental namespace
     // and memoized chain scan, `parse_postfix` used to materialize
-    // `Expr::Variable(ns.clone())` per segment of a dot-chain the scan
+    // `ExprKind::Variable(ns.clone())` per segment of a dot-chain the scan
     // had classified as ending in `(` — Θ(n²) clone traffic (release:
     // 640k segments ~5 s, clean 4x-per-doubling; a maximal 4 MiB query
     // ~50 s CPU, a parse-time DoS surviving the size cap). The
@@ -272,8 +290,8 @@ fn test_parse_long_namespace_call_chain_is_not_quadratic() {
     let Clause::Return(r) = &stmt.clauses[0] else {
         panic!("expected return");
     };
-    match &r.items[0].expr {
-        Expr::FunctionCall(fc) => {
+    match &r.items[0].expr.kind {
+        ExprKind::FunctionCall(fc) => {
             let expected_name = format!("a{}.f", ".a".repeat(segments));
             assert_eq!(fc.name.to_string(), expected_name);
             assert_eq!(fc.args.len(), 1);
@@ -315,7 +333,11 @@ fn test_node_pattern_probe_nested_is_not_exponential() {
     };
     let mut cur = m.where_expr.as_ref();
     for level in (1..K).rev() {
-        let Some(Expr::PatternPredicate(pp)) = cur else {
+        let Some(Expr {
+            kind: ExprKind::PatternPredicate(pp),
+            ..
+        }) = cur
+        else {
             panic!("expected PatternPredicate at level {level}, got {cur:?}")
         };
         let Some(PatternElement::Node(node)) = pp.pattern.elements.first() else {
@@ -327,7 +349,13 @@ fn test_node_pattern_probe_nested_is_not_exponential() {
         );
         cur = node.where_expr.as_ref();
     }
-    assert!(matches!(cur, Some(Expr::PatternPredicate(_))));
+    assert!(matches!(
+        cur,
+        Some(Expr {
+            kind: ExprKind::PatternPredicate(_),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -466,7 +494,10 @@ fn check_fanout(stmt: relate_parser::Statement, elapsed: std::time::Duration) {
     };
     assert!(matches!(
         m.where_expr.as_ref(),
-        Some(Expr::PatternPredicate(_))
+        Some(Expr {
+            kind: ExprKind::PatternPredicate(_),
+            ..
+        })
     ));
 }
 
@@ -500,6 +531,9 @@ fn wide_inline_where_spine_parses_within_the_default_stack() {
     };
     assert!(matches!(
         m.where_expr.as_ref(),
-        Some(Expr::PatternPredicate(_))
+        Some(Expr {
+            kind: ExprKind::PatternPredicate(_),
+            ..
+        })
     ));
 }

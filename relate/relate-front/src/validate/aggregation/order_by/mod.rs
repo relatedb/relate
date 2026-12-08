@@ -10,7 +10,7 @@
 //!   `WHERE` may name after a DISTINCT or aggregating projection.
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr};
+use relate_parser::{Clause, Expr, ExprKind};
 
 use super::{is_direct_aggregation, is_projected_item, projection_parts, ProjectionParts};
 use crate::agg::{contains_aggregation, projection_aggregates};
@@ -98,15 +98,15 @@ fn check_ob_agg_sub_exprs(
         return Ok(());
     }
 
-    match expr {
-        Expr::Binary(b) => check_ob_agg_mixed_sides(&b.left, &b.right, items),
-        Expr::Comparison(c) => check_ob_agg_mixed_sides(&c.left, &c.right, items),
-        Expr::Unary(u) => check_ob_agg_sub_exprs(&u.expr, items),
-        Expr::Paren(inner) => check_ob_agg_sub_exprs(inner, items),
+    match &expr.kind {
+        ExprKind::Binary(b) => check_ob_agg_mixed_sides(&b.left, &b.right, items),
+        ExprKind::Comparison(c) => check_ob_agg_mixed_sides(&c.left, &c.right, items),
+        ExprKind::Unary(u) => check_ob_agg_sub_exprs(&u.expr, items),
+        ExprKind::Paren(inner) => check_ob_agg_sub_exprs(inner, items),
         // Match contains_aggregation's base-only reach, excluding keys/indices/bounds.
-        Expr::Property(p) => check_ob_agg_sub_exprs(&p.expr, items),
-        Expr::Subscript(s) => check_ob_agg_sub_exprs(&s.expr, items),
-        Expr::FunctionCall(fc) => {
+        ExprKind::Property(p) => check_ob_agg_sub_exprs(&p.expr, items),
+        ExprKind::Subscript(s) => check_ob_agg_sub_exprs(&s.expr, items),
+        ExprKind::FunctionCall(fc) => {
             // An aggregation function was already answered above; a
             // non-aggregating call's aggregating arguments recompute over
             // the group like any other aggregation sub-expression.
@@ -117,7 +117,7 @@ fn check_ob_agg_sub_exprs(
             }
             Ok(())
         }
-        Expr::StringInterp(parts) => {
+        ExprKind::StringInterp(parts) => {
             for e in interp_embeds(parts) {
                 if contains_aggregation(e) {
                     check_ob_agg_sub_exprs(e, items)?;
@@ -131,7 +131,7 @@ fn check_ob_agg_sub_exprs(
 
 /// Two-sided dispatch shared by the Binary and Comparison arms: recurse
 /// into an aggregating side, validate a non-aggregating one. The planner's
-/// IR lowers comparisons to the same `Expr::Binary` node and checks them
+/// IR lowers comparisons to the same `ExprKind::Binary` node and checks them
 /// identically, so the front end does too (stellar F-3-3 — the missing
 /// Comparison arm let a mixed comparison escape the mixed-side validation
 /// its Binary equivalent gets).
@@ -173,8 +173,8 @@ fn validate_ob_non_agg_part(
     if is_projected_item(items, expr) {
         return Ok(());
     }
-    match expr {
-        Expr::Binary(_) => {
+    match &expr.kind {
+        ExprKind::Binary(_) => {
             // Complex expression: ambiguous even if it matches a grouping key
             Err(EngineError::semantic(
                 ErrorKind::AmbiguousAggregationExpression,
@@ -263,7 +263,7 @@ mod tests {
     // identically to the equivalent Binary form.
     #[test]
     fn comparison_mixed_sides_match_binary_verdicts() {
-        // Rejected: `n.x * 2` parses as a bare `Expr::Binary`, so the
+        // Rejected: `n.x * 2` parses as a bare `ExprKind::Binary`, so the
         // non-aggregate side is a complex expression — the Binary form has
         // always rejected this shape as ambiguous, and the Comparison form
         // now rejects it with the same error kind.
@@ -279,7 +279,7 @@ mod tests {
             );
         }
 
-        // Accepted: `(n.x + 1)` parses as `Expr::Paren`, which the
+        // Accepted: `(n.x + 1)` parses as `ExprKind::Paren`, which the
         // non-aggregate-part check deliberately lets through (see
         // `validate_ob_non_agg_part`), and an aggregate on the other side
         // is fine — both forms accept.

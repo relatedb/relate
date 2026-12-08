@@ -700,7 +700,7 @@ impl<'a> Parser<'a> {
             if items.len() == 1 {
                 Some(items.pop().unwrap())
             } else {
-                Some(Expr::List(items))
+                Some(Expr::unspanned(ExprKind::List(items)))
             }
         } else {
             None

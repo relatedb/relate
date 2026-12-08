@@ -632,7 +632,11 @@ impl<'a> Parser<'a> {
         } else if self.peek_type() == TokenType::Parameter {
             tail.has_properties = true;
             let tok = self.next_token();
-            tail.properties_param = Some(Expr::Parameter(tok.literal.into_owned()));
+            let span = self.token_span(&tok);
+            tail.properties_param = Some(Expr::new(
+                ExprKind::Parameter(tok.literal.into_owned()),
+                span,
+            ));
         }
         if self.peek_type() == TokenType::WHERE {
             self.next_token();

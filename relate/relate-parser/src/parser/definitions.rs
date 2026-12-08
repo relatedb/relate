@@ -179,7 +179,7 @@ impl<'a> Parser<'a> {
                     // the front end (`local_callables`), which owns the
                     // shared statement/expression walkers; the literal
                     // type check below is local to the parse.
-                    if let (Some(t), Expr::Literal(lit)) = (&type_expr, &expr) {
+                    if let (Some(t), ExprKind::Literal(lit)) = (&type_expr, &expr.kind) {
                         if let Some(message) = literal_argument_mismatch(lit, t) {
                             return Err(self.error(message));
                         }

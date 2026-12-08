@@ -159,7 +159,9 @@ fn exec_relate_query_to(
     } else {
         conn.query_with_params(query, params)
     };
-    if let (Err(relate::Error::TimedOut { .. }), Some(limit)) = (&result, timeout) {
+    if let (Err(relate::Error::TimedOut { .. }), Some(limit)) =
+        (result.as_ref().map_err(relate::Error::unlocated), timeout)
+    {
         return StatementRun::failed_with_code(
             Some(errors::timeout_code_name()),
             errors::report_timeout_to(&formatter.mode, limit, progress, out, diagnostics),

@@ -162,17 +162,17 @@ fn fold_temporal_call(name: &SmallName, distinct: bool, args: &[mdb::Expr]) -> O
 }
 
 pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
-    Ok(match e {
-        cl::Expr::Literal(cl::LiteralValue::Null) => mdb::Expr::Null,
-        cl::Expr::Literal(cl::LiteralValue::Bool(b)) => mdb::Expr::Bool(*b),
-        cl::Expr::Literal(cl::LiteralValue::Integer(i)) => mdb::Expr::Int(*i),
-        cl::Expr::Literal(cl::LiteralValue::Float(f)) => mdb::Expr::Float(*f),
-        cl::Expr::Literal(cl::LiteralValue::String(s)) => mdb::Expr::String(s.clone()),
+    Ok(match &e.kind {
+        cl::ExprKind::Literal(cl::LiteralValue::Null) => mdb::Expr::Null,
+        cl::ExprKind::Literal(cl::LiteralValue::Bool(b)) => mdb::Expr::Bool(*b),
+        cl::ExprKind::Literal(cl::LiteralValue::Integer(i)) => mdb::Expr::Int(*i),
+        cl::ExprKind::Literal(cl::LiteralValue::Float(f)) => mdb::Expr::Float(*f),
+        cl::ExprKind::Literal(cl::LiteralValue::String(s)) => mdb::Expr::String(s.clone()),
         // CIP-261: lower to the internal `string.interp` function. Literal
         // text parts become String args and embeds their own expressions;
         // an embedded string literal renders identically to its text, so
         // the two arg shapes cannot diverge in output.
-        cl::Expr::StringInterp(parts) => {
+        cl::ExprKind::StringInterp(parts) => {
             let mut args = Vec::with_capacity(parts.len());
             for p in parts {
                 match p {
@@ -186,11 +186,11 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 args,
             }
         }
-        cl::Expr::List(xs) => mdb::Expr::List(map_exprs(xs)?),
-        cl::Expr::PathConstruct(xs) => mdb::Expr::PathConstruct {
+        cl::ExprKind::List(xs) => mdb::Expr::List(map_exprs(xs)?),
+        cl::ExprKind::PathConstruct(xs) => mdb::Expr::PathConstruct {
             elements: map_exprs(xs)?,
         },
-        cl::Expr::Map(pairs) => mdb::Expr::Map(
+        cl::ExprKind::Map(pairs) => mdb::Expr::Map(
             pairs
                 .iter()
                 .map(|p| {
@@ -200,19 +200,19 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 })
                 .collect::<Result<Vec<_>>>()?,
         ),
-        cl::Expr::Variable(v) => mdb::Expr::Variable(v.clone()),
-        cl::Expr::Parameter(p) => mdb::Expr::Parameter(p.clone()),
+        cl::ExprKind::Variable(v) => mdb::Expr::Variable(v.clone()),
+        cl::ExprKind::Parameter(p) => mdb::Expr::Parameter(p.clone()),
         // The canonical `?` marker for a whole-map OPTIONS value is never
         // lowered: it is introduced only when an `$param` map is resolved
         // into literal option entries, and no expression-lowering path reads
         // those entries.
-        cl::Expr::OptionValuePlaceholder => {
+        cl::ExprKind::OptionValuePlaceholder => {
             return Err(relate_core::Error::internal(
                 "the OPTIONS placeholder has no expression lowering",
             ))
         }
-        cl::Expr::Property(p) => lower_property(p)?,
-        cl::Expr::FunctionCall(f) => {
+        cl::ExprKind::Property(p) => lower_property(p)?,
+        cl::ExprKind::FunctionCall(f) => {
             let mut args = map_exprs(&f.args)?;
             let lowered_name = f.name.with_str(str::to_ascii_lowercase);
             resolve_vector_metric_arg(&lowered_name, &mut args);
@@ -223,19 +223,19 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 args,
             })
         }
-        cl::Expr::Binary(b) => binary_expr(b)?,
-        cl::Expr::Unary(u) => unary_expr(u)?,
-        cl::Expr::Comparison(c) => super::existence::comparison_expr(
+        cl::ExprKind::Binary(b) => binary_expr(b)?,
+        cl::ExprKind::Unary(u) => unary_expr(u)?,
+        cl::ExprKind::Comparison(c) => super::existence::comparison_expr(
             cmp_op(c.op)?,
             lower_expr(&c.left)?,
             lower_expr(&c.right)?,
         ),
-        cl::Expr::In(i) => mdb::Expr::Binary {
+        cl::ExprKind::In(i) => mdb::Expr::Binary {
             op: mdb::BinaryOp::In,
             left: Box::new(lower_expr(&i.expr)?),
             right: Box::new(lower_expr(&i.list)?),
         },
-        cl::Expr::IsNull(n) => mdb::Expr::Unary {
+        cl::ExprKind::IsNull(n) => mdb::Expr::Unary {
             op: if n.negated {
                 mdb::UnaryOp::IsNotNull
             } else {
@@ -243,7 +243,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             },
             expr: Box::new(lower_expr(&n.expr)?),
         },
-        cl::Expr::ChronologicalCompare(c) => mdb::Expr::ChronoCompare {
+        cl::ExprKind::ChronologicalCompare(c) => mdb::Expr::ChronoCompare {
             left: Box::new(lower_expr(&c.left)?),
             op: match c.op {
                 cl::ChronologicalOp::Before => mdb::ChronoOp::Before,
@@ -254,7 +254,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             right: Box::new(lower_expr(&c.right)?),
             negated: c.negated,
         },
-        cl::Expr::StringMatch(s) => mdb::Expr::Binary {
+        cl::ExprKind::StringMatch(s) => mdb::Expr::Binary {
             op: match s.op {
                 "STARTS WITH" => mdb::BinaryOp::StartsWith,
                 "ENDS WITH" => mdb::BinaryOp::EndsWith,
@@ -264,9 +264,9 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             left: Box::new(lower_expr(&s.left)?),
             right: Box::new(lower_expr(&s.right)?),
         },
-        cl::Expr::CountStar => mdb::Expr::CountStar,
-        cl::Expr::Star => mdb::Expr::Star,
-        cl::Expr::Case(c) => mdb::Expr::Case {
+        cl::ExprKind::CountStar => mdb::Expr::CountStar,
+        cl::ExprKind::Star => mdb::Expr::Star,
+        cl::ExprKind::Case(c) => mdb::Expr::Case {
             when_then: c
                 .whens
                 .iter()
@@ -274,10 +274,10 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 .collect::<Result<Vec<_>>>()?,
             else_expr: lower_boxed(c.else_expr.as_ref(), lower_expr)?,
         },
-        cl::Expr::ExistsSubquery(s) => mdb::Expr::ExistsSubquery {
+        cl::ExprKind::ExistsSubquery(s) => mdb::Expr::ExistsSubquery {
             query: lower_statement_stages(&s.statement)?,
         },
-        cl::Expr::ListComprehension(l) => mdb::Expr::ListComp {
+        cl::ExprKind::ListComprehension(l) => mdb::Expr::ListComp {
             ident: l.variable.clone(),
             list: Box::new(lower_expr(&l.list_expr)?),
             predicate: lower_boxed(l.where_expr.as_ref(), lower_expr)?,
@@ -286,7 +286,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 None => mdb::Expr::Variable(l.variable.clone()),
             }),
         },
-        cl::Expr::MapComprehension(mc) => mdb::Expr::MapComp {
+        cl::ExprKind::MapComprehension(mc) => mdb::Expr::MapComp {
             key_ident: mc.key_var.clone(),
             value_ident: mc.value_var.clone(),
             source: Box::new(lower_expr(&mc.source_expr)?),
@@ -294,7 +294,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             key_expr: Box::new(lower_expr(&mc.key_expr)?),
             value_expr: Box::new(lower_expr(&mc.value_expr)?),
         },
-        cl::Expr::PatternComprehension(p) => {
+        cl::ExprKind::PatternComprehension(p) => {
             // The body and its shadowed path variable come from the one
             // builder; the shadow is an assignment, not a join
             // (ADR-0685), so neither the planner's nested scope nor the
@@ -303,11 +303,11 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             let (query, path_shadow) = lower_pattern_comprehension_body(p)?;
             mdb::Expr::CollectSubquery { query, path_shadow }
         }
-        cl::Expr::ShortestPath(s) => mdb::Expr::ShortestPath {
+        cl::ExprKind::ShortestPath(s) => mdb::Expr::ShortestPath {
             all: s.all,
             path: lower_shortest_expr_path(s)?,
         },
-        cl::Expr::Subscript(s) => {
+        cl::ExprKind::Subscript(s) => {
             if s.slice {
                 mdb::Expr::Slice {
                     expr: Box::new(lower_expr(&s.expr)?),
@@ -323,7 +323,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 }
             }
         }
-        cl::Expr::Quantifier(q) => mdb::Expr::Quantifier {
+        cl::ExprKind::Quantifier(q) => mdb::Expr::Quantifier {
             kind: match q.quantifier.to_ascii_lowercase().as_str() {
                 "all" => mdb::QuantifierKind::All,
                 "any" => mdb::QuantifierKind::Any,
@@ -338,7 +338,7 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 None => mdb::Expr::Bool(true),
             }),
         },
-        cl::Expr::HasLabel(h) => {
+        cl::ExprKind::HasLabel(h) => {
             let check = mdb::Expr::LabelPredicate {
                 expr: Box::new(lower_expr(&h.expr)?),
                 label_expr: lower_label_expr(&h.label_expr)?,
@@ -353,8 +353,8 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
                 check
             }
         }
-        cl::Expr::Paren(inner) => lower_expr(inner)?,
-        cl::Expr::PatternPredicate(p) => {
+        cl::ExprKind::Paren(inner) => lower_expr(inner)?,
+        cl::ExprKind::PatternPredicate(p) => {
             let path = lower_path(&p.pattern)?;
             if path.rels.is_empty() {
                 return Err(Error::syntax(
@@ -363,24 +363,24 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             }
             mdb::Expr::PatternPred { path }
         }
-        cl::Expr::CountSubquery(s) => mdb::Expr::CountSubquery {
+        cl::ExprKind::CountSubquery(s) => mdb::Expr::CountSubquery {
             query: lower_statement_stages(&s.statement)?,
         },
-        cl::Expr::CollectSubquery(s) => mdb::Expr::CollectSubquery {
+        cl::ExprKind::CollectSubquery(s) => mdb::Expr::CollectSubquery {
             query: lower_statement_stages(&s.statement)?,
             // A user-written `collect { … }` shadows nothing: rebinding
             // an outer name in its body is the ordinary
             // `VariableAlreadyBound` rejection.
             path_shadow: None,
         },
-        cl::Expr::Reduce(r) => mdb::Expr::Reduce {
+        cl::ExprKind::Reduce(r) => mdb::Expr::Reduce {
             accumulator: r.accumulator.clone(),
             initial: Box::new(lower_expr(&r.init_expr)?),
             ident: r.variable.clone(),
             list: Box::new(lower_expr(&r.list_expr)?),
             expression: Box::new(lower_expr(&r.expression)?),
         },
-        cl::Expr::AllReduce(r) => mdb::Expr::AllReduce {
+        cl::ExprKind::AllReduce(r) => mdb::Expr::AllReduce {
             accumulator: r.accumulator.clone(),
             initial: Box::new(lower_expr(&r.init_expr)?),
             ident: r.variable.clone(),
@@ -388,17 +388,17 @@ pub fn lower_expr(e: &cl::Expr) -> Result<mdb::Expr> {
             expression: Box::new(lower_expr(&r.expression)?),
             predicate: Box::new(lower_expr(&r.predicate)?),
         },
-        cl::Expr::IsType(t) => mdb::Expr::IsType {
+        cl::ExprKind::IsType(t) => mdb::Expr::IsType {
             expr: Box::new(lower_expr(&t.expr)?),
             type_expr: lower_type_expr(&t.type_expr),
             negated: t.negated,
         },
-        cl::Expr::IsNormalized(n) => mdb::Expr::IsNormalized {
+        cl::ExprKind::IsNormalized(n) => mdb::Expr::IsNormalized {
             expr: Box::new(lower_expr(&n.expr)?),
             form: n.form.clone(),
             negated: n.negated,
         },
-        cl::Expr::MapProjection(projection) => mdb::Expr::MapProjection {
+        cl::ExprKind::MapProjection(projection) => mdb::Expr::MapProjection {
             expr: Box::new(lower_expr(&projection.expr)?),
             items: projection
                 .items
@@ -513,7 +513,7 @@ pub fn lower_type_expr(t: &cl::TypeExpr) -> mdb::TypeExpr {
 /// reads.
 pub(super) fn flatten_and<'a>(expr: &'a cl::Expr, out: &mut Vec<&'a cl::Expr>) {
     let expr = crate::ast::tree::unparen(expr);
-    if let cl::Expr::Binary(b) = expr {
+    if let cl::ExprKind::Binary(b) = &expr.kind {
         if matches!(bin_op(b.op), Ok(mdb::BinaryOp::And)) {
             flatten_and(&b.left, out);
             flatten_and(&b.right, out);

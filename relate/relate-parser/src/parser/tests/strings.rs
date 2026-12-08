@@ -4,8 +4,8 @@ use super::*;
 fn test_parse_is_normalized_default_form() {
     let stmt = parse("RETURN s IS NORMALIZED AS r").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::IsNormalized(isn) => {
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::IsNormalized(isn) => {
                 assert_eq!(isn.form, None);
                 assert!(!isn.negated);
             }
@@ -19,8 +19,8 @@ fn test_parse_is_normalized_default_form() {
 fn test_parse_is_not_explicit_form_normalized() {
     let stmt = parse("RETURN s IS NOT NFD NORMALIZED AS r").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::IsNormalized(isn) => {
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::IsNormalized(isn) => {
                 assert_eq!(isn.form.as_deref(), Some("NFD"));
                 assert!(isn.negated);
             }
@@ -34,8 +34,8 @@ fn test_parse_is_not_explicit_form_normalized() {
 fn test_parse_is_normalized_case_insensitive() {
     let stmt = parse("RETURN s is nfc normalized AS r").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::IsNormalized(isn) => assert_eq!(isn.form.as_deref(), Some("NFC")),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::IsNormalized(isn) => assert_eq!(isn.form.as_deref(), Some("NFC")),
             other => panic!("expected IsNormalized, got {other:?}"),
         },
         _ => panic!("expected return"),
@@ -48,15 +48,15 @@ fn test_parse_normalize_one_and_two_arg_forms() {
     let Clause::Return(r) = &stmt.clauses[0] else {
         panic!("expected return");
     };
-    let Expr::FunctionCall(fc) = &r.items[0].expr else {
+    let ExprKind::FunctionCall(fc) = &r.items[0].expr.kind else {
         panic!("expected FunctionCall, got {:?}", r.items[0].expr);
     };
     assert_eq!(fc.args.len(), 1);
-    let Expr::FunctionCall(fc) = &r.items[1].expr else {
+    let ExprKind::FunctionCall(fc) = &r.items[1].expr.kind else {
         panic!("expected FunctionCall, got {:?}", r.items[1].expr);
     };
     assert_eq!(fc.args.len(), 2);
-    let Expr::Literal(LiteralValue::String(s)) = &fc.args[1] else {
+    let ExprKind::Literal(LiteralValue::String(s)) = &fc.args[1].kind else {
         panic!("expected keyword literal, got {:?}", fc.args[1]);
     };
     assert_eq!(s, "NFKD");
@@ -97,8 +97,8 @@ fn test_parse_trim_special_forms() {
     for (query, expected_name, expected_args) in cases {
         let stmt = parse(query).unwrap_or_else(|e| panic!("{query:?} must parse: {e}"));
         match &stmt.clauses[0] {
-            Clause::Return(r) => match &r.items[0].expr {
-                Expr::FunctionCall(fc) => {
+            Clause::Return(r) => match &r.items[0].expr.kind {
+                ExprKind::FunctionCall(fc) => {
                     assert_eq!(fc.name, expected_name, "{query:?}");
                     assert_eq!(fc.args.len(), expected_args, "{query:?}");
                 }
@@ -113,8 +113,8 @@ fn test_parse_trim_special_forms() {
 fn test_parse_trim_keywords_case_insensitive() {
     let stmt = parse("RETURN TRIM(both 'h' from \"hhh\")").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::FunctionCall(fc) => {
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::FunctionCall(fc) => {
                 assert_eq!(fc.name, "trim");
                 assert_eq!(fc.args.len(), 2);
             }
@@ -135,8 +135,8 @@ fn test_parse_ltrim_rejects_from_syntax() {
 fn test_parse_string_match() {
     let stmt = parse("RETURN 'hello' STARTS WITH 'he'").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::StringMatch(s) => assert_eq!(s.op, "STARTS WITH"),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::StringMatch(s) => assert_eq!(s.op, "STARTS WITH"),
             _ => panic!("expected string match"),
         },
         _ => panic!("expected return"),
@@ -147,8 +147,8 @@ fn test_parse_string_match() {
 fn test_parse_contains() {
     let stmt = parse("RETURN 'hello' CONTAINS 'ell'").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::StringMatch(s) => assert_eq!(s.op, "CONTAINS"),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::StringMatch(s) => assert_eq!(s.op, "CONTAINS"),
             _ => panic!("expected string match"),
         },
         _ => panic!("expected return"),
@@ -159,8 +159,8 @@ fn test_parse_contains() {
 fn test_parse_ends_with() {
     let stmt = parse("RETURN 'hello' ENDS WITH 'lo'").unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::StringMatch(s) => assert_eq!(s.op, "ENDS WITH"),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::StringMatch(s) => assert_eq!(s.op, "ENDS WITH"),
             _ => panic!("expected string match"),
         },
         _ => panic!("expected return"),
@@ -188,7 +188,7 @@ fn test_interp_embed_escaped_quote_kept_raw() {
     let Clause::Return(r) = &stmt.clauses[0] else {
         panic!("expected Return");
     };
-    let Expr::StringInterp(parts) = &r.items[0].expr else {
+    let ExprKind::StringInterp(parts) = &r.items[0].expr.kind else {
         panic!("expected StringInterp, got {:?}", r.items[0].expr);
     };
     assert_eq!(parts.len(), 1);
@@ -271,13 +271,13 @@ fn test_interp_embed_inherits_caller_preview_gates() {
     let Clause::Return(r) = &stmt.clauses[0] else {
         panic!("expected Return");
     };
-    let Expr::StringInterp(parts) = &r.items[0].expr else {
+    let ExprKind::StringInterp(parts) = &r.items[0].expr.kind else {
         panic!("expected StringInterp, got {:?}", r.items[0].expr);
     };
     assert_eq!(parts.len(), 1);
     assert!(matches!(
         &parts[0],
-        InterpPart::Interp(boxed) if matches!(**boxed, Expr::Literal(LiteralValue::Bool(false)))
+        InterpPart::Interp(boxed) if matches!(boxed.kind, ExprKind::Literal(LiteralValue::Bool(false)))
     ));
 }
 
@@ -296,8 +296,8 @@ fn test_parse_trim_comma_specification_forms() {
     for (query, expected_args) in cases {
         let stmt = parse(query).unwrap_or_else(|e| panic!("{query:?} must parse: {e}"));
         match &stmt.clauses[0] {
-            Clause::Return(r) => match &r.items[0].expr {
-                Expr::FunctionCall(fc) => {
+            Clause::Return(r) => match &r.items[0].expr.kind {
+                ExprKind::FunctionCall(fc) => {
                     assert_eq!(fc.name, "trim_spec", "{query:?}");
                     assert_eq!(fc.args.len(), expected_args, "{query:?}");
                 }

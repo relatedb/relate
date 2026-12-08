@@ -26,7 +26,9 @@ use relate_core::{
 };
 use relate_error::{EngineError, ErrorKind};
 use relate_model::VectorCoordToken;
-use relate_parser::{Clause, Concurrency, Expr, FunctionCallExpr, PathCount, PathSelector};
+use relate_parser::{
+    Clause, Concurrency, Expr, ExprKind, FunctionCallExpr, PathCount, PathSelector,
+};
 use std::collections::BTreeMap;
 
 use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDescent};
@@ -34,7 +36,7 @@ use crate::ast::tree::{unparen, walk_clause_list_tree_with_clauses, SubqueryDesc
 use super::boolean_position::boolean_operand_check;
 use super::static_arithmetic::expr_is_bare_var;
 use super::static_literal::{
-    non_numeric_leaf_class, reject_temporal_operand, require_integer_argument,
+    at_node, non_numeric_leaf_class, reject_temporal_operand, require_integer_argument,
     require_list_operand, require_static_type, static_int_value, static_literal_type,
     static_string_value, string_type_mismatch, INTEGER_ONLY, INTEGER_OR_NULL, LIST_OR_NULL,
     MAP_OR_NULL, STRING_OR_NULL,
@@ -55,7 +57,9 @@ pub fn validate_static_call_types(
     walk_clause_list_tree_with_clauses(
         clauses,
         SubqueryDescent::Opaque,
-        &mut |e| check_static_call(e, preview),
+        // The node's span is the position of a call rule that names no
+        // operand (ADR-0800).
+        &mut |e| at_node(e, check_static_call(e, preview)),
         &mut check_clause_static_call,
     )
 }
@@ -123,10 +127,10 @@ fn check_concurrency(concurrency: &Concurrency) -> Result<(), EngineError> {
 
 /// The per-node visitor for [`validate_static_call_types`].
 fn check_static_call(e: &Expr, preview: PreviewFeatures) -> Result<(), EngineError> {
-    match e {
-        Expr::FunctionCall(fc) => check_static_function_call(fc),
-        Expr::Quantifier(q) => require_list_operand(&q.list, "quantifier needs a list"),
-        Expr::AllReduce(r) => check_all_reduce(r, preview),
+    match &e.kind {
+        ExprKind::FunctionCall(fc) => check_static_function_call(fc),
+        ExprKind::Quantifier(q) => require_list_operand(&q.list, "quantifier needs a list"),
+        ExprKind::AllReduce(r) => check_all_reduce(r, preview),
         _ => Ok(()),
     }
 }
@@ -325,7 +329,7 @@ fn require_vector_operand(arg: &Expr, what: &str) -> Result<(), EngineError> {
 /// non-null type (BOOLEAN, STRING, a nested LIST, MAP, …). Unknown element
 /// types (a variable, a property read) stay with the runtime.
 fn require_numeric_list_elements(expr: &Expr, what: &str) -> Result<(), EngineError> {
-    if let Expr::List(items) = unparen(expr) {
+    if let ExprKind::List(items) = &unparen(expr).kind {
         for item in items {
             if let Some(ty) = static_literal_type(item) {
                 if non_numeric_leaf_class(ty) {

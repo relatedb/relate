@@ -12,7 +12,7 @@
 //! clause walkers' own, never this enumeration's.
 
 use relate_error::EngineError;
-use relate_parser::Expr;
+use relate_parser::{Expr, ExprKind};
 
 /// The boolean-operator vocabulary: the binary logical operators and the
 /// unary `NOT`. One table, so the predicate-position rule, the WHERE
@@ -44,32 +44,32 @@ pub(crate) fn for_each_boolean_slot(
     expr: &Expr,
     visit: &mut impl FnMut(&Expr, BooleanSlot) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    match expr {
-        Expr::Unary(unary) if is_boolean_operator(unary.op) => {
+    match &expr.kind {
+        ExprKind::Unary(unary) if is_boolean_operator(unary.op) => {
             visit(&unary.expr, BooleanSlot::Operand)?
         }
-        Expr::Binary(binary) if is_boolean_operator(binary.op) => {
+        ExprKind::Binary(binary) if is_boolean_operator(binary.op) => {
             visit(&binary.left, BooleanSlot::Operand)?;
             visit(&binary.right, BooleanSlot::Operand)?;
         }
-        Expr::Quantifier(quantifier) => {
+        ExprKind::Quantifier(quantifier) => {
             if let Some(predicate) = &quantifier.predicate {
                 visit(predicate, BooleanSlot::Predicate)?;
             }
         }
-        Expr::ListComprehension(comprehension) => {
+        ExprKind::ListComprehension(comprehension) => {
             if let Some(where_expr) = &comprehension.where_expr {
                 visit(where_expr, BooleanSlot::Predicate)?;
             }
         }
-        Expr::MapComprehension(comprehension) => {
+        ExprKind::MapComprehension(comprehension) => {
             if let Some(where_expr) = &comprehension.where_expr {
                 visit(where_expr, BooleanSlot::Predicate)?;
             }
         }
         // A pattern comprehension's inner `WHERE` (probed 2026.10.2:
         // `[(n)-->(m) WHERE size('a') | m]` is `… but was Integer`).
-        Expr::PatternComprehension(comprehension) => {
+        ExprKind::PatternComprehension(comprehension) => {
             if let Some(where_expr) = &comprehension.where_expr {
                 visit(where_expr, BooleanSlot::Predicate)?;
             }
@@ -77,12 +77,12 @@ pub(crate) fn for_each_boolean_slot(
         // The searched form's stored model carries only conditions (the
         // simple form's test operand lowers into each WHEN's equality
         // comparison at parse time).
-        Expr::Case(case) => {
+        ExprKind::Case(case) => {
             for when in &case.whens {
                 visit(&when.condition, BooleanSlot::Predicate)?;
             }
         }
-        Expr::AllReduce(reduce) => visit(&reduce.predicate, BooleanSlot::Predicate)?,
+        ExprKind::AllReduce(reduce) => visit(&reduce.predicate, BooleanSlot::Predicate)?,
         _ => {}
     }
     Ok(())

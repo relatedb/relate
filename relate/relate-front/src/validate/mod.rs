@@ -79,7 +79,7 @@
 
 use relate_core::PreviewFeatures;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, SearchSpec, Statement};
+use relate_parser::{Clause, Expr, ExprKind, SearchSpec, Statement};
 
 mod aggregation;
 mod boolean_position;
@@ -292,21 +292,25 @@ pub(crate) fn statement_uses_hybrid_search(stmt: &Statement) -> Result<bool, Eng
 /// comparison operators anywhere (at any subquery depth) -- the predicate
 /// the ADR-0371 `chronological-comparisons` preview gate checks before
 /// anything of the statement validates or lowers. The operators always
-/// parse into the `Expr::ChronologicalCompare` node (the parser recognizes
+/// parse into the `ExprKind::ChronologicalCompare` node (the parser recognizes
 /// them contextually after `IS`, so no wider grammar changes), and the
 /// gate decides only whether a statement carrying one may run. A walk error
 /// propagates: the gate never answers "no" over a tree it could not walk.
 pub(crate) fn statement_uses_chronological_comparisons(
     stmt: &Statement,
 ) -> Result<bool, EngineError> {
-    statement_any_expr(stmt, |expr| matches!(expr, Expr::ChronologicalCompare(_)))
+    statement_any_expr(stmt, |expr| {
+        matches!(&expr.kind, ExprKind::ChronologicalCompare(_))
+    })
 }
 
 /// Whether the statement's AST uses the `PATH [ ... ]` constructor anywhere --
 /// the predicate the ADR-0371 `path-construction` preview gate checks. A walk
 /// error propagates, as for the other detectors.
 pub(crate) fn statement_uses_path_construction(stmt: &Statement) -> Result<bool, EngineError> {
-    statement_any_expr(stmt, |expr| matches!(expr, Expr::PathConstruct(_)))
+    statement_any_expr(stmt, |expr| {
+        matches!(&expr.kind, ExprKind::PathConstruct(_))
+    })
 }
 
 // ---- ADR-0257 nesting-depth guard and whole-tree validation ----
@@ -627,16 +631,16 @@ pub(crate) fn validate_statement_tree_with_policy(
             // The same body rule set the CALL arm applies: EXISTS and COUNT
             // carry the expression-body composition rules (COUNT alone the
             // UNION-shape pair), and every body gets the mixing check.
-            match expr {
-                Expr::CountSubquery(cs) => validate_nested_body(
+            match &expr.kind {
+                ExprKind::CountSubquery(cs) => validate_nested_body(
                     &cs.statement,
                     NestedBody::Expression(ExpressionBody::Count),
                 ),
-                Expr::ExistsSubquery(cs) => validate_nested_body(
+                ExprKind::ExistsSubquery(cs) => validate_nested_body(
                     &cs.statement,
                     NestedBody::Expression(ExpressionBody::Exists),
                 ),
-                Expr::CollectSubquery(cs) => {
+                ExprKind::CollectSubquery(cs) => {
                     validate_nested_body(&cs.statement, NestedBody::Collect)
                 }
                 _ => Ok(()),
@@ -757,7 +761,7 @@ fn reject_use_only_statement(clauses: &[Clause]) -> Result<(), EngineError> {
 // e.g. `1.34E999`) is rejected at parse time in
 // `relate-parser::parser::parse_primary` — see the `TokenType::Float`
 // arm there. It must happen at parse time rather than in a validator: once a
-// numeric literal has been folded into `Expr::Literal(LiteralValue::Float(
+// numeric literal has been folded into `ExprKind::Literal(LiteralValue::Float(
 // f64::INFINITY))`, it is indistinguishable from the legitimate CIP-55
 // `Infinity`/`Inf`/`NaN` keyword literals, which also evaluate to an
 // infinite/NaN `Float` and must NOT be rejected.

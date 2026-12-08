@@ -14,7 +14,7 @@ use relate_names::SmallName;
 use relate_core::{Error, Result};
 use relate_error::{EngineError, ErrorKind};
 use relate_ir::{expr_vars, SearchFilterPred, SearchKind, SearchOp};
-use relate_parser::Expr;
+use relate_parser::{Expr, ExprKind};
 
 use super::expr::{cmp_op, flatten_and, unary_op};
 use super::lower_expr;
@@ -112,8 +112,8 @@ fn lower_match_filter_term(binding_var: &SmallName, term: &Expr) -> Result<Searc
 /// unparenthesized ([`flatten_and`]'s contract), so the one
 /// classification walk answers for the whole term.
 fn classify_match_filter(term: &Expr) -> Option<(&relate_parser::InExpr, InLhs<'_>)> {
-    match term {
-        Expr::In(in_expr) => match classify_in_lhs(&in_expr.expr) {
+    match &term.kind {
+        ExprKind::In(in_expr) => match classify_in_lhs(&in_expr.expr) {
             lhs @ (InLhs::IdCall(..) | InLhs::EntityVar(..)) => Some((in_expr, lhs)),
             InLhs::Property(..) | InLhs::Other => None,
         },
@@ -156,8 +156,8 @@ fn for_entity_var(for_expr: &Expr) -> Option<&SmallName> {
 /// else (`id(r.prop)`, `id(id(r))`, a literal) is not the id-spelled
 /// match filter's LHS.
 fn id_argument_variable(arg: &Expr) -> Option<&SmallName> {
-    match unparen(arg) {
-        Expr::Variable(var) => Some(var),
+    match &unparen(arg).kind {
+        ExprKind::Variable(var) => Some(var),
         _ => None,
     }
 }
@@ -185,7 +185,7 @@ enum InLhs<'a> {
 /// is also the one site that spells it.
 fn classify_in_lhs(lhs: &Expr) -> InLhs<'_> {
     let lhs = unparen(lhs);
-    if let Expr::FunctionCall(call) = lhs {
+    if let ExprKind::FunctionCall(call) = &lhs.kind {
         if call.name.with_str(str::to_ascii_lowercase) == "id" && call.args.len() == 1 {
             return match id_argument_variable(&call.args[0]) {
                 Some(var) => InLhs::IdCall(&call.name, var),
@@ -193,9 +193,9 @@ fn classify_in_lhs(lhs: &Expr) -> InLhs<'_> {
             };
         }
     }
-    match lhs {
-        Expr::Variable(var) => InLhs::EntityVar(var),
-        other => match var_property(other) {
+    match &lhs.kind {
+        ExprKind::Variable(var) => InLhs::EntityVar(var),
+        _ => match var_property(lhs) {
             Some((var, prop)) => InLhs::Property(var, prop),
             None => InLhs::Other,
         },
@@ -315,12 +315,12 @@ fn to_predicate(
     // Each arm recognizes one accepted `VectorFilterExpression` form; the
     // binding-variable rule is then stated once per LHS kind before the
     // single predicate construction.
-    match term {
+    match &term.kind {
         // The `NOT <property>` rewrite: `NOT <property>` ->
         // `<property> = FALSE`. Anything else under a `NOT` (an equality,
         // a range, an arbitrary expression) isn't rewritable and is
         // rejected.
-        Expr::Unary(u) if matches!(unary_op(u.op), Ok(relate_ir::UnaryOp::Not)) => {
+        ExprKind::Unary(u) if matches!(unary_op(u.op), Ok(relate_ir::UnaryOp::Not)) => {
             let Some((var, prop)) = var_property(&u.expr) else {
                 return Err(invalid_predicate_error());
             };
@@ -334,7 +334,7 @@ fn to_predicate(
                 rhs: relate_ir::Expr::Bool(false),
             })
         }
-        Expr::Comparison(c) => {
+        ExprKind::Comparison(c) => {
             // Only a `<simple comp op>` serves (`<>` and `=~` are
             // typed ops the canonical lowering recognizes, declined here
             // at the one construction site).
@@ -379,7 +379,7 @@ fn to_predicate(
         }
         // `<property> IS [NOT] NULL`: existence on the indexed entity's
         // additional property.
-        Expr::IsNull(i) => {
+        ExprKind::IsNull(i) => {
             let Some((var, prop)) = var_property(&i.expr) else {
                 return Err(invalid_predicate_error());
             };
@@ -398,7 +398,7 @@ fn to_predicate(
         // [`InLhs`]) — the one home of the three accepted forms'
         // construction, shared with the fulltext gate (which carries the
         // classification it gated on, so a term is classified once).
-        Expr::In(i) => lower_in_predicate(binding_var, for_var, i, classify_in_lhs(&i.expr)),
+        ExprKind::In(i) => lower_in_predicate(binding_var, for_var, i, classify_in_lhs(&i.expr)),
         _ => Err(invalid_predicate_error()),
     }
 }

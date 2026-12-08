@@ -348,4 +348,6 @@ pub fn parse_cypher(src: &str) -> Result<Query> {
 }
 
 #[cfg(test)]
+mod located_tests;
+#[cfg(test)]
 mod tests;

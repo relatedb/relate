@@ -22,7 +22,9 @@
 
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, LabelExpr, NodePattern, PatternElement, PatternPath, Statement};
+use relate_parser::{
+    Clause, Expr, ExprKind, LabelExpr, NodePattern, PatternElement, PatternPath, Statement,
+};
 
 use crate::ast::collect::{
     clause_introduced_names, clause_patterns, pattern_vars, walk_expr_scoped, BinderStack,
@@ -388,7 +390,7 @@ impl ReadCollector {
 
 impl ScopedExprVisitor for ReadCollector {
     fn enter_expr(&mut self, expr: &Expr) -> Result<(), EngineError> {
-        if let Expr::Variable(name) = expr {
+        if let ExprKind::Variable(name) = &expr.kind {
             self.read(name);
         }
         Ok(())

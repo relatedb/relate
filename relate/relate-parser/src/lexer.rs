@@ -117,6 +117,10 @@ struct Lexer<'a> {
     /// borrowed views of the same data, created together in [`Lexer::new`].
     input: &'a [u8],
     pos: usize,
+    /// Byte offset where the token being scanned began, set once per token
+    /// by [`Lexer::tokenize`]; [`Lexer::emit`] pairs it with the cursor
+    /// (the token's end) to stamp the token's byte range.
+    tok_start: usize,
     line: usize,
     col: usize,
     tokens: Vec<Token<'a>>,
@@ -143,6 +147,7 @@ impl<'a> Lexer<'a> {
             text: input,
             input: input.as_bytes(),
             pos: 0,
+            tok_start: 0,
             line: 1,
             col: 1,
             tokens: Vec::new(),
@@ -161,6 +166,7 @@ impl<'a> Lexer<'a> {
 
             let line = self.line;
             let col = self.col;
+            self.tok_start = self.pos;
 
             match ch {
                 b'(' => {
@@ -454,7 +460,17 @@ impl<'a> Lexer<'a> {
     /// (escape-decoded / synthesized text) — `Into<Cow>` takes each without
     /// a hidden copy, so nothing here allocates on the borrowed paths.
     fn emit(&mut self, ty: TokenType, literal: impl Into<Cow<'a, str>>, line: usize, col: usize) {
-        self.tokens.push(Token::new(ty, literal, line, col));
+        let token = Token::new(ty, literal, line, col);
+        self.push_ranged(token);
+    }
+
+    /// Push `token` stamped with the byte range from [`Lexer::tok_start`] to
+    /// the cursor. The input is bounded by `MAX_QUERY_BYTES` at every parse
+    /// entry, so the offsets always fit `u32`.
+    fn push_ranged(&mut self, token: Token<'a>) {
+        let offset = u32::try_from(self.tok_start).expect("statement bounded by MAX_QUERY_BYTES");
+        let end = u32::try_from(self.pos).expect("statement bounded by MAX_QUERY_BYTES");
+        self.tokens.push(token.with_range(offset, end));
     }
 
     /// Emit a [`TokenType::Error`] token carrying a symbolic openCypher-TCK
@@ -471,8 +487,8 @@ impl<'a> Lexer<'a> {
         col: usize,
         detail: &'static str,
     ) {
-        self.tokens
-            .push(Token::error_with_detail(literal, line, col, detail));
+        let token = Token::error_with_detail(literal, line, col, detail);
+        self.push_ranged(token);
     }
 
     fn skip_whitespace(&mut self) {

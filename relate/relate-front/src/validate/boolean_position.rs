@@ -10,14 +10,14 @@
 
 use relate_core::{builtin_returns_list, PreviewFeatures, StaticArgKind};
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Expr, FunctionCallExpr};
+use relate_parser::{Expr, ExprKind, FunctionCallExpr};
 
 use crate::agg::{is_collect_aggregate, misshapen_aggregate};
 use crate::ast::tree::unparen;
 
 use super::aggregation::{aggregate_arity_rejection, AggregateOperands};
 use super::functions::contains_closed_gated_call;
-use super::static_literal::{is_literal_spelling, list_construction};
+use super::static_literal::{at_node, is_literal_spelling, list_construction};
 use super::static_result::{
     arithmetic_operand_mismatch, derived_type_in, judges_arity, DerivedType, TypeEnv,
 };
@@ -130,7 +130,10 @@ pub(super) fn reject_boolean_operand(
     preview: PreviewFeatures,
     env: TypeEnv<'_>,
 ) -> Result<(), EngineError> {
-    reject_operand_at(AggregateOperands::PlacementsOwn, expr, preview, env)
+    at_node(
+        expr,
+        reject_operand_at(AggregateOperands::PlacementsOwn, expr, preview, env),
+    )
 }
 
 /// The one position-blind predicate-slot policy: the literal carve-out,
@@ -141,7 +144,10 @@ pub(super) fn reject_boolean_predicate(
     preview: PreviewFeatures,
     env: TypeEnv<'_>,
 ) -> Result<(), EngineError> {
-    reject_predicate_at(AggregateOperands::PlacementsOwn, expr, preview, env)
+    at_node(
+        expr,
+        reject_predicate_at(AggregateOperands::PlacementsOwn, expr, preview, env),
+    )
 }
 
 /// ADR-0715's rejection: the reference server's coercion refusal for a
@@ -229,7 +235,7 @@ pub(super) fn boolean_operand_check_in(
         return BooleanOperandCheck::ListCoercion;
     }
     let operand = unparen(operand);
-    if let Expr::FunctionCall(call) = operand {
+    if let ExprKind::FunctionCall(call) = &operand.kind {
         if let Some(check) = call_operand_check(call) {
             return check;
         }

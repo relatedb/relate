@@ -14,7 +14,7 @@
 
 use relate_core::{temporal::TemporalKind, LiteralValueKind, Value};
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Expr, LiteralValue};
+use relate_parser::{Expr, ExprKind, LiteralValue};
 
 use crate::ast::number_token::{number_token, NumberToken};
 use crate::ast::tree::unparen;
@@ -47,30 +47,30 @@ pub(super) fn static_type_in(
     expr: &Expr,
     env: &impl Fn(&relate_names::SmallName) -> Option<LiteralValueKind>,
 ) -> Option<LiteralValueKind> {
-    match unparen(expr) {
+    match &unparen(expr).kind {
         // A literal, or a plan-cache placeholder for one (ADR-0503): the
         // value fold decides the type. A caller's own parameter is `None`
         // and is checked at runtime.
-        Expr::Literal(_) | Expr::Parameter(_) => static_value_kind(expr),
-        Expr::Variable(name) => env(name),
+        ExprKind::Literal(_) | ExprKind::Parameter(_) => static_value_kind(expr),
+        ExprKind::Variable(name) => env(name),
         // The shape-decided arms read relate-core's one shape home —
         // the same mapping the plan-cache hit veto's pin-model mirror
         // reads, so the two folds can never disagree about a shape.
-        Expr::List(_) => Some(relate_core::shape_kind(relate_core::DecidedShape::List)),
-        Expr::Map(_) => Some(relate_core::shape_kind(relate_core::DecidedShape::Map)),
+        ExprKind::List(_) => Some(relate_core::shape_kind(relate_core::DecidedShape::List)),
+        ExprKind::Map(_) => Some(relate_core::shape_kind(relate_core::DecidedShape::Map)),
         // The operator arms fold through relate-core's one operator
         // table — the same policy the plan-cache hit veto's
         // re-derivation folds through, so the cold compile and the
         // veto's re-fold can never disagree.
-        Expr::Unary(unary) => {
+        ExprKind::Unary(unary) => {
             relate_core::unary_operator_kind(unary.op, static_type_in(&unary.expr, env))
         }
-        Expr::Binary(binary) => relate_core::binary_operator_kind(
+        ExprKind::Binary(binary) => relate_core::binary_operator_kind(
             binary.op,
             static_type_in(&binary.left, env),
             static_type_in(&binary.right, env),
         ),
-        Expr::Comparison(_) => Some(relate_core::shape_kind(
+        ExprKind::Comparison(_) => Some(relate_core::shape_kind(
             relate_core::DecidedShape::Comparison,
         )),
         _ => None,
@@ -89,9 +89,9 @@ pub(super) fn static_value_kind(expr: &Expr) -> Option<LiteralValueKind> {
 /// The one list-source derivation both list predicates read, so the
 /// placeholder rule lives once.
 pub(super) fn static_list_element_kinds(list: &Expr) -> Option<Vec<Option<LiteralValueKind>>> {
-    match unparen(list) {
-        Expr::List(items) => Some(items.iter().map(static_literal_type).collect()),
-        Expr::Parameter(name) => match relate_core::auto_literal(name) {
+    match &unparen(list).kind {
+        ExprKind::List(items) => Some(items.iter().map(static_literal_type).collect()),
+        ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
             Some(Value::List(items)) => {
                 Some(items.iter().map(LiteralValueKind::of_value).collect())
             }
@@ -106,18 +106,20 @@ pub(super) fn static_list_element_kinds(list: &Expr) -> Option<Vec<Option<Litera
 /// A caller's own parameter and every non-literal expression are `None`.
 /// [`constant_value`] layers its map marker and arithmetic fold on top.
 pub(super) fn static_value(expr: &Expr) -> Option<Value> {
-    match unparen(expr) {
-        Expr::Literal(LiteralValue::Null) => Some(Value::Null),
-        Expr::Literal(LiteralValue::Bool(value)) => Some(Value::Bool(*value)),
-        Expr::Literal(LiteralValue::Integer(value)) => Some(Value::Int(*value)),
-        Expr::Literal(LiteralValue::Float(value)) => Some(Value::Float(*value)),
-        Expr::Literal(LiteralValue::String(value)) => Some(Value::String(value.as_str().into())),
-        Expr::List(items) => {
+    match &unparen(expr).kind {
+        ExprKind::Literal(LiteralValue::Null) => Some(Value::Null),
+        ExprKind::Literal(LiteralValue::Bool(value)) => Some(Value::Bool(*value)),
+        ExprKind::Literal(LiteralValue::Integer(value)) => Some(Value::Int(*value)),
+        ExprKind::Literal(LiteralValue::Float(value)) => Some(Value::Float(*value)),
+        ExprKind::Literal(LiteralValue::String(value)) => {
+            Some(Value::String(value.as_str().into()))
+        }
+        ExprKind::List(items) => {
             Value::checked_list(items.iter().map(static_value).collect::<Option<Vec<_>>>()?).ok()
         }
-        Expr::Parameter(name) => relate_core::auto_literal(name),
-        Expr::Unary(unary) if is_unary_plus_operator(unary.op) => static_value(&unary.expr),
-        Expr::Unary(unary) if is_negate_operator(unary.op) => match number_token(&unary.expr) {
+        ExprKind::Parameter(name) => relate_core::auto_literal(name),
+        ExprKind::Unary(unary) if is_unary_plus_operator(unary.op) => static_value(&unary.expr),
+        ExprKind::Unary(unary) if is_negate_operator(unary.op) => match number_token(&unary.expr) {
             Some(NumberToken::Float(value)) => Some(Value::Float(-value)),
             _ => relate_core::negate_number(&static_value(&unary.expr)?),
         },
@@ -130,9 +132,9 @@ pub(super) fn static_value(expr: &Expr) -> Option<Value> {
 /// vocabulary the planner's predicate-root rejection answers itself. A
 /// constant expression over literals (`1 + 1`) is not one.
 pub(super) fn is_literal_spelling(expr: &Expr) -> bool {
-    match unparen(expr) {
-        Expr::List(_) | Expr::Map(_) => true,
-        other => static_value(other).is_some(),
+    match &unparen(expr).kind {
+        ExprKind::List(_) | ExprKind::Map(_) => true,
+        _ => static_value(unparen(expr)).is_some(),
     }
 }
 
@@ -174,6 +176,14 @@ pub(super) fn static_type_outside(
     allowed: &[LiteralValueKind],
 ) -> Option<LiteralValueKind> {
     outside(static_literal_type(expr), allowed)
+}
+
+/// Attaches `node`'s source span to a rejection that carries none
+/// (ADR-0800): the one spelling of "locate this check's error at this
+/// node", so the operand-level gates and the per-node visitors cannot
+/// drift. An error an inner gate already located keeps its tighter span.
+pub(super) fn at_node<T>(node: &Expr, result: Result<T, EngineError>) -> Result<T, EngineError> {
+    result.map_err(|e| e.located(node.span))
 }
 
 /// The one static-argument rejection decision every gate below spells: an
@@ -252,8 +262,8 @@ fn temporal_return_kind(call: &relate_parser::FunctionCallExpr) -> Option<Tempor
 /// (`static_types`' negation gate). `None` for every other operand —
 /// the kind of a row-decided value is the runtime's to answer.
 pub(super) fn temporal_operand_kind(operand: &Expr) -> Option<TemporalKind> {
-    match unparen(operand) {
-        Expr::FunctionCall(call) => temporal_return_kind(call),
+    match &unparen(operand).kind {
+        ExprKind::FunctionCall(call) => temporal_return_kind(call),
         _ => None,
     }
 }
@@ -279,10 +289,13 @@ pub(super) fn reject_temporal_operand(
     detail: impl FnOnce(TemporalKind) -> String,
 ) -> Result<(), EngineError> {
     if let Some(kind) = temporal_operand_kind(operand) {
-        return Err(EngineError::semantic(
-            ErrorKind::InvalidArgumentType,
-            detail(kind),
-        ));
+        return at_node(
+            operand,
+            Err(EngineError::semantic(
+                ErrorKind::InvalidArgumentType,
+                detail(kind),
+            )),
+        );
     }
     Ok(())
 }
@@ -296,7 +309,10 @@ pub(super) fn require_static_type_kind(
     kind: ErrorKind,
     detail: impl FnOnce(&LiteralValueKind) -> String,
 ) -> Result<(), EngineError> {
-    reject_static_type(static_literal_type(expr), allowed, kind, detail)
+    at_node(
+        expr,
+        reject_static_type(static_literal_type(expr), allowed, kind, detail),
+    )
 }
 
 /// The deny-set sibling of [`require_static_type_kind`]: reject `expr`
@@ -315,7 +331,9 @@ pub(super) fn reject_static_type_in(
     detail: impl FnOnce() -> String,
 ) -> Result<(), EngineError> {
     match static_literal_type(expr) {
-        Some(ty) if denied.contains(&ty) => Err(EngineError::semantic(kind, detail())),
+        Some(ty) if denied.contains(&ty) => {
+            at_node(expr, Err(EngineError::semantic(kind, detail())))
+        }
         _ => Ok(()),
     }
 }
@@ -400,10 +418,10 @@ impl ListConstruction {
 /// every reader answers the same expression identically and no caller
 /// remembers a precondition.
 pub(super) fn list_construction(expr: &Expr) -> Option<ListConstruction> {
-    match unparen(expr) {
-        Expr::ListComprehension(_) => Some(ListConstruction::Comprehension),
-        Expr::CollectSubquery(_) => Some(ListConstruction::CollectSubquery),
-        Expr::PatternComprehension(_) => Some(ListConstruction::PatternComprehension),
+    match &unparen(expr).kind {
+        ExprKind::ListComprehension(_) => Some(ListConstruction::Comprehension),
+        ExprKind::CollectSubquery(_) => Some(ListConstruction::CollectSubquery),
+        ExprKind::PatternComprehension(_) => Some(ListConstruction::PatternComprehension),
         _ => None,
     }
 }
@@ -533,9 +551,9 @@ pub(super) enum FoldedConstant {
 /// anywhere in a constant list is reported as [`FoldedConstant::Map`], so it
 /// cannot slip past both the fold and the type check.
 pub(super) fn constant_value(expr: &Expr) -> Option<FoldedConstant> {
-    match unparen(expr) {
-        Expr::Map(_) => Some(FoldedConstant::Map),
-        Expr::List(items) => {
+    match &unparen(expr).kind {
+        ExprKind::Map(_) => Some(FoldedConstant::Map),
+        ExprKind::List(items) => {
             let mut values = Vec::with_capacity(items.len());
             for item in items {
                 match constant_value(item)? {
@@ -545,7 +563,7 @@ pub(super) fn constant_value(expr: &Expr) -> Option<FoldedConstant> {
             }
             Value::checked_list(values).ok().map(FoldedConstant::Value)
         }
-        Expr::Binary(binary) => match (
+        ExprKind::Binary(binary) => match (
             constant_value(&binary.left)?,
             constant_value(&binary.right)?,
         ) {
@@ -556,7 +574,7 @@ pub(super) fn constant_value(expr: &Expr) -> Option<FoldedConstant> {
             // operand of this module's contract; the runtime decides it.
             _ => None,
         },
-        other => static_value(other).map(FoldedConstant::Value),
+        _ => static_value(unparen(expr)).map(FoldedConstant::Value),
     }
 }
 

@@ -15,15 +15,21 @@ fn test_list_comprehension_dynamic_label_where_then_map_pipe_not_swallowed() {
     // `x` from `x.name`.
     let stmt = parse("MATCH (n) RETURN [x IN [n] WHERE x:$('A') | x.name] AS filtered").unwrap();
     match &stmt.clauses[1] {
-        Clause::Return(rc) => match &rc.items[0].expr {
-            Expr::ListComprehension(lc) => {
-                match lc.where_expr.as_ref().unwrap() {
-                    Expr::HasLabel(hl) => {
+        Clause::Return(rc) => match &rc.items[0].expr.kind {
+            ExprKind::ListComprehension(lc) => {
+                match &lc.where_expr.as_ref().unwrap().kind {
+                    ExprKind::HasLabel(hl) => {
                         assert!(matches!(hl.label_expr, LabelExpr::Dynamic(_)))
                     }
                     other => panic!("expected HasLabel, got {other:?}"),
                 }
-                assert!(matches!(lc.map_expr.as_ref().unwrap(), Expr::Property(_)));
+                assert!(matches!(
+                    lc.map_expr.as_ref().unwrap(),
+                    Expr {
+                        kind: ExprKind::Property(_),
+                        ..
+                    }
+                ));
             }
             other => panic!("expected ListComprehension, got {other:?}"),
         },
@@ -59,13 +65,13 @@ fn test_list_comprehension_single_pipe_yields_to_the_map_separator() {
         ),
     ] {
         let stmt = parse_ok(q);
-        let Expr::ListComprehension(lc) = return_expr(&stmt) else {
+        let ExprKind::ListComprehension(lc) = &return_expr(&stmt).kind else {
             panic!("{q}: expected a list comprehension");
         };
         let Some(where_expr) = lc.where_expr.as_ref() else {
             panic!("{q}: expected a WHERE");
         };
-        let Expr::HasLabel(hl) = where_expr else {
+        let ExprKind::HasLabel(hl) = &where_expr.kind else {
             panic!("{q}: expected a HasLabel WHERE");
         };
         let is_or = matches!(&hl.label_expr, LabelExpr::Or(parts) if parts.len() == 2);
@@ -87,8 +93,8 @@ fn comprehension_where_label_predicate_yields_the_pipe_to_a_map_projection() {
         "MATCH (n) RETURN [m IN [n] WHERE m:L1 | m {}] AS x",
     ] {
         let stmt = parse_ok(query);
-        match return_expr(&stmt) {
-            Expr::ListComprehension(lc) => {
+        match &return_expr(&stmt).kind {
+            ExprKind::ListComprehension(lc) => {
                 assert!(
                     is_plain_label(&lc.where_expr),
                     "{query}: the WHERE stayed the label predicate"
@@ -109,8 +115,8 @@ fn comprehension_where_label_predicate_yields_the_pipe_to_a_map_projection() {
 #[test]
 fn pattern_comprehension_where_yields_the_pipe_to_a_map_projection() {
     let stmt = parse_ok("MATCH (a) RETURN [(a)-[:R]->(b) WHERE a:L1 | b{.p1}] AS x");
-    match return_expr(&stmt) {
-        Expr::PatternComprehension(pc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::PatternComprehension(pc) => {
             assert!(
                 is_plain_label(&pc.where_expr),
                 "the WHERE stayed the label predicate"
@@ -130,9 +136,15 @@ fn pattern_comprehension_where_yields_the_pipe_to_a_map_projection() {
 #[test]
 fn a_property_access_map_expression_still_takes_the_pipe() {
     let stmt = parse_ok("MATCH (n) RETURN [m IN [n] WHERE m:L1 | m.p1] AS x");
-    match return_expr(&stmt) {
-        Expr::ListComprehension(lc) => {
-            assert!(matches!(lc.map_expr.as_ref(), Some(Expr::Property(_))));
+    match &return_expr(&stmt).kind {
+        ExprKind::ListComprehension(lc) => {
+            assert!(matches!(
+                lc.map_expr.as_ref(),
+                Some(Expr {
+                    kind: ExprKind::Property(_),
+                    ..
+                })
+            ));
             assert!(is_plain_label(&lc.where_expr));
         }
         other => panic!("expected ListComprehension, got {other:?}"),
@@ -157,14 +169,20 @@ fn a_function_call_map_expression_takes_the_pipe_after_a_label_filter() {
         "MATCH (n) RETURN [m IN [n] WHERE m:L1 | substring(toString(m.p1), 0, 1)] AS x",
     ] {
         let stmt = parse_ok(query);
-        match return_expr(&stmt) {
-            Expr::ListComprehension(lc) => {
+        match &return_expr(&stmt).kind {
+            ExprKind::ListComprehension(lc) => {
                 assert!(
                     is_plain_label(&lc.where_expr),
                     "{query}: the WHERE stayed the label predicate"
                 );
                 assert!(
-                    matches!(lc.map_expr.as_ref(), Some(Expr::FunctionCall(_))),
+                    matches!(
+                        lc.map_expr.as_ref(),
+                        Some(Expr {
+                            kind: ExprKind::FunctionCall(_),
+                            ..
+                        })
+                    ),
                     "{query}: the map expression is the function call"
                 );
             }
@@ -178,10 +196,10 @@ fn a_function_call_map_expression_takes_the_pipe_after_a_label_filter() {
 #[test]
 fn a_pattern_comprehension_function_call_map_expression_takes_the_pipe() {
     let stmt = parse_ok("MATCH (a) RETURN [(a)-[:R]->(b) WHERE a:L1 | toString(b.p1)] AS x");
-    match return_expr(&stmt) {
-        Expr::PatternComprehension(pc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::PatternComprehension(pc) => {
             assert!(is_plain_label(&pc.where_expr));
-            assert!(matches!(pc.map_expr, Expr::FunctionCall(_)));
+            assert!(matches!(&pc.map_expr.kind, ExprKind::FunctionCall(_)));
         }
         other => panic!("expected PatternComprehension, got {other:?}"),
     }
@@ -194,12 +212,18 @@ fn a_pattern_comprehension_function_call_map_expression_takes_the_pipe() {
 #[test]
 fn a_label_disjunction_still_commits_before_a_map_expression_tail() {
     let stmt = parse_ok("MATCH (n) RETURN [m IN [n] WHERE m:A|B AND m.p1 IS NOT NULL | m.p1] AS x");
-    match return_expr(&stmt) {
-        Expr::ListComprehension(lc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::ListComprehension(lc) => {
             // The WHERE is the conjunction over the committed disjunction,
             // and the map expression is the property access.
             assert!(!is_plain_label(&lc.where_expr));
-            assert!(matches!(lc.map_expr.as_ref(), Some(Expr::Property(_))));
+            assert!(matches!(
+                lc.map_expr.as_ref(),
+                Some(Expr {
+                    kind: ExprKind::Property(_),
+                    ..
+                })
+            ));
         }
         other => panic!("expected ListComprehension, got {other:?}"),
     }
@@ -215,11 +239,17 @@ fn a_label_disjunction_still_commits_before_a_map_expression_tail() {
 #[test]
 fn a_list_comprehension_property_map_after_a_disjunction_keeps_the_disjunction() {
     let stmt = parse_ok("MATCH (a) RETURN [x IN [a] WHERE (x)-[:S|T {w: 1}]->() | x] AS out");
-    let Expr::ListComprehension(lc) = return_expr(&stmt) else {
+    let ExprKind::ListComprehension(lc) = &return_expr(&stmt).kind else {
         panic!("expected a list comprehension");
     };
     assert!(
-        matches!(lc.map_expr.as_ref(), Some(Expr::Variable(_))),
+        matches!(
+            lc.map_expr.as_ref(),
+            Some(Expr {
+                kind: ExprKind::Variable(_),
+                ..
+            })
+        ),
         "the map expression survived: {:?}",
         lc.map_expr
     );
@@ -228,11 +258,11 @@ fn a_list_comprehension_property_map_after_a_disjunction_keeps_the_disjunction()
 #[test]
 fn a_pattern_comprehension_property_map_after_a_disjunction_keeps_the_disjunction() {
     let stmt = parse_ok("MATCH (a) RETURN [(x)-[:S|T {w: 1}]->() | x] AS out");
-    let Expr::PatternComprehension(pc) = return_expr(&stmt) else {
+    let ExprKind::PatternComprehension(pc) = &return_expr(&stmt).kind else {
         panic!("expected a pattern comprehension");
     };
     assert!(
-        matches!(&pc.map_expr, Expr::Variable(_)),
+        matches!(&pc.map_expr.kind, ExprKind::Variable(_)),
         "the map expression survived: {:?}",
         pc.map_expr
     );
@@ -255,7 +285,7 @@ fn a_comprehension_inside_a_dynamic_label_atom_takes_its_own_pipe() {
     let Some(LabelExpr::Dynamic(DynamicLabelExpr { expr, .. })) = &node.label_expr else {
         panic!("expected a dynamic label atom, got {:?}", node.label_expr);
     };
-    let Expr::ListComprehension(lc) = expr.as_ref() else {
+    let ExprKind::ListComprehension(lc) = &expr.as_ref().kind else {
         panic!("expected the atom to hold a list comprehension");
     };
     assert!(is_plain_label(&lc.where_expr));
@@ -269,12 +299,12 @@ fn a_comprehension_inside_a_dynamic_label_atom_takes_its_own_pipe() {
 #[test]
 fn a_type_disjunction_in_a_comprehension_where_keeps_the_pipe() {
     let stmt = parse_ok("MATCH (a) RETURN [x IN [a] WHERE (x)-[:S|T]->(y) | x] AS out");
-    let Expr::ListComprehension(lc) = return_expr(&stmt) else {
+    let ExprKind::ListComprehension(lc) = &return_expr(&stmt).kind else {
         panic!("expected a list comprehension");
     };
     assert!(is_plain_label(&lc.where_expr) || lc.where_expr.is_some());
     let pattern_stmt = parse_ok("MATCH (a) RETURN [(x)-[:S|T]->(y) | y] AS out");
-    let Expr::PatternComprehension(pc) = return_expr(&pattern_stmt) else {
+    let ExprKind::PatternComprehension(pc) = &return_expr(&pattern_stmt).kind else {
         panic!("expected a pattern comprehension");
     };
     // The disjunction survived as the relationship's type expression.
@@ -311,13 +341,13 @@ fn an_unparseable_separator_reading_keeps_the_chain_reading() {
         ),
     ] {
         let stmt = parse_ok(query);
-        let Expr::ListComprehension(lc) = return_expr(&stmt) else {
+        let ExprKind::ListComprehension(lc) = &return_expr(&stmt).kind else {
             panic!("{query}: expected a list comprehension");
         };
         let Some(where_expr) = lc.where_expr.as_ref() else {
             panic!("{query}: expected a WHERE");
         };
-        let Expr::HasLabel(hl) = where_expr else {
+        let ExprKind::HasLabel(hl) = &where_expr.kind else {
             panic!("{query}: expected a HasLabel WHERE, got {where_expr:?}");
         };
         assert!(

@@ -32,7 +32,7 @@ use relate_names::SmallName;
 use relate_error::{EngineError, ErrorKind};
 use relate_ir::AggregateArity;
 use relate_parser::{
-    Clause, Expr, FunctionCallExpr, GroupBySpec, OrderByItem, ReturnItem, Statement,
+    Clause, Expr, ExprKind, FunctionCallExpr, GroupBySpec, OrderByItem, ReturnItem, Statement,
 };
 
 use crate::agg::{contains_aggregation, contains_aggregation_anywhere};
@@ -62,9 +62,9 @@ fn is_aggregation_fn(name: &str) -> bool {
 
 /// Check if an expression is a direct aggregation call (not nested inside another expression).
 fn is_direct_aggregation(expr: &Expr) -> bool {
-    match expr {
-        Expr::CountStar => true,
-        Expr::FunctionCall(fc) => fc.name.with_str(is_aggregation_fn),
+    match &expr.kind {
+        ExprKind::CountStar => true,
+        ExprKind::FunctionCall(fc) => fc.name.with_str(is_aggregation_fn),
         _ => false,
     }
 }
@@ -82,13 +82,15 @@ fn is_direct_aggregation(expr: &Expr) -> bool {
 /// must visit the aggregating calls a scalar wrapper hides
 /// (`size(collect(sum(x)))`), so it walks the full reach instead.
 fn agg_enter_child(parent: &Expr, child: &Expr) -> bool {
-    match parent {
-        Expr::Binary(_) | Expr::Comparison(_) | Expr::Unary(_) | Expr::Paren(_) => true,
+    match &parent.kind {
+        ExprKind::Binary(_) | ExprKind::Comparison(_) | ExprKind::Unary(_) | ExprKind::Paren(_) => {
+            true
+        }
         // A dynamic property key (`n[<expr>]`) is not descended into; the
         // static value side always is.
-        Expr::Property(p) => std::ptr::eq(child, &p.expr),
+        ExprKind::Property(p) => std::ptr::eq(child, &p.expr),
         // The walker only offers the Interp embeds as children.
-        Expr::StringInterp(_) => true,
+        ExprKind::StringInterp(_) => true,
         _ => false,
     }
 }
@@ -110,7 +112,7 @@ fn check_agg_calls_with(
     enter_child: impl Fn(&Expr, &Expr) -> bool,
 ) -> Result<(), EngineError> {
     let mut visit = |node: &Expr| {
-        if let Expr::FunctionCall(fc) = node {
+        if let ExprKind::FunctionCall(fc) = &node.kind {
             if fc.name.with_str(is_aggregation_fn) {
                 pred(fc)?;
             }
@@ -303,7 +305,9 @@ fn check_clause_aggregate_arity(
 fn contains_aggregate_nondeterministic_call(expr: &Expr) -> bool {
     contains_call_matching(
         expr,
-        |parent, child| matches!(parent, Expr::FunctionCall(_)) || agg_enter_child(parent, child),
+        |parent, child| {
+            matches!(&parent.kind, ExprKind::FunctionCall(_)) || agg_enter_child(parent, child)
+        },
         relate_core::is_aggregate_nondeterministic,
     )
 }
@@ -316,16 +320,16 @@ fn contains_aggregate_nondeterministic_call(expr: &Expr) -> bool {
 /// static index but not its slice bounds.
 fn collect_non_agg_variables(expr: &Expr, vars: &mut IdentHashSet<SmallName>) {
     let mut visit = |node: &Expr| {
-        if let Expr::Variable(v) = node {
+        if let ExprKind::Variable(v) = &node.kind {
             vars.insert(v.clone());
         }
         Ok(())
     };
     // Deltas over [`agg_enter_child`] (the fn doc above gives the
     // semantics of each).
-    let enter_child = |parent: &Expr, child: &Expr| match parent {
-        Expr::FunctionCall(fc) => !fc.name.with_str(is_aggregation_fn),
-        Expr::Subscript(s) => {
+    let enter_child = |parent: &Expr, child: &Expr| match &parent.kind {
+        ExprKind::FunctionCall(fc) => !fc.name.with_str(is_aggregation_fn),
+        ExprKind::Subscript(s) => {
             std::ptr::eq(child, &s.expr) || s.index.as_ref().is_some_and(|i| std::ptr::eq(child, i))
         }
         _ => agg_enter_child(parent, child),
@@ -352,7 +356,7 @@ fn collect_non_agg_variables(expr: &Expr, vars: &mut IdentHashSet<SmallName>) {
 /// spelling invents or loses a column.
 ///
 /// The `RETURN *` / `WITH *` (and the `ALL` spelling) item projects the
-/// incoming scope rather than an expression — its `Expr::Star` is a
+/// incoming scope rather than an expression — its `ExprKind::Star` is a
 /// marker, never a value being compared — so it never answers the item
 /// question. Deciding that here keeps every caller star-agnostic.
 fn is_projected_item(items: &[ReturnItem], expr: &Expr) -> bool {
@@ -538,8 +542,8 @@ fn grouping_key_exprs<'a>(
                 // `check_grouping_element_aliases` read, so both spellings
                 // group identically.
                 let k = unparen(k);
-                match k {
-                    Expr::Variable(name) => items
+                match &k.kind {
+                    ExprKind::Variable(name) => items
                         .iter()
                         .find(|i| is_aliased(i, name))
                         .map(|i| &i.expr)
@@ -605,7 +609,7 @@ fn check_grouping_element_aliases(
         let key = unparen(key);
         // A bare variable naming an alias is the valid form (it resolves to
         // the item expression).
-        if matches!(key, Expr::Variable(_)) {
+        if matches!(&key.kind, ExprKind::Variable(_)) {
             continue;
         }
         let mut key_vars = IdentHashSet::default();
@@ -666,7 +670,7 @@ fn projection_item_expr<'a>(items: &'a [ReturnItem], name: &SmallName) -> Option
         .find(|item| {
             is_aliased(item, name)
                 || (item.alias.is_none()
-                    && matches!(effective_expr(item), Expr::Variable(v) if v == name))
+                    && matches!(&effective_expr(item).kind, ExprKind::Variable(v) if v == name))
         })
         .map(effective_expr)
 }

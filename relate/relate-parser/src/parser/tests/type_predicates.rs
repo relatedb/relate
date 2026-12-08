@@ -275,8 +275,8 @@ fn test_parse_vector_type_float16_coordinate_kinds() {
 /// test (the comprehension sibling of `is_type_of`).
 fn comprehension_of(query: &str) -> ListComprehensionExpr {
     let stmt = parse_ok(query);
-    match return_expr(&stmt) {
-        Expr::ListComprehension(lc) => (**lc).clone(),
+    match &return_expr(&stmt).kind {
+        ExprKind::ListComprehension(lc) => (**lc).clone(),
         other => panic!("{query}: expected a list comprehension, got {other:?}"),
     }
 }
@@ -284,8 +284,8 @@ fn comprehension_of(query: &str) -> ListComprehensionExpr {
 /// The pattern comprehension of a single-`RETURN` statement's first item —
 /// the pattern sibling of [`comprehension_of`].
 fn pattern_comprehension_of(query: &str) -> PatternComprehensionExpr {
-    match return_expr(&parse_ok(query)) {
-        Expr::PatternComprehension(pc) => (**pc).clone(),
+    match &return_expr(&parse_ok(query)).kind {
+        ExprKind::PatternComprehension(pc) => (**pc).clone(),
         other => panic!("{query}: expected a pattern comprehension, got {other:?}"),
     }
 }
@@ -293,8 +293,8 @@ fn pattern_comprehension_of(query: &str) -> PatternComprehensionExpr {
 /// The map comprehension of a single-`RETURN` statement's first item —
 /// the map sibling of [`comprehension_of`].
 fn map_comprehension_of(query: &str) -> MapComprehensionExpr {
-    match return_expr(&parse_ok(query)) {
-        Expr::MapComprehension(mc) => (**mc).clone(),
+    match &return_expr(&parse_ok(query)).kind {
+        ExprKind::MapComprehension(mc) => (**mc).clone(),
         other => panic!("{query}: expected a map comprehension, got {other:?}"),
     }
 }
@@ -304,7 +304,10 @@ fn map_comprehension_of(query: &str) -> MapComprehensionExpr {
 /// when the WHERE is something else.
 fn where_is_type<'a>(query: &str, lc: &'a ListComprehensionExpr) -> &'a IsTypeExpr {
     match &lc.where_expr {
-        Some(Expr::IsType(it)) => it,
+        Some(Expr {
+            kind: ExprKind::IsType(it),
+            ..
+        }) => it,
         other => panic!("{query}: the WHERE is the type predicate, got {other:?}"),
     }
 }
@@ -315,7 +318,7 @@ fn where_is_type<'a>(query: &str, lc: &'a ListComprehensionExpr) -> &'a IsTypeEx
 fn assert_map_is_loop_variable(query: &str, lc: &ListComprehensionExpr) {
     assert_eq!(
         lc.map_expr,
-        Some(Expr::Variable(lc.variable.clone())),
+        Some(Expr::unspanned(ExprKind::Variable(lc.variable.clone()))),
         "{query}: the map expression is the loop variable"
     );
 }
@@ -405,7 +408,13 @@ fn a_union_in_a_comprehension_where_is_greedy_and_the_last_pipe_separates() {
 #[test]
 fn a_comprehension_where_type_predicate_without_a_pipe_has_no_map() {
     let lc = comprehension_of("RETURN [k IN ['a','b'] WHERE k IS :: STRING] AS x");
-    assert!(matches!(&lc.where_expr, Some(Expr::IsType(_))));
+    assert!(matches!(
+        &lc.where_expr,
+        Some(Expr {
+            kind: ExprKind::IsType(_),
+            ..
+        })
+    ));
     assert!(lc.map_expr.is_none());
 }
 
@@ -465,17 +474,47 @@ fn type_brackets_keep_the_strict_union_grammar_in_a_comprehension_where() {
 #[test]
 fn dead_end_tails_yield_the_pipe_to_the_map_expression() {
     let lc = comprehension_of("RETURN [k IN ['a'] WHERE k IS :: STRING | string.foo] AS x");
-    assert!(matches!(&lc.where_expr, Some(Expr::IsType(_))));
-    assert!(matches!(&lc.map_expr, Some(Expr::Property(_))));
+    assert!(matches!(
+        &lc.where_expr,
+        Some(Expr {
+            kind: ExprKind::IsType(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        &lc.map_expr,
+        Some(Expr {
+            kind: ExprKind::Property(_),
+            ..
+        })
+    ));
 
     let lc = comprehension_of("RETURN [k IN ['a'] WHERE k IS :: STRING | string{.p}] AS x");
-    assert!(matches!(&lc.where_expr, Some(Expr::IsType(_))));
-    assert!(matches!(&lc.map_expr, Some(Expr::MapProjection(_))));
+    assert!(matches!(
+        &lc.where_expr,
+        Some(Expr {
+            kind: ExprKind::IsType(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        &lc.map_expr,
+        Some(Expr {
+            kind: ExprKind::MapProjection(_),
+            ..
+        })
+    ));
 
     let pc =
         pattern_comprehension_of("RETURN [(a)-[:R]->(b) WHERE a.p IS :: STRING | string] AS x");
-    assert!(matches!(&pc.where_expr, Some(Expr::IsType(_))));
-    assert!(matches!(&pc.map_expr, Expr::Variable(_)));
+    assert!(matches!(
+        &pc.where_expr,
+        Some(Expr {
+            kind: ExprKind::IsType(_),
+            ..
+        })
+    ));
+    assert!(matches!(&pc.map_expr.kind, ExprKind::Variable(_)));
 }
 
 /// A CIP-272 map comprehension's WHERE shares the same flag machinery
@@ -485,9 +524,21 @@ fn dead_end_tails_yield_the_pipe_to_the_map_expression() {
 #[test]
 fn a_map_comprehension_where_type_predicate_yields_the_pipe_to_the_projection() {
     let mc = map_comprehension_of("RETURN {k : v IN {a: 'x'} WHERE v IS :: STRING | k : v} AS x");
-    assert!(matches!(&mc.where_expr, Some(Expr::IsType(_))));
-    assert_eq!(mc.key_expr, Expr::Variable(SmallName::from_name("k")));
-    assert_eq!(mc.value_expr, Expr::Variable(SmallName::from_name("v")));
+    assert!(matches!(
+        &mc.where_expr,
+        Some(Expr {
+            kind: ExprKind::IsType(_),
+            ..
+        })
+    ));
+    assert_eq!(
+        mc.key_expr,
+        Expr::unspanned(ExprKind::Variable(SmallName::from_name("k")))
+    );
+    assert_eq!(
+        mc.value_expr,
+        Expr::unspanned(ExprKind::Variable(SmallName::from_name("v")))
+    );
 }
 
 /// The two pipe rules compose inside one comprehension WHERE: the label
@@ -498,11 +549,15 @@ fn a_map_comprehension_where_type_predicate_yields_the_pipe_to_the_projection() 
 fn a_pattern_disjunction_and_a_where_type_predicate_split_their_pipes() {
     let query = "MATCH (a) RETURN [x IN [a] WHERE (x)-[:S|T]->() AND x.p IS :: STRING | x] AS out";
     let lc = comprehension_of(query);
-    let Some(Expr::Binary(bin)) = &lc.where_expr else {
+    let Some(Expr {
+        kind: ExprKind::Binary(bin),
+        ..
+    }) = &lc.where_expr
+    else {
         panic!("the WHERE is the conjunction, got {:?}", lc.where_expr);
     };
     assert_eq!(bin.op, AND);
-    assert!(matches!(&bin.right, Expr::IsType(_)));
+    assert!(matches!(&bin.right.kind, ExprKind::IsType(_)));
     assert_map_is_loop_variable(query, &lc);
 }
 
@@ -538,7 +593,7 @@ fn a_type_named_map_base_takes_the_pipe_from_the_union() {
             "{query}"
         );
         assert!(
-            matches!(&lc.map_expr, Some(Expr::FunctionCall(f)) if f.name == SmallName::from_name(is_the_map)),
+            matches!(&lc.map_expr, Some(Expr { kind: ExprKind::FunctionCall(f), .. }) if f.name == SmallName::from_name(is_the_map)),
             "{query}: the map expression is the {is_the_map} call, got {:?}",
             lc.map_expr
         );
@@ -556,7 +611,13 @@ fn a_type_named_map_base_takes_the_pipe_from_the_union() {
         }
     );
     assert!(
-        matches!(&lc.map_expr, Some(Expr::Subscript(_))),
+        matches!(
+            &lc.map_expr,
+            Some(Expr {
+                kind: ExprKind::Subscript(_),
+                ..
+            })
+        ),
         "{query}: the map expression is the subscript, got {:?}",
         lc.map_expr
     );
@@ -573,7 +634,7 @@ fn a_type_named_map_base_takes_the_pipe_from_the_union() {
         }
     );
     assert!(
-        matches!(&lc.map_expr, Some(Expr::IsNull(z)) if z.negated),
+        matches!(&lc.map_expr, Some(Expr { kind: ExprKind::IsNull(z), .. }) if z.negated),
         "{query}: the map expression is the negated null check, got {:?}",
         lc.map_expr
     );
@@ -592,12 +653,16 @@ fn a_bracket_internal_type_union_commits_and_the_top_level_pipe_separates() {
     // the union; the `|` after the call is the comprehension's separator.
     let query = "RETURN [x IN [1] WHERE coalesce(x IS :: STRING | INTEGER, true) | x] AS y";
     let lc = comprehension_of(query);
-    let Some(Expr::FunctionCall(call)) = &lc.where_expr else {
+    let Some(Expr {
+        kind: ExprKind::FunctionCall(call),
+        ..
+    }) = &lc.where_expr
+    else {
         panic!("{query}: the WHERE is the call, got {:?}", lc.where_expr)
     };
     assert_eq!(call.name, SmallName::from_name("coalesce"));
     assert!(
-        matches!(&call.args[0], Expr::IsType(it)
+        matches!(&call.args[0].kind, ExprKind::IsType(it)
             if matches!(&it.type_expr, TypeExpr::Union(parts) if parts.len() == 2)),
         "{query}: the union stayed inside the call, got {:?}",
         call.args[0]
@@ -609,7 +674,11 @@ fn a_bracket_internal_type_union_commits_and_the_top_level_pipe_separates() {
     // is the separator.
     let query = "RETURN [x IN [1] WHERE (x IS :: STRING | DATE) AND x = 1 | x] AS y";
     let lc = comprehension_of(query);
-    let Some(Expr::Binary(bin)) = &lc.where_expr else {
+    let Some(Expr {
+        kind: ExprKind::Binary(bin),
+        ..
+    }) = &lc.where_expr
+    else {
         panic!(
             "{query}: the WHERE is the conjunction, got {:?}",
             lc.where_expr
@@ -617,7 +686,7 @@ fn a_bracket_internal_type_union_commits_and_the_top_level_pipe_separates() {
     };
     assert_eq!(bin.op, AND);
     assert!(
-        matches!(&bin.left, Expr::Paren(p) if matches!(p.as_ref(), Expr::IsType(it)
+        matches!(&bin.left.kind, ExprKind::Paren(p) if matches!(&p.as_ref().kind, ExprKind::IsType(it)
             if matches!(&it.type_expr, TypeExpr::Union(parts) if parts.len() == 2))),
         "{query}: the union stayed inside the parens, got {:?}",
         bin.left
@@ -635,19 +704,23 @@ fn a_bracket_internal_type_union_commits_and_the_top_level_pipe_separates() {
         "RETURN [x IN [1] WHERE [y IS :: STRING | INTEGER] = [] ] AS y",
     ] {
         let lc = comprehension_of(query);
-        let Some(Expr::Comparison(cmp)) = &lc.where_expr else {
+        let Some(Expr {
+            kind: ExprKind::Comparison(cmp),
+            ..
+        }) = &lc.where_expr
+        else {
             panic!(
                 "{query}: the WHERE is the comparison, got {:?}",
                 lc.where_expr
             )
         };
-        let Expr::List(items) = &cmp.left else {
+        let ExprKind::List(items) = &cmp.left.kind else {
             panic!(
                 "{query}: the comparison's left is the nested list, got {:?}",
                 cmp.left
             )
         };
-        let Expr::IsType(it) = &items[0] else {
+        let ExprKind::IsType(it) = &items[0].kind else {
             panic!(
                 "{query}: the list's element is the type predicate, got {:?}",
                 items[0]
@@ -670,19 +743,23 @@ fn a_bracket_internal_type_union_commits_and_the_top_level_pipe_separates() {
     // way, so committing only changes which error).
     let query = "RETURN [x IN [1] WHERE {a: x IS :: STRING | INTEGER} = {} | x] AS y";
     let lc = comprehension_of(query);
-    let Some(Expr::Comparison(cmp)) = &lc.where_expr else {
+    let Some(Expr {
+        kind: ExprKind::Comparison(cmp),
+        ..
+    }) = &lc.where_expr
+    else {
         panic!(
             "{query}: the WHERE is the comparison, got {:?}",
             lc.where_expr
         )
     };
-    let Expr::Map(pairs) = &cmp.left else {
+    let ExprKind::Map(pairs) = &cmp.left.kind else {
         panic!(
             "{query}: the comparison's left is the nested map, got {:?}",
             cmp.left
         )
     };
-    let Expr::IsType(it) = &pairs[0].value else {
+    let ExprKind::IsType(it) = &pairs[0].value.kind else {
         panic!(
             "{query}: the map's value is the type predicate, got {:?}",
             pairs[0].value
@@ -707,7 +784,7 @@ fn a_bracketed_type_term_keeps_the_union_over_a_single_pipe() {
     ] {
         let lc = comprehension_of(query);
         assert!(
-            matches!(&lc.where_expr, Some(Expr::IsType(it))
+            matches!(&lc.where_expr, Some(Expr { kind: ExprKind::IsType(it), .. })
                 if matches!(&it.type_expr, TypeExpr::Union(parts) if parts.len() == 2)),
             "{query}: the union survived, got {:?}",
             lc.where_expr
@@ -737,7 +814,11 @@ fn an_expression_continuation_tail_yields_the_pipe_to_the_map_separator() {
         let lc = comprehension_of(query);
         // The map expression is the connective over the would-be union
         // arm and the trailing operand.
-        let Some(Expr::Binary(bin)) = &lc.map_expr else {
+        let Some(Expr {
+            kind: ExprKind::Binary(bin),
+            ..
+        }) = &lc.map_expr
+        else {
             panic!(
                 "{query}: the map expression is the connective, got {:?}",
                 lc.map_expr
@@ -746,7 +827,7 @@ fn an_expression_continuation_tail_yields_the_pipe_to_the_map_separator() {
         assert_eq!(bin.op, op, "{query}");
         // The WHERE is the single type predicate.
         assert!(
-            matches!(&lc.where_expr, Some(Expr::IsType(it))
+            matches!(&lc.where_expr, Some(Expr { kind: ExprKind::IsType(it), .. })
                 if !matches!(&it.type_expr, TypeExpr::Union(_))),
             "{query}: the WHERE kept the first type term, got {:?}",
             lc.where_expr
@@ -766,13 +847,13 @@ fn simple_case_type_predicate_without_is() {
     let Clause::Return(ret) = &stmt.clauses[1] else {
         panic!("expected return");
     };
-    let Expr::Case(case) = &ret.items[0].expr else {
+    let ExprKind::Case(case) = &ret.items[0].expr.kind else {
         panic!("expected case expression");
     };
     assert_eq!(case.whens.len(), 2);
     assert!(case
         .whens
         .iter()
-        .all(|when| matches!(&when.condition, Expr::IsType(_))));
-    assert!(matches!(&case.whens[0].condition, Expr::IsType(_)));
+        .all(|when| matches!(&when.condition.kind, ExprKind::IsType(_))));
+    assert!(matches!(&case.whens[0].condition.kind, ExprKind::IsType(_)));
 }

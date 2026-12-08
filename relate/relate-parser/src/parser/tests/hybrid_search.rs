@@ -48,7 +48,10 @@ fn parses_the_canonical_combine_query() {
         panic!("expected a combined spec, got {:?}", search.spec);
     };
     assert_eq!(combine.sources.len(), 2);
-    let Expr::Literal(LiteralValue::Float(weight)) = combine.sources[0]
+    let Expr {
+        kind: ExprKind::Literal(LiteralValue::Float(weight)),
+        ..
+    } = combine.sources[0]
         .weight_expr
         .as_ref()
         .expect("weight literal")

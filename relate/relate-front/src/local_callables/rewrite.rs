@@ -43,9 +43,9 @@
 use crate::ident_hash::IdentHashSet;
 use relate_core::{Error, Result};
 use relate_parser::{
-    CallProcedureClause, CallScope, CallSubqueryClause, Clause, Expr, ExprEdgeMut, LabelExpr,
-    LocalDefinitionBody, LocalParam, PatternElement, PatternPath, ReturnClause, ReturnItem,
-    SearchSpec, Statement, WithClause, WithOrigin, YieldMode,
+    CallProcedureClause, CallScope, CallSubqueryClause, Clause, Expr, ExprEdgeMut, ExprKind,
+    LabelExpr, LocalDefinitionBody, LocalParam, PatternElement, PatternPath, ReturnClause,
+    ReturnItem, SearchSpec, Statement, WithClause, WithOrigin, YieldMode,
 };
 
 use relate_names::SmallName;
@@ -378,7 +378,7 @@ impl Resolver {
                 origin: relate_parser::CallOrigin::Synthesized,
             }),
             Clause::Return(bare_return(vec![ReturnItem {
-                expr: Expr::Variable(value),
+                expr: Expr::unspanned(ExprKind::Variable(value)),
                 alias: None,
                 all: false,
                 source_text: None,
@@ -386,9 +386,9 @@ impl Resolver {
         ]);
         Ok(relate_parser::FunctionCallExpr {
             name: "head".into(),
-            args: vec![Expr::CollectSubquery(Box::new(
+            args: vec![Expr::unspanned(ExprKind::CollectSubquery(Box::new(
                 relate_parser::CollectSubqueryExpr { statement },
-            ))],
+            )))],
             distinct: false,
         })
     }
@@ -470,7 +470,7 @@ impl Resolver {
                 mapped_names
                     .iter()
                     .map(|name| ReturnItem {
-                        expr: Expr::Variable(name.clone()),
+                        expr: Expr::unspanned(ExprKind::Variable(name.clone())),
                         alias: None,
                         all: false,
                         source_text: None,
@@ -552,7 +552,7 @@ fn call_arguments(
     }
     Ok(params
         .iter()
-        .map(|param| Expr::Parameter(param.name.to_string()))
+        .map(|param| Expr::unspanned(ExprKind::Parameter(param.name.to_string())))
         .collect())
 }
 
@@ -590,7 +590,7 @@ fn with_star_where(where_expr: Expr) -> Clause {
         group_by: None,
         distinct: false,
         items: vec![ReturnItem {
-            expr: Expr::Star,
+            expr: Expr::unspanned(ExprKind::Star),
             alias: None,
             all: true,
             source_text: None,
@@ -645,7 +645,7 @@ pub(super) fn complete_args(
     // definition (22NB1); a non-literal argument is not judged (ADR-0382:
     // no static expression type checker).
     for (param, arg) in params.iter().zip(&args) {
-        if let (Some(type_expr), Expr::Literal(lit)) = (&param.type_expr, arg) {
+        if let (Some(type_expr), ExprKind::Literal(lit)) = (&param.type_expr, &arg.kind) {
             if let Some(message) = relate_parser::literal_argument_mismatch(lit, type_expr) {
                 return Err(Error::syntax(message));
             }
@@ -709,7 +709,7 @@ fn rebind_params_clause(params: &[LocalParam], temps: &[SmallName]) -> WithClaus
         .iter()
         .zip(temps)
         .map(|(param, temp)| ReturnItem {
-            expr: Expr::Variable(temp.clone()),
+            expr: Expr::unspanned(ExprKind::Variable(temp.clone())),
             alias: Some(param.name.clone()),
             all: false,
             source_text: None,

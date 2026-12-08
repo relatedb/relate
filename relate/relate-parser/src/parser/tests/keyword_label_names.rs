@@ -78,8 +78,8 @@ fn where_expr(s: &Statement) -> &Expr {
 /// The label predicate `e` must be, with its `negated` and `strict` flags
 /// kept, so `n IS NOT K` stays distinct from a `:!K` label expression.
 fn has_label(e: &Expr) -> &HasLabelExpr {
-    match e {
-        Expr::HasLabel(hl) => hl,
+    match &e.kind {
+        ExprKind::HasLabel(hl) => hl,
         other => panic!("expected a label predicate, got {other:?}"),
     }
 }
@@ -87,7 +87,7 @@ fn has_label(e: &Expr) -> &HasLabelExpr {
 /// The label predicate on variable `var`.
 fn label_predicate(var: &str, label_expr: LabelExpr, negated: bool, strict: bool) -> HasLabelExpr {
     HasLabelExpr {
-        expr: Expr::Variable(SmallName::from_name(var)),
+        expr: Expr::unspanned(ExprKind::Variable(SmallName::from_name(var))),
         label_expr,
         negated,
         strict,
@@ -104,23 +104,23 @@ fn set_labels(s: &Statement) -> LabelExpr {
 }
 
 fn comprehension_node(s: &Statement, index: usize) -> LabelExpr {
-    match return_expr(s) {
-        Expr::PatternComprehension(pc) => node_label(&pc.pattern.elements[index]),
+    match &return_expr(s).kind {
+        ExprKind::PatternComprehension(pc) => node_label(&pc.pattern.elements[index]),
         other => panic!("expected a pattern comprehension, got {other:?}"),
     }
 }
 
 fn pattern_predicate_node(s: &Statement, index: usize) -> LabelExpr {
-    match where_expr(s) {
-        Expr::PatternPredicate(pp) => node_label(&pp.pattern.elements[index]),
+    match &where_expr(s).kind {
+        ExprKind::PatternPredicate(pp) => node_label(&pp.pattern.elements[index]),
         other => panic!("expected a pattern predicate, got {other:?}"),
     }
 }
 
 /// The first WHEN condition of a simple CASE.
 fn case_when(s: &Statement) -> &Expr {
-    match return_expr(s) {
-        Expr::Case(case) => &case.whens[0].condition,
+    match &return_expr(s).kind {
+        ExprKind::Case(case) => &case.whens[0].condition,
         other => panic!("expected CASE, got {other:?}"),
     }
 }
@@ -301,17 +301,30 @@ fn test_keyword_labels_keep_the_comprehension_pipe_probe() {
             ),
         ] {
             let q = template.replace("{K}", &k);
-            match return_expr(&parse_ok(&q)) {
-                Expr::ListComprehension(lc) => {
+            match &return_expr(&parse_ok(&q)).kind {
+                ExprKind::ListComprehension(lc) => {
                     assert_eq!(
                         *has_label(lc.where_expr.as_ref().expect("WHERE")),
                         label_predicate("x", want_label, false, false),
                         "{q}"
                     );
-                    let map_is_property = matches!(&lc.map_expr, Some(Expr::Property(_)));
+                    let map_is_property = matches!(
+                        &lc.map_expr,
+                        Some(Expr {
+                            kind: ExprKind::Property(_),
+                            ..
+                        })
+                    );
                     assert!(
                         map_is_property
-                            || (map_is_variable && matches!(&lc.map_expr, Some(Expr::Variable(_)))),
+                            || (map_is_variable
+                                && matches!(
+                                    &lc.map_expr,
+                                    Some(Expr {
+                                        kind: ExprKind::Variable(_),
+                                        ..
+                                    })
+                                )),
                         "{q}: the map expression is the {}",
                         if map_is_variable {
                             "name"
@@ -326,14 +339,14 @@ fn test_keyword_labels_keep_the_comprehension_pipe_probe() {
 
         // The pattern comprehension's keyword label reads the same way.
         let q = format!("RETURN [(a)-->(b) WHERE b:{k} | b.p] AS r");
-        match return_expr(&parse_ok(&q)) {
-            Expr::PatternComprehension(pc) => {
+        match &return_expr(&parse_ok(&q)).kind {
+            ExprKind::PatternComprehension(pc) => {
                 assert_eq!(
                     *has_label(pc.where_expr.as_ref().expect("WHERE")),
                     label_predicate("b", label(&k), false, false),
                     "{q}"
                 );
-                assert!(matches!(pc.map_expr, Expr::Property(_)), "{q}");
+                assert!(matches!(&pc.map_expr.kind, ExprKind::Property(_)), "{q}");
             }
             other => panic!("{q}: expected a pattern comprehension, got {other:?}"),
         }
@@ -507,7 +520,11 @@ fn test_clause_keyword_after_a_label_introducer_is_a_label() {
         match &stmt.clauses[2] {
             Clause::Delete(d) => {
                 assert!(!d.detach, "{q}");
-                assert_eq!(d.expressions, vec![Expr::Variable("n".into())], "{q}");
+                assert_eq!(
+                    d.expressions,
+                    vec![Expr::unspanned(ExprKind::Variable("n".into()))],
+                    "{q}"
+                );
             }
             other => panic!("{q}: expected DELETE, got {other:?}"),
         }
@@ -522,28 +539,28 @@ fn test_is_suffixes_keep_precedence_over_keyword_labels() {
     let cases: [(&str, IsExpected); 7] = [
         (
             "RETURN x IS NULL AS r",
-            |e| matches!(e, Expr::IsNull(n) if !n.negated),
+            |e| matches!(&e.kind, ExprKind::IsNull(n) if !n.negated),
         ),
         (
             "RETURN x IS NOT NULL AS r",
-            |e| matches!(e, Expr::IsNull(n) if n.negated),
+            |e| matches!(&e.kind, ExprKind::IsNull(n) if n.negated),
         ),
         ("RETURN x IS :: INTEGER AS r", |e| {
-            matches!(e, Expr::IsType(_))
+            matches!(&e.kind, ExprKind::IsType(_))
         }),
         ("RETURN x IS TYPED INTEGER AS r", |e| {
-            matches!(e, Expr::IsType(_))
+            matches!(&e.kind, ExprKind::IsType(_))
         }),
         ("RETURN x IS NOT NORMALIZED AS r", |e| {
-            matches!(e, Expr::IsNormalized(_))
+            matches!(&e.kind, ExprKind::IsNormalized(_))
         }),
         (
             "RETURN x IS LABELED A AS r",
-            |e| matches!(e, Expr::HasLabel(hl) if hl.strict && !hl.negated),
+            |e| matches!(&e.kind, ExprKind::HasLabel(hl) if hl.strict && !hl.negated),
         ),
         (
             "RETURN x IS NOT LABELED A AS r",
-            |e| matches!(e, Expr::HasLabel(hl) if hl.strict && hl.negated),
+            |e| matches!(&e.kind, ExprKind::HasLabel(hl) if hl.strict && hl.negated),
         ),
     ];
     for (q, is_expected) in cases {

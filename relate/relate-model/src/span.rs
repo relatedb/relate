@@ -1,23 +1,33 @@
 //! Source spans (ADR-0800): a byte range over the statement text, the one
 //! position vocabulary the parser, validation and the error channel share.
 
+use std::num::NonZeroU32;
+
 /// A half-open byte range `[start, end)` over the statement text the parser
 /// was given. Statement-relative, as the syntax-error positions are. Line and
 /// column are never stored: they are derived from the range and the source by
 /// [`Span::line_col`].
+///
+/// The end is stored bit-inverted in a [`NonZeroU32`] (zero only for an end
+/// of `u32::MAX`, which no statement reaches: the parser caps the statement
+/// at a few MiB), so `Option<Span>` is eight bytes, not twelve — the AST
+/// carries one on every expression node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     start: u32,
-    end: u32,
+    end_inverted: NonZeroU32,
 }
 
 impl Span {
     /// The span `[start, end)`. `end >= start` is the caller's invariant,
     /// asserted in debug builds: an inverted range is a bug to surface, not
-    /// one to repair.
+    /// one to repair. `end` is below `u32::MAX`.
     pub fn new(start: u32, end: u32) -> Self {
         debug_assert!(end >= start, "inverted span {start}..{end}");
-        Span { start, end }
+        Span {
+            start,
+            end_inverted: NonZeroU32::new(!end).expect("span end below u32::MAX"),
+        }
     }
 
     /// The first byte of the range.
@@ -27,7 +37,7 @@ impl Span {
 
     /// One past the last byte of the range.
     pub fn end(self) -> u32 {
-        self.end
+        !self.end_inverted.get()
     }
 
     /// The 1-based `(line, column)` of the span's start in `source`, the

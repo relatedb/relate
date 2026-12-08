@@ -8,7 +8,7 @@ use relate_core::{escape_unsafe_output, quote_message};
 use relate_model::identifier::{parameter_reference, quote_identifier_shaped};
 use relate_model::value::float_text;
 use relate_names::SmallName;
-use relate_parser::{Expr, LiteralValue};
+use relate_parser::{Expr, ExprKind, LiteralValue};
 
 /// Render a parser-AST expression structurally, for error sentences that
 /// quote what the user wrote. All-or-nothing: when any part of the term
@@ -37,47 +37,47 @@ fn name_text(name: &SmallName) -> String {
 /// The term's structural spelling, `None` when any part of it is a shape
 /// the renderer does not model.
 fn render_expr(expr: &Expr) -> Option<String> {
-    Some(match expr {
-        Expr::Property(property) => {
+    Some(match &expr.kind {
+        ExprKind::Property(property) => {
             format!(
                 "{}.{}",
                 render_expr(&property.expr)?,
                 name_text(&property.property)
             )
         }
-        Expr::Variable(name) => name_text(name),
-        Expr::Parameter(parameter) => escape_unsafe_output(&parameter_reference(parameter)),
-        Expr::Binary(binary) => format!(
+        ExprKind::Variable(name) => name_text(name),
+        ExprKind::Parameter(parameter) => escape_unsafe_output(&parameter_reference(parameter)),
+        ExprKind::Binary(binary) => format!(
             "{} {} {}",
             render_expr(&binary.left)?,
             binary.op,
             render_expr(&binary.right)?
         ),
-        Expr::Comparison(comparison) => format!(
+        ExprKind::Comparison(comparison) => format!(
             "{} {} {}",
             render_expr(&comparison.left)?,
             comparison.op,
             render_expr(&comparison.right)?
         ),
-        Expr::StringMatch(match_expr) => format!(
+        ExprKind::StringMatch(match_expr) => format!(
             "{} {} {}",
             render_expr(&match_expr.left)?,
             match_expr.op,
             render_expr(&match_expr.right)?
         ),
-        Expr::In(in_expr) => format!(
+        ExprKind::In(in_expr) => format!(
             "{} IN {}",
             render_expr(&in_expr.expr)?,
             render_expr(&in_expr.list)?
         ),
-        Expr::IsNull(is_null) => format!(
+        ExprKind::IsNull(is_null) => format!(
             "{} IS {}NULL",
             render_expr(&is_null.expr)?,
             if is_null.negated { "NOT " } else { "" }
         ),
-        Expr::Unary(unary) => format!("{} {}", unary.op, render_expr(&unary.expr)?),
-        Expr::Paren(inner) => format!("({})", render_expr(inner)?),
-        Expr::FunctionCall(call) => {
+        ExprKind::Unary(unary) => format!("{} {}", unary.op, render_expr(&unary.expr)?),
+        ExprKind::Paren(inner) => format!("({})", render_expr(inner)?),
+        ExprKind::FunctionCall(call) => {
             let args = call
                 .args
                 .iter()
@@ -93,7 +93,7 @@ fn render_expr(expr: &Expr) -> Option<String> {
         // The subscript's one shape discriminator is `slice`: the index
         // form is `base[index]`, the slice form `base[from..to]` with
         // either bound optional.
-        Expr::Subscript(sub) => {
+        ExprKind::Subscript(sub) => {
             let base = render_expr(&sub.expr)?;
             if sub.slice {
                 let from = match &sub.from {
@@ -112,16 +112,16 @@ fn render_expr(expr: &Expr) -> Option<String> {
                 format!("{base}[{}]", render_expr(index)?)
             }
         }
-        Expr::Literal(LiteralValue::Null) => "null".to_string(),
-        Expr::Literal(LiteralValue::Bool(value)) => value.to_string(),
-        Expr::Literal(LiteralValue::Integer(value)) => value.to_string(),
-        Expr::Literal(LiteralValue::Float(value)) => float_text(*value),
+        ExprKind::Literal(LiteralValue::Null) => "null".to_string(),
+        ExprKind::Literal(LiteralValue::Bool(value)) => value.to_string(),
+        ExprKind::Literal(LiteralValue::Integer(value)) => value.to_string(),
+        ExprKind::Literal(LiteralValue::Float(value)) => float_text(*value),
         // A string literal is the one quoted message term: the
         // output-safety escape plus the frame's own two, wrapped —
         // control characters and quotes render inert, printable text
         // passes through.
-        Expr::Literal(LiteralValue::String(value)) => quote_message(value),
-        Expr::List(items) => {
+        ExprKind::Literal(LiteralValue::String(value)) => quote_message(value),
+        ExprKind::List(items) => {
             let items = items.iter().map(render_expr).collect::<Option<Vec<_>>>()?;
             format!("[{}]", items.join(", "))
         }

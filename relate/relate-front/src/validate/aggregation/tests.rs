@@ -174,23 +174,29 @@ fn the_front_end_ambiguity_gate_covers_variables_only() {
 #[test]
 fn projected_item_excludes_star_items() {
     let star = ReturnItem {
-        expr: Expr::Star,
+        expr: Expr::unspanned(ExprKind::Star),
         alias: None,
         all: true,
         source_text: None,
     };
     let named = ReturnItem {
-        expr: Expr::Variable("n".into()),
+        expr: Expr::unspanned(ExprKind::Variable("n".into())),
         alias: None,
         all: false,
         source_text: None,
     };
-    assert!(!is_projected_item(std::slice::from_ref(&star), &Expr::Star));
+    assert!(!is_projected_item(
+        std::slice::from_ref(&star),
+        &Expr::unspanned(ExprKind::Star)
+    ));
     assert!(is_projected_item(
         &[star, named.clone()],
-        &Expr::Variable("n".into())
+        &Expr::unspanned(ExprKind::Variable("n".into()))
     ));
-    assert!(!is_projected_item(&[named], &Expr::Variable("m".into())));
+    assert!(!is_projected_item(
+        &[named],
+        &Expr::unspanned(ExprKind::Variable("m".into()))
+    ));
 }
 // LABS-1615: the projected-item predicate is paren-transparent on both
 // sides — `(n.p1)` restates as `n.p1` and vice versa, and no paren

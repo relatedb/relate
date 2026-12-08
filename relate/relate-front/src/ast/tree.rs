@@ -9,7 +9,9 @@
 use relate_core::DynamicNameToken;
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, ExprEdge, LocalDefinitionBody, PatternElement, Statement};
+use relate_parser::{
+    Clause, Expr, ExprEdge, ExprKind, LocalDefinitionBody, PatternElement, Statement,
+};
 
 use super::stmt_ref::StmtRef;
 
@@ -641,9 +643,9 @@ pub(crate) fn unparen(expr: &Expr) -> &Expr {
 /// `canonical_name` vocabulary) and the search filter's property
 /// predicates read it.
 pub(crate) fn var_property(e: &Expr) -> Option<(&SmallName, &SmallName)> {
-    if let Expr::Property(pa) = unparen(e) {
+    if let ExprKind::Property(pa) = &unparen(e).kind {
         if pa.key_expr.is_none() {
-            if let Expr::Variable(v) = unparen(&pa.expr) {
+            if let ExprKind::Variable(v) = &unparen(&pa.expr).kind {
                 return Some((v, &pa.property));
             }
         }
@@ -883,7 +885,7 @@ pub(crate) fn contains_call_matching(
     expr_contains(
         expr,
         enter_child,
-        |node| matches!(node, Expr::FunctionCall(fc) if fc.name.with_str(&name)),
+        |node| matches!(&node.kind, ExprKind::FunctionCall(fc) if fc.name.with_str(&name)),
         SubqueryDescent::Opaque,
     )
 }

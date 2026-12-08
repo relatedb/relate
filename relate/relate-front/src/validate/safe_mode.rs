@@ -7,7 +7,9 @@ use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{CallSubqueryClause, Clause, Expr, PatternElement, PatternPath, ReturnItem};
+use relate_parser::{
+    CallSubqueryClause, Clause, Expr, ExprKind, PatternElement, PatternPath, ReturnItem,
+};
 
 use crate::agg::{
     contains_non_collect_aggregation, contains_pattern_comprehension, contains_unbounded_aggregate,
@@ -328,7 +330,7 @@ const UNBOUNDED_READ_SHAPE: &str =
 /// form (LABS-1615/1616) — so `WITH (1) AS c` bounds exactly like
 /// `WITH 1 AS c` and no arm re-derives the policy callee-side.
 fn is_bounding_item(expr: &Expr) -> bool {
-    contains_non_collect_aggregation(expr) || matches!(expr, Expr::Literal(_))
+    contains_non_collect_aggregation(expr) || matches!(&expr.kind, ExprKind::Literal(_))
 }
 
 /// The projection whose result the statement returns, with the clause list

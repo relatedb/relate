@@ -543,9 +543,10 @@ impl ReturnItem {
     /// the variable a map projection is a view of (both paren-transparent).
     /// The one derivation of the implicit-name vocabulary.
     pub fn implicit_name(&self) -> Option<&SmallName> {
-        match self.expr.unparen() {
-            Expr::Variable(v) => Some(v),
-            other => other.map_projection_var(),
+        let expr = self.expr.unparen();
+        match &expr.kind {
+            ExprKind::Variable(v) => Some(v),
+            _ => expr.map_projection_var(),
         }
     }
 

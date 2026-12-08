@@ -333,7 +333,8 @@ pub(crate) fn run_error(e: &Error) -> Reply {
 /// (`crate::streamed`) write.
 pub(crate) fn engine_error(e: &Error) -> (u16, Json) {
     let info = error_info(e);
-    let status = match e {
+    // A located error maps as the error it wraps (ADR-0800).
+    let status = match e.unlocated() {
         Error::Capacity { .. } => 507,
         // The statement deadline (ADR-0692): the request timed out.
         Error::TimedOut { .. } => 408,

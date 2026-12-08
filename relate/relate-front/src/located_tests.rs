@@ -1,0 +1,60 @@
+//! ADR-0800: a statically rejected operand reaches the caller as a
+//! `Located` error whose span is exactly the offending source text, and
+//! whose rendered message is the unlocated one, byte for byte.
+
+use crate::parse_and_lower;
+
+/// The source text a rejected statement's error points at.
+fn located_text(src: &str) -> String {
+    let Err(err) = parse_and_lower(src) else {
+        panic!("`{src}` must be rejected");
+    };
+    let span = err
+        .span()
+        .unwrap_or_else(|| panic!("`{src}` must carry a span, got {err:?}"));
+    // Display is the inner error's, whatever the span.
+    assert_eq!(err.to_string(), err.unlocated().to_string());
+    src[span.start() as usize..span.end() as usize].to_string()
+}
+
+#[test]
+fn a_non_string_regex_operand_points_at_the_operand() {
+    assert_eq!(located_text("MATCH (a) WHERE a.age =~ 13 RETURN a"), "13");
+}
+
+#[test]
+fn a_non_boolean_operand_points_at_the_operand() {
+    assert_eq!(located_text("RETURN 1 AND 2"), "1");
+    assert_eq!(located_text("MATCH (a) WHERE a.x AND 1 RETURN a"), "1");
+}
+
+#[test]
+fn a_concatenation_operand_points_at_the_operand_across_lines() {
+    assert_eq!(located_text("RETURN 'a'\n  || 1"), "1");
+}
+
+#[test]
+fn a_multibyte_prefix_does_not_shift_the_span() {
+    let src = "RETURN 'é' || 2";
+    assert_eq!(located_text(src), "2");
+    let err = parse_and_lower(src).err().unwrap();
+    // The column counts characters, not bytes.
+    assert_eq!(err.span().unwrap().line_col(src), Some((1, 15)));
+}
+
+#[test]
+fn an_unpositioned_error_stays_unlocated() {
+    let err = parse_and_lower("RETURN foo(").err().unwrap();
+    assert_eq!(err.span(), None);
+}
+
+#[test]
+fn an_inlined_local_function_body_points_into_its_definition() {
+    // `DEFINE` is part of the same statement text, so the definition's own
+    // spans are valid positions in it: the rejected operand is located
+    // where it is written, in the body.
+    assert_eq!(
+        located_text("DEFINE FUNCTION f(x) = x =~ 13 RETURN f('a')"),
+        "13"
+    );
+}

@@ -5,7 +5,7 @@
 //! two agree everywhere but a float zero, where the literal is negative
 //! zero and the subtraction positive zero.
 
-use relate_parser::{Expr, LiteralValue, NumberKind};
+use relate_parser::{Expr, ExprKind, LiteralValue, NumberKind};
 
 /// A number token as written, with no parentheses around it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,10 +20,10 @@ pub(crate) enum NumberToken {
 /// The number token `expr` is, read without unwrapping parentheses — the
 /// operand a minus sign makes a negative literal.
 pub(crate) fn number_token(expr: &Expr) -> Option<NumberToken> {
-    match expr {
-        Expr::Literal(LiteralValue::Integer(_)) => Some(NumberToken::Integer),
-        Expr::Literal(LiteralValue::Float(value)) => Some(NumberToken::Float(*value)),
-        Expr::Parameter(name) => {
+    match &expr.kind {
+        ExprKind::Literal(LiteralValue::Integer(_)) => Some(NumberToken::Integer),
+        ExprKind::Literal(LiteralValue::Float(value)) => Some(NumberToken::Float(*value)),
+        ExprKind::Parameter(name) => {
             relate_parser::auto_parameter_number_kind(name).map(NumberToken::Parameter)
         }
         _ => None,
@@ -43,8 +43,8 @@ mod tests {
     use crate::ast::tree::tests::return_expr_of;
 
     fn minus_operand(source: &str) -> Expr {
-        match return_expr_of(source) {
-            Expr::Unary(unary) => unary.expr.clone(),
+        match &return_expr_of(source).kind {
+            ExprKind::Unary(unary) => unary.expr.clone(),
             other => panic!("{source}: expected a unary minus, got {other:?}"),
         }
     }

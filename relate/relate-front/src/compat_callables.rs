@@ -42,7 +42,7 @@ use std::cell::Cell;
 use std::sync::OnceLock;
 
 use relate_core::Result;
-use relate_parser::{Clause, Expr, LocalCallableKind, LocalDefinition, Statement};
+use relate_parser::{Clause, ExprKind, LocalCallableKind, LocalDefinition, Statement};
 
 use crate::ast::tree::{walk_statement_tree, walker_error};
 
@@ -345,7 +345,7 @@ pub(crate) fn inject(
             Ok(())
         },
         &mut |expr| {
-            if let Expr::FunctionCall(call) = expr {
+            if let ExprKind::FunctionCall(call) = &expr.kind {
                 call.name
                     .with_str(|name| or_bit(&called, name, LocalCallableKind::Function));
             }

@@ -36,11 +36,15 @@ fn collect_expr_variables_matches_historical_reach() {
     // A dynamic property KEY (`n[<expr>]`) is not descended into; the
     // value side is. (Only SET/REMOVE targets parse key_expr, so build
     // the node directly.)
-    let e = Expr::Property(Box::new(relate_parser::PropertyAccess {
-        expr: Expr::Variable(SmallName::from_name("n")),
-        property: SmallName::from_name(""),
-        key_expr: Some(Expr::Variable(SmallName::from_name("k"))),
-    }));
+    let e = Expr::unspanned(ExprKind::Property(Box::new(
+        relate_parser::PropertyAccess {
+            expr: Expr::unspanned(ExprKind::Variable(SmallName::from_name("n"))),
+            property: SmallName::from_name(""),
+            key_expr: Some(Expr::unspanned(ExprKind::Variable(SmallName::from_name(
+                "k",
+            )))),
+        },
+    )));
     let mut vars = IdentHashSet::default();
     collect_expr_variables(&e, &mut vars);
     assert!(vars.contains(&SmallName::from("n")));
@@ -88,11 +92,13 @@ fn contains_aggregation_matches_historical_reach() {
         "RETURN collect(x)[0]"
     )));
     // Nor one hiding in a dynamic property key.
-    let e = Expr::Property(Box::new(relate_parser::PropertyAccess {
-        expr: Expr::Variable(SmallName::from_name("n")),
-        property: SmallName::from_name(""),
-        key_expr: Some(Expr::CountStar),
-    }));
+    let e = Expr::unspanned(ExprKind::Property(Box::new(
+        relate_parser::PropertyAccess {
+            expr: Expr::unspanned(ExprKind::Variable(SmallName::from_name("n"))),
+            property: SmallName::from_name(""),
+            key_expr: Some(Expr::unspanned(ExprKind::CountStar)),
+        },
+    )));
     assert!(!contains_aggregation(&e));
 }
 

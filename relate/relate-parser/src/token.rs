@@ -561,6 +561,12 @@ pub struct Token<'a> {
     pub literal: Cow<'a, str>,
     pub line: usize,
     pub col: usize,
+    /// Byte offset of the token's first byte in the text the lexer was given
+    /// (statement-relative, ADR-0800). `0` for a synthesized token.
+    pub offset: u32,
+    /// Byte offset one past the token's last byte (`offset == end` for a
+    /// synthesized token).
+    pub end: u32,
     /// Optional symbolic openCypher-TCK error-*detail* name carried by a
     /// [`TokenType::Error`] token (e.g. `"InvalidNumberLiteral"`,
     /// `"InvalidUnicodeLiteral"`). The parser propagates it onto the
@@ -595,8 +601,18 @@ impl<'a> Token<'a> {
             literal: literal.into(),
             line,
             col,
+            offset: 0,
+            end: 0,
             detail: None,
         }
+    }
+
+    /// The token with its source byte range set (the lexer's one place that
+    /// knows where a token sits).
+    pub(crate) fn with_range(mut self, offset: u32, end: u32) -> Self {
+        self.offset = offset;
+        self.end = end;
+        self
     }
 
     /// Build a [`TokenType::Error`] token tagged with a TCK error-detail name
@@ -612,6 +628,8 @@ impl<'a> Token<'a> {
             literal: literal.into(),
             line,
             col,
+            offset: 0,
+            end: 0,
             detail: Some(detail),
         }
     }

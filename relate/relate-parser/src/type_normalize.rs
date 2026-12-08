@@ -185,7 +185,7 @@ pub fn render_canon(t: &CanonType) -> String {
             .collect::<Vec<_>>()
             .join(" | "),
     };
-    if t.not_null && !matches!(t.kind, CanonKind::Predefined(PredefinedKind::Nothing)) {
+    if t.not_null && !matches!(&t.kind, CanonKind::Predefined(PredefinedKind::Nothing)) {
         format!("{base} NOT NULL")
     } else {
         base
@@ -202,10 +202,10 @@ fn is_subtype(a: &CanonType, b: &CanonType) -> bool {
     if a == b {
         return true;
     }
-    if matches!(b.kind, CanonKind::Predefined(PredefinedKind::Any)) {
+    if matches!(&b.kind, CanonKind::Predefined(PredefinedKind::Any)) {
         return true;
     }
-    if matches!(a.kind, CanonKind::Predefined(PredefinedKind::Nothing)) {
+    if matches!(&a.kind, CanonKind::Predefined(PredefinedKind::Nothing)) {
         return true;
     }
     if let CanonKind::Union(ma) = &a.kind {
@@ -214,9 +214,9 @@ fn is_subtype(a: &CanonType, b: &CanonType) -> bool {
     if let CanonKind::Union(mb) = &b.kind {
         return mb.iter().any(|m| is_subtype(a, m));
     }
-    if matches!(a.kind, CanonKind::Predefined(PredefinedKind::Null)) {
-        return matches!(b.kind, CanonKind::Predefined(PredefinedKind::Null))
-            || (!b.not_null && !matches!(b.kind, CanonKind::Predefined(PredefinedKind::Nothing)));
+    if matches!(&a.kind, CanonKind::Predefined(PredefinedKind::Null)) {
+        return matches!(&b.kind, CanonKind::Predefined(PredefinedKind::Null))
+            || (!b.not_null && !matches!(&b.kind, CanonKind::Predefined(PredefinedKind::Nothing)));
     }
     match (&a.kind, &b.kind) {
         (CanonKind::Predefined(ka), CanonKind::Predefined(kb)) => {
@@ -234,7 +234,7 @@ fn is_subtype(a: &CanonType, b: &CanonType) -> bool {
 /// nullable" rule. `NOTHING` never triggers it -- it isn't "nullable" in
 /// the sense of containing the null value, it contains no values at all.
 fn is_nullable_trigger(t: &CanonType) -> bool {
-    !t.not_null && !matches!(t.kind, CanonKind::Predefined(PredefinedKind::Nothing))
+    !t.not_null && !matches!(&t.kind, CanonKind::Predefined(PredefinedKind::Nothing))
 }
 
 /// Removes exact duplicates and members that are a strict subtype of a
@@ -330,7 +330,7 @@ pub fn normalize_union(components: Vec<CanonType>) -> CanonType {
 
     if flat.iter().any(is_nullable_trigger) {
         for m in &mut flat {
-            if !matches!(m.kind, CanonKind::Predefined(PredefinedKind::Nothing)) {
+            if !matches!(&m.kind, CanonKind::Predefined(PredefinedKind::Nothing)) {
                 m.not_null = false;
             }
         }
@@ -456,13 +456,13 @@ fn is_disallowed_property_kind(k: PredefinedKind) -> bool {
 /// to standalone property type *constraints*, not a node/edge type's own
 /// declared properties).
 pub fn validate_list_element(list_canon: &CanonType, elem: &CanonType) -> Result<(), String> {
-    if matches!(elem.kind, CanonKind::Union(_)) {
+    if matches!(&elem.kind, CanonKind::Union(_)) {
         return Err(format!(
             "Invalid property type `{}`. Lists cannot have a union of types as an inner type.",
             render_canon(list_canon)
         ));
     }
-    if matches!(elem.kind, CanonKind::List(_)) {
+    if matches!(&elem.kind, CanonKind::List(_)) {
         return Err(format!(
             "Invalid property type `{}`. Lists cannot have a list as an inner type.",
             render_canon(list_canon)
@@ -470,7 +470,7 @@ pub fn validate_list_element(list_canon: &CanonType, elem: &CanonType) -> Result
     }
     // CIP-216 Negative 4: a list of vectors is not a supported property
     // type, regardless of the vector's own NOT NULL/coordinate/dimension.
-    if matches!(elem.kind, CanonKind::Vector { .. }) {
+    if matches!(&elem.kind, CanonKind::Vector { .. }) {
         return Err(format!(
             "{} is not supported in property type constraints. A list in this position \
              cannot have VECTOR as an inner type.",

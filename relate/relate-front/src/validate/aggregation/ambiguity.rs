@@ -11,7 +11,7 @@
 use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
-use relate_parser::Expr;
+use relate_parser::{Expr, ExprKind};
 
 use super::collect_non_agg_variables;
 use crate::agg::contains_aggregation;
@@ -35,7 +35,7 @@ impl GroupingKeys {
             vars: grouping_key_vars(key_exprs),
             // ADR-0198 ruling 1: a `*` item carries every in-scope variable
             // as a grouping key.
-            star: key_exprs.iter().any(|k| matches!(k, Expr::Star)),
+            star: key_exprs.iter().any(|k| matches!(&k.kind, ExprKind::Star)),
         }
     }
 

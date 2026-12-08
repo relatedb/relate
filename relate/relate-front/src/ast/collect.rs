@@ -16,8 +16,8 @@ use crate::ident_hash::{IdentBuildHasher, IdentHashMap, IdentHashSet};
 
 use relate_error::EngineError;
 use relate_parser::{
-    Clause, Expr, InterpPart, MatchClause, PatternElement, PatternPath, ReturnItem, Statement,
-    UnionPart,
+    Clause, Expr, ExprKind, InterpPart, MatchClause, PatternElement, PatternPath, ReturnItem,
+    Statement, UnionPart,
 };
 
 use super::naming::{effective_name, item_variable};
@@ -42,10 +42,10 @@ pub(crate) fn clause_patterns(clause: &Clause) -> Option<&[PatternPath]> {
 /// comprehension. The one expression→pattern mapping the shape rules and
 /// the traversal-bound scan read instead of re-spelling the match.
 pub(crate) fn pattern_of_expr(expr: &Expr) -> Option<&PatternPath> {
-    match expr {
-        Expr::ShortestPath(shortest) => Some(&shortest.pattern),
-        Expr::PatternPredicate(predicate) => Some(&predicate.pattern),
-        Expr::PatternComprehension(comprehension) => Some(&comprehension.pattern),
+    match &expr.kind {
+        ExprKind::ShortestPath(shortest) => Some(&shortest.pattern),
+        ExprKind::PatternPredicate(predicate) => Some(&predicate.pattern),
+        ExprKind::PatternComprehension(comprehension) => Some(&comprehension.pattern),
         _ => None,
     }
 }
@@ -162,9 +162,9 @@ pub(crate) fn distance_metric_arg_index(name: &str) -> Option<usize> {
 /// without *being* reads — every reach (the scope reach and the
 /// whole-tree mention reach) excludes them.
 fn lexical_identity_excluded(parent: &Expr, child: &Expr) -> bool {
-    match parent {
-        Expr::Property(p) => !std::ptr::eq(child, &p.expr),
-        Expr::FunctionCall(fc) => match fc.name.with_str(distance_metric_arg_index) {
+    match &parent.kind {
+        ExprKind::Property(p) => !std::ptr::eq(child, &p.expr),
+        ExprKind::FunctionCall(fc) => match fc.name.with_str(distance_metric_arg_index) {
             Some(metric) => fc.args.get(metric).is_some_and(|a| std::ptr::eq(child, a)),
             None => false,
         },
@@ -181,33 +181,33 @@ pub(crate) fn expr_child_reaches_scope(parent: &Expr, child: &Expr) -> bool {
     if lexical_identity_excluded(parent, child) {
         return false;
     }
-    match parent {
+    match &parent.kind {
         // The property's value side and a call's non-metric arguments —
         // the children the lexical-identity predicate did not exclude.
-        Expr::Property(_)
-        | Expr::FunctionCall(_)
-        | Expr::Binary(_)
-        | Expr::Comparison(_)
-        | Expr::Unary(_)
-        | Expr::List(_)
-        | Expr::PathConstruct(_)
-        | Expr::Paren(_)
-        | Expr::Subscript(_)
-        | Expr::In(_)
-        | Expr::IsNull(_)
-        | Expr::IsType(_)
-        | Expr::IsNormalized(_)
-        | Expr::ChronologicalCompare(_)
-        | Expr::StringMatch(_)
-        | Expr::Case(_)
-        | Expr::HasLabel(_)
-        | Expr::Map(_) => true,
+        ExprKind::Property(_)
+        | ExprKind::FunctionCall(_)
+        | ExprKind::Binary(_)
+        | ExprKind::Comparison(_)
+        | ExprKind::Unary(_)
+        | ExprKind::List(_)
+        | ExprKind::PathConstruct(_)
+        | ExprKind::Paren(_)
+        | ExprKind::Subscript(_)
+        | ExprKind::In(_)
+        | ExprKind::IsNull(_)
+        | ExprKind::IsType(_)
+        | ExprKind::IsNormalized(_)
+        | ExprKind::ChronologicalCompare(_)
+        | ExprKind::StringMatch(_)
+        | ExprKind::Case(_)
+        | ExprKind::HasLabel(_)
+        | ExprKind::Map(_) => true,
         // CIP-261: embeds are full expressions and must be walked.
-        Expr::StringInterp(parts) => parts
+        ExprKind::StringInterp(parts) => parts
             .iter()
             .any(|part| matches!(part, InterpPart::Interp(e) if std::ptr::eq(child, e.as_ref()))),
         // CIP-272: a map comprehension's source, key, and value expressions.
-        Expr::MapComprehension(mc) => {
+        ExprKind::MapComprehension(mc) => {
             std::ptr::eq(child, &mc.source_expr)
                 || std::ptr::eq(child, &mc.key_expr)
                 || std::ptr::eq(child, &mc.value_expr)
@@ -218,7 +218,7 @@ pub(crate) fn expr_child_reaches_scope(parent: &Expr, child: &Expr) -> bool {
 
 pub(crate) fn collect_expr_variables(expr: &Expr, vars: &mut IdentHashSet<SmallName>) {
     let mut visit = |node: &Expr| {
-        if let Expr::Variable(v) = node {
+        if let ExprKind::Variable(v) = &node.kind {
             vars.insert(v.clone());
         }
         Ok(())
@@ -254,7 +254,7 @@ pub(crate) fn expr_mentions_variable(expr: &Expr, name: &SmallName) -> bool {
     crate::ast::tree::expr_contains(
         expr,
         |parent, child| !lexical_identity_excluded(parent, child),
-        |node| matches!(node, Expr::Variable(v) if v == name),
+        |node| matches!(&node.kind, ExprKind::Variable(v) if v == name),
         crate::ast::tree::SubqueryDescent::Enter,
     )
 }
@@ -434,13 +434,13 @@ struct DefinedNamesVisitor {
 
 impl ScopedExprVisitor for DefinedNamesVisitor {
     fn enter_expr(&mut self, expr: &Expr) -> Result<(), EngineError> {
-        match expr {
-            Expr::Variable(v) => {
+        match &expr.kind {
+            ExprKind::Variable(v) => {
                 if !self.binders.shadows(v) {
                     self.vars.insert(v.clone());
                 }
             }
-            Expr::MapProjection(projection) => {
+            ExprKind::MapProjection(projection) => {
                 for item in &projection.items {
                     if let relate_parser::MapProjectionItem::Variable(name) = item {
                         if !self.binders.shadows(name) {

@@ -415,7 +415,7 @@ impl<'a> Parser<'a> {
                 group_by: None,
                 distinct: false,
                 items: vec![ReturnItem {
-                    expr: Expr::Star,
+                    expr: Expr::unspanned(ExprKind::Star),
                     alias: None,
                     all: true,
                     source_text: None,

@@ -4,7 +4,7 @@
 //! detector loop fails it closed when the opt-in is off.
 
 use relate_error::EngineError;
-use relate_parser::{Clause, Expr, Statement};
+use relate_parser::{Clause, ExprKind, Statement};
 
 use super::{statement_any_clause, statement_any_expr};
 
@@ -28,9 +28,9 @@ pub(crate) fn statement_uses_float16_coordinate_types(
     if statement_any_clause(stmt, clause_uses_float16_property_type)? {
         return Ok(true);
     }
-    statement_any_expr(stmt, |expr| match expr {
-        Expr::IsType(is_type) => type_uses_float16(&is_type.type_expr),
-        Expr::FunctionCall(call) => is_float16_vector_constructor(call),
+    statement_any_expr(stmt, |expr| match &expr.kind {
+        ExprKind::IsType(is_type) => type_uses_float16(&is_type.type_expr),
+        ExprKind::FunctionCall(call) => is_float16_vector_constructor(call),
         _ => false,
     })
 }
@@ -54,9 +54,8 @@ fn is_float16_vector_constructor(call: &relate_parser::FunctionCallExpr) -> bool
     if !call.name.with_str(|n| n.eq_ignore_ascii_case("vector")) || call.args.len() != 3 {
         return false;
     }
-    matches!(
-        &call.args[2],
-        Expr::Literal(relate_parser::LiteralValue::String(name))
+    matches!(&call.args[2].kind,
+        ExprKind::Literal(relate_parser::LiteralValue::String(name))
             if relate_parser::VectorCoordKind::from_alias(name).is_some_and(is_float16_family)
     )
 }

@@ -15,6 +15,7 @@ mod keyword_aliases;
 mod keyword_label_names;
 mod keyword_map_keys;
 mod keyword_variables;
+mod keyword_variables_probes;
 mod label_expressions;
 mod let_filter;
 mod literals;
@@ -24,6 +25,7 @@ mod next;
 mod patterns;
 mod qpp;
 mod schema;
+mod spans;
 mod statements;
 mod strings;
 mod subqueries;
@@ -55,8 +57,8 @@ fn unsupported_admin_commands() -> impl Iterator<Item = (&'static str, &'static 
 fn is_type_of(query: &str) -> IsTypeExpr {
     let stmt = parse(query).unwrap();
     match &stmt.clauses[0] {
-        Clause::Return(r) => match &r.items[0].expr {
-            Expr::IsType(it) => (**it).clone(),
+        Clause::Return(r) => match &r.items[0].expr.kind {
+            ExprKind::IsType(it) => (**it).clone(),
             other => panic!("expected IsType, got {other:?}"),
         },
         other => panic!("expected Return, got {other:?}"),
@@ -79,7 +81,7 @@ fn interp_parts(q: &str) -> Vec<InterpPart> {
     let Clause::Return(r) = &stmt.clauses[0] else {
         panic!("expected Return");
     };
-    let Expr::StringInterp(parts) = &r.items[0].expr else {
+    let ExprKind::StringInterp(parts) = &r.items[0].expr.kind else {
         panic!("expected StringInterp, got {:?}", r.items[0].expr);
     };
     parts.clone()
@@ -251,14 +253,14 @@ fn return_expr(s: &Statement) -> &Expr {
 fn is_plain_label(e: &Option<Expr>) -> bool {
     matches!(
         e.as_ref(),
-        Some(Expr::HasLabel(h)) if matches!(&h.label_expr, LabelExpr::Label(_))
+        Some(Expr { kind: ExprKind::HasLabel(h), .. }) if matches!(&h.label_expr, LabelExpr::Label(_))
     )
 }
 
 /// Whether a comprehension's map expression is a map projection — the
 /// one spelling every comprehension-split test asserts with.
 fn is_map_projection(e: &Expr) -> bool {
-    matches!(e, Expr::MapProjection(_))
+    matches!(&e.kind, ExprKind::MapProjection(_))
 }
 
 /// ADR-0191's probe fixture covers all four name groups and every row id

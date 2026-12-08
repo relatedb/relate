@@ -57,7 +57,7 @@ use std::num::NonZeroU16;
 use relate_core::{temporal::TemporalKind, LiteralValueKind, StaticArgKind};
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Expr, LiteralValue};
+use relate_parser::{Expr, ExprKind, LiteralValue};
 
 use crate::agg::{aggregate_kind, misshapen_aggregate, AggregateKind};
 use crate::ast::tree::unparen;
@@ -362,7 +362,7 @@ pub(super) fn derived_type(expr: &Expr) -> Option<DerivedType> {
 /// through the same environment.
 pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedType> {
     let expr = unparen(expr);
-    match expr {
+    match &expr.kind {
         // An aggregating call carries its kind's own return
         // ([`aggregate_return`]): a projection item's boolean operands are
         // typed by it (live 2026.10.2), while every position the
@@ -377,7 +377,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // the percentile pair's after it, so the one guard covers both.
         // A non-aggregating call with an argument count its own
         // contracts refuse declines the same way.
-        Expr::FunctionCall(call) => {
+        ExprKind::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
             if let Some(kind) = aggregate_kind(&name) {
                 if misshapen_aggregate(call).is_some() {
@@ -393,16 +393,15 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // `count(*)`: the star spelling of `count`'s kind-keyed return —
         // the same row the call arm reads, so count's Integer is decided
         // once.
-        Expr::CountStar => aggregate_return(AggregateKind::Count, &[], env),
-        Expr::Variable(name) => env(name),
+        ExprKind::CountStar => aggregate_return(AggregateKind::Count, &[], env),
+        ExprKind::Variable(name) => env(name),
         // A static field read off a LOAD CSV row: every value of the row
         // is a String, so the read derives String. Any other property
         // read stays undecided.
-        Expr::Property(access)
+        ExprKind::Property(access)
             if access.key_expr.is_none()
-                && matches!(
-                    unparen(&access.expr),
-                    Expr::Variable(name) if env(name) == Some(DerivedType::CsvRow)
+                && matches!(&unparen(&access.expr).kind,
+                    ExprKind::Variable(name) if env(name) == Some(DerivedType::CsvRow)
                 ) =>
         {
             Some(DerivedType::Kind(StaticArgKind::String))
@@ -411,7 +410,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // value's full kind — a list keeps its element decoration, as
         // the literal it stands for does; a caller's parameter falls to
         // the literal lattice, which declines it.
-        Expr::Parameter(name) => match relate_core::auto_literal(name) {
+        ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
             Some(value) => Some(DerivedType::Kind(StaticArgKind::of_literal_value(&value))),
             None => literal_type(expr),
         },
@@ -420,7 +419,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // slice the list itself — live 2026.10.1 types both whatever the
         // index (`['a'][5] * 2` names String; ADR-0789). A map base, a
         // heterogeneous list or an undecided one declines.
-        Expr::Subscript(sub) => {
+        ExprKind::Subscript(sub) => {
             let element = element_type(&sub.expr, env)?;
             Some(DerivedType::Kind(if sub.slice {
                 StaticArgKind::List(Some(element))
@@ -432,10 +431,12 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // (the one fold `element_type` spells) — a heterogeneous or
         // empty list stays element-less, exactly as its operand-lattice
         // twin does.
-        Expr::List(_) => Some(DerivedType::Kind(StaticArgKind::List(element_type(
+        ExprKind::List(_) => Some(DerivedType::Kind(StaticArgKind::List(element_type(
             expr, env,
         )))),
-        Expr::Unary(unary) if is_negate_operator(unary.op) || is_unary_plus_operator(unary.op) => {
+        ExprKind::Unary(unary)
+            if is_negate_operator(unary.op) || is_unary_plus_operator(unary.op) =>
+        {
             operand_type(&unary.expr, env)
                 .domain()?
                 .within(NUMBER)
@@ -444,7 +445,7 @@ pub(super) fn derived_type_in(expr: &Expr, env: TypeEnv<'_>) -> Option<DerivedTy
         // The one operator dispatch: an arithmetic operator is
         // [`ArithmeticOp`]'s, every other binary operator (the boolean
         // ones) the literal lattice's.
-        Expr::Binary(binary) => match ArithmeticOp::of(binary.op) {
+        ExprKind::Binary(binary) => match ArithmeticOp::of(binary.op) {
             Some(op) => arithmetic_type(op, &binary.left, &binary.right, env),
             None => literal_type(expr),
         },
@@ -506,8 +507,8 @@ fn call_return_type(name: &str, args: &[Expr], env: TypeEnv<'_>) -> Option<Deriv
 /// shape — a heterogeneous, empty or undecided list carries no element
 /// type.
 pub(super) fn element_type(list: &Expr, env: TypeEnv<'_>) -> Option<Box<StaticArgKind>> {
-    match unparen(list) {
-        Expr::List(items) => StaticArgKind::uniform_element(
+    match &unparen(list).kind {
+        ExprKind::List(items) => StaticArgKind::uniform_element(
             items
                 .iter()
                 .map(|item| derived_type_in(item, env).and_then(kind_of)),
@@ -583,13 +584,13 @@ impl OperandType {
 /// undecided. A null-typed operand stands for every member too:
 /// arithmetic over it answers null, which a boolean position admits.
 fn operand_type(operand: &Expr, env: TypeEnv<'_>) -> OperandType {
-    match unparen(operand) {
-        Expr::Literal(LiteralValue::Null) => OperandType::Any,
+    match &unparen(operand).kind {
+        ExprKind::Literal(LiteralValue::Null) => OperandType::Any,
         // A property read stays unconstrained unless the base's carried
         // type decides it (a LOAD CSV row's field is a String).
-        Expr::Property(_) if derived_type_in(operand, env).is_none() => OperandType::Any,
-        Expr::Parameter(name) if relate_core::auto_literal(name).is_none() => OperandType::Any,
-        other => match derived_type_in(other, env) {
+        ExprKind::Property(_) if derived_type_in(operand, env).is_none() => OperandType::Any,
+        ExprKind::Parameter(name) if relate_core::auto_literal(name).is_none() => OperandType::Any,
+        _ => match derived_type_in(unparen(operand), env) {
             Some(DerivedType::Kind(StaticArgKind::Null)) => OperandType::Any,
             Some(DerivedType::Kind(kind)) => {
                 TypeUnion::of_kind(&kind).map_or(OperandType::Outside(kind), OperandType::Members)
@@ -684,7 +685,7 @@ fn pair_result(op: ArithmeticOp, left: TypeMember, right: TypeMember) -> Option<
 /// expression node answers its own operator through
 /// [`arithmetic_node_mismatch`].
 pub(super) fn arithmetic_operand_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
-    let Expr::Binary(binary) = unparen(expr) else {
+    let ExprKind::Binary(binary) = &unparen(expr).kind else {
         return None;
     };
     arithmetic_node_mismatch(expr, env)
@@ -701,7 +702,7 @@ pub(super) fn arithmetic_operand_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Opti
 /// overflowing literal pair), so the scope-ordered pass reads this at
 /// every node.
 pub(super) fn arithmetic_node_mismatch(expr: &Expr, env: TypeEnv<'_>) -> Option<EngineError> {
-    let Expr::Binary(binary) = unparen(expr) else {
+    let ExprKind::Binary(binary) = &unparen(expr).kind else {
         return None;
     };
     let op = ArithmeticOp::of(binary.op).filter(|op| *op != ArithmeticOp::Add)?;

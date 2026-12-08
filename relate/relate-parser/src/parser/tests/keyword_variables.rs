@@ -13,7 +13,7 @@ use super::*;
 use relate_names::SmallName;
 
 /// The first node pattern of the leading MATCH clause.
-fn first_node(s: &Statement) -> &NodePattern {
+pub(super) fn first_node(s: &Statement) -> &NodePattern {
     match &match_clause(s).pattern[0].elements[0] {
         PatternElement::Node(n) => n,
         other => panic!("expected a node pattern, got {other:?}"),
@@ -21,7 +21,7 @@ fn first_node(s: &Statement) -> &NodePattern {
 }
 
 /// The relationship pattern of the leading MATCH clause.
-fn second_rel(s: &Statement) -> &RelPattern {
+pub(super) fn second_rel(s: &Statement) -> &RelPattern {
     match &match_clause(s).pattern[0].elements[1] {
         PatternElement::Relationship(r) => r,
         other => panic!("expected a relationship pattern, got {other:?}"),
@@ -69,15 +69,15 @@ fn foreach_variable(s: &Statement) -> SmallName {
 }
 
 fn list_comprehension_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::ListComprehension(lc) => lc.variable.clone(),
+    match &return_expr(s).kind {
+        ExprKind::ListComprehension(lc) => lc.variable.clone(),
         other => panic!("expected a list comprehension, got {other:?}"),
     }
 }
 
 fn pattern_comprehension_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::PatternComprehension(pc) => match &pc.pattern.elements[0] {
+    match &return_expr(s).kind {
+        ExprKind::PatternComprehension(pc) => match &pc.pattern.elements[0] {
             PatternElement::Node(n) => n.variable.clone().expect("node variable"),
             other => panic!("expected a node pattern, got {other:?}"),
         },
@@ -86,8 +86,8 @@ fn pattern_comprehension_variable(s: &Statement) -> SmallName {
 }
 
 fn pattern_comprehension_path_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::PatternComprehension(pc) => pc
+    match &return_expr(s).kind {
+        ExprKind::PatternComprehension(pc) => pc
             .path_variable
             .clone()
             .expect("pattern comprehension path variable"),
@@ -96,43 +96,43 @@ fn pattern_comprehension_path_variable(s: &Statement) -> SmallName {
 }
 
 fn quantifier_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::Quantifier(q) => q.variable.clone(),
+    match &return_expr(s).kind {
+        ExprKind::Quantifier(q) => q.variable.clone(),
         other => panic!("expected a quantifier, got {other:?}"),
     }
 }
 
 fn reduce_accumulator(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::Reduce(r) => r.accumulator.clone(),
+    match &return_expr(s).kind {
+        ExprKind::Reduce(r) => r.accumulator.clone(),
         other => panic!("expected a reduce(), got {other:?}"),
     }
 }
 
 fn reduce_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::Reduce(r) => r.variable.clone(),
+    match &return_expr(s).kind {
+        ExprKind::Reduce(r) => r.variable.clone(),
         other => panic!("expected a reduce(), got {other:?}"),
     }
 }
 
 fn allreduce_accumulator(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::AllReduce(r) => r.accumulator.clone(),
+    match &return_expr(s).kind {
+        ExprKind::AllReduce(r) => r.accumulator.clone(),
         other => panic!("expected an allReduce(), got {other:?}"),
     }
 }
 
 fn allreduce_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::AllReduce(r) => r.variable.clone(),
+    match &return_expr(s).kind {
+        ExprKind::AllReduce(r) => r.variable.clone(),
         other => panic!("expected an allReduce(), got {other:?}"),
     }
 }
 
 fn map_comprehension_value_variable(s: &Statement) -> SmallName {
-    match return_expr(s) {
-        Expr::MapComprehension(mc) => mc.value_var.clone(),
+    match &return_expr(s).kind {
+        ExprKind::MapComprehension(mc) => mc.value_var.clone(),
         other => panic!("expected a map comprehension, got {other:?}"),
     }
 }
@@ -253,7 +253,13 @@ fn test_inline_element_where_keeps_its_meaning() {
     let node = first_node(&stmt);
     assert_eq!(node.variable, None);
     assert!(
-        matches!(node.where_expr, Some(Expr::Comparison(_))),
+        matches!(
+            node.where_expr,
+            Some(Expr {
+                kind: ExprKind::Comparison(_),
+                ..
+            })
+        ),
         "{node:?}"
     );
 
@@ -264,7 +270,10 @@ fn test_inline_element_where_keeps_its_meaning() {
     assert!(
         matches!(
             rel.where_expr,
-            Some(Expr::Literal(LiteralValue::Bool(true)))
+            Some(Expr {
+                kind: ExprKind::Literal(LiteralValue::Bool(true)),
+                ..
+            })
         ),
         "{rel:?}"
     );
@@ -277,7 +286,10 @@ fn test_inline_element_where_keeps_its_meaning() {
     assert!(
         matches!(
             node.where_expr,
-            Some(Expr::Literal(LiteralValue::Bool(true)))
+            Some(Expr {
+                kind: ExprKind::Literal(LiteralValue::Bool(true)),
+                ..
+            })
         ),
         "{node:?}"
     );
@@ -289,7 +301,10 @@ fn test_inline_element_where_keeps_its_meaning() {
     assert!(
         matches!(
             rel.where_expr,
-            Some(Expr::Literal(LiteralValue::Bool(true)))
+            Some(Expr {
+                kind: ExprKind::Literal(LiteralValue::Bool(true)),
+                ..
+            })
         ),
         "{rel:?}"
     );
@@ -514,13 +529,16 @@ fn test_is_label_starter_lookahead_is_shared_and_offset_aware() {
     // The expression-level reader uses the same predicate: a dynamic label
     // predicate and the `[` grouping both start a label expression.
     let stmt = parse_ok("MATCH (n) RETURN n IS $(foo) AS r");
-    match return_expr(&stmt) {
-        Expr::HasLabel(hl) => assert!(matches!(hl.label_expr, LabelExpr::Dynamic(_)), "{hl:?}"),
+    match &return_expr(&stmt).kind {
+        ExprKind::HasLabel(hl) => assert!(matches!(hl.label_expr, LabelExpr::Dynamic(_)), "{hl:?}"),
         other => panic!("expected a label predicate, got {other:?}"),
     }
     let stmt = parse_ok("MATCH (n) WHERE n IS [A] RETURN n");
     match match_clause(&stmt).where_expr.as_ref() {
-        Some(Expr::HasLabel(hl)) => {
+        Some(Expr {
+            kind: ExprKind::HasLabel(hl),
+            ..
+        }) => {
             assert_eq!(hl.label_expr, LabelExpr::Label("A".into()), "{hl:?}")
         }
         other => panic!("expected a label predicate, got {other:?}"),
@@ -607,10 +625,10 @@ fn test_doubled_is_binds_the_variable_then_introduces_the_label_spec() {
 #[test]
 fn test_true_in_list_is_a_list_comprehension() {
     let stmt = parse_ok("RETURN [true IN [1]] AS r");
-    match return_expr(&stmt) {
-        Expr::ListComprehension(lc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::ListComprehension(lc) => {
             assert_eq!(lc.variable, "true");
-            assert!(matches!(lc.list_expr, Expr::List(_)), "{lc:?}");
+            assert!(matches!(&lc.list_expr.kind, ExprKind::List(_)), "{lc:?}");
             assert!(lc.where_expr.is_none(), "{lc:?}");
             assert!(lc.map_expr.is_none(), "{lc:?}");
         }
@@ -619,11 +637,17 @@ fn test_true_in_list_is_a_list_comprehension() {
 
     // With an explicit map expression the comprehension shape is unchanged.
     let stmt = parse_ok("RETURN [true IN [1] | true] AS r");
-    match return_expr(&stmt) {
-        Expr::ListComprehension(lc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::ListComprehension(lc) => {
             assert_eq!(lc.variable, "true");
             assert!(
-                matches!(lc.map_expr, Some(Expr::Literal(LiteralValue::Bool(true)))),
+                matches!(
+                    lc.map_expr,
+                    Some(Expr {
+                        kind: ExprKind::Literal(LiteralValue::Bool(true)),
+                        ..
+                    })
+                ),
                 "{lc:?}"
             );
         }
@@ -632,18 +656,27 @@ fn test_true_in_list_is_a_list_comprehension() {
 
     // Boolean list literals keep their literal meaning.
     for q in ["RETURN [true, false] AS r", "RETURN [true] AS r"] {
-        assert!(matches!(return_expr(&parse_ok(q)), Expr::List(_)), "{q}");
+        assert!(
+            matches!(
+                return_expr(&parse_ok(q)),
+                Expr {
+                    kind: ExprKind::List(_),
+                    ..
+                }
+            ),
+            "{q}"
+        );
     }
 
     // The named existing meaning: an identifier comprehension with a WHERE
     // and a map expression is untouched.
     let stmt = parse_ok("RETURN [x IN [1] WHERE x > 0 | x] AS r");
-    match return_expr(&stmt) {
-        Expr::ListComprehension(lc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::ListComprehension(lc) => {
             assert_eq!(lc.variable, "x");
             assert!(lc.where_expr.is_some(), "{lc:?}");
             assert!(
-                matches!(lc.map_expr, Some(Expr::Variable(ref v)) if v == "x"),
+                matches!(lc.map_expr, Some(Expr { kind: ExprKind::Variable(ref v), .. }) if v == "x"),
                 "{lc:?}"
             );
         }
@@ -661,15 +694,14 @@ fn test_pattern_comprehension_path_variable_requires_a_pattern() {
     // `false` cannot start a pattern: the list-literal reading wins and
     // `true` stays the literal.
     let stmt = parse_ok("RETURN [true = false] AS r");
-    match return_expr(&stmt) {
-        Expr::List(items) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::List(items) => {
             assert_eq!(items.len(), 1, "{items:?}");
             assert!(
-                matches!(
-                    &items[0],
-                    Expr::Comparison(c)
-                        if matches!(c.left, Expr::Literal(LiteralValue::Bool(true)))
-                            && matches!(c.right, Expr::Literal(LiteralValue::Bool(false)))
+                matches!(&items[0].kind,
+                    ExprKind::Comparison(c)
+                        if matches!(&c.left.kind, ExprKind::Literal(LiteralValue::Bool(true)))
+                            && matches!(&c.right.kind, ExprKind::Literal(LiteralValue::Bool(false)))
                 ),
                 "{items:?}"
             );
@@ -681,20 +713,29 @@ fn test_pattern_comprehension_path_variable_requires_a_pattern() {
     // literal whose element compares `x`; Neo4j rejects the undefined `x`
     // only at semantic analysis).
     for q in ["RETURN [null = null] AS r", "RETURN [x = 1] AS r"] {
-        assert!(matches!(return_expr(&parse_ok(q)), Expr::List(_)), "{q}");
+        assert!(
+            matches!(
+                return_expr(&parse_ok(q)),
+                Expr {
+                    kind: ExprKind::List(_),
+                    ..
+                }
+            ),
+            "{q}"
+        );
     }
 
     // A `(` after the `=` opens the pattern-comprehension reading, with the
     // keyword as the path variable.
     let stmt = parse_ok("RETURN [MATCH = (n)-->() | n] AS r");
-    match return_expr(&stmt) {
-        Expr::PatternComprehension(pc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::PatternComprehension(pc) => {
             assert_eq!(
                 pc.path_variable.as_ref(),
                 Some(&SmallName::from_name("MATCH"))
             );
             assert!(
-                matches!(pc.map_expr, Expr::Variable(ref v) if v == "n"),
+                matches!(&pc.map_expr.kind, ExprKind::Variable(ref v) if v == "n"),
                 "{pc:?}"
             );
         }
@@ -704,8 +745,8 @@ fn test_pattern_comprehension_path_variable_requires_a_pattern() {
     // A literal spelling can still be the path variable when a pattern
     // follows (Neo4j accepts `MATCH TRUE = ()-->()` too).
     let stmt = parse_ok("RETURN [true = (n)-->() | n] AS r");
-    match return_expr(&stmt) {
-        Expr::PatternComprehension(pc) => {
+    match &return_expr(&stmt).kind {
+        ExprKind::PatternComprehension(pc) => {
             assert_eq!(
                 pc.path_variable.as_ref(),
                 Some(&SmallName::from_name("true"))
@@ -729,10 +770,13 @@ fn test_equality_after_keyword_stays_a_list_literal() {
         "RETURN [null = x] AS r",
         "RETURN [true = (1 = 1)] AS r",
     ] {
-        match return_expr(&parse_ok(q)) {
-            Expr::List(items) => {
+        match &return_expr(&parse_ok(q)).kind {
+            ExprKind::List(items) => {
                 assert_eq!(items.len(), 1, "{q}: {items:?}");
-                assert!(matches!(&items[0], Expr::Comparison(_)), "{q}: {items:?}");
+                assert!(
+                    matches!(&items[0].kind, ExprKind::Comparison(_)),
+                    "{q}: {items:?}"
+                );
             }
             other => panic!("{q}: expected a list literal, got {other:?}"),
         }
@@ -743,7 +787,10 @@ fn test_equality_after_keyword_stays_a_list_literal() {
     assert!(
         matches!(
             return_expr(&parse_ok("RETURN [true = (x)] AS r")),
-            Expr::List(_)
+            Expr {
+                kind: ExprKind::List(_),
+                ..
+            }
         ),
         "expected a list literal"
     );
@@ -756,7 +803,13 @@ fn test_equality_after_keyword_stays_a_list_literal() {
         "RETURN [p = ((n)-->()) | n] AS r",
     ] {
         assert!(
-            matches!(return_expr(&parse_ok(q)), Expr::PatternComprehension(_)),
+            matches!(
+                return_expr(&parse_ok(q)),
+                Expr {
+                    kind: ExprKind::PatternComprehension(_),
+                    ..
+                }
+            ),
             "{q}"
         );
     }
@@ -781,8 +834,8 @@ fn test_pattern_comprehension_gate_reads_the_real_grammar() {
         "RETURN [p = (n:$(x))-->() | p] AS r",
         "RETURN [p = (IS A&B)-->() | p] AS r",
     ] {
-        match return_expr(&parse_ok(q)) {
-            Expr::PatternComprehension(pc) => {
+        match &return_expr(&parse_ok(q)).kind {
+            ExprKind::PatternComprehension(pc) => {
                 assert_eq!(
                     pc.path_variable.as_ref(),
                     Some(&SmallName::from_name("p")),
@@ -809,8 +862,8 @@ fn test_pattern_comprehension_gate_reads_the_real_grammar() {
         "RETURN [p = (n)((a)-->(b))+ | p] AS r",
         "RETURN [p = ((a)-->(b))+ ((c)-->(d)){2,3} | p] AS r",
     ] {
-        match return_expr(&parse_ok(q)) {
-            Expr::PatternComprehension(pc) => {
+        match &return_expr(&parse_ok(q)).kind {
+            ExprKind::PatternComprehension(pc) => {
                 assert_eq!(
                     pc.path_variable.as_ref(),
                     Some(&SmallName::from_name("p")),
@@ -828,7 +881,13 @@ fn test_pattern_comprehension_gate_reads_the_real_grammar() {
         "RETURN [p = (n)-->() WHERE n.active | n] AS r",
     ] {
         assert!(
-            matches!(return_expr(&parse_ok(q)), Expr::PatternComprehension(_)),
+            matches!(
+                return_expr(&parse_ok(q)),
+                Expr {
+                    kind: ExprKind::PatternComprehension(_),
+                    ..
+                }
+            ),
             "{q}"
         );
     }
@@ -842,10 +901,13 @@ fn test_pattern_comprehension_gate_reads_the_real_grammar() {
         "RETURN [true = false] AS r",
         "RETURN [x = 1] AS r",
     ] {
-        match return_expr(&parse_ok(q)) {
-            Expr::List(items) => {
+        match &return_expr(&parse_ok(q)).kind {
+            ExprKind::List(items) => {
                 assert_eq!(items.len(), 1, "{q}: {items:?}");
-                assert!(matches!(&items[0], Expr::Comparison(_)), "{q}: {items:?}");
+                assert!(
+                    matches!(&items[0].kind, ExprKind::Comparison(_)),
+                    "{q}: {items:?}"
+                );
             }
             other => panic!("{q}: expected a list literal, got {other:?}"),
         }
@@ -888,85 +950,5 @@ fn pattern_comprehension_bodies_reject_juxtaposed_node_patterns() {
             "{q}: {err}"
         );
         assert_eq!((err.line, err.col), (1, col), "{q}: {err}");
-    }
-}
-
-/// A speculative `=`-probe that does not commit (the pattern parses but no
-/// `|`/`WHERE` follows, so the list-literal reading wins) must leave no
-/// parser state behind: the clause-level `label_saw_*`/`quantifier_saw_*`
-/// flags it set while reading the pattern are restored
-/// (`restore_pattern_side_effect_flags`). If they leaked, the clause-end
-/// mixing checks in `parse_clause_at_current_depth` would fire on a later
-/// label expression in the same clause. The colon-predicate fallback
-/// (`true = (n:A|B)` read as `true = (n : A|B)`) sets none of those flags
-/// itself, so a clean parse proves the probe was rolled back.
-#[test]
-fn test_failed_pattern_probe_leaves_no_clause_flags_behind() {
-    // The probe reads `(n:A|B)` as a node pattern with a GQL `|` label
-    // expression (setting `label_saw_gql_symbol`) before the missing `|`
-    // sends it back; the second item's legacy `:A:B` colon-conjunction must
-    // not then trip the InvalidLabelExpression mixing check.
-    let stmt = parse_ok("RETURN [true = (n:A|B)], [q = (m:A:B)-->() | q] AS r");
-    match return_expr(&stmt) {
-        Expr::List(items) => {
-            assert_eq!(items.len(), 1, "{items:?}");
-            assert!(matches!(&items[0], Expr::Comparison(_)), "{items:?}");
-        }
-        other => panic!("expected a list literal, got {other:?}"),
-    }
-
-    // Same rollback for `(n IS A)`, whose probe sets
-    // `label_saw_is_introducer` (the expression-level `IS` fallback does
-    // not): a leak would trip MixedIsAndColonConjunction on the `:A:B`.
-    assert!(
-        matches!(
-            return_expr(&parse_ok(
-                "RETURN [true = (n IS A)], [q = (m:A:B)-->() | q] AS r"
-            )),
-            Expr::List(_)
-        ),
-        "expected a list literal"
-    );
-
-    // The commit path is not over-restored either: two comprehensions that
-    // really parse in one clause still apply their quantifier flags, so the
-    // legacy `[*1..2]` and the GPM `->+` mix is rejected.
-    assert!(parse("RETURN [p = (a)-->+(b) | a], [q = (c)-[*1..2]->(d) | c] AS r").is_err());
-}
-
-/// ADR-0191 widened the named-path readers, so the CIP-51 "the path
-/// variable declaration must precede the mode/selector prefix" check must
-/// reject a keyword path variable after a mode prefix exactly like an
-/// identifier one.
-#[test]
-fn test_keyword_path_variable_after_mode_prefix_still_rejected() {
-    assert!(parse("MATCH WALK p = ()-->() RETURN p").is_err());
-    assert!(parse("MATCH WALK WHERE = ()-->() RETURN `WHERE`").is_err());
-}
-
-/// The spaced left head composes with a `WHERE`-named variable: the
-/// variable reading is decided inside the element (`(WHERE)` closes
-/// before the head), so `MATCH (WHERE) < - [:R] - (b)` binds `WHERE` as
-/// the node variable and reads the relationship as incoming — the same
-/// reading live Neo4j 2026.10 gives it. The spaced head never reaches the
-/// WHERE lookahead itself (see `peek_pattern_name_is_variable`); the
-/// Unicode left-head spellings compose the same way — the
-/// `oC_LeftArrowHead` character, and the ASCII `<` spaced from a
-/// `oC_Dash` head dash.
-#[test]
-fn spaced_left_head_composes_with_a_where_named_variable() {
-    for (q, want) in [
-        ("MATCH (WHERE) < - [:R] - (b) RETURN b", Direction::Left),
-        ("MATCH (WHERE) ⟨ – [:R] - (b) RETURN b", Direction::Left),
-        ("MATCH (WHERE) < – [:R] – (b) RETURN b", Direction::Left),
-        ("MATCH (WHERE) ⟨–[r]–(b) RETURN b", Direction::Left),
-    ] {
-        let stmt = parse_ok(q);
-        assert_eq!(
-            first_node(&stmt).variable.as_ref(),
-            Some(&SmallName::from_name("WHERE")),
-            "{q}"
-        );
-        assert_eq!(second_rel(&stmt).direction, want, "{q}");
     }
 }

@@ -10,7 +10,7 @@ use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, PatternElement, Statement};
+use relate_parser::{Clause, Expr, ExprKind, PatternElement, Statement};
 
 use super::delete::check_delete_expr;
 use super::scope::{leading_import_form, ExprScope};
@@ -590,9 +590,11 @@ fn reject_merge_subquery_expressions(mc: &relate_parser::MergeClause) -> Result<
         let mut found = false;
         walk_expr(expr, &mut |node| {
             found |= matches!(
-                node,
-                Expr::ExistsSubquery(_) | Expr::CountSubquery(_) | Expr::CollectSubquery(_)
-            ) || (set_value && matches!(node, Expr::PatternComprehension(_)));
+                &node.kind,
+                ExprKind::ExistsSubquery(_)
+                    | ExprKind::CountSubquery(_)
+                    | ExprKind::CollectSubquery(_)
+            ) || (set_value && matches!(&node.kind, ExprKind::PatternComprehension(_)));
             Ok(())
         })?;
         if found {
@@ -675,7 +677,7 @@ fn check_write_item(
 ) -> Result<(), EngineError> {
     check_dynamic_label_expressions(labels, scope)?;
     if let Some(prop) = property {
-        if let Expr::Variable(var_name) = &prop.expr {
+        if let ExprKind::Variable(var_name) = &prop.expr.kind {
             check_name_defined(var_name, scope)?;
         }
     } else if let Some(var_name) = variable {
@@ -701,12 +703,12 @@ fn check_dynamic_label_expressions(
 
 /// Find the root variable name from an expression (traversing property access and subscripts).
 fn find_root_variable(expr: &Expr) -> Option<SmallName> {
-    match expr {
-        Expr::Variable(v) => Some(v.clone()),
-        Expr::Property(p) => find_root_variable(&p.expr),
-        Expr::Subscript(s) => find_root_variable(&s.expr),
-        Expr::Paren(inner) => find_root_variable(inner),
-        Expr::StringInterp(parts) => interp_embeds(parts).find_map(find_root_variable),
+    match &expr.kind {
+        ExprKind::Variable(v) => Some(v.clone()),
+        ExprKind::Property(p) => find_root_variable(&p.expr),
+        ExprKind::Subscript(s) => find_root_variable(&s.expr),
+        ExprKind::Paren(inner) => find_root_variable(inner),
+        ExprKind::StringInterp(parts) => interp_embeds(parts).find_map(find_root_variable),
         _ => None,
     }
 }

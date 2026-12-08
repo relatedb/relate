@@ -25,7 +25,7 @@ use relate_names::SmallName;
 
 use relate_error::{EngineError, ErrorKind};
 use relate_parser::{
-    CallSubqueryClause, Clause, CreateClause, Expr, ForeachClause, LiteralValue, MatchClause,
+    CallSubqueryClause, Clause, CreateClause, ExprKind, ForeachClause, LiteralValue, MatchClause,
     MergeClause, ReturnItem, Statement, WithClause,
 };
 
@@ -240,15 +240,15 @@ pub(crate) fn projected_var_types(
         // an expression whose kind is decided per row (a function call,
         // `coalesce(b, c)`, …) leaves the name unconstrained — absent,
         // not `Scalar`.
-        let kind = match effective_expr(item) {
-            Expr::Variable(v) => bound.get(v).copied()?,
-            Expr::Literal(LiteralValue::Null) => return None,
+        let kind = match &effective_expr(item).kind {
+            ExprKind::Variable(v) => bound.get(v).copied()?,
+            ExprKind::Literal(LiteralValue::Null) => return None,
             // Known scalar types: literals, list literals, map literals.
             // These definitely can't be nodes or relationships.
-            Expr::Literal(_) | Expr::List(_) | Expr::Map(_) => VarType::Scalar,
+            ExprKind::Literal(_) | ExprKind::List(_) | ExprKind::Map(_) => VarType::Scalar,
             // The literal a plan-cache placeholder replaced. Null still
             // constrains nothing.
-            Expr::Parameter(name) => match relate_core::auto_literal(name) {
+            ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
                 Some(value) if !value.is_null() => VarType::Scalar,
                 _ => return None,
             },
@@ -457,7 +457,7 @@ pub(super) enum LegacyImportForm {
 /// empty list). The variable test reads [`effective_expr`] —
 /// paren-transparent (LABS-1615/1616): `CALL { WITH (n) ... }` imports
 /// `n`, the paren-free spelling of `WITH n`, the lowered item being the
-/// bare variable. A star item is the `Expr::Star` marker and cannot match
+/// bare variable. A star item is the `ExprKind::Star` marker and cannot match
 /// the variable arm, so the AST invariant (`all` ⇒ `Star`) needs no
 /// explicit guard here.
 fn legacy_import_form(items: &[ReturnItem]) -> Option<LegacyImportForm> {

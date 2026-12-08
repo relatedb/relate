@@ -25,84 +25,114 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_or(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let mut left = self.parse_xor()?;
         while self.peek_type() == TokenType::OR {
             self.next_token();
             let right = self.parse_xor()?;
-            left = Expr::Binary(Box::new(BinaryExpr {
-                left,
-                op: OR,
-                right,
-            }));
+            left = self.node(
+                ExprKind::Binary(Box::new(BinaryExpr {
+                    left,
+                    op: OR,
+                    right,
+                })),
+                start,
+            );
         }
         Ok(left)
     }
 
     pub(super) fn parse_xor(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let mut left = self.parse_and()?;
         while self.peek_type() == TokenType::XOR {
             self.next_token();
             let right = self.parse_and()?;
-            left = Expr::Binary(Box::new(BinaryExpr {
-                left,
-                op: XOR,
-                right,
-            }));
+            left = self.node(
+                ExprKind::Binary(Box::new(BinaryExpr {
+                    left,
+                    op: XOR,
+                    right,
+                })),
+                start,
+            );
         }
         Ok(left)
     }
 
     pub(super) fn parse_and(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let mut left = self.parse_not()?;
         while self.peek_type() == TokenType::AND {
             self.next_token();
             let right = self.parse_not()?;
-            left = Expr::Binary(Box::new(BinaryExpr {
-                left,
-                op: AND,
-                right,
-            }));
+            left = self.node(
+                ExprKind::Binary(Box::new(BinaryExpr {
+                    left,
+                    op: AND,
+                    right,
+                })),
+                start,
+            );
         }
         Ok(left)
     }
 
     pub(super) fn parse_not(&mut self) -> ParseResult<Expr> {
         if self.peek_type() == TokenType::NOT {
+            let start = self.start_offset();
             self.next_token();
             // ADR-0257: `NOT` chains recurse here directly, bypassing
             // `parse_expression`, so each step must count separately
             // (LABS-69).
             let expr = self.with_expr_depth(|p| p.parse_not())?;
-            return Ok(Expr::Unary(Box::new(UnaryExpr { op: NOT, expr })));
+            return Ok(self.node(
+                ExprKind::Unary(Box::new(UnaryExpr { op: NOT, expr })),
+                start,
+            ));
         }
         self.parse_comparison()
     }
 
     pub(super) fn parse_comparison(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let left = self.parse_comparison_operand()?;
 
         let Some(op) = self.take_comparison_spelling() else {
             return Ok(left);
         };
         let mut right = self.parse_comparison_operand()?;
-        let mut result = Expr::Comparison(Box::new(ComparisonExpr {
-            left,
-            op,
-            right: right.clone(),
-        }));
+        let mut result = self.node(
+            ExprKind::Comparison(Box::new(ComparisonExpr {
+                left,
+                op,
+                right: right.clone(),
+            })),
+            start,
+        );
 
         // Chained comparisons
         while let Some(next_op) = self.take_comparison_spelling() {
             let next_right = self.parse_comparison_operand()?;
-            result = Expr::Binary(Box::new(BinaryExpr {
-                left: result,
-                op: AND,
-                right: Expr::Comparison(Box::new(ComparisonExpr {
+            // The synthesized conjunct `right <op> next_right` starts where
+            // `right` does; the chain node spans the whole source so far.
+            let conjunct_start = right.span.map_or(start, |s| s.start());
+            let conjunct = self.node(
+                ExprKind::Comparison(Box::new(ComparisonExpr {
                     left: right,
                     op: next_op,
                     right: next_right.clone(),
                 })),
-            }));
+                conjunct_start,
+            );
+            result = self.node(
+                ExprKind::Binary(Box::new(BinaryExpr {
+                    left: result,
+                    op: AND,
+                    right: conjunct,
+                })),
+                start,
+            );
             right = next_right;
         }
 
@@ -127,6 +157,7 @@ impl<'a> Parser<'a> {
     /// shared with the simple-CASE `WHEN` operand; this is only the
     /// comparison chain's operand entry onto it.
     pub(super) fn parse_comparison_operand(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let left = self.parse_add_sub()?;
         // Per CIP-87's precedence rules, a string/list predicate and an
         // IS-suffix (null/type/normalized check) do not combine without
@@ -134,7 +165,12 @@ impl<'a> Parser<'a> {
         // advanced operators first and the IS-tail only when none
         // fired, at most one of them firing.
         Ok(self
-            .parse_advanced_comparison_suffix(left, Self::parse_add_sub, IsLabelPolicy::General)?
+            .parse_advanced_comparison_suffix(
+                left,
+                Some(start),
+                Self::parse_add_sub,
+                IsLabelPolicy::General,
+            )?
             .into_expr())
     }
 
@@ -259,13 +295,14 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_primary(&mut self) -> ParseResult<Expr> {
         let tok = self.peek().clone();
+        let start = tok.offset;
 
         match tok.ty {
             TokenType::Integer => {
                 self.next_token();
                 let val = parse_int_literal(&tok.literal)
                     .map_err(|error| self.int_literal_error(&tok, error, IntLiteralSite::Expression))?;
-                Ok(Expr::Literal(LiteralValue::Integer(val)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Integer(val)), start))
             }
             TokenType::Float => {
                 self.next_token();
@@ -285,48 +322,48 @@ impl<'a> Parser<'a> {
                         )
                         .with_detail("FloatingPointOverflow"));
                 }
-                Ok(Expr::Literal(LiteralValue::Float(val)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Float(val)), start))
             }
             TokenType::ObfuscatedLiteral => {
                 // The Neo4j internal obfuscated literal (preview-gated at
                 // the lexer): a dummy `false` that exists to pass semantic
                 // analysis, never meant to execute.
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::Bool(false)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Bool(false)), start))
             }
             TokenType::String => {
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::String(tok.literal.into_owned())))
+                Ok(self.node(ExprKind::Literal(LiteralValue::String(tok.literal.into_owned())), start))
             }
             TokenType::InterpString => {
                 self.next_token();
                 let parts = parse_interp_body(&tok.literal, self.options)
                     .map_err(|e| self.error_at_token(&tok, e).with_detail("UnexpectedSyntax"))?;
-                Ok(Expr::StringInterp(parts))
+                Ok(self.node(ExprKind::StringInterp(parts), start))
             }
             TokenType::TRUE => {
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::Bool(true)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Bool(true)), start))
             }
             TokenType::FALSE => {
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::Bool(false)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Bool(false)), start))
             }
             TokenType::NULL => {
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::Null))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Null), start))
             }
             TokenType::INFINITY => {
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::Float(f64::INFINITY)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Float(f64::INFINITY)), start))
             }
             TokenType::NAN => {
                 self.next_token();
-                Ok(Expr::Literal(LiteralValue::Float(f64::NAN)))
+                Ok(self.node(ExprKind::Literal(LiteralValue::Float(f64::NAN)), start))
             }
             TokenType::Parameter => {
                 self.next_token();
-                Ok(Expr::Parameter(tok.literal.into_owned()))
+                Ok(self.node(ExprKind::Parameter(tok.literal.into_owned()), start))
             }
             TokenType::LeftBracket => self.parse_list_literal(),
             TokenType::LeftBrace => self.parse_brace_primary(),
@@ -343,16 +380,21 @@ impl<'a> Parser<'a> {
                 // deliberately not accepted — ADR-0191's reference rows pin
                 // `RETURN NOT + 1` and `RETURN DISTINCT + 1` as syntax errors.
                 let expr = if self.peek_type() == TokenType::Plus {
+                    let plus_start = self.start_offset();
                     self.next_token();
-                    Expr::Unary(Box::new(UnaryExpr {
-                        op: PLUS,
-                        expr: self.parse_expression()?,
-                    }))
+                    let operand = self.parse_expression()?;
+                    self.node(
+                        ExprKind::Unary(Box::new(UnaryExpr {
+                            op: PLUS,
+                            expr: operand,
+                        })),
+                        plus_start,
+                    )
                 } else {
                     self.parse_expression()?
                 };
                 self.expect(TokenType::RightParen)?;
-                Ok(Expr::Paren(Box::new(expr)))
+                Ok(self.node(ExprKind::Paren(Box::new(expr)), start))
             }
             TokenType::COUNT => {
                 self.next_token();
@@ -361,13 +403,13 @@ impl<'a> Parser<'a> {
                     return self.parse_count_subquery();
                 }
                 if self.peek_type() != TokenType::LeftParen {
-                    return Ok(Expr::Variable(SmallName::from_name(&tok.literal)));
+                    return Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start));
                 }
                 self.next_token(); // consume (
                 if self.peek_type() == TokenType::Star {
                     self.next_token();
                     self.expect(TokenType::RightParen)?;
-                    return Ok(Expr::CountStar);
+                    return Ok(self.node(ExprKind::CountStar, start));
                 }
                 let distinct = if self.peek_type() == TokenType::DISTINCT {
                     self.next_token();
@@ -382,11 +424,14 @@ impl<'a> Parser<'a> {
                 };
                 let arg = self.parse_expression()?;
                 self.expect(TokenType::RightParen)?;
-                Ok(Expr::FunctionCall(FunctionCallExpr {
-                    name: SmallName::from_name("count"),
-                    args: vec![arg],
-                    distinct,
-                }))
+                Ok(self.node(
+                    ExprKind::FunctionCall(FunctionCallExpr {
+                        name: SmallName::from_name("count"),
+                        args: vec![arg],
+                        distinct,
+                    }),
+                    start,
+                ))
             }
             TokenType::COLLECT => {
                 self.next_token();
@@ -395,7 +440,7 @@ impl<'a> Parser<'a> {
                     return self.parse_collect_subquery();
                 }
                 if self.peek_type() != TokenType::LeftParen {
-                    return Ok(Expr::Variable(SmallName::from_name(&tok.literal)));
+                    return Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start));
                 }
                 self.next_token(); // consume (
                 self.parse_call_tail(&tok)
@@ -416,7 +461,7 @@ impl<'a> Parser<'a> {
                 // `<map projection>` (`case {name: case.name}`).
                 if !self.case_grammar_entered() {
                     self.next_token(); // consume CASE as an identifier
-                    return Ok(Expr::Variable(SmallName::from_name(&tok.literal)));
+                    return Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start));
                 }
                 self.parse_case_expr()
             }
@@ -428,9 +473,10 @@ impl<'a> Parser<'a> {
             TokenType::VECTOR => {
                 self.next_token();
                 if self.peek_type() == TokenType::LeftParen {
-                    return self.parse_vector_call();
+                    let call = self.parse_vector_call()?;
+                    return Ok(self.respan(call, start));
                 }
-                Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+                Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start))
             }
             TokenType::NODE
             | TokenType::REL
@@ -461,9 +507,9 @@ impl<'a> Parser<'a> {
                 if self.peek_type() == TokenType::LeftParen {
                     self.next_token(); // consume (
                     let args = self.parse_arg_list()?;
-                    return Ok(Expr::call(&tok.literal, args));
+                    return Ok(self.respan(Expr::call(&tok.literal, args), start));
                 }
-                Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+                Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start))
             }
             TokenType::EXISTS => {
                 self.next_token();
@@ -474,9 +520,9 @@ impl<'a> Parser<'a> {
                 if self.peek_type() == TokenType::LeftParen {
                     self.next_token();
                     let args = self.parse_arg_list()?;
-                    return Ok(Expr::call("exists", args));
+                    return Ok(self.respan(Expr::call("exists", args), start));
                 }
-                Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+                Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start))
             }
             // ADR-0191: the reduce form only applies when `(` follows; a
             // bare `REDUCE` is a plain variable reference owned by the
@@ -496,7 +542,7 @@ impl<'a> Parser<'a> {
                 // words and the DISTINCT/ALL set quantifiers their callers
                 // consume.
                 self.next_token();
-                Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+                Ok(self.node(ExprKind::Variable(SmallName::from_name(&tok.literal)), start))
             }
             _ => Err(self.error_at_token(
                 &tok,
@@ -516,11 +562,12 @@ impl<'a> Parser<'a> {
         // `{item IN list [WHERE p] | k' : v'}` are map comprehensions;
         // anything else (including `{k: v IN m}`, whose value is a
         // genuine IN expression) stays a map literal.
+        let start = self.start_offset();
         if let Some(mc) = self.try_parse_map_comprehension() {
             return Ok(mc);
         }
         let pairs = self.parse_map_literal(MapKeyGrammar::Name)?;
-        Ok(Expr::Map(pairs))
+        Ok(self.node(ExprKind::Map(pairs), start))
     }
 
     /// An `Identifier` primary: the keyword special forms (the quantifier
@@ -529,6 +576,7 @@ impl<'a> Parser<'a> {
     /// else the variable read.
     fn parse_identifier_primary(&mut self) -> ParseResult<Expr> {
         let tok = self.next_token();
+        let start = tok.offset;
         let name_lower = tok.literal.to_ascii_lowercase();
 
         // Every special form is a call shape: the name must be followed
@@ -539,41 +587,53 @@ impl<'a> Parser<'a> {
                 // Quantifiers
                 "any" | "none" | "single" => self.parse_quantifier_or_function(&tok),
                 // allReduce(acc = init, x IN list | expr, predicate)
-                "allreduce" => self.parse_allreduce_expr(),
+                "allreduce" => self.parse_allreduce_expr(start),
                 // shortestPath / allShortestPaths
                 "shortestpath" => {
                     self.next_token(); // consume (
                     let pattern = self.parse_pattern_path()?;
                     self.expect(TokenType::RightParen)?;
-                    Ok(Expr::ShortestPath(Box::new(ShortestPathExpr {
-                        pattern,
-                        all: false,
-                    })))
+                    Ok(self.node(
+                        ExprKind::ShortestPath(Box::new(ShortestPathExpr {
+                            pattern,
+                            all: false,
+                        })),
+                        start,
+                    ))
                 }
                 "allshortestpaths" => {
                     self.next_token(); // consume (
                     let pattern = self.parse_pattern_path()?;
                     self.expect(TokenType::RightParen)?;
-                    Ok(Expr::ShortestPath(Box::new(ShortestPathExpr {
-                        pattern,
-                        all: true,
-                    })))
+                    Ok(self.node(
+                        ExprKind::ShortestPath(Box::new(ShortestPathExpr { pattern, all: true })),
+                        start,
+                    ))
                 }
                 // normalize(input [, normalForm]) — the optional second
                 // argument is a bare normal-form keyword (NFC/NFD/NFKC/NFKD),
                 // not an ordinary expression (CIP-132), so it needs
                 // dedicated parsing.
-                "normalize" => self.parse_normalize_call(),
+                "normalize" => {
+                    let call = self.parse_normalize_call()?;
+                    Ok(self.respan(call, start))
+                }
                 // trim([[LEADING|TRAILING|BOTH] [trimCharacterString]
                 // FROM] input) — the GQL TRIM special form (CIP-149) is a
                 // distinct grammar production from an ordinary
                 // comma-separated argument list.
-                "trim" => self.parse_trim_call(),
+                "trim" => {
+                    let call = self.parse_trim_call()?;
+                    Ok(self.respan(call, start))
+                }
                 // PROPERTY_EXISTS(<element variable>, <property name>)
                 // (CIP-247) — the second argument is a bare property-name
                 // identifier, not an ordinary expression, so it needs
                 // dedicated parsing.
-                "property_exists" => self.parse_property_exists_call(),
+                "property_exists" => {
+                    let call = self.parse_property_exists_call()?;
+                    Ok(self.respan(call, start))
+                }
                 // Function call
                 _ => {
                     self.next_token(); // consume (
@@ -582,7 +642,10 @@ impl<'a> Parser<'a> {
             };
         }
 
-        Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+        Ok(self.node(
+            ExprKind::Variable(SmallName::from_name(&tok.literal)),
+            start,
+        ))
     }
 
     /// The generic function-call tail the `COLLECT` arm and
@@ -603,11 +666,14 @@ impl<'a> Parser<'a> {
             self.next_token();
         }
         let args = self.parse_arg_list()?;
-        Ok(Expr::FunctionCall(FunctionCallExpr {
-            name: SmallName::from_name(&tok.literal),
-            args,
-            distinct,
-        }))
+        Ok(self.node(
+            ExprKind::FunctionCall(FunctionCallExpr {
+                name: SmallName::from_name(&tok.literal),
+                args,
+                distinct,
+            }),
+            tok.offset,
+        ))
     }
 
     /// The quantifier-or-function production shared by the `ALL` keyword
@@ -645,12 +711,15 @@ impl<'a> Parser<'a> {
                         None
                     };
                     self.expect(TokenType::RightParen)?;
-                    return Ok(Expr::Quantifier(Box::new(QuantifierExpr {
-                        quantifier: name_lower,
-                        variable: SmallName::from_name(&var_tok.literal),
-                        list: list_expr,
-                        predicate,
-                    })));
+                    return Ok(self.node(
+                        ExprKind::Quantifier(Box::new(QuantifierExpr {
+                            quantifier: name_lower,
+                            variable: SmallName::from_name(&var_tok.literal),
+                            list: list_expr,
+                            predicate,
+                        })),
+                        tok.offset,
+                    ));
                 }
                 // Not IN - backup variable
                 self.backup();
@@ -685,13 +754,19 @@ impl<'a> Parser<'a> {
                 false
             };
             let args = self.parse_arg_list()?;
-            return Ok(Expr::FunctionCall(FunctionCallExpr {
-                name: SmallName::from_name(&tok.literal),
-                args,
-                distinct,
-            }));
+            return Ok(self.node(
+                ExprKind::FunctionCall(FunctionCallExpr {
+                    name: SmallName::from_name(&tok.literal),
+                    args,
+                    distinct,
+                }),
+                tok.offset,
+            ));
         }
-        Ok(Expr::Variable(SmallName::from_name(&tok.literal)))
+        Ok(self.node(
+            ExprKind::Variable(SmallName::from_name(&tok.literal)),
+            tok.offset,
+        ))
     }
 
     pub(super) fn parse_arg_list(&mut self) -> ParseResult<Vec<Expr>> {
@@ -712,10 +787,12 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_pattern_predicate(&mut self) -> ParseResult<Expr> {
+        let start = self.start_offset();
         let path = self.parse_pattern_path()?;
-        Ok(Expr::PatternPredicate(Box::new(PatternPredicateExpr {
-            pattern: path,
-        })))
+        Ok(self.node(
+            ExprKind::PatternPredicate(Box::new(PatternPredicateExpr { pattern: path })),
+            start,
+        ))
     }
 }
 

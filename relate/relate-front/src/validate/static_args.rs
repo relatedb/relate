@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 use relate_core::{StaticArgKind, Value};
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr, LiteralValue, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, ExprKind, LiteralValue, ReturnItem, Statement};
 
 use crate::ast::collect::binder_names;
 use crate::ast::naming::effective_expr;
@@ -211,13 +211,15 @@ fn resolve_arg(
     params: &BTreeMap<String, Value>,
     shadowed: &IdentHashSet<SmallName>,
 ) -> Option<ResolvedArg> {
-    match unparen(expr) {
-        Expr::Literal(LiteralValue::Null) => Some(ResolvedArg::of(StaticArgKind::Null)),
-        Expr::Literal(LiteralValue::Bool(_)) => Some(ResolvedArg::of(StaticArgKind::Boolean)),
-        Expr::Literal(LiteralValue::Integer(_)) => Some(ResolvedArg::of(StaticArgKind::Integer)),
-        Expr::Literal(LiteralValue::Float(_)) => Some(ResolvedArg::of(StaticArgKind::Float)),
-        Expr::Literal(LiteralValue::String(_)) => Some(ResolvedArg::of(StaticArgKind::String)),
-        Expr::List(items) => {
+    match &unparen(expr).kind {
+        ExprKind::Literal(LiteralValue::Null) => Some(ResolvedArg::of(StaticArgKind::Null)),
+        ExprKind::Literal(LiteralValue::Bool(_)) => Some(ResolvedArg::of(StaticArgKind::Boolean)),
+        ExprKind::Literal(LiteralValue::Integer(_)) => {
+            Some(ResolvedArg::of(StaticArgKind::Integer))
+        }
+        ExprKind::Literal(LiteralValue::Float(_)) => Some(ResolvedArg::of(StaticArgKind::Float)),
+        ExprKind::Literal(LiteralValue::String(_)) => Some(ResolvedArg::of(StaticArgKind::String)),
+        ExprKind::List(items) => {
             // The one uniform-element fold (relate-core's), over this
             // pass's per-item resolutions: uniformly one decided kind
             // decorates the list, everything else leaves `List<T>`.
@@ -226,14 +228,14 @@ fn resolve_arg(
             }));
             Some(ResolvedArg::of(StaticArgKind::List(element)))
         }
-        Expr::Map(_) => Some(ResolvedArg::of(StaticArgKind::Map)),
+        ExprKind::Map(_) => Some(ResolvedArg::of(StaticArgKind::Map)),
         // A plan-cache placeholder stands for the literal it replaced
         // (ADR-0503): its value's kind, the plain sentence. Any other
         // name is a caller's parameter: its value's kind under the
         // parameter typing — no static kind for a byte array (live
         // answers it per row), elements dropped for a list, a map the
         // reference's union — the sentence naming it.
-        Expr::Parameter(name) => match relate_core::auto_literal(name) {
+        ExprKind::Parameter(name) => match relate_core::auto_literal(name) {
             Some(value) => Some(ResolvedArg::of(StaticArgKind::of_literal_value(&value))),
             None => params.get(name.as_str()).and_then(|value| {
                 StaticArgKind::of_param_value(value).map(|kind| ResolvedArg {
@@ -248,13 +250,13 @@ fn resolve_arg(
         // MiscAcceptance path-shadowing shape: `ALL(p IN nodes(p) WHERE
         // …)` with an outer path `p`), through the one clause-scope
         // lookup the operator lattice's operand resolution follows too.
-        Expr::Variable(name) => super::scope::shadowed_scope_kind(bindings, shadowed, name)
+        ExprKind::Variable(name) => super::scope::shadowed_scope_kind(bindings, shadowed, name)
             .map(|kind| ResolvedArg::of(kind.clone())),
-        Expr::FunctionCall(call) => {
+        ExprKind::FunctionCall(call) => {
             let name = call.name.with_str(str::to_ascii_lowercase);
             relate_core::static_call_return(&name).map(ResolvedArg::of)
         }
-        Expr::CountStar => Some(ResolvedArg::of(StaticArgKind::Integer)),
+        ExprKind::CountStar => Some(ResolvedArg::of(StaticArgKind::Integer)),
         // The operator lattice over the same bindings, through the same
         // clause-scope lookup: a decided constant expression keeps its
         // type (`toUpper(x + 1)` with an integer `x`), a shadowed binder
@@ -262,7 +264,7 @@ fn resolve_arg(
         // 2026.10.1 answers `toUpper(p + p)` over a String quantifier
         // element — the outer Integer `p` never reaches the fold), and
         // everything else defers.
-        Expr::Unary(_) | Expr::Binary(_) | Expr::Comparison(_) => {
+        ExprKind::Unary(_) | ExprKind::Binary(_) | ExprKind::Comparison(_) => {
             let literal = static_type_in(expr, &|name: &SmallName| {
                 super::scope::shadowed_scope_kind(bindings, shadowed, name)
                     .and_then(StaticArgKind::literal_kind)
@@ -298,7 +300,7 @@ fn check_expr_tree(
 ) -> Result<(), EngineError> {
     let shadowed = binder_names(expr)?;
     walk_expr(expr, &mut |expr| {
-        if let Expr::FunctionCall(call) = expr {
+        if let ExprKind::FunctionCall(call) = &expr.kind {
             let name = call.name.with_str(str::to_ascii_lowercase);
             check_static_input_call(&name, &call.args, bindings, params, &shadowed)?;
         }

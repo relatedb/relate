@@ -123,7 +123,26 @@ pub(crate) fn parse_expression_str_with_options(
     input: &str,
     options: crate::lexer::ParseOptions,
 ) -> ParseResult<Expr> {
+    parse_expression_text(input, options, true)
+}
+
+/// The interpolation-embed sub-parse: [`parse_expression_str_with_options`]
+/// with every node left unspanned, since the fragment's offsets are not
+/// positions in the statement (ADR-0800).
+pub(crate) fn parse_embedded_expression_str(
+    input: &str,
+    options: crate::lexer::ParseOptions,
+) -> ParseResult<Expr> {
+    parse_expression_text(input, options, false)
+}
+
+fn parse_expression_text(
+    input: &str,
+    options: crate::lexer::ParseOptions,
+    spans: bool,
+) -> ParseResult<Expr> {
     let mut parser = Parser::new(input, "expression text", options)?;
+    parser.spans = spans;
     let expr = parser.parse_expression()?;
     if parser.peek().ty != TokenType::EOF {
         return Err(parser
@@ -317,6 +336,12 @@ struct Parser<'a> {
     /// entry point's options; never mutated mid-parse, so nested and
     /// speculative parses all observe one dialect.
     options: crate::lexer::ParseOptions,
+    /// Whether token offsets are statement positions, so expression nodes
+    /// carry spans (ADR-0800). `false` only for an interpolation embed's
+    /// fragment, lexed apart from the statement with its escapes resolved:
+    /// its offsets would point into the wrong text, so its nodes stay
+    /// unspanned.
+    spans: bool,
     /// Which label-mixing accumulator the clause being parsed feeds (see
     /// [`LabelMixTarget`]). Saved and restored around each clause so a
     /// nested subquery body's clauses choose their own side.
@@ -456,6 +481,7 @@ impl<'a> Parser<'a> {
             speculation: Speculation::default(),
             pattern_element_depth: 0,
             options,
+            spans: true,
         })
     }
 
@@ -610,9 +636,9 @@ impl<'a> Parser<'a> {
     /// Returns Some("name") for Variable("name"), or Some("a.b") for nested property accesses
     /// on variables that look like namespace paths.
     fn extract_namespace(expr: &Expr) -> Option<String> {
-        match expr {
-            Expr::Variable(name) => Some(name.with_str(str::to_owned)),
-            Expr::Property(prop) => {
+        match &expr.kind {
+            ExprKind::Variable(name) => Some(name.with_str(str::to_owned)),
+            ExprKind::Property(prop) => {
                 Self::extract_namespace(&prop.expr).map(|ns| format!("{}.{}", ns, prop.property))
             }
             _ => None,
@@ -843,6 +869,7 @@ pub use patterns::selector_is_selective;
 mod schema;
 mod search;
 mod show;
+mod spans;
 mod statement;
 mod types;
 

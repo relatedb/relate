@@ -13,13 +13,13 @@
 
 use relate_names::SmallName;
 
-use relate_parser::{Expr, ReturnItem};
+use relate_parser::{Expr, ExprKind, ReturnItem};
 
 use super::tree::unparen;
 
 /// The paren-transparent form of a projection item's expression — the one
 /// home of the paren-transparency policy (LABS-1615/1616): redundant
-/// `Expr::Paren` layers change nothing about an item, because the lowering
+/// `ExprKind::Paren` layers change nothing about an item, because the lowering
 /// unwraps them and the IR's `Projection::output_name` therefore always
 /// judges the unparenthesized form. Every consumer that *classifies* an
 /// item's expression — names, alias requirements, node-safety, restatement
@@ -40,8 +40,8 @@ pub(crate) fn effective_expr(item: &ReturnItem) -> &Expr {
 /// import classifier and node-safety fold reads, spelled once beside
 /// [`effective_expr`] instead of re-matched at each site (LABS-1615/1616).
 pub(crate) fn item_variable(item: &ReturnItem) -> Option<&SmallName> {
-    match effective_expr(item) {
-        Expr::Variable(v) => Some(v),
+    match &effective_expr(item).kind {
+        ExprKind::Variable(v) => Some(v),
         _ => None,
     }
 }

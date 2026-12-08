@@ -4,7 +4,7 @@
 
 use relate_error::EngineError;
 use relate_names::SmallName;
-use relate_parser::{Expr, ExprEdge, Statement};
+use relate_parser::{Expr, ExprEdge, ExprKind, Statement};
 
 use super::{distance_metric_arg_index, pattern_vars};
 use crate::ast::tree::nesting_depth_error;
@@ -173,14 +173,14 @@ pub(super) fn binder_names_of(expr: &Expr) -> Option<Vec<&SmallName>> {
 }
 
 fn binder_scope(expr: &Expr) -> Option<BinderScope<'_>> {
-    match expr {
-        Expr::ListComprehension(c) => Some(BinderScope {
+    match &expr.kind {
+        ExprKind::ListComprehension(c) => Some(BinderScope {
             outer: 1,
             binders: vec![&c.variable],
         }),
         // The value binder always, the key binder beside it on a map
         // source.
-        Expr::MapComprehension(c) => Some(BinderScope {
+        ExprKind::MapComprehension(c) => Some(BinderScope {
             outer: 1,
             binders: c
                 .key_var
@@ -189,15 +189,15 @@ fn binder_scope(expr: &Expr) -> Option<BinderScope<'_>> {
                 .chain(std::iter::once(&c.value_var))
                 .collect(),
         }),
-        Expr::Reduce(r) => Some(BinderScope {
+        ExprKind::Reduce(r) => Some(BinderScope {
             outer: 2,
             binders: vec![&r.accumulator, &r.variable],
         }),
-        Expr::AllReduce(r) => Some(BinderScope {
+        ExprKind::AllReduce(r) => Some(BinderScope {
             outer: 2,
             binders: vec![&r.accumulator, &r.variable],
         }),
-        Expr::Quantifier(q) => Some(BinderScope {
+        ExprKind::Quantifier(q) => Some(BinderScope {
             outer: 1,
             binders: vec![&q.variable],
         }),
@@ -205,7 +205,7 @@ fn binder_scope(expr: &Expr) -> Option<BinderScope<'_>> {
         // there, then bound around the WHERE and projection. The
         // comprehension's own path variable (`p = (n)-[:R]->(m) | p`)
         // binds beside the pattern's names.
-        Expr::PatternComprehension(c) => Some(BinderScope {
+        ExprKind::PatternComprehension(c) => Some(BinderScope {
             outer: 0,
             binders: c
                 .path_variable
@@ -223,9 +223,9 @@ fn binder_scope(expr: &Expr) -> Option<BinderScope<'_>> {
 /// dynamic-key expression, and the distance-metric keyword argument of
 /// `vector_distance`/`vector_norm`.
 fn skipped_expr_edge(expr: &Expr) -> Option<usize> {
-    match expr {
-        Expr::Property(_) => Some(1),
-        Expr::FunctionCall(call) => call.name.with_str(distance_metric_arg_index),
+    match &expr.kind {
+        ExprKind::Property(_) => Some(1),
+        ExprKind::FunctionCall(call) => call.name.with_str(distance_metric_arg_index),
         _ => None,
     }
 }
@@ -286,7 +286,7 @@ fn walk_expr_scoped_at(
         // The label expression is the dynamic-label half's own walk.
         ExprEdge::Label(_) => Ok(()),
     })?;
-    if let Expr::MapProjection(projection) = expr {
+    if let ExprKind::MapProjection(projection) = &expr.kind {
         // A bare `Variable` selector pulls a same-named variable from the
         // surrounding scope, so it is a read of that variable.
         for item in &projection.items {

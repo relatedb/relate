@@ -80,7 +80,16 @@ pub enum EngineError {
     /// A parse-time failure. Renders as `ParseError`'s `"parse error: …"`.
     Syntax(ParseError),
     /// A semantic (validation-time) failure.
-    Semantic { kind: ErrorKind, message: String },
+    ///
+    /// `span` is the source range the rejection is about (ADR-0800), `None`
+    /// for a check that has no position. It is data only: `Display`,
+    /// `kind()` and every classification ignore it, and equality compares it
+    /// like any field.
+    Semantic {
+        kind: ErrorKind,
+        message: String,
+        span: Option<relate_core::Span>,
+    },
     /// A runtime (row-evaluation-time) failure.
     Runtime { kind: ErrorKind, message: String },
     /// A storage-layer failure. Renders as `StorageError`'s message.
@@ -109,6 +118,34 @@ impl EngineError {
         EngineError::Semantic {
             kind,
             message: message.into(),
+            span: None,
+        }
+    }
+
+    /// Attaches `span` to a semantic error that carries none (ADR-0800): the
+    /// first, innermost position wins, and a `None` span or a non-semantic
+    /// error is returned unchanged.
+    #[must_use]
+    pub fn located(self, span: Option<relate_core::Span>) -> Self {
+        match self {
+            EngineError::Semantic {
+                kind,
+                message,
+                span: None,
+            } => EngineError::Semantic {
+                kind,
+                message,
+                span,
+            },
+            other => other,
+        }
+    }
+
+    /// The source span a semantic error is about, if it carries one.
+    pub fn span(&self) -> Option<relate_core::Span> {
+        match self {
+            EngineError::Semantic { span, .. } => *span,
+            _ => None,
         }
     }
 
@@ -195,7 +232,8 @@ impl fmt::Display for EngineError {
         match self {
             EngineError::Syntax(e) => write!(f, "{e}"),
             EngineError::Storage(e) => write!(f, "{e}"),
-            EngineError::Semantic { kind, message } | EngineError::Runtime { kind, message } => {
+            EngineError::Semantic { kind, message, .. }
+            | EngineError::Runtime { kind, message } => {
                 if *kind == ErrorKind::Uncategorized {
                     // Escape hatch: reproduce the raw legacy string verbatim.
                     f.write_str(message)

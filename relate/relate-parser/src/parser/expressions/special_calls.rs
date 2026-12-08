@@ -66,7 +66,9 @@ impl<'a> Parser<'a> {
                     ),
                 )
             })?;
-            args.push(Expr::Literal(LiteralValue::String(form)));
+            args.push(Expr::unspanned(ExprKind::Literal(LiteralValue::String(
+                form,
+            ))));
             if self.peek_type() == TokenType::Comma {
                 return Err(self.error("normalize() accepts at most 2 arguments"));
             }
@@ -221,8 +223,8 @@ impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_property_exists_call(&mut self) -> ParseResult<Expr> {
         self.next_token(); // consume (
         let first = self.parse_expression()?;
-        let var_name = match &first {
-            Expr::Variable(v) => v.clone(),
+        let var_name = match &first.kind {
+            ExprKind::Variable(v) => v.clone(),
             _ => {
                 return Err(self.error(
                     "PROPERTY_EXISTS() first argument must be a variable referencing a node or relationship",
@@ -244,11 +246,15 @@ impl<'a> Parser<'a> {
             ));
         }
         self.next_token(); // consume )
+        let prop_span = self.token_span(&prop_tok);
         Ok(Expr::call(
             "property_exists",
             vec![
-                Expr::Variable(var_name),
-                Expr::Literal(LiteralValue::String(prop_tok.literal.into_owned())),
+                Expr::new(ExprKind::Variable(var_name), first.span),
+                Expr::new(
+                    ExprKind::Literal(LiteralValue::String(prop_tok.literal.into_owned())),
+                    prop_span,
+                ),
             ],
         ))
     }
@@ -288,7 +294,9 @@ impl<'a> Parser<'a> {
                 self.next_token();
                 coord_name.push_str(" INTEGER");
             }
-            args.push(Expr::Literal(LiteralValue::String(coord_name)));
+            args.push(Expr::unspanned(ExprKind::Literal(LiteralValue::String(
+                coord_name,
+            ))));
         }
         self.expect(TokenType::RightParen)?;
         Ok(Expr::call("vector", args))

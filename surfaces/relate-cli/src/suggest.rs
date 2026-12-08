@@ -50,7 +50,7 @@ pub(crate) fn suggest_command(statement: &str) -> Option<&'static CommandSpec> {
 /// [`command_line`], the one renderer, shared with the CLI's usage-error
 /// exits (ADR-0518).
 pub(crate) fn command_suggestion_line(e: &relate::Error, statement: &str) -> Option<String> {
-    if !matches!(e, relate::Error::Syntax(_)) {
+    if !matches!(e.unlocated(), relate::Error::Syntax(_)) {
         return None;
     }
     suggest_command(statement).map(command_line)

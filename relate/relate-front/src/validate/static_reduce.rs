@@ -19,7 +19,7 @@
 
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Expr, ReduceExpr};
+use relate_parser::{Expr, ExprKind, ReduceExpr};
 
 use crate::ast::tree::unparen;
 
@@ -33,13 +33,13 @@ use super::static_literal::{
 /// `time`, `duration` — the name table is `relate_core::temporal`'s). Such a
 /// list binds its `reduce` variable to a temporal value on every iteration.
 fn list_literal_all_temporal(list: &Expr) -> bool {
-    let Expr::List(items) = unparen(list) else {
+    let ExprKind::List(items) = &unparen(list).kind else {
         return false;
     };
     !items.is_empty()
         && items.iter().all(|item| {
-            matches!(unparen(item),
-                Expr::FunctionCall(fc) if fc.name.with_str(relate_core::temporal::is_constructor))
+            matches!(&unparen(item).kind,
+                ExprKind::FunctionCall(fc) if fc.name.with_str(relate_core::temporal::is_constructor))
         })
 }
 

@@ -30,8 +30,8 @@
 
 use relate_names::SmallName;
 use relate_parser::{
-    Expr, ExprEdge, ExprEdgeMut, FunctionCallExpr, LabelExpr, ListComprehensionExpr, LiteralValue,
-    LocalParam,
+    Expr, ExprEdge, ExprEdgeMut, ExprKind, FunctionCallExpr, LabelExpr, ListComprehensionExpr,
+    LiteralValue, LocalParam,
 };
 
 use relate_core::Result;
@@ -54,32 +54,32 @@ pub(super) fn inlinable(body: &Expr, params: &[LocalParam]) -> bool {
 }
 
 fn inlinable_body(body: &Expr, params: &[LocalParam]) -> bool {
-    let node_ok = match body {
-        Expr::Variable(name) => params.iter().any(|param| param.name == *name),
-        Expr::FunctionCall(call) => {
+    let node_ok = match &body.kind {
+        ExprKind::Variable(name) => params.iter().any(|param| param.name == *name),
+        ExprKind::FunctionCall(call) => {
             // `DISTINCT` on a non-aggregate keeps the rewrite, which raises its
             // authored error for it.
             !call.distinct && !call.name.with_str(crate::agg::is_aggregate_name)
         }
-        Expr::Literal(_)
-        | Expr::Parameter(_)
-        | Expr::List(_)
-        | Expr::Map(_)
-        | Expr::StringInterp(_)
-        | Expr::Property(_)
-        | Expr::Binary(_)
-        | Expr::Unary(_)
-        | Expr::Comparison(_)
-        | Expr::In(_)
-        | Expr::IsNull(_)
-        | Expr::IsType(_)
-        | Expr::IsNormalized(_)
-        | Expr::ChronologicalCompare(_)
-        | Expr::StringMatch(_)
-        | Expr::Case(_)
-        | Expr::Subscript(_)
-        | Expr::HasLabel(_)
-        | Expr::Paren(_) => true,
+        ExprKind::Literal(_)
+        | ExprKind::Parameter(_)
+        | ExprKind::List(_)
+        | ExprKind::Map(_)
+        | ExprKind::StringInterp(_)
+        | ExprKind::Property(_)
+        | ExprKind::Binary(_)
+        | ExprKind::Unary(_)
+        | ExprKind::Comparison(_)
+        | ExprKind::In(_)
+        | ExprKind::IsNull(_)
+        | ExprKind::IsType(_)
+        | ExprKind::IsNormalized(_)
+        | ExprKind::ChronologicalCompare(_)
+        | ExprKind::StringMatch(_)
+        | ExprKind::Case(_)
+        | ExprKind::Subscript(_)
+        | ExprKind::HasLabel(_)
+        | ExprKind::Paren(_) => true,
         // Binders, patterns, subqueries, aggregation markers, map
         // projections (whose bare-variable items read the scope by name),
         // and every form not listed above.
@@ -124,9 +124,9 @@ const MAX_SUBSTITUTED_STRING: usize = 64;
 /// that evaluation, so it is only substituted where the body evaluates it
 /// unconditionally.
 fn is_fallible(arg: &Expr) -> bool {
-    match arg {
-        Expr::Parameter(_) | Expr::Property(_) => true,
-        Expr::Paren(inner) => is_fallible(inner),
+    match &arg.kind {
+        ExprKind::Parameter(_) | ExprKind::Property(_) => true,
+        ExprKind::Paren(inner) => is_fallible(inner),
         _ => false,
     }
 }
@@ -135,10 +135,10 @@ fn is_fallible(arg: &Expr) -> bool {
 /// a `CASE` arm, a boolean operator (`AND`/`OR` skip an operand; `XOR` and
 /// `NOT` ride the one operator table, conservatively), or `coalesce`.
 fn evaluates_conditionally(body: &Expr) -> bool {
-    let here = match body {
-        Expr::Case(_) => true,
-        Expr::Binary(b) => is_boolean_operator(b.op),
-        Expr::FunctionCall(call) => call.name.with_str(|n| n.eq_ignore_ascii_case("coalesce")),
+    let here = match &body.kind {
+        ExprKind::Case(_) => true,
+        ExprKind::Binary(b) => is_boolean_operator(b.op),
+        ExprKind::FunctionCall(call) => call.name.with_str(|n| n.eq_ignore_ascii_case("coalesce")),
         _ => false,
     };
     here || body
@@ -170,7 +170,7 @@ fn for_each_node(expr: &Expr, visit: &mut impl FnMut(&Expr)) {
 fn uses_of(body: &Expr, name: &SmallName) -> u32 {
     let mut count = 0u32;
     for_each_node(body, &mut |node| {
-        count += u32::from(matches!(node, Expr::Variable(v) if v == name));
+        count += u32::from(matches!(&node.kind, ExprKind::Variable(v) if v == name));
     });
     count
 }
@@ -180,7 +180,7 @@ fn uses_of(body: &Expr, name: &SmallName) -> u32 {
 /// and a binder-avoiding name must avoid every spelling.
 fn collect_variables(expr: &Expr, out: &mut IdentHashSet<SmallName>) {
     for_each_node(expr, &mut |node| {
-        if let Expr::Variable(name) = node {
+        if let ExprKind::Variable(name) = &node.kind {
             out.insert(name.clone());
         }
     });
@@ -197,12 +197,12 @@ fn node_count(expr: &Expr) -> u32 {
 
 /// Whether an argument is a closed expression: no pattern, subquery, map
 /// projection or dynamic label anywhere, so every variable it reads is a visible
-/// `Expr::Variable`.
+/// `ExprKind::Variable`.
 fn is_closed(arg: &Expr) -> bool {
     // A map projection's bare item (`m{x}`) reads the scope by name and is
     // no `Expr` edge, so a binder could capture it: the argument keeps the
     // subquery rewrite (the same exclusion `inlinable` makes for a body).
-    if matches!(arg, Expr::MapProjection(_)) {
+    if matches!(&arg.kind, ExprKind::MapProjection(_)) {
         return false;
     }
     arg.try_for_each_edge(|edge| match edge {
@@ -219,14 +219,14 @@ fn is_closed(arg: &Expr) -> bool {
 /// (a variable, literal, `$param`, or a property read off one) and cheap.
 /// Anything else is evaluated once and bound.
 fn is_trivial(arg: &Expr) -> bool {
-    match arg {
+    match &arg.kind {
         // A long string literal is cloned per use, so it is bound once
         // instead: the clone stays bounded by the body's charged node
         // weight times a constant.
-        Expr::Literal(LiteralValue::String(text)) => text.len() <= MAX_SUBSTITUTED_STRING,
-        Expr::Variable(_) | Expr::Literal(_) | Expr::Parameter(_) => true,
-        Expr::Paren(inner) => is_trivial(inner),
-        Expr::Property(access) => access.key_expr.is_none() && is_trivial(&access.expr),
+        ExprKind::Literal(LiteralValue::String(text)) => text.len() <= MAX_SUBSTITUTED_STRING,
+        ExprKind::Variable(_) | ExprKind::Literal(_) | ExprKind::Parameter(_) => true,
+        ExprKind::Paren(inner) => is_trivial(inner),
+        ExprKind::Property(access) => access.key_expr.is_none() && is_trivial(&access.expr),
         _ => false,
     }
 }
@@ -236,7 +236,7 @@ fn is_trivial(arg: &Expr) -> bool {
 /// (`f(b, a)` for parameters `(a, b)`) stays simultaneous. Eligible bodies
 /// have only expression edges; the structural edges cannot occur.
 fn substitute(expr: &mut Expr, map: &[(SmallName, Expr)]) {
-    if let Expr::Variable(name) = expr {
+    if let ExprKind::Variable(name) = &expr.kind {
         if let Some((_, replacement)) = map.iter().find(|(param, _)| param == name) {
             *expr = replacement.clone();
         }
@@ -303,23 +303,28 @@ impl Resolver {
                 map.push((param.name.clone(), arg.clone()));
             } else {
                 let temp = self.next_internal_name_avoiding(&mentioned);
-                map.push((param.name.clone(), Expr::Variable(temp.clone())));
+                map.push((
+                    param.name.clone(),
+                    Expr::unspanned(ExprKind::Variable(temp.clone())),
+                ));
                 bound.push((temp, arg.clone()));
             }
         }
         let mut expanded = body.clone();
         substitute(&mut expanded, &map);
         for (temp, arg) in bound.into_iter().rev() {
-            expanded = Expr::FunctionCall(FunctionCallExpr {
+            expanded = Expr::unspanned(ExprKind::FunctionCall(FunctionCallExpr {
                 name: "head".into(),
-                args: vec![Expr::ListComprehension(Box::new(ListComprehensionExpr {
-                    variable: temp,
-                    list_expr: Expr::List(vec![arg]),
-                    where_expr: None,
-                    map_expr: Some(expanded),
-                }))],
+                args: vec![Expr::unspanned(ExprKind::ListComprehension(Box::new(
+                    ListComprehensionExpr {
+                        variable: temp,
+                        list_expr: Expr::unspanned(ExprKind::List(vec![arg])),
+                        where_expr: None,
+                        map_expr: Some(expanded),
+                    },
+                )))],
                 distinct: false,
-            });
+            }));
         }
         Ok(Some(expanded))
     }
@@ -343,7 +348,7 @@ mod tests {
     fn the_parameter_cap_is_the_only_gate_between_64_and_65_parameters() {
         // The body is one parameter read, so eligibility rests on the
         // parameter count alone.
-        let body = Expr::Variable(SmallName::from_name("p0"));
+        let body = Expr::unspanned(ExprKind::Variable(SmallName::from_name("p0")));
         assert!(inlinable(&body, &params(MAX_INLINE_PARAMS)));
         assert!(!inlinable(&body, &params(MAX_INLINE_PARAMS + 1)));
     }

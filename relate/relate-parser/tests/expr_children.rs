@@ -4,7 +4,7 @@
 
 use std::convert::Infallible;
 
-use relate_parser::{parse, Clause, Expr, ExprEdge, ExprEdgeMut};
+use relate_parser::{parse, Clause, Expr, ExprEdge, ExprEdgeMut, ExprKind};
 
 fn return_expr(query: &str) -> Expr {
     let stmt = parse(query).expect("parse");
@@ -96,9 +96,11 @@ fn expr_edges_list_exactly_the_expression_edges() {
 fn mutable_edge_edits_reach_the_tree() {
     let mut e = return_expr("RETURN a + b");
     for child in children_mut(&mut e) {
-        *child = Expr::Star;
+        *child = Expr::unspanned(ExprKind::Star);
     }
-    assert!(children(&e).iter().all(|c| matches!(c, Expr::Star)));
+    assert!(children(&e)
+        .iter()
+        .all(|c| matches!(&c.kind, ExprKind::Star)));
 }
 
 #[test]

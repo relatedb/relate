@@ -49,7 +49,9 @@ use relate_names::SmallName;
 
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, IndexHint, LabelExpr, MatchClause, PatternElement, PatternPath};
+use relate_parser::{
+    Clause, Expr, ExprKind, IndexHint, LabelExpr, MatchClause, PatternElement, PatternPath,
+};
 
 use super::static_literal::{outside, static_list_element_kinds, static_type_outside};
 
@@ -307,10 +309,10 @@ fn where_has_label(expr: Option<&Expr>, variable: &SmallName, label: &SmallName)
     crate::ast::tree::expr_contains(
         expr,
         |_, _| true,
-        |node| match node {
-            Expr::HasLabel(has_label) => {
+        |node| match &node.kind {
+            ExprKind::HasLabel(has_label) => {
                 if has_label.negated
-                    || !matches!(&has_label.expr, Expr::Variable(name) if name == variable)
+                    || !matches!(&has_label.expr.kind, ExprKind::Variable(name) if name == variable)
                 {
                     return false;
                 }
@@ -326,8 +328,8 @@ fn where_has_label(expr: Option<&Expr>, variable: &SmallName, label: &SmallName)
 
 /// Whether a call is `id()` / `elementId()`, which cannot feed an index seek.
 fn is_id_call(e: &Expr) -> bool {
-    match e {
-        Expr::FunctionCall(fc) => {
+    match &e.kind {
+        ExprKind::FunctionCall(fc) => {
             let name = fc.name.with_str(str::to_ascii_lowercase);
             name == "id" || name == "elementid"
         }
@@ -355,27 +357,27 @@ fn where_has_index_predicate(expr: &Expr, hint: &IndexHint) -> bool {
     crate::ast::tree::expr_contains(
         expr,
         |parent, _| descends_to_servable_operand(parent),
-        |node| match node {
-            Expr::Comparison(cmp) => {
+        |node| match &node.kind {
+            ExprKind::Comparison(cmp) => {
                 let op = cmp.op;
                 matches!(op, "=" | "<" | ">" | "<=" | ">=")
                     && ((target(&cmp.left) && usable_value(&cmp.right, hint))
                         || (target(&cmp.right) && usable_value(&cmp.left, hint)))
             }
-            Expr::In(in_expr) => {
+            ExprKind::In(in_expr) => {
                 target(&in_expr.expr)
                     && !is_id_call(&in_expr.list)
                     && !(hint.kind.serves_only_strings()
                         && list_holds_known_non_string(&in_expr.list))
             }
-            Expr::StringMatch(m) => target(&m.left),
+            ExprKind::StringMatch(m) => target(&m.left),
             // A RANGE index serves `IS NOT NULL` (live 2026.10.1); a TEXT
             // index hint does not, and `IS NULL` / `NOT x IS NULL` stay
             // unfulfillable under every kind.
-            Expr::IsNull(n) => n.negated && hint.kind.serves_is_not_null() && target(&n.expr),
+            ExprKind::IsNull(n) => n.negated && hint.kind.serves_is_not_null() && target(&n.expr),
             // A bounding-box predicate over the hinted property is the
             // point index's seek; its corners may be any expression.
-            Expr::FunctionCall(fc) => {
+            ExprKind::FunctionCall(fc) => {
                 hint.kind.serves_point_seek()
                     && fc.name.with_str(str::to_ascii_lowercase) == "point.withinbbox"
                     && fc.args.first().is_some_and(target)
@@ -394,10 +396,10 @@ fn where_has_index_predicate(expr: &Expr, hint: &IndexHint) -> bool {
 /// non-boolean wrapper (a `CASE`, a comprehension, a comparison of a
 /// predicate).
 fn descends_to_servable_operand(parent: &Expr) -> bool {
-    let op = match parent {
-        Expr::Paren(_) => return true,
-        Expr::Binary(binary) => binary.op,
-        Expr::Unary(unary) => unary.op,
+    let op = match &parent.kind {
+        ExprKind::Paren(_) => return true,
+        ExprKind::Binary(binary) => binary.op,
+        ExprKind::Unary(unary) => unary.op,
         _ => return false,
     };
     // The XOR carve-out is this rule's own, not the AST vocabulary's:

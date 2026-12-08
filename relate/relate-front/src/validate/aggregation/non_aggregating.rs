@@ -30,7 +30,7 @@
 //! dynamic key is found too.
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr};
+use relate_parser::{Clause, Expr, ExprKind};
 
 use crate::agg::contains_aggregation_anywhere;
 
@@ -57,19 +57,19 @@ pub fn validate_clause_slots(clauses: &[Clause]) -> Result<(), EngineError> {
 /// The expression-node half: judge one node's known non-aggregating slots.
 /// Called once per expression node by the whole-tree walk.
 pub fn validate_expression_slots(expr: &Expr) -> Result<(), EngineError> {
-    match expr {
-        Expr::ListComprehension(comprehension) => {
+    match &expr.kind {
+        ExprKind::ListComprehension(comprehension) => {
             let slot = "a list comprehension";
             reject_optional_aggregate_in(comprehension.map_expr.as_ref(), slot)?;
             reject_optional_aggregate_in(comprehension.where_expr.as_ref(), slot)
         }
-        Expr::MapComprehension(comprehension) => {
+        ExprKind::MapComprehension(comprehension) => {
             let slot = "a map comprehension";
             reject_aggregate_in(&comprehension.key_expr, slot)?;
             reject_aggregate_in(&comprehension.value_expr, slot)?;
             reject_optional_aggregate_in(comprehension.where_expr.as_ref(), slot)
         }
-        Expr::PatternComprehension(comprehension) => {
+        ExprKind::PatternComprehension(comprehension) => {
             // A pattern comprehension is the comprehension family's
             // pattern form: its projection and WHERE evaluate per match,
             // so an aggregate there is the same 42I24 the list and map
@@ -80,11 +80,13 @@ pub fn validate_expression_slots(expr: &Expr) -> Result<(), EngineError> {
             reject_aggregate_in(&comprehension.map_expr, slot)?;
             reject_optional_aggregate_in(comprehension.where_expr.as_ref(), slot)
         }
-        Expr::Quantifier(quantifier) => {
+        ExprKind::Quantifier(quantifier) => {
             reject_optional_aggregate_in(quantifier.predicate.as_ref(), "a quantifier predicate")
         }
-        Expr::Reduce(reduce) => reject_aggregate_in(&reduce.expression, "a reduce() expression"),
-        Expr::AllReduce(reduce) => {
+        ExprKind::Reduce(reduce) => {
+            reject_aggregate_in(&reduce.expression, "a reduce() expression")
+        }
+        ExprKind::AllReduce(reduce) => {
             let slot = "a reduce() expression";
             reject_aggregate_in(&reduce.expression, slot)?;
             reject_aggregate_in(&reduce.predicate, slot)

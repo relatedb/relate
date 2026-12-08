@@ -30,7 +30,7 @@
 use relate_core::LiteralValueKind;
 use relate_error::{EngineError, ErrorKind};
 use relate_names::SmallName;
-use relate_parser::{Clause, Expr};
+use relate_parser::{Clause, Expr, ExprKind};
 
 use super::scope::{ExprScope, VarType};
 use super::static_literal::{static_literal_type, static_type_outside, MAP_OR_NULL};
@@ -94,13 +94,13 @@ fn entity_property_base(expr: &Expr) -> Option<&SmallName> {
     if let Some((name, _)) = var_property(expr) {
         return Some(name);
     }
-    let Expr::Subscript(s) = unparen(expr) else {
+    let ExprKind::Subscript(s) = &unparen(expr).kind else {
         return None;
     };
     let string_key =
         s.index.as_ref().and_then(static_literal_type) == Some(LiteralValueKind::String);
-    match unparen(&s.expr) {
-        Expr::Variable(name) if string_key && !s.slice => Some(name),
+    match &unparen(&s.expr).kind {
+        ExprKind::Variable(name) if string_key && !s.slice => Some(name),
         _ => None,
     }
 }

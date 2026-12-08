@@ -12,7 +12,7 @@
 //!   other two checks.
 
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, PageStage, ReturnClause, WithClause};
+use relate_parser::{Clause, Expr, ExprKind, PageStage, ReturnClause, WithClause};
 
 use crate::ast::collect::expr_child_reaches_scope;
 use crate::ast::tree::try_expr_contains;
@@ -27,7 +27,7 @@ fn expr_references_variables(expr: &Expr) -> Result<bool, EngineError> {
     try_expr_contains(
         expr,
         expr_child_reaches_scope,
-        |candidate| matches!(candidate, Expr::Variable(_)),
+        |candidate| matches!(&candidate.kind, ExprKind::Variable(_)),
         crate::ast::tree::SubqueryDescent::Opaque,
     )
 }
@@ -41,8 +41,10 @@ fn expr_contains_graph_pattern(expr: &Expr) -> Result<bool, EngineError> {
         |_, _| true,
         |candidate| {
             matches!(
-                candidate,
-                Expr::PatternComprehension(_) | Expr::PatternPredicate(_) | Expr::ShortestPath(_)
+                &candidate.kind,
+                ExprKind::PatternComprehension(_)
+                    | ExprKind::PatternPredicate(_)
+                    | ExprKind::ShortestPath(_)
             )
         },
         crate::ast::tree::SubqueryDescent::Opaque,

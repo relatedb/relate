@@ -30,7 +30,7 @@ impl<'a> Parser<'a> {
     pub(in crate::parser) fn parse_let(&mut self) -> ParseResult<Clause> {
         self.next_token(); // consume LET
         let mut items = vec![ReturnItem {
-            expr: Expr::Star,
+            expr: Expr::unspanned(ExprKind::Star),
             alias: None,
             all: true,
             source_text: None,
@@ -89,7 +89,7 @@ impl<'a> Parser<'a> {
             group_by: None,
             distinct: false,
             items: vec![ReturnItem {
-                expr: Expr::Star,
+                expr: Expr::unspanned(ExprKind::Star),
                 alias: None,
                 all: true,
                 source_text: None,
@@ -197,9 +197,10 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         loop {
             if self.peek_type() == TokenType::Star {
+                let start = self.start_offset();
                 self.next_token();
                 items.push(ReturnItem {
-                    expr: Expr::Star,
+                    expr: self.node(ExprKind::Star, start),
                     alias: None,
                     all: true,
                     source_text: None,

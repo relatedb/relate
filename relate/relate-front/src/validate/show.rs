@@ -21,7 +21,7 @@ use relate_names::SmallName;
 
 use relate_core::Namespace;
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Clause, Expr, Statement, YieldList, YieldMode};
+use relate_parser::{Clause, Expr, ExprKind, Statement, YieldList, YieldMode};
 
 use super::static_literal::is_graph_reading_construction;
 use crate::ast::collect::{check_expr_vars_defined, union_chain};
@@ -153,7 +153,7 @@ pub fn validate_show_column_names(stmt: &Statement) -> Result<(), EngineError> {
 /// Doesn't attempt to resolve `graph.byName(...)`/parameterized forms to
 /// "system" -- those aren't part of this rule's tested surface.
 fn use_targets_system(uc: &relate_parser::UseClause) -> bool {
-    matches!(&uc.graph_expr, Expr::Variable(name)
+    matches!(&uc.graph_expr.kind, ExprKind::Variable(name)
         if name.with_str(Namespace::parse) == Some(Namespace::System))
 }
 
@@ -428,9 +428,9 @@ fn validate_show_composability_clauses(
 /// predicate as an EXISTS expression; all of them read a graph the `system`
 /// database does not have.
 fn system_graph_read_phrase(expr: &Expr) -> Option<&'static str> {
-    match expr {
-        Expr::ExistsSubquery(_) | Expr::PatternPredicate(_) => Some("an EXISTS expression"),
-        Expr::CountSubquery(_) => Some("a COUNT expression"),
+    match &expr.kind {
+        ExprKind::ExistsSubquery(_) | ExprKind::PatternPredicate(_) => Some("an EXISTS expression"),
+        ExprKind::CountSubquery(_) => Some("a COUNT expression"),
         _ if is_graph_reading_construction(expr) => Some("a COLLECT expression"),
         _ => None,
     }

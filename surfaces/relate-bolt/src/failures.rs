@@ -88,7 +88,7 @@ pub(crate) fn send_failure_with_code<W: Write>(
 /// the pool was busy, non-retryable when the statement cannot fit an
 /// empty pool. Graph capacity and `writer-draining` are not this limit.
 pub(crate) fn workspace_refusal(e: &relate::Error) -> Option<crate::protocol::QueryOutcome> {
-    match e {
+    match e.unlocated() {
         relate::Error::ResourceLimit {
             name, retryable, ..
         } if *name == relate::Error::CONCURRENT_LOGICAL_WORKSPACE_LIMIT => Some(if *retryable {

@@ -2,7 +2,7 @@
 //! structural (non-expression) children in one visit-ordered enumeration,
 //! in a shared and a mutable spelling generated from a single definition.
 
-use super::{Expr, InterpPart, LabelExpr, MapProjectionItem, PatternPath, Statement};
+use super::{Expr, ExprKind, InterpPart, LabelExpr, MapProjectionItem, PatternPath, Statement};
 
 /// One direct child of an [`Expr`] node, in the table's visit order.
 ///
@@ -56,19 +56,19 @@ macro_rules! edge_table {
     };
     ($self:expr, [$($r:tt)+], $iter:ident, $edge:ident, $f:ident) => {
         match $self {
-            Expr::Literal(_)
-            | Expr::Variable(_)
-            | Expr::Parameter(_)
-            | Expr::OptionValuePlaceholder
-            | Expr::CountStar
-            | Expr::Star => {}
-            Expr::List(items) | Expr::PathConstruct(items) => {
+            ExprKind::Literal(_)
+            | ExprKind::Variable(_)
+            | ExprKind::Parameter(_)
+            | ExprKind::OptionValuePlaceholder
+            | ExprKind::CountStar
+            | ExprKind::Star => {}
+            ExprKind::List(items) | ExprKind::PathConstruct(items) => {
                 edge_table!(@exprs $f, $edge, items.$iter())
             }
-            Expr::Map(pairs) => {
+            ExprKind::Map(pairs) => {
                 edge_table!(@exprs $f, $edge, pairs.$iter().map(|p| $($r)+ p.value))
             }
-            Expr::StringInterp(parts) => {
+            ExprKind::StringInterp(parts) => {
                 for part in parts.$iter() {
                     match part {
                         InterpPart::Interp(e) => edge_table!(@expr $f, $edge, $($r)+ **e),
@@ -76,67 +76,67 @@ macro_rules! edge_table {
                     }
                 }
             }
-            Expr::Property(p) => {
+            ExprKind::Property(p) => {
                 edge_table!(@expr $f, $edge, $($r)+ p.expr);
                 edge_table!(@opt $f, $edge, $($r)+ p.key_expr);
             }
-            Expr::FunctionCall(fc) => edge_table!(@exprs $f, $edge, fc.args.$iter()),
-            Expr::Binary(b) => edge_table!(@exprs $f, $edge, [$($r)+ b.left, $($r)+ b.right]),
-            Expr::Unary(u) => edge_table!(@expr $f, $edge, $($r)+ u.expr),
-            Expr::Comparison(c) => {
+            ExprKind::FunctionCall(fc) => edge_table!(@exprs $f, $edge, fc.args.$iter()),
+            ExprKind::Binary(b) => edge_table!(@exprs $f, $edge, [$($r)+ b.left, $($r)+ b.right]),
+            ExprKind::Unary(u) => edge_table!(@expr $f, $edge, $($r)+ u.expr),
+            ExprKind::Comparison(c) => {
                 edge_table!(@exprs $f, $edge, [$($r)+ c.left, $($r)+ c.right])
             }
-            Expr::In(i) => edge_table!(@exprs $f, $edge, [$($r)+ i.expr, $($r)+ i.list]),
-            Expr::IsNull(x) => edge_table!(@expr $f, $edge, $($r)+ x.expr),
-            Expr::IsType(x) => edge_table!(@expr $f, $edge, $($r)+ x.expr),
-            Expr::IsNormalized(x) => edge_table!(@expr $f, $edge, $($r)+ x.expr),
-            Expr::ChronologicalCompare(c) => {
+            ExprKind::In(i) => edge_table!(@exprs $f, $edge, [$($r)+ i.expr, $($r)+ i.list]),
+            ExprKind::IsNull(x) => edge_table!(@expr $f, $edge, $($r)+ x.expr),
+            ExprKind::IsType(x) => edge_table!(@expr $f, $edge, $($r)+ x.expr),
+            ExprKind::IsNormalized(x) => edge_table!(@expr $f, $edge, $($r)+ x.expr),
+            ExprKind::ChronologicalCompare(c) => {
                 edge_table!(@exprs $f, $edge, [$($r)+ c.left, $($r)+ c.right])
             }
-            Expr::StringMatch(m) => {
+            ExprKind::StringMatch(m) => {
                 edge_table!(@exprs $f, $edge, [$($r)+ m.left, $($r)+ m.right])
             }
-            Expr::Case(c) => {
+            ExprKind::Case(c) => {
                 for w in c.whens.$iter() {
                     edge_table!(@exprs $f, $edge, [$($r)+ w.condition, $($r)+ w.result]);
                 }
                 edge_table!(@opt $f, $edge, $($r)+ c.else_expr);
             }
-            Expr::ListComprehension(lc) => {
+            ExprKind::ListComprehension(lc) => {
                 edge_table!(@expr $f, $edge, $($r)+ lc.list_expr);
                 edge_table!(@opt $f, $edge, $($r)+ lc.where_expr);
                 edge_table!(@opt $f, $edge, $($r)+ lc.map_expr);
             }
-            Expr::MapComprehension(mc) => {
+            ExprKind::MapComprehension(mc) => {
                 edge_table!(@expr $f, $edge, $($r)+ mc.source_expr);
                 edge_table!(@opt $f, $edge, $($r)+ mc.where_expr);
                 edge_table!(@exprs $f, $edge, [$($r)+ mc.key_expr, $($r)+ mc.value_expr]);
             }
-            Expr::PatternComprehension(pc) => {
+            ExprKind::PatternComprehension(pc) => {
                 $f($edge::Pattern($($r)+ pc.pattern))?;
                 edge_table!(@opt $f, $edge, $($r)+ pc.where_expr);
                 edge_table!(@expr $f, $edge, $($r)+ pc.map_expr);
             }
-            Expr::Reduce(r) => edge_table!(@exprs $f, $edge,
+            ExprKind::Reduce(r) => edge_table!(@exprs $f, $edge,
                 [$($r)+ r.init_expr, $($r)+ r.list_expr, $($r)+ r.expression]),
-            Expr::AllReduce(r) => edge_table!(@exprs $f, $edge,
+            ExprKind::AllReduce(r) => edge_table!(@exprs $f, $edge,
                 [$($r)+ r.init_expr, $($r)+ r.list_expr, $($r)+ r.expression, $($r)+ r.predicate]),
-            Expr::Subscript(s) => {
+            ExprKind::Subscript(s) => {
                 edge_table!(@expr $f, $edge, $($r)+ s.expr);
                 edge_table!(@opt $f, $edge, $($r)+ s.index);
                 edge_table!(@opt $f, $edge, $($r)+ s.from);
                 edge_table!(@opt $f, $edge, $($r)+ s.to);
             }
-            Expr::Quantifier(q) => {
+            ExprKind::Quantifier(q) => {
                 edge_table!(@expr $f, $edge, $($r)+ q.list);
                 edge_table!(@opt $f, $edge, $($r)+ q.predicate);
             }
-            Expr::HasLabel(h) => {
+            ExprKind::HasLabel(h) => {
                 edge_table!(@expr $f, $edge, $($r)+ h.expr);
                 $f($edge::Label($($r)+ h.label_expr))?;
             }
-            Expr::Paren(inner) => edge_table!(@expr $f, $edge, $($r)+ **inner),
-            Expr::MapProjection(mp) => {
+            ExprKind::Paren(inner) => edge_table!(@expr $f, $edge, $($r)+ **inner),
+            ExprKind::MapProjection(mp) => {
                 edge_table!(@expr $f, $edge, $($r)+ mp.expr);
                 for item in mp.items.$iter() {
                     match item {
@@ -147,11 +147,11 @@ macro_rules! edge_table {
                     }
                 }
             }
-            Expr::ExistsSubquery(s) => $f($edge::Subquery($($r)+ s.statement))?,
-            Expr::CountSubquery(s) => $f($edge::Subquery($($r)+ s.statement))?,
-            Expr::CollectSubquery(s) => $f($edge::Subquery($($r)+ s.statement))?,
-            Expr::ShortestPath(s) => $f($edge::Pattern($($r)+ s.pattern))?,
-            Expr::PatternPredicate(p) => $f($edge::Pattern($($r)+ p.pattern))?,
+            ExprKind::ExistsSubquery(s) => $f($edge::Subquery($($r)+ s.statement))?,
+            ExprKind::CountSubquery(s) => $f($edge::Subquery($($r)+ s.statement))?,
+            ExprKind::CollectSubquery(s) => $f($edge::Subquery($($r)+ s.statement))?,
+            ExprKind::ShortestPath(s) => $f($edge::Pattern($($r)+ s.pattern))?,
+            ExprKind::PatternPredicate(p) => $f($edge::Pattern($($r)+ p.pattern))?,
         }
     };
 }
@@ -170,7 +170,7 @@ impl Expr {
         &'a self,
         mut f: impl FnMut(ExprEdge<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        edge_table!(self, [&], iter, ExprEdge, f);
+        edge_table!(&self.kind, [&], iter, ExprEdge, f);
         Ok(())
     }
 
@@ -180,7 +180,7 @@ impl Expr {
         &'a mut self,
         mut f: impl FnMut(ExprEdgeMut<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        edge_table!(self, [&mut], iter_mut, ExprEdgeMut, f);
+        edge_table!(&mut self.kind, [&mut], iter_mut, ExprEdgeMut, f);
         Ok(())
     }
 }

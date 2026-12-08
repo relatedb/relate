@@ -343,7 +343,7 @@ fn vector_dimensions_given(c: &relate_parser::CreateIndexClause) -> bool {
             .iter()
             .filter(|(key, _)| key == super::ddl_options::KEY_INDEX_CONFIG)
             .any(|(_, value)| {
-                let relate_parser::Expr::Map(pairs) = value else {
+                let relate_parser::ExprKind::Map(pairs) = &value.kind else {
                     return false;
                 };
                 pairs.iter().any(|pair| pair.key == "vector.dimensions")
@@ -453,7 +453,7 @@ fn literal_options_text(options: Option<&[(String, relate_parser::Expr)]>) -> Op
     }
     let mut entries = Vec::with_capacity(options.len());
     for (key, value) in options {
-        let relate_parser::Expr::Map(pairs) = value else {
+        let relate_parser::ExprKind::Map(pairs) = &value.kind else {
             return None;
         };
         let inner = pairs
@@ -470,22 +470,22 @@ fn literal_options_text(options: Option<&[(String, relate_parser::Expr)]>) -> Op
 /// A scalar expression's literal text; `None` for anything that is not a
 /// literal at plan time.
 fn simple_expr_text(expr: &relate_parser::Expr) -> Option<String> {
-    match expr {
-        relate_parser::Expr::Literal(relate_parser::LiteralValue::Integer(value)) => {
+    match &expr.kind {
+        relate_parser::ExprKind::Literal(relate_parser::LiteralValue::Integer(value)) => {
             Some(value.to_string())
         }
-        relate_parser::Expr::Literal(relate_parser::LiteralValue::Float(value)) => {
+        relate_parser::ExprKind::Literal(relate_parser::LiteralValue::Float(value)) => {
             // The one float spelling (`Value::to_cypher_literal` → core's
             // canonical `float_literal`), never a second `format!`.
             Some(relate_core::Value::Float(*value).to_cypher_literal())
         }
-        relate_parser::Expr::Literal(relate_parser::LiteralValue::Bool(value)) => {
+        relate_parser::ExprKind::Literal(relate_parser::LiteralValue::Bool(value)) => {
             Some(value.to_string())
         }
         // The one scalar spelling (`Value::to_cypher_literal`): a string's
         // quotes are escaped, so the quoted command text stays valid Cypher
         // whatever the user's OPTIONS literal holds.
-        relate_parser::Expr::Literal(relate_parser::LiteralValue::String(value)) => {
+        relate_parser::ExprKind::Literal(relate_parser::LiteralValue::String(value)) => {
             Some(relate_core::Value::String(value.as_str().into()).to_cypher_literal())
         }
         _ => None,

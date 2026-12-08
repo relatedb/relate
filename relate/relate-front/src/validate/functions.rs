@@ -16,7 +16,7 @@
 
 use relate_core::{PreviewFeature, PreviewFeatures};
 use relate_error::{EngineError, ErrorKind};
-use relate_parser::{Expr, Statement};
+use relate_parser::{Expr, ExprKind, Statement};
 
 use crate::ast::tree::{contains_call_matching, walk_statement_tree};
 
@@ -386,8 +386,8 @@ pub(crate) fn validate_function_admission(
         stmt,
         &mut |_| Ok(()),
         &mut |_| Ok(()),
-        &mut |expr| match expr {
-            Expr::FunctionCall(call) => match call.name.with_str(function_preview_feature) {
+        &mut |expr| match &expr.kind {
+            ExprKind::FunctionCall(call) => match call.name.with_str(function_preview_feature) {
                 Some(feature) if !preview.enabled(feature) => {
                     Err(call.name.with_str(unknown_function_error))
                 }

@@ -305,7 +305,7 @@ fn return_one_statement() -> cl::Statement {
             group_by: None,
             distinct: false,
             items: vec![cl::ReturnItem {
-                expr: cl::Expr::Literal(cl::LiteralValue::Integer(1)),
+                expr: cl::Expr::unspanned(cl::ExprKind::Literal(cl::LiteralValue::Integer(1))),
                 // Aliased: this statement is also wrapped in `CALL { … }`
                 // bodies by `nested_call_statement`, and a CALL-subquery
                 // RETURN item must be aliased (Neo4j 42N21).

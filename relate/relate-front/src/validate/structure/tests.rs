@@ -4,7 +4,7 @@
 //! variable, paren and map-projection shapes).
 
 use super::*;
-use relate_parser::Expr;
+use relate_parser::ExprKind;
 
 #[test]
 fn relationship_variable_cannot_span_two_shortest_path_patterns() {
@@ -133,7 +133,7 @@ fn count_subquery_over(body: &str) -> relate_parser::Statement {
     let Clause::Return(rc) = &mut wrapper.clauses[0] else {
         panic!("expected the wrapper's RETURN clause");
     };
-    let Expr::CountSubquery(cs) = &mut rc.items[0].expr else {
+    let ExprKind::CountSubquery(cs) = &mut rc.items[0].expr.kind else {
         panic!("expected the wrapper's count subquery item");
     };
     cs.statement = body;

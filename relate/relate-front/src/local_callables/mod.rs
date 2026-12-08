@@ -54,7 +54,7 @@ use relate_error::EngineError;
 use crate::ast::tree::walk_statement_tree;
 use crate::validate::CallSite;
 use relate_parser::{
-    Expr, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalParam, Statement,
+    Expr, ExprKind, LocalCallableKind, LocalDefinition, LocalDefinitionBody, LocalParam, Statement,
 };
 
 /// Rewrites every local callable definition and call site in `stmt` away.
@@ -265,7 +265,8 @@ impl Resolver {
     /// the scalar-subquery rewrite. The arguments are already visited by
     /// the caller.
     pub(super) fn rewrite_function_call(&mut self, expr: &mut Expr) -> Result<()> {
-        let Expr::FunctionCall(call) = expr else {
+        let call_span = expr.span;
+        let ExprKind::FunctionCall(call) = &mut expr.kind else {
             return Ok(());
         };
         let Some(callable) = self.lookup(LocalCallableKind::Function, &call.name)? else {
@@ -277,7 +278,8 @@ impl Resolver {
             if !distinct && inline::inlinable(body, &callable.params) {
                 args = rewrite::complete_args(&callable.name, &callable.params, args)?;
                 if let Some(expanded) = self.inline_function_body(&callable.params, body, &args)? {
-                    *expr = expanded;
+                    // The inlined body stands where the call was written.
+                    *expr = Expr::new(expanded.kind, call_span);
                     return Ok(());
                 }
             }

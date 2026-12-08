@@ -105,7 +105,7 @@ pub(super) fn parse_interp_body(
             return Err("unterminated { expression } in interpolated string".into());
         }
         let expr_src: String = chars[i + 1..j].iter().collect();
-        let expr = parse_expression_str_with_options(&expr_src, fragment_options(options))
+        let expr = parse_embedded_expression_str(&expr_src, fragment_options(options))
             .map_err(|e| format!("invalid expression in interpolated string: {e}"))?;
         if !text.is_empty() {
             parts.push(InterpPart::Text(std::mem::take(&mut text)));

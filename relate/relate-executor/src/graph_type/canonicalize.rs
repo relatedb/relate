@@ -425,12 +425,12 @@ pub(super) fn canonical_options(options: &[(String, Expr)]) -> String {
 }
 
 pub(super) fn canonical_option_value(e: &Expr) -> String {
-    match e {
-        Expr::Literal(LiteralValue::String(s)) => format!("\"{}\"", s.replace('"', "\\\"")),
-        Expr::Literal(LiteralValue::Integer(i)) => i.to_string(),
-        Expr::Literal(LiteralValue::Float(f)) => f.to_string(),
-        Expr::Literal(LiteralValue::Bool(b)) => b.to_string(),
-        Expr::Literal(LiteralValue::Null) => "null".to_string(),
+    match &e.kind {
+        ExprKind::Literal(LiteralValue::String(s)) => format!("\"{}\"", s.replace('"', "\\\"")),
+        ExprKind::Literal(LiteralValue::Integer(i)) => i.to_string(),
+        ExprKind::Literal(LiteralValue::Float(f)) => f.to_string(),
+        ExprKind::Literal(LiteralValue::Bool(b)) => b.to_string(),
+        ExprKind::Literal(LiteralValue::Null) => "null".to_string(),
         _ => "?".to_string(),
     }
 }

@@ -7,7 +7,7 @@ use crate::ident_hash::IdentHashSet;
 use relate_names::SmallName;
 
 use relate_error::EngineError;
-use relate_parser::{Clause, Expr, ReturnItem, Statement};
+use relate_parser::{Clause, Expr, ExprKind, ReturnItem, Statement};
 
 use super::super::ambiguity::{is_ambiguous_aggregation, GroupingKeys};
 use super::super::{
@@ -157,8 +157,8 @@ fn check_post_projection_expr(expr: &Expr, restatable: &Restatable<'_>) -> Resul
             collect_expr_variables(node, &mut vars);
             return check_names_allowed(&vars, |v| restatable.incoming.contains(v));
         }
-        match node {
-            Expr::Variable(v)
+        match &node.kind {
+            ExprKind::Variable(v)
                 if !restatable.projected.contains(v) && !restatable.is_variable_key(v) =>
             {
                 Err(v.with_str(EngineError::undefined_variable))
@@ -208,7 +208,8 @@ impl Restatable<'_> {
         // restatement core all judge the same value.
         let expr = unparen(expr);
         !is_subquery(expr)
-            && (self.keys.is_none() || matches!(expr, Expr::Variable(_) | Expr::Property(_)))
+            && (self.keys.is_none()
+                || matches!(&expr.kind, ExprKind::Variable(_) | ExprKind::Property(_)))
             && self.restates_whole(expr)
     }
 
@@ -218,7 +219,7 @@ impl Restatable<'_> {
     fn is_variable_key(&self, name: &SmallName) -> bool {
         self.keys.is_some_and(|keys| {
             keys.iter()
-                .any(|key| matches!(unparen(key), Expr::Variable(v) if v == name))
+                .any(|key| matches!(&unparen(key).kind, ExprKind::Variable(v) if v == name))
         })
     }
 }
@@ -229,10 +230,10 @@ impl Restatable<'_> {
 /// expression. The vocabulary is spelled once here; [`is_subquery`] and
 /// the correlation check derive from it.
 fn subquery_statement(expr: &Expr) -> Option<&Statement> {
-    match expr {
-        Expr::ExistsSubquery(e) => Some(&e.statement),
-        Expr::CountSubquery(e) => Some(&e.statement),
-        Expr::CollectSubquery(e) => Some(&e.statement),
+    match &expr.kind {
+        ExprKind::ExistsSubquery(e) => Some(&e.statement),
+        ExprKind::CountSubquery(e) => Some(&e.statement),
+        ExprKind::CollectSubquery(e) => Some(&e.statement),
         _ => None,
     }
 }
@@ -259,7 +260,7 @@ fn check_subquery_correlation(
         Ok(())
     };
     let mut collect_used = |node: &Expr| {
-        if let Expr::Variable(v) = node {
+        if let ExprKind::Variable(v) = &node.kind {
             used.insert(v.clone());
         }
         Ok(())

@@ -193,8 +193,8 @@ fn fold_pair<'a>(left: Folded<'a>, right: Folded<'a>) -> Folded<'a> {
 /// whole chain rewritten.
 fn spine(expr: &cl::Expr) -> Folded<'_> {
     let expr = unparen(expr);
-    match expr {
-        cl::Expr::Binary(b) if matches!(bin_op(b.op), Ok(mdb::BinaryOp::Mul)) => {
+    match &expr.kind {
+        cl::ExprKind::Binary(b) if matches!(bin_op(b.op), Ok(mdb::BinaryOp::Mul)) => {
             fold_pair(spine(&b.left), spine(&b.right))
         }
         _ => Folded {
@@ -249,8 +249,8 @@ fn regroup<'a>(left: Spine<'a>, right: Spine<'a>) -> Folded<'a> {
 /// Re-folded pass: that rewritten subtraction has become foldable, so a
 /// negation over any number constant is the constant it folds to.
 fn number_constant(expr: &cl::Expr, pass: FoldPass) -> Option<LiteralValueKind> {
-    match unparen(expr) {
-        cl::Expr::Unary(u) => match unary_op(u.op).ok()? {
+    match &unparen(expr).kind {
+        cl::ExprKind::Unary(u) => match unary_op(u.op).ok()? {
             mdb::UnaryOp::Minus => signed_number(&u.expr).or_else(|| {
                 let kind = number_constant(&u.expr, pass)?;
                 pass.folds_negation(kind).then_some(kind)
@@ -261,13 +261,13 @@ fn number_constant(expr: &cl::Expr, pass: FoldPass) -> Option<LiteralValueKind> 
         // The engine's one operator-kind table decides the folded
         // constant's kind; a non-arithmetic operator over two constants
         // (a connective) is no number.
-        cl::Expr::Binary(b) => binary_operator_kind(
+        cl::ExprKind::Binary(b) => binary_operator_kind(
             b.op,
             Some(number_constant(&b.left, pass)?),
             Some(number_constant(&b.right, pass)?),
         )
         .filter(|kind| kind.is_numeric()),
-        other => signed_number(other),
+        _ => signed_number(unparen(expr)),
     }
 }
 

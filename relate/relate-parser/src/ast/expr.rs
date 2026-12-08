@@ -1,6 +1,7 @@
 //! Expression nodes.
 
 use super::*;
+use relate_model::Span;
 
 /// One segment of a CIP-261 interpolated string literal.
 #[derive(Debug, Clone, PartialEq)]
@@ -11,9 +12,39 @@ pub enum InterpPart {
     Interp(Box<Expr>),
 }
 
+/// One expression node: its [`ExprKind`] and, when it was parsed from
+/// source, the byte range of its full text (ADR-0800). `None` marks a
+/// synthesized node (normalizer, desugaring, tests) and is never replaced by
+/// a fabricated range. Equality compares the kind only: a span never
+/// distinguishes two otherwise equal trees (plan caching, normalization and
+/// every AST-equality check ignore where a node was written).
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Option<Span>,
+}
+
+impl PartialEq for Expr {
+    fn eq(&self, other: &Expr) -> bool {
+        self.kind == other.kind
+    }
+}
+
+impl Expr {
+    /// A node with an explicit (possibly absent) source span.
+    pub fn new(kind: ExprKind, span: Option<Span>) -> Expr {
+        Expr { kind, span }
+    }
+
+    /// A synthesized node: no source text stands behind it.
+    pub fn unspanned(kind: ExprKind) -> Expr {
+        Expr { kind, span: None }
+    }
+}
+
 /// All expression types.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
+pub enum ExprKind {
     Literal(LiteralValue),
     List(Vec<Expr>),
     /// `PATH [n1, r1, n2, ...]` path constructor (preview `path-construction`):
@@ -233,19 +264,19 @@ impl Expr {
     /// A plain (non-`DISTINCT`) function call node, the shape every
     /// parser-lowered special form (`trim`, `normalize`, `vector`, ...) takes.
     pub fn call(name: &str, args: Vec<Expr>) -> Expr {
-        Expr::FunctionCall(FunctionCallExpr {
+        Expr::unspanned(ExprKind::FunctionCall(FunctionCallExpr {
             name: SmallName::from_name(name),
             args,
             distinct: false,
-        })
+        }))
     }
 
     /// The expression with any wrapping parentheses stripped (the lowering
     /// unwraps them, so every classifier reads through them).
     pub fn unparen(&self) -> &Expr {
-        match self {
-            Expr::Paren(inner) => inner.unparen(),
-            other => other,
+        match &self.kind {
+            ExprKind::Paren(inner) => inner.unparen(),
+            _ => self,
         }
     }
 
@@ -253,8 +284,8 @@ impl Expr {
     /// (`n {.p}`), paren-transparent at the outer wrapper and the base
     /// alike -- the shape that carries its own variable's name.
     pub fn map_projection_var(&self) -> Option<&SmallName> {
-        if let Expr::MapProjection(mp) = self.unparen() {
-            if let Expr::Variable(v) = mp.expr.unparen() {
+        if let ExprKind::MapProjection(mp) = &self.unparen().kind {
+            if let ExprKind::Variable(v) = &mp.expr.unparen().kind {
                 return Some(v);
             }
         }
