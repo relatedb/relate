@@ -10,11 +10,10 @@
 use std::ops::ControlFlow;
 
 use relate_core::tokens::{WorkspaceCharge, CHARGE_QUANTUM_BYTES};
-use relate_core::{NodeId, Result, Value};
+use relate_core::{NodeId, Result};
 
 use crate::ctx::ExecCtx;
 use crate::eval::bytecode::{SelectionMask, BATCH_ROWS};
-use crate::group_key::GroupKey;
 use crate::overlay::SeatShape;
 use crate::pattern_walk::CandidateStream;
 
@@ -82,13 +81,10 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
                         a.merge_from(b, retained, graph)?;
                     }
                 } else {
-                    let key = [GroupKey::new(&Value::Int(node))];
-                    retained.add_group_landing(
+                    retained.add_single_node_landing(
                         graph,
-                        dst.len(),
-                        &key,
-                        1,
                         SeatShape::of::<AggAccum>(agg_count),
+                        0,
                     )?;
                     for acc in &src_accs {
                         acc.charge_moved_payload(retained, graph)?;

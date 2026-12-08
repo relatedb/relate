@@ -464,6 +464,29 @@ impl RetainedTotal {
         )
     }
 
+    /// Retained footprint of one `SinkStorage::SingleNode` group landing:
+    /// an `IdMap<NodeId, Vec<_>>` entry plus one `node_order: Vec<NodeId>`
+    /// slot, the group's inline seats buffer, and any boxed distinct-set
+    /// allocations created alongside those seats.
+    pub(crate) fn add_single_node_landing(
+        &mut self,
+        graph: &ExecGraph<'_>,
+        seats: SeatShape,
+        extra_seat_bytes: u64,
+    ) -> Result<()> {
+        /// Hashbrown control/load-factor slack per `IdMap` entry.
+        const ID_MAP_SLOT_OVERHEAD: usize = 8;
+        let entry_bytes = (std::mem::size_of::<relate_core::NodeId>() * 2
+            + std::mem::size_of::<Vec<u8>>()
+            + ID_MAP_SLOT_OVERHEAD) as u64;
+        self.add_bytes(
+            graph,
+            entry_bytes
+                + crate::workspace::buffer_bytes(seats.count, seats.stride)
+                + extra_seat_bytes,
+        )
+    }
+
     /// One just-built allocation that is also retained: record it as
     /// construction-work telemetry, check it per allocation, and grow the
     /// container total.

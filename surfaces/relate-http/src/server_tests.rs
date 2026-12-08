@@ -284,7 +284,7 @@ fn cors_allowlist_echo_preflight_and_overrides() {
     );
     assert_eq!(
         header_value(head, "access-control-allow-methods"),
-        Some("GET, POST, OPTIONS"),
+        Some("GET, POST, DELETE, OPTIONS"),
         "{head}"
     );
     assert_eq!(

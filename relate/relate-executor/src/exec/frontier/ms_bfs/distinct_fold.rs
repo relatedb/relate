@@ -22,7 +22,7 @@ use relate_ir::{classify_aggregate, AggregateKind, Clause, Expr, MatchMode, Proj
 use relate_names::SmallName;
 
 use crate::ctx::ExecCtx;
-use crate::exec::agg_fold::FoldedReturn;
+use crate::exec::agg_fold::{FoldedResult, FoldedReturn};
 use crate::exec::graph_stats::GraphStats;
 use crate::exec::kernels::matcher::{compile_chain, Chain, CrossSlotFilter, NodeSlotCmpOp};
 use crate::exec::kernels::memo::Memoized;
@@ -364,7 +364,7 @@ fn build_return(
         out_row.insert(name.clone(), val);
     }
     Some(FoldedReturn {
-        result: QueryResult::intermediate(cols, vec![vals], graph.stats()),
+        result: FoldedResult::Returned(QueryResult::intermediate(cols, vec![vals], graph.stats())),
         rows: vec![out_row],
         consumed_after: plan.consumed_after,
     })

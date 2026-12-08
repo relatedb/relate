@@ -15,7 +15,7 @@ use super::RedoOp;
 
 /// The DDL index kind carried by [`IndexDetailSpec`]: a
 /// serde-serializable mirror of `relate_parser::IndexKind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IndexKindSpec {
     Range,
     Point,

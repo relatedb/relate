@@ -306,10 +306,8 @@ fn run_route<'a>(
     let Some(route) = Route::try_new(ctx, path, row, shape, &sink, caches) else {
         return Ok(false);
     };
-    let taken = route.run(&mut sink)?;
-    if taken {
-        caches.served.set(true);
-        note_route_run();
-    }
-    Ok(taken)
+    route.run(&mut sink)?;
+    caches.served.set(true);
+    note_route_run();
+    Ok(true)
 }

@@ -296,7 +296,7 @@ fn write_preflight(writer: &mut impl io::Write, reply_origin: Option<String>) ->
     let mut extra: Vec<(String, String)> = vec![
         (
             "access-control-allow-methods".to_string(),
-            "GET, POST, OPTIONS".to_string(),
+            "GET, POST, DELETE, OPTIONS".to_string(),
         ),
         (
             // The browser-facing surface must admit the headers Browser-like

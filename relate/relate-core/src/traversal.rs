@@ -37,17 +37,31 @@ pub fn require_traversal_depth(name: &str, n: u32) -> Result<u32> {
 }
 
 /// The user-facing rejection for a query whose explicit hop bound asks for
-/// more than the admission limit. The wording states what the limit
-/// protects, that it is not a database limit, and how far it can be
-/// raised (`ceiling`, [`MAX_TRAVERSAL_DEPTH_CEILING`]).
-pub fn traversal_depth_exceeded_message(requested: u32, ceiling: u32) -> String {
-    format!(
+/// more than the admission limit. `limit` is the resolved admission limit
+/// the query ran against; the wording states what the limit protects, that
+/// it is not a database limit, and how far it can be raised
+/// ([`MAX_TRAVERSAL_DEPTH_CEILING`]). A bound above the ceiling is
+/// admitted by no setting, so that message offers only lowering the bound
+/// to the resolved limit as the remedy.
+pub fn traversal_depth_exceeded_message(requested: u32, limit: u32) -> String {
+    let ceiling = MAX_TRAVERSAL_DEPTH_CEILING;
+    let preamble = format!(
         "This query allows paths up to {} hops. This is a safety limit protecting \
-         against excessive traversal (not a database limit) — lower the path bound, \
-         or raise it with --max-traversal-depth (up to {}).",
-        group_thousands(requested),
-        ceiling
-    )
+         against excessive traversal (not a database limit)",
+        group_thousands(requested)
+    );
+    if requested > ceiling {
+        // No setting admits this bound: the only remedy is a smaller one.
+        format!(
+            "{preamble}. --max-traversal-depth goes up to {ceiling} at most, \
+             so lower the path bound to {limit} or less."
+        )
+    } else {
+        format!(
+            "{preamble} — lower the path bound, or raise it with \
+             --max-traversal-depth (up to {ceiling})."
+        )
+    }
 }
 
 /// `1000000` -> `1,000,000`.
@@ -89,15 +103,28 @@ mod tests {
 
     #[test]
     fn message_names_the_bound_the_ceiling_and_the_knob() {
-        let message = traversal_depth_exceeded_message(1_000_000, MAX_TRAVERSAL_DEPTH_CEILING);
+        let message = traversal_depth_exceeded_message(600, MAX_TRAVERSAL_DEPTH);
         assert_eq!(
             message,
-            "This query allows paths up to 1,000,000 hops. This is a safety limit \
+            "This query allows paths up to 600 hops. This is a safety limit \
              protecting against excessive traversal (not a database limit) — lower the \
              path bound, or raise it with --max-traversal-depth (up to 2000)."
         );
-        assert!(group_thousands(500).eq("500"));
-        assert!(group_thousands(1_000).eq("1,000"));
-        assert!(group_thousands(1_000_000).eq("1,000,000"));
+        // Above the ceiling no setting admits the query: the knob is not offered.
+        let message = traversal_depth_exceeded_message(1_000_000, MAX_TRAVERSAL_DEPTH);
+        assert_eq!(
+            message,
+            "This query allows paths up to 1,000,000 hops. This is a safety limit \
+             protecting against excessive traversal (not a database limit). \
+             --max-traversal-depth goes up to 2000 at most, so lower the path bound \
+             to 500 or less."
+        );
+    }
+
+    #[test]
+    fn group_thousands_inserts_commas() {
+        assert_eq!(group_thousands(500), "500");
+        assert_eq!(group_thousands(1_000), "1,000");
+        assert_eq!(group_thousands(1_000_000), "1,000,000");
     }
 }

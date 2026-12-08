@@ -161,3 +161,8 @@ stack, and cannot rely on a server-sized thread stack.
   caveat now covers the classic walker and the eval-side pattern
   predicates alone, and an unbounded GPM walk no longer recurses at
   all. The admission limit itself stands unchanged.
+- A bound above the 2000 ceiling is admitted by no setting, so its
+  rejection no longer offers `--max-traversal-depth` as a remedy: the
+  message states the flag's maximum and says to lower the path bound to
+  the resolved admission limit or less. The wording quoted in decision 4
+  is the one for a bound between the limit and the ceiling.

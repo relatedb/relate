@@ -23,13 +23,16 @@ use crate::pattern_walk::{bind_node_stub, bind_rel_stub, rel_variable_row_bound}
 use crate::row::Row;
 
 use super::agg_fold::{
-    finish_folded_rows, fold_return, note_path_binding, note_path_bindings, project_ranked_row,
-    FoldedReturn, Rank,
+    finish_folded_rows, fold_agg_projection, note_path_binding, note_path_bindings,
+    project_ranked_row, FoldedReturn, Rank,
 };
 use super::degree_count::{AggGroupMode, DegreeAggTarget, MorselAggDegreePlan};
 use super::kernels::matcher::{self, Chain};
 use super::kernels::scan_segment;
 use super::match_folds::FoldCtx;
+use super::morsel_agg_single_node::{
+    boxed_distinct_seat_bytes, finish_single_node, land_single_node,
+};
 use super::morsel_agg_types::{classify_agg, classify_key, AggAccum, AggSpec, KeySpec};
 use super::morsel_pipeline::{MorselChunk, MorselSink, PipelineRunner};
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
@@ -125,6 +128,10 @@ impl<'a> AggregateSink<'a> {
                 0,
                 SeatShape::of::<AggAccum>(agg_specs.len()),
             )?;
+            let extra = boxed_distinct_seat_bytes(&agg_specs);
+            if extra > 0 {
+                group_retained.add_bytes(graph, extra)?;
+            }
             SinkStorage::Ungrouped {
                 accs: agg_specs.iter().map(AggAccum::new).collect(),
             }
@@ -349,31 +356,6 @@ impl DegreeAggTarget for AggregateSink<'_> {
     }
 }
 
-fn land_single_node<'g>(
-    graph: &ExecGraph<'_>,
-    agg_specs: &[AggSpec],
-    groups: &'g mut IdMap<NodeId, Vec<AggAccum>>,
-    node_order: &mut Vec<NodeId>,
-    retained: &mut RetainedTotal,
-    node: NodeId,
-) -> Result<&'g mut [AggAccum]> {
-    if !groups.contains_key(&node) {
-        let key = [GroupKey::new(&Value::Int(node))];
-        retained.add_group_landing(
-            graph,
-            groups.len(),
-            &key,
-            1,
-            SeatShape::of::<AggAccum>(agg_specs.len()),
-        )?;
-        node_order.push(node);
-    }
-    Ok(groups
-        .entry(node)
-        .or_insert_with(|| agg_specs.iter().map(AggAccum::new).collect())
-        .as_mut_slice())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn land_general<'g>(
     graph: &ExecGraph<'_>,
@@ -403,6 +385,10 @@ fn land_general<'g>(
             vals.len(),
             SeatShape::of::<AggAccum>(agg_specs.len()),
         )?;
+        let extra = boxed_distinct_seat_bytes(agg_specs);
+        if extra > 0 {
+            retained.add_bytes(graph, extra)?;
+        }
     }
     let entry = match groups.entry(group_keys) {
         Entry::Occupied(entry) => entry.into_mut(),
@@ -601,7 +587,7 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
         return Ok(None);
     }
 
-    let Some(output) = fold_return(suffix, params) else {
+    let Some(output) = fold_agg_projection(suffix, params) else {
         return Ok(None);
     };
 
@@ -851,117 +837,4 @@ pub(crate) fn try_fold_morsel_agg(ctx: &FoldCtx<'_>) -> Result<Option<FoldedRetu
     };
 
     Ok(Some(finish_folded_rows(graph, &output, out)?))
-}
-
-fn for_each_single_node_group(
-    graph: &ExecGraph<'_>,
-    key_specs: &[KeySpec],
-    node_order: &[NodeId],
-    mut groups: IdMap<NodeId, Vec<AggAccum>>,
-    mut yield_group: impl FnMut(Vec<Value>, Vec<AggAccum>) -> Result<()>,
-) -> Result<()> {
-    let mut prop_bufs: Vec<Vec<Option<Value>>> = key_specs
-        .iter()
-        .map(|k| {
-            if matches!(k, KeySpec::NodeProp(_, _)) {
-                vec![None; BATCH_ROWS]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-
-    for chunk_ids in node_order.chunks(BATCH_ROWS) {
-        let chunk_len = chunk_ids.len();
-        for (k_idx, key) in key_specs.iter().enumerate() {
-            if let KeySpec::NodeProp(_, prop) = key {
-                graph.node_prop_batch(chunk_ids, prop, &mut prop_bufs[k_idx][..chunk_len]);
-            }
-        }
-        for (i, node_id) in chunk_ids.iter().enumerate() {
-            let accs = groups
-                .remove(node_id)
-                .expect("node_order only records keys inserted into groups");
-            let mut key_vals = Vec::with_capacity(key_specs.len());
-            for (k_idx, key) in key_specs.iter().enumerate() {
-                let val = match key {
-                    KeySpec::Node(_) => bind_node_stub(graph, *node_id),
-                    KeySpec::NodeProp(_, _) => prop_bufs[k_idx][i].take().unwrap_or(Value::Null),
-                    KeySpec::Rel(_) => unreachable!("Rel key not allowed in SingleNode"),
-                };
-                key_vals.push(val);
-            }
-            yield_group(key_vals, accs)?;
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_single_node(
-    graph: &ExecGraph<'_>,
-    output_items: &[relate_ir::Projection],
-    ranks: &[Rank],
-    key_specs: &[KeySpec],
-    agg_specs_len: usize,
-    needs_post_merge: bool,
-    groups: IdMap<NodeId, Vec<AggAccum>>,
-    node_order: Vec<NodeId>,
-    retained: &mut RetainedTotal,
-    group_charge: &mut WorkspaceCharge,
-    rows: &mut Vec<Row>,
-) -> Result<()> {
-    if groups.is_empty() {
-        return Ok(());
-    }
-
-    if !needs_post_merge {
-        rows.reserve(node_order.len());
-        for_each_single_node_group(graph, key_specs, &node_order, groups, |key_vals, accs| {
-            let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-            let vals = finished?;
-            rows.push(project_ranked_row(output_items, ranks, &key_vals, |a| {
-                vals[a].clone()
-            }));
-            Ok(())
-        })?;
-    } else {
-        let mut merged: IndexMap<Vec<GroupKey>, (Vec<Value>, Vec<AggAccum>)> =
-            IndexMap::with_capacity(node_order.len());
-        for_each_single_node_group(graph, key_specs, &node_order, groups, |key_vals, accs| {
-            let group_keys: Vec<GroupKey> = key_vals.iter().map(GroupKey::new).collect();
-            if !merged.contains_key(&group_keys) {
-                let map_slots = merged.len();
-                retained.add_group_landing(
-                    graph,
-                    map_slots,
-                    &group_keys,
-                    key_vals.len(),
-                    SeatShape::of::<AggAccum>(agg_specs_len),
-                )?;
-            }
-            match merged.entry(group_keys) {
-                Entry::Occupied(mut entry) => {
-                    let (_, existing_accs) = entry.get_mut();
-                    for (a, b) in existing_accs.iter_mut().zip(accs) {
-                        a.merge_from(b, retained, graph)?;
-                    }
-                }
-                Entry::Vacant(entry) => {
-                    entry.insert((key_vals, accs));
-                }
-            }
-            sync_group_charge(retained, group_charge)?;
-            Ok(())
-        })?;
-        rows.reserve(merged.len());
-        for (key_vals, accs) in merged.into_values() {
-            let finished: Result<Vec<Value>> = accs.into_iter().map(|a| a.finish()).collect();
-            let vals = finished?;
-            rows.push(project_ranked_row(output_items, ranks, &key_vals, |a| {
-                vals[a].clone()
-            }));
-        }
-    }
-    Ok(())
 }

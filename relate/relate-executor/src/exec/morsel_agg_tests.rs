@@ -675,6 +675,162 @@ fn rel8_1531_two_hop_fixed_endpoint_csr_intersect_pokec_q07_parity_and_self_loop
 }
 
 #[test]
+fn morsel_agg_with_snw_q02_degree_fold_and_db_hits_o_of_v() {
+    let b = Builder::new();
+    let city = b.prop_node(
+        "c1",
+        &["City"],
+        &[
+            ("city", Value::String("Berlin".into())),
+            ("state", Value::String("BE".into())),
+            ("country", Value::String("DE".into())),
+        ],
+    );
+    let mut persons = Vec::new();
+    for i in 0..80 {
+        let p = b.prop_node(
+            &format!("p{i}"),
+            &["Person"],
+            &[("name", Value::String(format!("Person-{i}").into()))],
+        );
+        b.rel(p, city, "LIVES_IN", &[]);
+        persons.push(p);
+    }
+    // Dense FOLLOWS edges: person 42 gets 79 followers; others get <= 25.
+    for i in 0..80 {
+        if i != 42 {
+            b.rel(persons[i], persons[42], "FOLLOWS", &[]);
+        }
+        for step in 1..=20 {
+            let target = (i + step) % 80;
+            if target != 42 {
+                b.rel(persons[i], persons[target], "FOLLOWS", &[]);
+            }
+        }
+    }
+    let g = b.done();
+
+    let query = "MATCH (follower:Person)-[:FOLLOWS]->(person:Person) \
+                 WITH person, count(follower) AS followers \
+                 ORDER BY followers DESC LIMIT 1 \
+                 MATCH (person)-[:LIVES_IN]->(city:City) \
+                 RETURN person.name AS name, followers AS numFollowers, \
+                        city.city AS city, city.state AS state, city.country AS country";
+
+    let _ = take_path_fold_bindings();
+    let res = exec_cypher(&g, query);
+    assert!(
+        take_path_fold_bindings() > 0,
+        "SNW q02 WITH must route through MorselAgg"
+    );
+
+    let oracle_query = "MATCH (follower:Person)-[:FOLLOWS]->(person:Person) \
+                        WITH follower, person \
+                        WITH person, count(follower) AS followers \
+                        ORDER BY followers DESC LIMIT 1 \
+                        MATCH (person)-[:LIVES_IN]->(city:City) \
+                        RETURN person.name AS name, followers AS numFollowers, \
+                               city.city AS city, city.state AS state, city.country AS country";
+    let oracle = exec_cypher(&g, oracle_query);
+    assert_eq!(res.rows, oracle.rows);
+    assert_eq!(
+        res.rows,
+        vec![vec![
+            Value::String("Person-42".into()),
+            Value::Int(79),
+            Value::String("Berlin".into()),
+            Value::String("BE".into()),
+            Value::String("DE".into()),
+        ]]
+    );
+
+    // PROFILE DbHits for the folded 1-hop MATCH...WITH must be O(|V|) (~80),
+    // not O(|E|) (~1,679).
+    let records = super::test_support::profiled(&g, query);
+    let first_hits =
+        records[0].reads.hops + records[0].reads.neighbor_walks + records[0].reads.node_reads;
+    assert!(
+        first_hits < 500,
+        "expected O(|V|) degree-count db_hits (<500), got {first_hits}"
+    );
+}
+
+#[test]
+fn morsel_agg_with_order_skip_limit_where_and_subquery_scope() {
+    let b = Builder::new();
+    let p1 = b.prop_node("p1", &["Person"], &[("name", Value::String("A".into()))]);
+    let p2 = b.prop_node("p2", &["Person"], &[("name", Value::String("B".into()))]);
+    let p3 = b.prop_node("p3", &["Person"], &[("name", Value::String("C".into()))]);
+    let f1 = b.node("f1", &["Person"]);
+    let f2 = b.node("f2", &["Person"]);
+    let f3 = b.node("f3", &["Person"]);
+    // p1: 3, p2: 2, p3: 1
+    b.rel(f1, p1, "FOLLOWS", &[]);
+    b.rel(f2, p1, "FOLLOWS", &[]);
+    b.rel(f3, p1, "FOLLOWS", &[]);
+    b.rel(f1, p2, "FOLLOWS", &[]);
+    b.rel(f2, p2, "FOLLOWS", &[]);
+    b.rel(f1, p3, "FOLLOWS", &[]);
+    let g = b.done();
+
+    // 1. WITH ... ORDER BY ... SKIP ... LIMIT ... WHERE ...
+    // Cypher evaluates WHERE after SKIP/LIMIT!
+    let q_where = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                   WITH p, count(f) AS c ORDER BY c DESC SKIP 1 LIMIT 2 WHERE c >= 2 \
+                   RETURN p.name AS name, c";
+    let q_where_oracle = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                          WITH f, p \
+                          WITH p, count(f) AS c ORDER BY c DESC SKIP 1 LIMIT 2 WHERE c >= 2 \
+                          RETURN p.name AS name, c";
+    assert_eq!(
+        exec_cypher(&g, q_where).rows,
+        exec_cypher(&g, q_where_oracle).rows
+    );
+    assert_eq!(
+        exec_cypher(&g, q_where).rows,
+        vec![vec![Value::String("B".into()), Value::Int(2)]]
+    );
+
+    // 2. LIMIT 0 returns empty rows cleanly.
+    let q_lim0 = "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                  WITH p, count(f) AS c ORDER BY c DESC LIMIT 0 \
+                  RETURN p.name, c";
+    assert!(exec_cypher(&g, q_lim0).rows.is_empty());
+
+    // 3. Importing CALL subquery preserves outer scope bindings across folded WITH.
+    let q_call = "UNWIND [10, 20] AS tag \
+                  CALL { \
+                    WITH tag \
+                    MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+                    WITH p, count(f) AS c ORDER BY c DESC LIMIT 1 \
+                    RETURN p.name AS top, c \
+                  } \
+                  RETURN tag, top, c ORDER BY tag";
+    assert_eq!(
+        exec_cypher(&g, q_call).rows,
+        vec![
+            vec![Value::Int(10), Value::String("A".into()), Value::Int(3)],
+            vec![Value::Int(20), Value::String("A".into()), Value::Int(3)],
+        ]
+    );
+
+    // 4. Write-only tail after folded WITH must leave QueryResult empty (0 cols, 0 rows).
+    let write_res = super::test_support::exec_autocommit(
+        &g,
+        "MATCH (f:Person)-[:FOLLOWS]->(p:Person) \
+         WITH p, count(f) AS c ORDER BY c DESC LIMIT 1 \
+         CREATE (:Audit {cnt: c})",
+    )
+    .expect("write query succeeds");
+    assert!(write_res.columns.is_empty());
+    assert!(write_res.rows.is_empty());
+    assert_eq!(
+        exec_cypher(&g, "MATCH (a:Audit) RETURN a.cnt").rows,
+        vec![vec![Value::Int(3)]]
+    );
+}
+
+#[test]
 fn rel8_317_pokec_q38_q39_q14_constant_anchor_and_optional_antijoin_parity() {
     let b = Builder::new();
     let seed = b.prop_node("u0", &["User"], &[("ID", Value::Int(5867))]);

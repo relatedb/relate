@@ -155,7 +155,7 @@ impl Graph {
             .collect();
         // The pairs the catalog still covers, computed once: a pair another
         // index (of the same kind) still covers keeps its postings.
-        let surviving: Vec<(&str, &str, IndexKindSpec)> = remaining
+        let surviving: HashSet<(&str, &str, IndexKindSpec)> = remaining
             .iter()
             .flat_map(IndexDetailSpec::covered_pairs)
             .collect();

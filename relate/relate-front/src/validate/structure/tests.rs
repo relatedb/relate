@@ -245,8 +245,8 @@ fn explicit_traversal_bounds_above_the_limit_are_rejected_at_lowering() {
             "{query}: the knob must be named: {error}"
         );
         assert!(
-            error.contains("(up to 2000)"),
-            "{query}: the ceiling must be named: {error}"
+            error.contains("lower the path bound to 500 or less") && !error.contains("raise it"),
+            "{query}: above the ceiling only a smaller bound is offered: {error}"
         );
     }
 }

@@ -823,11 +823,11 @@ fn profile_reports_hash_join_build_probe_and_semi_mask_rejected() {
     assert!(rejected > 0);
 }
 
-/// Promoted and multi-variable QPP-level `WHERE` over pair anchors (a bound
-/// pair and the same-node pair) land on the shortest-route plan with non-zero
-/// seek metrics and exact results.
+/// Promoted and multi-variable QPP-level `WHERE` over every anchor (a bound
+/// pair, the same-node pair, a fan and a loop) land on the shortest-route plan
+/// with non-zero seek metrics and exact results.
 #[test]
-fn profile_qpp_where_pair_anchors_use_shortest_route() {
+fn profile_qpp_where_anchors_use_shortest_route() {
     let mut conn = connection();
     conn.query(
         "CREATE (n0:N {id: 0, ok: true, v: 1}),
@@ -861,6 +861,28 @@ fn profile_qpp_where_pair_anchors_use_shortest_route() {
              ((u:N)-[r:R]->(v:N) WHERE u.ok = true AND v.ok = true){1,4} (b:N {id: 0}) \
              RETURN b.id AS bid, length(p) AS len",
             vec![vec![Value::Int(0), Value::Int(3)]],
+        ),
+        (
+            "promoted QPP WHERE fan",
+            "PROFILE MATCH p = ALL SHORTEST (a:N {id: 0}) \
+             ((u:N)-[r:R]->(v:N) WHERE u.ok = true AND v.ok = true){1,4} (b:N) \
+             RETURN b.id AS bid, length(p) AS len ORDER BY bid",
+            vec![
+                vec![Value::Int(0), Value::Int(3)],
+                vec![Value::Int(2), Value::Int(1)],
+                vec![Value::Int(3), Value::Int(2)],
+            ],
+        ),
+        (
+            "QPP loop anchor",
+            "PROFILE MATCH p = ALL SHORTEST (a:N) \
+             ((u:N)-[r:R]->(v:N) WHERE u.ok = true AND v.ok = true){1,4} (a) \
+             RETURN a.id AS aid, length(p) AS len ORDER BY aid",
+            vec![
+                vec![Value::Int(0), Value::Int(3)],
+                vec![Value::Int(2), Value::Int(3)],
+                vec![Value::Int(3), Value::Int(3)],
+            ],
         ),
     ];
 

@@ -276,18 +276,15 @@ impl<'a> Route<'a> {
 
     /// Push every selected row into `out` as it is bound: the row's
     /// anchoring, resolved once, picks the searches. A pattern whose
-    /// minimum exceeds its maximum matches nothing (no row, no decline —
-    /// the route took it). Declining is the anchoring's job
-    /// ([`Route::anchor`], beside the constructor's declines), never the
-    /// run's: once an anchor exists, every row it binds is pushed. The run
-    /// stops early once the sink is halted.
-    pub(super) fn run(&self, out: &mut MatchedSink<'_, '_>) -> Result<bool> {
+    /// minimum exceeds its maximum matches nothing. Declining is the
+    /// constructor's job ([`Route::try_new`]), never the run's: once a
+    /// route exists, every row it binds is pushed. The run stops early
+    /// once the sink is halted.
+    pub(super) fn run(&self, out: &mut MatchedSink<'_, '_>) -> Result<()> {
         if self.search.min > self.search.max {
-            return Ok(true);
+            return Ok(());
         }
-        let Some(anchor) = self.anchor()? else {
-            return Ok(false);
-        };
+        let anchor = self.anchor()?;
         #[cfg(test)]
         super::anchor::note_anchor(anchor.arm());
         match anchor {
@@ -303,7 +300,7 @@ impl<'a> Route<'a> {
                 self.each_of(&starts, |s| self.self_partition(s, out))?;
             }
         };
-        Ok(true)
+        Ok(())
     }
 
     /// Whether the search can decide every predicate it must evaluate, against
