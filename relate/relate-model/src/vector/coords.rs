@@ -21,6 +21,15 @@ use std::sync::Arc;
 /// FLOAT16 range, or non-finite, is the existing typed inexact-coordinate
 /// error — never a saturation or a silent widening (ADR-0736 §3).
 ///
+/// An in-range coordinate FLOAT16 cannot hold exactly is narrowed, not
+/// refused: the producer-facing [`VectorCoordKind::coerce`] rounds it to
+/// the nearest binary16 (round to nearest, ties to even), so `0.1` stores
+/// `0.0999755859375` and reads back that rounded value — the one way an
+/// undeclared vector's coordinates can change on round trip. The packing
+/// rule stays exact — [`VectorCoords::from_coords`] refuses the unrounded
+/// value — so a producer narrows through `coerce` first and packs the
+/// result.
+///
 /// No producer in the tree today omits a kind (`vector()` requires its third
 /// argument, the importer's `vector<kind,dim>` header requires the kind, a
 /// driver's typed vector and an Arrow vector marker carry it, and a list
@@ -674,6 +683,24 @@ mod tests {
             VectorCoords::from_int(vec![1]),
             VectorCoords::from_f64(vec![1.0])
         );
+    }
+
+    /// ADR-0772: under the no-declaration kind, an in-range value FLOAT16
+    /// cannot hold exactly is narrowed at the producer boundary and stored
+    /// rounded, so it reads back changed. The packing rule itself stays
+    /// exact, and the out-of-range / non-finite cases stay typed errors.
+    #[test]
+    fn the_default_stored_kind_rounds_in_range_inexact_values_before_packing() {
+        let kind = DEFAULT_STORED_VECTOR_KIND;
+        let narrowed = kind.coerce(0.1).expect("0.1 is in FLOAT16 range");
+        assert_eq!(narrowed, Coord::F(0.0999755859375));
+        let packed = VectorCoords::from_coords(kind, [narrowed].into_iter())
+            .expect("the narrowed coordinate conforms");
+        assert_eq!(packed.coord_f64(0), 0.0999755859375);
+        // Only the producer boundary rounds: packing the raw value refuses it.
+        assert!(VectorCoords::from_coords(kind, [Coord::F(0.1)].into_iter()).is_none());
+        assert!(kind.coerce(65520.0).is_err());
+        assert!(kind.coerce(f64::NAN).is_err());
     }
 
     #[test]

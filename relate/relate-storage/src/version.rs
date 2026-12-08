@@ -369,8 +369,11 @@ pub(crate) mod wal {
     /// Magic written at the head of a segment created while the store
     /// holds an ontology, committed or still pending in the WAL
     /// (ADR-0120 §4). The frame layout is unchanged; the magic alone
-    /// fails older binaries closed. `pub` (not `pub(crate)`) for the
-    /// same reason as `CURRENT_MAGIC`: the `wal` module re-exports it.
+    /// fails older binaries closed. `pub` (not `pub(crate)`) because the
+    /// doc-hidden crate-root re-export hands it to the `relate` crate's
+    /// planting fixture, which re-stamps a segment without carrying a
+    /// second copy of the byte string; the `wal` module re-exports it for
+    /// segment rotation and its tests.
     pub const ONTOLOGY_MAGIC: &[u8; 8] = b"MDBWAL04";
     /// The ontology magic before ADR-0735: readable, never written.
     const PRE_PACKED_ONTOLOGY_MAGIC: &[u8; 8] = b"MDBWAL02";
