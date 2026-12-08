@@ -619,6 +619,28 @@ impl<'a> MorselAggDegreePlan<'a> {
                     (&hop.target, hop.traverse.flip(), &chain.start)
                 };
                 if let Some(proven) = ProvenHop::prove(ctx, hop.rel, dir, endpoint) {
+                    // Reversing a 1-hop pattern to scan the target end (`slot == 1`)
+                    // only saves work when `|E| > |V_anchor|` (average degree > 1);
+                    // otherwise keep the written walk direction (preserving ADR-0203
+                    // newest-first tie order on small / sparse graphs).
+                    if slot == 1 && bound_nodes[1].is_none() {
+                        let est_edges: u64 = if proven.type_ids.is_empty() {
+                            ctx.graph.base().pattern_all_rel_rows()
+                        } else {
+                            proven
+                                .type_ids
+                                .iter()
+                                .map(|&tid| ctx.graph.base().pattern_rel_type_rows_by_id(tid))
+                                .sum()
+                        };
+                        let est_anchors = super::parallel_budget::seed_node_count(
+                            ctx.graph.base(),
+                            anchor_target.pattern,
+                        );
+                        if est_edges <= est_anchors {
+                            continue;
+                        }
+                    }
                     return Some(Self::OneHop {
                         anchor_slot: slot,
                         anchor_target,
