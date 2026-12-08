@@ -210,6 +210,14 @@ pub(crate) fn checkpoint_with(shared: &Shared, trigger: Trigger) -> Result<()> {
     }
 }
 
+/// The explicit checkpoint (`Database::checkpoint`, `CALL db.checkpoint()`,
+/// ADR-0839): the writable gate, then the explicit trigger — the one home
+/// of that pair.
+pub(crate) fn explicit(shared: &Shared) -> Result<()> {
+    crate::shared::ensure_writable(shared)?;
+    checkpoint_with(shared, Trigger::Explicit)
+}
+
 pub(crate) fn wait_checkpoint_idle(shared: &Shared) -> Result<()> {
     wait_checkpoint_idle_within(shared, Duration::MAX)
 }

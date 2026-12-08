@@ -451,7 +451,7 @@ SHOW TRANSACTIONS YIELD currentQueryStatus, parameters, elapsedTime
 (HTTP, Bolt, MCP) flushes the store's files without waiting for the timer.
 It is admitted only as the whole statement (an optional `YIELD` allowed), outside an
 explicit transaction, and not under the READ access mode; any other position
-fails with `InvalidArgumentValue: db.checkpoint can only be called as a
+fails with `ProcedureError: db.checkpoint can only be called as a
 standalone statement` (or `… cannot run in an explicit transaction`, or the
 AccessMode refusal). A read-only or follower handle refuses it with
 `Database::checkpoint`'s own error, and `EXPLAIN CALL db.checkpoint()` plans

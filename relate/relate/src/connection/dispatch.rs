@@ -35,7 +35,7 @@ use super::Connection;
 use crate::commit::commit_write;
 use crate::gate::ResultStamp;
 use crate::phase_timing::TimingStamp;
-use crate::procedures::{plan_calls_checkpoint, plan_mutates_store};
+use crate::procedures::plan_mutates_store;
 use crate::{CancelToken, Error, QueryResult, Result, Value};
 
 /// The dispatch-only inputs bundled so `dispatch` stays under
@@ -527,7 +527,7 @@ impl Connection {
         // The write arm carries its commit sequence (ADR-0502 §7) beside
         // the executor result (`ArmOutput`); every other arm's output has
         // none — nothing it runs commits at the statement boundary.
-        let arm = if let Err(e) = self.run_checkpoint_call(logical) {
+        let arm = if let Err(e) = self.run_checkpoint_call(ctx.stamp.calls_checkpoint) {
             ArmRun::NotAdmitted(Err(e))
         } else if let Some(txn) = self.txn.as_ref() {
             self.txn_arm(txn, &ctx, logical, params, cypher, token)
@@ -641,18 +641,17 @@ impl Connection {
         QueryOutcome { result, admitted }
     }
 
-    /// ADR-0557: `CALL db.checkpoint()` runs the explicit checkpoint
+    /// ADR-0839: `CALL db.checkpoint()` runs the explicit checkpoint
     /// (`Database::checkpoint`'s path: the read-only refusal, the idle wait,
     /// the publish) before the statement executes; the executor then answers
     /// the procedure's `(success, message)` row. The gate admitted only the
     /// standalone call outside a transaction, so the statement running here
     /// is the whole call. A failed checkpoint fails the statement.
-    fn run_checkpoint_call(&self, logical: &LogicalPlan) -> Result<()> {
-        if !plan_calls_checkpoint(logical) {
-            return Ok(());
+    fn run_checkpoint_call(&self, calls_checkpoint: bool) -> Result<()> {
+        if calls_checkpoint {
+            crate::checkpoint::explicit(&self.inner)?;
         }
-        crate::shared::ensure_writable(&self.inner)?;
-        crate::checkpoint::checkpoint_with(&self.inner, crate::checkpoint::Trigger::Explicit)
+        Ok(())
     }
 
     /// The auto-commit read arm: the admission protocol (read guard, target

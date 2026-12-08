@@ -22,7 +22,7 @@ fn the_call_checkpoints_a_durable_store_and_yields_its_row() {
         let db = Database::open(&path).unwrap();
         let mut conn = db.connect().unwrap();
         conn.query("CREATE (:Person {name: 'Ann'})").unwrap();
-        let before = db.snapshot_data_bytes().unwrap_or(0);
+        let before = db.snapshot_data_bytes().unwrap();
         let result = conn
             .query("CALL db.checkpoint() YIELD success, message")
             .unwrap();
@@ -59,9 +59,9 @@ fn explain_does_not_checkpoint() {
     let db = Database::open(&path).unwrap();
     let mut conn = db.connect().unwrap();
     conn.query("CREATE (:N)").unwrap();
-    let before = db.snapshot_data_bytes().unwrap_or(0);
+    let before = db.snapshot_data_bytes().unwrap();
     conn.query("EXPLAIN CALL db.checkpoint()").unwrap();
-    assert_eq!(db.snapshot_data_bytes().unwrap_or(0), before);
+    assert_eq!(db.snapshot_data_bytes().unwrap(), before);
 }
 
 /// An in-query position is refused: the statement's rows could never wait

@@ -583,8 +583,7 @@ impl Database {
     }
 
     pub fn checkpoint(&self) -> Result<()> {
-        ensure_writable(&self.inner)?;
-        checkpoint::checkpoint_with(&self.inner, Trigger::Explicit)
+        checkpoint::explicit(&self.inner)
     }
 
     /// The close path's checkpoint shape (ADR-0646): the automatic
