@@ -51,8 +51,8 @@ impl RowBase {
             name: required(row, "name")?,
             kind: required(row, "type")?,
             entity_type: required(row, "entityType")?,
-            labels: string_list_field(row, "labelsOrTypes"),
-            properties: string_list_field(row, "properties"),
+            labels: required_string_list(row, "labelsOrTypes")?,
+            properties: required_string_list(row, "properties")?,
         })
     }
 }
@@ -105,7 +105,7 @@ impl IndexRow {
             labels,
             properties,
             owning_constraint: opt_string_field(row, "owningConstraint"),
-            state: string_field(row, "state"),
+            state: required(row, "state")?,
         })
     }
 }
@@ -224,56 +224,69 @@ fn fetch_indexes(
 }
 
 /// `data.values` rows zipped with `data.fields` into per-row maps. A
-/// response without the expected envelope is a fetch error, not a panic.
+/// response without the expected envelope (or a non-string field name) is
+/// a fetch error, not a panic. A row that is not an array, or whose width
+/// differs from `data.fields`, is counted as malformed in the second
+/// return value — never zip-truncated into a shorter map.
 fn rows_as_maps(json: &Json) -> Result<(Vec<serde_json::Map<String, Json>>, usize), LoadError> {
     let fields = json["data"]["fields"]
         .as_array()
-        .ok_or_else(|| LoadError::Body("schema SHOW response has no data.fields".into()))?;
+        .ok_or_else(|| LoadError::Body("schema SHOW response has no data.fields".into()))?
+        .iter()
+        .map(|f| {
+            f.as_str().ok_or_else(|| {
+                LoadError::Body("schema SHOW response has a non-string data.fields entry".into())
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let values = json["data"]["values"]
         .as_array()
         .ok_or_else(|| LoadError::Body("schema SHOW response has no data.values".into()))?;
-    let malformed = values.iter().filter(|v| !v.is_array()).count();
-    Ok((
-        values
-            .iter()
-            .filter_map(Json::as_array)
-            .map(|row| {
+    let mut rows = Vec::with_capacity(values.len());
+    let mut malformed = 0usize;
+    for value in values {
+        match value.as_array() {
+            Some(row) if row.len() == fields.len() => rows.push(
                 fields
                     .iter()
-                    .filter_map(Json::as_str)
-                    .zip(row.iter().cloned())
-                    .map(|(f, v)| (f.to_string(), v))
-                    .collect()
-            })
-            .collect(),
-        malformed,
-    ))
-}
-
-fn string_field(row: &serde_json::Map<String, Json>, key: &str) -> String {
-    row.get(key)
-        .and_then(Json::as_str)
-        .unwrap_or("")
-        .to_string()
+                    .zip(row)
+                    .map(|(f, v)| (f.to_string(), v.clone()))
+                    .collect(),
+            ),
+            _ => malformed += 1,
+        }
+    }
+    Ok((rows, malformed))
 }
 
 /// The optional string column (`propertyType`, `owningConstraint`): the
-/// fourth accessor beside string_field/string_list_field (F-5-2).
+/// accessor beside `required`/`required_string_list` (F-5-2).
 fn opt_string_field(row: &serde_json::Map<String, Json>, key: &str) -> Option<String> {
     row.get(key).and_then(Json::as_str).map(str::to_string)
 }
 
-fn string_list_field(row: &serde_json::Map<String, Json>, key: &str) -> Vec<String> {
-    row.get(key)
-        .and_then(Json::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Json::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The required list-of-strings column (`labelsOrTypes`, `properties`),
+/// the sibling of `push/keys.rs::required_string_list`: an absent column,
+/// a non-array value or a non-string entry is the row's own error, never a
+/// silently narrowed list. An explicit JSON `null` is the source's "no
+/// list" (a LOOKUP index carries no labels or properties) and is the empty
+/// list.
+fn required_string_list(
+    row: &serde_json::Map<String, Json>,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    match row.get(key) {
+        Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("column {key:?} has a non-string entry"))
+            })
+            .collect(),
+        _ => Err(format!("row is missing list column {key:?}")),
+    }
 }
 
 /// Schema tokens quote through the canonical formatter helper (F-1-2):
@@ -381,11 +394,10 @@ fn props_paren(var: &str, properties: &[String]) -> String {
 /// bare for the single-property form (`REQUIRE (n.a, n.b) IS UNIQUE` vs
 /// `REQUIRE n.a IS NOT NULL`). No mode flag — the shape computes it.
 fn props_list(var: &str, properties: &[String]) -> String {
-    let inner = props_inner(var, properties);
     if properties.len() > 1 {
-        format!("({inner})")
+        props_paren(var, properties)
     } else {
-        inner
+        props_inner(var, properties)
     }
 }
 
@@ -397,7 +409,8 @@ fn props_list(var: &str, properties: &[String]) -> String {
 enum DdlDecision {
     /// The standalone DDL to replay.
     Ddl(String),
-    /// A counted skip; the string is the complete parenthesized reason.
+    /// A counted skip; the string is the bare reason text — the apply loop
+    /// wraps it in parentheses when it reports the skip.
     Skip(String),
     /// Filtered (constraint-backing, offline, LOOKUP index): expected,
     /// dropped uncounted.

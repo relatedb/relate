@@ -256,8 +256,11 @@ fn show_response_rows_parse_into_field_maps() {
     let (rows, malformed) = rows_as_maps(&body).unwrap();
     assert_eq!(malformed, 0);
     assert_eq!(rows.len(), 1);
-    assert_eq!(string_field(&rows[0], "name"), "c1");
-    assert_eq!(string_list_field(&rows[0], "labelsOrTypes"), ["Person"]);
+    assert_eq!(required(&rows[0], "name").unwrap(), "c1");
+    assert_eq!(
+        required_string_list(&rows[0], "labelsOrTypes").unwrap(),
+        ["Person"]
+    );
     // A non-array row is counted as malformed (F-1-17), never silently
     // dropped.
     let mixed = json!({
@@ -269,4 +272,41 @@ fn show_response_rows_parse_into_field_maps() {
     assert_eq!(malformed, 1);
     // A response without the envelope is an error, not a panic.
     assert!(rows_as_maps(&json!({"unexpected": true})).is_err());
+}
+
+#[test]
+fn width_mismatched_rows_are_malformed_not_truncated() {
+    let body = json!({
+        "data": {"fields": ["a", "b"], "values": [["x"], ["x", "y"], ["x", "y", "z"]]},
+        "errors": [],
+    });
+    let (rows, malformed) = rows_as_maps(&body).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(malformed, 2);
+    assert!(rows_as_maps(&json!({"data": {"fields": [1], "values": []}})).is_err());
+}
+
+#[test]
+fn malformed_list_and_state_columns_fail_the_row() {
+    let ok = json!({
+        "name": "i", "type": "RANGE", "entityType": "NODE",
+        "labelsOrTypes": ["P"], "properties": ["a"], "state": "ONLINE",
+    });
+    let row = |v: serde_json::Value| v.as_object().unwrap().clone();
+    assert!(IndexRow::from_map(&row(ok.clone())).is_ok());
+    // An absent state is the row's error, not a silently filtered row.
+    let mut no_state = row(ok.clone());
+    no_state.remove("state");
+    assert!(IndexRow::from_map(&no_state).is_err());
+    // A non-string list entry fails the row instead of narrowing the list.
+    let mut bad_entry = row(ok.clone());
+    bad_entry.insert("properties".into(), json!(["a", 7]));
+    assert!(IndexRow::from_map(&bad_entry).is_err());
+    // An absent list column fails; an explicit null (LOOKUP) is empty.
+    let mut absent = row(ok.clone());
+    absent.remove("labelsOrTypes");
+    assert!(IndexRow::from_map(&absent).is_err());
+    let mut null = row(ok);
+    null.insert("labelsOrTypes".into(), json!(null));
+    assert!(IndexRow::from_map(&null).unwrap().labels.is_empty());
 }
