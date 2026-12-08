@@ -393,12 +393,15 @@ fn string_batch_still_decodes() {
     assert_eq!(rows[0].get("age"), Some(&CypherValue::Str("30".into())));
 }
 
-/// Every vector the model admits under FLOAT16/BFLOAT16 (floats, and the
-/// Int family a float kind may carry) is written and decodes back to the
-/// same value; the model's constructor invariant already refuses inexact
-/// coordinates, so the decoder's exactness check cannot reject writer output.
+/// The half-width writer classifies a coordinate by exactness: one the kind
+/// spells exactly (the float fixtures, and an Int-family number within the
+/// kind's precision) is written and decodes back to the same value, while
+/// one the kind cannot hold exactly is a typed error at write — so writer
+/// output always decodes. The model admits every case (the Int family is
+/// legal under a float kind at full range), so the classification under
+/// test is the writer's, not the constructor's.
 #[test]
-fn writer_output_for_half_float_kinds_always_decodes() {
+fn writer_classifies_half_float_kind_coordinates_by_exactness() {
     for kind in [VectorCoordKind::Float16, VectorCoordKind::BFloat16] {
         // (coordinates, whether the writer must accept them)
         let cases = [
@@ -408,9 +411,13 @@ fn writer_output_for_half_float_kinds_always_decodes() {
             (VectorCoords::from_int(vec![16_777_217]), false),
         ];
         for (coords, writable) in cases {
-            if coords.invariant_violation(kind).is_err() {
-                continue; // the model refuses to build this vector at all
-            }
+            // The model verdict is the precondition of every case; pin it
+            // so a model change fails loudly instead of silently dropping
+            // the case from the writer's coverage.
+            assert!(
+                coords.invariant_violation(kind).is_ok(),
+                "{kind:?} {coords:?} must be a legal value"
+            );
             let v = CypherValue::vector(kind, coords);
             let (cols, rows) = one_col("x", vec![v.clone()]);
             let written = result_to_record_batch(&cols, &rows);
@@ -429,11 +436,12 @@ fn int_family_coordinates_past_2_pow_53_are_refused_not_narrowed() {
         VectorCoordKind::Float16,
         VectorCoordKind::BFloat16,
         VectorCoordKind::Float32,
+        VectorCoordKind::Float64,
     ] {
         let coords = VectorCoords::from_int(vec![(1i64 << 53) + 1]);
-        if coords.invariant_violation(kind).is_err() {
-            continue;
-        }
+        // The model admits the Int family under every float kind; the
+        // writer's widening guard is what must refuse the value.
+        assert!(coords.invariant_violation(kind).is_ok(), "{kind:?}");
         let (cols, rows) = one_col("x", vec![CypherValue::vector(kind, coords)]);
         assert!(result_to_record_batch(&cols, &rows).is_err(), "{kind:?}");
     }

@@ -38,24 +38,22 @@ use std::sync::Arc;
 use arrow::array::ArrayRef;
 use arrow::buffer::NullBuffer;
 use arrow::error::ArrowError;
-use arrow_array::builder::{
-    Float32Builder, Float64Builder, Int16Builder, Int32Builder, Int64Builder, Int8Builder,
-    ListBuilder, StringBuilder,
-};
+use arrow_array::builder::{Int64Builder, ListBuilder, StringBuilder};
 use arrow_array::types::IntervalMonthDayNano;
 use arrow_array::{
-    Array, BooleanArray, Date32Array, FixedSizeListArray, Float64Array, Int64Array,
-    IntervalMonthDayNanoArray, RecordBatch, StringArray, StructArray, Time64NanosecondArray,
-    TimestampNanosecondArray,
+    Array, BooleanArray, Date32Array, Float64Array, Int64Array, IntervalMonthDayNanoArray,
+    RecordBatch, StringArray, StructArray, Time64NanosecondArray, TimestampNanosecondArray,
 };
 use arrow_schema::{DataType, Field, Fields, Schema};
 use chrono::{FixedOffset, NaiveDate, Timelike};
 use indexmap::IndexMap;
-use relate_model::{wire, Coord, CypherValue, GeometryValue, VectorCoordKind};
+use relate_model::{wire, CypherValue, GeometryValue, VectorCoordKind};
 
 use crate::geo_encoding::{geometries_to_wkb_array, MAX_GEOMETRY_DEPTH};
 use crate::schema::{self, ColType};
 use crate::typed_json;
+
+mod vector;
 
 /// GeoArrow WKB extension name, set on the field of a spatial (`Binary`) column.
 pub const GEOARROW_EXTENSION_NAME: &str = "geoarrow.wkb";
@@ -610,7 +608,7 @@ fn build_column(
         }
         ColType::Vector { coord, dim } => {
             let vals: Vec<CypherValue> = rows.iter().map(get).collect();
-            let arr = build_vector_array(name, coord, dim, &vals, row_offset)?;
+            let arr = vector::build_vector_array(name, coord, dim, &vals, row_offset)?;
             let dt = arr.data_type().clone();
             (
                 arr,
@@ -672,134 +670,6 @@ fn date_to_epoch_days(d: NaiveDate) -> i32 {
 
 fn time_to_nanos(t: &chrono::NaiveTime) -> i64 {
     t.num_seconds_from_midnight() as i64 * NANOS_PER_SEC + t.nanosecond() as i64
-}
-
-/// Build a `FixedSizeList<primitive>` array for a vector column. Every row is
-/// either a `Vector` of the plan's `coord`/`dim`, or `Null` (padded with `dim`
-/// placeholder zeros in the child and masked at the parent level).
-fn build_vector_array(
-    name: &str,
-    coord: VectorCoordKind,
-    dim: usize,
-    vals: &[CypherValue],
-    row_offset: usize,
-) -> Result<ArrayRef, ArrowError> {
-    let size = i32::try_from(dim).map_err(|_| {
-        ArrowError::InvalidArgumentError(format!(
-            "vector column '{name}' dimension {dim} exceeds i32"
-        ))
-    })?;
-    let mut valid: Vec<bool> = Vec::with_capacity(vals.len());
-
-    macro_rules! build_child {
-        ($builder:expr, $child_dt:expr, $convert:expr, $zero:expr) => {{
-            let mut b = $builder;
-            for (row, v) in vals.iter().enumerate() {
-                match v {
-                    CypherValue::Vector { coord: c, coords } if *c == coord && coords.len() == dim => {
-                        valid.push(true);
-                        for (idx, e) in coords.iter().enumerate() {
-                            let converted = ($convert)(e).ok_or_else(|| ArrowError::InvalidArgumentError(
-                                 format!("column '{name}' row {} vector coordinate {idx} has wrong type, is out of range for, or loses precision in {coord:?}", row_offset + row)))?;
-                            b.append_value(converted);
-                        }
-                    }
-                    CypherValue::Null => {
-                        valid.push(false);
-                        for _ in 0..dim {
-                            b.append_value($zero);
-                        }
-                    }
-                    _ => return Err(ArrowError::InvalidArgumentError(format!(
-                        "column '{name}' row {} vector does not match {coord:?} dimension {dim}", row_offset + row
-                    ))),
-                }
-            }
-            Ok::<_, ArrowError>((Arc::new(b.finish()) as ArrayRef, $child_dt))
-        }};
-    }
-
-    let (child, child_dt): (ArrayRef, DataType) = match coord {
-        VectorCoordKind::Int8 => {
-            build_child!(Int8Builder::new(), DataType::Int8, narrow::<i8>, 0i8)
-        }
-        VectorCoordKind::Int16 => {
-            build_child!(Int16Builder::new(), DataType::Int16, narrow::<i16>, 0i16)
-        }
-        VectorCoordKind::Int32 => {
-            build_child!(Int32Builder::new(), DataType::Int32, narrow::<i32>, 0i32)
-        }
-        VectorCoordKind::Int64 => {
-            build_child!(Int64Builder::new(), DataType::Int64, narrow::<i64>, 0i64)
-        }
-        // Every FLOAT16/BFLOAT16/FLOAT32 coordinate lives in the f32
-        // family and widens exactly into Arrow's binary32 — one row, no
-        // narrower floating type exists.
-        // The three f32-family kinds share Arrow's binary32 child (no
-        // narrower float exists); the arms must be spelled for the
-        // match's exhaustiveness, the membership predicate lives on the
-        // kind.
-        VectorCoordKind::Float16 | VectorCoordKind::BFloat16 | VectorCoordKind::Float32 => {
-            build_child!(
-                Float32Builder::new(),
-                DataType::Float32,
-                |c| as_f32_exact(coord, c),
-                0f32
-            )
-        }
-        VectorCoordKind::Float64 => {
-            build_child!(Float64Builder::new(), DataType::Float64, as_f64, 0f64)
-        }
-    }?;
-
-    let field = Arc::new(Field::new("item", child_dt, false));
-    let nulls = NullBuffer::from(valid);
-    Ok(Arc::new(FixedSizeListArray::try_new(
-        field,
-        size,
-        child,
-        Some(nulls),
-    )?))
-}
-
-/// once for the four integer rows of the builder table (ADR-0706).
-fn narrow<T: TryFrom<i64>>(coord: Coord) -> Option<T> {
-    match coord {
-        Coord::I(i) => T::try_from(i).ok(),
-        Coord::F(_) => None,
-    }
-}
-
-/// The float families' one accessor each — the twins of [`narrow`], so
-/// every builder-table row names one conversion (ADR-0706).
-/// The float families' one widening (ADR-0706): the `Int` family under a
-/// float kind is legal and reads as its number. Both arms succeed, so the
-/// read is total.
-fn as_f64(coord: Coord) -> Option<f64> {
-    Some(match coord {
-        Coord::F(f) => f,
-        Coord::I(n) => n as f64,
-    })
-}
-
-/// The f32 family's write: the coordinate must be exactly the value `kind`
-/// holds (the one `is_exact` rule), so an Int-family number a float kind
-/// may carry but its precision cannot (100000 under FLOAT16) is refused
-/// here instead of being written and then refused by the decoder.
-fn as_f32_exact(kind: VectorCoordKind, coord: Coord) -> Option<f32> {
-    let f = match coord {
-        Coord::F(f) => f,
-        // The integer must survive the widening itself (an i64 past 2^53
-        // rounds in f64) before the kind's exactness rule means anything.
-        Coord::I(n) => {
-            let wide = n as f64;
-            if wide as i128 != i128::from(n) {
-                return None;
-            }
-            wide
-        }
-    };
-    kind.is_exact(f).then_some(f as f32)
 }
 
 /// Build a `Struct{id, labels, properties}` array for a node column.

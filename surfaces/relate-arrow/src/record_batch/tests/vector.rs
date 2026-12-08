@@ -1,6 +1,7 @@
 use super::super::*;
 use super::one_col;
-use arrow_array::Float32Array;
+use crate::from_arrow::record_batch_to_rows;
+use arrow_array::{FixedSizeListArray, Float32Array};
 use relate_model::VectorCoords;
 use serde_json::Value;
 
@@ -266,6 +267,42 @@ fn all_eight_vector_kinds_preserve_values_nulls_and_chunked_schemas() {
                 -12.5
             ),
         }
+    }
+}
+
+/// The Float64 writer classifies an Int-family coordinate by exactness the
+/// same way the f32 family does: an integer that does not survive
+/// `i64 -> f64` (past 2^53, where consecutive doubles are two apart) is a
+/// typed error, never a silent round. The model admits these coordinates —
+/// the Int family is legal under every float kind — so the writer guard is
+/// the only place they can be refused. The values that *do* survive the
+/// widening still write and decode back unchanged.
+#[test]
+fn float64_int_family_coordinates_past_2_pow_53_are_refused_not_narrowed() {
+    for n in [(1i64 << 53) + 1, i64::MAX] {
+        let coords = VectorCoords::from_int(vec![n]);
+        // Precondition: the model admits the value, so the refusal must be
+        // the writer's, not the constructor's.
+        assert!(
+            coords.invariant_violation(VectorCoordKind::Float64).is_ok(),
+            "{n} is a legal Int-family Float64 coordinate"
+        );
+        let (cols, rows) = one_col(
+            "v",
+            vec![CypherValue::vector(VectorCoordKind::Float64, coords)],
+        );
+        let error = result_to_record_batch(&cols, &rows).unwrap_err();
+        assert!(
+            error.to_string().contains("loses precision"),
+            "expected an exactness refusal for {n}, got: {error}"
+        );
+    }
+    for n in [1i64 << 53, -(1i64 << 53), i64::MIN] {
+        let v = CypherValue::vector(VectorCoordKind::Float64, VectorCoords::from_int(vec![n]));
+        let (cols, rows) = one_col("v", vec![v.clone()]);
+        let batch = result_to_record_batch(&cols, &rows).unwrap();
+        let (_, out) = record_batch_to_rows(&batch).unwrap();
+        assert_eq!(out[0]["v"], v, "{n} survives i64 -> f64 exactly");
     }
 }
 
