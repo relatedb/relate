@@ -90,7 +90,8 @@ pub struct ProcSignature {
     /// a producer arm here, a diverted call path, or the front-end
     /// rewrite that lowers it away before the executor ever sees it.
     pub(crate) rows: Option<RowProducer>,
-    /// True when a `CALL` mutates the graph or catalog (ADR-0116 §4) — the
+    /// True when a `CALL` mutates the graph, the catalog or the store's
+    /// files (ADR-0116 §4; the files case is `db.checkpoint`, ADR-0839) — the
     /// write classification `relate`'s namespace rules read, so there is
     /// one table (`mode` does not encode this: DBMS-mode entries such as
     /// `dbms.components` and `tx.setMetaData` are not graph/catalog writes).
@@ -181,7 +182,8 @@ impl ProcSignature {
         self
     }
 
-    /// A `CALL` mutates the graph or catalog (ADR-0116 §4).
+    /// A `CALL` mutates the graph, the catalog or the store's files (ADR-0116 §4,
+    /// ADR-0839).
     pub(crate) const fn writes(mut self) -> Self {
         self.writes = true;
         self
@@ -659,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_flag_marks_exactly_the_graph_or_catalog_mutating_builtins() {
+    fn writes_flag_marks_exactly_the_store_mutating_builtins() {
         // ADR-0116 §4: this set is the single source of truth for the
         // write-procedure classification — a name added to or dropped from
         // the table must flip here, not in a second list.

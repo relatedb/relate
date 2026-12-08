@@ -195,7 +195,7 @@ fn ping_rows() -> Vec<BTreeMap<String, Value>> {
     vec![BTreeMap::from([("success".into(), Value::Bool(true))])]
 }
 
-/// Row for `db.checkpoint` (ADR-0557): the facade runs the checkpoint before
+/// Row for `db.checkpoint` (ADR-0839): the facade runs the checkpoint before
 /// the statement executes and refuses the call anywhere it cannot (an
 /// explicit transaction, an in-query position, a read-only handle), so
 /// reaching this code means the checkpoint completed.
