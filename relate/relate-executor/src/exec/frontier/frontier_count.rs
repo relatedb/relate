@@ -62,6 +62,9 @@ use crate::exec::kernels::program::NodePred;
 /// at the `MATCH` and its `RETURN` follows. `Ok(None)` keeps every other
 /// fold and the operator ladder exactly as before.
 pub(crate) fn try_fold_walk_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedReturn>> {
+    if ctx.match_mode == MatchMode::DifferentRelationships {
+        return super::trail_depth_count::try_fold_directed_trail_depth_count(ctx);
+    }
     let (graph, rows, clauses, params) = (&ctx.graph, ctx.rows, ctx.clauses, ctx.params);
     let Some(Clause::Match {
         optional: false,

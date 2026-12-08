@@ -32,6 +32,7 @@ pub(crate) mod frontier_run;
 pub(crate) mod frontier_count;
 #[cfg(test)]
 mod frontier_count_tests;
+pub(crate) mod trail_depth_count;
 
 #[cfg(test)]
 mod frontier_differential_tests;
