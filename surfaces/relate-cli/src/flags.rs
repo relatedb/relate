@@ -462,7 +462,7 @@ fn apply_session_flag(
             true
         }
         "--max-traversal-depth" => {
-            let value = take_value(args, i, arg, scope, "a hop count (1 through 2000)");
+            let value = take_value(args, i, arg, scope, "a hop count (1 through 10000)");
             // The range decision is the engine's one enforcer; its typed
             // error already carries the full authored line, so this arm
             // prints it through `parse_authored_value` — never re-spelled

@@ -73,7 +73,7 @@ fn an_out_of_range_open_option_fails_before_the_store_exists() {
             Err(error) => error.to_string(),
         };
         assert!(
-            error.contains("invalid max_traversal_depth: must be between 1 and 2000"),
+            error.contains("invalid max_traversal_depth: must be between 1 and 10000"),
             "{bad}: {error}"
         );
         assert!(

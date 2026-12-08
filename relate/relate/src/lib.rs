@@ -343,15 +343,14 @@ pub struct OpenOptions {
     /// how many large commits may be in flight — this bounds how large
     /// each may be.
     pub wal_payload_limit: Option<u64>,
-    /// The largest explicit traversal hop bound a statement may ask for
-    /// (LABS-610, ADR-0466): `*1..N`, `*..N` and a CIP-28 quantifier
-    /// `{1,N}` above this fail at admission with `TraversalDepthExceeded`,
-    /// before the walker runs. Valid values are 1 through
-    /// [`MAX_TRAVERSAL_DEPTH_CEILING`] (2000); 0 and larger values fail
-    /// open. `None` uses `RELATE_MAX_TRAVERSAL_DEPTH` (default
-    /// [`MAX_TRAVERSAL_DEPTH`], 500). Raising it is a deliberate act: the
-    /// recursive walker risks a stack overflow on small-stack platforms
-    /// above the ceiling.
+    /// The largest explicit traversal hop bound a general enumeration
+    /// statement may ask for (ADR-0466, ADR-0843): `*1..N`, `*..N`, and a
+    /// group quantifier `{1,N}` above this fail at admission with
+    /// `TraversalDepthExceeded`. Trail-or-stricter shortest-path selectors
+    /// and `shortestPath()` / `allShortestPaths()` expressions are exempt.
+    /// Valid values are 1 through [`MAX_TRAVERSAL_DEPTH_CEILING`] (10000);
+    /// 0 and larger values fail open. `None` uses
+    /// `RELATE_MAX_TRAVERSAL_DEPTH` (default [`MAX_TRAVERSAL_DEPTH`], 500).
     pub max_traversal_depth: Option<u32>,
 
     /// Per-allocation expression cap in bytes (ADR-0463). One value an

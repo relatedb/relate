@@ -216,3 +216,28 @@ fn a_classic_var_length_walk_runs_deep_on_a_small_stack() {
     );
     assert_eq!(count, 1);
 }
+
+/// ADR-0843: a trail-mode `ANY SHORTEST` query with an explicit bound above
+/// the default 500-hop DFS limit is admitted without raising
+/// `max_traversal_depth` and runs on a 1 MiB stack.
+#[test]
+fn any_shortest_above_default_limit_runs_on_a_small_stack() {
+    let len = walked(
+        chain(600),
+        "MATCH p = ANY SHORTEST (:C {id: 0}) ((a:C)-[:NEXT_TO]->(b:C)){1,600} (:C {id: 600}) \
+         RETURN length(p)",
+    );
+    assert_eq!(len, 600);
+}
+
+/// ADR-0843: with every walker running on an explicit heap stack, a 3,000-hop
+/// explicit bound (above the retired 2,000 ceiling and the historical ~2,700
+/// debug-WASM abort threshold) completes on a 1 MiB stack.
+#[test]
+fn a_deep_bounded_walk_past_retired_ceiling_runs_on_a_small_stack() {
+    let count = walked_deep(
+        chain(3000),
+        "MATCH (s:C {id: 0})-[:NEXT_TO*1..3000]->(e:C {id: 3000}) RETURN count(*)",
+    );
+    assert_eq!(count, 1);
+}

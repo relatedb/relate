@@ -268,19 +268,50 @@ fn traversal_bounds_at_or_below_the_limit_and_unbounded_forms_pass() {
             .unwrap_or_else(|e| panic!("{query}: a legal traversal bound was rejected: {e}"));
     }
 }
-/// The expression-embedded patterns carry hop bounds too; they are
-/// checked by the same walk so a predicate cannot bypass admission.
+/// The expression-embedded patterns carry hop bounds too; pattern predicates
+/// and pattern comprehensions are checked by the same walk so a predicate
+/// cannot bypass admission. Expression-form `shortestPath()` /
+/// `allShortestPaths()` are exempt (ADR-0843).
 #[test]
 fn expression_embedded_traversal_bounds_are_checked() {
     for query in [
         "MATCH (a) WHERE (a)-[*1..1000000]->() RETURN a",
         "RETURN [(a)-[*1..1000000]->(b) | b] AS xs",
-        "RETURN shortestPath((a)-[*1..1000000]->(b)) AS p",
     ] {
         let error = crate::parse_and_lower(query).unwrap_err().to_string();
         assert!(
             error.contains("TraversalDepthExceeded"),
             "{query}: wrong error: {error}"
+        );
+    }
+}
+
+/// ADR-0843: shortest-path selectors and functions under trail-or-stricter
+/// semantics are exempt from `max_traversal_depth`, while `WALK` and
+/// `REPEATABLE ELEMENTS` remain subject to the admission limit.
+#[test]
+fn shortest_path_selectors_and_expressions_are_exempt_under_trail_mode() {
+    for query in [
+        "MATCH p = ANY SHORTEST (:C {id: 0}) ((a:C)-[:NEXT_TO]->(b:C)){1,600} (:C {id: 600}) RETURN length(p)",
+        "MATCH p = ALL SHORTEST (a)-[*1..5000]->(b) RETURN length(p)",
+        "MATCH p = SHORTEST 5 (a)-[*1..5000]->(b) RETURN length(p)",
+        "MATCH p = SHORTEST 2 GROUPS (a)-[*1..5000]->(b) RETURN length(p)",
+        "MATCH p = shortestPath((a)-[*1..5000]->(b)) RETURN length(p)",
+        "MATCH p = allShortestPaths((a)-[*1..5000]->(b)) RETURN length(p)",
+        "MATCH (a), (b) RETURN shortestPath((a)-[*1..5000]->(b)) AS p",
+        "MATCH (a), (b) RETURN allShortestPaths((a)-[*1..5000]->(b)) AS ps",
+    ] {
+        crate::parse_and_lower(query)
+            .unwrap_or_else(|e| panic!("{query}: shortest-path query must be admitted: {e}"));
+    }
+    for query in [
+        "MATCH p = ANY SHORTEST WALK ((a)-[:R]->(b)){1,600} RETURN length(p)",
+        "MATCH REPEATABLE ELEMENTS p = ANY SHORTEST ((a)-[:R]->(b)){1,600} RETURN length(p)",
+    ] {
+        let error = crate::parse_and_lower(query).unwrap_err().to_string();
+        assert!(
+            error.contains("TraversalDepthExceeded"),
+            "{query}: WALK / REPEATABLE ELEMENTS shortest-path must still be checked: {error}"
         );
     }
 }

@@ -165,7 +165,7 @@ pub(crate) struct ServeCmd {
     /// `--max-traversal-depth N` (LABS-610): the largest explicit traversal
     /// hop bound a served statement may ask for. `None` defers to
     /// `RELATE_MAX_TRAVERSAL_DEPTH`, then the engine default (500).
-    /// Valid values are 1 through 2000.
+    /// Valid values are 1 through 10000.
     pub max_traversal_depth: Option<u32>,
     /// `--safe` / `--no-safe` (LABS-680, ADR-0477): the served store's
     /// opt-in safe mode. `None` defers to `RELATE_SAFE_MODE` (`1`/`0`),
@@ -533,7 +533,7 @@ pub(crate) fn parse_serve_args(rest: &[String]) -> Result<ServeCmd, ParseError> 
                     &mut max_traversal_depth,
                     "--max-traversal-depth",
                     &mut args,
-                    "a hop count (1 through 2000)",
+                    "a hop count (1 through 10000)",
                     parse_traversal_depth,
                 )?;
             }

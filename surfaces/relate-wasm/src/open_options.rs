@@ -13,7 +13,7 @@ use relate::{OpenMode, OpenOptions, PreviewFeatures};
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct JsOpenOptions {
-    /// `RELATE_MAX_TRAVERSAL_DEPTH` (ADR-0466): 1 through 2000.
+    /// `RELATE_MAX_TRAVERSAL_DEPTH` (ADR-0466, ADR-0843): 1 through 10000.
     max_traversal_depth: Option<u32>,
     /// `RELATE_EXPRESSION_MEMORY_LIMIT` (ADR-0463), bytes; 0 = no cap.
     expression_memory_limit: Option<u64>,

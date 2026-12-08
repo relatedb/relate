@@ -105,7 +105,7 @@ pub struct Args {
     pub concurrent_logical_workspace_limit: Option<u64>,
     /// Traversal-depth admission limit (LABS-610): the largest explicit
     /// `*1..N` / `{1,N}` hop bound a statement may ask for. Values are 1
-    /// through 2000; omit or an unset `RELATE_MAX_TRAVERSAL_DEPTH`
+    /// through 10000; omit or an unset `RELATE_MAX_TRAVERSAL_DEPTH`
     /// uses 500.
     // No `env =`, for the same blank-is-unset reason as the workspace
     // limit above; the engine reads the variable when this is `None`.

@@ -551,14 +551,14 @@ fn test_workspace_limit_rejects_zero_and_a_bad_unit_like_the_graph_cap() {
 
 #[test]
 fn test_max_traversal_depth_flag_and_env_reject_out_of_range_values() {
-    // LABS-610: the flag is an integer in 1..=2000. 0 and 2001 exit 2 with
-    // the named usage error, before any store work.
-    for bad in ["0", "2001"] {
+    // ADR-0466 / ADR-0843: the flag is an integer in 1..=10000. 0 and 10001
+    // exit 2 with the named usage error, before any store work.
+    for bad in ["0", "10001"] {
         let (status, _stdout, stderr) =
             run_cli(Opts::new(&["--max-traversal-depth", bad, "RETURN 1 AS n"]));
         assert_eq!(status.code(), Some(2), "{bad}: {stderr}");
         assert!(
-            stderr.contains("Error: invalid --max-traversal-depth: must be between 1 and 2000"),
+            stderr.contains("Error: invalid --max-traversal-depth: must be between 1 and 10000"),
             "{bad}: {stderr}"
         );
         assert!(!stderr.contains("Usage:"), "{bad}: {stderr}");
@@ -570,7 +570,7 @@ fn test_max_traversal_depth_flag_and_env_reject_out_of_range_values() {
     assert_eq!(env_status.code(), Some(2), "{env_stderr}");
     assert!(
         env_stderr
-            .contains("Error: invalid RELATE_MAX_TRAVERSAL_DEPTH: must be between 1 and 2000"),
+            .contains("Error: invalid RELATE_MAX_TRAVERSAL_DEPTH: must be between 1 and 10000"),
         "{env_stderr}"
     );
     assert!(!env_stderr.contains("Usage:"), "{env_stderr}");
@@ -585,7 +585,7 @@ fn test_max_traversal_depth_flag_and_env_reject_out_of_range_values() {
 
     // The flag wins over a bad environment value.
     let (override_status, override_stdout, override_stderr) = run_cli(
-        Opts::new(&["--max-traversal-depth", "2000", "RETURN 1 AS n"])
+        Opts::new(&["--max-traversal-depth", "10000", "RETURN 1 AS n"])
             .with_envs(&[("RELATE_MAX_TRAVERSAL_DEPTH", "1tb")]),
     );
     assert!(

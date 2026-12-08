@@ -166,3 +166,10 @@ stack, and cannot rely on a server-sized thread stack.
   message states the flag's maximum and says to lower the path bound to
   the resolved admission limit or less. The wording quoted in decision 4
   is the one for a bound between the limit and the ceiling.
+- [ADR-0843](./0843-engine-aware-traversal-depth-limit.md) supersedes the
+  2,000-hop ceiling and the uniform rejection of shortest-path queries once
+  every remaining recursive walker moved onto an explicit heap stack:
+  trail-or-stricter shortest-path selectors and `shortestPath()` /
+  `allShortestPaths()` expressions are exempt from `max_traversal_depth`,
+  and `MAX_TRAVERSAL_DEPTH_CEILING` is raised to `10,000` (with the 500-hop
+  default retained for general enumeration).

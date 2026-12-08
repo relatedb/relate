@@ -165,15 +165,21 @@ walks to the live relationship count without touching the native stack
 
 | | |
 |---|---|
-| What it protects | The process from unbounded traversal work (the limit predates the stack-safe walk machine; the admission contract stands). |
+| What it protects | The process from accidental exponential traversal work (every walker runs on an explicit heap stack; native stack overflow is no longer a hazard). |
 | Knob | `--max-traversal-depth N`, `RELATE_MAX_TRAVERSAL_DEPTH`, or `OpenOptions::max_traversal_depth`. |
-| Default | 500 hops. Valid values are 1 through 2000. |
-| Action | Lower the path bound, or raise the knob. The GPM walk machine serves every var-length `MATCH` spelling without per-hop recursion, so a raised knob is stack-safe there to the relationship count; the classic walker (pattern predicates like `EXISTS { (a)-[:R*1..N]->(b) }`) still recurses per hop and is the tight surface — WebAssembly's 16 MiB stack measured ≈2,700 hops in a debug build. |
+| Default | 500 hops. Valid values are 1 through 10000 ([ADR-0843](https://github.com/relatedb/relate/blob/main/docs/adr/0843-engine-aware-traversal-depth-limit.md)). |
+| Action | Lower the path bound, or raise the knob (up to 10000). Every traversal engine in Relate uses an explicit heap stack, so raising the knob is stack-safe on every surface including WebAssembly. |
 
-The `MATCH p = shortestPath(...)` route explores without a hop cap
-(ADR-0186) and is not covered by this limit; it is bounded by the
-relationship count. Neo4j has no equivalent traversal ceiling, so a query
-ported from Neo4j with an explicit bound above 500 needs the knob raised.
+Trail-or-stricter shortest-path selectors (`ANY SHORTEST`, `ALL SHORTEST`,
+`SHORTEST k`, `SHORTEST k GROUPS`) and `shortestPath(...)` /
+`allShortestPaths(...)` expressions are exempt from this admission limit
+([ADR-0186](https://github.com/relatedb/relate/blob/main/docs/adr/0186-match-clause-shortest-path-bfs.md),
+[ADR-0843](https://github.com/relatedb/relate/blob/main/docs/adr/0843-engine-aware-traversal-depth-limit.md));
+they run on the iterative BFS shortest-route engine and are bounded by the
+live relationship count. `WALK` and `REPEATABLE ELEMENTS` patterns remain
+subject to `max_traversal_depth`. Neo4j has no equivalent traversal ceiling,
+so a non-shortest-path query ported from Neo4j with an explicit bound above
+500 needs the knob raised.
 
 ## Memory limits
 

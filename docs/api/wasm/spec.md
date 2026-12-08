@@ -141,7 +141,7 @@ field; an unknown key, a wrong type, or a value the engine refuses
 
 | Key | Environment equivalent | Meaning |
 | --- | --- | --- |
-| `maxTraversalDepth` | `RELATE_MAX_TRAVERSAL_DEPTH` | Largest explicit hop bound (`*1..N`) a statement may ask for; 1–2000, default 500 (ADR-0466) |
+| `maxTraversalDepth` | `RELATE_MAX_TRAVERSAL_DEPTH` | Largest explicit hop bound (`*1..N`) a general enumeration statement may ask for; 1–10000, default 500; trail-or-stricter shortest-path queries are exempt (ADR-0466, ADR-0843) |
 | `expressionMemoryLimit` | `RELATE_EXPRESSION_MEMORY_LIMIT` | Per-allocation expression cap in bytes; 0 = no cap (ADR-0463) |
 | `expressionMemoBudget` | `RELATE_EXPRESSION_MEMO_BUDGET` | Memo-table budget in MiB; 0 = off (ADR-0657) |
 | `logicalGraphSizeLimit` | `RELATE_LOGICAL_GRAPH_SIZE_LIMIT` | Live graph + index cap in bytes; 0 = unlimited (ADR-0042) |

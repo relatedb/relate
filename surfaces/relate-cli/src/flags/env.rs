@@ -91,7 +91,7 @@ pub(crate) fn concurrent_logical_workspace_limit_from_env_checked(
 /// The env-var default for `--max-traversal-depth` (LABS-610), the sibling
 /// of the two limit resolvers above. The flag's value wins; otherwise
 /// `RELATE_MAX_TRAVERSAL_DEPTH`; otherwise the engine default. A value
-/// outside 1 through `MAX_TRAVERSAL_DEPTH_CEILING` (2000) is the caller's
+/// outside 1 through `MAX_TRAVERSAL_DEPTH_CEILING` (10000) is the caller's
 /// error, as is a value that does not parse. Unset or blank is the default.
 /// Call this only after help, version, and lifecycle commands have exited.
 pub(crate) fn max_traversal_depth_from_env_checked(

@@ -48,7 +48,7 @@
 //! - `--max-traversal-depth N` (LABS-610, ADR-0466) is the served store's
 //!   traversal-depth admission limit: an explicit `*1..N` / `{1,N}` hop
 //!   bound above it fails the statement at admission. Values are 1 through
-//!   2000; unset uses `RELATE_MAX_TRAVERSAL_DEPTH`, then 500. The
+//!   10000; unset uses `RELATE_MAX_TRAVERSAL_DEPTH`, then 500. The
 //!   resolution is the query session's.
 //! - `--durability-mode MODE` (ADR-0470) is the served store's commit
 //!   durability policy (ADR-0077): `full`, `everysecond`, or `snapshot`.
