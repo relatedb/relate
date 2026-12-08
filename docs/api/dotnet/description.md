@@ -15,6 +15,14 @@ executes it — the access gate's classifier: the `QueryResult` carries the
 plan-derived query type, the plan and the plan-time notifications, no
 records, and a syntax error throws the same text `Query` reports.
 
+A `.rl` bundle's bytes open with no host file (ADR-0835):
+`RelateDatabase.OpenBytes(bytes)` opens the store the bytes carry as a
+read-only view — no lock, nothing written on the source side, a malformed
+container a typed storage error — and `RelateDatabase.CloneFromBytes(bytes,
+destination)` publishes the same bytes into a new writable store
+(suffix-inferred format, exclusive create, failure cleanup). See
+[specification](spec.md#opening-from-rl-bundle-bytes-adr-0835).
+
 This adopts [Peter Villadsen’s client](../../../clients/dotnet/UPSTREAM.md)
 and its three-language contract suite. Its public API remains; it is
 Apache-2.0 licensed ([ADR-0625](../../adr/0625-adopt-the-dotnet-client.md)).

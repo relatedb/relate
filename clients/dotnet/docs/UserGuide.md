@@ -87,12 +87,22 @@ using var ro = RelateDatabase.OpenReadOnly(@"C:\data\graph");
 
 // Open on a thread-pool thread.
 await using var db = await RelateDatabase.OpenAsync(@"C:\data\graph");
+
+// A .rl bundle's exact bytes — a download, an attachment — with no host file (ADR-0835).
+// A read-only view: Location is "<bundle bytes>"; writes and checkpoints throw.
+using var view = RelateDatabase.OpenBytes(bundleBytes);
+
+// The same bytes as a new writable store: the suffix picks the format
+// (.rl/.cl bundle, anything else a directory); the destination must not exist.
+RelateDatabase.CloneFromBytes(bundleBytes, @"C:\data\clone.rl");
 ```
 
 | Member | Description |
 |---|---|
-| `Location` | The location the database was opened from. |
-| `IsReadOnly` | `true` for `OpenReadOnly`. Writes and checkpoints then throw `RelateException`. |
+| `Location` | The location the database was opened from (`<bundle bytes>` for a bytes open). |
+| `IsReadOnly` | `true` for `OpenReadOnly` and `OpenBytes`. Writes and checkpoints then throw `RelateException`. |
+| `OpenBytes` / `OpenBytesAsync` | Open a `.rl` bundle's bytes as a read-only view; accepts `ReadOnlySpan<byte>` or `byte[]` (async: `ReadOnlyMemory<byte>` or `byte[]`). |
+| `CloneFromBytes` / `CloneFromBytesAsync` | Publish bundle bytes into a new writable store; open the destination with `Open`. |
 | `Checkpoint()` / `CheckpointAsync()` | Flushes the database to its store. |
 | `NativeAbiVersion` (static) | The checked C ABI version of the loaded native library (2). |
 
@@ -475,7 +485,8 @@ Set the environment variable
 
 ## 13. Async, threading and disposal
 
-**Async.** Every potentially slow operation has an async version: `OpenAsync`, `CheckpointAsync`,
+**Async.** Every potentially slow operation has an async version: `OpenAsync`, `OpenBytesAsync`,
+`CloneFromBytesAsync`, `CheckpointAsync`,
 `QueryAsync`, `BeginTransactionAsync`, `CommitAsync`, `RollbackAsync` and `DisposeAsync`. The
 native engine is synchronous, so async calls run the native work on the thread pool. A
 `CancellationToken` is honoured while waiting for the connection and before the statement starts.
@@ -607,6 +618,8 @@ RelateDatabase : IDisposable, IAsyncDisposable
     const InMemory = ":memory:", DefaultNamespace = "neo4j"
     static int NativeAbiVersion
     static Open(location) / OpenInMemory() / OpenReadOnly(location) / OpenAsync(location, ct)
+    static OpenBytes(bytes) / OpenBytesAsync(bytes, ct)
+    static CloneFromBytes(bytes, destination) / CloneFromBytesAsync(bytes, destination, ct)
     Location, IsReadOnly, IsDisposed
     Connect(namespace = null) -> RelateConnection
     Checkpoint() / CheckpointAsync(ct)

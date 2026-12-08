@@ -44,6 +44,7 @@ Console.WriteLine(answer.Scalar<long>()); // 42
   Commit can fail and must be included in retry handling.
 - **Statement timeout (ADR-0692):** `connection.SetStatementTimeout(TimeSpan)` bounds each statement on the connection (`TimeSpan.Zero` clears; the default is none). A statement past it throws `RelateException` with code `…TransactionTimedOutClientConfiguration`; the connection stays usable.
 - **Classification without execution (ADR-0773):** `connection.Classify(cypher, parameters)` (and `ClassifyAsync`) plan the statement **as sent** and never execute it: the `QueryResult` carries `QueryType`, `PlanJson` and `Notifications`, no records. `Classify("PROFILE CREATE (n)")` answers `QueryType.Write` and creates nothing; a syntax error throws the same text `Query` reports (no `EXPLAIN` prefix).
+- **Bundle bytes (ADR-0835):** `RelateDatabase.OpenBytes(bytes)` opens a `.rl` bundle's exact bytes as a read-only view — no host file, no lock; writes and `Checkpoint` throw the read-only refusal; malformed bytes throw a storage-class `RelateException` (`Kind` `"StorageError"`), never an empty database. `CloneFromBytes(bytes, dest)` publishes the same bytes into a new writable store (`.rl`/`.cl` suffix = bundle, anything else a directory; an existing destination is refused; a refused source leaves no destination) — then `Open(dest)` opens it writable. `OpenBytes` takes a `ReadOnlySpan<byte>` or `byte[]`; the async twins take a `ReadOnlyMemory<byte>` or `byte[]`.
 
 ## Spec
 

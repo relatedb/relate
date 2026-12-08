@@ -49,4 +49,36 @@ catch (RelateException error) when (error.Stage == ErrorStage.Compile && !error.
 conn.Dispose();
 if (person.Get<DateOnly>("born") != new DateOnly(1815, 12, 10))
     throw new Exception("Result did not survive connection disposal.");
+// The bundle-bytes grammars (ADR-0835): a .rl bundle's bytes with no host file.
+string bundlePath = Path.Combine(Path.GetTempPath(), $"relate-net-example-{Guid.NewGuid():N}.rl");
+using (var bundle = RelateDatabase.Open(bundlePath))
+using (var writer = bundle.Connect())
+    writer.Query("CREATE (:Seed {name: 'ada'})");
+byte[] bytes = File.ReadAllBytes(bundlePath);
+using (var view = RelateDatabase.OpenBytes(bytes))
+using (var reader = view.Connect())
+{
+    if (!view.IsReadOnly || view.Location != "<bundle bytes>"
+        || reader.Query("MATCH (n:Seed) RETURN count(n)").Scalar<long>() != 1)
+        throw new Exception("The bytes view must read the bundle read-only.");
+    try
+    {
+        reader.Query("CREATE (:Nope)");
+        throw new Exception("Expected the read-only refusal.");
+    }
+    catch (RelateException refused) when (refused.Message.Contains("read-only"))
+    {
+    }
+}
+string clonePath = Path.Combine(Path.GetTempPath(), $"relate-net-example-{Guid.NewGuid():N}.rl");
+RelateDatabase.CloneFromBytes(bytes, clonePath);
+File.Delete(bundlePath);
+using (var cloned = RelateDatabase.Open(clonePath))
+using (var grower = cloned.Connect())
+{
+    if (cloned.IsReadOnly || grower.Query("MATCH (n:Seed) RETURN count(n)").Scalar<long>() != 1)
+        throw new Exception("The clone must carry the bundle's rows and stay writable.");
+    grower.Query("CREATE (:Grown)");
+}
+File.Delete(clonePath);
 Console.WriteLine("Ada — .NET client example passed");
