@@ -219,8 +219,8 @@ impl PartialTable {
             }
             _ => unreachable!("worker and coordinator PartialTable shapes always match"),
         }
-        sync_group_charge(&self.retained, &mut self.charge)?;
         drop(charge);
+        sync_group_charge(&self.retained, &mut self.charge)?;
         Ok(())
     }
 }
