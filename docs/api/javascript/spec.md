@@ -71,6 +71,45 @@ character column and the byte offset of the offending text's start — and
 `null` otherwise (including every client-side refusal). The `message` is
 unchanged; read the place from `position`.
 
+## Opening from `.rl` bundle bytes (ADR-0835)
+
+`Database.openBytes(bytes)` is the ephemeral grammar: `bytes` — a
+`Uint8Array`; a `Buffer` is one — holds the exact contents of a `.rl`
+single-file bundle, a downloaded artifact, an HTTP response body, an
+attachment, opened in memory through the same container validation a
+`.rl` path open runs, with no host file, no lock and no filesystem touch
+on the source side. The snapshot loads and any in-bundle WAL past the
+checkpoint replays; the bytes are released once the load completes, and
+the handle keeps nothing of the buffer. The handle is read-only by
+construction: a write throws the engine's `WriteOnReadOnlyAccessDatabase`
+refusal and `checkpoint()` the same — exactly `open(uri, { readOnly:
+true })`'s behavior — and there is no mode to ask for. A writable store
+from the same bytes is `cloneFromBytes`.
+
+`Database.cloneFromBytes(bytes, dest)` is the durable-target grammar: the
+same bytes, published into a new store at `dest` by the engine's clone
+machinery. `dest` follows the suffix rule of every store destination —
+`.rl` (or the legacy `.cl`) a single-file bundle, anything else a Native
+directory — and must not already exist (an existing destination is
+refused, not adopted); a failure after `dest` is created removes it, and
+a refused source never creates it. The clone is a writable store; the
+call returns no handle — `Database.open(dest)` afterwards.
+
+The bytes are untrusted input, treated exactly as a downloaded file's
+bytes: a malformed container throws a `RelateError` carrying the engine's
+storage classification (`kind: "StorageError"`, message
+`storage error: not a Relate .rl bundle …`), the empty buffer the
+read-only open's `read-only open requires an existing database` — never
+an empty database. The argument rule is the params builder's convention:
+anything that is not a `Uint8Array` — a string, a plain array, an
+`ArrayBuffer`, `null` — throws a `TypeError` naming the call; a view at
+a byte offset into a larger buffer is its own bytes (the pointer and its
+`byteLength` cross together). A `null` destination is the ABI's refused
+call: a `RelateError` with `kind: "InternalError"`, `stage:
+"internal"`, message `null pointer`.
+
+See [`examples/bundle_bytes.js`](examples/bundle_bytes.js).
+
 ## Experimental storage preview (ADR-0703)
 
 The Vortex columnar property store (ADR-0665) is experimental: an

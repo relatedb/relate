@@ -4,8 +4,9 @@
  *
  * The engine runs in-process: `query` is synchronous; `queryAsync` is the
  * Promise-returning form. Databases are a local directory, a single `.rl`
- * file, or `":memory:"`. One writer process per database;
- * `readOnly: true` allows any number of readers.
+ * file, `":memory:"`, or the bytes of a `.rl` bundle
+ * (`openBytes` / `cloneFromBytes`, ADR-0835). One writer process per
+ * database; `readOnly: true` allows any number of readers.
  *
  * The library must be ABI v2 (`relate_abi_version() === 2`); loading
  * an incompatible library fails at `require` time with an
@@ -431,6 +432,31 @@ export class Database {
    * handles per path are allowed, one writer.
    */
   static open(uri: string, options?: { readOnly?: boolean }): Database;
+  /**
+   * Open the store a `.rl` bundle's bytes carry (ADR-0835) — the exact
+   * contents of a downloaded artifact, an attachment or an in-process
+   * buffer — as an ephemeral read-only view: no host file, no lock, no
+   * filesystem touch on the source side. The snapshot loads, any in-bundle
+   * WAL past the checkpoint replays, and the bytes are released once the
+   * load completes. Writes and checkpoints fail "database is read-only"
+   * exactly like `open(uri, { readOnly: true })`; a writable store from
+   * the same bytes is {@link Database.cloneFromBytes}.
+   *
+   * `bytes` is a `Uint8Array` (a `Buffer` is one); anything else throws a
+   * `TypeError`. Malformed bytes throw the engine's storage `RelateError`,
+   * never an empty database.
+   */
+  static openBytes(bytes: Uint8Array): Database;
+  /**
+   * Publish the store a `.rl` bundle's bytes carry into a new store at
+   * `dest` (ADR-0835): `dest`'s suffix picks the format (`.rl` / legacy
+   * `.cl` bundle, anything else a Native directory), it must not already
+   * exist (an existing destination is refused, not adopted), and a failure
+   * after it is created removes it — a refused source never leaves a
+   * destination behind. The clone is a writable store; this call returns
+   * no handle — open it with {@link Database.open}.
+   */
+  static cloneFromBytes(bytes: Uint8Array, dest: string): void;
   /** A connection; `namespace` is "neo4j" (default) or "system". */
   connect(namespace?: string): Connection;
   /** Flush pending changes to disk (checkpoint). */

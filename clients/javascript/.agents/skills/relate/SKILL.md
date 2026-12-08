@@ -10,8 +10,9 @@ typed C ABI v2; no server, no subprocess). `npm install
 @relate/relate` — `require("@relate/relate")` /
 `import { Database } from "@relate/relate"`. `query` is
 synchronous (the engine runs in-process); `queryAsync` is the
-Promise-returning form. Databases are a local directory, `":memory:"`, or
-a `.rl` file. One writer process per database.
+Promise-returning form. Databases are a local directory, `":memory:"`, a
+`.rl` file, or a `.rl` bundle's bytes (`openBytes` / `cloneFromBytes`,
+ADR-0835). One writer process per database.
 
 ## Connect and query
 
@@ -24,6 +25,14 @@ const result = conn.query("CREATE (p:Person {name: $name})", { name: "Alice" });
 const read = conn.query("MATCH (p:Person) RETURN p.name AS name");
 for (const row of read.rows) console.log(row.name);
 ```
+
+A `.rl` bundle's bytes — a download, an attachment, an in-process
+buffer — open with no host file (ADR-0835): `Database.openBytes(bytes)`
+(the bytes as a `Uint8Array`, a `Buffer` is one) is an ephemeral
+read-only view (writes and checkpoints refuse "database is
+read-only"), and `Database.cloneFromBytes(bytes, dest)` publishes the
+same bytes into a new writable store at `dest` — `Database.open(dest)`
+afterwards.
 
 Parameters are `$name`, passed as a plain object lowered into the typed
 params builder. Values: `null`, booleans, strings, numbers

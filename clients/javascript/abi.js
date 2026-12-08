@@ -20,6 +20,15 @@ module.exports = {
   database_open_read_only: lib.func(
     "int relate_database_open_read_only(str uri, _Out_ void **out, _Out_ void **err)"
   ),
+  // The bundle-bytes grammars (ADR-0835): the buffer pointer crosses with
+  // its byte length — the trusted-length shape, a NUL-terminated decode
+  // nowhere in it — so the value is `void *`, not `str`.
+  database_open_bytes: lib.func(
+    "int relate_database_open_bytes(void *ptr, size_t len, _Out_ void **out, _Out_ void **err)"
+  ),
+  database_clone_from_bytes: lib.func(
+    "int relate_database_clone_from_bytes(void *ptr, size_t len, str dest, _Out_ void **err)"
+  ),
   database_close: lib.func("int relate_database_close(void *db)"),
   // Canonical entry points only (ADR-0220): relate_connect_namespace with a
   // NULL name is the one connect; relate_query_params is the one query.

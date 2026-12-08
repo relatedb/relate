@@ -724,6 +724,11 @@ console.log("tagged templates ok");
 // close_test.go is the sibling suite).
 require("./close_test.js");
 
+// The bundle-bytes grammars (ADR-0835): bundle_bytes_test.js, the same
+// required-here pattern — the FFI suite's boundary contract asserted one
+// layer higher, through the client's own API.
+require("./bundle_bytes_test.js");
+
 // The structured plan (LABS-418, ADR-0381): a relate.plan/v1 document on
 // EXPLAIN/PROFILE, null on a plain run. Each node's warnings carry the
 // engine's remedy-bearing notifications, joined by operator id.

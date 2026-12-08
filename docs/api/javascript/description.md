@@ -7,6 +7,17 @@ talking Bolt. `bin/fraud-loadtest.js` and `bin/identity-loadtest.js` run
 the dataset load-test mix through this client
 ([`docs/datasets.md`](../../datasets.md)).
 
+The bytes of a `.rl` bundle — a downloaded artifact, an HTTP response
+body, an attachment — open without a filesystem round-trip (ADR-0835):
+`Database.openBytes(bytes)` loads them into an ephemeral read-only view
+(writes and checkpoints refuse exactly like a read-only open; the bytes
+are released once the store is loaded), and
+`Database.cloneFromBytes(bytes, dest)` publishes them into a new
+writable store through the engine's clone machinery — `Database.open(dest)`
+then opens it as an ordinary writable database. Hosts that own their
+I/O hand the bytes straight to the engine; no temp file, no lock, no
+residue to clean up.
+
 Results follow the Neo4j driver's ergonomics (ADR-0216): rows are
 objects keyed by column name, `result.stats` carries the 11 mutation
 counters, `single()` / `consume()` (a `ResultSummary` with counters,

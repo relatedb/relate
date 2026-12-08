@@ -6,6 +6,8 @@ const {
   free_string,
   database_open,
   database_open_read_only,
+  database_open_bytes,
+  database_clone_from_bytes,
   database_close,
   connect_namespace,
   conn_set_namespace,
@@ -331,6 +333,18 @@ class Result {
   }
 }
 
+/// The bundle-bytes argument rule (ADR-0835), one spelling for both
+/// grammars: the buffer is a Uint8Array — a Buffer is one, a plain
+/// ArrayBuffer is not — so the byte length that crosses with the pointer
+/// is its own byteLength and the ABI's trusted-length contract holds by
+/// construction. Anything else is a caller bug refused with the params
+/// builder's TypeError convention, never a koffi marshalling guess.
+function requireBundleBytes(op, bytes) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError(`${op} takes a Uint8Array (the .rl bundle's bytes)`);
+  }
+}
+
 class Database {
   constructor(handle) {
     this.handle = handle;
@@ -344,6 +358,39 @@ class Database {
     const openFn = options && options.readOnly ? database_open_read_only : database_open;
     if (openFn(uri, out, err) !== 0) throw takeError("database_open", err);
     return new Database(out[0]);
+  }
+  // openBytes(bytes) — the ephemeral bundle-bytes grammar (ADR-0835): the
+  // exact contents of a .rl bundle (a download, an attachment, an
+  // in-process buffer) opened as a read-only view with no host file, no
+  // lock and no filesystem touch on the source side. The snapshot loads,
+  // any in-bundle WAL past the checkpoint replays, and the bytes are
+  // released once the load completes — the handle keeps nothing of the
+  // buffer. Writes and checkpoints refuse exactly like
+  // open(uri, { readOnly: true }); the writable form of the same bytes is
+  // cloneFromBytes below.
+  static openBytes(bytes) {
+    requireBundleBytes("openBytes", bytes);
+    const out = [null];
+    const err = [null];
+    if (database_open_bytes(bytes, bytes.byteLength, out, err) !== 0) {
+      throw takeError("database_open_bytes", err);
+    }
+    return new Database(out[0]);
+  }
+  // cloneFromBytes(bytes, dest) — the durable-target bundle-bytes grammar
+  // (ADR-0835): the same bytes openBytes reads, published into a new
+  // store at dest by the engine's clone machinery. dest follows the
+  // suffix rule of every store destination (.rl — or the legacy .cl — a
+  // single-file bundle, anything else a Native directory) and must not
+  // already exist; a failure after it is created removes it, and a
+  // refused source never creates it. The clone is a writable store —
+  // open(dest) afterwards; this call returns no handle.
+  static cloneFromBytes(bytes, dest) {
+    requireBundleBytes("cloneFromBytes", bytes);
+    const err = [null];
+    if (database_clone_from_bytes(bytes, bytes.byteLength, dest, err) !== 0) {
+      throw takeError("database_clone_from_bytes", err);
+    }
   }
   // connect(namespace?) — namespace is "neo4j" (default) or "system",
   // matched case-insensitively (ADR-0117). Omitting it
