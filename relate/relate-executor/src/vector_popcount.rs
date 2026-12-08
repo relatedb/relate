@@ -37,11 +37,7 @@ impl AndPopcount {
     /// a hot path resolves it once and reuses the value.
     pub(crate) fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
-        let tier = if std::arch::is_x86_feature_detected!("popcnt") {
-            Tier::Popcnt
-        } else {
-            Tier::Scalar
-        };
+        let tier = Tier::Popcnt;
         #[cfg(target_arch = "aarch64")]
         let tier = Tier::Neon;
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
