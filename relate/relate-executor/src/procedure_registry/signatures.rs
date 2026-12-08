@@ -159,6 +159,7 @@ pub static BUILTIN_PROCEDURE_SIGNATURES: &[ProcSignature] = &[
         .args(&[AWAIT_INDEX_TIMEOUT]),
     ProcSignature::dbms(CHECKPOINT_PROCEDURE)
         .works_on_system()
+        .writes()
         .described("Initiate and wait for a new check point, or wait any already on-going check point to complete. Note that this temporarily disables the `db.checkpoint.iops.limit` setting in order to make the check point complete faster. This might cause transaction throughput to degrade slightly, due to increased IO load.")
         .returns(&[
             ProcArgMeta::described("success", "Whether the checkpoint succeeded.", "BOOLEAN"),

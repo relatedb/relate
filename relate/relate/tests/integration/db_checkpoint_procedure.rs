@@ -109,3 +109,14 @@ fn a_read_only_handle_refuses_it() {
     let got = err_text(db.connect().unwrap().query("CALL db.checkpoint()"));
     assert_eq!(got, expected);
 }
+
+/// The call classifies as a write, so a read-classified surface gate (the
+/// MCP `read_cypher` tool keys on the query type) refuses it.
+#[test]
+fn the_call_is_classified_as_a_write() {
+    let mut conn = connection();
+    let result = conn
+        .classify("CALL db.checkpoint()", std::collections::BTreeMap::new())
+        .unwrap();
+    assert_ne!(result.header.query_type, relate::QueryType::Read);
+}

@@ -311,13 +311,19 @@ pub fn call_in_transactions_implicit_only() -> Error {
 /// the rows of a larger query could not wait for the checkpoint. Authored
 /// text, a procedure-call refusal.
 pub fn checkpoint_standalone_only() -> Error {
-    Error::procedure_call("db.checkpoint can only be called as a standalone statement")
+    Error::semantic(format!(
+        "{}: db.checkpoint can only be called as a standalone statement",
+        ErrorKind::ProcedureError.as_str()
+    ))
 }
 
 /// `CALL db.checkpoint()` inside an explicit transaction (ADR-0839): a
 /// checkpoint cannot publish an uncommitted overlay. Authored text.
 pub fn checkpoint_in_transaction() -> Error {
-    Error::procedure_call("db.checkpoint cannot run in an explicit transaction")
+    Error::semantic(format!(
+        "{}: db.checkpoint cannot run in an explicit transaction",
+        ErrorKind::ProcedureError.as_str()
+    ))
 }
 
 /// `TERMINATE TRANSACTIONS` with an id argument that names no transaction at

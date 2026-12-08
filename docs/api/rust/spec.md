@@ -450,7 +450,7 @@ SHOW TRANSACTIONS YIELD currentQueryStatus, parameters, elapsedTime
 `success :: BOOLEAN, message :: STRING` — the way a client of a served store
 (HTTP, Bolt, MCP) flushes the store's files without waiting for the timer.
 It is admitted only as the whole statement (an optional `YIELD` allowed), outside an
-explicit transaction, and not under the READ access mode; any other position
+explicit transaction, and not under the READ access mode (its query type is a write, so read-only tool gates refuse it); any other position
 fails with `ProcedureError: db.checkpoint can only be called as a
 standalone statement` (or `… cannot run in an explicit transaction`, or the
 AccessMode refusal). A read-only or follower handle refuses it with

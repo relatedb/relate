@@ -673,6 +673,9 @@ mod tests {
             [
                 "apoc.create.addLabels",
                 "apoc.merge.relationship",
+                // The store's files, not the graph (ADR-0839): flagged so the
+                // query type and the READ access mode treat the call as a write.
+                "db.checkpoint",
                 "db.create.setNodeVectorProperty",
                 "db.create.setRelationshipVectorProperty",
                 "db.createLabel",
