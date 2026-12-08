@@ -756,3 +756,77 @@ fn inline_where_referencing_peer_keeps_written_order() {
         Some("a".to_string())
     );
 }
+
+#[test]
+fn right_bound_quantified_and_var_length_patterns_reverse_to_bound_endpoint() {
+    let stats = Stub {
+        labels: &[("N", 100_000)],
+        equals: &[("N", "k", "7", 1)],
+        rels: &[("R", 200_000)],
+        ..Stub::EMPTY
+    };
+
+    // Inline right-bound postfixed quantifier and var-length both reverse to start at `w`.
+    for query in [
+        "MATCH (v:N)-[:R]->{0,3}(w:N {k: 7}) RETURN count(v)",
+        "MATCH (v:N)-[:R*0..3]->(w:N {k: 7}) RETURN count(v)",
+    ] {
+        let patterns = patterns_of(query, &stats);
+        let p = &patterns[0];
+        let (first, last) = p.boundary_nodes().expect("boundary nodes");
+        assert_eq!(
+            first.variable.as_ref().map(ToString::to_string),
+            Some("w".to_string()),
+            "expected {query} to reverse to w"
+        );
+        assert_eq!(
+            last.variable.as_ref().map(ToString::to_string),
+            Some("v".to_string()),
+            "expected {query} to end at v"
+        );
+        match &p.elements[1] {
+            relate_ir::PatternElement::Quantified(qpp) => {
+                let rel = qpp.implicit_var_length_rel().expect("implicit varlen rel");
+                assert_eq!(
+                    rel.direction,
+                    relate_ir::Direction::Incoming,
+                    "reversed quantifier direction for {query}"
+                );
+            }
+            other => panic!("expected Quantified at elements[1] for {query}, got {other:?}"),
+        }
+    }
+
+    // Cross-clause right-bound: `w` bound by first MATCH forces reversal of second MATCH.
+    for query in [
+        "MATCH (w:N {k: 7}) MATCH (v:N)-[:R]->{0,3}(w) RETURN count(v)",
+        "MATCH (w:N {k: 7}) MATCH (v:N)-[:R*0..3]->(w) RETURN count(v)",
+    ] {
+        let stmt = relate_front::parse_and_lower(query).expect("parse");
+        let plan = plan_with_stats(stmt, &mut |_| false, &stats).expect("plan");
+        let second_match = match &plan.parts[0][1] {
+            relate_ir::Clause::Match { patterns, .. } => &patterns[0],
+            other => panic!("expected second MATCH for {query}, got {other:?}"),
+        };
+        let (first, _) = second_match.boundary_nodes().expect("boundary nodes");
+        assert_eq!(
+            first.variable.as_ref().map(ToString::to_string),
+            Some("w".to_string()),
+            "expected cross-clause {query} to reverse to bound w"
+        );
+    }
+
+    // Named paths and named var-length rels remain locked in written order.
+    for locked in [
+        "MATCH p = (v:N)-[:R]->{0,3}(w:N {k: 7}) RETURN p",
+        "MATCH (v:N)-[r:R*0..3]->(w:N {k: 7}) RETURN v, r",
+    ] {
+        let patterns = patterns_of(locked, &stats);
+        let (first, _) = patterns[0].boundary_nodes().expect("boundary nodes");
+        assert_eq!(
+            first.variable.as_ref().map(ToString::to_string),
+            Some("v".to_string()),
+            "expected locked {locked} to stay in written order"
+        );
+    }
+}

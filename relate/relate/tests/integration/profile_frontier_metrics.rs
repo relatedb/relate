@@ -299,3 +299,43 @@ fn profile_names_the_plan_time_decline_on_a_walker_served_run() {
         );
     }
 }
+
+fn total_db_hits(node: &relate::PlanNode) -> u64 {
+    node.metrics.map_or(0, |m| m.db_hits) + node.children.iter().map(total_db_hits).sum::<u64>()
+}
+
+/// GH #1339 / #1370: right-bound postfixed QPP (`->{0,3}`) and var-length
+/// (`*0..3`) patterns reverse to seed from the bound/indexed right endpoint
+/// instead of scanning all left-hand `:N` nodes (`O(1)` vs `O(|V|)` db hits).
+#[test]
+fn gh_1339_right_bound_qpp_and_var_length_reverse_to_o1_db_hits() {
+    let mut conn = connection();
+    conn.query("CREATE INDEX n_k FOR (n:N) ON (n.k)").unwrap();
+    conn.query("UNWIND range(1, 500) AS i CREATE (:N {k: i})")
+        .unwrap();
+    conn.query(
+        "MATCH (a:N {k: 4}), (b:N {k: 5}), (c:N {k: 6}), (d:N {k: 7}) \
+         CREATE (a)-[:R]->(b), (b)-[:R]->(c), (c)-[:R]->(d)",
+    )
+    .unwrap();
+
+    let oracle = conn
+        .query("MATCH (w:N {k: 7})<-[:R]-{0,3}(v:N) RETURN count(v) AS c")
+        .unwrap();
+    assert_eq!(oracle.rows, vec![vec![relate::Value::Int(4)]]);
+
+    for query in [
+        "PROFILE MATCH (w:N {k: 7}) MATCH (v:N)-[:R]->{0,3}(w) RETURN count(v) AS c",
+        "PROFILE MATCH (w:N {k: 7}) MATCH (v:N)-[:R*0..3]->(w) RETURN count(v) AS c",
+        "PROFILE MATCH (v:N)-[:R]->{0,3}(w:N {k: 7}) RETURN count(v) AS c",
+        "PROFILE MATCH (v:N)-[:R*0..3]->(w:N {k: 7}) RETURN count(v) AS c",
+    ] {
+        let res = conn.query(query).unwrap();
+        assert_eq!(res.rows, oracle.rows, "parity mismatch for {query}");
+        let hits = total_db_hits(plan(&res));
+        assert!(
+            hits < 100,
+            "expected O(1) db_hits when seeded from right endpoint for {query}, got {hits}"
+        );
+    }
+}

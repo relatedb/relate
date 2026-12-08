@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use relate_ir::{Direction, Expr, NodePattern, PathPattern, PatternElement, RelPattern};
+use relate_ir::{Direction, Expr, NodePattern, PathPattern, RelPattern};
 use relate_names::NamedToken;
 
 use crate::stats::{DegreeDir, DirectionalDegreeStats, NoPatternStats, PatternStats, TwoHopShape};
@@ -17,6 +17,7 @@ mod estimate;
 #[cfg(test)]
 mod estimator_matrix_tests;
 mod junction;
+mod reverse;
 mod selectivity;
 mod strategy;
 #[cfg(test)]
@@ -35,6 +36,8 @@ pub use junction::{
     can_reverse_varlen_leg, detect_junction_split, junction_legs_have_cross_inline_refs,
     reverse_varlen_leg, split_junction_legs, JunctionSplitPoint,
 };
+pub use reverse::{can_reverse_path, reverse_path};
+use reverse::{element_hops, has_reversible_quantified_elements, path_endpoints, reversal_safe};
 pub use selectivity::SelectivityBucket;
 pub(crate) use strategy::plan_match_strategies;
 pub use strategy::{
@@ -45,92 +48,6 @@ pub use wcoj::{
     collect_fused_wcoj_run, plan_wcoj, plan_wcoj_fused, FusedWcojRun, WcojBackEdge, WcojEdgeRef,
     WcojPlan, WcojVertexPlan,
 };
-
-/// Named paths, named variable-length relationships, and non-alternating
-/// GPM paths (quantified patterns, path modes/selectors, path-level WHERE)
-/// stay in written order (TCK Match9). Fixed-length patterns that only set
-/// `needs_gpm()` due to inline node/relationship `WHERE` predicates keep
-/// `nodes`/`rels` and `elements` in 1-to-1 correspondence and are eligible
-/// for reversal (`reversal_safe` guards cross-variable inline predicates,
-/// and `reverse_path` flips both views).
-fn orientation_locked(path: &PathPattern) -> bool {
-    path.has_path_name()
-        || !path.has_compact_alternating_elements()
-        // a quantified predicate over a later-declared name is decided
-        // against that name's final binding, in the written order
-        || relate_ir::path_defers_qpp_predicates(path)
-        || path.nodes.len() < 2
-        || path
-            .rels
-            .iter()
-            .any(|rel| rel.var_length && rel.variable.is_some())
-}
-
-/// True when `path` may be reversed without changing query semantics or
-/// element-predicate evaluation order under `bound`.
-pub fn can_reverse_path(path: &PathPattern, bound: Bound<'_>) -> bool {
-    !orientation_locked(path) && reversal_safe(path, bound)
-}
-
-/// The reversal's evaluation-order gate — the planner-side twin of the
-/// executor's `pattern_self_contained` (ADR-0350): the forward walk binds a
-/// pattern's elements left to right, so an element's predicate may legally
-/// reference another element's variable and see it bound. Reversing the
-/// path evaluates those predicates in the opposite order, so the reference
-/// would see an unbound variable — the strict evaluator rejects that
-/// (ADR-0335) instead of fabricating null. A path whose element predicates
-/// reference a peer pattern variable therefore keeps its written
-/// orientation; a variable the surrounding scope already binds is safe in
-/// every order.
-fn reversal_safe(path: &PathPattern, bound: Bound<'_>) -> bool {
-    let own = |var: &str| {
-        path.nodes
-            .iter()
-            .any(|n| n.variable.as_ref().is_some_and(|v| v == var))
-            || path
-                .rels
-                .iter()
-                .any(|r| r.variable.as_ref().is_some_and(|v| v == var))
-    };
-    let mut refs = HashSet::new();
-    for node in &path.nodes {
-        let mut node_refs = HashSet::new();
-        if let Some(e) = &node.properties {
-            relate_ir::expr_vars(e, &mut node_refs);
-        }
-        if let Some(e) = &node.where_clause {
-            relate_ir::expr_vars(e, &mut node_refs);
-        }
-        if let Some(le) = &node.label_expr {
-            relate_ir::label_expr_vars(le, &mut node_refs);
-        }
-        // An inline predicate on `node` naturally names `node`'s own variable,
-        // which is bound when `node` is visited in either direction; only
-        // references to *other* pattern variables depend on walk order.
-        if let Some(self_var) = &node.variable {
-            self_var.with_str(|s| {
-                node_refs.remove(s);
-            });
-        }
-        refs.extend(node_refs);
-    }
-    for rel in &path.rels {
-        let mut rel_refs = HashSet::new();
-        if let Some(e) = &rel.properties {
-            relate_ir::expr_vars(e, &mut rel_refs);
-        }
-        if let Some(e) = &rel.where_clause {
-            relate_ir::expr_vars(e, &mut rel_refs);
-        }
-        if let Some(self_var) = &rel.variable {
-            self_var.with_str(|s| {
-                rel_refs.remove(s);
-            });
-        }
-        refs.extend(rel_refs);
-    }
-    !refs.iter().any(|var| own(var) && !bound(var.as_str()))
-}
 
 /// Total-ordered `f64` wrapper using `f64::total_cmp` for deterministic,
 /// panic-free tuple comparisons shared across pattern orientation and WCOJ
@@ -417,11 +334,30 @@ fn direction_cost(
     stats: &dyn PatternStats,
 ) -> DirectionCost {
     if path.nodes.is_empty() {
+        if !has_reversible_quantified_elements(path) {
+            return DirectionCost {
+                walked: RANK_BARE,
+                seed: RANK_BARE,
+                basis: Basis::Rank,
+                uncertainty: OrderedF64(1.0),
+            };
+        }
+        let Some((first, last)) = path_endpoints(path) else {
+            return DirectionCost {
+                walked: RANK_BARE,
+                seed: RANK_BARE,
+                basis: Basis::Rank,
+                uncertainty: OrderedF64(1.0),
+            };
+        };
+        let seed = if reversed { last } else { first };
+        let estimate = endpoint_estimate(seed, bound, where_conjuncts.iter().copied(), stats);
+        let hops = element_hops(path, reversed);
         return DirectionCost {
-            walked: RANK_BARE,
-            seed: RANK_BARE,
-            basis: Basis::Rank,
-            uncertainty: OrderedF64(1.0),
+            walked: walk_cost(estimate, hops.iter().copied(), stats),
+            seed: seed_rows(estimate),
+            basis: estimate.basis(),
+            uncertainty: walk_uncertainty(hops.iter().copied(), stats),
         };
     }
     // The walk cost and the tie-break seed both read the one shared
@@ -747,8 +683,8 @@ fn choose_orientation(
     // binding order is defined on; a locked or peer-referenced path keeps
     // it. Beyond that, an orientation is forced exactly when only one
     // endpoint is bound — seed from the bound end.
-    let forced = match (path.nodes.first(), path.nodes.last()) {
-        (Some(first), Some(last)) if can_reverse_path(path, bound) => {
+    let forced = match path_endpoints(path) {
+        Some((first, last)) if can_reverse_path(path, bound) => {
             let first_bound = endpoint_bound(first, bound);
             let last_bound = endpoint_bound(last, bound);
             if first_bound && !last_bound {
@@ -794,24 +730,6 @@ fn choose_orientation(
 
 fn pattern_touches(path: &PathPattern, bound: Bound<'_>) -> bool {
     relate_ir::path_pattern_vars(path).any(|var| var.with_str(|text| bound(text)))
-}
-
-/// Reverse a linear path pattern in place, flipping its node/relationship
-/// sequence and relationship directions.
-pub fn reverse_path(path: &mut PathPattern) {
-    path.nodes.reverse();
-    path.rels.reverse();
-    for rel in &mut path.rels {
-        rel.direction = rel.direction.flip();
-    }
-    if path.elements.len() == path.nodes.len() + path.rels.len() {
-        path.elements.reverse();
-        for element in &mut path.elements {
-            if let PatternElement::Relationship(rel) = element {
-                rel.direction = rel.direction.flip();
-            }
-        }
-    }
 }
 
 /// Greedy seed plus connected expansion: the cheapest pattern seeds, then
