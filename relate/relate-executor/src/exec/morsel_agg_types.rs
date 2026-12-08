@@ -136,6 +136,26 @@ impl AggSpec {
         }
     }
 
+    /// Heap bytes owned by boxed `DistinctAcc` allocations created when
+    /// constructing an `AggAccum` for this spec (0 for non-distinct or
+    /// `HashSet`-backed specs).
+    pub(super) fn boxed_distinct_bytes(&self) -> u64 {
+        let boxed = matches!(
+            self,
+            Self::CountNodeProp { distinct: true, .. }
+                | Self::CountExpr { distinct: true, .. }
+                | Self::SumNodeProp { distinct: true, .. }
+                | Self::AvgNodeProp { distinct: true, .. }
+                | Self::CollectNode { distinct: true, .. }
+                | Self::CollectNodeProp { distinct: true, .. }
+        );
+        if boxed {
+            std::mem::size_of::<DistinctAcc>() as u64
+        } else {
+            0
+        }
+    }
+
     /// Whether this aggregate only counts matched rows without inspecting
     /// properties or distinct values (so `O(1)` degree counts can feed it
     /// directly, ADR-0739).
@@ -494,6 +514,22 @@ impl AggAccum {
     ) -> Result<()> {
         if let Self::Extreme { best: Some(v), .. } = self {
             retained.add_owned(graph, v)?;
+        }
+        let boxed = match self {
+            Self::CountDistinctVal(_)
+            | Self::Sum {
+                distinct: Some(_), ..
+            }
+            | Self::Avg {
+                distinct: Some(_), ..
+            }
+            | Self::Collect {
+                distinct: Some(_), ..
+            } => std::mem::size_of::<DistinctAcc>() as u64,
+            _ => 0,
+        };
+        if boxed > 0 {
+            retained.add_bytes(graph, boxed)?;
         }
         Ok(())
     }

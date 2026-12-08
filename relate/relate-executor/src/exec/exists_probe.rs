@@ -21,6 +21,7 @@ use crate::overlay::ExecGraph;
 use crate::pattern_walk::resolved_endpoints_exist;
 use crate::row::Row;
 
+use super::agg_fold::FoldedResult;
 use super::match_folds::FoldCtx;
 use super::one_path::{match_one_path, PathFilters};
 use super::pattern_policies::MatchTail;
@@ -379,7 +380,7 @@ pub(crate) fn try_fold_boolean_count(ctx: &FoldCtx<'_>) -> Result<Option<FoldedR
     let mut out = Row::new();
     out.insert(span.output.clone(), Value::Bool(hit));
     Ok(Some(FoldedReturn {
-        result: Some(super::QueryResult::intermediate(
+        result: FoldedResult::Returned(super::QueryResult::intermediate(
             vec![span.output],
             vec![vec![Value::Bool(hit)]],
             graph.stats(),

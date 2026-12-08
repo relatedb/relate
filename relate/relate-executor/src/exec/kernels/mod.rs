@@ -82,7 +82,7 @@ use crate::pattern_engine::PatternEngine;
 use crate::pattern_walk::{node_candidate_stream, node_candidates, CandidateStream};
 use crate::row::Row;
 
-use super::agg_fold::FoldedReturn;
+use super::agg_fold::{FoldedResult, FoldedReturn};
 use super::graph_stats::GraphStats;
 use super::pushdown::{flatten_and_owned, match_scope, Residual};
 use super::record_walk_start;
@@ -163,7 +163,7 @@ pub(crate) fn count_fold_tail_consuming(
     let mut out = Row::new();
     out.insert(name.clone(), cell.clone());
     Some(FoldedReturn {
-        result: Some(super::QueryResult::intermediate(
+        result: FoldedResult::Returned(super::QueryResult::intermediate(
             vec![name],
             vec![vec![cell]],
             graph.stats(),

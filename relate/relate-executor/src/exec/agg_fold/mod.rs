@@ -15,7 +15,7 @@ use crate::row::Row;
 
 use super::order::{
     folded_order_names, page, park_values, resolve_page_bounds, sort_rows_by_parked_keys,
-    unpark_order_keys, window_capacity, OrderKeys,
+    unpark_order_keys, OrderKeys, PageBounds,
 };
 use super::scope::{
     has_star_item, projection_collides_with_internal_names, result_column, ProjectionFields,
@@ -50,17 +50,26 @@ pub(crate) fn note_path_bindings(count: u64) {
     let _ = count;
 }
 
+/// Which projection clause a fold consumed: a terminal `RETURN` or an
+/// intermediate `WITH` (with its optional trailing `WHERE`).
+#[derive(Clone, Copy)]
+enum FoldKind<'a> {
+    Return,
+    With { where_clause: Option<&'a Expr> },
+}
+
 fn fold_agg_clause<'a>(
     clause: &'a Clause,
-    allow_with: bool,
     params: &'a BTreeMap<String, Value>,
 ) -> Option<FoldOutput<'a>> {
-    let is_with = match clause {
-        Clause::Return { .. } => false,
-        Clause::With { .. } if allow_with => true,
+    let fields = ProjectionFields::from_clause(clause)?;
+    let kind = match clause {
+        Clause::Return { .. } => FoldKind::Return,
+        Clause::With { .. } => FoldKind::With {
+            where_clause: fields.where_clause,
+        },
         _ => return None,
     };
-    let fields = ProjectionFields::from_clause(clause)?;
     if fields.distinct
         || fields.group_by.is_some()
         || has_star_item(fields.items)
@@ -79,8 +88,7 @@ fn fold_agg_clause<'a>(
         order,
         skip: fields.skip,
         limit: fields.limit,
-        where_clause: fields.where_clause,
-        is_with,
+        kind,
         params,
     })
 }
@@ -97,7 +105,7 @@ pub(crate) fn fold_return<'a>(
     suffix: &'a [Clause],
     params: &'a BTreeMap<String, Value>,
 ) -> Option<FoldOutput<'a>> {
-    fold_agg_clause(suffix.first()?, false, params)
+    fold_agg_clause(suffix.first()?, params).filter(|out| matches!(out.kind, FoldKind::Return))
 }
 
 /// Shared `RETURN` or `WITH` aggregate gate: same contract as [`fold_return`],
@@ -108,7 +116,7 @@ pub(crate) fn fold_agg_projection<'a>(
     suffix: &'a [Clause],
     params: &'a BTreeMap<String, Value>,
 ) -> Option<FoldOutput<'a>> {
-    fold_agg_clause(suffix.first()?, true, params)
+    fold_agg_clause(suffix.first()?, params)
 }
 
 /// Non-aggregate counterpart to [`fold_return`]: no DISTINCT, no GROUP BY,
@@ -148,16 +156,15 @@ pub(crate) fn fold_plain_return<'a>(
         order,
         skip: skip.as_ref(),
         limit: limit.as_ref(),
-        where_clause: None,
-        is_with: false,
+        kind: FoldKind::Return,
         params,
     })
 }
 
 /// What the RETURN/WITH gate fills and finishes through: the gated
 /// projection shape — items, ORDER BY keys and their sources, SKIP,
-/// LIMIT, and optional trailing WITH WHERE — beside the run's params.
-/// One struct, no transcription twin.
+/// LIMIT, and clause kind (including optional trailing WITH WHERE) —
+/// beside the run's params. One struct, no transcription twin.
 pub(crate) struct FoldOutput<'a> {
     pub(crate) items: &'a [Projection],
     /// Per `ORDER BY` key: the key and the output column its folded value
@@ -167,8 +174,7 @@ pub(crate) struct FoldOutput<'a> {
     order: Vec<FoldOrderKey<'a>>,
     skip: Option<&'a Expr>,
     limit: Option<&'a Expr>,
-    where_clause: Option<&'a Expr>,
-    is_with: bool,
+    kind: FoldKind<'a>,
     params: &'a BTreeMap<String, Value>,
 }
 
@@ -200,51 +206,59 @@ pub(crate) fn finish_already_paged(
     folded_return(graph, out, output.items)
 }
 
+fn order_folded_rows(
+    graph: &ExecGraph<'_>,
+    output: &FoldOutput<'_>,
+    bounds: PageBounds,
+    out: &mut Vec<Row>,
+) -> Result<()> {
+    if output.order.is_empty() {
+        return Ok(());
+    }
+    // The folded row is the only row the fold kept: each key parks the value
+    // of the item `folded_order_names` resolved for it, and the shared sort
+    // entry point orders the rows by those parked columns, bounding selection
+    // to `bounds.window()` (`skip + limit`) when a `LIMIT` is present.
+    let keys = OrderKeys::parked_only(
+        graph,
+        output.order.iter().map(|folded| folded.key),
+        output.items,
+    );
+    for row in out.iter_mut() {
+        let parked: Vec<Value> = output
+            .order
+            .iter()
+            .map(|folded| result_column(row, &folded.source).clone())
+            .collect();
+        park_values(&keys, row, parked);
+    }
+    sort_rows_by_parked_keys(&keys, out, bounds.window())?;
+    unpark_order_keys(&keys, out);
+    Ok(())
+}
+
 pub(crate) fn finish_folded_rows(
     graph: &ExecGraph<'_>,
     output: &FoldOutput<'_>,
     mut out: Vec<Row>,
 ) -> Result<FoldedReturn> {
-    let bounds = resolve_page_bounds(graph, output.params, output.skip, output.limit)?;
-    if bounds.answers_nothing() {
-        out.clear();
+    let bounds = output.page_bounds(graph)?;
+    let paged = if bounds.answers_nothing() {
+        Vec::new()
     } else {
-        if !output.order.is_empty() {
-            // The folded row is the only row the fold kept: each key parks the
-            // value of the item `folded_order_names` resolved for it, and the
-            // shared sort entry point orders the rows by those parked columns,
-            // bounding selection to `skip + limit` when a `LIMIT` is present.
-            let keys = OrderKeys::parked_only(
-                graph,
-                output.order.iter().map(|folded| folded.key),
-                output.items,
-            );
-            for row in out.iter_mut() {
-                let parked: Vec<Value> = output
-                    .order
-                    .iter()
-                    .map(|folded| result_column(row, &folded.source).clone())
-                    .collect();
-                park_values(&keys, row, parked);
-            }
-            let top_k =
-                window_capacity(bounds.skip, bounds.limit).and_then(std::num::NonZeroUsize::new);
-            sort_rows_by_parked_keys(&keys, &mut out, top_k)?;
-            unpark_order_keys(&keys, &mut out);
+        order_folded_rows(graph, output, bounds, &mut out)?;
+        page(out, bounds)
+    };
+    match output.kind {
+        FoldKind::Return => Ok(folded_return(graph, paged, output.items)),
+        FoldKind::With { where_clause } => {
+            let rows = filter_rows_where_clause(graph, output.params, where_clause, paged)?;
+            Ok(FoldedReturn {
+                rows,
+                result: FoldedResult::IntermediateWith,
+                consumed_after: 1,
+            })
         }
-        out = page(out, bounds);
-        if output.where_clause.is_some() {
-            out = filter_rows_where_clause(graph, output.params, output.where_clause, out)?;
-        }
-    }
-    if output.is_with {
-        Ok(FoldedReturn {
-            rows: out,
-            result: None,
-            consumed_after: 1,
-        })
-    } else {
-        Ok(folded_return(graph, out, output.items))
     }
 }
 
@@ -292,19 +306,25 @@ where
     row
 }
 
+/// Whether a fold produced a terminal `RETURN` result or an intermediate `WITH`
+/// row set (leaving `last_result` untouched and carrying importing-subquery
+/// scope bindings in the dispatcher).
+pub(crate) enum FoldedResult {
+    Returned(QueryResult),
+    IntermediateWith,
+}
+
 /// A MATCH fold that already built the following RETURN or WITH (ADR-0036).
 pub(crate) struct FoldedReturn {
     pub rows: Vec<Row>,
-    /// `Some` when the fold consumed a terminal `RETURN`; `None` when it
-    /// consumed an intermediate `WITH` so `last_result` is left untouched.
-    pub result: Option<QueryResult>,
+    pub result: FoldedResult,
     /// Clauses after the current MATCH that the fold consumed, including RETURN/WITH.
     pub consumed_after: usize,
 }
 
 fn folded_return(graph: &ExecGraph<'_>, rows: Vec<Row>, items: &[Projection]) -> FoldedReturn {
     FoldedReturn {
-        result: Some(result_from_projected(graph, rows.clone(), items)),
+        result: FoldedResult::Returned(result_from_projected(graph, rows.clone(), items)),
         rows,
         consumed_after: 1,
     }

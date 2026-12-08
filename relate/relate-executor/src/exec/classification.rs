@@ -15,7 +15,7 @@ use crate::row::Row;
 use relate_ir::Expr;
 
 use super::aggregate::GroupSubclauses;
-use super::order::{resolve_page_bounds, window_capacity, OrderKeys, PageBounds};
+use super::order::{resolve_page_bounds, OrderKeys, PageBounds};
 use super::scope::{has_star_item, is_star_item, projection_names, ProjectionFields};
 
 /// Which merge path owns a `RETURN`/`WITH` projection — the three
@@ -395,7 +395,7 @@ impl<'a> ProjectionClass<'a> {
         if !may_cut(&self.fields) {
             return None;
         }
-        window_capacity(bounds.skip, bounds.limit).and_then(std::num::NonZeroUsize::new)
+        bounds.window()
     }
 
     /// Whether a *generated* feed reaching this projection stays generated:

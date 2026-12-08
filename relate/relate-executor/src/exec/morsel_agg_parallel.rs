@@ -23,7 +23,7 @@ use super::degree_count::{
 use super::kernels::matcher::Chain;
 use super::kernels::program::NodeTarget;
 use super::kernels::scan_stream;
-use super::morsel_agg::{single_node_group_bytes, sync_group_charge, AggregateSink, SinkStorage};
+use super::morsel_agg::{sync_group_charge, AggregateSink, SinkStorage};
 use super::morsel_agg_types::AggAccum;
 use super::morsel_pipeline::{PipelineRunner, PreparedNodeFilter};
 use super::parallel;
@@ -81,7 +81,11 @@ fn merge_partial_sink(dst_sink: &mut AggregateSink<'_>, partial: PartialSink) ->
                         a.merge_from(b, retained, graph)?;
                     }
                 } else {
-                    retained.add_bytes(graph, single_node_group_bytes(agg_count))?;
+                    retained.add_single_node_landing(
+                        graph,
+                        SeatShape::of::<AggAccum>(agg_count),
+                        0,
+                    )?;
                     for acc in &src_accs {
                         acc.charge_moved_payload(retained, graph)?;
                     }

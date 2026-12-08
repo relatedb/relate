@@ -15,6 +15,7 @@ use crate::metrics::{ParkedRecord, PlanMetricsSite};
 use crate::overlay::ExecGraph;
 use crate::row::Row;
 
+use super::agg_fold::FoldedResult;
 use super::aggregate::Aggregation;
 use super::graph_stats::GraphStats;
 use super::match_chain::{open_match_consumer, ClassSlots, Landing, LandingKind, MatchConsumer};
@@ -198,12 +199,16 @@ pub(super) fn exec_match_arm<'a>(
         match folded {
             Some((folded, rung)) => {
                 rows = folded.rows;
-                if folded.result.is_none() {
-                    if let Some(scope) = scope {
-                        carry_scope_bindings(&mut rows, scope);
+                match folded.result {
+                    FoldedResult::Returned(result) => {
+                        out.last_result = Some(result);
+                    }
+                    FoldedResult::IntermediateWith => {
+                        if let Some(scope) = scope {
+                            carry_scope_bindings(&mut rows, scope);
+                        }
                     }
                 }
-                out.last_result = folded.result;
                 out.skip = folded.consumed_after;
                 if let Some(rung) = rung {
                     out.ladder = Some(LadderFacts {

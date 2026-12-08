@@ -566,6 +566,13 @@ impl PageBounds {
         self.limit == Some(0)
     }
 
+    /// The bounded top-k sort window (`skip + limit`), or `None` when no
+    /// `LIMIT` is present, `limit == 0`, or the sum overflows. The one
+    /// derivation shared by `ProjectionClass::sort_cut` and `agg_fold`.
+    pub(crate) fn window(self) -> Option<std::num::NonZeroUsize> {
+        window_capacity(self.skip, self.limit).and_then(std::num::NonZeroUsize::new)
+    }
+
     /// Whether this page cuts anything at all — a `SKIP`, a `LIMIT`, or
     /// both. The one spelling of "the clause pages", so no consumer
     /// re-spells the bounds fields.
