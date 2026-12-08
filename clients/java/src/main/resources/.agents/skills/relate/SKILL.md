@@ -53,9 +53,13 @@ type — see Results below for the bindable types). Transactions:
 the transaction's bookmark (`"relate:<n>"`, or null when the
 transaction committed nothing). Read-only access:
 `Database.openReadOnly(path)` — the store must exist; no writes or
-checkpoints. `db.checkpoint()` folds the WAL into a checkpoint. `Database`
-and `Connection` are `AutoCloseable` — close them (a file store cannot be
-reopened in the same JVM otherwise).
+checkpoints. `db.checkpoint()` folds the WAL into a checkpoint. A `.rl`
+bundle's bytes open with no host file (ADR-0835):
+`Database.openBytes(bytes)` — a read-only view, no writes or checkpoints
+— and `Database.cloneFromBytes(bytes, dest)` — the same bytes published
+into a new writable store at `dest`, which must not already exist.
+`Database` and `Connection` are `AutoCloseable` — close them (a file
+store cannot be reopened in the same JVM otherwise).
 
 ## Results
 

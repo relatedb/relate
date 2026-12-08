@@ -22,6 +22,11 @@ result.columns();   // List<String>
 result.rows();      // List<List<Object>>
 ```
 
+`Database.openBytes(byte[])` opens a `.rl` bundle's bytes as a read-only
+view and `Database.cloneFromBytes(byte[], String)` publishes them into a
+new writable store at a destination that must not exist (ADR-0835) — no
+host file on the source side.
+
 ## Transactions
 
 `begin()` / `commit()` / `rollback()` open and close an explicit transaction

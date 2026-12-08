@@ -17,6 +17,15 @@ ADR-0116/ADR-0117): pick one at connect time with
 `Database.connect(String)` or switch between transactions with
 `Connection.setNamespace(String)`. See `examples/Namespace.java`.
 
+A `.rl` bundle's bytes reach the client with no host file (ADR-0835):
+`Database.openBytes(byte[])` opens the store the bytes carry as a
+read-only view — a downloaded artifact, an attachment, an in-process
+buffer — with no lock and no filesystem touch on the source side, and
+`Database.cloneFromBytes(byte[], String)` publishes the same bytes into a
+new writable store at a destination that must not already exist; a
+refused source never leaves a destination behind. See
+`examples/BundleBytes.java`.
+
 Every `Result` also reports two plan-time stamps (ADR-0285):
 `getQueryType()` — the `QueryType` enum, `READ`, `WRITE`, `READ_WRITE` or `SCHEMA` (ADR-0162) — and
 `getNamespace()` (the `Namespace` enum), the statement's resolved namespace (its `USE` target, or

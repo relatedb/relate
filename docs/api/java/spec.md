@@ -20,7 +20,10 @@ try (Database db = Database.open(":memory:");        // AutoCloseable
 
 `Database.openReadOnly(uri)` loads once and refuses writes and checkpoints
 (ADR-0136) — a missing store is an error. `Database.open(uri)` stays
-writable and creates a missing store at open.
+writable and creates a missing store at open. A `.rl` bundle's bytes open
+or clone with no host file at all — `Database.openBytes(byte[])` /
+`Database.cloneFromBytes(byte[], String)` (ADR-0835), see
+[Bundle bytes](#bundle-bytes-adr-0835).
 
 `begin()` / `commit()` / `rollback()` are an explicit transaction (ADR-0028).
 `commit()` returns the transaction's bookmark (`"relate:<n>"`, or `null`
@@ -39,6 +42,52 @@ are no-ops) and nulls it, so a use after close fails loudly with
 freed handle. Without `close()` a file store cannot be reopened in the
 same JVM; with it, the store reopens and reads the committed data
 (`examples/Transaction.java`, `examples/Parameters.java`).
+
+## Bundle bytes (ADR-0835)
+
+`Database.openBytes(byte[] bundle)` opens the store a `.rl` bundle's
+bytes carry as a read-only view — no host file, no lock, no filesystem
+touch on the source side: a downloaded artifact, an attachment, an
+in-process buffer. The snapshot loads, any in-bundle WAL past the
+checkpoint replays, and the buffer is released once the load completes.
+Reads succeed; writes and checkpoints fail `"database is read-only"`
+exactly like `openReadOnly` — the bytes open is read-only by
+construction, and a writable store from the same bytes comes only from
+the clone.
+
+```java
+byte[] bytes = ...;                            // a .rl bundle's contents
+try (Database db = Database.openBytes(bytes);  // read-only view
+     Database.Connection conn = db.connect()) {
+    conn.query("MATCH (n) RETURN count(n) AS n");   // reads succeed
+    conn.query("CREATE (n)");                       // throws: read-only
+}
+```
+
+`Database.cloneFromBytes(byte[] bundle, String dest)` publishes the same
+bytes into a new writable store at `dest`: the suffix picks the format
+(`.rl` / legacy `.cl` bundle, anything else a Native directory), `dest`
+must not already exist — an existing destination is refused, not
+adopted — and a failure after `dest` is created removes it. The source
+bytes validate before the destination is created: a refused source never
+leaves a destination behind. The clone is a writable store; open it with
+`Database.open(dest)`.
+
+```java
+Database.cloneFromBytes(bytes, "./copy.rl");   // a new writable store
+try (Database db = Database.open("./copy.rl")) { ... }
+```
+
+A `null` or empty bundle is the empty buffer — the engine refuses it as
+a store; a `null` `dest` is a refused call. Both refusals, and the
+malformed-source refusal (bytes that are not a bundle), throw
+`RelateException` with the engine's classification — never an empty
+database. The Java array always satisfies the ABI's trusted-length
+contract: the buffer is the array and the length is its `length`.
+
+`Database.openBytes(byte[])` → `relate_database_open_bytes`;
+`Database.cloneFromBytes(byte[], String)` → `relate_database_clone_from_bytes`.
+See [`examples/BundleBytes.java`](examples/BundleBytes.java).
 
 ## Typed values (ADR-0502 §1)
 

@@ -9,7 +9,8 @@ import java.util.Map;
 /**
  * An open Relate database over the typed C ABI v2 (ADR-0502), bound
  * through JNA. Lifecycle: {@link #open(String)} / {@link #openReadOnly(String)}
- * a {@link Database}, {@link #connect()} a {@link Connection}, and close
+ * / {@link #openBytes(byte[])} a {@link Database},
+ * {@link #connect()} a {@link Connection}, and close
  * both — {@link Database} and {@link Connection} are
  * {@link AutoCloseable}, so try-with-resources works; without
  * {@code close()} a file store cannot be reopened in the same JVM.
@@ -37,6 +38,53 @@ public class Database implements AutoCloseable {
         NativeLib.check(NativeLib.lib().relate_database_open_read_only(uri, out, err),
                 "relate_database_open_read_only", err);
         return new Database(out.getValue());
+    }
+
+    /**
+     * Open the store a {@code .rl} bundle's bytes carry as a read-only
+     * view (ADR-0835): no host file, no lock, no filesystem touch on
+     * the source side — a downloaded artifact, an attachment, an
+     * in-process buffer. The snapshot loads, any in-bundle WAL past the
+     * checkpoint replays, and the buffer is released once the load
+     * completes. Reads succeed; writes and checkpoints fail
+     * "database is read-only" exactly like {@link #openReadOnly(String)}.
+     * A writable store from the same bytes is
+     * {@link #cloneFromBytes(byte[], String)}. A null or empty bundle is
+     * the empty buffer — the engine refuses it as a store.
+     */
+    public static Database openBytes(byte[] bundle) {
+        long len = bundleLength(bundle);
+        PointerByReference out = new PointerByReference();
+        PointerByReference err = new PointerByReference();
+        NativeLib.check(NativeLib.lib().relate_database_open_bytes(bundle, len, out, err),
+                "relate_database_open_bytes", err);
+        return new Database(out.getValue());
+    }
+
+    /**
+     * Publish the store a {@code .rl} bundle's bytes carry into a new
+     * writable store at {@code dest} (ADR-0835) — the same bytes
+     * {@link #openBytes(byte[])} reads, cloned through the engine's
+     * clone machinery. {@code dest}'s suffix picks the format ({@code .rl}
+     * / legacy {@code .cl} bundle, anything else a Native directory);
+     * {@code dest} must not already exist — an existing destination is
+     * refused, not adopted — and a failure after {@code dest} is created
+     * removes it. The source bytes validate before the destination is
+     * created: a refused source never leaves a destination behind. The
+     * clone is a writable store; open it with {@link #open(String)}. A
+     * null bundle is the empty buffer (refused as a store); a null
+     * {@code dest} is a refused call.
+     */
+    public static void cloneFromBytes(byte[] bundle, String dest) {
+        long len = bundleLength(bundle);
+        PointerByReference err = new PointerByReference();
+        NativeLib.check(NativeLib.lib().relate_database_clone_from_bytes(bundle, len, dest, err),
+                "relate_database_clone_from_bytes", err);
+    }
+
+    /** The bundle's byte length — a null bundle is the empty buffer's (NULL, 0) spelling. */
+    private static long bundleLength(byte[] bundle) {
+        return bundle == null ? 0 : bundle.length;
     }
 
     public Connection connect() {
