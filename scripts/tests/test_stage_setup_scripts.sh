@@ -94,6 +94,12 @@ done
 # smoke-leg sequence by its one dispatch (LABS-623), the port poll and
 # driver smokes by bolt-smoke.sh alone. grep -c exits 1 on a zero
 # count; the count is data, not an error.
+#
+# The two ADR-0831 demotion entries pin the cross-CPU wiring to
+# exactly its two owning lanes (one spelling each): the query-latency
+# Sonic stage and the ci.yml loadtest-baselines job. Zero re-creates
+# the cross-SKU noise fails; two means a second lane picked up a policy
+# it has not been given.
 for spec in \
   '.sonic/ci.yml:bash scripts/install-wasm-bindgen:0' \
   '.sonic/ci.yml:bash scripts/install-binaryen:0' \
@@ -133,7 +139,9 @@ for spec in \
   'scripts/bolt-smoke.sh:spawn_serve:6' \
   'scripts/bolt-smoke.sh:python_driver_smoke.py:1' \
   'scripts/bolt-smoke.sh:go_driver_smoke:1' \
-  'scripts/bolt-smoke.sh:java_driver_smoke:1'; do
+  'scripts/bolt-smoke.sh:java_driver_smoke:1' \
+  '.sonic/ci.yml:QUERY_LATENCY_WARN_ON_DIFFERENT_CPU: "1":1' \
+  '.github/workflows/ci.yml:LOADTEST_WARN_ON_DIFFERENT_CPU: "1":1'; do
   file=${spec%%:*}
   rest=${spec#*:}
   want=${rest##*:}

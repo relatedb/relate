@@ -1651,6 +1651,12 @@ jobs:
       pull-requests: write
     env:
       BASELINE_RUNNER: github-actions:${{ vars.LOADTEST_RUNNER }}
+      # The runner pool rotates EPYC SKUs under the one class label
+      # (ADR-0831): a PR run on a different cpu_model than the frozen
+      # envelope's demotes ops/s and p99 breaches to warnings instead of
+      # failing rows for hardware noise; errors and logical bytes still
+      # gate.
+      LOADTEST_WARN_ON_DIFFERENT_CPU: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

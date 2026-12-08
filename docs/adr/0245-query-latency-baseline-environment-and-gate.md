@@ -162,3 +162,9 @@ multiply any flake rate.
   bands. The structural alternative — freezing the envelope through the
   same stage shape as the compare so the envelope carries typical
   contention — remains open on the ticket.
+
+- [ADR-0831](./0831-cross-cpu-loadtest-comparability.md): the `query-latency` stage sets
+  `QUERY_LATENCY_WARN_ON_DIFFERENT_CPU=1` — on a `cpu_model` mismatch
+  between the envelope and the report (the runner pool rotates EPYC SKUs
+  under the one class label) the p50 band demotes to warnings; hard
+  failures, db_hits and peak RSS keep gating.

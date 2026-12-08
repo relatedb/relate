@@ -139,3 +139,8 @@ authority and an environment class**, not on looser ratios.
   wanted (PR job and freeze share a class) holds structurally instead of
   through the same label hand-copied into six sites, which had drifted
   until every fraud/identity comparison went INCOMPATIBLE.
+- [ADR-0831](./0831-cross-cpu-loadtest-comparability.md) records `cpu_model` as sidecar
+  metadata on every stamp — this ADR's §2 class fields and its
+  CPU-fingerprint rejection stand — and makes the CI compare lanes
+  demote cross-CPU wall-clock bands to warnings on a `cpu_model`
+  mismatch while the correctness bands keep gating.

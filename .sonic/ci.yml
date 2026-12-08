@@ -556,6 +556,12 @@ stages:
     environment:
       <<: *cargo-env
       CARGO_TARGET_DIR: /cargo-target/query-latency
+      # The runner pool rotates EPYC SKUs under the one class label
+      # (ADR-0831): a report run on a different cpu_model than the frozen
+      # envelope's demotes latency-p50 breaches to warnings instead of
+      # failing the ratchet for hardware noise; hard failures, db_hits
+      # and peak RSS still gate.
+      QUERY_LATENCY_WARN_ON_DIFFERENT_CPU: "1"
     volumes: *cargo-cache
     commands:
       - *baseline-docker-setup

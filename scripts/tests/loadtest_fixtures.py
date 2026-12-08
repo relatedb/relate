@@ -102,6 +102,12 @@ ENV = {
 # instead of re-spelling `dict(ENV, runner="local")` at each call site.
 LOCAL_ENV = dict(ENV, runner="local")
 
+# The cross-SKU cpu_model fixtures (ADR-0831): same shape rule as
+# LOCAL_ENV — the pair every cross-CPU test pairs off is one edit here,
+# never a re-spelling of `dict(ENV, cpu_model=…)` at each call site.
+EPYC_7763_ENV = dict(ENV, cpu_model="AMD EPYC 7763 64-Core Processor")
+EPYC_9V74_ENV = dict(ENV, cpu_model="AMD EPYC 9V74 80-Core Processor")
+
 
 def report(
     *,
