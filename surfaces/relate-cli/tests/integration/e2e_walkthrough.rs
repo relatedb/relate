@@ -126,16 +126,17 @@ fn the_labs_552_walkthrough_runs_on_a_fresh_install() {
     let extensions = extensions_dir(tmp.path());
 
     // Fresh install, nothing yet: the walkthrough's own name fails
-    // closed with the pinned discovery text (LABS-552 §4), byte for
-    // byte, naming the first-party install path.
+    // closed with the discovery error (ADR-0429 §7's shape, ADR-0840's
+    // wording), byte for byte, naming the two discovery verbs.
     let (status, stdout, stderr) = run_in_xdg(&["run", "git-to-graph"], &xdg);
     assert_eq!(status.code(), Some(2), "{stderr}");
     assert!(stdout.is_empty(), "stdout: {stdout}");
     assert_eq!(
         stderr,
         format!(
-            "Error: no installed action 'git-to-graph' — first-party extension available: \
-              relate extension install git-to-graph\n\
+            "Error: no installed action 'git-to-graph' — 'relate extension list --available' \
+              lists the channel's packages; 'relate extension install git-to-graph' installs \
+              one\n\
               {RUN_USAGE}\n{RUN_HINT}\n"
         )
     );

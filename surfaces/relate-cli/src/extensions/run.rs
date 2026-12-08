@@ -18,8 +18,10 @@
 //! built-in `lab` actions are gone with the `lab` surface (ADR-0431
 //! §11–§12 — the importers are installed packages now), so every
 //! unresolvable name, whatever it used to be, fails closed with the
-//! pinned discovery text (ADR-0429 §7), which names the first-party
-//! install path and never fetches.
+//! pinned discovery text (ADR-0429 §7, ADR-0840): it names the two
+//! discovery verbs — the channel listing and the install act — and
+//! claims no availability, because whether the channel carries a name
+//! is offline knowledge this error path does not have.
 
 use relate_formatter::sanitize_error_text;
 
@@ -223,15 +225,18 @@ fn missing_name(registry: &ActionRegistry) -> ParseError {
     }
 }
 
-/// The uninstalled-action discovery error — ADR-0429 §7's pinned text
-/// (LABS-552 §4): the fail-closed refusal every unresolvable name gets,
-/// naming the first-party install path. Never a fetch, never a
-/// suggestion: discovery lists what is installed, it never reaches for
-/// anything.
+/// The uninstalled-action discovery error — ADR-0429 §7's shape with
+/// ADR-0840's wording: the fail-closed refusal every unresolvable name
+/// gets, naming the two discovery verbs — the channel listing (the
+/// explicit, user-initiated fetch) and the install act — and claiming
+/// no availability: whether the channel carries the name is offline
+/// knowledge this path does not have. Never a fetch, never a
+/// did-you-mean suggestion: discovery lists what is installed, it
+/// never reaches for anything.
 fn discovery(name: &str) -> ParseError {
     format!(
-        "no installed action '{name}' — first-party extension available: \
-          relate extension install {name}"
+        "no installed action '{name}' — 'relate extension list --available' lists the \
+          channel's packages; 'relate extension install {name}' installs one"
     )
     .into()
 }

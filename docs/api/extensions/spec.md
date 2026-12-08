@@ -506,10 +506,11 @@ sanitization, so a package author can never forge a second line, ANSI, or
 control characters into the host's output.
 
 The uninstalled-name refusal is pinned byte-for-byte (ADR-0429 §7,
-LABS-552 §4) — discovery lists what is installed, it never fetches:
+ADR-0840) — discovery lists what is installed, it never fetches and
+never claims the channel carries the name:
 
 ```text
-Error: no installed action 'git-to-graph' — first-party extension available: relate extension install git-to-graph
+Error: no installed action 'git-to-graph' — 'relate extension list --available' lists the channel's packages; 'relate extension install git-to-graph' installs one
 Usage: relate run <name> [flags]
 Run 'relate run --help' for more information.
 ```

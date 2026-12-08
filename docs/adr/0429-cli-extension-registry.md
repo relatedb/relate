@@ -26,6 +26,13 @@ REFERENCES:
 
 # ADR-0429: The CLI extension registry — manifest, discovery, and the `run` mount
 
+- Later references: [ADR-0840](./0840-run-discovery-error-names-verbs.md) rewords §7's pinned discovery
+  text — the refusal names the discovery verbs (`extension list
+  --available`, `extension install <name>`) and claims no availability —
+  because the offline rule §7 itself pins means the error path cannot
+  know whether the channel carries the name. The fail-closed,
+  never-fetch, never-suggest principle stands.
+
 ## Context
 
 Graph-builder commands — importers, converters, scrapers: anything that

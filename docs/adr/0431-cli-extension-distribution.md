@@ -29,6 +29,13 @@ REFERENCES:
 
 # ADR-0431: Extension distribution — the first-party channel, the install verbs, and trust tiers
 
+- Later references: [ADR-0840](./0840-run-discovery-error-names-verbs.md) rewords the uninstalled-name
+  discovery error §4 keeps offline: the refusal now names the discovery
+  verbs (`extension list --available`, `extension install <name>`)
+  instead of claiming a first-party extension is available. §4's rule —
+  the network is touched only by the install verbs and `list
+  --available` — stands.
+
 ## Context
 
 [ADR-0429](./0429-cli-extension-registry.md) and [ADR-0430](./0430-cli-extension-wire-protocol.md) fix the host side of command-kind extensions: one

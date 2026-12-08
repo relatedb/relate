@@ -68,9 +68,10 @@ fn test_bare_run_lists_the_installed_actions() {
     assert!(stderr.contains(RUN_HINT), "{stderr}");
 }
 
-/// ADR-0429 §7's pinned discovery text, byte for byte (LABS-552 §4): an
-/// unresolvable name fails closed naming the first-party install path —
-/// never a fetch (the parse refuses before anything runs).
+/// ADR-0429 §7's fail-closed shape with ADR-0840's wording, byte for
+/// byte: an unresolvable name fails closed naming the two discovery
+/// verbs — never a fetch (the parse refuses before anything runs),
+/// never an availability claim.
 #[test]
 fn test_an_uninstalled_name_fails_closed_with_the_pinned_discovery_text() {
     let (_tmp, xdg) = xdg_root();
@@ -80,8 +81,8 @@ fn test_an_uninstalled_name_fails_closed_with_the_pinned_discovery_text() {
     assert_eq!(
         stderr,
         format!(
-            "Error: no installed action 'bogus' — first-party extension available: \
-              relate extension install bogus\n\
+            "Error: no installed action 'bogus' — 'relate extension list --available' lists \
+              the channel's packages; 'relate extension install bogus' installs one\n\
               {RUN_USAGE}\n{RUN_HINT}\n"
         )
     );

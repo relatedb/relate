@@ -1313,10 +1313,11 @@ help pages included, never a partial listing.
 An uninstalled `<name>` — any name the registry does not resolve — fails
 closed with
 the pinned discovery error; discovery lists what is installed, it never
-fetches (ADR-0429 §7):
+fetches and never claims the channel carries the name (ADR-0429 §7,
+ADR-0840):
 
 ```text
-Error: no installed action 'git-to-graph' — first-party extension available: relate extension install git-to-graph
+Error: no installed action 'git-to-graph' — 'relate extension list --available' lists the channel's packages; 'relate extension install git-to-graph' installs one
 Usage: relate run <name> [flags]
 Run 'relate run --help' for more information.
 ```

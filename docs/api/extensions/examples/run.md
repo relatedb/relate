@@ -119,14 +119,15 @@ and leaves no store behind.
 ## What fails closed
 
 An uninstalled name — any word the registry does not resolve —
-never fetches; it fails with the pinned discovery error, exit 2:
+never fetches and never claims the channel carries the name; it fails
+with the pinned discovery error (ADR-0840), exit 2:
 
 ```bash
 relate run git-to-graph
 ```
 
 ```text
-Error: no installed action 'git-to-graph' — first-party extension available: relate extension install git-to-graph
+Error: no installed action 'git-to-graph' — 'relate extension list --available' lists the channel's packages; 'relate extension install git-to-graph' installs one
 Usage: relate run <name> [flags]
 Run 'relate run --help' for more information.
 ```

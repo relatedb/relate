@@ -86,9 +86,9 @@ fn a_hidden_extension_is_unlisted_but_still_runs() {
     assert_eq!(cmd.entry.mount_name(), "greet");
 }
 
-/// ADR-0429 §7's pinned discovery text (LABS-552 §4): an unresolvable
-/// name fails closed with the exact wording — never a fetch, never a
-/// suggestion.
+/// ADR-0429 §7's fail-closed shape with ADR-0840's wording: an
+/// unresolvable name fails closed naming the two discovery verbs —
+/// never a fetch, never a suggestion, never an availability claim.
 #[test]
 fn an_unknown_name_fails_closed_with_the_pinned_discovery_text() {
     let (registry, _tmp) = registry_with("greet", EVERY_KIND_FLAGS, "");
@@ -98,8 +98,8 @@ fn an_unknown_name_fails_closed_with_the_pinned_discovery_text() {
     };
     assert_eq!(
         err.to_string(),
-        "no installed action 'bogus' — first-party extension available: \
-          relate extension install bogus"
+        "no installed action 'bogus' — 'relate extension list --available' lists the \
+          channel's packages; 'relate extension install bogus' installs one"
     );
     // The refusal is a plain message: no rejected argument, so no
     // did-you-mean can attach to it.
