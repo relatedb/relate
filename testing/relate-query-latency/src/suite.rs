@@ -36,6 +36,11 @@ pub struct GraphOptions {
     /// the graph is loaded. `None` runs the default store; the Vortex A/B
     /// driver in `testing/relate-vortex-lab` passes its own attach.
     pub attach: Option<crate::AttachHook>,
+    /// Preview features the store opens with: a workload whose queries
+    /// need a preview-gated syntax (the nested-bodies lane's local
+    /// callables) opts in here, typed at the open and never through the
+    /// process environment. Empty for every other run.
+    pub preview: relate::PreviewFeatures,
 }
 
 impl Default for GraphOptions {
@@ -51,6 +56,7 @@ impl Default for GraphOptions {
             data_root: crate::fetch::data_root(),
             download: true,
             attach: None,
+            preview: relate::PreviewFeatures::none(),
         }
     }
 }
@@ -137,7 +143,14 @@ pub fn open_graph(opts: &GraphOptions) -> Result<(Database, StoreOrigin)> {
         match &opts.store {
             Some(path) => build_store(path, &dataset, opts)?,
             None => {
-                let db = Database::open(":memory:").map_err(|e| e.to_string())?;
+                let db = Database::open_with(
+                    ":memory:",
+                    OpenOptions {
+                        preview: opts.preview,
+                        ..OpenOptions::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
                 let load = load_into(&db, &dataset, opts)?;
                 let store = ":memory:".to_string();
                 (db, StoreOrigin::Loaded { store, load })
@@ -206,6 +219,7 @@ fn reuse_store(path: &Path, opts: &GraphOptions) -> Result<(Database, StoreOrigi
         utf8(path)?,
         OpenOptions {
             mode: OpenMode::ReadOnly,
+            preview: opts.preview,
             ..OpenOptions::default()
         },
     )
@@ -237,6 +251,7 @@ fn build_store(
         OpenOptions {
             durability_mode: Some(DurabilityMode::Snapshot),
             checkpoint_interval: Some(Duration::ZERO),
+            preview: opts.preview,
             ..OpenOptions::default()
         },
     )

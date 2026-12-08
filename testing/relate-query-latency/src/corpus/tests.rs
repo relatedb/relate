@@ -104,11 +104,12 @@ fn the_committed_workloads_load() {
         let queries = workload_queries(workload).unwrap();
         assert!(!queries.is_empty(), "{workload}");
         // Every corpus statement is a read: a MATCH, or (bi-16) the
-        // UNWIND of its parameter maps a MATCH follows.
+        // UNWIND of its parameter maps a MATCH follows, or (nested-bodies)
+        // the DEFINE of a local callable a MATCH follows.
         assert!(
-            queries
-                .iter()
-                .all(|q| q.text.starts_with("MATCH") || q.text.starts_with("UNWIND")),
+            queries.iter().all(|q| q.text.starts_with("MATCH")
+                || q.text.starts_with("UNWIND")
+                || q.text.starts_with("DEFINE")),
             "{workload}: every corpus statement is a read"
         );
     }
@@ -185,6 +186,10 @@ fn every_lane(sf: ScaleFactor) -> Vec<Lane> {
                 workload: StoreWorkload::EquiJoin,
                 graph: graph_opts(sf),
             },
+            Workload::NestedBodies => Lane::GraphStore {
+                workload: StoreWorkload::NestedBodies,
+                graph: graph_opts(sf),
+            },
         })
         .collect()
 }
@@ -256,10 +261,11 @@ fn each_lanes_default_timeout_reads_its_own_facts() {
     for lane in every_lane(ScaleFactor::Sf0_1) {
         let want = match lane.workload() {
             Workload::Pathdb | Workload::SnbBi => Duration::from_secs(10),
-            Workload::FraudQpp => Duration::from_secs(10),
-            Workload::Ukrailway => Duration::from_secs(600),
-            Workload::AggStress => Duration::from_secs(60),
-            Workload::EquiJoin => Duration::from_secs(30),
+            Workload::FraudQpp => super::FRAUD_TIMEOUT,
+            Workload::Ukrailway => super::UKRAILWAY_TIMEOUT,
+            Workload::AggStress => super::AGG_STRESS_TIMEOUT,
+            Workload::EquiJoin => super::EQUI_JOIN_TIMEOUT,
+            Workload::NestedBodies => super::NESTED_BODIES_TIMEOUT,
         };
         assert_eq!(lane.default_timeout(), want, "{}", lane.workload());
     }

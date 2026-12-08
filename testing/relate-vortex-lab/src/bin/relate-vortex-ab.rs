@@ -232,6 +232,7 @@ fn run_suite_with_store(args: RunArgs) -> Result<u8, String> {
             .unwrap_or_else(relate_query_latency::fetch::data_root),
         download: true,
         attach: Some(engine::attach),
+        ..GraphOptions::default()
     };
     let opts = SuiteOptions {
         graph,

@@ -32,6 +32,11 @@
 //!   and matches the verified oracle exactly (an engine-self oracle:
 //!   the LABS-1531 workload's own recorded pair counts over the pinned
 //!   data).
+//! - The nested-bodies corpus at SF0.1: gated on the same
+//!   `RELATE_QUERY_LATENCY=1`, asserting its ratchet — the five call
+//!   shapes (inline, expression function, `CALL` subquery, query
+//!   function, procedure) each answer the one recorded sum over the
+//!   pinned `Comment` stream.
 //! - The pathdb SF1 subset (26 queries, the spike's recorded seeds):
 //!   gated on `RELATE_QUERY_LATENCY_SF1=1`, local only — the same
 //!   data cost as the graph-benchmark-ldbc lane's SF1 test.
@@ -46,7 +51,7 @@
 //! RELATE_QUERY_LATENCY_SF1=1 cargo test --profile corpus -p relate-query-latency --test corpus sf1
 //! ```
 
-use relate::Database;
+use relate::{Database, OpenOptions};
 use relate_datasets::fraud::FraudConfig;
 use relate_query_latency::corpus::{
     fraud_oracle, pin_met, run_corpus, workload_queries, Classification, CorpusConfig,
@@ -99,6 +104,10 @@ fn corpus_config(workload: Workload, sf: ScaleFactor) -> CorpusConfig {
             workload: StoreWorkload::AggStress,
             graph: graph(),
         },
+        Workload::NestedBodies => Lane::GraphStore {
+            workload: StoreWorkload::NestedBodies,
+            graph: graph(),
+        },
         Workload::EquiJoin => Lane::GraphStore {
             workload: StoreWorkload::EquiJoin,
             graph: graph(),
@@ -141,7 +150,16 @@ fn assert_ratchet(report: &CorpusReport) {
 #[test]
 fn every_corpus_file_plans_or_pins_its_error() {
     for workload in Workload::ALL {
-        let db = Database::open(":memory:").unwrap();
+        // Each workload opens with the preview its own statements need
+        // (the nested-bodies lane defines local callables).
+        let db = Database::open_with(
+            ":memory:",
+            OpenOptions {
+                preview: workload.preview(),
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
         let mut conn = db.connect().unwrap();
         for q in workload_queries(workload).unwrap() {
             match &q.classification {
@@ -299,6 +317,23 @@ fn the_equi_join_workload_meets_its_ratchet_at_sf0_1() {
         Workload::EquiJoin,
         3,
         "e01..e03",
+        1,
+    );
+}
+
+/// The nested-bodies workload at SF0.1 (REL8-3031): five call shapes over
+/// the same real `Comment` stream, answer-checked against the one
+/// engine-self sum they must all return, so an answer regression in any
+/// call shape (an inlined function, a `CALL` subquery, a local function
+/// or procedure) fails the ratchet.
+#[test]
+fn the_nested_bodies_workload_meets_its_ratchet_at_sf0_1() {
+    // One sum row each, the same 10,205,169 for all five.
+    assert_store_lane_ratchet(
+        "the SF0.1 nested-bodies corpus",
+        Workload::NestedBodies,
+        5,
+        "n01..n05",
         1,
     );
 }

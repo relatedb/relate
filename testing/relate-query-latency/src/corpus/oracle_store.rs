@@ -1,7 +1,7 @@
 //! The shared rows-oracle store lane — the one implementation every
 //! in-house workload whose entries are answer-checked against a
 //! `oracle-sf<SF>.json` rows table runs (agg-stress, LABS-733; equi-join,
-//! LABS-1531): open the graph-benchmark-ldbc store — the same store machinery as
+//! LABS-1531; nested-bodies, REL8-3031): open the graph-benchmark-ldbc store — the same store machinery as
 //! the pathdb and snb-bi lanes — and answer-check every executed entry
 //! against the workload's verified rows oracle. What every one of these
 //! workloads shares is the whole policy — the graph-benchmark-ldbc
@@ -58,7 +58,14 @@ impl RowsOracleStoreLane {
         queries: &[CorpusQuery],
     ) -> Result<Self> {
         let oracle = OracleFile::load(workload, opts.sf, queries)?;
-        let (graph, origin) = GraphHandle::open_graph_benchmark_ldbc(opts)?;
+        // The store opens with the preview features the workload's own
+        // statements need (none for every workload but nested-bodies),
+        // added to whatever the caller opted into.
+        let opts = GraphOptions {
+            preview: opts.preview.union(workload.preview()),
+            ..opts.clone()
+        };
+        let (graph, origin) = GraphHandle::open_graph_benchmark_ldbc(&opts)?;
         Ok(Self {
             graph: Box::new(graph),
             oracle,

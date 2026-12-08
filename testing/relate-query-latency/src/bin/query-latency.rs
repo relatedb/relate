@@ -339,6 +339,16 @@ enum CorpusCommand {
         #[command(flatten)]
         data: DataLaneArgs,
     },
+    /// The in-house nested-body queries (local callables and `CALL`
+    /// subqueries) over the graph-benchmark-ldbc store.
+    NestedBodies {
+        #[command(flatten)]
+        run: CorpusRunArgs,
+        #[command(flatten)]
+        graph_benchmark_ldbc: GraphBenchmarkLdbcStoreArgs,
+        #[command(flatten)]
+        data: DataLaneArgs,
+    },
 }
 
 impl CorpusCommand {
@@ -378,6 +388,16 @@ impl CorpusCommand {
                 graph_benchmark_ldbc,
                 data,
             } => store_lane(StoreWorkload::EquiJoin, run, graph_benchmark_ldbc, &data),
+            Self::NestedBodies {
+                run,
+                graph_benchmark_ldbc,
+                data,
+            } => store_lane(
+                StoreWorkload::NestedBodies,
+                run,
+                graph_benchmark_ldbc,
+                &data,
+            ),
             Self::FraudQpp { run, fraud } => (
                 Lane::Fraud {
                     fraud: fraud.into_config(),
