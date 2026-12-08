@@ -1,0 +1,14 @@
+# REL8-3023 refinement 1: the +10..12 point step between #319 (b485f1d27) and #351 (ed4388e35).
+b485f1d279a1
+ed4388e3549f
+b7dba48b2790  # +1 fix(release): android-aar publish resolves its --out to an absolute path (#146
+27e45c3cd647  # +4 refactor(engine): split the query engine seam into a read-only base and a writ
+c5a8570f6a30  # +7 feat(cypher): add GQL VALUE definitions behind gql-value preview flag (ADR-081
+38db96ede234  # +10 docs(adr): a vector producer stores embeddings at the default half-precision k
+2cb4adcaa4f3  # +13 perf(executor): fuse Cartesian MATCH into trail-free shortest-path BFS fan (AD
+24f359d74b4b  # +16 Re-freeze CI loadtest baseline envelopes (#1480)
+ca1e05f08a0a  # +19 fix(storage): bound promoted vector row width and clean up parquet vector code
+c896afe4d303  # +22 feat(storage): open and clone a database from .rl bundle bytes (REL8-3067, ADR
+4796de58eebf  # +25 refactor(core): split the temporal literal parser into split and wall seams (R
+07c4bda63c57  # +28 fix(markdown): a vector-indexed property goes to the sidecar, not the note (RE
+7b711446b9cf  # +31 perf(cypher): build the fulltext corpus in parallel chunks with batched proper
