@@ -18,6 +18,8 @@
                        relate.yaml preview list; see SHOW SETTINGS)
   --durability-mode MODE  WAL durability (full|everysecond|snapshot; default full,
                        RELATE_DURABILITY_MODE)
+                       Refuses growing writes only; reads and --read-only
+                       opens are not refused
                        limit, not a database limit: var-length MATCH walks are
                        stack-safe at any admitted depth; the classic
                        pattern-predicate walker still recurses per hop, so

@@ -362,7 +362,7 @@ fn every_host_refusal_renders_its_pinned_text() {
 /// unreframed.
 #[test]
 fn an_engine_error_rides_the_engine_carry_byte_for_byte() {
-    let engine = relate::Error::capacity(100, 64);
+    let engine = relate::Error::capacity(100, 64, 30);
     assert_eq!(
         HostError::Engine {
             error: engine.clone()

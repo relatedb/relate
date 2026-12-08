@@ -340,10 +340,18 @@ pub struct RedoDelta {
 
 impl RedoDelta {
     /// The share of the batch admission may refuse — `total` less the
-    /// fold-reclaimed spill. Derived, never stored: one spelling of the
+    /// fold-reclaimed spill, clamped at zero (a net-freeing batch has
+    /// nothing to refuse). Derived, never stored: one spelling of the
     /// relation, so the two can never disagree.
-    pub fn refusable(&self) -> i64 {
-        self.total - self.spill
+    pub fn refusable(&self) -> u64 {
+        u64::try_from((self.total - self.spill).max(0))
+            .expect("the clamp keeps the refusable share non-negative")
+    }
+
+    /// The bytes a slot reserves: `total` clamped at zero (a net-freeing
+    /// batch reserves nothing).
+    pub fn reserved(&self) -> u64 {
+        u64::try_from(self.total.max(0)).expect("the clamp keeps the reservation non-negative")
     }
 }
 

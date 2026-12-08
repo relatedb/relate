@@ -101,11 +101,11 @@ impl Shared {
     /// slot-reserved fact is decided.
     fn check_capacity(&self, reserved: u64, limit: u64, estimate: &RedoDelta) -> Result<u64> {
         let used = self.total_used_bytes().saturating_add(reserved);
-        let refusable = estimate.refusable();
-        if refusable > 0 && used.saturating_add(refusable as u64) > limit {
-            return Err(Error::capacity(used, limit));
+        let requested = estimate.refusable();
+        if requested > 0 && used.saturating_add(requested) > limit {
+            return Err(Error::capacity(used, limit, requested));
         }
-        Ok(estimate.total.max(0) as u64)
+        Ok(estimate.reserved())
     }
 }
 

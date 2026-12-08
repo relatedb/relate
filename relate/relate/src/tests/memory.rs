@@ -66,6 +66,38 @@ fn logical_graph_size_limit_rejects_growing_writes_reads_ok() {
     assert_eq!(limit, Some(1));
 }
 
+/// ADR-0817: a refusal on a near-empty store names the refused write, so
+/// `used` well under `limit` no longer reads as spare room.
+#[test]
+fn logical_graph_size_limit_refusal_names_the_requested_bytes_and_the_flag() {
+    let db = open_limited(20_000);
+    let mut c = db.connect().unwrap();
+    let err = c
+        .query("UNWIND range(1, 200) AS i CREATE (:N {i: i}) RETURN count(*) AS c")
+        .unwrap_err();
+    let Error::Capacity {
+        used,
+        limit,
+        kind: crate::CapacityKind::Graph { requested },
+    } = err
+    else {
+        panic!("expected the graph capacity refusal: {err}");
+    };
+    assert_eq!(limit, 20_000);
+    assert!(used < limit, "used is the pre-write charge: {used}");
+    assert!(
+        used + requested > limit,
+        "the refused write is what crosses the cap: used={used} requested={requested}"
+    );
+    let text = err.to_string();
+    assert!(
+        text.starts_with(&format!(
+            "capacity exceeded: used={used} limit={limit} requested={requested}"
+        )) && text.contains("--logical-graph-size-limit"),
+        "{text}"
+    );
+}
+
 /// Fill until the cap, delete every node, then create one more. `index` is
 /// run first when set, so the fill charges the indexed path. `expected_nodes`
 /// is how many creates succeed before `Error::Capacity`; a change in the

@@ -12,7 +12,10 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapacityKind {
     /// The live graph + index cap (`--logical-graph-size-limit`, ADR-0042).
-    Graph,
+    /// `requested` is the refusable share of the refused write — the bytes
+    /// admission charges against the cap, excluding GC-reclaimed spill — so
+    /// `used + requested` is the size admission priced the store at.
+    Graph { requested: u64 },
     /// One expression-built allocation over the per-value cap (ADR-0463).
     Expression,
     /// The per-record WAL payload cap (ADR-0650, ADR-0494): one commit
@@ -50,13 +53,17 @@ pub enum CapacityKind {
     PlanWire,
 }
 
-/// The one rendering of the three capacity contracts: the graph line is
-/// the historical byte contract (ADR-0042/ADR-0307, byte-identical); the
+/// The one rendering of the capacity contracts: the graph line keeps the
+/// historical `capacity exceeded: used=… limit=…` prefix (ADR-0042/ADR-0307)
+/// and appends the refused size and the flag (ADR-0817); the
 /// expression and WAL payload lines are the plain-language user messages
 /// naming what hit the limit, the bound, and the one action.
 pub(super) fn capacity_detail(kind: CapacityKind, used: u64, limit: u64) -> String {
     match kind {
-        CapacityKind::Graph => format!("capacity exceeded: used={used} limit={limit}"),
+        CapacityKind::Graph { requested } => format!(
+            "capacity exceeded: used={used} limit={limit} requested={requested} \
+             (raise --logical-graph-size-limit)"
+        ),
         CapacityKind::Expression => format!(
             "This statement tried to build a single value of {}. This is a \
              safety limit protecting against memory exhaustion (not a \

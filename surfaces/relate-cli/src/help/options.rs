@@ -191,7 +191,10 @@ pub(crate) const OPTION_ENTRIES: &[OptionEntry] = &[
     },
     OptionEntry {
         headline: "  --logical-graph-size-limit SIZE  Live graph + index cap (bytes or mb/mib/gb/gib)",
-        continuation: &[],
+        continuation: &[
+            "                       Refuses growing writes only; reads and --read-only",
+            "                       opens are not refused",
+        ],
         flags: &["--logical-graph-size-limit"],
     },
     OptionEntry {

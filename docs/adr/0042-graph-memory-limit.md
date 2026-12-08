@@ -25,7 +25,7 @@ REFERENCES:
 
 # 0042. Logical cap on the live graph and data-dependent indexes
 
-- **Later references**: amended by [ADR-0202](./0202-graph-floor-memory.md) (the floor keeps retained
+- **Later references**: the message gains `requested=` and the flag hint ([ADR-0817](./0817-graph-capacity-refusal-names-request-and-flag.md)); amended by [ADR-0202](./0202-graph-floor-memory.md) (the floor keeps retained
   versions, vector capacity, adjacency containers, and interned names);
  [ADR-0529](./0529-inline-single-version-rows.md) (a never-updated row is inline, with no `xmax`; a delete's
   tombstone spill does not refuse admission)

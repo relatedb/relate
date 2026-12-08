@@ -113,7 +113,7 @@ fn compile_class_variants_fail_the_run_and_the_rest_defer() {
         Error::ty("x"),
         Error::execution("x"),
         Error::conflict(),
-        Error::capacity(2, 1),
+        Error::capacity(2, 1, 1),
         Error::internal("x"),
         Error::storage("x"),
         Error::io("x"),

@@ -7,8 +7,11 @@ use crate::arity::*;
 
 #[test]
 fn capacity_display_is_stable() {
-    let e = Error::capacity(100, 64);
-    assert_eq!(e.to_string(), "capacity exceeded: used=100 limit=64");
+    let e = Error::capacity(100, 64, 30);
+    assert_eq!(
+        e.to_string(),
+        "capacity exceeded: used=100 limit=64 requested=30 (raise --logical-graph-size-limit)"
+    );
     assert!(matches!(
         e,
         Error::Capacity {

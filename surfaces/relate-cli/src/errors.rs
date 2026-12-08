@@ -611,7 +611,7 @@ mod tests {
             (E::ty("x"), 6, "validation_error", "type", false),
             (E::execution("x"), 1, "fatal_error", "execution", false),
             (E::conflict(), 5, "conflict", "conflict", true),
-            (E::capacity(2, 1), 1, "fatal_error", "capacity", false),
+            (E::capacity(2, 1, 1), 1, "fatal_error", "capacity", false),
             (
                 // ADR-0494: the per-record WAL payload cap refusal is the
                 // capacity family, never the storage family it replaced.

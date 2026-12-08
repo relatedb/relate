@@ -225,7 +225,7 @@ fn only_a_rule_failure_takes_the_creation_condition() {
     for passthrough in [
         Error::Cancelled,
         Error::resource_limit("logical-workspace-limit", 1, true),
-        Error::capacity(1, 1),
+        Error::capacity(1, 1, 1),
     ] {
         let kept = super::super::constraint_creation_failure(&passthrough);
         assert_eq!(

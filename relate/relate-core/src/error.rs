@@ -247,7 +247,7 @@ pub enum Error {
     #[error("write-write conflict")]
     Conflict,
     /// A capacity refusal. `kind` selects the user-facing detail: the
-    /// graph-cap contract line (`capacity exceeded: used=… limit=…`,
+    /// graph-cap contract line (`capacity exceeded: used=… limit=… requested=…`,
     /// ADR-0042/ADR-0307), the ADR-0463 expression-allocation line, or
     /// the ADR-0494 per-record WAL payload cap line, the last two in
     /// plain language. All three keep this variant so every surface's
@@ -634,11 +634,14 @@ impl Error {
         Self::Conflict
     }
 
-    pub fn capacity(used: u64, limit: u64) -> Self {
+    /// The live graph + index refusal: the batch's refusable share,
+    /// `requested` bytes (GC-reclaimed spill excluded), on top of `used`
+    /// would cross `limit` (ADR-0817).
+    pub fn capacity(used: u64, limit: u64, requested: u64) -> Self {
         Self::Capacity {
             used,
             limit,
-            kind: CapacityKind::Graph,
+            kind: CapacityKind::Graph { requested },
         }
     }
 

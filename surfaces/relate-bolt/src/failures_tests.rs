@@ -116,9 +116,9 @@ fn every_engine_variant_maps_to_its_neo4j_status_code() {
             "write-write conflict",
         ),
         (
-            E::capacity(7, 5),
+            E::capacity(7, 5, 1),
             "Neo.ClientError.General.TransactionOutOfMemoryError",
-            "capacity exceeded: used=7 limit=5",
+            "capacity exceeded: used=7 limit=5 requested=1 (raise --logical-graph-size-limit)",
         ),
         (
             // ADR-0494: the per-record WAL payload cap refusal joins the
@@ -257,8 +257,8 @@ fn conflict_and_capacity_messages_pass_through_verbatim() {
     for (e, message) in [
         (relate::Error::conflict(), "write-write conflict"),
         (
-            relate::Error::capacity(7, 5),
-            "capacity exceeded: used=7 limit=5",
+            relate::Error::capacity(7, 5, 1),
+            "capacity exceeded: used=7 limit=5 requested=1 (raise --logical-graph-size-limit)",
         ),
     ] {
         let fields = wire_failure(&e);
@@ -557,7 +557,7 @@ fn workspace_refusal_is_only_the_logical_workspace_limit() {
         workspace_refusal(&relate::Error::Capacity {
             used: 1,
             limit: 1,
-            kind: relate::CapacityKind::Graph,
+            kind: relate::CapacityKind::Graph { requested: 1 },
         }),
         None
     );
