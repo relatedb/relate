@@ -381,14 +381,24 @@ impl<'c> WalkState<'c> {
 /// — a rel count past `u32::MAX` is unreachable in any addressable
 /// store, and the `min` clamp keeps the REPEATABLE arm's value exact
 /// regardless.
+/// The unbounded DFS depth cap for a GPM walk:
+/// - Under `DIFFERENT RELATIONSHIPS`, every traversed edge is recorded in
+///   `used_rels`, so a trail already terminates at the component's distinct
+///   edges without needing a store-wide relationship count. Returning
+///   `u32::MAX` directly avoids materializing `graph.all_rel_ids()` per
+///   input row (which previously made `OPTIONAL MATCH` over `*1..` scale
+///   linearly with total store size even for a tiny reachable subgraph,
+///   GH #1424 / REL8-3038).
+/// - Under `REPEATABLE ELEMENTS`, keeps the bounded satiety cap
+///   `min(rels + 1, DEFAULT_MAX_HOPS)` so rewritten unbounded IR patterns
+///   enumerate identically across quantified and legacy spellings.
 fn unbounded_dfs_cap(graph: &ExecGraph<'_>, match_mode: MatchMode) -> u32 {
-    let rels = u32::try_from(graph.all_rel_ids().len()).unwrap_or(u32::MAX);
     if match_mode == MatchMode::DifferentRelationships {
-        rels.max(1)
-    } else {
-        rels.saturating_add(1)
-            .min(crate::pattern_walk::DEFAULT_MAX_HOPS)
+        return u32::MAX;
     }
+    let rels = u32::try_from(graph.all_rel_ids().len()).unwrap_or(u32::MAX);
+    rels.saturating_add(1)
+        .min(crate::pattern_walk::DEFAULT_MAX_HOPS)
 }
 
 // The reduce tail rides as one `MatchTail` (F-1-3, LABS-668), but the
