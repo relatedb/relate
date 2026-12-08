@@ -5,6 +5,8 @@ Module: `github.com/relatedb/relate/clients/go` (`clients/go`).
 ```go
 db, err := relate.Open(":memory:")
 reader, err := relate.OpenReadOnly(":memory:")
+view, err := relate.OpenBytes(bundle)              // ADR-0835; a read-only view from .rl bundle bytes, no host file
+err = relate.CloneFromBytes(bundle, "./restored")  // ADR-0835; a new writable store from the same bytes
 conn, err := db.Connect()
 conn, err := db.ConnectNamespace("system") // ADR-0117; Connect is ConnectNamespace("neo4j")
 err = conn.SetNamespace("neo4j")           // case-insensitive; only between transactions
@@ -29,6 +31,36 @@ result, err := conn.QueryParams("RETURN $n AS n", map[string]any{"n": 1})
 (ADR-0136) — a missing store is an error. `Open` stays writable: it creates
 a missing store at open, in both target forms (a Native directory and a
 `.rl` bundle).
+
+## Bundle bytes (ADR-0835)
+
+`OpenBytes(bundle)` is the ephemeral grammar: `bundle` holds the exact
+contents of a `.rl` single-file bundle — a downloaded file, an
+attachment, an in-process buffer — and opens the store those bytes carry
+as a read-only view with no host file, no lock and no filesystem touch
+on the source side. The snapshot loads and any in-bundle WAL past the
+checkpoint replays, exactly as a `.rl` path open does; reads answer,
+while writes and checkpoints fail "database is read-only" exactly like
+`OpenReadOnly`. The bytes are read-only input, released once the load
+completes: the `Database` keeps nothing of the buffer, which the caller
+may reuse or free once `OpenBytes` returns. A nil or empty slice is the
+empty buffer — the engine refuses it as a store, as it refuses bytes
+that are not a bundle, with a typed `*Error` on the call's own error
+channel; a malformed source is never an empty database.
+
+`CloneFromBytes(bundle, dest)` is the durable-target grammar: the same
+bytes published into a new writable store at `dest` through the engine's
+clone machinery. `dest` follows the suffix rule of every store
+destination — a path ending `.rl` (or the legacy `.cl`) is a single-file
+bundle, anything else a Native directory — and must not already exist.
+A refused source never creates a destination, a failure after `dest` is
+created removes it, and `:memory:` is refused as a destination. The
+clone's next commit is the loaded sequence plus one, so its first
+bookmark continues the source's. A `dest` holding an interior NUL is a
+client-side refusal (the `cString` policy every NUL-terminated port
+shares), like the `Open` uri.
+
+See [`examples/bundle_bytes.go`](examples/bundle_bytes.go).
 
 ## Errors (ADR-0502 §2, §3; ADR-0745)
 

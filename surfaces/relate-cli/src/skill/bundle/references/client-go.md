@@ -91,6 +91,16 @@ bookmark, _ := conn.Commit()                    // "" when nothing committed
   unlimited; `:memory:` vanishes on close. `Close` is idempotent and any
   method after it returns `ErrClosed` (`errors.Is`); a dropped handle is
   closed by its finalizer, but do not rely on it.
+- **Bundle bytes open and clone (ADR-0835):** `relate.OpenBytes(bundle)`
+  opens the store a `.rl` bundle's bytes carry as a read-only view — no
+  host file, no lock, no filesystem touch; writes and checkpoints fail
+  "database is read-only", and the bytes are the caller's again once the
+  open returns. `relate.CloneFromBytes(bundle, dest)` publishes the same
+  bytes into a new writable store at `dest` (suffix-inferred format,
+  exclusive create, failure cleanup; a refused source never creates the
+  destination). A nil or empty bundle and bytes that are not a bundle are
+  typed `*relate.Error` refusals, never an empty database. Runnable
+  example: `docs/api/go/examples/bundle_bytes.go`.
 - **Statement timeout (ADR-0692):** `conn.SetStatementTimeout(d)` bounds each statement on the connection (`0` clears; the default is none). A statement past it returns an `*Error` with code `…TransactionTimedOutClientConfiguration`; the connection stays usable.
 - **Classification without execution (ADR-0773):** `conn.Classify(cypher)` / `conn.ClassifyParams(cypher, params)` plan the statement **as sent** and never execute it: the `Result` carries `QueryType`, `Plan` and `Notifications`, no rows. `Classify("PROFILE CREATE (n)")` answers `QueryTypeWrite` and creates nothing; a syntax error returns the same `*Error` text `Query` reports (no `EXPLAIN` prefix).
 

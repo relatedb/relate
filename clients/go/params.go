@@ -440,7 +440,7 @@ func putIntVector(p C.relate_params, name *C.char, v IntVector) error {
 	return withCStringErr(fmt.Sprintf("vector dtype %q", v.DType), v.DType, func(dtype *C.char) error {
 		var errJSON *C.char
 		st := C.relate_params_put_vector_int(p, name, dtype,
-			(*C.int64_t)(coordsPtr(v.Ints)), C.size_t(len(v.Ints)), &errJSON)
+			(*C.int64_t)(slicePtr(v.Ints)), C.size_t(len(v.Ints)), &errJSON)
 		return statusErr(st, errJSON)
 	})
 }
@@ -450,19 +450,9 @@ func putFloatVector(p C.relate_params, name *C.char, v FloatVector) error {
 	return withCStringErr(fmt.Sprintf("vector dtype %q", v.DType), v.DType, func(dtype *C.char) error {
 		var errJSON *C.char
 		st := C.relate_params_put_vector_float(p, name, dtype,
-			(*C.double)(coordsPtr(v.Floats)), C.size_t(len(v.Floats)), &errJSON)
+			(*C.double)(slicePtr(v.Floats)), C.size_t(len(v.Floats)), &errJSON)
 		return statusErr(st, errJSON)
 	})
-}
-
-// coordsPtr is the pointer to a coordinate slice's first element, NULL
-// when the slice is empty — the one home of the empty-vector rule, shared
-// by both putters so they differ only in the C putter they call.
-func coordsPtr[T int64 | float64](xs []T) unsafe.Pointer {
-	if len(xs) == 0 {
-		return nil
-	}
-	return unsafe.Pointer(&xs[0])
 }
 
 // putMap inserts an empty MAP under name and returns its child builder,

@@ -121,8 +121,9 @@ type Connection struct {
 // cString mints one NUL-terminated C string from a Go string — the one
 // home of the interior-NUL policy. Every port that takes a Go string
 // NUL-terminated (statement text, parameter and entry names, map-key
-// lookups, the uri and namespace names) would silently truncate an
-// interior NUL, so what names the string and the NUL is refused here.
+// lookups, the uri and namespace names, the clone destination) would
+// silently truncate an interior NUL, so what names the string and the
+// NUL is refused here.
 // Value bytes that cross with an explicit length (putString) do not come
 // through here: their NULs are data.
 func cString(what, s string) (*C.char, error) {
@@ -156,6 +157,22 @@ func withCStringErr(what, s string, use func(*C.char) error) error {
 	return err
 }
 
+// slicePtr is the pointer to a trusted-length slice's first element,
+// NULL when the slice is empty — the one home of the
+// empty-slice-crosses-as-NULL rule every (ptr, len) pair the client
+// hands the ABI shares: the params builder's coordinate slices (so both
+// vector putters differ only in the C putter they call) and the
+// bundle-bytes grammars' buffer, whose empty spelling is the canonical
+// C one the engine refuses as a store. The element type is
+// unconstrained: the rule is about the slice's head and length alone,
+// which no T participates in.
+func slicePtr[T any](xs []T) unsafe.Pointer {
+	if len(xs) == 0 {
+		return nil
+	}
+	return unsafe.Pointer(&xs[0])
+}
+
 func Open(uri string) (*Database, error) {
 	return open(uri, false)
 }
@@ -181,9 +198,56 @@ func open(uri string, readOnly bool) (*Database, error) {
 	}); err != nil {
 		return nil, err
 	}
-	d := &Database{lifecycle: newLifecycle(callsOverlap), ptr: db}
+	return newDatabase(db), nil
+}
+
+// newDatabase wraps one opened database handle — the construction tail
+// every database open shares (the overlap-call lifecycle and the
+// finalizer backstop), so no open spelling can wire them differently.
+func newDatabase(ptr C.relate_database) *Database {
+	d := &Database{lifecycle: newLifecycle(callsOverlap), ptr: ptr}
 	runtime.SetFinalizer(d, (*Database).Close)
-	return d, nil
+	return d
+}
+
+// OpenBytes opens the store a .rl bundle's bytes carry as an ephemeral
+// read-only view (ADR-0835): bundle holds the exact contents of a .rl
+// single-file bundle — a downloaded file, an attachment, an in-process
+// buffer — parsed in memory, with no host file, no lock and no
+// filesystem touch on the source side. The snapshot loads and any
+// in-bundle WAL past the checkpoint replays, exactly as a .rl path open
+// does. Reads answer; writes and checkpoints fail "database is
+// read-only" exactly like OpenReadOnly. The bytes are read-only input,
+// released once the load completes: the Database keeps nothing of the
+// buffer, which the caller may reuse or free once OpenBytes returns. A
+// writable store from the same bytes is CloneFromBytes. An empty bundle
+// (nil or len 0) crosses as the canonical C empty buffer, which the
+// engine refuses as a store.
+func OpenBytes(bundle []byte) (*Database, error) {
+	var db C.relate_database
+	var errJSON *C.char
+	st := C.relate_database_open_bytes((*C.uint8_t)(slicePtr(bundle)), C.size_t(len(bundle)), &db, &errJSON)
+	if err := statusErr(st, errJSON); err != nil {
+		return nil, err
+	}
+	return newDatabase(db), nil
+}
+
+// CloneFromBytes publishes the store a .rl bundle's bytes carry into a
+// new writable store at dest (ADR-0835) — the same bytes OpenBytes
+// reads, cloned through the engine's clone machinery. dest follows the
+// suffix rule of every store destination: a path ending .rl (or the
+// legacy .cl) is a single-file bundle, anything else a Native directory.
+// dest must not already exist; a refused source never creates a
+// destination, and a failure after dest is created removes it. The
+// clone's next commit is the loaded sequence plus one, so its first
+// bookmark continues the source's.
+func CloneFromBytes(bundle []byte, dest string) error {
+	return withCStringErr("clone destination", dest, func(cDest *C.char) error {
+		var errJSON *C.char
+		st := C.relate_database_clone_from_bytes((*C.uint8_t)(slicePtr(bundle)), C.size_t(len(bundle)), cDest, &errJSON)
+		return statusErr(st, errJSON)
+	})
 }
 
 // Close frees the database. It is idempotent: a second Close is a no-op.

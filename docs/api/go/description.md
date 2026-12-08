@@ -4,6 +4,15 @@ Package `relate` uses cgo to call `librelate_ffi`. It is the embed API for Go
 programs. Sessions connect into one of the fixed namespaces (ADR-0117) —
 `neo4j` (the default via `Connect`) or `system` — via
 `ConnectNamespace`, and switch between transactions via `SetNamespace`.
+A store can also arrive as bytes instead of a path (ADR-0835):
+`OpenBytes(bundle)` opens the store a `.rl` bundle's bytes carry — a
+downloaded file, an attachment, an in-process buffer — as an ephemeral
+read-only view with no host file, no lock and no filesystem touch on the
+source side (the bytes are the caller's again once the open returns),
+and `CloneFromBytes(bundle, dest)` publishes the same bytes into a new
+writable store at `dest`, with the suffix-inferred format, exclusive
+create and failure cleanup of every store destination. See
+[`examples/bundle_bytes.go`](examples/bundle_bytes.go).
 Every `Result` also reports *its own* statement metadata (ADR-0285):
 `result.Namespace` is the statement's resolved namespace — one of the typed
 `Namespace` constants, the `USE` target
