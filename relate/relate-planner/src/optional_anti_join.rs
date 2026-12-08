@@ -186,21 +186,55 @@ fn is_elidable_passthrough_with(clause: &Clause, rel_var: &SmallName, tail: &[Cl
 pub(crate) fn fuse_optional_match_anti_join(clauses: &mut Vec<Clause>) {
     let mut i = 0;
     while i + 2 < clauses.len() {
-        let (bound_nodes, all_bound) = match &clauses[i] {
+        let bound_nodes = match &clauses[i] {
             Clause::Match {
                 optional: false,
                 search: None,
                 patterns,
                 ..
-            } => (
-                match_bound_node_vars(patterns),
-                match_all_bound_vars(patterns),
-            ),
+            } => match_bound_node_vars(patterns),
             _ => {
                 i += 1;
                 continue;
             }
         };
+        // Track all variables in scope through `clauses[0..=i]` so an
+        // already-bound relationship variable from an earlier clause is never
+        // mistaken for a freshly introduced OPTIONAL MATCH variable.
+        let mut all_bound = HashSet::new();
+        let mut scope_known = true;
+        for prev in &clauses[..=i] {
+            match prev {
+                Clause::Match { patterns, .. } => {
+                    all_bound.extend(match_all_bound_vars(patterns));
+                }
+                Clause::With { items, .. } => {
+                    if items.iter().any(|p| matches!(p.expr, Expr::Star)) {
+                        scope_known = false;
+                        break;
+                    }
+                    all_bound.clear();
+                    for item in items {
+                        if let Some(alias) = &item.alias {
+                            all_bound.insert(alias.clone());
+                        } else if let Expr::Variable(v) = &item.expr {
+                            all_bound.insert(v.clone());
+                        }
+                    }
+                }
+                Clause::Unwind { alias, .. } => {
+                    all_bound.insert(alias.clone());
+                }
+                _ => {
+                    scope_known = false;
+                    break;
+                }
+            }
+        }
+        if !scope_known {
+            i += 1;
+            continue;
+        }
 
         let Some((rel_var, anon_path)) =
             extract_anti_join_optional(&clauses[i + 1], &bound_nodes, &all_bound)
