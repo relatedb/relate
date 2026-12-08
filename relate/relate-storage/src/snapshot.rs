@@ -219,6 +219,12 @@ pub(crate) enum ObjectName {
     /// A v3 shard object, parsed.
     #[cfg(parquet_codec)]
     Shard(native::ShardName),
+    /// The Iceberg codec's payload pointer (`graph.iceberg.json`, ADR-0829)
+    /// — bounded JSON metadata like the payload manifest beside it.
+    IcebergMeta,
+    /// An object under the Iceberg codec's directory (ADR-0829): table
+    /// metadata, manifests and data files, through the 1 GiB object class.
+    IcebergFile,
 }
 
 /// Classify a store object name into its family; `None` is no known
@@ -249,6 +255,15 @@ pub(crate) fn object_name(name: &str) -> Option<ObjectName> {
     }
     if crate::codec::vortex::parse_shard_name(name) {
         return Some(ObjectName::VortexShard);
+    }
+    if name == crate::codec::GRAPH_ICEBERG_META {
+        return Some(ObjectName::IcebergMeta);
+    }
+    if name
+        .strip_prefix(crate::codec::ICEBERG_DIR)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Some(ObjectName::IcebergFile);
     }
     None
 }
@@ -398,8 +413,24 @@ pub(crate) fn bounded_read_for(name: &str) -> Option<&'static BoundedRead> {
         // the writer itself sizes, and a plant past the bound aborts the
         // open before its bytes are allocated — never the process.
         Some(ObjectName::VortexShard) => Some(&VORTEX_SHARD),
+        Some(ObjectName::IcebergMeta) => Some(&JSON_META),
+        Some(ObjectName::IcebergFile) => Some(&ICEBERG_FILE),
     }
 }
+
+/// The Iceberg codec's table objects (ADR-0829): the same 1 GiB ceiling as
+/// the Parquet and Vortex data objects, enforced on the length before any
+/// allocation.
+const ICEBERG_FILE: BoundedRead = BoundedRead {
+    max_len: 1 << 30,
+    too_large: |name| {
+        Error::storage(format!(
+            "iceberg object {name} exceeds 1 GiB ({} bytes)",
+            1 << 30
+        ))
+    },
+    changed: |name| Error::storage(format!("iceberg object {name} changed length during read")),
+};
 
 /// The Vortex codec's shard objects (ADR-0665): the same 1 GiB ceiling
 /// the Parquet sibling holds its shards to — a sparse multi-GiB plant

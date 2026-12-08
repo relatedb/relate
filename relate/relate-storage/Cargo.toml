@@ -22,6 +22,9 @@ rkyv-codec = ["dep:rkyv", "dep:lz4_flex", "dep:indexmap"]
 # byte serialization (ADR-0665/0677) — the encode/decode pair installed
 # into the shard-codec registry, with the Vortex dependency it needs.
 vortex-store = ["dep:vortex"]
+# EXPERIMENTAL, default off (ADR-0829): a filesystem Apache Iceberg v2 snapshot
+# codec. Its data files are Parquet, so it implies `parquet`; it adds no crate.
+iceberg-codec = ["parquet"]
 [dependencies]
 relate-catalog = { workspace = true }
 relate-core = { workspace = true }

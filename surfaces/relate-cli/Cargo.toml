@@ -69,7 +69,7 @@ relate-eggs = { workspace = true, optional = true }
 # `full` bundle is the default and matches the release binary.
 [features]
 default = ["full"]
-full = ["repl", "pull", "push", "import", "skill", "upgrade", "telemetry", "fetch-params", "load-csv-remote", "remote-database", "parquet", "info", "http", "mcp", "bolt", "agent-context", "extensions", "extension-install", "eggs"]
+full = ["repl", "pull", "push", "import", "skill", "upgrade", "telemetry", "fetch-params", "load-csv-remote", "remote-database", "parquet", "iceberg-codec", "info", "http", "mcp", "bolt", "agent-context", "extensions", "extension-install", "eggs"]
 agent = ["skill", "pull", "push", "import", "fetch-params", "load-csv-remote", "remote-database", "info", "agent-context", "extensions", "extension-install"]
 minimal = []
 # EXPERIMENTAL, default off (ADR-0703): the `--vortex-store` flag and the
@@ -117,6 +117,10 @@ load-csv-remote = ["http-fetch"]
 # without the feature.
 remote-database = ["http-fetch", "staging"]
 parquet = ["relate/parquet"]
+# EXPERIMENTAL, default off (ADR-0829): the filesystem Iceberg v2 snapshot
+# codec. Forwards to the engine feature; `full` only, because the codec's
+# Parquet data files need the `parquet` feature that `agent` leaves out.
+iceberg-codec = ["parquet", "relate/iceberg-codec"]
 # `relate info` cold store-metadata read (ADR-0165). `full` + `agent`.
 info = []
 # `relate serve` itself: no code of its own beyond the command; every
