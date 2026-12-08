@@ -37,7 +37,7 @@ use crate::shortest::reject_static_common_end_nodes;
 use crate::workspace::map_entries_bytes;
 use crate::UsedSet;
 
-use super::counted::{counted_enabled, run_counted_route, CountedOutcome};
+use super::counted::counted_enabled;
 use super::guard::{route_shape, Spelling};
 use super::route::Route;
 use super::RouteCaches;
@@ -135,7 +135,7 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
 
     let (driving_rows, _prefix_charge) =
         expand_single_nodes(exec_ctx, ctx.rows, patterns, shortest_idx, &conjuncts)?;
-    drive_counted_fold(
+    super::cross_clause_fan::drive_counted_fold(
         exec_ctx,
         &plan,
         path,
@@ -145,64 +145,6 @@ pub(crate) fn try_fold_shortest_return(ctx: &FoldCtx<'_>) -> Result<Option<Folde
         patterns,
         &conjuncts,
     )
-}
-
-/// Shared offer-driving adapter for single-clause (`fold.rs`) and cross-clause
-/// (`cross_clause_fan.rs`) trail-free shortest-path folds.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn drive_counted_fold(
-    exec_ctx: ExecCtx<'_>,
-    plan: &ReturnPlan<'_>,
-    path: &PathPattern,
-    gpm_filters: &GpmFilters,
-    caches: &RouteCaches,
-    driving_rows: &[Row],
-    scope_patterns: &[PathPattern],
-    conjuncts: &[Expr],
-) -> Result<Option<FoldedReturn>> {
-    let mut state = plan.init_state(exec_ctx.graph)?;
-    let mut declined = false;
-    let mut stopped = false;
-    let synth = SmallName::from_name(SYNTH_LEN_VAR);
-
-    for row in driving_rows {
-        if stopped {
-            break;
-        }
-        let scope = match_scope(exec_ctx.graph, row, scope_patterns);
-        let residual = Residual {
-            conjuncts,
-            scope: &scope,
-        };
-        let outcome = run_counted_route(
-            exec_ctx,
-            path,
-            gpm_filters,
-            caches,
-            row,
-            &UsedSet::default(),
-            MatchMode::DifferentRelationships,
-            &residual,
-            &mut |erow, depth, count| match state
-                .offer(exec_ctx, plan, erow, &synth, depth, count)?
-            {
-                OfferOutcome::Continue => Ok(false),
-                OfferOutcome::Stop => {
-                    stopped = true;
-                    Ok(true)
-                }
-                OfferOutcome::Decline => {
-                    declined = true;
-                    Ok(true)
-                }
-            },
-        )?;
-        if declined || outcome == CountedOutcome::Declined {
-            return Ok(None);
-        }
-    }
-
-    state.finish_return(exec_ctx.graph, plan)
 }
 
 pub(super) fn is_plain_single_node_pattern(pat: &PathPattern) -> bool {

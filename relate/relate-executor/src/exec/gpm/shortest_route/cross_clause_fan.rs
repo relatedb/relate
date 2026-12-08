@@ -22,11 +22,72 @@ use crate::ctx::ExecCtx;
 use crate::exec::agg_fold::FoldedReturn;
 use crate::exec::gpm::GpmFilters;
 use crate::exec::match_folds::FoldCtx;
-use crate::exec::pushdown::flatten_and_owned;
+use crate::exec::pushdown::{flatten_and_owned, match_scope, Residual};
+use crate::row::Row;
+use crate::UsedSet;
 
-use super::fold::{drive_counted_fold, is_plain_single_node_pattern, ReturnPlan};
+use super::counted::{run_counted_route, CountedOutcome};
+use super::fold::{is_plain_single_node_pattern, OfferOutcome, ReturnPlan, SYNTH_LEN_VAR};
 use super::guard::Spelling;
 use super::RouteCaches;
+
+/// Shared offer-driving adapter for single-clause (`fold.rs`) and cross-clause
+/// (`cross_clause_fan.rs`) trail-free shortest-path folds.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn drive_counted_fold(
+    exec_ctx: ExecCtx<'_>,
+    plan: &ReturnPlan<'_>,
+    path: &PathPattern,
+    gpm_filters: &GpmFilters,
+    caches: &RouteCaches,
+    driving_rows: &[Row],
+    scope_patterns: &[PathPattern],
+    conjuncts: &[Expr],
+) -> Result<Option<FoldedReturn>> {
+    let mut state = plan.init_state(exec_ctx.graph)?;
+    let mut declined = false;
+    let mut stopped = false;
+    let synth = SmallName::from_name(SYNTH_LEN_VAR);
+
+    for row in driving_rows {
+        if stopped {
+            break;
+        }
+        let scope = match_scope(exec_ctx.graph, row, scope_patterns);
+        let residual = Residual {
+            conjuncts,
+            scope: &scope,
+        };
+        let outcome = run_counted_route(
+            exec_ctx,
+            path,
+            gpm_filters,
+            caches,
+            row,
+            &UsedSet::default(),
+            MatchMode::DifferentRelationships,
+            &residual,
+            &mut |erow, depth, count| match state
+                .offer(exec_ctx, plan, erow, &synth, depth, count)?
+            {
+                OfferOutcome::Continue => Ok(false),
+                OfferOutcome::Stop => {
+                    stopped = true;
+                    Ok(true)
+                }
+                OfferOutcome::Decline => {
+                    declined = true;
+                    Ok(true)
+                }
+            },
+        )?;
+        if declined || outcome == CountedOutcome::Declined {
+            return Ok(None);
+        }
+    }
+
+    state.finish_return(exec_ctx.graph, plan)
+}
 
 /// Try to fuse `clauses[0]` (2-node Cartesian `MATCH`) + `clauses[1]` (single
 /// shortest-path `MATCH`) + `clauses[2..]` (`RETURN` tail) into one trail-free
@@ -93,10 +154,11 @@ pub(super) fn try_fold_cross_clause_shortest_return(
     let Some((first_var, last_var)) = endpoint_vars(path) else {
         return Ok(None);
     };
-    let (left_src, right_src) = if first_var == *var_a && last_var == *var_b {
-        (node_a, node_b)
+    let (left_src, left_name, right_src, right_name) = if first_var == *var_a && last_var == *var_b
+    {
+        (node_a, var_a.to_string(), node_b, var_b.to_string())
     } else if first_var == *var_b && last_var == *var_a {
-        (node_b, node_a)
+        (node_b, var_b.to_string(), node_a, var_a.to_string())
     } else {
         return Ok(None);
     };
@@ -112,8 +174,6 @@ pub(super) fn try_fold_cross_clause_shortest_return(
     // single-endpoint filters (e.g. `p.seq <= 2`) onto the origin/target sides
     // and evaluates cross-endpoint filters (`n <> p`) per reached pair.
     let mut residual_conjuncts = where0.as_ref().map(flatten_and_owned).unwrap_or_default();
-    let left_name = left_src.variable.as_ref().unwrap().to_string();
-    let right_name = right_src.variable.as_ref().unwrap().to_string();
     let forbids_same_node = residual_conjuncts
         .iter()
         .any(|expr| is_var_neq(expr, &left_name, &right_name));
