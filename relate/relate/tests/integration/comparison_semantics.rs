@@ -308,6 +308,49 @@ fn uuid_comparison_is_equality_only() {
         ]
     );
 
+    // An equal pair is unordered too: `<`/`>` are null, `<=`/`>=`/`=` hold.
+    assert_eq!(
+        row(
+            &mut c,
+            "WITH uuid('123e4567-e89b-12d3-a456-426614174000') AS u \
+             RETURN u < u AS lt, u > u AS gt, u <= u AS le, u >= u AS ge, \
+                    u = u AS eq, u <> u AS ne, \
+                    [u] < [u] AS list_lt, [u] <= [u] AS list_le, \
+                    {k: u} < {k: u} AS map_lt, {k: u} >= {k: u} AS map_ge",
+        ),
+        vec![
+            Value::Null,
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Null,
+            Value::Bool(true),
+            Value::Null,
+            Value::Bool(true),
+        ]
+    );
+
+    // The stored-property and indexed-range paths answer like the scalar one.
+    c.query("CREATE INDEX FOR (n:U) ON (n.id)").unwrap();
+    c.query("UNWIND [UUID(1, 2), UUID(3, 4)] AS u CREATE (:U {id: u})")
+        .unwrap();
+    assert_eq!(
+        row(
+            &mut c,
+            "MATCH (n:U) WHERE n.id < UUID(1, 2) OR n.id > UUID(1, 2) RETURN count(n) AS c",
+        ),
+        vec![Value::Int(0)]
+    );
+    assert_eq!(
+        row(
+            &mut c,
+            "MATCH (n:U) WHERE n.id <= UUID(1, 2) AND n.id >= UUID(1, 2) RETURN count(n) AS c",
+        ),
+        vec![Value::Int(1)]
+    );
+
     // ORDER BY keeps the numeric order for both input spellings: one probe
     // per spelling, each with the values that spelling denotes.
     for (low, high, low_value, high_value) in [

@@ -285,8 +285,9 @@ impl Value {
     /// pair is incomparable, or a `null` operand reached here). Orderable:
     /// numbers, strings, bytes, booleans, lists, maps, and the temporal kinds
     /// except durations. Not orderable despite having `=`: UUIDs, points,
-    /// durations, and any cross-type pair — the `<=`/`>=` arms of the
-    /// comparison operators still hold for equal operands (`cmp_bool`).
+    /// durations, and any cross-type pair — `<`/`>` are null even for equal
+    /// operands, while the `<=`/`>=` arms of the comparison operators still
+    /// hold for equal operands (`cmp_bool`).
     pub fn compare(&self, other: &Value) -> Option<Ordering> {
         self.compare_at(other, 0)
     }
@@ -312,13 +313,6 @@ impl Value {
             // Byte-wise, like the List arm: element by element, then length.
             (Value::Bytes(a), Value::Bytes(b)) => Some(a.cmp(b)),
             (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
-            // CIP-246: UUIDs are NOT ordered by the comparison operators --
-            // only equality is defined, so a distinct pair is incomparable
-            // (NULL for `<`/`>`), while an equal pair still yields `Equal`
-            // and so `>=`/`<=` are true (`UUID(x) >= UUID(x)` is true). The
-            // numeric order lives in `order_by_cmp` (UUID ranks between
-            // BOOLEAN and TEMPORAL), so ORDER BY / min / max still sort.
-            (Value::Uuid(a), Value::Uuid(b)) => (*a == *b).then_some(Ordering::Equal),
             (Value::Temporal(a), Value::Temporal(b)) => a.compare(b),
             (Value::List(a), Value::List(b)) if descends(depth) => lexicographic(
                 a.iter(),

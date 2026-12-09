@@ -578,25 +578,29 @@ fn order_by_temporal_kind_ranks() {
 
 #[test]
 fn uuid_compare_and_order() {
-    // CIP-246: comparison operators do NOT order UUIDs -- only equality is
-    // defined, so a distinct pair is incomparable (NULL), while an equal
-    // pair is `Equal` (so `>=`/`<=` hold). ORDER BY / min / max DO order
-    // them by numeric value.
+    // Comparison operators do NOT order UUIDs -- only equality is
+    // defined, so every pair, equal or not, is incomparable (NULL for
+    // `<`/`>`; `>=`/`<=` hold for an equal pair through equality, see
+    // `cmp_bool`). ORDER BY / min / max DO order them by numeric value.
     let a = Value::Uuid(0x0000_0000_0000_0000_0000_0000_0000_000a);
     let b = Value::Uuid(0x0000_0000_0000_0000_0000_0000_0000_000b);
     assert_eq!(a.compare(&b), None);
     assert_eq!(b.compare(&a), None);
-    assert_eq!(a.compare(&a), Some(Ordering::Equal));
+    assert_eq!(a.compare(&a), None);
     assert!(a.eq_non_null(&a));
-    // A list of incomparable UUIDs is incomparable too.
+    // A list of incomparable UUIDs is incomparable too, equal or not.
     assert_eq!(
         Value::List(vec![a.clone()].into()).compare(&Value::List(vec![b.clone()].into())),
+        None
+    );
+    assert_eq!(
+        Value::List(vec![a.clone()].into()).compare(&Value::List(vec![a.clone()].into())),
         None
     );
     // ORDER BY uses order_by_cmp, which must not fall back to Equal.
     assert_eq!(a.order_by_cmp(&b), Ordering::Less);
     assert_eq!(b.order_by_cmp(&a), Ordering::Greater);
-    // Rank: BOOLEAN < UUID < NUMBER (CIP-246's `true < uuid < 1`).
+    // Rank: BOOLEAN < UUID < NUMBER (`true < uuid < 1`).
     assert_eq!(Value::Bool(true).order_by_cmp(&a), Ordering::Less);
     assert_eq!(
         a.order_by_cmp(&Value::Int(1)),
