@@ -133,7 +133,20 @@ impl PathPattern {
     /// predicates — allowing `WHERE` folding and orientation reversal while
     /// keeping `nodes`/`rels` and `elements` in sync.
     pub fn has_compact_alternating_elements(&self) -> bool {
-        !self.nodes.is_empty() && !self.has_path_level_gpm() && self.compact_alternating_elements()
+        if self.nodes.is_empty() || self.has_path_level_gpm() {
+            return false;
+        }
+        self.elements.is_empty()
+            || (self.elements.len() == self.nodes.len() + self.rels.len()
+                && self
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .all(|(i, element)| match element {
+                        PatternElement::Node(_) => i % 2 == 0,
+                        PatternElement::Relationship(rel) => i % 2 == 1 && !rel.quantified,
+                        PatternElement::Quantified(_) => false,
+                    }))
     }
 
     /// Rebuild `self.elements` from `self.nodes` and `self.rels` when the
@@ -166,20 +179,6 @@ impl PathPattern {
     /// path selector, or a path-level `WHERE` clause).
     pub fn has_path_level_gpm(&self) -> bool {
         self.mode.is_some() || self.selector.is_some() || self.where_clause.is_some()
-    }
-
-    fn compact_alternating_elements(&self) -> bool {
-        self.elements.is_empty()
-            || (self.elements.len() == self.nodes.len() + self.rels.len()
-                && self
-                    .elements
-                    .iter()
-                    .enumerate()
-                    .all(|(i, element)| match element {
-                        PatternElement::Node(_) => i % 2 == 0,
-                        PatternElement::Relationship(rel) => i % 2 == 1 && !rel.quantified,
-                        PatternElement::Quantified(_) => false,
-                    }))
     }
 
     fn has_inline_element_where(&self) -> bool {

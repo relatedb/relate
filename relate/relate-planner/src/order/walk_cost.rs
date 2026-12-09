@@ -140,13 +140,19 @@ pub fn apply_hop_bound(
     seed_is_start: bool,
     stats: &dyn PatternStats,
 ) -> u128 {
-    if let Some(priced) = priced_degree(
-        rows,
-        Hop::new(start, rel, seed_is_start),
-        stats,
-        HopRows::Seeds,
-    ) {
-        return priced;
+    // Single-type rels ride their per-type priced degree; untyped and
+    // alternated (`[:A|B]`) rels fall through to the any-type tail below so
+    // the upper bound never under-approximates via per-type mean sums.
+    if let Some(rel_type) = RelTypes::of(rel).single() {
+        if let Some(priced) = priced_degree_for_type(
+            rows,
+            Hop::new(start, rel, seed_is_start),
+            rel_type,
+            stats,
+            HopRows::Seeds,
+        ) {
+            return priced;
+        }
     }
     if !seed_is_start {
         return rows;
