@@ -2,12 +2,9 @@
 //! clause family, the fold's declines, and the error texts — the sibling of
 //! the lowering code they exercise.
 
+use super::test_support::lower;
 use super::*;
 use relate_test_support::run_with_big_stack;
-
-fn lower(query: &str) -> mdb::Query {
-    lower_statement(&cl::parse(query).unwrap()).unwrap()
-}
 
 fn lower_err(query: &str) -> String {
     lower_statement(&cl::parse(query).unwrap())

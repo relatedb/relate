@@ -3,16 +3,12 @@
 //! compactly — a product as `(l * r)`, every other operator likewise
 //! parenthesized, so the grouping is the assertion.
 
+use super::super::test_support::last_return_items;
 use super::*;
 
 /// The first RETURN item of `query`, lowered and rendered.
 fn shape(query: &str) -> String {
-    let lowered = lower_statement(&cl::parse(query).unwrap()).unwrap();
-    let mdb::Clause::Return { items, .. } =
-        lowered.parts[0].clauses.last().expect("a clause").clone()
-    else {
-        panic!("expected a final RETURN in {query}");
-    };
+    let items = last_return_items(query);
     render(&items[0].expr)
 }
 

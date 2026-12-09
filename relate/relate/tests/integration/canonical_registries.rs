@@ -123,19 +123,16 @@ fn show_functions_matches_the_known_function_registry() {
 }
 
 #[test]
-fn aggregate_aliases_lower_to_the_canonical_display_name() {
+fn aggregate_aliases_execute_and_keep_authored_column_names() {
     let mut c = connection();
-    // The CIP-128 snake_case spelling executes as the aggregate and keeps
-    // the Cypher-canonical column spelling from the single alias table.
+    // Snake_case aggregate aliases execute under their canonical IR name
+    // while unaliased output columns preserve the authored spelling.
     // The operand is one number per row (LABS-709: the percentile
     // aggregates raise on a non-numeric operand instead of dropping it), so
     // this smoke test passes a scalar, not a list.
     let r = c.query("RETURN percentile_cont(1.0, 0.5)").unwrap();
-    assert!(
-        r.header.columns[0].starts_with("percentileCont("),
-        "column: {}",
-        r.header.columns[0]
-    );
+    assert_eq!(r.header.columns, vec!["percentile_cont(1.0, 0.5)"]);
+    assert_eq!(r.rows[0][0], Value::Float(1.0));
     let r = c
         .query("UNWIND [1.0, 2.0, 3.0] AS x RETURN stdev_samp(x) AS s")
         .unwrap();

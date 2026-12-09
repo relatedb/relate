@@ -359,4 +359,6 @@ pub use expr::{lower_expr, lower_type_expr};
 use pattern::*;
 
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;

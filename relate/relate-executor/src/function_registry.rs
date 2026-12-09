@@ -315,12 +315,11 @@ mod tests {
         }
     }
 
-    /// The four recased aggregate names and the front's alias table are one
-    /// fact in two layers (ADR-0497 §11, CIP-128): `FUNCTION_ALIASES`'s
-    /// aggregate-class display — the spelling the lowering emits into IR — must equal
-    /// the catalogue name the registry renders, or `RETURN percentile_cont(x)`
-    /// and `SHOW FUNCTIONS` would print two different spellings for one
-    /// function.
+    /// The recased aggregate names and the front's alias table are one fact in
+    /// two layers (ADR-0497 §11): `FUNCTION_ALIASES`'s aggregate-class display
+    /// — the spelling the lowering emits into IR — must equal the catalogue
+    /// name the registry renders so the lowered IR and `SHOW FUNCTIONS` stay
+    /// aligned.
     #[test]
     fn aggregate_alias_display_columns_match_the_registry_keys() {
         for a in relate_front::agg::aggregate_aliases() {

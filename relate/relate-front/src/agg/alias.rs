@@ -6,9 +6,9 @@ use relate_ir::AGGREGATES;
 
 /// One accepted alternate lowercase spelling, the canonical lowercase name
 /// it resolves to, and the spelling the lowering emits into IR: for an
-/// aggregate the display spelling (so an unaliased `RETURN
-/// percentile_cont(x)` keeps the Cypher-canonical column name
-/// `percentileCont(x)`), for a scalar the canonical name itself.
+/// aggregate the catalogue display spelling (`percentileCont`, `stDev`, …),
+/// for a scalar the canonical name itself. Unaliased result columns keep
+/// the authored source text from the parser rather than this IR name.
 #[derive(Clone, Copy, Debug)]
 pub struct FunctionAlias {
     pub spelling: &'static str,

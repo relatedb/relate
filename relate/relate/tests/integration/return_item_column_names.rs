@@ -72,20 +72,165 @@ fn aliases_still_win_over_source_text() {
     );
 }
 
-/// A parenthesized function call unwraps during lowering, so the stored
-/// `source_text` starts with the outer `(` — the column name must still
-/// be the canonical `size([1, 2])`, not `size(size([1, 2]))`.
+/// Parenthesized function calls keep their verbatim source text in the
+/// column name — including outer parentheses and authored function spelling
+/// — matching non-call parenthesized expressions and Neo4j.
 #[test]
-fn parenthesized_function_call_keeps_canonical_name() {
-    assert_eq!(columns("RETURN (size([1, 2]))"), vec!["size([1, 2])"]);
+fn parenthesized_function_call_keeps_source_text() {
+    assert_eq!(columns("RETURN (size([1, 2]))"), vec!["(size([1, 2]))"]);
+    assert_eq!(columns("RETURN (Count([1]))"), vec!["(Count([1]))"]);
 }
 
 /// Non-call parenthesized expressions keep their parentheses in the
-/// column name — the paren-strip only exists to recover the canonical
-/// function name when the call is wrapped, not to normalize text.
+/// column name.
 #[test]
 fn parenthesized_non_call_keeps_parens_in_column_name() {
     assert_eq!(columns("RETURN (1 + 2)"), vec!["(1 + 2)"]);
+}
+
+/// Unaliased function calls keep their authored spelling in output column
+/// names: case (`Count`), GQL aliases (`percentile_cont`, `stdev_samp`, …),
+/// and constructor capitalization (`Vector`, `DATE`, `TRIM`, …) while
+/// executing under their canonical internal names.
+#[test]
+fn function_calls_keep_authored_case_aliases_and_constructor_spelling() {
+    let mut c = connection();
+    let r = c
+        .query("RETURN Count([1]), percentile_cont(3.0, 0.5), Vector([1, 2], 2, INTEGER8)")
+        .unwrap();
+    assert_eq!(
+        r.header.columns,
+        vec![
+            "Count([1])",
+            "percentile_cont(3.0, 0.5)",
+            "Vector([1, 2], 2, INTEGER8)",
+        ],
+    );
+    assert_eq!(r.rows[0][0], relate::Value::Int(1));
+    assert_eq!(r.rows[0][1], relate::Value::Float(3.0));
+    assert!(matches!(r.rows[0][2], relate::Value::Vector { .. }));
+
+    let stdev = c
+        .query("UNWIND [1, 2, 3] AS v RETURN stdev_samp(v)")
+        .unwrap();
+    assert_eq!(stdev.header.columns, vec!["stdev_samp(v)"]);
+    assert_eq!(stdev.rows[0][0], relate::Value::Float(1.0));
+
+    let pct = c
+        .query("UNWIND [1, 2, 3] AS v RETURN percentile_cont(v, 0.5)")
+        .unwrap();
+    assert_eq!(pct.header.columns, vec!["percentile_cont(v, 0.5)"]);
+    assert_eq!(pct.rows[0][0], relate::Value::Float(2.0));
+
+    // Additional aggregate aliases, scalar aliases, and mixed-case calls.
+    assert_eq!(
+        columns(
+            "UNWIND [1, 2, 3] AS v \
+             RETURN collect_list(v), stdev_pop(v), percentile_disc(v, 0.5), Count(DISTINCT v)"
+        ),
+        vec![
+            "collect_list(v)",
+            "stdev_pop(v)",
+            "percentile_disc(v, 0.5)",
+            "Count(DISTINCT v)",
+        ],
+    );
+    assert_eq!(
+        columns(
+            "RETURN char_length('ab'), character_length('ab'), \
+             DATE('2024-01-02'), TRIM(BOTH 'x' FROM 'xxax'), \
+             NORMALIZE('a', NFC), ToUpper('a'), SIZE([1, 2])"
+        ),
+        vec![
+            "char_length('ab')",
+            "character_length('ab')",
+            "DATE('2024-01-02')",
+            "TRIM(BOTH 'x' FROM 'xxax')",
+            "NORMALIZE('a', NFC)",
+            "ToUpper('a')",
+            "SIZE([1, 2])",
+        ],
+    );
+    assert_eq!(
+        columns(
+            "RETURN local_time('12:00:00'), local_datetime('2024-01-02T12:00:00'), \
+             zoned_time('12:00:00Z'), zoned_datetime('2024-01-02T12:00:00Z'), \
+             duration_between(date('2024-01-01'), date('2024-01-02'))"
+        ),
+        vec![
+            "local_time('12:00:00')",
+            "local_datetime('2024-01-02T12:00:00')",
+            "zoned_time('12:00:00Z')",
+            "zoned_datetime('2024-01-02T12:00:00Z')",
+            "duration_between(date('2024-01-01'), date('2024-01-02'))",
+        ],
+    );
+}
+
+/// Authored function spellings survive plan-cache misses, template hits,
+/// raw fast-path hits, and case-distinct queries on the same connection.
+#[test]
+fn authored_function_columns_survive_plan_cache_and_streaming() {
+    let mut c = connection();
+
+    // Auto-parameterized argument: miss -> template hit -> raw hit -> different case miss.
+    let r1 = c.query("RETURN Count([1])").unwrap();
+    assert_eq!(r1.plan_cache(), relate::PlanCacheOutcome::Miss);
+    assert_eq!(r1.header.columns, vec!["Count([1])"]);
+    let r2 = c.query("RETURN Count([1, 2])").unwrap();
+    assert_eq!(r2.plan_cache(), relate::PlanCacheOutcome::HitTemplate);
+    assert_eq!(r2.header.columns, vec!["Count([1, 2])"]);
+    let r3 = c.query("RETURN Count([1, 2])").unwrap();
+    assert_eq!(r3.plan_cache(), relate::PlanCacheOutcome::HitRawFastPath);
+    assert_eq!(r3.header.columns, vec!["Count([1, 2])"]);
+    let r4 = c.query("RETURN count([1, 2])").unwrap();
+    assert_eq!(r4.plan_cache(), relate::PlanCacheOutcome::Miss);
+    assert_eq!(r4.header.columns, vec!["count([1, 2])"]);
+
+    // Aggregate alias over auto-parameterized UNWIND list.
+    let s1 = c
+        .query("UNWIND [1, 2, 3] AS v RETURN stdev_samp(v)")
+        .unwrap();
+    assert_eq!(s1.plan_cache(), relate::PlanCacheOutcome::Miss);
+    assert_eq!(s1.header.columns, vec!["stdev_samp(v)"]);
+    let s2 = c
+        .query("UNWIND [1, 2, 3, 4] AS v RETURN stdev_samp(v)")
+        .unwrap();
+    assert_eq!(s2.plan_cache(), relate::PlanCacheOutcome::HitTemplate);
+    assert_eq!(s2.header.columns, vec!["stdev_samp(v)"]);
+    let s3 = c.query("UNWIND [1, 2, 3, 4] AS v RETURN stDev(v)").unwrap();
+    assert_eq!(s3.plan_cache(), relate::PlanCacheOutcome::Miss);
+    assert_eq!(s3.header.columns, vec!["stDev(v)"]);
+
+    // Streaming execution announces the same authored column names.
+    let mut streamed_columns = Vec::new();
+    c.query_streaming(
+        "RETURN Count([1]), percentile_cont(3.0, 0.5), Vector([1, 2], 2, INTEGER8)",
+        Default::default(),
+        relate::CancelToken::new(),
+        |event| {
+            if let relate::StreamEvent::Columns(cols) = event {
+                streamed_columns = cols;
+            }
+            Ok(relate::BatchFlow::Continue)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        streamed_columns,
+        vec![
+            "Count([1])",
+            "percentile_cont(3.0, 0.5)",
+            "Vector([1, 2], 2, INTEGER8)",
+        ],
+    );
+
+    // ORDER BY referencing a differently-cased spelling still resolves the projected column.
+    let ordered = c
+        .query("UNWIND [2, 1] AS v RETURN Count(v) ORDER BY count(v)")
+        .unwrap();
+    assert_eq!(ordered.header.columns, vec!["Count(v)"]);
+    assert_eq!(ordered.rows[0][0], relate::Value::Int(2));
 }
 
 /// Two distinct expressions keep distinct, source-faithful column names,
