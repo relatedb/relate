@@ -2922,10 +2922,10 @@ given, the default is still auto — `table` on a terminal, `jsonl` otherwise
 (`toon` when agent mode is in effect, ADR-0426)
 (ADR-0107).
 
-In `json` and `jsonl` modes, non-finite floats render as the JSON strings
-`"NaN"`, `"Inf"`, and `"-Inf"` — the same spellings `table`/`csv` print —
-never `null`, so a non-finite float is never indistinguishable from a
-genuine null (ADR-0280).
+In `json`, `jsonl`, `envelope`, and `toon` modes, non-finite floats render as
+the JSON strings `"NaN"`, `"Infinity"`, and `"-Infinity"` — the same spellings
+`table`/`markdown`/`csv` print — never `null`, so a non-finite float is never
+indistinguishable from a genuine null (ADR-0280, updated by ADR-0858).
 
 `inf`, `infinity`, and `nan` are CIP-55 float-literal keywords: in expression
 position they always read as the `Infinity`/`NaN` literals, even when a

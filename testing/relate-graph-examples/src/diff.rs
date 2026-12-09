@@ -10,8 +10,8 @@
 //!   entity identity columns therefore compare by content, not by id.
 //! - Integers compare exactly; the relative/absolute epsilon applies only
 //!   when at least one side is a genuine float. Non-finite floats fold to
-//!   their `"NaN"`/`"Inf"`/`"-Inf"` string spellings (ADR-0280) — never
-//!   to null.
+//!   their `"NaN"`/`"Infinity"`/`"-Infinity"` string spellings (ADR-0858) —
+//!   never to null.
 //! - Temporal values compare via their ISO strings (both sides serialize
 //!   ISO 8601). Points compare via the engine's `Display` spelling
 //!   (`point({srid, x, y[, z]})`): the relate side runs
@@ -156,8 +156,8 @@ fn normalize_cypher(v: &CypherValue) -> Json {
         CypherValue::Null => Json::Null,
         CypherValue::Bool(b) => Json::Bool(*b),
         CypherValue::Int(i) => Json::from(*i),
-        // Non-finite floats encode as "NaN"/"Inf"/"-Inf" strings
-        // (ADR-0280), never null — reuse the canonical wire encoding.
+        // Non-finite floats encode as "NaN"/"Infinity"/"-Infinity" strings
+        // (ADR-0858), never null — reuse the canonical wire encoding.
         CypherValue::Float(f) => relate_model::wire::json_f64(*f),
         CypherValue::Str(s) => Json::String(s.clone()),
         // The bare-Display scalars — the temporals and a UUID (ADR-0747)

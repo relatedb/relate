@@ -88,12 +88,16 @@ fn test_json_pin_scalar_variants() {
     pin_json_family(CypherValue::Float(3.5), serde_json::json!(3.5));
     pin_json_family(CypherValue::Float(1.0), serde_json::json!(1.0));
     pin_json_family(CypherValue::Float(-0.0), serde_json::json!(-0.0));
-    // ADR-0280: non-finite floats render as their Display spellings.
+    // ADR-0858 (updating ADR-0280): non-finite floats render as their
+    // canonical `float_text` / Display spellings.
     pin_json_family(CypherValue::Float(f64::NAN), serde_json::json!("NaN"));
-    pin_json_family(CypherValue::Float(f64::INFINITY), serde_json::json!("Inf"));
+    pin_json_family(
+        CypherValue::Float(f64::INFINITY),
+        serde_json::json!("Infinity"),
+    );
     pin_json_family(
         CypherValue::Float(f64::NEG_INFINITY),
-        serde_json::json!("-Inf"),
+        serde_json::json!("-Infinity"),
     );
     pin_json_family(CypherValue::Str("hello".into()), serde_json::json!("hello"));
     pin_json_family(CypherValue::Str(String::new()), serde_json::json!(""));

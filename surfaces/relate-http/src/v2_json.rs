@@ -135,12 +135,11 @@ pub(crate) fn v2_value_json_at(
         V::Float(f) => {
             if form.typed() {
                 tagged("Float", json!(float_text(*f)))
-            } else if f.is_finite() {
-                wire::json_f64(*f)
             } else {
-                // JSON has no non-finite number: the Neo4j spelling is a
-                // string that JavaScript and Java both parse.
-                Json::String(float_text(*f))
+                // Finite floats encode as JSON numbers; non-finite floats
+                // encode as `"NaN"`/`"Infinity"`/`"-Infinity"` strings via
+                // `wire::json_f64` (ADR-0858).
+                wire::json_f64(*f)
             }
         }
         V::Str(s) => form.encode("String", json!(s)),

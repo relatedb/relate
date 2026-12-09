@@ -209,3 +209,7 @@ of a float, and of a point's coordinates, a second renderer beside
 `float_text` in the same module — Java's `Double.toString` form, for
 Neo4j parity. Item 5's spellings are unchanged, and `float_text` keeps
 "never scientific notation" for every surface this decision names.
+
+[ADR-0858](./0858-non-finite-float-infinity-rendering.md) brings
+`CypherValue::Display`, `wire::json_f64`, and `.mode cypher` onto item 5's
+`float_text` as well, removing the last `Inf`/`-Inf` exception.

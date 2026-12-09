@@ -90,3 +90,9 @@ uniform row set, so it maps onto TOON's tabular-array form directly.
   `envelope`.
 - The error-envelope rule (`is_json`) classifies `toon` as non-JSON: a
   failure under `--mode toon` prints the human stderr line only.
+
+## Later references
+
+[ADR-0858](./0858-non-finite-float-infinity-rendering.md) updates the
+non-finite float JSON strings in `toon` mode (and every other machine mode)
+from `"NaN"`/`"Inf"`/`"-Inf"` to `"NaN"`/`"Infinity"`/`"-Infinity"`.

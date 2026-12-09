@@ -69,11 +69,11 @@ fn non_finite_floats_fold_to_strings_not_null() {
     );
     assert_eq!(
         normalize_cypher(&CypherValue::Float(f64::INFINITY)),
-        Json::String("Inf".into())
+        Json::String("Infinity".into())
     );
     assert_eq!(
         normalize_cypher(&CypherValue::Float(f64::NEG_INFINITY)),
-        Json::String("-Inf".into())
+        Json::String("-Infinity".into())
     );
     // NaN no longer conflates with a genuine null.
     let left = row_json(Json::Null);

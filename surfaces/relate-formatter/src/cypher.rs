@@ -6,6 +6,7 @@ use std::io::Write;
 
 use indexmap::IndexMap;
 use relate_core::is_unsafe_output_char;
+use relate_model::value::float_text;
 use relate_model::CypherValue;
 use relate_parser::token::{identifier_needs_quotes, quote_identifier};
 
@@ -92,7 +93,7 @@ pub fn cypher_literal(val: &CypherValue) -> String {
         CypherValue::Null => "null".to_string(),
         CypherValue::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         CypherValue::Int(i) => i.to_string(),
-        CypherValue::Float(f) => cypher_float_literal(*f),
+        CypherValue::Float(f) => float_text(*f),
         CypherValue::Str(s) => cypher_string_literal(s),
         CypherValue::List(items) => {
             let parts: Vec<String> = items.iter().map(cypher_literal).collect();
@@ -122,11 +123,11 @@ pub fn cypher_literal(val: &CypherValue) -> String {
             let mut fields = format!(
                 "srid: {}, x: {}, y: {}",
                 p.srid,
-                cypher_float_literal(p.x),
-                cypher_float_literal(p.y)
+                float_text(p.x),
+                float_text(p.y)
             );
             if let Some(z) = p.z {
-                fields.push_str(&format!(", z: {}", cypher_float_literal(z)));
+                fields.push_str(&format!(", z: {}", float_text(z)));
             }
             format!("point({{{fields}}})")
         }
@@ -183,24 +184,6 @@ pub fn cypher_identifier(name: &str) -> String {
 /// predate Unicode identifiers.
 pub(crate) fn is_bare_identifier(name: &str) -> bool {
     !identifier_needs_quotes(name)
-}
-
-/// Render an `f64` as a Cypher float literal, keeping the decimal point on
-/// whole-valued floats so a round-trip re-parses as FLOAT, and spelling the
-/// three non-finite values as their parseable keyword literals.
-fn cypher_float_literal(f: f64) -> String {
-    if f.is_nan() {
-        "NaN".to_string()
-    } else if f.is_infinite() {
-        if f < 0.0 { "-Infinity" } else { "Infinity" }.to_string()
-    } else if f == f.trunc() {
-        // Whole-valued finite float — force a fractional part so it is not read
-        // back as an integer. Rust's f64 Display never uses exponent form, so
-        // there is no `1e300.0` ambiguity to worry about.
-        format!("{f}.0")
-    } else {
-        format!("{f}")
-    }
 }
 
 /// Render a string as a single-quoted Cypher string literal ([`quoted_literal`]).

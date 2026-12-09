@@ -25,7 +25,7 @@
 //! | `Null` | `null` |
 //! | `Bool` | `true` / `false` |
 //! | `Int` | JSON integer |
-//! | `Float` | JSON number (non-finite `NaN`/`±Inf` → `"NaN"`/`"Inf"`/`"-Inf"`, see below) |
+//! | `Float` | JSON number (non-finite `NaN`/`±Infinity` → `"NaN"`/`"Infinity"`/`"-Infinity"`, see below) |
 //! | `Str` | JSON string |
 //! | `List` | JSON array (elements recursively encoded) |
 //! | `Map` | JSON object (values recursively encoded) |
@@ -70,13 +70,12 @@
 //!
 //! ## Non-finite floats
 //!
-//! `NaN`, `+Inf`, and `-Inf` are not representable as standard JSON numbers
-//! and are encoded as the JSON strings `"NaN"`, `"Inf"`, and `"-Inf"` —
-//! exactly the `CypherValue` `Display` spellings, so the JSON surfaces agree
-//! with the table/CSV modes and a non-finite float is never
-//! indistinguishable from a genuine `null` (ADR-0280; a breaking wire
-//! change from the previous `null` encoding, acceptable pre-1.0/alpha per
-//! the precedent below, recorded in the CHANGELOG).
+//! `NaN`, `+Infinity`, and `-Infinity` are not representable as standard JSON
+//! numbers and are encoded as the JSON strings `"NaN"`, `"Infinity"`, and
+//! `"-Infinity"` — the canonical [`crate::value::float_text`] spellings
+//! (`CypherValue::Display` uses the same function), so the JSON surfaces agree
+//! with the table/CSV modes and a non-finite float is never indistinguishable
+//! from a genuine `null` (ADR-0280, updated by ADR-0858).
 //!
 //! # Stats encoding ([`stats_to_wire_json`])
 //!
@@ -274,12 +273,12 @@ fn map_to_wire_json(map: &IndexMap<String, CypherValue>) -> Map<String, Value> {
 }
 
 /// Encode an `f64` as wire JSON: a JSON number when finite, otherwise the
-/// JSON string of its `CypherValue` `Display` spelling (`"NaN"`/`"Inf"`/
-/// `"-Inf"`, ADR-0280).
+/// JSON string of its canonical [`crate::value::float_text`] spelling
+/// (`"NaN"`/`"Infinity"`/`"-Infinity"`, ADR-0858).
 pub fn json_f64(f: f64) -> Value {
     serde_json::Number::from_f64(f)
         .map(Value::Number)
-        .unwrap_or_else(|| Value::String(CypherValue::Float(f).to_string()))
+        .unwrap_or_else(|| Value::String(crate::value::float_text(f)))
 }
 
 /// The Neo4j CRS name for an SRID (used as the `crs` point marker) — the

@@ -109,9 +109,10 @@ fn test_jsonl_format() {
 
 #[test]
 fn test_json_non_finite_floats_render_as_display_strings() {
-    // ADR-0280: NaN/±Inf render as the JSON strings "NaN"/"Inf"/"-Inf" (the
-    // `CypherValue` Display spellings) in both JSON and JSONL modes — never
-    // `null`, which was indistinguishable from a genuine null (LABS-165).
+    // ADR-0858 (updating ADR-0280): NaN/±Infinity render as the JSON strings
+    // "NaN"/"Infinity"/"-Infinity" (the `float_text` / `CypherValue` Display
+    // spellings) across JSON and JSONL modes — never `null`, which was
+    // indistinguishable from a genuine null (LABS-165).
     let cols = vec!["val".to_string()];
     let rows = vec![
         vec![CypherValue::Float(f64::NAN)],
@@ -123,8 +124,8 @@ fn test_json_non_finite_floats_render_as_display_strings() {
     let parsed: serde_json::Value =
         serde_json::from_str(&render(Mode::Json, &cols, &rows)).unwrap();
     assert_eq!(parsed[0]["val"], serde_json::json!("NaN"));
-    assert_eq!(parsed[1]["val"], serde_json::json!("Inf"));
-    assert_eq!(parsed[2]["val"], serde_json::json!("-Inf"));
+    assert_eq!(parsed[1]["val"], serde_json::json!("Infinity"));
+    assert_eq!(parsed[2]["val"], serde_json::json!("-Infinity"));
     // A genuine null stays JSON null — the encodings never collide.
     assert_eq!(parsed[3]["val"], serde_json::Value::Null);
 
@@ -139,8 +140,8 @@ fn test_json_non_finite_floats_render_as_display_strings() {
         vals,
         vec![
             serde_json::json!("NaN"),
-            serde_json::json!("Inf"),
-            serde_json::json!("-Inf"),
+            serde_json::json!("Infinity"),
+            serde_json::json!("-Infinity"),
             serde_json::Value::Null,
         ]
     );

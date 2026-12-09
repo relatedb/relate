@@ -13,7 +13,7 @@ impl Formatter {
     /// TOON tabular-array rendering (ADR-0239): one header line
     /// `rows[N]{col1,col2,…}:` then N two-space-indented lines of
     /// comma-separated values. Scalars print bare (strings only when they
-    /// are TOON-safe; non-finite floats as their `"NaN"`/`"Inf"`/`"-Inf"`
+    /// are TOON-safe; non-finite floats as their `"NaN"`/`"Infinity"`/`"-Infinity"`
     /// JSON strings, like the other machine modes); nested values print as
     /// inline compact JSON — the same projection `jsonl` uses. The column
     /// list is structural, so `headers` does not apply.

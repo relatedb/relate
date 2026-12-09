@@ -104,8 +104,8 @@ pub fn value_fixtures() -> Vec<ValueFixture> {
             value: CypherValue::Float(3.5),
             expected: serde_json::json!(3.5),
         },
-        // ADR-0280: non-finite floats encode as their `Display` spellings,
-        // never `null`.
+        // ADR-0858 (updating ADR-0280): non-finite floats encode as their
+        // `float_text` / `Display` spellings, never `null`.
         ValueFixture {
             name: "float_nan",
             value: CypherValue::Float(f64::NAN),
@@ -114,12 +114,12 @@ pub fn value_fixtures() -> Vec<ValueFixture> {
         ValueFixture {
             name: "float_positive_infinity",
             value: CypherValue::Float(f64::INFINITY),
-            expected: serde_json::json!("Inf"),
+            expected: serde_json::json!("Infinity"),
         },
         ValueFixture {
             name: "float_negative_infinity",
             value: CypherValue::Float(f64::NEG_INFINITY),
-            expected: serde_json::json!("-Inf"),
+            expected: serde_json::json!("-Infinity"),
         },
         ValueFixture {
             name: "string",

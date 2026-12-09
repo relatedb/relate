@@ -44,11 +44,10 @@ pub fn non_finite_float_text_of(f: f64) -> Option<&'static str> {
 /// The engine's one float rendering policy: `NaN`, `Infinity`, `-Infinity`,
 /// otherwise Rust's shortest round-tripping decimal with a `.0` appended when
 /// `Display` emits no fractional part (so `1.0` never reads as the integer
-/// `1`), never scientific notation. The engine's own text forms — the
-/// `relate_core::Value` display/literal, the Query API v2 `Float` encoding and
-/// EWKT point text — read this one function. The ADR-0280 JSON wire
-/// (`wire::json_f64`, through `CypherValue`'s Display) keeps that ADR's own
-/// `Inf`/`-Inf` spelling by decision, so this is not a claim about it.
+/// `1`), never scientific notation. Every float text form —
+/// `CypherValue::Display`, `wire::json_f64` (ADR-0858), `relate_core::Value`
+/// display/literal, the Query API v2 `Float` encoding, EWKT point text, and
+/// `.mode cypher` — reads this one function.
 pub fn float_text(f: f64) -> String {
     if let Some(spelling) = non_finite_float_text_of(f) {
         return spelling.into();

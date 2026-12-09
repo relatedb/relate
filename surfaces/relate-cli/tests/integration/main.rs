@@ -70,6 +70,7 @@ mod e2e_timeout;
 mod e2e_unbootstrapped_vault;
 mod e2e_upgrade;
 mod e2e_upgrade_route;
+mod e2e_value_rendering;
 mod e2e_walkthrough;
 mod params;
 mod wire_golden;

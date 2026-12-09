@@ -702,17 +702,7 @@ impl fmt::Display for CypherValue {
             CypherValue::Null => write!(f, "null"),
             CypherValue::Bool(b) => write!(f, "{b}"),
             CypherValue::Int(i) => write!(f, "{i}"),
-            CypherValue::Float(v) => {
-                if v.is_nan() {
-                    write!(f, "NaN")
-                } else if v.is_infinite() {
-                    write!(f, "{}Inf", if *v < 0.0 { "-" } else { "" })
-                } else if v.fract() == 0.0 {
-                    write!(f, "{v}.0")
-                } else {
-                    write!(f, "{v}")
-                }
-            }
+            CypherValue::Float(v) => f.write_str(&float_text(*v)),
             CypherValue::Str(s) => write!(f, "\"{s}\""),
             // The canonical hyphenated text, bare — the same spelling the
             // engine's display form gives a UUID (ADR-0747); a UUID is not
@@ -1292,15 +1282,19 @@ mod tests {
 
     #[test]
     fn test_float_display_infinity_and_nan() {
-        // CIP-55: the special float values render as `Inf`/`-Inf`/`NaN`,
-        // matching Neo4j's `RETURN Infinity` result rendering (as opposed
-        // to `toString()`, which spells them out as `'Infinity'`).
-        assert_eq!(format!("{}", CypherValue::Float(f64::INFINITY)), "Inf");
-        assert_eq!(format!("{}", CypherValue::Float(f64::NEG_INFINITY)), "-Inf");
+        // ADR-0858: non-finite floats render through `float_text` as
+        // `Infinity`/`-Infinity`/`NaN`, matching Neo4j and `toString()`.
+        assert_eq!(format!("{}", CypherValue::Float(f64::INFINITY)), "Infinity");
+        assert_eq!(
+            format!("{}", CypherValue::Float(f64::NEG_INFINITY)),
+            "-Infinity"
+        );
         assert_eq!(format!("{}", CypherValue::Float(f64::NAN)), "NaN");
         // Ordinary finite floats are unaffected.
         assert_eq!(format!("{}", CypherValue::Float(2.0)), "2.0");
         assert_eq!(format!("{}", CypherValue::Float(1.5)), "1.5");
+        assert_eq!(format!("{}", CypherValue::Float(0.0)), "0.0");
+        assert_eq!(format!("{}", CypherValue::Float(-0.0)), "-0.0");
     }
 
     // ---- CIP-200 VECTOR runtime value type ----

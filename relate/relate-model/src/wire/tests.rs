@@ -460,20 +460,21 @@ fn write_only_envelope_content_is_pinned() {
 
 #[test]
 fn non_finite_floats_encode_as_display_strings() {
-    // ADR-0280: non-finite floats render as the `CypherValue` `Display`
-    // spellings — `"NaN"`/`"Inf"`/`"-Inf"` — so a non-finite float is
-    // never indistinguishable from a genuine `null` on the wire.
+    // ADR-0858 (updating ADR-0280): non-finite floats render as their
+    // canonical `float_text` / `Display` spellings — `"NaN"`/`"Infinity"`/
+    // `"-Infinity"` — so a non-finite float is never indistinguishable from
+    // a genuine `null` on the wire.
     assert_eq!(
         value_to_wire_json(&CypherValue::Float(f64::NAN)),
         Value::String("NaN".into())
     );
     assert_eq!(
         value_to_wire_json(&CypherValue::Float(f64::INFINITY)),
-        Value::String("Inf".into())
+        Value::String("Infinity".into())
     );
     assert_eq!(
         value_to_wire_json(&CypherValue::Float(f64::NEG_INFINITY)),
-        Value::String("-Inf".into())
+        Value::String("-Infinity".into())
     );
 }
 

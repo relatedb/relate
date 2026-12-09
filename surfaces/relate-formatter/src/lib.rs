@@ -134,6 +134,13 @@ impl Mode {
         },
     ];
 
+    /// Every mode in table order — the typed enumeration consumers
+    /// iterate directly instead of round-tripping through
+    /// [`Mode::names_in_order`] and [`Mode::parse`].
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::ALL.iter().map(|row| row.mode.clone())
+    }
+
     /// The canonical mode names in table order — the enumeration
     /// consumers iterate (tests included) and [`Mode::names`] joins:
     /// derived from the one table, so there is no second literal to

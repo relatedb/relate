@@ -241,3 +241,12 @@ backtick escape, and pins every ruled position in tests.**
   `NaN`/`±Inf` property values cannot round-trip through the tagged serde
   format. Rendering and persistence are separable decisions; this ADR rules
   on rendering only.
+
+## Later references
+
+[ADR-0858](./0858-non-finite-float-infinity-rendering.md) supersedes item 3:
+`CypherValue::Display` and `wire::json_f64` now delegate to `float_text` and
+render non-finite floats as `NaN`, `Infinity`, and `-Infinity` (`"NaN"`,
+`"Infinity"`, `"-Infinity"` on the JSON wire) instead of `Inf` and `-Inf`.
+Items 1, 2, 4, and 5 (keyword resolution semantics and the `DELETE`
+diagnostic) are unchanged.
